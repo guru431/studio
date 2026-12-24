@@ -51,7 +51,7 @@ const PAGE = 60;
 const UPLOAD_MAX = 20 * 1024 * 1024;     // documents.DOC_MAX — на всю загрузку
 const FILES_MAX = 50;                    // ocr_render.PAGES_MAX
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
-const ACCEPT = ['application/pdf', '.pdf', ...IMAGE_TYPES].join(',');
+const ACCEPT = ['application/pdf', '.pdf', '.tiff', '.tif', 'image/tiff', ...IMAGE_TYPES].join(',');
 const RUNNING = new Set(['queued', 'working', 'cancelling']);
 const FORMATS = [['txt', tr("Текст .txt")], ['md', 'Markdown .md'], ['docx', 'Word .docx'], ['pdf', tr("PDF со слоем")]];
 // таблицы документа (`tables` ответа) — книгой и CSV: одна таблица — файл, несколько — ZIP
@@ -160,6 +160,8 @@ function build(view, ctx) {
   const backdrop = el('div', { class: 'split-backdrop', hidden: true });
   const toggle = el('button', { type: 'button', class: 'btn btn-sm split-toggle', 'aria-label': tr("История сканов"),
     'aria-controls': 'ocr-aside', 'aria-expanded': 'false' }, icon('list'), el('span', {}, tr("История")));
+  const pageSpec = el('input', { class: 'input', type: 'text', maxlength: 400, placeholder: '1-3, 5, 7-9' });
+  const pageOptions = el('details', {}, el('summary', {}, tr("Страницы PDF или TIFF")), pageSpec);
   const upload = el('button', { type: 'button', class: 'ctl-primary', id: 'ocr-upload' }, icon('plus'), tr("Загрузить скан"));
   let quickFormat = null;
   const quickResult = el('p', { class: 'muted small', id: 'ocr-quick-result', hidden: true });
@@ -177,7 +179,7 @@ function build(view, ctx) {
   const body = el('div', { class: 'ocr-view' });
   const nativeHint = ctx.hint?.('hint-bar');
   const pane = el('div', { class: 'ocr-documents' }, nativeHint, mcp.output, title, body);
-  const controls = el('div', { class: 'split-toolbar' }, mcp.control, upload, add);
+  const controls = el('div', { class: 'split-toolbar' }, mcp.control, upload, add, pageOptions);
   const composer = el('footer', { id: 'ocr-composer', class: 'composer ocr-composer', hidden: !!ctx.hint }, progress, controls, quickResult);
   const main = el('section', { class: 'split-main' }, pane, error, composer);
   const root = el('div', { class: 'split ocr' }, aside, backdrop, main);
@@ -753,7 +755,10 @@ function build(view, ctx) {
       const [a, b] = range();
       confirmed = true;
       dialog.close();
-      send(files, { first: a, last: b }, settings, received);
+      if (/\.tiff?$/i.test(files[0].name)) {
+        pageSpec.value = a + '-' + b;
+        send(files, null, settings, received);
+      } else send(files, { first: a, last: b }, settings, received);
     });
   }
 
@@ -772,7 +777,7 @@ function build(view, ctx) {
     const files = [];
     for (const file of chosen) {                 // по одному: 50 декодированных снимков разом телефону не по силам
       if (file.type !== 'application/pdf') progress.textContent = tr("Уменьшаю фото · {0} из {1}", files.length + 1, chosen.length);
-      files.push(await resizePhoto(file, DOCUMENT_PHOTO_SIDE, true));
+      files.push(/\.tiff?$/i.test(file.name) ? file : await resizePhoto(file, DOCUMENT_PHOTO_SIDE, true));
     }
     progress.textContent = '';
     if (files.reduce((sum, f) => sum + f.size, 0) > UPLOAD_MAX) {
@@ -792,7 +797,9 @@ function build(view, ctx) {
       xhr.setRequestHeader('x-studio-connection', String(pick.connection_id));
       xhr.setRequestHeader('x-studio-model-encoded', encodeURIComponent(pick.model));
     }
-    if (range) {
+    if (!range && pageSpec.value.trim() && files.length === 1 && /\.(pdf|tiff?)$/i.test(files[0].name)) {
+      xhr.setRequestHeader('x-studio-pages', pageSpec.value.replaceAll('–', '-').replace(/[^0-9, -]/g, '?'));
+    } else if (range) {
       xhr.setRequestHeader('x-studio-first-page', String(range.first));
       xhr.setRequestHeader('x-studio-last-page', String(range.last));
     }

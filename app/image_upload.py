@@ -76,7 +76,7 @@ def normalize_image(raw, max_pixels=MAX_PIXELS, *, fit=True):
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             with Image.open(io.BytesIO(raw)) as image:
-                if image.format not in ("PNG", "JPEG", "WEBP") or image.width * image.height > max_pixels:
+                if image.format not in ("PNG", "JPEG", "WEBP", "BMP") or image.width * image.height > max_pixels:
                     raise UploadError(f"нужен PNG, JPEG или WebP не больше {limit}")
                 if fit and image.format == "JPEG" and image.width * image.height > MAX_PIXELS:
                     image.draft("RGB", (2048, 2048))   # декодер сразу уменьшает в 2–8 раз

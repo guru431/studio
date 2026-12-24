@@ -23,7 +23,7 @@ import { kick } from './jobs.js';
 import { mcpHeaders, protectedSourceTag, schemaLimits, sectionMcp } from './mcp-sections.js';
 import { apiModelOptions, modelLabel, sourceOptions } from './models.js';
 import { picker } from './picker.js';
-import { saveMedia } from './save.js';
+import { saveFile, saveMedia } from './save.js';
 import { createSelection } from './select.js';
 import { shareDialog } from './chat-share.js';
 import { speechFeed } from './speech-feed.js';
@@ -533,6 +533,25 @@ function build(view, ctx) {
         save.addEventListener('click', () => saveMedia(item.media_id, dialog));
         acts.append(save);
         if (item.state === 'done' && !item.mcp?.protected) {
+          const format = el('select', { class: 'input' }, ...['wav', 'opus', 'flac', 'aac', 'pcm', 'mp3']
+            .map(value => el('option', { value }, value.toUpperCase())));
+          const speed = el('input', { class: 'input', type: 'number', min: 0.5, max: 2, step: 0.05, value: 1 });
+          const name = el('input', { class: 'input', maxlength: 120, value: 'speech' });
+          const exportAudio = el('button', { type: 'button', class: 'btn btn-sm' }, tr("Скачать"));
+          exportAudio.onclick = async () => {
+            if (!speed.reportValidity()) return;
+            exportAudio.disabled = true;
+            const filename = name.value.trim().replace(/[\\/:*?"<>|\x00-\x1f]/g, '_') || 'speech';
+            const options = { speed: speed.valueAsNumber, format: format.value, filename };
+            try {
+              const reply = await api('POST', '/api/speeches/' + encodeURIComponent(item.id) + '/export', options);
+              await saveFile(new File([await reply.blob()], filename + '.' + options.format), dialog);
+            } catch (e) { fail.textContent = words(e); }
+            finally { exportAudio.disabled = false; }
+          };
+          nodes.push(el('details', {}, el('summary', {}, tr("Формат и темп озвучки")),
+            el('label', {}, tr("Формат результата"), format), el('label', {}, tr("Темп (0,5–2)"), speed),
+            el('label', {}, tr("Имя файла без расширения"), name), exportAudio));
           const share = el('button', { type: 'button', class: 'btn btn-sm', id: 'sp-share' }, tr("Поделиться"));
           share.addEventListener('click', () => shareDialog(dialog, `/api/speeches/${encodeURIComponent(item.id)}/share`,
             item.text.slice(0, 80), api, { kind: 'speeches' }));

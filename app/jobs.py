@@ -22,6 +22,9 @@ import asyncio
 from math import isfinite
 
 from fastapi import APIRouter, Request
+from pydantic import BaseModel, Field
+
+import auth
 
 import bridge
 import card
@@ -338,6 +341,68 @@ def _workbench_items(uid, after):
         else:
             item["cancel"] = f"/api/media-workbench/jobs/{folder.name}"
         yield item
+
+
+class HistoryQuery(BaseModel):
+    id: str = Field("", max_length=128)
+    page: int = Field(1, ge=1, le=10000)
+
+
+async def history(uid, hidden, limit, offset=0, ident="", queues=None):
+    """Read only task metadata. Finished rows are not restricted to the notification window."""
+    items = []
+    sections = {"images": "photo", "videos": "video", "transcripts": "transcribe",
+                "translations": "translate", "scans": "ocr", "speeches": "speech"}
+    for table, section in sections.items():
+        if section in hidden:
+            continue
+        where, values = "user_id=? AND deleted IS NULL", [uid]
+        if ident:
+            where += " AND id=?"
+            values.append(ident)
+        if table == "scans":
+            omit, args = lock_policy.hidden_scans(uid, hidden)
+            if omit:
+                where += f" AND id NOT IN ({omit})"
+                values.extend(args)
+        if queues is not None:
+            totals = state.DB.execute(f"SELECT count(*), coalesce(sum(state='queued'),0) FROM {table} WHERE {where}"
+                                      " AND finished IS NULL", values).fetchone()
+            queues[section] = {"queued": totals[1], "running": totals[0]-totals[1]}
+        rows = state.DB.execute(f"SELECT id, created, finished, state FROM {table} WHERE {where}"
+                                " ORDER BY finished IS NULL DESC, created DESC, id LIMIT ?", (*values, offset+limit))
+        for row in rows:
+            items.append({"id": row["id"], "section": section, "state": row["state"],
+                          "started": row["created"], "finished": row["finished"], "href": f"{section}?id={row['id']}"})
+    if "media" not in hidden:
+        def workbench():
+            tasks = [i for i in _workbench_items(uid, 0) if not ident or i["id"] == ident]
+            if queues is not None:
+                active = [info["state"] for _, _, info in _workbench_jobs(uid)]
+                queues["media"] = {key: active.count(key) for key in ("queued", "running")}
+            return tasks
+        items.extend(await asyncio.to_thread(workbench))
+    items.sort(key=lambda i: (i["finished"] is not None, -i["started"], i["id"]))
+    return items[offset:offset+limit]
+
+
+@router.post("/history")
+async def job_history(query: HistoryQuery, request: Request):
+    uid, digest = request.state.user.id, request.state.digest
+    hidden = lock_policy.hidden(digest)
+    queues = {}
+    rows = await history(uid, hidden, 13, (query.page-1)*12, query.id, None if query.id else queues)
+    if query.id and any(row["section"] == "media" for row in rows):
+        import media_workbench
+        folder, job = media_workbench.owned(request, query.id)
+        info = await asyncio.to_thread(media_workbench.describe, folder, job, details=True)
+        for row in rows:
+            if row["section"] == "media":
+                row.update(files=info["files"], log=info["log"].splitlines()[-20:])
+    auth.recheck(request)
+    hidden = lock_policy.hidden(digest)
+    return {"items": [row for row in rows[:12] if row["section"] not in hidden], "more": len(rows) > 12,
+            "queues": {k: v for k, v in queues.items() if k not in hidden}}
 
 
 @router.get("")

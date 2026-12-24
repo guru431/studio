@@ -1,4 +1,5 @@
 import { language, message as serverMessage, tr } from './i18n.js';
+import { minutesKind } from './minutes.js';
 /* Раздел «Звук» (#/transcribe) — раскладка Б спеки 2026-10-20 (раздел 6.3).
  *
  * Слева — записи по дням (имя, длительность, состояние), справа — выбранная:
@@ -257,7 +258,8 @@ function build(view, ctx) {
     sourceLabel: tr("Движок распознавания"), history: false, onChange: paintMcp, onBusy: paintBusy });
   const optionsToggle = el('button', { class: 'ctl-chip', type: 'button', id: 'tr-options-toggle',
     'aria-expanded': 'false', 'aria-controls': 'tr-options', hidden: true }, tr("Параметры запроса"));
-  const options = el('div', { class: 'block row', id: 'tr-options', hidden: true }, mcp.fields);
+  const minutes = minutesKind(true);
+  const options = el('div', { class: 'block row', id: 'tr-options', hidden: true }, mcp.fields, minutes);
   optionsToggle.addEventListener('click', () => showOptions(options.hidden));
   const toolbar = el('div', { class: 'composer-opts', id: 'tr-control-row', hidden: !!ctx.hint }, mcp.control, upload, record, add);
   const title = el('h2', { class: 'recognition-title', hidden: true });
@@ -936,7 +938,8 @@ function build(view, ctx) {
       const control = mcp.fields.querySelector(`[data-field="${key}"]`);
       if (control) (control.closest('label') || control).hidden = !diarization;
     }
-    optionsToggle.hidden = ![...mcp.fields.querySelectorAll('[data-field]')].some(control => {
+    minutes.hidden = !!mcp.tool;
+    optionsToggle.hidden = !!mcp.tool && ![...mcp.fields.querySelectorAll('[data-field]')].some(control => {
       const hidden = control.closest('[hidden]');
       return !hidden || hidden === options;
     });
@@ -1039,7 +1042,8 @@ function build(view, ctx) {
     }
     const ok = await fit(files, seconds, source, selected);
     if (!ok.length || tool !== mcp.tool || server !== mcp.serverId) return false;
-    const sent = await sendAll(ok, !source && chosen === 'auto' ? '' : chosen, source, selected, accepted);
+    const sent = await sendAll(ok, !source && chosen === 'auto' ? '' : chosen, source, selected, accepted,
+      source ? '' : minutes.value);
     return sent && ok.length === files.length;
   }
 
@@ -1287,7 +1291,7 @@ function say(text) {
 
 /** Одна запись; null — принята, строка — отказ словами («Отменить загрузку» — тоже). `label` — «N из M» пачки,
  * `language` — язык распознавания (пусто — «Авто»). */
-function send(file, label, language, source, selected) {
+function send(file, label, language, source, selected, minutesKind) {
   if (file.size > UPLOAD_MAX) return Promise.resolve(tr("Запись больше 1 ГиБ"));
   return new Promise((resolve) => {
     const xhr = new XMLHttpRequest();
@@ -1308,6 +1312,7 @@ function send(file, label, language, source, selected) {
     xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
     xhr.setRequestHeader('X-Studio-Name', encodeURIComponent(file.name));
     xhr.setRequestHeader('x-studio-csrf', me.csrf);
+    if (minutesKind) xhr.setRequestHeader('X-Studio-Minutes', minutesKind);
     if (language) xhr.setRequestHeader('X-Studio-Language', encodeURIComponent(language));
     if (source) xhr.setRequestHeader('X-Studio-MCP', encodeURIComponent(JSON.stringify(source)));
     if (selected) {
@@ -1346,7 +1351,7 @@ function send(file, label, language, source, selected) {
         }
         if (!settled) {
           settled = true;
-          resolve(send(file, label, language, source, selected));
+          resolve(send(file, label, language, source, selected, minutesKind));
         }
         return;
       }
@@ -1363,12 +1368,12 @@ function send(file, label, language, source, selected) {
 
 /** Несколько записей — по одной, пока сервер принимает (очередь transcripts.QUEUE_MAX); первая неудача или
  * «Отменить загрузку» останавливает пачку, не отправленные называются словами. true — приняты все. */
-async function sendAll(files, language, source, selected, accepted) {
+async function sendAll(files, language, source, selected, accepted, minutesKind) {
   transfer.busy = true;
   transfer.note = '';
   let all = true;
   for (const [i, file] of files.entries()) {
-    const fail = await send(file, files.length > 1 ? tr("{0} из {1}", i + 1, files.length) : '', language, source, selected);
+    const fail = await send(file, files.length > 1 ? tr("{0} из {1}", i + 1, files.length) : '', language, source, selected, minutesKind);
     if (fail === null) {
       if (accepted) await accepted(file).catch(() => {});
       continue;

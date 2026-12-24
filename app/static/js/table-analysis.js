@@ -86,12 +86,13 @@ export function indexedWorkbook(box, path) {
   const root = el('details', {}, el('summary', {}, tr("Фильтры и отметки Excel")));
   const sheet = choice([]);
   const header = el('input', { class: 'input', type: 'number', min: 0, value: 0 });
+  const assignee = el('input', { class: 'input', type: 'number', min: 1 });
   const checks = el('input', { class: 'input', placeholder: 'C:N', maxlength: 7 });
   const results = el('div', { role: 'status' });
   root.append(field(tr("Лист"), sheet), field(tr("Строка заголовков (0 — авто)"), header));
   const tests = filters(root);
   const search = small(tr("Показать строки"), () => load(false));
-  root.append(field(tr("Столбцы отметок"), checks), search, results);
+  root.append(field(tr("Столбцы отметок"), checks), field(tr("Номер столбца исполнителя"), assignee), search, results);
   box.append(root);
   let version = 0;
   let loaded = false;
@@ -104,7 +105,7 @@ export function indexedWorkbook(box, path) {
     try {
       const data = await api('POST', path + '/excel', { sheet: Math.max(1, sheet.selectedIndex + 1),
         header_row: Number(header.value), page, schema_only: schema, filters: schema ? [] : tests.read(),
-        checks_columns: schema ? '' : checks.value.trim() });
+        assignee_column: schema ? 0 : Number(assignee.value), checks_columns: schema ? '' : checks.value.trim() });
       if (mine !== version || !root.isConnected) return;
       results.replaceChildren();
       if (schema) {
@@ -119,6 +120,8 @@ export function indexedWorkbook(box, path) {
       results.append(el('p', {}, tr("Строк данных") + ' · ' + data.total));
       grid(results, ['№', ...extra, ...data.columns], data.rows.map(row =>
         [row.number, ...(extra.length ? [row.checks] : []), ...row.cells]));
+      if (data.assignees) grid(results, [tr("Исполнитель"), tr("Отметок"), tr("Строк данных"), '№'],
+        Object.entries(data.assignees).map(([name, value]) => [name, value.checks, value.rows.length, value.rows.join(', ')]));
       if (page > 1) results.append(small(tr("Назад"), () => load(false, page - 1)));
       if (page * 50 < data.total) results.append(small(tr("Далее"), () => load(false, page + 1)));
     } catch (e) { if (mine === version) results.textContent = words(e); }

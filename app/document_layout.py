@@ -55,21 +55,64 @@ def cues(text, *, vtt=False):
                 raise documents.DocumentError("ожидаются субтитры SRT")
 
 
-def subtitles(text, width=42, *, vtt=False):
-    out = []
+def srt(items):
+    return "\n".join(f"{i}\n{stamp(a)} --> {stamp(b)}\n{body}\n" for i, (a, b, body) in enumerate(items, 1))
+
+
+def from_vtt(text):
+    result = srt((millis(a), millis(b), body) for a, b, _, body in cues(text, vtt=True))
+    if not result:
+        raise documents.DocumentError("нет реплик")
+    return result
+
+
+def readability(text):
+    counts = dict(cues=0, fast=0, wide=0, lines=0, overlap=0, short=0, long=0)
+    end = 0
+    for start, stop, _, body in cues(text):
+        a, b = millis(start), millis(stop)
+        clean = re.sub("<[^>]+>", "", body)
+        rows = clean.splitlines()
+        counts["cues"] += 1
+        counts["fast"] += len(clean)*1000 > (b-a)*17
+        counts["wide"] += any(len(r) > 42 for r in rows)
+        counts["lines"] += len(rows) > 2
+        counts["overlap"] += a < end
+        counts["short"] += b-a < 800
+        counts["long"] += b-a > 6000
+        end = max(end, b)
+    return counts
+
+
+def subtitles(text, width=42, *, vtt=False, reflow=False):
+    items = []
+    width = max(20, min(42 if reflow else 80, width))
     for start, end, _, body in cues(text, vtt=vtt):
-        lines = textwrap.wrap(" ".join(body.split()), max(20, min(80, width)))
-        n = (len(lines) + 1) // 2
         a, b = millis(start), millis(end)
-        if b - a < n:
-            raise documents.DocumentError("слишком короткая реплика")
+        words = " ".join(body.split())
+        if reflow and items:
+            left, right, prev = items[-1]
+            joint = prev + " " + words
+            if (0 <= a-right <= 300 and b-left <= 6000 and (right-left < 1000 or b-a < 1000)
+                    and len(textwrap.wrap(joint, width)) <= 2):
+                items[-1] = left, b, joint
+                continue
+        items.append((a, b, words))
+    out = []
+    for a, b, words in items:
+        lines = []
+        for phrase in (re.split(r"(?<=[.!?…])\s+", words) if reflow else [words]):
+            lines.extend(textwrap.wrap(phrase, width))
+        n = (len(lines) + 1) // 2
+        if b-a < n or len(out)+n > 50000:
+            raise documents.DocumentError("проверьте длину и число реплик")
         for i in range(n):
             part = "\n".join(lines[i*2:i*2+2])
-            t1, t2 = stamp(a + (b-a)*i//n), stamp(a + (b-a)*(i+1)//n)
-            out.append(f"{len(out)+1}\n{t1} --> {t2}\n{part}\n")
+            t1, t2 = a + (b-a)*i//n, a + (b-a)*(i+1)//n
+            out.append((t1, min(t1+6000, t2) if reflow else t2, part))
     if not out:
         raise documents.DocumentError("нет реплик")
-    return "\n".join(out)
+    return srt(out)
 
 
 def replace(nodes, start, end, value):
@@ -83,21 +126,49 @@ def replace(nodes, start, end, value):
         offset = stop
 
 
-def office(data, suffix, edit):
+def office(data, suffix, edit, *, rich=False):
     """Edit only text nodes. Preserve the rest of the package, including charts, styles and formulas."""
     out = BytesIO()
     with office_tools.package(data) as archive, ZipFile(out, "w", ZIP_DEFLATED) as result:
         for path in archive.namelist():
             raw = archive.read(path)
             word = suffix == ".docx"
-            if (re.fullmatch(r"word/(document|header\d+|footer\d+|footnotes|endnotes)\.xml", path) if word else
-                    re.fullmatch(r"xl/(sharedStrings|worksheets/sheet\d+)\.xml", path)):
+            slides = suffix == ".pptx"
+            if word:
+                match = re.fullmatch(r"word/(document|header\d+|footer\d+|footnotes|endnotes|comments)\.xml", path)
+                match = match and (rich or not path.endswith("/comments.xml"))
+            elif slides:
+                match = re.fullmatch(r"ppt/(slides/slide|notesSlides/notesSlide)\d+\.xml", path)
+            else:
+                match = re.fullmatch(r"xl/(sharedStrings|worksheets/sheet\d+)\.xml", path)
+            if match:
                 tree = etree.fromstring(raw, etree.XMLParser(resolve_entities=False, no_network=True))
-                for p in tree.iter(documents.W + "p" if word else ("{*}si" if path.endswith("sharedStrings.xml") else "{*}is")):
+                if word:
+                    tag = documents.W + "p"
+                elif slides:
+                    tag = "{http://schemas.openxmlformats.org/drawingml/2006/main}p"
+                else:
+                    tag = "{*}si" if path.endswith("sharedStrings.xml") else "{*}is"
+                for p in tree.iter(tag):
                     nodes = list(p.iter(documents.W + "t" if word else "{*}t"))
-                    text = "".join(t.text or "" for t in nodes)
-                    if text.strip():
-                        edit(nodes, text)
+                    if rich and word:
+                        nodes = list(p.iter(documents.W+"t", documents.W+"delText"))
+                    if rich and (word or slides):
+                        for node in nodes:
+                            if (node.text or "").strip():
+                                edit([node], node.text)
+                    else:
+                        text = "".join(t.text or "" for t in nodes)
+                        if text.strip():
+                            edit(nodes, text)
+                if rich and word:
+                    for table in tree.iter(documents.W+"tbl"):
+                        props = table.find(documents.W+"tblPr")
+                        if props is not None:
+                            layout = props.find(documents.W+"tblLayout")
+                            if layout is None:
+                                layout = etree.SubElement(props, documents.W+"tblLayout")
+                            layout.set(documents.W+"type", "autofit")
                 raw = etree.tostring(tree, encoding="utf-8", xml_declaration=True)
             result.writestr(path, raw)
     return out.getvalue()
@@ -170,7 +241,7 @@ def pdf(data, translate):
     return out.getvalue()
 
 
-def layout(suffix, data, translations=None, *, bilingual=False):
+def layout(suffix, data, translations=None, *, bilingual=False, rich=True):
     """Read or replay identical units. Fail closed on missing, reordered or incomplete translations."""
     blocks = []
     pending = iter(translations or ())
@@ -185,16 +256,22 @@ def layout(suffix, data, translations=None, *, bilingual=False):
         original, translated = next(pending)
         if source != original or not translated:
             raise ValueError()
-        if suffix == ".srt":
+        if suffix in (".srt", ".docx", ".pptx"):
             return text[:len(text) - len(text.lstrip())] + translated.strip() + text[len(text.rstrip()):]
         return translated
 
     if suffix == ".srt":
         lines = []
         for n, (a, b, extra, text) in enumerate(cues(documents._plain(data)), 1):
+            previous = len(blocks)
             # Keep markup, cue positions and line breaks out of the model's output.
             body = "".join(
                 p if not p.strip() or p.startswith("<") else unit(p) for p in re.split(r"(<[^>]*>|\n)", text))
+            if translations is None:
+                seconds = (millis(b)-millis(a))/1000
+                total = sum(len(part["source"]) for part in blocks[previous:])
+                for part in blocks[previous:]:
+                    part["box"].update(cue=n, budget=max(1, round(17*seconds*len(part["source"])/total)))
             if bilingual:
                 body = text + "\n" + body
             lines.append(f"{n}\n{a} --> {b}{extra}\n{body}\n")
@@ -209,12 +286,19 @@ def layout(suffix, data, translations=None, *, bilingual=False):
                 result = done.value
                 break
             value = unit(line)
-    elif suffix in {".docx", ".xlsx"}:
+    elif suffix in {".docx", ".xlsx", ".xlsm", ".pptx"}:
         def edit(nodes, text):
             value = unit(text)
             if translations is not None:
                 replace(nodes, 0, len(text), value)
-        result = office(data, suffix, edit)
+        try:
+            result = office(data, suffix, edit, rich=rich)
+            if translations is not None and next(pending, None) is not None:
+                raise ValueError()
+        except (ValueError, StopIteration):
+            if rich and translations is not None and suffix == ".docx":
+                return layout(suffix, data, translations, rich=False)
+            raise
     else:
         raise ValueError()
     if translations is None:

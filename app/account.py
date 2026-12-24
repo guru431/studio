@@ -109,6 +109,7 @@ async def delete_user_data(uid: int, *, allow_disabled: bool = False) -> int:
         if not await images.settle_user(uid):
             log.warning("пользователь %d: задания картинок не кончились — карту освободит срок аренды", uid)
         pending = media.pending(uid)
+        state.DB.execute("DELETE FROM settings WHERE key=?", (f"youtube_cookies:{uid}",))
         db.retire_user_id(state.DB, uid)
         state.DB.execute("DELETE FROM users WHERE id = ?", (uid,))
     return pending

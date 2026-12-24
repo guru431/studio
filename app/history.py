@@ -22,6 +22,8 @@ async def stop_user(user_id: int) -> None:
 
 
 async def _stop_user(user_id: int) -> None:
+    import chat_project_files
+    chat_project_files.stop_uploads(user_id)
     await lifecycle.run(lifecycle.STOP_USER, user_id)
 
 

@@ -767,7 +767,17 @@ async def add_document(owner: "int | None", kb_id: str, request: Request) -> dic
     _base(owner, kb_id)
     name, data = await _upload_body(request)
     try:
-        text = await asyncio.to_thread(documents.extract, name, data)
+        if name.lower().endswith(".pdf"):
+            import document_worker
+            if document_worker.enabled():
+                pages = await asyncio.to_thread(document_worker.run, "kb_pdf", [(name, data)])
+            else:
+                pages = await asyncio.to_thread(documents.pdf_page_texts, data)
+            text = "\n\n".join(f"[стр. {n}]\n{page}" for n, page in enumerate(pages, 1) if page)
+            if not text:
+                raise documents.DocumentError(documents.SCAN)
+        else:
+            text = await asyncio.to_thread(documents.extract, name, data)
     except documents.DocumentError as e:
         raise HTTPException(e.status, {"code": "document", "message": str(e)}) from None
     if not text.strip():

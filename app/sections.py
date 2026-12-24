@@ -471,6 +471,9 @@ def _link_out(user_id: int | None, section: str, link: Link, passport: bool) -> 
         result["strength_models"] = [m for m in link.models if conn.kind == "srvllm"
                                      and "strength" in options.get(m, {}).get("capabilities", ())]
         result["mask_models"] = [m for m in link.models if permits(m, "mask")]
+        sizes = {m: options[m]["image_sizes"] for m in link.models if options.get(m, {}).get("image_sizes")}
+        if sizes:
+            result["image_sizes"] = sizes
         result["seed_models"] = [m for m in link.models if permits(m, "seed")]
         descriptions = [option for option in options.values() if option.get("format") == "description"]
         result["operations"] = [

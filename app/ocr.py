@@ -1188,16 +1188,55 @@ class _Range(ocr_render.ScanError):
 
 
 def _inspect(files: list[tuple[str, bytes]], first: "int | None" = None,
-             last: "int | None" = None) -> tuple[range, list[str]]:
+             last: "int | None" = None, selected="") -> tuple[range | list[int], list[str]]:
     """Состав загрузки (в потоке): один PDF — (номера его страниц, []), только фото — (номера фото, их форматы
     Pillow). PDF — все страницы или диапазон `first`…`last` (номера исходника с 1, не больше PAGES_MAX страниц;
     одна граница — другая по краю документа); у фото диапазон не действует. Иначе — ScanError словами."""
+    def selection(count):
+        import pdf_tools
+        try:
+            if len(selected) > 400 or first is not None or last is not None:
+                raise ValueError()
+            pages = sorted(i+1 for i in pdf_tools._page_indices(selected, count))
+            if len(pages) > ocr_render.PAGES_MAX:
+                raise ValueError()
+            return pages
+        except ValueError:
+            raise _Range(BAD_RANGE.format(count), count) from None
+
+    if len(files) == 1 and files[0][1].startswith((b"II*\x00", b"MM\x00*")):
+        import io
+        from PIL import Image, ImageOps
+        try:
+            with Image.open(io.BytesIO(files[0][1]), formats=("TIFF",)) as image:
+                pages = selection(image.n_frames) if selected else list(range(1, image.n_frames+1))
+                if len(pages) > ocr_render.PAGES_MAX:
+                    raise _Range(TOO_MANY_PAGES, image.n_frames)
+                converted = []
+                size = 0
+                for n in pages:
+                    image.seek(n-1)
+                    if image.width * image.height > ocr_render.image_upload.VIDEO_PIXELS:
+                        raise ocr_render.ScanError(ocr_render.PHOTO_TOO_BIG, 413)
+                    frame = ImageOps.exif_transpose(image).convert("RGB")
+                    frame.thumbnail((ocr_render.MAX_SIDE, ocr_render.MAX_SIDE))
+                    raw = ocr_render._png(frame)
+                    size += len(raw)
+                    if size > documents.DOC_MAX:
+                        raise ocr_render.ScanError(TOO_MANY_PAGES, 413)
+                    converted.append((f"{files[0][0]}.{n}.png", raw))
+                files[:] = converted
+                return pages, ["PNG"] * len(pages)
+        except (OSError, EOFError, Image.DecompressionBombError):
+            raise ocr_render.ScanError(ocr_render.BROKEN) from None
     if any(data[:5] == b"%PDF-" or name.lower().endswith(".pdf") for name, data in files):
         if len(files) != 1:
             raise ocr_render.ScanError(FORMAT, 415)
         total = ocr_render.pdf_page_count(files[0][1])
         if total == 0:
             raise ocr_render.ScanError(ocr_render.BROKEN)
+        if selected:
+            return selection(total), []
         if first is None and last is None:
             if total > ocr_render.PAGES_MAX:
                 raise _Range(TOO_MANY_PAGES, total)
@@ -1249,7 +1288,8 @@ async def upload(request: Request):
     try:
         files = await documents.read_uploads(request, ocr_render.PAGES_MAX)
         numbers, formats = await asyncio.to_thread(_inspect, files, _int_header(request, "x-studio-first-page"),
-                                                   _int_header(request, "x-studio-last-page"))
+                                                   _int_header(request, "x-studio-last-page"),
+                                                   request.headers.get("x-studio-pages", ""))
     except documents.DocumentError as e:
         raise HTTPException(e.status, {"code": "upload", "message": str(e)}) from None
     except _Range as e:

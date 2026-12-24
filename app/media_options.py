@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 Clock = Annotated[str, Field(pattern=r"^\d{2,3}-[0-5]\d-[0-5]\d$")]
+DownloadClock = Annotated[str, Field(pattern=r"^[0-9]{2,3}-[0-5][0-9]-[0-5][0-9](\.[0-9]{1,3})?$")]
 Resolution = Annotated[str, Field(pattern=r"^[1-9]\d{1,3}x[1-9]\d{1,3}$")]
 Extensions = Annotated[str, Field(pattern=r"^[a-zA-Z0-9]{1,10}(,[a-zA-Z0-9]{1,10})*$", max_length=350)]
 Destination = Annotated[str, Field(max_length=480, pattern=r'^[^\x00-\x1f\x7f\\:*?"<>|]*$')]
@@ -54,15 +55,22 @@ class Download(Options):
     quality: Literal["audio", "360", "480", "720", "1080", "1440", "2160", "subs_ru", "subs_en"] = "1080"
     format_preset: Literal["auto", "avc1_best", "avc1_https", "avc1_m3u8", "avc1_https_60fps",
                            "avc1_m3u8_60fps", "avc1_https_60fps_hdr", "old_combo"] = "auto"
-    audio_format: Literal["best", "mp3", "m4a", "opus"] = "best"
+    audio_format: Literal["best", "mp3", "m4a", "opus", "wav"] = "best"
     sponsorblock: Literal["off", "mark", "remove"] = "off"
     subtitles: Literal["off", "sidecar", "embed"] = "off"
+    playlist_items: str = Field("", max_length=500)
+    full_playlist: bool = False
+    max_height: int | None = Field(None, ge=64, le=8192)
     playlist_start: int | None = Field(None, ge=1, le=100000)
     playlist_end: int | None = Field(None, ge=1, le=100000)
-    trim_start: Clock | None = None
-    trim_end: Clock | None = None
+    trim_start: DownloadClock | None = None
+    trim_end: DownloadClock | None = None
     exact: bool = False
     cookies: bool = False
+    saved_cookies: bool = False
+    reuse: bool = False
+    fallback_routes: bool = False
+    metadata_only: bool = False
     translate: bool = False
     target_lang: Literal["ru", "en", "kk"] = "ru"
     voice: Literal["live", "tts"] = "live"
@@ -79,6 +87,20 @@ class Download(Options):
 
     @model_validator(mode="after")
     def check_ranges(self):
+        if self.metadata_only and (len(self.urls) != 1 or self.cookies or self.saved_cookies or self.translate):
+            raise ValueError("metadata")
+        if self.saved_cookies and (self.cookies or any(http_url(url).hostname not in {
+                "youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "music.youtube.com"} for url in self.urls)):
+            raise ValueError("saved cookies")
+        if self.playlist_items:
+            if self.playlist_start or self.playlist_end:
+                raise ValueError("playlist")
+            for part in self.playlist_items.split(","):
+                if not re.fullmatch(r"[1-9][0-9]{0,5}(?:-[1-9][0-9]{0,5})?", part):
+                    raise ValueError("playlist")
+                bounds = list(map(int, part.split("-")))
+                if not bounds[0] <= bounds[-1] <= 100000:
+                    raise ValueError("playlist")
         if self.playlist_end is not None and self.playlist_end < (self.playlist_start or 1):
             raise ValueError("playlist")
         if self.trim_end and _seconds(self.trim_end) <= _seconds(self.trim_start or "00-00-00"):
@@ -91,7 +113,7 @@ class Download(Options):
 
 
 def _seconds(value):
-    hours, minutes, seconds = map(int, value.split("-"))
+    hours, minutes, seconds = map(float, value.split("-"))
     return hours * 3600 + minutes * 60 + seconds
 
 
@@ -118,7 +140,10 @@ def cut_ranges(spec):
 
 
 class Edit(Options):
-    operation: Literal["probe", "clip", "cut", "mix", "replace", "add"] | None = None
+    operation: Literal["probe", "clip", "cut", "mix", "replace", "add", "frame_png", "gif", "webm",
+                       "wav_16k_mono", "join", "mux_subs", "burn_subs", "unpack"] | None = None
+    frame_time: float = Field(0, ge=0, le=360000, allow_inf_nan=False)
+    library_positions: list[int] = Field(default_factory=list, max_length=50)
     ranges: str = Field("", max_length=2000)
     accurate: bool = True
     track_speed: float = Field(1, ge=0.5, le=10, allow_inf_nan=False)
@@ -179,6 +204,9 @@ class Edit(Options):
 
     @model_validator(mode="after")
     def check_modes(self):
+        if self.library_positions and (self.operation != "join" or len(set(self.library_positions)) != len(self.library_positions)
+                                       or any(not 0 <= i < 50 for i in self.library_positions)):
+            raise ValueError("library order")
         if self.operation == "cut":
             cut_ranges(self.ranges)
         if sum((self.audio_only, self.create_frame, self.extract_audio_copy, self.copy_codecs)) > 1:
@@ -208,8 +236,10 @@ class NewJob(Options):
     @model_validator(mode="after")
     def check_kind(self):
         if self.library_audio and (len(self.sources) != 1 or not self.edit
-                                   or self.edit.operation not in {"mix", "add", "replace"}):
+                                   or self.edit.operation not in {"mix", "add", "replace", "mux_subs", "burn_subs"}):
             raise ValueError("library audio requires a local video")
+        if self.edit and self.edit.library_positions and len(self.sources) != len(self.edit.library_positions):
+            raise ValueError("library order")
         if self.sources and self.kind != "edit":
             raise ValueError("sources")
         if (self.kind == "download") != (self.download is not None) or (self.kind == "edit") != (self.edit is not None):

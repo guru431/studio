@@ -1868,6 +1868,7 @@ label.chip { cursor: pointer; }
 .series-panel { display: flex; flex-direction: column; gap: var(--space-4); min-width: 230px; }
 .series-menu { padding: var(--space-4); }
 .series-counts, .series-vary { display: flex; align-items: center; gap: var(--space-2); }
+.series-counts { flex-wrap: wrap; }
 .series-counts .chip-option, .series-vary .chip-option { width: auto; flex: 1; text-align: center; }
 .series-values { margin: 0; font-variant-numeric: tabular-nums; }
 #edit-series .series-panel { min-width: 0; max-width: 320px; }

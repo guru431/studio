@@ -22,6 +22,7 @@ import cleaner_client
 import cleaner_route
 import db
 import history
+import images
 import media_workbench
 import lock_policy
 import media
@@ -138,6 +139,7 @@ def _me(request: Request) -> dict:
             "model_source_order": model_source_order,
             "default_connection_id": chat[0].id if chat else None,
             "default_model": chat[1] if chat else None, "csrf": request.state.csrf,
+            "photo_series_max": images.series_limit(),
             "capabilities": sections.capabilities(uid), "screen_lock": bool(row["screen_lock"]),
             "exa_key": bool(row["exa_key"]), "pin": bool(row["pin"]), "code_defaults": json.loads(row["code_defaults"]),
             "screen_lock_sections": json.loads(row["screen_lock_sections"]),

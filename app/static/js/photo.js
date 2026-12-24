@@ -72,7 +72,7 @@ const EXTRA_MAX = 8000;
 const PHOTO_MAX = 20 * 1024 * 1024;  // фото с устройства — как у ролика (image_upload.VIDEO_UPLOAD)
 const PHOTO_SIDE = 2048;
 const UPSCALERS = new Set(['seedvr2-3b-int8', 'realesrgan-x4plus']);
-const ACCEPT = 'image/png,image/jpeg,image/webp';
+const ACCEPT = 'image/png,image/jpeg,image/webp,image/bmp';
 const SIZES = [['portrait', tr("Портрет 832×1216"), '832x1216'], ['square', tr("Квадрат 1024×1024"), '1024x1024'],
   ['landscape', tr("Альбом 1216×832"), '1216x832']];
 const RUNNING = new Set(['working', 'cancelling', 'queued']);
@@ -126,7 +126,32 @@ function build(view, ctx) {
   const describePick = menuItem(tr("Описать фото с устройства…"), { attrs: { id: 'photo-describe-pick', hidden: true },
     onSelect: () => { menuPopup.close(true); describeFile.click(); } });
   // выбор файла — кнопкой меню: поле файла вне меню, закрытое меню его не прячет
-  const menuItems = [describePick, upscalePick,
+  const refine = menuItem(tr("Дополнить промпт для модели"), { onSelect: () => {
+    menuPopup.close(true);
+    const option = el('select', { class: 'input' },
+      ...[['auto', tr("Авто")], ['z', 'Z-Image Turbo'], ['snofs', 'Krea 2 · SNOFS'],
+        ['flux', 'FLUX Chroma'], ['fineview', 'FineView Qwen']].map(([value, label]) => el('option', { value }, label)));
+    const preview = el('p', { class: 'small' });
+    const apply = button(tr("Дополнить"), { class: 'btn btn-accent' }, () => {
+      prompt.value = [prompt.value.trim(), preview.textContent].join(' ');
+      prompt.dispatchEvent(new Event('input', { bubbles: true }));
+      dialog.close();
+    });
+    option.onchange = () => {
+      const model = option.value === 'auto' ? choice?.model?.toLowerCase() || '' : option.value;
+      const suffix = /snofs|krea/.test(model) ? (option.value === 'auto' ? '' : 'Natural color separation and subtle material textures.')
+        : /fineview|qwen/.test(model) ? 'Preserve spatial relationships, precise edges and all quoted lettering.'
+          : /flux|chroma/.test(model) ? 'Consistent perspective, coherent color palette and directional light.'
+            : 'Clear focal subject, balanced negative space and fine surface detail.';
+      preview.textContent = suffix;
+      apply.disabled = !suffix || !prompt.value.trim() || prompt.value.length + suffix.length + 1 > 24000 || prompt.value.endsWith(suffix);
+    };
+    option.onchange();
+    const dialog = openDialog(root, { id: 'photo-refine', title: tr("Дополнить промпт для модели"), actions: [apply],
+      body: [option, preview, el('p', { class: 'muted small' }, tr("В режиме «Авто» Krea сохраняет исходный текст. Проверьте дополнение перед отправкой."))],
+      cancelText: tr("Закрыть") });
+  } });
+  const menuItems = [describePick, upscalePick, refine,
     menuItem(tr("Заменить лицо"), { attrs: { id: 'photo-face' },
       onSelect: () => { menuPopup.close(true); studioTools(root, { start: 'face' }); } }),
     menuItem(tr("Фильтр по модели"), { attrs: { id: 'photo-filter-model' },
@@ -318,9 +343,9 @@ function build(view, ctx) {
       if (operations.has('upscale_' + mode)) upscaleModes.add(mode);
     }
     choices = section.links.flatMap(({ connection: c, models, model_labels: labels, strength_models: force,
-      mask_models: mask, seed_models: seed }) => models.map((m) => {
+      mask_models: mask, seed_models: seed, image_sizes: dimensions }) => models.map((m) => {
       const label = labels && Object.hasOwn(labels, m) ? labels[m] : modelLabel(m);
-      const pick = { connection_id: c.id, model: m, kind: c.kind, label,
+      const pick = { connection_id: c.id, model: m, kind: c.kind, label, dimensions: dimensions?.[m],
         strength: !!force?.includes(m), mask: !!mask?.includes(m), seed: !!seed?.includes(m) };
       return [choiceKey(pick), label, pick];
     }));
@@ -393,6 +418,7 @@ function build(view, ctx) {
       if (upscale) upscaleAttach.append(chipPhoto);
       else promptTools.insertBefore(chipPhoto, promptTail);
     }
+    refine.hidden = active || !prompt.value.trim();
     presets.wrap.hidden = upscale;
     chipTranslate.hidden = !translating && (!canTranslate || !prompt.value);
     chipUndo.hidden = upscale || !undo;
@@ -405,9 +431,13 @@ function build(view, ctx) {
   /** Размеры: у инструмента MCP со списком `size` — его значения (знакомые — своими подписями, прочие — как есть). */
   function paintSizes() {
     const limits = mcp.tool && mcp.has('size') ? mcp.limits('size') : null;
+    const nativeSizes = choice?.dimensions && !mcp.tool ? SIZES.map(([key, label, size]) => {
+      const shown = choice.dimensions[size];
+      return [key, shown ? label.replace(/\d+×\d+/, shown.replace('x', '×')) : label, size];
+    }) : SIZES;
     const list = Array.isArray(limits?.enum) && limits.enum.length && limits.enum.every(value => typeof value === 'string')
-      ? limits.enum.map((value) => SIZES.find((s) => s[2] === value) || [value, value, value]) : SIZES;
-    if (list.map((s) => s[0]).join('\n') === sizes.map((s) => s[0]).join('\n')) return;
+      ? limits.enum.map((value) => SIZES.find((s) => s[2] === value) || [value, value, value]) : nativeSizes;
+    if (JSON.stringify(list) === JSON.stringify(sizes)) return;
     sizes = list;
     if (!sizes.some((s) => s[0] === size)) size = (sizes.find((s) => s[2] === limits?.default) || sizes[0])[0];
     chipSize.fill(sizes.map(([value, label]) => [value, label]));
@@ -415,6 +445,7 @@ function build(view, ctx) {
 
   /** Серия у инструмента MCP — не больше `n.maximum` его схемы (и не больше своей SERIES_MAX). */
   function seriesMax() {
+    if (!mcp?.tool) return ctx.me.photo_series_max || SERIES_MAX;
     const top = mcp?.tool && mcp.has('n') ? mcp.limits('n')?.max : null;
     return Number.isFinite(top) ? Math.max(1, Math.min(SERIES_MAX, Math.floor(top))) : SERIES_MAX;
   }
@@ -904,8 +935,8 @@ function build(view, ctx) {
    * варианту (серии с маской сервер не принимает). Новые записи — в начало ленты (adopt). */
   function chooseVariants(item, after = () => {}) {
     const key = mcpSource(item);
-    const limit = key ? mcp.option(key)?.schema.properties?.n?.maximum : SERIES_MAX;
-    const top = item.mask_media_id || !Number.isFinite(limit) ? 1 : Math.max(1, Math.min(SERIES_MAX, Math.floor(limit)));
+    const limit = key ? mcp.option(key)?.schema.properties?.n?.maximum : seriesMax();
+    const top = item.mask_media_id || !Number.isFinite(limit) ? 1 : Math.max(1, Math.min(key ? SERIES_MAX : seriesMax(), Math.floor(limit)));
     const count = el('select', { id: 'photo-variants-count', 'aria-label': tr("Сколько вариантов") },
       ...Array.from({ length: top }, (_, i) => el('option', { value: String(i + 1) }, String(i + 1))));
     const fail = el('p', { class: 'error', 'aria-live': 'polite' });
@@ -1445,6 +1476,7 @@ function build(view, ctx) {
 
   /* после любой записи поля (ввод, пресет, описание — все зовут autosize): поле изменилось — «Вернуть оригинал» нет */
   function autosize() {
+    refine.hidden = !!mcp.tool || !prompt.value.trim();
     if (undo && prompt.value !== undo.translated) undo = null;
     chipUndo.hidden = mcp.tool === 'upscale_image' || !undo;
     chipTranslate.hidden = !translating && (!canTranslate || !prompt.value);

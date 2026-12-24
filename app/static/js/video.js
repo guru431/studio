@@ -45,7 +45,7 @@ const PROMPT_MAX = 4000;
 const NATIVE_SECONDS = [1, 30];
 const DEFAULT_SECONDS = 5;
 const PHOTO_MAX = 20 * 1024 * 1024;
-const ACCEPT = 'image/png,image/jpeg,image/webp';
+const ACCEPT = 'image/png,image/jpeg,image/webp,image/bmp';
 const QUALITIES = [['fast', tr("Быстро 480p")], ['standard', tr("Обычно 576p")], ['high', tr("Высоко 720p")]];
 // Old records retain their actual legacy profile; new H3 jobs use native only.
 const RESOLUTION = { fast: '480p', standard: '576p', high: '720p' };
@@ -97,8 +97,19 @@ function build(view, ctx) {
   const feedModel = modelFilter('video', modelLabel, () => feed.reload());
   const toggle = el('button', { type: 'button', class: 'icon-btn', id: 'video-menu-toggle',
     'aria-label': tr("Ещё"), title: tr("Ещё") }, icon('more'));
+  const orientation = el('select', { class: 'input' },
+    ...[['source', tr("Как у исходника")], ['portrait', tr("Портрет")], ['landscape', tr("Альбом")], ['square', tr("Квадрат")]]
+      .map(([value, name]) => el('option', { value }, name)));
+  const refineMotion = el('input', { type: 'checkbox' });
+  const sceneOptions = menuItem(tr("Ориентация и движение"), { onSelect: () => {
+    menuPopup.close(true);
+    openDialog(root, { id: 'video-scene', title: tr("Ориентация и движение"), cancelText: tr("Закрыть"),
+      body: [el('label', {}, tr("Ориентация кадра"), orientation),
+        el('p', { class: 'small muted' }, tr("Свободное место заполняется размытым фоном.")),
+        el('label', { class: 'check' }, refineMotion, tr("Дополнить движение с учётом кадра, света и длительности"))] });
+  } });
   const menu = el('div', { id: 'video-menu', role: 'menu', 'aria-label': tr("Ещё") },
-    menuItem(tr("Фильтр по модели"), { attrs: { id: 'video-filter-model' },
+    sceneOptions, menuItem(tr("Фильтр по модели"), { attrs: { id: 'video-filter-model' },
       onSelect: () => { menuPopup.close(true); feedModel.open(root); } }));
   const menuPopup = popupMenu(toggle, menu, { align: 'end' });
   const head = groupHeader(tr("Видео"), 'media-head', selection.tools,
@@ -155,6 +166,7 @@ function build(view, ctx) {
       if (active && !form.parentNode) nativeHint.after(form);
     }
     mcp.syncModels();
+    sceneOptions.hidden = active;
     chipSeconds.hidden = active && !mcp.has('seconds');
     qualityWrap.hidden = active && !mcp.has('quality');
     pick.hidden = active && !mcp.hasFile('artifact_id');
@@ -888,6 +900,8 @@ function build(view, ctx) {
       const body = new FormData();
       if (source.file) body.append('image', source.file, source.file.name);
       else body.append('source_media_id', source.mediaId);
+      if (orientation.value !== 'source') body.append('orientation', orientation.value);
+      if (refineMotion.checked) body.append('refine_motion', 'true');
       for (const [key, value] of Object.entries(values)) body.append(key, String(value));
       const out = await api('POST', '/api/videos', body);
       draft.sent(value);                            // отправленный промпт черновиком не возвращается

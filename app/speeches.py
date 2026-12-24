@@ -983,6 +983,41 @@ async def get_speech(sid: str, request: Request):
     return _out(_row(request.state.user.id, sid))
 
 
+class AudioExport(BaseModel):
+    speed: float = Field(1, ge=0.5, le=2, allow_inf_nan=False)
+    format: Literal["mp3", "wav", "opus", "flac", "aac", "pcm"]
+    filename: str = Field("", max_length=120)
+
+
+@router.post("/{sid}/export")
+async def export_speech(sid: str, body: AudioExport, request: Request):
+    uid = request.state.user.id
+    row = _row(uid, sid)
+    mid = row["media_id"]
+    if not mid or protected_policy.media_is_protected(uid, mid):
+        raise HTTPException(409, {"code": "not_ready", "message": "выгрузка озвучки недоступна"})
+    if uid in GLUING:
+        raise HTTPException(429, {"code": "busy", "message": "предыдущий mp3 чата ещё собирается"})
+    source = media.path(uid, mid)
+    dest = audio.temp("." + body.format)
+    GLUING.add(uid)
+    try:
+        await audio._operate("speech-" + body.format, [source], dest, speed=body.speed)
+        auth.recheck(request)
+        if _row(uid, sid)["media_id"] != mid or protected_policy.media_is_protected(uid, mid):
+            raise HTTPException(409, {"code": "changed", "message": "выгрузка озвучки недоступна"})
+        name = _file_name(body.filename).removesuffix(".mp3") + "." + body.format
+        return TempFileResponse(dest, media_type=audio.EXPORTS[body.format][1],
+                                headers={"Content-Disposition": media.disposition(name), "Cache-Control": "no-store"})
+    except BaseException as e:
+        await audio.remove_temp(dest)
+        if isinstance(e, audio.AudioError):
+            raise HTTPException(502, {"code": "audio", "message": str(e)}) from None
+        raise
+    finally:
+        GLUING.discard(uid)
+
+
 @router.get("/{sid}/parts/{n}")
 async def get_part(sid: str, n: int, request: Request):
     """Готовая часть идущей озвучки (n с 0) — слушать до склейки; итоговый mp3 от этого не меняется. Части

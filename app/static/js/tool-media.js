@@ -39,7 +39,10 @@ export async function mediaTask(action, files, opts, signal, status) {
   };
   async function job(body, inputs, label) {
     status(label);
-    const task = await request('POST', jobs, body);
+    const task = await request('POST', jobs, body).catch(error => {
+      if (error.code !== 'media_confirm' || !window.confirm(words(error))) throw error;
+      return request('POST', jobs, body, { 'x-studio-confirmed': '1' });
+    });
     const path = jobs + '/' + task.id;
     try {
       for (const [i, file] of inputs.entries()) {
@@ -60,6 +63,22 @@ export async function mediaTask(action, files, opts, signal, status) {
   }
   const get = path => request('GET', path + '/result?file=0');
   if (action === 'probe') return get(await job({ kind: 'edit', edit: { operation: 'probe' } }, files, 'FFprobe'));
+  if (action === 'site-info') {
+    const probe = await job({ kind: 'download', download: { urls: [opts.query], metadata_only: true } }, [], 'yt-dlp');
+    return (await get(probe)).json();
+  }
+  if (action === 'captions' || action === 'with-video') {
+    const download = { urls: [opts.query], playlist_end: 1 };
+    if (!opts.include_video) Object.assign(download, { quality: 'audio', audio_format: 'wav' });
+    const clip = await job({ kind: 'download', download }, [], tr("Подготовка видео"));
+    const video = opts.include_video ? clip + '/result?file=0' : null;
+    if (action === 'with-video') return video;
+    const transcript = await request('POST', clip + '/result/0/transcribe');
+    const base = '/api/transcripts/' + transcript.id;
+    await wait(base, tr("Расшифровка"));
+    const format = async type => (await request('GET', base + '/export?format=' + type)).text();
+    return { video, text: await format('txt'), srt: await format('srt'), language: tr("Расшифровка"), automatic: true };
+  }
   let speed = 1;
   if (action === 'dub') {
     if (!!files.length === !!opts.query) throw new Error(tr("Выберите один источник видео"));
@@ -99,7 +118,7 @@ export async function faceEditor(host, files, offer) {
   const names = [tr("левый глаз на экране"), tr("правый глаз"), tr("центр рта")];
   const save = button(tr("Сохранить PNG"), { class: 'btn', hidden: true },
     () => preview.toBlob(blob => { if (blob) offer(blob, 'portrait.png'); }));
-  function render() {
+  function render(fromPoints = points[0], targets = [points[1]]) {
     const [src, dst] = sources;
     preview.width = dst.width;
     preview.height = dst.height;
@@ -111,22 +130,27 @@ export async function faceEditor(host, files, offer) {
       if (Math.abs(dx * (mouth.y-y) - dy * (mouth.x-x)) < 10) throw new Error(tr("Отметьте три разные точки"));
       return new DOMMatrix([dx, dy, mouth.x - x, mouth.y - y, x, y]);
     };
-    const from = frame(points[0]);
-    const to = frame(points[1]);
+    const from = frame(fromPoints).inverse();
     const layer = el('canvas', { width: dst.width, height: dst.height });
     const paint = layer.getContext('2d');
-    paint.setTransform(to.multiply(from.inverse()));
-    paint.drawImage(src, 0, 0);
-    paint.setTransform(to);
-    paint.translate(0, .35);
-    paint.scale(1.02, 1.28);
-    paint.globalCompositeOperation = 'destination-in';
-    const fade = paint.createRadialGradient(0, 0, .6, 0, 0, 1);
-    fade.addColorStop(0, 'black');
-    fade.addColorStop(1, 'transparent');
-    paint.fillStyle = fade;
-    paint.fillRect(-2, -2, 4, 4);
-    ctx.drawImage(layer, 0, 0);
+    for (const target of targets) {
+      const to = frame(target);
+      paint.resetTransform();
+      paint.clearRect(0, 0, layer.width, layer.height);
+      paint.globalCompositeOperation = 'source-over';
+      paint.setTransform(to.multiply(from));
+      paint.drawImage(src, 0, 0);
+      paint.setTransform(to);
+      paint.translate(0, .35);
+      paint.scale(1.02, 1.28);
+      paint.globalCompositeOperation = 'destination-in';
+      const fade = paint.createRadialGradient(0, 0, .6, 0, 0, 1);
+      fade.addColorStop(0, 'black');
+      fade.addColorStop(1, 'transparent');
+      paint.fillStyle = fade;
+      paint.fillRect(-2, -2, 4, 4);
+      ctx.drawImage(layer, 0, 0);
+    }
     save.hidden = preview.hidden = false;
   }
   const update = () => {
@@ -141,7 +165,7 @@ export async function faceEditor(host, files, offer) {
     const ctx = canvas.getContext('2d');
     ctx.drawImage(image, 0, 0);
     canvas.onclick = e => {
-      if (points[i].length === 3 || (i && points[0].length !== 3)) return;
+      if (selection.childElementCount || points[i].length === 3 || (i && points[0].length !== 3)) return;
       const box = canvas.getBoundingClientRect();
       const p = { x: (e.clientX - box.left) * image.width/box.width, y: (e.clientY-box.top) * image.height/box.height };
       points[i].push(p);
@@ -153,12 +177,65 @@ export async function faceEditor(host, files, offer) {
     };
     return canvas;
   });
+  const selection = el('div');
+  const detect = button(tr("Найти лица на устройстве"), { class: 'btn btn-sm', hidden: !globalThis.FaceDetector }, async () => {
+    detect.disabled = true;
+    try {
+      const detector = new globalThis.FaceDetector({ maxDetectedFaces: 20 });
+      const found = [];
+      for (const source of sources) {
+        const faces = await detector.detect(source);
+        const area = ({ boundingBox: b }) => b.width * b.height;
+        if (!faces.length) throw new Error();
+        found.push(faces.sort((a, b) => area(b) - area(a)));
+      }
+      if (!host.isConnected || !detect.isConnected) return;
+      reset.click();
+      function landmarks({ boundingBox: b, landmarks: marks = [] }) {
+        const centers = type => marks.filter(m => m.type === type && m.locations.length).map(m => {
+          const mean = key => m.locations.reduce((s, p) => s + p[key], 0) / m.locations.length;
+          return { x: mean('x'), y: mean('y') };
+        });
+        const at = (x, y) => ({ x: b.x + x*b.width, y: b.y + y*b.height });
+        const eyes = centers('eye').sort((a, b) => a.x-b.x);
+        return [...(eyes.length === 2 ? eyes : [at(.32, .39), at(.68, .39)]), centers('mouth')[0] || at(.5, .74)];
+      }
+      const picks = [];
+      found.forEach((faces, n) => {
+        const ctx = views[n].getContext('2d');
+        const size = Math.max(12, Math.round(views[n].width/22));
+        ctx.font = 'bold ' + size + 'px sans-serif';
+        ctx.lineWidth = Math.max(1, size/10);
+        ctx.strokeStyle = ctx.fillStyle = 'orange';
+        const pick = el('select', { class: 'input', multiple: n === 1,
+          'aria-label': n ? tr("Лица назначения") : tr("Исходное лицо") });
+        faces.forEach(({ boundingBox: b }, i) => {
+          ctx.strokeRect(b.x, b.y, b.width, b.height);
+          ctx.fillText(String(i+1), b.x, b.y + size);
+          pick.append(el('option', { value: String(i), selected: i === 0 }, tr("Фото {0} · лицо {1}", n+1, i+1)));
+        });
+        picks.push(pick);
+      });
+      const apply = () => {
+        const targets = Array.from(picks[1].selectedOptions, o => landmarks(found[1][Number(o.value)]));
+        save.hidden = preview.hidden = true;
+        if (targets.length) render(landmarks(found[0][picks[0].selectedIndex]), targets);
+      };
+      for (const pick of picks) pick.onchange = apply;
+      selection.replaceChildren(...picks);
+      note.textContent = '';
+      apply();
+    } catch {
+      note.textContent = tr("Не удалось определить лица. Отметьте глаза и рот вручную.");
+    } finally { detect.disabled = false; }
+  });
   const reset = button(tr("Начать заново"), { class: 'btn btn-sm' }, () => {
+    selection.replaceChildren();
     points.forEach((p, i) => { p.length = 0; views[i].getContext('2d').drawImage(sources[i], 0, 0); });
     save.hidden = preview.hidden = true;
     update();
   });
   preview.hidden = true;
-  host.append(reset, note, ...views, preview, save);
+  host.append(detect, reset, note, ...views, selection, preview, save);
   update();
 }

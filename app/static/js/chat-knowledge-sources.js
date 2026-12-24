@@ -17,7 +17,7 @@ export function knowledgeStep(li, s, { buttons = false } = {}) {
     const open = el('button', { type: 'button', class: 'btn-link kb-source', 'data-k': String(k) },
       tr("{0} · кусок {1}", h.doc, h.n));
     stepOf.set(open, s);
-    return [el('li', {}, open)];
+    return [el('li', {}, open, h.date ? ' · ' + h.date : '', h.page ? ' · ' + tr("Страница") + ' ' + h.page : '')];
   }) : [];
   if (hits.length) {
     li.append(el('ul', { class: 'kb-sources' }, ...hits));

@@ -83,7 +83,8 @@ def _job_metadata(path, job=None):
         return {}
     metadata = {k: job[k] for k in ("owner", "kind", "proxy_sealed") if k in job}
     metadata["edit"] = {k: bool((job.get("edit") or {}).get(k)) for k in ("asr", "remote")}
-    metadata["download"] = {"proxy": (job.get("download") or {}).get("proxy")}
+    download = job.get("download") or {}
+    metadata["download"] = {"proxy": download.get("proxy"), "fallback_routes": bool(download.get("fallback_routes"))}
     if len(JOB_POLICIES) >= 256 and path not in JOB_POLICIES:
         del JOB_POLICIES[next(iter(JOB_POLICIES))]
     JOB_POLICIES[path] = metadata
@@ -103,11 +104,14 @@ def _policy(token):
     if not _job_allowed(token):
         raise ValueError("inactive owner")
     path = spool.root() / token
-    if spool.status(path).get("state") != "running":
+    status = spool.status(path)
+    if status.get("state") != "running":
         raise ValueError("inactive job")
     job = _job_metadata(path)
     if job.get("kind") == "download":
         mode = job["download"]["proxy"]
+        if job["download"].get("fallback_routes") and status.get("route") in ("configured", "direct"):
+            mode = status["route"]
         if mode == "configured":
             proxy = media_proxy.server()
             if proxy is None:
@@ -288,6 +292,19 @@ async def capabilities():
 async def get_capabilities(request: Request):
     personal = media_proxy.unseal(media_proxy.personal_sealed(request.state.user.id))
     return {**await capabilities(), "personal_proxy": media_proxy.address(personal)}
+
+
+@router.put("/youtube-cookies", status_code=204)
+async def save_youtube_cookies(request: Request):
+    data = await forms.read_body(request, spool.COOKIE_MAX)
+    auth.recheck(request)
+    operations.check(request.state.user.id)
+    media_proxy.save_youtube_cookies(request.state.user.id, data)
+
+
+@router.delete("/youtube-cookies", status_code=204)
+async def delete_youtube_cookies(request: Request):
+    state.DB.execute("DELETE FROM settings WHERE key=?", (f"youtube_cookies:{request.state.user.id}",))
 
 
 @router.put("/proxy")
@@ -485,6 +502,11 @@ def stage(folder, job, *, phase="uploading"):
         fail(409, "media_state", "Задание уже готовится")
     try:
         spool.prepare(folder)
+        if (job.get("download") or {}).get("saved_cookies"):
+            saved = media_proxy.youtube_cookies(job["owner"])
+            if not saved:
+                fail(422, "cookies", "Сначала сохраните личные cookies YouTube")
+            (folder / "cookies.txt").write_text(saved, encoding="utf-8", newline="\n")
         spool.write(folder / "job.json", job)
         spool.write(folder / "status.json", {"state": phase})
     except BaseException as error:
@@ -494,6 +516,42 @@ def stage(folder, job, *, phase="uploading"):
         raise
     _job_metadata(folder, job)
     return describe(folder, job)
+
+
+def limits(download, confirmed):
+    if not download or download.get("metadata_only"):
+        return
+    from media_options import _seconds
+
+    def setting(key):
+        raw = os.getenv(key, "")
+        return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 8 else 0
+
+    urls = download["urls"]
+    count = len(urls)
+    unbounded = False
+    if download.get("playlist_items"):
+        items = [list(map(int, item.split("-"))) for item in download["playlist_items"].split(",")]
+        count *= sum(pair[-1]-pair[0]+1 for pair in items)
+    elif download.get("playlist_end"):
+        count *= download["playlist_end"] - (download.get("playlist_start") or 1) + 1
+    elif (download.get("full_playlist") or download.get("playlist_start")
+          or any("/playlist" in url or "list=" in url for url in urls)):
+        unbounded = True
+    maximum = setting("STUDIO_PLAYLIST_MAX_ITEMS")
+    if maximum and (count > maximum or unbounded):
+        fail(422, "playlist", "Задайте диапазон в пределах лимита плейлиста")
+    duration = None
+    if download.get("trim_end"):
+        duration = _seconds(download["trim_end"]) - _seconds(download.get("trim_start") or "00-00-00")
+    clip = setting("STUDIO_CLIP_MAX_SECONDS")
+    if clip and (duration is None or duration > clip):
+        fail(422, "clip", "Задайте фрагмент в пределах лимита длительности")
+    amount = setting("STUDIO_PLAYLIST_CONFIRM_ITEMS")
+    seconds = setting("STUDIO_VIDEO_CONFIRM_SECONDS")
+    if not confirmed and ((amount and (unbounded or count >= amount)) or
+                          (seconds and (duration is None or duration >= seconds))):
+        fail(409, "media_confirm", "Задание достигло порога подтверждения. Начать загрузку?")
 
 
 @router.post("/jobs", status_code=201)
@@ -516,6 +574,7 @@ async def new_job(body: NewJob, request: Request):
     check_queue(path, uid, 2 * spool.UPLOAD_MAX if body.edit and (not body.sources or body.library_audio) else 0)
     job = {**body.model_dump(mode="json"), "owner": uid, "created": time.time()}
     if download := job["download"]:
+        limits(download, request.headers.get("x-studio-confirmed") == "1")
         proxy_url = download.pop("proxy_url")
         proxy = download["proxy"]
         if proxy == "default":
@@ -551,7 +610,10 @@ async def resume(ident: str, body: ResumeDownload, request: Request):
             fail(409, "media_state", "Продолжение загрузки уже готовится")
         return describe(folder, next_job, details=True)
     options = dict(original["download"])
+    limits(options, request.headers.get("x-studio-confirmed") == "1")
     options["cookies"] = options.get("cookies", False) or body.cookies
+    if options["cookies"]:
+        options.pop("saved_cookies", None)
     if body.direct:
         options["proxy"] = "direct"
     if options["proxy"] == "configured" and media_proxy.server() is None:
@@ -562,7 +624,7 @@ async def resume(ident: str, body: ResumeDownload, request: Request):
     completed = {(index, video): asset for index, video, asset in
                  original.get("completed", []) + spool.read(path / "downloaded.json", []) if asset in entries}
     job = {"kind": "download", "owner": uid, "destination": original.get("destination", ""),
-           "created": time.time(), "download": options,
+           "created": time.time(), "download": options, "previous": path.name,
            "completed": [[index, video, asset] for (index, video), asset in completed.items()]}
     if options["proxy"] == "custom":
         job["proxy_sealed"] = original["proxy_sealed"]

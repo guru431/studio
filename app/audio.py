@@ -99,7 +99,11 @@ async def _operate(operation, sources, destination=None, **options):
     return await transcode(operation, sources, destination, **options)
 
 
-async def transcode(operation, sources, destination, *, start=None, length=None, runner=_run):
+EXPORTS = {"mp3": ("libmp3lame", "audio/mpeg"), "wav": ("pcm_s16le", "audio/wav"), "opus": ("libopus", "audio/ogg"),
+           "flac": ("flac", "audio/flac"), "aac": ("aac", "audio/aac"), "pcm": ("pcm_s16le", "application/octet-stream")}
+
+
+async def transcode(operation, sources, destination, *, start=None, length=None, speed=1, runner=_run):
     """Build the same fixed FFmpeg commands in the isolated worker and on the systemd profile."""
     if operation == "probe":
         return await runner([*BASE, *INPUT, str(sources[0]), "-vn", "-f", "null", "-progress", "pipe:1", "-nostats", "-"])
@@ -119,7 +123,12 @@ async def transcode(operation, sources, destination, *, start=None, length=None,
         argv += ["-t", f"{length:.3f}"]
     for source in sources:
         argv += [*INPUT, str(source)]
-    if operation == "join":
+    if operation.startswith("speech-"):
+        suffix = operation.removeprefix("speech-")
+        argv += ["-vn", "-af", f"atempo={speed}", "-c:a", EXPORTS[suffix][0]]
+        if suffix == "pcm":
+            argv += ["-f", "s16le", "-ac", "1", "-ar", "24000"]
+    elif operation == "join":
         joined = "".join(f"[{i}:a]" for i in range(len(sources))) + f"concat=n={len(sources)}:v=0:a=1[a]"
         argv += ["-filter_complex", joined, "-map", "[a]", "-ac", "1", "-c:a", "libmp3lame", "-q:a", "4"]
     elif operation == "wav":

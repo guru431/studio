@@ -11,7 +11,7 @@ import { showFilePreview } from './chat-preview.js';
 import { chooseProject, projectEditor, projectName, PROJECTS_API } from './chat-projects.js';
 import { icon } from './icons.js';
 import { copyButton, retention } from './mcp-file-actions.js';
-import { createProjectFolder, uploadFileTree, uploadProjectFile } from './project-file-uploads.js';
+import { createProjectFolder, uploadChecksum, uploadFileTree, uploadProjectFile } from './project-file-uploads.js';
 import { sectionName } from './sections-meta.js';
 import { sizeText } from './settings.js';
 import { dateOnly, dateTime } from './time.js';
@@ -271,7 +271,7 @@ export function mount(view, ctx) {
   function tools() {
     const project = state.sid === 'projects' && state.project && writable();
     const target = place();
-    studioTools(host, { project: project ? async items => {
+    studioTools(host, { admin: ctx.me.is_admin, project: project ? async items => {
       if (target !== place()) throw new Error(tr("Выберите проект"));
       const url = projectBase();
       const root = folder();
@@ -848,16 +848,7 @@ export function mount(view, ctx) {
 
   async function uploadOne(file, path, url, { chunk, max_upload: limit }, target) {
     if (file.size > limit) throw new Error(tr("Файл «{0}» больше предела сервера ({1})", file.name, sizeText(limit)));
-    const blockSize = 1 << 20;
-    const blockHashes = new Uint8Array(Math.ceil(file.size / blockSize) * 32);
-    for (let offset = 0; offset < file.size; offset += blockSize) {
-      if (signal.aborted) throw signal.reason;
-      const bytes = await file.slice(offset, offset + blockSize).arrayBuffer();
-      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-      blockHashes.set(digest, offset / blockSize * 32);
-    }
-    const root = new Uint8Array(await crypto.subtle.digest('SHA-256', blockHashes));
-    const checksum = Array.from(root, byte => byte.toString(16).padStart(2, '0')).join('');
+    const checksum = await uploadChecksum(file, signal);
     const uploadId = crypto.randomUUID().replaceAll('-', '');
     const send = (body, range) => api('PUT', `${url}/upload`, body, { signal, headers: {
       'content-type': 'application/octet-stream', 'x-studio-name': encodeURIComponent(path), 'content-range': range,

@@ -229,6 +229,7 @@ def _html_block(body: str) -> str:
 
 
 MD2PDF = markdown_parser.parser(html=True, typographer=False).enable("table").enable("strikethrough")
+LANDSCAPE = "@page { size: A4 landscape } table { width: 100%; overflow-wrap: anywhere }"
 PRINTED_ATTRS = {"href", "title", "alt", "class", "align", "start", "value", "colspan", "rowspan", "style"}
 PRINTED_STYLES = {"white-space:pre-wrap;overflow-wrap:anywhere", "text-align:left", "text-align:center",
                   "text-align:right"}
@@ -245,7 +246,7 @@ class _Printed(HTMLParser):
                 raise ValueError("pdf")
 
     def handle_data(self, data):
-        if self.cdata_elem == "style" and data != CSS:
+        if self.cdata_elem == "style" and data not in (CSS, LANDSCAPE):
             raise ValueError("pdf")
 
 

@@ -1,10 +1,12 @@
 """Project folders and files, stored in Studio media. Files from chat history follow their chat."""
 import asyncio
+import hashlib
 import json
 import logging
 from pathlib import PurePosixPath
 import re
 import sqlite3
+import tempfile
 import unicodedata
 from typing import Any
 import uuid
@@ -699,6 +701,94 @@ async def import_preview(pid: str, body: ImportPreview, request: Request):
     return {"issues": results}
 
 
+BLOCK = 1 << 20
+PARTIAL = {}
+
+
+def discard_partial(uid, item):
+    if PARTIAL.get(uid) is item:
+        del PARTIAL[uid]
+        item["timer"].cancel()
+        if not item["busy"]:
+            item["file"].close()
+
+
+def stop_uploads(uid):
+    if item := PARTIAL.get(uid):
+        discard_partial(uid, item)
+
+
+async def receive_block(uid, pid, parent, name, request):
+    root = request.headers.get("x-studio-upload-checksum", "")
+    match = re.fullmatch(r"bytes ([0-9]{1,10})-([0-9]{1,10})/([0-9]{1,10})", request.headers.get("content-range", ""))
+    if not match or not re.fullmatch("[0-9a-f]{64}", root):
+        raise _error(422, "upload", "Проверьте диапазон и контрольную сумму файла")
+    start, end, size = map(int, match.groups())
+    if not (0 <= start <= end < size <= UPLOAD_MAX and start % BLOCK == 0 and end == min(start+BLOCK, size)-1):
+        raise _error(422, "upload", "Проверьте диапазон и контрольную сумму файла")
+    raw = await forms.read_body(request, BLOCK)
+    if len(raw) != end-start+1:
+        raise _error(422, "upload", "Проверьте диапазон и контрольную сумму файла")
+    operations.check(uid)
+    chat_projects.access(uid, pid, write=True)
+    _folder(pid, parent)
+    key = pid, parent, name, size, root
+    item = PARTIAL.get(uid)
+    if item and item["busy"]:
+        raise _error(409, "upload", "Дождитесь окончания записи файла")
+    if not item or item["key"] != key:
+        reserved = sum(v["key"][3] for owner, v in PARTIAL.items() if owner != uid)
+        if start or (not item and len(PARTIAL) >= 64) or reserved + size > 4*UPLOAD_MAX:
+            raise _error(409, "upload", "Повторите загрузку файла")
+        stop_uploads(uid)
+        item = PARTIAL[uid] = {"key": key, "file": tempfile.TemporaryFile(dir=state.CFG.tmp_dir), "offset": 0,
+                               "busy": False, "hashes": [], "timer": None}
+    if item["timer"]:
+        item["timer"].cancel()
+    item["timer"] = asyncio.get_running_loop().call_later(1800, discard_partial, uid, item)
+    if start > item["offset"]:
+        raise _error(409, "upload", "Повторите загрузку файла")
+    block_hash = hashlib.sha256(raw).digest()
+    if start < item["offset"]:
+        if item["hashes"][start//BLOCK] != block_hash:
+            raise _error(409, "upload", "Проверьте диапазон и контрольную сумму файла")
+    else:
+        def write():
+            item["file"].seek(start)
+            if item["file"].write(raw) != len(raw):
+                raise OSError()
+        item["busy"] = True
+        try:
+            from async_file import file_io
+            await file_io(write)
+        finally:
+            item["busy"] = False
+            if PARTIAL.get(uid) is not item:
+                item["file"].close()
+        auth.recheck(request)
+        if PARTIAL.get(uid) is not item:
+            raise _error(409, "upload", "Повторите загрузку файла")
+        item["hashes"].append(block_hash)
+        item["offset"] = end+1
+    if item["offset"] == size:
+        if hashlib.sha256(b"".join(item["hashes"])).hexdigest() != root:
+            discard_partial(uid, item)
+            raise _error(409, "upload", "Проверьте диапазон и контрольную сумму файла")
+        item["busy"] = True
+    return item
+
+
+async def staged_blocks(item):
+    from async_file import file_io
+    stream = item["file"]
+    await file_io(stream.seek, 0)
+    for digest in item["hashes"]:
+        block = await file_io(stream.read, BLOCK)
+        if hashlib.sha256(block).digest() != digest:
+            raise _error(409, "upload", "Проверьте диапазон и контрольную сумму файла")
+        yield block
+
+
 @router.post("/upload", status_code=201)
 async def upload(pid: str, request: Request):
     uid = request.state.user.id
@@ -717,18 +807,29 @@ async def upload(pid: str, request: Request):
     mime = kind if kind in my_files.PREVIEW_MEDIA.values() else "application/octet-stream"
     raw_mtime = request.headers.get("x-studio-mtime", "")
     mtime = my_files.file_timestamp(int(raw_mtime) / 1000) if _MILLISECONDS.fullmatch(raw_mtime) else None
+    staged = None
     try:
-        mid = await media.save_stream(uid, request.stream(), mime, name, UPLOAD_MAX)
+        if "content-range" in request.headers or "x-studio-upload-checksum" in request.headers:
+            staged = await receive_block(uid, pid, parent, name, request)
+            if not staged["busy"]:
+                return {"size": staged["offset"], "done": False}
+        mid = await media.save_stream(uid, staged_blocks(staged) if staged else request.stream(), mime, name, UPLOAD_MAX)
     except media.TooBig:
         raise _error(413, "too_large", "файл больше 1 ГиБ") from None
-    except media.StorageError:
+    except (OSError, media.StorageError):
         raise HTTPException(503, forms.STORAGE) from None
+    finally:
+        if staged and staged["busy"]:
+            staged["busy"] = False
+            discard_partial(uid, staged)
+            staged["file"].close()
     try:
         auth.recheck(request)
         operations.check(uid)
         chat_projects.access(uid, pid, write=True)
         _folder(pid, parent)
-        return _insert(uid, pid, parent, name, mid, mtime=mtime)
+        result = _insert(uid, pid, parent, name, mid, mtime=mtime)
+        return {**result, "done": True, "size": staged["offset"]} if staged else result
     except BaseException:
         await media.delete_async(uid, mid)
         raise

@@ -10,7 +10,7 @@ from zipfile import ZipFile
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pypdf import PdfReader, PdfWriter
-from PIL import Image
+from PIL import Image, ImageOps
 
 import ocr_pdf
 
@@ -20,7 +20,7 @@ import media
 import ocr_render
 
 router = APIRouter(prefix="/api/ocr/pdf-tools")
-Operation = Literal["info", "merge", "split", "rotate", "delete", "compress", "png", "spread", "text"]
+Operation = Literal["info", "merge", "split", "rotate", "delete", "compress", "png", "spread", "text", "tables"]
 Quality = Literal["lossless", "screen", "ebook", "printer", "prepress"]
 PAGES_MAX = ocr_render.PAGES_MAX
 OUTPUT_MAX = 3 * documents.DOC_MAX
@@ -136,13 +136,52 @@ def _halves(reader, right_first, cuts):
                                    lines=ocr_pdf.flow(texts[index]))
 
 
+def _merge_input(data):
+    if not data.startswith((b"\x89PNG", b"\xff\xd8")):
+        return data
+    with Image.open(io.BytesIO(data), formats=("PNG", "JPEG")) as img:
+        if img.width * img.height > 20_000_000:
+            raise PdfToolError("Уменьшите картинку до 20 мегапикселей")
+        image = ImageOps.exif_transpose(img).convert("RGBA")
+        canvas = Image.new("RGB", image.size, "white")
+        canvas.paste(image, mask=image.getchannel("A"))
+        out = _Output()
+        canvas.save(out, "PDF", resolution=150)
+        return out.getvalue()
+
+
+def _tables(reader, picks):
+    import office_tools
+    from table_analysis import number
+
+    rows = []
+    width = 0
+    for i in picks:
+        text = reader.pages[i].extract_text(extraction_mode="layout", layout_mode_space_vertically=False)
+        for line in text.splitlines():
+            parts = re.split(r"(?:\s{2,}|\t|\s*\|\s*)", line.strip().strip("|").strip())
+            if len(parts) < 2:
+                continue
+            width = max(width, len(parts))
+            if (width+1)*(len(rows)+2) > office_tools.MAX_CELLS:
+                raise PdfToolError("Слишком большая таблица, выберите меньше страниц")
+            row = [i+1]
+            for part in parts:
+                n = number(part) if re.fullmatch(r"[+-]?(?:0|[1-9]\d{0,13})(?:[,.]\d+)?", part) else None
+                row.append(n if n is not None else part)
+            rows.append(row)
+    if not rows:
+        raise PdfToolError("В текстовом слое нет строк с разделёнными столбцами")
+    return office_tools.spreadsheet([["Страница", *range(1, width+1)], *rows])
+
+
 def _preview(operation, files, readers, pages, right_first, rotated, angle, picks):
     counts = [len(reader.pages) for reader in readers]
     stem = PurePosixPath(files[0][0]).stem.rstrip(". ") or "document"
     selected = list(range(counts[0]))
     excluded = []
     kept = []
-    if operation in ("spread", "png", "text"):
+    if operation in ("spread", "png", "text", "tables"):
         if operation == "spread":
             kept = [i + 1 for i in selected if i not in picks]
         selected = picks
@@ -159,7 +198,7 @@ def _preview(operation, files, readers, pages, right_first, rotated, angle, pick
             if not selected:
                 raise PdfToolError("Оставьте хотя бы одну страницу PDF")
         suffix = {"delete": "edited.pdf", "spread": "single-pages.pdf", "rotate": "rotated.pdf",
-                  "compress": "compressed.pdf", "png": "png.zip", "text": "text.txt"}.get(operation, "info")
+                  "compress": "compressed.pdf", "png": "png.zip", "text": "text.txt", "tables": "tables.xlsx"}.get(operation, "info")
         parts = [(f"{stem}-{suffix}", [(0, n) for n in selected])]
     if sum(len(refs) for _, refs in parts) > PAGES_MAX:
         raise PdfToolError(TOO_MANY)
@@ -180,11 +219,15 @@ def _preview(operation, files, readers, pages, right_first, rotated, angle, pick
 
 
 def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angle: int,
-          right_first: bool, preview=False, dpi=300, details=False, quality="lossless") -> dict | tuple[bytes, str]:
+          right_first: bool, preview=False, dpi=300, details=False, quality="lossless", max_chars=0, single_png=False) -> dict | tuple[bytes, str]:
     if operation == "merge" and len(files) < 2:
         raise PdfToolError("Для объединения выберите два или больше PDF")
     if operation != "merge" and len(files) != 1:
         raise PdfToolError("Выберите один PDF")
+    if operation == "merge":
+        files = [(name, _merge_input(data)) for name, data in files]
+        if sum(len(data) for _, data in files) > OUTPUT_MAX:
+            raise PdfToolError("Слишком много данных для объединения", 413)
     readers = [_read(data) for _, data in files]
     count = sum(len(reader.pages) for reader in readers)
     if count > PAGES_MAX:
@@ -193,7 +236,7 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
     if operation == "rotate":
         rotated = _page_indices(pages, count) if pages.strip() else range(count)
     picks = list(range(count))
-    if operation in ("png", "text", "spread") and pages.strip():
+    if operation in ("png", "text", "tables", "spread") and pages.strip():
         picks = _page_indices(pages, count)
     if operation == "spread":
         def wide(page):
@@ -223,15 +266,19 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
                           height_mm=round(float(box.height) * 25.4 / 72, 1),
                           metadata={k: v[:500] for k, v in (reader.metadata or {}).items() if isinstance(v, str)})
         return result
+    if operation == "tables":
+        return _tables(reader, picks), f"{stem}-tables.xlsx"
     if operation == "text":
         layer = ocr_render.pdf_layer_pages(data)
         text = "\n\n".join(layer[i][0] for i in picks)
         if not text.strip():
             raise PdfToolError("Нет текстового слоя. Распознайте страницы в «Сканах».")
-        return text.encode("utf-8"), f"{stem}-text.txt"
+        return text[:max_chars or None].encode("utf-8"), f"{stem}-text.txt"
     if operation == "split":
         return _split(reader, pages, stem)
     if operation == "png":
+        if single_png and len(picks) == 1:
+            return ocr_render.render_page(data, picks[0], dpi), f"{stem}-{picks[0]+1:02d}.png"
         with _Output() as out:
             with ZipFile(out, "w") as archive:
                 for index in picks:
@@ -291,7 +338,8 @@ async def _process(operation: Operation, files: list[tuple[str, bytes]], *args):
 @router.post("/{operation}")
 async def run(operation: Operation, request: Request, pages: str = Query("", max_length=400),
               angle: int = Query(90, ge=90, le=270, multiple_of=90), right_first: bool = False, preview: bool = False,
-              dpi: int = Query(300, ge=36, le=600), details: bool = False, quality: Quality = "lossless"):
+              dpi: int = Query(300, ge=36, le=600), details: bool = False, quality: Quality = "lossless",
+              max_chars: int = Query(0, ge=0, le=2_000_000), single_png: bool = False):
     try:
         files = await documents.read_uploads(request, PAGES_MAX if operation == "merge" else 1)
     except documents.DocumentError as err:
@@ -300,7 +348,7 @@ async def run(operation: Operation, request: Request, pages: str = Query("", max
         raise HTTPException(409, {"code": "busy", "message": "Подождите, пока завершится обработка PDF"})
     async with WORK:
         try:
-            result = await _process(operation, files, pages, angle, right_first, preview, dpi, details, quality)
+            result = await _process(operation, files, pages, angle, right_first, preview, dpi, details, quality, max_chars, single_png)
         except (PdfToolError, documents.DocumentError, ocr_render.ScanError) as err:
             raise HTTPException(err.status, {"code": "pdf", "message": str(err)}) from None
         except Exception:  # noqa: BLE001 — парсеры PDF могут выбрасывать разные исключения, включая текст файла
@@ -309,6 +357,7 @@ async def run(operation: Operation, request: Request, pages: str = Query("", max
     if isinstance(result, dict):
         return result
     data, name = result
-    types = {".zip": "application/zip", ".pdf": "application/pdf", ".txt": "text/plain"}
+    types = {".zip": "application/zip", ".pdf": "application/pdf", ".txt": "text/plain", ".png": "image/png",
+             ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
     return Response(data, media_type=types[PurePosixPath(name).suffix],
                     headers={"Content-Disposition": media.disposition(name), "Cache-Control": "no-store"})

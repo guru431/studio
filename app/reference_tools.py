@@ -1,8 +1,10 @@
 """Read-only reference services. Fixed origins, bounded responses, no saved operator token."""
 import asyncio
-from datetime import date, timedelta
+from calendar import monthrange
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 import json
+import os
 import re
 from types import SimpleNamespace
 
@@ -12,8 +14,13 @@ import httpx
 from pydantic import BaseModel, Field, SecretStr
 
 import auth
+import clock
 import documents
+import media
 import file_tools
+import library_search
+import mts_codes
+import mts_tools
 import office_tools
 import office_preview
 import state
@@ -22,12 +29,6 @@ import web
 
 router = APIRouter(prefix="/api/my-files/tools")
 MTS = "https://api.mts.ru/b2b/v1/"
-CODES = {"1001": "Ошибка чтения данных токена", "1002": "Метод API не найден", "1004": "Токен недействителен",
-         "1005": "Не удалось разобрать токен", "1006": "Не удалось прочитать тело", "1007": "Ошибка запроса",
-         "1008": "Нет контекста обработки", "1010": "Нет активной подписки на метод",
-         "1011": "Лимит запросов исчерпан", "1012": "Ошибка ограничения частоты", "1013": "Токен истёк",
-         "1014": "Отказ в авторизации", "1016": "Перенаправление", "1017": "Запрос отменён",
-         "401": "Требуется авторизация", "403": "Недостаточно прав", "429": "Превышена частота запросов"}
 SLOTS = asyncio.Semaphore(4)
 
 
@@ -35,28 +36,37 @@ class Query(BaseModel):
     query: str = Field("", max_length=2048)
     start: date | None = None
     end: date | None = None
-    number: str = Field("", max_length=32)
+    number: str = Field("", max_length=16000)
+    page: int = Field(1, ge=1, le=1_000_000)
+    page_size: int = Field(100, ge=1, le=1000)
     token: SecretStr | None = Field(default=None, max_length=8192)
+    when: str = Field("", max_length=40)
     hours: int = Field(40, ge=5, le=40)
     excel: bool = False
+    fallback: bool = False
+    playlist: bool = False
     language: str = Field("", pattern=r"^([a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8}){0,3})?$")
     limit: int = Field(25, ge=1, le=25)
-    category: str = Field("all", pattern="^(all|books|movies|series)$")
-    book_format: str = Field("epub", pattern="^(epub|fb2|mobi|azw3|pdf|txt|docx|rtf)$")
+    category: str = Field("all", pattern="^(all|books|movies|series|audiobooks)$")
+    catalogues: bool = False
+    trackers: str = Field("", max_length=300)
+    search_id: str = Field("", pattern="^([a-z0-9]{12})?$")
+    row: int = Field(1, ge=1, le=25)
+    book_format: str = Field("epub", pattern="^(epub|fb2|mobi|azw3|pdf|djvu|txt|doc|docx|rtf)$")
 
 
 def error(message, status=422):
     raise HTTPException(status, {"code": "reference", "message": message})
 
 
-async def fetch(url, params=None, *, body=None, auth=None, raw=False, limit=4 << 20, missing=None):
+async def fetch(url, params=None, *, body=None, auth=None, raw=False, limit=4 << 20, missing=None, headers=None):
     data = bytearray()
     method = "GET" if body is None else "POST"
     if auth is None:
         outgoing = state.HTTP.stream(method, url, params=params, json=body, follow_redirects=False, timeout=25)
     else:
         outgoing = upstream.stream(SimpleNamespace(id="mts"), method, url, params=params, json=body, auth=auth,
-                                   headers={"Accept": "application/json", "Content-Type": "application/json"}, timeout=25)
+                                   headers={"Accept": "application/json", "Content-Type": "application/json", **(headers or {})}, timeout=25)
     async with outgoing as response:
         if response.status_code == 404 and missing:
             error(missing)
@@ -74,7 +84,33 @@ def period(q):
         error("Укажите период до года")
 
 
-async def calendar(q):
+def relative_period(action, q, uid):
+    if not q.when:
+        return
+    if q.start or q.end:
+        error("Выберите либо даты, либо период словами")
+    today = datetime.fromtimestamp(clock.NOW(), media.user_zone(uid)).date()
+    value = q.when.strip().casefold()
+    if action == "rates":
+        if value not in ("сегодня", "завтра", "today", "tomorrow"):
+            error("Укажите «сегодня» или «завтра»")
+        q.start = today + timedelta(days=int(value in ("завтра", "tomorrow")))
+        return
+    ru = "январь февраль март апрель май июнь июль август сентябрь октябрь ноябрь декабрь".split()
+    en = "january february march april may june july august september october november december".split()
+    parts = value.split()
+    year = int(parts.pop()) if parts and re.fullmatch("[0-9]{4}", parts[-1]) else today.year
+    if not 1 <= year <= 9999 or len(parts) > 1 or parts and parts[0] not in ru + en:
+        error("Укажите год или название месяца и год")
+    if parts:
+        month = (ru + en).index(parts[0]) % 12 + 1
+        q.start = date(year, month, 1)
+        q.end = date(year, month, monthrange(year, month)[1])
+    else:
+        q.start, q.end = date(year, 1, 1), date(year, 12, 31)
+
+
+async def xml_days(q):
     period(q)
     days = {}
     years = range(q.start.year, q.end.year + 1)
@@ -88,6 +124,24 @@ async def calendar(q):
                 if not day:
                     error("Неизвестный формат дня в календаре", 502)
                 days[date(year, month["month"], int(day[1]))] = 2 if "*" in token else 1
+    return days
+
+
+async def calendar(q):
+    period(q)
+    source = "xmlcalendar.ru"
+    try:
+        days = await xml_days(q)
+    except (httpx.HTTPError, HTTPException, TimeoutError, ValueError, KeyError, TypeError):
+        year, month = q.start.year, q.start.month
+        if (year, month) != (q.end.year, q.end.month):
+            raise
+        source = "isdayoff.ru"
+        raw = await fetch("https://isdayoff.ru/api/getdata", {"year": year, "month": month, "pre": 1}, raw=True)
+        codes = raw.decode("ascii").strip()
+        if len(codes) != monthrange(year, month)[1] or set(codes) - set("0124"):
+            error("Неизвестный формат календаря", 502)
+        days = {date(year, month, i): 1 if c in "14" else 2 for i, c in enumerate(codes, 1) if c != "0"}
     dates = [q.start + timedelta(days=i) for i in range((q.end-q.start).days + 1)]
     work = [d for d in dates if days.get(d) != 1]
     short = [str(d) for d in work if days.get(d) == 2]
@@ -99,7 +153,7 @@ async def calendar(q):
         count = len(marked) - marked.count(1)
         months.append({"month": key, "work": count, "off": marked.count(1), "short": marked.count(2),
                        "hours": float(Decimal(q.hours) * count / 5 - marked.count(2))})
-    return {"working_days": len(work), "hours": float(Decimal(q.hours) * len(work) / 5 - len(short)), "months": months,
+    return {"source": source, "working_days": len(work), "hours": float(Decimal(q.hours) * len(work) / 5 - len(short)), "months": months,
             "short_days": short, "days_off": [str(d) for d in dates if days.get(d) == 1]}
 
 
@@ -149,9 +203,10 @@ async def library(q, torrents):
     if not words:
         error("Укажите название или автора")
     if torrents:
-        category = {"books": "mediatype:texts", "movies": "mediatype:movies",
-                    "series": "(mediatype:movies AND collection:television)",
-                    "all": "(mediatype:movies OR mediatype:texts)"}[q.category]
+        kinds = {"books": "mediatype:texts", "movies": "(mediatype:movies AND NOT collection:television)",
+                 "series": "(mediatype:movies AND collection:television)", "audiobooks": "collection:librivoxaudio"}
+        category = (kinds[q.category] if q.category != "all" else
+                    "(" + " OR ".join(kinds[k] for k in sorted(library_search.allowed_categories())) + ")")
         found = await fetch("https://archive.org/advancedsearch.php", [
             ("q", f'({words}) AND {category} AND format:"Archive BitTorrent"'),
             ("fl[]", "identifier"), ("fl[]", "title"), ("rows", str(q.limit)), ("output", "json")])
@@ -163,53 +218,6 @@ async def library(q, torrents):
     return {"results": [{"title": item["title"], "authors": [a["name"] for a in item["authors"]],
                          "url": "https://www.gutenberg.org/ebooks/" + str(int(item["id"])), "id": int(item["id"])}
                         for item in found["results"] if "application/epub+zip" in item["formats"]][:q.limit]}
-
-
-def mts_method(action, q):
-    n = q.number.strip()
-    if action == "structure":
-        return "Service/HierarchyStructure", {}, None
-    if action == "status":
-        period(q)
-        if not re.fullmatch(r"[a-zA-Z0-9-]{1,80}", q.query):
-            error("Проверьте EventID или messageId")
-        return "Product/CheckRequestStatusByUUID", {}, {
-            "relatedParty": [{"characteristic": []}, {"id": q.query}],
-            "validFor": {"startDateTime": f"{q.start}T00:00:00", "endDateTime": f"{q.end}T23:59:59"}}
-    if action in ("delivery", "promise"):
-        if not re.fullmatch("[0-9]{12}", n):
-            error("Лицевой счёт — 12 цифр")
-        if action == "promise":
-            return "Payment/PromisedPaymentParams", {"account": n}, None
-        return "Bills/DocumentDeliveryMethodByAccount", {"accountNo": n, "productRelationship.productLine.name": "BillDeliveries",
-                "customer.relatedParty.characteristic.name": "Activate", "customer.relatedParty.characteristic.value": "true"}, None
-    if not re.fullmatch("7[0-9]{10}", n):
-        error("Номер телефона — 11 цифр с 7")
-    if action == "balance":
-        return "Bills/CheckBalanceByMSISDN", {"fields": "MOAF", "characteristic.name": "MSISDN",
-                                               "characteristic.value": n}, None
-    if action == "packages":
-        return "Bills/ValidityInfo", {"fields": "MOAF,forisCounters,h2oProfile,ReturnServices",
-                "customerAccount.accountNo": n, "customerAccount.productRelationship.product.productLine.name": "Counters"}, None
-    if action == "charges":
-        return "Bills/CheckCharges", {}, [{"id": n}]
-    if action in ("payments", "statement"):
-        period(q)
-        if action == "payments":
-            return "Bills/PaymentHistoryByMSISDN", {"msisdn": n, "dateFrom": f"{q.start}T00:00:00Z",
-                                                    "dateTo": f"{q.end}T23:59:59Z"}, None
-        return "Bills/BillingStatementByMSISDN", {"msisdn": n, "startDateTime": f"{q.start}T00:00:00Z",
-                                                  "endDateTime": f"{q.end}T23:59:59Z"}, None
-    if action == "plan":
-        return "Product/BillPlanInfo", {"productCharacteristic.name": "MSISDN", "productCharacteristic.value": n,
-                "productLine.name": "MobileConnectivity", "fields": "productCharacteristic,place.role,place.externalID,"
-                "productOffering.name,productOffering.href,productOffering.externalID,productOffering.validFor,"
-                "TariffProductWithRegionalTariff,RegionalTariffInfo"}, None
-    if action in ("services", "blocks"):
-        return "Product/ProductInfo", {"category.name": "MobileConnectivity", "marketSegment.characteristic.name": "MSISDN",
-                "marketSegment.characteristic.value": n, "productOffering.actionAllowed": "none", "applyTimeZone": "true",
-                "productOffering.productSpecification.productSpecificationType.name": "block" if action == "blocks" else "service"}, None
-    error("Нет такого метода")
 
 
 def statement(data):
@@ -231,21 +239,40 @@ def statement(data):
             for v in (row.get(k) for k in columns)] for row in rows]])
 
 
-async def mts(action, q):
-    if action == "codes":
-        return {"code": q.query, "description": CODES.get(q.query.strip(), "См. справочник МТС"),
+async def mts(action, q, request):
+    admin_only = action in mts_tools.ADMIN
+    if admin_only:
+        auth.require_admin(request)
+    if action == "codes" and q.query.strip():
+        code = q.query.strip()
+        key = int(code) if re.fullmatch("[0-9]{3,4}", code) else -1
+        description = mts_codes.ERROR_CODES.get(key, {}).get("desc") or mts_codes.HTTP_STATUS.get(key)
+        return {"code": code, "description": description or "См. справочник МТС",
                 "url": "https://support.mts.ru/mts_biznes_api/opisanie-kodov-rezultatov-otvetov/kodi-oshibok-mts-biznes-api"}
-    route, params, body = mts_method(action, q)
-    if not upstream.is_allowed(MTS + route):
+    local = mts_tools.directory(action, q.query)
+    if local is not None:
+        return {"result": local}
+    if action == "bulk":
+        numbers = mts_tools.numbers(q.number.strip(), mts_tools.PHONE, 50)
+        requests = [mts_tools.method("balance", q.model_copy(update={"number": n}), period) for n in numbers]
+    else:
+        requests = [mts_tools.method(action, q, period)]
+    if not upstream.is_allowed(MTS + requests[0][0]):
         error("Администратору нужно разрешить api.mts.ru", 403)
     token = q.token.get_secret_value().strip() if q.token else ""
     if not token or not re.fullmatch(r"[!-~]+", token):
         error("Нужен токен МТС Бизнес API")
     try:
-        result = await fetch(MTS + route, params, body=body, auth="Bearer " + token)
+        results = []
+        for route, params, body in requests:
+            auth.recheck(request)
+            value = await fetch(MTS + route, params, body=body, auth="Bearer " + token, headers=mts_tools.headers(action, q))
+            results.append(value if admin_only else mts_tools.masked(value))
+        result = dict(zip(numbers, results)) if action == "bulk" else results[0]
     except upstream.UpstreamRefused:
         error("Адрес МТС отклонён сетевой политикой Studio", 403)
-    if action == "statement" and q.excel:
+    auth.recheck(request)
+    if action in ("statement", "statement-account", "extended", "extended-account") and q.excel:
         return file_tools.download("statement.xlsx", await asyncio.to_thread(statement, result))
     return {"result": result}
 
@@ -256,16 +283,41 @@ async def lookup(action: str, q: Query, request: Request):
         async with asyncio.timeout(135), SLOTS:
             auth.recheck(request)
             if action.startswith("mts-"):
-                return await mts(action[4:], q)
+                return await mts(action[4:], q, request)
+            if action in ("rates", "calendar"):
+                relative_period(action, q, request.state.user.id)
             if action == "rates":
                 return await rates(q)
             if action == "calendar":
                 return await calendar(q)
             if action in ("youtube", "video-info"):
+                if action == "video-info" and q.playlist:
+                    return await web.playlist(q.query)
                 return await web.youtube(q.query, timed=action == "youtube", info_only=action == "video-info",
-                                         language=q.language)
+                                         language=q.language, fallback=q.fallback)
+            if action == "torrents":
+                categories = library_search.allowed_categories()
+                if not categories or q.category != "all" and q.category not in categories:
+                    error("Категория не разрешена для поиска", 403)
+                top = os.getenv("STUDIO_TORRENT_MAX", "")
+                if top.isascii() and top.isdigit() and len(top) <= 2 and int(top) > 0:
+                    q.limit = min(q.limit, int(top))
+            if action == "catalogue-book" or (action in ("books", "torrents") and (q.catalogues or q.search_id)):
+                try:
+                    if action == "catalogue-book":
+                        fmt, body = await library_search.download(request.state.user.id, q.search_id, q.row)
+                        data = file_tools.download("book." + fmt, body)
+                    else:
+                        data = await library_search.lookup(request.state.user.id, q, action == "torrents")
+                except (ValueError, KeyError, upstream.UpstreamRefused):
+                    error("Проверьте код поиска, запрос и доступные каталоги")
+                auth.recheck(request)
+                return data
             if action in ("books", "torrents"):
-                return await library(q, action == "torrents")
+                result = await library(q, action == "torrents")
+                if action == "torrents":
+                    result["search_id"] = library_search.remember(request.state.user.id, result["results"])
+                return result
             if action == "book" and re.fullmatch("[0-9]{1,8}", q.number):
                 data = await fetch(f"https://www.gutenberg.org/cache/epub/{q.number}/pg{q.number}-images.epub",
                                    raw=True, limit=documents.DOC_MAX, missing="Проверьте номер книги")

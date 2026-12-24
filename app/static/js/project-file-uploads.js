@@ -6,10 +6,36 @@ export function createProjectFolder(url, name, parent, signal, reuse = false) {
   return api('POST', `${url}/folders`, { name, parent, reuse }, { signal });
 }
 
-export function uploadProjectFile(url, file, name, parent, signal) {
-  return api('POST', `${url}/upload`, file, { signal, headers: { 'x-studio-name': encodeURIComponent(name),
+export async function uploadChecksum(file, signal) {
+  const size = 1 << 20;
+  const hashes = new Uint8Array(Math.ceil(file.size / size) * 32);
+  for (let offset = 0; offset < file.size; offset += size) {
+    signal?.throwIfAborted();
+    const bytes = await file.slice(offset, offset + size).arrayBuffer();
+    const block = await crypto.subtle.digest('SHA-256', bytes);
+    hashes.set(new Uint8Array(block), offset / size * 32);
+  }
+  const root = new Uint8Array(await crypto.subtle.digest('SHA-256', hashes));
+  return Array.from(root, byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+export async function uploadProjectFile(url, file, name, parent, signal) {
+  const headers = { 'x-studio-name': encodeURIComponent(name),
     ...(Number.isFinite(file.lastModified) ? { 'x-studio-mtime': String(file.lastModified) } : {}),
-    ...(parent ? { 'x-studio-folder': parent } : {}) } });
+    ...(parent ? { 'x-studio-folder': parent } : {}) };
+  const path = url + '/upload';
+  if (file.size <= 8 << 20 || file.size > 1 << 30 || !crypto.subtle)
+    return api('POST', path, file, { signal, headers });
+  headers['x-studio-upload-checksum'] = await uploadChecksum(file, signal);
+  for (let offset = 0; offset < file.size;) {
+    const end = Math.min(file.size, offset + (1 << 20));
+    const reply = await api('POST', path, file.slice(offset, end), { signal, headers: {
+      ...headers, 'content-range': 'bytes ' + offset + '-' + (end-1) + '/' + file.size } });
+    if (reply.done && reply.size === file.size && reply.id) return reply;
+    if (!Number.isSafeInteger(reply.size) || reply.size < end || reply.size >= file.size)
+      throw new Error(tr("Повторите загрузку файла"));
+    offset = reply.size;
+  }
 }
 
 /** Последовательно сохраняем дерево выбора, создавая каждую родительскую папку один раз. */

@@ -116,7 +116,7 @@ export function documentButton(id, label = tr("Весь документ"), mode
     try {
       const result = await api('GET', path);
       if (!dialog.isConnected || !dialog.open) return;
-      box.replaceChildren(el('b', {}, result.name));
+      box.replaceChildren(el('b', {}, result.name), el('p', { class: 'muted small' }, 'ID · ' + id));
       if (mode === 'kb-file' && !result.original) box.append(el('p', {}, tr("Оригинал этого документа недоступен.")));
       if (result.original) box.append(el('a', { class: 'btn', href: path + '/original', download: '' }, tr("Скачать")));
       if (mode === 'kb-password' && !result.masked) box.append(el('p', {}, tr("Скрытых полей в документе нет.")));
@@ -142,6 +142,33 @@ export function documentButton(id, label = tr("Весь документ"), mode
 
 export function records(host, mode, params) {
   const box = el('div', { class: 'tool-records' });
+  const summary = el('div', { class: 'muted small' });
+  const network = el('div');
+  const edges = new Map();
+  function follow(value) {
+    host.replaceChildren();
+    records(host, mode, { ...params, query: value }).catch(e => { host.textContent = words(e); });
+  }
+  function connections(items) {
+    for (const item of items) {
+      for (const [type, values] of [['person', item.people], ['object', item.objects]]) {
+        for (const value of values) {
+          const key = type + ':' + value.toLocaleLowerCase();
+          if (!edges.has(key)) edges.set(key, { type, value, docs: new Map() });
+          edges.get(key).docs.set(item.id, item);
+        }
+      }
+    }
+    const rows = [...edges.values()].sort((a, b) => b.docs.size - a.docs.size);
+    network.replaceChildren(...rows.map(({ type, value, docs }) => {
+      const sources = [...docs.values()];
+      const dates = sources.map(item => item.date).sort();
+      const label = (type === 'person' ? tr("Люди") : tr("Объекты")) + ' · ' + value;
+      return el('details', {}, el('summary', {}, params.query + ' → ' + label + ' · ' + docs.size),
+        el('p', {}, dates[0] + ' – ' + dates.at(-1)), type === 'person' ? action(value, () => follow(value)) : null,
+        ...sources.map(item => el('div', {}, documentButton(item.id, item.name), el('p', {}, item.text))));
+    }));
+  }
   let list = box;
   if (mode === 'meetings') {
     list = el('tbody');
@@ -156,9 +183,20 @@ export function records(host, mode, params) {
   async function load(offset) {
     more.disabled = true;
     const data = await api('POST', '/api/knowledge/records', { mode, stable_order: mode === 'deadlines', ...params, offset });
+    if (!offset) {
+      if (mode === 'deadlines') summary.textContent = [
+        tr("За 7 дней") + ' · ' + data.week, tr("Просрочено") + ' · ' + data.overdue,
+        tr("Не разобрано документов") + ' · ' + data.pending].join(' / ');
+      if (mode === 'person' || mode === 'connections') {
+        summary.append(el('p', {}, tr("Совпадений") + ' · ' + data.total));
+        if (data.candidates?.length > 1) summary.append(el('p', {}, tr("Возможны однофамильцы") + ' · ' + data.candidates.join(', ')));
+      }
+    }
+    if (mode === 'connections') connections(data.items);
     for (const item of data.items) {
       if (mode === 'meetings') {
-        list.append(el('tr', {}, el('td', {}, item.date), el('td', {}, item.text),
+        list.append(el('tr', {}, el('td', {}, (item.approximate ? '≈ ' : '') + item.date), el('td', {}, item.text,
+          el('p', {}, [...item.people, ...item.objects].join(' · '))),
           el('td', {}, item.base, ' ', documentButton(item.id, item.name))));
         continue;
       }
@@ -169,10 +207,12 @@ export function records(host, mode, params) {
       if (item.count != null) row.append(tr("Совпадений") + ' · ' + item.count);
       for (const [label, entries] of [[tr("Люди"), item.people],
         [tr("Объекты"), item.objects], [tr("Встречи"), item.meetings]]) {
-        if (entries?.length) row.append(el('div', {}, el('b', {}, label), ' · ', entries.join(', ')));
+        if (entries?.length) row.append(el('div', {}, el('b', {}, label), ' · ', ...entries.map(value =>
+          mode === 'connections' && entries === item.people ? action(value, () => follow(value)) : ' ' + value)));
       }
       if (mode === 'deadlines') {
-        const check = el('input', { type: 'checkbox', checked: item.done });
+        row.append(el('span', {}, tr("Дней до срока") + ' · ' + item.days));
+        const check = el('input', { type: 'checkbox', checked: item.done, disabled: params.shared && !data.may_mark_shared });
         const status = el('span');
         const paint = () => { status.textContent = check.checked ? tr("Выполнено")
           : item.overdue ? tr("Просрочено") : tr("В работе"); };
@@ -180,7 +220,7 @@ export function records(host, mode, params) {
         check.onchange = async () => {
           check.disabled = true;
           try {
-            await api('PUT', `/api/knowledge/documents/${item.id}/deadline`, { key: item.key, done: check.checked });
+            await api('PUT', `/api/knowledge/documents/${item.id}/deadline`, { key: item.key, done: check.checked, shared: !!params.shared });
             paint();
           } catch (err) { check.checked = !check.checked; status.textContent = words(err); }
           finally { check.disabled = false; }
@@ -196,7 +236,7 @@ export function records(host, mode, params) {
       box.append(el('p', {}, tr("Совпадений нет")));
     }
   }
-  host.append(box, more);
+  host.append(summary, network, box, more);
   return load(0);
 }
 

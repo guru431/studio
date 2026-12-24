@@ -56,6 +56,7 @@ import io
 import json
 import logging
 import math
+import os
 import re
 import secrets
 import uuid
@@ -111,6 +112,13 @@ TERMINAL = {"done", "error", "cancelled"}
 WORKING = "жду карту или генерирую"
 #: серия (п. 8 шапки): строк в одном запросе — не больше
 SERIES_MAX = 4
+
+
+def series_limit():
+    value = os.getenv("STUDIO_PHOTO_SERIES_MAX", "")
+    return int(value) if value.isascii() and value.isdigit() and len(value) <= 2 and 1 <= int(value) <= 16 else SERIES_MAX
+
+
 #: «Варианты» просмотра: не больше в каждом ряду
 VARIANTS_MAX = 24
 CANCELLING = "отменяю — карта освободится сразу после текущей картинки (если шлюз ещё ждёт карту — после её получения и картинки)"
@@ -213,7 +221,7 @@ class JobError(Exception):
 
 
 class SeriesIn(BaseModel):
-    count: int = Field(ge=2, le=SERIES_MAX)
+    count: int = Field(ge=2, le=16)
     vary: Literal["seed", "strength"]
     strength_to: "float | None" = Field(default=None, ge=0.05, le=1)
 
@@ -559,6 +567,8 @@ async def create_job(request: Request):
             body = JobIn.model_validate(fields)
         else:
             body = JobIn.model_validate_json(await forms.read_body(request, JSON_MAX))
+        if body.series is not None and body.series.count > series_limit():
+            raise _series_refused("В серии больше вариантов, чем разрешено на сервере")
         if body.series is not None and (mask is not None or body.mask_media_id is not None):
             raise _series_refused("серия — без кисти: правка по маске — только одиночная")
         image = await forms.photo(uid, upload, body.source_media_id, VIDEO_PIXELS)

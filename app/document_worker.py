@@ -64,6 +64,8 @@ def main():
     try:
         if kind == "text":
             result = documents.extract(*files[0])
+        elif kind == "kb_pdf":
+            result = documents.pdf_page_texts(files[0][1])
         elif kind == "fb2":
             import office_tools
             mode, data, result = "bytes", office_tools.fb2_book(files[0][1]), None

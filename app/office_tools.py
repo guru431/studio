@@ -57,7 +57,7 @@ def fb2_book(data):
         return archive.read(books[0])
 
 
-def packed(files):
+def packed(files, *, limit=MAX_FILES):
     stream = BytesIO()
     seen = set()
     size = 0
@@ -68,7 +68,7 @@ def packed(files):
                 raise documents.DocumentError("недопустимый путь в архиве")
             size += len(body)
             normalized = "/".join(parts)
-            if normalized.casefold() in seen or len(seen) >= MAX_FILES or size > MAX_EXPANDED:
+            if normalized.casefold() in seen or len(seen) >= limit or size > MAX_EXPANDED:
                 raise documents.DocumentError("слишком много данных или повтор имени")
             seen.add(normalized.casefold())
             archive.writestr(normalized, body)
@@ -98,7 +98,28 @@ def unpack(name, data):
     return result
 
 
-def sheet_rows(data, sheet="", *, all_sheets=False, check_formulas=False):
+def _display(cell):
+    from datetime import date
+    value = cell.value
+    if value is None:
+        return ""
+    fmt = (cell.number_format or "").split(";")[0].lower()
+    if isinstance(value, date):
+        if fmt in ("yyyy-mm-dd", "yyyy/mm/dd"):
+            return value.strftime("%Y-%m-%d" if "-" in fmt else "%Y/%m/%d")
+        return value.strftime("%d.%m.%Y %H:%M" if "h" in fmt else "%d.%m.%Y")
+    if type(value) in (float, int):
+        if re.fullmatch("0{2,64}", fmt):
+            return str(int(value)).zfill(len(fmt))
+        spec = re.fullmatch(r"(?:#,##)?0(?:\.(0{1,15}))?(%?)", fmt)
+        if spec:
+            n = len(spec[1] or "")
+            result = f"{value * (100 if spec[2] else 1):,.{n}f}"
+            return result.replace(",", " " if "," in fmt else "").replace(".", ",") + spec[2]
+    return str(value)
+
+
+def sheet_rows(data, sheet="", *, all_sheets=False, check_formulas=False, formatted=False):
     from openpyxl import load_workbook
     data = workbook_data(data)
     book = load_workbook(BytesIO(data), read_only=True, data_only=True, keep_links=False)
@@ -114,7 +135,8 @@ def sheet_rows(data, sheet="", *, all_sheets=False, check_formulas=False):
                 raw = formulas[tab.title]
                 raw.reset_dimensions()
                 formula_rows = raw.iter_rows()
-            for n, row in enumerate(tab.iter_rows(values_only=True), 1):
+            for n, cells in enumerate(tab.iter_rows(), 1):
+                row = [cell.value for cell in cells]
                 budget -= max(len(row), 1)
                 if budget < 0:
                     raise documents.DocumentError("больше 250 000 ячеек")
@@ -125,15 +147,16 @@ def sheet_rows(data, sheet="", *, all_sheets=False, check_formulas=False):
                         raise documents.DocumentError(f"{tab.title} · {', '.join(missing[:10])}: "
                                                       "пересчитайте формулы и сохраните книгу")
                 if any(c is not None for c in row):
-                    yield tab.title, n, ["" if c is None else str(c) for c in row]
+                    values = [_display(c) for c in cells] if formatted else ["" if c is None else str(c) for c in row]
+                    yield tab.title, n, values
     finally:
         book.close()
         if formulas:
             formulas.close()
 
 
-def table(data, sheet=""):
-    rows = [r for _, _, r in sheet_rows(data, sheet, check_formulas=True)]
+def table(data, sheet="", *, formatted=False):
+    rows = [r for _, _, r in sheet_rows(data, sheet, check_formulas=True, formatted=formatted)]
     if not rows:
         raise documents.DocumentError("пустой лист")
     header = [s.strip() for s in rows[0]]
@@ -220,6 +243,10 @@ def slides(text, heading="", images=()):
     from pptx.util import Inches, Pt
     from PIL import Image, ImageOps
     deck = Presentation()
+    deck.slide_width = Inches(13 + 1/3)
+    deck.slide_height = Inches(7.5)
+    notes = []
+    cover = bool(heading) or bool(re.search(r"(?m)^##\s", text))
     available = dict(images)
     if len(available) != len(images):
         raise documents.DocumentError("укажите разные имена иллюстраций")
@@ -230,13 +257,21 @@ def slides(text, heading="", images=()):
 
     def flush():
         nonlocal picture
-        slide = deck.slides.add_slide(deck.slide_layouts[1])
+        is_title = cover and not deck.slides and not picture
+        slide = deck.slides.add_slide(deck.slide_layouts[0 if is_title else 1])
         slide.shapes.title.text = title or str(len(deck.slides))
+        slide.shapes.title.width = Inches(12)
+        if notes:
+            slide.notes_slide.notes_text_frame.text = "\n".join(notes)
+            notes.clear()
         area = slide.placeholders[1]
+        area.width = Inches(12)
         frame = area.text_frame
-        frame.text = "\n".join(re.sub(r"^[-*]\s+", "• ", part) for part in lines)
+        for index, (level, part) in enumerate(lines):
+            paragraph = frame.add_paragraph() if index else frame.paragraphs[0]
+            paragraph.text, paragraph.level = part, level
         if picture:
-            area.width = Inches(4.3)
+            area.width = Inches(6.7)
             with Image.open(BytesIO(available[picture]), formats=("PNG", "JPEG", "WEBP")) as img:
                 if img.width * img.height > 20_000_000:
                     raise documents.DocumentError("уменьшите иллюстрацию до 20 мегапикселей")
@@ -249,7 +284,7 @@ def slides(text, heading="", images=()):
                     raise documents.DocumentError("слишком большой объём распакованных данных")
                 scale = min(4.4 / bitmap.width, 4.8 / bitmap.height)
                 w, h = bitmap.width * scale, bitmap.height * scale
-                slide.shapes.add_picture(out, Inches(7.25 - w/2), Inches(4.15 - h/2), Inches(w), Inches(h))
+                slide.shapes.add_picture(out, Inches(10.2 - w/2), Inches(4.15 - h/2), Inches(w), Inches(h))
             picture = None
         for p in frame.paragraphs:
             p.font.size = Pt(19)
@@ -258,6 +293,9 @@ def slides(text, heading="", images=()):
 
     for line in text.splitlines():
         if not line.strip():
+            continue
+        if line.startswith(("> ", "Notes:", "Заметки:")):
+            notes.append(re.split(r"^> |^[^:]+:", line, maxsplit=1)[1].strip())
             continue
         image = re.fullmatch(r"!\[[^\]]*]\(([^)]+)\)", line.strip())
         if image:
@@ -279,11 +317,12 @@ def slides(text, heading="", images=()):
                 flush()
             title, lines = line.strip("# ")[:90], []
             line = line.strip("# ")[90:]
-        for part in textwrap.wrap(line, 54):
+        level = min(4, (len(line)-len(line.lstrip()))//2)
+        for part in textwrap.wrap(re.sub(r"^[-*]\s+", "", line.strip()), 54):
             if len(lines) == 9:
                 flush()
                 lines = []
-            lines.append(part)
+            lines.append((level, part))
     if not title:
         raise documents.DocumentError("нет текста для презентации")
     flush()
@@ -300,28 +339,45 @@ def redline(before, after):
     a, b = before.splitlines(), after.splitlines()
     if len(a) + len(b) > 20000:
         raise documents.DocumentError("слишком много строк для сравнения")
-    revision = 0
+    revision = count = 0
+    pairs = []
+
+    def change(p, action, line):
+        nonlocal revision
+        mark = OxmlElement("w:" + action)
+        mark.set(qn("w:id"), str(revision))
+        mark.set(qn("w:author"), "Studio")
+        revision += 1
+        run = p.add_run(line)._r
+        if action == "del":
+            for t in run.iter(qn("w:t")):
+                t.tag = qn("w:delText")
+        mark.append(run)
+        p._p.append(mark)
+
+    from itertools import zip_longest
     for op, i, j, k, end in difflib.SequenceMatcher(None, a, b).get_opcodes():
         if op == "equal":
             for line in a[i:j]:
                 doc.add_paragraph(line)
             continue
-        for action, lines in (("del", a[i:j]), ("ins", b[k:end])):
-            for line in lines:
-                p = doc.add_paragraph()
-                mark = OxmlElement("w:" + action)
-                mark.set(qn("w:id"), str(revision))
-                mark.set(qn("w:author"), "Studio")
-                revision += 1
-                run = p.add_run(line)._r
-                if action == "del":
-                    for t in run.iter(qn("w:t")):
-                        t.tag = qn("w:delText")
-                mark.append(run)
-                p._p.append(mark)
+        for left, right in zip_longest(a[i:j], b[k:end], fillvalue=""):
+            count += 1
+            if count <= 30:
+                pairs.append([left[:400], right[:400]])
+            p = doc.add_paragraph()
+            old, new = (re.findall(r"\w+|\s+|[^\w\s]", line) for line in (left, right))
+            for tag, x, y, u, v in difflib.SequenceMatcher(None, old, new).get_opcodes():
+                if tag == "equal":
+                    p.add_run("".join(old[x:y]))
+                else:
+                    if y > x:
+                        change(p, "del", "".join(old[x:y]))
+                    if v > u:
+                        change(p, "ins", "".join(new[u:v]))
     out = BytesIO()
     doc.save(out)
-    return out.getvalue()
+    return out.getvalue(), count, pairs
 
 
 def mail(name, data):
@@ -335,7 +391,23 @@ def mail(name, data):
                         raw = msg.openstream(key).read()
                         return raw.decode(enc, "replace").rstrip("\x00") if enc else raw
                 return ""
-            text = "\n".join(str(prop(k)) for k in ("0C1A", "0E04", "0E03", "0037", "1000"))
+            from datetime import datetime, timedelta, timezone
+            from lxml.html import fromstring as html
+            sent = ""
+            if msg.exists("__properties_version1.0"):
+                props = msg.openstream("__properties_version1.0").read()
+                for pos in range(32, len(props)-15, 16):
+                    tag = int.from_bytes(props[pos:pos+4], "little")
+                    if tag in (0x00390040, 0x0E060040):
+                        ticks = int.from_bytes(props[pos+8:pos+16], "little")
+                        sent = (datetime(1601, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=ticks//10)).isoformat()
+                        if tag == 0x00390040:
+                            break
+            content = prop("1000")
+            if not content and (markup := prop("1013")):
+                content = html(markup).text_content()
+            text = "\n".join([f"From: {prop('0C1A')}", f"To: {prop('0E04')}", f"Cc: {prop('0E03')}",
+                              f"Date: {sent}", f"Subject: {prop('0037')}", "", str(content)])
             folders = sorted({p[0] + "/" for p in msg.listdir() if p[0].startswith("__attach_version1.0_")})
             files = [(prop("3707", f) or prop("3704", f), prop("3701", f)) for f in folders]
     else:

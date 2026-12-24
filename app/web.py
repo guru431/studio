@@ -104,6 +104,12 @@ def specs(kinds: list[str]) -> list[dict]:
             "name": name, "description": about,
             "parameters": {"type": "object", "properties": {param: {"type": "string", "description": param_about}},
                            "required": [param]}}})
+        props = out[-1]["function"]["parameters"]["properties"]
+        if kind == "search" and "page" in kinds:
+            props["read_top"] = {"type": "integer", "minimum": 1, "maximum": 5,
+                                 "description": "Сразу прочитать первые N источников и отметить недоступные."}
+        if kind == "page":
+            props["max_chars"] = {"type": "integer", "minimum": 1, "maximum": PAGE_MAX}
     return out
 
 
@@ -342,7 +348,28 @@ async def _yt(argv: list[str]) -> "tuple[int, bytes, bytes]":
         raise ToolError(f"YouTube не ответил за {YTDLP_TIMEOUT_SEC} с") from None
 
 
-async def youtube(url: str, *, info_only=False, timed=False, language="") -> dict:
+async def playlist(url):
+    try:
+        parts = urlsplit(url)
+        key = parse_qs(parts.query).get("list", [""])[0]
+    except ValueError:
+        raise ToolError("это не адрес ролика YouTube") from None
+    if (parts.scheme not in ("http", "https") or parts.hostname not in YOUTUBE_HOSTS | {"youtu.be"}
+            or not re.fullmatch(r"[a-zA-Z0-9_-]{2,100}", key)):
+        raise ToolError("это не адрес ролика YouTube")
+    async with YT_SLOTS:
+        code, raw, err = await _yt([YTDLP, "--ignore-config", "--no-cache-dir", "--flat-playlist", "--playlist-end",
+                                    "30", "-J", "https://www.youtube.com/playlist?list=" + key])
+    if code:
+        raise ToolError(_yt_words(err))
+    data = await asyncio.to_thread(json.loads, raw)
+    rows = [e for e in data["entries"][:30] if isinstance(e, dict)]
+    count = data.get("playlist_count") or next((e["playlist_count"] for e in rows if e.get("playlist_count")), None)
+    return {"title": data.get("title"), "count": count or (len(rows) if len(rows) < 30 else None),
+            "entries": [{"title": e.get("title"), "duration": e.get("duration")} for e in rows]}
+
+
+async def youtube(url: str, *, info_only=False, timed=False, language="", fallback=False) -> dict:
     vid = youtube_id(url)
     if vid is None:
         raise ToolError("это не адрес ролика YouTube")
@@ -361,15 +388,14 @@ async def youtube(url: str, *, info_only=False, timed=False, language="") -> dic
             if not isinstance(info, dict):
                 raise ToolError("субтитры не получены")
             if info_only:
-                formats = info.get("formats")
-                heights = {f["height"] for f in formats if isinstance(f, dict) and type(f.get("height")) is int
-                           and f["height"] > 0} if isinstance(formats, list) else set()
-                return {"title": info.get("title"), "channel": info.get("channel") or info.get("uploader"),
-                        "subtitles": sorted(k for k in (info.get("subtitles") or {}) if k != "live_chat"),
-                        "automatic": sorted(info.get("automatic_captions") or {}),
-                        "duration": info.get("duration"), "quality": sorted(heights)}
+                import media_metadata
+                return media_metadata.summary(info)
             track = pick_track(info, language)
+            if not track and fallback:
+                track = pick_track(info)
             if track is None:
+                if fallback and timed:
+                    return {"missing_track": True}
                 if language:
                     raise ToolError("Нет дорожки на выбранном языке")
                 raise ToolError("у ролика нет субтитров")
@@ -388,7 +414,9 @@ async def youtube(url: str, *, info_only=False, timed=False, language="") -> dic
                     raise ToolError("слишком большая дорожка субтитров")
                 vtt = await asyncio.to_thread(path.read_text, encoding="utf-8", errors="replace")
                 return {"text": vtt_text(vtt), "srt": document_layout.subtitles(vtt, vtt=True),
-                        "language": key.removesuffix("-orig"), "automatic": auto}
+                        "language": key.removesuffix("-orig"), "automatic": auto,
+                        "translated": auto and any("tlang=" in str(f.get("url", ""))
+                                                   for f in info["automatic_captions"][key] if isinstance(f, dict))}
             body = await asyncio.to_thread(lambda: vtt_text(path.read_text(encoding="utf-8", errors="replace")))
         finally:
             for f in folder.glob(f"{name}.*"):
@@ -570,8 +598,37 @@ async def _public_page(url: str) -> dict:
     return {"kind": "page", "provider": "direct", "url": url, "title": title, "text": f"{title}\n{url}\n\n{text}"}
 
 
+async def _cached(url, key, cache):
+    # The cache belongs to one turn. Recheck URL provenance and the Internet switch before every use.
+    if cache is not None and url in cache:
+        return cache[url].copy()
+    token = key() if callable(key) else key
+    result = await (page(token, url) if token else _public_page(url))
+    if cache is not None and len(cache) < SEARCH_RESULTS:
+        cache[url] = result.copy()
+    return result
+
+
+async def _research(step, count, cache, web_on):
+    async def source(n, row):
+        if web_on is not None and not web_on():
+            raise ToolError("Интернет выключен")
+        url = row["url"]
+        if len(url) <= URL_MAX and url.startswith(("https://", "http://")):
+            try:
+                result = await _cached(_bare(url), None, cache)
+                return f"[{n}] " + result["text"][:PAGE_MAX // count]
+            except ToolError:
+                pass
+        return f"[{n}] Только описание из поиска."
+
+    pages = await asyncio.gather(*(source(i, row) for i, row in enumerate(step["results"][:count], 1)))
+    step["text"] += "\n\n" + "\n\n".join(pages)
+    return step
+
+
 async def call(name: str, arguments: str, key: "str | Callable[[], str | None] | None", kinds: "list[str] | None" = None,
-               known: "dict[str, str] | None" = None, *, primary_search=None, web_on=None) -> dict:
+               known: "dict[str, str] | None" = None, *, primary_search=None, web_on=None, page_cache=None) -> dict:
     """Шаг инструмента по вызову модели: имя функции и аргументы JSON. Неизвестное имя (или вид не из `kinds`,
     которые модели давали) и битые аргументы — шаг `unknown` с ошибкой; неудача инструмента — шаг с `error`.
     Запрос длиннее QUERY_MAX, адрес длиннее URL_MAX, страница не из `known` (norm → адрес переписки и поиска,
@@ -608,17 +665,25 @@ async def call(name: str, arguments: str, key: "str | Callable[[], str | None] |
                     preferred = _ddgs_step(value, await primary_search(value))
                 except TimeoutError:
                     pass
-            if preferred is not None:
-                return preferred
             if web_on is not None and not web_on():
                 raise ToolError("Интернет выключен")
-            key = key() if callable(key) else key
-            if key is None:
-                return {"kind": kind, "provider": "ddgs", param: value,
-                        "error": "DDGS недоступен или ничего не нашёл — для резерва задайте ключ Exa"}
-            return await search(key, value)
-        key = key() if callable(key) else key
-        return await (page(key, value) if key else _public_page(value))
+            count = args.get("read_top", 0)
+            if type(count) is not int or not 0 <= count <= 5 or count and kinds is not None and "page" not in kinds:
+                raise ToolError("Можно прочитать от одной до пяти страниц при включённом чтении")
+            if preferred is None:
+                key = key() if callable(key) else key
+                if key is None:
+                    return {"kind": kind, "provider": "ddgs", param: value,
+                            "error": "DDGS недоступен или ничего не нашёл — для резерва задайте ключ Exa"}
+                preferred = await search(key, value)
+            return await _research(preferred, count, page_cache, web_on) if count else preferred
+        size = args.get("max_chars", PAGE_MAX)
+        if type(size) is not int or not 1 <= size <= PAGE_MAX:
+            raise ToolError("Проверьте предел символов")
+        result = await _cached(value, key, page_cache)
+        if "max_chars" in args:
+            result["text"] = result["text"][:size]
+        return result
     except ToolError as e:
         return {"kind": kind, param: value, "error": e.args[0]}
     except Exception as e:                       # noqa: BLE001 — сбой инструмента не рвёт ответ

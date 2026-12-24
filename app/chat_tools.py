@@ -17,6 +17,7 @@ import json
 from fastapi import HTTPException
 
 import chat_documents
+import chat_native_tools
 import chat_pending
 import chat_projects
 import chat_tables
@@ -92,6 +93,12 @@ KNOWLEDGE_SEARCH = {"type": "function", "function": {
                     "Вызывай, когда ответ может быть в документах; запрос — своими словами о сути."),
     "parameters": {"type": "object", "properties": {
         "query": {"type": "string", "maxLength": knowledge.QUERY_MAX, "description": "что искать"},
+        "document_id": {"type": "string", "description": "Для чтения части документа из найденного источника."},
+        "part": {"type": "integer", "minimum": 1},
+        "kind": {"type": "string", "description": "Расширение файла"},
+        "source": {"type": "string", "description": "Часть имени документа"},
+        "start": {"type": "string", "format": "date"}, "end": {"type": "string", "format": "date"},
+        "recent": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 1, "maximum": 30},
         "kb_ids": {"type": "array", "maxItems": 16, "items": {"type": "string"},
                    "description": "id баз знаний; без него — базы диалога"}},
         "required": ["query"]}}}
@@ -128,6 +135,7 @@ KIND_OF: dict[str, str] = {"ask_user": "ask", "todo_write": "todo", "memory_save
 KIND_OF["run_part"] = "part"
 KIND_OF["create_document"] = "document"
 KIND_OF["sum_table"] = "table"
+KIND_OF.update(dict.fromkeys(chat_native_tools.NAMES, "document"))
 NAMES: set[str] = set(KIND_OF)
 KINDS: set[str] = set(KIND_OF.values())          # виды их шагов в `messages.tools`
 
@@ -146,6 +154,8 @@ def specs(task) -> list[dict]:
     вложения (`knowledge.offered`), `run_part` — последним, пока последний навык диалога «по частям» (`parts_offered`)."""
     scope = chat_projects.scope(task.user_id, task.chat_id)
     tools = [ASK_USER, TODO_WRITE]
+    enabled = chat_native_tools.commands(task)
+    tools.extend(s for s in chat_native_tools.SPECS if s["function"]["name"] in enabled)
     if chat_tables.offered(task):
         tools.append(chat_tables.SPEC)
     if not getattr(task, "protected", False) and chat_documents.requested_formats(task):
@@ -279,10 +289,17 @@ async def _knowledge(task, call) -> dict:
         scope = {"kb_ids": chosen or [b["id"] for b in knowledge.bases(task.user_id)],
                  "attachment_ids": list(knowledge.big_attachments(task.chat_id))}
     internal = protected_policy.dialog(task.user_id, task.chat_id) or bool(task.conn and task.conn.routed)
+    if set(args) - {"query", "kb_ids"}:
+        import knowledge_records
+        try:
+            return await knowledge_records.filtered(task, args, scope, internal)
+        except (ValueError, TypeError, HTTPException):
+            return {"kind": "knowledge", "error": KNOWLEDGE_ARGS}
     hits = await knowledge.search(task.user_id, query.strip(), **scope, cache=task.knowledge_cache, internal=internal)
     return {"kind": "knowledge", "query": query.strip(), "found": len(hits),
             "sources": list(dict.fromkeys(h.doc_name for h in hits)), "hits": knowledge.hits_view(hits),
-            "text": knowledge.render(hits) if hits else knowledge.NOTHING}
+            "text": knowledge.render(hits) + "".join(f"Документ {h.doc_id} · часть {h.n}\n" for h in hits)
+            if hits else knowledge.NOTHING}
 
 
 def _ask_view(arguments: str) -> "dict | None":
@@ -314,6 +331,8 @@ async def call(task, call) -> dict:
         return await _memory(task, call)
     if call.name == "knowledge_search":
         return await _knowledge(task, call)
+    if call.name in chat_native_tools.NAMES:
+        return await chat_native_tools.call(task, call.name, _args(call.arguments) or {})
     if call.name == "create_document":
         return await chat_documents.create(task, call.arguments)
     if call.name == "sum_table":

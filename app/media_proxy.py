@@ -1,5 +1,6 @@
 """Stored Media download proxy settings. Public responses contain only the server address."""
 import os
+import re
 
 from cryptography.fernet import InvalidToken
 from fastapi import HTTPException, Request
@@ -52,6 +53,32 @@ async def read_url(request: Request):
     except ValidationError:
         raise HTTPException(422, {"code": "media_proxy_url", "message": "Проверьте адрес прокси"}) from None
     return body.proxy_url
+
+
+def youtube_cookies(uid):
+    row = state.DB.execute("SELECT value FROM settings WHERE key=?", (f"youtube_cookies:{uid}",)).fetchone()
+    return unseal(row[0]) if row else ""
+
+
+def save_youtube_cookies(uid, data):
+    try:
+        lines = data.decode("utf-8-sig").splitlines()
+    except UnicodeError:
+        lines = []
+    saved = []
+    for line in lines:
+        if not line or line.startswith("#") and not line.startswith("#HttpOnly_"):
+            continue
+        fields = line.removeprefix("#HttpOnly_").split("\t")
+        if (len(fields) == 7 and fields[0].lower().lstrip(".") in {"youtube.com", "www.youtube.com", "m.youtube.com"}
+                and fields[1] in {"TRUE", "FALSE"} and fields[2].startswith("/") and fields[3] in {"TRUE", "FALSE"}
+                and re.fullmatch("[0-9]{1,14}", fields[4]) and fields[5] and "\x00" not in line):
+            saved.append(line)
+    if not saved:
+        raise HTTPException(422, {"code": "cookies", "message": "Нужны cookies YouTube в формате Netscape"})
+    value = "# Netscape HTTP Cookie File\n" + "\n".join(saved) + "\n"
+    state.DB.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                     (f"youtube_cookies:{uid}", security.encrypt(value)))
 
 
 def save_server(url):

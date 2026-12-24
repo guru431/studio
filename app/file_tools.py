@@ -14,7 +14,10 @@ import document_worker
 import documents
 import exports
 import media
+import minutes
 import office_preview
+import office_read
+import python_tool
 import office_tools as office
 import table_analysis
 
@@ -39,12 +42,12 @@ def merge(template, source, sheet, pattern=""):
     name, data = source
     if name.lower().endswith((".csv", ".tsv")):
         header, *values = office.text_rows(documents._plain(data))
-        if not all(header) or len(set(header)) != len(header) or len(values) > 200:
-            raise documents.DocumentError("проверьте заголовки и число строк (до 200)")
+        if not all(header) or len(set(header)) != len(header) or len(values) > 1000:
+            raise documents.DocumentError("проверьте заголовки и число строк (до 1000)")
         rows = [dict(zip(header, row)) for row in values]
     else:
-        _, rows = office.table(data, sheet)
-    if len(rows) > 200 or len(rows) * len(template) > office.MAX_EXPANDED:
+        _, rows = office.table(data, sheet, formatted=True)
+    if len(rows) > 1000 or len(rows) * len(template) > office.MAX_EXPANDED:
         raise documents.DocumentError("разделите таблицу на части")
 
     def filename(i, row):
@@ -54,19 +57,32 @@ def merge(template, source, sheet, pattern=""):
         stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", stem).strip(". ")
         return (stem[:120] or f"{i:03}") + ".docx"
 
-    return office.packed((filename(i, row), document_layout.fill(template, row)) for i, row in enumerate(rows, 1))
+    return office.packed(((filename(i, row), document_layout.fill(template, row))
+                          for i, row in enumerate(rows, 1)), limit=1000)
 
 
 def operation(action, files, opts):
     (name, data), *other = files
     sheet = str(opts.get("sheet", ""))
     suffix = PurePosixPath(name.lower()).suffix
+    if action == "djvu_layer":
+        return download("document.pdf", office_read.djvu_pdf(data, other[0][1]))
     if action == "pack":
         return download("files.zip", office.packed(files))
     if action == "write":
         if any(not n.lower().endswith(".txt") for n, _ in files):
             raise documents.DocumentError("выберите файл TXT")
-        return download("text.txt", "".join(documents._plain(raw) for _, raw in files).encode("utf-8"))
+        body = "".join(documents._plain(raw) for _, raw in files).encode("utf-8")
+        if len(body) > 16 << 20:
+            raise documents.DocumentError("готовый TXT превышает 16 МиБ")
+        return download("text.txt", body)
+    if action == "searchable":
+        if suffix != ".pdf":
+            raise documents.DocumentError("выберите PDF")
+        import ocr_render
+        if not 1 <= ocr_render.pdf_page_count(data) <= ocr_render.PAGES_MAX:
+            raise documents.DocumentError("выберите до 50 страниц PDF")
+        return None
     if action == "document":
         import chat_documents
         text = documents._plain(data)
@@ -117,13 +133,27 @@ def operation(action, files, opts):
             raise documents.DocumentError("заполните поля: " + ", ".join(missing))
         return download("minutes.docx", document_layout.fill(data, fields))
     if action == "subtitles":
-        return download("subtitles.srt", document_layout.subtitles(documents._plain(data), int(opts.get("width", 42))).encode())
+        source = documents._plain(data)
+        if source.lstrip().startswith("WEBVTT") or suffix == ".vtt":
+            source = document_layout.from_vtt(source)
+        result = document_layout.subtitles(source, int(opts.get("width", 42)), reflow=True)
+        if opts.get("summary"):
+            return {**collection([("subtitles.srt", result.encode())]),
+                    "before": document_layout.readability(source), "after": document_layout.readability(result)}
+        return download("subtitles.srt", result.encode())
     target = opts.get("target")
     if action == "convert" and (suffix, "." + target) in office_preview.PAIRS:
         return None
+    if action == "extract":
+        return {"text": office_read.read(name, data, opts)}
     text = documents.extract(name, data)
+    if action == "minutes":
+        return collection(minutes.build(text, opts.get("minutes_kind", "meeting"), opts.get("mark", "none")))
     if action == "compare":
-        return download("changes.docx", office.redline(text, documents.extract(*other[0])))
+        body, count, pairs = office.redline(text, documents.extract(*other[0]))
+        if opts.get("summary"):
+            return {**collection([("changes.docx", body)]), "changes": count, "pairs": pairs}
+        return download("changes.docx", body)
     if action == "slides" or (action == "convert" and target == "pptx"):
         return download("presentation.pptx", office.slides(text, opts.get("title", ""), other))
     if action == "table" or (action == "convert" and target == "xlsx"):
@@ -135,8 +165,6 @@ def operation(action, files, opts):
         return download("document.docx", exports.text_docx(text, "", markdown=False))
     if action == "convert" and target == "txt":
         return download("document.txt", text.encode())
-    if action == "extract":
-        return {"text": text}
     raise documents.DocumentError("эта пара форматов недоступна")
 
 
@@ -144,21 +172,39 @@ def operation(action, files, opts):
 async def process(action: str, request: Request):
     try:
         # Last multipart part is the settings object. Keep user text and filenames out of URLs.
-        data = await documents.read_uploads(request, 51 if action in ("pack", "slides") else 3)
+        data = await documents.read_uploads(request, 52 if action == "python" else 51 if action in ("pack", "slides") else 3)
         opts = json.loads(data.pop()[1])
-        if not data or not isinstance(opts, dict):
+        if not data or not isinstance(opts, dict) or action == "djvu_layer":
             raise ValueError()
         async with SLOTS:
             auth.recheck(request)
             suffix = PurePosixPath(data[0][0].lower()).suffix
-            if action in ("extract", "compare", "slides", "merge", "inspect", "report", "sheets", "convert"):
+            if action == "python":
+                outputs, text = await python_tool.run(data, opts)
+                auth.recheck(request)
+                return await asyncio.to_thread(collection, outputs, text) if outputs else {"text": text}
+            if action in ("extract", "compare", "minutes", "slides", "merge", "inspect", "report", "sheets", "convert"):
                 for i, (name, raw) in enumerate(data):
                     if i and action not in ("compare", "merge"):
                         continue
                     ext = PurePosixPath(name.lower()).suffix
+                    alias = {".docm": ".docx", ".xlsm": ".xlsx", ".htm": ".html", ".vtt": ".txt",
+                             ".djv": ".djvu", ".azw": ".mobi", ".prc": ".mobi"}.get(ext)
+                    if alias and (ext not in (".docm", ".xlsm") or action != "convert"):
+                        ext = alias
+                        data[i] = ("source" + ext, raw)
+                    if ext == ".djvu" and action == "extract":
+                        opts["djvu"] = True
+                    if ext == ".djvu" and action == "convert" and opts["target"] == "pdf":
+                        layer = await office_preview.convert(raw, ext, ".txt")
+                        if layer.strip():
+                            pages = await office_preview.convert(raw, ext, ".images.pdf")
+                            data = [("book.pdf", pages), ("source.txt", layer)]
+                            action = "djvu_layer"
+                            break
                     if action == "convert" and (ext, "." + opts["target"]) in office_preview.PAIRS:
                         continue
-                    if name.lower().endswith(".fb2.zip"):
+                    if name.lower().endswith((".fb2.zip", ".fbz")):
                         if document_worker.enabled():
                             raw = await asyncio.to_thread(document_worker.run, "fb2", [(name, raw)])
                         else:
@@ -179,8 +225,22 @@ async def process(action: str, request: Request):
                 async with chat_exports.pdf_slot(request.state.user.id):
                     html = await asyncio.to_thread(chat_exports._safe_html, result["markdown"])
                     result = download("document.pdf", await chat_exports.render_pdf_async(html))
-            if result is None:
+            if action == "searchable":
+                target = ".pdfa-" + opts.get("ocr_languages", "both")
+                if target not in office_preview.OCR_LANGS:
+                    raise ValueError()
+                body = await office_preview.convert(data[0][1], ".pdf", target)
+                try:
+                    txt = await asyncio.to_thread(documents.extract, "scan.pdf", body)
+                except documents.DocumentError as e:
+                    if str(e) != documents.SCAN:
+                        raise
+                    txt = ""
+                result = collection([("searchable.pdf", body), ("searchable.txt", txt.encode())])
+            elif result is None:
                 target = "." + opts["target"]
+                if target in office_preview.OCR_LANGS or target == ".images.pdf":
+                    raise ValueError()
                 result = download("document" + target, await office_preview.convert(data[0][1], suffix, target))
             auth.recheck(request)
             return result

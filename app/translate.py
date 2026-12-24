@@ -73,6 +73,7 @@ import connections
 import db
 import documents
 import document_layout
+import office_preview
 import exports
 import images
 import lock_policy
@@ -683,6 +684,32 @@ async def _blocks(job: Job, waiting: list, parts: int, origin: str, lang: str) -
             _done(job, p["n"], text)
 
 
+async def _subtitles(job, waiting, parts, origin, lang):
+    # Reuse translations only inside this document. The timing budget belongs to each occurrence.
+    unique = {}
+    for part in waiting:
+        unique.setdefault(part["source"], part)
+    await _blocks(job, list(unique.values()), parts, origin, lang)
+    cached = {p["n"]: p["text"] for p in state.DB.execute(
+        "SELECT n,text FROM translation_parts WHERE translation_id=? AND state='done'", (job.id,))}
+    for part in waiting:
+        first = unique[part["source"]]["n"]
+        value = cached[first]
+        budget = json.loads(part["box"]).get("budget")
+        if lang == "ru" and budget and len(value) > budget:
+            for verbose, compact in (("в настоящее время", "сейчас"), ("в связи с тем, что", "потому что"),
+                                     ("для того чтобы", "чтобы"), ("в том случае, если", "если")):
+                if len(value) <= budget:
+                    break
+                value = re.sub(r"\b" + verbose + r"\b", lambda m: compact.capitalize() if m[0][0].isupper() else compact,
+                               value, flags=re.I)
+        if part["n"] != first:
+            _done(job, part["n"], value)
+        elif value != cached[first]:
+            state.DB.execute("UPDATE translation_parts SET text=? WHERE translation_id=? AND n=?",
+                             (value, job.id, first))
+
+
 async def _translate(job: Job, row) -> "str | None":
     """Куски `waiting` по порядку; отказ куска — ошибка записи с его номером. Итог — слова «готово» иные, чем
     DONE (снимок без текста, нераспознанные страницы скана — `_missing`), или None."""
@@ -698,10 +725,13 @@ async def _translate(job: Job, row) -> "str | None":
         await images.free_models(job.conn)       # и до определения языка: оно — запрос к той же модели
     _check(job)                                  # «Остановить» до определения языка — без запроса к модели
     origin, lang = await _languages(job, row)
-    waiting = state.DB.execute("SELECT n, source FROM translation_parts WHERE translation_id = ? AND state = 'waiting'"
+    waiting = state.DB.execute("SELECT n, source, box FROM translation_parts WHERE translation_id = ? AND state = 'waiting'"
                                " ORDER BY n", (job.id,)).fetchall()
     if (row["kind"] == "photo" or _layout(job.id)) and not job.mcp_source:
-        await _blocks(job, waiting, row["parts"], origin, lang)
+        if row["name"].lower().endswith(".srt") and waiting and json.loads(waiting[0]["box"]).get("layout") == ".srt":
+            await _subtitles(job, waiting, row["parts"], origin, lang)
+        else:
+            await _blocks(job, waiting, row["parts"], origin, lang)
         return None
     for part in waiting:                         # у снимка контекста нет: блоки — отдельные надписи
         context = "" if row["kind"] == "photo" else _context(job, part["n"], part["source"])
@@ -1166,7 +1196,9 @@ async def _read_file(user_id: int, name: str, data: bytes) -> "tuple[str | None,
     отказ `scan` словами, и когда сканы — только часть страниц (`ocr_render.is_scan`: пустая страница без картинки —
     не скан, перевод — из слоя прочих). Отказы — HTTPException."""
     suffix = PurePosixPath(name.lower()).suffix
-    if suffix not in documents.SUFFIXES:
+    if suffix == ".xlsm":
+        name = _stem(name) + ".xlsx"
+    elif suffix not in documents.SUFFIXES:
         raise HTTPException(415, {"code": "format", "message": FORMAT})
     reader = sections.default(user_id, "ocr") if suffix == ".pdf" else None
     try:
@@ -1253,6 +1285,10 @@ def _start_file(user_id: int, conn, model: str, *, name: str, source_lang: str, 
     return tid
 
 
+def _layout_mime(suffix):
+    return "application/vnd.ms-excel.sheet.macroEnabled.12" if suffix == ".xlsm" else chat.DOC_MIME[suffix]
+
+
 @router.post("/files", status_code=202)
 async def translate_file(request: Request):
     """Файл — multipart, одно поле `file` (имя — из части, не из строки запроса: её пишет журнал Apache); языки,
@@ -1276,11 +1312,22 @@ async def translate_file(request: Request):
             raise HTTPException(e.status, {"code": "format", "message": str(e)}) from None
         mime, stored = "image/png", f"{_stem(name)}.png"
     else:
+        ext = PurePosixPath(name.lower()).suffix
+        try:
+            if ext in (".doc", ".rtf", ".odt"):
+                data = await office_preview.convert(data, ext, ".docx")
+                name = _stem(name) + ".docx"
+            elif ext == ".vtt":
+                data = (await asyncio.to_thread(document_layout.from_vtt, documents._plain(data))).encode()
+                name = _stem(name) + ".srt"
+        except (office_preview.PreviewError, documents.DocumentError):
+            raise HTTPException(422, {"code": "convert", "message": "не удалось преобразовать документ"}) from None
         kind, (text, pages, reader) = "file", await _read_file(uid, name, data)
-        mime, stored = chat.DOC_MIME[PurePosixPath(name.lower()).suffix], name
+        stored = name
+        mime = _layout_mime(PurePosixPath(name.lower()).suffix)
     blocks = None
     suffix = PurePosixPath(name.lower()).suffix
-    if kind == "file" and pages is None and (suffix in (".srt", ".xlsx") or (
+    if kind == "file" and pages is None and (suffix in (".srt", ".xlsx", ".xlsm", ".pptx") or (
             suffix in (".pdf", ".docx") and request.headers.get("x-studio-layout") == "1")):
         try:
             blocks = await asyncio.to_thread(document_layout.layout, suffix, data)
@@ -1474,7 +1521,7 @@ async def export(tid: str, request: Request,
         auth.recheck(request)
         if bilingual:
             target = f"dual-{target}"
-        return Response(body, media_type=chat.DOC_MIME[suffix],
+        return Response(body, media_type=_layout_mime(suffix),
                         headers={"Content-Disposition": media.disposition(f"{stem}.{target}{suffix}"), "Cache-Control": "no-store"})
     if format == "bilingual":
         pairs = []

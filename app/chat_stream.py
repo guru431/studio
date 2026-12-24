@@ -114,6 +114,7 @@ class StreamTask:
     cut: set = field(default_factory=set, repr=False)
     search: bool = False
     knowledge_cache: dict = field(default_factory=dict, repr=False)
+    page_cache: dict = field(default_factory=dict, repr=False)
     scan_state: dict | None = None   # ход распознавания для страницы ({page, pages}), пока ждём
     cleaner_preview: object = field(default=None, repr=False)
     #: подключение через Cleaner (`conn.routed`): id чата Cleaner диалога (`cleaner_route.context`); продолжение после
@@ -833,7 +834,7 @@ class StreamTask:
                     step = await chat_tools.call(self, c)
                     if self.paused:
                         return chat_limits.PAUSED
-                    if step["kind"] in ("knowledge", "table"):
+                    if step["kind"] in ("knowledge", "table") or c.name in {"list_files", "list_jobs", "job_status"}:
                         fitted = self._fit(step)
                         if step["kind"] == "table" and fitted.get("text") != step.get("text") and "error" not in fitted:
                             fitted = {"kind": "table", "error": "Сводка не помещается в контекст. Сузьте фильтр или число групп."}
@@ -850,7 +851,7 @@ class StreamTask:
                 primary = self.mcp.search if self.mcp and self.mcp.web_search_name is not None else None
                 step = self._fit(await web.call(c.name, c.arguments, lambda: web.exa_key(self.user_id),
                                                 self.tools, self.known,
-                                                primary_search=primary, web_on=self._web_on))
+                                                primary_search=primary, web_on=self._web_on, page_cache=self.page_cache))
                 self.known |= web.found_links(step)
             if "error" not in step and step["kind"] not in ("duplicate", "mcp"):   # MCP отмечен до проверки контекста
                 self.seen.add(key)

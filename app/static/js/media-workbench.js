@@ -90,7 +90,7 @@ function collect() {
     const control = items ? select(items, initial) : el('input', { type: number ? 'number' : 'text', value: initial });
     if (number) limit(control, ...number);
     if (time) {
-      control.pattern = '\\d{2,3}(:|-)[0-5]\\d(:|-)[0-5]\\d';
+      control.pattern = '\\d{2,3}(:|\\-)[0-5]\\d(:|\\-)[0-5]\\d' + (key.startsWith('trim_') ? '(\\.\\d{1,3})?' : '');
       control.title = tr("Укажите время в формате чч:мм:сс или чч-мм-сс");
       control.inputMode = 'text';
     }
@@ -203,10 +203,29 @@ function downloadForm(form, request) {
     ['audio', tr("Только аудио")], ...['360', '480', '720', '1080', '1440', '2160'].map((q) => [q, q + 'p']),
     ['subs_ru', tr("Субтитры (RU)")], ['subs_en', tr("Субтитры (EN)")],
   ], '1080');
-  const audio = fields.choice('audio_format', tr("Аудио"), ['best', 'mp3', 'm4a', 'opus'], 'best');
+  const audio = fields.choice('audio_format', tr("Аудио"), ['best', 'mp3', 'm4a', 'opus', 'wav'], 'best');
   const destination = fields.value('destination', tr("Папка"), 'Видео');
   destination.classList.add('media-destination');
-  const cookieChoice = fields.choice('cookies', 'Cookies', [['none', tr("Без cookies")], ['file', tr("Из файла")]], 'none');
+  const cookieChoice = fields.choice('cookies', 'Cookies', [['none', tr("Без cookies")], ['file', tr("Из файла")],
+    ['saved', tr("Личные YouTube при отказе")]], 'none');
+  const saveCookies = button(tr("Сохранить cookies YouTube"), async () => {
+    if (!cookies.files.length) return cookies.reportValidity();
+    try {
+      await request('PUT', '/youtube-cookies', cookies.files[0]);
+      cookies.value = '';
+      fields.apply({ cookies: 'saved' });
+      enable();
+      proxyFeedback.textContent = tr("Сохранено");
+    } catch (e) { proxyFeedback.textContent = words(e); }
+  }, 'btn-sm');
+  const forgetCookies = button(tr("Удалить cookies YouTube"), async () => {
+    try {
+      await request('DELETE', '/youtube-cookies');
+      fields.apply({ cookies: 'none' });
+      enable();
+      proxyFeedback.textContent = tr("Удалено");
+    } catch (e) { proxyFeedback.textContent = words(e); }
+  }, 'btn-sm');
   const translation = fields.check('translate', tr("AI-перевод аудио"));
   let vot = false;
   const unavailable = el('small', {}, tr("AI-перевод аудио недоступен на сервере"));
@@ -239,13 +258,18 @@ function downloadForm(form, request) {
         fields.choice('subtitles', tr("Субтитры"), ['off', 'sidecar', 'embed'], 'off')),
       translation, unavailable, el('div', { class: 'media-fields media-translation-fields' }, ...translationFields)),
     box(tr("Фрагмент и плейлист"),
+      fields.value('playlist_items', tr("Номера и диапазоны вместо границ (1-5,8)"), ''),
+      fields.check('reuse', tr("Пропустить уже сохранённые ролики при тех же настройках")),
+      fields.check('full_playlist', tr("Весь плейлист по ссылке на ролик")),
+      fields.value('max_height', tr("Предельная высота видео"), '', 'number', [64, 8192]),
       grid(fields.value('playlist_start', tr("Плейлист с"), '', 'number', [1, 100000]),
         fields.value('playlist_end', tr("Плейлист по"), '', 'number', [1, 100000])),
       grid(fields.flag('trim_start', tr("Фрагмент с"), '00:00:00', { time: true, on: false }),
         fields.flag('trim_end', tr("Фрагмент по"), '00:01:00', { time: true, on: false })),
       fields.check('exact', tr("Точная обрезка (требуется перекодирование)"))),
     box(tr("Подключение"), grid(proxy, cookieChoice), serverProxy, personalProxy, proxyFields,
-      line(saveProxy, clearProxy, proxyFeedback), cookies));
+      fields.check('fallback_routes', tr("При отказе пробовать также прокси сервера и прямой выход")),
+      line(saveProxy, clearProxy, proxyFeedback), cookies, line(saveCookies, forgetCookies)));
   form.append(
     el('div', { class: 'media-source' },
       el('div', { class: 'media-url-row' }, pair(tr("URL видео"), url), addButton), paste, active, queueGroup),
@@ -288,7 +312,8 @@ function downloadForm(form, request) {
     by('format_preset').disabled = subtitlesOnly;
     by('sponsorblock').disabled = subtitlesOnly;
     by('subtitles').disabled = subtitlesOnly;
-    cookies.hidden = by('cookies').value !== 'file';
+    saveCookies.hidden = cookies.hidden = by('cookies').value !== 'file';
+    forgetCookies.hidden = by('cookies').value !== 'saved';
     cookies.required = !cookies.hidden;
     saveProxy.hidden = proxyFields.hidden = ['default', 'configured', 'direct'].includes(by('proxy').value);
     for (const control of proxyFields.querySelectorAll('input')) control.disabled = proxyFields.hidden;
@@ -354,7 +379,8 @@ function downloadForm(form, request) {
         options.proxy_url = proxyUrl();
         options.proxy = 'custom';
       }
-      return { body: { kind: 'download', destination, download: { ...options, urls, cookies: options.cookies === 'file' } },
+      return { body: { kind: 'download', destination, download: { ...options, urls, cookies: options.cookies === 'file',
+        saved_cookies: options.cookies === 'saved' } },
         inputs: options.cookies === 'file' && cookies.files.length ? [cookies.files[0]] : [] };
     },
     enable(config) {
@@ -376,7 +402,7 @@ function editForm(form, pickStored) {
   const picker = (input, glyph, name) => el('label', { class: 'btn media-file-picker' },
     input, icon(glyph), el('span', {}, name));
   let selected = [];
-  const trackMode = () => ['mix', 'add', 'replace'].includes(by('operation').value);
+  const trackMode = () => ['mix', 'add', 'replace', 'mux_subs', 'burn_subs'].includes(by('operation').value);
   function choose(items) {
     selected = items;
     const names = items.map(f => f.name);
@@ -391,10 +417,20 @@ function editForm(form, pickStored) {
         input.onchange = () => { if (input.files.length) choose(selected.with(index, input.files[0])); };
         input.click();
       }, 'btn-sm');
+      const move = (offset) => {
+        const updated = selected.slice();
+        updated.splice(index + offset, 0, ...updated.splice(index, 1));
+        choose(updated);
+      };
+      const arrows = [];
+      if (by('operation').value === 'join') {
+        if (index) arrows.push(button(tr("Выше"), () => move(-1), 'btn-sm'));
+        if (index + 1 < selected.length) arrows.push(button(tr("Ниже"), () => move(1), 'btn-sm'));
+      }
       return line(el('span', {}, [role, item.path || item.webkitRelativePath || item.name, source, sizeText(item.size)].join(' · ')),
-        replace, remove);
+        ...arrows, replace, remove);
     }));
-    if (trackMode()) sourcesList.open = true;
+    if (trackMode() || by('operation').value === 'join') sourcesList.open = true;
     updateFrame();
     form.dispatchEvent(new Event('media-draft'));
   }
@@ -489,12 +525,18 @@ function editForm(form, pickStored) {
     box(tr("Операция"), f.choice('operation', tr("Обработка"), [
       ['', tr("Конвертация")], ['frame', tr("Кадр из видео")], ['probe', tr("Сведения о медиафайле")], ['clip', tr("Фрагмент видео")],
       ['cut', tr("Оставить и склеить фрагменты")],
+      ['unpack', tr("Распаковать большой архив")],
+      ['frame_png', tr("Кадр на сервере · PNG")], ['join', tr("Склеить по списку · MP4 720p")],
+      ['webm', 'WebM · VP9 + Opus'], ['wav_16k_mono', 'WAV · PCM 16 kHz mono'], ['gif', tr("Зацикленный GIF")],
+      ['mux_subs', tr("Добавить субтитры отдельной дорожкой")], ['burn_subs', tr("Вшить отдельный файл субтитров")],
       ['replace', tr("Заменить звук")], ['mix', tr("Смешать звук")], ['add', tr("Добавить дорожку")],
     ], ''), f.value('track_speed', tr("Скорость дорожки"), 1, 'number', [0.5, 10, 'any']),
     f.value('original_volume', tr("Громкость оригинала (0–1)"), 0.3, 'number', [0, 1, 'any']),
+    f.value('frame_time', tr("Время кадра в секундах"), 0, 'number', [0, 360000, 0.001]),
     f.value('track_language', tr("Язык дорожки (rus, eng)"), ''),
     f.value('ranges', tr("Интервалы по порядку (0:10-0:20; 1:00-1:30; 5:00-)"), ''),
     f.check('accurate', tr("Точно по кадрам (без отметки — по ключевым кадрам)"), true),
+    el('small', { class: 'media-subs-hint' }, tr("Выберите сначала видео, затем субтитры SRT, VTT или ASS.")),
     el('small', { class: 'media-track-hint' }, tr("Выберите сначала видео, затем новую звуковую дорожку."))),
     box(tr("Сервер конвертации"), f.check('remote', tr("Использовать сервер конвертации")),
       grid(f.choice('remote_prefer', tr("Считать"), ['auto', 'gpu', 'cpu'], 'auto'),
@@ -538,13 +580,15 @@ function editForm(form, pickStored) {
     const track = ['mix', 'replace', 'add'].includes(op);
     by('track_speed').closest('label').hidden = by('track_speed').disabled = !track;
     by('original_volume').closest('label').hidden = by('original_volume').disabled = op !== 'mix';
-    by('track_language').closest('label').hidden = by('track_language').disabled = !track;
+    by('track_language').closest('label').hidden = by('track_language').disabled = !track && op !== 'mux_subs';
+    by('frame_time').closest('label').hidden = by('frame_time').disabled = op !== 'frame_png';
+    advanced.querySelector('.media-subs-hint').hidden = !['mux_subs', 'burn_subs'].includes(op);
     by('track_language').pattern = '[a-z]{3}';
     for (const key of ['ranges', 'accurate']) by(key).closest('label').hidden = by(key).disabled = op !== 'cut';
     by('ranges').required = op === 'cut';
     advanced.querySelector('.media-track-hint').hidden = !track;
     encoding.hidden = output.hidden = processing.parentElement.hidden = !!op;
-    trim.hidden = ['probe', 'frame', 'cut'].includes(op);
+    trim.hidden = ['probe', 'frame', 'frame_png', 'cut', 'join', 'unpack', 'burn_subs', 'mux_subs'].includes(op);
     for (const group of trim.querySelectorAll('fieldset')) group.disabled = trim.hidden;
     for (const field of advanced.querySelectorAll('fieldset:not(.media-regular)'))
       field.hidden = field.disabled = !!op && !field.contains(by('operation'));
@@ -573,6 +617,9 @@ function editForm(form, pickStored) {
   function options() {
     const { destination, ...edit } = f.read();
     edit.operation ||= null;
+    if (edit.operation === 'unpack') return { destination, edit: { operation: 'unpack' } };
+    if (edit.operation === 'join') return { destination, edit: { operation: 'join' } };
+    if (edit.operation === 'frame_png') return { destination, edit: { operation: 'frame_png', frame_time: edit.frame_time } };
     if (edit.operation === 'probe') return { destination, edit: { operation: 'probe' } };
     if (edit.operation === 'cut') return { destination, edit: { operation: 'cut', ranges: edit.ranges, accurate: edit.accurate } };
     if (edit.operation === 'frame') throw new Error(tr("Кадр сохраняется на устройстве"));
@@ -613,10 +660,16 @@ function editForm(form, pickStored) {
       if (!count) throw new Error(tr("Загрузите исходные файлы"));
       const body = { kind: 'edit', ...options(), sources: sources.map(f => f.id) };
       const op = body.edit.operation;
-      const single = ['probe', 'clip', 'cut'].includes(op);
+      if (op === 'join') {
+        if (count < 2 || count > 50) throw new Error(tr("Выберите от 2 до 50 роликов"));
+        body.edit.library_positions = selected.flatMap((file, i) => file.id ? [i] : []);
+        return { body, inputs: selected.flatMap((file, i) => file.id ? []
+          : [new File([file], String(i).padStart(2, '0') + '-' + file.name)]) };
+      }
+      const single = ['probe', 'clip', 'cut', 'frame_png', 'webm', 'gif', 'wav_16k_mono', 'unpack'].includes(op);
       if (op && count !== (single ? 1 : 2))
         throw new Error(single ? tr("Выберите один файл") : tr("Выберите видео и звук"));
-      const ordered = ['mix', 'add', 'replace'].includes(op);
+      const ordered = ['mix', 'add', 'replace', 'mux_subs', 'burn_subs'].includes(op);
       if (ordered && sources.length === 1 && selected[1].id) body.library_audio = true;
       return { body, inputs: ordered ? inputs.map(file =>
         new File([file], selected.indexOf(file) + '-' + file.name)) : inputs };
@@ -900,6 +953,8 @@ function tabPanel(kind, signal, library) {
       conflict: tr("Проверьте папку назначения и совпадения имён"),
       missing: tr("Файл не найден"), empty: tr("Нет файлов результата"),
       youtube_login: tr("YouTube требует вход. Смените подключение или добавьте cookies YouTube."),
+      blocked: tr("Источник ограничил доступ или частоту запросов"),
+      extractor: tr("Загрузчик не смог разобрать страницу"),
       network: tr("Источник не ответил после повторных попыток"),
       restart: tr("Сервер перезапустился во время обработки"),
     })[job.reason] || title(job.state);
@@ -1170,7 +1225,11 @@ function tabPanel(kind, signal, library) {
       const config = await request('GET', '');
       if (body.kind === 'edit' && inputs.reduce((size, file) => size + file.size, 0) > config.upload_max)
         throw new Error(tr("Превышен предел размера исходных файлов"));
-      const job = await request('POST', previous ? `/jobs/${previous}/resume` : '/jobs', body);
+      const endpoint = previous ? `/jobs/${previous}/resume` : '/jobs';
+      const job = await request('POST', endpoint, body).catch(error => {
+        if (error.code !== 'media_confirm' || !window.confirm(words(error))) throw error;
+        return request('POST', endpoint, body, { headers: { 'x-studio-confirmed': '1' } });
+      });
       if (previous && job.state !== 'uploading') {
         reset(job.id);
         paint(job);

@@ -72,7 +72,7 @@ const UPLOAD_MAX = 20 * 1024 * 1024;     // documents.DOC_MAX
 const AUTO = 'auto';
 const LANGUAGE_NAMES = language() === 'en' ? new Intl.DisplayNames([locale()], { type: 'language' }) : null;
 const RUNNING = new Set(['queued', 'working', 'cancelling']);
-const FILE_ACCEPT = '.pdf,.docx,.xlsx,.pptx,.epub,.fb2,.srt,.eml,.msg,.txt,.md,.csv,.tsv,.json,.jsonl,.xml,.yaml,.yml,.toml,.ini,.log,.py,.js,.ts,.html,.css,.sql,.sh,.ps1';
+const FILE_ACCEPT = '.pdf,.docx,.doc,.rtf,.odt,.xlsx,.xlsm,.pptx,.vtt,.epub,.fb2,.srt,.eml,.msg,.txt,.md,.csv,.tsv,.json,.jsonl,.xml,.yaml,.yml,.toml,.ini,.log,.py,.js,.ts,.html,.css,.sql,.sh,.ps1';
 const PHOTO_ACCEPT = 'image/png,image/jpeg,image/webp';
 const FORMATS = [['txt', tr("Текст .txt")], ['md', 'Markdown .md'], ['docx', 'Word .docx'],
   ['bilingual', tr("Двуязычный .docx")], ['layout', tr("В исходном формате")],
@@ -188,7 +188,7 @@ function build(view, ctx) {
     quick === 'subtitles' ? tr("Выбрать субтитры SRT") : tr("Выбрать документ"), 'clip',
     { type: 'button', class: 'btn btn-sm', hidden: true });
   quickFile.onclick = () => {
-    fileInput.accept = quick === 'subtitles' ? '.srt' : FILE_ACCEPT;
+    fileInput.accept = quick === 'subtitles' ? '.srt,.vtt' : FILE_ACCEPT;
     fileInput.click();
   };
   const photoInput = el('input', { type: 'file', id: 'tl-photo-input', class: 'sr', accept: PHOTO_ACCEPT });
@@ -367,7 +367,7 @@ function build(view, ctx) {
     const shown = !pending && rec && rec.kind !== 'text' ? rec : null;
     input.hidden = !!(pending || shown);
     sourceContent.hidden = !(pending || shown);
-    preserveField.hidden = !pending || !/\.(docx|pdf)$/i.test(pending.file.name);
+    preserveField.hidden = !pending || !/\.(docx|doc|rtf|odt|pdf)$/i.test(pending.file.name);
     textBox.box.querySelector('.field-clear').hidden = !!(pending || shown) || !input.value;
     textBox.box.querySelector('.mic').hidden = !!(pending || shown);
     count.hidden = !!(pending || shown);
@@ -485,6 +485,19 @@ function build(view, ctx) {
     else if (rec.notice) setStatus('warn', serverMessage(rec.notice));      // «не распознано страниц: 2 из 12»
     else if (rec.result_lang && rec.result_lang !== rec.target_lang) {      // redirect: выбор справа не трогаем
       setStatus('muted', tr("Исходник уже на языке перевода — переведено на {0}", langName(rec.result_lang)));
+    } else if (rec.layout && rec.parts.some(p => p.box?.cue)) {
+      const cues = new Map();
+      for (const p of rec.parts) {
+        const c = cues.get(p.box.cue) || { limit: 0, text: '', source: '' };
+        c.limit += p.box.budget;
+        c.text += p.text || '';
+        c.source += p.source;
+        cues.set(p.box.cue, c);
+      }
+      const all = [...cues.values()];
+      const fast = all.filter(c => c.text.length > c.limit).length;
+      const same = all.filter(c => c.text.trim() === c.source.trim()).length;
+      setStatus(fast || same ? 'warn' : 'muted', tr("Реплик {0}, слишком быстрых {1}, без изменений {2}", all.length, fast, same));
     } else setStatus('', '');
     const toScan = !!rec?.scan_id && (rec.scan_owned === false || (rec.state === 'done' && !!rec.notice));
     scanLink.hidden = !toScan;
@@ -623,7 +636,7 @@ function build(view, ctx) {
       xhr.setRequestHeader('x-studio-csrf', me.csrf);
       xhr.setRequestHeader('x-studio-source-lang', langs.source_lang);
       xhr.setRequestHeader('x-studio-target-lang', langs.target_lang);
-      if (preserve.checked && /\.(docx|pdf)$/i.test(file.name)) xhr.setRequestHeader('x-studio-layout', '1');
+      if (preserve.checked && /\.(docx|doc|rtf|odt|pdf)$/i.test(file.name)) xhr.setRequestHeader('x-studio-layout', '1');
       if (pick.connection_id) xhr.setRequestHeader('x-studio-connection', String(pick.connection_id));
       if (pick.model) xhr.setRequestHeader('x-studio-model-encoded', encodeURIComponent(pick.model));
       for (const [name, value] of Object.entries(mcpHeaders(transport) || {})) xhr.setRequestHeader(name, value);

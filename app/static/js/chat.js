@@ -802,12 +802,12 @@ function build(view, ctx) {
     const mine = opened;
     const restricted = restrictedTools();
     const canAttach = !form.hidden && mcpAllowsAttachments();
-    studioTools(root, { quick, start: quick?.start, restricted, text: input.value, books: bookList,
+    studioTools(root, { admin: ctx.me.is_admin, quick, start: quick?.start, restricted, text: input.value, books: bookList,
       files: quick && !restricted ? atts.map(a => a.file).filter(Boolean) : [],
       attach: canAttach ? files => { if (alive && mine === opened) addFiles(files); } : null,
       ask: canAttach ? (selected, prompt) => {
         if (!alive || mine !== opened) return;
-        if (!atts.some(a => a.file === selected)) addFiles([selected]);
+        if (selected && !atts.some(a => a.file === selected)) addFiles([selected]);
         insertSuggestion(input, prompt);
       } : null });
   }
@@ -916,7 +916,7 @@ function build(view, ctx) {
     : chat?.messages.find((m) => m.id === node.dataset.id)?.content || '');
   const selQuote = selectionQuote(scroller, { texts: '.msg.user > .bubble, .msg.assistant .md', quote: quote.set });
   const msgMenu = messageMenu(scroller, { message: '.msg', text: quoteText, quote: quote.set,
-    print: printText, tools: (text) => studioTools(root, { text, restricted: restrictedTools(), books: bookList }),
+    print: printText, tools: (text) => studioTools(root, { admin: ctx.me.is_admin, text, restricted: restrictedTools(), books: bookList }),
     actions: promptMenuActions });
 
   function shareContext() {

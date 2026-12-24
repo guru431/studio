@@ -41,6 +41,7 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field, ValidationError
 
+import auth
 import chains
 import card
 import clock
@@ -136,6 +137,8 @@ class VideoIn(BaseModel):
     connection_id: "int | None" = None
     model: "str | None" = Field(default=None, max_length=200)
     prompt: str = Field(default="", max_length=4000)
+    orientation: Literal["source", "portrait", "landscape", "square"] = "source"
+    refine_motion: bool = False
     seconds: int = Field(default=5, ge=1, le=30)
     quality: Literal["fast", "standard", "high", "native"] = "standard"
     smooth: bool = True
@@ -378,6 +381,36 @@ async def _forget(user_id: int, media_id: str) -> None:
 
 # ---- API -------------------------------------------------------------------
 
+def prepare_frame(data, body):
+    """Adapt the first frame locally with no additional upload to a model."""
+    from io import BytesIO
+    from PIL import Image, ImageFilter, ImageOps
+
+    with Image.open(BytesIO(data), formats=("PNG", "JPEG", "WEBP")) as img:
+        source = img.convert("RGB")
+    if body.orientation != "source":
+        size = {"portrait": (720, 1280), "landscape": (1280, 720), "square": (1024, 1024)}[body.orientation]
+        frame = ImageOps.fit(source, size).filter(ImageFilter.GaussianBlur(radius=26))
+        fitted = ImageOps.contain(source, size)
+        frame.paste(fitted, ((size[0]-fitted.width)//2, (size[1]-fitted.height)//2))
+        stream = BytesIO()
+        frame.save(stream, format="PNG")
+        data = stream.getvalue()
+    else:
+        frame = source
+    prompt = body.prompt.strip()
+    if body.refine_motion:
+        light = frame.convert("L").resize((1, 1)).getpixel((0, 0))
+        mood = "low-key" if light < 80 else "bright" if light > 175 else "balanced"
+        framing = "wide" if frame.width > frame.height else "vertical" if frame.height > frame.width else "square"
+        extra = (f"Keep the reference composition in a {framing} frame with consistent {mood} lighting. "
+                 f"Use continuous motion over {body.seconds} seconds, stable perspective and natural acceleration.")
+        prompt = (prompt + "\n" + extra).strip()
+        if len(prompt) > 4000:
+            raise UploadError("Сократите описание движения перед дополнением")
+    return data, prompt
+
+
 @router.post("", status_code=201)
 async def create_video(request: Request):
     uid = request.state.user.id
@@ -396,11 +429,18 @@ async def create_video(request: Request):
         conn, body.model = sections.resolve(uid, "video", body.connection_id, body.model)
         _profile(conn, body)
         image = await forms.photo(uid, upload, source_id, VIDEO_PIXELS)
+        if body.orientation != "source" or body.refine_motion:
+            if source_id and body.orientation != "source" and protected_policy.media_is_protected(uid, source_id):
+                raise UploadError("Нельзя менять ориентацию защищённого источника")
+            image, body.prompt = await asyncio.to_thread(prepare_frame, image, body)
+            if body.orientation != "source":
+                upload = image
     except UploadError as e:
         raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
     except ValidationError:
         raise HTTPException(422, {"code": "input", "message": "проверьте промпт (до 4000 знаков), длительность "
                                   "(целые 1–30 с), качество, дорисовку и seed"}) from None
+    auth.recheck(request)
     operations.check(uid)
     if upload is not None:
         try:

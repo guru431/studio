@@ -95,8 +95,26 @@ def aggregate(values, operation):
     return {"mean": lambda ns: sum(ns) / len(ns), "median": median, "min": min, "max": max}[operation](nums)
 
 
+def describe(columns, rows):
+    return {"columns": columns, "rows": len(rows), "preview": [dict(zip(columns, r)) for r in rows[:10]],
+            "stats": [statistics([r[i] for r in rows]) for i in range(len(columns))]}
+
+
 def analyze(data, suffix, opts, inspect=False):
     sheet = str(opts.get("sheet", ""))
+    if inspect and opts.get("all_sheets") and suffix not in (".csv", ".tsv"):
+        from itertools import groupby
+        reports = {}
+        for title, group in groupby(office.sheet_rows(data, all_sheets=True, check_formulas=True), key=lambda r: r[0]):
+            rows = [r for _, _, r in group]
+            header = rows.pop(0)
+            if (len(rows)+1)*len(header) > office.MAX_CELLS:
+                raise Error("слишком большая таблица")
+            body = [(r + [""] * max(0, len(header)-len(r))) for r in rows]
+            reports[title] = describe(header, body)
+        if not reports:
+            raise Error("нет заполненных листов")
+        return {"reports": reports}
     if suffix in (".csv", ".tsv"):
         rows = office.text_rows(documents._plain(data), opts.get("delimiter"))
         columns, rows = rows[0], rows[1:]
@@ -107,14 +125,16 @@ def analyze(data, suffix, opts, inspect=False):
         rows = [list(row.values()) for row in entries]
     if (len(rows) + 1) * len(columns) > office.MAX_CELLS:
         raise Error("слишком большая таблица")
+    before = len(rows)
     filters = opts.get("filters", [])
     tests = conditions(filters, len(columns))
     if tests:
         rows = [rows[i] for i in core.filter_rows(rows, tests, number)]
     if inspect:
-        return {"columns": columns, "rows": len(rows), "preview": [dict(zip(columns, r)) for r in rows[:10]],
-                "stats": [statistics([r[i] for r in rows]) for i in range(len(columns))]}
+        return describe(columns, rows)
     total = len(rows)
+    skipped = 0
+    examples = []
     groups = selection(opts.get("group"), columns)
     metrics = selection(opts.get("metric"), columns)
     agg = opts.get("agg") or ("sum" if metrics else "count")
@@ -127,7 +147,18 @@ def analyze(data, suffix, opts, inspect=False):
         result = []
         columns = groups + (metrics or ["Количество"])
         for key, part in core.groups(rows, by):
-            totals = [aggregate([rows[r][i] for r in part], agg) for i in measures]
+            totals = []
+            for i in measures:
+                values = []
+                for r in part:
+                    value = rows[r][i]
+                    if agg != "count" and value is not None and str(value).strip() and number(value) is None:
+                        skipped += 1
+                        if len(examples) < 5:
+                            examples.append(str(value)[:80])
+                    else:
+                        values.append(value)
+                totals.append(aggregate(values, agg))
             result.append([*key, *(totals or [len(part)])])
         rows = result
     sort = opts.get("sort")
@@ -146,16 +177,22 @@ def analyze(data, suffix, opts, inspect=False):
         raise Error("укажите число строк от нуля")
     if top:
         rows = rows[:top]
+    summary = {"columns": columns, "before": before, "rows": total, "skipped": skipped, "examples": examples,
+               "preview": [[str(v) if v is not None else "" for v in row] for row in rows[:10]]}
     if opts.get("preview"):
-        return {"columns": columns, "rows": total,
-                "preview": [[str(v) if v is not None else "" for v in row] for row in rows[:10]]}
+        return summary
     chart = opts.get("chart", "bar" if groups else "")
     if chart not in ("bar", "pie", "line", ""):
         raise Error("неизвестный вид диаграммы")
     settings = [(key, json.dumps(opts[key], ensure_ascii=False)) for key in
                 ("sheet", "filters", "group", "metric", "agg", "sort", "order", "top", "chart") if key in opts]
-    return office.spreadsheet([columns, *rows], chart=chart, first_value=max(2, len(groups) + 1),
+    settings.extend((key, json.dumps(summary[key], ensure_ascii=False)) for key in ("before", "rows", "skipped", "examples"))
+    data = office.spreadsheet([columns, *rows], chart=chart, first_value=max(2, len(groups) + 1),
                               title="Результат", settings=settings)
+    if opts.get("summary"):
+        from file_tools import collection
+        return {**collection([("report.xlsx", data)]), **summary}
+    return data
 
 
 def indexed(text, opts):
@@ -182,13 +219,31 @@ def indexed(text, opts):
             raise Error("диапазон выходит за пределы листа")
     selected = [(i, values) for i, values in records if i > header]
     indices = core.filter_rows([v for _, v in selected], tests, number) if tests else range(len(selected))
+    marks = {"+", "1", "✓", "✔", "да", "yes", "x", "х", "true"}
+
+    def checks(values):
+        return sum(s.strip().casefold() in marks for s in values[left-1:right])
+
+    if opts.checks_columns and opts.assignee_column:
+        col = opts.assignee_column-1
+        if col >= width:
+            raise Error("столбец исполнителя вне листа")
+        totals = {}
+        for pos in indices:
+            i, cells = selected[pos]
+            count = checks(cells)
+            if count:
+                name = (cells[col].strip() if col < len(cells) else "") or "—"
+                info = totals.setdefault(name, {"checks": 0, "rows": []})
+                info["checks"] += count
+                info["rows"].append(i)
+        result["assignees"] = totals
     rows = []
     start = (opts.page - 1) * 50
     for pos in indices[start:start + 50]:
         i, values = selected[pos]
         item = {"number": i, "cells": values}
         if opts.checks_columns:
-            item["checks"] = sum(s.strip().casefold() in {"+", "1", "✓", "✔", "да", "yes", "x", "х", "true"}
-                                 for s in values[left-1:right])
+            item["checks"] = checks(values)
         rows.append(item)
     return dict(result, rows=rows, total=len(indices))

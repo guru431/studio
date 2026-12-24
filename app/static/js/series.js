@@ -27,7 +27,7 @@ export function seriesControl({ prefix, canStrength, canSeed = () => true, from,
   let vary = 'seed';
   // панель — форма, а не меню: выбор числа и того, что меняется, — группы переключателей (role=radio, стрелки)
   const option = (text, attrs) => el('button', { type: 'button', class: 'chip-option', role: 'radio', ...attrs }, text);
-  const counts = Array.from({ length: SERIES_MAX }, (_, i) => option(`×${i + 1}`, { 'data-count': String(i + 1) }));
+  const counts = Array.from({ length: 16 }, (_, i) => option(`×${i + 1}`, { 'data-count': String(i + 1) }));
   const bySeed = option('seed', { 'data-vary': 'seed' });
   const byStrength = option(tr("сила"), { 'data-vary': 'strength' });
   const varyName = el('span', { class: 'muted small', id: `${prefix}-vary-name` }, tr("меняется:"));

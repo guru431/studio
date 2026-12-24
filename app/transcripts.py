@@ -61,6 +61,7 @@ import forms
 import lock_policy
 import mcp_sections
 import media
+import minutes
 import model_options
 import operations
 import protected_policy
@@ -111,6 +112,7 @@ class Job:
     listen_media_id: "str | None" = None
     mcp_source: "dict | None" = None
     files: list[str] = field(default_factory=list)
+    minutes_kind: str = ""
     part: str = ""                           # «часть 2 из 4» длинной записи, иначе пусто
     stage: str = "готовлю запись"
     stage_at: float = 0.0
@@ -123,6 +125,7 @@ JOBS: dict[str, Job] = {}
 RUNNERS: dict[int, asyncio.Task] = {}
 #: id ждущей записи → эпоха создания (`operations.capture` при постановке; раннер исполняет её под ней)
 EPOCHS: dict[str, tuple] = {}
+MINUTES: dict[str, str] = {}
 
 
 def _clock(sec: float) -> str:
@@ -239,6 +242,7 @@ def _finish(tid: str, state_: str, detail_: str, **extra) -> None:
                                " WHERE id = ? AND finished IS NULL",
                                (state_, detail_, clock.NOW(), *extra.values(), tid)).rowcount
     EPOCHS.pop(tid, None)
+    MINUTES.pop(tid, None)
     if changed:
         push.job_finished("transcripts", tid)
 
@@ -286,7 +290,8 @@ async def _runner(user_id: int) -> None:
                 pass
         job = Job(id=row["id"], user_id=user_id, conn=conn, model=row["model"],
                   source_media_id=row["source_media_id"], language=row["language"],
-                  listen_media_id=row["listen_media_id"], mcp_source=source, stage_at=now)
+                  listen_media_id=row["listen_media_id"], mcp_source=source, stage_at=now,
+                  minutes_kind=MINUTES.pop(row["id"], ""))
         JOBS[job.id] = job
         with operations.restore(epoch):
             job.task = asyncio.create_task(run(job))
@@ -453,6 +458,12 @@ async def run(job: Job) -> None:
             if not job.listen_media_id:
                 name = _row(job.user_id, job.id)["name"]
                 new_copy = await _save_playback(job.user_id, compressed, name)
+            if job.minutes_kind:
+                draft = "\n".join(f"{r.speaker or ''} {r.text}".strip() for r in replicas)
+                outputs = await asyncio.to_thread(minutes.build, draft, job.minutes_kind)
+                for filename, body in outputs:
+                    mime = "text/markdown" if filename.endswith(".md") else exports.TYPES["docx"]
+                    job.files.append(await media.save_async(job.user_id, body, mime, filename))
             payload = json.dumps({"segments": [asdict(s) for s in replicas], "raw": raw},
                                  ensure_ascii=False).encode("utf-8")
             result = await media.save_async(job.user_id, payload, "application/json", "transcript.json")
@@ -678,8 +689,14 @@ async def upload(request: Request):
     if mime is None:
         raise HTTPException(415, {"code": "format", "message": forms.NOT_AUDIO})
     length = _int_header(request, "content-length")
-    return await enqueue_stream(request, request.stream(), name, mime, conn, model, language, length=length,
-                                mcp_source=mcp_source)
+    kind = request.headers.get("x-studio-minutes", "")
+    if kind and (kind not in minutes.FORMS or selection):
+        raise HTTPException(422, {"code": "minutes", "message": "Проверьте текст и форму протокола"})
+    result = await enqueue_stream(request, request.stream(), name, mime, conn, model, language, length=length,
+                                  mcp_source=mcp_source)
+    if kind:
+        MINUTES[result["id"]] = kind
+    return result
 
 
 async def enqueue_stream(request, stream, name, mime, conn, model, language, *, length=None, mcp_source=None):

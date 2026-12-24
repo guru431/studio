@@ -18,6 +18,7 @@ SLOTS = 2
 RESULT_MAX = 1 << 20
 PARTS_MAX = 1024
 TYPES = {"probe": None, "compress": "mp3", "cut": "mp3", "wav": "wav", "join": "mp3", "concat": "mp3"}
+TYPES.update({"speech-" + ext: ext for ext in audio.EXPORTS})
 _slots = asyncio.Semaphore(SLOTS)
 
 
@@ -94,9 +95,16 @@ def _job(root, message):
         raise ValueError("audio operation")
     if operation not in {"join", "concat"} and count != 1:
         raise ValueError("audio inputs")
-    if not isinstance(options, dict) or set(options) != ({"start", "length"} if operation in {"cut", "wav"} else set()):
+    expected = {"start", "length"} if operation in {"cut", "wav"} else set()
+    if operation.startswith("speech-"):
+        expected = {"speed"}
+    if not isinstance(options, dict) or set(options) != expected:
         raise ValueError("audio options")
-    if options:
+    if operation.startswith("speech-"):
+        speed = options["speed"]
+        if type(speed) not in (int, float) or not 0.5 <= speed <= 2:
+            raise ValueError("audio speed")
+    elif options:
         start, length = options["start"], options["length"]
         if start is None and operation == "wav":
             start = 0

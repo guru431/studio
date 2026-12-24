@@ -71,7 +71,7 @@ def test_me_carries_csrf_and_profile(studio):
     assert me["managed_https"] is False and me["yandex_disk"] is False
     assert set(me) == {"id", "recording_owner", "login", "name", "is_admin", "managed_https", "yandex_disk",
                        "theme", "timezone", "views", "default_connection_id", "default_model",
-                       "csrf", "capabilities", "screen_lock", "exa_key", "pin", "code_defaults",
+                       "csrf", "capabilities", "photo_series_max", "screen_lock", "exa_key", "pin", "code_defaults",
                        "screen_lock_sections", "screen_lock_timeout", "computer_pin_timeout", "password_reset", "accent",
                        "studio_version", "email", "email_codes", "notify_langs", "memory_on",
                        "totp", "totp_backup_left", "login_notice", "cleaner_web", "cleaner_forced", "ldap", "model_source_order"}

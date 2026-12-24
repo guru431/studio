@@ -122,7 +122,10 @@ def test_specs_are_openai_functions_with_one_required_string():
         f = t["function"]
         assert t["type"] == "function" and f["description"].strip()
         p, schema = params[f["name"]], f["parameters"]
-        assert schema["type"] == "object" and list(schema["properties"]) == [p] and schema["required"] == [p]
+        optional = {"web_search": ["read_top"], "read_page": ["max_chars"]}.get(f["name"], [])
+        assert schema["type"] == "object" and list(schema["properties"]) == [p, *optional] and schema["required"] == [p]
+        for name in optional:
+            assert schema["properties"][name]["type"] == "integer"
         assert schema["properties"][p]["type"] == "string" and schema["properties"][p]["description"].strip()
     assert web.specs([]) == []
 

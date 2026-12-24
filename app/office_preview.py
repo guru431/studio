@@ -15,6 +15,7 @@ EXTENSIONS = (".docx", ".doc", ".odt", ".rtf", ".xlsx", ".xls", ".ods", ".pptx",
 BOOKS = (".epub", ".fb2", ".mobi", ".azw3", ".pdf")
 READ_AS = {".doc": ".docx", ".odt": ".docx", ".rtf": ".docx", ".xls": ".xlsx", ".ods": ".xlsx",
            ".ppt": ".pptx", ".odp": ".pptx", ".mobi": ".epub", ".azw3": ".epub", ".djvu": ".txt"}
+OCR_LANGS = {".pdfa-ru": "rus", ".pdfa-en": "eng", ".pdfa-both": "rus+eng"}
 # Keep existing PDF request indices stable for the preview client.
 PAIRS = ([(ext, ".pdf") for ext in EXTENSIONS] +
          [(src, dst) for group in (EXTENSIONS[:4], EXTENSIONS[4:7] + (".csv",), EXTENSIONS[7:], BOOKS)
@@ -22,7 +23,8 @@ PAIRS = ([(ext, ".pdf") for ext in EXTENSIONS] +
          [(".djvu", ".pdf"), (".7z", ".tar"), (".txt", ".pdf"), (".csv", ".pdf")] +
          [(src, dst) for src in BOOKS[:-1] for dst in (".docx", ".rtf", ".txt")] +
          [(src, dst) for src in (".docx", ".odt", ".rtf", ".txt", ".md", ".html") for dst in BOOKS[:-1]] +
-         [(src, ".html") for src in EXTENSIONS] + [(".djvu", ".txt")])
+         [(src, ".html") for src in EXTENSIONS] + [(".djvu", ".txt")] + [(".pdf", key) for key in OCR_LANGS] +
+         [(".djvu", ".images.pdf")])
 LIMIT = 16 << 20
 TIMEOUT = 35
 RESTART = 81  # LibreOffice's normal restart after initializing a fresh profile.
@@ -96,7 +98,12 @@ async def render(data, suffix, binary, target=".pdf"):
         sandbox = str(Path(__file__).with_name("media_sandbox.py"))
         prefix = (sys.executable, sandbox, temp, "--document", "/usr/bin/prlimit", f"--fsize={LIMIT}", "--")
         dest = "source" + target
-        if suffix in BOOKS or target in BOOKS[:-1]:
+        if suffix == ".pdf" and target in OCR_LANGS:
+            input_path = input_path.rename(directory / "input.pdf")
+            commands = [("/usr/bin/ocrmypdf", "--jobs", "1", "--skip-text", "--rotate-pages", "--deskew",
+                         "--output-type", "pdfa-2", "-l", OCR_LANGS[target], input_path.name, "source.pdf")]
+            target = ".pdf"
+        elif suffix in BOOKS or target in BOOKS[:-1]:
             if suffix == ".md":
                 input_path = input_path.rename(directory / "source.txt")
             commands = [("/usr/bin/ebook-convert", input_path.name, dest)]
@@ -104,6 +111,8 @@ async def render(data, suffix, binary, target=".pdf"):
             commands = [("/usr/bin/bsdtar", "-cf", dest, "--format=pax", "@" + input_path.name)]
         elif suffix == ".djvu" and target == ".txt":
             commands = [("/usr/bin/djvutxt", input_path.name, dest)]
+        elif suffix == ".djvu" and target == ".images.pdf":
+            commands = [("/usr/bin/ddjvu", "-format=pdf", input_path.name, dest)]
         elif suffix == ".djvu":
             commands = [("/usr/bin/ddjvu", "-format=tiff", "-quality=80", input_path.name, "scan.tif"),
                         ("/usr/bin/tesseract", "scan.tif", "source", "-l", "rus+eng", "pdf")]
@@ -133,6 +142,8 @@ async def render(data, suffix, binary, target=".pdf"):
             if returncode != 0:
                 raise PreviewError()
             commands.pop(0)
+        if suffix == ".djvu" and target == ".txt" and (directory / dest).stat().st_size == 0:
+            return b"\f"
         return await asyncio.to_thread(_read_result, directory, target)
 
 

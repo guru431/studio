@@ -165,6 +165,34 @@ def test_indexed_workbook_uses_original_row_numbers_in_filtered_results(browser,
     assert not problems(result), result.get("log")
 
 
+def test_browser_face_selection_handles_multiple_detected_targets(browser, live):
+    script = """(async () => {
+      const {faceEditor} = await import('/static/js/tool-media.js');
+      const host = document.createElement('div');
+      document.body.append(host);
+      const canvas = document.createElement('canvas');
+      canvas.width = 200;
+      canvas.height = 100;
+      const blob = await new Promise(resolve => canvas.toBlob(resolve));
+      Object.defineProperty(globalThis, 'FaceDetector', {configurable:true, value: class {
+        detect() { return [0,100].map(x => ({boundingBox: {x,y:0,width:90,height:90}})); }
+      }});
+      await faceEditor(host, [blob,blob], () => {});
+      host.querySelector('button').click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      const faces = host.querySelector('select[multiple]');
+      for (const opt of faces.options) opt.selected = true;
+      faces.onchange();
+      const last = [...host.querySelectorAll('canvas')].at(-1);
+      return [faces.selectedOptions.length, last.width, last.hidden];
+    })()"""
+    result = browser.drive(live.url + "/", [*signin(), ("wait", READY), ("eval", "faces", script)])
+    assert not result.get("failed"), result
+    assert result["values"]["faces"] == [2, 200, False]
+
+
 def test_media_polling_stops_at_deadline_or_cancellation(browser, live):
     script = """(async () => {
       const {mediaTask} = await import('/static/js/tool-media.js');

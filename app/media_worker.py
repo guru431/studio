@@ -75,13 +75,20 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
     subtitle_only = quality.startswith("subs_")
     run_dir = path / "run"
     run_dir.mkdir(mode=0o700)
-    if opts["cookies"]:
+    if opts.get("metadata_only"):
+        helper = run_dir / "metadata.py"
+        shutil.copyfile(Path(__file__).with_name("media_metadata.py"), helper)
+        (run_dir / "source.url").write_text(opts["urls"][0], encoding="utf-8")
+        dest = spool.work(path) / "output" / "info.json"
+        return [[sys.executable, "-I", "-B", str(helper), ytdlp_bin, proxy, str(dest)]], {}
+    if opts["cookies"] or opts.get("saved_cookies"):
         shutil.copyfile(path / "cookies.txt", run_dir / "cookies.txt")
     runner = run_dir / YTDLP
     shutil.copyfile(TOOLS / "yt-dlp" / YTDLP, runner)
     command = ["/bin/bash", str(runner), "--config", str(path / "config.ini")]
     if subtitle_only:
         command.append("--subs")
+    fractional = any("." in (opts[k] or "") for k in ("trim_start", "trim_end"))
     ini(path / "config.ini", {
         "proxy": {"url": proxy},
         "output": {"base_dir": spool.work(path) / "output",
@@ -90,36 +97,97 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
                                         "%(playlist_index)03d - %(title).100U.%(ext)s"},
         "network": {"speed_profile": "careful"},
         "download": {"default_quality": "1080" if subtitle_only else quality,
-                     "format_preset": opts["format_preset"], "audio_format": opts["audio_format"],
+                     "format_preset": opts["format_preset"], "audio_format": "best" if opts["audio_format"] == "wav" else opts["audio_format"],
                      "sponsorblock": opts["sponsorblock"], "use_archive": "false"},
         "subtitles": {"lang": "en" if quality == "subs_en" else "ru", "download_with_video": opts["subtitles"]},
         "cookies": {"method": "file" if opts["cookies"] else "none", "file": run_dir / "cookies.txt"},
         "translation": {"enabled": str(opts["translate"] and not subtitle_only).lower(),
                         "target_lang": opts["target_lang"], "voice_style": opts["voice"],
                         "mode": opts["translation_mode"]},
-        "trim": {"start": "+" + opts["trim_start"].replace("-", ":") if opts["trim_start"] else "-00:00:00",
-                 "end": "+" + opts["trim_end"].replace("-", ":") if opts["trim_end"] else "-00:01:00",
+        "trim": {"start": "+" + opts["trim_start"].replace("-", ":") if opts["trim_start"] and not fractional else "-00:00:00",
+                 "end": "+" + opts["trim_end"].replace("-", ":") if opts["trim_end"] and not fractional else "-00:01:00",
                  "force_keyframes": str(opts["exact"]).lower()},
     })
     flags = ["--ignore-config", "--proxy", proxy, "--http-chunk-size", "8M",
              "--max-filesize", str(available), *media_progress.arguments(run_dir)]
+    flags.append("--continue")
     if opts["format_preset"] == "auto" and not subtitle_only:
         flags.append("--check-formats")
+    if opts.get("playlist_items"):
+        flags += ["--playlist-items", opts["playlist_items"]]
     if opts["playlist_start"] is not None:
         flags += ["--playlist-start", str(opts["playlist_start"])]
     if opts["playlist_end"] is not None:
         flags += ["--playlist-end", str(opts["playlist_end"])]
+    # Explicit quality and fractional cuts override the shell preset's yt-dlp arguments.
+    override = []
+    if opts.get("max_height") and quality != "audio" and not subtitle_only:
+        height = opts["max_height"]
+        override += ["-f", f"bv*[height<={height}]+ba/b[height<={height}]"]
+    if quality == "audio" and opts["audio_format"] == "wav":
+        override += ["-x", "--audio-format", "wav"]
+    if opts.get("full_playlist"):
+        override.append("--yes-playlist")
+    if fractional:
+        start = (opts["trim_start"] or "00-00-00").replace("-", ":")
+        end = (opts["trim_end"] or "inf").replace("-", ":")
+        override += ["--download-sections", f"*{start}-{end}"]
     launcher = path / "yt-dlp"
     launcher.write_text('#!/bin/sh\nif [ -n "$STUDIO_DOWNLOAD_ARCHIVE" ]; then\n'
                         '    set -- --download-archive "$STUDIO_DOWNLOAD_ARCHIVE" "$@"\nfi\n'
-                        'exec ' + shlex.join([ytdlp_bin, *flags]) + ' "$@"\n', encoding="utf-8")
+                        'if [ -n "$STUDIO_YOUTUBE_LOGIN" ]; then\n'
+                        '    set -- --cookies "$STUDIO_YOUTUBE_LOGIN" "$@"\nfi\n'
+                        'exec ' + shlex.join([ytdlp_bin, *flags]) + ' "$@" ' + shlex.join(override) + '\n', encoding="utf-8")
     launcher.chmod(0o700)
     return [command + [url] for url in opts["urls"]], {"YTDLP_BIN": str(launcher)}
 
 
+def _profile(job):
+    return {k: v for k, v in (job.get("download") or {}).items() if k not in {
+        "reuse", "fallback_routes", "proxy", "cookies", "saved_cookies"}}
+
+
+def partial_files(source, dest, control, limit):
+    """Retain only resumable pieces until the original job expires, never as library entries."""
+    for file in spool.files(source):
+        if not file.name.endswith((".part", ".ytdl")):
+            continue
+        target = dest / spool.relative_name(file.relative_to(source).as_posix())
+        if target.exists():
+            continue
+        try:
+            with spool.open_regular(file) as src:
+                size = os.fstat(src.fileno()).st_size
+                if size > limit or shutil.disk_usage(dest.parent).free < size + spool.DISK_FLOOR:
+                    continue
+                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with target.open("xb") as out:
+                    while chunk := src.read(1 << 20):
+                        if (control / "purge").exists():
+                            raise OSError()
+                        out.write(chunk)
+                limit -= size
+        except OSError:
+            target.unlink(missing_ok=True)
+
+
 def download_archives(path, job, entries):
     contents = {}
-    for index, archive, asset in job.get("completed", []):
+    completed = list(job.get("completed", []))
+    previous = job.get("previous")
+    reuse = (job.get("download") or {}).get("reuse")
+    if previous or reuse:
+        for folder in spool.jobs(path.parent):
+            if folder == path or (folder / "purge").exists() or (not reuse and folder.name != previous):
+                continue
+            original = spool.read(folder / "job.json", {})
+            if original.get("owner") != job["owner"] or _profile(original) != _profile(job):
+                continue
+            if reuse and spool.status(folder).get("state") in {"failed", "cancelled", "done"}:
+                completed.extend(spool.read(folder / "downloaded.json", []))
+            if folder.name == previous:
+                partial_files(spool.work(folder) / "partial", spool.work(path) / "output", path, spool.OUTPUT_MAX)
+    for index, archive, asset in completed:
         if asset in entries and library.file_path(path.parent, job["owner"], asset).is_file():
             contents.setdefault(index, set()).add(archive)
     archives = {}
@@ -138,19 +206,77 @@ def optional(value):
     return "-" if value is None else "+" + str(value)
 
 
+def archive_limits():
+    def limit(key, ceiling):
+        value = os.getenv(key, "")
+        return int(value) if value.isascii() and value.isdigit() and len(value) <= 11 and 0 < int(value) <= ceiling else ceiling
+    return limit("STUDIO_ARCHIVE_FILES", 20000), limit("STUDIO_ARCHIVE_BYTES", 20 << 30)
+
+
 def track_plan(path, opts, ffmpeg):
     run = path / "run"
     path = spool.work(path)
     inputs = sorted(spool.files(path / "inputs"))
     mode = opts["operation"]
-    if len(inputs) != (1 if mode in {"probe", "clip", "cut"} else 2):
+    pair = mode in {"mix", "replace", "add", "mux_subs", "burn_subs"}
+    if mode == "join":
+        if not 2 <= len(inputs) <= 50:
+            raise ValueError("input count")
+    elif len(inputs) != (2 if pair else 1):
         raise ValueError("input count")
     video = ["-protocol_whitelist", "file,pipe", "-i", str(inputs[0])]
+    if mode == "unpack":
+        run.mkdir(exist_ok=True, mode=0o700)
+        helper = run / "unpack.py"
+        shutil.copyfile(Path(__file__).with_name("media_unpack.py"), helper)
+        count, budget = archive_limits()
+        return [[sys.executable, "-I", "-B", str(helper), str(inputs[0]), str(path / "output"),
+                 str(count), str(budget), str(spool.DISK_FLOOR)]], {}
     if mode == "probe":
         return [["/usr/bin/ffprobe", "-v", "error", *video, "-show_entries",
-                 "format=format_name,duration,size,bit_rate:stream=codec_name,codec_type,width,height,sample_rate,channels",
+                 "format=format_name,duration,size,bit_rate:stream=codec_name,codec_type,width,height,sample_rate,channels,"
+                 "avg_frame_rate,r_frame_rate,bit_rate:stream_tags=language",
                  "-of", "json", "-o", str(path / "output" / "info.json")]], {}
     cmd = [ffmpeg, "-nostdin", "-hide_banner", "-nostats", "-progress", "pipe:1", "-y"]
+    output = path / "output"
+    if mode == "join":
+        run.mkdir(exist_ok=True, mode=0o700)
+        commands, playlist = [], []
+        for i, source in enumerate(inputs):
+            segment = run / f"normalized{i}.mkv"
+            part = run / f"part{i}.mkv"
+            # Always provide stereo audio, including for silent or shorter clips.
+            commands.append([*cmd, "-protocol_whitelist", "file,pipe", "-i", str(source),
+                             "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:V:0", "-map", "0:a:0?",
+                             "-map", "1:a", "-vf", "scale=1280:720:force_original_aspect_ratio=decrease,"
+                             "pad=1280:720:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p",
+                             "-af", "aresample=48000,apad", "-ac", "2", "-shortest", "-c:v", "libx264",
+                             "-preset", "veryfast", "-c:a", "aac", str(segment)])
+            commands.append([*cmd, "-protocol_whitelist", "file,pipe", "-i", str(segment),
+                             "-map", "0:v:0", "-map", "0:a:0", "-c", "copy", str(part)])
+            playlist.append("file " + part.name)
+        manifest = run / "inputs.ffconcat"
+        manifest.write_text("\n".join(playlist) + "\n", encoding="ascii", newline="\n")
+        commands.append([*cmd, "-protocol_whitelist", "file,pipe", "-f", "concat", "-safe", "1",
+                         "-i", str(manifest), "-c", "copy", str(output / "joined.mp4")])
+        return commands, {}
+    if mode == "frame_png":
+        return [[*cmd, "-ss", str(opts.get("frame_time", 0)), *video, "-map", "0:V:0", "-frames:v", "1",
+                 "-update", "1", str(output / "frame.png")]], {}
+    if mode in ("mux_subs", "burn_subs"):
+        ext = inputs[1].suffix.lower()
+        if ext not in (".srt", ".vtt", ".ass") or inputs[1].stat().st_size > 16 << 20:
+            raise ValueError("subtitle format")
+        if mode == "mux_subs":
+            return [[*cmd, *video, "-protocol_whitelist", "file,pipe", "-i", str(inputs[1]),
+                     "-map", "0:V:0", "-map", "0:a?", "-map", "1:s:0", "-c", "copy",
+                     "-c:s", "ass" if ext == ".ass" else "srt", "-metadata:s:s:0",
+                     "language=" + (opts.get("track_language") or "und"), str(output / "subtitles.mkv")]], {}
+        run.mkdir(exist_ok=True, mode=0o700)
+        sub = "captions" + ext
+        shutil.copyfile(inputs[1], run / sub)
+        return [[*cmd, *video, "-vf", "subtitles=" + sub, "-c:v", "libx264", "-c:a", "aac",
+                 str(output / "subtitles.mp4")]], {}
     if mode == "cut":
         from media_options import cut_ranges
         segments = cut_ranges(opts["ranges"])
@@ -175,6 +301,16 @@ def track_plan(path, opts, ffmpeg):
     if opts.get("start"):
         cmd += ["-ss", opts["start"].replace("-", ":")]
     cmd += video
+    if mode in {"gif", "webm", "wav_16k_mono"}:
+        if opts.get("length"):
+            cmd += ["-t", opts["length"].replace("-", ":")]
+        if mode == "gif":
+            cmd += ["-vf", "fps=12,scale='min(720,iw)':-2:flags=lanczos", "-an", "-loop", "0", str(output / "loop.gif")]
+        elif mode == "webm":
+            cmd += ["-c:v", "libvpx-vp9", "-crf", "32", "-b:v", "0", "-c:a", "libopus", str(output / "video.webm")]
+        else:
+            cmd += ["-vn", "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", str(output / "speech.wav")]
+        return [cmd], {}
     if mode == "clip":
         cmd += ["-map", "0:v:0", "-map", "0:a:0?", "-c:v", "libx264", "-preset", "veryfast"]
     else:
@@ -187,7 +323,7 @@ def track_plan(path, opts, ffmpeg):
         else:
             if mode == "add":
                 cmd += ["-map", "0:a:0?"]
-            cmd += ["-filter_complex", f"[1:a:0]{effect}[dub]", "-map", "[dub]"]
+            cmd += ["-filter_complex", f"[1:a:0]{effect},apad[dub]", "-map", "[dub]", "-shortest"]
         if opts.get("track_language"):
             cmd += ["-metadata:s:a:1" if mode == "add" else "-metadata:s:a:0", "language=" + opts["track_language"]]
     if opts.get("length"):
@@ -336,7 +472,8 @@ def prepare_sources(path, job):
     if not ids:
         return
     root, uid = path.parent, job["owner"]
-    tracks = (job.get("edit") or {}).get("operation") in {"mix", "replace", "add"}
+    edit = job.get("edit") or {}
+    tracks = edit.get("operation") in {"mix", "replace", "add", "mux_subs", "burn_subs"}
     entries = library.read(root, uid)
     names = [PurePosixPath(library.entry(entries, key)["path"]) for key in ids]
     if any(name.is_absolute() or ".." in name.parts or "\\" in str(name) for name in names):
@@ -346,6 +483,9 @@ def prepare_sources(path, job):
     for i, (key, name) in enumerate(zip(ids, names)):
         source = library.file_path(root, uid, key)
         target = inputs / (f"{1 if job.get('library_audio') else i}-{name.name}" if tracks else name.relative_to(common))
+        if edit.get("operation") == "join":
+            index = edit["library_positions"][i] if edit.get("library_positions") else i
+            target = inputs / f"{index:02}-{name.name}"
         if not target.resolve().is_relative_to(inputs.resolve()):
             raise ValueError("Invalid editor input path")
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -370,6 +510,7 @@ class Job:
         self.secrets = []
         self.log_bytes = 0
         self.youtube_login = False
+        self.download_error = ""
 
     def save(self):
         try:
@@ -395,6 +536,10 @@ class Job:
             self.status["reason"] = "quota"
         if not event and media_progress.YOUTUBE_LOGIN.match(line):
             self.youtube_login = True
+        if not event and ("HTTP Error 403" in line or "HTTP Error 429" in line):
+            self.download_error = "blocked"
+        if not event and ("Unable to extract" in line or "Unsupported URL" in line):
+            self.download_error = "extractor"
         if not event and ("No space left on device" in line or "Disk quota exceeded" in line):
             self.status.update(reason="space", disk_free=shutil.disk_usage(self.data).free)
         if not event and self.log_bytes < 1024 * 1024:
@@ -450,7 +595,8 @@ class Job:
                     except FileNotFoundError:
                         continue
                     # During muxing FFmpeg writes a copy before removing the source streams.
-                    if files + work_files > MAX_RESULTS or work_size > spool.WORK_RESERVE:
+                    max_files = archive_limits()[0] + 1 if self.tracker.track and self.tracker.track.get("operation") == "unpack" else MAX_RESULTS
+                    if files + work_files > max_files or work_size > spool.WORK_RESERVE:
                         reason = "size"
                     elif size > 2 * self.available:
                         reason = "quota"
@@ -541,7 +687,27 @@ class Job:
                     command_env = {**env, **extra}
                     if index in archives:
                         command_env["STUDIO_DOWNLOAD_ARCHIVE"] = archives[index]
+                    self.youtube_login = False
+                    self.download_error = ""
+                    self.status.pop("route", None)
+                    if kind == "download" and data["download"].get("fallback_routes"):
+                        self.save()
                     code, reason = await self.run(command, command_env, stream, index, len(commands))
+                    if (kind == "download" and self.youtube_login and not reason and data["download"].get("saved_cookies")
+                            and not (path / "cancel").exists()):
+                        command_env["STUDIO_YOUTUBE_LOGIN"] = str(path / "run" / "cookies.txt")
+                        code, reason = await self.run(command, command_env, stream, index, len(commands))
+                    if (kind == "download" and data["download"].get("fallback_routes") and code and not reason
+                            and not (path / "cancel").exists() and self.download_error != "extractor"):
+                        primary = data["download"]["proxy"]
+                        for mode in ("configured", "direct"):
+                            if mode == primary:
+                                continue
+                            self.status["route"] = mode
+                            self.save()
+                            code, reason = await self.run(command, command_env, stream, index, len(commands))
+                            if not code or reason or (path / "cancel").exists():
+                                break
                     failed |= code != 0
                     if reason or (failed and kind == "edit"):
                         break
@@ -572,6 +738,8 @@ class Job:
             reason = self.status["reason"]
         outputs = await asyncio.to_thread(output_paths, path)
         if reason or failed:
+            if data["kind"] == "download" and reason not in ("space", "quota") and not (path / "purge").exists():
+                await asyncio.to_thread(partial_files, self.data / "output", self.data / "partial", path, spool.OUTPUT_MAX)
             # Only yt-dlp's confirmed after_move results survive an interrupted playlist.
             outputs = [file for file in outputs if file in self.tracker.finished]
         files = [file.relative_to(self.data / "output").as_posix() for file in outputs]
@@ -579,7 +747,7 @@ class Job:
             if self.youtube_login:
                 reason = "youtube_login"
             else:
-                reason = "network" if "retry" in self.status else "empty"
+                reason = self.download_error or ("network" if "retry" in self.status else "empty")
         if files and not (data.get("edit") or {}).get("dry_run"):
             downloads = {name: archive for name, file in zip(files, outputs)
                          if (archive := self.tracker.finished.get(file)) is not None}
