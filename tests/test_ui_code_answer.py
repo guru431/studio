@@ -39,7 +39,8 @@ def test_copy_and_model_under_the_answer(browser, live, width, reports_model):
                       {"k": "ask", "kind": "question", "request_id": "continue", "questions": [
                           {"question": "Продолжить?", "header": "Ответ", "multi": False,
                            "options": [{"label": "Да", "description": ""}, {"label": "Нет", "description": ""}]}]},
-                      {"k": "done", "status": "done", **({"model": actual} if reports_model else {})}]
+                      {"k": "done", "status": "done", "finished_at": T0 + 300,
+                       **({"model": actual} if reports_model else {})}]
     aid, sb = code_online(live, login, machine)
     try:
         r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_chat(aid, CODE_CHAT_A),
@@ -66,11 +67,14 @@ def test_copy_and_model_under_the_answer(browser, live, width, reports_model):
                 && date.top < copy.bottom && copy.top < date.bottom && Math.abs(copy.right - row.right) < 1
                 && !!footer.querySelector('.msg-copy > svg');
             })()"""),
+            ("eval", "completionTime", "Date.parse(document.querySelector('.code-msg.assistant:last-child .msg-time').dateTime) / 1000"),
             ("eval", "live", MODELS), ("eval", "last", copy_message(-1)), ("eval", "mine", copy_message(-1, "user")),
             ("eval", "read", "document.querySelectorAll('#code-feed .msg-read').length"),
             ("eval", "fits", NO_OVERFLOW),
             *go("settings"), ("wait", "!document.querySelector('#code-chat')"),
-            *code_chat(aid, CODE_CHAT_A), ("eval", "reopened", MODELS)], width=width, mobile=width == 320)
+            *code_chat(aid, CODE_CHAT_A), ("eval", "reopened", MODELS),
+            ("eval", "reopenedTime", "Date.parse(document.querySelector('.code-msg.assistant:last-child .msg-time').dateTime) / 1000")],
+            width=width, mobile=width == 320)
     finally:
         sb.stop()
     assert not r.get("failed"), r
@@ -78,6 +82,8 @@ def test_copy_and_model_under_the_answer(browser, live, width, reports_model):
     assert values["metadataWhileAnswering"] == 0, values
     assert values["layout"], values
     assert values["historyTime"] == [T0, T0 + 1, T0 + 2, T0 + 3], values
+    assert values["completionTime"] == T0 + 300, values
+    assert values["reopenedTime"] == T0 + 300, values
     assert values["models"] == ["claude-opus-5-5"], values               # у m-3 модели нет — и строки нет
     assert values["first"] == ["**Готово**", "Скопировано"], values
     assert values["myFirst"] == ["Сделай", "Скопировано"], values

@@ -54,7 +54,7 @@ def build(archive: Path, output: Path, cache=None) -> None:
                         for arch in ("linux_x86_64", "linux_aarch64"):
                             prefix = "offline/" + arch + "/"
                             _write(target, prefix + "python.tar.gz", runtime(cache, arch).read_bytes())
-                            for wheel in sorted(wheels(work, work, arch).glob("*.whl")):
+                            for wheel in sorted(wheels(work, work, arch, cache).glob("*.whl")):
                                 _write(target, prefix + wheel.name, wheel.read_bytes())
     output.chmod(0o755)
 

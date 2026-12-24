@@ -1104,7 +1104,7 @@ class FakeMachine:
             self.now += 1
             model = done.get("model")
             chat["messages"].append({"id": f"m-{len(chat['messages'])}", "role": "assistant",
-                                     "text": run["text"], "steps": run["steps"], "time": self.now,
+                                     "text": run["text"], "steps": run["steps"], "time": done.get("finished_at", self.now),
                                      **({"model": model} if isinstance(model, str) else {}),
                                      **{key: run[key] for key in ("timeline", "progress") if run.get(key)}})
             chat["modified"] = self.now

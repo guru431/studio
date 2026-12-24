@@ -1155,7 +1155,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     if (m.live) node.append(el('div', { class: 'msg-answer-footer', hidden: true }));
     else {
       const completed = completedAnswers.get(`${historyKey}/${m.id}`);
-      answerTools(node, { text: m.text, model: displayModel(m.model) || completed?.model, time: m.time ?? completed?.time });
+      answerTools(node, { text: m.text, model: displayModel(m.model) || completed?.model, time: completed?.time ?? m.time });
     }
     return node;
   }
@@ -1168,10 +1168,9 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   /** Ответ идущего хода — в конце ленты (первое событие хода его заводит). */
   function current() {
     if (!turn) {
-      const time = Date.now() / 1000;
-      const node = messageNode({ role: 'assistant', text: '', steps: [], live: true, time });
+      const node = messageNode({ role: 'assistant', text: '', steps: [], live: true });
       const view = messageViews.get(node);
-      turn = { node, time, model: displayModel(effectiveModel), steps: view.body, view,
+      turn = { node, model: displayModel(effectiveModel), steps: view.body, view,
         asks: el('div', { class: 'code-asks' }), models: view.models };
       node.querySelector(':scope > .msg-answer-footer').before(turn.asks);
       grow(() => { feed.append(node); paintChangedFiles(); });
@@ -1686,18 +1685,20 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       const node = turn.node;
       const answer = turn.view.segments.map((segment) => segment.text).join('');
       const answerModel = data.not_started ? '' : displayModel(data.model) || turn.model;
+      const time = Number.isFinite(data.finished_at) && data.finished_at > 0 && data.finished_at <= 8_640_000_000_000
+        ? data.finished_at : Date.now() / 1000;
       if (engine === 'codex') {
         const items = [...turn.view.segments.map(segment => segment.block), ...turn.models.map(step => step.id)];
         for (const id of items) {
           if (typeof id === 'string' && id) {
             const key = `${historyKey}/${id}`;
             completedAnswers.delete(key);
-            completedAnswers.set(key, { model: answerModel, time: turn.time });
+            completedAnswers.set(key, { model: answerModel, time });
           }
         }
         while (completedAnswers.size > 256) completedAnswers.delete(completedAnswers.keys().next().value);
       }
-      grow(() => answerTools(node, { text: answer, model: answerModel, time: turn.time }));
+      grow(() => answerTools(node, { text: answer, model: answerModel, time }));
     } else {
       loadHistory(false);        // ход кончился раньше снимка: его ответ — уже в истории
     }

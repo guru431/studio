@@ -22,11 +22,12 @@ DARWIN_FLAGS = ["-Clink-arg=-undefined", "-Clink-arg=dynamic_lookup",
                 "-Clink-arg=-Wl,-install_name,@rpath/studio_core.so"]
 
 
-def compile_core(output, families):
+def compile_core(output, families, source_prefix=HERE):
     env = dict(os.environ, PYO3_BUILD_EXTENSION_MODULE="1", PYO3_PYTHON=sys.executable)
     # Диагностика Rust иначе сохраняет пути к рабочей копии и кэшу Cargo в строках паники.
     cargo_home = Path(env.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
-    common = [f"--remap-path-prefix={cargo_home}=cargo", f"--remap-path-prefix={HERE}=agent/rust"]
+    # У каталога выпуска меняется имя. Постоянный префикс даёт зависимостям те же флаги между сборками.
+    common = [f"--remap-path-prefix={cargo_home}=cargo", f"--remap-path-prefix={source_prefix}=studio"]
     flags = (env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f") if env.get("CARGO_ENCODED_RUSTFLAGS")
              else env.get("RUSTFLAGS", "").split())
     windows = env.get("CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS", "").split() if sys.platform == "win32" else []
@@ -55,8 +56,8 @@ def binary(folder, family):
                                  "linux": "libstudio_core.so"}[family]
 
 
-def build(archive, output, families):
-    compile_core(output, families)
+def build(archive, output, families, source_prefix=HERE):
+    compile_core(output, families, source_prefix)
     if not archive:
         machine = {"amd64": "x86_64", "arm64": "aarch64"}.get(platform.machine().lower(), platform.machine().lower())
         dest = HERE.parent / "studio_agent/_native" / (sys.platform + "_" + machine)
@@ -81,7 +82,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--target-dir", type=Path, default=HERE / "target")
+    parser.add_argument("--source-prefix", type=Path, default=HERE)
     parser.add_argument("--platform", choices=("windows", "linux", "darwin"), action="append")
     args = parser.parse_args()
     build(args.archive, args.target_dir.resolve(),
-          (args.platform or ["windows", "linux", "darwin"]) if args.archive else [])
+          (args.platform or ["windows", "linux", "darwin"]) if args.archive else [], args.source_prefix.resolve())

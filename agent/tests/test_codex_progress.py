@@ -152,7 +152,7 @@ def test_history_preserves_text_tool_order_and_agent_phase_without_reasoning():
         {"id": "edit", "type": "fileChange", "status": "completed", "changes": [{"path": "a.py", "diff": PATCH}]},
         {"id": "final", "type": "agentMessage", "text": "Готово", "phase": "final_answer"}]}])
     answer = messages[1]
-    assert [m["time"] for m in messages] == [1_800_000_000, 1_800_000_002.5]
+    assert [m["time"] for m in messages] == [1_800_000_000, 1_800_000_020]
     assert [p["kind"] for p in answer["timeline"]] == ["text", "step", "text"]
     assert answer["timeline"][0]["phase"] == "commentary"
     assert answer["timeline"][-1]["end"] == timeline.width(answer["text"])

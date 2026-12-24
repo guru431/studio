@@ -587,6 +587,18 @@ async def test_remote_terminal_status_never_reports_success_or_runs_queue(runner
     assert any(frame["e"]["k"] == "asked" for frame in runner.sent)
 
 
+def test_history_uses_completion_time_of_answer():
+    turns = [{"startedAt": 1000, "completedAt": 1030, "items": [
+        {"id": "request", "type": "userMessage", "content": [{"type": "text", "text": "Hi"}]},
+        {"id": "reply", "type": "agentMessage", "text": "Done", "startedAtMs": 1001000, "completedAtMs": 1029000},
+    ]}]
+    user, answer = codex.normalize(turns)
+    assert user["time"] == 1000
+    assert answer["time"] == 1030
+    del turns[0]["completedAt"]
+    assert codex.normalize(turns)[1]["time"] == 1029
+
+
 async def test_history_and_lists_cannot_cross_project_and_alias_survives(runner):
     runner.fake.exists = True
     runner.fake.turns = [{"id": "turn1", "items": [

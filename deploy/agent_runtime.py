@@ -1,5 +1,6 @@
 """Автономные среды для установщиков Windows и Linux. В ZIP обновления не входят."""
 import hashlib
+import json
 import shutil
 import subprocess
 import sys
@@ -39,7 +40,44 @@ def runtime(cache, platform):
     return target
 
 
-def wheels(source, work, platform):
+def wheels(source, work, platform, cache):
+    dest = work / platform
+    inputs = (source / "constraints.txt").read_bytes() + Path(__file__).read_bytes()
+    fingerprint = hashlib.sha256(platform.encode() + inputs).hexdigest()
+    folder = cache / "wheels" / fingerprint
+    if folder.resolve() != folder:
+        raise ValueError("Каталог кэша колёс выходит за пределы проекта")
+    marker = folder / "manifest.json"
+    try:
+        packages = json.loads(marker.read_text(encoding="utf-8")) if not marker.is_symlink() else None
+    except (OSError, ValueError):
+        packages = None
+    dest.mkdir()
+    if isinstance(packages, dict) and packages and all(
+            name.endswith(".whl") and Path(name).name == name and "/" not in name and "\\" not in name
+            and (folder / name).is_file() and not (folder / name).is_symlink()
+            and digest(folder / name) == expected for name, expected in packages.items()):
+        for name in packages:
+            shutil.copyfile(folder / name, dest / name)
+        if all(digest(dest / name) == expected for name, expected in packages.items()):
+            print(f"==> зависимости из кэша {platform}", flush=True)
+            return dest
+        for name in packages:
+            (dest / name).unlink()
+    _download_wheels(source, dest, platform)
+    with tempfile.TemporaryDirectory(dir=cache) as work_dir:
+        staged = Path(work_dir)
+        files = list(dest.glob("*.whl"))
+        for file in files:
+            shutil.copyfile(file, staged / file.name)
+        (staged / marker.name).write_text(json.dumps({file.name: digest(file) for file in files}), encoding="utf-8")
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in [*(file.name for file in files), marker.name]:
+            (staged / name).replace(folder / name)
+    return dest
+
+
+def _download_wheels(source, dest, platform):
     """Загружаем замыкание закреплённых версий под целевую ОС, без пакетов сборщика."""
     from pip._vendor.packaging.markers import default_environment
     from pip._vendor.packaging.requirements import Requirement
@@ -66,8 +104,6 @@ def wheels(source, work, platform):
         platforms = [f"manylinux_2_{minor}_{arch}" for minor in range(28, 16, -1)] + [f"manylinux2014_{arch}"]
     if os_name == "macosx":
         platforms = [f"macosx_13_0_{arch}"]
-    dest = work / platform
-    dest.mkdir()
     sdk = next(spec for spec in specs if spec.startswith("claude-agent-sdk=="))
     specs.remove(sdk)
     pip = [sys.executable, "-m", "pip", "--disable-pip-version-check"]
@@ -79,4 +115,3 @@ def wheels(source, work, platform):
                     "--python-version", "3.13", "--abi", "cp313",
                     *(arg for item in platforms for arg in ("--platform", item)),
                     "--dest", dest, *specs], check=True, timeout=600)
-    return dest

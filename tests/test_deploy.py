@@ -1,5 +1,6 @@
 """Выкладка на debian (deploy/): юнит, vhost Apache, копия базы и скрипты договорены друг с другом."""
 import hashlib
+import io
 import os
 from pathlib import Path
 import re
@@ -553,6 +554,77 @@ def test_bundle_verifies_antigravity_before_using_cache(tmp_path, monkeypatch):
         bundle["prepare"](tmp_path, "target", work)
     assert not (tmp_path / ".cache").exists()
     assert not list(work.iterdir())
+
+
+def test_bundle_cache_key_ignores_zip_dates_and_tracks_packaged_code(tmp_path, monkeypatch):
+    bundle = runpy.run_path(str(DEPLOY / "build-agent-bundle.py"))
+    inputs = b"rust files and builders"
+
+    def archived(revision, code):
+        memory = io.BytesIO()
+        with zipfile.ZipFile(memory, "w") as archive:
+            archive.writestr(zipfile.ZipInfo("studio_agent/app.py", (2026, 12, revision, 12, 0, 0)), code)
+        return memory.getvalue()
+
+    exports = {"first": archived(20, b"source"), "tests-only": archived(21, b"source"),
+               "new-code": archived(22, b"changed")}
+
+    def git_output(command, **_):
+        if "rev-parse" in command:
+            return inputs
+        return exports[command[-1].removesuffix(":agent")]
+
+    monkeypatch.setattr(bundle["subprocess"], "check_output", git_output)
+    key = bundle["cache_key"]
+    assert key(tmp_path, "first", "agy") == key(tmp_path, "tests-only", "agy")
+    assert key(tmp_path, "first", "agy") != key(tmp_path, "new-code", "agy")
+    assert key(tmp_path, "first", "agy") != key(tmp_path, "first", "other agy")
+
+
+def test_wheel_cache_checks_digest_and_recovers(tmp_path, monkeypatch):
+    runtime = runpy.run_path(str(DEPLOY / "agent_runtime.py"))
+    wheels = runtime["wheels"]
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (tmp_path / "constraints.txt").write_text("example==1\n")
+    calls = []
+
+    def download(source, dest, platform):
+        calls.append(platform)
+        (dest / "example.whl").write_bytes(b"wheel")
+
+    monkeypatch.setitem(wheels.__globals__, "_download_wheels", download)
+    for build in range(3):
+        work = tmp_path / str(build)
+        work.mkdir()
+        if build == 2:
+            next(cache.glob("wheels/*/example.whl")).write_bytes(b"wrong")
+        assert (wheels(tmp_path, work, "linux_x86_64", cache) / "example.whl").read_bytes() == b"wheel"
+    assert calls == ["linux_x86_64", "linux_x86_64"]
+
+
+def test_toolchain_reuses_verified_installation_and_repairs_corruption(tmp_path, monkeypatch):
+    helper = runpy.run_path(str(DEPLOY / "agent_toolchain.py"))
+    archive = tmp_path / "tool.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("bin/tool.exe", b"verified")
+    monkeypatch.setitem(helper["DOWNLOADS"], archive.name, ("https://example.net/tool.zip", hashlib.sha256(
+        archive.read_bytes()).hexdigest()))
+    unpack = helper["unpack"]
+    calls = []
+
+    def download(cache, name):
+        calls.append(name)
+        return archive
+
+    monkeypatch.setitem(unpack.__globals__, "download", download)
+    target = tmp_path / "installed"
+    for attempt in range(3):
+        if attempt == 2:
+            (target / "bin/tool.exe").write_bytes(b"damaged")
+        unpack(tmp_path, archive.name, target, ("bin/tool.exe",))
+        assert (target / "bin/tool.exe").read_bytes() == b"verified"
+    assert calls == [archive.name, archive.name]
 
 
 def test_deploy_resolves_the_revision_once_and_uploads_into_its_own_folder():

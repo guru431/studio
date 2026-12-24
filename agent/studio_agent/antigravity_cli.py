@@ -11,6 +11,7 @@ from pathlib import Path
 from . import host, store, updater
 
 
+VERSION = "1.6.2"
 SIZE = 332987400
 SHA256 = "b266d1b276481d97793c18dcaf5464337ad46e1fc8df0606ede894319d558119"
 

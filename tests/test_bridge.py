@@ -19,11 +19,32 @@ import security
 import state
 from conftest import T0, make_user, signin
 from fake_bridge import FakeMachine, InProcessBridge, connect, drop, emit, enroll, pid, settle
+from test_docs import HELLO_BASE, _hello_keys
 from test_screenlock import add_key, open_with
 
 CHAT = "0f8e2a52-5d0e-4b8e-9a51-2f3c4d5e6f70"
 SESSION = "t" * 32
 HELLO = FakeMachine(pin="1234").hello
+
+
+def test_server_parses_each_optional_bridge_field():
+    machine = FakeMachine()
+    machine.studio_install = "available"
+    machine.agent_version = "0.66.2"
+    machine.platform = "linux"
+    machine.limits = {"images": 1, "attachments": 1}
+    for engine in ("codex", "deepseek", *bridge.ACP_CATALOGS):
+        setattr(machine, engine, {"version": "1", "models": [], "efforts": []})
+    machine.antigravity["models"] = [{"id": "test", "label": "Test"}]
+    machine.deepseek["settings"] = {"profile": None, "applied": [], "skipped": []}
+    optional = _hello_keys() - HELLO_BASE - {
+        "agent_version", "platform", "defaults", "limits", "studio_install", "codex", "deepseek", *bridge.ACP_CATALOGS,
+    }
+    for key in optional:
+        setattr(machine, key, True)
+    frame = machine.hello
+    assert _hello_keys() <= frame.keys()
+    assert frame.keys() - {"t", "v"} <= bridge.parse_hello(frame).keys()
 
 
 def link_ws(s, key):

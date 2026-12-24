@@ -1,7 +1,7 @@
 """Вход, подключение и программы в окне моста."""
 import socket
 import webbrowser
-from . import computer_info, enroll, host, setup, software, studio_install
+from . import antigravity_cli, computer_info, enroll, host, setup, software, studio_install
 from .i18n import tr
 from .window_dialogs import confirm
 from .window_fields import (
@@ -155,13 +155,13 @@ class ConnectionTab:
         ttk.Label(studio, text=tr("Агенты студии"), style="Card.Head.TLabel").grid(row=0, column=0, sticky="w")
         self.studio_action = ttk.Button(studio, command=self.check_studio)
         self.studio_action.grid(row=0, column=1, rowspan=2, sticky="e")
-        ttk.Label(studio, text="Studio CLI", style="Card.TLabel").grid(row=1, column=0, sticky="w")
+        ttk.Label(studio, text=f"Studio CLI {studio_install.CLI}", style="Card.TLabel").grid(row=1, column=0, sticky="w")
         self.studio_note = ttk.Label(studio, style="Card.Muted.TLabel", wraplength=self.px(395), justify="left")
         self.studio_note.grid(row=2, column=0, columnspan=2, sticky="w", pady=(self.px(4), 0))
         self.studio_busy = False
         self.show_studio()
         if not host.MACOS and not host.LINUX:
-            ttk.Label(studio, text="Antigravity CLI", style="Card.TLabel").grid(
+            ttk.Label(studio, text=f"Antigravity CLI {antigravity_cli.VERSION}", style="Card.TLabel").grid(
                 row=3, column=0, sticky="w", pady=(self.px(4), 0))
             self.antigravity_action = ttk.Button(studio, command=self.check_antigravity)
             self.antigravity_action.grid(row=3, column=1, sticky="e", pady=(self.px(4), 0))

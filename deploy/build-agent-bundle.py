@@ -1,6 +1,7 @@
 """Build the bridge bundle once and reuse the verified artifacts across Studio deployments."""
 import contextlib
 import hashlib
+import io
 import json
 import os
 import re
@@ -32,9 +33,15 @@ def git_file(repo, revision, path, destination):
 
 
 def cache_key(repo, revision, component_digest):
-    paths = ("agent", "deploy/build-agent-bundle.py", *(f"deploy/{name}" for name in BUILD_FILES))
+    paths = ("agent/rust", "deploy/build-agent-bundle.py", "deploy/agent_toolchain.py",
+             *(f"deploy/{name}" for name in BUILD_FILES))
     objects = subprocess.check_output(git(repo, "rev-parse", *(f"{revision}:{path}" for path in paths)), timeout=30)
-    return hashlib.sha256(objects + component_digest.encode("ascii")).hexdigest()
+    # git archive применяет export-ignore. Времена ZIP меняются с коммитом, даже когда его содержимое то же.
+    archive = subprocess.check_output(git(repo, "archive", "--format=zip", f"{revision}:agent"), timeout=60)
+    with zipfile.ZipFile(io.BytesIO(archive)) as source:
+        members = sorted((item.filename, item.external_attr, hashlib.sha256(source.read(item)).hexdigest())
+                         for item in source.infolist() if not item.is_dir())
+    return hashlib.sha256(objects + component_digest.encode("ascii") + json.dumps(members).encode()).hexdigest()
 
 
 def antigravity_binary(repo, revision):
@@ -101,17 +108,23 @@ def build(repo, revision, work, component, expected):
     for name in BUILD_FILES:
         git_file(repo, revision, f"deploy/{name}", work / name)
     cache = repo / ".cache" / "studio-agent-runtime"
-    target = work / "target"
+    target = repo / ".cache" / "studio-agent-rust"
+    if target.resolve() != target:
+        raise ValueError("Invalid Studio Agent Rust cache path")
+    target.mkdir(parents=True, exist_ok=True)
     print("==> сборка ядра Rust для Windows, Linux и macOS", flush=True)
     with tempfile.TemporaryFile() as source:
         subprocess.run(git(repo, "archive", "--format=zip", f"{revision}:agent/rust"), stdout=source,
                        check=True, timeout=60)
         with zipfile.ZipFile(source) as files:
             files.extractall(work / "rust")
-    subprocess.run([sys.executable, work / "rust/build.py", "--archive", archive, "--target-dir", target],
-                   check=True, timeout=BUILD_TIMEOUT)
+    from agent_toolchain import environment
+    env = environment(repo)
+    subprocess.run([sys.executable, work / "rust/build.py", "--archive", archive, "--target-dir", target,
+                    "--source-prefix", repo], env=env, check=True, timeout=BUILD_TIMEOUT)
+    print("==> сборка автономного установщика Linux", flush=True)
     subprocess.run([sys.executable, work / "build-agent-linux.py", "--archive", archive, "--output", linux,
-                    "--cache", cache], check=True, timeout=BUILD_TIMEOUT)
+                    "--cache", cache], env=env, check=True, timeout=BUILD_TIMEOUT)
     print("==> сборка автономного установщика macOS", flush=True)
     launcher = work / "studio-agent-macos"
     subprocess.run([sys.executable, work / "build-agent-macos.py", "--archive", archive, "--output", macos,
@@ -127,23 +140,23 @@ def build(repo, revision, work, component, expected):
     print("==> сборка автономного установщика Windows", flush=True)
     subprocess.run([sys.executable, work / "build-agent-windows.py", "--archive", archive, "--output", windows,
                     "--launcher", target / "release/studio-agent.exe", "--cache", cache, "--antigravity", agy],
-                   check=True, timeout=BUILD_TIMEOUT)
+                   env=env, check=True, timeout=BUILD_TIMEOUT)
     if archive.stat().st_size > 16 * 1024 * 1024:
         raise ValueError("Архив не помещается в предел обновления моста")
 
 
 def prepare(repo, revision, work):
     component, expected = antigravity_binary(repo, revision)
-    # Signed packages are built with a fresh check of the builder's certificate and profile.
-    if any(os.environ.get(name) for name in SIGNING):
-        build(repo, revision, work, component, expected)
-        return
-    key = cache_key(repo, revision, expected)
     cache = repo / ".cache" / "studio-agent-bundle"
     if cache.resolve() != cache or (cache / "lock").is_symlink():
         raise ValueError("Invalid Studio bridge bundle cache path")
     cache.mkdir(parents=True, exist_ok=True)
     with lease(cache / "lock"):
+        # Подписанным выпускам нужна новая проверка сертификата. Они делят кэш Rust с остальными.
+        if any(os.environ.get(name) for name in SIGNING):
+            build(repo, revision, work, component, expected)
+            return
+        key = cache_key(repo, revision, expected)
         marker = cache / "manifest.json"
         try:
             record = json.loads(marker.read_text(encoding="utf-8")) if not marker.is_symlink() else None

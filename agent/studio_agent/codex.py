@@ -224,9 +224,10 @@ def normalize(turns):
     for turn in turns:
         answer = None
         started = _seconds(turn.get("startedAt"))
+        completed = _seconds(turn.get("completedAt"))
         for item_index, item in enumerate(turn.get("items", [])):
-            item_time = _seconds(item.get("startedAtMs"), 1000) or _seconds(item.get("completedAtMs"), 1000)
             if item.get("type") == "userMessage":
+                item_time = _seconds(item.get("startedAtMs"), 1000) or _seconds(item.get("completedAtMs"), 1000)
                 content = item.get("content", [])
                 text = "\n".join(c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text")
                 images = history_images.references(content)
@@ -241,16 +242,17 @@ def normalize(turns):
             if not step and not text:
                 continue
             if answer is None:
-                answer = {"id": item["id"], "role": "assistant", "text": "", "steps": [], "time": item_time}
+                answer = {"id": item["id"], "role": "assistant", "text": "", "steps": [], "time": None}
                 out.append(answer)
+            if stamp := _seconds(item.get("completedAtMs"), 1000):
+                answer["time"] = max(answer["time"] or 0, stamp)
             if step:
                 timeline.append_step(answer, step)
             if text:
                 timeline.append_text(answer, ("\n\n" if answer["text"] else "") + text,
                                      block=item.get("id"), phase=item.get("phase"))
         if answer is not None:
-            if answer["time"] is None:
-                answer["time"] = _seconds(turn.get("completedAt"))
+            answer["time"] = completed or answer["time"]
             agents = codex_progress.children(turn.get("items", []))
             if agents:
                 answer["progress"] = {"agents": agents}

@@ -69,6 +69,13 @@ async def settle(a: Agent) -> None:
         await asyncio.wait({t.task for t in a.runner._turns.values()})
 
 
+def test_done_carries_wall_clock_time(agent):
+    agent._wall = lambda: 1800000100.0
+    done = {"project": "demo", "chat": CHAT, "e": {"k": "done", "status": "done"}}
+    agent.emit(done)
+    assert agent.sent[-1]["e"]["finished_at"] == 1800000100.0
+
+
 async def test_steer_receipt_survives_lost_response_and_reconnect(agent, monkeypatch):
     pid = projects.pid("demo")
     steer = AsyncMock(return_value={"mode": "queue", "id": "b" * 16})

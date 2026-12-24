@@ -114,6 +114,7 @@ trap cleanup EXIT
 git -C "$D" show "$REV:deploy/render-profile.py" > "$package/render-profile.py"
 "$PYTHON" "$package/render-profile.py" --check
 git -C "$D" show "$REV:deploy/build-agent-bundle.py" > "$package/build-agent-bundle.py"
+git -C "$D" show "$REV:deploy/agent_toolchain.py" > "$package/agent_toolchain.py"
 "$PYTHON" "$package/build-agent-bundle.py" "$D" "$REV" "$package"
 
 echo "==> код ${REV:0:7} → $HOST:$R"

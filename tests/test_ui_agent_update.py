@@ -8,6 +8,7 @@ import agents
 import bridge
 from fake_bridge import FakeMachine
 from test_ui_browser import READY, browser, code_online, go, live, problems, signin
+from test_ui_desktop import desktop_browser
 from test_ui_webkit import webkit
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
@@ -70,16 +71,67 @@ def test_update_shows_running_version_waits_and_observes_new_version(browser, li
             ('eval', 'disabled', f"document.querySelector('{row} .code-agent-update').disabled"),
             ('wait', f"document.querySelector('{row} .code-agent-version').textContent === '0.10.1'"),
             ('eval', 'complete', f"document.querySelector('{row} .code-agent-update-status') === null"),
-            ('eval', 'installer', f"document.querySelector('{row} .code-agent-update').getAttribute('download')")],
+            ('eval', 'installer', f"document.querySelector('{row} .code-agent-update').getAttribute('download')"),
+            ('click', row + ' .code-agent-update'),
+            ('eval', 'current', f"document.querySelector('{row} .code-agent-update-status')?.textContent")],
             width=width, mobile=width == 320)
     finally:
         server.stop()
     assert not result.get('failed'), result
     assert result['values'] == {'go': '#/code', 'before': '0.10.0', 'geometry': True, 'disabled': True,
                                 'available': 'Обновить мост до 0.10.1', 'noNote': True,
-                                'complete': True, 'installer': 'studio-agent-setup.exe'}
+                                'complete': True, 'installer': None,
+                                'current': 'Уже установлена последняя версия моста'}
     assert [req['op'] for req in machine.requests].count('agent_update') == 1
     assert not problems(result), problems(result)
+
+
+def test_computer_split_snaps_to_rows_and_offline_offers_download(desktop_browser, live, update_zip):
+    login = f"agent-split-{desktop_browser.browser_type.name}"
+    live.add_user(login)
+    servers = []
+    try:
+        for n in range(5):
+            _, server = code_online(live, login, machine_for_update(), name=f"Компьютер {n}")
+            servers.append(server)
+        offline_aid, server = code_online(live, login, machine_for_update(), name="Последний компьютер")
+        server.stop()
+        signed = httpx.post(live.url + "/login", data={"login": login, "password": "password-123"})
+        cookie = "; ".join(f"{key}={value}" for key, value in signed.cookies.items())
+        with desktop_browser.new_context(viewport={"width": 1280, "height": 850},
+                                         extra_http_headers={"Cookie": cookie}) as context:
+            if desktop_browser.browser_type.name == "firefox":
+                context.add_cookies([{"name": key, "value": value, "url": live.url, "secure": True,
+                                      "httpOnly": True, "sameSite": "Lax"} for key, value in signed.cookies.items()])
+            page = context.new_page()
+            page.goto(live.url + "/#/code")
+            offline = page.locator(f'#code-agents li[data-id="{offline_aid}"] a.code-agent-update')
+            offline.wait_for(state="attached")
+            assert offline.get_attribute("download") == "studio-agent-setup.exe"
+            assert offline.locator("svg path").get_attribute("d") == "M12 4v11m-5-5 5 5 5-5M5 20h14"
+            grip = page.get_by_role("separator", name="Высота списка компьютеров")
+            pane = page.locator(".code-panel-agents")
+            grip.focus()
+            grip.press("End")
+            assert grip.get_attribute("aria-valuenow") == "6"
+            position = grip.bounding_box()
+            target = page.locator("#code-agents li").nth(1).bounding_box()
+            padding = pane.evaluate("e => parseFloat(getComputedStyle(e).paddingBottom)")
+            x = position["x"] + position["width"] / 2
+            page.mouse.move(x, position["y"] + 5)
+            page.mouse.down()
+            page.mouse.move(x, target["y"] + target["height"] + padding + 5)
+            page.mouse.up()
+            assert grip.get_attribute("aria-valuenow") == "2"
+            assert pane.evaluate("e => e.scrollHeight > e.clientHeight")
+            gap = pane.bounding_box()["y"] + pane.bounding_box()["height"] - (target["y"] + target["height"])
+            assert abs(gap - padding - 1) <= 1
+            page.reload()
+            page.locator('.code-panel-split[aria-valuenow="2"]').wait_for()
+            assert grip.get_attribute("aria-valuenow") == "2"
+    finally:
+        for server in servers:
+            server.stop()
 
 
 #: опрос списка компьютеров (code-panel.js: 30 с) — коротко; window.agentReads — сколько раз прочитан список

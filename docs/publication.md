@@ -101,23 +101,24 @@ Git Bash сохраняет `STUDIO_REMOTE_ROOT`, `STUDIO_MEDIA_DIR` и `STUDIO_
 ## Рабочая станция выкладки
 
 `deploy/deploy.sh` запускается из Git Bash на Windows с `.venv` проекта или `STUDIO_PYTHON`.
-Для нового комплекта нужны Rust stable для Windows x64 с компоновщиком, Zig, cargo-zigbuild,
-Inno Setup 6.7.4 или новее (`ISCC.exe` в PATH или переменная `STUDIO_ISCC`) и Mac по SSH.
-На машине сборки дополнительно выполните
-`rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-apple-darwin aarch64-apple-darwin`.
-Сочетание Rust GNU и встроенного MinGW без ассемблера требует LLVM dlltool через
-`CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-C dlltool=llvm-dlltool.exe"`.
-Сборка проверялась с Zig 0.14.1 и cargo-zigbuild 0.25.0. Для загрузки сред и пакетов нужен Интернет.
+Для нового комплекта нужны инструменты сборки Windows и Mac по SSH. При первой сборке
+`deploy/agent_toolchain.py` загружает закреплённые версии Rust, Zig, cargo-zigbuild, LLVM dlltool
+и Inno Setup в `.cache/studio-agent-toolchain/` и проверяет SHA-256 дистрибутивов. Инструменты
+можно подготовить заранее командой `.venv/Scripts/python deploy/agent_toolchain.py`.
+Свою среду можно выбрать через `STUDIO_ISCC` и полный комплект инструментов в PATH.
+В ней нужны цели Rust `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, `x86_64-apple-darwin`
+и `aarch64-apple-darwin`. Для первой загрузки сред и пакетов нужен Интернет.
 `deploy/build-agent-bundle.py` хранит последний обычный комплект ZIP, EXE, PKG и SH в
 `.cache/studio-agent-bundle/`. Для Windows требуется локальный файл `agent/antigravity-cli/agy.exe`
 с размером и SHA-256 из `agent/studio_agent/antigravity_cli.py`. Он хранится вне Git.
 Размер и SHA-256 закрепляются за файлом, предоставленным владельцем. Меняйте их только для нового файла
 от владельца. Сборщик сверяет оба значения с выбранным коммитом до проверки кэша и проверяет SHA-256 копии
-в комплекте. Файл входит в
-установщик Windows и поставляется как `studio-agent-agy.exe` для обновлений. При совпадении дерева
-`agent/`, сборочных скриптов и хэша CLI скрипт проверяет все пять файлов и копирует их из кэша. Адрес и профиль сервера на ключ
-кэша не влияют. Сборка с параметрами Developer ID каждый раз проверяет действующий сертификат
-и профиль на Mac и использует тот же кэш зависимостей.
+в комплекте. Файл входит в установщик Windows и поставляется как `studio-agent-agy.exe` для обновлений.
+Проверенный комплект переиспользуется по содержимому экспортируемых файлов моста, исходникам Rust,
+сборочным скриптам и хэшу CLI. Тесты, исключённые из архива, компиляцию не запускают.
+При совпадении ключа скрипт проверяет все пять файлов и копирует их из кэша. Результаты компиляции
+Rust и колёса закреплённых зависимостей Windows и Linux повторно используются между выпусками.
+Сборка с параметрами Developer ID каждый раз проверяет действующий сертификат и профиль на Mac.
 
 ## Конвертер PDF
 

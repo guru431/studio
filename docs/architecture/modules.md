@@ -74,7 +74,7 @@ SQLite `/var/lib/studio/studio.db` находится на локальном д
 
 Подключения — `cleaner-access.js`, `connection-form.js`, `connection-order.js`, `connection-profile.js`, `mcp-file-actions.js`, `mcp-sections.js`, `mcp-settings.js`, `owui-chat-manage.js`.
 
-Агенты — `code-activity.js`, `code-autocomplete.js`, `code-changes.js`, `code-chat-images.js`, `code-chat-manage.js`, `code-commands.js`, `code-computer.js`, `code-context.js`, `code-diagnostics.js`, `code-diff.js`, `code-followups.js`, `code-options.js`, `code-progress.js`, `code-project-create.js`, `code-prompts.js`, `code-sessions.js`, `code-software.js`, `code-task-notice.js`, `code-usage.js`, `code-visualization-images.js`, `code-window.js`.
+Агенты — `code-activity.js`, `code-autocomplete.js`, `code-changes.js`, `code-chat-images.js`, `code-chat-manage.js`, `code-commands.js`, `code-computer.js`, `code-context.js`, `code-diagnostics.js`, `code-diff.js`, `code-followups.js`, `code-options.js`, `code-panel-split.js`, `code-progress.js`, `code-project-create.js`, `code-prompts.js`, `code-sessions.js`, `code-software.js`, `code-task-notice.js`, `code-usage.js`, `code-visualization-images.js`, `code-window.js`.
 
 Обработка файлов и медиа — `document-actions.js`, `table-analysis.js`, `media-folders.js`, `speech-feed.js`, `tool-media.js`, `translate-glossary.js`, `translate-photo.js`, `translate.js`, `voice-editor.js`.
 

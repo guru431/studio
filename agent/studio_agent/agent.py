@@ -305,6 +305,8 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
 
     def emit(self, frame: dict) -> None:
         """Событие хода — в канал, если он есть; иначе пропадает (вернувшись, студия просит `watch`)."""
+        if frame.get("e", {}).get("k") == "done":
+            frame = {**frame, "e": {**frame["e"], "finished_at": self._wall()}}
         self._remember_done(frame)
         if self.send is None or self.send(frame) is False:
             self.missed(frame)

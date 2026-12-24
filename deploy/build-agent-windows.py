@@ -108,7 +108,7 @@ def payload(archive, launcher, work, cache, antigravity):
         tar.extractall(work, filter="data")
     python.parent.mkdir()
     (work / "python").rename(python)
-    packages = wheels(source, work, "win_amd64")
+    packages = wheels(source, work, "win_amd64", cache)
     sdk, = packages.glob("claude_agent_sdk-*-py3-none-any.whl")
     env = dict(os.environ, PIP_CONFIG_FILE=os.devnull, PIP_NO_INDEX="1")
     subprocess.run([python / "python.exe", "-I", "-B", "-m", "pip", "--isolated", "install", "--no-compile",

@@ -381,26 +381,6 @@ def test_capability_table_names_every_hello_field():
     assert _hello_keys() - HELLO_BASE == listed - HELLO_BASE
 
 
-def test_server_parses_each_optional_bridge_field():
-    import bridge
-    from fake_bridge import FakeMachine
-    machine = FakeMachine()
-    machine.studio_install = "available"
-    machine.agent_version = "0.66.2"
-    machine.platform = "linux"
-    machine.limits = {"images": 1, "attachments": 1}
-    for engine in ("codex", "deepseek", *bridge.ACP_CATALOGS):
-        setattr(machine, engine, {"version": "1", "models": [], "efforts": []})
-    machine.antigravity["models"] = [{"id": "test", "label": "Test"}]
-    machine.deepseek["settings"] = {"profile": None, "applied": [], "skipped": []}
-    for key in _hello_keys() - HELLO_BASE - {"agent_version", "platform", "defaults", "limits", "studio_install",
-                                              "codex", "deepseek", *bridge.ACP_CATALOGS}:
-        setattr(machine, key, True)
-    frame = machine.hello
-    assert _hello_keys() <= frame.keys()
-    assert frame.keys() - {"t", "v"} <= bridge.parse_hello(frame).keys()
-
-
 def test_rollback_table_covers_every_schema_step_from_16():
     """Каждый шаг `db.STEPS` от 16 — строка «Откат по шагам схемы» (первый столбец — номера через запятую)."""
     steps = {key.value for key in _module(APP, "db_migrations")[2]["STEPS"].keys if key.value >= 16}

@@ -2261,8 +2261,12 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-main { flex: 1; min-width: 0; display: flex; flex-direction: column; contain: inline-size; }
 .code-panel { width: min(40%, calc(260px * var(--font-scale, 1))); flex: none; position: sticky; top: 0; height: calc(100 * var(--dvh)); align-self: flex-start;
   display: flex; flex-direction: column; background: var(--surface-side); border-right: 1px solid var(--line); }
-/* компьютеры — без прокрутки, прокручиваются только проекты под ними */
-.code-panel-agents { flex: none; max-height: 42%; overflow-y: auto; padding: var(--space-5) var(--space-4) var(--space-4); border-bottom: 1px solid var(--line); }
+.code-panel-agents { flex: none; box-sizing: border-box; height: var(--code-agents-size, auto);
+  max-height: var(--code-agents-size, 42%); overflow-y: auto; scrollbar-gutter: stable; scrollbar-color: var(--text-2) transparent;
+  padding: var(--space-5) var(--space-4) var(--space-4); border-bottom: 1px solid var(--line); }
+.code-panel-split { flex: none; display: grid; place-items: center; min-height: 14px; cursor: ns-resize; touch-action: none; }
+.code-panel-split::after { content: ''; width: 28px; height: 2px; border-radius: 2px; background: var(--text-2); }
+@media (pointer: coarse) { .code-panel-split { min-height: 24px; } }
 .code-panel-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-2); }
 .code-panel-footer { flex: none; display: grid; grid-template-columns: minmax(0, 1fr) 32px; gap: var(--space-3); padding: var(--space-4) var(--space-5);
   border-top: 1px solid var(--line); background: var(--surface-side); }

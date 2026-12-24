@@ -1,7 +1,7 @@
 import { locale, message as serverMessage, tr } from './i18n.js';
 import { refreshAfterFailure, refreshRequested } from './refresh.js';
 /* Панель раздела «Claude Code» (спека 2026-10-29-studio-code-workspace-design, 6.1–6.3): компьютеры учётки строками,
- * под ними — проекты выбранного компьютера, поле PIN или «не на связи». Блок компьютеров не прокручивается, низ — да.
+ * под ними — проекты выбранного компьютера, поле PIN или «не на связи». Списки прокручиваются отдельно.
  *
  * panelView(host, { selected, opened, chose, list, openJournal }) → { select, pin, here, refresh, agents, unmount }:
  * - компьютеры — GET /api/agents (без моста): точка «на связи» (слова — для чтения с экрана), имя, версия моста,
@@ -36,6 +36,7 @@ import { gitLevel } from './code-git.js';
 import { codeActivity, codeActivityState, codeActivityLabel, codeActivityEngine, refreshCodeActivity } from './code-activity.js';
 import { MIRROR_POPUP_ID, projectMirrors } from './project-mirrors.js';
 import { projectPopupTrigger } from './project-popover.js';
+import { computerSplit } from './code-panel-split.js';
 
 const OFFLINE = tr("Компьютер не на связи — включите его и запустите мост");
 const PIN_LOCKED = tr("PIN заблокирован после 5 ошибок — разблокируйте его в окне моста на самом компьютере");
@@ -135,9 +136,11 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
   const sortPopup = popupPanel(sortBox, sortPanel, { label: tr("Поиск и сортировка проектов"), side: 'above',
     followViewport: true, autoFocus: false });
   const footer = el('div', { class: 'code-panel-footer', hidden: true }, newProject, sortBox, sort, sortPanel, updated);
+  const agentPane = el('div', { class: 'code-panel-agents' }, agentsBox, addAgent);
   const root = el('aside', { id: 'code-panel', class: 'code-panel', 'aria-label': tr("Компьютеры и проекты") },
-    el('div', { class: 'code-panel-agents' }, agentsBox, addAgent), body, status, footer);
+    agentPane, body, status, footer);
   host.append(root);
+  const splitter = computerSplit(root, agentPane, agentsBox, status, footer, `studio-code-computer-rows:${me.id}`);
   addAgent.addEventListener('click', () => openDialog(root, { id: 'code-add-agent-dialog', title: tr("Добавить компьютер"),
     cancelText: tr("Закрыть"), body: [agentDownload()] }));
 
@@ -743,23 +746,33 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       const available = newer(agent.latest_version, agent.agent_version);
       const busy = updating(update) || update?.state === 'pin';
       const automatic = agent.online && agent.agent_update && available;
-      const button = automatic || busy
-        ? el('button', { type: 'button', class: 'btn code-agent-update', title: tr("Обновить мост до {0}", agent.latest_version),
+      const current = agent.online && versionParts(agent.agent_version) && versionParts(agent.latest_version) && !available;
+      const currentMessage = newer(agent.agent_version, agent.latest_version)
+        ? tr("Установлена версия моста новее доступной") : tr("Уже установлена последняя версия моста");
+      const download = !busy && !automatic && !current;
+      const button = !download
+        ? el('button', { type: 'button', class: 'btn code-agent-update',
+          title: current ? currentMessage : tr("Обновить мост до {0}", agent.latest_version),
           'aria-label': tr("Обновить мост · {0}", agent.name), disabled: busy })
         : el('a', { class: 'btn code-agent-update', href: installer.href, download: installer.file,
           title: tr("Скачать установщик Studio Agent{0} для {1}", agent.latest_version ? ' ' + agent.latest_version : '', installer.name),
           'aria-label': tr("Скачать установщик моста · {0}", agent.name) });
-      button.append(icon('sync'));
+      button.append(icon(download ? 'save' : 'sync'));
       if (available) button.classList.add('has-update');
-      if (automatic || busy) button.addEventListener('click', () => updateAgent(agent));
+      if (automatic) button.addEventListener('click', () => updateAgent(agent));
+      if (current && !busy) button.addEventListener('click', () => {
+        updates.set(agent.id, { state: 'current' });
+        paintAgents();
+      });
       const cancellable = agent.agent_update_cancel && ['preparing', 'waiting'].includes(update?.state);
       const cancel = cancellable ? el('button', { type: 'button', class: 'btn btn-link code-agent-update-cancel',
         'aria-label': tr("Отменить обновление · {0}", agent.name) }, tr("Отменить обновление")) : null;
       cancel?.addEventListener('click', () => { cancel.disabled = true; cancelUpdate(agent); });
-      const note = update && update.state !== 'complete'
+      const note = update && update.state !== 'complete' && (update.state !== 'current' || current)
         ? el('span', { class: `code-agent-update-status${update.state === 'failed' ? ' error' : ''}` },
           el('span', { role: 'status' }, (update.message && serverMessage(update.message))
-            ||(update.state === 'waiting' ? waitingWords(update.holds) : UPDATE_WORDS[update.state]) || ''),
+            || (update.state === 'current' ? currentMessage
+              : update.state === 'waiting' ? waitingWords(update.holds) : UPDATE_WORDS[update.state]) || ''),
           cancel ? ' ' : null, cancel) : null;
       const remote = el('button', { type: 'button', class: 'btn code-agent-desktop',
         title: tr("Подключиться к рабочему столу"), 'aria-label': tr("Подключиться к рабочему столу · {0}", agent.name),
@@ -1228,6 +1241,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     },
     agents: () => loaded.then((got) => (known ? items : got)),
     unmount() {
+      splitter.disconnect();
       alive = false;
       createDialog?.close();
       treeMirrors?.unmount();
