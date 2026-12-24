@@ -74,6 +74,14 @@ cargo test --manifest-path app/studio_native/Cargo.toml --release --locked --lib
 
 ## Наборы тестов
 
+Android проверяется отдельно по [командам приложения](../../agent-android/README.md). Из корня Studio
+запустите `.venv/Scripts/python -m pytest -q -n0 --assert=rewrite tests/test_android.py tests/test_studio_cli.py tests/test_desktop.py`,
+в браузере — `.venv/Scripts/python -m pytest -q -n0 -m integration tests/test_ui_android.py`.
+У Kotlin и Python общие образцы кадров в `tests/android/`. Проверки физического устройства перечислены
+в [матрице](../../agent-android/ACCEPTANCE.md).
+Сквозной прогон с JDK 17 после `:core:fixture` —
+`.venv/Scripts/python -m pytest -q -n0 --assert=rewrite -m integration tests/test_android_jvm.py`.
+
 Для приёмки чат-модели пройдите [матрицу проектных чатов](../project-chat-matrix.md) для каждого подключения API и MCP.
 Сопоставьте одни и те же исходные данные, нагрузку и параметры запроса, отдельно проверьте srvllm, s06 и Spark на локальной установке.
 Контрольные задания, адаптеры и разбор по ходам описаны в [методике приёмки](../project-chat-eval.md).

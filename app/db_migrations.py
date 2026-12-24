@@ -1656,6 +1656,17 @@ INSERT OR IGNORE INTO chat_project_mcp_sources(file_id,server_id)
 """
 SCHEMA += PROJECT_FILES_116
 
+# Ограничение относится к одному столбцу. Не пересоздаём родителя с ON DELETE CASCADE.
+ANDROID_117 = """
+ALTER TABLE agents ADD COLUMN new_platform TEXT CHECK (new_platform IN ('win32','darwin','linux','android'));
+UPDATE agents SET new_platform = platform;
+ALTER TABLE agents DROP COLUMN platform;
+ALTER TABLE agents RENAME COLUMN new_platform TO platform;
+CREATE TABLE studio_android(id INTEGER PRIMARY KEY CHECK(id=1), vision_model TEXT);
+CREATE TABLE studio_android_checks(kind TEXT PRIMARY KEY, checked REAL NOT NULL, ok INTEGER NOT NULL);
+"""
+SCHEMA += ANDROID_117
+
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
     # маска правки кистью (повтор правки идёт с ней); признак жизни ответа, который читает браузер
@@ -1851,4 +1862,5 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     114: PROTECTED_FILES_114,
     115: ACCESS_LIMITS_115,
     116: PROJECT_FILES_116,
+    117: ANDROID_117,
 }

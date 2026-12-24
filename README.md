@@ -4,6 +4,8 @@
 
 <h1 align="center">Studio</h1>
 
+[Studio Agent for Android](agent-android/README.md) is a test build with built-in Studio CLI for Android 11 and later.
+
 <p align="center">
   <strong>A self-hosted web app for AI projects, media work and remote coding.</strong><br>
   Chat with your files, turn recordings into documents and run coding agents on your computers from a browser or phone.

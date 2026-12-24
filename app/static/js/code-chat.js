@@ -297,8 +297,11 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   const model = el('select', { id: 'code-model', class: 'chip' }, el('option', { value: '' }, DEFAULT),
     ...models.map((m) => el('option', { value: String(m.id) }, String(m.label || m.id))));
   const effort = el('select', { id: 'code-effort', class: 'chip' }, el('option', { value: '' }, DEFAULT));
+  const phone = agent?.platform === 'android';
+  const rights = phone ? [['confirm', tr("С подтверждением")], ['observe', tr("Наблюдение")], ['auto', tr("Автоматически")]]
+    : accessChoices(engine, engineHas(agent, engine, 'rights'), !!agent?.shared);
   const access = el('select', { id: 'code-access', class: 'chip', 'aria-label': tr("Права доступа") },
-    el('option', { value: '' }, DEFAULT), ...accessChoices(engine, engineHas(agent, engine, 'rights'), !!agent?.shared).map(([value, label]) =>
+    el('option', { value: '' }, phone ? tr("С подтверждением") : DEFAULT), ...rights.map(([value, label]) =>
       el('option', { value }, label)));
   const delivery = el('select', { id: 'code-delivery', class: 'chip code-delivery',
     'aria-label': tr("Когда передать сообщение") },
@@ -342,7 +345,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     usingDefaults = true;
     if (models.some((m) => String(m.id) === savedDefaults.model)) model.value = savedDefaults.model;
     updateEfforts(savedDefaults.effort);
-    if ([...access.options].some(({ value }) => value === savedDefaults.access)) access.value = savedDefaults.access;
+    if (!phone && [...access.options].some(({ value }) => value === savedDefaults.access)) access.value = savedDefaults.access;
     paintPicks();
   }
 
@@ -371,7 +374,19 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   } });
   sharing.set({ title: typeof title === 'string' ? title : tr("Чат"), share: agent?.shared ? null : endpoint('/share'),
     export: endpoint('/export') });
-  actions.append(sharing.button);
+  let phoneTurn = null, paused = false;
+  const pause = el('button', { class: 'btn btn-sm', type: 'button', hidden: true }, tr("Пауза"));
+  if (phone) {
+    actions.append(pause);
+    pause.addEventListener('click', async () => {
+      pause.disabled = true;
+      try {
+        const data = await api('POST', endpoint(paused ? '/resume' : '/pause'), { turn: phoneTurn });
+        paused = data.paused;
+        pause.textContent = paused ? tr("Продолжить") : tr("Пауза");
+      } catch (err) { showStatus(words(err)); } finally { pause.disabled = false; }
+    });
+  } else actions.append(sharing.button);
   // Мост 0.47.0, владелец компьютера: своё название и удаление сессии (code-chat-manage.js).
   const canManage = agent?.chat_manage && !agent?.shared && !readonly;
   const renamable = canManage && canRename({ engine }, agent);
@@ -635,7 +650,9 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     model.title = typeof data.model === 'string' ? data.model : '';
     effectiveEffort = data.effort;
     updateEfforts();
-    access.options[0].textContent = accessLabel(engine, data.access);
+    if (phone) {
+      access.options[0].textContent = rights.find(([key]) => key === data.android_mode)?.[1] || tr("С подтверждением");
+    } else access.options[0].textContent = accessLabel(engine, data.access);
     if (model.value && typeof data.model === 'string' && data.model) model.selectedOptions[0].textContent = modelText;
     paintPicks();
   }
@@ -674,7 +691,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     send.disabled = true;
     try {
       const data = await api('POST', endpoint('/state'), { model: model.value || null, effort: effort.value || null,
-        access: access.value || null, ...openCode.options() },
+        ...(phone ? { android_mode: access.value || null } : { access: access.value || null }), ...openCode.options() },
         { signal: own.signal, ...(passive ? { headers: { 'x-studio-passive': '1' } } : {}) });
       if (!alive || own.signal.aborted) return;
       acceptSettings(data.settings || {});
@@ -1200,6 +1217,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     running = value;
     if (!value) metrics.pause();
     stop.hidden = !value;
+    pause.hidden = !phone || !value || !phoneTurn;
     host.dataset.running = value ? '1' : '0';
     updateControls();
   }
@@ -1562,11 +1580,12 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
 
     const instead = el('textarea', { class: 'input code-ask-instead', rows: '2', maxlength: '2000',
       placeholder: INSTEAD, 'aria-label': INSTEAD });
-    card.append(el('p', { class: 'code-ask-title' }, tr("{0} просит разрешения", assistant)),
+    card.append(el('p', { class: 'code-ask-title' }, phone && a.local
+      ? tr("Ожидает подтверждения на телефоне · {0}", agent.name) : tr("{0} просит разрешения", assistant)),
       el('b', { class: 'code-ask-tool' }, message(String(a.tool ?? ''))),
       el('pre', { class: 'code-ask-input' }, JSON.stringify(a.input && typeof a.input === 'object' ? a.input : {}, null, 2)),
       el('div', { class: 'code-ask-actions' },
-        action('code-ask-yes', tr("Да"), () => ({ decision: 'allow' }), true),
+        phone && a.local ? null : action('code-ask-yes', tr("Да"), () => ({ decision: 'allow' }), true),
         a.always ? action('code-ask-always', engine === 'codex' ? tr("Да, для этой сессии") : tr("Да, больше не спрашивать"), () => ({ decision: 'always' })) : null,
         action('code-ask-no', tr("Нет"), () => ({ decision: 'deny', message: instead.value.trim() || null }))),
       instead, error);
@@ -1723,6 +1742,12 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
 
   /** Событие потока; true — поток кончился. */
   function handle(event, data) {
+    if (phone && (event === 'turn' || event === 'snapshot' || event === 'activity')) {
+      if (event !== 'activity') phoneTurn = data.turn;
+      if (event !== 'activity' || 'paused' in data) paused = !!data.paused;
+      pause.textContent = paused ? tr("Продолжить") : tr("Пауза");
+      pause.hidden = !phoneTurn;
+    }
     if (['turn', 'snapshot', 'done'].includes(event)) children?.refresh();
     if (['turn', 'snapshot', 'step', 'step_update', 'result', 'idle', 'done'].includes(event)) {
       queueMicrotask(() => { if (alive) commands.update(running ? turn?.models : []); });
@@ -2364,7 +2389,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         effort: effort.value || null,
         ...openCode.options(),
         ...(edit ? { replace_message_id: edit.messageId } : {}),
-        ...(access.value ? { access: access.value } : {}),
+        ...(access.value ? { [phone ? 'android_mode' : 'access']: access.value } : {}),
         ...(requestId ? { request_id: requestId } : {}),
         ...attachmentBody(sentImages) }, { signal: own.signal });
     } catch (err) {

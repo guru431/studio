@@ -57,7 +57,7 @@ HTTP-middleware не защищает WebSocket. `/api/agent/link` провер�
 | Маршрут | Проверка |
 |---|---|
 | `/api/agent/enroll` | POST требует логин или email, пароль и настроенный второй фактор. Действуют счётчики и паузы `/login`. DELETE отвязывает устройство по ключу в `Authorization`. Чужой Origin даёт 403. |
-| `/api/agent/package` | ZIP обновления выдаётся по `Authorization: Bearer` действующего устройства активной учётки. |
+| `/api/agent/package` | ZIP обновления выдаётся по `Authorization: Bearer` действующего устройства активной учётки. Для `platform=android` нужен ключ именно Android. |
 | `/api/agent/linux-installer` | Только Linux-установщик по временному Bearer-пропуску живой сессии с доступом к «Агентам». |
 | `/api/agent/rotate` | GET проверяет Bearer-ключ устройства. Для замены ключа Linux-моста через POST нужны также вход владельца со вторым фактором, если он включён, и отсутствие работающего канала. |
 

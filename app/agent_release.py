@@ -1,12 +1,43 @@
 """Версия и контрольная сумма именно того ZIP, который публикует выкладка."""
 import functools
 import hashlib
+import json
 import re
 import zipfile
 from pathlib import Path
 
 VERSION = re.compile(r'[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}')
 MAX_PACKAGE = 16 * 1024 * 1024
+APK = Path(__file__).resolve().parent.parent / "agent" / "studio-agent-android.apk"
+
+
+@functools.lru_cache(maxsize=2)
+def _android(path, apk_stamp, manifest_stamp, size):
+    manifest = path.with_suffix(".json")
+    if not 0 < size <= 128 << 20 or manifest.stat().st_size > 2048:
+        return None
+    data = json.loads(manifest.read_text("utf-8"))
+    if (not isinstance(data, dict) or set(data) != {"version", "version_code", "min_api", "package", "size",
+                                                    "sha256", "certificate_sha256", "revision"}
+            or data["package"] != "studio.agent.android" or data["size"] != size
+            or not VERSION.fullmatch(data["version"]) or type(data["version_code"]) is not int
+            or data["version_code"] < 1 or type(data["min_api"]) is not int or data["min_api"] < 30
+            or not re.fullmatch("[0-9a-f]{40}", data["revision"])
+            or not re.fullmatch("[0-9a-f]{64}", data["certificate_sha256"])):
+        return None
+    with path.open("rb") as source:
+        if hashlib.file_digest(source, "sha256").hexdigest() != data["sha256"]:
+            return None
+    return data
+
+
+def android():
+    """Манифест формирует сборщик после проверки подписи, выдаём только те же байты."""
+    try:
+        stat = APK.stat()
+        return _android(APK, stat.st_mtime_ns, APK.with_suffix(".json").stat().st_mtime_ns, stat.st_size)
+    except (OSError, ValueError, TypeError, RecursionError):
+        return None
 
 
 @functools.lru_cache(maxsize=2)

@@ -179,6 +179,8 @@ function projectName(p) {
       const project = items.find((x) => x.pid === p.pid);
       p.shared = !!project?.shared;
       p.readonly = project?.readonly === true;    // наблюдатель совместного проекта: только просмотр
+      p.virtual = project?.virtual === true;
+      p.upload = project?.upload === true;
       p.memberCount = project?.member_count ?? 0;
       p.dir = typeof project?.dir === 'string' ? project.dir : null;   // ссылки на файлы в ответах (мост ≥ 0.41.0)
       return project?.name || null;
@@ -290,7 +292,8 @@ function empty() {
   ui.statusBox.replaceChildren();
   const badge = el('span', { class: 'badge', 'aria-hidden': 'true' });
   badge.innerHTML = svg('code');   // константа icons.js
-  ui.body.replaceChildren(el('div', { id: 'code-empty', class: 'empty' }, badge, el('p', {}, NONE), agentDownload()));
+  ui.body.replaceChildren(el('div', { id: 'code-empty', class: 'empty' }, badge, el('p', {}, NONE),
+    agentDownload(panel.androidRelease())));
 }
 
 /** Переключатели вида и плашка пути: key — вид открытого проекта, null — проекта нет. */
@@ -437,7 +440,7 @@ function ensurePoll() {
     pollTimer = null;
     if (!polling(p)) return;
     try {
-      await Promise.all([p.repo.refresh(true, true),
+      await Promise.all([!p.phone && p.repo.refresh(true, true),
         ...(view?.updateSessions || p.complete === false || tabsOf(p.aid, p.pid).tabs.length ? [chatsOf(p, true, true)] : [])]);
     } catch (err) {
       if (err.code === 'closed' || err.code === 'offline') return; // скажет о нём показанный чат
@@ -459,7 +462,7 @@ function onVisibility() {
     return;
   }
   load().catch(() => {});
-  if (proj?.canStart) proj.repo.refresh(true);
+  if (proj?.canStart && !proj.phone) proj.repo.refresh(true);
   ensurePoll();
 }
 
@@ -607,8 +610,8 @@ async function plaque(p) {
     ui.placeProject.textContent = name || tr("Проект");
     paintProjectPin();
     ui.placeShared.hidden = !p.shared;
-    p.readmeButton.hidden = !name;
-    if (name && !agent.shared && !p.members) {
+    p.readmeButton.hidden = !name || agent.platform === 'android';
+    if (name && !agent.shared && !p.members && agent.platform !== 'android') {
       p.mirrors = projectMirrors(ui.root, p.mirrorButton, p.aid, { pid: p.pid, name, capable: agent.project_mirror });
       p.mirrors.refresh();
       p.mirrorButton.hidden = false;
@@ -833,7 +836,7 @@ async function chat(mine, p, id, agent, section, status) {
       // Проверка доступа уже прошла. История проверит доступ снова, а каталог сверит фоновый опрос.
       if (err.code !== 'offline' && !transientFailure(err)) throw err;
     }) : null,
-    taskDone: () => { p.repo.refresh(true, true); panel.updateSummary(p.aid, p.pid); },
+    taskDone: () => { if (!p.phone) p.repo.refresh(true, true); panel.updateSummary(p.aid, p.pid); },
     forked: (data) => {
       p.info.set(data.chat, { chat: data.chat, engine: data.engine, origin: 'studio' });
       p.listing = null;
@@ -875,10 +878,16 @@ async function files(mine, p, path, status) {
   const refuse = (err, box, file = null) => {
     if (proj === p) failed(err, p.aid, box, file);
   };
+  if (p.virtual) {
+    const show = el('button', { type: 'button', class: 'btn' }, tr("Выбрать подключённую папку"));
+    show.addEventListener('click', () => panelOpen(true));
+    p.filesBox.replaceChildren(el('p', {}, tr("Подключите папку в Studio Agent на телефоне.")), show);
+    return;
+  }
   if (!p.files) p.files = filesView(p.filesBox, { aid: p.aid, pid: p.pid, name: name || '', failed: refuse, path,
     workspaceKey: `agent/${me.id}/${p.aid}/${p.pid}`,
-    git: p.repo, operations: agent?.file_operations === true && !p.readonly, readonly: !!p.readonly,
-    upload: agent?.file_upload === true && !p.readonly, search: agent?.file_search === true });
+    git: p.repo, operations: agent?.file_operations === true && !p.readonly, readonly: !!p.readonly || p.phone,
+    upload: agent?.file_upload === true && !p.readonly && (!p.phone || p.upload), search: agent?.file_search === true });
   else if (path !== null) p.files.open(path);
 }
 
@@ -1026,6 +1035,7 @@ async function project(mine, aid, pid, id, key, path, status) {
   const agent = await agentOf(aid);
   if (mine !== gen) return;
   p.claude = agent?.claude_installed !== false;
+  p.phone = agent?.platform === 'android';
   p.softwareVersions = !!agent?.software_versions;
   p.codex = agent?.codex || null;
   p.chatSearch = !!agent?.chat_search;
@@ -1057,7 +1067,7 @@ async function project(mine, aid, pid, id, key, path, status) {
     return;
   }
   p.canStart = true;
-  p.repo.refresh(key === 'git');
+  if (!p.phone) p.repo.refresh(key === 'git');
   ensurePoll();
   if (agent.shared) {                       // роль участника (наблюдатель) — до показа «Нового чата»
     await projectName(p).catch(() => null);
@@ -1065,7 +1075,7 @@ async function project(mine, aid, pid, id, key, path, status) {
   }
   if (id) chat(mine, p, id, agent, section, status);
   else if (key === 'files') files(mine, p, path, status);
-  else if (key === 'git') git(p);
+  else if (key === 'git' && !p.phone) git(p);
   else sessions(mine, p, status);
   if (key !== 'chat') chatsOf(p, key === 'git').catch(() => {}); // Git также сверяет занятость выбранного чата.
 }

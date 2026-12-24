@@ -93,7 +93,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
   const agentsBox = el('ul', { id: 'code-agents', class: 'code-agents' });
   const addAgent = el('button', { id: 'code-add-agent', type: 'button', class: 'btn-link', 'aria-haspopup': 'dialog',
     hidden: true },
-    tr("Добавить компьютер"));
+    tr("Добавить устройство"));
   const body = el('div', { class: 'code-panel-body' });
   const status = el('p', { id: 'code-panel-status', class: 'error', 'aria-live': 'polite' });
   const sort = el('select', { id: 'code-project-sort', hidden: true, 'aria-label': tr("Сортировка проектов") },
@@ -141,8 +141,9 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     agentPane, body, status, footer);
   host.append(root);
   const splitter = computerSplit(root, agentPane, agentsBox, status, footer, `studio-code-computer-rows:${me.id}`);
-  addAgent.addEventListener('click', () => openDialog(root, { id: 'code-add-agent-dialog', title: tr("Добавить компьютер"),
-    cancelText: tr("Закрыть"), body: [agentDownload()] }));
+  let apk = null;
+  addAgent.addEventListener('click', () => openDialog(root, { id: 'code-add-agent-dialog', title: tr("Добавить устройство"),
+    cancelText: tr("Закрыть"), body: [agentDownload(apk)] }));
 
   let createDialog = null;
   let createLoading = false;
@@ -187,11 +188,11 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
   async function showViewer(agent, kind) {
     try {
       if (!viewers.has(kind)) {
-        const load = { info: () => import('./code-computer.js'), desktop: () => import('./code-desktop.js'),
+        const load = { info: () => import('./code-computer.js'), phone: () => import('./code-android.js'), desktop: () => import('./code-desktop.js'),
           terminal: () => import('./code-terminal.js') };
         const module = await lazy(load[kind], tr("Окно не загрузилось"));
         if (!alive || infoIntent !== agent.id || infoKind !== kind) return;
-        const create = { info: module.computerView, desktop: module.desktopView, terminal: module.terminalView }[kind];
+        const create = { info: module.computerView, phone: module.phoneView, desktop: module.desktopView, terminal: module.terminalView }[kind];
         viewers.set(kind, create(root, { locked(aid) { infoKind = kind; infoIntent = aid; pin(aid); } }));
       }
       if (!alive || infoIntent !== agent.id || infoKind !== kind) return;
@@ -672,7 +673,9 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     try {
       const initial = initialAgents;
       initialAgents = null;
-      items = (await (initial || api('GET', '/api/agents'))).items;
+      const listing = await (initial || api('GET', '/api/agents'));
+      items = listing.items;
+      apk = listing.android_release;
       known = true;
       if (status.textContent === agentsError) status.textContent = '';
       agentsError = '';
@@ -726,6 +729,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
   function paintAgentRows() {
     agentsBox.replaceChildren(...items.map((agent) => {
       const platform = agentInstallers[agent.platform];
+      const phone = agent.platform === 'android';
       const installer = platform || agentInstallers.win32;
       const row = el('button', { type: 'button', class: 'code-agent', 'aria-current': agent.id === selected ? 'true' : null,
         title: agent.online && agent.cc_version ? `Claude Code ${serverMessage(agent.cc_version)}` : null },
@@ -741,7 +745,11 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       const info = el('button', { type: 'button', class: 'btn code-agent-info',
         title: tr("Сведения о компьютере"), 'aria-label': tr("Сведения о компьютере · {0}", agent.name), 'aria-haspopup': 'dialog' },
         el('span', { 'aria-hidden': 'true' }, icon('info')));
-      info.addEventListener('click', () => computerClicked(agent.id));
+      if (phone) {
+        info.title = tr("Сведения о телефоне");
+        info.setAttribute('aria-label', tr("Сведения о телефоне · {0}", agent.name));
+      }
+      info.addEventListener('click', () => computerClicked(agent.id, phone ? 'phone' : 'info'));
       const update = updates.get(agent.id);
       const available = newer(agent.latest_version, agent.agent_version);
       const busy = updating(update) || update?.state === 'pin';
@@ -797,7 +805,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       if (agent.shared) row.title = tr("Совместные проекты");
       return el('li', { 'data-id': agent.id, class: 'code-agent-row' }, row,
         ...(agent.shared ? [el('span', { class: 'muted small' }, tr("Совместные"))] :
-          [button, info, terminal, agent.platform !== 'linux' || agent.desktop ? remote : null, install]), seen, note);
+          [phone && !apk ? null : button, info, terminal, (!phone && agent.platform !== 'linux') || agent.desktop ? remote : null, install]), seen, note);
     }));
   }
 
@@ -1198,6 +1206,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
 
   return {
     visible,
+    androidRelease: () => apk,
     programs: computerClicked,
     search() { sortPopup.open(); search.focus({ preventScroll: true }); },
     /** После конца задания, не по действию владельца: фоновая просьба, срок PIN компьютера не продлевает. */

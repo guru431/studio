@@ -80,8 +80,8 @@ def editable(request: Request, aid: int, pid: str | None) -> None:
 
 
 def agent(uid: int, aid: int, pid: str | None = None, *, shared: bool = False):
-    row = state.DB.execute("SELECT id, user_id, name, has_pin FROM agents WHERE id = ?", (aid,)).fetchone()
-    if row is not None and (row["user_id"] == uid or
+    row = state.DB.execute("SELECT id, user_id, name, has_pin, platform FROM agents WHERE id = ?", (aid,)).fetchone()
+    if row is not None and (row["user_id"] == uid or row["platform"] != "android" and
             (pid in projects(uid, aid) if pid is not None else shared and bool(projects(uid, aid)))):
         return row
     raise HTTPException(404, {"code": "not_found", "message": "нет такого компьютера", "computer": True})
@@ -103,7 +103,8 @@ class Role(BaseModel):
 
 async def _check(request: Request, aid: int, pid: str):
     import claude_code
-    owner(request, aid)
+    if owner(request, aid)["platform"] == "android":
+        raise HTTPException(409, {"code": "unsupported", "message": "Телефон доступен только владельцу"})
     claude_code.check_pid(pid)
     # Подтверждает существование проекта и PIN владельца; названия не сохраняются.
     found = await claude_code.ask(request, aid, "projects")

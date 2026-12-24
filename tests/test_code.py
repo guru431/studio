@@ -117,6 +117,13 @@ BODIES = {
     ("POST", "/api/code/agents/1/projects/1/pdf"): {"path": "a.pdf", "page": 1},
     ("POST", "/api/code/agents/1/projects/1/image"): {"path": "a.png"},
     ("GET", "/api/code/agents/1/projects/1/git"): None,
+    ("GET", "/api/code/agents/1/android/status"): None,
+    ("GET", "/api/code/agents/1/android/apps"): None,
+    ("GET", "/api/code/agents/1/android/actions/1"): None,
+    ("POST", "/api/code/agents/1/android/apps/action"): {"request_id": "a" * 32, "package": "org.example.reader",
+                                                        "action": "launch"},
+    ("POST", "/api/code/agents/1/projects/1/chats/1/pause"): {"turn": "a" * 32},
+    ("POST", "/api/code/agents/1/projects/1/chats/1/resume"): {"turn": "a" * 32},
     ("POST", "/api/code/agents/1/projects/1/git/compare"): {"path": "a.txt"},
     ("POST", "/api/code/agents/1/update"): None,
     ("GET", "/api/code/agents/1/update"): None,
@@ -230,7 +237,7 @@ def test_someone_elses_agent_is_404_before_the_bridge(studio, method):
             parts = path.split("/")
             for i in range(1, len(parts)):
                 if parts[i] == "1":
-                    parts[i] = {"agents": str(aid), "projects": ALPHA, "chats": A,
+                    parts[i] = {"agents": str(aid), "projects": ALPHA, "chats": A, "actions": "a" * 32,
                                 "visualization": "0" * 32, "members": "1", "mirrors": "1", "software": "codex"}[parts[i - 1]]
             body = BODIES[(method, path)]
             r = await client.request(method, "/".join(parts), **({} if body is None else {"json": body}))

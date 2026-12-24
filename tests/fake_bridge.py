@@ -194,6 +194,12 @@ class FakeMachine:
 
     @property
     def hello(self) -> dict:
+        if self.platform == "android":
+            from pathlib import Path
+            data = json.loads((Path(__file__).parent / "android" / "hello.json").read_text("utf-8"))
+            if self.desktop:
+                data.update(desktop=True, desktop_touch=True)
+            return data
         return {"t": "hello", "v": 1, "cc_version": "2.3.1", "projects_root": "C:\\work\\projects",
                 **({"studio_install": self.studio_install} if getattr(self, "studio_install", None) else {}),
                 "has_pin": self.pin is not None,
@@ -290,6 +296,17 @@ class FakeMachine:
         if self.pin_fails >= PIN_TRIES:
             raise Refused("pin_locked", "PIN заблокирован")
         raise Refused("pin", "неверный PIN", left=PIN_TRIES - self.pin_fails)
+
+    def _op_android_status(self, req, events):
+        return {"api": 36, "version": "0.1.0", "locked": False, "privileges": "android",
+                "battery_percent": 72, "permissions": {"device": True}}
+
+    def _op_android_apps(self, req, events):
+        return {"items": [{"name": "Reader", "package": "org.example.reader", "version": "1",
+                           "actions": ["launch"]}], "next_cursor": None, "partial": True}
+
+    def _op_android_app_action(self, req, events):
+        return {"waiting": True, "request_id": req["request_id"]}
 
     def _op_studio_install(self, req, events):
         assert req["studio_allowed"] is True
@@ -396,6 +413,8 @@ class FakeMachine:
         return chat
 
     def _op_projects(self, req, events):
+        if self.platform == "android":
+            return {"items": [{"pid": pid(name), "name": name, "virtual": name == "alpha"} for name in self.projects]}
         return {"items": [{"pid": pid(name), "name": name, "dir": p.get("dir", "C:\\work\\projects\\" + name),
                            **{key: p[key] for key in ("last_code_bytes", "code_size_version") if key in p}}
                           for name, p in sorted(self.projects.items())]}
@@ -589,6 +608,8 @@ class FakeMachine:
         return {"items": items, "complete": True}
 
     def _op_state(self, req, events):
+        if self.platform == "android":
+            return {"settings": {**req["android_profile"], "android_mode": req.get("android_mode", "confirm")}}
         _, project = self._project(req)
         chat = project.get("chats", {}).get(req["chat"], {})
         engine = req.get("engine", "claude")

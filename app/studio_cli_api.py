@@ -38,24 +38,48 @@ class Incoming:
     turn: str
     queue: asyncio.Queue
     task: asyncio.Task
+    purpose: str | None = None
     size: int = 0
     parts: int = 0
     complete: bool = False
 
 
-async def probe(uid):
+def _probe_body(kind, model):
+    payload = {"model": model, "messages": [{"role": "user", "content": "OK"}], "max_tokens": 1}
+    if kind == "tools":
+        payload.update(max_tokens=64, tools=[{"name": "check", "description": "Check availability",
+            "input_schema": {"type": "object", "properties": {}, "additionalProperties": False}}],
+            tool_choice={"type": "tool", "name": "check"})
+    if kind == "vision":
+        import io
+        from PIL import Image
+        image = io.BytesIO()
+        Image.new("RGB", (64, 64), "blue").save(image, format="PNG")
+        payload["max_tokens"] = 16
+        payload["messages"][0]["content"] = [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png",
+                                        "data": base64.b64encode(image.getvalue()).decode()}},
+            {"type": "text", "text": "Name the color in one English word."}]
+    return payload
+
+
+async def probe(uid, kind=None):
     """Запрос самого моста. Сервер сам задаёт его содержимое и предел ответа."""
     if not studio_cli.allowed(uid):
         return None
     row = state.DB.execute("SELECT settings, token_enc FROM studio_cli").fetchone()
     config = studio_cli.Config.model_validate_json(row["settings"])
+    vision = studio_cli.vision() if kind == "vision" else None
+    if kind == "vision" and not vision:
+        return {"warning": "policy"}
+    model = vision if vision and vision != "main" else config.model
     if not studio_cli.gateway(config.api_url):
         return {"warning": "policy"}
     try:
         response = await upstream.request(
             SimpleNamespace(id="studio_cli"), "POST", config.api_url + PATHS[0],
             headers={"anthropic-version": "2023-06-01"}, auth="Bearer " + security.decrypt(row["token_enc"]),
-            json={"model": config.model, "messages": [{"role": "user", "content": "OK"}], "max_tokens": 1},
+            json=_probe_body(kind, model),
             timeout=min(30, config.timeout_ms / 1000))
         if not studio_cli.allowed(uid):
             return None
@@ -66,16 +90,24 @@ async def probe(uid):
         body = response.json()
         if not isinstance(body, dict) or body.get("type") != "message" or not isinstance(body.get("content"), list):
             return {"warning": "model"}
-        if state.DB.execute("SELECT settings, token_enc FROM studio_cli").fetchone() != row:
+        if (state.DB.execute("SELECT settings, token_enc FROM studio_cli").fetchone() != row
+                or kind == "vision" and studio_cli.vision() != vision):
             return {"warning": "changed"}
-        return {"model": config.model, "context": config.context}
+        parts = [part for part in body["content"] if isinstance(part, dict)]
+        if kind == "tools" and not any(p.get("type") == "tool_use" and p.get("name") == "check"
+                                       and p.get("input") == {} and p.get("id") for p in parts):
+            return {"warning": "tools"}
+        text = "".join(p["text"] for p in parts if isinstance(p.get("text"), str)).strip()
+        if (kind == "vision" and text.lower().rstrip(".") != "blue") or (kind == "text" and not text):
+            return {"warning": "model"}
+        return {"model": model, "context": config.context}
     except InvalidToken:
         return {"warning": "auth"}
     except (ValueError, RecursionError, TimeoutError, httpx.HTTPError, upstream.UpstreamRefused):
         return {"warning": "network"}
 
 
-def authorize(link, turn):
+def authorize(link, turn, purpose=None):
     import project_access
     row = state.DB.execute(
         "SELECT t.user_id, t.project, c.settings, c.token_enc FROM studio_cli_turns t"
@@ -91,16 +123,38 @@ def authorize(link, turn):
     config = studio_cli.Config.model_validate_json(row["settings"])
     if not studio_cli.gateway(config.api_url):
         raise PermissionError
+    if getattr(link, "hello", {}).get("android_v1"):
+        if uid != link.user_id or purpose not in ("agent", "vision"):
+            raise PermissionError
+        if purpose == "vision":
+            target = studio_cli.vision()
+            if not target:
+                raise PermissionError
+            if target != "main":
+                config.model = target
+    elif purpose is not None:
+        raise PermissionError
     return config, row["token_enc"]
 
 
-def _payload(chunks):
+def _payload(chunks, purpose=None):
     raw = b"".join(base64.b64decode(chunk, validate=True) for chunk in chunks)
     if len(raw) > MAX_BODY or raw.count(b",") + raw.count(b"[") + raw.count(b"{") > JSON_VALUES_MAX:
         raise ValueError
     body = json.loads(raw)
     if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
         raise ValueError
+    if purpose == "agent":
+        # На телефоне изображения разрешены только по отдельному маршруту зрения.
+        pending = [body]
+        while pending:
+            part = pending.pop()
+            if isinstance(part, dict):
+                if part.get("type") in ("image", "document"):
+                    raise PermissionError
+                pending.extend(part.values())
+            elif isinstance(part, list):
+                pending.extend(part)
     return body
 
 
@@ -158,6 +212,9 @@ class Relay:
                 self.discarding[rid] = (turn, count + 1)
             return
         request = self.pending.get(rid)
+        purpose = frame.get("purpose")
+        if request and purpose != request.purpose:
+            raise ValueError
         if request and (request.complete or request.turn != turn or request.parts >= PARTS_MAX):
             refusals += 1
             raise ValueError
@@ -180,8 +237,9 @@ class Relay:
             if not isinstance(path, str) or len(path) > 64 or not isinstance(beta, str) or len(beta) > 2048:
                 raise ValueError
             queue = asyncio.Queue(PARTS_MAX)
-            task = self.background(self._request(rid, {"path": path, "turn": turn, "beta": beta}, queue))
-            request = self.pending[rid] = Incoming(turn, queue, task)
+            task = self.background(self._request(rid, {"path": path, "turn": turn, "beta": beta,
+                                                       "purpose": purpose}, queue))
+            request = self.pending[rid] = Incoming(turn, queue, task, purpose)
             task.add_done_callback(lambda _: self._finished(rid))
         request.parts += 1
         request.size += size
@@ -200,7 +258,8 @@ class Relay:
             if (path not in PATHS or not isinstance(turn, str) or not ID.fullmatch(turn)
                     or not isinstance(beta, str) or not re.fullmatch(r"[a-zA-Z0-9.,_ -]{0,2048}", beta)):
                 raise ValueError
-            authorize(self.link, turn)
+            purpose = first.get("purpose")
+            initial, _ = authorize(self.link, turn, purpose)
             chunks = []
             async with asyncio.timeout(300):
                 while True:
@@ -209,9 +268,14 @@ class Relay:
                     if complete:
                         break
             async with DECODE_SLOTS:
-                body = await async_file.file_io(_payload, chunks)
+                body = await async_file.file_io(_payload, chunks, purpose)
             del chunks, chunk
-            config, token = authorize(self.link, turn)
+            config, token = authorize(self.link, turn, purpose)
+            if purpose:
+                if (config.model != initial.model or config.api_url != initial.api_url
+                        or body.get("model") != config.model):
+                    raise PermissionError
+                body["model"] = config.model
             # Пользовательский выбор модели не даёт прав на другие модели этого ключа.
             if not body.get("model") or body["model"] != config.model and body["model"] not in config.aliases.values():
                 body["model"] = config.model

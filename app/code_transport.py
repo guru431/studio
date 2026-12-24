@@ -48,6 +48,7 @@ def _relay(data: dict) -> Response:
 
 PID_RE = re.compile(r"[0-9a-f]{16}")
 STATUS = {"closed": 409, "pin": 403, "pin_locked": 403, "pin_needed": 409, "not_found": 404, "outside": 403,
+          "stale_frame": 409, "permission_revoked": 403, "phone_locked": 409,
           "too_large": 413, "binary": 415, "conflict": 409, "busy": 409, "running": 409, "idle": 409, "gone": 410,
           "not_git": 409, "git_unavailable": 409, "invalid": 422, "read_only": 409, "unsupported": 409, "owned": 409, "exists": 409,
           "desktop_disabled": 409, "desktop_unavailable": 409, "writer_active": 409, "file_access": 403, "error": 502}
@@ -273,7 +274,7 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
         if args.get("engine") == "studio":
             studio_cli.require(request.state.user.id, agent["user_id"])
             if op in ("state", "turn"):
-                studio_cli.configure(request.state.user.id, aid, op, args)
+                studio_cli.configure(request.state.user.id, aid, op, args, android=link.hello.get("android_v1", False))
         catalog_read = op in ("chats", "activity", "chat_search", "chat_search_all")
         if catalog_read and link.hello.get("studio") and studio_cli.available(request.state.user.id, agent["user_id"]):
             args["include_studio"] = True
@@ -285,6 +286,8 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
         try:
             data = await bridge.call(aid, op, bridge.tag(request.state.digest),
                                      **({"timeout": reply_timeout} if reply_timeout is not None else {}), **args)
+            if "studio_turn" in args and link.hello.get("android_v1") and data.get("turn") != args["studio_turn"]:
+                raise _refuse(409, "conflict", "Проверьте принятый ход в истории телефона")
         except BaseException:
             if "studio_turn" in args:
                 studio_cli.finish(aid, args["studio_turn"])
@@ -297,6 +300,10 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
         try:
             if not _session_open(request.state.digest, while_locked):
                 raise _refuse(409, "closed", "Сеанс Студии закрыт")
+            if agent["platform"] == "android":
+                project_access.owner(request, aid)
+                if bridge.LINKS.get(aid) is not link:
+                    raise _refuse(409, "offline", "Телефон переподключился")
             if scope is not None:
                 project_access.agent(request.state.user.id, aid, pid, shared=pid is None)
             if args.get("engine") == "studio":
@@ -347,6 +354,8 @@ def chat_engine(request: Request, aid: int, chat: str | None = None) -> str:
         if selected is not None and selected != row["engine"]:
             raise _refuse(409, "engine", "чат принадлежит другому помощнику")
         selected = row["engine"]
+    if agent["platform"] == "android" and (selected != "studio" or chat is not None and row is None):
+        raise _refuse(409, "unsupported", "На телефоне нужен чат Studio CLI")
     if selected == "studio":
         studio_cli.require(request.state.user.id, agent["user_id"])
     return selected or "claude"

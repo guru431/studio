@@ -23,7 +23,7 @@ RULES = (ROOT / "AGENTS.md", BRIDGE_RULES)
 BRIDGE = ARCH / "agent-bridge.md"
 AGENT_DOCS = {BRIDGE_RULES, BRIDGE_RULES.with_name("CLAUDE.md"), BRIDGE, ARCH / "agent-testing.md", ARCH / "agent-macos.md"}
 SYMBOL_DOCS = sorted({*ARCH.glob("*.md"), *AGENT_DOCS, *RULES, ROOT / "CLAUDE.md"})
-LINK_DOCS = sorted({*SYMBOL_DOCS, *ROOT.glob("README*.md"), ROOT / "agent" / "README.md",
+LINK_DOCS = sorted({*SYMBOL_DOCS, *ROOT.glob("README*.md"), ROOT / "agent" / "README.md", ROOT / "ANDROID.md",
                     *(ROOT / "docs").glob("*.md"), ROOT / "docs" / "screenshots" / "README.md",
                     *(ROOT / "docs" / "audits").glob("*.md")})
 
@@ -377,8 +377,10 @@ def test_capability_table_names_every_hello_field():
     """Каждое необязательное поле `hello` моста — в таблице «Capability и версии моста» `agent-bridge.md`."""
     section = _section(BRIDGE, "Capability и версии моста")
     table = "\n".join(line for line in section.splitlines() if line.startswith("|"))
-    listed = set(re.findall(r"`hello\.([a-z_]+)`", table))
-    assert _hello_keys() - HELLO_BASE == listed - HELLO_BASE
+    listed = set(re.findall(r"`hello\.([a-z0-9_]+)`", table))
+    import json
+    mobile = set(json.loads((ROOT / "tests" / "android" / "hello.json").read_text("utf-8")))
+    assert (_hello_keys() | mobile | {"desktop_touch"}) - HELLO_BASE == listed - HELLO_BASE
 
 
 def test_rollback_table_covers_every_schema_step_from_16():

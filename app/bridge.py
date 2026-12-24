@@ -271,7 +271,7 @@ def parse_hello(frame: dict) -> dict:
               "projects_root": _string(frame.get("projects_root"), 1024),
               "has_pin": frame["has_pin"], "models": out_models, "efforts": list(dict.fromkeys(efforts))}
     if "platform" in frame:
-        if frame["platform"] not in ("win32", "darwin", "linux"):
+        if frame["platform"] not in ("win32", "darwin", "linux", "android"):
             raise ProtocolError("hello")
         result["platform"] = frame["platform"]
     if "agent_version" in frame:
@@ -289,7 +289,7 @@ def parse_hello(frame: dict) -> dict:
                        "passive_requests", "history_images", "project_sharing", "completions", "visualization_scope", "visualization_images", "opencode_features", "codex_models", "opencode_models", "account_disabled", "git_compare", "file_upload", "file_search", "software_installations",
                        "deepseek_models", "antigravity_models", "pi_models", "deepseek_usage", "antigravity_usage", "self_check", "agent_log",
                        "open_asks", "answer_takeover", "chat_manage", "file_upload_parts", "file_read_parts", "codex_prompt_revert",
-                       "claude_models", "claude_installed", "chat_search_all", "skills"):
+                       "claude_models", "claude_installed", "chat_search_all", "skills", "android_v1", "desktop_touch"):
         if capability in frame:
             if type(frame[capability]) is not bool:
                 raise ProtocolError("hello")
@@ -352,6 +352,18 @@ def parse_hello(frame: dict) -> dict:
                 if k in ("model", "effort", "access") and (v is None or isinstance(v, str) and len(v) <= 300)}
     if "deepseek" in frame:
         result["deepseek"] = _deepseek(frame["deepseek"])
+    if result.get("platform") == "android":
+        if (not result.get("android_v1") or frame.get("studio_runtime") != "android"
+                or not result.get("studio") or not result.get("agent_version") or not result["has_pin"]
+                or not result.get("pin_timeout") or not result.get("passive_requests")
+                or result.get("claude_installed") is not False or models or efforts or result["projects_root"]
+                or any(result.get(key) for key in ("project_sharing", "project_mirror", "terminal", "worktrees",
+                                                    "agent_update", "codex", "deepseek", *ACP_CATALOGS))
+                or result.get("desktop_touch") and not result.get("desktop")):
+            raise ProtocolError("hello")
+        result["studio_runtime"] = "android"
+    elif "studio_runtime" in frame or result.get("android_v1") or result.get("desktop_touch"):
+        raise ProtocolError("hello")
     return result
 
 
@@ -400,6 +412,11 @@ async def attach(link: Link) -> None:
     1012, мост переподключится и придёт с её id (прежний ключ к строке уже не подходит — 4401). `welcome` несёт
     логин учётки компьютера — мост показывает, под кем он на связи."""
     hello = link.hello
+    previous = state.DB.execute("SELECT platform FROM agents WHERE id=? AND key_hash=?",
+                                (link.agent_id, link.key_hash)).fetchone()
+    if previous and previous[0] and (previous[0] == "android") != bool(hello.get("android_v1")):
+        await link.close(CLOSE_PROTOCOL)
+        return
     row = state.DB.execute(
         "UPDATE agents SET has_pin = ?, cc_version = ?, projects_root = ?, last_seen = ?, platform = COALESCE(?, platform)"
         " WHERE id = ? AND key_hash = ? AND user_id IN (SELECT id FROM users WHERE disabled = 0)"
@@ -430,7 +447,12 @@ async def attach(link: Link) -> None:
     try:
         # `completions` — студия принимает кадр досланных завершений (протокол §18), `pending_asks` — и открытых
         # карточек в нём, `open_asks` — и всех открытых карточек ходов (`known`); старый мост поля не читает.
+        mobile = {}
+        if hello.get("android_v1"):
+            import agent_release
+            mobile = {"android_v1": True, "android_release": await asyncio.to_thread(agent_release.android)}
         await link.send({"t": "welcome", "agent_id": link.agent_id, "name": link.name, "login": row["login"],
+                         **mobile,
                          "studio_version": release.VERSION, "completions": True, "pending_asks": True,
                          "open_asks": True, "completion_turn": True,
                          **({"studio_info": studio_cli.info(link.user_id)} if "studio_install" in hello else {})})
@@ -502,7 +524,7 @@ def deliver(link: Link, frame: dict) -> None:
             def finished(_):
                 link.studio_checks -= 1
             task.add_done_callback(finished)
-    elif t == "studio_status" and "studio_install" in link.hello:
+    elif t == "studio_status" and "studio_install" in link.hello and not link.hello.get("android_v1"):
         if frame.get("state") in ("installing", "ready", "error"):
             link.hello["studio_install"] = frame["state"]
             link.hello["studio"] = frame["state"] == "ready"
@@ -518,6 +540,9 @@ def deliver(link: Link, frame: dict) -> None:
             return                       # канал заменён или снят (отзыв): между detach и close сокет ещё читается
         if not _event_ok(frame):
             log.warning("агент %d: неверное событие", link.agent_id)
+            return
+        if link.hello.get("android_v1") and not _phone_turn(link, frame, frame["e"].get("k") == "done"
+                                                           and frame["e"].get("status") in DONE_WORDS):
             return
         if frame["e"]["k"] == "done" and frame["e"].get("status") in ("done", "stopped", "error"):
             frame = {**frame, "e": {**frame["e"], "attention": code_attention.completed(
@@ -560,6 +585,28 @@ async def _studio_check(link, rid, probe):
         pass  # Канал уже закрылся.
 
 
+def _phone_turn(link, item, done):
+    """Запоздалый кадр не попадает в новый ход. Потерянное подтверждение можно получить повторно."""
+    turn = item.get("turn")
+    if not isinstance(turn, str) or not studio_cli_api.ID.fullmatch(turn):
+        return False
+    scope = link.agent_id, item["project"], item["chat"]
+    active = state.DB.execute("SELECT turn FROM studio_cli_turns WHERE agent_id=? AND project=? AND chat=?"
+                              " ORDER BY rowid DESC LIMIT 1", scope).fetchone()
+    if done:
+        async def ack():
+            try:
+                await link.send({"t": "completion_ack", "turn": turn})
+            except Exception:
+                pass  # После обрыва телефон снова пришлёт итог.
+        _background(ack())
+    if not active or active[0] != turn:
+        if done:
+            studio_cli.finish(link.agent_id, turn, completed=scope[1:])
+        return False
+    return True
+
+
 def _completions(link: Link, frame: dict) -> None:
     """Ходы, кончившиеся без канала (протокол §18): отметка «непрочитано» и push — как у живого `done`. Строки
     `code_attention` — только этого компьютера (`link.agent_id`): чужой чат кадр не тронет. Открытые карточки,
@@ -580,6 +627,8 @@ def _completions(link: Link, frame: dict) -> None:
         log.warning("агент %d: неверные досланные завершения", link.agent_id)
         return
     for item in items:
+        if link.hello.get("android_v1") and not _phone_turn(link, item, item["status"] in DONE_WORDS):
+            continue
         if item["status"] in ASK_WORDS:
             card = {"project": item["project"], "chat": item["chat"], "project_name": item.get("project_name"),
                     "e": {"k": "ask", "kind": item["status"], "request_id": item.get("request_id")}}
@@ -709,6 +758,8 @@ def _addressee(link: Link, frame: dict) -> int | None:
 
 def _place(link: Link, frame: dict) -> str:
     """«компьютер · проект» в тексте push. Имя — только один компонент пути; неизвестный/старый мост — без него."""
+    if link.hello.get("android_v1"):
+        return "Android"
     project_name = frame.get("project_name")
     valid_name = (isinstance(project_name, str) and 0 < len(project_name) <= 255
                   and project_name not in (".", "..") and not any(c in '/\\' or ord(c) < 32

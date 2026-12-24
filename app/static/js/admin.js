@@ -687,6 +687,27 @@ function studioCliBlock() {
   const status = el('p', { class: 'status', role: 'status' });
   const inputs = {}, aliases = {};
   const enabled = el('input', { type: 'checkbox', id: 'studio-cli-enabled' });
+  const vision = el('select', { class: 'input', id: 'studio-cli-vision' },
+    el('option', { value: '' }, tr('Выключен')), el('option', { value: 'main' }, tr('Основная модель')),
+    el('option', { value: 'separate' }, tr('Отдельная модель')));
+  const visionModel = el('input', { class: 'input', type: 'text', maxlength: 300, hidden: true,
+    'aria-label': tr('Модель для изображений') });
+  const checks = el('div', { class: 'row', 'aria-live': 'polite' });
+  function showChecks(results) {
+    checks.replaceChildren();
+    for (const [kind, label] of [['text', tr('Текст')], ['tools', tr('Инструменты')], ['vision', tr('Зрение')]]) {
+      const last = results[kind];
+      const title = last ? (last.ok ? '✓ ' : '× ') + new Date(last.checked * 1000).toLocaleString() : '—';
+      const check = button(label + ' · ' + title, { class: 'btn btn-sm' }, async () => {
+        check.disabled = true;
+        try { showChecks(await api('POST', path + '/checks/' + kind, {})); }
+        catch (err) { status.textContent = words(err); }
+        finally { check.disabled = false; }
+      });
+      checks.append(check);
+    }
+  }
+  vision.addEventListener('change', () => { visionModel.hidden = vision.value !== 'separate'; });
   const key = el('input', { class: 'input', id: 'studio-cli-key', type: 'password', autocomplete: 'new-password',
     maxlength: 512 });
   const input = (name, title, type = 'number') => {
@@ -710,12 +731,14 @@ function studioCliBlock() {
     save.disabled = true;
     status.textContent = '';
     const data = { enabled: enabled.checked, api_key: key.value.trim(), aliases: {} };
+    data.vision_model = vision.value === 'separate' ? visionModel.value.trim() : vision.value || null;
     for (const [k, node] of Object.entries(inputs)) {
       data[k] = node.type === 'checkbox' ? node.checked : node.type === 'number' ? node.valueAsNumber : node.value.trim();
     }
     for (const [k, node] of Object.entries(aliases)) if (node.value.trim()) data.aliases[k] = node.value.trim();
     try {
       paint(await api('PUT', path, data));
+      showChecks({});
       status.textContent = tr('Настройки сохранены');
     } catch (error) {
       status.textContent = words(error);
@@ -733,6 +756,9 @@ function studioCliBlock() {
       input('context', tr('Контекст, токенов')), input('output', tr('Максимальный ответ, токенов')),
       input('compact', tr('Порог сжатия, токенов')), input('effort', tr('Усилие'), 'select'),
       input('timeout_ms', tr('Таймаут API, мс'))),
+    el('div', { class: 'studio-cli-fields' }, field(tr('Анализ изображений Android'), vision, 'vision'), visionModel),
+    el('details', {}, el('summary', {}, tr('Проверки Studio CLI')),
+      el('p', {}, tr('Каждая кнопка отправляет один тестовый запрос с сохранёнными настройками. Возможен расход квоты.')), checks),
     el('details', {}, el('summary', {}, tr('Модели для отдельных режимов и трафик')),
       el('div', { class: 'studio-cli-fields' }, alias('small', tr('Быстрая модель')), alias('ccr', 'CCR'),
         alias('codexl', 'CodeXL'), alias('fable', 'Fable'), alias('opus', 'Opus'),
@@ -744,6 +770,9 @@ function studioCliBlock() {
     el('div', { class: 'row' }, save, status));
   function paint(data) {
     enabled.checked = data.enabled;
+    vision.value = !data.vision_model ? '' : data.vision_model === 'main' ? 'main' : 'separate';
+    visionModel.hidden = vision.value !== 'separate';
+    visionModel.value = visionModel.hidden ? '' : data.vision_model;
     key.value = '';
     key.placeholder = data.reenter ? tr('Введите ключ Studio CLI заново') : data.token_set ? tr('Ключ сохранён') : '';
     for (const [k, node] of Object.entries(inputs)) {
@@ -755,6 +784,7 @@ function studioCliBlock() {
   return { el: block, async load() {
     try {
       paint(await api('GET', path));
+      showChecks(await api('GET', path + '/checks'));
       save.disabled = false;
     }
     catch (error) { status.textContent = words(error); }

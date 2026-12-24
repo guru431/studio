@@ -100,6 +100,7 @@ Translation, Redaction, Open WebUI и Agents;
 | Термин | Значение |
 |---|---|
 | компьютер | машина владельца с мостом (`agents`); «на связи» / «не на связи» |
+| телефон | устройство Android с отдельным PIN моста, доступное только владельцу. Виртуальный проект — «Управление телефоном» |
 | мост, Studio Agent | приложение `agent/` (`studio-agent`) для Windows, macOS и Linux; в отказах сервера и моста — только «мост» (не «агент»: агенты — помощники), с нужной версией, где она известна; в окне и трее — «Studio Agent» |
 | помощник, агент | Claude, Codex, OpenCode, DeepSeek Harness, Antigravity CLI, Pi и Studio CLI (`engine`: `claude`, `codex`, `opencode`, `deepseek`, `antigravity`, `pi`, `studio`). На экране «+» показаны доступные помощники. Подпись «DeepSeek» раскрывается в подсказке как «DeepSeek Harness» |
 | проект | подпапка корня проектов моста (`pid`) |

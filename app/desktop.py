@@ -62,11 +62,30 @@ class Text(Empty):
     text: str = Field(min_length=1, max_length=4096, pattern=r"^[^\x00]*$")
 
 
-Event = Annotated[Union[Move, Button, Wheel, Key, Text], Field(discriminator="type")]
+class Tap(Empty):
+    type: Literal["tap", "double_tap", "long_press"]
+    x: StrictFloat = Field(ge=0, le=1, allow_inf_nan=False)
+    y: StrictFloat = Field(ge=0, le=1, allow_inf_nan=False)
+
+
+class Swipe(Tap):
+    type: Literal["swipe"]
+    x2: StrictFloat = Field(ge=0, le=1, allow_inf_nan=False)
+    y2: StrictFloat = Field(ge=0, le=1, allow_inf_nan=False)
+    duration_ms: StrictInt = Field(ge=50, le=2000)
+
+
+class Navigation(Empty):
+    type: Literal["back", "home", "recents", "takeover", "release"]
+
+
+Event = Annotated[Union[Move, Button, Wheel, Key, Text, Tap, Swipe, Navigation], Field(discriminator="type")]
 
 
 class Input(Control):
     events: list[Event] = Field(min_length=1, max_length=32)
+    frame_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    orientation: Literal[0, 90, 180, 270] | None = None
 
 
 class Clipboard(Control):
@@ -81,8 +100,11 @@ class Clipboard(Control):
 
 
 async def call(request, aid, op, **values):
-    own_agent(request, aid)
+    agent = own_agent(request, aid)
     require_capability(aid, "desktop")
+    if agent["platform"] == "android":
+        if op == "clipboard" or values.get("monitor", 0) != 0:
+            raise _refuse(409, "unsupported", "Недоступно на телефоне")
     return await ask(request, aid, "desktop_" + op, **values)
 
 
@@ -123,6 +145,8 @@ async def status(aid: int, request: Request):
 @router.post("/start")
 async def start(aid: int, body: Empty, request: Request):
     data = await call(request, aid, "start")
+    if data.get("waiting") is True and own_agent(request, aid)["platform"] == "android":
+        return _BridgeJSON({"waiting": True}, status_code=202)
     if not isinstance(data.get("control"), str) or not CONTROL.fullmatch(data["control"]):
         bad()
     monitors = clean_monitors(data.get("monitors"))
@@ -148,12 +172,24 @@ async def frame(aid: int, body: Frame, request: Request):
     if any(type(value) is not int or not 1 <= value <= (body.max_edge if key in ("width", "height") else 32768)
            for key, value in dimensions.items()) or data.get("monitor") != body.monitor:
         bad()
-    return {"image": image, **dimensions, "monitor": body.monitor}
+    if own_agent(request, aid)["platform"] == "android":
+        token, angle = data.get("frame_id"), data.get("orientation")
+        if not isinstance(token, str) or not CONTROL.fullmatch(token) or type(angle) is not int or angle not in (0, 90, 180, 270):
+            bad()
+        dimensions.update(frame_id=token, orientation=angle)
+    return _BridgeJSON({"image": image, **dimensions, "monitor": body.monitor}, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/input", status_code=204)
 async def input_events(aid: int, body: Input, request: Request):
-    await call(request, aid, "input", **body.model_dump())
+    if own_agent(request, aid)["platform"] == "android":
+        require_capability(aid, "desktop_touch")
+        if (len(body.events) != 1 or not isinstance(body.events[0], (Tap, Navigation, Text))
+                or not body.frame_id or body.orientation is None):
+            raise _refuse(422, "invalid", "Нужны один жест и версия кадра")
+    elif body.frame_id or body.orientation is not None or any(isinstance(e, (Tap, Navigation)) for e in body.events):
+        raise _refuse(422, "invalid", "Жесты доступны только на телефоне")
+    await call(request, aid, "input", **body.model_dump(exclude_none=True))
     return Response(status_code=204)
 
 

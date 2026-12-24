@@ -1,0 +1,7 @@
+{
+  "t":"hello", "v":1, "platform":"android", "agent_version":"0.1.0", "has_pin":true,
+  "projects_root":"", "cc_version":"", "claude_installed":false, "models":[], "efforts":[],
+  "studio_install":"ready", "studio_runtime":"android", "android_v1":true, "pin_timeout":true,
+  "passive_requests":true, "account_disabled":true, "chat_state":true, "completions":true,
+  "open_asks":true, "project_sharing":false, "file_search":true, "file_read_parts":true, "file_upload":true
+}

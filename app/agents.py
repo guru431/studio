@@ -188,12 +188,21 @@ async def unenroll(request: Request):
 async def download(request: Request):
     """Установщик выбранной платформы доступен только вошедшим."""
     platform = request.query_params.get("platform", "windows")
+    if platform == "android":
+        return await _apk()
     package = {"windows": AGENT_SETUP, "macos": AGENT_MACOS, "linux": AGENT_LINUX}.get(platform)
     if package is None:
         raise HTTPException(400, {"code": "invalid", "message": "неизвестная платформа"})
     response = _installer_file(package)
     log.info("пользователь %d: скачан мост", request.state.user.id)
     return response
+
+
+async def _apk():
+    if not await asyncio.to_thread(agent_release.android):
+        raise HTTPException(404, {"code": "no_agent", "message": "Нет проверенного выпуска для Android"})
+    return FileResponse(agent_release.APK, media_type="application/vnd.android.package-archive",
+                        filename=agent_release.APK.name, headers={"Cache-Control": "no-store"})
 
 
 def _installer_file(package: Path) -> FileResponse:
@@ -243,6 +252,7 @@ async def linux_install_download(request: Request):
 @router.get("/api/agents")
 async def list_agents(request: Request, refresh: bool = False):
     release = await asyncio.to_thread(agent_release.release, AGENT_ZIP)
+    apk = await asyncio.to_thread(agent_release.android)
     project_access.expire()        # компьютер с одной истёкшей выдачей участнику уже не виден
     rows = list(state.DB.execute("SELECT id, user_id, name, has_pin, cc_version, projects_root, created, last_seen, platform FROM agents"
                             " WHERE user_id = ? OR id IN (SELECT m.agent_id FROM project_members m"
@@ -260,6 +270,8 @@ async def list_agents(request: Request, refresh: bool = False):
     items = []
     studio = studio_cli.catalog() if studio_cli.allowed(request.state.user.id) else None
     for r in rows:
+        if r["platform"] == "android" and r["user_id"] != request.state.user.id:
+            continue
         link = bridge.LINKS.get(r["id"])
         hello = link.hello if link is not None else {}
         items.append({"id": r["id"], "name": r["name"], "online": link is not None, "has_pin": bool(r["has_pin"]),
@@ -317,7 +329,10 @@ async def list_agents(request: Request, refresh: bool = False):
         items[-1]["project_sharing"] = hello.get("project_sharing", False)
         if studio and hello.get("studio") is True and studio_cli.allowed(r["user_id"]):
             items[-1]["studio"] = studio
-        if studio and "studio_install" in hello and r["user_id"] == request.state.user.id:
+        if r["platform"] == "android":
+            items[-1].update(latest_version=apk["version"] if apk else None,
+                             desktop_touch=hello.get("desktop_touch", False), studio_runtime="android")
+        elif studio and "studio_install" in hello and r["user_id"] == request.state.user.id:
             items[-1]["studio_install"] = hello["studio_install"]
             if link.studio_warning:
                 items[-1]["studio_warning"] = link.studio_warning
@@ -329,7 +344,7 @@ async def list_agents(request: Request, refresh: bool = False):
             items[-1].pop("antigravity_usage", None)
             if isinstance(items[-1].get("deepseek"), dict):  # сводка наложения — настройки компьютера владельца
                 items[-1]["deepseek"] = {k: v for k, v in items[-1]["deepseek"].items() if k != "settings"}
-    return {"items": items, **({"studio": studio} if studio else {})}
+    return {"items": items, **({"studio": studio} if studio else {}), **({"android_release": apk} if apk else {})}
 
 
 async def _refresh_catalog(request: Request, link: bridge.Link, engine: str) -> None:
@@ -369,6 +384,10 @@ async def update_package(request: Request):
     if auth.foreign_origin(request):
         raise HTTPException(403, {"code": "origin", "message": FOREIGN})
     platform = request.query_params.get("platform", "zip")
+    if platform == "android":
+        if row["platform"] != "android":
+            raise HTTPException(403, {"code": "platform", "message": "Требуется ключ телефона"})
+        return await _apk()
     package = {"zip": AGENT_ZIP, "macos": AGENT_MACOS, "antigravity": AGENT_ANTIGRAVITY}.get(platform)
     if package is None:
         raise HTTPException(422, {"code": "platform", "message": "неизвестный формат обновления"})
@@ -420,8 +439,11 @@ REPLACE_ROW = "SELECT id, name, key_hash, has_pin, projects_root, cc_version, la
 def _own_pair(uid: int, aid: int, new_id: int) -> None:
     if new_id == aid:
         raise HTTPException(422, {"code": "same", "message": "выберите новый компьютер"})
-    if any(state.DB.execute(REPLACE_ROW, (i, uid)).fetchone() is None for i in (aid, new_id)):
+    rows = [state.DB.execute(REPLACE_ROW, (i, uid)).fetchone() for i in (aid, new_id)]
+    if None in rows:
         raise HTTPException(404, {"code": "not_found", "message": "нет такого компьютера"})
+    if any(row["platform"] == "android" for row in rows):
+        raise HTTPException(409, {"code": "unsupported", "message": "Привязку телефона нельзя переносить"})
 
 
 @router.get("/api/agents/{aid}/replace")
@@ -455,6 +477,7 @@ async def replace(request: Request, aid: int, body: Replace):
     await auth.confirm_password(uid, body.password, "замена компьютера", digest=request.state.digest)
     state.DB.execute("BEGIN IMMEDIATE")      # после await — строки заново: их могли отозвать
     try:
+        _own_pair(uid, aid, body.new_id)
         old, new = (state.DB.execute(REPLACE_ROW, (i, uid)).fetchone() for i in (aid, body.new_id))
         if old is None or new is None:
             raise HTTPException(404, {"code": "not_found", "message": "нет такого компьютера"})

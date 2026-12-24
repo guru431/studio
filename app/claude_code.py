@@ -94,7 +94,9 @@ def _code_size(data, key):
 
 @router.get("/agents/{aid}/projects")
 async def projects(aid: int, request: Request):
-    owner = own_agent(request, aid, shared=True)["user_id"] == request.state.user.id
+    agent = own_agent(request, aid, shared=True)
+    owner = agent["user_id"] == request.state.user.id
+    android = agent["platform"] == "android"
     items = (await code_transport.ask(request, aid, "projects", refresh=request.query_params.get("refresh") == "true")).get("items")
     mirrors = mirror_groups.project_counts(aid) if owner else {}
     shared = dict(state.DB.execute("SELECT project, count(*) FROM project_members m WHERE agent_id = ? AND "
@@ -109,7 +111,9 @@ async def projects(aid: int, request: Request):
                        **({"mirror_count": copies} if (copies := mirrors.get(i["pid"])) else {}),
                        **({"readonly": grants[i["pid"]]["role"] == "viewer", "expires": grants[i["pid"]]["expires"]}
                           if i["pid"] in grants else {}),
-                       **({"dir": folder} if owner and isinstance(folder := i.get("dir"), str)
+                       **({"virtual": i.get("virtual") is True, "available": i.get("available") is not False,
+                           "upload": i.get("upload") is True} if android else {}),
+                       **({"dir": folder} if owner and not android and isinstance(folder := i.get("dir"), str)
                           and 0 < len(folder) <= PATH_MAX and not re.search(r"[\x00-\x1f\x7f]", folder) else {}),
                        **({"last_code_bytes": size} if (size := _code_size(i, "last_code_bytes")) is not None else {})}
                       for i in (items if isinstance(items, list) else [])
@@ -252,9 +256,59 @@ async def terminal_info(aid: int, request: Request):
     return _BridgeJSON(links, headers={'Cache-Control': 'no-store'})
 
 
+async def _phone(request, aid, op, **args):
+    if project_access.owner(request, aid)["platform"] != "android":
+        raise _refuse(409, "unsupported", "Требуется телефон с Android")
+    data = await code_transport.ask(request, aid, op, **args)
+    waiting = op == "android_app_action" and data.get("waiting") is True
+    return _BridgeJSON(data, status_code=202 if waiting else 200, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/agents/{aid}/android/status")
+async def phone_status(aid: int, request: Request):
+    return await _phone(request, aid, "android_status", passive=True)
+
+
+@router.get("/agents/{aid}/android/apps")
+async def phone_apps(aid: int, request: Request, cursor: int = 0, limit: int = 50):
+    if not 0 <= cursor <= 100000 or not 1 <= limit <= 100:
+        raise _refuse(422, "invalid", "Проверьте границы страницы")
+    return await _phone(request, aid, "android_apps", cursor=cursor, limit=limit)
+
+
+class PhoneAction(BaseModel, extra="forbid"):
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    package: str = Field(max_length=255, pattern=r"^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$")
+    action: Literal["launch", "settings"]
+
+
+@router.post("/agents/{aid}/android/apps/action")
+async def phone_action(aid: int, request: Request, body: PhoneAction):
+    return await _phone(request, aid, "android_app_action", **body.model_dump())
+
+
+@router.get("/agents/{aid}/android/actions/{action_id}")
+async def phone_outcome(aid: int, request: Request, action_id: str):
+    if not re.fullmatch("[0-9a-f]{32}", action_id):
+        raise _refuse(422, "invalid", "Неверный номер действия")
+    return await _phone(request, aid, "android_action_status", request_id=action_id, passive=True)
+
+
+class PhoneTurn(BaseModel, extra="forbid"):
+    turn: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+@router.post("/agents/{aid}/projects/{pid}/chats/{chat}/pause")
+@router.post("/agents/{aid}/projects/{pid}/chats/{chat}/resume")
+async def phone_pause(aid: int, pid: str, chat: str, request: Request, body: PhoneTurn):
+    op = "android_pause" if request.url.path.endswith("/pause") else "android_resume"
+    return await _phone(request, aid, op, project=check_pid(pid), chat=check_chat(chat), turn=body.turn)
+
+
 @router.post("/agents/{aid}/studio-cli/install")
 async def install_studio_cli(aid: int, request: Request):
-    project_access.owner(request, aid)
+    if project_access.owner(request, aid)["platform"] == "android":
+        raise _refuse(409, "unsupported", "На Android Studio CLI встроен в мост")
     studio_cli.require(request.state.user.id)
     if (link := bridge.LINKS.get(aid)) and "studio_install" not in link.hello:
         raise _refuse(409, "unsupported", "Обновите мост для установки Studio CLI")

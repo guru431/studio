@@ -74,6 +74,30 @@ async def save_studio_cli(request: Request):
     return await studio_cli.save(request)
 
 
+@router.get("/studio-cli/checks")
+async def studio_cli_checks():
+    return {row["kind"]: {"ok": bool(row["ok"]), "checked": row["checked"]} for row in
+            state.DB.execute("SELECT kind, checked, ok FROM studio_android_checks")}
+
+
+@router.post("/studio-cli/checks/{kind}")
+async def check_studio_cli(request: Request, kind: Literal["text", "tools", "vision"]):
+    import studio_cli_api
+    uid = request.state.user.id
+    studio_cli.require(uid)
+    if kind == "vision" and not studio_cli.vision():
+        raise HTTPException(409, {"code": "unsupported", "message": "Сначала включите анализ изображений Android"})
+    result = await studio_cli_api.probe(uid, kind)
+    auth.recheck(request)
+    auth.require_admin(request)
+    studio_cli.require(uid)
+    if not result or result.get("warning") == "changed":
+        raise HTTPException(409, {"code": "conflict", "message": "Настройки изменились"})
+    state.DB.execute("INSERT OR REPLACE INTO studio_android_checks(kind,checked,ok) VALUES(?,?,?)",
+                     (kind, clock.NOW(), int("model" in result)))
+    return await studio_cli_checks()
+
+
 @router.get("/media-download-proxy")
 async def get_media_download_proxy():
     proxy = media_proxy.server()

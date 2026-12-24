@@ -400,6 +400,7 @@ ROUTES = {
         ("GET", "/api/admin/cleaner"), ("PUT", "/api/admin/cleaner"), ("POST", "/api/admin/cleaner/check"),
         ("GET", "/api/admin/media-download-proxy"), ("PUT", "/api/admin/media-download-proxy"),
         ("GET", "/api/admin/studio-cli"), ("PUT", "/api/admin/studio-cli"),
+        ("GET", "/api/admin/studio-cli/checks"), ("POST", "/api/admin/studio-cli/checks/{kind}"),
         ("POST", "/api/admin/backup-check"), ("GET", "/api/admin/storage"), ("GET", "/api/admin/status"),
         ("GET", "/api/admin/users"),
         ("POST", "/api/admin/users"), ("DELETE", "/api/admin/users/{uid}"), ("PATCH", "/api/admin/users/{uid}"),

@@ -100,6 +100,7 @@ class TurnAttachment(BaseModel):
 
 
 class ChatSettings(BaseModel):
+    android_mode: Literal["observe", "confirm", "auto", "system"] | None = None
     model: str | None = Field(None, max_length=310)
     effort: str | None = Field(None, max_length=64)
     agent_mode: str | None = Field(None, min_length=1, max_length=100, pattern=r'^[^\x00-\x1f]+$')
@@ -571,6 +572,14 @@ async def chat_state(aid: int, pid: str, chat: str, body: ChatSettings, request:
 
 
 def _agent_settings(aid, engine, body):
+    link = bridge.LINKS.get(aid)
+    if link and link.hello.get("android_v1"):
+        if (engine != "studio" or body.access not in (None, "default") or body.agent_mode or body.additional_directories
+                or body.android_mode == "system"):
+            raise _refuse(422, "invalid", "Выберите режим управления телефоном")
+        return {"android_mode": body.android_mode} if body.android_mode else {}
+    if body.android_mode:
+        raise _refuse(422, "invalid", "Режим телефона доступен только на Android")
     extra = body.model_dump(include={'agent_mode', 'additional_directories'}, exclude_none=True)
     if extra:
         if engine == "antigravity":
@@ -666,6 +675,10 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
         if body.effort is not None and body.effort not in efforts:
             raise _refuse(422, "effort", NO_EFFORT)
     key = (request.state.user.id, aid, pid, chat, engine, body.request_id) if body.request_id is not None else None
+    if link and link.hello.get("android_v1"):
+        if not key:
+            raise _refuse(422, "invalid", "Для телефона нужен идентификатор отправки")
+        opencode_settings["turn_receipt"] = hashlib.sha256(json.dumps(key).encode()).hexdigest()
     if (prior := await _prior(key)) is not None:
         return _repeated(request, aid, *prior)
     if op == "steer":

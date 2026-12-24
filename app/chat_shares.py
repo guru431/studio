@@ -509,6 +509,8 @@ async def agent_snapshot(request: Request, aid: int, pid: str, session_id: str, 
     """Снимок агентского чата. `images` — ссылка «Поделиться»: картинки истории дочитываются у моста
     (`_history_images`); экспорт их не читает."""
     _agent_source(request, aid, pid, session_id)
+    if claude_code.own_agent(request, aid)["platform"] == "android":
+        raise HTTPException(409, {"code": "unsupported", "message": "Публикация и экспорт чата телефона отключены"})
     pages, before, total_size, count = [], None, 0, 0
     while True:
         data = await claude_code.ask(request, aid, "history", project=pid, chat=session_id, before=before, limit=100)

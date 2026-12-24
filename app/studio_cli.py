@@ -51,11 +51,21 @@ class Config(BaseModel):
         return {"env": env}
 
 
+class AdminConfig(Config):
+    # null — выключено, "main" — основная модель, иначе отдельная модель того же шлюза.
+    vision_model: str | None = None
+
+
+def vision():
+    row = state.DB.execute("SELECT vision_model FROM studio_android WHERE id=1").fetchone()
+    return row[0] if row else None
+
+
 def settings():
     row = state.DB.execute("SELECT enabled, settings, token_enc FROM studio_cli").fetchone()
     if row is None:
-        return {**Config().model_dump(), "token_set": False}
-    diagnostics = {"token_set": bool(row["token_enc"])}
+        return {**AdminConfig().model_dump(), "token_set": False}
+    diagnostics = {"token_set": bool(row["token_enc"]), "vision_model": vision()}
     if diagnostics["token_set"]:
         try:
             security.decrypt(row["token_enc"])
@@ -74,7 +84,7 @@ def gateway(url):
 
 async def save(request: Request):
     try:
-        config = Config.model_validate_json(await forms.read_body(request, 16384))
+        config = AdminConfig.model_validate_json(await forms.read_body(request, 16384))
         url = config.api_url = config.api_url.rstrip("/")
         target = httpx.URL(url)
     except (ValueError, httpx.InvalidURL):
@@ -85,6 +95,7 @@ async def save(request: Request):
     if config.enabled and not gateway(url):
         _bad("Проверьте адрес шлюза, список разрешённых адресов и правила Cleaner")
     if (config.effort not in EFFORTS or not MODEL.fullmatch(config.model)
+            or config.vision_model is not None and not MODEL.fullmatch(config.vision_model)
             or set(config.aliases) - (MODELS.keys() - {"model"})
             or any(v and not MODEL.fullmatch(v) for v in config.aliases.values())):
         _bad("Проверьте модель и усилие Studio CLI")
@@ -99,7 +110,10 @@ async def save(request: Request):
         # Прежняя версия Studio при откате читает group_id. Новый код определяет группу по system_key.
         state.DB.execute("INSERT OR REPLACE INTO studio_cli(id, enabled, group_id, settings, token_enc)"
                          " VALUES(1, ?, (SELECT id FROM access_groups WHERE system_key=?), ?, ?)",
-                         (config.enabled, db.STUDIO_CLI_GROUP_KEY, config.model_dump_json(exclude={"enabled"}), encrypted))
+                         (config.enabled, db.STUDIO_CLI_GROUP_KEY,
+                          config.model_dump_json(exclude={"enabled", "vision_model"}), encrypted))
+        state.DB.execute("INSERT OR REPLACE INTO studio_android(id,vision_model) VALUES(1, ?)", (config.vision_model,))
+        state.DB.execute("DELETE FROM studio_android_checks")
         if not config.enabled or not same:
             state.DB.execute("DELETE FROM studio_cli_turns")
     return settings()
@@ -132,9 +146,10 @@ def info(uid):
     return {"allowed": True} if allowed(uid) else None
 
 
-def configure(uid, aid, op, args):
+def configure(uid, aid, op, args, *, android=False):
     require(uid)
     data = settings()
+    vision_model = data.pop("vision_model")
     data.pop("token_set")
     if data.pop("reenter", False):
         raise HTTPException(409, {"code": "studio_cli", "message": "Введите ключ Studio CLI заново"})
@@ -144,7 +159,12 @@ def configure(uid, aid, op, args):
     if args.get("model") not in (None, config.model) or args.get("effort") not in (None, *EFFORTS):
         _bad("Модель Studio CLI задаёт администратор")
     args["model"] = config.model
-    args["studio_settings"] = config.profile()
+    if android:
+        args["android_profile"] = {k: data[k] for k in ("model", "context", "output", "compact", "timeout_ms")}
+        args["android_profile"].update(effort=args.get("effort") or config.effort,
+                                       vision_model=config.model if vision_model == "main" else vision_model)
+    else:
+        args["studio_settings"] = config.profile()
     if op == "turn":
         turn = args["studio_turn"] = secrets.token_hex(16)
         now = clock.NOW()

@@ -112,12 +112,13 @@ export function copyMessageButton(text, write = null, { iconOnly = false } = {})
 }
 
 export const agentInstallers = {
+  android: { name: 'Android', icon: 'android', href: '/api/agent/download?platform=android', file: 'studio-agent-android.apk' },
   win32: { name: 'Windows', icon: 'windows', href: '/api/agent/download', file: 'studio-agent-setup.exe' },
   darwin: { name: 'macOS', icon: 'apple', href: '/api/agent/download?platform=macos', file: 'studio-agent-setup.pkg' },
   linux: { name: 'Linux', icon: 'linux', href: '/api/agent/download?platform=linux', file: 'studio-agent-setup.sh' },
 };
 
-export function agentDownload() {
+export function agentDownload(apk = null) {
   const command = el('code', { 'aria-live': 'polite' });
   const origin = el('code', { id: 'agent-install-origin' }, location.origin);
   async function copyText(node, control) {
@@ -155,7 +156,13 @@ export function agentDownload() {
   });
   return el('div', { class: 'agent-download' },
     el('p', { class: 'agent-install-note', role: 'note' },
-      tr("Установите мост на компьютер, который хотите подключить к Студии.")),
+      tr("Установите мост на устройство, которое хотите подключить к Студии.")),
+    apk ? el('details', { class: 'agent-install-android' },
+      el('summary', {}, 'Android · ' + apk.version),
+      el('p', {}, tr("Android API {0} и новее · {1} МБ · Studio CLI встроен", apk.min_api, (apk.size / 1048576).toFixed(1))),
+      el('p', { class: 'small' }, 'SHA-256 ', el('code', {}, apk.sha256)),
+      el('a', { id: 'agent-download-android', class: 'btn', href: agentInstallers.android.href,
+        download: agentInstallers.android.file }, tr("Скачать для Android (.apk)"))) : null,
     el('div', { class: 'agent-install-platforms' },
       el('a', { id: 'agent-download', class: 'btn btn-accent', href: agentInstallers.win32.href, download: agentInstallers.win32.file },
         tr("Скачать для Windows (.exe)")),
