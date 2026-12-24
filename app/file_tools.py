@@ -18,6 +18,7 @@ import minutes
 import office_preview
 import office_read
 import python_tool
+import sample_tools
 import office_tools as office
 import table_analysis
 
@@ -174,11 +175,22 @@ async def process(action: str, request: Request):
         # Last multipart part is the settings object. Keep user text and filenames out of URLs.
         data = await documents.read_uploads(request, 52 if action == "python" else 51 if action in ("pack", "slides") else 3)
         opts = json.loads(data.pop()[1])
+    except documents.DocumentError as e:
+        raise HTTPException(e.status, {"code": "document", "message": str(e)}) from None
+    except (ValueError, IndexError, RecursionError):
+        raise HTTPException(422, {"code": "format", "message": "проверьте файлы, лист и параметры обработки"}) from None
+    return await execute_files(action, request, data, opts)
+
+
+async def execute_files(action, request, data, opts):
+    try:
         if not data or not isinstance(opts, dict) or action == "djvu_layer":
             raise ValueError()
         async with SLOTS:
             auth.recheck(request)
             suffix = PurePosixPath(data[0][0].lower()).suffix
+            if action in ("voice-sample", "face-service"):
+                return download(*await sample_tools.run(request, action, data, opts))
             if action == "python":
                 outputs, text = await python_tool.run(data, opts)
                 auth.recheck(request)

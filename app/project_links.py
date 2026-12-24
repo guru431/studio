@@ -23,7 +23,8 @@ import state
 router = APIRouter(prefix="/api/my-files")
 SELECT = ("SELECT l.*, f.name, f.project_id, f.media_id FROM project_links l JOIN users u ON u.id=l.user_id"
           " JOIN chat_project_files f ON f.id=l.item_id JOIN chat_projects p ON p.id=f.project_id"
-           " WHERE p.user_id=u.id AND f.user_id=u.id AND u.disabled=0 AND l.expires>?")
+           " WHERE p.user_id=u.id AND f.user_id=u.id AND u.disabled=0 AND l.expires>?"
+           " AND (f.expires_at IS NULL OR f.expires_at>?1)")
 AVAILABLE = " AND coalesce(l.remaining,1)>0"
 
 
@@ -160,7 +161,8 @@ def _choice(row, item):
     uid, pid = row["user_id"], row["project_id"]
     def entry(key):
         node = state.DB.execute("SELECT id,parent_id,name,media_id FROM chat_project_files"
-                                " WHERE project_id=? AND user_id=? AND id=?", (pid, uid, key)).fetchone()
+                                " WHERE project_id=? AND user_id=? AND id=? AND (expires_at IS NULL OR expires_at>?)",
+                                (pid, uid, key, clock.NOW())).fetchone()
         if not node:
             raise my_files._gone()
         return node

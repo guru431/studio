@@ -39,6 +39,7 @@ import cleaner_route
 import security
 import state
 import web_page
+import ytdlp_versions
 from connections import Connection
 
 EXA_URL = "https://api.exa.ai"
@@ -343,7 +344,13 @@ def _yt_words(err: bytes) -> str:
 
 async def _yt(argv: list[str]) -> "tuple[int, bytes, bytes]":
     try:
-        return await RUN(argv, YTDLP_TIMEOUT_SEC)
+        binary = await asyncio.to_thread(ytdlp_versions.active, argv[0])
+        outcome = await RUN([binary, *argv[1:]], YTDLP_TIMEOUT_SEC)
+        if outcome[0] and ytdlp_versions.extraction_error(outcome[2].decode("utf-8", "replace")):
+            updated = await asyncio.to_thread(ytdlp_versions.active, argv[0], refresh=True)
+            if updated != binary:
+                outcome = await RUN([updated, *argv[1:]], YTDLP_TIMEOUT_SEC)
+        return outcome
     except TimeoutError:
         raise ToolError(f"YouTube не ответил за {YTDLP_TIMEOUT_SEC} с") from None
 

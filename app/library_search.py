@@ -14,6 +14,7 @@ import httpx
 
 import clock
 import documents
+import reference_routes
 import upstream
 
 SEARCHES = OrderedDict()
@@ -64,8 +65,8 @@ async def request(source, route, *, params=None, form=None, limit=4 << 20, cooki
     if cookie and source == "zlib" and route.startswith("/eapi/") and not download:
         headers["Cookie"] = cookie
     url = file_route(source, route) if download else origin(source) + route
-    async with upstream.stream(CATALOG, "POST" if form else "GET", url,
-                               keyless=True, headers=headers, data=form, params=params, timeout=20) as res:
+    async with reference_routes.stream(source, "POST" if form else "GET", url, conn=CATALOG,
+                                       headers=headers, data=form, params=params, timeout=20) as res:
         if download and res.is_redirect and redirects > 0 and res.headers.get("location"):
             return await request(source, urljoin(url, res.headers["location"]), download=True, limit=limit, redirects=redirects-1)
         res.raise_for_status()

@@ -11,6 +11,7 @@ import lock_policy
 import media
 import operations
 import protected_policy
+import prompt_catalog
 import sections
 import speech
 import speeches
@@ -84,7 +85,7 @@ async def translated(job, cues):
         async def convert(text, blocks):
             return await _when_available(job, "translate", lambda conn, model: translate_text.chunk(
                 conn, model, text, job.language or translate_text.AUTO, "ru", lambda _: None,
-                blocks=blocks, glossary=glossary, tone=tone))
+                blocks=blocks, subtitle=True, glossary=glossary, tone=tone))
         answer = await convert(translate_text.numbered(lines), True)
         group = translate_text.parse_numbered(answer, len(lines))
         if not group:
@@ -100,6 +101,15 @@ async def translated(job, cues):
         if len(text) > 17 * (b-a)/1000:
             text = re.sub(r"(?i)\bв настоящее время\b", "сейчас", text)
             text = re.sub(r"(?i)\bдля того чтобы\b", "чтобы", text)
+            maximum = max(1, round(17*(b-a)/1000))
+            shortening = prompt_catalog.render("dub_shorten_system")
+            task = prompt_catalog.render("dub_shorten_task", length=len(text), max_chars=maximum, text=text)
+            if len(text) > maximum and (shortening or task):
+                compact = await _when_available(job, "translate", lambda conn, model: translate_text.chunk(
+                    conn, model, task or f"Сократи до {maximum} знаков без потери смысла.\n{text}",
+                    "ru", "ru", lambda _: None, system_override=shortening or "Верни только сокращённую реплику."))
+                if 0 < len(compact.strip()) < len(text):
+                    text = " ".join(compact.split()).replace("-->", "→")
         result.append((a, b, text))
     return result
 

@@ -1673,6 +1673,14 @@ ALTER TABLE videos ADD COLUMN assembled_seconds INTEGER NOT NULL DEFAULT 0;
 """
 SCHEMA += VIDEO_SEQUENCE_118
 
+FILE_RETENTION_119 = """
+ALTER TABLE chat_project_files ADD COLUMN ttl_days INTEGER;
+ALTER TABLE chat_project_files ADD COLUMN expires_at REAL;
+ALTER TABLE project_file_trash ADD COLUMN ttl_days INTEGER;
+CREATE INDEX project_files_expiring ON chat_project_files(expires_at) WHERE expires_at IS NOT NULL;
+"""
+SCHEMA += FILE_RETENTION_119
+
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
     # маска правки кистью (повтор правки идёт с ней); признак жизни ответа, который читает браузер
@@ -1870,4 +1878,5 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     116: PROJECT_FILES_116,
     117: ANDROID_117,
     118: VIDEO_SEQUENCE_118,
+    119: FILE_RETENTION_119,
 }

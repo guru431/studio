@@ -744,3 +744,122 @@ def test_book_file_links_are_scoped_to_user_and_permitted_hosts(studio, monkeypa
     for source, key in (("zlib", "/book/10/abc"), ("libgen", "a"*32)):
         code = lib.remember(10, [dict(source=source, _file=key, format="pdf", url=lib.origin(source)+"/book")])
         assert asyncio.run(lib.download(10, code, 1)) == ("pdf", b"%PDF-checked")
+
+
+def test_reference_proxy_modes_do_not_retry_access_denials(studio, monkeypatch):
+    import reference_routes
+    import upstream
+
+    signin_as(studio)
+    seen = []
+    code = [403]
+    def direct(request):
+        seen.append("direct")
+        if not code[0]:
+            raise httpx.ConnectTimeout("test")
+        return httpx.Response(code[0], json={})
+
+    def proxy(request):
+        seen.append("proxy")
+        return httpx.Response(200, json={"results": []})
+
+    client = httpx.AsyncClient
+    monkeypatch.setattr(state, "HTTP", client(transport=httpx.MockTransport(direct)))
+    monkeypatch.setattr(upstream, "allowlist", lambda: {"relay.example.test:443"})
+    monkeypatch.setenv("STUDIO_ROUTE_GUTENBERG", "fallback")
+    monkeypatch.setenv("STUDIO_SERVICES_PROXY", "https://relay.example.test")
+    monkeypatch.setattr(reference_routes.httpx, "AsyncClient",
+                        lambda **opts: client(transport=httpx.MockTransport(proxy)))
+    url = TOOLS+"/reference/books"
+    assert studio.c.post(url, json={"query":"Book"}).status_code == 502 and seen == ["direct"]
+    code[0] = 0
+    assert studio.c.post(url, json={"query":"Book"}).status_code == 200 and seen[-2:] == ["direct", "proxy"]
+    monkeypatch.setenv("STUDIO_ROUTE_GUTENBERG", "proxy")
+    seen.clear()
+    assert studio.c.post(url, json={"query":"Book"}).status_code == 200 and seen == ["proxy"]
+    monkeypatch.setenv("STUDIO_SERVICES_PROXY", "https://forbidden.example.test")
+    assert studio.c.post(url, json={"query":"Book"}).status_code == 502 and seen == ["proxy"]
+
+
+def test_downloader_refresh_only_retries_extraction_on_changed_build(monkeypatch):
+    import asyncio
+    import web
+    import ytdlp_versions
+
+    builds = iter(["old", "new", "new"])
+    monkeypatch.setattr(ytdlp_versions, "active", lambda default, **kwargs: next(builds))
+    calls = []
+
+    async def run(command, timeout):
+        calls.append(command[0])
+        if len(calls) == 1:
+            return 1, b"", b"ERROR: Unable to extract"
+        return 0, b"success", b""
+
+    monkeypatch.setattr(web, "RUN", run)
+    assert asyncio.run(web._yt(["yt-dlp", "-J"]))[1] == b"success"
+    assert calls == ["old", "new"]
+    assert asyncio.run(web._yt(["yt-dlp", "-J"]))[0] == 0
+    assert calls == ["old", "new", "new"]
+
+
+def test_history_text_is_a_snapshot_never_returns_a_protected_or_other_users_text(studio):
+    from test_jobs import transcript
+    uid = signin_as(studio)
+    transcript(uid, "history", "done", finished=1800000000)
+    state.DB.execute("UPDATE transcripts SET text=? WHERE id='history'", ("z"*9000,))
+    path = "/api/jobs/history"
+    before = studio.c.post(path, json={"id": "history"}).json()["items"][0]
+    assert before["result_text"] == "z"*9000
+    assert "result_text" not in studio.c.post(path, json={}).json()["items"][0]
+    state.DB.execute("UPDATE transcripts SET text='changed',mcp_source=? WHERE id='history'", ('{"protected":true}',))
+    assert "result_text" not in studio.c.post(path, json={"id": "history"}).json()["items"][0]
+    assert before["result_text"] == "z"*9000
+    make_user(studio, "other")
+    signin(studio, "other")
+    assert not studio.c.post(path, json={"id": "history"}).json()["items"]
+
+
+def test_project_retention_is_opt_in_revokes_links_and_resets_on_restore(studio):
+    import clock
+    uid = signin_as(studio)
+    url = f"/api/chat-projects/inbox-{uid}/files"
+    item = studio.c.post(url+"/upload", headers={"x-studio-name": "note.txt"}, content=b"test").json()["id"]
+    link = studio.c.post("/api/my-files/project-links", json={"item": item, "audience": "public", "hours": 72}).json()
+    token = {"token": link["url"].split("#")[1]}
+    assert studio.c.post("/f/open", json=token | {"item": item}).status_code == 204
+    path = f"{url}/{item}/retention"
+    assert studio.c.post(path, json={"days":1}).json()["expires_at"] == clock.NOW()+86400
+    copy = studio.c.post(path, json={"permanent_copy": True}).json()["id"]
+    studio.clock[0] += 86401
+    signin(studio, "tools")
+    assert studio.c.post("/f/open", json=token | {"item": item}).status_code == 404
+    assert studio.c.get(f"{url}/content/{item}").status_code == 404
+    assert studio.c.get(f"{url}/content/{copy}").content == b"test"
+    archived, = studio.c.get(url+"/trash").json()["items"]
+    restored = studio.c.post(f"{url}/trash/{archived['id']}/restore").json()["id"]
+    expiry = {row["id"]: row.get("expires_at") for row in studio.c.get(url).json()["entries"]}
+    assert expiry[restored] == clock.NOW()+86400 and expiry[copy] is None
+    assert studio.c.post(f"{url}/{restored}/retention", json={"days":0}).json()["expires_at"] is None
+
+
+def test_prompt_revisions_validate_variables_and_only_publish_user_facing_templates(studio, tmp_path, monkeypatch):
+    import prompt_catalog
+    import translate_text
+
+    signin_as(studio)
+    monkeypatch.setenv("STUDIO_PROMPT_DIR", str(tmp_path))
+    assert len(prompt_catalog.RULES) == 14
+    for template in ("Missing", "{lang.foo}", "{lang[0]}", "{lang!r}", "{lang:99999}"):
+        with pytest.raises(ValueError):
+            prompt_catalog.save("translate_text", template)
+    template = "Translate to {lang}\n## [off] Internal\nhidden\n## Style\nKeep dates."
+    first = prompt_catalog.save("translate_text", template)
+    assert "Keep dates." in translate_text.system_prompt("en", "ru")
+    assert "hidden" not in translate_text.system_prompt("en", "ru")
+    prompt_catalog.save("translate_text", None)
+    assert "Keep dates." not in translate_text.system_prompt("en", "ru")
+    prompt_catalog.save("translate_text", prompt_catalog.read("translate_text", first))
+    assert len(prompt_catalog.versions("translate_text")) == 3
+    prompt_catalog.save("image_prompt", "Visible instruction")
+    assert studio.c.get("/api/me").json()["tool_prompts"] == {"image_prompt": "Visible instruction"}

@@ -476,6 +476,7 @@ ROUTES = {
         ("DELETE", "/api/my-files/links/{lid}"),
         ("POST", "/api/my-files/project-links"), ("POST", "/api/my-files/tools/files/{action}"),
         ("POST", "/api/my-files/tools/reference/{action}"), ("POST", "/api/jobs/history"),
+        ("POST", "/api/my-files/tools/mcp"),
         ("POST", "/api/media/archives"), ("GET", "/api/media/archives/{token}"),
         ("GET", "/api/passkeys"), ("POST", "/api/passkeys"), ("POST", "/api/passkeys/options"),
         ("DELETE", "/api/passkeys/{key_id}"),

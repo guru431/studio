@@ -44,6 +44,7 @@ import connections
 import model_options
 import sections
 import upstream
+import prompt_catalog
 from studio_native import core
 
 AUTO = "auto"
@@ -216,7 +217,8 @@ def system_prompt(source: str, target: str, blocks: bool = False, context: str =
                   glossary: Sequence[tuple[str, str]] = (), tone: str = "") -> str:
     """Указание модели. Исходник AUTO (или незнакомый код) — «с исходного языка»."""
     origin = f"from {LANGS[source][1]}" if source in LANGS else "from its original language"
-    prompt = PROMPT.format(source=origin, target=LANGS[target][1])
+    prompt = (prompt_catalog.render("translate_text", source=origin, lang=LANGS[target][1])
+              or PROMPT.format(source=origin, target=LANGS[target][1]))
     additions = prompt_additions(blocks, context, glossary, tone)
     return f"{prompt}\n{additions}" if additions else prompt
 
@@ -311,14 +313,22 @@ async def detect(conn, model: str, text: str, remote: "str | None" = None) -> "s
     return _code(content) if isinstance(content, str) else None
 
 
+def subtitle_instructions(lang):
+    return "\n".join(filter(None, (prompt_catalog.render("subs_translate"),
+                                  prompt_catalog.render("subs_ru_hint") if lang == "ru" else None)))
+
+
 async def chunk(conn, model: str, text: str, source: str, target: str, on_delta, *, blocks: bool = False,
+                subtitle: bool = False, system_override: str = "",
                 context: str = "", remote: "str | None" = None, glossary=(), tone: str = "") -> str:
     """Перевод одного куска потоком: каждая дельта `content` — в `on_delta`, итог — весь ответ без ограды
     (`unwrap`) и без повтора `context` в начале (`without_echo`), в NFC. Конец — `finish_reason: stop` или
     `[DONE]` без иного; `length` — `Cut`, прочий (`content_filter`, `error`) и поток без конца (обрыв) — ошибка, а
     не готовый перевод. `remote` — контекст Cleaner записи: кусок идёт в шлюз Cleaner (подключение через Cleaner).
     `glossary` — все пары учётки: в указание — только встретившиеся в куске (`terms`); `tone` — ключ TONES."""
-    system = system_prompt(source, target, blocks, context, terms(glossary, text), tone)
+    system = system_override or system_prompt(source, target, blocks, context, terms(glossary, text), tone)
+    if subtitle and (hint := subtitle_instructions(target)):
+        system += "\n" + hint
     body = _body(conn, model, system, text, 0.2, MAX_TOKENS) | {"stream": True}
     answer, ending = "", None
     routed = remote is not None

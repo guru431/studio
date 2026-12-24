@@ -576,6 +576,24 @@ export function mount(view, ctx) {
     if (!entry.from_chat && !state.project?.role && !entry.protected) actions.append(
       button(tr("Поделиться"), { class: 'btn btn-sm', title: tr("Создать ссылку на файл или папку") },
         () => shareProjectItem(host, entry, loadLinks)));
+    if (!entry.dir && !entry.from_chat && !state.project?.role && !entry.protected) actions.append(
+      button(tr("Срок хранения"), { class: 'btn btn-sm' }, () => {
+        const path = projectBase() + '/' + entry.id + '/retention';
+        const days = el('input', { type: 'number', class: 'input', min: 0, max: 3650, required: true,
+          value: entry.ttl_days || 0 });
+        const save = button(tr("Сохранить"), { class: 'btn btn-accent' }, () => {
+          if (days.reportValidity()) apply({ days: days.valueAsNumber });
+        });
+        const copy = button(tr("Создать постоянную копию"), { class: 'btn btn-sm' }, () => apply({ permanent_copy: true }));
+        const dialog = openDialog(host, { id: 'project-retention', title: tr("Срок хранения"), actions: [save],
+          body: [el('p', {}, name), field(tr("Дней до перемещения в корзину (0 — бессрочно)"), days),
+            el('p', { class: 'muted small' }, tr("После истечения срока ссылка перестанет действовать. Восстановление из корзины доступно 14 дней и запускает срок заново.")),
+            copy], cancelText: tr("Закрыть") });
+        function apply(body) {
+          dialog.close();
+          act(async () => { await api('POST', path, body, { signal }); await load(); });
+        }
+      }));
     if (!entry.from_chat && writable()) actions.append(button(tr("Удалить"), { class: 'btn btn-sm btn-danger' }, () => {
       const remove = button(tr("Удалить"), { class: 'btn btn-danger' });
       const dialog = openDialog(host, { id: 'project-file-delete', title: tr("Удалить из проекта?"),
@@ -593,7 +611,8 @@ export function mount(view, ctx) {
       });
     }));
     return el('li', { class: 'agent session myfiles-item', 'data-name': name, 'data-dir': String(entry.dir) },
-      fileInfo({ ...entry, name }, entry.dir ? folderFacts(entry) : [sizeText(entry.size)], entry.preview ? () => entry.preview : null,
+      fileInfo({ ...entry, name }, entry.dir ? folderFacts(entry) : [sizeText(entry.size),
+        entry.expires_at ? tr("Хранится до {0}", moment(entry.expires_at)) : ''], entry.preview ? () => entry.preview : null,
         entry.dir ? () => {
           state.folders.push({ id: entry.id, name });
           say('');

@@ -66,6 +66,7 @@ import mcp_sections
 import media
 import model_options
 import operations
+import prompt_catalog
 import ocr_pdf
 import ocr_quality
 import ocr_render
@@ -217,7 +218,7 @@ async def recognize(conn, png: bytes, prompt: str = PROMPT, *, model: str | None
             {"role": "system", "content": ""},
             {"role": "user", "content": [
                 {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image}"}},
-                {"type": "text", "text": prompt}]}]}
+                {"type": "text", "text": (prompt_catalog.render("ocr") or prompt) if prompt == PROMPT else prompt}]}]}
     try:
         r = await upstream.request(conn, "POST", f"{conn.base_url}/pages/ocr",
                                    timeout=S06_PAGE_TIMEOUT_SEC if conn.s06 else PAGE_TIMEOUT_SEC, json=body)

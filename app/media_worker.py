@@ -22,6 +22,7 @@ import media_progress
 import audio
 import audio_worker
 import office_preview
+import ytdlp_versions
 from media_broker import exchange
 from media_sandbox import restrict, supported
 
@@ -144,7 +145,8 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
                         '    set -- --download-archive "$STUDIO_DOWNLOAD_ARCHIVE" "$@"\nfi\n'
                         'if [ -n "$STUDIO_YOUTUBE_LOGIN" ]; then\n'
                         '    set -- --cookies "$STUDIO_YOUTUBE_LOGIN" "$@"\nfi\n'
-                        'exec ' + shlex.join([ytdlp_bin, *flags]) + ' "$@" ' + shlex.join(override) + '\n', encoding="utf-8")
+                        'exec "${STUDIO_VERIFIED_YTDLP:-' + ytdlp_bin + '}" ' + shlex.join(flags) +
+                        ' "$@" ' + shlex.join(override) + '\n', encoding="utf-8")
     launcher.chmod(0o700)
     extra = {"YTDLP_BIN": str(launcher)}
     if opts["translate"] and not subtitle_only:
@@ -553,7 +555,7 @@ class Job:
             self.youtube_login = True
         if not event and ("HTTP Error 403" in line or "HTTP Error 429" in line):
             self.download_error = "blocked"
-        if not event and ("Unable to extract" in line or "Unsupported URL" in line):
+        if not event and ytdlp_versions.extraction_error(line):
             self.download_error = "extractor"
         if not event and ("No space left on device" in line or "Disk quota exceeded" in line):
             self.status.update(reason="space", disk_free=shutil.disk_usage(self.data).free)
@@ -679,7 +681,8 @@ class Job:
                     raise library.Full()
             await asyncio.to_thread(prepare_sources, path, data)
             if kind == "download":
-                commands, extra = download_plan(path, data["download"], proxy, available=self.available)
+                binary = await asyncio.to_thread(ytdlp_versions.active, "/usr/local/bin/yt-dlp")
+                commands, extra = download_plan(path, data["download"], proxy, available=self.available, ytdlp_bin=binary)
                 archives = await asyncio.to_thread(download_archives, path, data, entries)
             elif kind.endswith("edit"):
                 opts = data["edit"]
@@ -708,6 +711,14 @@ class Job:
                     if kind == "download" and data["download"].get("fallback_routes"):
                         self.save()
                     code, reason = await self.run(command, command_env, stream, index, len(commands))
+                    if (kind == "download" and code and not reason and self.download_error == "extractor"
+                            and not (path / "cancel").exists()):
+                        updated = await asyncio.to_thread(ytdlp_versions.active, "/usr/local/bin/yt-dlp", refresh=True)
+                        if updated != binary:
+                            self.download_error = ""
+                            binary = updated
+                            extra["STUDIO_VERIFIED_YTDLP"] = command_env["STUDIO_VERIFIED_YTDLP"] = updated
+                            code, reason = await self.run(command, command_env, stream, index, len(commands))
                     if (kind == "download" and self.youtube_login and not reason and data["download"].get("saved_cookies")
                             and not (path / "cancel").exists()):
                         command_env["STUDIO_YOUTUBE_LOGIN"] = str(path / "run" / "cookies.txt")
@@ -857,6 +868,11 @@ async def main():
                 if time.monotonic() >= next_reap:
                     reap(root)
                     next_reap = time.monotonic() + 10
+                    if env["ready"] and os.getenv("STUDIO_YTDLP_UPDATES") == "1":
+                        binary = await asyncio.to_thread(ytdlp_versions.active, "yt-dlp")
+                        if binary != env.get("selected_ytdlp"):
+                            env["selected_ytdlp"] = binary
+                            env["versions"]["yt-dlp"] = await asyncio.to_thread(version, binary, "--version")
                 if env["ready"]:
                     queued = [path for path in spool.jobs(root) if spool.status(path).get("state") == "queued"
                               and not (path / "cancel").exists()]

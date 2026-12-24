@@ -24,6 +24,7 @@ import chat_tables
 import knowledge
 import memory
 import protected_policy
+import prompt_catalog
 import state
 import web
 
@@ -272,6 +273,8 @@ def _knowledge_spec(task) -> dict:
         return KNOWLEDGE_SEARCH
     spec = json.loads(json.dumps(KNOWLEDGE_SEARCH))
     spec["function"]["description"] += f" Базы: {listed}."
+    if instructions := prompt_catalog.render("kb_scenarios"):
+        spec["function"]["description"] += "\n" + instructions
     return spec
 
 

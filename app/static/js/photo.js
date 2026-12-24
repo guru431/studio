@@ -139,10 +139,12 @@ function build(view, ctx) {
     });
     option.onchange = () => {
       const model = option.value === 'auto' ? choice?.model?.toLowerCase() || '' : option.value;
-      const suffix = /snofs|krea/.test(model) ? (option.value === 'auto' ? '' : 'Natural color separation and subtle material textures.')
+      const key = /snofs|krea/.test(model) ? 'image_prompt_snofs' : /fineview|qwen/.test(model) ? 'image_prompt_fineview'
+        : /flux|chroma/.test(model) ? 'image_prompt_chroma' : 'image_prompt';
+      const suffix = ctx.me.tool_prompts?.[key] ?? (/snofs|krea/.test(model) ? (option.value === 'auto' ? '' : 'Natural color separation and subtle material textures.')
         : /fineview|qwen/.test(model) ? 'Preserve spatial relationships, precise edges and all quoted lettering.'
           : /flux|chroma/.test(model) ? 'Consistent perspective, coherent color palette and directional light.'
-            : 'Clear focal subject, balanced negative space and fine surface detail.';
+            : 'Clear focal subject, balanced negative space and fine surface detail.');
       preview.textContent = suffix;
       apply.disabled = !suffix || !prompt.value.trim() || prompt.value.length + suffix.length + 1 > 24000 || prompt.value.endsWith(suffix);
     };

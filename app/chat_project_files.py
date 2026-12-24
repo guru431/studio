@@ -103,8 +103,8 @@ def _source_name(raw: str) -> str:
 
 def _entry(pid: str, item_id: str):
     row = state.DB.execute("SELECT f.*, m.rel_path, m.mime FROM chat_project_files f LEFT JOIN media m ON m.id = f.media_id"
-                           " AND m.user_id = f.user_id WHERE f.project_id = ? AND f.id = ?",
-                           (pid, item_id)).fetchone()
+                           " AND m.user_id = f.user_id WHERE f.project_id = ? AND f.id = ?"
+                           " AND (f.expires_at IS NULL OR f.expires_at>?)", (pid, item_id, clock.NOW())).fetchone()
     if row is None:
         raise _error(404, "gone", "файл или папка не найдены")
     return row
@@ -287,7 +287,8 @@ def _children(pid, parent):
     return state.DB.execute(
         "SELECT f.*, m.size, m.mime, m.rel_path FROM chat_project_files f LEFT JOIN media m ON m.id = f.media_id"
         " AND m.user_id = f.user_id WHERE f.project_id = ? AND f.parent_id IS ?"
-        " ORDER BY f.media_id IS NOT NULL, f.name_key, f.id", (pid, parent)).fetchall()
+        " AND (f.expires_at IS NULL OR f.expires_at>?)"
+        " ORDER BY f.media_id IS NOT NULL, f.name_key, f.id", (pid, parent, clock.NOW())).fetchall()
 
 
 ATTACHED_MEDIA = protected_policy.ATTACHED_MEDIA
@@ -335,7 +336,8 @@ def member_preview(uid, pid):
         " LEFT JOIN media m ON m.id = f.media_id AND m.user_id = f.user_id"
         " LEFT JOIN protected p ON p.user_id = f.user_id AND p.media_id = f.media_id"
         " WHERE f.project_id = :pid AND (f.media_id IS NULL OR (m.id IS NOT NULL AND p.media_id IS NULL))"
-        " ORDER BY f.media_id IS NOT NULL, f.name_key, f.id", {"pid": pid})
+        " AND (f.expires_at IS NULL OR f.expires_at>:now)"
+        " ORDER BY f.media_id IS NOT NULL, f.name_key, f.id", {"pid": pid, "now": clock.NOW()})
     assets = set()
     for row in rows:
         children.setdefault(row["parent_id"], []).append(row)
@@ -423,7 +425,8 @@ async def locate(pid: str, mid: str, request: Request):
     uid = request.state.user.id
     chat_projects.access(uid, pid)
     for row in state.DB.execute("SELECT id, name, parent_id, user_id FROM chat_project_files"
-                                " WHERE project_id = ? AND media_id = ? ORDER BY created, id", (pid, mid)):
+                                " WHERE project_id = ? AND media_id = ? AND (expires_at IS NULL OR expires_at>?)"
+                                " ORDER BY created, id", (pid, mid, clock.NOW())):
         if _readable(uid, row["user_id"], mid):
             return _tree_path(pid, row)
     rows = _chat_files(uid, pid, mid=mid, limit=1) if _ID.fullmatch(mid) else []
@@ -573,14 +576,16 @@ async def search(pid: str, body: SearchIn, request: Request):
         for row in state.DB.execute(
                 "SELECT f.*, snippet(project_file_fts, 0, '', '', ' … ', 28) AS excerpt"
                 " FROM project_file_fts JOIN chat_project_files f ON f.seq = project_file_fts.rowid"
-                " WHERE f.project_id = ? AND project_file_fts MATCH ? ORDER BY rank, f.id", (pid, match)):
+                " WHERE f.project_id = ? AND project_file_fts MATCH ? AND (f.expires_at IS NULL OR f.expires_at>?)"
+                " ORDER BY rank, f.id", (pid, match, clock.NOW())):
             if _visible(row["user_id"], row["media_id"]) and not protected_media(row["user_id"], row["media_id"]):
                 matches[row["id"]] = row
             if len(matches) > PAGE:
                 break
     items.extend(_tree_path(pid, row) | {"text": row["excerpt"]} for row in matches.values())
     for row in state.DB.execute("SELECT * FROM chat_project_files WHERE project_id = ? AND media_id IS NOT NULL"
-                                " AND instr(name_key, ?) > 0 ORDER BY name_key, id", (pid, query)):
+                                " AND instr(name_key, ?) > 0 AND (expires_at IS NULL OR expires_at>?)"
+                                " ORDER BY name_key, id", (pid, query, clock.NOW())):
         if row["id"] not in matches and _readable(uid, row["user_id"], row["media_id"]):
             items.append(_tree_path(pid, row))
         if len(items) > PAGE:
@@ -597,7 +602,8 @@ async def search(pid: str, body: SearchIn, request: Request):
                 "SELECT f.id,f.name,f.media_id,m.size,idx.rowid,idx.text='',bad.file_id,f.user_id FROM chat_project_files f"
                 " LEFT JOIN project_index_failures bad ON bad.file_id=f.id AND bad.media_id=f.media_id"
                 " JOIN media m ON m.id=f.media_id AND m.user_id=f.user_id"
-                " LEFT JOIN project_file_fts idx ON idx.rowid=f.seq WHERE f.project_id=?", (pid,)):
+                " LEFT JOIN project_file_fts idx ON idx.rowid=f.seq WHERE f.project_id=?"
+                " AND (f.expires_at IS NULL OR f.expires_at>?)", (pid, clock.NOW())):
             if not _readable(uid, row["user_id"], row["media_id"]) or protected_media(row["user_id"], row["media_id"]):
                 continue
             if row[3] > documents.DOC_MAX or PurePosixPath(row[1].lower()).suffix not in (
@@ -618,6 +624,7 @@ async def list_files(pid: str, request: Request, parent: str | None = None, afte
                      sort: my_files.FileSort = "created", direction: my_files.SortDirection = "desc"):
     uid = request.state.user.id
     chat_projects.access(uid, pid)
+    expire_files(pid)
     if parent == CHAT_FILES:
         rows = _chat_files(uid, pid, after=after, limit=PAGE + 1, sort=sort, direction=direction)
         entries = [_file(pid, f"chat-{r['id']}", r["download_name"], r["size"], r["mime"], created=r["created"], from_chat=True)
@@ -637,6 +644,8 @@ async def list_files(pid: str, request: Request, parent: str | None = None, afte
                 entries[-1]["chat_results"] = True
         elif _readable(uid, row["user_id"], mid):
             entries.append(_file(pid, row["id"], row["name"], row["size"], row["mime"], created=row["created"], mtime=row["mtime"]))
+            if row["expires_at"]:
+                entries[-1].update(expires_at=row["expires_at"], ttl_days=row["ttl_days"])
     if parent is None:
         chat_files = [row for row in _chat_files(uid, pid, limit=-1) if _visible(row["user_id"], row["id"])]
         if chat_files:
@@ -872,6 +881,45 @@ def _selection(pid, ids):
     return rows
 
 
+class Retention(BaseModel):
+    days: int = Field(0, ge=0, le=3650, strict=True)
+    permanent_copy: StrictBool = False
+
+
+@router.post("/{item_id}/retention")
+async def retention(pid: str, item_id: str, body: Retention, request: Request):
+    uid = request.state.user.id
+    operations.check(uid)
+    chat_projects.require(uid, pid)
+    row = _entry(pid, item_id)
+    mid = row["media_id"]
+    if not mid or row["user_id"] != uid or protected_media(uid, mid) or not _visible(uid, mid):
+        raise _error(404, "gone", "файл не найден")
+    if body.permanent_copy:
+        title = _available_name(pid, row["parent_id"], row["name"])
+        copy_id = uuid.uuid4().hex
+        with state.transaction():
+            _add(copy_id, uid, pid, row["parent_id"], title, clock.NOW(), mid, row["source_section"], row["mtime"])
+            state.DB.execute("INSERT INTO chat_project_mcp_sources(file_id,server_id)"
+                             " SELECT ?,server_id FROM chat_project_mcp_sources WHERE file_id=?", (copy_id, item_id))
+        return {"id": copy_id}
+    until = clock.NOW() + body.days*86400 if body.days else None
+    state.DB.execute("UPDATE chat_project_files SET ttl_days=?, expires_at=? WHERE id=?", (body.days or None, until, item_id))
+    return {"id": item_id, "expires_at": until}
+
+
+def expire_files(pid=None):
+    if state.DB.in_transaction:
+        return
+    candidates = state.DB.execute(
+        "SELECT f.* FROM chat_project_files f JOIN chat_projects p ON p.id=f.project_id AND p.user_id=f.user_id"
+        " WHERE f.expires_at<=? AND f.media_id IS NOT NULL AND (? IS NULL OR f.project_id=?)"
+        " ORDER BY f.expires_at LIMIT 256", (clock.NOW(), pid, pid)).fetchall()
+    for row in candidates:
+        if _visible(row["user_id"], row["media_id"]):
+            _trash(row["user_id"], row["project_id"], [row])
+
+
 def _trash(uid, pid, selected):
     ids = [row["id"] for row in selected]
     marks = ",".join("?" * len(ids))
@@ -891,10 +939,10 @@ def _trash(uid, pid, selected):
         archived = {r["id"]: uuid.uuid4().hex for r in rows}
         state.DB.executemany(
             "INSERT INTO project_file_trash(id, root_id, deleted, actor, project_id, user_id, parent_id, name,"
-            " created, mtime, media_id, source_section, sources) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " created, mtime, media_id, source_section, sources, ttl_days) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             ((archived[r["id"]], archived[r["root"]], now, uid, pid, r["user_id"],
               archived.get(r["parent_id"], r["parent_id"]), r["name"], r["created"],
-              r["mtime"], r["media_id"], r["source_section"], r["sources"]) for r in rows))
+              r["mtime"], r["media_id"], r["source_section"], r["sources"], r["ttl_days"]) for r in rows))
         state.DB.execute(f"DELETE FROM chat_project_files WHERE project_id = ? AND id IN ({marks})", (pid, *ids))
         _touch_folder(pid, selected[0]["parent_id"], now)
         state.DB.execute("COMMIT")
@@ -906,6 +954,7 @@ def _trash(uid, pid, selected):
 def _deleted(uid, pid, root=None):
     import trash
     project = chat_projects.access(uid, pid, write=True)
+    expire_files(pid)
     rows = state.DB.execute(
         "SELECT t.*, m.size FROM project_file_trash t LEFT JOIN media m ON m.id=t.media_id"
         " WHERE t.project_id=? AND (t.actor=? OR ?) AND t.deleted>=?"
@@ -950,6 +999,9 @@ async def restore(pid: str, root: str, request: Request):
             title = name if is_root else _available_name(pid, dest, row["name"])
             _add(item_id, row["user_id"], pid, dest, title, row["created"],
                  row["media_id"], row["source_section"], row["mtime"])
+            if days := row["ttl_days"]:
+                state.DB.execute("UPDATE chat_project_files SET ttl_days=?, expires_at=? WHERE id=?",
+                                 (days, clock.NOW() + days*86400, item_id))
             state.DB.executemany("INSERT OR IGNORE INTO chat_project_mcp_sources(file_id,server_id) VALUES (?,?)",
                                  ((item_id, sid) for sid in json.loads(row["sources"])))
         _touch_folder(pid, parent, clock.NOW())
@@ -962,6 +1014,7 @@ async def restore(pid: str, root: str, request: Request):
 
 
 def purge_expired(edge):
+    expire_files()
     state.DB.execute("BEGIN")
     try:
         rows = state.DB.execute("SELECT DISTINCT t.user_id, t.media_id, m.rel_path FROM project_file_trash t"

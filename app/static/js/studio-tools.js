@@ -56,6 +56,8 @@ const tools = [
     ['probe', tr("Сведения о медиафайле"), 'media'],
     ['track', tr("Заменить, добавить или смешать звук"), 'video audio mix original_volume track_language'],
     ['dub', tr("Перевести видео с озвучкой"), 'video url startSec length mix original_volume dubbing spoken'],
+    ['voice-sample', tr("Озвучить по образцу WAV"), 'sample text voice_language filename'],
+    ['face-service', tr("Замена и восстановление лица"), 'portrait photo face_index target_indices restore filename'],
     ['face', tr("Заменить лицо"), 'portrait photo']]],
   [tr("База знаний"), [
     ['kb-task', tr("Запрос по базе знаний"), 'scenario text'],
@@ -127,7 +129,7 @@ const tools = [
 
 export const toolTitles = new Map(tools.flatMap(([, ops]) => ops.map(([key, title]) => [key, title])));
 const mtsAdmin = new Set(['mts-location', 'mts-structure-sim', 'mts-personal-status', 'mts-personal', 'mts-sim-list']);
-const external = new Set(['python', 'books', 'torrents', 'calendar', 'rates', 'youtube', 'video-info', 'dub']);
+const external = new Set(['voice-sample', 'face-service', 'python', 'books', 'torrents', 'calendar', 'rates', 'youtube', 'video-info', 'dub']);
 
 export function toolAllowed(key, restricted) {
   return toolTitles.has(key) && !(restricted && (key.startsWith('mts-') || external.has(key)));
@@ -165,19 +167,24 @@ const labels = {
   language: tr("Язык субтитров (ru, en, пусто — авто)"), track_language: tr("Язык дорожки (rus, eng)"),
   original_volume: tr("Громкость оригинала (0–1)"),
   spoken: tr("Язык записи для фоновой озвучки"), dubbing: tr("Режим озвучки"), startSec: tr("Начало в секундах"), length: tr("Длительность в секундах"),
+  voice_language: tr("Язык озвучки"), sample: tr("Образец WAV от 0,5 до 15 секунд"),
+  face_index: tr("Номер лица на первом фото (0 — самое крупное)"),
+  target_indices: tr("Номера лиц на втором фото через запятую"), restore: tr("Восстановление лица"),
   mix: tr("Звуковая дорожка"), portrait: tr("Своё лицо"), photo: tr("Целевое фото"),
   print: 'PDF, JPG, PNG, TXT', archive: 'ZIP, TAR, 7z', mail: 'EML, MSG',
 };
-const accept = { doc: '', second: '', template: '.docx', xlsx: '.xlsx,.csv,.tsv,.xls,.ods', mail: '.eml,.msg', srt: '.srt,.vtt',
+const accept = { sample: '.wav,audio/wav', doc: '', second: '', template: '.docx', xlsx: '.xlsx,.csv,.tsv,.xls,.ods', mail: '.eml,.msg', srt: '.srt,.vtt',
   bundle: '', plain: '.txt', pictures: '.png,.jpg,.jpeg,.webp',
   archive: '.zip,.tar,.7z,.tgz,.tar.gz,.tar.xz,.tar.bz2', print: '.pdf,.jpg,.jpeg,.png,.txt', video: 'video/*', audio: 'audio/*',
   media: 'video/*,audio/*', portrait: 'image/*', photo: 'image/*' };
-const initial = { timeout: 60, max_chars: '', first_rows: '', page: 1, page_size: 100, width: 42, top: 10, startSec: 0, length: '', hours: 40, original_volume: 0.3, limit: 100, days: '', results_limit: 25 };
+const initial = { face_index: 0, timeout: 60, max_chars: '', first_rows: '', page: 1, page_size: 100, width: 42, top: 10, startSec: 0, length: '', hours: 40, original_volume: 0.3, limit: 100, days: '', results_limit: 25 };
 const options = { target: 'pdf docx xlsx pptx txt odt ods odp csv rtf html epub fb2 mobi azw3'.split(' '),
   format: ['docx', 'pdf'],
   book_format: ['epub', 'fb2', 'mobi', 'azw3', 'pdf', 'txt', 'docx', 'rtf'],
   mix: ['replace', 'mix', 'add'] };
 const hints = {
+  'voice-sample': tr("До 500 знаков. Временный образец получает внутренний сервис. В библиотеке голосов он не сохраняется."),
+  'face-service': tr("ReActor в ComfyUI. Нумерация с нуля, до 10 лиц. Сервис может сохранять исходные фото и результат."),
   'path-translate': tr("Укажите путь своего документа, например Отчёты/Итог.docx. Перед отправкой выберите языки и модель."),
   'plan-slides': tr("Запрос появится в поле чата. Согласуйте план и откройте «Презентация из текста или документа» в меню готового ответа."),
   'record-minutes': tr("В «Звуке» проверьте модель и форму протокола, затем нажмите «Расшифровать»."),
@@ -206,6 +213,13 @@ const BASE = '/api/my-files/tools';
 const small = (title, run) => button(title, { type: 'button', class: 'btn btn-sm' }, run);
 
 function control(key) {
+  if (key === 'voice_language') return el('select', { class: 'input' },
+    ...Object.entries({ auto: tr("Авто"), ru: 'Русский', en: 'English', zh: '中文', ja: '日本語', ko: '한국어',
+      de: 'Deutsch', fr: 'Français', pt: 'Português', es: 'Español', it: 'Italiano' })
+      .map(([value, name]) => el('option', { value }, name)));
+  if (key === 'restore') return el('select', { class: 'input' },
+    ...[['none', tr("Без восстановления")], ['codeformer', 'CodeFormer'], ['gfpgan', 'GFPGAN'], ['gpen', 'GPEN']]
+      .map(([value, name]) => el('option', { value }, name)));
   if (key === 'spoken') return el('select', { class: 'input' },
     ...[['auto', tr("Авто")], ['ru', 'Русский'], ['en', 'English']].map(([value, name]) => el('option', { value }, name)));
   if (key === 'dubbing') return el('select', { class: 'input' },
@@ -650,8 +664,25 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
         const link = el('a', { href: '#/' + item.href, class: 'btn btn-sm' }, item.section + ' · ' + item.state);
         link.addEventListener('click', finish);
         result.append(link);
+        if (!opts.job_id) result.append(small(tr("Результаты задания"), () => {
+          inputs.job_id.value = item.id;
+          inputs.page.value = '1';
+          run.click();
+        }));
         show([item.id, new Date(item.started * 1000).toLocaleString(language()),
-          ...(item.files || []), ...(item.log || [])].join('\n'));
+          ...(item.finished ? [new Date(item.finished * 1000).toLocaleString(language())] : []),
+          ...(item.log || [])].join('\n'));
+        if (item.result_text) {
+          show(item.result_text.length > 2000 ? item.result_text.slice(0, 2000) + '…' : item.result_text);
+          const href = URL.createObjectURL(new Blob([item.result_text], { type: 'text/plain;charset=utf-8' }));
+          urls.push(href);
+          result.append(el('a', { class: 'btn btn-sm', href, download: item.section + '.txt' }, tr("Полный текст TXT")));
+        }
+        for (const file of item.results || []) {
+          const href = (item.section === 'media' ? '/api/media-workbench/library/' : '/api/media/') + encodeURIComponent(file.id);
+          result.append(el('a', { class: 'btn btn-sm', href: href + '?download=1', download: '' }, file.name));
+        }
+        if (!item.results?.length && item.files?.length) show(item.files.join('\n'));
       }
       if (data.more) result.append(small(tr("Далее"), () => { inputs.page.stepUp(); run.click(); }));
       return;
@@ -692,7 +723,12 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
         if (mine !== version) return;
       }
     } else {
-      if (key === 'python') {
+      if (key === 'voice-sample' || key === 'face-service') {
+        if (files.length !== (key === 'voice-sample' ? 1 : 2)) throw new Error(tr("Выберите файл"));
+        if (!window.confirm(tr("У вас есть согласие на обработку? Передать выбранные файлы и текст внутреннему сервису?"))) return;
+        opts.confirmed = true;
+        if (key === 'voice-sample') files.push(new File([inputs.text.value], 'source.txt'));
+      } else if (key === 'python') {
         if (!window.confirm(tr("Запустить этот код Python с выбранными файлами на сервере?"))) return;
         opts.confirmed = true;
         files.push(new File([inputs.text.value], 'main.py'));

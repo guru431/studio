@@ -344,6 +344,12 @@ async def run(operation: Operation, request: Request, pages: str = Query("", max
         files = await documents.read_uploads(request, PAGES_MAX if operation == "merge" else 1)
     except documents.DocumentError as err:
         raise HTTPException(err.status, {"code": "upload", "message": str(err)}) from None
+    return await execute_pdf(operation, request, files, pages, angle, right_first, preview, dpi, details, quality,
+                             max_chars, single_png)
+
+
+async def execute_pdf(operation, request, files, pages, angle, right_first, preview, dpi, details, quality,
+                      max_chars, single_png):
     if WORK.locked():
         raise HTTPException(409, {"code": "busy", "message": "Подождите, пока завершится обработка PDF"})
     async with WORK:

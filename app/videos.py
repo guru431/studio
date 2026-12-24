@@ -50,6 +50,7 @@ import connections
 import db
 import forms
 import protected_policy
+import prompt_catalog
 import media
 import mcp_sections
 import model_options
@@ -417,7 +418,9 @@ def prepare_frame(data, body):
         light = frame.convert("L").resize((1, 1)).getpixel((0, 0))
         mood = "low-key" if light < 80 else "bright" if light > 175 else "balanced"
         framing = "wide" if frame.width > frame.height else "vertical" if frame.height > frame.width else "square"
-        extra = (f"Keep the reference composition in a {framing} frame with consistent {mood} lighting. "
+        extra = prompt_catalog.render("video_prompt", framing=framing, light=mood, seconds=body.seconds)
+        if extra is None:
+            extra = (f"Keep the reference composition in a {framing} frame with consistent {mood} lighting. "
                  f"Use continuous motion over {body.seconds} seconds, stable perspective and natural acceleration.")
         prompt = (prompt + "\n" + extra).strip()
         if len(prompt) > 4000:

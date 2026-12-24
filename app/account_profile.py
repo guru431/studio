@@ -29,6 +29,7 @@ import media
 import my_files
 import ntfy
 import release
+import prompt_catalog
 import sections
 import security
 import security_log
@@ -139,7 +140,7 @@ def _me(request: Request) -> dict:
             "model_source_order": model_source_order,
             "default_connection_id": chat[0].id if chat else None,
             "default_model": chat[1] if chat else None, "csrf": request.state.csrf,
-            "photo_series_max": images.series_limit(),
+            "photo_series_max": images.series_limit(), **prompt_catalog.public(),
             "capabilities": sections.capabilities(uid), "screen_lock": bool(row["screen_lock"]),
             "exa_key": bool(row["exa_key"]), "pin": bool(row["pin"]), "code_defaults": json.loads(row["code_defaults"]),
             "screen_lock_sections": json.loads(row["screen_lock_sections"]),

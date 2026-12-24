@@ -77,6 +77,7 @@ import knowledge
 import knowledge_records
 import project_links
 import file_tools
+import aitools_api
 import reference_tools
 import ldap_auth
 import lifecycle
@@ -271,6 +272,7 @@ app.include_router(mcp_files.router)
 app.include_router(my_files.router)
 app.include_router(project_links.router)
 app.include_router(file_tools.router)
+app.include_router(aitools_api.router)
 app.include_router(reference_tools.router)
 app.include_router(my_files.public)            # анонимный `/f` со своей защитой (my_files.py)
 app.include_router(chat_exports.router)

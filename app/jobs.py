@@ -31,6 +31,7 @@ import card
 import chat
 import chat_pending
 import project_access
+import protected_policy
 import clock
 import lock_policy
 import images
@@ -386,6 +387,37 @@ async def history(uid, hidden, limit, offset=0, ident="", queues=None):
     return items[offset:offset+limit]
 
 
+def _history_result(uid, item):
+    """Provide the version shown now. Downloads are by immutable media ID or the full text in this response."""
+    section, ident = item["section"], item["id"]
+    table = {"photo": "images", "video": "videos", "speech": "speeches", "ocr": "scans",
+             "translate": "translations", "transcribe": "transcripts"}.get(section)
+    if not table or item["state"] != "done":
+        return
+    row = state.DB.execute(f"SELECT * FROM {table} WHERE id=? AND user_id=? AND state='done' AND deleted IS NULL",
+                           (ident, uid)).fetchone()
+    if not row or section not in ("photo", "video") and protected_policy.record(table, uid, ident):
+        return
+    mids, text = [], ""
+    if section in ("photo", "video", "speech"):
+        mids = [row["media_id"]]
+    elif section == "transcribe":
+        text = row["text"] or ""
+        mids = [r[0] for r in state.DB.execute("SELECT media_id FROM transcript_files WHERE transcript_id=? AND user_id=?",
+                                              (ident, uid))]
+    elif section == "ocr" and not ocr._private_scan(ident):
+        text = ocr._text(ident)
+    elif section == "translate":
+        text = translate.joined(ident)
+    if text:
+        item["result_text"] = text
+    for mid in filter(None, mids):
+        info = state.DB.execute("SELECT download_name FROM media WHERE user_id=? AND id=?", (uid, mid)).fetchone()
+        if info and not protected_policy.media_is_protected(uid, mid):
+            lock_policy.require_media(uid, mid)
+            item.setdefault("results", []).append({"name": info[0] or section, "id": mid})
+
+
 @router.post("/history")
 async def job_history(query: HistoryQuery, request: Request):
     uid, digest = request.state.user.id, request.state.digest
@@ -398,10 +430,16 @@ async def job_history(query: HistoryQuery, request: Request):
         info = await asyncio.to_thread(media_workbench.describe, folder, job, details=True)
         for row in rows:
             if row["section"] == "media":
-                row.update(files=info["files"], log=info["log"].splitlines()[-20:])
+                row.update(files=info["files"], log=info["log"].splitlines()[-20:],
+                           results=[{"name": name, "id": key} for name, key in
+                                    zip(info["files"], info.get("assets", ())) if key])
     auth.recheck(request)
     hidden = lock_policy.hidden(digest)
-    return {"items": [row for row in rows[:12] if row["section"] not in hidden], "more": len(rows) > 12,
+    visible = [row for row in rows[:12] if row["section"] not in hidden]
+    if query.id:
+        for row in visible:
+            _history_result(uid, row)
+    return {"items": visible, "more": len(rows) > 12,
             "queues": {k: v for k, v in queues.items() if k not in hidden}}
 
 

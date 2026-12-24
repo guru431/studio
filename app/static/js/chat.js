@@ -1972,7 +1972,11 @@ function build(view, ctx) {
     history.replaceState(history.state, '', `#/${newDialogRoute(draftProject)}`);  // перезагрузка не сделает второе вложение
     if (ctx.hint) return;                           // без модели чата новый диалог не начать
     notice.textContent = '';
-    putAsk(ASKS[ask] || '');
+    if (ask === 'minutes' && ctx.me.tool_prompts) {
+      const prompts = ctx.me.tool_prompts;
+      const notes = prompts.protocol_notes?.replaceAll('{part}', tr("очередная часть стенограммы"));
+      putAsk([prompts.protocol || ASKS.minutes, notes].filter(Boolean).join('\n\n'));
+    } else putAsk(ASKS[ask] || '');
     autosize();
     await sectionsReady;
     if (!alive || opened !== view) return;

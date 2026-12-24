@@ -147,6 +147,7 @@ class Job:
     request: "asyncio.Task | None" = None   # идущий запрос к модели шлюза — его обрывает «Остановить» (`_abortable`)
     glossary: tuple = ()          # пары «термин → перевод» учётки на начало задания (`preferences`)
     tone: str = ""                # тон перевода учётки: ключ `translate_text.TONES` или пусто
+    subtitle: bool = False
     mcp_source: "dict | None" = None
 
 
@@ -352,6 +353,8 @@ async def _attempt(job: Job, text: str, origin: str, lang: str, blocks: bool = F
                 try:
                     system = translate_text.system_prompt(origin, lang, blocks,
                                                           glossary=translate_text.terms(job.glossary, text), tone=job.tone)
+                    if job.subtitle and (hint := translate_text.subtitle_instructions(lang)):
+                        system += "\n" + hint
                     answer = await cleaner.translate(job.conn, job.id, job.model, system, text, on_text)
                 except HTTPException as exc:
                     raise translate_text.TranslateError(exc.detail["message"]) from None
@@ -363,6 +366,7 @@ async def _attempt(job: Job, text: str, origin: str, lang: str, blocks: bool = F
             remote = await _remote(job)
             return await _abortable(job, translate_text.chunk(job.conn, job.model, text, origin, lang, on_delta,
                                                               blocks=blocks, context=context, remote=remote,
+                                                              subtitle=job.subtitle,
                                                               glossary=job.glossary, tone=job.tone))
         except translate_text.ContextLost:
             cleaner_route.forget(job.conn, "translate", job.id)       # следующий запрос создаст новый контекст
@@ -729,6 +733,7 @@ async def _translate(job: Job, row) -> "str | None":
                                " ORDER BY n", (job.id,)).fetchall()
     if (row["kind"] == "photo" or _layout(job.id)) and not job.mcp_source:
         if row["name"].lower().endswith(".srt") and waiting and json.loads(waiting[0]["box"]).get("layout") == ".srt":
+            job.subtitle = True
             await _subtitles(job, waiting, row["parts"], origin, lang)
         else:
             await _blocks(job, waiting, row["parts"], origin, lang)

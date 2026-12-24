@@ -23,7 +23,7 @@ import mts_codes
 import mts_tools
 import office_tools
 import office_preview
-import state
+import reference_routes
 import upstream
 import web
 
@@ -63,9 +63,12 @@ async def fetch(url, params=None, *, body=None, auth=None, raw=False, limit=4 <<
     data = bytearray()
     method = "GET" if body is None else "POST"
     if auth is None:
-        outgoing = state.HTTP.stream(method, url, params=params, json=body, follow_redirects=False, timeout=25)
+        key = {"xmlcalendar.ru": "calendar", "isdayoff.ru": "calendar", "www.cbr.ru": "rates",
+               "archive.org": "archive", "gutendex.com": "gutenberg", "www.gutenberg.org": "gutenberg"}[httpx.URL(url).host]
+        outgoing = reference_routes.stream(key, method, url, params=params, json=body, timeout=25)
     else:
-        outgoing = upstream.stream(SimpleNamespace(id="mts"), method, url, params=params, json=body, auth=auth,
+        outgoing = reference_routes.stream("mts", method, url, conn=SimpleNamespace(id="mts"),
+                                           params=params, json=body, auth=auth,
                                    headers={"Accept": "application/json", "Content-Type": "application/json", **(headers or {})}, timeout=25)
     async with outgoing as response:
         if response.status_code == 404 and missing:
