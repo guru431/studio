@@ -80,9 +80,9 @@ def test_commands_permissions_subagents_session_menus_and_fork(focus_browser, li
         return data
 
     machine._op_state = state
-    child_status = "running"
-    machine._op_subagents = lambda req, events: {"items": [
-        {"id": "worker-1", "title": "Проверка кода", "status": child_status}], "complete": True}
+    child = {"id": "worker-1", "title": "Проверка кода", "status": "running",
+             "started_at": 1767268800.25, "total_tokens": 125}
+    machine._op_subagents = lambda req, events: {"items": [dict(child)], "complete": True}
     machine._op_subagent_history = lambda req, events: {"items": [
         {"role": "assistant", "text": "Результат подзадачи", "steps": []}], "complete": True}
     ending = ({"k": "done", "status": "error", "message": "Antigravity прервал выполнение"}
@@ -133,11 +133,17 @@ def test_commands_permissions_subagents_session_menus_and_fork(focus_browser, li
                     page.locator("#code-subagents").tap()
                 else:
                     page.locator("#code-subagents").click()
+                metrics = subtasks.locator(".code-subagent-metrics")
+                pw.expect(metrics).to_contain_text("Токены: 125")
+                pw.expect(metrics).not_to_contain_text("нет данных")
                 subtasks.get_by_role("button", name=re.compile("Проверка кода")).click()
                 pw.expect(page.locator(".code-subagent-history")).to_contain_text("Результат подзадачи")
-                child_status = "completed"
+                child.update(status="completed", ended_at=1767268865.5, duration_ms=65250, total_tokens=375)
                 subtasks.get_by_role("button", name="Обновить", exact=True).click()
                 pw.expect(page.locator(".code-subagent-row")).to_have_attribute("data-status", "completed")
+                pw.expect(metrics).to_contain_text("Длительность: 1 мин 5 с")
+                pw.expect(metrics).to_contain_text("Токены: 375")
+                assert subtasks.evaluate("node => node.scrollWidth <= node.clientWidth")
                 subtasks.get_by_role("button", name="Закрыть", exact=True).click()
                 pw.expect(page.locator(".code-subagents-count")).to_have_text("0")
             else:

@@ -115,14 +115,15 @@ class AntigravityRunner(acp.AcpRunner):
                 features.append(feature)
         return features
 
-    async def subagents(self, project, chat):
+    async def subagents(self, project, chat, *, metrics=True):
         target = await asyncio.to_thread(self.aliases.target, project, chat)
         if target is None:
             return {"items": [], "complete": True}
-        return await asyncio.to_thread(antigravity_tasks.listing, Path.home() / ".gemini" / "antigravity-cli", target)
+        return await asyncio.to_thread(antigravity_tasks.listing, Path.home() / ".gemini" / "antigravity-cli", target,
+                                       metrics=metrics)
 
     async def subagent_history(self, project, chat, request_id):
-        listing = await self.subagents(project, chat)
+        listing = await self.subagents(project, chat, metrics=False)
         if request_id not in {row["id"] for row in listing["items"]}:
             raise Refused("not_found")
         return await asyncio.to_thread(antigravity_tasks.history, Path.home() / ".gemini" / "antigravity-cli", request_id)

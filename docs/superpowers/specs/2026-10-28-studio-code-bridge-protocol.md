@@ -701,7 +701,7 @@ shallow/detached/пустая история и ошибки дают `unknown`,
 | `queue_edit {project, chat, request_id, version, text}` | `POST /chats/<chat>/queue` с теми же полями без project/chat | `{items, paused}` |
 | `queue_pause {project, chat, paused}` | `POST /chats/<chat>/queue/pause {paused}` | `{items, paused}` |
 | `chat_fork {project, chat, message_id?}` | `POST /chats/<chat>/fork {message_id?}` | `{chat: newChat, engine, draft}` |
-| `subagents {project, chat}` | `GET /chats/<chat>/subagents` | `{items: [{id, title, status}]}` |
+| `subagents {project, chat}` | `GET /chats/<chat>/subagents` | `{items: [{id, title, status, started_at?, ended_at?, duration_ms?, total_tokens?}], complete?}` |
 | `subagent_history {project, chat, request_id}` | `POST /chats/<chat>/subagent {request_id}` | `{items: messages, complete}` |
 | `worktrees {project}` | `GET /worktrees` | `{items: [{pid, name, branch, current}]}` |
 | `worktree_create {project, query}` | `POST /worktrees {name}` | `{pid, name, branch}` |
@@ -758,10 +758,17 @@ followup плюс `version` и `input_text` без служебных помет
 наследуются на компьютере; сервер хранит только новую собственную строку `code_chats`, как у обычного создания.
 Вложения выбранного сообщения автоматически в поле не переносятся. OpenCode ACP — `unsupported`.
 
-**Подзадачи и рабочие копии.** Историю дочернего агента можно читать только после подтверждения его связи
-с родителем через SDK Claude или collab-вызовы Codex; произвольный ID не открывается. Данные ограничены
-50 дочерними сессиями и обычным бюджетом истории; неизвестный статус — `unknown`. Управления чужим прогоном
-и нового координатора агентов нет. OpenCode ACP эту поверхность не предоставляет.
+**Подзадачи и рабочие копии.** Время запуска и завершения подзадачи передаётся в секундах Unix,
+длительность — в миллисекундах, расход токенов — за всю дочернюю сессию. С моста 0.72.2 эти необязательные
+поля доступны для Antigravity CLI. Пока агент работает, страница считает длительность от `started_at`.
+Если CLI ещё не записал расход, мост опускает `total_tokens`.
+
+Историю дочернего агента можно читать только после подтверждения его связи с родителем. Для Claude
+используется SDK, для Codex — collab-вызовы. У Antigravity CLI мост проверяет локальную сводку,
+журнал `run_workflow` или метаданные дочерней сессии. Список Antigravity CLI ограничен
+100 дочерними сессиями. Произвольный ID не открывается.
+Действует обычный бюджет истории. Неизвестный статус — `unknown`. Управления чужим прогоном
+и нового координатора агентов нет. Поддержка OpenCode описана в § 20.
 Рабочая копия создаётся только из HEAD в новой ветке `studio/<name>-<random>` и папке первого уровня
 настроенного корня проектов, с проверкой отсутствия папки. `name` — 1–31 строчная латинская буква/цифра/дефис,
 первый символ — буква или цифра. В списке только разрешённые проекты корня; наружные worktree не показываются.

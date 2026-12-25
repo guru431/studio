@@ -6,12 +6,13 @@ import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from . import events, limits, sessions
+from . import events, limits, sessions, task_metrics
 
 
 ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 MAX_TASKS = 100
 MAX_RECORD = 8 * 1024 * 1024
+MAX_METRIC_STEPS = 4096
 STATUSES = {"CASCADE_RUN_STATUS_BUSY": "running", "CASCADE_RUN_STATUS_RUNNING": "running",
             "CASCADE_RUN_STATUS_CANCELING": "running", "CASCADE_RUN_STATUS_IDLE": "completed"}
 
@@ -109,7 +110,68 @@ def _workflow_child(folder, child, parent):
     return None
 
 
-def listing(folder, parent):
+def _timestamp(record, field):
+    """google.protobuf.Timestamp в секундах Unix с долями секунды."""
+    try:
+        stamp = {k: v for k, v in _fields(_at(record, field)) if k in (1, 2)}
+    except (ValueError, IndexError):
+        return None
+    seconds, nanos = stamp.get(1), stamp.get(2, 0)
+    if (isinstance(seconds, int) and 0 < seconds <= 253402300799
+            and isinstance(nanos, int) and 0 <= nanos < 1_000_000_000):
+        return seconds + nanos / 1_000_000_000
+    return None
+
+
+def _step_metrics(db):
+    """CortexStepMetadata.model_usage есть и у служебных шагов. Тексты шагов не нужны."""
+    responses = {}
+    first = last = None
+    budget = MAX_RECORD
+    rows = db.execute("SELECT CASE WHEN length(metadata) <= ? THEN metadata END FROM steps "
+                      "ORDER BY idx LIMIT ?", (MAX_RECORD, MAX_METRIC_STEPS + 1))
+    for index, (record,) in enumerate(rows):
+        if index == MAX_METRIC_STEPS or not isinstance(record, bytes) or len(record) > budget:
+            return first, None, None  # Не выдаём сумму части истории за полный расход.
+        budget -= len(record)
+        if index == 0:
+            first = _timestamp(record, 1)
+        last = record
+        usage = {k: v for k, v in _fields(_at(record, 9)) if k in (2, 3, 4, 5, 7, 11)}
+        # ModelUsageStats: вход без кэша, выход (уже с рассуждениями), запись и чтение кэша.
+        counters = [usage[key] for key in (2, 3, 4, 5) if key in usage]
+        if not counters:
+            continue
+        if not all(isinstance(value, int) for value in counters):
+            return first, None, None
+        key = usage.get(11) or usage.get(7) or index  # response_id, message_id или отдельный шаг
+        responses[key] = max(responses.get(key, 0), sum(counters))
+    total = sum(responses.values())
+    return first, _timestamp(last, 8), total if responses and total < 2**53 else None
+
+
+def _metrics(folder, child, state, summary):
+    # CascadeTrajectorySummary.created_time и last_modified_time. У работающей подзадачи
+    # последнее изменение не означает завершения, секундомер ведёт открытая страница.
+    start, end = _timestamp(summary, 7), _timestamp(summary, 3)
+    result = {}
+    try:
+        with _read(folder / "conversations", child + ".db") as db:
+            first, last, total = _step_metrics(db)
+        start = start or first
+        end = end or last
+        if total is not None:
+            result["total_tokens"] = total
+    except (OSError, sqlite3.Error, ValueError, IndexError):
+        pass
+    if start is not None:
+        result["started_at"] = start
+        if state in task_metrics.TERMINAL and end is not None and end >= start:
+            result.update(ended_at=end, duration_ms=round((end - start) * 1000))
+    return result
+
+
+def listing(folder, parent, *, metrics=True):
     if not ID.fullmatch(parent):
         return {"items": [], "complete": True}
     try:
@@ -120,6 +182,10 @@ def listing(folder, parent):
     try:
         with _read(folder, "conversation_summaries.db") as db:
             cols = "conversation_id, title, status, not_fully_idle, killed, parent_conversation_id"
+            if metrics and any(row[1] == "raw_summary" for row in db.execute("PRAGMA table_info(conversation_summaries)")):
+                cols += ", CASE WHEN length(raw_summary) <= 65536 THEN raw_summary END"
+            else:
+                cols += ", NULL"
             candidates = db.execute(f"SELECT {cols} FROM conversation_summaries WHERE parent_conversation_id = ? "
                                     "OR (title = '' AND status <> '') ORDER BY last_modified_time DESC LIMIT ?",
                                     (parent, MAX_TASKS)).fetchall()
@@ -127,7 +193,7 @@ def listing(folder, parent):
                 row = db.execute(f"SELECT {cols} FROM conversation_summaries WHERE conversation_id = ?", (child,)).fetchone()
                 if row is not None:
                     candidates.append(row)
-        for child, title, status, active, stopped, caller in candidates:
+        for child, title, status, active, stopped, caller, summary in candidates:
             if not isinstance(child, str) or not ID.fullmatch(child) or child == parent or child in children:
                 continue
             label = workflows.get(child)
@@ -137,6 +203,8 @@ def listing(folder, parent):
                     continue
             state = "stopped" if stopped else "running" if active else STATUSES.get(status, "unknown")
             children[child] = {"id": child, "title": (label or title or "Подзадача")[:200], "status": state}
+            if metrics:
+                children[child].update(_metrics(folder, child, state, summary))
             if len(children) == MAX_TASKS:
                 break
     except (OSError, sqlite3.Error):
