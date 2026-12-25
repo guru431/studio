@@ -9,20 +9,47 @@ const START = 'start';
 const href = (id) => id === START ? '#/help' : `#/help/${id}`;
 let screen = null;
 
+// Иллюстрации есть только в статьях Studio. Адреса и разметку из руководств MCP сюда не передаём.
+function articleBody(markdown, lang) {
+  const prose = el('div', { class: 'md help-prose' });
+  let start = 0;
+  for (const match of markdown.matchAll(/^::image ([a-z-]+) (.+)$/gm)) {
+    const [, name, caption] = match;
+    const url = new URL(`../help/${lang === 'en' ? 'en' : 'ru'}/${name}.png`, import.meta.url);
+    prose.append(renderMarkdown(markdown.slice(start, match.index)),
+      el('figure', { class: 'help-figure' },
+        el('a', { href: url, target: '_blank', rel: 'noopener', title: tr("Открыть изображение") },
+          el('img', { src: url, alt: caption, loading: 'lazy', decoding: 'async' })),
+        el('figcaption', { class: 'small muted' }, caption)));
+    start = match.index + match[0].length;
+  }
+  prose.append(renderMarkdown(markdown.slice(start)));
+  return prose;
+}
+
 export function mount(view, ctx) {
   const controller = new AbortController();
   const { signal } = controller;
-  const groups = { start: '', work: tr("Диалоги и проекты"), media: tr("Медиа и документы"),
+  const groups = { start: '', work: tr("Диалоги и проекты"), tools: tr("Инструменты"), agents: tr("Агенты"),
+    media: tr("Медиа и документы"),
     history: tr("Файлы и история"), account: tr("Учётка и безопасность") };
-  const icons = { start: 'info', chat: 'chat', internet: 'globe', owui: 'owui', agents: 'code',
-    visual: 'photo', audio: 'speech', documents: 'doc', files: 'folder', account: 'info', security: 'pick', admin: 'list' };
+  const icons = { start: 'info', chat: 'chat', projects: 'project', skills: 'bulb', knowledge: 'doc',
+    internet: 'globe', cleaner: 'cleaner', owui: 'owui', tools: 'tiles', office: 'file', tables: 'table',
+    reference: 'search', agents: 'code', sessions: 'subagents', editor: 'pencil', git: 'branch', phone: 'android',
+    visual: 'photo', video: 'video', audio: 'transcribe', speech: 'speech', media: 'media', dub: 'talk',
+    documents: 'ocr', translate: 'translate', files: 'folder', sharing: 'share', jobs: 'jobs', search: 'search',
+    account: 'person', connections: 'plug', security: 'pick', admin: 'list' };
   const quick = ['chat', 'agents', 'files', 'security'];
   const source = el('select', { id: 'help-source', class: 'input' },
     el('option', { value: '' }, tr("Выберите руководство")));
   const sources = el('label', { class: 'help-sources', hidden: true },
     el('span', { class: 'help-group-label' }, tr("Руководства MCP")), source);
   const toc = el('nav', { id: 'help-toc', 'aria-label': tr("Разделы справки") });
-  const menu = el('div', { id: 'help-menu', class: 'help-menu' }, toc, sources);
+  const search = el('input', { type: 'search', class: 'input', id: 'help-query',
+    placeholder: tr("Поиск по справке"), 'aria-label': tr("Поиск по справке") });
+  const empty = el('p', { class: 'small muted', hidden: true, role: 'status' }, tr("Ничего не найдено"));
+  const choices = el('div', { class: 'help-choices' }, empty, toc, sources);
+  const menu = el('div', { id: 'help-menu', class: 'help-menu' }, search, choices);
   const toggle = el('button', { type: 'button', class: 'btn help-toggle',
     'aria-controls': menu.id, 'aria-expanded': 'false' }, icon('list'), tr("Разделы справки"), icon('down'));
   const sidebar = el('aside', { class: 'help-sidebar' }, toggle, menu);
@@ -35,8 +62,18 @@ export function mount(view, ctx) {
   let requested = ctx.id || START;
   let generation = 0;
 
+  function revealTopic() {
+    const link = toc.querySelector('[aria-current]');
+    if (!link || !choices.clientHeight) return;
+    const y = link.offsetTop - choices.scrollTop;
+    if (y < 0 || y + link.offsetHeight > choices.clientHeight) {
+      choices.scrollTop = link.offsetTop - (choices.clientHeight - link.offsetHeight) / 2;
+    }
+  }
+
   function setMenu(open) {
     toggle.setAttribute('aria-expanded', String(open));
+    if (open) revealTopic();
   }
   toggle.addEventListener('click', () => setMenu(toggle.getAttribute('aria-expanded') !== 'true'));
 
@@ -60,10 +97,30 @@ export function mount(view, ctx) {
   }
 
   function renderMenu() {
+    const normalize = value => value.toLowerCase().replaceAll('ё', 'е');
+    const terms = normalize(search.value).trim().split(/\s+/);
+    toc.replaceChildren();
+    choices.scrollTop = 0;
     for (const [group, label] of Object.entries(groups)) {
-      const links = topics.filter((topic) => topic.group === group).map((topic) => topicLink(topic));
+      const links = topics.filter(topic => {
+        if (topic.group !== group) return false;
+        const text = normalize(topic.title + ' ' + topic.markdown);
+        return terms.every(term => text.includes(term));
+      }).map(topic => topicLink(topic));
       if (links.length) toc.append(el('div', { class: 'help-group' },
         label ? el('p', { class: 'help-group-label' }, label) : null, ...links));
+    }
+    empty.hidden = !!toc.childElementCount;
+  }
+  search.addEventListener('input', () => {
+    renderMenu();
+    if (!source.value) markTopic();
+  });
+
+  function markTopic() {
+    for (const link of toc.querySelectorAll('a')) {
+      if (link.dataset.helpSection === requested) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
     }
   }
 
@@ -73,14 +130,13 @@ export function mount(view, ctx) {
     generation += 1;
     const topic = topics.find((item) => item.id === requested) || topics[0];
     const title = el('h2', { id: `help-${topic.id}`, tabindex: '-1' }, topic.title);
-    for (const link of toc.querySelectorAll('a')) {
-      if (link.dataset.helpSection === topic.id) link.setAttribute('aria-current', 'page');
-      else link.removeAttribute('aria-current');
-    }
+    requested = topic.id;
+    markTopic();
+    revealTopic();
     source.value = '';
     const cards = topic.id === START ? el('div', { class: 'help-cards' },
       ...quick.map((key) => topics.find((item) => item.id === key)).filter(Boolean).map((item) => topicLink(item, true))) : null;
-    article.replaceChildren(title, el('div', { class: 'md help-prose' }, renderMarkdown(topic.markdown)), cards);
+    article.replaceChildren(title, articleBody(topic.markdown, article.lang), cards);
     if (focus) focusArticle(title);
   }
 

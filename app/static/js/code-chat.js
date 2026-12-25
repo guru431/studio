@@ -1801,6 +1801,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         for (const step of t.models) if (step.status === 'running') activeTools.set(String(step.id), step.tool);
         grow(() => {
           Object.assign(t.view, renderTimeline(t.steps, { ...data, live: true }));
+          reconcileLiveHistory(t);
           t.view.progress.update(data.progress || {}, t.models, true);
           paintResultImages(t.view, t.models);
           // Карточка того же запроса остаётся прежней: набранный ответ, «вместо этого» и отметки снимок не стирает.
@@ -2069,9 +2070,36 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
 
   function replaceHistory(page, serial) {
     feed.replaceChildren(...messages(page));
-    renderedHistory = { serial, nodes: [...feed.children] };
+    renderedHistory = { serial, nodes: [...feed.children], items: page.items };
     start = Number.isInteger(page.start) ? page.start : 0;
     more.hidden = start <= 0;
+  }
+
+  // CLI записывает начало ответа ещё до done. История и snapshot могут прийти в любом порядке.
+  // Оставляем узел живого хода с карточками, не меняя кэш истории и номера сообщений.
+  function reconcileLiveHistory(t) {
+    if (!renderedHistory) return;
+    const { items, nodes } = renderedHistory;
+    if (!nodes.length || nodes.length !== items?.length || nodes.at(-1) !== t.node.previousElementSibling) return;
+    const clarifications = [...t.steps.querySelectorAll('[data-followup] .code-user-text')];
+    let first = items.length;
+    while (first) {
+      const m = items[first - 1];
+      if (m.role === 'user') {
+        if (m.forkable !== false || m.text !== clarifications.pop()?.textContent) break;
+      }
+      first--;
+    }
+    if (first === items.length) return;
+    const saved = items.slice(first).filter(m => m.role === 'assistant');
+    const ids = new Set([...t.models.map(s => s.id), ...t.view.segments.map(s => s.block)].filter(Boolean));
+    const sameItem = saved.some(m => ids.has(m.id) || m.steps?.some(step => ids.has(step.id)));
+    // У одного текстового блока нет timeline, а при чтении с диска CLI может назначить новый id.
+    if (!sameItem) {
+      const text = saved.map(m => m.text).join('').trim();
+      if (!text || !t.view.segments.map(s => s.text).join('').trimStart().startsWith(text)) return;
+    }
+    for (const node of nodes.splice(first)) node.remove();
   }
 
   function historyEndpoint(before) {
@@ -2148,11 +2176,15 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
       acknowledgeInput();   // вернуть вложения из памяти до отрисовки истории
     }
     const offset = renderedHistory ? feed.children.length - (tail ? 1 : 0) - renderedHistory.nodes.length : -1;
-    const unchanged = renderedHistory?.serial === serial && offset >= 0 && (offset === 0 || start < page.start)
+    const unchanged = renderedHistory?.serial === serial && (tail || renderedHistory.nodes.length === page.items.length)
+      && offset >= 0 && (offset === 0 || start < page.start)
       && renderedHistory.nodes.every((node, index) => feed.children[offset + index] === node);
     if (!unchanged) {
       replaceHistory(page, serial);
-      if (tail) feed.append(tail);
+      if (tail) {
+        feed.append(tail);
+        reconcileLiveHistory(turn);
+      }
     }
     sources.history({ before: start, unavailable: unreadable, replace: !unchanged });
     paintChangedFiles();

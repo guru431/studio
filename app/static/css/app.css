@@ -2180,7 +2180,9 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .help-page { width: min(100%, 1140px); margin: 0 auto; padding: var(--space-7); display: grid;
   grid-template-columns: minmax(190px, 245px) minmax(0, 1fr); gap: var(--space-8); align-items: start; }
 .help-sidebar { position: sticky; top: var(--space-5); min-width: 0; }
-.help-menu { max-height: calc(100 * var(--dvh) - var(--head-h) - 2 * var(--space-7)); overflow: auto; }
+.help-menu { display: flex; flex-direction: column; max-height: calc(100 * var(--dvh) - var(--head-h) - 2 * var(--space-7)); }
+#help-query { flex: none; width: 100%; margin-bottom: var(--space-4); }
+.help-choices { position: relative; overflow: auto; }
 .help-toggle { display: none; }
 .help-group + .help-group, .help-sources { margin-top: var(--space-6); }
 .help-group-label { margin: 0 0 var(--space-2); padding: 0 var(--space-4); color: var(--text-2);
@@ -2199,10 +2201,14 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   border: 1px solid var(--line); background: var(--surface-1); }
 .help-text > h2 { margin: 0 0 var(--space-7); font-size: var(--fs-2xl); line-height: 1.2; }
 .help-text > h2:focus { outline: none; }
-.help-prose { max-width: 69ch; line-height: 1.6; }
+.help-prose { max-width: 82ch; line-height: 1.6; }
 .help-prose h3 { margin-top: var(--space-7); padding-top: var(--space-6); border-top: 1px solid var(--line); }
 .help-prose h3:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
 .help-prose li + li { margin-top: var(--space-3); }
+.help-figure { margin: var(--space-6) 0; }
+.help-figure a { display: block; width: fit-content; max-width: 100%; cursor: zoom-in; }
+.help-figure img { display: block; max-width: 100%; height: auto; border: 1px solid var(--line); border-radius: var(--r-control); }
+.help-figure figcaption { margin-top: var(--space-2); line-height: 1.4; }
 .help-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
   gap: var(--space-4); margin-top: var(--space-7); }
 .help-card { min-width: 0; display: flex; align-items: center; gap: var(--space-4); padding: var(--space-6);

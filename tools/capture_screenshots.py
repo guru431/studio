@@ -1,4 +1,4 @@
-"""Capture the real Studio UI with isolated, synthetic data for the GitHub READMEs.
+"""Capture the real Studio UI with isolated, synthetic data for GitHub and in-app Help.
 
 Run with the project's development environment. Uses the existing browser test
 stand; never opens a production database, connects a real agent or calls a model.
@@ -32,10 +32,34 @@ CHAT = "11111111-1111-4111-8111-111111111111"
 AGENT_CHAT = "22222222-2222-4222-8222-222222222222"
 TRANSLATION = "33333333-3333-4333-8333-333333333333"
 SCAN = "44444444-4444-4444-8444-444444444444"
+TRANSCRIPT = "66666666-6666-4666-8666-666666666666"
+REDACTION = "7" * 32
 PROJECT = "coast"
 CHAT_PROJECT = "demo-coast"
 READY = "() => document.documentElement.dataset.ready === '1'"
 THEME = "dark"
+GALLERY = ROOT / "docs" / "screenshots"
+
+# Close-ups from the same browser session keep labels readable on the Help page.
+DETAILS = {
+    "chat": "#composer",
+    "actions": ".quick-filter, .chat-quick-group:first-of-type",
+    "agents": "#code-feed .code-timeline",
+    "sessions": ".code-chat-starters",
+    "skills": "#code-quick-actions",
+    "files": "#code-md-view, .code-editor-actions",
+    "project-files": "#code-files-search, #code-files-search-go, #code-md",
+    "images": "#photo-feed .photo-card",
+    "video": "#video-scene",
+    "sound": ".tr-acts, .tr-turns",
+    "media": "#media-edit .media-activity",
+    "ocr": ".ocr-scan, .ocr-text",
+    "translation": "#tl-pairs-view table",
+    "redaction": ".manual-cleaner-pair",
+    "appearance": ".theme-cards",
+    "directory": "#ldap-settings summary, #ldap-config-url, #ldap-config-group",
+    "my-files": "#myfiles-path, #myfiles-list",
+}
 
 
 def guide(ru):
@@ -234,17 +258,62 @@ def demo_machine(ru, guide_text) -> FakeMachine:
     return machine
 
 
-def demo_media_job(page, base_url: str, ru: bool) -> None:
-    """Show a completed demo conversion while leaving the worker offline."""
+def demo_jobs(page, base_url: str, ru: bool) -> None:
+    """Local responses for the media worker, meeting transcription and Cleaner."""
     media_url = base_url + "/api/media-workbench"
     job = {"id": "demo-video", "kind": "edit", "created": time.time(),
            "destination": guide(ru)[0], "state": "done"}
+    transcript = {"id": TRANSCRIPT, "name": "План съёмки" if ru else "Photo walk planning",
+                  "state": "done", "model": "Whisper", "duration": 40, "speakers": 2, "created": time.time()}
+    lines = (["Где встретимся в субботу? Нужно снять три маршрута для путеводителя.",
+              "У старого причала в четыре. Начнём с дюн, пока там светло.",
+              "А когда снимать маяк? От причала до него полчаса пешком.",
+              "Возьмём штатив и выйдем за час до заката. Тогда успеем выбрать точку.",
+              "Договорились. Я принесу карту и отмечу места, где мы остановимся."] if ru else
+             ["Where should we meet on Saturday? We need photos of all three walks for the guide.",
+              "At the old pier at four. Let’s start with the dunes while there’s still light.",
+              "When should we shoot the lighthouse? It’s half an hour on foot from the pier.",
+              "Let’s take a tripod and set out an hour before sunset. We’ll have time to find a good spot.",
+              "Sounds good. I’ll bring a map and mark our stops."])
+    segments = [{"start": i * 8, "end": i * 8 + 8, "speaker": (("Ира", "Макс") if ru else ("Ivy", "Max"))[i % 2],
+                 "label": f"Speaker {i % 2 + 1}", "text": line} for i, line in enumerate(lines)]
+    cleaner = base_url + "/api/cleaner/manual/chats"
+    dialog = {"id": REDACTION, "title": "Письмо гиду" if ru else "Email to the guide"}
+    email, marker = "guide@example.org", "[EMAIL_1]"
+    prompt = ("Составь короткое письмо гиду. Подтверди встречу в субботу у причала в 16:00. Адрес " if ru else
+              "Write a short email to our guide confirming our meeting at the pier at 4 pm on Saturday. Send to ")
+    reply = ("До встречи в субботу в 16:00 у старого причала!" if ru else
+             "See you at the old pier on Saturday at 4 pm!")
+    request = {"id": "1", "role": "user", "status": "done", "text": prompt + email, "sanitized": prompt + marker,
+               "replacements": [{"start": len(prompt), "end": len(prompt + email), "replacement": marker, "type": "email"}],
+               "marks": [{"start": len(prompt), "end": len(prompt + marker), "title": "Email"}],
+               "readiness": "reviewed", "review_digest": "demo"}
+    answer = {"id": "2", "role": "assistant", "status": "done", "text": f"{email}\n\n{reply}",
+              "raw": f"{marker}\n\n{reply}", "marks": [{"start": 0, "end": len(email), "title": "Email"}],
+              "raw_marks": [{"start": 0, "end": len(marker), "title": "Email"}]}
     responses = {
         media_url: {"ready": True, "gpu": []},
         f"{media_url}/jobs": {"items": [job]},
         f"{media_url}/jobs/{job['id']}": {**job, "progress": 100, "files": ["coast.mp4", "dunes.mp4"], "archive": True},
+        base_url + "/api/transcripts": {"items": [transcript]},
+        base_url + "/api/transcripts/" + TRANSCRIPT: {**transcript, "segments": segments, "names": {}},
+        cleaner: {"configured": True, "items": [dialog]},
+        cleaner + "/" + REDACTION: {**dialog, "url": "https://cleaner.example.org", "items": [request, answer], "preview": {}},
     }
-    page.route(lambda url: url in responses, lambda route: route.fulfill(json=responses[route.request.url]))
+    page.route(lambda url: url.partition("?")[0] in responses,
+               lambda route: route.fulfill(json=responses[route.request.url.partition("?")[0]]))
+
+
+def detail(page, name, folder):
+    boxes = page.locator(DETAILS[name]).evaluate_all("""nodes => nodes.filter(n => n.getClientRects().length)
+        .map(n => n.getBoundingClientRect().toJSON())""")
+    if not boxes:
+        raise RuntimeError(f"No visible Help illustration: {name}")
+    x, y = (max(0, min(b[key] for b in boxes) - 6) for key in ("left", "top"))
+    right, bottom = (max(b[key] for b in boxes) + 6 for key in ("right", "bottom"))
+    folder.mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=str(folder / f"{name}.png"), animations="disabled",
+                    clip={"x": x, "y": y, "width": right - x, "height": bottom - y})
 
 
 def capture(output: Path, *, compare=None) -> None:
@@ -312,7 +381,7 @@ def capture_language(output: Path, language: str, manifest: list, compare=None) 
             page = context.new_page()
             page.set_default_timeout(10000)
             if not mobile:
-                demo_media_job(page, live.url, ru)
+                demo_jobs(page, live.url, ru)
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
             project = f"code/{aid}/{pid(PROJECT)}"
@@ -327,12 +396,17 @@ def capture_language(output: Path, language: str, manifest: list, compare=None) 
                           ("files", f"{project}?tab=files", "#code-files"),
                           ("actions", f"chat?p={CHAT_PROJECT}&new=1", ".chat-quick-action"),
                           ("project-files", f"chat/{CHAT}", '[aria-controls="chat-project-files"]'),
+                          ("my-files", "myfiles", f'[data-project="{CHAT_PROJECT}"]'),
+                          ("redaction", f"cleaner/{REDACTION}", ".manual-cleaner-answer"),
+                          ("sound", f"transcribe?id={TRANSCRIPT}", ".tr-turns"),
                           ("images", "photo", "#view textarea"),
+                          ("video", "video", "#video-prompt"),
                           ("media", "media/edit", '#media-tab-edit[aria-selected="true"]'),
                           ("translation", f"translate?id={TRANSLATION}", "#tl-output"),
                           ("ocr", f"ocr?id={SCAN}", ".ocr-text"),
                           ("appearance", "settings/appearance", "#view h1"),
                           ("directory", "admin", "#ldap-settings summary")]
+            shots.append(("help", "help/tools" if mobile else "help/documents", "#help-text .help-figure img"))
             for name, route, selector in shots:
                 shot_height = 820 if name == "images" and not mobile else height
                 page.set_viewport_size({"width": width, "height": shot_height})
@@ -351,6 +425,22 @@ def capture_language(output: Path, language: str, manifest: list, compare=None) 
                     page.locator(".code-quick-action").nth(6).wait_for()
                 if name == "chat":
                     page.wait_for_function("() => document.querySelector('#messages .att-thumb img')?.naturalWidth > 0")
+                if name == "actions":
+                    print(f"Quick actions: {page.locator('.chat-quick-action').count()}", flush=True)
+                if name == "help":
+                    page.wait_for_function("() => document.querySelector('#help-text img')?.naturalWidth > 0")
+                if name == "my-files":
+                    page.locator(selector).click()
+                    page.locator("#myfiles-list").get_by_text(csv_name, exact=True).first.wait_for()
+                if name == "video":
+                    page.locator("#video-file").set_input_files(live.db_path.parent / "media" / "cover-1.png")
+                    page.locator("#video-source img").wait_for()
+                    page.locator(selector).fill("Волны разбиваются о скалы. Луч маяка медленно поворачивается." if ru else
+                                               "Waves break on the rocks. The lighthouse beam turns slowly.")
+                    page.locator("#video-menu-toggle").click()
+                    page.locator("#video-menu [role=menuitem]").first.click()
+                    page.locator("#video-scene input[type=number]").fill("30")
+                    page.locator("#video-scene input[type=checkbox]").check()
                 if name == "translation":
                     page.locator("#tl-pairs").click()
                     page.locator("#tl-pairs-view tbody tr").nth(3).wait_for()
@@ -403,6 +493,8 @@ def capture_language(output: Path, language: str, manifest: list, compare=None) 
                     raise RuntimeError(f"Browser errors in {name}: {errors}")
                 filename = f"{folder_name}{name}{'-mobile' if mobile else ''}.png"
                 page.screenshot(path=str(output / filename), animations="disabled")
+                if not mobile and name in DETAILS:
+                    detail(page, name, (ROOT / "app" / "static" if output == GALLERY else output) / "help" / language)
                 manifest.append({"file": filename, "viewport": [width, shot_height],
                                  "theme": THEME, "language": language, "studio": release.VERSION})
                 print(f"Captured {filename}", flush=True)
@@ -411,5 +503,5 @@ def capture_language(output: Path, language: str, manifest: list, compare=None) 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / "docs" / "screenshots")
+    parser.add_argument("--output", type=Path, default=GALLERY)
     capture(parser.parse_args().output.resolve())

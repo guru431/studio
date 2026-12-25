@@ -1587,6 +1587,59 @@ def test_code_answer_in_one_tab_removes_card_in_other(browser, live):
     assert not known_refusals(problems(first["r"]), 409), problems(first["r"])
 
 
+def test_code_live_snapshot_replaces_partial_cli_history(browser, live):
+    """CLI уже записал начало ответа. При открытии и сверке вкладки оно есть и в снимке хода."""
+    from test_codex import CATALOG
+    login = "code-live-overlap"
+    live.add_user(login)
+    text = "Проверю описание проекта."
+    history = [{"id": "u0", "role": "user", "text": "Первая задача", "steps": []},
+               {"id": "a0", "role": "assistant", "text": text, "steps": []}]
+    session = code_session("История", messages=history)
+    session["engine"] = "codex"
+    machine = code_free_machine({CODE_CHAT_A: session})
+    machine.codex = CATALOG
+    machine.passive_requests = True
+    code_start_elsewhere(machine, CODE_CHAT_A, "Вторая задача", [
+        {"k": "text", "text": text, "block": "comment"},
+        {"k": "step", "id": "cmd", "tool": "Shell", "input": {"command": "git status"}},
+        {"k": "text", "text": "Нашёл изменения.", "block": "next"}])
+    machine._op_steer({"project": fake_bridge.pid("alpha"), "chat": CODE_CHAT_A,
+                       "text": "Проверь также ссылки", "engine": "codex"}, [])
+    history.append({"id": "saved", "role": "assistant", "text": text, "steps": []})
+    original = machine._op_history
+
+    def updated(req, events):
+        if req.get("passive") and history[-1]["id"] == "saved":
+            history[0]["text"] = "Прежняя задача"
+            history[-1]["steps"] = machine.running[CODE_CHAT_A]["steps"]
+            history.append({"id": "clarify", "role": "user", "text": "Проверь также ссылки", "forkable": False})
+        return original(req, events)
+
+    machine._op_history = updated
+    aid, channel = code_online(live, login, machine)
+    try:
+        r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_chat(aid, CODE_CHAT_A),
+            ("wait", "document.querySelector('#code-feed').textContent.includes('Нашёл изменения.')"),
+            ("eval", "open", CODE_MSGS),
+            controlled_visibility(True), controlled_visibility(False),
+            ("wait", "document.querySelector('#code-feed').textContent.includes('Прежняя задача') && "
+                     "document.querySelector('#code-feed .code-timeline-text')?.textContent.includes('Проверю') && "
+                     "document.querySelector('#code-feed').textContent.includes('Нашёл изменения.')"),
+            ("eval", "back", CODE_MSGS),
+            ("eval", "steps", "document.querySelectorAll('#code-feed .code-step').length")],
+            width=1280, init=CONTROLLED_VISIBILITY)
+    finally:
+        channel.stop()
+    assert not r.get("failed"), r
+    expected = [["assistant", text], ["user", "Вторая задача"], ["assistant", text + " Нашёл изменения."],
+                ["user", "Проверь также ссылки"]]
+    assert r["values"]["open"] == [["user", "Первая задача"], *expected]
+    assert r["values"]["back"] == [["user", "Прежняя задача"], *expected]
+    assert r["values"]["steps"] == 1
+    assert not known_refusals(problems(r), 409), problems(r)
+
+
 def test_code_return_to_tab_keeps_running_turn_text(browser, live):
     """Вкладка ушла в фон посреди хода и вернулась: перечитанная история не стирает текст идущего хода до снимка
     live — ни один кадр без него (MutationObserver; проверка — после кадра отрисовки). Ход кончился, пока вкладка

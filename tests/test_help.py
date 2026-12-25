@@ -45,15 +45,26 @@ def test_help_without_server_resources(studio):
 
 def test_help_topics_have_stable_unique_routes_and_no_repo_paths(studio):
     member_with_server(studio, resources=None)
-    response = studio.c.get("/api/help/topics")
-    assert response.status_code == 200, response.text
-    topics = response.json()["topics"]
-    keys = [topic["id"] for topic in topics]
-    assert keys[0] == "start" and {"chat", "owui", "agents", "security"} <= set(keys)
-    assert len(set(keys)) == len(keys)
-    for topic in topics:
-        assert topic["group"] and topic["title"] and topic["markdown"]
-        assert not re.search(r"\.md\b|docs/|/etc/|\.py\b", topic["markdown"])
+    guides = {}
+    for lang in ("ru", "en"):
+        response = studio.c.get("/api/help/topics", params={"lang": lang})
+        assert response.status_code == 200, response.text
+        assert response.json()["lang"] == lang
+        topics = response.json()["topics"]
+        keys = [topic["id"] for topic in topics]
+        assert keys[0] == "start" and {"chat", "owui", "agents", "security", "cleaner", "video", "translate"} <= set(keys)
+        assert len(set(keys)) == len(keys)
+        guides[lang] = []
+        for topic in topics:
+            assert topic["group"] and topic["title"] and topic["markdown"]
+            assert not re.search(r"\.md\b|docs/|/etc/|\.py\b", topic["markdown"])
+            pictures = re.findall(r"^::image ([a-z-]+) \S.+$", topic["markdown"], re.M)
+            assert len(pictures) == topic["markdown"].count("::image")
+            for name in pictures:
+                path = help_module.TOPIC_GUIDE.parent / "static" / "help" / lang / f"{name}.png"
+                assert path.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+            guides[lang].append((topic["group"], topic["id"], pictures))
+    assert guides["en"] == guides["ru"]
 
 
 def test_help_guide_strips_intro_and_relative_links():

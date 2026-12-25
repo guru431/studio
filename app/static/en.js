@@ -6246,6 +6246,7 @@ globalThis.StudioEnglish = Object.freeze({
   "больше {0} — предела MCP этого диалога": "larger than {0}, the MCP limit of this chat",
   "Справка": "Help",
   "Разделы справки": "Help topics",
+  "Поиск по справке": "Search help",
   "Диалоги и проекты": "Conversations and projects",
   "Медиа и документы": "Media and documents",
   "Файлы и история": "Files and history",
