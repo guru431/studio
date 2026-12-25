@@ -1,0 +1,7 @@
+<resources>
+    <color name="studio_background">#1B1B1B</color>
+    <style name="StudioTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/studio_background</item>
+        <item name="android:colorAccent">#FFAD70</item>
+    </style>
+</resources>

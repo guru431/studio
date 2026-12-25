@@ -1,0 +1,10 @@
+<!-- Облачко Studio с искрой и приглашением терминала из «Агентов». -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="384" android:viewportHeight="384">
+    <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+        android:pathData="M104,44 H280 A84,84 0,0 1,364 128 V236 A84,84 0,0 1,280 320 H172 L88,382 L104,320 A84,84 0,0 1,20 236 V128 A84,84 0,0 1,104 44 Z
+            M90,133 A17,17 0,0 1,114 109 L174,169 A17,17 0,0 1,174 193 L114,253 A17,17 0,0 1,90 229 L138,181 Z
+            M204,224 H274 A17,17 0,0 1,274 258 H204 A17,17 0,0 1,204 224 Z
+            M249,82 C255,121 267,130 301,136 C267,142 255,151 249,190 C243,151 231,142 197,136 C231,130 243,121 249,82 Z"/>
+</vector>

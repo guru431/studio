@@ -41,8 +41,8 @@ class Agent : Application() {
         http.newCall(request).execute().use { response ->
             val data = response.peekBody(8192).string().obj()
             if (response.code != 201) refuse("login", when (data.str("code") ?: data["detail"]?.let { (it as? JsonObject)?.str("code") }) {
-                "totp_code" -> tr("Введите код приложения и повторите пароль", "Enter the authenticator code and repeat the password")
-                "email_code" -> tr("Введите код из письма и повторите пароль", "Enter the email code and repeat the password")
+                "totp_code" -> tr("Введите код приложения, повторите пароль и PIN моста", "Enter the authenticator code, password and bridge PIN again")
+                "email_code" -> tr("Введите код из письма, повторите пароль и PIN моста", "Enter the email code, password and bridge PIN again")
                 "email_required" -> tr("Подтвердите почту в Студии", "Verify your email in Studio")
                 "wrong_code", "expired" -> tr("Проверьте код или запросите новый", "Check the code or request a new one")
                 "locked" -> tr("Слишком много попыток. Подождите 15 минут", "Too many attempts. Wait 15 minutes")
@@ -109,7 +109,7 @@ class LinkService : Service() {
             PendingIntent.getService(this, id, Intent(this, LinkService::class.java).setAction("control.$id"),
                 PendingIntent.FLAG_IMMUTABLE)).build()
         return Notification.Builder(this, "link")
-            .setContentTitle("Studio Agent").setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle("Studio Agent").setSmallIcon(R.drawable.ic_agent)
             .setContentText(app.status.value).setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
                 PendingIntent.FLAG_IMMUTABLE))
