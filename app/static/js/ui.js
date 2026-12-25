@@ -118,13 +118,9 @@ export const agentInstallers = {
   linux: { name: 'Linux', icon: 'linux', href: '/api/agent/download?platform=linux', file: 'studio-agent-setup.sh' },
 };
 
-export function androidInstaller(apk) {
-  return el('details', { class: 'agent-install-android' },
-    el('summary', {}, 'Android · ' + apk.version),
-    el('p', {}, tr("Android API {0} и новее · {1} МБ · Studio CLI встроен", apk.min_api, (apk.size / 1048576).toFixed(1))),
-    el('p', { class: 'small' }, 'SHA-256 ', el('code', {}, apk.sha256)),
-    el('a', { id: 'agent-download-android', class: 'btn', href: agentInstallers.android.href,
-      download: agentInstallers.android.file }, tr("Скачать для Android (.apk)")));
+export function androidInstaller() {
+  return el('a', { id: 'agent-download-android', class: 'btn', href: agentInstallers.android.href,
+    download: agentInstallers.android.file }, tr("Скачать для Android (.apk)"));
 }
 
 export function agentDownload(apk = null) {
@@ -166,14 +162,13 @@ export function agentDownload(apk = null) {
   return el('div', { class: 'agent-download' },
     el('p', { class: 'agent-install-note', role: 'note' },
       tr("Установите мост на устройство, которое хотите подключить к Студии.")),
-    apk ? androidInstaller(apk) : null,
     el('div', { class: 'agent-install-platforms' },
       el('a', { id: 'agent-download', class: 'btn btn-accent', href: agentInstallers.win32.href, download: agentInstallers.win32.file },
         tr("Скачать для Windows (.exe)")),
       el('a', { id: 'agent-download-macos', class: 'btn', href: agentInstallers.darwin.href, download: agentInstallers.darwin.file },
         tr("Скачать для macOS (.pkg)")),
       el('a', { id: 'agent-download-linux', class: 'btn', href: agentInstallers.linux.href, download: agentInstallers.linux.file },
-        tr("Скачать для Linux (.sh)")), getCommand, commandBox),
+        tr("Скачать для Linux (.sh)")), apk ? androidInstaller() : null, getCommand, commandBox),
     el('p', { class: 'muted small agent-download-needs' }, tr("Установите нужных помощников отдельно. В Windows x64 и macOS 13+ Python входит в комплект. В Linux для запуска установщика нужен Python 3.11+.")),
     el('p', { class: 'agent-download-steps' }, tr("В Windows и macOS откройте установщик и вставьте этот адрес в поле «Адрес студии». В Linux получите команду и выполните её в терминале в течение 10 минут.")),
     el('div', { class: 'agent-install-origin-row' }, origin, copyOrigin));

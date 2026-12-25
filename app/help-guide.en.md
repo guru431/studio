@@ -305,7 +305,7 @@ For parallel work, open **Worktrees** on the new tab screen. Create a separate G
 
 Use a browser or install the web app to access Studio from your phone. The experimental **Studio Agent for Android 11 and later** lets the phone itself act as a device for an agent.
 
-1. Under **Add a device → Android**, check the version and checksum of the signed APK. Ask your administrator if no release is available.
+1. In **Settings** or **Add a device**, select **Download for Android (.apk)**. If the button is missing, ask your administrator whether a release is available.
 2. Enter the Studio HTTPS address, device name and sign-in details in the app. Re-enter your password if using a login code. Set a separate bridge PIN. Grant only the permissions you need.
 3. Connect the phone. In **Agents**, unlock it with the bridge PIN and choose Studio CLI in the phone management project. Start by asking for the battery level.
 4. To work with documents, grant access to a folder on the phone. It appears as a separate project. Stop work and revoke permissions in the Android app.

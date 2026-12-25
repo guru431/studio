@@ -608,10 +608,10 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     root.dataset.view = current ? 'panel' : 'nav';
     if (download) {
       download.hidden = !!current;
-      if (!current && !download.querySelector('.agent-install-android')) {
+      if (!current && !download.querySelector('#agent-download-android')) {
         releaseRequest ||= api('GET', '/api/agent/android-release', undefined, { unlock: false })
           .then(({ android_release }) => {
-            if (android_release) download.firstElementChild.after(androidInstaller(android_release));
+            if (android_release) download.querySelector('#agent-install-linux-command').before(androidInstaller());
           }).catch(() => null).finally(() => { releaseRequest = null; });
       }
     }

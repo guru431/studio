@@ -210,7 +210,6 @@ globalThis.StudioEnglish = Object.freeze({
   "Предельная высота видео": "Maximum video height",
   "Добавить устройство": "Add a device",
   "Установите мост на устройство, которое хотите подключить к Студии.": "Install the bridge on the device you want to connect to Studio.",
-  "Android API {0} и новее · {1} МБ · Studio CLI встроен": "Android API {0} or later · {1} MB · Studio CLI included",
   "Скачать для Android (.apk)": "Download for Android (.apk)",
   "Сведения о телефоне": "Phone details",
   "Сведения о телефоне · {0}": "Phone details · {0}",

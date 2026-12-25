@@ -25,13 +25,18 @@ def test_settings_shows_published_android_installer(browser, live, monkeypatch, 
     monkeypatch.setattr(agent_release, "APK", apk)
     login = f"android-settings-{width}"
     live.add_user(login)
-    selector = ".settings .agent-install-android summary"
     result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("settings"),
-        ("wait", f"document.querySelector({json.dumps(selector)})?.textContent === 'Android · 0.1.0'"),
-        ("click", selector), ("eval", "link", "document.getElementById('agent-download-android').getAttribute('href')"),
+        ("wait", "document.querySelector('.settings #agent-download-android')"),
+        ("eval", "link", """(() => {
+          const windows = document.querySelector('.settings #agent-download');
+          const android = document.querySelector('.settings #agent-download-android');
+          return [android.parentElement === windows.parentElement, android.offsetWidth > 0,
+            android.getAttribute('href'), android.getAttribute('download'), android.textContent.trim()];
+        })()"""),
         ("eval", "fits", "document.documentElement.scrollWidth <= innerWidth")], width=width, mobile=width == 320)
     assert not result.get("failed"), result
-    assert result["values"]["link"] == "/api/agent/download?platform=android"
+    assert result["values"]["link"] == [True, True, "/api/agent/download?platform=android", "studio-agent-android.apk",
+                                         "Скачать для Android (.apk)"]
     assert result["values"]["fits"] is True
 
 

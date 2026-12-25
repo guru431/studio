@@ -2478,7 +2478,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-pin .error:empty { display: none; }
 /* «Скачать мост» (ui.js agentDownload): здесь — пустой раздел без компьютеров, в «Настройках» — блок «Компьютеры» */
 .agent-download { display: grid; gap: var(--space-5); min-width: 0; }
-.agent-install-android, .phone-details, #code-phone { min-width: 0; overflow-wrap: anywhere; }
+.phone-details, #code-phone { min-width: 0; overflow-wrap: anywhere; }
 .phone-details { display: grid; gap: var(--space-3); }
 .phone-details .btn { margin: var(--space-2) var(--space-2) 0 0; }
 #code-phone [aria-pressed="true"] { border-color: var(--accent); }
