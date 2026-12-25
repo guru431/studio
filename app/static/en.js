@@ -475,6 +475,8 @@ globalThis.StudioEnglish = Object.freeze({
   "Без диаграммы": "No chart",
   "Расчёт": "Calculation",
   "Порядок": "Order",
+  "Порядок устройств": "Device order",
+  "{0} · позиция {1} из {2}": "{0} · position {1} of {2}",
   "Диаграмма": "Chart",
   "Фильтры и отметки Excel": "Excel filters and check marks",
   "Лист": "Sheet",

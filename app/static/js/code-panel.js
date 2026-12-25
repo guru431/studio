@@ -91,6 +91,15 @@ function remoteBadge(remote, name) {
 export function panelView(host, { selected: first = null, opened, chose, list, openJournal, initialAgents = null,
   agentsChanged }) {
   const agentsBox = el('ul', { id: 'code-agents', class: 'code-agents' });
+  const orderKey = `studio-code-device-order:${me.id}`;
+  let order = [];
+  try {
+    const saved = JSON.parse(localStorage.getItem(orderKey));
+    if (Array.isArray(saved)) order = saved.filter(Number.isSafeInteger);
+  } catch { /* Без сохранённого порядка используем порядок сервера. */ }
+  let ordering = false;
+  const orderButton = el('button', { type: 'button', id: 'code-agent-order', class: 'btn', 'aria-controls': agentsBox.id });
+  const moved = el('span', { class: 'sr', role: 'status' });
   const addAgent = el('button', { id: 'code-add-agent', type: 'button', class: 'btn-link', 'aria-haspopup': 'dialog',
     hidden: true },
     tr("Добавить устройство"));
@@ -138,9 +147,9 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
   const footer = el('div', { class: 'code-panel-footer', hidden: true }, newProject, sortBox, sort, sortPanel, updated);
   const agentPane = el('div', { class: 'code-panel-agents' }, agentsBox, addAgent);
   const root = el('aside', { id: 'code-panel', class: 'code-panel', 'aria-label': tr("Компьютеры и проекты") },
-    agentPane, body, status, footer);
+    agentPane, body, status, footer, moved);
   host.append(root);
-  const splitter = computerSplit(root, agentPane, agentsBox, status, footer, `studio-code-computer-rows:${me.id}`);
+  const splitter = computerSplit(root, agentPane, agentsBox, status, footer, `studio-code-computer-rows:${me.id}`, orderButton);
   let apk = null;
   addAgent.addEventListener('click', () => openDialog(root, { id: 'code-add-agent-dialog', title: tr("Добавить устройство"),
     cancelText: tr("Закрыть"), body: [agentDownload(apk)] }));
@@ -674,7 +683,8 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       const initial = initialAgents;
       initialAgents = null;
       const listing = await (initial || api('GET', '/api/agents'));
-      items = listing.items;
+      const positions = new Map(order.map((id, i) => [id, i]));
+      items = [...listing.items].sort((a, b) => (positions.get(a.id) ?? order.length) - (positions.get(b.id) ?? order.length));
       apk = listing.android_release;
       known = true;
       if (status.textContent === agentsError) status.textContent = '';
@@ -709,29 +719,107 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     show(got.some((a) => a.id === first) ? first : got[0].id, 'open');
   });
 
+  orderButton.addEventListener('click', () => {
+    ordering = !ordering;
+    paintAgents();
+  });
+  root.addEventListener('keydown', (event) => {
+    if (!ordering || event.key !== 'Escape' || !(event.target === orderButton || agentsBox.contains(event.target))) return;
+    event.stopPropagation();
+    ordering = false;
+    paintAgents();
+    orderButton.focus();
+  });
+
+  function moveDevice(id, to, focus = 'code-agent') {
+    const from = items.findIndex(agent => agent.id === id);
+    if (from < 0 || to === from || to < 0 || to >= items.length) return;
+    const [agent] = items.splice(from, 1);
+    items.splice(to, 0, agent);
+    order = items.map(item => item.id);
+    try { localStorage.setItem(orderKey, JSON.stringify(order)); } catch { /* Порядок действует в открытой панели. */ }
+    paintAgents();
+    const row = agentsBox.children[to];
+    (row.querySelector(`.${focus}:enabled`) || row.querySelector('.code-agent')).focus({ preventScroll: true });
+    row.scrollIntoView({ block: 'nearest' });
+    moved.textContent = tr("{0} · позиция {1} из {2}", agent.name, to + 1, items.length);
+  }
+
+  function moveButton(agent, index, step) {
+    const up = step < 0, cls = up ? 'code-agent-up' : 'code-agent-down';
+    const label = up ? tr("Выше") : tr("Ниже");
+    const button = el('button', { type: 'button', class: `btn ${cls}`, title: label,
+      'aria-label': `${label} · ${agent.name}`, disabled: up ? index === 0 : index === items.length - 1 },
+      icon(up ? 'upward' : 'downward'));
+    button.addEventListener('click', () => moveDevice(agent.id, index + step, cls));
+    return button;
+  }
+
+  let dragging = null, dropRow = null;
+  function endDrag() {
+    dragging = null;
+    dropRow?.classList.remove('drop-above', 'drop-below');
+    dropRow = null;
+  }
+  agentsBox.addEventListener('dragstart', (event) => {
+    const button = event.target.closest('.code-agent');
+    if (!button || items.length < 2) return;
+    dragging = Number(button.closest('li').dataset.id);
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('application/x-studio-device', 'move');
+  });
+  agentsBox.addEventListener('dragover', (event) => {
+    const row = event.target.closest('li[data-id]');
+    if (dragging === null || !row) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    if (dropRow === row) return;
+    dropRow?.classList.remove('drop-above', 'drop-below');
+    dropRow = row;
+    const from = items.findIndex(a => a.id === dragging), to = items.findIndex(a => a.id === Number(row.dataset.id));
+    if (to !== from) row.classList.add(to < from ? 'drop-above' : 'drop-below');
+  });
+  agentsBox.addEventListener('dragend', endDrag);
+  agentsBox.addEventListener('drop', (event) => {
+    if (dragging === null) return;
+    event.preventDefault();
+    const id = dragging, target = Number(event.target.closest('li[data-id]')?.dataset.id);
+    endDrag();
+    moveDevice(id, items.findIndex(a => a.id === target));
+  });
+
   /* Опрос раз в 30 с перерисовывает список, только если он изменился: иначе фокус клавиатуры и подсказка пропадали
    * бы на ровном месте. После перерисовки фокус возвращается на ту же кнопку той же строки. */
   function paintAgents() {
     addAgent.hidden = items.length > 0;
+    if (items.length < 2) ordering = false;
     // Выбор компьютера в подпись не входит: его отметку ведёт paintSelected.
-    const signature = JSON.stringify([items, [...updates],
+    const signature = JSON.stringify([items, ordering, [...updates],
       items.map((agent) => !agent.online && Number.isFinite(agent.last_seen) ? lastSeenText(agent.last_seen) : '')]);
     if (signature === agentsSignature && agentsBox.childElementCount === items.length) return;
     agentsSignature = signature;
     const active = document.activeElement;
     const focusRow = agentsBox.contains(active) ? active.closest('li[data-id]')?.dataset.id : null;
     const focusClass = focusRow ? [...active.classList].find((name) => name.startsWith('code-agent')) : null;
+    endDrag();
+    orderButton.setAttribute('aria-expanded', String(ordering));
+    orderButton.replaceChildren(icon(ordering ? 'check' : 'sort'), ordering ? tr("Готово") : tr("Порядок"));
+    orderButton.title = ordering ? tr("Готово") : tr("Порядок устройств");
+    orderButton.setAttribute('aria-label', orderButton.title);
+    agentsBox.classList.toggle('ordering', ordering);
     paintAgentRows();
+    splitter.resize(); // Перестановка строк разной высоты может не изменить общую высоту списка.
     if (focusRow && focusClass && !agentsBox.contains(document.activeElement)) {
       agentsBox.querySelector(`li[data-id="${CSS.escape(focusRow)}"] .${CSS.escape(focusClass)}`)?.focus({ preventScroll: true });
     }
   }
   function paintAgentRows() {
-    agentsBox.replaceChildren(...items.map((agent) => {
+    agentsBox.replaceChildren(...items.map((agent, index) => {
       const platform = agentInstallers[agent.platform];
       const phone = agent.platform === 'android';
       const installer = platform || agentInstallers.win32;
       const row = el('button', { type: 'button', class: 'code-agent', 'aria-current': agent.id === selected ? 'true' : null,
+        draggable: items.length > 1 ? 'true' : null, 'aria-keyshortcuts': items.length > 1 ? 'Shift+ArrowUp Shift+ArrowDown' : null,
         title: agent.online && agent.cc_version ? `Claude Code ${serverMessage(agent.cc_version)}` : null },
       el('span', { class: `code-agent-state${agent.online ? ' on' : ''}` },
         el('span', { class: 'sr' }, agent.online ? tr("на связи") : tr("не на связи"))),
@@ -742,6 +830,11 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       el('span', { class: 'code-agent-version', title: agent.agent_version
         ? `Studio Agent ${agent.agent_version}` : tr("Этот мост ещё не сообщает свою версию") }, agent.agent_version || '—'));
       row.addEventListener('click', () => { infoIntent = null; select(agent.id); });
+      row.addEventListener('keydown', (event) => {
+        if (!event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+        event.preventDefault();
+        moveDevice(agent.id, index + (event.key === 'ArrowUp' ? -1 : 1));
+      });
       const info = el('button', { type: 'button', class: 'btn code-agent-info',
         title: tr("Сведения о компьютере"), 'aria-label': tr("Сведения о компьютере · {0}", agent.name), 'aria-haspopup': 'dialog' },
         el('span', { 'aria-hidden': 'true' }, icon('info')));
@@ -804,7 +897,8 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       if (seen) row.title = seen.textContent;
       if (agent.shared) row.title = tr("Совместные проекты");
       return el('li', { 'data-id': agent.id, class: 'code-agent-row' }, row,
-        ...(agent.shared ? [el('span', { class: 'muted small' }, tr("Совместные"))] :
+        ...(ordering ? [moveButton(agent, index, -1), moveButton(agent, index, 1)]
+          : agent.shared ? [el('span', { class: 'muted small' }, tr("Совместные"))] :
           [phone && !apk ? null : button, info, terminal, (!phone && agent.platform !== 'linux') || agent.desktop ? remote : null, install]), seen, note);
     }));
   }

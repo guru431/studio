@@ -142,6 +142,89 @@ FAST_AGENT_POLL = """(() => { const delay = window.setTimeout; window.agentReads
 })();"""
 
 
+@pytest.mark.parametrize('width', [320, 1280])
+def test_device_order_keeps_project_and_survives_poll_and_reload(desktop_browser, live, width, tmp_path):
+    engine = desktop_browser.browser_type.name
+    login = f'device-order-{engine}-{width}'
+    live.add_user(login)
+    servers = []
+    try:
+        def connect(name, machine=None):
+            aid, server = code_online(live, login, machine or machine_for_update(), name=name)
+            servers.append(server)
+            return aid
+
+        phone = machine_for_update()
+        phone.platform = 'android'
+        one = connect('Рабочий компьютер')
+        two = connect('Телефон', phone)
+        three = connect('Ноутбук с длинным названием')
+        servers.pop().stop()
+        signed = httpx.post(live.url + '/login', data={'login': login, 'password': 'password-123'})
+        cookie = '; '.join(f'{key}={value}' for key, value in signed.cookies.items())
+        with desktop_browser.new_context(viewport={'width': width, 'height': 850}, has_touch=width == 320,
+                is_mobile=width == 320 and engine != 'firefox', extra_http_headers={'Cookie': cookie}) as context:
+            if engine == 'firefox':
+                context.add_cookies([{'name': k, 'value': v, 'url': live.url, 'secure': True, 'httpOnly': True}
+                                     for k, v in signed.cookies.items()])
+            page = context.new_page()
+            page.set_default_timeout(5000)
+            page.add_init_script(FAST_AGENT_POLL)
+            page.goto(live.url + '/#/code')
+            page.locator('#code-projects li').first.wait_for()
+            rows = page.locator('#code-agents li[data-id]')
+            def order():
+                return rows.evaluate_all('rs => rs.map(r => Number(r.dataset.id))')
+
+            def device(aid):
+                return page.locator(f'#code-agents li[data-id="{aid}"] .code-agent')
+
+            def action(node):
+                node.tap() if width == 320 else node.click()
+
+            assert order() == [one, two, three]
+            page.evaluate("window.original = document.querySelector('#code-projects')")
+            device(two).press('Shift+ArrowUp')
+            assert order() == [two, one, three]
+            assert device(two).evaluate('n => n === document.activeElement')
+            toggle = page.locator('#code-agent-order')
+            action(toggle)
+            assert rows.first.locator('.code-agent-up').is_disabled()
+            assert rows.last.locator('.code-agent-down').is_disabled()
+            assert rows.evaluate_all("""rs => rs.every(r => {
+                const controls = [...r.querySelectorAll('button')].map(b => b.getBoundingClientRect());
+                return r.scrollWidth <= r.clientWidth && controls.every((b, i) => b.width > 0
+                  && (!i || controls[i-1].right <= b.left + 1));
+            })""")
+            page.locator('#code-panel').screenshot(path=str(tmp_path / f'device-order-{engine}-{width}.png'))
+            assert rows.last.locator('.code-agent-up').evaluate("""button => {
+                const r = button.getBoundingClientRect();
+                return [3, r.width / 2, r.width - 3].every(x =>
+                  button.contains(document.elementFromPoint(r.left + x, r.top + r.height / 2)));
+            }""")
+            action(rows.last.locator('.code-agent-up'))
+            assert order() == [two, three, one]
+            action(toggle)
+            if width == 1280:
+                device(three).drag_to(device(two))
+            else:
+                device(two).press('Shift+ArrowDown')
+            assert order() == [three, two, one]
+            assert device(one).get_attribute('aria-current') == 'true'
+            assert not any(req['op'] == 'open' for req in phone.requests)
+            assert page.evaluate("window.original === document.querySelector('#code-projects')")
+            fourth = connect('Новое устройство')
+            page.locator(f'#code-agents li[data-id="{fourth}"]').wait_for()
+            assert order() == [three, two, one, fourth]
+            page.reload()
+            toggle.wait_for()
+            assert order() == [three, two, one, fourth]
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    finally:
+        for server in servers:
+            server.stop()
+
+
 def test_computer_list_poll_keeps_keyboard_focus(browser, live, update_zip):
     """Опрос раз в 30 с не перестраивает неизменный список: фокус на «Сведениях» остаётся на том же узле."""
     login = 'agent-list-focus'

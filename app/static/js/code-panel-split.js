@@ -2,10 +2,11 @@ import { el } from './ui.js';
 import { tr } from './i18n.js';
 
 /** Размер панели считается по видимым целым строкам, а сохраняется их количество. */
-export function computerSplit(root, pane, list, status, footer, key) {
+export function computerSplit(root, pane, list, status, footer, key, order) {
   const grip = el('div', { class: 'code-panel-split', role: 'separator', tabindex: '0',
     'aria-label': tr("Высота списка компьютеров"), 'aria-controls': list.id, 'aria-orientation': 'horizontal' });
-  pane.after(grip);
+  const controls = el('div', { class: 'code-panel-divider', hidden: true }, grip, order);
+  pane.after(controls);
   let preferred = null;
   let rows = [];
   let count = 0;
@@ -16,7 +17,7 @@ export function computerSplit(root, pane, list, status, footer, key) {
   } catch { /* Хранилище недоступно. */ }
 
   function resize() {
-    grip.hidden = list.childElementCount < 2;
+    controls.hidden = list.childElementCount < 2;
     if (!root.clientHeight || !list.getClientRects().length || !list.childElementCount) {
       pane.style.removeProperty('--code-agents-size');
       rows = [];
@@ -27,7 +28,7 @@ export function computerSplit(root, pane, list, status, footer, key) {
       + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
     const top = list.getBoundingClientRect().top;
     const heights = [...list.children].map(row => row.getBoundingClientRect().bottom - top + chrome);
-    const max = root.clientHeight - grip.offsetHeight - status.offsetHeight - footer.offsetHeight - 64;
+    const max = root.clientHeight - controls.offsetHeight - status.offsetHeight - footer.offsetHeight - 64;
     rows = heights.filter((height, index) => !index || height <= max);
     const initial = Math.max(1, rows.filter(height => height <= root.clientHeight * 0.42).length);
     count = Math.min(rows.length, preferred ?? initial);
@@ -67,5 +68,5 @@ export function computerSplit(root, pane, list, status, footer, key) {
   });
   const observer = new ResizeObserver(resize);
   for (const node of [root, list, footer, status]) observer.observe(node);
-  return observer;
+  return { resize, disconnect: () => observer.disconnect() };
 }
