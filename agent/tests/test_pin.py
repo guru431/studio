@@ -6,13 +6,7 @@ import pytest
 from studio_agent import pin
 
 
-@pytest.fixture(autouse=True)
-def fast_scrypt(monkeypatch, request):
-    """Счёт и сохранение PIN проверяем без стоимости рабочего scrypt."""
-    if request.node.get_closest_marker("integration"):
-        return
-    monkeypatch.setattr(pin, "_scrypt", lambda value, salt: hashlib.scrypt(
-        value.encode(), salt=salt, n=16, r=8, p=1, dklen=32))
+pytestmark = pytest.mark.usefixtures("fast_scrypt")
 
 
 @pytest.mark.integration

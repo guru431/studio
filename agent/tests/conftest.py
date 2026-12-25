@@ -1,3 +1,4 @@
+import hashlib
 import os
 import sys
 import tempfile
@@ -61,6 +62,17 @@ def home(tmp_path, monkeypatch):
     """Каталог моста во временной папке теста."""
     monkeypatch.setenv("STUDIO_AGENT_HOME", str(tmp_path))
     return tmp_path
+
+
+@pytest.fixture
+def fast_scrypt(monkeypatch, request):
+    """Счёт и сохранение PIN проверяем без стоимости рабочего scrypt."""
+    if request.node.get_closest_marker("integration"):
+        return
+    from studio_agent import pin
+
+    monkeypatch.setattr(pin, "_scrypt", lambda value, salt: hashlib.scrypt(
+        value.encode(), salt=salt, n=16, r=8, p=1, dklen=32))
 
 
 @pytest.fixture(scope='session')

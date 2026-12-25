@@ -13,6 +13,8 @@ from studio_agent.pin import PinStore
 from studio_agent.turns import Runner
 from turn_events import bare
 
+pytestmark = pytest.mark.usefixtures("fast_scrypt")
+
 SESSION = "3b1e" * 8
 CHAT = "0b1e2c3d-4f50-4617-8899-aabbccddeeff"
 MODELS = [{"id": "opus", "label": "Opus"}, {"id": "sonnet", "label": "Sonnet"}]
@@ -296,22 +298,23 @@ async def test_turn_limit_counts_all_backends_and_changes_without_stopping_jobs(
 
     try:
         assert agent.cfg.max_turns == 12
-        for number in range(12):
-            assert (await start(number, ("claude", "codex", "opencode")[number % 3]))["ok"]
-        assert (await start(12, "opencode"))["code"] == "busy"
-        agent.set_max_turns(14)
-        assert [backend.max_turns for backend in backends] == [14, 14, 14]
-        assert (await start(12, "opencode"))["ok"]
-        assert (await start(13, "codex"))["ok"]
-        assert (await start(14))["code"] == "busy"
-        # Понижение предела не прерывает четырнадцать идущих заданий и не разрешает новые.
+        agent.set_max_turns(3)
+        for number, engine in enumerate(("claude", "codex", "opencode")):
+            assert (await start(number, engine))["ok"]
+        assert (await start(3, "opencode"))["code"] == "busy"
+        agent.set_max_turns(5)
+        assert [backend.max_turns for backend in backends] == [5, 5, 5]
+        assert (await start(3, "opencode"))["ok"]
+        assert (await start(4, "codex"))["ok"]
+        assert (await start(5))["code"] == "busy"
+        # Понижение предела сохраняет текущие задания и блокирует запуск новых.
         before = [dict(backend._turns) for backend in backends]
         agent.set_max_turns(1)
         assert [dict(backend._turns) for backend in backends] == before
-        assert (await start(14))["code"] == "busy"
+        assert (await start(5))["code"] == "busy"
         assert (await start(0))["code"] == "running"
         await asyncio.gather(*(backend.close() for backend in backends))
-        assert (await start(14))["ok"]
+        assert (await start(5))["ok"]
     finally:
         await asyncio.gather(*(backend.close(final=True) for backend in backends))
 
@@ -398,9 +401,9 @@ async def test_hello_does_not_read_the_pin_and_refresh_pin_does(agent, home, mon
         raise AssertionError("pin.bin на цикле канала")
 
     PinStore(home).set_pin("2468")
-    monkeypatch.setattr(PinStore, "has_pin", property(boom))
-    assert agent.hello()["has_pin"] is False                        # в памяти: DPAPI на цикле не зовётся
-    monkeypatch.undo()
+    with monkeypatch.context() as patch:
+        patch.setattr(PinStore, "has_pin", property(boom))
+        assert agent.hello()["has_pin"] is False                    # в памяти: DPAPI на цикле не зовётся
     await agent.refresh_pin()                                       # новый канал ядра — заново, в потоке
     assert agent.hello()["has_pin"] is True
 
@@ -578,11 +581,11 @@ async def test_a_pin_checked_across_a_new_link_does_not_open_the_session(agent_w
         a.new_link(reconnect=reconnect)
         return real(pin)
 
-    monkeypatch.setattr(a.pins, "check", check)
-    res = (await a.handle(req("open", pin="2468")))[0]
-    assert (res["ok"], res["code"]) == (False, "closed")
-    assert (await a.handle(req("projects")))[0]["code"] == "closed"
-    monkeypatch.undo()
+    with monkeypatch.context() as patch:
+        patch.setattr(a.pins, "check", check)
+        res = (await a.handle(req("open", pin="2468")))[0]
+        assert (res["ok"], res["code"]) == (False, "closed")
+        assert (await a.handle(req("projects")))[0]["code"] == "closed"
     await opened(a, pin="2468")                                     # по новому каналу — открывается
     assert (await a.handle(req("projects")))[0]["ok"]
 

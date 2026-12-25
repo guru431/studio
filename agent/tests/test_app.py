@@ -19,6 +19,8 @@ from studio_agent.link import Link
 from studio_agent.pin import PinStore
 from turn_events import bare
 
+pytestmark = pytest.mark.usefixtures("fast_scrypt")
+
 MODELS = [{"id": "opus", "label": "Opus"}]
 
 
@@ -1193,17 +1195,17 @@ def test_unenroll_retries_a_busy_file(make, home, root, enrolled, monkeypatch):
 
 def test_unenroll_that_cannot_erase_the_key_brings_the_link_back(make, home, root, enrolled, monkeypatch, caplog):
     pauses, sleep = erase_pauses()
-    busy(monkeypatch, "key.bin", 99)
-    ctrl = make(sleep=sleep)
-    ctrl.start()
-    until(lambda: ctrl.state == "online")
-    assert ctrl.unenroll() == (False, "Не удалось стереть ключ компьютера — закройте окно моста и нажмите "
-                                      "«Отключиться» снова")
-    assert pauses == [app.ERASE_PAUSE_SEC] * 9
-    assert "отвязка: ключ не стёрт: PermissionError" in caplog.text
-    until(lambda: len(ctrl.links) == 2 and ctrl.state == "online")   # не «на связи» без канала — канал заново
-    assert ctrl.links[1].key == "k0" and PinStore(home).has_pin
-    monkeypatch.undo()
+    with monkeypatch.context() as patch:
+        busy(patch, "key.bin", 99)
+        ctrl = make(sleep=sleep)
+        ctrl.start()
+        until(lambda: ctrl.state == "online")
+        assert ctrl.unenroll() == (False, "Не удалось стереть ключ компьютера — закройте окно моста и нажмите "
+                                          "«Отключиться» снова")
+        assert pauses == [app.ERASE_PAUSE_SEC] * 9
+        assert "отвязка: ключ не стёрт: PermissionError" in caplog.text
+        until(lambda: len(ctrl.links) == 2 and ctrl.state == "online")  # после отказа канал поднимается заново
+        assert ctrl.links[1].key == "k0" and PinStore(home).has_pin
     assert ctrl.unenroll() == (True, "")                              # «Отключиться» снова
     forgotten(home, root)
 
