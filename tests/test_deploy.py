@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import zipfile
 
 import pytest
@@ -603,6 +604,39 @@ def test_wheel_cache_checks_digest_and_recovers(tmp_path, monkeypatch):
             next(cache.glob("wheels/*/example.whl")).write_bytes(b"wrong")
         assert (wheels(tmp_path, work, "linux_x86_64", cache) / "example.whl").read_bytes() == b"wheel"
     assert calls == ["linux_x86_64", "linux_x86_64"]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_local_agent_build_uses_cached_cargo_without_llvm_linkers(tmp_path, monkeypatch, legacy):
+    repo = tmp_path / "source tree"
+    (repo / "deploy").mkdir(parents=True)
+    shutil.copyfile(DEPLOY / "agent_toolchain.py", repo / "deploy/agent_toolchain.py")
+    tools = runpy.run_path(str(DEPLOY / "agent_toolchain.py"))
+    cache = repo / ".cache" / ("bridge-tools" if legacy else "studio-agent-toolchain")
+    home = cache / ("rustup" if legacy else "rust")
+    target = "stable-x86_64-pc-windows-gnu" if legacy else tools["RUST"]
+    cargo = cache / "cargo/bin/cargo.exe"
+    dlltool = (cache if legacy else cache / "llvm") / tools["LLVM"] / "bin/llvm-dlltool.exe"
+    for path in (cargo, home / "toolchains" / target / "bin/rustc.exe", dlltool):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    compile_core = runpy.run_path(str(ROOT / "agent/rust/build.py"))["compile_core"]
+    monkeypatch.setitem(compile_core.__globals__, "HERE", repo / "agent/rust")
+    monkeypatch.setitem(compile_core.__globals__, "sys", SimpleNamespace(platform="win32", executable=sys.executable))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    for name in ("RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS",
+                 "CARGO_HOME", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN", "PYO3_MINGW_DLLTOOL"):
+        monkeypatch.delenv(name, raising=False)
+    calls = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **kw: calls.append((cmd, kw["env"])))
+    compile_core(tmp_path / "target", [])
+    (cmd, env), = calls
+    assert Path(cmd[0]) == cargo
+    assert env["RUSTUP_HOME"] == str(home) and env["RUSTUP_TOOLCHAIN"] == target
+    assert env["PYO3_MINGW_DLLTOOL"] == str(dlltool)
+    assert f"dlltool={dlltool}" in env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f")
+    assert env["PATH"].split(os.pathsep) == [str(cargo.parent), str(tmp_path)]
 
 
 def test_toolchain_reuses_verified_installation_and_repairs_corruption(tmp_path, monkeypatch):

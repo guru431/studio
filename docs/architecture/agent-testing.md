@@ -20,6 +20,16 @@ studio). Команды ниже — из `agent/`, с отдельной сре
 `tests/test_native.py` пропускаются. В комплекте для установки эталона нет. Проверяйте версию и загрузку
 модуля на машине командой `.venv/Scripts/python -c "from studio_agent.native import core; print(core.VERSION)"`.
 
+В Windows локальный сборщик сначала ищет Cargo в `PATH`. Если его там нет, он проверяет
+[кэш комплекта](../publication.md#рабочая-станция-выкладки) `.cache/studio-agent-toolchain`, затем
+прежний `.cache/bridge-tools` в корне Studio. Из LLVM MinGW нужен только `llvm-dlltool.exe`.
+Сборщик передаёт его полный путь PyO3 и rustc. Если добавить весь каталог LLVM в `PATH`,
+его `gcc.exe` может подменить компоновщик Rust при сборке зависимостей.
+После смены версии запустите из `agent/` сборку и проверку паритета в новых процессах.
+
+    .venv/Scripts/python rust/build.py
+    .venv/Scripts/python -m pytest -q tests/test_native.py
+
 Для проверки установщика Windows задайте `STUDIO_TEST_WINDOWS_PAYLOAD` путём к подготовленной папке
 `desktop` и выполните `.venv/Scripts/python -m pytest -q -m integration tests/test_windows_setup.py`.
 Тест собирает отдельный EXE с временными каталогом, ключом Run и мьютексом. Он устанавливает и обновляет

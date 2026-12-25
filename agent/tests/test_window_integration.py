@@ -99,11 +99,11 @@ def test_google_login_in_studio_agents_without_computer_agent(home, monkeypatch,
     ctrl._set_backend('antigravity', 'unavailable', reason='login')
     requests = []
 
-    def sign_in(*, sign_in):
-        requests.append(sign_in)
+    def check_antigravity(*, sign_in, repair):
+        requests.append((sign_in, repair))
         ctrl._set_backend('antigravity', 'ready', 8)
 
-    monkeypatch.setattr(ctrl, 'check_antigravity', sign_in)
+    monkeypatch.setattr(ctrl, 'check_antigravity', check_antigravity)
     monkeypatch.setattr(window.MainWindow, 'lift', lambda self: None)
     monkeypatch.setattr(window.MainWindow, 'work', lambda self, fn, done, **kw: done(fn(), False))
     main = window.MainWindow(tk_root, ctrl)
@@ -115,11 +115,16 @@ def test_google_login_in_studio_agents_without_computer_agent(home, monkeypatch,
     assert main.antigravity_action.winfo_ismapped()
     main.antigravity_action.invoke()
     tk_root.update()
-    assert requests == [True]
+    assert requests == [(True, False)]
     assert main.antigravity_note.cget('text') == 'Доступен · моделей: 8'
     assert main.antigravity_action.cget('text') == 'Проверить связь'
     main.antigravity_action.invoke()
-    assert requests == [True, False]
+    assert requests == [(True, False), (False, False)]
+    ctrl._set_backend('antigravity', 'unavailable', reason='missing')
+    main.show_backends()
+    assert main.antigravity_action.cget('text') == 'Восстановить CLI'
+    main.antigravity_action.invoke()
+    assert requests == [(True, False), (False, False), (False, True)]
 
 
 @pytest.mark.integration

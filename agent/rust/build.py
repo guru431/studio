@@ -2,6 +2,7 @@
 import argparse
 import os
 import platform
+import runpy
 import shutil
 import subprocess
 import sys
@@ -22,20 +23,51 @@ DARWIN_FLAGS = ["-Clink-arg=-undefined", "-Clink-arg=dynamic_lookup",
                 "-Clink-arg=-Wl,-install_name,@rpath/studio_core.so"]
 
 
+def local_windows_cargo(env):
+    """Без системного Cargo используем уже установленный переносимый Rust из кэша проекта."""
+    repo = HERE.parents[1]
+    helper = repo / "deploy/agent_toolchain.py"
+    if not helper.is_file():
+        raise FileNotFoundError("Для сборки ядра нужен Cargo в PATH")
+    tools = runpy.run_path(str(helper))
+    cache = repo / ".cache"
+    bundle, legacy = cache / "studio-agent-toolchain", cache / "bridge-tools"
+    for base, home, target, llvm in (
+        (bundle, bundle / "rust", tools["RUST"], bundle / "llvm"),
+        (legacy, legacy / "rustup", "stable-x86_64-pc-windows-gnu", legacy),
+    ):
+        cargo = base / "cargo/bin/cargo.exe"
+        rustc = home / "toolchains" / target / "bin/rustc.exe"
+        dlltool = llvm / tools["LLVM"] / "bin/llvm-dlltool.exe"
+        if not all(path.is_file() and path.resolve() == path for path in (cargo, rustc, dlltool)):
+            continue
+        # В полном LLVM MinGW есть и gcc.exe, который перехватил бы компоновку зависимостей Rust.
+        env.update(CARGO_HOME=str(base / "cargo"), RUSTUP_HOME=str(home), RUSTUP_TOOLCHAIN=target,
+                   PATH=os.pathsep.join((str(cargo.parent), env.get("PATH", ""))))
+        env.setdefault("PYO3_MINGW_DLLTOOL", str(dlltool))
+        return cargo
+    raise FileNotFoundError("Для сборки ядра нужен Cargo в PATH или переносимый Rust из комплекта Studio")
+
+
 def compile_core(output, families, source_prefix=HERE):
     env = dict(os.environ, PYO3_BUILD_EXTENSION_MODULE="1", PYO3_PYTHON=sys.executable)
+    cargo = "cargo"
+    windows = env.get("CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS", "").split() if sys.platform == "win32" else []
+    if not families and sys.platform == "win32" and not shutil.which("cargo"):
+        cargo = local_windows_cargo(env)
+        if not windows:
+            windows = ["-C", "dlltool=" + env["PYO3_MINGW_DLLTOOL"]]
     # Диагностика Rust иначе сохраняет пути к рабочей копии и кэшу Cargo в строках паники.
     cargo_home = Path(env.get("CARGO_HOME", Path.home() / ".cargo")).resolve()
     # У каталога выпуска меняется имя. Постоянный префикс даёт зависимостям те же флаги между сборками.
     common = [f"--remap-path-prefix={cargo_home}=cargo", f"--remap-path-prefix={source_prefix}=studio"]
     flags = (env["CARGO_ENCODED_RUSTFLAGS"].split("\x1f") if env.get("CARGO_ENCODED_RUSTFLAGS")
              else env.get("RUSTFLAGS", "").split())
-    windows = env.get("CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS", "").split() if sys.platform == "win32" else []
     native = DARWIN_FLAGS if sys.platform == "darwin" else []
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([*(flags or windows), *common, *native])
     options = ["--manifest-path", HERE / "Cargo.toml", "--target-dir", output, "--release", "--locked"]
     if not families:
-        subprocess.run(["cargo", "build", "--lib", *options], cwd=HERE, env=env, check=True, timeout=600)
+        subprocess.run([cargo, "build", "--lib", *options], cwd=HERE, env=env, check=True, timeout=600)
         return
     if "windows" in families:
         if sys.platform != "win32" or platform.machine().lower() not in ("amd64", "x86_64"):
