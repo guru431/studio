@@ -19,15 +19,14 @@ def test_status_budget_following_and_subagent_history(desktop_browser, live, wid
     session = code_session('Рабочий чат', messages=messages)
     session['children'] = {
         'first': {'title': 'Первая проверка', 'status': 'running', 'messages': []},
+        'unfinished': {'title': 'Прерванная проверка', 'status': 'unknown', 'started_at': T0, 'updated_at': T0 + 30,
+                       'total_tokens': 456, 'messages': []},
         'old': {'title': 'Вчерашняя проверка', 'status': 'completed', 'messages': [
             {'role': 'assistant', 'text': 'Сохранённый результат',
              'steps': [{'tool': 'Read', 'text': 'Прочитанная строка\n' * 120}]}]},
     }
     machine = code_free_machine({CODE_CHAT_A: session})
     machine.subagents = machine.chat_fork = True
-    machine._op_subagents = lambda req, events: {'items': [
-        {'id': key, 'title': row['title'], 'status': row['status']}
-        for key, row in session['children'].items()]}
     machine.script = [{'k': 'text', 'text': 'Начало выполнения.\n\n' * 80, 'block': 'intro'}]
     aid, channel = code_online(live, login, machine)
     signed = httpx.post(live.url + '/login', data={'login': login, 'password': 'password-123'})
@@ -104,15 +103,22 @@ def test_status_budget_following_and_subagent_history(desktop_browser, live, wid
             play({'k': 'progress', 'agents': [
                 {'id': 'first', 'title': 'Первая проверка', 'status': 'completed'},
                 {'id': 'second', 'title': 'Вторая проверка', 'status': 'running'}]})
-            page.wait_for_function("() => document.querySelector('#code-subagents').getAttribute('aria-label').includes('всего: 3')")
+            page.wait_for_function("() => document.querySelector('#code-subagents').getAttribute('aria-label').includes('всего: 4')")
             assert page.locator('.code-subagents-count').inner_text() == '1'
             play({'k': 'progress', 'agents': [{'id': 'second', 'title': 'Вторая проверка', 'status': 'completed'}]})
             page.wait_for_function("() => document.querySelector('.code-subagents-count').textContent === '0'")
             subagents = page.locator('#code-subagents')
             subagents.tap() if width == 320 else subagents.click()
+            unfinished = page.locator('[data-subagent="unfinished"]')
+            assert 'завершение не подтверждено' in unfinished.inner_text()
+            assert 'Обновлено:' in unfinished.inner_text() and 'Токены: 456' in unfinished.inner_text()
+            assert not unfinished.locator('[data-duration]').count()
+            assert unfinished.evaluate('node => node.scrollWidth <= node.clientWidth')
+            unfinished.tap() if width == 320 else unfinished.click()
+            page.get_by_text('История пока пуста', exact=True).wait_for()
             page.locator('.code-subagent-row').filter(has_text='Вчерашняя проверка').click()
             page.get_by_text('Сохранённый результат', exact=True).wait_for()
-            assert page.locator('.code-subagent-row').count() == 3
+            assert page.locator('.code-subagent-row').count() == 4
             detail = page.locator('.code-subagent-history details')
             detail.locator('summary').click()
             history = page.locator('.code-subagent-history')

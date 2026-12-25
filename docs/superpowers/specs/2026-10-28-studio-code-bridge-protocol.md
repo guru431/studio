@@ -701,7 +701,7 @@ shallow/detached/пустая история и ошибки дают `unknown`,
 | `queue_edit {project, chat, request_id, version, text}` | `POST /chats/<chat>/queue` с теми же полями без project/chat | `{items, paused}` |
 | `queue_pause {project, chat, paused}` | `POST /chats/<chat>/queue/pause {paused}` | `{items, paused}` |
 | `chat_fork {project, chat, message_id?}` | `POST /chats/<chat>/fork {message_id?}` | `{chat: newChat, engine, draft}` |
-| `subagents {project, chat}` | `GET /chats/<chat>/subagents` | `{items: [{id, title, status, started_at?, ended_at?, duration_ms?, total_tokens?}], complete?}` |
+| `subagents {project, chat}` | `GET /chats/<chat>/subagents` | `{items: [{id, title, status, started_at?, ended_at?, updated_at?, duration_ms?, total_tokens?}], complete?}` |
 | `subagent_history {project, chat, request_id}` | `POST /chats/<chat>/subagent {request_id}` | `{items: messages, complete}` |
 | `worktrees {project}` | `GET /worktrees` | `{items: [{pid, name, branch, current}]}` |
 | `worktree_create {project, query}` | `POST /worktrees {name}` | `{pid, name, branch}` |
@@ -1030,6 +1030,12 @@ request_id, known: true, ago: 0}`, а у карточек, возникших б
 1–16; в ходе не больше 50 детей. Их текст, рассуждения, настройки и токены не меняют состояние родителя.
 Метка разрешения на `toolCall._meta` добавляет имя ребёнка в обычную карточку `ask.subtask`.
 Один ACP prompt на сессию: уточнения OpenCode остаются в последовательной очереди.
+
+С моста 0.72.3 события `opencode/session/child_update` принимаются для текущего `rootSessionId`
+с такой же проверкой цепочки. В `progress.agents` передаются статусы подзадач. Первый `end_turn`
+при фоновой работе не завершает ход Studio. Мост принимает автоматический ответ OpenCode на отчёты
+до обработки очереди и `done`. При `status: "unknown"` необязательное `updated_at` в секундах Unix
+обозначает последнее обновление запущенной подзадачи без подтверждения завершения.
 
 ## 21. Версии и обновление программ компьютера (мост 0.27.0)
 

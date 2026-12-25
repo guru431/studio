@@ -149,7 +149,7 @@ class _Turn:
     attachments: list = field(default_factory=list)
     files: attachment_input.Files = field(default_factory=attachment_input.Files)
     subtasks: dict = field(default_factory=dict)  # id потока/сессии субагента этого хода → имя (или None)
-    child_states: dict = field(default_factory=dict)  # lifecycle Claude; subtasks других движков хранит имена
+    child_states: dict = field(default_factory=dict)  # статусы и метрики детей Claude и OpenCode
     background_tasks: dict = field(default_factory=dict)  # фоновые агенты, Workflow и команды текущего клиента
     background_notices: set[str] = field(default_factory=set)  # завершились; CLI ещё должен обработать уведомления
     background_reply: set[str] = field(default_factory=set)  # уведомления текущего автоматического ответа

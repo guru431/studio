@@ -18,6 +18,144 @@ def tagged(kind, sid='ses_child', parent=SESSION, depth=1, **extra):
         'id': sid, 'parentID': parent, 'depth': depth, 'title': 'Проверка'}}, **extra}
 
 
+def status(sid, state, **extra):
+    return {'method': 'opencode/session/child_update', 'params': {
+        'rootSessionId': SESSION, 'childSessionId': sid, 'parentSessionId': SESSION,
+        'depth': 1, 'title': 'Проверка', 'type': 'status', 'status': state, **extra}}
+
+
+async def test_background_children_and_final_parent_reply_precede_queued_prompt(runner, monkeypatch):
+    """OpenCode 2.4: первый end_turn предшествует отчётам и автоматическому ответу родителя."""
+    original = FakeRpc.request
+    ready, resumed = asyncio.Event(), asyncio.Event()
+    prompts = []
+
+    async def request(self, method, params, **kwargs):
+        if method != 'session/prompt':
+            return await original(self, method, params, **kwargs)
+        prompts.append(params['prompt'][0]['text'])
+        if len(prompts) == 1:
+            self.inbox.put_nowait(status('ses_other', 'running', rootSessionId='ses_foreign'))
+            self.inbox.put_nowait(status('ses_bad', 'running', parentSessionId='ses_other'))
+            self.inbox.put_nowait(status('ses_a', 'created'))
+            self.inbox.put_nowait(status('ses_b', 'running'))
+            self.inbox.put_nowait(status('ses_a', 'running'))
+            self.inbox.put_nowait(status('ses_a', 'completed'))
+            self.update({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'Жду.'}})
+            ready.set()
+            return await self.response
+        return {'stopReason': 'end_turn'}
+
+    class Native:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        async def request(self, method, path, body=None):
+            assert method == 'GET'
+            sid = path.split('/')[-1]
+            row = {'id': sid, 'location': {'directory': str(runner.project)}, 'outcome': 'succeeded'}
+            if sid == SESSION:
+                # outcome первого ответа остался прежним, сейчас родитель снова занят.
+                times = {'busy': 4000, 'idle': 5000 if resumed.is_set() else 2000}
+                resumed.set()
+            else:
+                assert sid in ('ses_a', 'ses_b')
+                row['parentID'] = SESSION
+                times = {'busy': 1000, 'idle': 3000}
+            return {'data': {**row, 'time': times}}
+
+    async def sleep(_):
+        rpc.update({'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'Итог.'}})
+        await asyncio.sleep(0)
+
+    monkeypatch.setattr(FakeRpc, 'request', request)
+    monkeypatch.setattr(opencode_native, 'Client', lambda *_: Native())
+    runner.sleep = sleep
+    runner.start(runner.project, runner.pid, CHAT, 'Начать', None, None)
+    t = runner._turns[CHAT]
+    try:
+        await ready.wait()
+        rpc = t.client.rpc
+        await runner.steer(runner.pid, CHAT, 'Уточнение', [])
+        rpc.response.set_result({'stopReason': 'end_turn'})
+        await asyncio.sleep(0)
+        assert {r['id']: r['status'] for r in t.progress.get('agents', [])} == {
+            'ses_a': 'completed', 'ses_b': 'running'}
+        # Карточка во время ожидания остаётся доступной.
+        runner.fake.ask['params']['sessionId'] = 'ses_b'
+        rpc.inbox.put_nowait(runner.fake.ask)
+        rid = await asking(runner)
+        assert prompts == ['Начать'] and t.asks[rid].event['subtask'] == 'Проверка'
+        runner.answer(runner.pid, CHAT, rid, 'allow', None, None)
+        rpc.inbox.put_nowait(status('ses_b', 'completed'))
+        await asyncio.wait_for(t.task, 2)
+        assert resumed.is_set() and t.feed.text == 'Жду.Итог.'
+        assert rpc.closed and prompts == ['Начать', 'Уточнение']
+        assert [f['e']['status'] for f in runner.sent if f['e']['k'] == 'done'] == ['done']
+    finally:
+        await runner.close()
+
+
+async def test_stop_after_first_reply_cancels_wait_for_child(runner, monkeypatch):
+    original = FakeRpc.request
+
+    async def request(self, method, params, **kwargs):
+        if method != 'session/prompt':
+            return await original(self, method, params, **kwargs)
+        self.inbox.put_nowait(status('ses_a', 'running'))
+        return {'stopReason': 'end_turn'}
+
+    monkeypatch.setattr(FakeRpc, 'request', request)
+    runner.now = lambda: 10
+    runner.start(runner.project, runner.pid, CHAT, 'Начать', None, None)
+    t = runner._turns[CHAT]
+    try:
+        async with asyncio.timeout(2):
+            while t.pending and not t.task.done():
+                await asyncio.sleep(0)
+            assert not t.task.done()
+            await runner.stop(runner.pid, CHAT)
+            await asyncio.gather(t.task, return_exceptions=True)
+        assert t.client.rpc.closed and runner.sent[-1]['e']['status'] == 'stopped'
+        assert t.progress['agents'][0]['status'] == 'stopped'
+        async def children(*_):
+            return {'items': [{'id': 'ses_a', 'started_at': 7, 'updated_at': 9, 'status': 'unknown'}]}
+        monkeypatch.setattr(opencode_native, 'children_of', children)
+        [stopped] = (await runner.subagents(runner.project, CHAT))['items']
+        assert stopped['status'] == 'stopped' and stopped['duration_ms'] == 3000
+    finally:
+        await runner.close()
+
+
+async def test_native_unfinished_session_and_resumed_child_do_not_claim_success_or_live_work(runner, monkeypatch):
+    class Native:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        async def request(self, method, path, body=None):
+            assert method == 'GET'
+            row = {'location': {'directory': str(runner.project)}}
+            if path == '/session/' + SESSION:
+                return {'data': row}
+            if 'parentID=' + SESSION not in path:
+                return {'data': []}
+            child = {**row, 'parentID': SESSION, 'tokens': {'input': 70, 'output': 20, 'reasoning': 3}}
+            return {'data': [
+                {**child, 'id': 'ses_a', 'time': {'created': 1000, 'busy': 2000, 'updated': 4000}},
+                {**child, 'id': 'ses_b', 'time': {'created': 1000, 'busy': 5000, 'idle': 4000, 'updated': 6000},
+                    'outcome': 'succeeded'},
+                {**child, 'id': 'ses_c', 'time': {'created': 1000, 'busy': 2000, 'idle': 4500}, 'outcome': 'failed'},
+                {**child, 'id': 'ses_d', 'time': {'created': 1000, 'busy': 2000, 'idle': 5000}, 'outcome': 'interrupted'}]}
+
+    monkeypatch.setattr(opencode_native, 'Client', lambda *_: Native())
+    runner.aliases.put(runner.project, CHAT, SESSION)
+    runner.choices.update(CHAT, subagent_statuses={'ses_b': 'stopped'}, subagent_metrics={'ses_b': {'ended_at': 4}})
+    first, again, failed, stopped = (await runner.subagents(runner.project, CHAT))['items']
+    assert first['status'] == again['status'] == 'unknown'
+    assert first['duration_ms'] is again['duration_ms'] is None
+    assert first['updated_at'] == 4 and again['updated_at'] == 6 and first['total_tokens'] == 93
+    assert failed['status'] == 'failed' and failed['duration_ms'] == 3500
+    assert stopped['status'] == 'stopped' and stopped['ended_at'] == 5
+
+
 def test_child_text_usage_and_nested_events_cannot_contaminate_parent(runner):
     t = _Turn(runner.project, runner.pid, CHAT, 't')
     t.client = SimpleNamespace(session=SESSION)

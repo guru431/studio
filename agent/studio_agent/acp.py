@@ -60,6 +60,7 @@ INSPECT = object()  # omitted access means metadata only, even when a turn uses 
 
 class Client:
     tracks_delivery = True
+    capabilities = {"elicitation": {"form": True}}
     """ACP JSON-RPC с процессом `command` (целиком: программа и аргументы); `env` — окружение процесса или наследуемое."""
 
     def __init__(self, command: Sequence[str], cwd: Path, *, env: Mapping[str, str] | None = None,
@@ -85,7 +86,7 @@ class Client:
         try:
             self.info = await self.request("initialize", {"protocolVersion": 1,
                 "clientInfo": {"name": "studio-agent", "version": VERSION},
-                "clientCapabilities": {"elicitation": {"form": True}}})
+                "clientCapabilities": self.capabilities})
         except BaseException:
             await self.disconnect()
             raise
@@ -240,6 +241,18 @@ def text_of(content):
     return content.get("text", "") if content.get("type") == "text" else ""
 
 
+def _assistant_chunk(update, parts):
+    """Между первым ответом и продолжением после фоновой задачи нет пользовательской реплики."""
+    text = text_of(update.get("content"))
+    block = update.get("messageId")
+    if not isinstance(block, str) or not re.fullmatch(r'msg_[A-Za-z0-9_-]{1,196}', block):
+        return text, None
+    previous = parts[-1].get("block") if parts else None
+    if text and previous and previous != block:
+        text = "\n\n" + text
+    return text, block
+
+
 def step_of(update, previous=None):
     step = dict(previous or {"id": update["toolCallId"], "tool": "Tool", "input": {}, "text": "", "error": False})
     if "title" in update:
@@ -289,7 +302,8 @@ def normalize(updates, *, image_blocks=None):
                 current = {"id": str(len(out)), "role": "assistant", "text": "", "steps": [], "time": None}
                 out.append(current)
             if kind == "agent_message_chunk":
-                timeline.append_text(current, text_of(update.get("content")))
+                text, block = _assistant_chunk(update, current.get("timeline"))
+                timeline.append_text(current, text, block=block)
             elif kind == 'agent_thought_chunk':
                 old = next((s for s in current['steps'] if s['id'] == 'thought'), None)
                 if old is None:
@@ -426,6 +440,13 @@ class AcpRunner(Runner):
 
     def _progress(self, t, update):
         pass
+
+    def _extension(self, t, method, params):
+        pass
+
+    def _background(self, t):
+        """Ожидание автоматического продолжения после ответа на session/prompt, если оно есть."""
+        return None
 
     def _settings(self, t, data):
         """Настройки хода для события `settings` из состояния `configOptions`."""
@@ -709,7 +730,7 @@ class AcpRunner(Runner):
             t.start_attempted = True
             prompt = asyncio.create_task(rpc.request("session/prompt", {"sessionId": target, "prompt": content}, timeout=None))
             self._accepted(t)
-            marker = object()
+            marker, settled = object(), object()
             prompt.add_done_callback(lambda _: rpc.inbox.put_nowait(marker))
             while True:
                 frame = await rpc.inbox.get()
@@ -729,6 +750,14 @@ class AcpRunner(Runner):
                         failure = self._prompt_failure(result, t.feed.text[response_start:])
                         if failure:
                             break
+                elif frame is settled:
+                    await prompt
+                if frame is marker or frame is settled:
+                    # До очереди продолжаем читать поток, в том числе вопросы и разрешения детей.
+                    if not (t.stopped or t.closing) and (wait := self._background(t)) is not None:
+                        prompt = asyncio.create_task(wait)
+                        prompt.add_done_callback(lambda _: rpc.inbox.put_nowait(settled))
+                        continue
                     async with self._next_queue_input(t):
                         if not t.queued or t.stopped or t.closing or t.queue_expired:
                             t.finishing = True
@@ -775,6 +804,8 @@ class AcpRunner(Runner):
                     task.add_done_callback(requests.discard)
                 elif frame.get("method") == "session/update" and frame.get("params", {}).get("sessionId") == target:
                     self._notification(t, frame["params"].get("update", {}))
+                else:
+                    self._extension(t, frame.get("method"), frame.get("params"))
         except asyncio.CancelledError:
             cancelled = True
         except Refused as e:
@@ -807,9 +838,9 @@ class AcpRunner(Runner):
         kind = update.get("sessionUpdate")
         if kind == "agent_message_chunk":
             self._activity(t, "responding")
-            delta = text_of(update.get("content"))
+            delta, block = _assistant_chunk(update, t.feed.timeline)
             t.feed.text += delta
-            self._send(t, {"k": "text", "text": delta})
+            self._send(t, {"k": "text", "text": delta, **({"block": block} if block else {})})
         elif kind in ("tool_call", "tool_call_update") and isinstance(update.get("toolCallId"), str):
             old = next((s for s in t.feed.steps if s["id"] == update["toolCallId"]), None)
             step = step_of(update, old)

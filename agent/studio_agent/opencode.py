@@ -4,7 +4,7 @@ import asyncio
 import uuid
 from pathlib import Path
 
-from . import acp, limits, mcp, opencode_events, opencode_rpc, sessions, store
+from . import acp, limits, mcp, opencode_events, opencode_rpc, sessions, store, task_metrics
 from .acp import (EFFORT_ID, MODEL_ID, Aliases, AcpRunner, normalize, options, settings, step_of, text_of,  # noqa: F401
                   timestamp, values)
 from .codex import same_project
@@ -109,14 +109,55 @@ class OpenCodeRunner(AcpRunner):
     def _progress(self, t, update):
         self._status(t, opencode_events.status(update))
 
+    def _extension(self, t, method, params):
+        if method == 'opencode/session/child_update':
+            child = opencode_events.child_status(params, t.client.session, t.opencode_children)
+            if child:
+                self._child(t, child)
+
     def _child(self, t, child):
-        if t.opencode_children.get(child['id']) == child:
+        sid = child['id']
+        previous = t.child_states.get(sid, {})
+        status = child.get('status', previous.get('status', 'running'))
+        if 'status' in child:
+            # Метки на карточках и старые session/update сами по себе не обещают события конца.
+            if status == 'running':
+                t.background_tasks.setdefault(sid, asyncio.Event())
+            else:
+                if event := t.background_tasks.pop(sid, None):
+                    event.set()
+                t.background_notices.add(sid)
+        if previous.get('status') == status and previous.get('title') == child['title']:
             return
-        t.opencode_children[child['id']] = child
-        t.subtasks[child['id']] = child['title']
-        t.progress['agents'] = [{'id': row['id'], 'title': row['title'], 'status': 'running'}
-                                for row in t.opencode_children.values()]
-        self._send(t, {'k': 'progress', **t.progress})
+        t.opencode_children[sid] = child
+        t.subtasks[sid] = child['title']
+        row = {'id': sid, 'title': child['title'], 'status': status}
+        if 'started_at' in previous:
+            row['started_at'] = previous['started_at']
+        task_metrics.update(row, now=self.now(), started=True, ended=status != 'running')
+        t.child_states[sid] = row
+        self._children_progress(t)
+
+    def _background(self, t):
+        if t.background_tasks or t.background_notices:
+            t.pending = 0  # session/cancel уже не даст ответа на первый prompt
+            self._activity(t, 'thinking')
+            return self._wait_background(t)
+        t.pending = 1
+
+    async def _wait_background(self, t):
+        from .opencode_native import wait_for_parent
+
+        while t.background_tasks:
+            await next(iter(t.background_tasks.values())).wait()
+        # Во время автоматического ответа OpenCode может запустить следующую группу.
+        t.background_reply, t.background_notices = t.background_notices, set()
+        parents = {sid: t.opencode_children[sid]['parent'] for sid in t.background_reply}
+        try:
+            await wait_for_parent(await asyncio.to_thread(self.find_opencode), t.project, t.client.session,
+                                  parents, self.sleep)
+        finally:
+            t.background_reply.clear()
 
     async def fork_chat(self, project, chat, message_id=None, *, shared=False):
         target = await asyncio.to_thread(self.aliases.target, project, chat)
@@ -157,14 +198,28 @@ class OpenCodeRunner(AcpRunner):
         target = await asyncio.to_thread(self.aliases.target, project, chat)
         if target is None:
             return {'items': [], 'complete': True}
-        live = self._turns.get(chat)
         from .opencode_native import children_of
 
         listing = await children_of(await asyncio.to_thread(self.find_opencode), project, target)
-        if live is not None and live.project == project:
-            for row in listing['items']:
-                if row['id'] in live.opencode_children and row['status'] == 'unknown':
-                    row['status'] = 'running'
+        missing = [row for row in listing['items'] if row['status'] == 'unknown']
+        saved = await asyncio.to_thread(self.choices.details, chat) if missing else {}
+        live = self._turns.get(chat)
+        for row in missing:
+            sid = row['id']
+            current = live.child_states.get(sid) if live is not None and live.project == project else None
+            if current:
+                row['status'] = current['status']
+                ended = current.get('ended_at')
+            elif saved.get('subagent_statuses', {}).get(sid) == 'stopped' and 'updated_at' in row:
+                # После остановки процесс может не записать idle. Более свежий запуск отменяет эту отметку.
+                ended = task_metrics.number(saved.get('subagent_metrics', {}).get(sid, {}).get('ended_at'))
+                if ended is None or ended < row['updated_at']:
+                    continue
+                row['status'] = 'stopped'
+            else:
+                continue
+            if ended is not None and row.get('started_at') is not None:
+                task_metrics.update(row, ended=True, now=ended)
         return listing
 
     async def subagent_history(self, project, chat, request_id):

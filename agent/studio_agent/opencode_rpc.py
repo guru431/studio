@@ -49,6 +49,8 @@ def version(path: Path) -> str:
 class Client(acp.Client):
     """`opencode acp` по stdio."""
 
+    capabilities = {**acp.Client.capabilities, "_meta": {"opencode/child-session-updates": True}}
+
     def __init__(self, path: Path, cwd: Path, *, spawn=asyncio.create_subprocess_exec):
         super().__init__([str(path), "acp"], cwd, spawn=spawn)
         self.path = path

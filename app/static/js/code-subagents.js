@@ -130,12 +130,15 @@ export function subagentView(host, { endpoint, supported = true, polling = () =>
     if (!dialog.open) return;
     const focused = document.activeElement?.dataset.subagent;
     list.replaceChildren(...rows.map((row) => {
+        const unfinished = row.status === 'unknown' && Number.isFinite(row.updated_at);
+        const state = unfinished ? tr("завершение не подтверждено") : statuses[row.status] || tr("статус не сообщается");
         const entry = el('button', { type: 'button', class: 'btn code-subagent-row',
           'data-status': row.status || 'unknown' },
-          el('span', { class: 'code-subagent-title' }, `${serverMessage(String(row.title))} · ${statuses[row.status] || tr("статус не сообщается")}`),
+          el('span', { class: 'code-subagent-title' }, `${serverMessage(String(row.title))} · ${state}`),
           el('span', { class: 'code-subagent-metrics' },
             tr("Запуск: {0}", Number.isFinite(row.started_at) ? dateTime(row.started_at) : tr("нет данных")),
-            el('span', { 'data-duration': row.id }, tr("Длительность: {0}", duration(row))),
+            unfinished ? el('span', {}, tr("Обновлено: {0}", dateTime(row.updated_at)))
+              : el('span', { 'data-duration': row.id }, tr("Длительность: {0}", duration(row))),
             tr("Токены: {0}", Number.isFinite(row.total_tokens) ? row.total_tokens.toLocaleString(locale()) : tr("нет данных"))));
         entry.dataset.subagent = row.id;
         entry.setAttribute('aria-pressed', String(selected === row.id));

@@ -66,6 +66,7 @@ async def test_acp_handshake_incoming_requests_and_unlimited_prompt():
     assert calls[0][1]["stderr"] == asyncio.subprocess.DEVNULL
     assert process.sent[0]["jsonrpc"] == "2.0"
     assert process.sent[0]["params"]["clientCapabilities"]["elicitation"]["form"]
+    assert process.sent[0]["params"]["clientCapabilities"]["_meta"]["opencode/child-session-updates"] is True
     prompt = asyncio.create_task(client.request("session/prompt", {}, timeout=None))
     await asyncio.sleep(0)
     rid = process.sent[-1]["id"]

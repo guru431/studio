@@ -5,13 +5,12 @@ import base64
 import contextlib
 import http.client
 import json
-import math
 import os
 import re
 import secrets
 from urllib.parse import urlencode
 
-from . import host, jobs, limits
+from . import host, jobs, limits, task_metrics
 from .errors import Refused
 
 
@@ -90,6 +89,38 @@ async def owned(client, target, project):
     return session
 
 
+def _idle(row):
+    """Во время следующего ответа у сессии ещё есть idle и outcome предыдущего."""
+    times = row.get('time') or {}
+    idle, busy = task_metrics.number(times.get('idle')), task_metrics.number(times.get('busy'))
+    return idle if idle and idle >= (busy or 0) else None
+
+
+async def wait_for_parent(path, project, target, parents, sleep):
+    """OpenCode сам отправляет отчёты родителю. Отдельного ответа ACP на такое продолжение нет."""
+    async with Client(path, project) as client:
+        latest = 0
+        for sid, parent in parents.items():
+            child = await owned(client, sid, project)
+            if child.get('parentID') != parent or child.get('fork'):
+                raise Refused('not_found')
+            latest = max(latest, _idle(child) or 0)
+        dormant = 0
+        while True:
+            root = await owned(client, target, project)
+            idle = _idle(root)
+            if idle and idle >= latest:
+                if root.get('outcome') == 'failed':
+                    raise Refused('invalid', 'OpenCode не смог обработать результаты подзадач')
+                return
+            # Медленная генерация не ограничена. Простой без обработки отчёта — ошибка.
+            if idle or not task_metrics.number((root.get('time') or {}).get('busy')):
+                dormant += 1
+                if dormant >= limits.IDLE_INPUT_SEC:
+                    raise Refused('invalid', 'OpenCode не подтвердил обработку результатов подзадач')
+            await sleep(1)
+
+
 async def fork_at(path, project, target, message_id):
     if not re.fullmatch(r'msg_[A-Za-z0-9_-]{1,200}', message_id):
         raise Refused('invalid', 'Ветвление требует исходный ID сообщения OpenCode')
@@ -122,14 +153,22 @@ async def children_of(path, project, target):
                             or not same_project((row.get('location') or {}).get('directory'), project)):
                         continue
                     seen.add(sid)
-                    times, tokens = row.get('time', {}), row.get('tokens', {})
-                    counts = [tokens.get(key) for key in ('input', 'output', 'reasoning')]
-                    total = sum(counts) if all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in counts) else None
-                    created = times.get('created')
-                    started = created / 1000 if type(created) in (int, float) and math.isfinite(created) and created > 0 else None
-                    items.append({'id': sid, 'title': str(row.get('title') or 'Подзадача')[:200],
-                        'status': {'succeeded': 'completed', 'failed': 'failed', 'interrupted': 'stopped'}.get(row.get('outcome'), 'unknown'),
-                        'started_at': started, 'duration_ms': None, 'total_tokens': total})
+                    times, tokens = row.get('time') or {}, row.get('tokens') or {}
+                    counts = [task_metrics.number(tokens.get(key)) for key in ('input', 'output', 'reasoning')]
+                    total = sum(counts) if None not in counts else None
+                    created = task_metrics.number(times.get('created'))
+                    started = created / 1000 if created else None
+                    ended = _idle(row)
+                    outcome = row.get('outcome') if ended or not times.get('busy') else None
+                    status = {'succeeded': 'completed', 'failed': 'failed', 'interrupted': 'stopped'}.get(outcome, 'unknown')
+                    item = {'id': sid, 'title': str(row.get('title') or 'Подзадача')[:200], 'status': status,
+                            'started_at': started, 'duration_ms': None, 'total_tokens': total}
+                    if ended and started is not None and ended >= created:
+                        item.update(ended_at=ended / 1000, duration_ms=ended - created)
+                    elif task_metrics.number(times.get('busy')) and (updated := task_metrics.number(times.get('updated'))):
+                        # После обрыва ACP поле busy остаётся и у давно не работающих детей.
+                        item['updated_at'] = updated / 1000
+                    items.append(item)
                     if depth < 15:
                         pending.append((sid, depth + 1))
                     else:

@@ -20,6 +20,27 @@ def child(update, root, known):
         return None
     if not isinstance(raw, dict):
         return False
+    return _checked_child(raw, root, known)
+
+
+def child_status(params, root, known):
+    """OpenCode 2.4 присылает события детей отдельным методом, включая корень дерева."""
+    if not isinstance(params, dict) or params.get('rootSessionId') != root or params.get('type') != 'status':
+        return None
+    status = params.get('status')
+    if status in ('created', 'running'):
+        status = 'running'
+    elif status in ('cancelled', 'interrupted'):
+        status = 'stopped'
+    elif status not in ('completed', 'failed', 'stopped'):
+        return None
+    row = _checked_child({'id': params.get('childSessionId'), 'parentID': params.get('parentSessionId'),
+                          'depth': params.get('depth'), 'title': params.get('title')}, root, known)
+    if row:
+        return {**row, 'status': status}
+
+
+def _checked_child(raw, root, known):
     sid, parent, depth = raw.get('id'), raw.get('parentID'), raw.get('depth')
     if (not isinstance(sid, str) or not SESSION_ID.fullmatch(sid) or sid == root
             or not isinstance(parent, str) or not SESSION_ID.fullmatch(parent)
