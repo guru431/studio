@@ -9,20 +9,20 @@ use std::sync::LazyLock;
 type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 
-fn text(row: &Value<'_>, k: &str) -> Option<String> {
+pub(super) fn text(row: &Value<'_>, k: &str) -> Option<String> {
     at(row, &[k]).and_then(string)
 }
-fn allowed(row: &Value<'_>, k: &str, choices: &[&str]) -> Option<String> {
+pub(super) fn allowed(row: &Value<'_>, k: &str, choices: &[&str]) -> Option<String> {
     text(row, k).filter(|s| choices.contains(&s.as_str()))
 }
 fn member(row: &Value<'_>, k: &str, choices: &Bound<'_, PyTuple>) -> Option<String> {
     text(row, k).filter(|s| choices.contains(s).unwrap_or_default())
 }
-fn flag(row: &Value<'_>, k: &str) -> bool {
+pub(super) fn flag(row: &Value<'_>, k: &str) -> bool {
     at(row, &[k])
         .is_some_and(|v| v.is_exact_instance_of::<PyBool>() && v.is_truthy().unwrap_or_default())
 }
-fn number(row: &Value<'_>, k: &str) -> Option<i64> {
+pub(super) fn number(row: &Value<'_>, k: &str) -> Option<i64> {
     at(row, &[k])
         .filter(|v| v.is_exact_instance_of::<PyInt>())?
         .extract::<i64>()

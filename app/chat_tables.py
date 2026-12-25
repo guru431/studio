@@ -1,10 +1,8 @@
 """Read-only decimal subtotals for small, complete CSV/TSV sources in this chat."""
 
-import ast
 import csv
 import io
 import json
-from html import escape
 
 import state
 from studio_native import core
@@ -73,27 +71,11 @@ def offered(task):
 def sources(task):
     if _restricted(task):
         return {}
-    visible = []
-    for msg in getattr(task, "messages", ()):
-        if msg["role"] == "user":
-            content = msg["content"]
-            parts = (
-                [content]
-                if isinstance(content, str)
-                else [p["text"] for p in content if p.get("type") == "text"]
-            )
-            visible.extend(s for s in parts if "<document " in s)
+    visible = core.table_documents(getattr(task, "messages", ()))
     if not visible:
         return {}
     rows = state.DB.execute("SELECT a.name, a.text" + SELECTION, (task.chat_id, task.user_id, MAX_CHARS))
-    result = {}
-    for row in rows:
-        name, text = row["name"], row["text"]
-        block = f'<document name="{escape(name, quote=True)}">\n{text}\n</document>'
-        if any(block in part for part in visible):
-            # Two different visible versions sharing a filename are ambiguous.
-            result[name] = text if name not in result or result[name] == text else None
-    return {name: text for name, text in result.items() if text is not None}
+    return core.visible_tables(visible, rows)
 
 
 def subtotal(text, delimiter, column, groups, where, subtract=None):
@@ -110,16 +92,7 @@ def call(task, args):
             "kind": "table",
             "error": "Для этого вызова нужна одна видимая исходная таблица с указанным именем.",
         }
-    groups = args.get("group_by", [])
-    if isinstance(groups, str):
-        # Some providers send one column directly or serialize the whole list again.
-        if len(groups) <= 512 and groups.strip().startswith("["):
-            try:
-                groups = ast.literal_eval(groups.strip())
-            except (SyntaxError, ValueError):
-                pass  # The normal type check reports an invalid group_by value.
-        else:
-            groups = [groups]
+    groups = core.group_columns(args.get("group_by", []))
     try:
         result = subtotal(
             text,

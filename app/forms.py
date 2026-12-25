@@ -8,14 +8,14 @@
 import asyncio
 import io
 import re
-from email import policy
-from email.parser import BytesParser
 from pathlib import Path
 
 from fastapi import HTTPException, Request
 from PIL import Image, ImageOps
 
 import auth
+import upload_parts
+from studio_native import core
 import media
 from image_upload import IMAGE_FIELDS, MAX_PIXELS, MAX_UPLOAD, UploadError, decode_form, normalize_image
 
@@ -85,8 +85,7 @@ def _fit_history(raw: bytes, max_pixels: int) -> bytes:
                     or width * height > HISTORY_PIXELS):
                 return raw
             # рамка симметрична по сторонам: уменьшить до поворота по EXIF — то же, что после, но быстрее
-            scale = min(1, 2048 / width, 2048 / height, (2 * 1024 * 1024 / (width * height)) ** 0.5)
-            picture.thumbnail((max(1, int(width * scale)), max(1, int(height * scale))))
+            picture.thumbnail(core.thumbnail_size(width, height))
             image = ImageOps.exif_transpose(picture).convert("RGB")
     except (OSError, ValueError, Image.DecompressionBombError):
         return raw
@@ -121,50 +120,14 @@ async def photo(user_id: int, upload: "bytes | None", source_id: "str | None",
 
 def audio_type(mime: str, name: str) -> "str | None":
     """Тип звука по заголовку, а пустой или octet-stream — по расширению имени; не звук — None."""
-    mime = (mime or "").split(";")[0].strip().lower()
-    if mime.startswith(("audio/", "video/")):
-        return mime
-    if mime in ("", "application/octet-stream"):
-        return AUDIO_EXT.get(Path(name or "").suffix.lower())
-    return None
+    return core.audio_type(mime or "", name or "", AUDIO_EXT)
 
 
 def audio_form(raw: bytes, content_type: str, *, max_bytes: int) -> tuple[dict[str, str], bytes, str, str]:
     """(поля, звук части `audio`, её тип, имя файла) multipart-формы; отказ — UploadError (415 — не звук,
     413 — больше max_bytes)."""
-    if not content_type.lower().startswith("multipart/form-data;"):
-        raise UploadError("ожидается multipart/form-data с записью audio")
+    parts = upload_parts.parse(raw, content_type, "записью audio", UploadError)
     try:
-        message = BytesParser(policy=policy.default).parsebytes(
-            b"Content-Type: " + content_type.encode("ascii") + b"\r\nMIME-Version: 1.0\r\n\r\n" + raw)
-    except UnicodeError:
-        raise UploadError("некорректный Content-Type") from None
-    if not message.is_multipart() or message.defects:
-        raise UploadError("некорректный multipart")
-    fields, sound, mime, name = {}, None, "", ""
-    for part in message.iter_parts():
-        key = part.get_param("name", header="content-disposition")
-        data = part.get_payload(decode=True)
-        if part.defects or not key or not isinstance(data, bytes):
-            raise UploadError("некорректная часть multipart")
-        if key == "audio":
-            if sound is not None:
-                raise UploadError("нужна одна запись audio")
-            if not data:
-                raise UploadError("пустая запись")
-            if len(data) > max_bytes:
-                raise UploadError(f"запись больше {max_bytes // (1024 * 1024)} МиБ", 413)
-            sound, name = data, part.get_filename() or "audio"
-            mime = audio_type(part.get_content_type() if part.get("content-type") else "", name)
-            if mime is None:
-                raise UploadError(NOT_AUDIO, 415)
-        elif part.get_filename() is not None or key in fields or len(data) > FIELD_MAX:
-            raise UploadError("лишний файл или слишком большое поле формы")
-        else:
-            try:
-                fields[key] = data.decode("utf-8")
-            except UnicodeDecodeError:
-                raise UploadError("поля формы должны быть в UTF-8") from None
-    if sound is None:
-        raise UploadError("нужна запись audio")
-    return fields, sound, mime, name
+        return core.audio_fields(upload_parts.decoded(parts), max_bytes, FIELD_MAX, AUDIO_EXT, NOT_AUDIO)
+    except ValueError as exc:
+        raise UploadError(*exc.args) from None

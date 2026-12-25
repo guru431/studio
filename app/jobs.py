@@ -104,15 +104,9 @@ CANCEL = {"photo": "/api/images/{}/cancel", "video": "/api/videos/{}/cancel", "t
           "ocr": "/api/ocr/{}/cancel", "translate": "/api/translate/{}/cancel", "speech": "/api/speeches/{}/cancel"}
 
 
-def _item(section: str, row, title: str, detail: str, href: str) -> dict:
-    finished = row["finished"]
-    state_ = STATES.get(row["state"], "running") if finished is not None else "running"
-    out = {"section": section, "id": row["id"], "state": state_, "title": title, "detail": detail,
-           "started": row["created"], "finished": finished, "href": href}
-    if finished is None:
-        out["cancel"] = CANCEL[section].format(row["id"])
-        _card(out, section, row["id"])
-    return out
+def _item(section: str, row, detail: str, speech: str = "") -> dict:
+    item = core.history_job(section, row, detail, STATES, CANCEL[section], MODEL_NAMES, speech)
+    return card.mark(item, section, row)
 
 
 def _card(item: dict, section: str, job_id: str) -> None:
@@ -143,9 +137,7 @@ def _photo(uid: int, after: float) -> list:
     for row in going + done:
         job = images.JOBS.get(row["id"])
         detail = job.detail if job is not None and row["finished"] is None else row["detail"]
-        kind = "Правка" if row["kind"] == "edit" else "Картинка"
-        item = _item("photo", row, f"{kind} · {MODEL_NAMES.get(row['model'], row['model'])}", detail,
-                     f"photo?id={row['id']}")
+        item = _item("photo", row, detail)
         item["started"] = images.started(row)        # строка серии — с перехода в работу, не с создания
         out.append(item)
     return out
@@ -173,8 +165,7 @@ def _video(uid: int, after: float) -> list:
     going, done = _rows("videos", uid, RUNNING["videos"], after)
     out = []
     for row in going + done:
-        item = _item("video", row, f"Ролик · {row['seconds']} с", row["detail"], f"video?id={row['id']}")
-        item["progress"] = row["progress"]
+        item = _item("video", row, row["detail"])
         item.update(videos.transfer_status(row["id"]))
         out.append(item)
     return out
@@ -198,7 +189,7 @@ def _transcribe(uid: int, after: float) -> list:
         # этап без своего времени: время одно — общее, его считает страница
         detail = (job.stage if job is not None and row["finished"] is None
                   else transcripts.waiting(row) if row["state"] == "queued" else row["detail"])
-        out.append(_item("transcribe", row, f"Расшифровка «{row['name']}»", detail, f"transcribe?id={row['id']}"))
+        out.append(_item("transcribe", row, detail))
     return out
 
 
@@ -215,9 +206,7 @@ def _ocr(uid: int, after: float, hidden: set) -> list:
         job = ocr.JOBS.get(row["id"])
         # этап идущего — без своего времени (как у расшифровки); ждущий и отменяемый — слова строки
         detail = job.stage if job is not None and row["state"] == "working" else row["detail"]
-        # поиск строк для «PDF со слоем» (`ocr.find_lines`) — тот же документ снова в работе
-        title = f"PDF со слоем «{row['name']}»" if row["layer_prior"] else f"Распознавание «{row['name']}»"
-        item = _item("ocr", row, title, detail, f"ocr?id={row['id']}")
+        item = _item("ocr", row, detail)
         if item["state"] == "done" and row["id"] in unread:     # ни одной прочитанной страницы — как push
             item.update(state="error", detail=push.JOB_NOTICES["scans"][2]["ru"])
         out.append(item)
@@ -231,7 +220,7 @@ def _translate(uid: int, after: float) -> list:
     for row in going + done:
         job = translate.JOBS.get(row["id"])
         detail = job.stage if job is not None and row["state"] == "working" else row["detail"]
-        out.append(_item("translate", row, f"Перевод «{row['name']}»", detail, f"translate?id={row['id']}"))
+        out.append(_item("translate", row, detail))
     return out
 
 
@@ -253,14 +242,12 @@ def _speech(uid: int, after: float) -> list:
     for key, row, started in running:
         job = speeches.JOBS.get(row["id"])
         detail = job.stage if job is not None else speeches.waiting(row) if row["state"] == "queued" else row["detail"]
-        item = _item("speech", row, f"Озвучка · {head(row)}", detail, f"speech?id={row['id']}")
+        item = _item("speech", row, detail, head(row))
         # повторная озвучка — с новой постановки, не с создания
         item.update(id=key, started=started)
-        if row["chat_id"]:                            # «Отменить» — весь чат: ждущие части и идущую
-            item["cancel"] = f"/api/speeches/chats/{row['chat_id']}/cancel"
         out.append(item)
     for key, row, started in finished:
-        item = _item("speech", row, f"Озвучка · {head(row)}", row["detail"], f"speech?id={row['id']}")
+        item = _item("speech", row, row["detail"], head(row))
         failed = row["chat_id"] is not None and row["state"] == "done" and state.DB.execute(
             "SELECT detail FROM speeches WHERE user_id = ? AND chat_id = ? AND state = 'error' AND finished >= ?"
             " AND deleted IS NULL ORDER BY finished DESC LIMIT 1",
@@ -280,10 +267,7 @@ def _chat_done(uid: int, after: float) -> list:
     marks = ", ".join("?" * len(mine))
     rows = state.DB.execute(f"SELECT m.id, m.created, c.title FROM messages m JOIN chats c ON c.id = m.chat_id"
                             f" WHERE c.user_id = ? AND c.deleted IS NULL AND m.id IN ({marks})", (uid, *mine)).fetchall()
-    return [{"section": "chat", "id": row["id"], "state": mine[row["id"]][3],
-             "title": f"Ответ · {row['title'] or 'новый диалог'}", "detail": "",
-             "started": row["created"], "finished": mine[row["id"]][2], "href": f"chat/{mine[row['id']][1]}"}
-            for row in rows]
+    return [core.chat_job(row, mine[row["id"]], False) for row in rows]
 
 
 def _chat(uid: int) -> list:
@@ -294,11 +278,7 @@ def _chat(uid: int) -> list:
     out = []
     for row in rows:
         live = chat.STREAMS.get(row["id"])
-        detail = "пишет ответ" if live is not None and live.content else "жду ответ модели"
-        item = {"section": "chat", "id": row["id"], "state": "running",
-                "title": f"Ответ · {row['title'] or 'новый диалог'}", "detail": detail,
-                "started": row["created"], "finished": None, "href": f"chat/{row['chat_id']}",
-                "cancel": f"/api/chats/{row['chat_id']}/stop"}
+        item = core.chat_job(row, None, live is not None and bool(live.content))
         _card(item, "chat", row["id"])
         out.append(item)
     return out
@@ -315,16 +295,7 @@ def _workbench_items(uid, after):
                     continue
             if finished_at < after:
                 continue
-        kind = job["kind"].removeprefix("doctor-")
-        item = {"section": "media", "id": folder.name, "state": STATES.get(info["state"], "running"),
-                "title": "Медиа", "detail": "Загрузка" if kind == "download" else "Обработка",
-                "started": job["created"], "finished": finished_at, "href": f"media/{kind}?id={folder.name}",
-                "progress": info.get("progress")}
-        if finished_at:
-            item["expires"] = finished_at + media_spool.TTL
-        else:
-            item["cancel"] = f"/api/media-workbench/jobs/{folder.name}"
-        yield item
+        yield core.media_job(folder.name, job, info, finished_at, STATES, media_spool.TTL)
 
 
 class HistoryQuery(BaseModel):

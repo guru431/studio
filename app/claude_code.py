@@ -38,6 +38,7 @@ import mirror_groups
 import project_access
 import re
 import state
+from studio_native import core
 import studio_cli
 from code_chats import (
     HISTORY_PAGE, HISTORY_TAIL, IMAGES_MAX, NEW_CHATS, NEW_CHATS_PER_MIN, TEXT_MAX, TOO_MANY,
@@ -87,11 +88,6 @@ async def open_agent(aid: int, body: Open, request: Request):
     return Response(status_code=204)
 
 
-def _code_size(data, key):
-    size = data.get(key)
-    return size if data.get("code_size_version") == 3 and type(size) is int and size >= 0 else None
-
-
 @router.get("/agents/{aid}/projects")
 async def projects(aid: int, request: Request):
     agent = own_agent(request, aid, shared=True)
@@ -106,19 +102,7 @@ async def projects(aid: int, request: Request):
         "SELECT project, role, expires FROM project_members m WHERE agent_id = ? AND user_id = ? AND "
         + project_access.LIVE, (aid, request.state.user.id, clock.NOW()))}
     # `dir` — настоящий путь папки для ссылок на файлы (протокол §5): только владельцу, как `projects_root`.
-    return {"items": [{"pid": i["pid"], "name": i["name"], "shared": i["pid"] in shared,
-                       **({"member_count": shared[i["pid"]]} if owner and i["pid"] in shared else {}),
-                       **({"mirror_count": copies} if (copies := mirrors.get(i["pid"])) else {}),
-                       **({"readonly": grants[i["pid"]]["role"] == "viewer", "expires": grants[i["pid"]]["expires"]}
-                          if i["pid"] in grants else {}),
-                       **({"virtual": i.get("virtual") is True, "available": i.get("available") is not False,
-                           "upload": i.get("upload") is True} if android else {}),
-                       **({"dir": folder} if owner and not android and isinstance(folder := i.get("dir"), str)
-                          and 0 < len(folder) <= PATH_MAX and not re.search(r"[\x00-\x1f\x7f]", folder) else {}),
-                       **({"last_code_bytes": size} if (size := _code_size(i, "last_code_bytes")) is not None else {})}
-                      for i in (items if isinstance(items, list) else [])
-                      if isinstance(i, dict) and isinstance(i.get("pid"), str) and PID_RE.fullmatch(i["pid"])
-                      and isinstance(i.get("name"), str)]}
+    return core.agent_projects(items, owner, android, mirrors, shared, grants, PATH_MAX)
 
 
 @router.get("/agents/{aid}/project-roots")
@@ -135,22 +119,6 @@ async def project_create(aid: int, body: NewProject, request: Request):
     return _BridgeJSON(await code_transport.ask(request, aid, "project_create", root=body.root, name=body.name), status_code=201)
 
 
-def _remote_status(value) -> dict | None:
-    if not isinstance(value, dict):
-        return None
-    counts = {key: count if type(count := value.get(key)) is int and count >= 0 else None
-              for key in ("behind", "ahead")}
-    state = value.get("state")
-    valid = {"current": counts == {"behind": 0, "ahead": 0},
-             "behind": counts["behind"] is not None and counts["behind"] > 0 and counts["ahead"] == 0,
-             "ahead": counts["ahead"] is not None and counts["ahead"] > 0 and counts["behind"] == 0,
-             "diverged": all(count is not None and count > 0 for count in counts.values())}
-    if not isinstance(state, str) or not valid.get(state, state in ("missing", "unknown")):
-        state = "unknown"
-    return {"state": state, **(counts if state not in ("missing", "unknown")
-                              else {"behind": None, "ahead": None})}
-
-
 @router.get("/agents/{aid}/projects/{pid}/summary")
 async def project_summary(aid: int, pid: str, request: Request):
     own_agent(request, aid)
@@ -162,41 +130,11 @@ async def project_summary(aid: int, pid: str, request: Request):
     data = await code_transport.ask(request, aid, "project_summary", project=pid, code_size=code_size,
                      refresh=request.query_params.get("refresh") == "true",
                      remote=request.query_params.get("remote") == "true")
-    result = {key: value if type(value := data.get(key)) is int and value >= 0 else None
-              for key in ("findings", "ideas", "changed", "unpushed")}
-    if code_size:
-        result["code_bytes"] = _code_size(data, "code_bytes")
-    if "github" in data:
-        result["github"] = _remote_status(data["github"])
-    if 'github_checked_at' in data:
-        result['github_checked_at'] = _time(data['github_checked_at'])
-    if "remotes" in data:
-        result["remotes"] = []
-        seen = set()
-        remotes = data["remotes"]
-        for item in remotes[:64] if isinstance(remotes, list) else []:
-            if not isinstance(item, dict):
-                continue
-            name = item.get("name")
-            if not isinstance(name, str) or not 1 <= len(name) <= 128 or name in seen:
-                continue
-            if any(ord(char) < 32 or ord(char) == 127 for char in name):
-                continue
-            seen.add(name)
-            result["remotes"].append({"name": name, **_remote_status(item)})
+    result = core.project_status(data, code_size)
     if request.query_params.get("last_message") == "true":
         listing = await code_transport.ask(request, aid, "chats", project=pid, refresh=request.query_params.get("refresh") == "true")
-        rows = listing.get("items")
-        # История на компьютере. Мост отдаёт время активности сессии из каталога её агента.
-        if isinstance(rows, list):
-            stamps = (_time(row.get("modified")) for row in rows if isinstance(row, dict)
-                      and isinstance(row.get("chat"), str) and bridge.UUID.fullmatch(row["chat"]))
-            latest = max((stamp for stamp in stamps if stamp is not None), default=None)
-            if latest is not None or listing.get("complete") is not False:
-                result["last_message"] = latest
-    return {**result, **({"github_pending": True} if data.get("github_pending") is True else {}),
-            "modified": _time(data.get("modified")), "checked_at": _time(data.get("checked_at")),
-            "git": data.get("git") if data.get("git") in ("ok", "not_git", "error") else "error"}
+        result.update(core.project_last(listing))
+    return result
 
 
 class McpSettings(BaseModel):
@@ -413,18 +351,7 @@ def _update_status(data: dict) -> dict:
     """Стадия обновления; `holds` (мост ≥ 0.20.0, только в `waiting`) — что держит ожидание: числа и признак;
     `message` (мост ≥ 0.42.0, только в `failed`) — слова моста об итоге прошлого перехода (откат, неподтверждённый
     запуск, прежний мост не вышел)."""
-    result = {"state": data.get("state") if data.get("state") in
-              ("idle", "preparing", "waiting", "restarting", "failed") else "failed",
-              "version": data.get("version") if isinstance(data.get("version"), str) else None}
-    message = data.get("message")
-    if result["state"] == "failed" and isinstance(message, str) and 0 < len(message) <= 300:
-        result["message"] = message
-    holds = data.get("holds")
-    if result["state"] == "waiting" and isinstance(holds, dict):
-        counts = {key: holds.get(key) for key in ("tasks", "asking", "requests")}
-        if all(type(v) is int and 0 <= v <= 10_000 for v in counts.values()) and type(holds.get("desktop")) is bool:
-            result["holds"] = {**counts, "desktop": holds["desktop"]}
-    return result
+    return core.update_status(data)
 
 
 router.get("/agents/{aid}/access", status_code=204)(agent_access)

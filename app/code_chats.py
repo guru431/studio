@@ -17,7 +17,7 @@ from studio_native import core
 import uuid
 from code_transport import (
     ACCESS, BAD_BODY, DiscoveryQuery, SEARCH_WAIT, SSE_HEADERS, _Watch, _event, _first, _idle,
-    _prior, _refuse, _relay, _repeated, _time, _turn_back, _unsent, _warn, _watched, _window,
+    _prior, _refuse, _relay, _repeated, _turn_back, _unsent, _warn, _watched, _window,
     agent_access, chat_engine, check_chat, check_pid, log, open_without_pin, own_agent,
     require_capability, require_engine, require_engine_feature,
 )
@@ -296,47 +296,16 @@ async def chats(aid: int, pid: str, request: Request):
     check_pid(pid)
     refresh = request.query_params.get("refresh") == "true" or request.headers.get('x-studio-refresh') == 'true'
     data = await code_transport.ask(request, aid, "chats", project=pid, refresh=refresh)
-    found = data.get("items")
-    complete = isinstance(found, list) and data.get("complete") is not False
     marks = {r["session_id"]: r for r in state.DB.execute(
         "SELECT project, session_id, state, created, updated, engine, origin, new_draft FROM code_chats"
         " WHERE agent_id = ? AND user_id = ? AND project = ?",
         (aid, agent["user_id"], pid))}
     include_studio = studio_cli.available(request.state.user.id, agent["user_id"])
-    items, seen, drafts = [], set(), []
-    for i in (found if isinstance(found, list) else []):
-        # чат не UUID страница не откроет (422 на каждом маршруте), а кусок пути лёг бы в адрес её запроса
-        if (not isinstance(i, dict) or not isinstance(i.get("chat"), str) or not bridge.UUID.fullmatch(i["chat"])
-                or i["chat"] in seen):
-            continue
-        mark = marks.get(i["chat"])
-        title = i.get("title")
-        engine = i.get("engine", "claude")
-        if engine not in ACCESS or (mark is not None and mark["engine"] == "studio" and not include_studio):
-            continue
-        seen.add(i["chat"])
-        if mark is not None and mark["new_draft"]:
-            drafts.append(i["chat"])
-        items.append({"chat": i["chat"], "engine": mark["engine"] if mark is not None else engine,
-                      "title": title if isinstance(title, str) else None,
-                      "created": _time(i.get("created")), "modified": _time(i.get("modified")),
-                      "origin": "studio" if i.get("tag") == "studio" or (mark is not None and mark["origin"] == "studio") else "other",
-                      "state": mark["state"] if mark is not None else "open", "running": bool(i.get("running")),
-                      "asking": bool(i.get("asking")),
-                      **({"queue_paused": True} if i.get("running") and i.get("queue_paused") is True else {})})
+    result, drafts = core.agent_chats(data, marks, pid, include_studio, ACCESS)
     if drafts:
         state.DB.execute("UPDATE code_chats SET new_draft = 0 WHERE agent_id = ? AND project = ?"
                          " AND session_id IN (SELECT value FROM json_each(?))", (aid, pid, json.dumps(drafts)))
-    for chat, mark in marks.items():
-        if mark["engine"] == "studio" and not include_studio:
-            continue
-        if chat not in seen and mark["project"] == pid and mark["state"] == "open":
-            empty = mark["new_draft"] and complete
-            items.append({"chat": chat, "engine": mark["engine"], "title": None, "created": mark["created"], "modified": mark["updated"],
-                          "origin": mark["origin"], "state": mark["state"], "running": False, "asking": False,
-                          **({"empty": True} if empty else {"unknown": True})})
-    items.sort(key=lambda i: (i["state"] == "closed", -(i["modified"] or 0)))
-    return {"items": items, **({"complete": False} if not complete else {})}
+    return result
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats")

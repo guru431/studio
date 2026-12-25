@@ -166,17 +166,6 @@ def edits_of(row) -> dict:
         "speaker_count": data.get("speaker_count")}
 
 
-def _speakers(row, edits: dict) -> "int | None":
-    """Число разных показываемых имён, без загрузки результата для списка."""
-    if edits["speaker_count"] is not None:
-        return edits["speaker_count"]
-    count = row["speakers"]
-    names = edits["names"]
-    if not count or not names:
-        return count
-    return len({names.get(label, label) for label in (speech.LABEL.format(n) for n in range(1, count + 1))})
-
-
 def view(row, result: dict) -> list[dict]:
     """Показываемые реплики — распознавание с правками: `{start, end, speaker, label, text, edited}`,
     у правленой ещё `original`. Одна для GET, выгрузок и вложения в чат."""
@@ -196,15 +185,9 @@ def text_of(row, result: dict) -> str:
 def _out(row, segments: "list | None" = None) -> dict:
     job = JOBS.get(row["id"])
     edits = edits_of(row)
-    out = {"id": row["id"], "name": row["name"], "state": row["state"],
-           "detail": detail(job) if job is not None and row["state"] == "working"
-           else waiting(row) if row["state"] == "queued" else row["detail"],
-           "model": row["model"], "connection_id": row["connection_id"], "duration": row["duration"],
-           "speakers": _speakers(row, edits),
-           "source_media_id": row["source_media_id"], "created": row["created"], "finished": row["finished"],
-           "listen_media_id": row["listen_media_id"],
-           "names": edits["names"], "edited": any(edits[key] for key in ("texts", "names", "speakers")),
-           "language": row["language"]}
+    stage = (detail(job) if job is not None and row["state"] == "working"
+             else waiting(row) if row["state"] == "queued" else row["detail"])
+    out = core.transcript_view(row, stage, edits, speech.LABEL)
     if row["mcp_source"]:
         out["mcp"] = mcp_sections.public_media_source(row["mcp_source"])
     if segments is not None:

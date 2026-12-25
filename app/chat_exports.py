@@ -120,10 +120,7 @@ def _html_block(body: str) -> str:
     # Newlines inside <pre> become character references; blank lines elsewhere are insignificant.
     # markdown-it ends a line at CR as well (`&#13;` in model text arrives here as a raw CR) and
     # turns NUL into U+FFFD: normalise the same way first, or the block check below refuses.
-    body = re.sub(r'\r\n?', '\n', body).replace('\0', '�')
-    body = re.sub(r'<pre\b.*?</pre>', lambda match: match[0].replace('\n', '&#10;'), body, flags=re.S)
-    body = re.sub(r'\n\s*\n', '\n', body)
-    return '<div>\n' + body + '</div>\n'
+    return core.html_block(body)
 
 
 MD2PDF = markdown_parser.parser(html=True, typographer=False).enable("table").enable("strikethrough")

@@ -6,15 +6,13 @@ import configparser
 import contextlib
 import json
 import os
-import posixpath
-import re
 import shlex
 import shutil
 import signal
 import subprocess
 import sys
 import time
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 import media_spool as spool
 import media_library as library
@@ -32,7 +30,6 @@ YTDLP = "Downloading_from_YouTube_v21.sh"
 FFMPEG = "FFmpeg_Converter_run_v21.sh"
 MAX_RUNTIME = 4 * 3600
 MAX_RESULTS = 12000
-ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 BASE_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
 
 
@@ -111,9 +108,7 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
     return [command + [url] for url in opts["urls"]], extra
 
 
-def _profile(job):
-    return {k: v for k, v in (job.get("download") or {}).items() if k not in {
-        "reuse", "fallback_routes", "proxy", "cookies", "saved_cookies"}}
+_profile = core.download_profile
 
 
 def partial_files(source, dest, control, limit):
@@ -141,7 +136,6 @@ def partial_files(source, dest, control, limit):
 
 
 def download_archives(path, job, entries):
-    contents = {}
     completed = list(job.get("completed", []))
     previous = job.get("previous")
     reuse = (job.get("download") or {}).get("reuse")
@@ -156,22 +150,20 @@ def download_archives(path, job, entries):
                 completed.extend(spool.read(folder / "downloaded.json", []))
             if folder.name == previous:
                 partial_files(spool.work(folder) / "partial", spool.work(path) / "output", path, spool.OUTPUT_MAX)
-    for index, archive, asset in completed:
-        if asset in entries and library.file_path(path.parent, job["owner"], asset).is_file():
-            contents.setdefault(index, set()).add(archive)
+    contents = core.download_records(
+        (index, archive) for index, archive, asset in completed
+        if asset in entries and library.file_path(path.parent, job["owner"], asset).is_file())
     archives = {}
     for index, records in contents.items():
         archive = path / "run" / f"archive-{index}.txt"
-        archive.write_text("\n".join(sorted(records)) + "\n", encoding="utf-8")
+        archive.write_text(records, encoding="utf-8")
         archives[index] = str(archive)
     return archives
 
 
 def archive_limits():
-    def limit(key, ceiling):
-        value = os.getenv(key, "")
-        return int(value) if value.isascii() and value.isdigit() and len(value) <= 11 and 0 < int(value) <= ceiling else ceiling
-    return limit("STUDIO_ARCHIVE_FILES", 20000), limit("STUDIO_ARCHIVE_BYTES", 20 << 30)
+    return (core.archive_limit(os.getenv("STUDIO_ARCHIVE_FILES", ""), 20000),
+            core.archive_limit(os.getenv("STUDIO_ARCHIVE_BYTES", ""), 20 << 30))
 
 
 def track_plan(path, opts, ffmpeg):
@@ -324,19 +316,13 @@ def prepare_sources(path, job):
         return
     root, uid = path.parent, job["owner"]
     edit = job.get("edit") or {}
-    tracks = edit.get("operation") in {"mix", "replace", "add", "mux_subs", "burn_subs"}
     entries = library.read(root, uid)
-    names = [PurePosixPath(library.entry(entries, key)["path"]) for key in ids]
-    if any(name.is_absolute() or ".." in name.parts or "\\" in str(name) for name in names):
-        raise ValueError("Invalid library path")
-    common = PurePosixPath(posixpath.commonpath([name.parent.as_posix() for name in names]))
+    names = [library.entry(entries, key)["path"] for key in ids]
+    targets = core.media_targets(names, edit, bool(job.get("library_audio")))
     inputs = spool.work(path) / "inputs"
-    for i, (key, name) in enumerate(zip(ids, names)):
+    for key, name in zip(ids, targets):
         source = library.file_path(root, uid, key)
-        target = inputs / (f"{1 if job.get('library_audio') else i}-{name.name}" if tracks else name.relative_to(common))
-        if edit.get("operation") == "join":
-            index = edit["library_positions"][i] if edit.get("library_positions") else i
-            target = inputs / f"{index:02}-{name.name}"
+        target = inputs / name
         if not target.resolve().is_relative_to(inputs.resolve()):
             raise ValueError("Invalid editor input path")
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -374,33 +360,25 @@ class Job:
         spool.write(self.path / "status.json", self.status)
 
     def output(self, line, stream, index, total):
-        line = ANSI.sub("", line.decode("utf-8", "replace"))
+        line = core.worker_line(line)
         try:
             event = self.tracker.accept(line, index, total)
         except (ValueError, TypeError):
             event = False  # Truncated or incomplete progress output must not abort the download.
-        line = line.replace(str(self.path) + "/", "").replace(str(self.data) + "/", "")
-        for secret in self.secrets:
-            line = line.replace(secret, "***")
-        line = line[:3000]
-        if "larger than max-filesize" in line:
-            self.status["reason"] = "quota"
-        if not event and media_progress.YOUTUBE_LOGIN.match(line):
+        output = core.worker_output(line, (str(self.path), str(self.data)), self.secrets, bool(event), self.log_bytes)
+        if "reason" in output:
+            self.status["reason"] = output["reason"]
+            if output["reason"] == "space":
+                self.status["disk_free"] = shutil.disk_usage(self.data).free
+        if output.get("youtube_login"):
             self.youtube_login = True
-        if not event and ("HTTP Error 403" in line or "HTTP Error 429" in line):
-            self.download_error = "blocked"
-        if not event and ytdlp_versions.extraction_error(line):
-            self.download_error = "extractor"
-        if not event and ("No space left on device" in line or "Disk quota exceeded" in line):
-            self.status.update(reason="space", disk_free=shutil.disk_usage(self.data).free)
-        if not event and self.log_bytes < 1024 * 1024:
-            data = (line + "\n").encode("utf-8")
-            if self.log_bytes + len(data) > 1024 * 1024:
-                data = data[:1024 * 1024 - self.log_bytes].decode("utf-8", "ignore").encode("utf-8")
-            self.log_bytes += stream.write(data)
+        if "download_error" in output:
+            self.download_error = output["download_error"]
+        if "data" in output:
+            self.log_bytes += stream.write(output["data"])
             stream.flush()
-        if not event and ("Команда: " in line or "[DRY-RUN]" in line):
-            self.status["command"] = line.split("Команда: ", 1)[-1]
+        if "command" in output:
+            self.status["command"] = output["command"]
         now = time.monotonic()
         if now - self.last_save >= 0.4:
             self.save()
@@ -409,11 +387,9 @@ class Job:
     async def drain(self, reader, stream, index, total):
         remainder = b""
         while block := await reader.read(4096):
-            lines = re.split(rb"[\r\n]+", remainder + block)
-            remainder = lines.pop()[-6000:]
+            lines, remainder = core.worker_lines(remainder + block)
             for line in lines:
-                if line:
-                    self.output(line, stream, index, total)
+                self.output(line, stream, index, total)
         if remainder:
             self.output(remainder, stream, index, total)
 

@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 import chat_artifacts
 import media
 import state
+from studio_native import core
 
 MAX_MARKDOWN = 80_000
 MAX_FILES = 4
@@ -27,15 +28,8 @@ MIMES = {"docx": "application/vnd.openxmlformats-officedocument.wordprocessingml
          "pdf": "application/pdf"}
 PARSER = parser(html=False).enable("table").enable("strikethrough")
 INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
-INVALID_NAME = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
 PROTECTED = "В диалоге с защищённым источником создание файлов недоступно."
 FORMAT_REQUIRED = "Word и PDF создаются, когда пользователь явно просит этот формат."
-FORMAT_WORDS = {"docx": re.compile(r"(?<!\w)(?:docx?|word|ворд\w*)(?!\w)", re.I),
-                "pdf": re.compile(r"(?<!\w)(?:pdf|пдф)(?!\w)", re.I)}
-FORMAT_INTENT = re.compile(r"\b(?:сделай(?:те)?|создай(?:те)?|подготовь(?:те)?|сохрани(?:те)?|оформи(?:те)?|"
-                           r"выгрузи(?:те)?|экспортируй(?:те)?|преобразуй(?:те)?|переведи(?:те)?|нужен|нужна|"
-                           r"create|make|prepare|generate|save|export|convert|output)\b|\b(?:в формате|формат|format)\b", re.I)
-FORMAT_DENIAL = re.compile(r"\b(?:без|without|не\s+(?:надо|нужен|нужна|делай|создавай|сохраняй))\b", re.I)
 
 
 def _request_text(task):
@@ -48,37 +42,10 @@ def _request_text(task):
 
 
 def requested_formats(task) -> set[str]:
-    text = _request_text(task)
-    found = set()
-    for line in text.splitlines():
-        candidate = line.strip(" `.!?")
-        for kind, pattern in FORMAT_WORDS.items():
-            match = pattern.search(candidate)
-            if not match or FORMAT_DENIAL.search(candidate[:match.start()]):
-                continue
-            if (pattern.fullmatch(candidate) or FORMAT_INTENT.search(candidate)
-                    or re.search(r"\b(?:в|as|to)\s+$", candidate[:match.start()], re.I)):
-                found.add(kind)
-    return found
+    return core.document_formats(_request_text(task))
 
 
-_EXPLICIT_NAME = re.compile(
-    r"\b(?:имя файла|назови файл|под именем|сохрани как|filename|save as|file named)\s*[:=]?\s*"
-    r'(?:«([^«»\r\n]+)»|"([^"\r\n]+)"|`([^`\r\n]+)`|([\w-]+(?:\.[\w-]+)*\.(?:docx|pdf)))'
-    r'(?=$|[\s,;!?)]|\.(?=\s|$))', re.I)
-
-
-def _requested_names(text):
-    names = {}
-    for match in _EXPLICIT_NAME.finditer(text):
-        if re.search(r"\b(?:не|not|never|don't)\s+$", text[:match.start()], re.I):
-            continue
-        name = next(v for v in match.groups() if v is not None)
-        stem, sep, ext = name.rpartition(".")
-        if (sep and ext.lower() in MIMES and stem.strip(" .") == stem and stem
-                and len(stem) <= 120 and not INVALID_NAME.search(name) and not INVALID_XML.search(name)):
-            names.setdefault(ext.lower(), set()).add(stem)
-    return {ext: next(iter(stems)) for ext, stems in names.items() if len(stems) == 1}
+_requested_names = core.document_names
 
 
 class DocumentIn(BaseModel):
@@ -102,14 +69,13 @@ SPEC = {"type": "function", "function": {
 }}
 
 
-def _link(paragraph, node, formatting):
-    url = node.attrGet("href")
+def _link(paragraph, url, runs):
     try:
         target = urlsplit(url or "")
     except ValueError:
         target = None
     before = len(paragraph.runs)
-    _inline(paragraph, node.children, formatting)
+    _inline(paragraph, runs)
     if target is None or target.scheme not in ("http", "https") or not target.netloc or target.username is not None:
         return
     hyperlink = OxmlElement("w:hyperlink")
@@ -120,71 +86,42 @@ def _link(paragraph, node, formatting):
     paragraph._p.append(hyperlink)
 
 
-INLINE_FORMAT = {"strong": "bold", "em": "italic", "s": "strike"}
+def _inline(paragraph, runs):
+    for kind, value, formatting in runs:
+        if kind == "link":
+            _link(paragraph, value, formatting)
+            continue
+        run = paragraph.add_run(value)
+        for name in formatting:
+            setattr(run.font, name, True)
+        if kind == "code":
+            run.font.name = "Courier New"
 
 
-def _inline(paragraph, children, formatting=()):
-    for node in children:
-        kind = node.type
-        if kind in INLINE_FORMAT:
-            _inline(paragraph, node.children, (*formatting, INLINE_FORMAT[kind]))
-        elif kind == "link":
-            _link(paragraph, node, formatting)
-        else:
-            value = ("\n" if kind == "hardbreak" else " " if kind == "softbreak" else node.content)
-            run = paragraph.add_run(value)
-            for name in formatting:
-                setattr(run.font, name, True)
-            if kind == "code_inline":
-                run.font.name = "Courier New"
-
-
-def _table(document, node):
-    rows = [row for group in node.children for row in group.children]
-    columns = len(rows[0].children)
-    if columns > 20:
-        raise ValueError("table width")
-    table = document.add_table(rows=0, cols=columns)
+def _table(document, rows):
+    table = document.add_table(rows=0, cols=len(rows[0]))
     table.style = "Table Grid"
     for index, row in enumerate(rows):
         target = table.add_row()
         if index == 0:
             target._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
-        for cell, source in zip(target.cells, row.children):
-            _inline(cell.paragraphs[0], source.children[0].children, ("bold",) if index == 0 else ())
+        for cell, runs in zip(target.cells, row):
+            _inline(cell.paragraphs[0], runs)
 
 
-def _blocks(document, nodes, indent=0, quote=False):
-    for node in nodes:
-        kind = node.type
+def _blocks(document, nodes):
+    for kind, level, prefix, content in core.reply_word(nodes):
         if kind == "heading":
-            _inline(document.add_heading(level=int(node.tag[1:])), node.children[0].children)
-        elif kind == "paragraph":
-            paragraph = document.add_paragraph(style="Quote" if quote else None)
-            if indent:
-                paragraph.paragraph_format.left_indent = Mm(indent)
-            _inline(paragraph, node.children[0].children)
-        elif kind in ("bullet_list", "ordered_list"):
-            start = int(node.attrGet("start") or 1)
-            for number, item in enumerate(node.children, start):
-                if not item.children:
-                    continue
-                first, *rest = item.children
-                if first.type == "paragraph":
-                    label = f"{number}. " if kind == "ordered_list" else "• "
-                    paragraph = document.add_paragraph(label)
-                    paragraph.paragraph_format.left_indent = Mm(indent + 4)
-                    _inline(paragraph, first.children[0].children)
-                else:
-                    rest = item.children
-                _blocks(document, rest, indent + 8, quote)
-        elif kind == "blockquote":
-            _blocks(document, node.children, indent + 4, True)
+            _inline(document.add_heading(level=level), content)
+        elif kind in ("paragraph", "quote"):
+            paragraph = document.add_paragraph(prefix, style="Quote" if kind == "quote" else None)
+            if level:
+                paragraph.paragraph_format.left_indent = Mm(level)
+            _inline(paragraph, content)
         elif kind == "table":
-            _table(document, node)
-        elif kind in ("fence", "code_block"):
-            run = document.add_paragraph().add_run(node.content.rstrip("\n"))
-            run.font.name = "Courier New"
+            _table(document, content)
+        elif kind == "code":
+            document.add_paragraph().add_run(prefix).font.name = "Courier New"
         elif kind == "hr":
             document.add_paragraph()
 
@@ -231,8 +168,7 @@ async def create(task, arguments: str) -> dict:
         formats = [kind for kind in dict.fromkeys(body.formats) if kind in requested]
         if not formats:
             return step | {"error": FORMAT_REQUIRED}
-        name = INVALID_NAME.sub("_", INVALID_XML.sub("_", body.filename)).strip(" .")
-        name = re.sub(r"\.(docx|pdf)$", "", name, flags=re.IGNORECASE).strip(" .") or "Документ"
+        name = core.document_title(body.filename)
         requested_names = _requested_names(_request_text(task))
         missing = requested.difference(formats)
         if missing:

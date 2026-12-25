@@ -10,7 +10,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Value<'py> = Bound<'py, PyAny>;
 const MAX_SEED: u64 = (1 << 53) - 1;
 
-fn fields<'py>(row: &Value<'py>, keys: &[&str]) -> PyResult<Dict<'py>> {
+pub(super) fn fields<'py>(row: &Value<'py>, keys: &[&str]) -> PyResult<Dict<'py>> {
     let out = PyDict::new(row.py());
     for &key in keys {
         out.set_item(key, row.get_item(key)?)?;

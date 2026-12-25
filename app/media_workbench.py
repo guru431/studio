@@ -27,7 +27,6 @@ import lock_policy
 from starlette.concurrency import iterate_in_threadpool
 import media_broker
 import media_library as library
-import media_progress
 import media_proxy
 import media_spool as spool
 import my_files
@@ -192,10 +191,7 @@ def stop_user(uid, *, purge=False):
 
 
 def relative(name):
-    parts = name.split("/")
-    if (len(name) > 480 or len(parts) > 12 or any(
-            not part or part.startswith(".") or len(part.encode("utf-8", "replace")) > 190
-            or re.search(r'[\x00-\x1f\x7f\\:*?"<>|\ud800-\udfff]', part) for part in parts)):
+    if not core.library_path(name):
         fail(422, "name", "Недопустимое имя файла или папки")
     return PurePosixPath(name)
 
@@ -227,7 +223,7 @@ def describe(path, job, *, details=False, offset=0):
         except OSError:
             result["log"] = ""
         if (job["kind"] == "download" and result.get("reason") == "empty"
-                and media_progress.YOUTUBE_LOGIN.search(result["log"])):
+                and core.youtube_login(result["log"])):
             result["reason"] = "youtube_login"
     return result
 

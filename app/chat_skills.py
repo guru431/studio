@@ -6,8 +6,6 @@
 такого сообщения с `skill_keep` оставляет прежний текст навыка из самого сообщения: навык в библиотеке могли
 изменить или удалить. Ссылка «Поделиться» и экспорт получают имя навыка и `human` — то, что дописал человек;
 выгрузка своих данных — сообщение целиком. В журнал — ничего из навыка."""
-import json
-
 from fastapi import HTTPException
 
 import skills
@@ -17,10 +15,6 @@ from studio_native import core
 AGENTS_ONLY = {"code": "skill", "message": "этот навык — только для «Агентов»"}
 #: `skill_keep` у сообщения без навыка
 NO_SKILL = {"code": "invalid", "message": "у этого сообщения нет навыка"}
-
-
-def _join(head: str, text: str) -> str:
-    return head + "\n\n" + text if text.strip() else head
 
 
 def _mark(raw) -> "dict | None":
@@ -36,13 +30,12 @@ def apply(uid: int, body, edit) -> tuple[str, "str | None"]:
         found = skills.get(uid, body.skill_id)
         if found["scope"] not in skills.SCOPES["chat"]:
             raise HTTPException(422, AGENTS_ONLY)
-        mark = {"name": found["name"], "chars": len(found["text"]), "parts": found["parts"]}
-        return _join(found["text"], body.text), json.dumps(mark, ensure_ascii=False)
+        return core.skill_message(body.text, found, None)
     if body.skill_keep:
-        mark = _mark(edit["skill"]) if edit is not None else None
-        if mark is None:
+        result = core.skill_message(body.text, None, edit)
+        if result is None:
             raise HTTPException(422, NO_SKILL)
-        return _join(edit["content"][:mark["chars"]], body.text), json.dumps(mark, ensure_ascii=False)
+        return result
     return body.text, None
 
 
@@ -70,4 +63,4 @@ def preview(uid: int, text: str, skill_id: "str | None") -> str:
         found = skills.get(uid, skill_id)
     except HTTPException:
         return text
-    return _join(found["text"], text) if found["scope"] in skills.SCOPES["chat"] else text
+    return core.skill_text(found["text"], text) if found["scope"] in skills.SCOPES["chat"] else text

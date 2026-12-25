@@ -131,21 +131,7 @@ def _exa_error(r: httpx.Response) -> str:
         data = r.json()
     except ValueError:
         return "Exa недоступен с сервера студии"
-    tag = data.get("tag") if isinstance(data, dict) else None
-    tag = tag if isinstance(tag, str) else ""
-    if tag.endswith("_BUDGET_EXCEEDED"):             # API_KEY_… и TEAM_…: предел расходов, а не баланс
-        return "Exa: исчерпан лимит расходов ключа — см. dashboard.exa.ai"
-    if tag in ("NO_CONTENT_FOUND", "FETCH_DOCUMENT_ERROR"):
-        return "страница не прочиталась"
-    if tag == "ROBOTS_FILTER_FAILED":
-        return "сайт запрещает чтение (robots.txt)"
-    if r.status_code == 401:
-        return BAD_KEY
-    if r.status_code == 402:                         # NO_MORE_CREDITS
-        return "Exa: баланс исчерпан (бесплатный обновится 1-го числа)"
-    if r.status_code == 429:
-        return "Exa: слишком часто — попробуйте позже"
-    return f"Exa ответил {r.status_code}"
+    return core.exa_error(data, r.status_code, BAD_KEY)
 
 
 async def _exa(key: str, path: str, body: dict) -> dict:
@@ -172,18 +158,7 @@ async def _exa(key: str, path: str, body: dict) -> dict:
 async def search(key: str, query: str) -> dict:
     data = await _exa(key, "/search", {"query": query, "type": "auto", "numResults": SEARCH_RESULTS,
                                        "contents": {"highlights": True}})
-    results, blocks = [], []
-    for n, res in enumerate((data.get("results") or [])[:SEARCH_RESULTS], 1):
-        title, url = res.get("title") or "", res.get("url") or ""
-        published = (res.get("publishedDate") or "")[:10]
-        results.append({"title": title, "url": url, "published": published})
-        lines = [f"{n}. {title or url}", url]
-        if published:
-            lines.append(published)
-        lines += [h.strip() for h in res.get("highlights") or [] if isinstance(h, str) and h.strip()]
-        blocks.append("\n".join(lines))
-    text = "\n\n".join(blocks) if blocks else "Поиск ничего не нашёл."
-    return {"kind": "search", "query": query, "results": results, "text": text}
+    return core.exa_results(query, data, SEARCH_RESULTS)
 
 
 async def page(key: str, url: str) -> dict:
@@ -194,21 +169,10 @@ async def page(key: str, url: str) -> dict:
     if parts is None or parts.scheme.lower() not in ("http", "https") or not parts.netloc:
         raise ToolError("адрес страницы — только http или https")
     data = await _exa(key, "/contents", {"urls": [url], "text": {"maxCharacters": PAGE_MAX}})
-    statuses = data.get('statuses')
-    if statuses is not None and (not isinstance(statuses, list) or any(not isinstance(row, dict) for row in statuses)):
-        raise ToolError('страница не прочиталась')
-    status = (statuses or [{}])[0]
-    if status.get("status") == "error":
-        error = status.get('error')
-        tag = (error.get('tag') if isinstance(error, dict) else None) or '?'
-        raise ToolError("страница не найдена" if tag == "CRAWL_NOT_FOUND" else f"страница не прочиталась ({tag})")
-    results = data.get("results") or []
-    if not results:
-        raise ToolError("страница не прочиталась")
-    title, text = results[0].get("title") or "", results[0].get("text") or ""
-    if len(text) >= PAGE_MAX:                    # Exa резал по maxCharacters (или не резал вовсе)
-        text = text[:PAGE_MAX] + PAGE_CUT
-    return {"kind": "page", "url": url, "title": title, "text": f"{title}\n{url}\n\n{text}"}
+    try:
+        return core.exa_page(data, url, PAGE_MAX, PAGE_CUT)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
 
 
 def _env() -> dict:
@@ -260,10 +224,6 @@ def pick_track(info: dict, requested="") -> "tuple[str, bool] | None":
     return core.subtitle_track(info, requested)
 
 
-def _clock(sec: float) -> str:
-    return core.video_clock(sec)
-
-
 def vtt_text(vtt: str) -> str:
     """Текст субтитров: без заголовка, строк времени и тегов; строка, равная последней выведенной, —
     повтор «бегущих» автосубтитров; абзац с отметкой `[м:сс]` — не чаще раза в PARAGRAPH_SEC."""
@@ -271,14 +231,7 @@ def vtt_text(vtt: str) -> str:
 
 
 def _yt_words(err: bytes) -> str:
-    text = err.decode("utf-8", "replace")
-    if "HTTP Error 429" in text:
-        return "YouTube временно ограничил запросы — попробуйте позже"
-    if "not a bot" in text.lower():
-        return "YouTube требует подтверждения, что запрос не от бота — с адреса сервера субтитры сейчас не получить"
-    if any(s in text for s in _YT_CLOSED):
-        return "ролик закрыт или недоступен"
-    return "субтитры не получены"
+    return core.yt_words(err, _YT_CLOSED)
 
 
 async def _yt(argv: list[str]) -> "tuple[int, bytes, bytes]":
@@ -309,10 +262,7 @@ async def playlist(url):
     if code:
         raise ToolError(_yt_words(err))
     data = await asyncio.to_thread(json.loads, raw)
-    rows = [e for e in data["entries"][:30] if isinstance(e, dict)]
-    count = data.get("playlist_count") or next((e["playlist_count"] for e in rows if e.get("playlist_count")), None)
-    return {"title": data.get("title"), "count": count or (len(rows) if len(rows) < 30 else None),
-            "entries": [{"title": e.get("title"), "duration": e.get("duration")} for e in rows]}
+    return core.playlist_view(data)
 
 
 async def youtube(url: str, *, info_only=False, timed=False, language="", fallback=False) -> dict:
@@ -335,11 +285,7 @@ async def youtube(url: str, *, info_only=False, timed=False, language="", fallba
                 raise ToolError("субтитры не получены")
             if info_only:
                 import media_metadata
-                return {**media_metadata.summary(info), "public": info.get("availability") == "public",
-                        "live": bool(info.get("is_live") or info.get("live_status") in ("is_live", "is_upcoming")),
-                        "url": canon, "language": info.get("language") or "",
-                        "audio": any(f.get("acodec") not in (None, "none") for f in info.get("formats") or []
-                                     if isinstance(f, dict))}
+                return {**media_metadata.summary(info), **core.video_details(info, canon)}
             track = pick_track(info, language)
             if not track and fallback:
                 track = pick_track(info)
@@ -363,21 +309,12 @@ async def youtube(url: str, *, info_only=False, timed=False, language="", fallba
                 if path.stat().st_size > 8 << 20:
                     raise ToolError("слишком большая дорожка субтитров")
                 vtt = await asyncio.to_thread(path.read_text, encoding="utf-8", errors="replace")
-                return {"text": vtt_text(vtt), "srt": document_layout.subtitles(vtt, vtt=True),
-                        "language": key.removesuffix("-orig"), "automatic": auto,
-                        "translated": auto and any("tlang=" in str(f.get("url", ""))
-                                                   for f in info["automatic_captions"][key] if isinstance(f, dict))}
+                return core.timed_track(info, key, auto, vtt_text(vtt), document_layout.subtitles(vtt, vtt=True))
             body = await asyncio.to_thread(lambda: vtt_text(path.read_text(encoding="utf-8", errors="replace")))
         finally:
             for f in folder.glob(f"{name}.*"):
                 f.unlink(missing_ok=True)
-    if len(body) > SUBS_MAX:
-        body = body[:SUBS_MAX] + "\n\n[субтитры обрезаны]"
-    title, channel = info.get("title") or "", info.get("channel") or info.get("uploader") or ""
-    duration, lang = int(info.get("duration") or 0), key.removesuffix("-orig")
-    return {"kind": "youtube", "id": vid, "url": canon, "title": title, "channel": channel,
-            "duration": duration, "lang": lang,
-            "text": f"{title} — {channel}, {_clock(duration)}, язык {lang}\n{canon}\n\n{body}"}
+    return core.youtube_result(info, vid, canon, key, body, SUBS_MAX)
 
 
 # ---- вызов инструмента моделью -----------------------------------------------------------
@@ -467,29 +404,7 @@ def found_links(step: dict) -> dict[str, str]:
 
 
 def _ddgs_step(query: str, data) -> dict | None:
-    rows = data.get("results") if isinstance(data, dict) and data.get("provider") == "ddgs" else None
-    if not isinstance(rows, list):
-        return None
-    results, blocks = [], []
-    for row in rows[:SEARCH_RESULTS]:
-        url = row.get("url") if isinstance(row, dict) else None
-        if not isinstance(url, str) or len(url) > URL_MAX or any(c.isspace() for c in url):
-            continue
-        try:
-            target = urlsplit(url)
-        except ValueError:
-            continue
-        if target.scheme not in ("https", "http") or not target.hostname or target.username is not None:
-            continue
-        title = row.get("title")
-        title = title[:300] if isinstance(title, str) else ""
-        snippet = row.get("snippet")
-        snippet = snippet[:1200] if isinstance(snippet, str) else ""
-        results.append({"title": title, "url": url, "published": ""})
-        blocks.append(f"{len(results)}. {title or url}\n{url}\n{snippet}")
-    if results:
-        return {"kind": "search", "provider": "ddgs", "query": query, "results": results, "text": "\n\n".join(blocks)}
-    return None
+    return core.ddgs_step(query, data, SEARCH_RESULTS, URL_MAX)
 
 
 def ddgs_search(query: str) -> dict | None:
@@ -509,9 +424,7 @@ async def _public_page(url: str) -> dict:
         title, text = await web_page.read(url)
     except ValueError as exc:
         raise ToolError(str(exc)) from None
-    if len(text) > PAGE_MAX:
-        text = text[:PAGE_MAX] + PAGE_CUT
-    return {"kind": "page", "provider": "direct", "url": url, "title": title, "text": f"{title}\n{url}\n\n{text}"}
+    return core.direct_page(url, title, text, PAGE_MAX, PAGE_CUT)
 
 
 async def _cached(url, key, cache):

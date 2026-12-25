@@ -8,7 +8,6 @@
 import asyncio
 import json
 import logging
-import math
 import uuid
 from contextlib import contextmanager
 
@@ -29,6 +28,7 @@ import sections
 import security
 import speech
 import state
+from studio_native import core
 from image_upload import UploadError
 
 AUDIO_MAX = 32 * 1024 * 1024
@@ -97,14 +97,9 @@ async def _form(request: Request):
 
 def _sample_range(fields: dict) -> tuple[float, float]:
     try:
-        start = float(fields.get("start") or 0)
-        end = fields.get("end")
-        length = float(end) - start if end else SAMPLE_MAX
-    except (ValueError, OverflowError):
-        start, length = -1, 0
-    if not math.isfinite(start) or start < 0 or not SAMPLE_MIN <= length <= SAMPLE_MAX:
-        raise _bad("range", "начало и конец должны задавать фрагмент длительностью 5–60 секунд")
-    return start, length
+        return core.sample_range(fields, SAMPLE_MIN, SAMPLE_MAX)
+    except ValueError:
+        raise _bad("range", "начало и конец должны задавать фрагмент длительностью 5–60 секунд") from None
 
 
 async def _sample(uid: int, fields: dict, data: bytes, mime: str) -> tuple[bytes, float]:
@@ -217,10 +212,10 @@ class SampleIn(BaseModel):
 
 
 def _text(text: str) -> str:
-    text = text.strip()
-    if not 1 <= len(text) <= TEXT_MAX:
-        raise _bad("text", f"текст образца — от 1 до {TEXT_MAX} знаков: что именно сказано в записи")
-    return text
+    try:
+        return core.sample_text(text, TEXT_MAX)
+    except ValueError as exc:
+        raise _bad(*exc.args) from None
 
 
 def _sample_row(uid: int, voice_id: str, sample_id: str):
@@ -327,25 +322,11 @@ async def discard_samples(body: DraftsIn, request: Request):
 
 
 def _batch_plan(uid: int, body: BatchIn, old: dict, first_id: str | None):
-    result, ids, mids = [], set(), set()
-    for index, item in enumerate(body.samples):
-        previous = old.get(item.id)
-        if item.id is not None and (previous is None or item.id in ids):
-            raise _bad("samples", "неверный список образцов голоса")
-        sample_id = item.id or (first_id if index == 0 else None) or uuid.uuid4().hex
-        if item.upload:
-            draft = _draft(uid, item.upload)
-            if not draft or draft[0] in mids:
-                raise _bad("samples", "подготовленный образец недоступен — загрузите запись ещё раз")
-            mid, duration = draft
-        elif previous is not None:
-            mid, duration = previous["media_id"], previous["duration"]
-        else:
-            raise _bad("samples", "нужна запись образца: файл или с микрофона")
-        ids.add(sample_id)
-        mids.add(mid)
-        result.append((sample_id, _text(item.text), mid, duration, previous["created"] if previous else clock.NOW()))
-    return result
+    try:
+        return core.sample_plan(body.samples, old, first_id, lambda token: _draft(uid, token),
+                                lambda: uuid.uuid4().hex, clock.NOW, TEXT_MAX)
+    except ValueError as exc:
+        raise _bad(*exc.args) from None
 
 
 @router.put("/{voice_id}/batch")

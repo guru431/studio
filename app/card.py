@@ -18,7 +18,6 @@
 раздела не в счёт). Запросов к шлюзу нет, журнал — ничего."""
 import asyncio
 import math
-import statistics
 from dataclasses import dataclass
 
 import httpx
@@ -26,6 +25,7 @@ from fastapi import HTTPException
 
 import clock
 import state
+from studio_native import core
 
 #: вид → таблица истории и столбец модели (оценка); описание и перевод промпта, ответ чата — без оценки
 HISTORY = {"image": ("images", "model"), "video": ("videos", "model"), "transcript": ("transcripts", None),
@@ -111,14 +111,6 @@ def _entries() -> list[Entry]:
     return out
 
 
-def _holder(entries: list[Entry]) -> "Entry | None":
-    for phase in ("busy", "maybe"):
-        found = [e for e in entries if e.phase == phase]
-        if found:
-            return min(found, key=lambda e: e.since)
-    return None
-
-
 def typical(kind: str, model: "str | None") -> "float | None":
     """Медиана длительности RECENT недавних готовых вида (и модели, где она в истории); нет истории — None."""
     if kind not in HISTORY:
@@ -132,8 +124,7 @@ def typical(kind: str, model: "str | None") -> "float | None":
         "SELECT finished - MAX(created, COALESCE(LAG(finished) OVER (PARTITION BY user_id ORDER BY finished), created))"
         f" FROM (SELECT user_id, created, finished FROM {table} WHERE state = 'done' AND finished IS NOT NULL{where}"
         " ORDER BY finished DESC LIMIT ?)", (*args, RECENT)).fetchall()
-    found = [r[0] for r in rows if r[0] is not None and r[0] > 0]
-    TYPICAL[(kind, model)] = (now, statistics.median(found) if found else None)
+    TYPICAL[(kind, model)] = (now, core.typical_seconds(rows))
     return TYPICAL[(kind, model)][1]
 
 
@@ -144,18 +135,8 @@ def _minutes(entry: Entry) -> "int | None":
 
 
 def status() -> dict:
-    """(раздел, id) → `{busy, minutes, ahead}` каждого задания студии, которое ждёт карту."""
-    entries = _entries()
-    out = {}
-    for gpu in {e.gpu for e in entries}:
-        same = [e for e in entries if e.gpu == gpu]
-        holder = _holder(same)
-        waiting = sorted((e for e in same if e is not holder and e.phase != "busy"), key=lambda e: e.since)
-        minutes = _minutes(holder) if holder is not None and waiting else None
-        for ahead, e in enumerate(waiting):
-            if holder is not None or e.phase != "queued":
-                out[e.key] = {"busy": holder.kind if holder is not None else None, "minutes": minutes, "ahead": ahead}
-    return out
+    """Один снимок на все задания. Медиана нужна только при наличии очереди."""
+    return core.card_status(_entries(), _minutes)
 
 
 def info(section: str, job_id: str) -> "dict | None":

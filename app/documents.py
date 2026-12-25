@@ -13,14 +13,13 @@ import io
 import logging
 import unicodedata
 import zipfile
-from email import policy
-from email.parser import BytesParser
 from pathlib import PurePosixPath
 from xml.etree import ElementTree
 
 from pypdf import PdfReader
 
 import auth
+import upload_parts
 from studio_native import core
 
 DOC_MAX = 20 * 1024 * 1024
@@ -77,34 +76,11 @@ def rename(raw: str, old: str, limit: int) -> str:
 
 def _parts(raw: bytes, content_type: str, max_files: int) -> list[tuple[str, bytes]]:
     """Части `file` по порядку: от 1 до max_files, каждая непустая, вместе — не больше DOC_MAX."""
-    wrong = "нужен ровно один файл в поле file" if max_files == 1 else "нужны файлы в поле file"
-    if not content_type.lower().startswith("multipart/form-data;"):
-        raise DocumentError("ожидается multipart/form-data с файлом в поле file", 400)
+    parts = upload_parts.parse(raw, content_type, "файлом в поле file", DocumentError)
     try:
-        message = BytesParser(policy=policy.default).parsebytes(
-            b"Content-Type: " + content_type.encode("ascii") + b"\r\nMIME-Version: 1.0\r\n\r\n" + raw)
-    except UnicodeError:
-        raise DocumentError("некорректный Content-Type", 400) from None
-    if not message.is_multipart() or message.defects:
-        raise DocumentError("некорректный multipart", 400)
-    parts = list(message.iter_parts())
-    if not parts or (max_files == 1 and len(parts) != 1):
-        raise DocumentError(wrong, 400)
-    if len(parts) > max_files:
-        raise DocumentError(f"больше {max_files} файлов за раз", 422)
-    out = []
-    for part in parts:
-        filename = part.get_filename()
-        data = part.get_payload(decode=True)
-        if (part.defects or part.get_param("name", header="content-disposition") != "file"
-                or not filename or not isinstance(data, bytes)):
-            raise DocumentError(wrong, 400)
-        if not data or len(data) > DOC_MAX:
-            raise DocumentError(f"файл должен быть непустым и не больше {DOC_MAX >> 20} МиБ", 413)
-        out.append((clean_name(filename), data))
-    if sum(len(data) for _, data in out) > DOC_MAX:
-        raise DocumentError(f"файлы вместе больше {DOC_MAX >> 20} МиБ", 413)
-    return out
+        return core.document_fields(upload_parts.decoded(parts), len(parts), max_files, DOC_MAX, clean_name)
+    except ValueError as exc:
+        raise DocumentError(*exc.args) from None
 
 
 def _parse(raw: bytes, content_type: str) -> tuple[str, bytes]:

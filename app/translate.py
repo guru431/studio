@@ -808,8 +808,7 @@ async def request_cancel(user_id: int, tid: str) -> str:
     return row["state"]
 
 
-def _can_continue(row) -> bool:
-    return row["state"] in ("error", "cancelled") and bool(row["has_source"]) and row["done_parts"] < row["parts"]
+_can_continue = core.can_continue
 
 
 async def resume(user_id: int, tid: str) -> None:
@@ -986,19 +985,11 @@ def _out(row, previews=None) -> dict:
         if previews is None:
             previews = _photo_previews([row["id"]])
         heads = previews.get(row["id"], (None, None))
-    return card.mark({"id": row["id"], "kind": row["kind"], "name": row["name"], "state": row["state"],
-            "detail": detail(job) if job is not None and row["state"] == "working" else row["detail"],
-            "model": row["model"], "source_lang": row["source_lang"], "target_lang": row["target_lang"],
-            "detected_lang": row["detected_lang"], "result_lang": row["result_lang"], "parts": row["parts"],
-            "done_parts": row["done_parts"], "created": row["created"], "finished": row["finished"],
-            "source_head": heads[0], "text_head": heads[1], "can_continue": _can_continue(row),
-            "scan_id": row["scan_id"], "scan_shared": bool(row["scan_shared"]),
-            **({"layout": True} if row["has_layout"] else {}),
-            "scan_owned": row["scan_id"] is not None and row["source_media_id"] is not None,
-            **({"mcp": mcp_sections.public_media_source(row["mcp_source"])} if row["mcp_source"] else {}),
-            # «готово» с предупреждением: страницы скана (UNREAD, SCAN_REVIEW), снимок без текста (NO_TEXT)
-            "notice": row["detail"] if row["state"] == "done" and row["detail"] != DONE else None,
-            **({"mcp_share_blocked": True} if row["mcp_share_blocked"] else {})}, "translate", row)
+    stage = detail(job) if job is not None and row["state"] == "working" else row["detail"]
+    out = core.translation_view(row, stage, heads, DONE)
+    if row["mcp_source"]:
+        out["mcp"] = mcp_sections.public_media_source(row["mcp_source"])
+    return card.mark(out, "translate", row)
 
 
 def _name(text: str) -> str:

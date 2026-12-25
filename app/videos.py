@@ -374,15 +374,10 @@ def prepare_frame(data, body):
     prompt = body.prompt.strip()
     if body.refine_motion:
         light = frame.convert("L").resize((1, 1)).getpixel((0, 0))
-        mood = "low-key" if light < 80 else "bright" if light > 175 else "balanced"
-        framing = "wide" if frame.width > frame.height else "vertical" if frame.height > frame.width else "square"
-        extra = prompt_catalog.render("video_prompt", framing=framing, light=mood, seconds=body.seconds)
-        if extra is None:
-            extra = (f"Keep the reference composition in a {framing} frame with consistent {mood} lighting. "
-                 f"Use continuous motion over {body.seconds} seconds, stable perspective and natural acceleration.")
-        prompt = (prompt + "\n" + extra).strip()
-        if len(prompt) > 4000:
-            raise UploadError("Сократите описание движения перед дополнением")
+        try:
+            prompt = core.motion_prompt(prompt, frame.width, frame.height, light, body.seconds, prompt_catalog.render)
+        except ValueError as exc:
+            raise UploadError(str(exc)) from None
     return data, prompt
 
 

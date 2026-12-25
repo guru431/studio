@@ -46,13 +46,6 @@ class _Output(io.BytesIO):
         return super().write(data)
 
 
-def _page_indices(spec: str, count: int) -> list[int]:
-    try:
-        return core.page_indices(spec, count)
-    except ValueError:
-        raise PdfToolError(BAD_PAGES) from None
-
-
 def _read(data: bytes) -> PdfReader:
     if b"%PDF-" not in data[:1024]:
         raise PdfToolError("Выберите файл PDF", 415)
@@ -77,25 +70,19 @@ def _copy(reader: PdfReader, pages: list[int] | None = None) -> PdfWriter:
 
 
 def _info(data: bytes) -> dict:
-    pages = ocr_render.pdf_layer_pages(data)
-    scan = sum(is_scan for _, is_scan in pages)
-    text = sum(bool(text) and not is_scan for text, is_scan in pages)
-    return {"pages": len(pages), "size": len(data), "text_pages": text,
-            "scan_pages": scan, "other_pages": len(pages) - text - scan}
+    return core.pdf_info(ocr_render.pdf_layer_pages(data), len(data))
 
 
-def _split(reader: PdfReader, spec: str, stem: str) -> tuple[bytes, str]:
-    count = len(reader.pages)
-    groups = ([_page_indices(group, count) for group in spec.split(";")] if spec.strip()
-              else [[page] for page in range(count)])
-    if sum(map(len, groups)) > PAGES_MAX:
-        raise PdfToolError(TOO_MANY)
-    if len(groups) == 1:
-        return _write(_copy(reader, groups[0])), f"{stem}-pages.pdf"
+def _split(reader: PdfReader, parts, stem: str) -> tuple[bytes, str]:
+    def render(refs):
+        return _write(_copy(reader, [n for _, n in refs]))
+
+    if len(parts) == 1:
+        return render(parts[0][1]), parts[0][0]
     with _Output() as out:
         with ZipFile(out, "w") as archive:
-            for i, pages in enumerate(groups, 1):
-                archive.writestr(f"{stem}-{i:02d}.pdf", _write(_copy(reader, pages)))
+            for name, refs in parts:
+                archive.writestr(name, render(refs))
         return out.getvalue(), f"{stem}-parts.zip"
 
 
@@ -160,33 +147,7 @@ def _tables(reader, picks):
     return office_tools.spreadsheet(rows)
 
 
-def _preview(operation, files, readers, pages, right_first, rotated, angle, picks):
-    counts = [len(reader.pages) for reader in readers]
-    stem = PurePosixPath(files[0][0]).stem.rstrip(". ") or "document"
-    selected = list(range(counts[0]))
-    excluded = []
-    kept = []
-    if operation in ("spread", "png", "text", "tables"):
-        if operation == "spread":
-            kept = [i + 1 for i in selected if i not in picks]
-        selected = picks
-    if operation == "merge":
-        parts = [("merged.pdf", [(i, n) for i, count in enumerate(counts) for n in range(count)])]
-    elif operation == "split":
-        groups = [_page_indices(s, counts[0]) for s in pages.split(";")] if pages.strip() else [[i] for i in selected]
-        parts = [(f"{stem}-{i:02d}.pdf" if len(groups) > 1 else f"{stem}-pages.pdf",
-                  [(0, n) for n in group]) for i, group in enumerate(groups, 1)]
-    else:
-        if operation == "delete":
-            excluded = _page_indices(pages, counts[0])
-            selected = [n for n in selected if n not in excluded]
-            if not selected:
-                raise PdfToolError("Оставьте хотя бы одну страницу PDF")
-        suffix = {"delete": "edited.pdf", "spread": "single-pages.pdf", "rotate": "rotated.pdf",
-                  "compress": "compressed.pdf", "png": "png.zip", "text": "text.txt", "tables": "tables.xlsx"}.get(operation, "info")
-        parts = [(f"{stem}-{suffix}", [(0, n) for n in selected])]
-    if sum(len(refs) for _, refs in parts) > PAGES_MAX:
-        raise PdfToolError(TOO_MANY)
+def _preview(operation, files, plan, right_first, angle):
     def thumbnail(ref, side=None):
         i, n = ref
         with Image.open(io.BytesIO(ocr_render.render_page(files[i][1], n))) as image:
@@ -196,11 +157,7 @@ def _preview(operation, files, readers, pages, right_first, rotated, angle, pick
             image.thumbnail((180, 180))
             return base64.b64encode(ocr_render._png(image)).decode("ascii")
 
-    return {"excluded": [n + 1 for n in excluded], "right_first": right_first, "kept": kept,
-            **({"rotated": [n + 1 for n in rotated], "angle": angle} if operation == "rotate" else {}), "parts": [
-        {"name": name, "pages": [f"{i + 1} · {n + 1}" if operation == "merge" else str(n + 1) for i, n in refs],
-         "images": [thumbnail(refs[0], side) for side in (right_first, not right_first)]
-                   if operation == "spread" else [thumbnail(ref) for ref in dict.fromkeys((refs[0], refs[-1]))]} for name, refs in parts]}
+    return core.pdf_preview(operation, plan, right_first, angle, thumbnail)
 
 
 def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angle: int,
@@ -214,34 +171,30 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
         if sum(len(data) for _, data in files) > OUTPUT_MAX:
             raise PdfToolError("Слишком много данных для объединения", 413)
     readers = [_read(data) for _, data in files]
-    count = sum(len(reader.pages) for reader in readers)
-    if count > PAGES_MAX:
-        raise PdfToolError(TOO_MANY)
-    rotated = ()
-    if operation == "rotate":
-        rotated = _page_indices(pages, count) if pages.strip() else range(count)
-    picks = list(range(count))
-    if operation in ("png", "text", "tables", "spread") and pages.strip():
-        picks = _page_indices(pages, count)
-    if operation == "spread":
-        def wide(page):
-            w, h = page.cropbox.width, page.cropbox.height
-            return (h > 1.15 * w) if page.rotation % 180 else (w > 1.15 * h)
-        picks = sorted(i for i in picks if wide(readers[0].pages[i]))
-        if not picks:
-            raise PdfToolError("Среди выбранных страниц нет широких разворотов")
+    counts = [len(reader.pages) for reader in readers]
+    stem = PurePosixPath(files[0][0]).stem.rstrip(". ") or "document"
+
+    def dimensions(index):
+        page = readers[0].pages[index]
+        return page.cropbox.width, page.cropbox.height, page.rotation
+
+    try:
+        plan = core.pdf_plan(operation, counts, pages, stem, PAGES_MAX, dimensions)
+    except ValueError as exc:
+        raise PdfToolError({"pages": BAD_PAGES, "many": TOO_MANY}.get(str(exc), str(exc))) from None
     if preview:
-        return _preview(operation, files, readers, pages, right_first, rotated, angle, picks)
+        return _preview(operation, files, plan, right_first, angle)
+    picks = plan["picks"]
+    output_name = plan["parts"][0][0]
     if operation == "merge":
         writer = PdfWriter()
         for index, reader in enumerate(readers, 1):
             if reader.get_fields():
                 reader.add_form_topname(f"document{index}")
             writer.append(reader)
-        return _write(writer), "merged.pdf"
+        return _write(writer), output_name
 
-    name, data = files[0]
-    stem = PurePosixPath(name).stem.rstrip(". ") or "document"
+    _, data = files[0]
     reader = readers[0]
     if operation == "info":
         result = _info(data)
@@ -252,15 +205,15 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
                           metadata={k: v[:500] for k, v in (reader.metadata or {}).items() if isinstance(v, str)})
         return result
     if operation == "tables":
-        return _tables(reader, picks), f"{stem}-tables.xlsx"
+        return _tables(reader, picks), output_name
     if operation == "text":
         layer = ocr_render.pdf_layer_pages(data)
-        text = "\n\n".join(layer[i][0] for i in picks)
-        if not text.strip():
-            raise PdfToolError("Нет текстового слоя. Распознайте страницы в «Сканах».")
-        return text[:max_chars or None].encode("utf-8"), f"{stem}-text.txt"
+        try:
+            return core.layer_text(layer, picks, max_chars), output_name
+        except ValueError as exc:
+            raise PdfToolError(str(exc)) from None
     if operation == "split":
-        return _split(reader, pages, stem)
+        return _split(reader, plan["parts"], stem)
     if operation == "png":
         if single_png and len(picks) == 1:
             return ocr_render.render_page(data, picks[0], dpi), f"{stem}-{picks[0]+1:02d}.png"
@@ -268,24 +221,20 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
             with ZipFile(out, "w") as archive:
                 for index in picks:
                     archive.writestr(f"{stem}-{index + 1:02d}.png", ocr_render.render_page(data, index, dpi))
-            return out.getvalue(), f"{stem}-png.zip"
+            return out.getvalue(), output_name
     if operation == "spread":
         with _Output() as output:
-            data = ocr_pdf.build(data if len(picks) < count else None, _halves(reader, right_first, picks), output=output)
+            data = ocr_pdf.build(data if len(picks) < counts[0] else None, _halves(reader, right_first, picks), output=output)
         if len(data) > OUTPUT_MAX:
             raise PdfToolError("Результат PDF превышает 60 МиБ. Обработайте меньше страниц.", 413)
-        return data, f"{stem}-single-pages.pdf"
+        return data, output_name
     if operation == "delete":
-        removed = set(_page_indices(pages, count))
-        keep = [index for index in range(count) if index not in removed]
-        if not keep:
-            raise PdfToolError("Оставьте хотя бы одну страницу PDF")
-        return _write(_copy(reader, keep)), f"{stem}-edited.pdf"
+        return _write(_copy(reader, picks)), output_name
     if operation == "rotate":
         writer = PdfWriter(clone_from=reader)
-        for index in rotated:
+        for index in plan["rotated"]:
             writer.pages[index].rotate(angle)
-        return _write(writer), f"{stem}-rotated.pdf"
+        return _write(writer), output_name
 
     writer = PdfWriter(clone_from=reader)
     seen = set()
@@ -305,7 +254,7 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
                     picture.replace(image, quality=jpeg)
     writer.compress_identical_objects()
     packed = _write(writer)
-    return min(data, packed, key=len), f"{stem}-compressed.pdf"
+    return min(data, packed, key=len), output_name
 
 
 async def _process(operation: Operation, files: list[tuple[str, bytes]], *args):

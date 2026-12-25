@@ -266,16 +266,8 @@ def _plan_excerpts(docs: list, system: str, limit: "int | None", guess, ratio: f
                    extra: int = 0) -> tuple[set, list[dict]]:
     """Выбрать документы, которые нужно представить выдержками, без изменения индекса; `extra` — токены описаний
     инструментов хода."""
-    edge = knowledge.INLINE_TOKENS if limit is None else min(knowledge.INLINE_TOKENS, limit - RESERVE_TOKENS)
-    big = core.excerpt_candidates(docs, edge, ratio)
-    cut = set(big) if limit is None else set()
-    messages = guess(cut)
-    for att_id in big if limit is not None else ():
-        if estimate_tokens(chat_system.wrap(system, messages), ratio) + extra <= limit - RESERVE_TOKENS:
-            break
-        cut.add(att_id)
-        messages = guess(cut)
-    return cut, messages
+    budget = None if limit is None else limit - RESERVE_TOKENS
+    return core.excerpt_plan(docs, system, budget, guess, ratio, extra, knowledge.INLINE_TOKENS)
 
 
 def _excerpt_plan(uid: int, chat_id: str, upto: str, model: str, cap: int, system: str, limit: "int | None",
@@ -349,7 +341,7 @@ def _with_block(messages: list[dict], block: str) -> list[dict]:
 
 def spec_tokens(specs: list[dict], ratio: float = DEFAULT_RATIO) -> int:
     """Описания инструментов запроса в токенах — как `estimate_tokens`: знаки JSON / `ratio`."""
-    return math.ceil(len(json.dumps(specs, ensure_ascii=False)) / ratio) if specs else 0
+    return core.spec_tokens(specs, ratio)
 
 
 def _usage_refused(response: httpx.Response) -> bool:

@@ -251,16 +251,7 @@ def series_strengths(start: float, end: float, count: int) -> list[float]:
 
 def _seeds(seed: "int | None", count: int, vary: str) -> list[int]:
     """seed, seed+1, … (по модулю 2³²) серии по seed; пусто — случайные разные. Серия по силе — один seed."""
-    if vary != "seed":
-        one = seed if seed is not None else secrets.randbelow(2**32)
-        return [one] * count
-    if seed is not None:
-        return [(seed + i) % 2**32 for i in range(count)]
-    out: list[int] = []
-    while len(out) < count:
-        if (s := secrets.randbelow(2**32)) not in out:
-            out.append(s)
-    return out
+    return core.series_seeds(seed, count, vary, secrets.randbelow)
 
 
 def _series_refused(message: str) -> HTTPException:

@@ -165,10 +165,7 @@ def dialog_servers(uid, row, conn) -> list:
 def tool_state(raw) -> tuple[dict, dict]:
     """`chats.mcp_tools_off` → (выключенные {sid: set(имён)}, явно включённые {sid: set(имён)}). Явно
     включённые лежат под ключом ON того же JSON: инструмент «с подтверждением» входит в набор хода только так."""
-    data = json.loads(raw)
-    on = data.pop(ON, {})
-    return ({int(sid): set(names) for sid, names in data.items()},
-            {int(sid): set(names) for sid, names in on.items()})
+    return core.tool_state(raw, ON)
 
 
 def policy(sid) -> dict:

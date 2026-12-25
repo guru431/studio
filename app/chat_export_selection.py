@@ -1,16 +1,11 @@
 """A formatting-only HTML allowlist for an owner's selected chat fragment."""
-import html
 from html.parser import HTMLParser
-import re
 
 from fastapi import HTTPException
 
+from studio_native import core
 
-TAGS = set('div span p br hr h1 h2 h3 h4 h5 h6 strong b em i del s u code pre blockquote '
-           'ul ol li table thead tbody tfoot tr th td a sub sup'.split())
-VOID = {'br', 'hr'}
-DROP = {'script', 'style', 'iframe', 'object', 'svg', 'math', 'template', 'button', 'form'}
-CLASSES = re.compile(r'(?:hljs(?:-[\w-]+)?|language-[\w+#-]+|class_|function_|language_|chat-export-plain)\Z')
+TAGS = core.Selection.tags()
 
 # Print on a light page, with the same hierarchy, spacing and syntax colours as chat Markdown.
 # No user CSS, fonts, images or other resources reach the converter.
@@ -43,70 +38,27 @@ CSS = """
 class SelectionHTML(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.parts = []
-        self.stack = []
-        self.blocked = []
-        self.has_text = False
-        self.nodes = 0
+        self.selection = core.Selection()
 
     def handle_starttag(self, tag, attrs):
-        self.nodes += 1
-        if self.nodes > 20000 or len(self.stack) + len(self.blocked) > 128:
-            raise HTTPException(413, {'code': 'selection_large', 'message': 'выделите меньший фрагмент'})
-        if tag in DROP:
-            self.blocked.append(tag)
-        if self.blocked or tag not in TAGS:
-            return
-        safe = {}
-        for key, value in attrs:
-            if value is None:
-                continue
-            if key == 'href' and tag == 'a' and re.match(r'^(?:https?://|mailto:)', value, re.I):
-                safe[key] = value
-            elif key in {'title', 'alt'}:
-                safe[key] = value
-            elif key == 'class':
-                safe[key] = ' '.join(c for c in value.split() if CLASSES.fullmatch(c))
-            elif key == 'align' and tag in {'th', 'td', 'p', 'div'} and value in {'left', 'center', 'right'}:
-                safe[key] = value
-            elif ((key == 'start' and tag == 'ol') or (key == 'value' and tag == 'li')
-                  or (key in {'colspan', 'rowspan'} and tag in {'th', 'td'})) and re.fullmatch(r'-?\d{1,6}', value):
-                safe[key] = value
-        self.parts.append('<' + tag + ''.join(f' {key}="{html.escape(value, quote=True)}"'
-                                             for key, value in safe.items()) + '>')
-        if tag not in VOID:
-            self.stack.append(tag)
-
-    def handle_startendtag(self, tag, attrs):
-        self.handle_starttag(tag, attrs)
-        self.handle_endtag(tag)
+        try:
+            self.selection.start(tag, attrs)
+        except ValueError:
+            raise HTTPException(413, {'code': 'selection_large', 'message': 'выделите меньший фрагмент'}) from None
 
     def handle_endtag(self, tag):
-        if self.blocked:
-            if tag in self.blocked:
-                while self.blocked.pop() != tag:
-                    pass
-            return
-        if tag in self.stack:
-            while self.stack:
-                current = self.stack.pop()
-                self.parts.append('</' + current + '>')
-                if current == tag:
-                    break
+        self.selection.end(tag)
 
     def handle_data(self, data):
-        if not self.blocked:
-            self.has_text |= bool(data.strip())
-            # Keep blank lines in pre-wrap user messages through md2pdf's second Markdown pass;
-            # a CR (also from &#13;) ends a line there as well.
-            self.parts.append(html.escape(re.sub(r'\r\n?', '\n', data)).replace('\n', '&#10;'))
+        self.selection.data(data)
 
 
 def selection_html(fragment: str) -> str:
     parser = SelectionHTML()
     parser.feed(fragment)
     parser.close()
-    if not parser.has_text:
-        raise HTTPException(422, {'code': 'selection_empty', 'message': 'сначала выделите текст в чате'})
-    return '<style>' + CSS + '</style><div class="chat-export">' + ''.join(parser.parts) + ''.join(
-        '</' + tag + '>' for tag in reversed(parser.stack)) + '</div>'
+    try:
+        body = parser.selection.finish()
+    except ValueError:
+        raise HTTPException(422, {'code': 'selection_empty', 'message': 'сначала выделите текст в чате'}) from None
+    return '<style>' + CSS + '</style><div class="chat-export">' + body + '</div>'

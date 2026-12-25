@@ -3,11 +3,9 @@ import csv
 from email import policy
 from email.parser import BytesParser
 from io import BytesIO
-import posixpath
 import re
 import tarfile
 import textwrap
-from urllib.parse import unquote
 from zipfile import ZipFile, ZIP_DEFLATED
 
 from defusedxml.ElementTree import fromstring
@@ -93,27 +91,6 @@ def unpack(name, data):
     return result
 
 
-def _display(cell):
-    from datetime import date
-    value = cell.value
-    if value is None:
-        return ""
-    fmt = (cell.number_format or "").split(";")[0].lower()
-    if isinstance(value, date):
-        if fmt in ("yyyy-mm-dd", "yyyy/mm/dd"):
-            return value.strftime("%Y-%m-%d" if "-" in fmt else "%Y/%m/%d")
-        return value.strftime("%d.%m.%Y %H:%M" if "h" in fmt else "%d.%m.%Y")
-    if type(value) in (float, int):
-        if re.fullmatch("0{2,64}", fmt):
-            return str(int(value)).zfill(len(fmt))
-        spec = re.fullmatch(r"(?:#,##)?0(?:\.(0{1,15}))?(%?)", fmt)
-        if spec:
-            n = len(spec[1] or "")
-            result = f"{value * (100 if spec[2] else 1):,.{n}f}"
-            return result.replace(",", " " if "," in fmt else "").replace(".", ",") + spec[2]
-    return str(value)
-
-
 def sheet_rows(data, sheet="", *, all_sheets=False, check_formulas=False, formatted=False):
     from openpyxl import load_workbook
     data = workbook_data(data)
@@ -126,23 +103,17 @@ def sheet_rows(data, sheet="", *, all_sheets=False, check_formulas=False, format
         for tab in (book.worksheets if all_sheets else [book[sheet] if sheet else book.worksheets[0]]):
             # Ignore a stale dimension in an exported worksheet. Count even missing rows.
             tab.reset_dimensions()
+            formula_rows = None
             if formulas:
                 raw = formulas[tab.title]
                 raw.reset_dimensions()
                 formula_rows = raw.iter_rows()
             for n, cells in enumerate(tab.iter_rows(), 1):
-                row = [cell.value for cell in cells]
-                budget -= max(len(row), 1)
-                if budget < 0:
-                    raise documents.DocumentError("больше 250 000 ячеек")
-                if formulas:
-                    missing = [c.coordinate for c, value in zip(next(formula_rows), row)
-                               if value is None and c.data_type == "f"]
-                    if missing:
-                        raise documents.DocumentError(f"{tab.title} · {', '.join(missing[:10])}: "
-                                                      "пересчитайте формулы и сохраните книгу")
-                if any(c is not None for c in row):
-                    values = [_display(c) for c in cells] if formatted else ["" if c is None else str(c) for c in row]
+                try:
+                    budget, values = core.excel_row(cells, formula_rows, tab.title, budget, formatted)
+                except ValueError as exc:
+                    raise documents.DocumentError(str(exc)) from None
+                if values is not None:
                     yield tab.title, n, values
     finally:
         book.close()
@@ -310,19 +281,14 @@ def mail(name, data):
             sent = ""
             if msg.exists("__properties_version1.0"):
                 props = msg.openstream("__properties_version1.0").read()
-                for pos in range(32, len(props)-15, 16):
-                    tag = int.from_bytes(props[pos:pos+4], "little")
-                    if tag in (0x00390040, 0x0E060040):
-                        ticks = int.from_bytes(props[pos+8:pos+16], "little")
-                        sent = (datetime(1601, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=ticks//10)).isoformat()
-                        if tag == 0x00390040:
-                            break
+                if (micros := core.sent_micros(props)) is not None:
+                    sent = (datetime(1601, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=micros)).isoformat()
             content = prop("1000")
             if not content and (markup := prop("1013")):
                 content = html(markup).text_content()
-            text = "\n".join([f"From: {prop('0C1A')}", f"To: {prop('0E04')}", f"Cc: {prop('0E03')}",
-                              f"Date: {sent}", f"Subject: {prop('0037')}", "", str(content)])
-            folders = sorted({p[0] + "/" for p in msg.listdir() if p[0].startswith("__attach_version1.0_")})
+            text = core.mail_text({"From": prop("0C1A"), "To": prop("0E04"), "Cc": prop("0E03"),
+                                   "Date": sent, "Subject": prop("0037")}, content)
+            folders = core.attachment_folders(msg.listdir())
             files = [(prop("3707", f) or prop("3704", f), prop("3701", f)) for f in folders]
     else:
         msg = BytesParser(policy=policy.default).parsebytes(data)
@@ -331,18 +297,15 @@ def mail(name, data):
         if body and body.get_content_type() == "text/html":
             from lxml.html import fromstring as html
             content = html(content).text_content()
-        text = "\n".join([*(f"{k}: {msg.get(k, '')}" for k in ("From", "To", "Cc", "Date", "Subject")), "", content])
+        text = core.mail_text(msg, content)
         files = [(p.get_filename(), raw if (raw := p.get_payload(decode=True)) is not None else p.as_bytes())
                  for p in msg.walk() if p.get_filename() or p.is_attachment()]
-    return text, [(f"{i}-{documents.clean_name(str(n or 'file'))}", raw)
-                  for i, (n, raw) in enumerate(files, 1) if isinstance(raw, bytes)]
+    return text, core.mail_files(files, documents.clean_name)
 
 
 def extract(suffix, data):
     if suffix == ".xlsx":
-        clean = lambda s: re.sub(r"[\r\n\t]+", " ", s)
-        return "\n".join(f"{clean(sheet)} [{n}] " + "\t".join(map(clean, row))
-                         for sheet, n, row in sheet_rows(data, all_sheets=True))
+        return core.sheet_text(sheet_rows(data, all_sheets=True), None)
     if suffix in (".eml", ".msg"):
         text, files = mail(suffix, data)
         return "\n".join([text, *(n for n, _ in files)])
@@ -350,22 +313,15 @@ def extract(suffix, data):
         return "\n".join("".join(p.itertext()) for p in fromstring(data).findall(".//{*}p"))
     with package(data) as archive:
         if suffix == ".pptx":
-            slides = sorted((p for p in archive.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", p)),
-                            key=lambda p: int(re.search(r"\d+", p)[0]))
+            slides = core.slide_paths(archive.namelist())
             return "\n\n".join("\n".join(t.text or "" for t in fromstring(archive.read(p)).findall(".//{*}t"))
                                for p in slides)
         root = fromstring(archive.read("META-INF/container.xml")).find(".//{*}rootfile").get("full-path")
         book = fromstring(archive.read(root))
         items = {t.get("id"): t.get("href") for t in book.findall(".//{*}item")}
-        pages = []
-        seen = set()
-        for ref in book.findall(".//{*}itemref"):
-            ident = ref.get("idref")
-            if not ident or not items.get(ident):
-                raise documents.DocumentError("В оглавлении EPUB отсутствует ссылка на раздел")
-            path = posixpath.normpath(posixpath.join(posixpath.dirname(root), unquote(items[ident])))
-            if path not in seen:
-                page = fromstring(archive.read(path))
-                pages.append(" ".join(page.itertext()))
-                seen.add(path)
-        return "\n\n".join(pages)
+        ids = [ref.get("idref") for ref in book.findall(".//{*}itemref")]
+        try:
+            pages = core.epub_pages(root, items, ids)
+        except ValueError as exc:
+            raise documents.DocumentError(str(exc)) from None
+        return "\n\n".join(" ".join(fromstring(archive.read(path)).itertext()) for path in pages)

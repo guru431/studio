@@ -133,17 +133,19 @@ def usage(*directories):
     return len(sizes), sum(sizes)
 
 
-def reservation(active):
-    # Uploads can overlap. Only one job at a time writes its output.
-    inputs = 0
-    working = 0
+def _reservations(active):
     for path, phase in active:
         if phase == "uploading":
             job = read(path / "job.json", {})
             if job.get("edit"):
-                inputs += max(0, 2 * UPLOAD_MAX - usage(work(path) / "inputs")[1])
+                yield "edit", usage(work(path) / "inputs")[1]
             elif (job.get("download") or {}).get("cookies"):
-                inputs += 2 * COOKIE_MAX
+                yield "cookies", 0
         elif phase == "running":
-            working = usage(work(path) / "output", work(path) / "home")[1]
-    return inputs + max(0, WORK_RESERVE - working)
+            yield phase, usage(work(path) / "output", work(path) / "home")[1]
+
+
+def reservation(active):
+    from studio_native import core
+
+    return core.media_reserve(_reservations(active), UPLOAD_MAX, COOKIE_MAX, WORK_RESERVE)

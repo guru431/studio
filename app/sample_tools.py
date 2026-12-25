@@ -19,6 +19,7 @@ import clock
 import documents
 import image_upload
 import upstream
+from studio_native import core
 
 LANGUAGES = {"auto", "ru", "en", "zh", "ja", "ko", "de", "fr", "pt", "es", "it"}
 RESTORATION = {"codeformer": "codeformer-v0.1.0.pth", "gfpgan": "GFPGANv1.4.pth",
@@ -55,17 +56,7 @@ def wav_bytes(raw, *, sample):
     with wave.open(BytesIO(raw), "rb") as source:
         rate, frames = source.getframerate(), source.getnframes()
         width, channels = source.getsampwidth(), source.getnchannels()
-        if (not 8000 <= rate <= 96000 or channels not in (1, 2) or not 1 <= width <= 4 or
-                not 0 < frames <= rate*(15 if sample else 300) or sample and frames < rate/2):
-            raise ValueError()
-        data = source.readframes(frames)
-        if len(data) != frames*width*channels:
-            raise ValueError()
-    clean = BytesIO()
-    with wave.open(clean, "wb") as target:
-        target.setparams((channels, width, rate, frames, "NONE", ""))
-        target.writeframes(data)
-    return clean.getvalue()
+        return core.clean_wav(rate, frames, width, channels, sample, source.readframes)
 
 
 async def voice(send, files, opts):
@@ -84,21 +75,10 @@ async def voice(send, files, opts):
 
 
 def graph(source, target, opts, prefix):
-    restore = opts.get("restore", "none")
-    face = opts.get("face_index", 0)
-    indices = re.sub(r"\s+", "", opts.get("target_indices") or "0")
-    if (restore not in RESTORATION or type(face) is not int or not 0 <= face <= 20 or
-            not re.fullmatch(r"[0-9]{1,2}(,[0-9]{1,2}){0,9}", indices)):
-        raise documents.DocumentError("Проверьте номера лиц и способ восстановления")
-    swap = {"input_image": ["1", 0], "source_image": ["2", 0], "enabled": True,
-            "source_faces_index": str(face), "input_faces_index": indices, "detect_gender_input": "no",
-            "detect_gender_source": "no", "facedetection": "retinaface_resnet50", "swap_model": "inswapper_128.onnx",
-            "face_restore_model": RESTORATION[restore], "codeformer_weight": 0.5,
-            "face_restore_visibility": 1.0, "console_log_level": 0}
-    return {"1": {"class_type": "LoadImage", "inputs": {"image": target}},
-            "2": {"class_type": "LoadImage", "inputs": {"image": source}},
-            "3": {"class_type": "ReActorFaceSwap", "inputs": swap},
-            "4": {"class_type": "SaveImage", "inputs": {"images": ["3", 0], "filename_prefix": prefix}}}
+    try:
+        return core.face_graph(source, target, opts, prefix, RESTORATION)
+    except ValueError as exc:
+        raise documents.DocumentError(str(exc)) from None
 
 
 def changed(picture, original):

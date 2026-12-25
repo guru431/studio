@@ -12,6 +12,7 @@ import protected_policy
 import sections
 import state
 import uuid
+from studio_native import core
 from chat_core import _gone
 from chat_limits import DOC_MIME, IMAGE_SUFFIXES, NO_OCR, ORPHAN_SEC, SOME_SCANS, SWEEP_SEC, log
 from fastapi import APIRouter, HTTPException, Request
@@ -26,7 +27,10 @@ def _layer_text(layer: list[tuple[str, bool]], reader) -> str:
     """Текст слоя PDF без «Распознавания» через сервер; страницы-сканы (`ocr_render.is_scan`), и когда это
     только часть страниц, — отказ 422 `scan`, как у переводчика: иначе модель молча получила бы документ без
     них. Пустая страница без картинки — не скан."""
-    wanted = sum(scan for _, scan in layer)
+    try:
+        wanted, text = core.chat_layer(layer, documents.TEXT_MAX_CHARS)
+    except ValueError:
+        raise documents.DocumentError(documents.TOO_LONG) from None
     if wanted:
         if wanted == len(layer):
             words = NO_OCR if reader is None else sections.unlisted(reader[0])
@@ -35,11 +39,8 @@ def _layer_text(layer: list[tuple[str, bool]], reader) -> str:
                 " — подключите «Сканы» в настройках" if reader is None
                 else f"; {sections.unlisted(reader[0])}")
         raise HTTPException(422, {"code": "scan", "message": words})
-    text = "\n\n".join(t for t, _ in layer if t)     # как documents.extract
     if not text:
         raise documents.DocumentError(documents.SCAN)
-    if len(text) > documents.TEXT_MAX_CHARS:
-        raise documents.DocumentError(documents.TOO_LONG)
     return text
 
 

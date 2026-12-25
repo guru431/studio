@@ -10,9 +10,8 @@
 ответе не называется (`annotate`). В журнал ничего. Только синхронное чтение базы: create_job и
 create_video зовут of_source без `await` между проверкой исходника и INSERT.
 """
-import json
-
 import state
+from studio_native import core
 
 MAX_DEPTH = 50                     # шагов, собранных по ссылкам у старой строки
 
@@ -50,55 +49,17 @@ def of_source(user_id: int, media_id: "str | None", *, seen: frozenset[str] = fr
     return [{"kind": "upload", "media_id": media_id}]
 
 
-def _own_image_step(row) -> dict:
-    kind = "brush" if row["mask_media_id"] else "edit" if row["source_media_id"] else "generation"
-    return image_step(image_id=row["id"], kind=kind, model=row["model"], prompt=row["prompt"], size=row["size"],
-                      seed=row["seed"], strength=row["strength"], created=row["created"])
-
-
-def _finish(chain: list[dict], **last) -> list[dict]:
-    """Последний шаг — со значениями строки: картинка и seed приходят после создания."""
-    return [*chain[:-1], {**chain[-1], **last}]
-
-
 def of_image(user_id: int, row) -> list[dict]:
-    if row["chain"] is not None:
-        return _finish(json.loads(row["chain"]), media_id=row["media_id"], seed=row["seed"])
-    # старая строка: назад по ссылкам до сохранённой цепочки, загрузки, круга или MAX_DEPTH
-    tail, seen, prefix = [], set(), []
-    while True:
-        tail.append({**_own_image_step(row), "media_id": row["media_id"]})
-        seen.add(row["id"])
-        source = row["source_media_id"]
-        if source is None or len(tail) >= MAX_DEPTH:
-            break
-        parent = _image_row(user_id, source)
-        if parent is None:
-            prefix = [{"kind": "upload", "media_id": source}]
-            break
-        if parent["id"] in seen:
-            break
-        if parent["chain"] is not None:
-            prefix = of_image(user_id, parent)
-            break
-        row = parent
-    return prefix + tail[::-1]
+    return core.image_chain(row, lambda mid: _image_row(user_id, mid), MAX_DEPTH)
 
 
 def of_video(user_id: int, row) -> list[dict]:
-    last = {"media_id": row["media_id"], "prompt": row["prompt"], "prompt_source": row["prompt_source"]}
-    if row["chain"] is not None:
-        return _finish(json.loads(row["chain"]), **last)
-    own = video_step(video_id=row["id"], prompt=row["prompt"], prompt_source=row["prompt_source"],
-                     seconds=row["seconds"], quality=row["quality"], created=row["created"])
-    return of_source(user_id, row["source_media_id"]) + [{**own, **last}]
+    return core.video_chain(row, lambda mid: of_source(user_id, mid))
 
 
 def video_counts(user_id: int, rows) -> dict[str, int]:
     """Число шагов ленты без полных цепочек; предки старых роликов — одним запросом, только свои."""
-    counts = {r["id"]: len(json.loads(r["chain"])) for r in rows if r["chain"] is not None}
-    legacy = [r for r in rows if r["chain"] is None]
-    sources = list({r["source_media_id"] for r in legacy if r["source_media_id"] is not None})
+    sources = list({r["source_media_id"] for r in rows if r["chain"] is None and r["source_media_id"] is not None})
     parents = {}
     if sources:
         marks = ",".join("?" for _ in sources)
@@ -112,25 +73,7 @@ def video_counts(user_id: int, rows) -> dict[str, int]:
             " SELECT id, media_id, source_media_id, steps FROM ancestors",
             (user_id, *sources, user_id, MAX_DEPTH))
         parents = {r["media_id"]: r for r in ancestors}
-    for row in legacy:
-        count, source, seen = 1, row["source_media_id"], set()  # свой шаг ролика
-        while source is not None:
-            parent = parents.get(source)
-            if parent is None:
-                count += len(of_source(user_id, source))
-                break
-            if parent["id"] in seen:
-                break
-            if parent["steps"] is not None:
-                count += parent["steps"]
-                break
-            count += 1
-            seen.add(parent["id"])
-            if len(seen) >= MAX_DEPTH:
-                break
-            source = parent["source_media_id"]
-        counts[row["id"]] = count
-    return counts
+    return core.video_counts(rows, parents, lambda mid: of_source(user_id, mid), MAX_DEPTH)
 
 
 def _exists(table: str, user_id: int, key: str, value: str, extra: str = "") -> bool:

@@ -6,10 +6,11 @@
 import asyncio
 import io
 import warnings
-from email import policy
-from email.parser import BytesParser
 
 from PIL import Image, ImageOps, UnidentifiedImageError
+
+import upload_parts
+from studio_native import core
 
 MAX_UPLOAD = 10 * 1024 * 1024
 MAX_BODY = MAX_UPLOAD + 128 * 1024
@@ -29,44 +30,11 @@ class UploadError(ValueError):
 
 
 def decode_form(raw, content_type, *, extra_files=None, file_fields=IMAGE_FIELDS, max_upload=MAX_UPLOAD):
-    label = file_fields[0]
-    if not content_type.lower().startswith("multipart/form-data;"):
-        raise UploadError(f"ожидается multipart/form-data с файлом {label}")
+    parts = upload_parts.parse(raw, content_type, f"файлом {file_fields[0]}", UploadError)
     try:
-        message = BytesParser(policy=policy.default).parsebytes(
-            b"Content-Type: " + content_type.encode("ascii") + b"\r\nMIME-Version: 1.0\r\n\r\n" + raw)
-    except UnicodeError:
-        raise UploadError("некорректный Content-Type") from None
-    if not message.is_multipart() or message.defects:
-        raise UploadError("некорректный multipart")
-    fields, image = {}, None
-    for part in message.iter_parts():
-        name = part.get_param("name", header="content-disposition")
-        data = part.get_payload(decode=True)
-        if part.defects or not name or not isinstance(data, bytes):
-            raise UploadError("некорректная часть multipart")
-        if name == "mask" and extra_files is not None:
-            if name in extra_files or not data or len(data) > MAX_UPLOAD:
-                raise UploadError("нужна одна непустая маска до 10 МиБ")
-            extra_files[name] = data
-        elif name in file_fields:
-            if image is not None:
-                raise UploadError(f"нужен ровно один файл {label}")
-            if not data or len(data) > max_upload:
-                raise UploadError(f"фото должно быть непустым и не больше {max_upload // (1024 * 1024)} МиБ", 413)
-            image = data
-        else:
-            if part.get_filename() is not None:
-                raise UploadError(f"лишний файл в поле {name[:40]!r}: картинка — в поле {label}")
-            if name in fields or len(data) > 128 * 1024:
-                raise UploadError("повторное или слишком большое поле формы")
-            try:
-                fields[name] = data.decode("utf-8")
-            except UnicodeDecodeError:
-                raise UploadError("поля формы должны быть в UTF-8") from None
-    if image is None:
-        raise UploadError(f"нужен файл {label} (PNG, JPEG или WebP)")
-    return fields, image
+        return core.image_fields(upload_parts.decoded(parts), extra_files, file_fields, max_upload, MAX_UPLOAD)
+    except ValueError as exc:
+        raise UploadError(*exc.args) from None
 
 
 def normalize_image(raw, max_pixels=MAX_PIXELS, *, fit=True):
@@ -84,9 +52,7 @@ def normalize_image(raw, max_pixels=MAX_PIXELS, *, fit=True):
                 image = ImageOps.exif_transpose(image).convert("RGB")
                 # The graph rescales to the selected output size. Bound normalized memory too.
                 if fit:
-                    scale = min(1, 2048 / image.width, 2048 / image.height,
-                                (2 * 1024 * 1024 / (image.width * image.height)) ** 0.5)
-                    image.thumbnail((max(1, int(image.width * scale)), max(1, int(image.height * scale))))
+                    image.thumbnail(core.thumbnail_size(*image.size))
                 image.info.clear()
                 output = io.BytesIO()
                 image.save(output, format="PNG")

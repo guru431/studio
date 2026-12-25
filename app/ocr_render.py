@@ -4,7 +4,7 @@
 - Фото — PNG, JPEG, WebP до image_upload.VIDEO_PIXELS, с поворотом по EXIF и тем же пределом.
 - Страница PDF в чате и переводе требует распознавания (`pdf_scan_pages`), если текста слоя у pypdf нет или его
   меньше LAYER_MIN_CHARS знаков без пробельных и на странице есть картинка; страница без текста и картинки — только
-  когда больше читать нечего; пустая — почти однотонная картинка (ImageStat).
+  когда больше читать нечего; пустая — почти однотонная картинка (гистограмма яркости).
 - Всё синхронно (зовётся через asyncio.to_thread). PDFium не потокобезопасен даже на разных
   документах — вызовы идут под одним замком; документ открывается и закрывается внутри вызова.
 - Отказы — ScanError со словами для человека; ни байты, ни текст в журнал не идут.
@@ -14,7 +14,7 @@ import threading
 
 import pypdfium2
 import pypdfium2.raw as pdfium_c
-from PIL import Image, ImageChops, ImageFilter, ImageOps, ImageStat, UnidentifiedImageError
+from PIL import Image, ImageChops, ImageFilter, ImageOps, UnidentifiedImageError
 
 import documents
 import image_upload
@@ -199,17 +199,11 @@ def is_blank(png: bytes) -> bool:
     """Почти однотонная страница без локального контраста (мелкий текст или печать)."""
     with Image.open(io.BytesIO(png)) as image:
         gray = image.convert("L")
-    stats = ImageStat.Stat(gray)
-    if stats.stddev[0] >= BLANK_STDDEV:
-        return False
-    # Среднее 2×2 убирает мелкий шум, порог по площади оставляет короткую подпись на большом листе.
-    median = stats.median[0]
-    contrast = gray.reduce(2).histogram()
-    return sum(count for value, count in enumerate(contrast) if abs(value - median) >= 12) < 8
+    return core.blank_scan(gray.histogram(), BLANK_STDDEV, lambda: gray.reduce(2).histogram())
 
 
 def _ink_mask(gray: Image.Image) -> Image.Image:
-    if ImageStat.Stat(gray).median[0] < 96:
+    if core.dark_scan(gray.histogram()):
         gray = ImageOps.invert(gray)
     contrast = ImageChops.subtract(gray.filter(ImageFilter.BoxBlur(7)), gray)
     return contrast.point([0] * 18 + [255] * (256 - 18))
@@ -262,9 +256,9 @@ def contrast_variant(png: bytes) -> bytes | None:
     with Image.open(io.BytesIO(png)) as image:
         gray = image.convert("L")
     low, high = gray.getextrema()
-    median = ImageStat.Stat(gray).median[0]
-    if median < 96 and high - median >= 40:
-        gray = ImageOps.invert(gray)
-    elif not 12 <= high - low < 155:
+    invert = core.scan_contrast(gray.histogram(), low, high)
+    if invert is None:
         return None
+    if invert:
+        gray = ImageOps.invert(gray)
     return _png(ImageOps.autocontrast(gray).convert("RGB"))

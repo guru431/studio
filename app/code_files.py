@@ -8,6 +8,7 @@ import bridge
 import clock
 import code_transport
 import code_visualizations
+from studio_native import core
 import codecs
 import io
 import json
@@ -15,7 +16,6 @@ import media
 import ocr_render
 import project_access
 import re
-import unicodedata
 import zipfile
 from PIL import Image, UnidentifiedImageError
 from code_transport import (
@@ -286,9 +286,7 @@ class FileSelection(BaseModel):
 def check_path(path: object) -> str:
     """Путь внутри проекта (протокол §6): `""` — корень, иначе части через `/` — без пустых, `.` и `..`, без `\\`,
     управляющих знаков и одиноких суррогатов, не длиннее PATH_MAX. Иное — 422 `path` до моста."""
-    if (isinstance(path, str) and len(path) <= PATH_MAX and "\\" not in path
-            and not any(unicodedata.category(c) in ("Cc", "Cs") for c in path)
-            and (path == "" or all(p not in ("", ".", "..") for p in path.split("/")))):
+    if core.project_path(path, PATH_MAX):
         return path
     raise _refuse(422, "path", BAD_PATH)
 

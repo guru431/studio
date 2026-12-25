@@ -2,7 +2,6 @@
 import asyncio
 import base64
 import contextlib
-import json
 import re
 from dataclasses import dataclass
 from types import SimpleNamespace
@@ -17,6 +16,7 @@ import security
 import state
 import studio_cli
 import upstream
+from studio_native import core
 
 MAX_BODY = 48 * 1024 * 1024
 PATHS = ("/v1/messages", "/v1/messages/count_tokens")
@@ -45,22 +45,14 @@ class Incoming:
 
 
 def _probe_body(kind, model):
-    payload = {"model": model, "messages": [{"role": "user", "content": "OK"}], "max_tokens": 1}
-    if kind == "tools":
-        payload.update(max_tokens=64, tools=[{"name": "check", "description": "Check availability",
-            "input_schema": {"type": "object", "properties": {}, "additionalProperties": False}}],
-            tool_choice={"type": "tool", "name": "check"})
+    encoded = None
     if kind == "vision":
         import io
         from PIL import Image
         image = io.BytesIO()
         Image.new("RGB", (64, 64), "blue").save(image, format="PNG")
-        payload["max_tokens"] = 16
-        payload["messages"][0]["content"] = [
-            {"type": "image", "source": {"type": "base64", "media_type": "image/png",
-                                        "data": base64.b64encode(image.getvalue()).decode()}},
-            {"type": "text", "text": "Name the color in one English word."}]
-    return payload
+        encoded = base64.b64encode(image.getvalue()).decode()
+    return core.cli_probe(kind, model, encoded)
 
 
 async def probe(uid, kind=None):
@@ -93,13 +85,8 @@ async def probe(uid, kind=None):
         if (state.DB.execute("SELECT settings, token_enc FROM studio_cli").fetchone() != row
                 or kind == "vision" and studio_cli.vision() != vision):
             return {"warning": "changed"}
-        parts = [part for part in body["content"] if isinstance(part, dict)]
-        if kind == "tools" and not any(p.get("type") == "tool_use" and p.get("name") == "check"
-                                       and p.get("input") == {} and p.get("id") for p in parts):
-            return {"warning": "tools"}
-        text = "".join(p["text"] for p in parts if isinstance(p.get("text"), str)).strip()
-        if (kind == "vision" and text.lower().rstrip(".") != "blue") or (kind == "text" and not text):
-            return {"warning": "model"}
+        if warning := core.cli_warning(body["content"], kind):
+            return {"warning": warning}
         return {"model": model, "context": config.context}
     except InvalidToken:
         return {"warning": "auth"}
@@ -138,24 +125,7 @@ def authorize(link, turn, purpose=None):
 
 
 def _payload(chunks, purpose=None):
-    raw = b"".join(base64.b64decode(chunk, validate=True) for chunk in chunks)
-    if len(raw) > MAX_BODY or raw.count(b",") + raw.count(b"[") + raw.count(b"{") > JSON_VALUES_MAX:
-        raise ValueError
-    body = json.loads(raw)
-    if not isinstance(body, dict) or not isinstance(body.get("messages"), list):
-        raise ValueError
-    if purpose == "agent":
-        # На телефоне изображения разрешены только по отдельному маршруту зрения.
-        pending = [body]
-        while pending:
-            part = pending.pop()
-            if isinstance(part, dict):
-                if part.get("type") in ("image", "document"):
-                    raise PermissionError
-                pending.extend(part.values())
-            elif isinstance(part, list):
-                pending.extend(part)
-    return body
+    return core.cli_payload(chunks, purpose, MAX_BODY, JSON_VALUES_MAX)
 
 
 class Relay:

@@ -649,9 +649,7 @@ def pin_media_source(uid, section, selection: MediaSource):
 def public_media_source(raw):
     if not raw:
         return None
-    source = json.loads(raw)
-    return {key: source[key] for key in ("server_id", "tool", "arguments", "voice_id") if key in source} | {
-        "protected": protected_policy.source(raw)}
+    return core.media_source(raw, protected_policy.source(raw))
 
 
 def require_media_share(row):

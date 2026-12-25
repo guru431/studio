@@ -8,6 +8,7 @@ import code_attention
 import state
 import studio_cli
 import project_access
+from studio_native import core
 from claude_code import ACCESS, ask, open_without_pin
 
 router = APIRouter(prefix="/api/code")
@@ -19,50 +20,21 @@ async def session_activity(request: Request, aid: int, data: dict, *, passive: b
     (участнику — завершения в выданных проектах после выдачи)."""
     agent = project_access.agent(request.state.user.id, aid, shared=True)
     allowed = None if agent["user_id"] == request.state.user.id else project_access.projects(request.state.user.id, aid)
-    items = {}
-    for item in data.get("items", []):
-        if (isinstance(item, dict) and isinstance(item.get("project"), str)
-                and bridge.PID.fullmatch(item["project"]) and isinstance(item.get("chat"), str)
-                and bridge.UUID.fullmatch(item["chat"]) and (item.get("running") or item.get("asking"))):
-            clean = {k: v for k, v in item.items() if k != "queue_paused" or v is True}
-            model = clean.pop("model", None)
-            engine = clean.get("engine")
-            pattern = bridge.DEEPSEEK_MODEL_ID if engine == "deepseek" else bridge.OPENCODE_MODEL_ID
-            if isinstance(model, str) and pattern.fullmatch(model):
-                if engine in ("deepseek", "antigravity", "pi") and (link := bridge.LINKS.get(aid)):
-                    models = link.hello.get(engine, {}).get("models", [])
-                    model = next((m["label"] for m in models if m["id"] == model), model)
-                clean["model"] = model
-            if type(clean.get("queue_count")) is not int or not 1 <= clean["queue_count"] <= 20:
-                clean.pop("queue_count", None)
-            if type(clean.get("queue_remaining")) not in (int, float) or not 0 <= clean["queue_remaining"] <= 3600:
-                clean.pop("queue_remaining", None)
-            items[item["chat"]] = {**clean, "running": True, "title": None}
     since = None if allowed is None else {r[0]: r[1] for r in state.DB.execute(
         "SELECT project, created FROM project_members WHERE agent_id = ? AND user_id = ?",
         (aid, request.state.user.id)) if r[0] in allowed}
     hidden = set() if studio_cli.available(request.state.user.id, agent["user_id"]) else {r[0] for r in state.DB.execute(
         "SELECT session_id FROM code_chats WHERE agent_id=? AND engine='studio'", (aid,))}
-    for row in code_attention.unread(aid, request.state.user.id, since):
-        if row["chat"] in hidden:
-            continue
-        item = items.setdefault(row["chat"], {"project": row["project"], "chat": row["chat"],
-                                             "running": False, "asking": False, "engine": "claude", "title": None})
-        item.update(unread=True, attention=row["revision"], finished=row["finished"])
+    unread = [row for row in code_attention.unread(aid, request.state.user.id, since) if row["chat"] not in hidden]
+    link = bridge.LINKS.get(aid)
+    items = core.agent_activity(data, link.hello if link else {}, bridge.DEEPSEEK_MODEL_ID, bridge.OPENCODE_MODEL_ID, unread)
     limit = asyncio.Semaphore(4)
 
     async def titles(project):
         try:
             async with limit:
                 found = await ask(request, aid, "chats", quiet=True, passive=passive, project=project)
-            for session in found.get("items", []):
-                item = items.get(session.get("chat")) if isinstance(session, dict) else None
-                if item is None or item["project"] != project:
-                    continue
-                title = session.get("title")
-                item["title"] = title[:500] if isinstance(title, str) else None
-                if not item["running"] and session.get("engine") in ACCESS:
-                    item["engine"] = session["engine"]
+            core.activity_titles(items, project, found.get("items", []), ACCESS)
         except HTTPException as error:
             if isinstance(error.detail, dict) and error.detail.get("code") in ("closed", "offline"):
                 raise

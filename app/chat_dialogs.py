@@ -7,7 +7,6 @@ import cleaner_client as cleaner
 import cleaner_route
 import clock
 import connections
-import json
 import knowledge
 import mcp_client
 import mcp_sections
@@ -17,7 +16,6 @@ import model_options
 import operations
 import profiles
 import protected_policy
-import re
 import roles
 import state
 from studio_native import core
@@ -205,40 +203,16 @@ def _prior(chat_id, start):
     """Сводка ранних ходов для счётчиков, источников, ожидания сканов и согласия на передачу файлов."""
     import ocr
     args = (chat_id, start["created"], start["rowid"])
-    count, usage, tokens, sources = 0, {}, None, {}
-    for m in state.DB.execute(
+    messages = state.DB.execute(
             "SELECT unchosen, role, usage, tools, status FROM messages WHERE chat_id = ?"
-            " AND (created, rowid) < (?, ?) ORDER BY created, rowid", args):
-        count += not m["unchosen"]
-        if m["role"] != "assistant":
-            continue
-        if m["usage"] and m["status"] != "streaming":
-            values = json.loads(m["usage"])
-            for key in ("in", "out", "cached"):
-                if isinstance(values.get(key), int):
-                    usage[key] = usage.get(key, 0) + values[key]
-            if isinstance(values.get("in"), int) and isinstance(values.get("out"), int):
-                tokens = (tokens or 0) + values["in"] + values["out"]
-        if m["tools"]:
-            for step in json.loads(m["tools"]):
-                if step.get("error") or step.get("refused") or step.get("waiting"):
-                    continue
-                fields = SOURCE_FIELDS.get(step.get("kind"))
-                if fields:
-                    source = {k: step[k] for k in ("kind", *fields) if k in step}
-                    sources[json.dumps(source)] = source
-    names, scans = [], []
-    for a in state.DB.execute(
+            " AND (created, rowid) < (?, ?) ORDER BY created, rowid", args)
+    attachments = state.DB.execute(
             "SELECT a.name, s.id, s.state FROM attachments a JOIN messages m ON m.id = a.message_id"
             " LEFT JOIN scans s ON s.attachment_id = a.id AND s.user_id = a.user_id AND s.deleted IS NULL"
             " AND a.kind = 'document' AND a.text IS NULL"
             " WHERE m.chat_id = ? AND (m.created, m.rowid) < (?, ?) AND m.unchosen = 0"
-            " ORDER BY m.created, m.rowid, a.created, a.rowid", args):
-        names.append(a["name"])
-        if a["state"] in ocr.RUNNING:
-            scans.append(a["id"])
-    return {"count": count, "usage": usage, "tokens": tokens, "sources": list(sources.values()),
-            "names": list(dict.fromkeys(names)), "scans": scans}
+            " ORDER BY m.created, m.rowid, a.created, a.rowid", args)
+    return core.prior_dialog(messages, attachments, SOURCE_FIELDS, ocr.RUNNING)
 
 
 @router.get("/chats/{chat_id}", response_model=dict[str, Any])
@@ -321,38 +295,20 @@ def _with_variants(rows, out: list[dict]) -> list[dict]:
     return core.with_variants(rows, out)
 
 
-def _tool_names(raw: dict) -> dict:
-    """{sid: [имена]} из PATCH: ключ — id сервера, имена — по mcp_client.NAME, не больше 16×128."""
-    if any(not re.fullmatch(r"[1-9][0-9]{0,17}", sid) or len(names) > mcp_client.MAX_TOOLS
-           or any(not mcp_client.NAME.fullmatch(name) for name in names) for sid, names in raw.items()):
-        raise mcp_client.refused("Неверный список инструментов MCP", "invalid", 422)
-    return {sid: sorted(set(names)) for sid, names in raw.items() if names}
-
-
 def _patch_mcp(uid: int, row, body: ChatPatch, changes: dict) -> None:
     """MCP диалога: `mcp_ids` (явно включённые; общий id снимается из `mcp_off`), `mcp_off`, `mcp_tools_off`,
     `mcp_tools_on` — полной заменой; явно включённые инструменты лежат в `chats.mcp_tools_off` под ключом
     `mcp_sources.ON`. Любая смена сбрасывает подтверждение «расшифровка и внешние сервисы» (`web_consent`)."""
-    ids = json.loads(row["mcp_ids"])
     if body.mcp_ids is not None:
         mcp_client.selected(uid, body.mcp_ids)
-        ids = body.mcp_ids
-        changes["mcp_ids"] = json.dumps(ids)
-    off = json.loads(row["mcp_off"])
-    if body.mcp_off is not None:
-        if any(type(sid) is not int for sid in body.mcp_off) or len(set(body.mcp_off)) != len(body.mcp_off):
-            raise mcp_client.refused("Неверный список выключенных MCP", "invalid", 422)
-        off = body.mcp_off
-    if body.mcp_off is not None or body.mcp_ids is not None:
-        changes["mcp_off"] = json.dumps(sorted(set(off) - set(ids)))
-    tools = json.loads(row["mcp_tools_off"])
-    on = tools.pop(mcp_sources.ON, {})
-    if body.mcp_tools_off is not None or body.mcp_tools_on is not None:
-        tools = _tool_names(body.mcp_tools_off) if body.mcp_tools_off is not None else tools
-        on = _tool_names(body.mcp_tools_on) if body.mcp_tools_on is not None else on
-        changes["mcp_tools_off"] = json.dumps({**tools, **({mcp_sources.ON: on} if on else {})}, sort_keys=True)
-    if any(changes.get(key, row[key]) != row[key] for key in ("mcp_ids", "mcp_off", "mcp_tools_off")):
-        changes["web_consent"] = None
+    try:
+        changes.update(core.mcp_patch(row, body.mcp_ids, body.mcp_off, body.mcp_tools_off,
+                                      body.mcp_tools_on, mcp_sources.ON, mcp_client.MAX_TOOLS))
+    except ValueError as exc:
+        if str(exc) not in ("tools", "off"):
+            raise
+        words = "Неверный список выключенных MCP" if str(exc) == "off" else "Неверный список инструментов MCP"
+        raise mcp_client.refused(words, "invalid", 422) from None
 
 
 @router.patch("/chats/{chat_id}")

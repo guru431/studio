@@ -199,13 +199,9 @@ def queued_at(row) -> float:
 
 def _out(row) -> dict:
     job = JOBS.get(row["id"])
-    out = {"id": row["id"], "chat_id": row["chat_id"], "voice_name": row["voice_name"],
-            "connection_id": row["connection_id"], "language": row["language"],
-            "text": row["text"], "voice": row["voice"], "model": row["model"], "state": row["state"],
-            "detail": job.stage if job is not None and row["state"] == "working"
-            else waiting(row) if row["state"] == "queued" else row["detail"],
-            "media_id": row["media_id"], "duration": row["duration"], "created": row["created"],
-            "finished": row["finished"], "parts": job.ready if job is not None and row["state"] == "working" else 0}
+    working = job is not None and row["state"] == "working"
+    stage = job.stage if working else waiting(row) if row["state"] == "queued" else row["detail"]
+    out = core.speech_view(row, stage, job.ready if working else 0)
     if row["mcp_source"]:
         import mcp_sections
         out["mcp"] = mcp_sections.public_media_source(row["mcp_source"])
@@ -599,16 +595,7 @@ def _chat_rows(uid: int, cid: str):
 
 
 def _chat_out(rows, *, full=False):
-    items = [_out(r) for r in rows]
-    current = next((i for i in items if i["state"] not in TERMINAL), items[-1])
-    summary = {"id": rows[0]["chat_id"], "created": rows[0]["chat_created"], "text": items[0]["text"],
-               "voice_name": items[0]["voice_name"] or items[0]["voice"],
-               "media_id": items[0]["media_id"],
-               "state": current["state"], "detail": current["detail"],
-               "revision": [(i["id"], i["state"], i["detail"], i["media_id"], i["parts"], i["finished"]) for i in items]}
-    if full:
-        summary["items"] = items
-    return summary
+    return core.speech_summary(rows[0], [_out(r) for r in rows], TERMINAL, full)
 
 
 @router.post("", status_code=202)

@@ -126,6 +126,24 @@ def documents_and_files(repeat):
     compare("image base64 2 MiB", repeat, lambda engine: engine.turn_images(images, 10485760, 31457280))
 
 
+def server_tasks(repeat):
+    rows = [("Итоги", n, [f"{i}\nячейка {n}" for i in range(10)]) for n in range(1, 2001)]
+    compare("sheet text 2000 x 10", repeat, lambda engine: engine.sheet_text(rows, None))
+    html = "<pre>строка\r\n\r\nкод</pre>\n\n<p>Текст</p>\n" * 3000
+    compare("HTML for PDF 3000", repeat, lambda engine: engine.html_block(html))
+    files = {"entries": [{"name": f"файл {n}.txt", "size": n, "mtime": 1000+n, "dir": False} for n in range(10000)]}
+    compare("file listing 10000", repeat, lambda engine: engine.storage_listing(files, "", 255, 10000))
+    entries = [(n % 10, f"clip {n % 7001}") for n in range(10000)]
+    compare("download archive 10000", repeat, lambda engine: engine.download_records(entries))
+    log = b"\x1b[32mitem 10\x1b[0m\r\n" * 200
+    compare("worker output 200", repeat, lambda engine: engine.worker_lines(log))
+    data = {"items": [{"chat": f"00000000-0000-0000-0000-{n:012}", "title": f"Чат {n}", "modified": n % 103}
+                      for n in range(2000)]}
+    compare("agent chats 2000", repeat, lambda engine: engine.agent_chats(data, {}, "a"*16, True, {"claude"}))
+    sample = bytes(15 * 48000 * 2)
+    compare("WAV 15 seconds", repeat, lambda engine: engine.clean_wav(48000, 720000, 2, 1, True, lambda _: sample))
+
+
 def run(repeat):
     if core is reference:
         raise SystemExit("Сначала соберите ядро через app/studio_native/build.py")
@@ -145,6 +163,7 @@ def run(repeat):
         compare(mode, repeat, records)
     content(repeat, text)
     documents_and_files(repeat)
+    server_tasks(repeat)
     pages = {n: (line + "\n") * 32 for n in range(1, 51)}
 
     def ocr(engine):

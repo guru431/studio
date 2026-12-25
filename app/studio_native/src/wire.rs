@@ -3,7 +3,10 @@ use pyo3::prelude::*;
 
 #[pyfunction]
 pub fn frame_within_budget(text: &str, limit: usize) -> bool {
-    let bytes = text.as_bytes();
+    within_budget(text.as_bytes(), limit)
+}
+
+pub(super) fn within_budget(bytes: &[u8], limit: usize) -> bool {
     if bytes.len() <= limit {
         return true;
     }

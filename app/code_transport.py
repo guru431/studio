@@ -9,14 +9,12 @@ import code_visualizations
 import json
 import lock_policy
 import logging
-import math
 import project_access
 import re
 import sqlite3
 import state
 from studio_native import core
 import studio_cli
-import uuid
 from fastapi import HTTPException, Request
 from fastapi.responses import Response
 from pydantic import Field
@@ -206,11 +204,7 @@ def check_pid(pid: str) -> str:
 
 
 def check_chat(chat: str) -> str:
-    try:
-        ok = str(uuid.UUID(chat)) == chat
-    except ValueError:
-        ok = False
-    if not ok:
+    if not core.chat_id(chat):
         raise _refuse(422, "chat", "неверный чат")
     return chat
 
@@ -412,10 +406,7 @@ async def agent_access(aid: int, request: Request):
     return Response(status_code=204)
 
 
-def _time(value) -> float | None:
-    """Время из ответа моста: число (не bool, не NaN/Infinity) или None."""
-    ok = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
-    return value if ok else None
+_time = core.event_time
 
 
 def require_capability(aid: int, capability: str):

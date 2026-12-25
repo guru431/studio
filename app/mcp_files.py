@@ -24,7 +24,6 @@
 import asyncio
 import json
 import logging
-import re
 import sqlite3
 from types import SimpleNamespace
 import uuid
@@ -66,7 +65,6 @@ DOCUMENT_TOOLS = {
     "create_docx": (".docx",), "create_xlsx": (".xlsx",), "convert_document": (".docx", ".xlsx", ".pdf", ".odt"),
     "pdf_merge": (".pdf",), "pdf_rotate": (".pdf",), "pdf_delete_pages": (".pdf",), "pdf_compress": (".pdf",),
 }
-OUTPUT_PATH = re.compile(r"\AГотово: (out/[^/\\\r\n]{1,255}?\.[a-z0-9]+)(?=$| \(| — |\n)", re.IGNORECASE)
 NAME_MAX = 255
 REFUSED = "refused:"                         # «Не передавать»: `chats.mcp_file_consent[sid]` = REFUSED + stamp
 UPLOAD = "artifact_upload"
@@ -119,14 +117,8 @@ def consent_state(uid: int, row) -> dict:
     data = _consent(row)
     if not data:
         return {}
-    out = {}
-    for item in mcp_client.servers(uid):
-        value, current = data.get(str(item["id"])), mcp_sources.stamp(item["secret_enc"])
-        if value == current:
-            out[str(item["id"])] = "allowed"
-        elif value == REFUSED + current:
-            out[str(item["id"])] = "refused"
-    return out
+    stamps = ((item["id"], mcp_sources.stamp(item["secret_enc"])) for item in mcp_client.servers(uid))
+    return core.consent_view(data, stamps, REFUSED)
 
 
 def media_of(chat_id: str) -> list[dict]:
@@ -327,20 +319,12 @@ def result_files(result: dict) -> list[dict]:
 
 
 def _valid_output(path, tool):
-    return (isinstance(path, str) and path.isprintable() and path.startswith("out/") and path.count("/") == 1
-            and "\\" not in path and 4 < len(path) <= 259 and path.lower().endswith(DOCUMENT_TOOLS.get(tool, ())))
+    return core.valid_output(path, tool, DOCUMENT_TOOLS)
 
 
 def document_result(tool, text):
     """Spark сообщает путь созданного документа первой строкой ответа инструмента."""
-    extensions = DOCUMENT_TOOLS.get(tool)
-    match = OUTPUT_PATH.match(text.split("\n", 1)[0]) if extensions else None
-    if match is None:
-        return None
-    path = match[1]
-    if not _valid_output(path, tool):
-        return None
-    return {"path": path, "name": path.removeprefix("out/"), "mime": "application/octet-stream"}
+    return core.document_result(tool, text, DOCUMENT_TOOLS)
 
 
 def chat_result(uid, row, step, *, servers=None, with_previews=False):
@@ -348,15 +332,7 @@ def chat_result(uid, row, step, *, servers=None, with_previews=False):
     if step.get("files") and with_previews and not row["protected_used"]:
         from my_files import stored_preview_kind
 
-        files = []
-        for entry in step["files"]:
-            if not isinstance(entry, dict):
-                continue
-            kind = stored_preview_kind(entry.get("name", ""), entry.get("mime", "")) if entry.get("local_media") else ""
-            local = entry.get("local_media")
-            files.append(entry | ({"project_media_id": local} if local else {})
-                         | ({"preview_kind": kind} if kind in ("html", "svg", "pdf", "text") else {}))
-        return {**step, "files": files}
+        return core.chat_previews(step, stored_preview_kind)
     if step.get("files") or step.get("kind") != "mcp" or "error" in step:
         return step
     entry = document_result(step.get("tool"), step.get("text", ""))

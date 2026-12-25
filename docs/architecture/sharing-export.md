@@ -37,9 +37,9 @@ read-токен живёт только в памяти страницы, не �
 - Рассуждение модели в ссылку по умолчанию не входит: `ShareIn.reasoning` (строгий bool, false);
   `chat_shares.regular_snapshot(uid, chat_id, reasoning=True)`. Агентский снимок рассуждения не содержит.
 - Агентский снимок (`chat_shares.agent_snapshot`): у шагов — имя, инструмент, ввод, вывод, ошибка и правки
-  (`changes`: путь и тексты правки, `chat_shares._changes`) — страница ссылки показывает их тем же диффом
+  (`changes` с путём и текстами правки, [отбор полей](../../app/studio_native/src/snapshots.rs)) — страница ссылки показывает их тем же диффом
   `code-diff.js`, что «Агенты»; без id шагов. Порядок текста и шагов — `parts` из `timeline` моста
-  (`chat_shares._parts`, правила `code-chat.js` renderTimeline; неверный timeline — прежний показ «текст, затем
+  ([сборка в ядре](../../app/studio_native/src/remote.rs) по правилам `code-chat.js` renderTimeline, неверный timeline — прежний показ «текст, затем
   шаги»). Картинки истории мост отдаёт ссылкой `{index, name}`: ссылка «Поделиться» дочитывает их байты просьбой
   `history_image` (`chat_shares._history_images`, мост с `hello.history_images`; не больше
   `chat_shares.SHARE_IMAGES_MAX` (50), пока снимок не больше `chat_shares.MAX_SNAPSHOT`), не вошедшие — `{name,

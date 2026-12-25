@@ -32,7 +32,6 @@ from pydantic import BaseModel, Field, StrictBool, field_validator
 import auth
 import bridge
 import chat
-import chat_skills
 import claude_code
 import clock
 import images
@@ -218,26 +217,7 @@ def _detail(agent_id, item_kind) -> str:
     return SECTIONS[item_kind] if item_kind in SECTIONS else "chat"
 
 
-def _inventory(snapshot):
-    attachments = []
-    item = snapshot.get("item") or {}
-    messages = snapshot.get("messages") or []
-    for group in [item, *messages]:
-        for name in group.get("files") or []:
-            if isinstance(name, str):
-                attachments.append({"name": name, "file": ""})
-        for image in group.get("images") or []:
-            if isinstance(image, dict):
-                digest = hashlib.sha256(image["data"].encode()).hexdigest() if image.get("data") else ""
-                attachments.append({"name": image.get("name") or "image", "file": digest})
-        for entry in group.get("attachments") or []:
-            attachments.append({"name": entry.get("name", ""), "file": entry.get("file", "")})
-    for file in [item.get("file"), *(record.get("file") for record in item.get("records", []))]:
-        if isinstance(file, dict):
-            attachments.append({"name": file.get("name", ""), "file": file.get("file", "")})
-    return {**({"segments": len(item["segments"])} if "segments" in item else {}),
-            "files": attachments, "reasoning": any(m.get("reasoning") for m in messages),
-            "source": bool(item.get("attachments")), "messages": len(messages) if not item else 0}
+_inventory = core.share_inventory
 
 
 def _published(row):
@@ -368,10 +348,6 @@ def regular_snapshot(user_id: int, chat_id: str, reasoning: bool = True) -> tupl
         # what the chat page shows (chat._message_out): «Интернет»/MCP steps without text for the model, the words
         # of an answer that failed, the text of an answer still being written
         shown = chat._message_out(message, [])
-        for step in shown["tools"]:
-            if step.get("kind") == "knowledge" and isinstance(step.get("hits"), list):
-                step["hits"] = [{"doc": hit["doc"], "n": hit["n"]} for hit in step["hits"]
-                                if isinstance(hit, dict) and isinstance(hit.get("doc"), str) and type(hit.get("n")) is int]
         attachments = []
         for a in atts.get(message["id"], []):
             protected_policy.require_media(user_id, False, a["media_id"])
@@ -379,15 +355,8 @@ def regular_snapshot(user_id: int, chat_id: str, reasoning: bool = True) -> tupl
             if state.DB.execute("SELECT 1 FROM media WHERE id = ? AND user_id = ?",
                                 (a["media_id"], user_id)).fetchone():
                 files.append(a["media_id"])
-                attachments.append({"file": a["media_id"], "name": a["name"], "kind": a["kind"]})
-        messages.append({"role": message["role"], "text": shown["content"], "attachments": attachments,
-                         "reasoning": shown["reasoning"] if reasoning else None, "status": message["status"],
-                         "tools": shown["tools"], "error": shown["error"], "todo": shown["todo"]})
-        # навык (решение 18 спеки 2026-11-25): только имя и то, что дописал человек, — без текста навыка
-        messages[-1]["skill"] = shown["skill"]["name"] if shown["skill"] else None
-        if shown["skill"]:
-            messages[-1]["text"] = chat_skills.human(message)
-    # без названия — пусто: подпись «Чат» на языке читателя ставят страница ссылки (`tr`) и экспорт (`exports.word`)
+                attachments.append(a)
+        messages.append(core.shared_message(message, shown, attachments, reasoning))
     snapshot = {"title": row["title"] or "", "messages": messages}
     _encode(snapshot)
     return snapshot, files
@@ -428,21 +397,6 @@ async def agent_share(aid: int, pid: str, session_id: str, request: Request):
     source = _agent_source(request, aid, pid, session_id)
     await claude_code.ask(request, aid, "history", project=pid, chat=session_id, before=None, limit=1)
     return _out(_owned(request, **source), request)
-
-
-def _changes(value) -> list:
-    """Правки шага для диффа на странице ссылки: только путь и тексты правки, как их отдал мост."""
-    return [{key: change[key] for key in ("path", "patch", "before", "after") if isinstance(change.get(key), str)}
-            | ({"truncated": True} if change.get("truncated") is True else {})
-            for change in (value if isinstance(value, list) else []) if isinstance(change, dict)
-            and isinstance(change.get("path"), str)]
-
-
-def _parts(item: dict, text: str, steps: list) -> list | None:
-    """Порядок текста и шагов ответа по `timeline` моста (протокол, мост 0.15.0): `[{text}, {step: номер}]` — без id
-    шагов. Те же правила, что у страницы (`code-chat.js` renderTimeline): куски текста подряд от начала до конца в
-    единицах UTF-16, каждый шаг ровно раз; иначе None — прежний показ «текст, затем шаги»."""
-    return core.timeline_parts(item, text, steps)
 
 
 #: картинок истории, которые ссылка «Поделиться» дочитывает у моста (по просьбе `history_image` на каждую)
@@ -506,32 +460,7 @@ async def agent_snapshot(request: Request, aid: int, pid: str, session_id: str, 
         if start == 0:
             break
         before = start
-    messages, wanted = [], []
-    for page in reversed(pages):
-        for item in page:
-            if not isinstance(item, dict) or item.get("role") not in ("user", "assistant"):
-                continue
-            # Explicit fields: never publish project paths, machine/session metadata or live controls.
-            text = item.get("text") if isinstance(item.get("text"), str) else ""
-            steps = [step for step in (item["steps"] if isinstance(item.get("steps"), list) else [])
-                     if isinstance(step, dict)]
-            message = {"role": item["role"], "text": text,
-                       "steps": [{key: step[key] for key in ("name", "tool", "input", "text", "error") if key in step}
-                                 | ({"changes": changes} if not step.get("error") and (changes := _changes(step.get("changes")))
-                                    else {}) for step in steps], "images": []}
-            for image in (item["images"] if isinstance(item.get("images"), list) else []):
-                if not isinstance(image, dict):
-                    continue
-                kept = {key: image[key] for key in ("mime", "name", "data") if key in image}
-                if "data" not in kept:
-                    # Картинка истории — ссылкой {index, name} (протокол §2.2): байты дочитываются ниже или её нет.
-                    kept = {**({"name": image["name"]} if isinstance(image.get("name"), str) else {}), "missing": True}
-                    if isinstance(item.get("id"), str) and type(image.get("index")) is int and image["index"] >= 0:
-                        wanted.append((kept, item["id"], image["index"]))
-                message["images"].append(kept)
-            if (parts := _parts(item, text, steps)) is not None:
-                message["parts"] = parts
-            messages.append(message)
+    messages, wanted = core.agent_messages(pages)
     snapshot = {"title": title, "messages": messages}
     _encode(snapshot)
     if images:
@@ -605,9 +534,7 @@ async def item_snapshot(uid: int, kind: str, item_id: str, source: bool = False)
     if kind == "transcripts":
         row = transcripts._done(uid, item_id)
         segments = transcripts.view(row, await transcripts.result_of(uid, row))
-        item |= {"duration": row["duration"], "segments": [
-            {key: s[key] for key in ("start", "end", "speaker", "text")} | ({"system": True} if s.get("system") else {})
-            for s in segments]}
+        item |= {"duration": row["duration"], "segments": core.shared_segments(segments)}
         title, attach = row["name"], row["listen_media_id"] or row["source_media_id"]
     elif kind == "translations":
         text = translate.joined(item_id) if row["state"] in translate.TERMINAL else ""
@@ -615,15 +542,14 @@ async def item_snapshot(uid: int, kind: str, item_id: str, source: bool = False)
             raise _not_ready("перевода ещё нет")
         original = state.DB.execute("SELECT source FROM translations WHERE id = ?", (item_id,)).fetchone()[0]
         if original is None:          # снимок: исходник — блоки надписей
-            parts = [x for p in state.DB.execute("SELECT source, sep FROM translation_parts WHERE translation_id = ?"
-                                                 " ORDER BY n", (item_id,)) for x in (p["source"] or "", p["sep"])]
-            original = "".join(parts[:-1])
-        item |= {"source": original, "text": text, "source_lang": row["detected_lang"] or row["source_lang"],
-                 "target_lang": row["result_lang"] or row["target_lang"], "markdown": row["scan_id"] is not None}
+            parts = state.DB.execute("SELECT source, sep FROM translation_parts WHERE translation_id = ?"
+                                     " ORDER BY n", (item_id,))
+            original = core.original_translation(parts)
+        item |= core.shared_translation(row, original, text)
         title, attach = row["name"], row["source_media_id"]
     elif kind == "scans":
         row = ocr._readable(uid, item_id)
-        item["pages"] = [{"n": p["n"], "state": p["state"], "text": p["text"]} for p in ocr._page_list(item_id)]
+        item["pages"] = core.shared_pages(ocr._page_list(item_id))
         title, attach = row["name"], row["source_media_id"]
     elif kind in ("speeches", "speech_chats"):
         speech_rows = [row] if kind == "speeches" else row

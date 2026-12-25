@@ -257,15 +257,8 @@ async def _memory(task, call) -> dict:
 
 
 def _knowledge_spec(task) -> dict:
-    """`knowledge_search` с перечнем видимых баз (id и имя) в описании: иначе модели неоткуда взять `kb_ids`."""
-    listed = "; ".join(f'{b["id"]} — {b["name"]}' for b in knowledge.bases(task.user_id))
-    if not listed:
-        return KNOWLEDGE_SEARCH
-    spec = json.loads(json.dumps(KNOWLEDGE_SEARCH))
-    spec["function"]["description"] += f" Базы: {listed}."
-    if instructions := prompt_catalog.render("kb_scenarios"):
-        spec["function"]["description"] += "\n" + instructions
-    return spec
+    bases = knowledge.bases(task.user_id)
+    return core.knowledge_spec(KNOWLEDGE_SEARCH, bases, prompt_catalog.render("kb_scenarios") if bases else None)
 
 
 async def _knowledge(task, call) -> dict:

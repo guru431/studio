@@ -1,6 +1,5 @@
 """Detailed reading for the explicit file dialog. Chat and KB indexing keep their original visibility."""
 import posixpath
-import re
 from defusedxml.ElementTree import fromstring
 
 import documents
@@ -28,24 +27,21 @@ def slides(data):
     with office.package(data) as z:
         def parts(path):
             return "\n".join(t.text or "" for t in fromstring(z.read(path)).findall(".//{*}t"))
-        pages = sorted((p for p in z.namelist() if re.fullmatch(r"ppt/slides/slide\d+\.xml", p)),
-                       key=lambda p: int(re.search(r"\d+", p)[0]))
-        if "ppt/_rels/presentation.xml.rels" in z.namelist():
-            links = {r.get("Id"): posixpath.normpath("ppt/" + r.get("Target"))
-                     for r in fromstring(z.read("ppt/_rels/presentation.xml.rels"))}
-            order = [links.get(n.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"))
-                     for n in fromstring(z.read("ppt/presentation.xml")).findall(".//{*}sldId")]
-            if order and set(order) == set(pages):
-                pages = order
+        names = z.namelist()
+        pages = core.slide_paths(names)
+        names = set(names)
+        if "ppt/_rels/presentation.xml.rels" in names:
+            links = [(r.get("Id"), r.get("Target")) for r in fromstring(z.read("ppt/_rels/presentation.xml.rels"))]
+            ids = [n.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")
+                   for n in fromstring(z.read("ppt/presentation.xml")).findall(".//{*}sldId")]
+            pages = core.slide_order(pages, links, ids)
         for i, path in enumerate(pages, 1):
             yield f"Слайд {i}\n{parts(path)}"
             rels = "ppt/slides/_rels/" + posixpath.basename(path) + ".rels"
-            if rels in z.namelist():
-                for link in fromstring(z.read(rels)):
-                    if link.get("Type", "").endswith("/notesSlide"):
-                        notes = posixpath.normpath("ppt/slides/" + link.get("Target"))
-                        if notes.startswith("ppt/notesSlides/") and notes in z.namelist():
-                            yield "Заметки · " + parts(notes)
+            if rels in names:
+                links = [(r.get("Type", ""), r.get("Target")) for r in fromstring(z.read(rels))]
+                for notes in core.slide_notes(names, links):
+                    yield "Заметки · " + parts(notes)
 
 
 def book_metadata(suffix, data):
@@ -60,7 +56,7 @@ def book_metadata(suffix, data):
             info = fromstring(archive.read(root))
             title = info.findtext(".//{*}metadata/{*}title")
             authors = [item.text for item in info.findall(".//{*}metadata/{*}creator")]
-    return " · ".join(v for v in [title, *authors] if v)
+    return core.book_header(title, authors)
 
 
 def djvu_pdf(data, layer):
@@ -89,19 +85,14 @@ def read(name, data, opts):
         if not 1 <= limit <= 10000:
             raise documents.DocumentError("укажите от 1 до 10 000 строк")
         if suffix == ".xlsx":
-            text = "\n".join(f"{sheet} [{i}] " + "\t".join(row)
-                             for sheet, i, row in office.sheet_rows(data, all_sheets=True) if i <= limit)
+            text = core.sheet_text(office.sheet_rows(data, all_sheets=True), limit)
         else:
             text = "\n".join("\t".join(row) for row in office.text_rows(documents._plain(data))[:limit])
     else:
         text = documents.extract(name, data)
-    if suffix in (".epub", ".fb2"):
-        if meta := book_metadata(suffix, data):
-            text = meta + "\n\n" + text
-    if opts.get("djvu"):
-        count = max(1, text.count("\f") + int(bool(text.rsplit("\f", 1)[-1].strip())))
-        text = f"DjVu · {count} стр.\n" + (text if text.strip() else "Скан без текстового слоя")
+    meta = book_metadata(suffix, data) if suffix in (".epub", ".fb2") else ""
     limit = int(opts.get("max_chars") or documents.TEXT_MAX_CHARS)
-    if not 1 <= limit <= documents.TEXT_MAX_CHARS:
-        raise documents.DocumentError("проверьте предел символов")
-    return text[:limit]
+    try:
+        return core.reading_text(text, meta, bool(opts.get("djvu")), limit, documents.TEXT_MAX_CHARS)
+    except (ValueError, OverflowError):
+        raise documents.DocumentError("проверьте предел символов") from None

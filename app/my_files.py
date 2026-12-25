@@ -31,7 +31,7 @@ import shutil
 import tempfile
 from types import SimpleNamespace
 from typing import Literal
-from urllib.parse import quote, unquote
+from urllib.parse import unquote
 import uuid
 
 from cryptography.fernet import InvalidToken
@@ -61,6 +61,7 @@ import protected_policy
 import security
 import security_log
 import state
+from studio_native import core
 import upstream
 
 log = logging.getLogger("studio")
@@ -132,13 +133,10 @@ def _not_found(message=UNAVAILABLE):
 
 
 def _path(value, *, root=False):
-    """Путь от личной папки через `/`: без `..`, `\\` и управляющих; пустой — сама папка (только `root`)."""
-    if not isinstance(value, str) or len(value) > PATH_MAX or "\\" in value or not value.isprintable():
-        raise mcp.refused("Неверный путь", "invalid", 422)
-    parts = [part for part in value.split("/") if part not in ("", ".")]
-    if ".." in parts or (not parts and not root):
-        raise mcp.refused("Неверный путь", "invalid", 422)
-    return "/".join(parts)
+    try:
+        return core.storage_path(value, root, PATH_MAX)
+    except ValueError:
+        raise mcp.refused("Неверный путь", "invalid", 422) from None
 
 
 def _b64(path):
@@ -146,12 +144,10 @@ def _b64(path):
 
 
 def _name(value):
-    return value if isinstance(value, str) and 0 < len(value) <= NAME_MAX and value.isprintable() and "/" not in value \
-        else None
+    return core.storage_name(value, NAME_MAX)
 
 
-def _size(value):
-    return value if type(value) is int and value >= 0 else 0
+_size = core.storage_size
 
 
 async def _features(item, uid):
@@ -188,35 +184,14 @@ async def _post(session, route, body, reply_max=mcp_contracts.REPLY_MAX, timeout
     return reply if isinstance(reply, (dict, list)) else {}
 
 
-def file_timestamp(value):
-    """Unix seconds in the range supported by the browser's Date."""
-    return value if type(value) in (int, float) and -8_640_000_000_000 <= value <= 8_640_000_000_000 else None
+file_timestamp = core.file_timestamp
 
 
-def _file_entry(entry, name):
-    mtime = file_timestamp(entry.get("mtime"))
-    created = file_timestamp(entry.get("created"))
-    folder = entry.get("dir") is True
-    counts = {key: entry[key] for key in ("files", "folders")
-              if folder and type(entry.get(key)) is int and entry[key] >= 0}
-    return {"name": name, "dir": folder, "size": _size(entry.get("size")),
-            "mtime": mtime if mtime is not None and mtime >= 0 else None,
-            **({"expires_at": file_timestamp(entry["expires_at"])} if "expires_at" in entry and not folder else {}),
-            **({"created": created} if created is not None else {}), **counts}
+_file_entry = core.storage_entry
 
 
 def _listing(reply, path):
-    reply = reply if isinstance(reply, dict) else {}
-    entries = []
-    for entry in reply.get("entries") if isinstance(reply.get("entries"), list) else []:
-        name = _name(entry.get("name")) if isinstance(entry, dict) else None
-        if name is None:
-            continue
-        entries.append(_file_entry(entry, name))
-        if len(entries) >= ENTRIES_MAX:
-            break
-    return {"path": path, "total_bytes": _size(reply.get("total_bytes")), "entries": entries,
-            **({"zip_exclude": True} if reply.get("zip_exclude") is True else {})}
+    return core.storage_listing(reply, path, NAME_MAX, ENTRIES_MAX)
 
 
 async def _entry(session, path, *, timeout=mcp.TIMEOUT):
@@ -243,12 +218,7 @@ WEB_PREVIEW_CSP = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'u
 
 
 def preview_kind(path):
-    suffix = "." + path.rpartition("/")[2].rpartition(".")[2].lower()
-    if suffix in PREVIEW_MEDIA:
-        return PREVIEW_MEDIA[suffix]
-    if suffix == ".pdf":
-        return "pdf"
-    return "text" if suffix in PREVIEW_TEXT else ""
+    return core.preview_kind(path, PREVIEW_MEDIA, PREVIEW_TEXT)
 
 
 def _ticket(session, kind, value):
@@ -425,39 +395,16 @@ def studio_files(uid, *, after="", mid="", section="", project_id=None, limit=ST
 
 def studio_file_entries(uid, after, section="", *, sort: FileSort = "created", direction: SortDirection = "desc"):
     rows = studio_files(uid, after=after, section=section, limit=STUDIO_PAGE + 1, sort=sort, direction=direction)
-    entries = []
-    route = STUDIO_DELETE_ROUTES.get(section)
-    for row in rows[:STUDIO_PAGE]:
-        source = f"/api/media/{row['id']}"
-        name = row["download_name"]
-        title = row["title"]
-        if title and row["section"] == "speech":
-            prefix = " ".join(title[:SPEECH_TITLE_CHARS].split())
-            title = prefix + "…" if prefix and len(title) > SPEECH_TITLE_CHARS else prefix
-        kind = local_kind(name, row["mime"])
-        url = f"/api/my-files/0/preview/{row['id']}" if kind in ("pdf", "text") else source
-        delete_urls = [f"/api/{route}/{quote(record_id, safe='')}" for record_id in json.loads(row["delete_ids"])] if route else []
-        entries.append({"id": row["id"], "name": name, "dir": False, "size": row["size"], "section": row["section"],
-                        "created": row["created"], "mtime": row["created"],
-                        **({"title": title} if title else {}),
-                        **({"protected": True} if row["protected"] else {}),
-                        **({"delete_urls": delete_urls} if delete_urls else {}),
-                        "download": source + "?download=1", "preview": {"url": url, "kind": kind} if kind else None})
-    return {"path": "", "entries": entries, "next": rows[STUDIO_PAGE - 1]["id"] if len(rows) > STUDIO_PAGE else None}
+    return core.local_files(rows, STUDIO_DELETE_ROUTES.get(section), STUDIO_PAGE, SPEECH_TITLE_CHARS,
+                            PREVIEW_MEDIA, PREVIEW_TEXT)
 
 
 def local_kind(name: str, mime: str) -> str:
-    kind = mime if mime in PREVIEW_MEDIA.values() else preview_kind(name)
-    return kind if kind in ("pdf", "text") or kind == mime else ""
+    return core.local_kind(name, mime, PREVIEW_MEDIA, PREVIEW_TEXT)
 
 
 def stored_preview_kind(name: str, mime: str) -> str:
-    if mime in ("text/plain", "text/html", "image/svg+xml", "application/octet-stream"):
-        if name.lower().endswith((".html", ".htm")):
-            return "html"
-        if name.lower().endswith(".svg"):
-            return "svg"
-    return local_kind(name, mime) or ("text" if mime == "text/plain" else "")
+    return core.stored_preview_kind(name, mime, PREVIEW_MEDIA, PREVIEW_TEXT)
 
 
 def web_preview(document):

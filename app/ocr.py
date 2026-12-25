@@ -186,19 +186,7 @@ LINES_FAILED: dict[str, str] = {}
 
 # ---- шлюз --------------------------------------------------------------------
 
-def _layout_only(text: str) -> bool:
-    """Ответ HunyuanOCR — карта блоков с координатами без содержимого, а не текст страницы (cleaner
-    `_layout_only`): массив объектов без поля с текстом."""
-    text = ocr_quality.unwrap(text, layout=True)
-    if not text.startswith("[") or "layout_type" not in text:
-        return False
-    try:
-        blocks = json.loads(text)
-    except ValueError:
-        return not any(f'"{key}"' in text for key in ("text", "content", "markdown"))  # оборванная карта
-    return isinstance(blocks, list) and bool(blocks) and all(
-        isinstance(block, dict) and not any(str(block.get(key) or "").strip() for key in ("text", "content", "markdown"))
-        for block in blocks)
+_layout_only = core.layout_only
 
 
 async def recognize(conn, png: bytes, prompt: str = PROMPT, *, model: str | None = None) -> str:
@@ -1147,12 +1135,7 @@ def _row(user_id: int, sid: str):
 
 def _out(row) -> dict:
     job = JOBS.get(row["id"])
-    out = {"id": row["id"], "name": row["name"], "state": row["state"],
-            "detail": detail(job) if job is not None and row["state"] == "working" else row["detail"],
-            "connection_id": row["connection_id"], "model": row["model"], "pages": row["pages"],
-            "done_pages": row["done_pages"],
-            "failed_pages": row["failed_pages"], "origin": row["origin"], "created": row["created"],
-            "finished": row["finished"]}
+    out = core.scan_view(row, detail(job) if job is not None and row["state"] == "working" else row["detail"])
     if row["mcp_source"]:
         out["mcp"] = mcp_sections.public_media_source(row["mcp_source"])
     return card.mark(out, "ocr", row)
@@ -1183,26 +1166,19 @@ def _inspect(files: list[tuple[str, bytes]], first: "int | None" = None,
     """Состав загрузки (в потоке): один PDF — (номера его страниц, []), только фото — (номера фото, их форматы
     Pillow). PDF — все страницы или диапазон `first`…`last` (номера исходника с 1, не больше PAGES_MAX страниц;
     одна граница — другая по краю документа); у фото диапазон не действует. Иначе — ScanError словами."""
-    def selection(count):
-        import pdf_tools
+    def selection(count, tiff=False):
         try:
-            if len(selected) > 400 or first is not None or last is not None:
-                raise ValueError()
-            pages = sorted(i+1 for i in pdf_tools._page_indices(selected, count))
-            if len(pages) > ocr_render.PAGES_MAX:
-                raise ValueError()
-            return pages
-        except ValueError:
-            raise _Range(BAD_RANGE.format(count), count) from None
+            return core.scan_numbers(count, first, last, selected, tiff, ocr_render.PAGES_MAX)
+        except ValueError as exc:
+            message = TOO_MANY_PAGES if str(exc) == "many" else BAD_RANGE.format(count)
+            raise _Range(message, count) from None
 
     if len(files) == 1 and files[0][1].startswith((b"II*\x00", b"MM\x00*")):
         import io
         from PIL import Image, ImageOps
         try:
             with Image.open(io.BytesIO(files[0][1]), formats=("TIFF",)) as image:
-                pages = selection(image.n_frames) if selected else list(range(1, image.n_frames+1))
-                if len(pages) > ocr_render.PAGES_MAX:
-                    raise _Range(TOO_MANY_PAGES, image.n_frames)
+                pages = selection(image.n_frames, tiff=True)
                 converted = []
                 size = 0
                 for n in pages:
@@ -1226,16 +1202,7 @@ def _inspect(files: list[tuple[str, bytes]], first: "int | None" = None,
         total = ocr_render.pdf_page_count(files[0][1])
         if total == 0:
             raise ocr_render.ScanError(ocr_render.BROKEN)
-        if selected:
-            return selection(total), []
-        if first is None and last is None:
-            if total > ocr_render.PAGES_MAX:
-                raise _Range(TOO_MANY_PAGES, total)
-            return range(1, total + 1), []
-        first, last = 1 if first is None else first, total if last is None else last
-        if not 1 <= first <= last <= total or last - first + 1 > ocr_render.PAGES_MAX:
-            raise _Range(BAD_RANGE.format(total), total)
-        return range(first, last + 1), []
+        return selection(total), []
     formats = []
     for _, data in files:
         try:

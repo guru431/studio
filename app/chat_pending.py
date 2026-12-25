@@ -48,6 +48,7 @@ import sections
 import state
 import upstream
 import web
+from studio_native import core
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api")
@@ -102,9 +103,7 @@ def _receipt(chat_id: str, pending_id: str, body: PendingIn) -> "dict | None":
 
 def arguments_view(arguments: str) -> list:
     """Аргументы вызова для карточки: [[ключ, значение]] не больше ARGS_MAX, по ARG_CHARS знаков."""
-    args = web.args_of(arguments) or {}
-    return [[str(key)[:ARG_CHARS], (value if isinstance(value, str) else json.dumps(value, ensure_ascii=False))[:ARG_CHARS]]
-            for key, value in list(args.items())[:ARGS_MAX]]
+    return core.pending_arguments(web.args_of(arguments) or {}, ARGS_MAX, ARG_CHARS)
 
 
 def _target(task, name: str) -> "list | None":
@@ -152,13 +151,8 @@ def waiting_step(kind: str, view: dict) -> dict:
     для снятой паузы (вопрос с UNANSWERED, вызов с аргументами — NOT_RUN): пока пауза открыта, модели он не уходит
     (продолжение берёт сообщения из payload и пишет вместо шага итог), снятую — отдаёт следующий ход (`_unanswer`)."""
     if kind == "ask":
-        return {"kind": "ask", "question": view["question"], "waiting": True, "text": json.dumps(
-            {"question": view["question"], "answer": None, "note": UNANSWERED}, ensure_ascii=False)}
-    if "memory_text" in view:
-        return {"kind": "memory", "action": "save", "waiting": True, "text": MEMORY_REFUSED}
-    args = json.dumps(dict(view["arguments"]), ensure_ascii=False)
-    return {"kind": "mcp", "server": view["server"], "tool": view["tool"], "waiting": True,
-            "text": NOT_RUN.format(view["tool"], args)}
+        return core.question_step(view, None, UNANSWERED, True)
+    return core.pending_step(view, True, MEMORY_REFUSED, NOT_RUN)
 
 
 def _unanswer(message_id: str) -> None:
@@ -166,11 +160,9 @@ def _unanswer(message_id: str) -> None:
     (не запускался); следующий ход отдаёт его текст модели (chat_core.compose) — вопрос не теряется."""
     row = state.DB.execute("SELECT tools FROM messages WHERE id = ?", (message_id,)).fetchone()
     steps = json.loads(row["tools"] or "[]") if row is not None else []
-    if not any(s.get("waiting") for s in steps):
+    steps = core.expire_steps(steps)
+    if steps is None:
         return
-    steps = [{k: v for k, v in s.items() if k != "waiting"} |
-             ({"refused": True} if s["kind"] in ("mcp", "memory") else {})
-             if s.get("waiting") else s for s in steps]
     state.DB.execute("UPDATE messages SET tools = ? WHERE id = ?", (json.dumps(steps, ensure_ascii=False), message_id))
 
 
@@ -347,9 +339,7 @@ def resume_step(kind: str, action: str, answer: "str | None", view: dict) -> dic
     """Шаг вызова, на котором стояла пауза, когда его не запускают: отказ подтверждению или ответ на вопрос."""
     if kind == "ask":
         return answer_step(view, action, answer)
-    if "memory_text" in view:
-        return {"kind": "memory", "action": "save", "refused": True, "text": MEMORY_REFUSED}
-    return {"kind": "mcp", "server": view["server"], "tool": view["tool"], "refused": True, "text": REFUSED}
+    return core.pending_step(view, False, MEMORY_REFUSED, REFUSED)
 
 
 # ---- push и напоминание о ждущей карточке (спека 2026-11-25, п. 20) ----------------------------------------
@@ -420,6 +410,6 @@ def start_reminders() -> asyncio.Task:
 def answer_step(view: dict, action: str, answer: "str | None") -> dict:
     """Шаг ответа на вопрос: модели — JSON `{"question", "answer": текст}`, отказ — `{"question", "answer": null,
     "note": NO_ANSWER}`: вопрос — в результате, следующие ходы видят его в истории (chat_core.compose)."""
-    result = {"question": view["question"]} | (
-        {"answer": answer} if action == "answer" else {"answer": None, "note": NO_ANSWER})
-    return {"kind": "ask", "question": view["question"], "text": json.dumps(result, ensure_ascii=False)}
+    if action == "answer":
+        return core.question_step(view, answer, None, False)
+    return core.question_step(view, None, NO_ANSWER, False)

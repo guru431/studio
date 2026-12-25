@@ -170,9 +170,7 @@ def _named(row):
     return {"name": location["name"]} if location is not None and isinstance(location.get("name"), str) else {}
 
 
-def _computers(rows, without):
-    """Имена компьютеров копий без компьютера `without`, по порядку копий, без повторов."""
-    return list(dict.fromkeys(row["computer"] for row in rows if row["agent"] != without))
+_computers = core.copy_computers
 
 
 def _item(mine, row):
@@ -273,15 +271,10 @@ def _forget():
 
 def _identity(data):
     """`root`, `name`, `folder` копии из `mirror_identity`; проект не прямо в папке проектов — None."""
-    root, name, folder = (data.get(key) for key in ("root", "name", "folder"))
-    if not isinstance(name, str) or not 1 <= len(name) <= 120:
-        raise code._refuse(502, "bridge", BAD_PROJECT)
-    if root is None:
-        return None
-    if (not isinstance(root, str) or not code.PID_RE.fullmatch(root)
-            or not isinstance(folder, str) or not 1 <= len(folder) <= 4096):
-        raise code._refuse(502, "bridge", BAD_PROJECT)
-    return {"root": root, "name": name, "folder": folder}
+    try:
+        return core.copy_identity(data)
+    except ValueError:
+        raise code._refuse(502, "bridge", BAD_PROJECT) from None
 
 
 def _pid(target):
@@ -378,31 +371,6 @@ def _can_discover(aid):
     return bool(link and link.hello.get("project_mirror") and link.hello.get(DISCOVERY_CAP))
 
 
-def _candidates(data, aid, folders, projects, names, shared, own):
-    """Найденные папки компьютера `aid`. `folders` — `(компьютер, root, name_key) → группа`, `projects` —
-    `(компьютер, pid) → группа`, `names` — группа → её копии с именами компьютеров; `own` — группа текущей копии."""
-    raw = data.get("items")
-    if not isinstance(raw, list):
-        return []
-    items = []
-    for item in raw[:100]:
-        if not isinstance(item, dict):
-            continue
-        project, root, name, folder, match = (item.get(key) for key in ("pid", "root", "name", "folder", "match"))
-        if (not all(isinstance(value, str) and code.PID_RE.fullmatch(value) for value in (project, root))
-                or not isinstance(name, str) or not 1 <= len(name) <= 120
-                or not isinstance(folder, str) or not 1 <= len(folder) <= 4096
-                or match not in ("repository", "name")):
-            continue
-        grp = folders.get((aid, root, mirror_groups.name_key(name))) or projects.get((aid, project))
-        if grp is not None and grp == own or (aid, project) in shared:
-            continue
-        # Копия другой группы — с её компьютерами: привязка присоединит к ней (или сольёт группы).
-        items.append({"root": root, "name": name, "folder": folder, "match": match,
-                      **({"grouped": _computers(names[grp], aid)} if grp is not None else {})})
-    return items
-
-
 async def _fill(request, row, **ask):
     """Дописать неизвестное о копии по ответу её моста: копии-источнику прежнего зеркала — адрес
     (`mirror_identity`), копии-назначению — `pid` (`mirror_destination`). id оставшейся строки или None."""
@@ -479,11 +447,7 @@ async def discover(aid: int, pid: str, request: Request, destination: int | None
     if (not isinstance(name, str) or not 1 <= len(name) <= 120 or not isinstance(repositories, list)
             or len(repositories) > 16 or not all(isinstance(item, str) and SHA256.fullmatch(item) for item in repositories)):
         raise code._refuse(502, "bridge", BAD_PROJECT)
-    folders = {(row["agent"], row["root"], row["name_key"]): row["grp"] for row in copies if row["root"] is not None}
-    projects = {(row["agent"], row["project"]): row["grp"] for row in copies if row["project"] is not None}
-    names = {}
-    for row in copies:
-        names.setdefault(row["grp"], []).append(row)
+    groups = core.copy_groups(copies)
     shared = {tuple(row) for row in state.DB.execute(
         "SELECT m.agent_id, m.project FROM project_members m JOIN agents a ON a.id=m.agent_id WHERE a.user_id=?",
         (uid,))}
@@ -507,7 +471,7 @@ async def discover(aid: int, pid: str, request: Request, destination: int | None
                          else "offline" if reason == "offline" else "error")
                 return {**result, "state": stage}
         return {**result, "state": "ready", "complete": data.get("complete") is True,
-                "items": _candidates(data, target, folders, projects, names, shared, own)}
+                "items": core.copy_candidates(data, target, groups, shared, own, mirror_groups.name_key)}
 
     devices = await asyncio.gather(*(inspect(agent) for agent in agents))
     _owner(request, aid, pid)
@@ -1082,12 +1046,10 @@ async def _catalog(request, agent):
     aid = agent["id"]
     data = await code.open_without_pin(request, agent, lambda: code.ask(
         request, aid, "projects", refresh=True, quiet=True, passive=True, reply_timeout=10))
-    items = data.get("items")
-    if not isinstance(items, list) or any(not isinstance(i, dict) or not isinstance(i.get("pid"), str)
-                                          or not code.PID_RE.fullmatch(i["pid"]) for i in items):
-        raise code._refuse(502, "bridge", BAD_PROJECT)
-    # Прежние мосты не сообщают о частичном каталоге.
-    return {i["pid"]: i for i in items}, data.get("complete", True) is True
+    try:
+        return core.copy_catalog(data)
+    except ValueError:
+        raise code._refuse(502, "bridge", BAD_PROJECT) from None
 
 
 async def _inventories(request, agents):
@@ -1112,28 +1074,7 @@ def _path_api(aid):
 
 def _copy_state(row, place, inventory):
     """Статус адреса, а не только pid: старый pid может указывать на папку в другом корне."""
-    if isinstance(inventory, str):
-        return inventory
-    items, complete = inventory
-    if place.get("reenter"):
-        return "unknown"
-    name, folder = place["name"], place["folder"]
-    project = row["project"]
-    current = items.get(project)
-    if name and folder:
-        path = _path_api(row["agent"])
-        expected = path.normcase(path.normpath(path.join(folder, name)))
-        actual = current.get("dir") if current is not None else None
-        if current is not None and (not isinstance(actual, str) or path.normcase(path.normpath(actual)) == expected):
-            return "present"
-        if any(isinstance(actual := item.get("dir"), str) and path.normcase(path.normpath(actual)) == expected
-               for item in items.values()):
-            return "present"
-    elif current is not None:
-        return "present"
-    elif project is None:
-        return "unknown"
-    return "missing" if complete else "partial"
+    return core.copy_state(row["project"], place, inventory, _path_api(row["agent"]))
 
 
 def _choices(row, place, items):

@@ -1,6 +1,5 @@
 """Per-item yt-dlp and FFmpeg progress. No parsing of localized file names or size units."""
 import os
-import re
 from pathlib import Path
 
 import media_spool
@@ -9,7 +8,6 @@ from studio_native import core
 START = core.START
 STEP = core.STEP
 DONE = core.DONE
-YOUTUBE_LOGIN = re.compile(r"^ERROR: \[youtube(?::tab)?\][^\r\n]*Sign in to confirm you[’']re not a bot", re.I | re.M)
 
 
 def arguments(path):

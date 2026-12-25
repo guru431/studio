@@ -7,6 +7,8 @@ import stat
 from threading import Lock
 import time
 
+from studio_native import core
+
 DIRECTORY = Path("/opt/studio/video-tools/approved")
 INTERVAL = 3600
 _lock = Lock()
@@ -53,5 +55,4 @@ def active(default, *, refresh=False):
         return _selected or default
 
 
-def extraction_error(message):
-    return "Unable to extract" in message or "Unsupported URL" in message
+extraction_error = core.extraction_error

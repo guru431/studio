@@ -94,8 +94,6 @@ ENGINE_FEATURES = {
 DEEPSEEK_MODEL_ID = re.compile(r'\["[^"\\\x00-\x1f]{1,150}","[^"\\\x00-\x1f]{1,150}"\]')
 #: почему мост не перенёс строку настроек DSH человека в наложение (`deepseek_settings` моста)
 DEEPSEEK_SKIPPED = ("unknown", "acp_own", "env_key", "unreadable")
-PID = re.compile(r"[0-9a-f]{16}")
-UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")  # id карточки в досылке (`turns.REQUEST_ID` моста)
 #: вложения хода у моста без `hello.limits` (до 0.48.0): изображений и всего
 LEGACY_LIMITS = {"images": 4, "attachments": 8}
@@ -391,10 +389,7 @@ async def detach(link: Link) -> None:
 
 
 def _event_ok(frame: dict) -> bool:
-    project, chat, e = frame.get("project"), frame.get("chat"), frame.get("e")
-    return (isinstance(project, str) and PID.fullmatch(project) is not None
-            and isinstance(chat, str) and UUID.fullmatch(chat) is not None
-            and isinstance(e, dict) and e.get("k") in EVENT_KINDS)
+    return core.bridge_event(frame, EVENT_KINDS)
 
 
 def deliver(link: Link, frame: dict) -> None:
@@ -506,14 +501,7 @@ def _completions(link: Link, frame: dict) -> None:
     if LINKS.get(link.agent_id) is not link:
         return
     items = frame.get("items")
-    if not (isinstance(items, list) and len(items) <= COMPLETIONS_MAX and all(
-            isinstance(i, dict) and isinstance(i.get("status"), str) and (i["status"] in DONE_WORDS or i["status"] in ASK_WORDS)
-            and type(i.get("ago")) is int and i["ago"] >= 0
-            and _event_ok({"project": i.get("project"), "chat": i.get("chat"), "e": {"k": "done"}})
-            and ("request_id" not in i or isinstance(i["request_id"], str) and REQUEST_ID.fullmatch(i["request_id"]))
-            and ("turn" not in i or isinstance(i["turn"], str) and REQUEST_ID.fullmatch(i["turn"]))
-            and type(i.get("known", False)) is bool and (not i.get("known") or i["status"] in ASK_WORDS)
-            for i in items)):
+    if not core.completion_batch(items, COMPLETIONS_MAX, DONE_WORDS, ASK_WORDS):
         log.warning("агент %d: неверные досланные завершения", link.agent_id)
         return
     for item in items:
@@ -647,25 +635,15 @@ def _addressee(link: Link, frame: dict) -> int | None:
 
 
 def _place(link: Link, frame: dict) -> str:
-    """«компьютер · проект» в тексте push. Имя — только один компонент пути; неизвестный/старый мост — без него."""
-    if link.hello.get("android_v1"):
-        return "Android"
-    project_name = frame.get("project_name")
-    valid_name = (isinstance(project_name, str) and 0 < len(project_name) <= 255
-                  and project_name not in (".", "..") and not any(c in '/\\' or ord(c) < 32
-                  or 0xD800 <= ord(c) <= 0xDFFF or ord(c) == 127 for c in project_name))
-    return f"{link.name} · {project_name}" if valid_name else link.name
+    return core.event_place(link.name, bool(link.hello.get("android_v1")), frame.get("project_name"))
 
 
 def _push(link: Link, frame: dict, *, notify: bool = True) -> None:
     """Карточка или конец хода, которых начавший ход не смотрит, — push ему (спека 6.8); карточка ещё и ждёт
     напоминаний (`CARDS`, `remind`). `notify=False` — только напоминания: о карточке push уже был."""
     e = frame["e"]
-    words, value = {"ask": (ASK_WORDS, e.get("kind")), "done": (DONE_WORDS, e.get("status"))}.get(e["k"], ({}, None))
-    text = words.get(value) if isinstance(value, str) else None
+    text = core.event_words(e, ASK_WORDS, DONE_WORDS)
     kind = "done" if e["k"] == "done" else "ask"
-    if e["k"] == "queue" and e.get("paused") is True and e.get("waiting") is True:
-        text = {"ru": "очередь ждёт вас", "en": "the queue is waiting for you"}
     user_id = _addressee(link, frame) if text is not None else None
     if e["k"] == "done":
         INITIATORS.pop((link.agent_id, frame["project"], frame["chat"]), None)   # ход кончился: следующий — со своей записью
@@ -680,16 +658,7 @@ def _push(link: Link, frame: dict, *, notify: bool = True) -> None:
 def _card(link: Link, frame: dict, body: dict | None) -> None:
     """Ждущая карточка чата для напоминаний: `ask` её заводит (одна на чат — последняя), закрывает `asked` с её
     `request_id` (досланная мостом карточка его не знает — любой `asked`), конец хода и снимок без открытых карточек."""
-    key, e = (link.agent_id, frame["project"], frame["chat"]), frame["e"]
-    if e["k"] == "ask" and e.get("kind") in ASK_WORDS:
-        CARDS.pop(key, None)
-        CARDS[key] = {"project": frame["project"], "request_id": e.get("request_id"), "body": body,
-                      "at": clock.NOW(), "seen": 0.0, "sent": {}}
-        while len(CARDS) > CARDS_MAX:
-            del CARDS[next(iter(CARDS))]
-    elif key in CARDS and (e["k"] == "done" or e["k"] == "snapshot" and e.get("asks") == [] or e["k"] == "asked" and (
-            CARDS[key]["request_id"] in (None, e.get("request_id")))):
-        del CARDS[key]
+    core.event_card(CARDS, link.agent_id, frame, body, clock.NOW(), ASK_WORDS, CARDS_MAX)
 
 
 def _check_cards(link: Link) -> None:
@@ -697,13 +666,7 @@ def _check_cards(link: Link) -> None:
     закрытой, пока канала не было (перезапуск моста), `asked` уже не придёт, и мост её не пришлёт. Не подтверждённую
     за `REMIND_TICK_SEC` (60) `remind` забывает (кадр досылки мост шлёт первым и только если есть что слать). Мост
     без поля — как раньше: карточка ждёт закрытия."""
-    now, checks = clock.NOW(), link.hello.get("open_asks") is True
-    for (agent_id, _, _chat), card in CARDS.items():
-        if agent_id == link.agent_id:
-            if checks:
-                card["check"] = now
-            else:
-                card.pop("check", None)
+    core.check_cards(CARDS, link.agent_id, link.hello.get("open_asks") is True, clock.NOW())
 
 
 def remind() -> None:

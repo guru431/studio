@@ -12,6 +12,43 @@ import re
 from statistics import median
 import unicodedata
 
+from .reference_activity import scan_view, can_continue, translation_view, transcript_view, speech_view, speech_summary
+from .reference_queue import typical_seconds, card_status
+from .reference_panel import history_job, chat_job, media_job
+from .reference_chains import image_chain, video_chain, video_counts
+from .reference_uploads import image_fields, audio_type, audio_fields, document_fields, thumbnail_size
+from .reference_pdf import pdf_plan, pdf_preview, pdf_info, layer_text
+from .reference_scans import scan_numbers, layout_only, dark_scan, scan_contrast, blank_scan
+from .reference_turn import system_messages, spec_tokens, excerpt_plan, skill_text, skill_message, chat_layer, knowledge_spec
+from .reference_pending import pending_arguments, question_step, pending_step, expire_steps
+from .reference_publication import share_inventory
+from .reference_selection import Selection, html_block
+from .reference_document_request import document_formats, document_names, document_title
+from .reference_events import chat_id, project_path, bridge_event, completion_batch, event_place, event_card, check_cards, event_words
+from .reference_workspace import event_time, agent_projects, project_status, project_last, update_status
+from .reference_sessions import agent_chats, agent_activity, activity_titles
+from .reference_cli import cli_payload, cli_probe, cli_warning
+from .reference_owui_send import owui_raster, owui_features, owui_tool_ids, owui_payload
+from .reference_copies import copy_computers, copy_groups, copy_identity, copy_candidates, copy_catalog, copy_state
+from .reference_excel import excel_row, sheet_text
+from .reference_editions import slide_paths, slide_order, slide_notes, epub_pages, book_header, reading_text
+from .reference_mail import sent_micros, attachment_folders, mail_text, mail_files
+from .reference_minutes import minutes_plan
+from .reference_worker import worker_lines, worker_line, youtube_login, extraction_error, worker_output
+from .reference_inputs import library_path, media_targets, download_profile, download_records, media_reserve, archive_limit
+from .reference_samples import sample_range, sample_text, sample_plan, clean_wav
+from .reference_creation import series_seeds, motion_prompt, face_graph
+from .reference_counters import chat_stats, prior_dialog
+from .reference_versions import dialog_files, session_versions, version_list, version_pair
+from .reference_preferences import tool_names, mcp_patch, tool_state, media_source
+from .reference_attachments import valid_output, document_result, chat_previews, consent_view
+from .reference_reply_word import reply_word
+from .reference_visuals import ImageReferences
+from .reference_storage import storage_path, storage_name, storage_size, file_timestamp, storage_entry, storage_listing, preview_kind, local_kind, stored_preview_kind, local_files
+from .reference_snapshots import shared_changes, agent_messages, shared_message, shared_segments, shared_pages, shared_translation, original_translation
+from .reference_search_results import exa_error, exa_results, exa_page, direct_page, ddgs_step
+from .reference_video_results import yt_words, playlist_view, video_details, timed_track, youtube_result
+from .reference_table_sources import table_documents, visible_tables, group_columns
 from .reference_manifest import mirror_entries, portable_entries, preview_exclusions
 from .reference_manifest import WINDOWS_DEVICE, WINDOWS_BAD
 from .reference_remote import terminal_links, clean_monitors, timeline_parts
