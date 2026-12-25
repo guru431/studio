@@ -199,9 +199,11 @@ async def download(request: Request):
 
 
 async def _apk():
-    if not await asyncio.to_thread(agent_release.android):
+    published = await asyncio.to_thread(agent_release.android_package)
+    if not published:
         raise HTTPException(404, {"code": "no_agent", "message": "Нет проверенного выпуска для Android"})
-    return FileResponse(agent_release.APK, media_type="application/vnd.android.package-archive",
+    package, _ = published
+    return FileResponse(package, media_type="application/vnd.android.package-archive",
                         filename=agent_release.APK.name, headers={"Cache-Control": "no-store"})
 
 

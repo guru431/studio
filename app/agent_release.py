@@ -2,13 +2,16 @@
 import functools
 import hashlib
 import json
+import os
 import re
 import zipfile
 from pathlib import Path
 
 VERSION = re.compile(r'[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}')
 MAX_PACKAGE = 16 * 1024 * 1024
-APK = Path(__file__).resolve().parent.parent / "agent" / "studio-agent-android.apk"
+APK = Path(os.environ["STUDIO_ANDROID_APK"]) if os.environ.get("STUDIO_ANDROID_APK") else (
+    Path(__file__).resolve().parent.parent / "agent" / "studio-agent-android.apk"
+)
 
 
 @functools.lru_cache(maxsize=2)
@@ -31,13 +34,20 @@ def _android(path, apk_stamp, manifest_stamp, size):
     return data
 
 
-def android():
-    """Манифест формирует сборщик после проверки подписи, выдаём только те же байты."""
+def android_package():
+    """Закрепить путь к проверенной версии на время выдачи пакета."""
     try:
-        stat = APK.stat()
-        return _android(APK, stat.st_mtime_ns, APK.with_suffix(".json").stat().st_mtime_ns, stat.st_size)
-    except (OSError, ValueError, TypeError, RecursionError):
+        path = APK.resolve(strict=True)
+        stat = path.stat()
+        manifest = _android(path, stat.st_mtime_ns, path.with_suffix(".json").stat().st_mtime_ns, stat.st_size)
+    except (OSError, ValueError, TypeError, RuntimeError):
         return None
+    return (path, manifest) if manifest else None
+
+
+def android():
+    published = android_package()
+    return published[1] if published else None
 
 
 @functools.lru_cache(maxsize=2)

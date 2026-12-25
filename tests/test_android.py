@@ -14,6 +14,7 @@ import access
 import agent_release
 import bridge
 import db
+import release
 import state
 import studio_cli
 from conftest import signin
@@ -63,7 +64,8 @@ def test_android_upgrade_preserves_keys_grants_and_cascades(env):
 
 def test_welcome_pin_and_owner_boundary(studio):
     uid, aid, key, link, root = phone(studio)
-    assert link.sent[0] == json.loads((FRAMES / "welcome.json").read_text())
+    welcome = json.loads((FRAMES / "welcome.json").read_text())
+    assert link.sent[0] == welcome | {"studio_version": release.VERSION}
     for bad in ({"has_pin": False}, {"android_v1": 1}, {"studio_runtime": 1}, {"desktop_touch": "yes"},
                 {"platform": "linux"}, {"terminal": True}, {"project_sharing": True}, {"studio_install": "available"}):
         with pytest.raises(bridge.ProtocolError):

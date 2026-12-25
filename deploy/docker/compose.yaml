@@ -33,6 +33,7 @@ services:
       - /etc/studio/studio.env
     environment:
       STUDIO_DB: /var/lib/studio/studio.db
+      STUDIO_ANDROID_APK: /usr/local/share/studio/android/current/studio-agent-android.apk
       STUDIO_MEDIA_DIR: /media
       STUDIO_MEDIA_FSTYPE: ${STUDIO_MEDIA_FSTYPE:-cifs}
       STUDIO_BACKUP_MOUNT: ${STUDIO_BACKUP_MOUNT:-0}
