@@ -1,5 +1,6 @@
 """Historical base for migration tests. Schema 1 is from df413e1."""
 import sqlite3
+import zlib
 from contextlib import closing
 from functools import cache
 
@@ -49,6 +50,7 @@ INSERT INTO settings(key, value) VALUES ('allowlist', '["10.77.1.15:4000"]');
 
 
 _CHECKPOINT_INTERVAL = 16
+PACKED_CHECKPOINTS: dict[int, bytes] = {}
 
 
 def _advance(conn, current: int, version: int) -> None:
@@ -58,6 +60,8 @@ def _advance(conn, current: int, version: int) -> None:
 
 @cache
 def _checkpoint(version: int) -> bytes:
+    if version in PACKED_CHECKPOINTS:
+        return zlib.decompress(PACKED_CHECKPOINTS[version])
     with closing(sqlite3.connect(":memory:")) as template:
         template.execute("PRAGMA foreign_keys=ON")
         if version == 1:
@@ -67,6 +71,11 @@ def _checkpoint(version: int) -> bytes:
             template.deserialize(_checkpoint(previous))
             _advance(template, previous, version)
         return template.serialize()
+
+
+def pack_checkpoints() -> dict[int, bytes]:
+    """Prepare empty historical databases once for all fast xdist workers."""
+    return {v: zlib.compress(_checkpoint(v), 1) for v in range(1, db.VERSION, _CHECKPOINT_INTERVAL)}
 
 
 def install_schema(conn, version: int) -> None:

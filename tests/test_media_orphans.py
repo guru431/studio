@@ -3,7 +3,6 @@
 Ошибка в списке ссылок — потеря файлов пользователя: реестр сверяет каждый столбец схемы `*media_id`
 с media.REFERENCES, а для каждого столбца запись с этим id держит файл и в referenced, и в чистке."""
 import json
-import sqlite3
 import uuid
 
 import pytest
@@ -16,15 +15,10 @@ from conftest import make_user, signin
 DAY = media.ORPHAN_AGE_SEC
 
 
-def schema_columns() -> set[tuple[str, str]]:
-    conn = sqlite3.connect(":memory:")
-    conn.executescript(db.SCHEMA)
-    return {(t, c) for t, c in conn.execute(
+def test_every_media_id_column_of_the_schema_is_a_known_reference(migration_db, schema_db):
+    migration_db.deserialize(schema_db)
+    columns = {(t, c) for t, c in migration_db.execute(
         "SELECT m.name, p.name FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type = 'table'")}
-
-
-def test_every_media_id_column_of_the_schema_is_a_known_reference():
-    columns = schema_columns()
     media_ids = {(t, c) for t, c in columns if c.endswith("media_id")}
     registered = {(t, c) for t, cols in media.REFERENCES.items() for c in cols}
     assert media_ids == registered | media.NOT_REFERENCES

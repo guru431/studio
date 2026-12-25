@@ -16,6 +16,7 @@ import operations
 import security
 import state
 from conftest import erase_history, make_user, signin
+from historical_schema import install_schema
 from test_code import A, ALPHA, setup
 
 
@@ -502,9 +503,9 @@ def test_wrong_pins_are_journaled_and_the_total_limit_revokes_the_link(studio, m
     assert 'Private' not in str(sent) and '0123' not in str(sent) and token not in str(sent)
 
 
-def test_share_schema_migration_keeps_original_chats_and_is_idempotent(env):
-    conn = db.connect(env.db_path)
-    conn.executescript(db.SCHEMA.split(db.SPEECH_45, 1)[0].removesuffix(db.MEDIA_44).removesuffix(db.MCP_43).removesuffix(db.VOICE_42).removesuffix(db.CODE_41).removesuffix(db.EMAIL_40).removesuffix(db.AGENT_EVENTS_39).removesuffix(db.PROJECTS_38).removesuffix(db.DEVICES_37).removesuffix(db.SHARES_36).removesuffix(db.CHAT_35).removesuffix(db.SECURITY_34).removesuffix(db.SHARES_33) + '\nPRAGMA user_version=32;')
+def test_share_schema_migration_keeps_original_chats_and_is_idempotent(migration_db):
+    conn = migration_db
+    install_schema(conn, 32)
     conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'u','U','h',0)")
     conn.execute("INSERT INTO chats(id,user_id,title,created,updated) VALUES('c',1,'Keep',0,0)")
     db.migrate(conn)
@@ -512,4 +513,3 @@ def test_share_schema_migration_keeps_original_chats_and_is_idempotent(env):
     assert conn.execute('SELECT title FROM chats').fetchone()[0] == 'Keep'
     assert conn.execute('SELECT count(*) FROM chat_shares').fetchone()[0] == 0
     assert conn.execute('PRAGMA foreign_key_check').fetchall() == []
-    conn.close()

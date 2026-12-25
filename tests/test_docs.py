@@ -63,7 +63,7 @@ def _source(package: Path, name: str) -> tuple[str, str]:
 
 
 @cache
-def _module(package: Path, name: str) -> "tuple[dict, dict, dict] | None":
+def _module(package: Path, name: str, *, bodies=False) -> "tuple[dict, dict, dict] | None":
     """Имена модуля: верхний уровень с декораторами, поля и методы классов, узлы значений.
     В кэше остаются только нужные узлы, без тел всех функций и методов пакета.
     Ключ кэша — имя строкой: пути Windows равны без учёта регистра."""
@@ -94,6 +94,8 @@ def _module(package: Path, name: str) -> "tuple[dict, dict, dict] | None":
                         members.update(names(target))
                 elif isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
                     members.add(item.target.id)
+            if not bodies:
+                continue
             for sub in ast.walk(node):          # self.поле = … в методах
                 if (isinstance(sub, ast.Attribute) and isinstance(sub.ctx, ast.Store)
                         and isinstance(sub.value, ast.Name) and sub.value.id == "self"):
@@ -111,7 +113,7 @@ def _module(package: Path, name: str) -> "tuple[dict, dict, dict] | None":
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             for alias in node.names:
                 top[(alias.asname or alias.name).split(".")[0]] = ()
-    if "global" in source:
+    if bodies and "global" in source:
         for node in ast.walk(tree):
             if isinstance(node, ast.Global):
                 for name in node.names:
@@ -213,9 +215,12 @@ def _symbol_problems(doc: Path, text: str | None = None) -> list[str]:
         known = name in top or any(name in members for members in classes.values())
         if not known and package == APP and name in _columns().get(module, set()):
             continue
-        if not known:
-            problems.append(f"{ref}: в {module}.py нет {name}")
-            continue
+        if not known or (attr and name in classes and attr not in classes[name]):
+            # Только ссылки на поля self и имена global требуют обхода тел методов и функций.
+            top, classes, _values = _module(package, module, bodies=True)
+            if name not in top and not any(name in members for members in classes.values()):
+                problems.append(f"{ref}: в {module}.py нет {name}")
+                continue
         if attr and name in classes and attr not in classes[name]:
             problems.append(f"{ref}: в классе {module}.{name} нет {attr}")
             continue

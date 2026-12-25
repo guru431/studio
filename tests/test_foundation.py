@@ -36,6 +36,7 @@ def test_config_refuses_a_bad_data_key_without_showing_it(env, monkeypatch):
         assert e.value.__cause__ is None and e.value.__suppress_context__
 
 
+@pytest.mark.xdist_group("migration-new")
 def test_migrate_creates_schema_once_with_an_empty_allowlist(env):
     with closing(db.connect(env.db_path)) as conn:
         db.migrate(conn)
@@ -212,32 +213,29 @@ def test_step_82_adds_skills_answer_stats_summary_and_previous_writer_works():
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
-def test_shared_integration_migration_preserves_personal_rows_and_sequences():
-    from contextlib import closing
+def test_shared_integration_migration_preserves_personal_rows_and_sequences(before_step):
+    conn = before_step(55)
+    conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
+    model = ("INSERT INTO connections(id,user_id,name,kind,base_url,token_enc,sections,created,server_only)"
+             " VALUES(?,?,'models','openai','https://x.test/v1',x'00','[]',0,1)")
+    mcp = "INSERT INTO mcp_servers(id,user_id,name,url,secret_enc) VALUES(?,?,'tools','https://x.test/mcp',x'00')"
+    conn.executemany(model, [(1, 1), (7, 1)])
+    conn.executemany(mcp, [(1, 1), (9, 1)])
+    conn.execute("INSERT INTO section_links VALUES(1,'chat',1,'[\"m\"]',0)")
+    conn.execute("INSERT INTO section_defaults VALUES(1,'chat',1,'m')")
+    conn.execute("DELETE FROM connections WHERE id=7")
+    conn.execute("DELETE FROM mcp_servers WHERE id=9")
 
-    with closing(db.connect(":memory:")) as conn:
-        install_schema(conn, 54)
-        conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
-        model = ("INSERT INTO connections(id,user_id,name,kind,base_url,token_enc,sections,created,server_only)"
-                 " VALUES(?,?,'models','openai','https://x.test/v1',x'00','[]',0,1)")
-        mcp = "INSERT INTO mcp_servers(id,user_id,name,url,secret_enc) VALUES(?,?,'tools','https://x.test/mcp',x'00')"
-        conn.executemany(model, [(1, 1), (7, 1)])
-        conn.executemany(mcp, [(1, 1), (9, 1)])
-        conn.execute("INSERT INTO section_links VALUES(1,'chat',1,'[\"m\"]',0)")
-        conn.execute("INSERT INTO section_defaults VALUES(1,'chat',1,'m')")
-        conn.execute("DELETE FROM connections WHERE id=7")
-        conn.execute("DELETE FROM mcp_servers WHERE id=9")
+    db.migrate(conn)
 
-        db.migrate(conn)
-
-        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
-        assert tuple(conn.execute("SELECT * FROM section_links").fetchone()) == (1, 'chat', 1, '["m"]', 0)
-        assert tuple(conn.execute("SELECT * FROM section_defaults").fetchone()) == (1, 'chat', 1, 'm')
-        assert conn.execute(model, (None, None)).lastrowid == 8
-        assert conn.execute(mcp, (None, None)).lastrowid == 10
-        conn.execute("DELETE FROM users WHERE id=1")
-        assert [tuple(row) for row in conn.execute("SELECT id,user_id FROM connections")] == [(8, None)]
-        assert [tuple(row) for row in conn.execute("SELECT id,user_id FROM mcp_servers")] == [(10, None)]
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    assert tuple(conn.execute("SELECT * FROM section_links").fetchone()) == (1, 'chat', 1, '["m"]', 0)
+    assert tuple(conn.execute("SELECT * FROM section_defaults").fetchone()) == (1, 'chat', 1, 'm')
+    assert conn.execute(model, (None, None)).lastrowid == 8
+    assert conn.execute(mcp, (None, None)).lastrowid == 10
+    conn.execute("DELETE FROM users WHERE id=1")
+    assert [tuple(row) for row in conn.execute("SELECT id,user_id FROM connections")] == [(8, None)]
+    assert [tuple(row) for row in conn.execute("SELECT id,user_id FROM mcp_servers")] == [(10, None)]
 
 
 @pytest.mark.integration
@@ -653,33 +651,31 @@ def test_step_69_adds_authenticator_and_login_notice_to_existing_accounts():
         assert conn.execute("SELECT count(*) FROM totp_backup").fetchone()[0] == 0
 
 
-def test_step_49_keeps_connections_with_their_links_and_never_reuses_an_id():
+def test_step_49_keeps_connections_with_their_links_and_never_reuses_an_id(before_step):
     """Пересборка `connections` не теряет связи разделов (DROP с FK каскадом унёс бы их); id удалённого — не новому,
     и прежний код (вставка своим списком столбцов) получает тот же монотонный id; триггер Cleaner жив."""
-    from contextlib import closing
-    with closing(db.connect(":memory:")) as conn:
-        install_schema(conn, 48)
-        conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
-        add = ("INSERT INTO connections(user_id,name,kind,base_url,token_enc,sections,created,passport,cleaner,s06)"
-               " VALUES(1,?,'openai','https://x.test',x'00','[]',0,'{}',?,1)")
-        conn.execute(add, ("first", 0))
-        conn.execute(add, ("second", 1))
-        conn.execute("INSERT INTO section_links VALUES(1,'chat',2,'[\"m\"]',0)")
-        conn.execute("INSERT INTO section_defaults VALUES(1,'chat',2,'m')")
-        conn.execute("INSERT INTO cleaner_contexts VALUES('c',1,'chat','chat',2,'r','https://x.test',x'00',0)")
-        db.migrate(conn)
-        db.migrate(conn)
-        assert [tuple(r) for r in conn.execute("SELECT id,name,passport,cleaner,s06 FROM connections")] == [
-            (1, "first", "{}", 0, 1), (2, "second", "{}", 1, 1)]
-        assert conn.execute("SELECT connection_id, models FROM section_links").fetchone()[:] == (2, '["m"]')
-        assert conn.execute("SELECT connection_id, model FROM section_defaults").fetchone()[:] == (2, "m")
-        conn.execute("DELETE FROM connections WHERE id = 2")
-        assert conn.execute("SELECT count(*) FROM section_links").fetchone()[0] == 0
-        assert conn.execute("SELECT count(*) FROM cleaner_contexts").fetchone()[0] == 0
-        assert conn.execute("SELECT count(*) FROM cleaner_deletions").fetchone()[0] == 1
-        conn.execute(add, ("third", 0))
-        assert conn.execute("SELECT max(id) FROM connections").fetchone()[0] == 3
-        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+    conn = before_step(49)
+    conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
+    add = ("INSERT INTO connections(user_id,name,kind,base_url,token_enc,sections,created,passport,cleaner,s06)"
+           " VALUES(1,?,'openai','https://x.test',x'00','[]',0,'{}',?,1)")
+    conn.execute(add, ("first", 0))
+    conn.execute(add, ("second", 1))
+    conn.execute("INSERT INTO section_links VALUES(1,'chat',2,'[\"m\"]',0)")
+    conn.execute("INSERT INTO section_defaults VALUES(1,'chat',2,'m')")
+    conn.execute("INSERT INTO cleaner_contexts VALUES('c',1,'chat','chat',2,'r','https://x.test',x'00',0)")
+    db.migrate(conn)
+    db.migrate(conn)
+    assert [tuple(r) for r in conn.execute("SELECT id,name,passport,cleaner,s06 FROM connections")] == [
+        (1, "first", "{}", 0, 1), (2, "second", "{}", 1, 1)]
+    assert conn.execute("SELECT connection_id, models FROM section_links").fetchone()[:] == (2, '["m"]')
+    assert conn.execute("SELECT connection_id, model FROM section_defaults").fetchone()[:] == (2, "m")
+    conn.execute("DELETE FROM connections WHERE id = 2")
+    assert conn.execute("SELECT count(*) FROM section_links").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM cleaner_contexts").fetchone()[0] == 0
+    assert conn.execute("SELECT count(*) FROM cleaner_deletions").fetchone()[0] == 1
+    conn.execute(add, ("third", 0))
+    assert conn.execute("SELECT max(id) FROM connections").fetchone()[0] == 3
+    assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
 @pytest.mark.integration
@@ -845,6 +841,7 @@ def test_step_28_keeps_profile_and_cascades_attention_with_computer(migration_db
     conn.close()
 
 
+@pytest.mark.xdist_group("migration-v1")  # Отдельная работа для xdist вне серии обновлений в этом файле.
 def test_migrate_brings_a_version_1_base_up_keeping_its_rows(migration_db):
     """База прода — версии 1: шаг добавляет столбцы, строки и настройки остаются."""
     conn = migration_db

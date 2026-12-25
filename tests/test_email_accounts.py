@@ -839,11 +839,8 @@ def test_operator_replaces_email_and_turns_codes_off_without_mailbox_access(stud
     assert not mail
 
 
-def test_migration_39_to_40_preserves_accounts_sessions_and_unique_email():
-    from historical_schema import install_schema
-
-    connection = db.connect(":memory:")
-    install_schema(connection, 39)
+def test_migration_39_to_40_preserves_accounts_sessions_and_unique_email(before_step):
+    connection = before_step(40)
     connection.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'old','Old','hash',0)")
     connection.execute("INSERT INTO sessions(digest,user_id,csrf,expires,renewed) VALUES('d',1,'c',100,0)")
     db.migrate(connection); db.migrate(connection)
@@ -852,4 +849,3 @@ def test_migration_39_to_40_preserves_accounts_sessions_and_unique_email():
     connection.execute("UPDATE users SET email='old@example.com'")
     with pytest.raises(sqlite3.IntegrityError):
         connection.execute("INSERT INTO users(login,name,pw_hash,email,created) VALUES('new','New','hash','OLD@example.com',0)")
-    connection.close()

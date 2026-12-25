@@ -17,6 +17,7 @@ import translate_text
 import upstream
 from conftest import add_gateway, make_user, signin
 from fakes import PNG_REAL, TOKEN
+from historical_schema import install_schema
 from test_chat import sse, turn
 
 BASE = "http://10.77.1.15:4000"
@@ -171,9 +172,9 @@ def test_s06_models_are_local_everywhere(studio, s06):
     assert link["local_models"] == link["transcript_local_models"] == SELECTED["chat"]
 
 
-def test_step_32_preserves_connections_and_defaults(env):
-    connection = db.connect(env.db_path)
-    connection.executescript(db.SCHEMA.split(db.SPEECH_45, 1)[0].removesuffix(db.MEDIA_44).removesuffix(db.MCP_43).removesuffix(db.VOICE_42).removesuffix(db.CODE_41).removesuffix(db.EMAIL_40).removesuffix(db.AGENT_EVENTS_39).removesuffix(db.PROJECTS_38).removesuffix(db.DEVICES_37).removesuffix(db.SHARES_36).removesuffix(db.CHAT_35).removesuffix(db.SECURITY_34).removesuffix(db.SHARES_33).removesuffix(db.S06_32) + "\nPRAGMA user_version=31;")
+def test_step_32_preserves_connections_and_defaults(migration_db):
+    connection = migration_db
+    install_schema(connection, 31)
     connection.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
     connection.execute("INSERT INTO connections(id,user_id,name,kind,base_url,token_enc,sections,created)"
                        " VALUES(1,1,'Keep','openai','https://test.invalid/v1',x'1234','[]',0)")
@@ -182,4 +183,3 @@ def test_step_32_preserves_connections_and_defaults(env):
     assert tuple(connection.execute("SELECT name,s06,token_enc FROM connections").fetchone()) == ("Keep", 0, b"\x12\x34")
     assert connection.execute("SELECT model FROM section_defaults").fetchone()[0] == "keep-model"
     assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
-    connection.close()

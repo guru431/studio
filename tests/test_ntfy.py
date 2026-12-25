@@ -271,21 +271,18 @@ def test_schema_51_keeps_existing_devices_in_russian_and_old_code_inserts_still_
     conn.close()
 
 
-def test_schema_29_adds_settings_without_enabling_or_changing_existing_accounts():
-    conn = db.connect(":memory:")
-    install_schema(conn, 28)
+def test_schema_29_adds_settings_without_enabling_or_changing_existing_accounts(before_step):
+    conn = before_step(29)
     conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES (1,'u','U','h',0)")
     db.migrate(conn)
     db.migrate(conn)
     assert conn.execute('SELECT * FROM ntfy_settings').fetchall() == []
     assert conn.execute('SELECT login FROM users').fetchone()[0] == 'u'
     assert conn.execute('PRAGMA foreign_key_check').fetchall() == []
-    conn.close()
 
 
-def test_schema_30_preserves_credentials_but_turns_off_all_devices_and_separates_topics():
-    conn = db.connect(":memory:")
-    install_schema(conn, 29)
+def test_schema_30_preserves_credentials_but_turns_off_all_devices_and_separates_topics(before_step):
+    conn = before_step(30)
     conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES (1,'u','U','h',0)")
     for digest in ['device-a', 'device-b']:
         conn.execute('INSERT INTO sessions(digest,user_id,csrf,expires,renewed) VALUES (?,1,?,?,?)',
@@ -307,4 +304,3 @@ def test_schema_30_preserves_credentials_but_turns_off_all_devices_and_separates
     assert conn.execute('SELECT * FROM ntfy_devices').fetchall() == []
     assert conn.execute('SELECT * FROM ntfy_settings').fetchall() == []
     assert conn.execute('PRAGMA foreign_key_check').fetchall() == []
-    conn.close()

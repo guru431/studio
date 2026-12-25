@@ -4,6 +4,7 @@ import math
 import gc
 import os
 import sys
+import zlib
 from contextlib import ExitStack, closing
 from pathlib import Path
 from threading import Condition, Thread
@@ -96,10 +97,11 @@ def env(tmp_path, monkeypatch):
 
 
 @pytest.fixture(scope="session", autouse=True)
-def sqlite_test_settings():
+def sqlite_test_settings(pytestconfig):
     """Базы тестов без fsync и кэша SQL-выражений, который может давать неверные результаты
     при чтении общего соединения из потока pytest и цикла TestClient (CPython #118172)."""
     import db
+    import historical_schema
     real = db.connect
 
     def connect(path):
@@ -109,6 +111,9 @@ def sqlite_test_settings():
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(db, "connect", connect)
+        worker = getattr(pytestconfig, "workerinput", {})
+        if "studio_checkpoints" in worker:
+            patch.setattr(historical_schema, "PACKED_CHECKPOINTS", worker["studio_checkpoints"])
         yield
 
 
@@ -127,6 +132,21 @@ def migration_db():
 
     with closing(db.connect(":memory:")) as conn:
         yield conn
+
+
+@pytest.fixture(params=["step", pytest.param("latest", marks=pytest.mark.integration)])
+def before_step(request, migration_db, monkeypatch):
+    """Проверяем результат и сразу после нужного шага, и после всех последующих миграций."""
+    import db
+    from historical_schema import install_schema
+
+    def prepare(step):
+        install_schema(migration_db, step - 1)
+        if request.param == "step":
+            monkeypatch.setattr(db, "VERSION", step)
+        return migration_db
+
+    return prepare
 
 
 def pytest_ignore_collect(collection_path, config):
@@ -321,14 +341,34 @@ T0 = 1_800_000_000.0
 LOGIN_IP = "10.77.48.5"
 
 
-@pytest.fixture(scope="session")
-def schema_db():
-    """Пустой снимок текущей схемы для загрузки в память или записи отдельного файла."""
+def _empty_schema():
     import db
 
     with closing(db.connect(":memory:")) as conn:
         db.migrate(conn)
         return conn.serialize()
+
+
+_PACKED_SCHEMAS = pytest.StashKey[dict]()
+
+
+def pytest_configure_node(node):
+    """В быстром наборе создаём пустые схемы один раз на все процессы xdist."""
+    if node.config.option.markexpr == "not integration and not manual":
+        from historical_schema import pack_checkpoints
+
+        stash = node.config.stash
+        if _PACKED_SCHEMAS not in stash:
+            stash[_PACKED_SCHEMAS] = {"studio_schema": zlib.compress(_empty_schema(), 1),
+                                      "studio_checkpoints": pack_checkpoints()}
+        node.workerinput.update(stash[_PACKED_SCHEMAS])
+
+
+@pytest.fixture(scope="session")
+def schema_db(pytestconfig):
+    """Пустой снимок текущей схемы для загрузки в память или записи отдельного файла."""
+    packed = getattr(pytestconfig, "workerinput", {}).get("studio_schema")
+    return zlib.decompress(packed) if packed else _empty_schema()
 
 
 @pytest.fixture(scope="session")
