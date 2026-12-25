@@ -13,6 +13,22 @@ from test_ui_webkit import pw
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
 
 
+def _launch_firefox(browser_type):
+    # В Firefox 157 ошибка SessionStore при закрытии контекста повторялась до конца процесса.
+    # Проверим пустую вкладку до первого сценария, пока браузер можно заменить.
+    for attempt in range(2):
+        browser = browser_type.launch()
+        try:
+            with browser.new_context() as context:
+                context.new_page()
+        except pw.Error as exc:
+            browser.close()
+            if attempt or "Browser.removeBrowserContext" not in str(exc) or "_maybeDontRestoreTabs" not in str(exc):
+                raise
+        else:
+            return browser
+
+
 @pytest.fixture(scope="module", params=["firefox", "chromium", "webkit"])
 def focus_browser(request):
     with run_playwright(pw) as driver:
@@ -25,7 +41,7 @@ def focus_browser(request):
             browser_type = getattr(driver, request.param)
             if not Path(browser_type.executable_path).is_file():
                 pytest.skip(f"нет {request.param}")
-            browser = browser_type.launch()
+            browser = _launch_firefox(browser_type) if request.param == "firefox" else browser_type.launch()
         yield browser
         browser.close()
 

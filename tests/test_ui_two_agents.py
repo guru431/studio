@@ -96,9 +96,11 @@ def test_commands_permissions_subagents_session_menus_and_fork(focus_browser, li
 
     def menu(page, selector):
         trigger = page.locator(selector)
-        if not trigger.is_visible():
-            page.locator("#code-status-more").click()
-        trigger.click()
+        # Пока строка перестраивается, ждём кнопку действия или «⋯», если действие уже в меню.
+        more = page.locator(f'#code-chat:has(#code-status-menu {selector}) #code-status-more[aria-expanded="false"]')
+        trigger.or_(more).filter(visible=True).click()
+        if trigger.get_attribute("aria-expanded") == "false":
+            page.locator(f"#code-status-menu:popover-open {selector}").click()
 
     try:
         with context(focus_browser, live, signed(live, login), width) as ctx:
@@ -177,7 +179,8 @@ def test_commands_permissions_subagents_session_menus_and_fork(focus_browser, li
             menu(page, "#code-branch-actions")
             page.locator("#code-fork-chat").click()
             pw.expect(page).to_have_url(re.compile(rf"/{pid('alpha')}/(?!{CODE_CHAT_A})[a-f0-9-]+$"))
-            pw.expect(page.locator("#code-chat")).to_have_attribute("data-loaded", "1")
+            fork = page.url.rsplit("/", 1)[-1]
+            pw.expect(page.locator(f'#code-chat[data-chat="{fork}"]')).to_have_attribute("data-loaded", "1")
             menu(page, "#code-session-actions")
             page.locator("#code-chat-delete").click()
             page.locator("#code-delete-dialog").get_by_role("button", name="Отмена").click()
@@ -193,7 +196,7 @@ def test_commands_permissions_subagents_session_menus_and_fork(focus_browser, li
             assert "agent_mode" not in turn
             assert "additional_directories" not in turn
         assert len(code_requests(machine, "chat_fork")) == len(code_requests(machine, "chat_rename")) == 1
-        assert len(code_requests(machine, "chat_delete")) == 1
+        assert [req["chat"] for req in code_requests(machine, "chat_delete")] == [fork]
     finally:
         channel.stop()
 

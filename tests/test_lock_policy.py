@@ -1,6 +1,4 @@
 """Область PIN, два независимых таймера и защита общих входов в историю."""
-from contextlib import closing
-
 import pytest
 from fastapi import HTTPException
 from starlette.requests import Request
@@ -16,7 +14,6 @@ import forms
 import security
 import state
 from conftest import make_user, signin
-from historical_schema import install_schema
 from test_code import setup, url
 from test_search import CHAT, IMAGE, MESSAGE
 
@@ -74,18 +71,17 @@ def test_streamed_body_refreshes_source_restrictions_for_unlocked_destination(st
     studio.c.portal.call(check)
 
 
-def test_migration_preserves_pin_and_sessions_and_adds_compatible_defaults():
-    with closing(db.connect(":memory:")) as conn:
-        install_schema(conn, 23)
-        conn.execute("INSERT INTO users(id, login, name, pw_hash, pin_hash, screen_lock, created)"
-                     " VALUES (1, 'owner', 'Owner', 'pw', 'pin', 1, 0)")
-        conn.execute("INSERT INTO sessions(digest,user_id,csrf,expires,renewed,seen) VALUES ('d',1,'c',99,0,12)")
-        db.migrate(conn)
-        db.migrate(conn)
-        row = conn.execute("SELECT pin_hash, screen_lock, screen_lock_sections, screen_lock_timeout,"
-                           " computer_pin_timeout FROM users").fetchone()
-        assert tuple(row) == ('pin', 1, '["*"]', 60, 10800)
-        assert conn.execute("SELECT seen FROM sessions").fetchone()[0] == 12
+def test_migration_preserves_pin_and_sessions_and_adds_compatible_defaults(before_step):
+    conn = before_step(24)
+    conn.execute("INSERT INTO users(id, login, name, pw_hash, pin_hash, screen_lock, created)"
+                 " VALUES (1, 'owner', 'Owner', 'pw', 'pin', 1, 0)")
+    conn.execute("INSERT INTO sessions(digest,user_id,csrf,expires,renewed,seen) VALUES ('d',1,'c',99,0,12)")
+    db.migrate(conn)
+    db.migrate(conn)
+    row = conn.execute("SELECT pin_hash, screen_lock, screen_lock_sections, screen_lock_timeout,"
+                       " computer_pin_timeout FROM users").fetchone()
+    assert tuple(row) == ('pin', 1, '["*"]', 60, 10800)
+    assert conn.execute("SELECT seen FROM sessions").fetchone()[0] == 12
 
 
 @pytest.mark.parametrize("selected,endpoint", [

@@ -9,7 +9,6 @@ import code_attention
 import db
 import state
 from conftest import make_user, signin
-from historical_schema import install_schema
 from test_chat import events_of
 from test_code import A, ALPHA, ASK, CARD, DONE, chat_url, detail, project_url, sent, setup, until
 
@@ -126,9 +125,8 @@ def test_opencode_profile_defaults_preserve_legacy_models_and_efforts(studio):
     assert studio.c.get("/api/me").json()["code_defaults"] == {}
 
 
-def test_step_23_preserves_old_chat_ids_engines_constraints_and_cascades(migration_db):
-    conn = migration_db
-    install_schema(conn, 22)
+def test_step_23_preserves_old_chat_ids_engines_constraints_and_cascades(before_step):
+    conn = before_step(23)
     conn.execute("INSERT INTO users(id, login, name, pw_hash, created) VALUES (1, 'u', 'U', 'h', 0)")
     conn.execute("INSERT INTO agents(id, user_id, name, key_hash, created) VALUES (1, 1, 'PC', 'h1', 0)")
     for cid, engine, status in ((7, "claude", "open"), (9, "codex", "closed")):

@@ -569,11 +569,13 @@ def test_tool_calls_ending_without_calls_or_text_is_an_error(studio):
 
 
 def test_stop_during_a_tool_keeps_the_done_steps(studio, monkeypatch):
+    started = asyncio.Event()
     killed = []
 
     async def hanging(argv, timeout):
+        started.set()
         try:
-            await asyncio.sleep(3600)
+            await asyncio.Event().wait()
         except asyncio.CancelledError:
             killed.append(argv[-1])
             raise
@@ -590,6 +592,8 @@ def test_stop_during_a_tool_keeps_the_done_steps(studio, monkeypatch):
             if len(tools) == 2:
                 break
         assert tools[1] == {"kind": "youtube", "label": f"субтитры {CANON}"}
+        # Событие tool приходит ещё до выбора исполняемого файла yt-dlp.
+        studio.c.portal.call(asyncio.wait_for, started.wait(), 5)
         live = messages(studio, cid)[1]
         assert [s["kind"] for s in live["tools"]] == ["search"] and "text" not in live["tools"][0]
         assert studio.c.post(f"/api/chats/{cid}/stop").status_code == 204
