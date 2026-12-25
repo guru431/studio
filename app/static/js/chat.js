@@ -867,13 +867,18 @@ function build(view, ctx) {
   if (input.value) autosize();
   // черновик на каждый диалог (chat-drafts.js); sectionDraft остаётся только защитой от автоперезагрузки
   const dialogDrafts = chatDrafts(input, { autosize, skills, project: () => draftProject });
-  // стрелки по своим сообщениям и «Развернуть все шаги» (message-nav.js) — справа у ленты
+  // стрелки по своим сообщениям и кнопка шагов (message-nav.js) — справа у ленты
   const historyBox = el('div', { class: 'chat-history' });
   scroller.replaceWith(historyBox);
   const nav = messageNav({ scroller, feed, heading: () => chat?.chat.title, prefix: 'chat', own: '.msg.user', steps: 'details.web-steps, details.think',
     earlier: { has: hasEarlier, busy: () => more.disabled, load: loadEarlier },
-    search: find.button, expandLabels: [tr("Развернуть все шаги"), tr("Свернуть все шаги")], stuck: () => stick,
-    follow: (on) => { stick = on; found = null; } });
+    search: find.button, expandLabels: [tr("Развернуть все шаги"), tr("Свернуть все шаги")],
+    hideLabel: tr("Скрыть все шаги"), stuck: () => stick,
+    follow: (on) => { stick = on; found = null; }, change: (apply) => {
+      if (!stick) return keepPosition(apply);
+      apply();
+      scrollDown(false);
+    } });
   historyBox.append(scroller, nav.node);
   const feedWatch = new MutationObserver(() => nav.paint());    // новый диалог, «Загружаю диалог…» — без стрелок
   feedWatch.observe(feed, { childList: true });

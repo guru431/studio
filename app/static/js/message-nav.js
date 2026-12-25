@@ -1,5 +1,6 @@
 import { tr } from './i18n.js';
-/* Стрелки ленты «Агентов» и «Чата»: к предыдущему и следующему своему сообщению, «Развернуть все» шаги.
+/* Стрелки ленты: к предыдущему и следующему своему сообщению. Кнопка шагов разворачивает, сворачивает
+ * и, если задана подпись `hideLabel`, скрывает шаги.
  * `node` — `nav.code-message-nav[hidden]` с кнопками `#${prefix}-message-up`, `#${prefix}-toggle-steps`,
  * `#${prefix}-message-down`; ставит его хозяин ленты. `earlier` — `{ has(), busy(), load() }` догрузки начала ленты
  * или `null` (история целиком); `act()` — любое нажатие; `follow(false)` — прыжок к сообщению, `follow(true)` — в
@@ -8,7 +9,7 @@ import { tr } from './i18n.js';
 import { el } from './ui.js';
 import { icon } from './icons.js';
 
-export function messageNav({ scroller, feed, heading, prefix = 'code', own = '.code-msg.user', steps = 'details.code-step', expandLabels,
+export function messageNav({ scroller, feed, heading, prefix = 'code', own = '.code-msg.user', steps = 'details.code-step', expandLabels, hideLabel,
   search = null, stuck, ready = () => true, earlier = null, act = () => {}, follow = () => {}, change = (apply) => apply() }) {
   const [expandLabel, collapseLabel] = expandLabels || [tr("Развернуть все команды"), tr("Свернуть все команды")];
   const previous = el('button', { type: 'button', id: `${prefix}-message-up`, class: 'icon-btn',
@@ -19,15 +20,17 @@ export function messageNav({ scroller, feed, heading, prefix = 'code', own = '.c
     'aria-label': expandLabel, title: expandLabel, 'aria-pressed': 'false', disabled: true });
   previous.append(icon('upward'));
   next.append(icon('downward'));
-  const expandIcon = icon('expand');
-  const collapseIcon = icon('collapse');
-  collapseIcon.style.display = 'none';
-  allSteps.append(expandIcon, collapseIcon);
+  const stepControls = {
+    expanded: { label: expandLabel, icon: icon('expand') },
+    collapsed: { label: collapseLabel, icon: icon('collapse') },
+  };
+  if (hideLabel) stepControls.hidden = { label: hideLabel, icon: icon('eye-off') };
+  allSteps.append(...Object.values(stepControls).map(control => control.icon));
   const node = el('nav', { class: 'code-message-nav', 'aria-label': tr("Навигация по чату"), hidden: true }, previous, allSteps, next);
   let alive = true;
   let messageTarget = null;
   let messageScrollTop = 0;
-  let expandSteps = false;
+  let stepMode = null;
   const hasEarlier = () => !!earlier?.has();
 
   /** Якорь — верх ленты. Сохраняем выбранное сообщение даже у конца прокрутки. */
@@ -79,18 +82,25 @@ export function messageNav({ scroller, feed, heading, prefix = 'code', own = '.c
   }
   read.onclick = () => reading(true);
   back.onclick = () => reading(false);
+
+  function nextStepMode(list) {
+    if (stepMode === 'hidden') return 'expanded';
+    if (list.length && list.every(step => step.open)) return 'collapsed';
+    if (hideLabel && stepMode === 'collapsed' && list.every(step => !step.open)) return 'hidden';
+    return 'expanded';
+  }
+
   function paint() {
     if (!scroller || !ready()) return;
     const { before, after } = messageNeighbours();
     const list = [...feed.querySelectorAll(steps)];
-    const expanded = list.length > 0 && list.every((step) => step.open);
-    const stepsLabel = expanded ? collapseLabel : expandLabel;
+    const nextMode = nextStepMode(list);
+    const stepsLabel = stepControls[nextMode].label;
     allSteps.disabled = list.length === 0;
     allSteps.setAttribute('aria-label', stepsLabel);
-    allSteps.setAttribute('aria-pressed', String(expanded));
+    allSteps.setAttribute('aria-pressed', String(nextMode === 'collapsed'));
     allSteps.title = stepsLabel;
-    expandIcon.style.display = expanded ? 'none' : '';
-    collapseIcon.style.display = expanded ? '' : 'none';
+    for (const [mode, control] of Object.entries(stepControls)) control.icon.toggleAttribute('hidden', mode !== nextMode);
     const hasNavigation = !!(feed.querySelector(own) || list.length || hasEarlier());
     node.hidden = !hasNavigation && (!search || search.hidden);
     read.hidden = previous.hidden = allSteps.hidden = next.hidden = !hasNavigation;
@@ -131,8 +141,11 @@ export function messageNav({ scroller, feed, heading, prefix = 'code', own = '.c
   allSteps.addEventListener('click', () => {
     act();
     const list = [...feed.querySelectorAll(steps)];
-    expandSteps = list.some((step) => !step.open);
-    change(() => { for (const step of list) step.open = expandSteps; });
+    stepMode = nextStepMode(list);
+    change(() => {
+      feed.classList.toggle('steps-hidden', stepMode === 'hidden');
+      for (const step of list) step.open = stepMode === 'expanded';
+    });
     paint();
   });
   next.addEventListener('click', () => jumpMessage(1));
@@ -146,7 +159,7 @@ export function messageNav({ scroller, feed, heading, prefix = 'code', own = '.c
     target: () => messageTarget,
     drop() { messageTarget = null; },
     pin() { messageScrollTop = scroller.scrollTop; },
-    expanded: () => expandSteps,
+    expanded: () => stepMode === 'expanded',
     scrollBy: scrollByViewportPixels,
     unmount() {
       alive = false;

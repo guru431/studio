@@ -656,6 +656,39 @@ def test_arrows_expand_all_and_fork_button(browser, live, width):
     assert not problems(r), problems(r)
 
 
+@pytest.mark.parametrize("width", [320, 1280])
+def test_hidden_steps_leave_project_comments_visible_for_new_turns(browser, live, width):
+    login = f"hide-steps-{width}"
+    live.add_user(login)
+    plan = json.dumps({"items": [{"text": "Проверить", "status": "done"}]}, ensure_ascii=False)
+    live.gw.chat_script = [step for answer in ("Готово.", "Проверено.") for step in (
+        {"reasoning": ["Проверяю план."], "tool_calls": [("todo_write", plan)]}, {"text": [answer]})]
+    steps = "document.querySelectorAll('#messages :is(details.web-steps, details.think)')"
+    visible = "[...document.querySelectorAll('#messages :is(.web-steps, .web-badge, .think-box, .assistant .md)')]"
+    toggle = ("click", "#chat-toggle-steps")
+    try:
+        r = browser.drive(live.url + "/", [*start(login, width == 320),
+            ("type", "#chat-input", "Выполни план"), ("press", "Enter"),
+            ("wait", f"{ANSWERED} && {steps}.length === 2"),
+            toggle, ("wait", f"[...{steps}].every(step => step.open)"),
+            toggle, ("wait", f"[...{steps}].every(step => !step.open)"),
+            ("eval", "hide_label", "document.querySelector('#chat-toggle-steps').getAttribute('aria-label')"),
+            toggle, ("eval", "first", f"{visible}.filter(el => el.checkVisibility()).map(el => el.textContent.trim())"),
+            ("type", "#chat-input", "Повтори проверку"), ("press", "Enter"),
+            ("wait", f"{ANSWERED} && {steps}.length === 4"),
+            ("eval", "both", f"{visible}.filter(el => el.checkVisibility()).map(el => el.textContent.trim())"),
+            toggle, ("wait", f"[...{steps}].every(step => step.open && step.checkVisibility())"),
+            ("eval", "fits", NO_OVERFLOW)], width=width, mobile=width == 320)
+    finally:
+        live.gw.chat_script = []
+    assert not r.get("failed"), r
+    v = r["values"]
+    assert v["hide_label"] == "Скрыть все шаги"
+    assert v["first"] == ["Готово."] and v["both"] == ["Готово.", "Проверено."]
+    assert v["fits"] is True
+    assert not problems(r), problems(r)
+
+
 def file_js(name: str, mime: str) -> str:
     if name.endswith(".png"):
         return f"new File([Uint8Array.from(atob({PHOTO!r}), c => c.charCodeAt(0))], {name!r}, {{ type: {mime!r} }})"

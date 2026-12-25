@@ -233,7 +233,16 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
             assert_navigation_fits()
             assert page.locator('.code-step-head').first.evaluate(preview_fits)
             page.screenshot(path=str(tmp_path / f'commands-{desktop_browser.browser_type.name}-{width}.png'))
+            assert toggle.get_attribute('aria-label') == 'Скрыть все команды'
+            if width == 320:
+                toggle.tap()
+            else:
+                toggle.press('Enter')
+            assert page.locator('.code-step:visible').count() == 0
+            assert page.locator('.code-timeline-text:visible').count() == len(expected)
+            assert_navigation_fits()
             toggle.click()
+            assert page.locator('.code-step[open]:visible').count() == 7
             page.reload()
             page.locator('#code-chat[data-loaded="1"]').wait_for()
             assert page.locator('.code-step[open]').count() == 0

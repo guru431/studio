@@ -2725,6 +2725,8 @@ globalThis.StudioEnglish = Object.freeze({
   "Развернуть все команды": "Expand all commands",
   "Развернуть все шаги": "Expand all steps",
   "Свернуть все шаги": "Collapse all steps",
+  "Скрыть все команды": "Hide all commands",
+  "Скрыть все шаги": "Hide all steps",
   "После ответа": "After the answer",
   "В очередь встаёт только текст — вложения отправьте после ответа": "Only text can be queued — send attachments after the answer",
   "В очереди не больше {0} сообщений": "No more than {0} messages can be queued",

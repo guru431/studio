@@ -287,7 +287,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   const pictures = historyImages(scroller, feed, { api, endpoint, closed: () => closed() });
   const find = findView(host, { scroller, feed, earlier: () => loadEarlier(), hasEarlier: () => start > 0 });
   const nav = messageNav({ scroller, feed, heading: () => title || assistant, stuck, ready: () => !historyLoading,
-    search: find.button,
+    search: find.button, hideLabel: tr("Скрыть все команды"),
     earlier: { has: () => start > 0, busy: () => more.disabled, load: () => loadEarlier() },
     act: () => { interacted(); acted = Date.now(); }, follow: (on) => { followTail = on; }, change: grow });
   const text = el('textarea', { id: 'code-text', rows: '1', 'aria-label': tr("Задание"),
