@@ -1,12 +1,38 @@
 """Панель телефона и чат по настоящему каналу к изолированному Android-профилю."""
+import hashlib
+import json
+
 import pytest
 
+import agent_release
 import studio_cli
 from fake_bridge import pid
 from test_ui_browser import (DONE_TEXT, GATEWAY_URL, READY, TURN_DONE, browser, code_machine,
                              code_online, code_open, code_requests, code_send, go, live, live_sql, problems, signin)
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_settings_shows_published_android_installer(browser, live, monkeypatch, tmp_path, width):
+    apk = tmp_path / "studio-agent-android.apk"
+    apk.write_bytes(b"android installer fixture")
+    apk.with_suffix(".json").write_text(json.dumps({
+        "package": "studio.agent.android", "version": "0.1.0", "version_code": 1, "min_api": 30,
+        "size": apk.stat().st_size, "sha256": hashlib.sha256(apk.read_bytes()).hexdigest(),
+        "certificate_sha256": "1" * 64, "revision": "2" * 40,
+    }), encoding="utf-8")
+    monkeypatch.setattr(agent_release, "APK", apk)
+    login = f"android-settings-{width}"
+    live.add_user(login)
+    selector = ".settings .agent-install-android summary"
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("settings"),
+        ("wait", f"document.querySelector({json.dumps(selector)})?.textContent === 'Android · 0.1.0'"),
+        ("click", selector), ("eval", "link", "document.getElementById('agent-download-android').getAttribute('href')"),
+        ("eval", "fits", "document.documentElement.scrollWidth <= innerWidth")], width=width, mobile=width == 320)
+    assert not result.get("failed"), result
+    assert result["values"]["link"] == "/api/agent/download?platform=android"
+    assert result["values"]["fits"] is True
 
 
 @pytest.mark.parametrize("width", [320, 1280])

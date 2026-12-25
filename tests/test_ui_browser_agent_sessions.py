@@ -34,10 +34,11 @@ def test_socket_bridge_comes_online(live):
     wait_for(lambda: aid not in bridge.LINKS)
 
 
-def test_connection_history_folds_link_losses(browser, live):
+@pytest.mark.parametrize("width", [320, 1280])
+def test_connection_history_folds_link_losses(browser, live, width):
     """«Всё» в истории подключений: подряд идущие «на связи»/«связь потеряна» одного компьютера — одной строкой
     «обрывов связи: N», серия другого компьютера и событие между ними её разрывают; «Важное» их не показывает."""
-    login = "fold-events"
+    login = f"fold-events-{width}"
     uid = live.add_user(login)
     rows = [(1, "Ноутбук", "online"), (1, "Ноутбук", "offline"), (1, "Ноутбук", "online"), (1, "Ноутбук", "offline"),
             (1, "Ноутбук", "online"), (1, "Ноутбук", "pin_fail"), (1, "Ноутбук", "offline"), (2, "ПК", "online"),
@@ -48,17 +49,29 @@ def test_connection_history_folds_link_losses(browser, live):
     r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("settings/code"),
         ("wait", "document.querySelectorAll('#agent-events li').length === 1"),
         ("eval", "important", AGENT_EVENTS),
+        ("eval", "prepare", """(() => {
+          document.querySelector('#agents').style.minHeight = '1500px';
+          document.querySelector('#agent-events-filter').scrollIntoView({block: 'center'});
+        })()"""),
         ("click", "label:has(> #agent-events-all)"),
         ("wait", "document.querySelectorAll('#agent-events li').length === 5"),
+        ("eval", "filter", """(() => {
+          const filter = document.querySelector('#agent-events-filter');
+          const button = filter.querySelector('#agent-events-all');
+          const box = filter.getBoundingClientRect();
+          const input = button.getBoundingClientRect();
+          return button.checked && box.bottom > 0 && box.top < innerHeight
+            && input.top >= box.top && input.bottom <= box.bottom;
+        })()"""),
         ("eval", "all", AGENT_EVENTS), ("eval", "fits", NO_OVERFLOW),
         ("click", "label:has(> #agent-events-important)"),
-        ("wait", "document.querySelectorAll('#agent-events li').length === 1")], width=320, mobile=True)
+        ("wait", "document.querySelectorAll('#agent-events li').length === 1")], width=width, mobile=width == 320)
     assert not r.get("failed"), r
     v = r["values"]
     assert v["important"] == [["Ноутбук", "неверный PIN"]]
     assert v["all"] == [["Ноутбук", "обрывов связи: 1"], ["ПК", "обрывов связи: 1"],
                         ["Ноутбук", "связь потеряна"], ["Ноутбук", "неверный PIN"], ["Ноутбук", "обрывов связи: 2"]]
-    assert v["fits"] is True and not problems(r), problems(r)
+    assert v["fits"] is True and v["filter"] is True and not problems(r), r
 
 
 def test_settings_lists_computers_and_revokes_one(browser, live):

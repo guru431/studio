@@ -216,6 +216,7 @@ def test_android_package_needs_matching_manifest_and_device(studio, monkeypatch,
     assert c.get(url).status_code == 401
     _, _, key, link, _ = phone(studio)
     assert link.sent[0]["android_release"] == c.get("/api/agents").json()["android_release"] == manifest
+    assert c.get("/api/agent/android-release").json() == {"android_release": manifest}
     assert c.get(url).content == apk.read_bytes()
     assert c.get(update).status_code == 401
     assert c.get(update, headers={"Authorization": "Bearer " + key}).content == apk.read_bytes()

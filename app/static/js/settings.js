@@ -46,7 +46,7 @@ import { profileDialog } from './connection-profile.js';
 import { reorderConnections } from './connection-order.js';
 import { holdVoiceEditor } from './voice-editor.js';
 import { check, passportBlock, probe, PROBE_WARNING } from './passport.js';
-import { agentDownload, button, el, field, openDialog, showError, words } from './ui.js';
+import { agentDownload, androidInstaller, button, el, field, openDialog, showError, words } from './ui.js';
 import { icon } from './icons.js';
 import { pageVersion } from './stale.js';
 import { modelLabel, orderModels, orderSourceGroups, sourceGroup } from './models.js';
@@ -214,6 +214,7 @@ export function settingsView(host, { sections: base, connections: connBase, sect
   const opened = new Set();       // `<раздел>:<подключение>` — паспорт раскрыт
   let data = { sections: [] };
   let dictationHost = null;
+  let releaseRequest = null;
   const start = moved(section);
   let current = ids.includes(start) ? start : null;
 
@@ -605,7 +606,15 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     const shown = current || ids[0];
     tabs.setActive(shown);
     root.dataset.view = current ? 'panel' : 'nav';
-    if (download) download.hidden = !!current;
+    if (download) {
+      download.hidden = !!current;
+      if (!current && !download.querySelector('.agent-install-android')) {
+        releaseRequest ||= api('GET', '/api/agent/android-release', undefined, { unlock: false })
+          .then(({ android_release }) => {
+            if (android_release) download.firstElementChild.after(androidInstaller(android_release));
+          }).catch(() => null).finally(() => { releaseRequest = null; });
+      }
+    }
     for (const a of nav.children) {
       if (a.dataset.section === navigationId(shown)) a.setAttribute('aria-current', 'page');
       else a.removeAttribute('aria-current');

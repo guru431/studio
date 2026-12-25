@@ -118,6 +118,15 @@ export const agentInstallers = {
   linux: { name: 'Linux', icon: 'linux', href: '/api/agent/download?platform=linux', file: 'studio-agent-setup.sh' },
 };
 
+export function androidInstaller(apk) {
+  return el('details', { class: 'agent-install-android' },
+    el('summary', {}, 'Android · ' + apk.version),
+    el('p', {}, tr("Android API {0} и новее · {1} МБ · Studio CLI встроен", apk.min_api, (apk.size / 1048576).toFixed(1))),
+    el('p', { class: 'small' }, 'SHA-256 ', el('code', {}, apk.sha256)),
+    el('a', { id: 'agent-download-android', class: 'btn', href: agentInstallers.android.href,
+      download: agentInstallers.android.file }, tr("Скачать для Android (.apk)")));
+}
+
 export function agentDownload(apk = null) {
   const command = el('code', { 'aria-live': 'polite' });
   const origin = el('code', { id: 'agent-install-origin' }, location.origin);
@@ -157,12 +166,7 @@ export function agentDownload(apk = null) {
   return el('div', { class: 'agent-download' },
     el('p', { class: 'agent-install-note', role: 'note' },
       tr("Установите мост на устройство, которое хотите подключить к Студии.")),
-    apk ? el('details', { class: 'agent-install-android' },
-      el('summary', {}, 'Android · ' + apk.version),
-      el('p', {}, tr("Android API {0} и новее · {1} МБ · Studio CLI встроен", apk.min_api, (apk.size / 1048576).toFixed(1))),
-      el('p', { class: 'small' }, 'SHA-256 ', el('code', {}, apk.sha256)),
-      el('a', { id: 'agent-download-android', class: 'btn', href: agentInstallers.android.href,
-        download: agentInstallers.android.file }, tr("Скачать для Android (.apk)"))) : null,
+    apk ? androidInstaller(apk) : null,
     el('div', { class: 'agent-install-platforms' },
       el('a', { id: 'agent-download', class: 'btn btn-accent', href: agentInstallers.win32.href, download: agentInstallers.win32.file },
         tr("Скачать для Windows (.exe)")),

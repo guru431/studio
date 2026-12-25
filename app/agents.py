@@ -198,6 +198,11 @@ async def download(request: Request):
     return response
 
 
+@router.get("/api/agent/android-release")
+async def android_release():
+    return {"android_release": await asyncio.to_thread(agent_release.android)}
+
+
 async def _apk():
     published = await asyncio.to_thread(agent_release.android_package)
     if not published:

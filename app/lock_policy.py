@@ -194,7 +194,7 @@ CROSS_SECTION_ROUTES = {
     ("media-workbench", "send"): "chat", ("media-workbench", "transcribe"): "transcribe",
     ("transcripts", "attachments"): "chat", ("ocr", "attachments"): "chat",
 }
-OPEN_GET = {"/api/connections", "/api/agent/download", "/api/jobs", "/api/me", "/api/me/ntfy",
+OPEN_GET = {"/api/connections", "/api/agent/download", "/api/agent/android-release", "/api/jobs", "/api/me", "/api/me/ntfy",
             "/api/me/push", "/api/me/notify", "/api/me/storage", "/api/skills", "/api/search/models",
             "/api/sections", "/api/trash", "/api/help", "/api/help/studio", "/api/help/topics"}
 OPEN_POST = {"/api/dictation", "/api/search", "/api/help/server"}

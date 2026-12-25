@@ -483,7 +483,8 @@ ROUTES = {
         ("PUT", "/api/connections/{conn_id}/profile"),
         ("GET", "/api/admin/shared/connections/{cid}/profile"), ("PUT", "/api/admin/shared/connections/{cid}/profile")]},
     **{(m, p): "open" for m, p in [
-        ("GET", "/api/agent/download"), ("DELETE", "/api/agent/enroll"), ("POST", "/api/agent/enroll"),
+        ("GET", "/api/agent/download"), ("GET", "/api/agent/android-release"),
+        ("DELETE", "/api/agent/enroll"), ("POST", "/api/agent/enroll"),
         ("GET", "/api/agent/rotate"), ("POST", "/api/agent/rotate"),
         ("WS", "/api/agent/link"), ("GET", "/api/agent/package"), ("GET", "/api/agent/linux-installer"),
         ("GET", "/api/connections"), ("GET", "/api/connections/{conn_id}/models"),
