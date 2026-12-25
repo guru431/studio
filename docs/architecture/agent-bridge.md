@@ -22,7 +22,7 @@
 | Claude Code | `cli` (`claude.exe`, версия, модели, окружение), `claude_sdk` (клиент SDK без окон консоли), `sessions` (чаты, история, `fit`), `turns` (`Runner`: ход, карточки, остановка), `branches`, `subagents` |
 | Codex, OpenCode | `codex`, `codex_rpc`, `codex_progress`, `acp` (общая основа помощников ACP: процесс, сессии, ход, карточки), `opencode`, `opencode_rpc`, `opencode_events` (метки детей и статусы), `opencode_native` (ветки перед сообщением и дети через защищённый loopback API), `chrome` (Chrome DevTools MCP), `permissions`, `jobs` (Job Object) |
 | DeepSeek Harness | `deepseek` (`DeepSeekRunner` поверх `acp`: `session/resume`, права только у нового чата, пробные сессии во временном хранилище), `deepseek_rpc` (установки npm, Python-пакета и Desktop, запуск `--profile acp`), `deepseek_settings` (наложение профиля Web/Desktop `--patch`, `sweep`), `deepseek_history` (история из файлов сессий v4, `.jsonl[.zstd]`), `deepseek_usage` (баланс DeepSeek) |
-| Antigravity CLI и Pi | `antigravity_cli` (проверка файла комплекта Windows и локальный вход Google), `antigravity` (ACP `agy acp`, разрешения и сессии), `antigravity_usage` (остатки по группам из `agy usage --json`), `pi_agent` (штатный JSONL RPC `pi --mode rpc`, отдельное хранилище сессий Студии) |
+| Antigravity CLI и Pi | `antigravity_cli` (проверка файла комплекта Windows и локальный вход Google), `antigravity` (ACP `agy acp`, разрешения и сессии), `antigravity_tasks` (связи, статусы и сообщения подзадач), `antigravity_usage` (остатки по группам из `agy usage --json`), `pi_agent` (штатный JSONL RPC `pi --mode rpc`, отдельное хранилище сессий Студии) |
 | Ход: ввод и вывод | `timeline`, `image_input`, `attachments`, `diffs`, `discovery` |
 | Проекты и файлы | `projects` (`Catalog`, `pid`), `files`, `skills` (навыки проекта `SKILL.md`), `file_stats`, `worktrees`, `gitinfo`, `github_status`, `remote_status`, `project_summary`, `metadata` (кэш и служебные процессы RPC), `subscription` и `opencode_usage` (лимиты), `visualizations` |
 | Компьютер | `computer_info`, `selfcheck` (самопроверка моста), `desktop`, `desktop_native` (Windows), `desktop_macos` (macOS) |
@@ -340,14 +340,18 @@ session/new и session/resume. Наложение настроек DeepSeek Harn
 | 0.71.2 | Мост передаёт `AGY_CLI_DISABLE_AUTO_UPDATE=true` всем запускам встроенного Antigravity CLI, включая вход, проверку статуса, ACP, лимиты и удаление сессии. Это сохраняет совпадение файла с SHA-256 комплекта. Поля `hello` прежние. | [Установка помощников](../../agent/README.md) |
 | 0.71.3 | Мост сверяет Antigravity CLI перед каждым запуском и восстанавливает закреплённый файл с сервера Studio после подключения. Вход Google проверяется после восстановления. Поля `hello` прежние. | [Установка помощников](../../agent/README.md) |
 | 0.72.0 | Окно показывает версии Studio CLI и Antigravity CLI. Событие `done` содержит `finished_at` в секундах Unix. Студия показывает это время под ответом. Для старого моста используется время получения события. | §26 |
+| 0.72.1 | `hello.antigravity.features` объявляет `subagents` для комплектного Antigravity CLI 1.6.2. Просьбы `subagents` и `subagent_history` читают локальные сводки и траектории CLI в режиме SQLite read-only. | [Рабочее место](agents-workspace.md) |
 
 При первом обращении участника к прежним настройкам чата без `project` мост сверяет сессию
 Claude Code или Studio CLI по каталогу проекта, поток Codex по его рабочей папке, остальные
 сессии по локальной таблице соответствий. Сохраняется только подтверждённая привязка.
 Если для старых настроек ещё нет сессии, первый ход выполняет владелец. В предпросмотре настроек
 явный пустой список дополнительных каталогов очищает выбор, отсутствие поля сохраняет его.
-В Studio 0.140.0 режим Antigravity CLI и основной агент OpenCode выбираются в нижнем ряду формы.
+Основной агент OpenCode выбирается в нижнем ряду формы. Режим Antigravity CLI хранится у помощника.
 Страница не передаёт `additional_directories`. Ранее заданные каталоги сохраняются у помощника.
+Для Antigravity связь с родительской сессией берётся из сводки CLI, журнала исполнения `run_workflow`
+или метаданных дочерней траектории. Мост сверяет родительский чат с проектом и читает историю только
+для ID из списка его подзадач. Чтение работает во время хода, поскольку мост не загружает сессию в ACP.
 
 При `file_upload_parts` временная папка создаётся на томе назначения. Если родитель проекта
 доступен для записи и перенос возможен, мост выносит туда пустую папку. Иначе она остаётся

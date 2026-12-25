@@ -7,7 +7,7 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from . import acp, antigravity_cli, host, mcp, store
+from . import acp, antigravity_cli, antigravity_tasks, host, mcp, store
 from .errors import Refused
 
 
@@ -19,6 +19,7 @@ class AntigravityRunner(acp.AcpRunner):
     ENGINE, LABEL = "antigravity", "Antigravity CLI"
     SESSION_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
     EFFORT_KEY = "thought_level"
+    SELECT_MODE = False
     ALIASES_FILE, CHOICES_DIR = "antigravity-chats.json", "antigravity"
     NAMESPACE = uuid.UUID("21e49b93-7bd4-48da-aec2-d732c234aaf3")
     FAILED = "Не удалось выполнить ход Antigravity"
@@ -77,10 +78,10 @@ class AntigravityRunner(acp.AcpRunner):
             if turn is not None and acp.same_project(str(turn.project), project):
                 saved = await asyncio.to_thread(self.choices.details, chat)
                 settings = turn.settings if turn.settings is not None else {
-                    key: saved[key] for key in ("model", "effort", "access", "agent_mode", "commands") if key in saved}
+                    key: saved[key] for key in ("model", "effort", "access", "commands") if key in saved}
                 return {"settings": {**settings, "additional_directories": turn.opencode_options.get(
                     "additional_directories", saved.get("additional_directories", []))}, "context": turn.context}
-            return await super().state(project, chat, model, effort, access, agent_mode=agent_mode,
+            return await super().state(project, chat, model, effort, access,
                                        additional_directories=additional_directories)
 
     @property
@@ -107,12 +108,24 @@ class AntigravityRunner(acp.AcpRunner):
         version = re.match(r"(\d+)\.(\d+)\.(\d+)", str(rpc.info.get("agentInfo", {}).get("version", "")))
         if version and tuple(map(int, version.groups())) >= (1, 5, 19):
             features.append("delete")
-        if acp.values(acp.options(state, "mode")):
-            features.append("modes")
+        if rpc.info.get("agentInfo", {}).get("version") == antigravity_cli.VERSION:
+            features.append("subagents")
         for native, feature in (("fork", "fork"), ("additionalDirectories", "directories")):
             if native in capabilities:
                 features.append(feature)
         return features
+
+    async def subagents(self, project, chat):
+        target = await asyncio.to_thread(self.aliases.target, project, chat)
+        if target is None:
+            return {"items": [], "complete": True}
+        return await asyncio.to_thread(antigravity_tasks.listing, Path.home() / ".gemini" / "antigravity-cli", target)
+
+    async def subagent_history(self, project, chat, request_id):
+        listing = await self.subagents(project, chat)
+        if request_id not in {row["id"] for row in listing["items"]}:
+            raise Refused("not_found")
+        return await asyncio.to_thread(antigravity_tasks.history, Path.home() / ".gemini" / "antigravity-cli", request_id)
 
     async def _connect(self, project, *, access=acp.INSPECT):
         path = await asyncio.to_thread(self.find_acp)

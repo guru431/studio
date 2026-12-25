@@ -219,12 +219,21 @@ async def search_everywhere(body: DiscoveryQuery, request: Request):
 
 
 def _forkable(aid: int, engine: str) -> None:
-    """Ветка чата и подагенты: у OpenCode — с `opencode_features`; у DeepSeek Harness их нет (мост ответил бы
-    `unsupported`) — 409 до моста."""
+    """Общий гейт для помощников с подзадачами и ветвлением."""
     if engine in ("deepseek", "antigravity", "pi"):
         raise _refuse(409, "unsupported", "Список подагентов недоступен у выбранного помощника")
     if engine == 'opencode':
         require_capability(aid, 'opencode_features')
+
+
+def _require_subagents(request: Request, aid: int, chat: str) -> None:
+    require_capability(aid, "subagents")
+    engine = chat_engine(request, aid, chat)
+    if engine == "antigravity":
+        project_access.owner(request, aid)
+        require_engine_feature(aid, engine, "subagents")
+    else:
+        _forkable(aid, engine)
 
 
 @router.get("/agents/{aid}/projects/{pid}/chats/{chat}/subagents")
@@ -232,8 +241,7 @@ async def subagents(aid: int, pid: str, chat: str, request: Request):
     own_agent(request, aid)
     check_pid(pid)
     check_chat(chat)
-    require_capability(aid, "subagents")
-    _forkable(aid, chat_engine(request, aid, chat))
+    _require_subagents(request, aid, chat)
     return _relay(await code_transport.ask(request, aid, "subagents", project=pid, chat=chat))
 
 
@@ -242,8 +250,7 @@ async def subagent_history(aid: int, pid: str, chat: str, body: SubagentId, requ
     own_agent(request, aid)
     check_pid(pid)
     check_chat(chat)
-    require_capability(aid, "subagents")
-    _forkable(aid, chat_engine(request, aid, chat))
+    _require_subagents(request, aid, chat)
     return _relay(await code_transport.ask(request, aid, "subagent_history", project=pid, chat=chat, request_id=body.request_id))
 
 
@@ -512,9 +519,10 @@ def _agent_settings(aid, engine, body):
     extra = body.model_dump(include={'agent_mode', 'additional_directories'}, exclude_none=True)
     if extra:
         if engine == "antigravity":
-            for field, feature in (("agent_mode", "modes"), ("additional_directories", "directories")):
-                if field in extra:
-                    require_engine_feature(aid, engine, feature)
+            if "agent_mode" in extra:
+                raise _refuse(422, "invalid", "Эти настройки недоступны у выбранного помощника")
+            if "additional_directories" in extra:
+                require_engine_feature(aid, engine, "directories")
         elif engine == "opencode":
             require_capability(aid, 'opencode_features')
         else:

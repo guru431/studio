@@ -87,7 +87,7 @@ OPENCODE_EFFORT = re.compile(r"[A-Za-z0-9._-]{1,64}")
 OPENCODE_MODELS_MAX = 500
 ACP_CATALOGS = ("opencode", "antigravity", "pi")
 ENGINE_FEATURES = {
-    "antigravity": ("rights", "modes", "directories", "mcp", "fork", "rename", "delete"),
+    "antigravity": ("rights", "directories", "mcp", "fork", "rename", "delete", "subagents"),
     "pi": ("rights", "mcp", "fork", "fork_point", "rename", "delete", "steer"),
 }
 #: модель DeepSeek Harness — строка JSON `["<провайдер>","<модель>"]`, как `deepseek.MODEL_ID` моста

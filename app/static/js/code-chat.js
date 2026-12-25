@@ -186,7 +186,7 @@ function preview(input) {
       launcher = `${invocation[1].replace(/\s+/g, ' ')} -c`;
       text = text.slice(invocation[0].length);
     }
-  } else if (input && typeof input === 'object') {
+  } else if (input && Object.keys(input).length) {
     const first = Object.values(input).find((v) => typeof v === 'string');
     text = first ?? JSON.stringify(input);
   }
@@ -203,6 +203,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   const assistant = ENGINE_NAMES[engine];
   const childSessions = engine !== 'deepseek' && !NATIVE_ACCESS_ONLY.has(engine)
     && (engine !== 'opencode' || !!agent?.opencode_features);
+  const canListSubtasks = childSessions || engine === 'antigravity' && !sharedProject && !agent?.shared
+    && engineHas(agent, engine, 'subagents');
   const branching = !!agent?.chat_fork && (childSessions || engineHas(agent, engine, 'fork'));
   const forkBeforeMessage = branching && (childSessions || engineHas(agent, engine, 'fork_point'));
   const canRevertPrompt = !readonly && !sharedProject && !agent?.shared && engine === 'codex' && agent?.codex_prompt_revert;
@@ -596,13 +598,13 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     if (err.code === 'closed') closed();
     else showStatus(words(err));
   } });
-  const openCode = opencodeView(form, { enabled: engine === 'opencode' && agent?.opencode_features || engineHas(agent, engine, 'modes'),
-    antigravity: engine === 'antigravity', pick, changed: () => loadState() });
+  const openCode = opencodeView(form, { enabled: engine === 'opencode' && agent?.opencode_features,
+    pick, changed: () => loadState() });
   // Сводка наложения — настройки компьютера владельца: участнику совместного проекта её не показываем
   const deepseek = engine === 'deepseek' && !agent?.shared ? deepseekView(form, agent?.deepseek?.settings) : null;
-  const subtaskControl = subagentView(host, { endpoint, supported: !!agent?.subagents && childSessions,
-    polling: () => running && Date.now() - acted < IDLE_POLL_FOR_SEC * 1000 });
-  if (engine === 'deepseek' || NATIVE_ACCESS_ONLY.has(engine)) subtaskControl.button.hidden = true;
+  const subtaskControl = subagentView(host, { endpoint, supported: !!agent?.subagents && canListSubtasks,
+    polling: (active) => (running || engine === 'antigravity' && active) && Date.now() - acted < IDLE_POLL_FOR_SEC * 1000 });
+  if (engine === 'deepseek' || (NATIVE_ACCESS_ONLY.has(engine) && !canListSubtasks)) subtaskControl.button.hidden = true;
   const children = subtaskControl.button.disabled ? null : subtaskControl;
   const commands = commandsView(host, { stepNode, repaint: node => stepPaint.get(node)?.() });
   const sources = sourcesView(host, { id: 'code-sources', closed,
@@ -970,7 +972,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     const progress = el('p', { class: 'code-step-progress muted small', hidden: true });
     function paintInput() {
       inputNode.textContent = typeof input?.command === 'string'
-        ? `${input.command}${input.cwd ? `\n${input.cwd}` : ''}` : JSON.stringify(input ?? {}, null, 2);
+        ? `${input.command}${input.cwd ? `\n${input.cwd}` : ''}` : input && Object.keys(input).length ? JSON.stringify(input, null, 2) : '';
     }
     function paint() {
       const latest = stepInput();
@@ -1029,8 +1031,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
           changeNode?.remove();
           changeNode = !s.error ? changeView(s.changes) : null;
           if (changeNode) result.before(changeNode);
-          inputNode.hidden = !!changeNode;
         }
+        inputNode.hidden = !!changeNode || !inputNode.textContent;
       }
     }
     stepPaint.set(details, paint);

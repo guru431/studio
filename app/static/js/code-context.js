@@ -84,7 +84,6 @@ export function contextView(host, { chat, engine, project, messages, onCache }) 
         Number.isFinite(context?.cost?.amount) ? context.cost.amount.toLocaleString(locale(), { maximumFractionDigits: 6 })
           : tr('Не сообщается')]] : []),
       ...(engine === 'opencode' ? [[tr('Основной агент'), settings.agent_mode || tr('Не сообщается')]] : []),
-      ...(engine === 'antigravity' && settings.agent_mode ? [[tr('Режим работы'), settings.agent_mode]] : []),
     ];
     content.replaceChildren(...entries.flatMap(([label, value, id]) => [el('dt', {}, label), el('dd', id ? { id } : {}, value)]));
   }

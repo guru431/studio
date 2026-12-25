@@ -135,8 +135,8 @@ class ChatRequests:
         project = await self._chat_project(frame)
         if frame.get("engine") == "codex":
             return await self.codex.subagents(project, frame["chat"])
-        if frame.get("engine") == "opencode":
-            return await self.opencode.subagents(project, frame['chat'])
+        if frame.get("engine") in ("opencode", "antigravity"):
+            return await self._runner(frame).subagents(project, frame['chat'])
         runner = self._runner(frame)
         return await asyncio.to_thread(subagents.list_children, project, frame["chat"], choices=runner.choices,
                                        live=runner.children(frame["project"], frame["chat"]))
@@ -147,8 +147,8 @@ class ChatRequests:
         project = await self._project(frame)
         if frame.get("engine") == "codex":
             return await self.codex.subagent_history(project, frame["chat"], frame["request_id"])
-        if frame.get("engine") == "opencode":
-            return await self.opencode.subagent_history(project, frame['chat'], frame['request_id'])
+        if frame.get("engine") in ("opencode", "antigravity"):
+            return await self._runner(frame).subagent_history(project, frame['chat'], frame['request_id'])
         return await asyncio.to_thread(subagents.history, project, frame["chat"], frame["request_id"])
 
     async def _op_chat_search(self, frame, after):

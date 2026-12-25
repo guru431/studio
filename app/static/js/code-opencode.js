@@ -1,16 +1,15 @@
-/* Режим Antigravity и OpenCode, статусы OpenCode. Команды OpenCode — строки меню «/»
+/* Основной агент и статусы OpenCode. Команды OpenCode — строки меню «/»
  * поля задания (code-skills.js). */
 import { tr } from './i18n.js';
 import { timeOnly } from './time.js';
 import { el } from './ui.js';
 
-export function opencodeView(form, { enabled, pick, changed, antigravity = false }) {
+export function opencodeView(form, { enabled, pick, changed }) {
   if (!enabled) return { options: () => ({}), settings() {}, progress() {}, busy() {} };
-  const modeLabel = antigravity ? tr('Режим работы') : tr('Основной агент');
-  const defaultMode = antigravity ? tr('По настройкам помощника') : tr('По настройкам OpenCode');
+  const defaultMode = tr('По настройкам OpenCode');
   const mode = el('select', { id: 'code-agent-mode', class: 'chip' },
     el('option', { value: '' }, defaultMode));
-  form.querySelector('.composer-opts').append(pick(modeLabel, mode));
+  form.querySelector('.composer-opts').append(pick(tr('Основной агент'), mode));
   const status = el('p', { id: 'code-opencode-status', class: 'muted small', role: 'status', hidden: true });
   form.before(status);
   let touchedMode = false;

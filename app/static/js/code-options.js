@@ -17,16 +17,20 @@ export function engineOrder(choices = {}) {
   return Object.keys(ENGINE_NAMES).sort((a, b) => priority(a) - priority(b));
 }
 
+const defaults = tr("По настройкам помощника");
+const automatic = tr("Автоматически");
+const read = tr("Только чтение");
+const workspace = tr("Правка в папке проекта");
+const full = tr("Полный доступ");
+
 export const ACCESS = {
-  claude: { default: tr("Обычные права"), auto: tr("Автоматически"), acceptEdits: tr("Правка файлов"),
-    plan: tr("Только план"), bypassPermissions: tr("Полный доступ"), dontAsk: tr("Без запросов") },
-  codex: { 'read-only': tr("Только чтение"), 'workspace-write': tr("Проект"), 'danger-full-access': tr("Полный доступ") },
-  opencode: { default: tr("Правила OpenCode"), auto: tr("Автоматически") },
-  deepseek: { default: tr("По настройкам DeepSeek Harness"), 'read-only': tr("Только чтение"),
-    'workspace-write': tr("Правка в папке проекта"), 'danger-full-access': tr("Полный доступ") },
-  antigravity: { default: tr("По настройкам помощника"), 'danger-full-access': tr("Полный доступ без подтверждений") },
-  pi: { default: tr("По настройкам помощника"), 'read-only': tr("Только инструменты чтения"),
-    'danger-full-access': tr("Полный доступ") },
+  claude: { default: defaults, auto: automatic, acceptEdits: tr("Правка файлов"),
+    plan: tr("Только план"), bypassPermissions: full, dontAsk: tr("Без запросов") },
+  codex: { 'read-only': read, 'workspace-write': workspace, 'danger-full-access': full },
+  opencode: { default: defaults, auto: automatic },
+  deepseek: { default: defaults, 'read-only': read, 'workspace-write': workspace, 'danger-full-access': full },
+  antigravity: { default: defaults, 'danger-full-access': full },
+  pi: { default: defaults, 'read-only': read, 'danger-full-access': full },
 };
 
 ACCESS.studio = ACCESS.claude;

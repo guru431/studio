@@ -13,7 +13,7 @@ from test_ui_project_access import context, signed
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(90)]
 
 FEATURES = {
-    "antigravity": ["rights", "modes", "directories", "mcp", "fork", "rename", "delete"],
+    "antigravity": ["rights", "directories", "mcp", "fork", "rename", "delete", "subagents"],
     "pi": ["rights", "mcp", "fork", "fork_point", "rename", "delete", "steer"],
 }
 
@@ -25,6 +25,7 @@ def prepare(live, login, engine):
                             "models": [{"id": "test-model", "label": "Test model"},
                                        {"id": "test-second", "label": "Second model"}]})
     machine.chat_manage = machine.chat_fork = True
+    machine.subagents = True
     return machine
 
 
@@ -63,7 +64,7 @@ def test_google_sign_in_changes_starters_in_the_open_tab(focus_browser, live, wi
 
 
 @pytest.mark.parametrize("engine,width", [("antigravity", 320), ("antigravity", 1280), ("pi", 1280)])
-def test_modes_commands_permissions_session_menus_and_fork(focus_browser, live, engine, width, tmp_path):
+def test_commands_permissions_subagents_session_menus_and_fork(focus_browser, live, engine, width, tmp_path):
     login = f"ta-{engine[:2]}-{focus_browser.browser_type.name}-{width}"
     machine = prepare(live, login, engine)
     original = machine._op_state
@@ -79,9 +80,16 @@ def test_modes_commands_permissions_session_menus_and_fork(focus_browser, live, 
         return data
 
     machine._op_state = state
+    child_status = "running"
+    machine._op_subagents = lambda req, events: {"items": [
+        {"id": "worker-1", "title": "Проверка кода", "status": child_status}], "complete": True}
+    machine._op_subagent_history = lambda req, events: {"items": [
+        {"role": "assistant", "text": "Результат подзадачи", "steps": []}], "complete": True}
     ending = ({"k": "done", "status": "error", "message": "Antigravity прервал выполнение"}
               if engine == "antigravity" else {"k": "done", "status": "done"})
-    machine.script = [{"k": "ask", "kind": "permission", "tool": "Read test file", "input": {},
+    machine.script = [{"k": "step", "id": "thought", "tool": "Рассуждения", "input": {}},
+                      {"k": "result", "id": "thought", "text": "Проверяю условия", "error": False},
+                      {"k": "ask", "kind": "permission", "tool": "Read test file", "input": {},
                        "request_id": "check-1", "always": False},
                       {"k": "text", "text": "Результат шага"}, ending]
     aid, channel = code_online(live, login, machine)
@@ -103,29 +111,37 @@ def test_modes_commands_permissions_session_menus_and_fork(focus_browser, live, 
             page.locator("#code-effort-pick").click()
             page.locator("#code-effort-menu").get_by_role("menuitemradio", name="Высокое high").click()
             page.locator("#code-access-pick").click()
-            page.locator("#code-access-menu").get_by_role("menuitemradio", name="Полный доступ", exact=False).click()
+            page.locator("#code-access-menu").get_by_role("menuitemradio", name="Полный доступ", exact=True).click()
             pw.expect(page.locator("#code-access")).to_have_value("danger-full-access")
             if engine == "antigravity":
                 assert page.locator("#code-additional-directories, #code-antigravity-options").count() == 0
-                mode = page.locator("#code-composer .composer-opts #code-agent-mode-pick")
-                pw.expect(mode).to_have_text("Default")
-                if width == 320:
-                    mode.tap()
-                else:
-                    mode.click()
-                page.locator("#code-agent-mode-menu").get_by_role("menuitemradio", name="Plan", exact=True).click()
-                pw.expect(mode).to_be_enabled()
-                pw.expect(mode).to_have_text("Plan")
+                pw.expect(page.locator("#code-agent-mode-pick")).to_have_count(0)
                 assert page.locator("#code-composer").evaluate("""form => {
                   const picks = [...form.querySelectorAll('.composer-opts .pick-trigger')];
                   const boxes = picks.map(b => b.getBoundingClientRect());
                   const send = form.querySelector('#code-send').getBoundingClientRect();
-                  return picks.length === 4 && form.scrollWidth <= form.clientWidth + 1
+                  return picks.length === 3 && form.scrollWidth <= form.clientWidth + 1
                     && boxes.every((r, i) => r.left >= 0 && r.right <= (boxes[i+1] || send).left
                       && Math.abs(r.top + r.height / 2 - send.top - send.height / 2) < 2
                       && picks[i].querySelector('.pick-value').clientWidth >= 20);
                 }""")
                 page.locator("#code-composer").screenshot(path=tmp_path / "antigravity.png")
+                pw.expect(page.locator("#code-subagents")).to_be_visible()
+                pw.expect(page.locator(".code-subagents-count")).to_have_text("1")
+                subtasks = page.locator("#code-subagents-dialog")
+                if width == 320:
+                    page.locator("#code-subagents").tap()
+                else:
+                    page.locator("#code-subagents").click()
+                subtasks.get_by_role("button", name=re.compile("Проверка кода")).click()
+                pw.expect(page.locator(".code-subagent-history")).to_contain_text("Результат подзадачи")
+                child_status = "completed"
+                subtasks.get_by_role("button", name="Обновить", exact=True).click()
+                pw.expect(page.locator(".code-subagent-row")).to_have_attribute("data-status", "completed")
+                subtasks.get_by_role("button", name="Закрыть", exact=True).click()
+                pw.expect(page.locator(".code-subagents-count")).to_have_text("0")
+            else:
+                pw.expect(page.locator("#code-subagents")).to_be_hidden()
             page.locator("#code-text").press_sequentially("/studio")
             page.locator("#code-text").press("Enter")
             pw.expect(page.locator("#code-text")).to_have_value("/studio-check ")
@@ -136,6 +152,11 @@ def test_modes_commands_permissions_session_menus_and_fork(focus_browser, live, 
                     """buttons => buttons.every(b => b.disabled && b.querySelector('.pick-value').clientWidth >= 20)""")
             page.locator(".code-ask-yes").click()
             pw.expect(page.locator("#code-feed")).to_contain_text("Результат шага")
+            thought = page.locator('.code-step[data-id="thought"]')
+            pw.expect(thought.locator("summary")).not_to_contain_text("{}")
+            thought.locator("summary").click()
+            pw.expect(thought.locator(".code-step-input")).to_be_hidden()
+            pw.expect(thought.locator(".code-step-result")).to_have_text("Проверяю условия")
             pw.expect(page.locator("#code-stop")).to_be_hidden()
             if engine == "antigravity":
                 pw.expect(page.locator(".code-turn-end.error")).to_contain_text("Antigravity прервал выполнение")
@@ -163,7 +184,7 @@ def test_modes_commands_permissions_session_menus_and_fork(focus_browser, live, 
         assert (turn["engine"], turn["model"], turn["effort"], turn["access"]) == (
             engine, "test-second", "high", "danger-full-access")
         if engine == "antigravity":
-            assert turn["agent_mode"] == "plan"
+            assert "agent_mode" not in turn
             assert "additional_directories" not in turn
         assert len(code_requests(machine, "chat_fork")) == len(code_requests(machine, "chat_rename")) == 1
         assert len(code_requests(machine, "chat_delete")) == 1

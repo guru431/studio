@@ -96,7 +96,7 @@ def test_new_deepseek_chat_turn_with_permission_card(browser, live, width, tmp_p
     assert not r.get("failed"), r
     v = r["values"]
     assert v["starter"] == "DeepSeek" and v["starters"] and v["engine"] == "DeepSeek Harness"
-    assert v["access"] == [["default", "По настройкам DeepSeek Harness"], ["read-only", "Только чтение"],
+    assert v["access"] == [["default", "По настройкам помощника"], ["read-only", "Только чтение"],
                            ["workspace-write", "Правка в папке проекта"], ["danger-full-access", "Полный доступ"]]
     assert v["free"] and v["card"] == "DeepSeek Harness просит разрешения"
     assert v["fixed"] == ["read-only", True, True, "Права заданы при создании чата"] and v["fits"]

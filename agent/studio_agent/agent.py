@@ -412,8 +412,7 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
             raise Refused("closed")
         if not isinstance(engine, str) or engine not in self.backends:
             raise Refused("invalid")
-        if (engine in ("antigravity", "pi") and op in ("subagents", "subagent_history")
-                or engine == "pi" and op == "usage"):
+        if engine == "pi" and op in ("subagents", "subagent_history", "usage"):
             raise Refused("unsupported")
         if op == "usage_reset" and frame.get("engine") not in ("claude", "codex"):
             raise Refused("invalid")
@@ -426,6 +425,11 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
             raise Refused("unsupported", _unavailable(backend) or f"{NAMES[engine]} не найден на компьютере")
         if engine in ("antigravity", "pi"):
             features = (backend.catalog or {}).get("features", ())
+            if op in ("subagents", "subagent_history"):
+                if scope is not None:
+                    raise Refused("closed")
+                if "subagents" not in features:
+                    raise Refused("unsupported")
             if op in ("mcp_get", "mcp_save") and "mcp" not in features:
                 raise Refused("unsupported")
             if frame.get("access") not in (None, "default") and "rights" not in features:
@@ -447,7 +451,7 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
         if op in ('state', 'turn'):
             mode, directories = frame.get('agent_mode'), frame.get('additional_directories')
             if (engine not in ('opencode', 'antigravity') and (mode is not None or directories is not None)
-                    or engine == 'antigravity' and (mode is not None and "modes" not in features
+                    or engine == 'antigravity' and (mode is not None
                                                    or directories is not None and "directories" not in features)
                     or mode is not None and not (isinstance(mode, str) and 0 < len(mode) <= 100 and not any(ord(c) < 32 for c in mode))
                     or directories is not None and (scope is not None or not isinstance(directories, list) or len(directories) > 8

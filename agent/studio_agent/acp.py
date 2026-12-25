@@ -373,6 +373,7 @@ class AcpRunner(Runner):
     LABEL: str  # имя помощника в журнале и запасной версии
     SESSION_ID: re.Pattern
     EFFORT_KEY = "effort"  # id опции усилия в `configOptions`
+    SELECT_MODE = True
     MODEL_ID = MODEL_ID  # допустимые значения модели в каталоге
     ALIASES_FILE: str  # файл соответствий UUID студии → сессия в каталоге моста
     CHOICES_DIR: str  # каталог настроек чатов (`store.Choices`)
@@ -428,7 +429,14 @@ class AcpRunner(Runner):
 
     def _settings(self, t, data):
         """Настройки хода для события `settings` из состояния `configOptions`."""
-        return settings(data, t.access, effort_key=self.EFFORT_KEY)
+        return self._session_settings(data, t.access)
+
+    def _session_settings(self, data, access=None):
+        current = settings(data, access, effort_key=self.EFFORT_KEY)
+        if not self.SELECT_MODE:
+            current.pop("agent_mode", None)
+            current.pop("modes", None)
+        return current
 
     def _failure(self, t, error):
         """Слова сбоя хода: отказ — его слова, остальное — `FAILED`."""
@@ -465,7 +473,7 @@ class AcpRunner(Runner):
             models = [{"id": row["value"], "label": str(row.get("name") or row["value"])[:100]}
                       for row in values(options(data, "model")) if self.MODEL_ID.fullmatch(row["value"])][:500]
             efforts = {row["value"] for row in values(options(data, self.EFFORT_KEY)) if EFFORT_ID.fullmatch(row["value"])}
-            native = settings(data, effort_key=self.EFFORT_KEY)
+            native = self._session_settings(data)
             for model in models:
                 if model["id"] == native["model"]:
                     continue
@@ -610,7 +618,7 @@ class AcpRunner(Runner):
         target = await asyncio.to_thread(self.aliases.target, project, chat)
         rpc, temporary = await self._connect(project), None
         current = saved.get("context")
-        agent_mode = agent_mode or saved.get('agent_mode')
+        agent_mode = (agent_mode or saved.get('agent_mode')) if self.SELECT_MODE else None
         directories = additional_directories if additional_directories is not None else saved.get('additional_directories')
         commands = saved.get('commands', [])
         try:
@@ -629,7 +637,7 @@ class AcpRunner(Runner):
             if model or effort or agent_mode or additional_directories is not None:
                 if temporary is None:
                     # Предпросмотр выбора не меняет существующую сессию CLI.
-                    previous = settings(data, effort_key=self.EFFORT_KEY)
+                    previous = self._session_settings(data)
                     data = await self._new(rpc, project, directories)
                     temporary = data["sessionId"]
                     model, effort = model or previous["model"], effort or previous["effort"]
@@ -638,7 +646,7 @@ class AcpRunner(Runner):
             for update in self._updates(rpc, temporary or target):
                 if update.get('sessionUpdate') == 'available_commands_update':
                     commands = opencode_events.commands(update)
-            return {"settings": {**settings(data, access, effort_key=self.EFFORT_KEY), 'commands': commands,
+            return {"settings": {**self._session_settings(data, access), 'commands': commands,
                     'additional_directories': directories or []}, "context": current}
         finally:
             try:
@@ -654,7 +662,7 @@ class AcpRunner(Runner):
             t.attachments = []
             saved = await asyncio.to_thread(self.choices.details, t.chat)
             extra = getattr(t, 'opencode_options', {})
-            agent_mode = extra.get('agent_mode') or saved.get('agent_mode')
+            agent_mode = (extra.get('agent_mode') or saved.get('agent_mode')) if self.SELECT_MODE else None
             directories = extra.get('additional_directories')
             if directories is None:
                 directories = saved.get('additional_directories')

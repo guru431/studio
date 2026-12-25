@@ -78,6 +78,37 @@ async def test_antigravity_active_state_and_history_do_not_reload_the_trajectory
     assert [row["text"] for row in history] == ["Предыдущий запрос"]
 
 
+async def test_antigravity_ignores_saved_studio_mode(tmp_path):
+    chat = "11111111-2222-4333-8444-555555555555"
+    runner = antigravity.AntigravityRunner(lambda _: None, home=tmp_path)
+    runner.choices.update(chat, agent_mode="plan")
+    methods = []
+
+    class Rpc:
+        inbox = asyncio.Queue()
+
+        async def request(self, method, params, **kwargs):
+            methods.append(method)
+            if method == "session/new":
+                return {"sessionId": "session", "configOptions": [
+                    {"id": "mode", "category": "mode", "currentValue": "default",
+                     "options": [{"value": "default"}, {"value": "plan"}]}]}
+            return {"stopReason": "end_turn"}
+
+        async def disconnect(self):
+            pass
+
+    async def connect(*args, **kwargs):
+        return Rpc()
+
+    runner._connect = connect
+    turn = _Turn(tmp_path, projects.pid(tmp_path.name), chat, "t")
+    runner._turns[chat] = turn
+    await runner._run(turn, "Запрос", None, None, [])
+    assert methods == ["session/new", "session/prompt"]
+    assert "agent_mode" not in turn.settings and "modes" not in turn.settings
+
+
 @pytest.mark.parametrize("warning, expected", [
     ("\n⚠ agent executor error: expected pending tool step at index 121, got status CORTEX_STEP_STATUS_CANCELED\n", "error"),
     ("⚠ Agent execution terminated due to error.", "error"),

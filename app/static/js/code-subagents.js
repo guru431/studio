@@ -50,8 +50,9 @@ export function subagentView(host, { endpoint, supported = true, polling = () =>
   let historyVersion = null;
   let touched = 0;               // последнее действие в окне подзадач
   const touch = () => { touched = Date.now(); };
-  const wanted = () => polling() || (dialog.open && Date.now() - touched < IDLE_POLL_FOR_SEC * 1000);
   const known = new Map();
+  const wanted = () => polling([...known.values()].some(row => ACTIVE.includes(row.status)))
+    || (dialog.open && Date.now() - touched < IDLE_POLL_FOR_SEC * 1000);
   const statuses = { running: tr("работает"), inProgress: tr("работает"), pending: tr("ожидает"), waiting: tr("ждёт ответа"), completed: tr("завершён"),
     failed: tr("ошибка"), errored: tr("ошибка"), stopped: tr("остановлен"), shutdown: tr("остановлен"), interrupted: tr("остановлен"), unknown: tr("статус не сообщается") };
 
