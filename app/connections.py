@@ -223,9 +223,7 @@ def token(conn: Connection, *, route: bool = True) -> str:
 
 
 def _api(conn: Connection) -> str:
-    if conn.cleaner:
-        return conn.base_url + "/api/v1"
-    return conn.base_url + ("/v1" if conn.kind == "srvllm" or conn.s06 else "")
+    return core.api_root(conn)
 
 
 def chat_url(conn: Connection) -> str:

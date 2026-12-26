@@ -27,11 +27,9 @@ pub fn share_inventory<'py>(snapshot: &Value<'py>) -> PyResult<Bound<'py, PyDict
             let digest = if let Some(data) =
                 at(&image, &["data"]).filter(|v| v.is_truthy().unwrap_or(false))
             {
-                py.import("hashlib")?
-                    .call_method1("sha256", (data.call_method0("encode")?,))?
-                    .call_method0("hexdigest")?
+                crate::digests::sha256_hex(&data.call_method0("encode")?)?
             } else {
-                PyString::new(py, "").into_any()
+                String::new()
             };
             let name = at(&image, &["name"])
                 .filter(|v| v.is_truthy().unwrap_or(false))

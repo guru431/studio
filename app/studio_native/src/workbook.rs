@@ -1,6 +1,6 @@
 //! Текст OCR, найденные таблицы и служебные части книги Open XML.
 use crate::markup::{Block, md_plain, parse};
-use crate::sheets::{Rows, table_grid};
+use crate::sheets::{Rows, grid_csv, table_grid, worksheet};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyList, PyString};
@@ -16,6 +16,87 @@ const TYPES: &str = concat!(
     r#"<Default Extension="xml" ContentType="application/xml"/>"#,
     r#"<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>"#
 );
+
+fn contents<'py>(
+    names: &[String],
+    index: &Bound<'py, PyAny>,
+    english: bool,
+) -> PyResult<Option<Bound<'py, PyList>>> {
+    if index.is_none() {
+        return Ok(None);
+    }
+    let rows = index
+        .try_iter()?
+        .map(|pair| pair?.extract())
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok(Some(table_index(
+        index.py(),
+        names.to_vec(),
+        rows,
+        english,
+    )?))
+}
+
+// Сериализуем по одному листу, чтобы не держать в памяти всю распакованную книгу.
+#[pyfunction]
+pub fn write_workbook<'py>(
+    grids: &Bound<'py, PyList>,
+    title: &str,
+    index: &Bound<'py, PyAny>,
+    english: bool,
+    write: &Bound<'py, PyAny>,
+) -> PyResult<()> {
+    let mut names: Vec<_> = (1..=grids.len())
+        .map(|n| title.replace("{}", &n.to_string()))
+        .collect();
+    let last = contents(&names, index, english)?;
+    if last.is_some() {
+        names.push(
+            if english {
+                "Contents"
+            } else {
+                "Оглавление"
+            }
+            .to_owned(),
+        );
+    }
+    let (types, rels, book, links) = workbook_parts(names);
+    for (name, data) in [
+        ("[Content_Types].xml", types),
+        ("_rels/.rels", rels),
+        ("xl/workbook.xml", book),
+        ("xl/_rels/workbook.xml.rels", links),
+    ] {
+        write.call1((name, data))?;
+    }
+    for (i, grid) in grids.iter().chain(last.map(Bound::into_any)).enumerate() {
+        write.call1((
+            format!("xl/worksheets/sheet{}.xml", i + 1),
+            worksheet(grid.cast::<PyList>()?)?,
+        ))?;
+    }
+    Ok(())
+}
+
+#[pyfunction]
+pub fn write_csv_tables<'py>(
+    grids: &Bound<'py, PyList>,
+    stem: &str,
+    index: &Bound<'py, PyAny>,
+    english: bool,
+    write: &Bound<'py, PyAny>,
+) -> PyResult<()> {
+    let mut names = Vec::new();
+    for (i, grid) in grids.iter().enumerate() {
+        let name = format!("{stem}-{}.csv", i + 1);
+        write.call1((&name, grid_csv(grid.cast::<PyList>()?)?))?;
+        names.push(name);
+    }
+    if let Some(last) = contents(&names, index, english)? {
+        write.call1(("index.csv", grid_csv(&last)?))?;
+    }
+    Ok(())
+}
 
 #[pyfunction]
 pub fn workbook_parts(names: Vec<String>) -> (String, String, String, String) {

@@ -32,7 +32,6 @@
 import asyncio
 import json
 import logging
-import re
 import uuid
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
@@ -50,7 +49,6 @@ import card
 import clock
 import connections
 import db
-import documents
 import exports
 import lock_policy
 import mcp_client
@@ -209,12 +207,7 @@ def _batch(rows):
 
 
 def _out(row, position=None) -> dict:
-    job = JOBS.get(row["id"])
-    working = job is not None and row["state"] == "working"
-    stage = job.stage if working else row["detail"]
-    if row["state"] == "queued":
-        stage = f"{QUEUED} · {position}" if position else waiting(row)
-    out = core.speech_view(row, stage, job.ready if working else 0)
+    out = core.speech_card(row, JOBS.get(row["id"]), position, QUEUED, waiting)
     if row["mcp_source"]:
         import mcp_sections
         out["mcp"] = mcp_sections.public_media_source(row["mcp_source"])
@@ -229,17 +222,8 @@ def _settle(sid: str, state_: str, detail: str, extra: dict) -> "tuple[bool, str
     """Итог в строку, если она ещё не кончилась; повторная озвучка с прежним звуком — по п. 5 шапки.
     Возвращает, записан ли итог, и id прежнего mp3, который больше не нужен."""
     now = clock.NOW()
-    cols, dropped = {"state": state_, "detail": detail, "finished": now, **extra}, None
     row = state.DB.execute("SELECT previous, previous_media_id FROM speeches WHERE id = ?", (sid,)).fetchone()
-    if row is not None and row["previous"] is not None:
-        if state_ == "done":
-            dropped = row["previous_media_id"]
-        else:
-            cols = json.loads(row["previous"]) | {"media_id": row["previous_media_id"]}
-            cols.setdefault("mcp_source", None)
-            if state_ == "error":
-                cols |= {"state": "error", "detail": f"{detail} — {KEPT_NOTE}", "finished": now}
-        cols |= {"previous": None, "previous_media_id": None}
+    cols, dropped = core.speech_outcome(row, state_, detail, now, extra, KEPT_NOTE)
     sets = ", ".join(f"{k} = ?" for k in cols)                    # имена — из кода, не из запроса
     changed = state.DB.execute(f"UPDATE speeches SET {sets} WHERE id = ? AND finished IS NULL",
                                (*cols.values(), sid)).rowcount
@@ -359,17 +343,10 @@ async def _mcp_speaker(job: Job, stack: AsyncExitStack):
 
     source = job.mcp_source
     session, tool, listed = await stack.enter_async_context(mcp_sections.media_tool(job.user_id, "speech", source))
-    values = source["arguments"].copy()
-    props = tool["schema"].get("properties", {})
-    if job.language is not None:
-        values["language"] = job.language
+    values = core.speech_options(source, job.language, job.voice)
     if source.get("voice_id"):
-        values.pop("voice", None)
         await session.ensure()
         values.update(await mcp_sections.voice_arguments(session, "speech", tool, source["voice_id"], {}, values))
-    elif job.voice:
-        values["voice"] = job.voice
-    limit = props.get("text", {}).get("maxLength")
 
     async def say(piece, label):
         args = mcp_sections.media_arguments("speech", tool, {**values, "text": piece}, set())
@@ -377,7 +354,7 @@ async def _mcp_speaker(job: Job, stack: AsyncExitStack):
         return await mcp_sections.speech_audio(session, result)
 
     maximum = PHRASE_MAX if source.get("voice_id") else TEXT_MAX
-    return phrases(job.text, min(limit, maximum) if type(limit) is int and limit > 0 else maximum), say
+    return phrases(job.text, core.speech_capacity(tool, maximum)), say
 
 
 async def run(job: Job) -> None:
@@ -520,8 +497,8 @@ def part_max(conn) -> int:
 
 
 def _text_of(raw: str, limit: int) -> str:
-    text = documents.nfc(raw).strip()                 # текст идёт в поиск (search_speeches_*), как у документов
-    if not text or len(text) > limit:
+    text = core.speech_input(raw, limit)
+    if text is None:
         raise HTTPException(422, {"code": "text", "message": f"текст — от 1 до {limit} знаков"})
     return text
 
@@ -529,14 +506,10 @@ def _text_of(raw: str, limit: int) -> str:
 def _voice_name(uid: int, conn, model: str, voice: str) -> str:
     if conn.kind == "srvllm":
         return voices._row(uid, voice)["name"]                    # чужой и неизвестный голос — 404 gone
-    presets = speech.preset_voices(conn, model)
-    if presets:
-        if voice not in presets:
-            raise HTTPException(422, {"code": "voice", "message": "Выберите голос"})
-        return presets[voice]
-    if not voice:
-        raise HTTPException(422, {"code": "voice", "message": "назовите голос сервиса"})
-    return voice
+    try:
+        return core.speech_service_voice(speech.preset_voices(conn, model), voice)
+    except ValueError as exc:
+        raise HTTPException(422, {"code": "voice", "message": str(exc)}) from None
 
 
 def _room(uid: int, chat_id: "str | None") -> None:
@@ -555,8 +528,7 @@ async def _input(uid: int, body: SpeechIn, chat_id: "str | None", request: Reque
     if selection:
         source = mcp_sections.pin_media_source(uid, "speech", selection)
         async with mcp_sections.media_tool(uid, "speech", source) as (_, tool, _):
-            cap = tool["schema"].get("properties", {}).get("text", {}).get("maxLength")
-        limit = min(cap, TEXT_MAX) if type(cap) is int and cap > 0 else TEXT_MAX
+            limit = core.speech_capacity(tool, TEXT_MAX)
         voice = selection.voice_id or body.voice.strip()
         name = voices._row(uid, voice)["name"] if selection.voice_id else voice
         model = mcp_sections.clean_text(source["arguments"].get("model"), 200) or source["tool"]
@@ -576,17 +548,11 @@ def _enqueue(uid: int, conn, model: str, voice: str, name: str, language: "str |
     """Записи текста в конец чата `chat` (нет — новый чат): длиннее `part_max` — частями по порядку
     (`split_text`); итог — id первой."""
     limit = limit or part_max(conn)
-    if source and len(text) > 256 * limit:
+    plan = core.speech_queue(text, limit, bool(source), chat, clock.NOW(), PART_STEP, lambda: uuid.uuid4().hex)
+    if plan is None:
         raise HTTPException(413, {"code": "too_big", "message": "Слишком много частей озвучки для выбранного инструмента"})
-    pieces = split_text(text, limit) if len(text) > limit else [text]
-    if len(pieces) > 256:
-        raise HTTPException(413, {"code": "too_big", "message": "Слишком много частей озвучки для выбранного инструмента"})
-    now = clock.NOW()
-    chat_id, chat_created = (chat["chat_id"], chat["chat_created"]) if chat else (None, now)
-    first = None
-    for n, piece in enumerate(pieces):
-        sid, at = uuid.uuid4().hex, now + n * PART_STEP
-        first, chat_id = first or sid, chat_id or sid
+    first = plan[0][0]
+    for sid, piece, at, chat_id, chat_created in plan:
         state.DB.execute("INSERT INTO speeches(id, user_id, connection_id, model, voice, voice_name, text, state, detail,"
                          " created, queued, chat_id, chat_created, language, mcp_source)"
                          " VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)",
@@ -594,7 +560,7 @@ def _enqueue(uid: int, conn, model: str, voice: str, name: str, language: "str |
                           chat_id, chat_created, language, json.dumps(source) if source else None))
         EPOCHS[sid] = operations.capture(uid)
     kick(uid)
-    log.info("озвучка %s: принята, частей %d", first[:8], len(pieces))
+    log.info("озвучка %s: принята, частей %d", first[:8], len(plan))
     return first
 
 
@@ -630,14 +596,10 @@ def _read_voice(uid: int, conn, model: str) -> tuple[str, str]:
                             (uid, conn.id, model)).fetchone()
     if conn.kind != "srvllm":
         presets = speech.preset_voices(conn, model)
-        if presets:
-            voice = last["voice"] if last is not None and last["voice"] in presets else next(iter(presets))
-            return voice, presets[voice]
-        if last is not None:
-            return last["voice"], last["voice"]
-        if conn.s06:
+        choice = core.voice_default(presets, last, conn.s06, SERVICE_VOICES[0])
+        if choice is None:
             raise HTTPException(409, {"code": "voice", "message": "сначала озвучьте текст голосом этого сервиса"})
-        return SERVICE_VOICES[0], SERVICE_VOICES[0]
+        return choice
     if last is not None:
         found = state.DB.execute("SELECT name FROM voices WHERE id = ? AND user_id = ? AND deleted IS NULL",
                                  (last["voice"], uid)).fetchone()
@@ -646,8 +608,7 @@ def _read_voice(uid: int, conn, model: str) -> tuple[str, str]:
     rows = state.DB.execute("SELECT id, name FROM voices WHERE user_id = ? AND deleted IS NULL", (uid,)).fetchall()
     if not rows:
         raise HTTPException(409, {"code": "voice", "message": "голосов пока нет — добавьте голос в настройках раздела «Аудио»"})
-    first = min(rows, key=lambda r: (r["name"].casefold(), r["id"]))       # первый в выборе страницы — по алфавиту
-    return first["id"], first["name"]
+    return core.voice_first(rows)
 
 
 def _read_language(conn, text: str) -> "str | None":
@@ -825,8 +786,7 @@ async def get_chat(cid: str, request: Request):
 
 def _file_name(text: str) -> str:
     """Имя mp3 чата — по началу текста, без знаков, запрещённых в именах файлов."""
-    head = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", " ".join(text.split()))[:NAME_CHARS].strip(" .")
-    return f"{head or 'speech'}.mp3"
+    return core.speech_filename(text, NAME_CHARS)
 
 
 class TempFileResponse(FileResponse):
@@ -846,7 +806,7 @@ async def chat_audio(cid: str, request: Request):
     (`TempFileResponse`); диапазоны — у FileResponse."""
     uid = request.state.user.id
     rows = _chat_rows(uid, cid)
-    ready = [r for r in rows if r["state"] == "done" and r["media_id"]]
+    ready = core.speech_ready(rows)
     if not ready:
         raise HTTPException(409, {"code": "not_ready", "message": "в чате ещё нет готовых озвучек"})
     if uid in GLUING:
@@ -854,7 +814,7 @@ async def chat_audio(cid: str, request: Request):
     GLUING.add(uid)
     out = None
     try:
-        parts = [media.path(uid, r["media_id"]) for r in ready]
+        parts = [media.path(uid, mid) for mid in ready]
         out = audio.temp(".mp3")
         await audio.join_mp3(parts, out)
     except audio.AudioError as e:
@@ -984,15 +944,10 @@ async def get_part(sid: str, n: int, request: Request):
         raise HTTPException(404, {"code": "gone", "message": "этой части нет — слушайте готовую озвучку"}) from None
     mime = "audio/wav" if part.suffix == ".wav" else "audio/mpeg"
     headers = {"Cache-Control": "no-store", "Accept-Ranges": "bytes"}
-    spec = request.headers.get("range")
-    span = None if spec is None else media.byte_range(spec, len(data))
-    if span is None:
-        return Response(data, media_type=mime, headers=headers)
-    if span == media.UNSATISFIABLE:
-        return Response(status_code=416, headers=headers | {"Content-Range": f"bytes */{len(data)}"})
-    start, end = span
-    return Response(data[start:end + 1], status_code=206, media_type=mime,
-                    headers=headers | {"Content-Range": f"bytes {start}-{end}/{len(data)}"})
+    status, start, length, fields = core.media_range(request.headers.get("range"), len(data))
+    if status == 416:
+        return Response(status_code=status, headers=headers | fields)
+    return Response(data[start:start + length], status_code=status, media_type=mime, headers=headers | fields)
 
 
 @router.post("/{sid}/cancel")

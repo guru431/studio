@@ -20,7 +20,6 @@
 - Журнал — только коды и числа: адресов и ключей в нём нет.
 """
 import asyncio
-import hashlib
 import ipaddress
 import json
 import logging
@@ -128,7 +127,7 @@ def _settings_row():
 
 
 def _policy_value(blob: bytes, config: dict) -> str:
-    return json.dumps({"digest": hashlib.sha256(blob).hexdigest(), "forced": config["forced"], "web": config["web"]})
+    return json.dumps({"digest": core.sha256_hex(blob), "forced": config["forced"], "web": config["web"]})
 
 
 def _saved_policy(row) -> dict:
@@ -138,7 +137,7 @@ def _saved_policy(row) -> dict:
         except (TypeError, ValueError):
             return {}
         # Прежняя версия могла заменить зашифрованные настройки, не зная об этой строке.
-        if (isinstance(policy, dict) and policy.get("digest") == hashlib.sha256(row["value"]).hexdigest()
+        if (isinstance(policy, dict) and policy.get("digest") == core.sha256_hex(row["value"])
                 and type(policy.get("forced")) is bool and type(policy.get("web")) is bool):
             return {"forced": policy["forced"], "web": policy["web"]}
     return {}
@@ -444,16 +443,12 @@ def _config() -> dict:
 def _headers(config: dict, conn: "connections.Connection", remote: "str | None", hold: Iterable[str]) -> dict[str, str]:
     import connections
 
-    out = {KEY_HEADER: config["key"], "Authorization": f"Bearer {connections.token(conn)}",
-           UPSTREAM_HEADER: str(httpx.URL(conn.base_url))}
-    if remote is not None:
-        out[CHAT_HEADER] = remote
-    names = list(dict.fromkeys(hold))
-    if len(names) > HOLD_MAX:            # обрезать нельзя: аргументы лишних Cleaner восстановил бы оригиналами
-        raise HTTPException(409, {"code": "hold_tools", "message": HOLD_WORDS})
-    if names:
-        out[HOLD_HEADER] = ",".join(names)
-    return out
+    fields = KEY_HEADER, UPSTREAM_HEADER, CHAT_HEADER, HOLD_HEADER
+    token, address = connections.token(conn), str(httpx.URL(conn.base_url))
+    try:
+        return core.cleaner_headers(fields, config["key"], token, address, remote, hold, HOLD_MAX)
+    except ValueError:
+        raise HTTPException(409, {"code": "hold_tools", "message": HOLD_WORDS}) from None
 
 
 def headers(conn: "connections.Connection", remote: str, hold: Iterable[str] = ()) -> dict[str, str]:

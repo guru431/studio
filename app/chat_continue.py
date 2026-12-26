@@ -13,6 +13,7 @@ import chat_fork
 import cleaner_client
 import operations
 import state
+from studio_native import core
 
 NOTHING = "в диалоге ещё нет ответа — итог писать не из чего"
 CLEANER = "диалог через Cleaner не продолжается итогом: замены Cleaner привязаны к диалогу"
@@ -28,12 +29,9 @@ router = APIRouter(prefix="/api")
 def _reworded(exc: HTTPException) -> HTTPException:
     """Отказ `summarize_dialog` или `_busy` словами «Нового диалога с итогом» (`no_compact`, `no_limit`, `nothing`,
     `busy` пересказа); прочие — как есть."""
-    detail = exc.detail if isinstance(exc.detail, dict) else {}
-    code = detail.get("code")
-    words = {"no_compact": NO_SUMMARY, "no_limit": NO_LIMIT, "nothing": NOTHING}.get(code)
-    if code == "busy" and detail.get("message") == chat.COMPACTING_BUSY:
-        words = BUSY
-    return exc if words is None else HTTPException(exc.status_code, {**detail, "message": words})
+    words = {"no_compact": NO_SUMMARY, "no_limit": NO_LIMIT, "nothing": NOTHING}
+    detail = core.summary_error(exc.detail, words, chat.COMPACTING_BUSY, BUSY)
+    return exc if detail is None else HTTPException(exc.status_code, detail)
 
 
 @router.post("/chats/{chat_id}/continue", status_code=201)

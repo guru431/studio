@@ -5,7 +5,6 @@
 Содержимое файлов проходит только по каналу."""
 
 import asyncio
-import hashlib
 import json
 import logging
 import ntpath
@@ -23,6 +22,7 @@ from pydantic import BaseModel, Field, StrictBool, ValidationError
 import auth
 import bridge
 import claude_code as code
+from code_files import BAD_PATH
 import clock
 import mirror_groups
 import project_access
@@ -44,7 +44,6 @@ EXCLUDE_MAX = mirror_groups.EXCLUDE_MAX
 SKIP = ["skip", "", 0, 0]
 SKIP_REASONS = ("sqlite", "sqlite-journal")  # причина пропуска из моста (`hello.mirror_groups`)
 DIR = ["dir", "", 0, 0]
-SHA256 = re.compile(r"[0-9a-f]{64}")
 WINDOWS_DEVICE = re.compile(core.WINDOWS_DEVICE, re.IGNORECASE)
 WINDOWS_BAD = set(core.WINDOWS_BAD)
 # Как `files.DEVICE` и `files.BAD_CHARS` моста (без `\`: его протокол не пропускает ни на одной ОС).
@@ -101,7 +100,7 @@ def _json(value):
 
 
 def _digest(value):
-    return hashlib.sha256(_json(value).encode("ascii")).hexdigest()
+    return core.sha256_hex(_json(value).encode("ascii"))
 
 
 async def _body(request, model, limit=4096):
@@ -176,15 +175,8 @@ def _item(mine, row):
     """Другая копия группы с точки зрения текущей `mine`. Адрес не расшифровать (сменился `STUDIO_DATA_KEY`) — без
     имени и папки, с `reenter`: список грузится, и копию можно отвязать; адрес ещё неизвестен (копия-источник
     прежнего зеркала) — `unknown`."""
-    aid = row["agent"]
-    item = {"id": row["id"], "destination": aid, "computer": row["computer"], "online": aid in bridge.LINKS,
-            "name": None, "folder": None, "synced": mirror_groups.synced(mine["id"], row["id"]),
-            "job": RESULTS.get((mine["id"], row["id"]))}
-    try:
-        location = mirror_groups.location(row)
-    except InvalidToken:
-        return {**item, "reenter": True}
-    return {**item, **location} if location is not None else {**item, "unknown": True}
+    return core.mirror_peer(row, row["agent"] in bridge.LINKS, _place_of(row),
+                            mirror_groups.synced(mine["id"], row["id"]), RESULTS.get((mine["id"], row["id"])))
 
 
 def _listing(aid, pid):
@@ -443,8 +435,7 @@ async def discover(aid: int, pid: str, request: Request, destination: int | None
         return {"available": True, "devices": []}
     source = await _ask(request, aid, "mirror_identity", project=pid, passive=True, timeout=5)
     name, repositories = source.get("name"), source.get("repositories")
-    if (not isinstance(name, str) or not 1 <= len(name) <= 120 or not isinstance(repositories, list)
-            or len(repositories) > 16 or not all(isinstance(item, str) and SHA256.fullmatch(item) for item in repositories)):
+    if not isinstance(name, str) or not 1 <= len(name) <= 120 or not core.copy_repositories(repositories):
         raise code._refuse(502, "bridge", BAD_PROJECT)
     groups = core.copy_groups(copies)
     shared = {tuple(row) for row in state.DB.execute(
@@ -793,13 +784,14 @@ async def set_exclude(aid: int, pid: str, request: Request, preview: bool = Fals
     if mine is None:
         raise _gone()
     body = await _body(request, Exclusions, 4096 + 2 * EXCLUDE_MAX * (code.PATH_MAX + 8))
-    exclude = list(dict.fromkeys(code.check_path(path.strip("/")) for path in body.exclude if path.strip("/")))
-    if any(path.split("/")[0].casefold() == ".git" for path in exclude):
-        raise code._refuse(422, "invalid", "каталог .git переносится целиком")
-    patterns = None if body.patterns is None else list(dict.fromkeys(code.check_path(pattern) for pattern in body.patterns))
-    if patterns and any(not pattern or any(char in pattern for char in "[]:")
-                        or "**" in pattern.removeprefix("**/") or not pattern.removeprefix("**/") for pattern in patterns):
-        raise code._refuse(422, "invalid", "недопустимый шаблон исключения")
+    try:
+        exclude, patterns = core.mirror_exclusions(body.exclude, body.patterns, code.PATH_MAX)
+    except ValueError as exc:
+        if str(exc) == "path":
+            raise code._refuse(422, "path", BAD_PATH) from None
+        if str(exc) == "git":
+            raise code._refuse(422, "invalid", "каталог .git переносится целиком") from None
+        raise code._refuse(422, "invalid", "недопустимый шаблон исключения") from None
     if preview:
         if _listing(aid, pid).get("exclude_reenter"):
             raise code._refuse(409, "reenter", REENTER)
@@ -1070,16 +1062,7 @@ def _choices(row, place, items):
     reserved = {r[0] for r in state.DB.execute("SELECT project FROM mirror_copies WHERE agent=? AND id<>?"
                                               " UNION SELECT project FROM project_members WHERE agent_id=?",
                                               (aid, row["id"], aid))}
-    name = place.get("name")
-    path = _path_api(aid)
-    for project, item in items.items():
-        folder = item.get("dir")
-        if project in reserved or not isinstance(folder, str) or not 1 <= len(folder) <= 4096:
-            continue
-        actual = path.basename(folder)
-        if actual:
-            yield {"project": project, "folder": folder,
-                   "match": "name" if name and actual.casefold() == name.casefold() else None}
+    return core.copy_choices(place.get("name"), _path_api(aid), items, reserved)
 
 
 def _status(row, place, inventories):
@@ -1102,8 +1085,7 @@ async def _peer_repositories(request, row):
         except HTTPException:
             continue
         repos = data.get("repositories")
-        if isinstance(repos, list) and 0 < len(repos) <= 16 and all(
-                isinstance(repo, str) and SHA256.fullmatch(repo) for repo in repos):
+        if repos and core.copy_repositories(repos):
             return repos
     return []
 
@@ -1122,22 +1104,13 @@ async def all_mirrors(request: Request):
     rows = state.DB.execute(
         f"SELECT {mirror_groups.COPY_COLUMNS}, a.name AS computer FROM mirror_copies c JOIN agents a ON a.id=c.agent"
         " JOIN mirror_groups g ON g.id=c.grp WHERE a.user_id=? AND g.user_id=? ORDER BY a.id, c.id", (uid, uid)).fetchall()
-    groups = {}
-    for row in rows:
-        groups.setdefault(row["grp"], []).append(row)
-    items = []
-    for row in rows:
-        place = _place_of(row)
-        folder_state, suggested = _status(row, place, inventories)
-        peers = [{"id": peer["id"], "computer": peer["computer"], "online": peer["agent"] in bridge.LINKS,
-                  **_place_of(peer), "synced": mirror_groups.synced(row["id"], peer["id"]),
-                  "job": RESULTS.get((row["id"], peer["id"]))} for peer in groups[row["grp"]] if peer["id"] != row["id"]]
-        items.append({"id": row["id"], "agent": row["agent"], "computer": row["computer"],
-                      "online": row["agent"] in bridge.LINKS, "project": row["project"], **place,
-                      "auto": bool(row["auto"]), "review": bool(row["review_after_turn"]),
-                      "missing": folder_state == "missing", "folder_state": folder_state, "suggested": suggested,
-                      "peers": peers})
-    return {"items": items}
+    places = {row["id"]: _place_of(row) for row in rows}
+    states = {row["id"]: _status(row, places[row["id"]], inventories) for row in rows}
+    times = {(a, b): synced for a, b, synced in state.DB.execute(
+        "SELECT p.a,p.b,p.synced FROM mirror_pairs p JOIN mirror_copies c ON c.id=p.a"
+        " JOIN mirror_copies d ON d.id=p.b AND d.grp=c.grp JOIN mirror_groups g ON g.id=c.grp"
+        " WHERE g.user_id=?", (uid,))}
+    return core.mirror_overview(rows, places, states, bridge.LINKS, times, RESULTS)
 
 
 @all_router.get("/{cid}/folder")
@@ -1147,7 +1120,7 @@ async def copy_folders(cid: int, request: Request):
     code.require_capability(aid, GROUPS_CAP)
     inventory, complete = await _catalog(request, _agent(aid))
     place = _place_of(row)
-    items = list(_choices(row, place, inventory))
+    items = _choices(row, place, inventory)
     if _can_discover(aid) and items:
         repos = await _peer_repositories(request, row)
         if repos:
@@ -1158,12 +1131,7 @@ async def copy_folders(cid: int, request: Request):
                 if error.detail.get("code") in ("closed", "pin_locked", "offline"):
                     raise
             else:
-                raw = data.get("items")
-                matches = {i["pid"] for i in (raw if isinstance(raw, list) else []) if isinstance(i, dict)
-                           and isinstance(i.get("pid"), str) and i.get("match") == "repository"}
-                for item in items:
-                    if item["project"] in matches:
-                        item["match"] = "repository"
+                core.copy_matches(items, data.get("items"))
     _own_copy(request, cid)
     if not code._session_open(request.state.digest):
         raise code._refuse(409, "closed", "Сеанс Студии закрыт")

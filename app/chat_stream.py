@@ -13,7 +13,6 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from image_upload import normalize_image
 import asyncio
-import base64
 import capabilities
 import card
 import chat_handoff
@@ -23,7 +22,6 @@ import cleaner_client as cleaner
 import cleaner_route
 import clock
 import connections
-import hashlib
 import httpx
 import images
 import json
@@ -274,32 +272,21 @@ class StreamTask:
         REASONING_MAX — обрезано: кнопка включена — ответ остановлен, у модели без кнопки — пометка REASONING_CUT,
         дальше рассуждение не идёт и не хранится, а ответ дочитывается. Кнопка выключена (`thinking is False`) —
         текст не идёт и не хранится, только `think {}` не чаще THINK_EVERY_SEC; сверх STRAY_MAX знаков — петля."""
-        now = clock.NOW()
-        if self.thinking is False:
-            self.stray += len(piece)
-            if self.stray > chat_limits.STRAY_MAX:
-                return self._over(chat_limits.LOOPED)
-            if now - self.thought >= chat_limits.THINK_EVERY_SEC:
-                self.thought, self.fresh = now, True
-                self.put("think", None)
+        action, shown = core.thought_fragment(self, piece, clock.NOW(), chat_limits, sections.is_local)
+        if action == "loop":
+            return self._over(chat_limits.LOOPED)
+        if action == "skip":
             return None
-        if self.think_from is None:                  # новый отрезок: новый круг или снова после текста
-            self.think_from = now
-            if self.reasoning:
-                piece = "\n\n" + piece
-        if self.reasoning_cut:
+        if action == "pulse":
+            self.fresh = True
+            self.put("think", None)
             return None
-        shown = piece[:chat_limits.REASONING_MAX - len(self.reasoning)]
-        over = len(shown) < len(piece)
-        if over and (self.conn is None or not sections.is_local(self.conn, self.model)):
-            self.reasoning_cut = True
-            shown += chat_limits.REASONING_CUT
+        if action == "cut":
             chat_limits.log.info("чат %s: ответ %s — рассуждение обрезано", self.chat_id[:8], self.message_id[:8])
         if shown:
-            self.reasoning += shown
             self.fresh = True
             self.put("think", shown)
-        if over and not self.reasoning_cut:
+        if action == "stop":
             return self._over(chat_limits.THINK_LONG)
         self._save()
         return None
@@ -390,7 +377,6 @@ class StreamTask:
                         return cleaner_route.words(r), None, [], text
                     if r.status_code == 503 and self._card_gateway() and not upstream.deployment_failure(r):
                         return None, chat_limits.BUSY, [], text
-                    lowered = r.text.lower()
                     if send_usage and chat_context._usage_refused(r):
                         if self.conn.id not in chat_limits.NO_USAGE and len(chat_limits.NO_USAGE) >= chat_limits.CONTEXT_KEEP:
                             del chat_limits.NO_USAGE[next(iter(chat_limits.NO_USAGE))]
@@ -412,14 +398,11 @@ class StreamTask:
                     refused = profiles.refusal(r.text, self.sampling, sampling=self.sampling) if r.status_code == 400 else None
                     if refused is not None:
                         return refused, None, [], text
-                    if offer and builtin_only and r.status_code == 400 and (
-                            "tool" in lowered or any(marker in lowered for marker in profiles.REJECTED)):
+                    unsupported = (core.tool_refusal(r.text, builtin_only, profiles.REJECTED)
+                                   if offer and r.status_code == 400 else None)
+                    if unsupported == "builtin":
                         return None, chat_limits.TOOLS_REFUSED, [], text
-                    no_tools = offer and r.status_code == 400 and re.search(
-                        r"(?:tools?|tool[_ ]choice).{0,40}(?:not supported|unsupported|not enabled|requires)"
-                        r"|(?:does not|doesn't|cannot) support (?:tools?|function calling)"
-                        r"|(?:not supported|unsupported).{0,20}(?:tools?|tool[_ ]choice)", r.text.lower())
-                    if no_tools:
+                    if unsupported:
                         return chat_limits.NO_MCP if self.mcp and self.mcp.specs else chat_limits.NO_WEB_TOOLS, None, [], text
                     refused = profiles.refusal(r.text, self.params) if r.status_code == 400 else None
                     if refused is not None:
@@ -455,12 +438,8 @@ class StreamTask:
                         if isinstance(words, str) and words.lower().startswith("litellm.apiconnectionerror"):
                             return upstream.DEPLOYMENT_DOWN, None, [], text
                         return f"модель прервала ответ: {str(words)[:300]}", None, [], text
-                    if not silent and "applied_parameters" in chunk:
-                        self.applied_parameters.update(reported_parameters(chunk["applied_parameters"]))
-                    if isinstance(chunk.get("usage"), dict):    # vLLM — отдельным куском, иные шлюзы — в каждом
-                        usage = {**usage, **chat_context._usage_of(chunk["usage"])}
-                        if not silent:
-                            self._report_tokens(usage)
+                    if core.stream_usage(chunk, None if silent else self.applied_parameters, usage) and not silent:
+                        self._report_tokens(usage)
                     for thought, piece, fragments, finish in core.stream_choices(chunk):
                         if started is None and (thought or fragments or piece):
                             started = clock.NOW()               # первый фрагмент: начало генерации круга
@@ -508,8 +487,7 @@ class StreamTask:
                 self.gen_sec = (self.gen_sec or 0.0) + clock.NOW() - started
         if usage:
             if not silent:                               # расход ответа: сумма по кругам
-                for key, value in usage.items():
-                    self.usage[key] = self.usage.get(key, 0) + value
+                core.accumulate_usage(self.usage, usage)
             if (chars := chat_context.request_chars(sent)) is not None:
                 chat_context.note_usage(self.conn, self.model, chars, usage)
         if ending == "abort":
@@ -541,11 +519,8 @@ class StreamTask:
         request = self._request(bool(specs))
         if self.mcp_model_sid is not None and len(request) > mcp_sections.chat_message_limit(self.mcp_model_tool):
             force = True
-        budget = self.limit - max(chat_limits.RESERVE_TOKENS, self.params.get("max_tokens", 0),
-                                  self.params.get("max_completion_tokens", 0))
-        target = int(budget * chat_limits.SUMMARY_THRESHOLD)
-        overhead = chat_core.estimate_tokens(request[:1], self.ratio) + chat_context.spec_tokens(specs, self.ratio)
-        used = chat_core.estimate_tokens(request[1:], self.ratio) + overhead
+        budget, target, overhead, used = core.compact_budget(
+            request, specs, self.params, self.ratio, self.limit, chat_limits.RESERVE_TOKENS, chat_limits.SUMMARY_THRESHOLD)
         if used <= target and not force:
             return None
         ids = []
@@ -705,11 +680,10 @@ class StreamTask:
         import chat_pending
         import chat_tools
         import mcp_files
-        for i, c in enumerate(calls):
+        positions = core.tool_positions(calls, start)     # run_part не занимает место среди CALLS_PER_ROUND
+        for i, (c, n) in enumerate(zip(calls, positions, strict=True)):
             if not self.protected and protected_policy.dialog(self.user_id, self.chat_id):
                 self._protect()
-            n = start + i
-            n -= sum(d.name == "run_part" for d in calls[:i])   # run_part не занимает место среди CALLS_PER_ROUND
             if self.part is not None and clock.NOW() > min(self.deadline, self.part_deadline):   # внутри части — её
                 # ошибка (и по сроку части), пометку срока ответа ставит ход
                 return chat_parts.TIME
@@ -813,7 +787,7 @@ class StreamTask:
             if have >= chat_limits.RESULT_IMAGES_MAX:
                 break
             try:
-                picture = await asyncio.to_thread(normalize_image, base64.b64decode(data, validate=True))
+                picture = await asyncio.to_thread(normalize_image, core.base64_data(data))
             except ValueError:                      # не base64 (binascii.Error) или не картинка (UploadError)
                 continue
             name = f"{stem}-{have + 1}.png"
@@ -846,8 +820,7 @@ class StreamTask:
         if not self.round_images:
             return
         ids, self.round_images = self.round_images, []
-        self.messages.append({"role": "user", "content": [{"type": "text", "text": chat_limits.RESULT_IMAGES_NOTE},
-                                                          *({"type": "image_url", "media_id": i} for i in ids)]})
+        self.messages.append(core.result_images(ids, chat_limits.RESULT_IMAGES_NOTE))
         try:
             self.messages = await chat_core.fill_photos(self.chat_id, self.user_id, self.messages, self.photos)
         except OSError as e:
@@ -884,7 +857,7 @@ class StreamTask:
                               separators=(",", ":"))
         except RecursionError:
             text = c.arguments
-        return hashlib.sha256(f"{name}\0{text}".encode()).hexdigest()
+        return core.sha256_hex(f"{name}\0{text}".encode())
 
     async def _resume(self) -> "str | object | None":
         """Продолжение после паузы: вызов, на котором она стояла, — по ответу пользователя («Запустить» — исполнить
@@ -963,8 +936,7 @@ class StreamTask:
             self.applied_parameters.update(reported_parameters(reply.get("applied_parameters")))
             spent = chat_context._usage_of(usage)
             self._report_tokens(spent)
-            for key, value in spent.items():
-                self.usage[key] = self.usage.get(key, 0) + value
+            core.accumulate_usage(self.usage, spent)
         thought = reply.get("reasoning_content") or reply.get("reasoning")
         if isinstance(thought, str):
             if part and len(thought) > chat_limits.REASONING_MAX:
@@ -987,13 +959,8 @@ class StreamTask:
         if ending == "abort":
             return chat_limits.MODEL_ABORTED, None, [], text
         calls = core.ToolCalls()
-        tool_calls = reply.get("tool_calls")
-        for i, call in enumerate(tool_calls if isinstance(tool_calls, list) else ()):
-            if isinstance(call, dict):
-                cleaned = chat_records._sane_strings(call)
-                if isinstance(cleaned.get("function"), dict):
-                    cleaned["function"] = chat_records._sane_strings(cleaned["function"])
-                self._collect(calls, [{**cleaned, "index": i}])
+        if not core.reply_calls(calls, reply):
+            raise mcp_client.refused("Слишком много данных в вызовах инструментов")
         # Older servers return a complete text block without a finish_reason.
         ending = ending or ("stop" if text.strip() or self.recovery == "continue" else None)
         return None, ending, [chat_context.ToolCall(*call) for call in calls.finish()], text
@@ -1111,19 +1078,16 @@ class StreamTask:
                 return error
             if self.limit is not None and self.rounds:
                 self._compact_tool_results(self.limit - chat_limits.RESERVE_TOKENS, offer=offer)
-            payload = {**self.params, "model": model_options.api_id(self.conn, "chat", self.model),
-                       "messages": self._request(offer), "stream": True}
-            if offer:
-                payload |= {"tools": specs, "tool_choice": "auto"}
+            mcp = None
             if self.mcp_model_sid is not None and self.limit is not None:
-                available = self.limit - self.spec_size - chat_core.estimate_tokens(payload["messages"], self.ratio)
-                if available < 1:
-                    return chat_limits.TOO_LONG_WORDS
-                payload["max_tokens"] = min(available, mcp_sections.CHAT_MAX_OUTPUT)
+                mcp = self.limit, self.spec_size, self.ratio, mcp_sections.CHAT_MAX_OUTPUT
+            thinking = None
             if self.conn is not None and self.thinking is not None and sections.is_local(self.conn, self.model):
-                payload["chat_template_kwargs"] = {"enable_thinking": self.thinking}
-            if retries:
-                self._short_reasoning(payload)
+                thinking = False if retries else self.thinking
+            payload = core.round_payload(self.params, model_options.api_id(self.conn, "chat", self.model),
+                                         self._request(offer), specs if offer else [], thinking, mcp)
+            if payload is None:
+                return chat_limits.TOO_LONG_WORDS
             # 400 на круге после вызовов — уже не «не умеет tools», а отказ шлюза его словами
             first = offer and self.rounds == 0 and self.resume is None
             error, ending, calls, text = await self._round(payload, first, builtin_only=first and not extra)
@@ -1152,12 +1116,7 @@ class StreamTask:
                 continue
             if retried and key is not None:               # повтор без встроенных инструментов прошёл — метка на пару
                 retried = False
-                now = clock.NOW()
-                for expired in [k for k, at in chat_limits.NO_TOOLS.items() if now - at >= chat_limits.NO_TOOLS_SEC]:
-                    del chat_limits.NO_TOOLS[expired]
-                if key not in chat_limits.NO_TOOLS and len(chat_limits.NO_TOOLS) >= chat_limits.CONTEXT_KEEP:
-                    del chat_limits.NO_TOOLS[next(iter(chat_limits.NO_TOOLS))]
-                chat_limits.NO_TOOLS[key] = now
+                core.no_tools_cache(chat_limits.NO_TOOLS, key, clock.NOW(), chat_limits.NO_TOOLS_SEC, chat_limits.CONTEXT_KEEP)
                 chat_limits.log.info("чат %s: ответ %s — шлюз не принял встроенные инструменты", self.chat_id[:8],
                          self.message_id[:8])
             if ending == "length" and retries < chat_limits.LENGTH_RETRIES:

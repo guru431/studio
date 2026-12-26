@@ -1,6 +1,5 @@
 """Opt-in local APIs with fixed operations. No image graph, network address or file path is supplied by the browser."""
 import asyncio
-import base64
 from io import BytesIO
 import json
 import os
@@ -61,15 +60,16 @@ def wav_bytes(raw, *, sample):
 async def voice(send, files, opts):
     (_, sample), (_, raw) = files
     text = documents._plain(raw).strip()
-    language = opts.get("voice_language", "auto")
-    if language not in LANGUAGES or not 1 <= len(text) <= 500:
-        raise documents.DocumentError("Выберите язык и введите до 500 знаков")
+    try:
+        item = core.speech_sample_fields(text, opts, LANGUAGES)
+    except ValueError as exc:
+        raise documents.DocumentError(str(exc)) from None
     sample = await asyncio.to_thread(wav_bytes, sample, sample=True)
-    item = {"text": text, "language": language, "ref_audio": base64.b64encode(sample).decode()}
+    item["ref_audio"] = core.base64_text(sample)
     result = await send("/v1/audio/speech/clone", method="POST", limit=24 << 20,
                         json={"items": [item], "mode": "xvec", "score": False})
     answer, = result["items"]
-    audio = base64.b64decode(answer["audio"], validate=True)
+    audio = core.base64_data(answer["audio"])
     return "speech.wav", await asyncio.to_thread(wav_bytes, audio, sample=False)
 
 

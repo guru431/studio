@@ -16,7 +16,6 @@ Importmap сохраняет один экземпляр API-модуля; не�
 Обычные ссылки `/static/*` без версии по-прежнему проверяются через сеть.
 """
 import asyncio
-import html
 import json
 import logging
 import mimetypes
@@ -103,6 +102,7 @@ import sections
 import skills
 import speeches
 import state
+from studio_native import core
 import static_assets
 import takeout
 import totp
@@ -219,8 +219,8 @@ async def headers(request: Request, call_next):
         frame = f"; frame-src 'self' {cleaner_origin}" if cleaner_origin else ""
         response.headers.setdefault("Content-Security-Policy", CSP + frame)
     if request.url.path.startswith("/static/"):
-        versioned = "v" in request.query_params or request.url.path.startswith(f"/static/v/{STATIC_VERSION}/")
-        response.headers["Cache-Control"] = (VERSIONED if response.status_code in (200, 304) else 'no-store') if versioned else "no-cache"
+        response.headers["Cache-Control"] = core.static_cache(request.url.path, "v" in request.query_params,
+                                                               response.status_code, STATIC_VERSION, VERSIONED)
     return response
 
 
@@ -311,11 +311,8 @@ async def invalid_request(_request: Request, exc: RequestValidationError):
     """Отказ в общем формате и без разбора полей: разбор FastAPI повторяет присланное, в том числе пароль.
     Исключения — неверный адрес почты (`email_accounts.BadEmail`) и лишние вложения хода (`chat.ATTACHMENTS`): их
     слова свои, присланного в них нет."""
-    if any(isinstance((e.get("ctx") or {}).get("error"), email_accounts.BadEmail) for e in exc.errors()):
-        return JSONResponse({"detail": {"code": "email", "message": email_accounts.BAD_EMAIL}}, status_code=422)
-    if any(e.get("type") == "too_long" and tuple(e.get("loc", ()))[-1:] == ("attachment_ids",) for e in exc.errors()):
-        return JSONResponse({"detail": {"code": "attachments", "message": chat.ATTACHMENTS}}, status_code=422)
-    return JSONResponse({"detail": {"code": "invalid", "message": "неверные данные запроса"}}, status_code=422)
+    detail = core.invalid_request(exc.errors(), email_accounts.BadEmail, email_accounts.BAD_EMAIL, chat.ATTACHMENTS)
+    return JSONResponse(detail, status_code=422)
 
 
 @app.api_route("/health", methods=PAGE)
@@ -342,7 +339,7 @@ async def index(request: Request):
     # Hash-маршрут виден только браузеру: security даёт истечение общей сессии,
     # а lock.js применяет область защиты к открытому разделу до показа панели.
     lock = screenlock.snapshot(user.id, security.digest(request.cookies[auth.COOKIE]), csrf, "security")
-    page = auth.page("index.html").replace("{{lock_state}}", html.escape(json.dumps(lock)))
+    page = core.page_field(auth.page("index.html"), "{{lock_state}}", json.dumps(lock))
     return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
 

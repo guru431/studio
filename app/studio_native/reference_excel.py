@@ -2,6 +2,23 @@
 import re
 
 
+def write_sheet(tab, rows, widths, chart, first_value):
+    from openpyxl.utils import get_column_letter
+    for i, row in enumerate(rows, 1):
+        for j, value in enumerate(row, 1):
+            cell = tab.cell(i, j, value)
+            if isinstance(value, str):
+                cell.data_type = "s"
+    for j, width in enumerate(widths, 1):
+        tab.column_dimensions[get_column_letter(j)].width = width
+    tab.freeze_panes = "A2"
+    tab.auto_filter.ref = tab.dimensions
+    if chart and tab.max_row > 1 and tab.max_column >= first_value:
+        last = first_value if chart == "pie" else min(tab.max_column, first_value + 19)
+        return last, min(501, tab.max_row), get_column_letter(min(16384, tab.max_column + 2)) + "2"
+    return None
+
+
 def _display(cell):
     from datetime import date
     value = cell.value

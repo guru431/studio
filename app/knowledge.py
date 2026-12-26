@@ -26,7 +26,6 @@
 - В журнал — только id, коды и числа: ни текстов, ни запросов, ни имён документов и баз, ни имён моделей.
 """
 import asyncio
-import hashlib
 import json
 import logging
 import math
@@ -128,20 +127,17 @@ class SourceIn(BaseModel):
 def set_source(body: SourceIn) -> "dict | None":
     """Источник — общее подключение через сервер; смена подключения или модели эмбеддингов — векторы заново."""
     before = source()
-    if body.connection_id is None:
-        value = None
-    else:
+    connection = None
+    if body.connection_id is not None:
         conn = _shared(body.connection_id)
         if conn is None or not conn.proxied or conn.cleaner:
             raise HTTPException(422, {"code": "connection",
                                       "message": "нужно общее подключение через сервер (адрес — в списке разрешённых)"})
-        embed_model = body.embed_model.strip()
-        if not embed_model:
-            raise HTTPException(422, {"code": "model", "message": "укажите модель эмбеддингов"})
-        value = {"connection_id": conn.id, "embed_model": embed_model,
-                 "rerank_model": (body.rerank_model or "").strip() or None}
-    old = (before or {}).get("connection_id"), (before or {}).get("embed_model")
-    rebuild = value is not None and old != (value["connection_id"], value["embed_model"])
+        connection = conn.id
+    try:
+        value, rebuild = core.knowledge_settings(before, connection, body.embed_model, body.rerank_model)
+    except ValueError as exc:
+        raise HTTPException(422, {"code": "model", "message": str(exc)}) from None
     with sections.transaction():
         state.DB.execute("INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                          (SOURCE_KEY, json.dumps(value) if value else ""))
@@ -398,25 +394,23 @@ def _open(uid: int) -> tuple[str, tuple]:
 def visible_ids(uid: int, kb_ids) -> list[str]:
     """Из `kb_ids` — базы, которые учётка видит (порядок сохраняется)."""
     clause, args = _open(uid)
-    found = {r[0] for r in state.DB.execute(
+    rows = state.DB.execute(
         f"SELECT b.id FROM knowledge_bases b WHERE b.id IN (SELECT value FROM json_each(?)) AND {clause}",
-        (json.dumps(list(kb_ids)), *args))}
-    return [k for k in dict.fromkeys(kb_ids) if k in found]
+        (json.dumps(list(kb_ids)), *args))
+    return core.knowledge_visible(kb_ids, rows)
 
 
 def _documents(where: str, args: tuple) -> list[dict]:
-    return [{"id": r["id"], "name": r["name"], "chars": r["chars"], "state": r["state"], "created": r["created"]}
-            for r in state.DB.execute(f"SELECT * FROM kb_documents WHERE {where} AND deleted IS NULL"
-                                      " ORDER BY created, rowid", args)]
+    rows = state.DB.execute(f"SELECT * FROM kb_documents WHERE {where} AND deleted IS NULL"
+                            " ORDER BY created, rowid", args)
+    return core.knowledge_documents(rows)
 
 
 def _base_out(row, groups: bool = False) -> dict:
-    out = {"id": row["id"], "name": row["name"], "shared": row["user_id"] is None, "created": row["created"],
-           "documents": _documents("kb_id = ?", (row["id"],))}
-    if groups:
-        out["groups"] = [r[0] for r in state.DB.execute("SELECT group_id FROM kb_rules WHERE kb_id = ? ORDER BY group_id",
-                                                        (row["id"],))]
-    return out
+    docs = _documents("kb_id = ?", (row["id"],))
+    rules = state.DB.execute("SELECT group_id FROM kb_rules WHERE kb_id = ? ORDER BY group_id",
+                             (row["id"],)) if groups else None
+    return core.knowledge_base(row, docs, rules)
 
 
 def bases(uid: int) -> list[dict]:
@@ -524,18 +518,18 @@ async def _search(uid: int, query: str, docs: dict, k: int, cache: dict, vectors
     best = dict(core.fuse([words, similar], RRF_K, CANDIDATES))
     if not best:
         return []
-    rows = {r["id"]: r for r in state.DB.execute(
-        "SELECT id, doc_id, n, text FROM kb_chunks WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(list(best)),))}
-    found = [(rows[i], score) for i, score in best.items() if i in rows]
+    rows = state.DB.execute(
+        "SELECT id, doc_id, n, text FROM kb_chunks WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(list(best)),))
+    found = core.knowledge_candidates(best, rows)
+    scores = None
     src = _source_conn(internal=internal) if vectors else None
     if src and src[0].get("rerank_model") and len(found) > 1 and not cache.get("down"):
         try:
             scores = await rerank(query, [row["text"] for row, _ in found], internal=internal)
-            found = sorted(((row, s) for (row, _), s in zip(found, scores)), key=lambda x: x[1], reverse=True)
         except SourceError as e:
             cache["down"] = True
             log.warning("знания: переранжирование не прошло (%s)", e.code)
-    return [Hit(docs[row["doc_id"]], row["n"], row["text"], score, row["doc_id"]) for row, score in found[:k]]
+    return core.knowledge_hits(found, scores, docs, k, Hit)
 
 
 async def search(uid: int, query: str, *, kb_ids=(), attachment_ids=(), k: int = TOP_K,
@@ -559,7 +553,7 @@ def hits_view(hits: list[Hit]) -> list[dict]:
 
 
 def _chunk_hash(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    return core.sha256_hex(text.encode("utf-8"))
 
 
 def _attachment_chunk(uid: int, chat_id: str, reference: str, n: int) -> "dict | None":
@@ -597,17 +591,17 @@ def chunk(uid: int, chat_id: str, doc_id: str, n: int) -> "dict | None":
 
 def render(hits: list[Hit]) -> str:
     """Найденное для модели: кусок — `<excerpt source n>`."""
-    return core.knowledge_text([(h.doc_name, h.n, h.text) for h in hits], False)
+    return core.knowledge_snippets(hits, False, False)
 
 
 def block(hits: list[Hit]) -> str:
     """Найденное в базах диалога — в начало сообщения пользователя хода."""
-    return f"<knowledge>\n{render(hits)}</knowledge>\n\n" if hits else ""
+    return core.knowledge_snippets(hits, False, True)
 
 
 def excerpts(hits: list[Hit]) -> str:
     """Выдержки большого вложения (по номеру куска) вместо всего текста."""
-    return core.knowledge_text([(h.doc_name, h.n, h.text) for h in hits], True)
+    return core.knowledge_snippets(hits, True, False)
 
 
 def _head(doc_id: str, name: str, k: int) -> list[Hit]:
@@ -759,7 +753,7 @@ async def add_document(owner: "int | None", kb_id: str, request: Request) -> dic
                 pages = await asyncio.to_thread(document_worker.run, "kb_pdf", [(name, data)])
             else:
                 pages = await asyncio.to_thread(documents.pdf_page_texts, data)
-            text = "\n\n".join(f"[стр. {n}]\n{page}" for n, page in enumerate(pages, 1) if page)
+            text = core.knowledge_pdf(pages)
             if not text:
                 raise documents.DocumentError(documents.SCAN)
         else:

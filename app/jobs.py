@@ -88,15 +88,9 @@ def active_users(now: float) -> set[int]:
                     + ', '.join('?' for _ in mcp_sections.GALLERY_ACTIVE) + ')'))
     args = (*(status for statuses in RUNNING.values() for status in statuses), now - chat.ALIVE_SEC,
             *sorted(mcp_sections.GALLERY_ACTIVE))
-    users = {row[0] for row in state.DB.execute("SELECT u.id FROM users u WHERE EXISTS ("
-                                                + " UNION ALL ".join(queries) + ")", args)}
-    users.update(job.user_id for job in images.JOBS.values() if job.kind in images.TEXT_KINDS and job.finished_at is None)
-    users.update(link.acc.user_id for link in owui_link.LINKS.values() if link.turns)
-    for (aid, _, _chat), turn in bridge.INITIATORS.items():
-        if (link := bridge.LINKS.get(aid)) is not None:
-            users.add(link.user_id if turn.user_id is None else turn.user_id)
-    users.update(job["owner"] for _, job, status in _workbench_jobs() if status["state"] in media_spool.ACTIVE)
-    return users
+    users = state.DB.execute("SELECT u.id FROM users u WHERE EXISTS (" + " UNION ALL ".join(queries) + ")", args)
+    return core.activity_users(users, images.JOBS.values(), images.TEXT_KINDS, owui_link.LINKS.values(),
+                               bridge.INITIATORS, bridge.LINKS, _workbench_jobs(), media_spool.ACTIVE)
 
 
 #: «Отменить» идущей и ждущей строки — обычный адрес отмены раздела (защита раздела — та же: 423)
@@ -205,14 +199,14 @@ def _speech(uid: int, after: float) -> list:
             f"SELECT substr(text, 1, {SPEECH_TITLE + 1}) AS text FROM speeches WHERE user_id = ? AND chat_id = ? AND deleted IS NULL ORDER BY created, rowid LIMIT 1",
             (uid, row["chat_id"])).fetchone()
         text = (first if first is not None else row)["text"]
-        return text if len(text) <= SPEECH_TITLE else text[:SPEECH_TITLE].rstrip() + "…"
+        return core.activity_title(text, SPEECH_TITLE)
 
     for key, row, started in running:
         job = speeches.JOBS.get(row["id"])
         detail = job.stage if job is not None else speeches.waiting(row) if row["state"] == "queued" else row["detail"]
         item = _item("speech", row, detail, head(row))
         # повторная озвучка — с новой постановки, не с создания
-        item.update(id=key, started=started)
+        core.activity_speech(item, key, started, None)
         out.append(item)
     for key, row, started in finished:
         item = _item("speech", row, row["detail"], head(row))
@@ -220,16 +214,14 @@ def _speech(uid: int, after: float) -> list:
             "SELECT detail FROM speeches WHERE user_id = ? AND chat_id = ? AND state = 'error' AND finished >= ?"
             " AND deleted IS NULL ORDER BY finished DESC LIMIT 1",
             (uid, row["chat_id"], clock.NOW() - JOBS_RECENT_SEC)).fetchone()
-        if failed:
-            item.update(state="error", detail=failed["detail"])
-        item.update(id=key, started=started)
+        core.activity_speech(item, key, started, failed)
         out.append(item)
     return out
 
 
 def _chat_done(uid: int, after: float) -> list:
     """Кончившиеся после `after` ответы через сервер (`chat.ANSWERED`), чьи диалог и сообщение ещё есть."""
-    mine = {mid: item for mid, item in chat.ANSWERED.items() if item[0] == uid and item[2] >= after}
+    mine = core.activity_answers(chat.ANSWERED, uid, after)
     if not mine:
         return []
     marks = ", ".join("?" * len(mine))
@@ -291,11 +283,8 @@ async def history(uid, hidden, limit, offset=0, ident="", queues=None):
         by_section[section] = rows.fetchall()
     if "media" not in hidden:
         def workbench():
-            tasks = [i for i in _workbench_items(uid, 0) if not ident or i["id"] == ident]
-            if queues is not None:
-                active = [info["state"] for _, _, info in _workbench_jobs(uid)]
-                queues["media"] = {key: active.count(key) for key in ("queued", "running")}
-            return tasks
+            states = (info["state"] for _, _, info in _workbench_jobs(uid))
+            return core.activity_media(_workbench_items(uid, 0), ident, queues, states)
         media_items = await asyncio.to_thread(workbench)
     return core.job_history(by_section, media_items, offset, limit)
 
@@ -346,12 +335,11 @@ async def job_history(query: HistoryQuery, request: Request):
                 row.update(core.media_details(info))
     auth.recheck(request)
     hidden = lock_policy.hidden(digest)
-    visible = [row for row in rows[:12] if row["section"] not in hidden]
+    page = core.activity_page(rows, queues, hidden, 12)
     if query.id:
-        for row in visible:
+        for row in page["items"]:
             _history_result(uid, row)
-    return {"items": visible, "more": len(rows) > 12,
-            "queues": {k: v for k, v in queues.items() if k not in hidden}}
+    return page
 
 
 @router.get("")
@@ -380,27 +368,21 @@ async def list_jobs(request: Request, since: "float | None" = None, visible: "bo
 
 
 def _waiting(uid, hidden, now):
-    found = []
-
-    def add(section, href, title, started):
-        found.append({"id": href, "section": section, "href": href, "title": title, "started": started})
-
+    chats = ()
     if "chat" not in hidden:
-        for cid, title, started in state.DB.execute(
+        chats = state.DB.execute(
                 "SELECT c.id,c.title,min(p.created) FROM chat_pending p JOIN chats c ON c.id=p.chat_id"
                 " JOIN messages m ON m.id=p.message_id WHERE c.user_id=? AND c.deleted IS NULL"
                 " AND p.resolved IS NULL AND p.created>=? AND NOT m.unchosen GROUP BY c.id",
-                (uid, now - chat_pending.PENDING_TTL_SEC)):
-            add("chat", f"chat/{cid}", title or "", started)
-    if "code" not in hidden:
+            (uid, now - chat_pending.PENDING_TTL_SEC))
+
+    def cards():
+        if "code" in hidden:
+            return
         for (aid, pid, cid), card in bridge.CARDS.items():
             link = bridge.LINKS.get(aid)
             if link and (link.user_id == uid or project_access.role(uid, aid, pid) == "editor"):
-                add("code", f"code/{aid}/{pid}/{cid}", link.name, card["at"])
-    for key, (owner, started) in list(owui_link.WAITING.items()):
-        aid, cid = key
-        if now - started > chat_pending.PENDING_TTL_SEC:
-            del owui_link.WAITING[key]
-        elif owner == uid and "owui" not in hidden:
-            add("owui", f"owui/{aid}/{cid}", "Open WebUI", started)
-    return sorted(found, key=lambda item: item["started"])
+                yield aid, pid, cid, link.name, card["at"]
+
+    return core.activity_waiting(uid, chats, cards(), owui_link.WAITING, "owui" in hidden,
+                                 now, chat_pending.PENDING_TTL_SEC)

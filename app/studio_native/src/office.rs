@@ -2,7 +2,7 @@
 use crate::text::{lines, space, trim};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PyString};
+use pyo3::types::{PyDict, PyList, PyString};
 use regex::Regex;
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -127,6 +127,27 @@ pub fn slide_plan(
     }
     deck.flush()?;
     Ok(deck.slides)
+}
+
+#[pyfunction]
+pub fn slide_picture(
+    sizes: &Bound<'_, PyDict>,
+    picture: &str,
+    length: usize,
+    maximum: usize,
+    size: (f64, f64),
+) -> PyResult<(f64, f64, f64, f64)> {
+    sizes.set_item(picture, length)?;
+    let mut left = maximum;
+    for (_, value) in sizes {
+        left = left
+            .checked_sub(value.extract()?)
+            .ok_or_else(|| PyValueError::new_err("слишком большой объём распакованных данных"))?;
+    }
+    let (w, h) = size;
+    let scale = (4.4 / w).min(4.8 / h);
+    let (w, h) = (w * scale, h * scale);
+    Ok((10.2 - w / 2., 4.15 - h / 2., w, h))
 }
 
 #[pyfunction]

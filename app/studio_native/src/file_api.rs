@@ -91,8 +91,6 @@ pub fn file_arguments<'py>(
         .import("json")?
         .call_method1("dumps", (&options,))?
         .len()?;
-    let decode = py.import("base64")?.getattr("b64decode")?;
-    let strict = obj!(py,"validate"=>true);
     let mut files = Vec::new();
     for item in inputs.iter() {
         let name = item.get_item("name")?;
@@ -100,9 +98,7 @@ pub fn file_arguments<'py>(
             return Err(invalid());
         }
         let name = filename(&name, clean_name)?;
-        let data = decode
-            .call((item.get_item("data")?,), Some(&strict))?
-            .cast_into::<PyBytes>()?;
+        let data = crate::binary::base64_data(&item.get_item("data")?)?;
         size = size.saturating_add(data.as_bytes().len());
         if size > maximum {
             return Err(invalid());
@@ -189,7 +185,6 @@ pub fn python_inputs<'py>(
     if !entry.get_item(0)?.eq("main.py")? || !(1..=256 << 10).contains(&code.len()?) {
         return Err(invalid());
     }
-    let encode = py.import("base64")?.getattr("b64encode")?;
     let mut seen = HashSet::new();
     let inputs = PyList::empty(py);
     for item in files.try_iter()?.take(last) {
@@ -198,11 +193,8 @@ pub fn python_inputs<'py>(
         if matches!(name.as_str(), "." | "..") || !seen.insert(name.clone()) {
             return Err(invalid());
         }
-        let data = encode.call1((item.get_item(1)?,))?.call_method0("decode")?;
-        inputs.append(PyList::new(
-            py,
-            [PyString::new(py, &name).into_any(), data],
-        )?)?;
+        let data = crate::binary::base64_text(&item.get_item(1)?)?;
+        inputs.append(PyList::new(py, [name, data])?)?;
     }
     Ok((code, inputs))
 }
@@ -212,7 +204,6 @@ pub fn python_result<'py>(
     data: &Value<'py>,
     clean_name: &Value<'py>,
 ) -> PyResult<(Files<'py>, String)> {
-    let py = data.py();
     let data = data.cast::<PyList>().map_err(|_| invalid())?;
     if data.len() != 4 {
         return Err(invalid());
@@ -231,8 +222,6 @@ pub fn python_result<'py>(
     {
         return Err(invalid());
     }
-    let decode = py.import("base64")?.getattr("b64decode")?;
-    let strict = obj!(py,"validate"=>true);
     let mut result = Vec::new();
     for pair in outputs.iter() {
         let pair = pair.cast::<PyList>().map_err(|_| invalid())?;
@@ -240,9 +229,7 @@ pub fn python_result<'py>(
             return Err(invalid());
         }
         let name = filename(&pair.get_item(0)?, clean_name)?;
-        let raw = decode
-            .call((pair.get_item(1)?,), Some(&strict))?
-            .cast_into::<PyBytes>()?;
+        let raw = crate::binary::base64_data(&pair.get_item(1)?)?;
         result.push((name, raw));
     }
     let log = |value: &Value<'_>| -> PyResult<String> {
@@ -272,10 +259,9 @@ pub fn file_collection<'py>(files: &Value<'py>, text: &str, maximum: usize) -> P
             .ok_or_else(|| PyValueError::new_err("распакованные файлы занимают больше 20 МиБ"))?;
         entries.push((item.get_item(0)?, raw));
     }
-    let encode = py.import("base64")?.getattr("b64encode")?;
     let mut output = Vec::new();
     for (name, raw) in entries {
-        let data = encode.call1((raw,))?.call_method0("decode")?;
+        let data = crate::binary::base64_text(&raw)?;
         output.push(obj!(py,"name"=>name,"data"=>data));
     }
     Ok(obj!(py,"text"=>text,"files"=>output))

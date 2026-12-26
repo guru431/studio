@@ -19,9 +19,7 @@
 токенов там нет.
 """
 import asyncio
-import base64
 from contextlib import AsyncExitStack, asynccontextmanager
-import hashlib
 import json
 import logging
 import math
@@ -138,7 +136,7 @@ def _path(value, *, root=False):
 
 
 def _b64(path):
-    return base64.urlsafe_b64encode(path.encode()).decode().rstrip("=")
+    return core.url64(path.encode())
 
 
 _size = core.storage_size
@@ -829,7 +827,7 @@ async def _link_slot(lid, ip):
 
 async def _link_content(session, path, snapshot=None, *, expected_size=None):
     """Hash the exact full response. Save those same bytes when serving a download."""
-    digest, size = hashlib.sha256(), 0
+    digest = core.LinkDigest(expected_size)
     headers = {**session.headers(rpc=False), "X-Studio-Path": _b64(path), "Accept-Encoding": "identity"}
     try:
         async with asyncio.timeout(LINK_DOWNLOAD_SEC), upstream.stream(
@@ -838,19 +836,14 @@ async def _link_content(session, path, snapshot=None, *, expected_size=None):
             if response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity":
                 raise _gone()
             async for chunk in response.aiter_bytes(LINK_HASH_CHUNK):
-                size += len(chunk)
-                if expected_size is not None and size > expected_size:
-                    raise _gone()
                 digest.update(chunk)
                 if snapshot is not None:
                     if shutil.disk_usage(state.CFG.tmp_dir).free < LINK_DISK_RESERVE + len(chunk):
                         raise _gone()
                     await audio.file_io(snapshot.write, chunk)
-            if expected_size is not None and size != expected_size:
-                raise _gone()
+            return digest.finish()
     except (OSError, TimeoutError, ValueError, httpx.HTTPError, upstream.UpstreamRefused):
         raise _gone() from None
-    return digest.hexdigest(), size
 
 
 async def _link_metadata(session, row, path):

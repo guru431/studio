@@ -125,11 +125,8 @@ pub fn upload_span(token: &str, header: &str, len: u64) -> Option<(u64, u64)> {
 }
 
 fn decode<'py>(data: &Value<'py>) -> PyResult<Value<'py>> {
-    let py = data.py();
-    let options = obj!(py,"strict_mode"=>true);
-    py.import("binascii")?
-        .getattr("a2b_base64")?
-        .call((data,), Some(&options))
+    crate::binary::base64_data(data)
+        .map(Bound::into_any)
         .map_err(|_| invalid())
 }
 

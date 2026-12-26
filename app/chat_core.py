@@ -1,6 +1,5 @@
 """Схемы API, строки диалога, составление истории модели и оценка текста."""
 import asyncio
-import base64
 import chat_limits
 import chat_projects
 import chat_system
@@ -8,7 +7,6 @@ import chat_tables
 import clock
 import connections
 import documents
-import json
 import media
 import model_options
 import profiles
@@ -234,12 +232,7 @@ def _sees_images(conn: "Connection | None", model: str) -> bool:
     configured = model_options.get(conn, "chat", model).get("capabilities")
     if configured is not None:
         return "vision" in configured
-    passport = connections.passport_of(conn) or {}
-    if not isinstance(passport, dict) or not isinstance(passport.get("models"), list):
-        return False
-    return any(isinstance(m, dict) and m.get("id") == model and isinstance(m.get("caps"), list)
-               and any(isinstance(c, dict) and c.get("name") == "vision" for c in m.get("caps") or ())
-               for m in passport.get("models") or ())
+    return core.model_vision(connections.passport_of(conn), model)
 
 
 def _refused_turns(rows, model: "str | None", *, oversized_text=None) -> set[str]:
@@ -270,10 +263,7 @@ def _stored_summary(chat_id: str, rows) -> "tuple[str, int] | None":
     """Хранимый пересказ диалога (`chats.summary`) и номер строки `summary_upto` среди `rows` (`_messages`); нет
     пересказа или его строки среди выбранных — None."""
     row = state.DB.execute("SELECT summary, summary_upto FROM chats WHERE id = ?", (chat_id,)).fetchone()
-    if row is None or row["summary"] is None:
-        return None
-    n = next((i for i, r in enumerate(rows) if r["id"] == row["summary_upto"]), None)
-    return None if n is None else (row["summary"], n)
+    return core.saved_summary(row, rows)
 
 
 def _last_skill(chat_id: str, upto: str) -> "tuple[str, str] | None":
@@ -287,14 +277,7 @@ def _last_skill(chat_id: str, upto: str) -> "tuple[str, str] | None":
     row = state.DB.execute("SELECT id, content, skill FROM messages WHERE chat_id = ? AND unchosen = 0"
                            " AND skill IS NOT NULL" + where + " ORDER BY created DESC, rowid DESC LIMIT 1",
                            args).fetchone()
-    if row is None:
-        return None
-    try:
-        chars = int(json.loads(row["skill"])["chars"])
-    except (ValueError, TypeError, KeyError):
-        return None
-    text = row["content"][:max(chars, 0)]
-    return (row["id"], text) if text else None
+    return core.skill_prefix(row)
 
 
 def _summary_head(summary: str, skill: "str | None") -> str:
@@ -308,10 +291,10 @@ def _history_head(chat_id: str, rows, upto: str) -> "tuple[str, str, int, tuple[
     или None) или None. Навык шапки — свойство пересказа: последний навык не позже `summary_upto` (его текст сжатие
     не пересказало); навык, вызванный после границы, шапку не меняет (начало запроса неизменно, п. 34)."""
     stored = _stored_summary(chat_id, rows)
-    end = next((i for i, r in enumerate(rows) if r["id"] == upto), len(rows))
-    if stored is None or stored[1] >= end:
+    boundary = core.active_summary_id(stored, rows, upto)
+    if boundary is None:
         return None
-    skill = _last_skill(chat_id, rows[stored[1]]["id"])
+    skill = _last_skill(chat_id, boundary)
     return _summary_head(stored[0], skill[1] if skill else None), stored[0], stored[1], skill
 
 
@@ -374,7 +357,7 @@ def _read_photos(paths: dict) -> dict:
             data = path.read_bytes() if path is not None else None
         except FileNotFoundError:
             data = None
-        urls[media_id] = None if data is None else f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
+        urls[media_id] = None if data is None else f"data:{mime};base64," + core.base64_text(data)
     return urls
 
 
@@ -382,7 +365,7 @@ async def fill_photos(chat_id: str, user_id: int, messages: list[dict], refs: "d
     """Картинки сообщений compose — data: URL; файлы читаются в потоке. Фото, которого нет на
     шаре, — короткая пометка текстом: иначе каждый следующий ход диалога падал бы. `refs` (StreamTask.photos)
     получает data: URL → id media: пауза хода хранит картинки ссылкой (`photo_refs`)."""
-    ids = {p["media_id"] for m in messages if isinstance(m["content"], list) for p in m["content"] if "media_id" in p}
+    ids = core.photo_ids(messages)
     if not ids:
         return messages
     paths = {}
@@ -393,10 +376,8 @@ async def fill_photos(chat_id: str, user_id: int, messages: list[dict], refs: "d
         except HTTPException:                        # строки media нет
             paths[media_id] = None, None
     urls = await asyncio.to_thread(_read_photos, paths)
-    for media_id in sorted(m for m in ids if urls[m] is None):
+    for media_id in core.photo_index(urls, refs):
         log.warning("чат %s: фото %s нет в хранилище — вместо него пометка", chat_id[:8], media_id)
-    if refs is not None:
-        refs.update({url: media_id for media_id, url in urls.items() if url})
     return core.photo_parts(messages, urls, NO_PHOTO)
 
 

@@ -23,6 +23,7 @@ import sections
 import model_options
 import speech
 from image_upload import UploadError
+from studio_native import core
 
 MAX_AUDIO = 8 * 1024 * 1024                      # две минуты записи браузера — с большим запасом
 FORM_SLACK = 64 * 1024
@@ -62,14 +63,10 @@ async def dictate(request: Request):
         raise HTTPException(e.status, {"code": "format" if e.status == 415 else "audio", "message": str(e)}) from None
     del raw
     try:
-        language = speech.language_of(fields.get("language"))
-    except ValueError:
-        raise HTTPException(422, {"code": "input", "message": "язык ввода — Авто, русский или английский"}) from None
-    dialog = fields.get("connection_id") or ""
-    if dialog and not (dialog.isascii() and dialog.isdigit() and len(dialog) <= 18):
-        raise HTTPException(422, {"code": "input", "message": "подключение диалога — число"})
-    return {"text": await recognize(uid, data, mime, name, language, dialog=int(dialog) if dialog else None,
-                                    chat_id=fields.get("chat_id") or None)}
+        language, dialog, chat_id = core.dictation_fields(fields, speech.LANGUAGES)
+    except ValueError as exc:
+        raise HTTPException(422, {"code": "input", "message": str(exc)}) from None
+    return {"text": await recognize(uid, data, mime, name, language, dialog=dialog, chat_id=chat_id)}
 
 
 async def recognize(uid: int, data: bytes, mime: str, name: str, language: "str | None" = None, *,

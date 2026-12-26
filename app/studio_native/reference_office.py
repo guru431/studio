@@ -1,5 +1,6 @@
 """План презентации, размеры столбцов, пути ZIP и правки Word."""
 import difflib
+import html
 import re
 from itertools import zip_longest
 
@@ -57,6 +58,16 @@ def slide_plan(text, heading, available, wrap):
         raise ValueError("нет текста для презентации")
     flush()
     return result
+
+
+def slide_picture(sizes, picture, length, maximum, size):
+    sizes[picture] = length
+    if sum(sizes.values()) > maximum:
+        raise ValueError("слишком большой объём распакованных данных")
+    width, height = size
+    scale = min(4.4 / width, 4.8 / height)
+    w, h = width * scale, height * scale
+    return 10.2 - w/2, 4.15 - h/2, w, h
 
 
 def sheet_plan(rows, title, maximum):
@@ -129,3 +140,37 @@ def revision_plan(before, after):
                     if v > u:
                         runs.append(("ins", "".join(new[u:v])))
     return result, count, pairs
+
+
+def revision_xml(before, after):
+    paragraphs, count, pairs = revision_plan(before, after)
+    xml = ['<w:body xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">']
+
+    def run(text, deleted=False):
+        tag = "delText" if deleted else "t"
+        xml.append("<w:r>")
+        for i, part in enumerate(text.split("\t")):
+            if i:
+                xml.append("<w:tab/>")
+            if part:
+                if re.search(r"[\x00-\x1f\ufffe\uffff]", part):
+                    raise ValueError("недопустимый знак XML")
+                space = ' xml:space="preserve"' if part.strip() != part else ""
+                xml.append(f"<w:{tag}{space}>{html.escape(part, quote=False)}</w:{tag}>")
+        xml.append("</w:r>")
+
+    revision = 0
+    for plain, runs in paragraphs:
+        xml.append("<w:p>")
+        if plain:
+            run(plain)
+        for action, text in runs:
+            if action == "equal":
+                run(text)
+            else:
+                xml.append(f'<w:{action} w:id="{revision}" w:author="Studio">')
+                revision += 1
+                run(text, action == "del")
+                xml.append(f"</w:{action}>")
+        xml.append("</w:p>")
+    return "".join(xml) + "</w:body>", count, pairs

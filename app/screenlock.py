@@ -10,7 +10,6 @@ auth.SCREEN_LOCK_PATHS. Сессия запроса — request.state.digest. Pa
 Журнал — только события с id: credential id, открытый ключ,
 вызов, ответы устройства, пароль, PIN и его хеш туда не пишутся."""
 import asyncio
-import hashlib
 import json
 import logging
 import re
@@ -35,6 +34,7 @@ import security
 import security_log
 import session_devices
 import state
+from studio_native import core
 
 PASSWORD_MAX = 1024
 PIN_FAILS = 10                   # неверные PIN подряд на учётку — дальше только пароль
@@ -72,10 +72,7 @@ class ScreenLock(BaseModel):
     @field_validator("sections")
     @classmethod
     def valid_sections(cls, value):
-        if value is None or not value or ("*" in value and value != ["*"]) or any(
-                section not in (*lock_policy.SECTIONS, "*") for section in value):
-            raise ValueError("выберите всё приложение или хотя бы один раздел")
-        return list(dict.fromkeys(value))
+        return core.lock_sections(value, lock_policy.SECTIONS)
 
     @field_validator("timeout")
     @classmethod
@@ -170,7 +167,7 @@ def _take(digest: str, kind: str, origin: str) -> bytes | None:
 
 def _handle(key_id: str) -> str:
     """id ключа в API — хеш credential id: DELETE несёт его строкой запроса, а её пишет журнал Apache."""
-    return hashlib.sha256(key_id.encode()).hexdigest()[:16]
+    return core.sha256_hex(key_id.encode())[:16]
 
 
 def _descriptors(uid: int, sign_in_rp: str | None = None) -> list[PublicKeyCredentialDescriptor]:

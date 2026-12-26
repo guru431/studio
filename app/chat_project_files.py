@@ -1,6 +1,5 @@
 """Project folders and files, stored in Studio media. Files from chat history follow their chat."""
 import asyncio
-import hashlib
 import json
 import logging
 from pathlib import PurePosixPath
@@ -44,7 +43,6 @@ INDEXER: asyncio.Task | None = None
 INDEX_DIRTY = False
 log = logging.getLogger("studio")
 _ID = re.compile(r"[0-9a-f]{32}")
-_MILLISECONDS = re.compile(r"-?[0-9]{1,16}")
 
 
 class FolderIn(BaseModel):
@@ -356,21 +354,11 @@ def _folder_totals(uid, pid, parent, children):
 
 
 def _preview_kind(name, mime):
-    suffix = name.lower().rpartition(".")[2] if "." in name else ""
-    if "." + suffix in office_preview.EXTENSIONS:
-        return "office"
-    if suffix in ("markdown", "mdown"):
-        return "text"
-    return my_files.stored_preview_kind(name, mime)
+    return core.project_file_kind(name, mime, office_preview.EXTENSIONS, my_files.PREVIEW_MEDIA, my_files.PREVIEW_TEXT)
 
 
 def _tree_path(pid, row):
-    path, labels = [], []
-    while row is not None:
-        path.append(row["id"])
-        labels.append(row["name"])
-        row = _entry(pid, row["parent_id"]) if row["parent_id"] else None
-    return {"path": "/".join(reversed(path)), "label": "/".join(reversed(labels))}
+    return core.project_breadcrumb(row, pid, _entry)
 
 
 @router.get("/locate/{mid}")
@@ -544,11 +532,8 @@ async def search(pid: str, body: SearchIn, request: Request):
         if len(items) > PAGE:
             break
     if len(items) <= PAGE:
-        for row in _chat_files(uid, pid, limit=-1, sort="name", direction="asc"):
-            if query in row["download_name"].casefold() and _visible(row["user_id"], row["id"]):
-                items.append({"path": f"{CHAT_FILES}/chat-{row['id']}", "label": row["download_name"]})
-            if len(items) > PAGE:
-                break
+        rows = _chat_files(uid, pid, limit=-1, sort="name", direction="asc")
+        core.project_chat_matches(items, rows, query, _visible, CHAT_FILES, PAGE)
     counters = dict(pending=0, failed=0, unsupported=0, empty=0)
     if project["file_search"]:
         rows = state.DB.execute(
@@ -562,8 +547,7 @@ async def search(pid: str, body: SearchIn, request: Request):
         counters = core.project_index(visible, documents.DOC_MAX, {*documents.SUFFIXES, *office_preview.EXTENSIONS})
     if counters["pending"]:
         index_project_files(pid)
-    return {"items": items[:PAGE], "more": len(items) > PAGE, "complete": not (counters["pending"] or counters["failed"]),
-            **({"index": counters} if any(counters.values()) else {})}
+    return core.project_search_page(items, PAGE, counters)
 
 
 @router.get("", response_model=dict[str, Any])
@@ -583,10 +567,8 @@ async def list_files(pid: str, request: Request, parent: str | None = None, afte
     visible = (r for r in children if r["media_id"] is None or _readable(uid, r["user_id"], r["media_id"]))
     entries = core.project_entries(pid, visible, totals, _results_folder_id(pid), False, _preview_kind)
     if parent is None:
-        chat_files = [row for row in _chat_files(uid, pid, limit=-1) if _visible(row["user_id"], row["id"])]
-        if chat_files:
-            entries.insert(0, {"id": CHAT_FILES, "dir": True, "from_chat": True,
-                               "size": sum(row["size"] for row in chat_files), "files": len(chat_files), "folders": 0})
+        chat_files = (row for row in _chat_files(uid, pid, limit=-1) if _visible(row["user_id"], row["id"]))
+        core.project_chat_folder(entries, chat_files, CHAT_FILES)
     return {"entries": entries, "next": None}
 
 
@@ -635,12 +617,10 @@ def stop_uploads(uid):
 
 async def receive_block(uid, pid, parent, name, request):
     root = request.headers.get("x-studio-upload-checksum", "")
-    match = re.fullmatch(r"bytes ([0-9]{1,10})-([0-9]{1,10})/([0-9]{1,10})", request.headers.get("content-range", ""))
-    if not match or not re.fullmatch("[0-9a-f]{64}", root):
+    bounds = core.project_block(request.headers.get("content-range", ""), root, UPLOAD_MAX, BLOCK)
+    if bounds is None:
         raise _error(422, "upload", "Проверьте диапазон и контрольную сумму файла")
-    start, end, size = map(int, match.groups())
-    if not (0 <= start <= end < size <= UPLOAD_MAX and start % BLOCK == 0 and end == min(start+BLOCK, size)-1):
-        raise _error(422, "upload", "Проверьте диапазон и контрольную сумму файла")
+    start, end, size = bounds
     raw = await forms.read_body(request, BLOCK)
     if len(raw) != end-start+1:
         raise _error(422, "upload", "Проверьте диапазон и контрольную сумму файла")
@@ -663,7 +643,7 @@ async def receive_block(uid, pid, parent, name, request):
     item["timer"] = asyncio.get_running_loop().call_later(1800, discard_partial, uid, item)
     if start > item["offset"]:
         raise _error(409, "upload", "Повторите загрузку файла")
-    block_hash = hashlib.sha256(raw).digest()
+    block_hash = core.sha256_bytes(raw)
     if start < item["offset"]:
         if item["hashes"][start//BLOCK] != block_hash:
             raise _error(409, "upload", "Проверьте диапазон и контрольную сумму файла")
@@ -686,7 +666,7 @@ async def receive_block(uid, pid, parent, name, request):
         item["hashes"].append(block_hash)
         item["offset"] = end+1
     if item["offset"] == size:
-        if hashlib.sha256(b"".join(item["hashes"])).hexdigest() != root:
+        if core.sha256_hex(b"".join(item["hashes"])) != root:
             discard_partial(uid, item)
             raise _error(409, "upload", "Проверьте диапазон и контрольную сумму файла")
         item["busy"] = True
@@ -699,7 +679,7 @@ async def staged_blocks(item):
     await file_io(stream.seek, 0)
     for digest in item["hashes"]:
         block = await file_io(stream.read, BLOCK)
-        if hashlib.sha256(block).digest() != digest:
+        if core.sha256_bytes(block) != digest:
             raise _error(409, "upload", "Проверьте диапазон и контрольную сумму файла")
         yield block
 
@@ -715,13 +695,12 @@ async def upload(pid: str, request: Request):
         name = _name(unquote(request.headers.get("x-studio-name", ""), errors="strict"))
     except UnicodeError:
         raise _error(422, "invalid", "недопустимое имя файла") from None
-    length = request.headers.get("content-length", "")
-    if length.isascii() and length.isdecimal() and (len(length) > 10 or int(length) > UPLOAD_MAX):
+    headers = core.project_upload_headers(name, request.headers.get("content-length", ""),
+                                          request.headers.get("x-studio-mtime", ""), UPLOAD_MAX,
+                                          my_files.PREVIEW_MEDIA, my_files.PREVIEW_TEXT)
+    if headers is None:
         raise _error(413, "too_large", "файл больше 1 ГиБ")
-    kind = my_files.preview_kind(name)
-    mime = kind if kind in my_files.PREVIEW_MEDIA.values() else "application/octet-stream"
-    raw_mtime = request.headers.get("x-studio-mtime", "")
-    mtime = my_files.file_timestamp(int(raw_mtime) / 1000) if _MILLISECONDS.fullmatch(raw_mtime) else None
+    mime, mtime = headers
     staged = None
     try:
         if "content-range" in request.headers or "x-studio-upload-checksum" in request.headers:
@@ -776,9 +755,10 @@ def _require_deletable(uid, row):
 
 
 def _selection(pid, ids):
-    if not 0 < len(ids) <= SELECTION_MAX or not all(_ID.fullmatch(item_id) for item_id in ids):
+    selection = core.project_selection(ids, SELECTION_MAX, False)
+    if selection is None:
         raise _error(422, "invalid", "неверный список файлов проекта")
-    rows = [_entry(pid, item_id) for item_id in dict.fromkeys(ids)]
+    rows = [_entry(pid, item_id) for item_id in selection]
     if len({row["parent_id"] for row in rows}) != 1:
         raise _error(422, "invalid", "выберите файлы и папки на одном уровне")
     return rows
@@ -863,19 +843,14 @@ def _deleted(uid, pid, root=None):
         " WHERE t.project_id=? AND (t.actor=? OR ?) AND t.deleted>=?"
         " AND (? IS NULL OR t.root_id=?) ORDER BY t.deleted DESC, t.rowid",
         (pid, uid, project["user_id"] == uid, clock.NOW() - trash.TRASH_SEC, root, root))
-    groups = {}
-    for row in rows:
-        groups.setdefault(row["root_id"], []).append(row)
-    for key, group in groups.items():
-        if group[0]["id"] == key and all(not r["media_id"] or _readable(uid, r["user_id"], r["media_id"]) for r in group):
+    for group in core.project_trash_groups(rows):
+        if all(not r["media_id"] or _readable(uid, r["user_id"], r["media_id"]) for r in group):
             yield group
 
 
 @router.get("/trash")
 async def deleted(pid: str, request: Request):
-    return {"items": [{"id": group[0]["id"], "name": group[0]["name"], "deleted": group[0]["deleted"],
-                       "files": sum(bool(r["media_id"]) for r in group), "bytes": sum(r["size"] or 0 for r in group)}
-                      for group in _deleted(request.state.user.id, pid)]}
+    return core.project_trash_cards(_deleted(request.state.user.id, pid))
 
 
 @router.post("/trash/{root}/restore")
@@ -1067,15 +1042,10 @@ def _archive_entries(uid, pid, parent, assets):
         rows = _chat_files(uid, pid, limit=-1)
         if any(row["protected"] for row in rows):
             raise _error(409, "protected", "в архиве есть файлы диалогов с защищённым источником")
-        names = {name.split("/", 1)[0].casefold() for name, _, _ in entries}
-        label = "Файлы диалогов"
-        while label.casefold() in names:
-            label += "_"
-        prefix = label + "/" if parent is None else ""
-        safe = [{"download_name": _source_name(row["download_name"])} for row in rows]
-        for name, row in zip(media._entry_names(safe), rows):
+        names = core.project_archive_names(entries, rows, parent is None, NAME_MAX)
+        for name, row in zip(names, rows):
             lock_policy.require_media(row["user_id"], row["id"])
-            entries.append((prefix + name, _archive_asset(assets, row, row["id"]), row["created"]))
+            entries.append((name, _archive_asset(assets, row, row["id"]), row["created"]))
     return entries
 
 
@@ -1088,9 +1058,8 @@ async def download_zip(pid: str, request: Request, parent: str | None = None,
     if item:
         entries = []
         if parent == CHAT_FILES:
-            selection = list(dict.fromkeys(item))
-            if len(selection) > SELECTION_MAX or any(not key.startswith("chat-") or not _ID.fullmatch(key[5:])
-                                                     for key in selection):
+            selection = core.project_selection(item, SELECTION_MAX, True)
+            if selection is None:
                 raise _error(422, "invalid", "неверный список файлов проекта")
             rows = {f"chat-{row['id']}": row for row in _chat_files(uid, pid, limit=-1)}
             if any(key not in rows or rows[key]["protected"] for key in selection):

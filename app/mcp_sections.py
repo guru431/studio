@@ -6,10 +6,8 @@ uploading a source or collecting the result of a permitted tool.
 """
 
 import asyncio
-import base64
 import binascii
 from contextlib import AsyncExitStack, asynccontextmanager
-import hashlib
 import json
 import math
 import re
@@ -27,7 +25,7 @@ import access
 import auth
 import cleaner_route
 import clock
-from connections import context_size
+from connections import CONTEXT_FIELDS
 import forms
 import images
 import mcp_client as mcp
@@ -42,7 +40,7 @@ import state
 from studio_native import core
 import upstream
 import voices
-from chat_sampling import SamplingParams, catalogue as parameter_catalogue, reported as reported_parameters
+from chat_sampling import SamplingParams, reported as reported_parameters
 
 router = APIRouter(prefix="/api/mcp-tools")
 VIDEO_TOOLS = {"video_create", "generate_video"}
@@ -121,14 +119,8 @@ def supported(section, tools, *, uid=None, sid=None, item=None):
             continue
         schema, files = spec
         limits = speech.tool_limits(tool)
-        seconds = limits.max_seconds if limits else None
-        if section == "transcribe":
-            seconds = min(seconds, TRANSCRIBE_PART_MAX) if seconds else TRANSCRIBE_PART_MAX
-        yield {"name": name, "title": clean_text(tool.get("title"), 160),
-               "description": clean_text(tool.get("description"), 2000),
-               "files": files,
-               "schema": schema, "jobs": {"job_status", "job_result"} <= by_name.keys(),
-               "limits": {"max_seconds": seconds} if seconds else None}
+        yield core.section_card(tool, schema, files, {"job_status", "job_result"} <= by_name.keys(),
+                                limits.max_seconds if limits else None, TRANSCRIBE_PART_MAX if section == "transcribe" else None)
 
 
 def valid_model_id(model):
@@ -167,21 +159,9 @@ async def service_declarations(session):
         return (await call(session, "services_list", {}, timeout=DISCOVERY_TIMEOUT)).get("structuredContent")
 
 
-def _model_property(tool):
-    properties = tool["schema"].get("properties")
-    model = properties.get("model") if isinstance(properties, dict) else None
-    return model if isinstance(model, dict) else {}
-
-
 async def section_models(section, session, tools, listed, uid, *, load_services=None):
     """Some MCP servers expose model choices in services_list instead of the tool schema."""
-    candidates = [tool for tool in tools
-                  if (section != "photo" or tool["name"] in {"image_generate", "image_edit", "generate_image", "edit_image"})
-                  and ((prop := _model_property(tool)).get("type") == "string"
-                       or (section == "ocr" and not prop))
-                  and not prop.keys() & {"enum", "const", "default"}]
-    describers = [tool for tool in tools if tool["name"] in {"image_describe", "describe_image"}
-                  and not _model_property(tool)]
+    candidates, describers = core.section_candidates(section, tools)
     if not (candidates or describers) or not any(isinstance(tool, dict) and tool.get("name") == "services_list" for tool in listed):
         return
     if not access.tool_allowed(uid, session.sid, "services_list"):
@@ -190,45 +170,12 @@ async def section_models(section, session, tools, listed, uid, *, load_services=
         data = await load_services() if load_services is not None else await service_declarations(session)
     except (HTTPException, TimeoutError):
         return
-    if not isinstance(data, dict):
-        return
-    services = data.get("services")
-    if section != "photo":
-        name = {"transcribe": "asr", "speech": "tts", "translate": "llm"}.get(section, section)
-        service = services.get(name) if isinstance(services, dict) else None
-        if isinstance(service, dict):
-            ids = service.get("models")
-            ids = ids[:MODEL_CHOICES_MAX] if isinstance(ids, list) else [service.get("model")]
-            choices = list(model_catalog({"data": [{"id": model} for model in ids]}))
-            if choices:
-                for tool in candidates:
-                    tool["models"] = choices
-        return
-    vision = services.get("vision") if isinstance(services, dict) else None
-    if isinstance(vision, dict):
-        fixed = list(model_catalog({"data": [{"id": vision.get("model")}]}))
-        if fixed:
-            for tool in describers:
-                tool["models"] = fixed
-    declarations = data.get("declarations")
-    images_catalog = declarations.get("images") if isinstance(declarations, dict) else None
-    video = services.get("video") if isinstance(services, dict) else None
-    video_models = video.get("model_limits") if isinstance(video, dict) else None
-    choices = [name for name in model_catalog(images_catalog) if not isinstance(video_models, dict) or name not in video_models]
-    if choices:
-        for tool in candidates:
-            tool["models"] = choices
+    core.section_declarations(section, candidates, describers, data, MODEL_ID_MAX, MODEL_CHOICES_MAX)
 
 
 def require_chat_policy():
     if cleaner_route.forced():
         raise mcp.refused("Ответы через MCP недоступны при обязательном Cleaner", "cleaner_forced")
-
-
-def model_mode(item):
-    info = item.get("model_info")
-    mode = item.get("mode") or (info.get("mode") if isinstance(info, dict) else None)
-    return mode.strip().lower() if isinstance(mode, str) and mode.strip() else None
 
 
 def chat_service_models(data):
@@ -260,39 +207,20 @@ async def chat_models(session, uid, *, managing=False, load_services=None):
         return [], None
 
     entries = model_catalog(result.get("structuredContent"))
-    models = {name: model_mode(item) for name, item in entries.items()}
+    modes, allowed = core.mcp_model_modes(entries, tool)
     chosen = model_selection(session.sid, "chat")
-    schema = _model_property(tool)
-    choices = schema.get("enum")
-    if isinstance(schema.get("const"), str):
-        choices = [schema["const"]]
-    if isinstance(choices, list):
-        choices = [name for name, mode in models.items() if name in choices and mode in (None, "chat")]
-    else:
-        data = None
-        has_services = "services_list" in names and access.tool_allowed(uid, session.sid, "services_list")
-        if None in models.values() and has_services:
-            try:
-                data = await load_services() if load_services is not None else await service_declarations(session)
-            except (HTTPException, TimeoutError):
-                pass   # explicit chat modes and the tool default are still usable
-        chat_names, other_names, split_catalog = chat_service_models(data)
-        default = schema.get("default")
-        # A restricted client can expose only models_list and llm_ask. Let its owner explicitly
-        # select untyped catalogue entries. A provider roster, enum or explicit mode still wins.
-        selectable = set(models if managing else chosen or ()) if not has_services and schema.get("type") == "string" else set()
-        choices = [name for name, mode in models.items() if mode == "chat" or (mode is None and (
-            name in chat_names or (name not in other_names and (split_catalog or name == default or name in selectable))))]
+    data = None
+    has_services = allowed is None and "services_list" in names and access.tool_allowed(uid, session.sid, "services_list")
+    if has_services and None in modes.values():
+        try:
+            data = await load_services() if load_services is not None else await service_declarations(session)
+        except (HTTPException, TimeoutError):
+            pass   # explicit chat modes and the tool default are still usable
+    choices = core.mcp_model_choices(modes, tool, allowed, chosen, managing, has_services, chat_service_models(data))
     if not managing:
-        if chosen is not None:
-            choices = [name for name in choices if name in chosen]
-        props = tool["schema"].get("properties", {})
-        defaults = parameter_catalogue({key: {"supported": True, "default": props[key].get("default")}
-                                        for key in [*chat_sampling(tool), "reasoning_effort"] if key in props})
-        tool = dict(tool, model_parameters={
-            name: defaults | parameter_catalogue(entries[name].get("parameters")) for name in choices})
+        tool, windows = core.mcp_model_parameters(entries, tool, choices, chat_sampling(tool), CONTEXT_FIELDS)
         found.chat_windows.clear()
-        found.chat_windows.update((name, context_size(entries[name])) for name in choices)
+        found.chat_windows.update(windows)
     return choices, tool
 
 
@@ -336,10 +264,6 @@ def fit_chat_text(messages, layout):
     if fitted is None:
         raise mcp.refused("Текст сообщения превышает предел схемы модели MCP", "too_large", 413)
     return fitted
-
-
-def _thinking_field(properties):
-    return core.thinking_field(properties)
 
 
 def chat_controls(tool):
@@ -403,43 +327,10 @@ async def ask_chat(uid, sid, model, messages, *, target, tool, options, continui
     if len(messages) > chat_message_limit(tool):
         raise mcp.refused("Контекст превышает предел модели MCP. Продолжите в новом диалоге", "too_large", 413)
     messages = fit_chat_text(messages, chat_text_layout(tool))
-    images = [len(part["image_url"]["url"]) for message in messages if isinstance(message["content"], list)
-              for part in message["content"] if part["type"] == "image_url"]
-    if max(images, default=0) > CHAT_IMAGE_URL_MAX or sum(images) > CHAT_IMAGE_TOTAL_MAX:
+    if not core.mcp_image_budget(messages, CHAT_IMAGE_URL_MAX, CHAT_IMAGE_TOTAL_MAX):
         raise mcp.refused("Фото превышают предел модели MCP", "too_large", 413)
-    advertised = tool.get("model_parameters", {}).get(model, {})
-    overrides = {key: options[key] for key in chat_sampling(tool) if key in options
-                 and advertised.get(key, {}).get("supported") is not False}
-    properties = tool["schema"].get("properties", {})
-    controls = chat_controls(tool)
-    if controls["mcp_ok"] and options.get("tools"):
-        overrides["tools"] = options["tools"]
-        if "tool_choice" in properties:
-            overrides["tool_choice"] = "auto"
-    if options.get("reasoning_effort") in controls["effort_levels"] and advertised.get("reasoning_effort", {}).get("supported") is not False:
-        overrides["reasoning_effort"] = options["reasoning_effort"]
-    if isinstance(options.get("thinking"), bool) and controls["thinking_ok"]:
-        toggle = _thinking_field(properties)
-        if toggle:
-            overrides[toggle] = options["thinking"]
-            if not options["thinking"]:
-                overrides.pop("reasoning_effort", None)
-        elif not options["thinking"]:
-            overrides["reasoning_effort"] = "none"
-        elif "reasoning_effort" not in overrides:
-            levels = controls["effort_levels"]
-            overrides["reasoning_effort"] = "medium" if "medium" in levels else levels[0]
-    max_tokens = properties.get("max_tokens")
-    limits = field_limits(max_tokens)
-    if limits and max_tokens.get("type") == "integer" and limits["max"] is not None and limits["enum"] is None:
-        budget = min(math.floor(limits["max"]), CHAT_MAX_OUTPUT, options.get("max_tokens", CHAT_MAX_OUTPUT))
-        if budget >= max(limits["min"] or 1, 1):
-            overrides["max_tokens"] = budget
-    effort = properties.get("reasoning_effort")
-    if continuing and "thinking" not in options and isinstance(effort, dict) and effort.get("type") == "string":
-        choices = effort.get("enum")
-        if isinstance(choices, list) and "none" in choices:
-            overrides["reasoning_effort"] = "none"
+    overrides = core.mcp_chat_options(tool, model, options, chat_sampling(tool), continuing, CHAT_MAX_OUTPUT,
+                                      (LIMIT_MAX, ENUM_MAX, ENUM_TEXT))
     check_bounds(tool, overrides)
     session = mcp.Session(item, uid=uid)
     job_id = None
@@ -911,7 +802,7 @@ async def speech_audio(session, result):
         mime, encoded = block.get("mimeType"), block.get("data")
         if block.get("type") == "audio" and mime in {"audio/wav", "audio/mpeg"} and isinstance(encoded, str):
             try:
-                data = base64.b64decode(encoded, validate=True)
+                data = core.base64_data(encoded)
             except (ValueError, binascii.Error):
                 break
             if data:
@@ -944,7 +835,7 @@ def artifact_transfer(tools):
 async def upload_artifact(session, data, mime, name=None, *, transfer=None, allow_transfer=None, allow_upload=None):
     """Файл на сервер MCP (`artifact_upload`) → `{id, path}`; `path` — путь файла на сервере, если сервер его
     сообщил (иначе пусто), `name` — имя файла для сервера (файлы чата)."""
-    args = {"data_base64": base64.b64encode(data).decode(), "mime_type": mime}
+    args = {"data_base64": core.base64_text(data), "mime_type": mime}
     if name:
         args["name"] = name
     # Keep the normal response budget and allow for sending the encoded body at 512 KiB/s.
@@ -984,21 +875,19 @@ async def upload_artifact_chunks(session, data, mime, name, allow_transfer=None)
     plan = await call(session, ARTIFACT_PREPARE_UPLOAD, args, allow=allow_transfer)
     aid = uploaded_artifact(plan)["id"]
     offered = plan["structuredContent"].get("chunk_size")
-    if type(offered) is not int or offered < (64 << 10):
+    ranges = core.mcp_upload_ranges(total, offered, ARTIFACT_UPLOAD_CHUNK)
+    if ranges is None:
         raise mcp.refused("MCP вернул неверные параметры загрузки")
-    chunk = min(offered, ARTIFACT_UPLOAD_CHUNK)
-    for start in range(0, total, chunk):
+    for start, end, content_range, extra_timeout in ranges:
         if allow_transfer is not None and not allow_transfer():
             raise mcp.refused("Подключение или права MCP изменились")
-        end = min(start + chunk, total)
         code, part = await http_call(session, "PATCH", f"/artifacts/{aid}/content", content=data[start:end],
-                                     headers={"Content-Range": f"bytes {start}-{end - 1}/{total}"},
-                                     timeout=mcp.TIMEOUT + math.ceil((end - start) / (512 << 10)))
+                                     headers={"Content-Range": content_range}, timeout=mcp.TIMEOUT + extra_timeout)
         if code != 200:
             raise _failed(code, part)
         if not isinstance(part, dict) or part.get("id") != aid or part.get("received") != end:
             raise mcp.refused("MCP не подтвердил загрузку файла")
-    checksum = json.dumps({"sha256": hashlib.sha256(data).hexdigest()}).encode("ascii")
+    checksum = json.dumps({"sha256": core.sha256_hex(data)}).encode("ascii")
     if allow_transfer is not None and not allow_transfer():
         raise mcp.refused("Подключение или права MCP изменились")
     code, done = await http_call(session, "POST", f"/artifacts/{aid}/complete", content=checksum,
@@ -1012,7 +901,7 @@ async def upload_artifact_chunks(session, data, mime, name, allow_transfer=None)
 
 def upload_bytes(file):
     try:
-        data = base64.b64decode(file.data or "", validate=True)
+        data = core.base64_data(file.data or "")
     except (ValueError, UnicodeError):
         raise mcp.refused("Неверные данные файла MCP", "invalid", 422) from None
     if not data or len(data) > UPLOAD_MAX:
@@ -1167,9 +1056,7 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
         tool = next((candidate for candidate in tools if candidate["name"] == body.tool), None)
         if tool is None:
             raise mcp.refused("Инструмент недоступен в этом разделе MCP")
-        args = {key: value for key, value in body.arguments.items() if key not in body.files}
-        if stamp is not None:  # Replay may restore parameters from an older tool schema.
-            args = {key: value for key, value in args.items() if key in tool["schema"].get("properties", {})}
+        args = core.mcp_run_arguments(tool, body.arguments, body.files, stamp is not None)
         selected_model_argument(tool, args)
         if not body.files.keys() <= tool["files"].keys():
             raise mcp.refused("Инструмент не принимает этот файл MCP", "invalid", 422)
@@ -1178,13 +1065,10 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
             raise mcp.refused("Для правки кистью нужно одно исходное фото и одна маска", "invalid", 422)
         parts = []
         if long_speech and "text" in args:
-            cap = tool["schema"].get("properties", {}).get("text", {}).get("maxLength")
-            limit = min(cap, speeches.TEXT_MAX) if type(cap) is int and cap > 0 else speeches.TEXT_MAX
-            if len(args["text"]) > limit:
-                if len(args["text"]) <= SPEECH_PARTS_MAX * limit:
-                    parts = speeches.split_text(args["text"], limit)
-                if not parts or len(parts) > SPEECH_PARTS_MAX:
-                    raise mcp.refused("Слишком много частей озвучки для выбранного инструмента", "too_big", 413)
+            parts = core.mcp_speech_parts(tool, args["text"], speeches.TEXT_MAX, SPEECH_PARTS_MAX)
+            if parts is None:
+                raise mcp.refused("Слишком много частей озвучки для выбранного инструмента", "too_big", 413)
+            if parts:
                 args["text"] = parts[0]
         if body.voice_id:
             for key in ("voice", "reference_artifact_id"):
@@ -1301,33 +1185,12 @@ async def record_result(session, section, server, tool, args, result, remote_id,
     operations.check(session.uid)
     rid = uuid.uuid4().hex
     stamp = mcp_sources.stamp(session.stamp)
-    text = "\n\n".join(speech_batch["parts"]) if speech_batch else args.get("text")
-    prompt = clean_text(args.get("prompt") or text, 24_000)
-    model = clean_text(args.get("model"), MODEL_ID_MAX)
-    metadata = {}
-    if section == "photo":
-        if gallery_source is not None:
-            metadata["source_media_id"] = gallery_source
-        if gallery_mask is not None:
-            metadata["mask_media_id"] = gallery_mask
-        size = args.get("size")
-        if isinstance(size, str) and re.fullmatch(r"[1-9][0-9]{0,4}x[1-9][0-9]{0,4}", size):
-            metadata["size"] = size
-        seed, strength = args.get("seed"), args.get("strength")
-        if type(seed) is int and 0 <= seed <= 2**53 - 1 and args.get("n", 1) == 1:
-            metadata["seed"] = seed
-        if type(strength) in (int, float) and 0 <= strength <= 1:
-            metadata["strength"] = strength
-    initial = {"photo": metadata} if metadata else {}
-    if speech_batch:
-        initial["speech_batch"] = speech_batch
+    prompt, model, initial = core.mcp_job_initial(section, args, gallery_source, gallery_mask, speech_batch,
+                                                  tool in VIDEO_TOOLS, MODEL_ID_MAX)
     if section == "translate":
         import translate
         if translation := translate.mcp_metadata(args, session.sid):
             initial["translate"] = translation
-    if section == "video" and tool in VIDEO_TOOLS:
-        initial["video"] = {"source_media_id": gallery_source,
-                            "arguments": {key: value for key, value in args.items() if key not in {"artifact_id", "prompt"}}}
     state.DB.execute("BEGIN")
     try:
         state.DB.execute("INSERT INTO mcp_section_jobs(id, user_id, section, server_id, server, tool, model, prompt, "
@@ -1436,7 +1299,7 @@ async def save_history(session, section, rid, result):
                 aid, _, _ = source
                 mid = await _save_artifact(session, aid, mime, name, remaining)
             else:
-                raw = base64.b64decode(file["base64"], validate=True)
+                raw = core.base64_data(file["base64"])
                 if not raw or len(raw) > remaining:
                     raise ValueError("result size")
                 mid = await media.save_async(session.uid, raw, mime, name, thumb=mime.startswith("image/"))
@@ -1449,27 +1312,11 @@ async def save_history(session, section, rid, result):
         remaining -= state.DB.execute("SELECT size FROM media WHERE id = ?", (mid,)).fetchone()[0]
         media_ids.append(mid)
         saved.append({"mime": mime, "name": name, "url": f"/api/media/{mid}"})
-    output["files"] = previous.get("files", []) + saved if batch else saved
-    if retryable:
-        output["retry_artifacts"] = retryable
     operations.check(session.uid)
-    if section == "photo":
-        output["photo"] = images.mcp_photo_metadata(output | previous)
-        if isinstance(data, dict) and len(saved) == 1:
-            seed = data.get("seed")
-            if type(seed) is int and 0 <= seed <= 2**53 - 1:
-                output["photo"]["seed"] = seed
-    elif section == "video":
-        metadata = previous.get("video")
-        if metadata is not None:
-            metadata["finished"] = clock.NOW()
-            seed = data.get("seed") if isinstance(data, dict) else None
-            if type(seed) is int and 0 <= seed <= 2**53 - 1:
-                metadata["seed"] = seed
-            output["video"] = metadata
-    audio_missing = batch and not any(file["mime"].startswith("audio/") for file in saved)
-    if batch and not audio_missing and not missing and batch["parts"][1:]:
-        output["speech_batch"] = {**batch, "parts": batch["parts"][1:]}
+    required = ("image/" if section == "photo" and row["tool"] in images.MCP_PHOTO_TOOLS else
+                "video/" if section == "video" and row["tool"] in VIDEO_TOOLS else None)
+    finished = clock.NOW() if section == "video" and previous.get("video") is not None else None
+    status, words = core.mcp_job_finish(section, output, previous, data, saved, (missing, retryable, finished), required)
     state.DB.execute("BEGIN")
     try:
         state.DB.executemany("INSERT INTO mcp_section_files(job_id, user_id, media_id) VALUES (?, ?, ?)",
@@ -1485,15 +1332,7 @@ async def save_history(session, section, rid, result):
             state.DB.execute("UPDATE mcp_section_jobs SET status = 'queued', remote_id = ? WHERE id = ?",
                              (SPEECH_QUEUE, rid))
         else:
-            required = ("image/" if section == "photo" and row["tool"] in images.MCP_PHOTO_TOOLS else
-                        "video/" if section == "video" and row["tool"] in VIDEO_TOOLS else None)
-            required_missing = required and not any(file["mime"].startswith(required) for file in saved)
-            failed = audio_missing or required_missing or (missing and (batch or not (saved or output["text"])))
-            end_history(rid, "failed" if failed else "completed",
-                        "MCP не вернул аудио для части озвучки" if audio_missing else
-                        "Часть файлов MCP не удалось сохранить" if missing and output["files"] else
-                        "Файлы MCP не удалось сохранить" if missing else
-                        "MCP не вернул файл результата" if required_missing else "")
+            end_history(rid, status, words)
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")

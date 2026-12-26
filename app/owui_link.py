@@ -122,11 +122,7 @@ class Link:
     # ---- причины ----
 
     def _idle(self) -> bool:
-        for mid, start in list(self.started.items()):
-            if clock.NOW() - start >= 24 * 3600:
-                self.turns.pop(mid, None)
-                self.started.pop(mid, None)
-        return not self.watchers and not self.turns and clock.NOW() - self.since >= IDLE_CLOSE_SEC
+        return core.owui_idle(self.started, self.turns, bool(self.watchers), self.since, clock.NOW(), IDLE_CLOSE_SEC)
 
     def _released(self) -> None:
         if not self.watchers and not self.turns:
@@ -267,11 +263,8 @@ class Link:
                 break
             elif frame.startswith(("44", "41", "1")):
                 raise _Dropped("connect")
-        try:
-            sid = json.loads(frame[2:])["sid"]
-        except (ValueError, KeyError, TypeError):
-            raise _Dropped("sid") from None
-        if not isinstance(sid, str) or not sid:
+        sid = core.owui_session_id(frame[2:])
+        if sid is None:
             raise _Dropped("sid")
         self.sid, self.sent_token = sid, token
         if self.turns:
@@ -333,17 +326,9 @@ class Link:
                 WAITING.setdefault(key, (self.acc.user_id, clock.NOW()))
             else:
                 WAITING.pop(key, None)
-        release = core.owui_release(event, self.turns)
-        if release is None:
+        released, notice = core.owui_settle(event, self.turns, self.started, self.inactive, clock.NOW())
+        if not released:
             return
-        messages, unknown, notice = release
-        if unknown:
-            self.inactive[event["chat_id"]] = clock.NOW()
-            if len(self.inactive) > 128:
-                self.inactive.pop(next(iter(self.inactive)))
-        for message_id in messages:
-            del self.turns[message_id]
-            self.started.pop(message_id, None)
         if notice:
             words = push.DECISION_NOTICE if notice == "ask" else push.CHAT_NOTICES[0 if event["error"] is None else 1]
             push.notify_later(self.acc.user_id, words, f"owui/{self.acc.id}/{event['chat_id']}", event["message_id"],

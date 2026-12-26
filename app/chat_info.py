@@ -75,7 +75,7 @@ async def stats(request: Request, days: int = Query(STATS_DAYS, ge=1, le=STATS_D
         today_used = state.DB.execute("SELECT SUM(tokens) FROM chat_daily_usage WHERE user_id = ?"
                                       " AND created >= ? AND created < ?", (uid, midnight, end)).fetchone()[0]
         tokens = state.DB.execute("SELECT chat_token_budget FROM users WHERE id = ?", (uid,)).fetchone()[0]
-        out["budget"] = {"tokens": tokens, "used": today_used, "reached": tokens > 0 and (today_used or 0) >= tokens}
+        out["budget"] = core.usage_budget(tokens, today_used)
     return out
 
 
@@ -139,7 +139,7 @@ async def file_change(chat_id: str, mid: str, request: Request, before: str | No
         raise HTTPException(404, media.GONE)
     name, revisions, pair = selected
     if not pair:
-        return {"change": None, "revisions": revisions}
+        return core.dialog_diff(name, revisions, None)
     paths = []
     for item in pair:
         lock_policy.require_media(uid, item["mid"])
@@ -155,8 +155,5 @@ async def file_change(chat_id: str, mid: str, request: Request, before: str | No
     try:
         texts = await asyncio.to_thread(lambda: [source(path) for path in paths])
     except (OSError, UnicodeDecodeError):
-        return {"change": None, "revisions": revisions}
-    if None in texts:
-        return {"change": None, "revisions": revisions}
-    return {"revisions": revisions, "change": {"path": name, "before": texts[0] if len(texts) == 2 else "",
-                       "after": texts[-1], "whole": True}}
+        texts = None
+    return core.dialog_diff(name, revisions, texts)

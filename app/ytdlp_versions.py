@@ -1,5 +1,4 @@
 """Select only pre-approved, read-only builds. Never let the downloader replace itself."""
-import hashlib
 import os
 from pathlib import Path
 import stat
@@ -32,7 +31,7 @@ def verified(directory):
     if program.stat().st_size > 128 << 20:
         raise ValueError()
     with program.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+        if core.file_sha256(iter(lambda: stream.read(256 << 10), b"")) != digest:
             raise ValueError()
     return str(program)
 

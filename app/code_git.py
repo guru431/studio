@@ -3,7 +3,8 @@ from pydantic import BaseModel
 import bridge
 import code_transport
 import project_access
-from code_files import BAD_PATH, PathBody, _strings, check_path
+from code_files import BAD_PATH, PathBody, check_path
+from studio_native import core
 from code_transport import ODD, _refuse, _relay, check_pid, own_agent, require_capability
 from fastapi import APIRouter, Request
 from pydantic import Field
@@ -54,7 +55,7 @@ async def git_compare(aid: int, pid: str, body: PathBody, request: Request):
         raise _refuse(422, "path", BAD_PATH)
     require_capability(aid, "git_compare")
     result = await code_transport.ask(request, aid, "git_compare", project=pid, path=path)
-    texts = _strings(result, "before", "after")
-    if type(result.get("exists")) is not bool or any(len(value.encode("utf-8", "surrogatepass")) > 2 * 1024 * 1024 for value in texts.values()):
-        raise _refuse(502, "bridge", ODD)
-    return _relay({**texts, "exists": result["exists"]})
+    try:
+        return _relay(core.git_comparison(result, 2 * 1024 * 1024))
+    except ValueError:
+        raise _refuse(502, "bridge", ODD) from None

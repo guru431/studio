@@ -19,6 +19,7 @@ from fastapi import HTTPException
 import clock
 import security
 import state
+from studio_native import core
 
 KINDS = {"connection": "connections", "mcp": "mcp_servers"}
 
@@ -141,15 +142,10 @@ def _members(gid: int) -> list[int]:
 
 
 def groups() -> list[dict]:
-    groups = []
-    rows = state.DB.execute("SELECT id, name, system_key FROM access_groups ORDER BY name COLLATE NOCASE, id").fetchall()
-    for row in rows:
-        group = {"id": row["id"], "name": row["name"], "members": _members(row["id"])}
-        if row["system_key"] is not None:
-            group["fixed"] = True
-            group["system_key"] = row["system_key"]
-        groups.append(group)
-    return groups
+    rows = state.DB.execute(
+        "SELECT g.id, g.name, g.system_key, m.user_id FROM access_groups g"
+        " LEFT JOIN access_group_members m ON m.group_id=g.id ORDER BY g.name COLLATE NOCASE, g.id, m.user_id")
+    return core.access_groups(rows)
 
 
 def user_groups(uid: int) -> list[int]:
@@ -264,12 +260,10 @@ def set_rule(kind: str, item_id: int, groups: list[int] | None, tool: str = "") 
 
 
 def tool_rules(sid: int) -> dict[str, list[int]]:
-    out: dict[str, list[int]] = {}
-    for r in state.DB.execute("SELECT id, tool FROM access_rules WHERE kind = 'mcp' AND item_id = ? AND tool != ''"
-                              " ORDER BY tool", (sid,)).fetchall():
-        out[r["tool"]] = [g[0] for g in state.DB.execute(
-            "SELECT group_id FROM access_rule_groups WHERE rule_id = ? ORDER BY group_id", (r["id"],))]
-    return out
+    rows = state.DB.execute(
+        "SELECT r.tool, g.group_id FROM access_rules r LEFT JOIN access_rule_groups g ON r.id=g.rule_id"
+        " WHERE r.kind='mcp' AND r.item_id=? AND r.tool!='' ORDER BY r.tool, g.group_id", (sid,))
+    return core.access_tools(rows)
 
 
 def set_tool_rules(sid: int, rules: dict[str, list[int]]) -> None:

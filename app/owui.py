@@ -26,7 +26,6 @@
   адреса, ни email, ни токенов, ни id чатов.
 """
 import asyncio
-import hashlib
 import json
 import logging
 import re
@@ -103,7 +102,6 @@ CHECK_PATH = "/api/v1/auths/"
 #: режимы подтверждения инструментов (`params.tool_approval_mode`), которые Студия передаёт; `full` — никогда
 APPROVAL_MODES = ("ask", "auto")
 #: тип вложения в запрос загрузки — только такой, иначе `application/octet-stream`
-MIME = re.compile(r"[a-z0-9][a-z0-9!#$&^_.+-]{0,63}/[a-z0-9][a-z0-9!#$&^_.+-]{0,127}")
 
 #: uid Студии → моменты неудачных входов (и идущих попыток) по `clock.NOW`
 FAILS: dict[int, list[float]] = {}
@@ -253,7 +251,7 @@ def _who(row) -> dict:
 
 
 def _fingerprint(der: bytes) -> str:
-    return ":".join(f"{b:02X}" for b in hashlib.sha256(der).digest())
+    return core.sha256_bytes(der).hex(":").upper()
 
 
 def _out(row) -> dict:
@@ -764,10 +762,7 @@ async def file_content(aid: int, fid: str, request: Request):
             log.warning("owui %d: файл — код %d", acc.id, response.status_code)
             raise shape_error(acc)
         mime = response.headers.get("content-type", "application/octet-stream")
-        headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-                   "Content-Security-Policy": "sandbox; default-src 'none'"}
-        if not mime.lower().startswith(("image/", "audio/", "video/")) or mime.partition(";")[0].strip().lower() == "image/svg+xml":       # страницу Студии файл не исполняет
-            headers["Content-Disposition"] = "attachment"
+        headers = core.owui_file_headers(mime)
         async def chunks():
             async for chunk in response.aiter_bytes(chunk_size=media.CHUNK):
                 current = state.DB.execute("SELECT base_url,cert_pem,state FROM owui_accounts WHERE id=? AND user_id=?",
@@ -780,9 +775,6 @@ async def file_content(aid: int, fid: str, request: Request):
 
 
 # ---- отправка ------------------------------------------------------------------------------------------------------
-
-_raster = core.owui_raster
-
 
 def _cut_status(acc, response: httpx.Response, missing: dict) -> None:
     """Общие отказы отправки: чата (файла) нет — 404; Open WebUI отверг запрос — 422 `owui_refused`."""
@@ -1024,10 +1016,7 @@ async def upload(aid: int, request: Request):
     data = await _upload_body(request)
     require_delivery()
     name = documents.clean_name(unquote(request.headers.get("x-studio-name", "")))
-    mime = request.headers.get("content-type", "").split(";")[0].strip().lower()
-    if not MIME.fullmatch(mime):
-        mime = "application/octet-stream"
-    image = _raster(mime)
+    mime, image = core.owui_upload_mime(request.headers.get("content-type", ""))
     response = await call(acc, "POST", "/api/v1/files/?process=false" if image else "/api/v1/files/",
                           files={"file": (name, data, mime)}, timeout=UPLOAD_SEC)
     if response.status_code == 413:
@@ -1066,8 +1055,7 @@ async def upload(aid: int, request: Request):
 
 # ---- поток на страницу ---------------------------------------------------------------------------------------------
 
-def _sse(event: str, data: dict) -> str:
-    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=True, allow_nan=False)}\n\n"
+CLOSED_EVENT = "event: closed\ndata: {}\n\n"
 
 
 def _watching(digest: str, uid: int, aid: int) -> bool:
@@ -1092,21 +1080,22 @@ async def _events(q: asyncio.Queue, digest: str, uid: int, aid: int):
             event = None
         now = clock.NOW()
         if event is _CLOSED_WATCH:
-            yield _sse("closed", {})
+            yield CLOSED_EVENT
             return
         if event is None or now - checked >= CHECK_SEC:
             checked = now
             if not _watching(digest, uid, aid):
-                yield _sse("closed", {})
+                yield CLOSED_EVENT
                 return
         if event is None:
             yield ": ping\n\n"
             continue
         try:
-            yield _sse(event["type"], {key: value for key, value in event.items() if key != "type"})
+            frame, final = core.owui_event_stream(event)
+            yield frame
         except (ValueError, RecursionError):                            # NaN в событии — не JSON
             continue
-        if event["type"] == "link" and event.get("state") == "relogin":
+        if final:
             return
 
 

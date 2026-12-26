@@ -6,7 +6,6 @@ import configparser
 import contextlib
 import json
 import os
-import shlex
 import shutil
 import signal
 import subprocess
@@ -90,12 +89,7 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
     if subtitle_only:
         command.append("--subs")
     launcher = path / "yt-dlp"
-    launcher.write_text('#!/bin/sh\nif [ -n "$STUDIO_DOWNLOAD_ARCHIVE" ]; then\n'
-                        '    set -- --download-archive "$STUDIO_DOWNLOAD_ARCHIVE" "$@"\nfi\n'
-                        'if [ -n "$STUDIO_YOUTUBE_LOGIN" ]; then\n'
-                        '    set -- --cookies "$STUDIO_YOUTUBE_LOGIN" "$@"\nfi\n'
-                        'exec "${STUDIO_VERIFIED_YTDLP:-' + ytdlp_bin + '}" ' + shlex.join(flags) +
-                        ' "$@" ' + shlex.join(override) + '\n', encoding="utf-8")
+    launcher.write_text(core.download_script(ytdlp_bin, flags, override), encoding="utf-8")
     launcher.chmod(0o700)
     extra = {"YTDLP_BIN": str(launcher)}
     if translate:
@@ -171,12 +165,7 @@ def track_plan(path, opts, ffmpeg):
     path = spool.work(path)
     inputs = sorted(spool.files(path / "inputs"))
     mode = opts["operation"]
-    pair = mode in {"mix", "replace", "add", "mux_subs", "burn_subs"}
-    if mode == "join":
-        if not 2 <= len(inputs) <= 50:
-            raise ValueError("input count")
-    elif len(inputs) != (2 if pair else 1):
-        raise ValueError("input count")
+    ext = core.track_inputs(mode, len(inputs), inputs[1].suffix if len(inputs) == 2 else "")
     if mode == "unpack":
         run.mkdir(exist_ok=True, mode=0o700)
         helper = run / "unpack.py"
@@ -184,10 +173,8 @@ def track_plan(path, opts, ffmpeg):
         count, budget = archive_limits()
         return [[sys.executable, "-I", "-B", str(helper), str(inputs[0]), str(path / "output"),
                  str(count), str(budget), str(spool.DISK_FLOOR)]], {}
-    ext = ""
-    if mode in ("mux_subs", "burn_subs"):
-        ext = inputs[1].suffix.lower()
-        if ext not in (".srt", ".vtt", ".ass") or inputs[1].stat().st_size > 16 << 20:
+    if ext:
+        if inputs[1].stat().st_size > 16 << 20:
             raise ValueError("subtitle format")
         if mode == "burn_subs":
             run.mkdir(exist_ok=True, mode=0o700)
@@ -208,13 +195,7 @@ def edit_plan(path, opts, services, *, ffmpeg_bin="/usr/bin/ffmpeg"):
     run_dir = path / "run"
     shutil.copytree(TOOLS / "ffmpeg", run_dir)
     ffmpeg = run_dir / "ffmpeg"
-    ffmpeg.write_text('#!/bin/bash\nargs=()\nrecord=false\nfor arg in "$@"; do\n'
-                      '  if [[ "$arg" == -i ]]; then args+=(-protocol_whitelist file,pipe); fi\n'
-                      '  if [[ "$arg" == -progress || "$arg" == -y ]]; then record=true; fi\n'
-                      '  args+=("$arg")\ndone\n' +
-                      'if $record; then printf "%q " ffmpeg "${args[@]}" > ' +
-                      shlex.quote(str(run_dir / ".ffmpeg-command")) + '; fi\n'
-                      'exec ' + shlex.quote(ffmpeg_bin) + ' "${args[@]}"\n', encoding="utf-8")
+    ffmpeg.write_text(core.converter_script(ffmpeg_bin, str(run_dir / ".ffmpeg-command")), encoding="utf-8")
     ffmpeg.chmod(0o700)
     env = {}
     if opts:
@@ -222,9 +203,7 @@ def edit_plan(path, opts, services, *, ffmpeg_bin="/usr/bin/ffmpeg"):
         config = core.edit_config(opts, str(work / "inputs"), str(work / "output"),
                                   str(work / "output" / "ffmpeg_convert.log"))
         ini(run_dir / "config.ini", config)
-        env = {key: services[field] for key, field in (
-            ("TRANSCODE_URL", "remote"), ("TRANSCODE_API_KEY", "remote_key"), ("ASR_URL", "asr"),
-            ("ASR_API_KEY", "asr_key"), ("ASR_PIN", "asr_pin")) if services.get(field)}
+        env = core.worker_services(services)
     command = ["/bin/bash", str(run_dir / FFMPEG)]
     return [command if opts else command + ["--doctor"]], env
 
@@ -296,10 +275,8 @@ async def job_allowed(path):
 def output_paths(path):
     output = spool.work(path) / "output"
     root = output.resolve()
-    return sorted((file for file in spool.files(output)
-                   if file.resolve().is_relative_to(root) and not any(
-                       part.startswith(".") for part in file.relative_to(output).parts)
-                   and not file.name.endswith((".part", ".ytdl", ".tmp", ".part-frag"))), key=str)
+    return core.output_files((file, file.relative_to(output).parts) for file in spool.files(output)
+                             if file.resolve().is_relative_to(root))
 
 
 def prepare_sources(path, job):
@@ -415,11 +392,9 @@ class Job:
                         continue
                     # During muxing FFmpeg writes a copy before removing the source streams.
                     max_files = archive_limits()[0] + 1 if self.tracker.track and self.tracker.track.get("operation") == "unpack" else MAX_RESULTS
-                    if files + work_files > max_files or work_size > spool.WORK_RESERVE:
-                        reason = "size"
-                    elif size > 2 * self.available:
-                        reason = "quota"
-                    elif (free := shutil.disk_usage(self.data).free) < spool.DISK_FLOOR:
+                    reason = core.worker_limit(files, size, work_files, work_size, max_files,
+                                               spool.WORK_RESERVE, self.available)
+                    if not reason and (free := shutil.disk_usage(self.data).free) < spool.DISK_FLOOR:
                         self.status["disk_free"] = free
                         reason = "space"
                 if reason:
@@ -467,14 +442,12 @@ class Job:
             (self.data / "output").mkdir(mode=0o700)
             home = self.data / "home"
             home.mkdir(mode=0o700)
-            env = {**BASE_ENV, "HOME": str(home), "TMPDIR": str(home), "DENO_DIR": str(home / "deno")}
+            proxy = ""
             if kind == "download" or needs_service:
                 broker = await proxy_socket(path)
                 proxy = "http://127.0.0.1:" + str(broker.sockets[0].getsockname()[1])
-                env.update(http_proxy=proxy, https_proxy=proxy, HTTP_PROXY=proxy, HTTPS_PROXY=proxy, ALL_PROXY=proxy,
-                           NODE_USE_ENV_PROXY="1", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
-            if self.data != path:
-                env["STUDIO_MEDIA_DATA"] = str(spool.storage(path.parent))
+            env = core.worker_environment(BASE_ENV, str(home), str(home / "deno"), proxy,
+                                          str(spool.storage(path.parent)) if self.data != path else "")
             if kind in {"edit", "download"}:
                 entries = await asyncio.to_thread(library.read, path.parent, data["owner"])
                 self.available = library.usage(entries)["free"]
@@ -513,29 +486,24 @@ class Job:
                     if kind == "download" and data["download"].get("fallback_routes"):
                         self.save()
                     code, reason = await self.run(command, command_env, stream, index, len(commands))
-                    if (kind == "download" and code and not reason and self.download_error == "extractor"
-                            and not (path / "cancel").exists()):
-                        updated = await asyncio.to_thread(ytdlp_versions.active, "/usr/local/bin/yt-dlp", refresh=True)
-                        if updated != binary:
+                    attempts = core.DownloadAttempts(data["download"]) if kind == "download" else None
+                    while attempts is not None and not (path / "cancel").exists():
+                        action = attempts.retry(code, reason, self.youtube_login, self.download_error)
+                        if action is None:
+                            break
+                        if action == "refresh":
+                            updated = await asyncio.to_thread(ytdlp_versions.active, "/usr/local/bin/yt-dlp", refresh=True)
+                            if updated == binary:
+                                continue
                             self.download_error = ""
                             binary = updated
                             extra["STUDIO_VERIFIED_YTDLP"] = command_env["STUDIO_VERIFIED_YTDLP"] = updated
-                            code, reason = await self.run(command, command_env, stream, index, len(commands))
-                    if (kind == "download" and self.youtube_login and not reason and data["download"].get("saved_cookies")
-                            and not (path / "cancel").exists()):
-                        command_env["STUDIO_YOUTUBE_LOGIN"] = str(path / "run" / "cookies.txt")
-                        code, reason = await self.run(command, command_env, stream, index, len(commands))
-                    if (kind == "download" and data["download"].get("fallback_routes") and code and not reason
-                            and not (path / "cancel").exists() and self.download_error != "extractor"):
-                        primary = data["download"]["proxy"]
-                        for mode in ("configured", "direct"):
-                            if mode == primary:
-                                continue
-                            self.status["route"] = mode
+                        elif action == "cookies":
+                            command_env["STUDIO_YOUTUBE_LOGIN"] = str(path / "run" / "cookies.txt")
+                        else:
+                            self.status["route"] = action
                             self.save()
-                            code, reason = await self.run(command, command_env, stream, index, len(commands))
-                            if not code or reason or (path / "cancel").exists():
-                                break
+                        code, reason = await self.run(command, command_env, stream, index, len(commands))
                     failed |= code != 0
                     if reason or (failed and kind == "edit"):
                         break
@@ -560,23 +528,17 @@ class Job:
                 (path / name).unlink(missing_ok=True)
             for directory in (self.data / "inputs", path / "run", self.data / "home"):
                 shutil.rmtree(directory, ignore_errors=True)
-        if (path / "cancel").exists():
-            reason = "cancelled"
-        elif self.status.get("reason") in {"quota", "space"}:
-            reason = self.status["reason"]
+        reason, keep_parts = core.worker_disposition(reason, self.status, (path / "cancel").exists(), failed,
+                                                     data["kind"] == "download")
         outputs = await asyncio.to_thread(output_paths, path)
-        if reason or failed:
-            if data["kind"] == "download" and reason not in ("space", "quota") and not (path / "purge").exists():
-                await asyncio.to_thread(partial_files, self.data / "output", self.data / "partial", path, spool.OUTPUT_MAX)
+        if keep_parts and not (path / "purge").exists():
+            await asyncio.to_thread(partial_files, self.data / "output", self.data / "partial", path, spool.OUTPUT_MAX)
         # Only yt-dlp's confirmed after_move results survive an interrupted playlist.
         output = self.data / "output"
         files, downloads = core.finished_outputs(((file, file.relative_to(output).as_posix()) for file in outputs),
                                                  self.tracker.finished, bool(reason or failed))
         if not files and data["kind"] == "download" and not reason and (failed or not archives):
-            if self.youtube_login:
-                reason = "youtube_login"
-            else:
-                reason = self.download_error or ("network" if "retry" in self.status else "empty")
+            reason = core.download_failure(self.youtube_login, self.download_error, self.status)
         if files and not (data.get("edit") or {}).get("dry_run"):
             try:
                 if not await asyncio.to_thread(library.publish, path, data, files, downloads=downloads):
@@ -620,17 +582,17 @@ def reap(root, *, startup=False):
                     library.publish(path, job, names, snapshots=snapshots)
                 except (OSError, library.Conflict):
                     continue  # Keep the original result intact until it can be imported.
-        if (path / "purge").exists():
+        cleanup = core.worker_cleanup(status.get("state"), startup, now - stamp, spool.TTL,
+                                      (path / "purge").exists(), (path / "cancel").exists())
+        if cleanup == "purge":
             spool.remove_job(path)
-        elif startup and status.get("state") == "running":
+        elif cleanup == "restart":
             for name in ("cookies.txt", "config.ini", ".ffmpeg-command", "yt-dlp"):
                 (path / name).unlink(missing_ok=True)
             for directory in (spool.work(path) / "inputs", path / "run", spool.work(path) / "home", spool.work(path) / "output"):
                 shutil.rmtree(directory, ignore_errors=True)
             spool.write(file, {"state": "failed", "reason": "restart"})
-        elif now - stamp > spool.TTL:
-            spool.remove_job(path)
-        elif (path / "cancel").exists() and status.get("state") in {"queued", "uploading", "cancelled"} and now - stamp > 10:
+        elif cleanup == "cancel":
             (path / "cookies.txt").unlink(missing_ok=True)
             shutil.rmtree(spool.work(path) / "inputs", ignore_errors=True)
             if status["state"] != "cancelled":

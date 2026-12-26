@@ -1,5 +1,4 @@
 """Stateless MCP endpoint for user-provided files. No system paths, history, credentials or model calls."""
-import base64
 import json
 import os
 from typing import Literal
@@ -62,7 +61,7 @@ async def call(request, name, args):
         disposition = result.headers["content-disposition"]
         filename = (unquote(disposition.split("filename*=UTF-8''", 1)[1]) if "filename*=" in disposition
                     else disposition.split('filename="', 1)[1].split('"', 1)[0])
-        return {"files": [{"name": filename, "data": base64.b64encode(result.body).decode("ascii")}]}
+        return {"files": [{"name": filename, "data": core.base64_text(result.body)}]}
     return result
 
 

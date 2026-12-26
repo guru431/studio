@@ -1,6 +1,5 @@
 """Anthropic Messages через существующий WebSocket моста. Внешний ключ остаётся на сервере."""
 import asyncio
-import base64
 import contextlib
 import re
 from dataclasses import dataclass
@@ -51,7 +50,7 @@ def _probe_body(kind, model):
         from PIL import Image
         image = io.BytesIO()
         Image.new("RGB", (64, 64), "blue").save(image, format="PNG")
-        encoded = base64.b64encode(image.getvalue()).decode()
+        encoded = core.base64_text(image.getvalue())
     return core.cli_probe(kind, model, encoded)
 
 
@@ -155,65 +154,38 @@ class Relay:
 
     def receive(self, frame):
         global buffered, refusals
-        rid = frame.get("id")
-        if not isinstance(rid, str) or not ID.fullmatch(rid):
+        part = core.cli_part(frame, self.pending, self.discarding,
+                             min(LINK_BUDGET - self.size, PROCESS_BUDGET - buffered),
+                             (PART_CHARS, PARTS_MAX, PENDING_MAX, PER_TURN))
+        if part is None:
             return
-        if frame.get("cancel") is True:
-            self.discarding.pop(rid, None)
-            if rid in self.pending:
-                self.pending[rid].task.cancel()
-            return
-        chunk = frame.get("body")
-        turn = frame.get("turn")
-        if (not isinstance(chunk, str) or len(chunk) > PART_CHARS or not chunk.isascii()
-                or not isinstance(turn, str) or not ID.fullmatch(turn)):
-            raise ValueError
-        size = len(chunk)
-        complete = frame.get("more") is not True
-        if rid in self.discarding:
-            # Мост уже отправил остальные части. Не принимать хвост тела за новый запрос.
-            previous, count = self.discarding.pop(rid)
-            if previous != turn or count >= PARTS_MAX:
-                raise ValueError
-            if not complete:
-                self.discarding[rid] = (turn, count + 1)
-            return
+        rid, action, first, complete = part
         request = self.pending.get(rid)
-        purpose = frame.get("purpose")
-        if request and purpose != request.purpose:
-            raise ValueError
-        if request and (request.complete or request.turn != turn or request.parts >= PARTS_MAX):
-            refusals += 1
-            raise ValueError
-        if (self.size + size > LINK_BUDGET or buffered + size > PROCESS_BUDGET
-                or request is None and (len(self.pending) >= PENDING_MAX
-                                        or sum(r.turn == turn for r in self.pending.values()) >= PER_TURN)):
-            refusals += 1
-            if request:
+        if action != "accept":
+            if action != "cancel":
+                refusals += 1
+            if request and action != "invalid":
                 request.task.cancel()
-            if not complete:
-                if len(self.discarding) >= PENDING_MAX:
-                    raise ValueError
-                self.discarding[rid] = (turn, request.parts + 1 if request else 1)
+            if action == "cancel":
+                return
+            if action != "busy":
+                raise ValueError
             reply = self.background(self._busy(rid))
             self.replies.add(reply)
             reply.add_done_callback(self.replies.discard)
             return
-        if request is None:
-            path, beta = frame.get("path"), frame.get("beta", "")
-            if not isinstance(path, str) or len(path) > 64 or not isinstance(beta, str) or len(beta) > 2048:
-                raise ValueError
+        if first is not None:
             queue = asyncio.Queue(PARTS_MAX)
-            task = self.background(self._request(rid, {"path": path, "turn": turn, "beta": beta,
-                                                       "purpose": purpose}, queue))
-            request = self.pending[rid] = Incoming(turn, queue, task, purpose)
+            task = self.background(self._request(rid, first, queue))
+            request = self.pending[rid] = Incoming(first["turn"], queue, task, first["purpose"])
             task.add_done_callback(lambda _: self._finished(rid))
+        chunk = frame["body"]
         request.parts += 1
-        request.size += size
+        request.size += len(chunk)
         request.complete = complete
-        self.size += size
-        buffered += size
-        request.queue.put_nowait((chunk, request.complete))
+        self.size += len(chunk)
+        buffered += len(chunk)
+        request.queue.put_nowait((chunk, complete))
 
     async def _request(self, rid, first, queue):
         async def send(**fields):
@@ -221,11 +193,7 @@ class Relay:
 
         status = 400
         try:
-            path, turn, beta = first.get("path"), first.get("turn"), first.get("beta", "")
-            if (path not in PATHS or not isinstance(turn, str) or not ID.fullmatch(turn)
-                    or not isinstance(beta, str) or not re.fullmatch(r"[a-zA-Z0-9.,_ -]{0,2048}", beta)):
-                raise ValueError
-            purpose = first.get("purpose")
+            path, turn, beta, purpose = core.cli_route(first, PATHS)
             initial, _ = authorize(self.link, turn, purpose)
             chunks = []
             async with asyncio.timeout(300):
@@ -238,19 +206,7 @@ class Relay:
                 body = await async_file.file_io(_payload, chunks, purpose)
             del chunks, chunk
             config, token = authorize(self.link, turn, purpose)
-            if purpose:
-                if (config.model != initial.model or config.api_url != initial.api_url
-                        or body.get("model") != config.model):
-                    raise PermissionError
-                body["model"] = config.model
-            # Пользовательский выбор модели не даёт прав на другие модели этого ключа.
-            if not body.get("model") or body["model"] != config.model and body["model"] not in config.aliases.values():
-                body["model"] = config.model
-            if path == "/v1/messages" and type(body.get("max_tokens")) is int:
-                body["max_tokens"] = min(config.output, body["max_tokens"])
-            headers = {"anthropic-version": "2023-06-01", "Content-Type": "application/json"}
-            if beta:
-                headers["anthropic-beta"] = beta
+            headers = core.cli_request(body, path, beta, purpose, initial, config)
             url = config.api_url + path
             timeout = config.timeout_ms / 1000
             status = 502
@@ -264,7 +220,7 @@ class Relay:
                     await send(status=200, stream=stream)
                     async for block in response.aiter_bytes():
                         for start in range(0, len(block), 65536):
-                            await send(data=base64.b64encode(block[start:start + 65536]).decode("ascii"))
+                            await send(data=core.base64_text(block[start:start + 65536]))
                     await send(end=True)
                     return
         except (HTTPException, PermissionError, InvalidToken):

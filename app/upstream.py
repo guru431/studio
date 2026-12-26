@@ -16,9 +16,7 @@ https: при каждом запросе сервер разрешает его
 `fetch_certificate`).
 """
 import asyncio
-import ipaddress
 import json
-import re
 import socket
 import ssl
 from contextlib import asynccontextmanager
@@ -31,8 +29,6 @@ from studio_native import core
 from public_address import public_ip
 
 DEFAULT_PORTS = {"http": 80, "https": 443}
-#: DNS-имя записи: метки до 63 знаков, хотя бы одна точка, последняя метка начинается с буквы
-NAME_RE = re.compile(r"(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 
 class UpstreamRefused(Exception):
@@ -58,43 +54,13 @@ class ConnectionChanged(UpstreamRefused):
 
 def refused_words(e: UpstreamRefused, conn) -> str:
     """Отказ до отправки — словами для пользователя; каждая причина — своими."""
-    if isinstance(e, ConnectionChanged):
-        if e.route:
-            return f"маршрут подключения «{conn.name}» через Cleaner изменился — данные не отправлены, запустите заново"
-        return (f"подключение «{conn.name}» удалено из профиля" if e.deleted
-                else f"подключение «{conn.name}» изменено — запустите заново")
-    if e.reason == "token":
-        return f"токен подключения «{conn.name}» не удалось расшифровать — введите его заново"
-    if e.reason == "cleaner":
-        return f"подключение «{conn.name}» идёт только через Cleaner — запрос провайдеру не отправлен"
-    if e.reason == "internal":
-        return f"имя адреса подключения «{conn.name}» разрешается во внутренний адрес — сервер туда не ходит"
-    return f"адрес подключения «{conn.name}» убран из списка администратора"
-
-
-def _host(host: str) -> str:
-    """Хост записи: IPv4, `[IPv6]` (сжатая форма) или DNS-имя (IDNA, нижний регистр); иначе
-    ValueError. Имя сверяется с DNS на каждом запросе (`_pinned`): доверять ему можно, только
-    проверив адреса, поэтому имя — только для https и только с публичными адресами."""
-    if host.startswith("[") and host.endswith("]"):
-        return f"[{ipaddress.IPv6Address(host[1:-1]).compressed}]"
-    if re.fullmatch(r"[0-9.]+", host):
-        return str(ipaddress.IPv4Address(host))
-    try:
-        name = host.encode("idna").decode("ascii").lower()
-    except UnicodeError:
-        raise ValueError(host) from None
-    if not NAME_RE.fullmatch(name):
-        raise ValueError(host)
-    return name
+    changed = isinstance(e, ConnectionChanged)
+    return core.upstream_words(conn.name, e.reason, changed, changed and e.route, changed and e.deleted)
 
 
 def parse_entry(text: str) -> str:
     """`host:port` в нижнем регистре; порт 1–65535 обязателен; иначе ValueError."""
-    host, sep, port = text.strip().lower().rpartition(":")
-    if not sep or not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
-        raise ValueError(text)
-    return f"{_host(host)}:{int(port)}"
+    return core.endpoint_entry(text)
 
 
 def allowlist() -> list[str]:
@@ -103,13 +69,7 @@ def allowlist() -> list[str]:
 
 def _entry(url: httpx.URL) -> str | None:
     """Запись списка, к которой ведёт адрес, или None — адрес вне правил."""
-    if url.scheme not in DEFAULT_PORTS or url.userinfo or not url.host:
-        return None
-    host = f"[{url.host}]" if ":" in url.host else url.host
-    try:
-        return parse_entry(f"{host}:{url.port or DEFAULT_PORTS[url.scheme]}")
-    except ValueError:
-        return None
+    return core.endpoint_key(url, DEFAULT_PORTS)
 
 
 def _parse(url) -> httpx.URL | None:
@@ -123,8 +83,7 @@ def _parse(url) -> httpx.URL | None:
 
 def named(url: httpx.URL) -> bool:
     """Хост адреса — имя, а не IP."""
-    host = url.host
-    return bool(host) and ":" not in host and not re.fullmatch(r"[0-9.]+", host)
+    return core.endpoint_named(url.host)
 
 
 def is_allowed(url) -> bool:
@@ -152,9 +111,7 @@ def _listed(conn, url) -> httpx.URL:
 
 
 def _host_header(url: httpx.URL) -> str:
-    host = url.raw_host.decode("ascii")
-    host = f"[{host}]" if ":" in host else host
-    return host if url.port in (None, DEFAULT_PORTS[url.scheme]) else f"{host}:{url.port}"
+    return core.host_header(url, DEFAULT_PORTS)
 
 
 async def _pinned(conn, url: httpx.URL) -> httpx.URL:

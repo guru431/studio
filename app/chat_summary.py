@@ -18,6 +18,7 @@ import profiles
 import sections
 import state
 from fastapi import HTTPException, Request
+from studio_native import core
 
 
 async def _estimated(uid: int, row, body: "chat_core.EstimateIn") -> dict:
@@ -43,18 +44,14 @@ async def _estimated(uid: int, row, body: "chat_core.EstimateIn") -> dict:
     block = chat_limits.EXCERPT_GUESS if excerpts_enabled and knowledge.chat_kbs(uid, chat_id) else ""
     text = chat_skills.preview(uid, body.text, body.skill_id)
 
+    own = {a["id"] for a in atts}
+
     def guess(cut):
-        excerpts = dict.fromkeys(cut, chat_limits.EXCERPT_GUESS)
+        excerpts, prefix = core.excerpt_guess(cut, own, block, chat_limits.EXCERPT_GUESS)
         messages = chat_core.compose(chat_id, "", model, cap, excerpts)
-        content = chat_core._content(text, atts, excerpts)
-        if messages and messages[-1]["role"] == "user":
-            messages[-1]["content"] = chat_core._merge(messages[-1]["content"], content)
-        else:
-            messages.append({"role": "user", "content": content})
+        core.append_user(messages, chat_core._content(text, atts, excerpts))
         chat_core._cap_images(messages, cap)
-        # найденное по вопросу в документах истории (knowledge.for_turn) — ещё один блок в сообщении хода
-        history = chat_limits.EXCERPT_GUESS if set(cut) - {a["id"] for a in atts} else ""
-        return chat_context._with_block(messages, block + history)
+        return chat_context._with_block(messages, prefix)
 
     if excerpts_enabled:
         docs = chat_context._sent_documents(chat_id, "", model)

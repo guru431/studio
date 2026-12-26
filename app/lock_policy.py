@@ -6,6 +6,7 @@ from fastapi import HTTPException
 
 import clock
 import state
+from studio_native import core
 
 SECTIONS = ("chat", "photo", "video", "media", "transcribe", "speech", "ocr", "translate", "cleaner", "code", "owui")
 #: допуск доставки отметки: больше интервала отметок видимой вкладки (lock.js ALIVE_SEC = 15) и срока её
@@ -129,18 +130,13 @@ def media_sections(uid: int, media_id: str) -> set[str]:
                                 " UNION SELECT scan_id FROM scan_pages WHERE user_id = ? AND media_id = ?",
                                 (uid, media_id, uid, media_id)).fetchall():
         found |= scan_sections(uid, row[0])
-    for row in state.DB.execute("SELECT s.chat_id, s.item_kind, s.item_id FROM chat_share_files f"
-                                " JOIN chat_shares s ON s.id = f.share_id WHERE s.user_id = ? AND f.media_id = ?",
-                                (uid, media_id)).fetchall():
-        if row["item_kind"] == "scans":
-            found |= scan_sections(uid, row["item_id"])
-        elif row["item_kind"] == "speech_chats":    # чат «Озвучки» (шаг 82): mp3 его записей
-            found.add("speech")
-        elif row["item_kind"]:      # снимок записи раздела (chat_shares.ITEMS) — раздел её таблицы
-            found |= {section for section, tables in MEDIA_SOURCES.items()
-                      if any(table == row["item_kind"] for table, _ in tables)}
-        else:
-            found.add("chat" if row["chat_id"] else "code")
+    shares = state.DB.execute("SELECT s.chat_id, s.item_kind, s.item_id FROM chat_share_files f"
+                              " JOIN chat_shares s ON s.id = f.share_id WHERE s.user_id = ? AND f.media_id = ?",
+                              (uid, media_id)).fetchall()
+    related, scans = core.shared_media_scope(shares, MEDIA_SOURCES)
+    found.update(related)
+    for scan in scans:
+        found |= scan_sections(uid, scan)
     return found
 
 
@@ -153,9 +149,7 @@ def restricted_media(assets) -> set[tuple[int, str]]:
         assets = [(uid, mid) for uid, mid in assets if uid == viewer]
     if not closed or not assets:
         return set()
-    item_kinds = {table for section in closed for table, _ in MEDIA_SOURCES.get(section, ())}
-    if "speech" in closed:
-        item_kinds.add("speech_chats")
+    item_kinds = core.locked_item_kinds(closed, MEDIA_SOURCES)
     queries = [
         "SELECT w.* FROM wanted w JOIN chat_project_files f ON f.user_id = w.uid AND f.media_id = w.mid"
         " WHERE f.source_section IN closed",
@@ -215,39 +209,10 @@ def blocks(request, uid: int, digest: str) -> bool:
     row = session(digest)
     if not expired(row):
         return False
-    if protected(row, None):
-        return True
-    path = request.url.path.rstrip("/")
-    pieces = path.split("/")
-    head = pieces[2] if len(pieces) > 2 else ""
-    section = {"chats": "chat", "chat-projects": "chat", "mcp": "chat", "attachments": "chat", "roles": "chat", "memory": "chat", "knowledge": "chat",
-               "images": "photo", "presets": "photo", "videos": "video", "transcripts": "transcribe", "transcribe": "transcribe",
-               "voices": "speech", "speeches": "speech", "speech": "speech", "ocr": "ocr",
-               "translate": "translate", "cleaner": "cleaner", "code": "code", "agents": "code", "owui": "owui",
-               "media-workbench": "media"}.get(head)
-    if path == "/api/cleaner/manual/access" and request.method != "GET":
-        return True
-    if head == "mcp" and pieces[3:4] == ["servers"] and pieces[5:6] == ["jobs"]:
-        return True
-    if target := CROSS_SECTION_ROUTES.get((head, pieces[-1])):
-        if protected(row, target):
-            return True
-    if head == "translate" and pieces[3:4] == ["scans"] and len(pieces) > 4:
-        return protected(row, "translate") or protected(row, "ocr") or bool(scan_sections(uid, pieces[4]) & hidden(digest))
-    if section == "ocr" and not protected(row, section) and len(pieces) > 3:
-        return bool(scan_sections(uid, pieces[3]) & hidden(digest))     # документ закрытого чата или перевода
-    if section is not None:
-        return protected(row, section)
-    if path.startswith("/api/mcp-tools/servers/"):
-        return True  # настройка моделей подключения затрагивает разные разделы
-    if head in ("sections", "mcp-tools") and len(pieces) > 3:
-        return pieces[3] not in SECTIONS or protected(row, pieces[3])
-    if head == "media" and len(pieces) > 3 and pieces[3] != "archives":
-        return bool(media_sections(uid, pieces[3]) & hidden(digest))
-    if request.method == "GET":
-        if head == "connections" and len(pieces) == 5:
-            if pieces[4] == "token":
-                return protected(row, "chat")
-            return pieces[4] not in ("models", "profile")
-        return path not in OPEN_GET and not (head == "skills" and len(pieces) == 4)
-    return request.method != "POST" or path not in OPEN_POST
+    result = core.lock_route(request.url.path, request.method, json.loads(row["screen_lock_sections"]),
+                             SECTIONS, CROSS_SECTION_ROUTES, OPEN_GET, OPEN_POST)
+    if isinstance(result, bool):
+        return result
+    kind, identifier = result
+    sections = scan_sections(uid, identifier) if kind == "scan" else media_sections(uid, identifier)
+    return bool(sections & hidden(digest))

@@ -160,9 +160,7 @@ def _row(user_id: int, tid: str):
 
 def edits_of(row) -> dict:
     """Правки строки: тексты, имена и назначения собеседников по номерам реплик."""
-    data = json.loads(row["edits"]) if row["edits"] else {}
-    return {key: dict(data.get(key) or {}) for key in ("texts", "names", "speakers")} | {
-        "speaker_count": data.get("speaker_count")}
+    return core.transcript_edits(row["edits"])
 
 
 def view(row, result: dict) -> list[dict]:
@@ -306,11 +304,8 @@ async def _recognizer(job: Job):
         yield (await speech.limits(job.conn, job.model)).max_seconds, partial(_recognize, job)
         return
     async with mcp_sections.media_tool(job.user_id, "transcribe", job.mcp_source) as (session, tool, listed):
-        step = tool["limits"]["max_seconds"]
         options = mcp_sections.asr_model_options(tool, job.mcp_source["arguments"])
-        if type(seconds := options.get("max_seconds")) is int and seconds >= speech.LIMITS_MIN_SEC:
-            step = min(step, seconds)
-        values = {"language": job.language} if job.language is not None else {}
+        step, values = core.transcript_limits(tool["limits"]["max_seconds"], options, speech.LIMITS_MIN_SEC, job.language)
 
         async def recognize(path):
             job.stage, job.stage_at = "распознаю", clock.NOW()
@@ -484,7 +479,7 @@ def import_mcp_history(rid: "str | None" = None) -> None:
             " AND j.status <> 'saving' AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.id = j.id)"
             + (" AND j.id = ?" if rid is not None else ""), (rid,) if rid is not None else ())
         for row in rows:
-            status = {"completed": "done", "cancelled": "cancelled"}.get(row["status"], "error")
+            valid = True
             try:
                 saved = json.loads(row["result"] or "{}")
                 if not isinstance(saved, dict):
@@ -492,30 +487,22 @@ def import_mcp_history(rid: "str | None" = None) -> None:
             except ValueError:
                 log.warning("расшифровка %s: неверный сохранённый результат", row["id"][:8])
                 saved = {}
-                status = "error"
-            replicas = speech._segments({"segments": saved.get("turns"), "text": saved.get("text")})
-            segments, speakers, text, _ = core.recording_result(replicas, False)
-            result = json.dumps({"segments": segments}, ensure_ascii=False)
+                valid = False
             files = state.DB.execute(
                 "SELECT m.id, m.mime, m.download_name FROM mcp_section_files f JOIN media m"
                 " ON m.id = f.media_id AND m.user_id = f.user_id"
                 " WHERE f.job_id = ? AND f.user_id = ? ORDER BY f.rowid", (row["id"], row["user_id"])).fetchall()
-            playback = next((file for file in files if file["mime"].startswith("audio/")), None)
-            name = (playback["download_name"] if playback else None) or f"Расшифровка · {row['server']}"
-            # Исторический вызов не хранит политику источника на момент запуска.
-            source = json.dumps({"server_id": row["server_id"], "tool": row["tool"], "arguments": {},
-                                 "protected": True})
+            item = core.legacy_transcript(row, saved, valid, files, NAME_MAX)
+            result = json.dumps({"segments": item["segments"]}, ensure_ascii=False)
             state.DB.execute(
                 "INSERT INTO transcripts(id, user_id, model, name, source_media_id, listen_media_id, speakers,"
                 " state, detail, created, finished, text, mcp_source, legacy_result)"
                 " VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (row["id"], row["user_id"], row["model"] or row["tool"], _name(name),
-                 playback["id"] if playback else None, speakers or None,
-                 status, row["error"] or {"done": "готово", "cancelled": "отменено", "error": "ошибка"}[status],
-                 row["created"], row["created"], text, source, result))
+                (row["id"], row["user_id"], row["model"] or row["tool"], item["name"],
+                 item["playback"], item["speakers"] or None, item["state"], row["error"] or item["label"],
+                 row["created"], row["created"], item["text"], json.dumps(item["source"]), result))
             state.DB.executemany("INSERT INTO transcript_files(transcript_id, user_id, media_id) VALUES (?, ?, ?)",
-                                 ((row["id"], row["user_id"], file["id"]) for file in files
-                                  if playback is None or file["id"] != playback["id"]))
+                                 item["attachments"])
 
 
 def resume() -> None:
@@ -605,13 +592,11 @@ def start_backfill() -> asyncio.Task:
 
 def _name(raw: str) -> str:
     # NFC: имя идёт в поиск (search_transcripts_*), разложенное «й» из архива macOS иначе не находилось бы
-    name = documents.nfc(unquote(raw or "")).strip().replace("\x00", "")[:NAME_MAX]
-    return name or "запись"
+    return core.transcript_name(raw or "", NAME_MAX)
 
 
 def _int_header(request: Request, key: str) -> "int | None":
-    value = request.headers.get(key, "").strip()
-    return int(value) if len(value) <= 19 and value.isascii() and value.isdigit() else None
+    return core.document_integer(request.headers.get(key, ""), 19)
 
 
 def _language(value) -> "str | None":
@@ -827,17 +812,10 @@ async def _full(user_id: int, row) -> dict:
 @router.get("/speaker-names")
 async def speaker_names(request: Request):
     uid = request.state.user.id
-    names = {}
-    for row in state.DB.execute("SELECT edits FROM transcripts WHERE user_id = ? AND deleted IS NULL AND edits IS NOT NULL"
-                                f" AND NOT {protected_policy.record_sql('transcripts')} ORDER BY created DESC LIMIT 100",
-                                (uid,)):
-        for name in edits_of(row)["names"].values():
-            names.setdefault(name.casefold(), name)
-            if len(names) == 100:
-                break
-        if len(names) == 100:
-            break
-    return {"items": list(names.values())}
+    rows = state.DB.execute("SELECT edits FROM transcripts WHERE user_id = ? AND deleted IS NULL AND edits IS NOT NULL"
+                            f" AND NOT {protected_policy.record_sql('transcripts')} ORDER BY created DESC LIMIT 100",
+                            (uid,))
+    return {"items": core.speaker_names(rows, 100)}
 
 
 @router.get("/{tid}")

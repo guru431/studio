@@ -31,7 +31,7 @@ pub fn context_size<'py>(raw: &Value<'py>, fields: Vec<String>) -> Option<Value<
     window(raw, &fields)
 }
 
-fn by_name(model: &str, rules: Rules) -> Vec<String> {
+fn by_name(model: &str, rules: &Rules) -> Vec<String> {
     let name = model.rsplit('/').next().unwrap_or_default().to_lowercase();
     for (patterns, caps) in rules {
         for p in patterns {
@@ -43,7 +43,7 @@ fn by_name(model: &str, rules: Rules) -> Vec<String> {
                 (false, false) => name == part,
             };
             if found {
-                return caps;
+                return caps.clone();
             }
         }
     }
@@ -56,7 +56,7 @@ pub fn named_capabilities<'py>(
     model: &str,
     rules: Rules,
 ) -> PyResult<Bound<'py, PyTuple>> {
-    PyTuple::new(py, by_name(model, rules))
+    PyTuple::new(py, by_name(model, &rules))
 }
 
 fn metadata(raw: &Value<'_>) -> PyResult<Option<Vec<String>>> {
@@ -101,6 +101,37 @@ pub fn model_entry<'py>(
     fields: Vec<String>,
     rules: Rules,
 ) -> PyResult<Option<Dict<'py>>> {
+    entry(py, raw, limit, &fields, &rules)
+}
+
+#[pyfunction]
+pub fn passport_entries<'py>(
+    data: &Value<'py>,
+    limit: usize,
+    fields: Vec<String>,
+    rules: Rules,
+    maximum: usize,
+) -> PyResult<List<'py>> {
+    let py = data.py();
+    let out = PyList::empty(py);
+    for raw in items(Some(data.clone())) {
+        if out.len() >= maximum {
+            break;
+        }
+        if let Some(model) = entry(py, &raw, limit, &fields, &rules)? {
+            out.append(model)?;
+        }
+    }
+    Ok(out)
+}
+
+fn entry<'py>(
+    py: Python<'py>,
+    raw: &Value<'py>,
+    limit: usize,
+    fields: &[String],
+    rules: &Rules,
+) -> PyResult<Option<Dict<'py>>> {
     let Some(id) = at(raw, &["id"])
         .and_then(string)
         .filter(|s| !s.is_empty() && s.chars().count() <= limit)
@@ -109,7 +140,7 @@ pub fn model_entry<'py>(
     };
     let entry = PyDict::new(py);
     entry.set_item("id", &id)?;
-    if let Some(n) = window(raw, &fields) {
+    if let Some(n) = window(raw, fields) {
         entry.set_item("context_length", n)?;
     }
     let (caps, source) = match metadata(raw)? {

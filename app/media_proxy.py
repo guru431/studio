@@ -1,6 +1,5 @@
 """Stored Media download proxy settings. Public responses contain only the server address."""
 import os
-import re
 
 from cryptography.fernet import InvalidToken
 from fastapi import HTTPException, Request
@@ -10,7 +9,8 @@ import forms
 import security
 import state
 from media_broker import Proxy
-from media_options import ProxySettings, proxy_parts
+from media_options import ProxySettings
+from studio_native import core
 
 SERVER_KEY = "media_download_proxy"
 
@@ -37,14 +37,7 @@ def unseal(blob):
         return ""
 
 
-def address(url):
-    try:
-        parts = proxy_parts(url)
-    except ValueError:
-        return None
-    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
-    port = f":{parts.port}" if parts.port is not None else ""
-    return f"{parts.scheme}://{host}{port}"
+address = core.proxy_address
 
 
 async def read_url(request: Request):
@@ -61,22 +54,9 @@ def youtube_cookies(uid):
 
 
 def save_youtube_cookies(uid, data):
-    try:
-        lines = data.decode("utf-8-sig").splitlines()
-    except UnicodeError:
-        lines = []
-    saved = []
-    for line in lines:
-        if not line or line.startswith("#") and not line.startswith("#HttpOnly_"):
-            continue
-        fields = line.removeprefix("#HttpOnly_").split("\t")
-        if (len(fields) == 7 and fields[0].lower().lstrip(".") in {"youtube.com", "www.youtube.com", "m.youtube.com"}
-                and fields[1] in {"TRUE", "FALSE"} and fields[2].startswith("/") and fields[3] in {"TRUE", "FALSE"}
-                and re.fullmatch("[0-9]{1,14}", fields[4]) and fields[5] and "\x00" not in line):
-            saved.append(line)
-    if not saved:
+    value = core.download_cookies(data)
+    if not value:
         raise HTTPException(422, {"code": "cookies", "message": "Нужны cookies YouTube в формате Netscape"})
-    value = "# Netscape HTTP Cookie File\n" + "\n".join(saved) + "\n"
     state.DB.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                      (f"youtube_cookies:{uid}", security.encrypt(value)))
 

@@ -3,7 +3,6 @@
 Язык уведомлений устройства (`ntfy_devices.lang`, `push_subs.lang`) — язык интерфейса его страницы; помощники
 языка общие для обоих каналов: push импортирует этот модуль, а не наоборот."""
 import asyncio
-import hashlib
 import logging
 from types import SimpleNamespace
 from typing import Literal
@@ -88,7 +87,7 @@ def settings(user_id: int, digest: str) -> dict:
     if row is None:
         old = state.DB.execute("SELECT server, topic, token_enc IS NOT NULL AS has_token FROM ntfy_settings"
                                " WHERE user_id = ?", (user_id,)).fetchone()
-        suffix = hashlib.sha256(digest.encode()).hexdigest()[:32]
+        suffix = core.sha256_hex(digest.encode())[:32]
     return core.ntfy_settings(row, old, DEFAULT_SERVER, suffix)
 
 

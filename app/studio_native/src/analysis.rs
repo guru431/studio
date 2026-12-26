@@ -6,7 +6,8 @@ use crate::text::trim;
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyInt, PyList, PyString};
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyDict, PyInt, PyList, PyString, PyType};
 use std::collections::HashSet;
 
 type Value<'py> = Bound<'py, PyAny>;
@@ -17,6 +18,35 @@ type Report<'py> = (Dict<'py>, Option<List<'py>>, String, usize);
 
 fn invalid(s: &str) -> PyErr {
     PyValueError::new_err(s.to_owned())
+}
+
+// Не теряем точность, знак нуля, контекст Decimal и поддержку десятичных цифр Unicode.
+#[pyfunction]
+pub fn table_number<'py>(value: &Value<'py>) -> PyResult<Option<Value<'py>>> {
+    static DECIMAL: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+    static INVALID: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+    let py = value.py();
+    let text = value.str()?;
+    let text = text.to_str()?;
+    let cleaned;
+    let text = if text.contains([' ', '\u{a0}', ',']) {
+        cleaned = text.replace([' ', '\u{a0}'], "").replace(',', ".");
+        &cleaned
+    } else {
+        text
+    };
+    match DECIMAL.import(py, "decimal", "Decimal")?.call1((text,)) {
+        Ok(n) => {
+            if n.call_method0("is_finite")?.is_truthy()?
+                && (-300..=300).contains(&n.call_method0("adjusted")?.extract::<i64>()?)
+            {
+                return Ok(Some(n));
+            }
+        }
+        Err(e) if e.is_instance(py, INVALID.import(py, "decimal", "InvalidOperation")?) => {}
+        Err(e) => return Err(e),
+    }
+    Ok(None)
 }
 
 #[pyfunction]
@@ -70,9 +100,7 @@ fn check_size(width: usize, count: usize, limit: usize) -> PyResult<()> {
     Ok(())
 }
 
-#[pyfunction]
-pub fn table_entries<'py>(data: &List<'py>, limit: usize) -> PyResult<(Vec<String>, List<'py>)> {
-    let py = data.py();
+fn headers(data: &List<'_>, strip: bool) -> PyResult<Vec<String>> {
     if data.is_empty() {
         return Err(invalid("пустой лист"));
     }
@@ -80,12 +108,20 @@ pub fn table_entries<'py>(data: &List<'py>, limit: usize) -> PyResult<(Vec<Strin
     let mut names = HashSet::new();
     for cell in data.get_item(0)?.try_iter()? {
         let value = cell?;
-        let name = trim(value.extract()?);
+        let name: &str = value.extract()?;
+        let name = if strip { trim(name) } else { name };
         if name.is_empty() || !names.insert(name.to_owned()) {
             return Err(invalid("в первой строке нужны уникальные имена столбцов"));
         }
         columns.push(name.to_owned());
     }
+    Ok(columns)
+}
+
+#[pyfunction]
+pub fn table_entries<'py>(data: &List<'py>, limit: usize) -> PyResult<(Vec<String>, List<'py>)> {
+    let py = data.py();
+    let columns = headers(data, true)?;
     check_size(columns.len(), data.len() - 1, limit)?;
     let records = PyList::empty(py);
     for row in data.iter().skip(1) {
@@ -101,6 +137,60 @@ pub fn table_entries<'py>(data: &List<'py>, limit: usize) -> PyResult<(Vec<Strin
         records.append(item)?;
     }
     Ok((columns, records))
+}
+
+// Для анализа XLSX собираем прямоугольные строки сразу, без словаря на каждую строку.
+#[pyfunction]
+pub fn report_rows<'py>(
+    data: &List<'py>,
+    workbook: bool,
+    limit: usize,
+) -> PyResult<(Vec<String>, List<'py>)> {
+    let columns = headers(data, workbook)?;
+    if !workbook {
+        return Ok((columns, data.get_slice(1, data.len())));
+    }
+    let width = columns.len();
+    check_size(width, data.len() - 1, limit)?;
+    let records = PyList::empty(data.py());
+    for row in data.iter().skip(1) {
+        let cells = row.cast::<PyList>()?;
+        if cells.len() == width {
+            records.append(cells)?;
+        } else {
+            let values = cells.get_slice(0, width);
+            for _ in values.len()..width {
+                values.append("")?;
+            }
+            records.append(values)?;
+        }
+    }
+    Ok((columns, records))
+}
+
+#[pyfunction]
+pub fn report_settings<'py>(
+    opts: &Dict<'py>,
+    summary: &Dict<'py>,
+) -> PyResult<Vec<(&'static str, Value<'py>)>> {
+    let py = opts.py();
+    let dumps = py.import("json")?.getattr("dumps")?;
+    let args = obj!(py, "ensure_ascii"=>false);
+    let mut result = Vec::new();
+    for key in [
+        "sheet", "filters", "group", "metric", "agg", "sort", "order", "top", "chart",
+    ] {
+        if let Some(value) = opts.get_item(key)? {
+            result.push((key, dumps.call((value,), Some(&args))?));
+        }
+    }
+    for key in ["before", "rows", "skipped", "examples"] {
+        result.push((
+            key,
+            dumps.call((summary.as_any().get_item(key)?,), Some(&args))?,
+        ));
+    }
+    Ok(result)
 }
 
 #[pyfunction]

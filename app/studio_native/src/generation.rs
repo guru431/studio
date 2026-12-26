@@ -250,7 +250,7 @@ impl ToolCalls {
         Self::default()
     }
 
-    fn extend(&mut self, rows: &Value<'_>) -> PyResult<bool> {
+    pub(super) fn extend(&mut self, rows: &Value<'_>) -> PyResult<bool> {
         for row in items(Some(rows.clone())).filter(|v| v.is_instance_of::<PyDict>()) {
             let index = match at(&row, &["index"]).filter(|v| v.is_instance_of::<PyInt>()) {
                 Some(v) => match v.extract::<u8>() {

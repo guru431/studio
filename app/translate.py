@@ -56,7 +56,6 @@ import json
 import logging
 import uuid
 from dataclasses import dataclass
-from itertools import groupby
 from pathlib import PurePosixPath
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -172,11 +171,6 @@ def _check_queue(user_id: int, lane: str) -> None:
             f"в очереди уже {QUEUE_MAX} переводов — дождитесь их или остановите")})
 
 
-def _chunks(source: str) -> list[tuple]:
-    """Строки кусков исходника: (текст, разделитель после, рамки нет)."""
-    return [(c, sep, None) for c, sep in translate_text.split(source, translate_text.CHUNK_CHARS)]
-
-
 def create(user_id: int, conn, model: str, *, kind: str, name: str, source_lang: str, target_lang: str,
            source: "str | None", source_media_id: "str | None" = None, scan_id: "str | None" = None,
            blocks: "list[dict] | None" = None, ocr_conn=None, ocr_model=None, mcp_source=None) -> str:
@@ -184,11 +178,8 @@ def create(user_id: int, conn, model: str, *, kind: str, name: str, source_lang:
     `source` (уже `normalize`); исходник ещё не известен (скан) — кусков нет. Ждущих уже QUEUE_MAX — 409 busy."""
     operations.check(user_id)
     _check_queue(user_id, lane_of(kind))
-    if blocks is not None:
-        rows = [(b["source"], "\n", json.dumps(b["box"])) for b in blocks]
-    else:
-        rows = _chunks(source) if source else []
     tid, now = uuid.uuid4().hex, clock.NOW()
+    rows = core.translation_rows(tid, source, blocks, translate_text.CHUNK_CHARS)
     state.DB.execute("BEGIN")
     try:
         state.DB.execute("INSERT INTO translations(id, user_id, kind, connection_id, model, source_lang, target_lang,"
@@ -198,8 +189,7 @@ def create(user_id: int, conn, model: str, *, kind: str, name: str, source_lang:
                           scan_id, source, len(rows), QUEUED, now, int(conn is not None and (conn.cleaner or conn.routed)),
                           json.dumps(mcp_source) if mcp_source else None))
         state.DB.executemany("INSERT INTO translation_parts(translation_id, n, source, sep, box, state)"
-                             " VALUES (?, ?, ?, ?, ?, 'waiting')",
-                             [(tid, n, *row) for n, row in enumerate(rows, 1)])
+                             " VALUES (?, ?, ?, ?, ?, 'waiting')", rows)
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")
@@ -352,7 +342,7 @@ async def _attempt(job: Job, text: str, origin: str, lang: str, blocks: bool = F
                 except HTTPException as exc:
                     raise translate_text.TranslateError(exc.detail["message"]) from None
                 # как у шлюза (`translate_text.chunk`): без ограды, в NFC (в поиск), пустой — не перевод
-                answer = documents.nfc(translate_text.unwrap(answer, text).strip())
+                answer = core.translation_answer(answer, text, "")
                 if not answer:
                     raise translate_text.TranslateError(translate_text.EMPTY)
                 return answer
@@ -373,26 +363,19 @@ async def _mcp_chunk(job: Job, text: str, origin: str, lang: str, context: str) 
     try:
         async with mcp_sections.media_tool(uid, "translate", source) as (session, tool, listed):
             props = tool["schema"].get("properties", {})
-            maximum = props.get("text", {}).get("maxLength")
-            pieces = translate_text.split(text, maximum) if type(maximum) is int and 0 < maximum < len(text) else [(text, "")]
-            schema = props.get("instructions", {})
-            with_instructions = schema.get("type") == "string" and not schema.keys() & {"enum", "const", "pattern"}
-            default_instructions = schema.get("default")
-            user_instructions = source["arguments"].get(
-                "instructions", default_instructions if isinstance(default_instructions, str) else "")
-            if schema.get("type") == "string" and not isinstance(user_instructions, str):
-                raise translate_text.TranslateError("Значение «instructions» должно быть строкой")
+            try:
+                pieces, with_instructions, user_instructions = core.translation_mcp(text, props, source["arguments"])
+            except ValueError as exc:
+                raise translate_text.TranslateError(str(exc)) from None
             output = []
             for index, (piece, sep) in enumerate(pieces):
-                values = {**source["arguments"], "text": piece, "source_lang": origin, "target_lang": lang,
-                          "source_language": origin, "target_language": lang}
+                extra = ""
                 if with_instructions:
                     if index and translate_text.repeats(pieces[index - 1][0], piece):
                         context = ""
                     extra = translate_text.prompt_additions(context=context, tone=job.tone,
                                                             glossary=translate_text.terms(job.glossary, piece))
-                    if extra:
-                        values["instructions"] = f"{user_instructions}\n\n{extra}" if user_instructions else extra
+                values = core.translation_values(source["arguments"], piece, origin, lang, user_instructions, extra)
                 args = mcp_sections.media_arguments("translate", tool, values, set())
                 result = await mcp_sections.media_result(uid, "translate", source, session, tool, listed, args)
                 data = result.get("structuredContent")
@@ -486,7 +469,7 @@ async def _await_scan(job: Job, row):
     source = _scan_source(sid)
     if len(source) > translate_text.TEXT_MAX:
         raise translate_text.TranslateError(TOO_LONG)
-    rows = _chunks(source)
+    rows = core.translation_rows(job.id, source, None, translate_text.CHUNK_CHARS)
     _set_source(job, source, rows)
     log.info("перевод %s: скан готов, %d знаков, %d кусков", job.id[:8], len(source), len(rows))
     return await _await_idle(job)
@@ -523,7 +506,7 @@ def _set_source(job: Job, source: str, rows: list[tuple]) -> None:
     try:
         state.DB.execute("UPDATE translations SET source = ?, parts = ? WHERE id = ?", (source, len(rows), job.id))
         state.DB.executemany("INSERT INTO translation_parts(translation_id, n, source, sep, box, state)"
-                             " VALUES (?, ?, ?, ?, ?, 'waiting')", [(job.id, n, *r) for n, r in enumerate(rows, 1)])
+                             " VALUES (?, ?, ?, ?, ?, 'waiting')", rows)
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")
@@ -591,7 +574,7 @@ async def _spot(job: Job, row):
             raise translate_text.TranslateError(NO_BOXES)
         return None
     source = "\n".join(b["source"] for b in blocks)
-    _set_source(job, source, [(b["source"], "\n", json.dumps(b["box"])) for b in blocks])
+    _set_source(job, source, core.translation_rows(job.id, source, blocks, translate_text.CHUNK_CHARS))
     return await _await_idle(job)
 
 
@@ -614,9 +597,7 @@ def _context(job: Job, n: int, source: str) -> str:
         return ""
     row = state.DB.execute("SELECT source, text FROM translation_parts WHERE translation_id = ? AND n = ?"
                            " AND state = 'done'", (job.id, n - 1)).fetchone()
-    if row is None or translate_text.repeats(row["source"], source):
-        return ""
-    return translate_text.tail(row["text"] or "")
+    return core.translation_context(row, source, translate_text.CONTEXT_CHARS, translate_text.CONTEXT_SENTENCES)
 
 
 async def _part(job: Job, n: int, source: str, parts: int, origin: str, lang: str, context: str = "") -> None:
@@ -938,19 +919,14 @@ def _row(user_id: int, tid: str):
     return row
 
 
-def _photo_heads(parts) -> "tuple[str | None, str | None]":
-    """Начала снимка: кусок — один блок вывески, начало первого куска — лишь первая надпись. Блоков мало и они
-    короткие — читаются целиком: исходник — все блоки, перевод — готовые до первого неготового (как `joined`)."""
-    return core.photo_heads(parts, HEAD_CHARS)
-
-
 def _photo_previews(ids):
+    """Исходник снимка — все блоки, перевод — только до первого неготового."""
     if not ids:
         return {}
     parts = state.DB.execute("SELECT translation_id, state, source, text, sep FROM translation_parts"
                              " WHERE translation_id IN (SELECT value FROM json_each(?)) ORDER BY translation_id, n",
                              (json.dumps(ids),))
-    return {tid: _photo_heads(group) for tid, group in groupby(parts, lambda p: p["translation_id"])}
+    return core.translation_previews(parts, HEAD_CHARS)
 
 
 def _layout(tid):
@@ -973,8 +949,7 @@ def _out(row, previews=None) -> dict:
 
 
 def _name(text: str) -> str:
-    first = text.split("\n", 1)[0].strip()
-    return first if len(first) <= NAME_CHARS else first[:NAME_CHARS].rstrip() + "…"
+    return core.translation_name(text, NAME_CHARS)
 
 
 def _langs(source: str, target: str) -> None:
@@ -1028,8 +1003,7 @@ class GlossaryIn(BaseModel):
 
 def _glossary_out(user_id: int) -> dict:
     pairs, tone = preferences(user_id)
-    return {"tone": tone, "glossary": [{"term": t, "translation": v} for t, v in pairs],
-            "max": translate_text.GLOSSARY_MAX}
+    return core.translation_glossary(pairs, tone, translate_text.GLOSSARY_MAX)
 
 
 @router.get("/glossary")
@@ -1108,8 +1082,7 @@ def _require_scan_route(uid, sid, conn, mcp_source):
 
 
 def _int_header(request: Request, key: str) -> "int | None":
-    value = request.headers.get(key, "").strip()
-    return int(value) if len(value) <= 19 and value.isascii() and value.isdigit() else None
+    return core.document_integer(request.headers.get(key, ""), 19)
 
 
 def _source(uid, request, connection_id=None, model=None):
@@ -1346,12 +1319,9 @@ async def get_translation(tid: str, request: Request, start: int = Query(0, alia
     row = _row(request.state.user.id, tid)
     job = JOBS.get(tid)
     full = start == 0 or row["kind"] == "photo"
-    parts = [{"n": p["n"], "sep": p["sep"], "box": json.loads(p["box"]) if p["box"] else None,
-              "text": p["text"], "state": p["state"], "detail": p["detail"]}
-             | ({"source": p["source"]} if p["source"] is not None else {})
-             for p in state.DB.execute("SELECT n, CASE WHEN ? OR state != 'waiting' THEN source END AS source, sep,"
-                                       " box, text, state, detail FROM translation_parts"
-                                       " WHERE translation_id = ? AND n > ? ORDER BY n", (full, tid, start))]
+    parts = core.translation_parts(state.DB.execute(
+        "SELECT n, CASE WHEN ? OR state != 'waiting' THEN source END AS source, sep, box, text, state, detail"
+        " FROM translation_parts WHERE translation_id = ? AND n > ? ORDER BY n", (full, tid, start)), False)
     out = _out(row) | {"connection_id": row["connection_id"], "media_id": row["source_media_id"],
                        "scan_id": row["scan_id"], "live": job.live if job is not None and row["state"] == "working" else "",
                        "parts": parts}
@@ -1397,8 +1367,8 @@ async def repeat(tid: str, body: RepeatIn, request: Request):
         kick(uid, lane_of(row["kind"]))
     elif row["has_source"]:
         source = state.DB.execute("SELECT source FROM translations WHERE id = ?", (tid,)).fetchone()[0]
-        blocks = [{"source": p["source"], "box": json.loads(p["box"])} for p in state.DB.execute(
-            "SELECT source, box FROM translation_parts WHERE translation_id = ? AND box IS NOT NULL ORDER BY n", (tid,))]
+        blocks = core.translation_parts(state.DB.execute(
+            "SELECT source, box FROM translation_parts WHERE translation_id = ? AND box IS NOT NULL ORDER BY n", (tid,)), True)
         new = create(uid, conn, model, kind=row["kind"], name=row["name"], source=source, source_media_id=media_id,
                      scan_id=row["scan_id"], blocks=blocks or None, mcp_source=mcp_source, **langs)
         kick(uid, lane_of(row["kind"]))
@@ -1475,12 +1445,8 @@ async def export(tid: str, request: Request,
         return Response(body, media_type=_layout_mime(suffix),
                         headers={"Content-Disposition": media.disposition(f"{stem}.{target}{suffix}"), "Cache-Control": "no-store"})
     if format == "bilingual":
-        pairs = []
-        for p in state.DB.execute("SELECT state, source, text FROM translation_parts WHERE translation_id = ?"
-                                  " ORDER BY n", (tid,)):
-            if p["state"] != "done":
-                break
-            pairs.append((p["source"] or "", p["text"] or ""))
+        pairs = core.translation_pairs(state.DB.execute(
+            "SELECT state, source, text FROM translation_parts WHERE translation_id = ? ORDER BY n", (tid,)))
         origin = row["detected_lang"] or row["source_lang"]
         if origin == translate_text.AUTO:
             origin = "und"

@@ -3,8 +3,6 @@
 Разрешение меняется исключительно локальным окном моста. Сервер не имеет операции
 изменения выключателя и не сохраняет изображения, ввод, буфер или токен управления.
 """
-import base64
-import re
 from typing import Annotated, Literal, Union
 
 from fastapi import APIRouter, Request
@@ -17,7 +15,6 @@ from studio_native import core
 router = APIRouter(prefix="/api/code/agents/{aid}/desktop", default_response_class=_BridgeJSON)
 IMAGE_MAX = 700 * 1024  # символов base64, как в native-модуле; всегда один кадр на запрос
 CLIPBOARD_MAX = 65536
-CONTROL = re.compile(r"[0-9a-f]{32}")
 
 
 class Empty(BaseModel):
@@ -109,28 +106,17 @@ async def call(request, aid, op, **values):
     return await ask(request, aid, "desktop_" + op, **values)
 
 
-def bad():
-    raise _refuse(502, "bridge", "Агент прислал неверные данные рабочего стола")
-
-
-def clean_monitors(items):
+def checked(operation, *args):
     try:
-        return core.clean_monitors(items)
+        return operation(*args)
     except ValueError:
-        bad()
+        raise _refuse(502, "bridge", "Агент прислал неверные данные рабочего стола") from None
 
 
 @router.get("")
 async def status(aid: int, request: Request):
     data = await call(request, aid, "status")
-    if any(type(data.get(key)) is not bool for key in ("enabled", "active")):
-        bad()
-    resolutions = data.get("resolutions", [1600])
-    if (not isinstance(resolutions, list) or not 1 <= len(resolutions) <= 16
-            or any(type(value) is not int or not 640 <= value <= 2560 for value in resolutions)
-            or len(set(resolutions)) != len(resolutions)):
-        bad()
-    return {"enabled": data["enabled"], "active": data["active"], "resolutions": resolutions}
+    return checked(core.desktop_status, data)
 
 
 @router.post("/start")
@@ -138,58 +124,35 @@ async def start(aid: int, body: Empty, request: Request):
     data = await call(request, aid, "start")
     if data.get("waiting") is True and own_agent(request, aid)["platform"] == "android":
         return _BridgeJSON({"waiting": True}, status_code=202)
-    if not isinstance(data.get("control"), str) or not CONTROL.fullmatch(data["control"]):
-        bad()
-    monitors = clean_monitors(data.get("monitors"))
-    if type(data.get("monitor")) is not int or data["monitor"] not in {item["id"] for item in monitors}:
-        bad()
-    return {"control": data["control"], "monitors": monitors, "monitor": data["monitor"]}
+    return checked(core.desktop_start, data)
 
 
 @router.post("/frame")
 async def frame(aid: int, body: Frame, request: Request):
     # Старые мосты принимают только control/monitor и сохраняют прежний предел 1600 px.
     data = await call(request, aid, "frame", **body.model_dump(exclude_defaults=True))
-    image = data.get("image")
-    if not isinstance(image, str) or not 4 <= len(image) <= IMAGE_MAX:
-        bad()
-    try:
-        raw = base64.b64decode(image, validate=True)
-    except ValueError:
-        bad()
-    if not raw.startswith(b"\xff\xd8\xff") or not raw.endswith(b"\xff\xd9"):
-        bad()
-    dimensions = {key: data.get(key) for key in ("width", "height", "screen_width", "screen_height")}
-    if any(type(value) is not int or not 1 <= value <= (body.max_edge if key in ("width", "height") else 32768)
-           for key, value in dimensions.items()) or data.get("monitor") != body.monitor:
-        bad()
-    if own_agent(request, aid)["platform"] == "android":
-        token, angle = data.get("frame_id"), data.get("orientation")
-        if not isinstance(token, str) or not CONTROL.fullmatch(token) or type(angle) is not int or angle not in (0, 90, 180, 270):
-            bad()
-        dimensions.update(frame_id=token, orientation=angle)
-    return _BridgeJSON({"image": image, **dimensions, "monitor": body.monitor}, headers={"Cache-Control": "no-store"})
+    android = own_agent(request, aid)["platform"] == "android"
+    result = checked(core.desktop_frame, data, IMAGE_MAX, body.max_edge, body.monitor, android)
+    return _BridgeJSON(result, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/input", status_code=204)
 async def input_events(aid: int, body: Input, request: Request):
-    if own_agent(request, aid)["platform"] == "android":
+    android = own_agent(request, aid)["platform"] == "android"
+    if android:
         require_capability(aid, "desktop_touch")
-        if (len(body.events) != 1 or not isinstance(body.events[0], (Tap, Navigation, Text))
-                or not body.frame_id or body.orientation is None):
-            raise _refuse(422, "invalid", "Нужны один жест и версия кадра")
-    elif body.frame_id or body.orientation is not None or any(isinstance(e, (Tap, Navigation)) for e in body.events):
-        raise _refuse(422, "invalid", "Жесты доступны только на телефоне")
-    await call(request, aid, "input", **body.model_dump(exclude_none=True))
+    data = body.model_dump(exclude_none=True)
+    if not core.desktop_input(data, android):
+        message = "Нужны один жест и версия кадра" if android else "Жесты доступны только на телефоне"
+        raise _refuse(422, "invalid", message)
+    await call(request, aid, "input", **data)
     return Response(status_code=204)
 
 
 @router.post("/clipboard")
 async def clipboard(aid: int, body: Clipboard, request: Request):
     data = await call(request, aid, "clipboard", **body.model_dump())
-    if not isinstance(data.get("text"), str) or len(data["text"]) > CLIPBOARD_MAX or "\x00" in data["text"]:
-        bad()
-    return {"text": data["text"]}
+    return checked(core.desktop_clipboard, data, CLIPBOARD_MAX)
 
 
 @router.post("/stop", status_code=204)

@@ -1,6 +1,5 @@
 """Typed form values handed to the two Linux runners from video-tools."""
 from typing import Annotated, Literal
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
@@ -19,25 +18,8 @@ class Options(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
 
-def http_url(value):
-    if not value or len(value) > 4096 or any(c.isspace() or ord(c) < 33 for c in value) or "\\" in value:
-        raise ValueError("URL")
-    parts = urlsplit(value)
-    if parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None:
-        raise ValueError("HTTP(S) URL")
-    _ = parts.port
-    return parts
-
-
-def proxy_parts(value):
-    if not value or len(value) > 1100 or any(c.isspace() or ord(c) < 33 or c in "\\\x7f" for c in value):
-        raise ValueError("proxy")
-    parts = urlsplit(value)
-    if (parts.scheme not in ("http", "https", "socks4", "socks4a", "socks5", "socks5h")
-            or not parts.hostname or parts.path or parts.query or parts.fragment or parts.port == 0
-            or "%" in parts.hostname or "@" in parts.hostname):
-        raise ValueError("proxy")
-    return parts
+http_url = core.download_url
+proxy_parts = core.download_proxy
 
 
 class ProxySettings(Options):
@@ -83,22 +65,11 @@ class Download(Options):
     @field_validator("urls")
     @classmethod
     def urls_are_http(cls, urls):
-        for url in urls:
-            http_url(url)
-        return list(dict.fromkeys(urls))
+        return core.download_urls(urls)
 
     @model_validator(mode="after")
     def check_ranges(self):
-        if self.metadata_only and (len(self.urls) != 1 or self.cookies or self.saved_cookies or self.translate):
-            raise ValueError("metadata")
-        if self.saved_cookies and (self.cookies or any(http_url(url).hostname not in {
-                "youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "music.youtube.com"} for url in self.urls)):
-            raise ValueError("saved cookies")
-        core.download_ranges(self.playlist_items, self.playlist_start, self.playlist_end, self.trim_start, self.trim_end)
-        if self.proxy == "custom":
-            proxy_parts(self.proxy_url)
-        elif self.proxy_url:
-            raise ValueError("proxy")
+        core.download_options(self)
         return self
 
 

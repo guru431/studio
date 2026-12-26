@@ -1,9 +1,7 @@
 """Full documents, private deadline marks and evidence from visible knowledge bases."""
 import asyncio
-import base64
 from datetime import date, datetime, timedelta
 import json
-import re
 from typing import Any, Literal
 
 from cryptography.fernet import InvalidToken
@@ -24,7 +22,6 @@ from studio_native import core
 router = APIRouter(prefix="/api/knowledge")
 SEARCH_SLOTS = asyncio.Semaphore(2)
 MAX_MATCHES = 100_000
-PASSWORD = re.compile(r"(?i)\b(пароль|password)([ \t]*[:=][ \t]*)([^\t\n\r]+)")
 # Документ после индексации неизменяем. Сохраняем только ключи недавно показанных
 # сроков. Доступ к документу проверяется заново даже при попадании в кэш.
 _DEADLINES = {}
@@ -37,14 +34,8 @@ def _remember_deadline(doc_id, key):
 
 
 def prepare(name, data, text):
-    text, secrets = core.mask_columns(text) if name.lower().endswith(".xlsx") else (text, [])
-
-    def store(value):
-        secrets.append(value)
-        return f"⟦•••• {len(secrets)}⟧"
-
-    text = PASSWORD.sub(lambda m: m[1] + m[2] + store(m[3]), text)
-    return (text, security.encrypt(base64.b64encode(data).decode("ascii")), security.encrypt(json.dumps(secrets)) if secrets else None)
+    text, secrets = core.knowledge_mask(text, name.lower().endswith(".xlsx"))
+    return text, security.encrypt(core.base64_text(data)), security.encrypt(json.dumps(secrets)) if secrets else None
 
 
 def document(uid, doc_id):
@@ -82,7 +73,7 @@ async def read_original(uid, doc_id):
     if not row:
         raise HTTPException(404, knowledge.DOC_GONE)
     try:
-        body = await asyncio.to_thread(lambda: base64.b64decode(security.decrypt(row[0]), validate=True))
+        body = await asyncio.to_thread(lambda: core.base64_data(security.decrypt(row[0])))
     except (InvalidToken, ValueError):
         raise HTTPException(404, knowledge.DOC_GONE) from None
     document(uid, doc_id)
@@ -185,10 +176,8 @@ async def filtered(task, args, scope, internal):
         hits = await knowledge._search(uid, query, {i: docs[i] for i in dates},
                                        knowledge.CANDIDATES if opts.recent else opts.limit, task.knowledge_cache,
                                        internal=internal)
-        if opts.recent:
-            hits = sorted(hits, key=lambda h: dates[h.doc_id], reverse=True)[:opts.limit]
     current = knowledge._scope(uid, scope.get("kb_ids", ()), scope.get("attachment_ids", ()))
-    hits = [h for h in hits if h.doc_id in current]
+    hits = core.knowledge_subset(hits, dates, opts.limit if opts.recent and not opts.document_id else None, current)
     view = knowledge.hits_view(hits)
 
     def marked_page(doc_id, n):

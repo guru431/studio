@@ -65,11 +65,10 @@ def operation(action, files, opts):
     if action == "pack":
         return download("files.zip", office.packed(files))
     if action == "write":
-        if any(not n.lower().endswith(".txt") for n, _ in files):
-            raise documents.DocumentError("выберите файл TXT")
-        body = "".join(documents._plain(raw) for _, raw in files).encode("utf-8")
-        if len(body) > 16 << 20:
-            raise documents.DocumentError("готовый TXT превышает 16 МиБ")
+        try:
+            body = core.joined_files(files, documents.UTF16_ZEROS, 16 << 20, documents.UNREADABLE_TEXT)
+        except ValueError as exc:
+            raise documents.DocumentError(str(exc)) from None
         return download("text.txt", body)
     if action == "searchable":
         if suffix != ".pdf":
@@ -184,30 +183,24 @@ async def execute_files(action, request, data, opts):
                     if i and action not in ("compare", "merge"):
                         continue
                     ext = PurePosixPath(name.lower()).suffix
-                    alias = {".docm": ".docx", ".xlsm": ".xlsx", ".htm": ".html", ".vtt": ".txt",
-                             ".djv": ".djvu", ".azw": ".mobi", ".prc": ".mobi"}.get(ext)
-                    if alias and (ext not in (".docm", ".xlsm") or action != "convert"):
-                        ext = alias
-                        data[i] = ("source" + ext, raw)
-                    if ext == ".djvu" and action == "extract":
-                        opts["djvu"] = True
-                    if ext == ".djvu" and action == "convert" and opts["target"] == "pdf":
+                    filename, ext, target = core.file_source(
+                        action, name, ext, opts, office_preview.PAIRS, office_preview.READ_AS)
+                    if filename != name:
+                        data[i] = (filename, raw)
+                    if target == "djvu_layer":
                         layer = await office_preview.convert(raw, ext, ".txt")
                         if layer.strip():
                             pages = await office_preview.convert(raw, ext, ".images.pdf")
                             data = [("book.pdf", pages), ("source.txt", layer)]
                             action = "djvu_layer"
                             break
-                    if action == "convert" and (ext, "." + opts["target"]) in office_preview.PAIRS:
-                        continue
-                    if name.lower().endswith((".fb2.zip", ".fbz")):
+                    elif target == "fb2":
                         if document_worker.enabled():
                             raw = await asyncio.to_thread(document_worker.run, "fb2", [(name, raw)])
                         else:
                             raw = await asyncio.to_thread(office.fb2_book, raw)
                         data[i] = ("source.fb2", raw)
-                    elif ext in office_preview.READ_AS:
-                        target = office_preview.READ_AS[ext]
+                    elif target:
                         data[i] = ("source" + target, await office_preview.convert(raw, ext, target))
                 suffix = PurePosixPath(data[0][0].lower()).suffix
             if action == "unpack" and suffix == ".7z":

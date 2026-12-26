@@ -30,7 +30,7 @@ def visible_chars(markdown: str) -> int:
 
 def short_read(text: str, glyphs: int) -> bool:
     # Сигнал сильного недобора, как в Translate. По растру нельзя подтвердить полноту текста.
-    return glyphs >= MIN_GLYPHS and visible_chars(text) < 0.40 * glyphs
+    return core.scan_short(text, glyphs, MIN_GLYPHS)
 
 
 def extends(original: str, candidate: str) -> bool:

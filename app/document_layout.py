@@ -30,10 +30,10 @@ def srt(items):
 
 
 def from_vtt(text):
-    result = srt((millis(a), millis(b), body) for a, b, _, body in cues(text, vtt=True))
-    if not result:
-        raise documents.DocumentError("нет реплик")
-    return result
+    try:
+        return core.vtt_to_srt(text, html.unescape)
+    except ValueError as exc:
+        raise documents.DocumentError(str(exc)) from None
 
 
 def readability(text):
@@ -108,10 +108,10 @@ def pdf(data, translate):
         pixels = 0
         for page in doc:
             w, h = page.get_size()
-            scale = min(1.7, 1800 / max(w, h))
-            pixels += w * h * scale ** 2
-            if pixels > 90_000_000:
-                raise documents.DocumentError("для перевода с макетом разделите PDF на части")
+            try:
+                scale, pixels = core.pdf_translation_scale((w, h), pixels)
+            except ValueError as exc:
+                raise documents.DocumentError(str(exc)) from None
             if translate:
                 canvas.setPageSize((w, h))
                 canvas.drawImage(ImageReader(page.render(scale=scale).to_pil()), 0, 0, w, h)
@@ -123,13 +123,13 @@ def pdf(data, translate):
                     continue
                 replacement = yield text
                 if translate:
-                    replacement = " ".join(replacement.split())
-                    size = min(t - b, (r - l) / max(0.1, pdfmetrics.stringWidth(replacement, "Studio", 1)))
+                    x, y, width, height, size, baseline, replacement = core.pdf_translation_rect(
+                        (l, b, r, t), replacement, pdfmetrics.stringWidth)
                     canvas.setFillColorRGB(1, 1, 1)
-                    canvas.rect(l, b, r-l, t-b, fill=1, stroke=0)
+                    canvas.rect(x, y, width, height, fill=1, stroke=0)
                     canvas.setFillColorRGB(0, 0, 0)
                     canvas.setFont("Studio", size)
-                    canvas.drawString(l, b + (t - b - size) / 2 + size * .2, replacement)
+                    canvas.drawString(x, baseline, replacement)
             layer.close()
             page.close()
             if translate:

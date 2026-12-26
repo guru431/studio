@@ -31,7 +31,6 @@
    карты у такого подключения нет. Провайдеру мимо Cleaner запросов нет.
 7. В журнал модуль ничего не пишет: текст и языки исходника — данные пользователя.
 """
-import unicodedata
 from collections.abc import Sequence
 
 import httpx
@@ -146,22 +145,20 @@ class ContextLost(TranslateError):
 # ---- языки -------------------------------------------------------------------
 
 def languages() -> list[dict]:
-    return [{"code": code, "name": names[0]} for code, names in LANGS.items()]
+    return core.translation_languages(LANGS)
 
 
 def redirect(source: str, target: str) -> str:
     """Язык, на который переводить на деле: исходник (выбранный или определённый) уже на языке перевода —
     на английский, а английский — на русский."""
-    if source != target:
-        return target
-    return "ru" if target == "en" else "en"
+    return core.translation_target(source, target)
 
 
 # ---- нарезка -----------------------------------------------------------------
 
 def normalize(text: str) -> str:
     """Переносы — `\\n`, снаружи без пробельных, NFC (исходник идёт в поиск: documents.nfc)."""
-    return unicodedata.normalize("NFC", text.replace("\r\n", "\n").replace("\r", "\n")).strip()
+    return core.translation_normalize(text)
 
 
 def split(text: str, limit: int = CHUNK_CHARS) -> list[tuple[str, str]]:
@@ -175,9 +172,7 @@ def split(text: str, limit: int = CHUNK_CHARS) -> list[tuple[str, str]]:
 def terms(glossary, text: str) -> list[tuple[str, str]]:
     """Пары глоссария, чей термин встретился в тексте: без учёта регистра, с начала слова; термин от TERM_STEM
     букв — и с окончанием после него, короче — только целым словом («AI» не находится в «said» и «AIM»)."""
-    pairs = list(glossary)
-    keys = [term.strip().casefold() for term, _ in pairs]
-    return [pairs[i] for i in core.glossary_indices(text.casefold(), keys, TERM_STEM)]
+    return core.translation_terms(glossary, text, TERM_STEM)
 
 
 def prompt_additions(blocks: bool = False, context: str = "", glossary: Sequence[tuple[str, str]] = (),
@@ -332,7 +327,7 @@ async def chunk(conn, model: str, text: str, source: str, target: str, on_delta,
         raise Cut(str(exc)) from None
     except ValueError as exc:
         raise TranslateError(str(exc)) from None
-    result = without_echo(unicodedata.normalize("NFC", unwrap(answer, text).strip()), context)
+    result = core.translation_answer(answer, text, context)
     if not result:
         raise TranslateError(EMPTY)
     return result

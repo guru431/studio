@@ -435,9 +435,7 @@ async def keep_results(task, step):
     if server is None:
         step["artifact_store_warning"] = RESULT_COPY_FAILED
         return
-    saved = {_result_key(entry): entry.get("local_media") for previous in task.steps
-             if previous.get("sid") == step["sid"] and previous.get("stamp") == step["stamp"]
-             for entry in previous.get("files", []) if entry.get("local_media")}
+    saved = core.copied_results(task.steps, step["sid"], step["stamp"])
     deadline = min(task.deadline, task.part_deadline) if task.part is not None else task.deadline
     try:
         async with asyncio.timeout(min(RESULT_COPY_SEC, max(0, deadline - clock.NOW()))):

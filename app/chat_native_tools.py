@@ -53,9 +53,7 @@ NAMES = {s["function"]["name"] for s in SPECS}
 def commands(task):
     if chat_tables._restricted(task):
         return set()
-    text = chat_documents._request_text(task)
-    match = re.match(r"\s*/?([a-z_]+)(?:\s|$)", text)
-    return {match[1]} if match and match[1] in NAMES else set()
+    return core.project_commands(chat_documents._request_text(task), NAMES)
 
 
 def project(task):
@@ -94,22 +92,16 @@ async def call(task, action, args):
         pid = project(task)
         if action in ("list_jobs", "job_status"):
             import jobs
-            limit = args.get("limit", 10)
-            ident = args.get("id") if action == "job_status" else ""
-            if type(limit) is not int or not 1 <= limit <= 50 or not isinstance(ident, str) or action == "job_status" and not ident:
-                raise ValueError()
+            limit, ident = core.job_tool_request(action, args)
             items = await jobs.history(uid, lock_policy.RESTRICTED.get(), limit, ident=ident)
             # Do not send logs, titles, filenames or details to the model.
-            safe = [{k: row.get(k) for k in ("id", "section", "state", "started", "finished")} for row in items]
-            return step | {"text": json.dumps(safe)}
+            return step | {"text": json.dumps(core.job_tool_rows(items))}
         if action == "list_files":
             rows = core.project_listing(entries(uid, pid), args.get("mask", "*"), args.get("path", "").strip("/"))
             return step | {"text": json.dumps(rows, ensure_ascii=False)}
         if action in ("book_file", "torrent_file"):
             code, number = args["search_id"], args["row"]
-            expected = chat_documents._request_text(task).strip().lstrip("/").split()
-            if (not task._web_on() or not re.fullmatch("[a-f0-9]{12}", code) or type(number) is not int
-                    or expected[:3] != [action, code, str(number)]):
+            if not task._web_on() or not core.library_command(chat_documents._request_text(task), action, code, number):
                 raise ValueError()
             if action == "torrent_file":
                 magnet, data = await library_search.torrent(uid, code, number)

@@ -174,16 +174,10 @@ def _choice(row, item):
     mid = node["media_id"]
     if not mid or files.protected_media(uid, mid) or not files._readable(uid, uid, mid):
         raise my_files._gone()
-    parts = [node["name"]]
-    while node["id"] != row["item_id"]:
-        if not node["parent_id"] or len(parts) > files.DEPTH_MAX:
-            raise my_files._gone()
-        node = entry(node["parent_id"])
-        if node["media_id"] is not None:
-            raise my_files._gone()
-        if node["id"] != row["item_id"]:
-            parts.append(node["name"])
-    return "/".join(reversed(parts)), mid
+    try:
+        return core.project_parent_path(node, row["item_id"], entry, files.DEPTH_MAX), mid
+    except ValueError:
+        raise my_files._gone() from None
 
 
 async def download(request, lid, item, session_digest=None):

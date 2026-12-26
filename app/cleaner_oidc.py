@@ -1,5 +1,4 @@
 """Вход в Cleaner через один заранее зарегистрированный OpenID Connect клиент."""
-import base64
 import hashlib
 import hmac
 import html
@@ -20,6 +19,7 @@ import email_accounts
 import lock_policy
 import security
 import state
+from studio_native import core
 from config import CleanerOidc
 
 router = APIRouter()
@@ -63,7 +63,7 @@ def _error(error: str, status: int = 400, **headers: str) -> JSONResponse:
 
 
 def _b64(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).decode("ascii").rstrip("=")
+    return core.url64(data)
 
 
 def _number(value: int) -> str:
@@ -74,7 +74,7 @@ def _kid(cfg: CleanerOidc) -> str:
     public = cfg.signing_key.public_key().public_bytes(
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo,
     )
-    return _b64(hashlib.sha256(public).digest())
+    return _b64(core.sha256_bytes(public))
 
 
 def _client_binding(cfg: CleanerOidc) -> str:
@@ -125,7 +125,7 @@ def _id_token(cfg: CleanerOidc, source, nonce: str, access: str, now: int) -> st
     payload = _part({
         "iss": cfg.issuer, "aud": CLIENT_ID, "sub": source["subject"], "nonce": nonce,
         "iat": now, "exp": now + ID_TOKEN_AGE, "preferred_username": source["login"],
-        "at_hash": _b64(hashlib.sha256(access.encode("ascii")).digest()[:16]),
+        "at_hash": _b64(core.sha256_bytes(access.encode("ascii"))[:16]),
     })
     signing_input = f"{header}.{payload}".encode("ascii")
     signature = cfg.signing_key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
@@ -281,7 +281,7 @@ def _authenticated(cfg: CleanerOidc, request: Request) -> bool:
     if scheme.lower() != "basic":
         return False
     try:
-        credentials = base64.b64decode(raw, validate=True)
+        credentials = core.base64_data(raw)
     except ValueError:
         return False
     return hmac.compare_digest(credentials, f"{CLIENT_ID}:{cfg.secret}".encode("ascii"))
@@ -298,7 +298,7 @@ def _exchange(cfg: CleanerOidc, code: str, verifier: str) -> dict | None:
             "SELECT * FROM cleaner_oidc_codes WHERE digest = ? AND client_binding = ? AND expires > ?",
             (digest, binding, now),
         ).fetchone()
-        challenge = _b64(hashlib.sha256(verifier.encode("ascii")).digest())
+        challenge = _b64(core.sha256_bytes(verifier.encode("ascii")))
         if row is None or not hmac.compare_digest(challenge, row["challenge"]):
             database.execute("ROLLBACK")
             return None

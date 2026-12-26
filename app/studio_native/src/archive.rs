@@ -57,6 +57,10 @@ pub struct ArchiveNames {
 }
 
 impl ArchiveNames {
+    pub(super) fn media(&mut self, name: &str) -> String {
+        self.unique(&media_name(name), false)
+    }
+
     fn unique(&mut self, plain: &str, chat: bool) -> String {
         let key = plain.to_lowercase();
         if self.used.insert(key.clone()) {
@@ -98,7 +102,7 @@ pub fn media_names(rows: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
     rows.try_iter()?
         .map(|row| {
             let name = row?.get_item("download_name")?;
-            Ok(names.unique(&media_name(name.extract()?), false))
+            Ok(names.media(name.extract()?))
         })
         .collect()
 }

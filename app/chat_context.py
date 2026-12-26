@@ -8,7 +8,6 @@ import cleaner_route
 import clock
 import connections
 import httpx
-import json
 import knowledge
 import math
 import mcp_client
@@ -83,15 +82,10 @@ async def _listed(conn: Connection, model: str, *, retry_cache: bool = False, se
     if not conn.proxied:
         return False, None
     now = clock.NOW()
-    for key in [k for k, (at, lengths) in LIMITS.items()
-                if not 0 <= now - at < (CONTEXT_RETRY_SEC if lengths is None else CONTEXT_TTL_SEC)]:
-        del LIMITS[key]
     key = (conn.user_id, *connections.model_endpoint(conn))
-    if key in LIMITS:
-        at, lengths = LIMITS[key]
-        # Revalidate a rotating deployment before inference; debounce the typing indicator.
-        if not conn.s06 or (not sending and now - at < 5):
-            return (False, None) if lengths is None else (True, lengths.get(model))
+    cached = core.windows_cache(LIMITS, key, model, now, CONTEXT_RETRY_SEC, CONTEXT_TTL_SEC, conn.s06, sending)
+    if cached is not None:
+        return cached
     lengths = await _list_windows(conn)
     if lengths is not None or retry_cache:
         while len(LIMITS) >= CONTEXT_KEEP:
@@ -159,12 +153,8 @@ def _text_calls(text: str) -> "tuple[str, list[ToolCall]]":
 def _answered(st: "StreamTask", status: str) -> None:
     """Ответ готов или не получился (не «стоп» и не остановка службы): в «Готово за час» и уведомлением, как задание
     раздела, — сессиям, чья страница не на экране (`push.chat_answered`)."""
-    now = clock.NOW()
-    for key in [key for key, item in ANSWERED.items() if now - item[2] >= ANSWERED_SEC]:
-        del ANSWERED[key]
-    ANSWERED[st.message_id] = (st.user_id, st.chat_id, now, status)
-    if len(ANSWERED) > ANSWERED_MAX:
-        del ANSWERED[next(iter(ANSWERED))]
+    core.answered_cache(ANSWERED, st.message_id, (st.user_id, st.chat_id, clock.NOW(), status),
+                        ANSWERED_SEC, ANSWERED_MAX)
     push.chat_answered(st.user_id, st.chat_id, st.message_id, status == "done")
 
 
@@ -220,8 +210,7 @@ def _ended_with(status: str, reasoning_sec: "float | None", metrics: "dict | Non
     """Данные события `done`: статус и секунды рассуждения, что записаны в `messages.reasoning_sec`, — страница
     пишет их, а не свои часы (иначе «1 с» до перечитывания и «2 с» после); `usage`, `gen_ms`, `total_ms` — всегда
     (`StreamTask.metrics`, иначе null)."""
-    return ({"status": status} | ({"reasoning_sec": reasoning_sec} if reasoning_sec is not None else {})
-            | {"usage": None, "gen_ms": None, "total_ms": None} | (metrics or {}))
+    return core.chat_done(status, reasoning_sec, metrics)
 
 
 def _known_links(chat_id: str) -> dict[str, str]:
@@ -229,17 +218,11 @@ def _known_links(chat_id: str) -> dict[str, str]:
     адрес, спека 6.4): из сообщений
     пользователя и вложенных документов диалога и результаты поиска прежних ответов (`messages.tools`).
     Синхронно — в транзакции хода."""
-    known = {}
-    for row in state.DB.execute("SELECT role, content, tools FROM messages WHERE chat_id = ? AND unchosen = 0",
-                                (chat_id,)):
-        if row["role"] == "user":
-            known |= web.links(row["content"])
-        for step in json.loads(row["tools"] or "[]"):
-            known |= web.found_links(step)
-    for row in state.DB.execute("SELECT a.text FROM attachments a JOIN messages m ON m.id = a.message_id"
-                                " WHERE m.chat_id = ? AND a.kind = 'document'", (chat_id,)):
-        known |= web.links(row["text"])
-    return known
+    messages = state.DB.execute("SELECT role, content, tools FROM messages WHERE chat_id = ? AND unchosen = 0",
+                                (chat_id,))
+    documents = state.DB.execute("SELECT a.text FROM attachments a JOIN messages m ON m.id = a.message_id"
+                                 " WHERE m.chat_id = ? AND a.kind = 'document'", (chat_id,))
+    return core.conversation_links(messages, documents)
 
 
 def _pending_scans(user_id: int, chat_id: str, atts: list, target=None, edit: EditTurnIn | None = None) -> list[str]:
@@ -249,10 +232,10 @@ def _pending_scans(user_id: int, chat_id: str, atts: list, target=None, edit: Ed
     earlier = " AND (m.created, m.rowid) <= (?, ?)" if target is not None else ""
     args = (chat_id, target["created"], target["rowid"]) if target is not None else (chat_id,)
     removed = edit.remove_attachment_ids if edit else ()
-    ids = [a["id"] for a in atts if a["kind"] == "document"] + [r["id"] for r in state.DB.execute(
+    history = state.DB.execute(
         "SELECT a.id FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.chat_id = ?"
-        " AND a.kind = 'document'" + earlier, args) if r["id"] not in removed]
-    return ocr.pending(user_id, ids)
+        " AND a.kind = 'document'" + earlier, args)
+    return ocr.pending(user_id, core.pending_scans(atts, history, removed))
 
 
 def _sent_documents(chat_id: str, upto: str, model: str) -> list:
@@ -282,20 +265,19 @@ def _excerpt_plan(uid: int, chat_id: str, upto: str, model: str, cap: int, syste
     документ без векторов (`knowledge.vectors_for`)."""
     docs = _sent_documents(chat_id, upto, model)
     own = {a["id"] for a in _attachments(chat_id).get(upto, [])}
+
     def guess(cut):
-        # найденное по вопросу в документах истории (knowledge.for_turn) — ещё один блок в сообщении хода
-        history = EXCERPT_GUESS if cut - own else ""
-        return _with_block(compose(chat_id, upto, model, cap, dict.fromkeys(cut, EXCERPT_GUESS)),
-                           (EXCERPT_GUESS if kbs else "") + history)
+        excerpts, block = core.excerpt_guess(cut, own, EXCERPT_GUESS if kbs else "", EXCERPT_GUESS)
+        return _with_block(compose(chat_id, upto, model, cap, excerpts), block)
 
     if limit is not None and limit <= RESERVE_TOKENS + extra:
         # Отказ до индексации, в том числе после асинхронного распознавания вложений.
         return set(), guess(set())
     cut, messages = _plan_excerpts(docs, system, limit, guess, ratio, extra)
-    for a in docs:
-        if a["id"] in cut:
-            knowledge.adopt(uid, a["id"], a["name"], a["text"], vectors)
-    knowledge.release([a["id"] for a in docs if a["id"] not in cut])
+    adopt, release = core.excerpt_actions(docs, cut)
+    for ident, name, text in adopt:
+        knowledge.adopt(uid, ident, name, text, vectors)
+    knowledge.release(release)
     return cut, messages
 
 
@@ -365,11 +347,8 @@ def note_usage(conn: Connection, model: str, chars: int, usage: dict) -> None:
     """Знаков на токен пары «подключение, модель» (`model_facts.ratio`) по `usage` ответа: запрос меньше
     RATIO_MIN_TOKENS и отношение вне RATIO_RANGE не учат; прежнее значение сдвигается на RATIO_BLEND к новому.
     Пишет только свой столбец: окно (`window`) — другого писателя."""
-    tokens = usage.get("in")
-    if tokens is None or tokens < RATIO_MIN_TOKENS or chars <= 0:
-        return
-    ratio = chars / tokens
-    if not RATIO_RANGE[0] <= ratio <= RATIO_RANGE[1]:
+    ratio = core.observed_ratio(chars, usage, RATIO_MIN_TOKENS, RATIO_RANGE)
+    if ratio is None:
         return
     if not connections.current_model_endpoint(conn):
         return
@@ -396,9 +375,8 @@ async def _turn_specs(uid: int, row, conn: Connection, model: str, user_text: st
     finally:
         await tools.close()
     if clock.NOW() - NO_TOOLS.get((conn.id, model), -math.inf) >= NO_TOOLS_SEC:
-        pending_table = not (conn.cleaner or conn.routed or row["protected_used"]) and any(
-            a["name"].lower().endswith((".csv", ".tsv")) and a["kind"] == "document" and not a["cleaner_used"]
-            and a["source_transcript_id"] is None and 0 < a["chars"] <= chat_tables.MAX_CHARS for a in attachments)
+        pending_table = (not (conn.cleaner or conn.routed or row["protected_used"])
+                         and core.pending_table(attachments, chat_tables.MAX_CHARS))
         specs += chat_tools.specs(SimpleNamespace(user_id=uid, chat_id=row["id"], user_text=user_text, conn=conn,
                                                   protected=bool(row["protected_used"]), estimating=True,
                                                   pending_table=pending_table))

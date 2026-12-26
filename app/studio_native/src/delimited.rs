@@ -5,7 +5,7 @@ use pyo3::types::{PyDict, PyFloat, PyList};
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-type Rows<'a> = Vec<Vec<Cow<'a, str>>>;
+pub(super) type Rows<'a> = Vec<Vec<Cow<'a, str>>>;
 const CHOICES: [char; 4] = ['\t', ';', '|', ','];
 const WIDTH: &str = "проверьте число столбцов в каждой строке";
 const DELIMITER: &str = "проверьте разделитель и число столбцов в каждой строке";
@@ -24,6 +24,17 @@ enum State {
 
 fn parse(s: &str, separator: char, limit: usize) -> Result<Rows<'_>, Error> {
     let mut rows = vec![];
+    parse_rows(s, separator, limit, false, &mut rows)?;
+    Ok(rows)
+}
+
+fn parse_rows<'a>(
+    s: &'a str,
+    separator: char,
+    limit: usize,
+    universal: bool,
+    rows: &mut Rows<'a>,
+) -> Result<(), Error> {
     // В обычном экспорте без кавычек храним срезы исходного текста до выдачи результата.
     if memchr::memchr2(b'"', b'\r', s.as_bytes()).is_none() {
         for line in s.split('\n').filter(|s| !s.is_empty()) {
@@ -38,7 +49,7 @@ fn parse(s: &str, separator: char, limit: usize) -> Result<Rows<'_>, Error> {
             }
             rows.push(cells);
         }
-        return Ok(rows);
+        return Ok(());
     }
     let mut row = vec![];
     let mut field = String::new();
@@ -57,7 +68,9 @@ fn parse(s: &str, separator: char, limit: usize) -> Result<Rows<'_>, Error> {
             state = State::Start;
             continue;
         } else if matches!(c, '\r' | '\n') {
-            if c == '\r' {
+            if c == '\r' && universal {
+                chars.next_if_eq(&'\n');
+            } else if c == '\r' {
                 while chars.next_if_eq(&'\r').is_some() {}
                 if chars.next_if_eq(&'\n').is_none() && chars.peek().is_some() {
                     return Err(Error::Csv("new-line character seen in unquoted field - do you need to open the file with newline=''?".into()));
@@ -96,7 +109,35 @@ fn parse(s: &str, separator: char, limit: usize) -> Result<Rows<'_>, Error> {
         row.push(Cow::Owned(field));
         rows.push(row);
     }
-    Ok(rows)
+    Ok(())
+}
+
+// В чате StringIO(newline="") воспринимает одиночный CR как разделитель строк,
+// а пустая первая строка остаётся заголовком. Пустые строки данных пропускаются.
+// Ошибка CSV в конце не должна скрывать неверную сумму или ширину более ранней строки.
+pub(super) fn chat_rows<'a>(
+    py: Python<'_>,
+    text: &'a str,
+    separator: char,
+    limit: usize,
+) -> PyResult<(Rows<'a>, Option<PyErr>)> {
+    let mut rows = vec![];
+    if text.starts_with(['\n', '\r']) {
+        rows.push(Vec::new());
+    }
+    let error = match py.detach(|| parse_rows(text, separator, limit, true, &mut rows)) {
+        Ok(()) => None,
+        Err(Error::Csv(reason)) => Some(PyErr::from_value(
+            py.import("csv")?.getattr("Error")?.call1((reason,))?,
+        )),
+        Err(Error::Table(reason)) => return Err(PyValueError::new_err(reason)),
+    };
+    if rows.is_empty() {
+        if let Some(error) = error {
+            return Err(error);
+        }
+    }
+    Ok((rows, error))
 }
 
 fn rectangular(rows: &Rows) -> bool {

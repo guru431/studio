@@ -12,10 +12,10 @@ User-Agent, ни текстов. Хранится не дольше `KEEP_SEC` �
 `first` и ограничены своей квотой `NOISY_MAX`: подбор пароля или PIN ссылки не вытесняет прочие события.
 
 Модуль внизу цепочки импорта (только state и clock): его зовут auth, screenlock, chat_shares и account."""
-import hashlib
 
 import clock
 import state
+from studio_native import core
 
 #: виды событий; новый вид — сюда (столбец kind без CHECK: шаг схемы не нужен)
 KINDS = frozenset({
@@ -58,7 +58,7 @@ NOISY_MAX = 200
 
 def handle(digest: str) -> str:
     """Признак сессии для списка сессий и журнала: из него не получить ни дайджест, ни токен."""
-    return hashlib.sha256(("studio-session\0" + digest).encode()).hexdigest()[:16]
+    return core.sha256_hex(("studio-session\0" + digest).encode())[:16]
 
 
 def session_device(digest: str) -> "str | None":

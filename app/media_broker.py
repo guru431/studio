@@ -1,8 +1,6 @@
 """Only the Studio process has network access. The media worker reaches this broker over a Unix socket."""
 import asyncio
-import base64
 import contextlib
-import hashlib
 import hmac
 from dataclasses import dataclass
 import ipaddress
@@ -16,6 +14,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
 from public_address import public_ip
+from studio_native import core
 
 HEADERS = 16384
 DOWNLOAD_PORTS = {80, 443}
@@ -51,19 +50,7 @@ async def exchange(left, left_writer, right, right_writer):
         await asyncio.gather(upload, download, return_exceptions=True)
 
 
-def target(raw, scheme):
-    parts = urlsplit(raw if scheme is None else f"{scheme}://{raw}")
-    if parts.scheme not in ("http", "https") or not parts.hostname or parts.username is not None or parts.fragment:
-        raise ValueError("target")
-    host = parts.hostname.encode("idna").decode("ascii")
-    if any(c.isspace() or c in "/\\%?#" for c in host):
-        raise ValueError("host")
-    port = parts.port
-    if port == 0:
-        raise ValueError("port")
-    if port is None:
-        port = 443 if parts.scheme == "https" else 80
-    return parts, host, port
+target = core.broker_target
 
 
 async def addresses(host, port, *, public):
@@ -110,13 +97,7 @@ async def connect_proxy(proxy, parts, port):
 
 
 async def via_proxy(proxy, host, port):
-    parts = urlsplit(proxy.url)
-    if parts.scheme not in ("http", "https", "socks4", "socks4a", "socks5", "socks5h") or not parts.hostname:
-        raise ValueError("proxy")
-    default_port = {"http": 80, "https": 443}.get(parts.scheme, 1080)
-    port_of_proxy = parts.port if parts.port is not None else default_port
-    if not port_of_proxy:
-        raise ValueError("proxy port")
+    parts, port_of_proxy = core.broker_endpoint(proxy.url)
     reader, writer = await connect_proxy(proxy, parts, port_of_proxy)
     try:
         if parts.scheme in ("http", "https"):
@@ -124,7 +105,7 @@ async def via_proxy(proxy, host, port):
             auth = b""
             if parts.username is not None:
                 pair = unquote(parts.username) + ":" + unquote(parts.password or "")
-                auth = b"Proxy-Authorization: Basic " + base64.b64encode(pair.encode()) + b"\r\n"
+                auth = b"Proxy-Authorization: Basic " + core.base64_text(pair.encode()).encode("ascii") + b"\r\n"
             writer.write(f"CONNECT {address} HTTP/1.1\r\nHost: {address}\r\n".encode() + auth + b"\r\n")
             await writer.drain()
             reply = await reader.readuntil(b"\r\n\r\n")
@@ -178,21 +159,8 @@ async def service_request(raw, service, reader, writer):
     """Передать один HTTP-запрос локального клиента на выбранный сервер с ключом этого задания."""
     method, route, version = raw[0].decode("ascii").split()
     parsed = urlsplit(route)
-    found = re.fullmatch(r"/studio-(asr|remote)/(\d{1,2})(/[^?#]*)", parsed.path)
-    if not found or parsed.scheme or parsed.netloc or parsed.fragment or version not in ("HTTP/1.0", "HTTP/1.1"):
-        raise ValueError("service route")
-    kind, index, path = found.groups()
-    if kind == "remote":
-        if not path.startswith("/v1/"):
-            raise ValueError("service path")
-        path = path[3:]
-        valid = re.fullmatch(r"/(?:capabilities|(?:uploads|jobs)(?:/[A-Za-z0-9_-]+(?:/(?:probe|complete|outputs|result)(?:/[A-Za-z0-9_-]+)?)?)?)", path)
-    else:
-        valid = path in ("/speech/limits", "/speech/transcriptions")
-    destinations = service.get(kind, "").split()
-    if not valid or int(index) >= len(destinations) or method not in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"):
-        raise ValueError("service path")
-    base, host, port = target(destinations[int(index)], None)
+    kind, path, destination = core.service_route(method, parsed, version, service)
+    base, host, port = target(destination, None)
     token = service.get(kind + "_key")
     if not isinstance(token, str) or not re.fullmatch(r"[!-~]+", token):
         raise ValueError("service credential")
@@ -204,38 +172,27 @@ async def service_request(raw, service, reader, writer):
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         tls.check_hostname = False
         tls.verify_mode = ssl.CERT_NONE  # SPKI проверяется до передачи заголовков и тела.
-    headers = {}
-    for line in raw[1:-2]:
-        name, _, value = line.partition(b":")
-        key = name.lower()
-        if key in headers or key == b"transfer-encoding":
-            raise ValueError("service header")
-        headers[key] = value.strip()
-    length = headers.get(b"content-length", b"0")
-    if not length.isdigit() or len(length) > 10 or int(length) > (2 << 30) + (1 << 20):
-        raise ValueError("service length")
+    headers, length, expect = core.service_headers(raw)
     remote, upstream = await connect(host, port, public=False, tls=tls)
     try:
         if pin:
             peer = upstream.get_extra_info("ssl_object").getpeercert(binary_form=True)
             key = x509.load_der_x509_certificate(peer).public_key().public_bytes(
                 serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
-            actual = base64.b64encode(hashlib.sha256(key).digest()).decode("ascii")
+            actual = core.base64_text(core.sha256_bytes(key))
             if not hmac.compare_digest(actual, pin[8:]):
                 raise ValueError("service pin")
         suffix = path + ("?" + parsed.query if parsed.query else "")
         head = (f"{method} {base.path.rstrip('/')}{suffix} HTTP/1.1\r\nHost: {base.netloc}\r\n"
                 f"Authorization: Bearer {token}\r\nConnection: close\r\n").encode("ascii")
-        permitted = {b"content-length", b"content-type", b"content-range", b"range", b"accept", b"upload-offset",
-                     b"upload-length", b"if-match", b"idempotency-key"}
-        upstream.write(head + b"".join(k + b": " + v + b"\r\n" for k, v in headers.items() if k in permitted) + b"\r\n")
+        upstream.write(head + headers + b"\r\n")
         await upstream.drain()
-        if headers.get(b"expect", b"").lower() == b"100-continue":
+        if expect:
             writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
             await writer.drain()
 
         async def send_body():
-            remaining = int(length)
+            remaining = length
             while remaining:
                 data = await reader.readexactly(min(remaining, 65536))
                 upstream.write(data)
@@ -305,7 +262,7 @@ class Broker:
                     return
                 allowed, proxy, service = self.policy(token)
                 if mode == "C":
-                    counts = {kind: len(service[kind].split()) for kind in ("asr", "remote") if service.get(kind)}
+                    counts = core.broker_counts(service)
                     writer.write(json.dumps(counts).encode("ascii"))
                     await writer.drain()
                     return
@@ -317,13 +274,7 @@ class Broker:
                     return
                 self.tunnels[task] = token
                 raw = (await reader.readuntil(b"\r\n\r\n")).split(b"\r\n")
-                if any(b"\r" in line or b"\n" in line or b"\x00" in line for line in raw):
-                    raise ValueError("header")
-                for line in raw[1:-2]:
-                    name, sep, _ = line.partition(b":")
-                    if not sep or not re.fullmatch(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name):
-                        raise ValueError("header")
-                method, destination, http = raw[0].decode("ascii").split()
+                method, destination, http = core.broker_request(raw)
                 if mode == "S":
                     admission.reschedule(asyncio.get_running_loop().time() + 1800)
                     await service_request(raw, service, reader, writer)
@@ -354,11 +305,8 @@ class Broker:
                     path = parts.path or "/"
                     if parts.query:
                         path += "?" + parts.query
-                    headers = [line for line in raw[1:-2]
-                               if line.partition(b":")[0].lower() not in
-                               (b"host", b"connection", b"proxy-connection", b"proxy-authorization")]
                     upstream_writer.write(f"{method} {path} {http}\r\nHost: {parts.netloc}\r\n".encode("ascii")
-                                          + b"Connection: close\r\n" + b"\r\n".join(headers + [b"", b""]))
+                                          + b"Connection: close\r\n" + core.proxy_headers(raw))
                     await upstream_writer.drain()
             async with asyncio.timeout(1800):
                 await exchange(reader, writer, upstream_reader, upstream_writer)

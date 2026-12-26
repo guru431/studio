@@ -1,5 +1,4 @@
 """Планирование пересказа, размер порций и оценка окна диалога."""
-import chat_core
 import chat_limits
 import mcp_sections
 from studio_native import core
@@ -13,10 +12,9 @@ def _history_end(messages: list[dict]) -> int:
 def _can_summarize(conn, messages, limit, ratio: float, extra: int, *, mcp_model=False) -> bool:
     """Ход поместится после пересказа: системное сообщение, сообщение хода, описания инструментов (`extra`
     токенов) и пересказ — в долю SUMMARY_THRESHOLD окна."""
-    end = _history_end(messages)
-    return ((mcp_model or (conn is not None and conn.proxied and not conn.cleaner)) and end > 1
-            and chat_core.estimate_tokens([messages[0], *messages[end:]], ratio) + extra + chat_limits.SUMMARY_TOKENS
-            <= int((limit - chat_limits.RESERVE_TOKENS) * chat_limits.SUMMARY_THRESHOLD))
+    return ((mcp_model or (conn is not None and conn.proxied and not conn.cleaner))
+            and core.summary_fits(messages, limit, ratio, extra, chat_limits.RESERVE_TOKENS,
+                                  chat_limits.SUMMARY_TOKENS, chat_limits.SUMMARY_THRESHOLD))
 
 
 def _summary_plan(turns: list[dict], limit: int, rate: float, *, mcp_tool=None, seed="") -> "tuple[str, int] | None":

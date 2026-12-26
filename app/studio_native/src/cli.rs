@@ -18,11 +18,9 @@ pub fn cli_payload<'py>(
     values: usize,
 ) -> PyResult<Dict<'py>> {
     let py = chunks.py();
-    let decode = py.import("base64")?.getattr("b64decode")?;
-    let kw = obj!(py, "validate" => true);
     let mut raw = Vec::new();
     for chunk in chunks.try_iter()? {
-        let part = decode.call((chunk?,), Some(&kw))?.cast_into::<PyBytes>()?;
+        let part = crate::binary::base64_data(&chunk?)?;
         let data = part.as_bytes();
         if data.len() > maximum.saturating_sub(raw.len()) {
             return Err(PyValueError::new_err(()));

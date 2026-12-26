@@ -1,10 +1,58 @@
 //! Потоковые строки XLSX. openpyxl читает ячейки, ядро проверяет бюджет и кэш формул.
+use crate::sheets::column;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyFloat, PyInt, PyString};
 use regex::Regex;
 use std::sync::LazyLock;
 type Value<'py> = Bound<'py, PyAny>;
+
+// Строковые ячейки из загруженных документов должны оставаться текстом,
+// даже когда openpyxl распознал формулу или специальное значение ошибки.
+#[pyfunction]
+pub fn write_sheet(
+    tab: &Value<'_>,
+    rows: &Value<'_>,
+    widths: Vec<usize>,
+    chart: &Value<'_>,
+    first_value: usize,
+) -> PyResult<Option<(usize, usize, String)>> {
+    let cell = tab.getattr("cell")?;
+    for (i, row) in rows.try_iter()?.enumerate() {
+        for (j, value) in row?.try_iter()?.enumerate() {
+            let value = value?;
+            let target = cell.call1((i + 1, j + 1, &value))?;
+            if value.is_instance_of::<PyString>() {
+                target.setattr("data_type", "s")?;
+            }
+        }
+    }
+    let dims = tab.getattr("column_dimensions")?;
+    for (j, width) in widths.into_iter().enumerate() {
+        dims.get_item(column(j))?.setattr("width", width)?;
+    }
+    tab.setattr("freeze_panes", "A2")?;
+    tab.getattr("auto_filter")?
+        .setattr("ref", tab.getattr("dimensions")?)?;
+    if !chart.is_truthy()? {
+        return Ok(None);
+    }
+    let height = tab.getattr("max_row")?.extract::<usize>()?;
+    let width = tab.getattr("max_column")?.extract::<usize>()?;
+    if height <= 1 || width < first_value {
+        return Ok(None);
+    }
+    let last = if chart.eq("pie")? {
+        first_value
+    } else {
+        width.min(first_value.saturating_add(19))
+    };
+    Ok(Some((
+        last,
+        height.min(501),
+        format!("{}2", column(16383.min(width.saturating_add(1)))),
+    )))
+}
 
 fn display(cell: &Value<'_>, value: &Value<'_>, date: &Value<'_>) -> PyResult<String> {
     static SPEC: LazyLock<Regex> =

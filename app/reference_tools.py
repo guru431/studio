@@ -137,42 +137,27 @@ async def rates(q):
     when = q.end or q.start
     raw = await fetch("https://www.cbr.ru/scripts/XML_daily.asp",
                       {"date_req": when.strftime("%d/%m/%Y")} if when else None, raw=True)
-    root = fromstring(raw)
-    items = {v.findtext("CharCode"): v for v in root.findall("Valute")}
-    names = {code: item.findtext("Name") for code, item in items.items()}
-    codes = core.rate_codes(names, q.query, bool(q.end))
-    if not codes:
-        error("Курс не опубликован")
-
-    def price(item):
-        return {"nominal": int(item.findtext("Nominal")), "rub": item.findtext("Value")}
-
+    problem, snapshot = core.rate_snapshot(fromstring(raw), q.query, bool(q.end))
+    if problem:
+        error(problem)
     if not q.end:
-        return {"date": root.get("Date"), "rates": {c: price(items[c]) for c in codes}}
-    if len(codes) > 10:
-        error("За период выберите до 10 валют")
+        return snapshot
     series = {}
-    for code in codes:
+    for code, identifier in snapshot.items():
         raw = await fetch("https://www.cbr.ru/scripts/XML_dynamic.asp",
                           {"date_req1": q.start.strftime("%d/%m/%Y"), "date_req2": q.end.strftime("%d/%m/%Y"),
-                           "VAL_NM_RQ": items[code].attrib["ID"]}, raw=True)
-        rows = [dict(date=item.get("Date"), **price(item)) for item in fromstring(raw).findall("Record")]
-        series[code] = core.rate_series(rows)
+                           "VAL_NM_RQ": identifier}, raw=True)
+        series[code] = core.rate_history(fromstring(raw))
     return {"series": series}
 
 
 async def library(q, torrents):
-    words = " ".join(re.findall(r"[\w-]+", q.query)[:20])
+    words = core.catalogue_query(q.query)
     if not words:
         error("Укажите название или автора")
     if torrents:
-        kinds = {"books": "mediatype:texts", "movies": "(mediatype:movies AND NOT collection:television)",
-                 "series": "(mediatype:movies AND collection:television)", "audiobooks": "collection:librivoxaudio"}
-        category = (kinds[q.category] if q.category != "all" else
-                    "(" + " OR ".join(kinds[k] for k in sorted(library_search.allowed_categories())) + ")")
-        found = await fetch("https://archive.org/advancedsearch.php", [
-            ("q", f'({words}) AND {category} AND format:"Archive BitTorrent"'),
-            ("fl[]", "identifier"), ("fl[]", "title"), ("rows", str(q.limit)), ("output", "json")])
+        params = core.archive_torrents(words, q.category, library_search.allowed_categories(), q.limit)
+        found = await fetch("https://archive.org/advancedsearch.php", params)
         return {"results": core.archive_results(found["response"]["docs"])}
     found = await fetch("https://gutendex.com/books/", {"search": words, "copyright": "false"})
     return {"results": core.book_results(found["results"], q.limit)}
@@ -190,11 +175,7 @@ async def mts(action, q, request):
     if admin_only:
         auth.require_admin(request)
     if action == "codes" and q.query.strip():
-        code = q.query.strip()
-        key = int(code) if re.fullmatch("[0-9]{3,4}", code) else -1
-        description = mts_codes.ERROR_CODES.get(key, {}).get("desc") or mts_codes.HTTP_STATUS.get(key)
-        return {"code": code, "description": description or "См. справочник МТС",
-                "url": "https://support.mts.ru/mts_biznes_api/opisanie-kodov-rezultatov-otvetov/kodi-oshibok-mts-biznes-api"}
+        return core.mts_code(q.query, mts_codes.ERROR_CODES, mts_codes.HTTP_STATUS)
     local = mts_tools.directory(action, q.query)
     if local is not None:
         return {"result": local}

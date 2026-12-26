@@ -23,7 +23,6 @@
 - Журнал — только id и итог одним словом: ни адреса, ни моделей, ни слов сервиса.
 """
 import logging
-import re
 from typing import Annotated, Literal
 
 import httpx
@@ -157,7 +156,8 @@ def _listed(row: dict, r: "httpx.Response | None") -> "list[dict] | None":
     if r is None or r.status_code != 200:
         return None
     data = upstream.json_body(r).get("data")
-    entries = [e for e in map(capabilities.model_entry, data if isinstance(data, list) else []) if e][:MODELS_MAX]
+    entries = core.passport_entries(data, capabilities.ID_MAX, connections.CONTEXT_FIELDS,
+                                    capabilities.NAME_RULES, MODELS_MAX)
     row["count"] = len(entries)
     return entries
 
@@ -172,8 +172,7 @@ def _urls(conn) -> list[str]:
 
 
 def passport(conn, source: str, routes: list[dict], models: list[dict], probes: dict) -> dict:
-    return {"checked": clock.NOW(), "source": source, "profile": capabilities.profile(conn), "routes": routes,
-            "models": capabilities.with_probes(models, probes), "probes": probes}
+    return core.passport_view(clock.NOW(), source, capabilities.profile(conn), routes, models, probes)
 
 
 def outcome(routes: list[dict]) -> str:
@@ -260,11 +259,7 @@ def _checked_model(conn, model: str) -> None:
 def _with_probes(conn, snap: tuple, source: str, fresh: dict) -> dict:
     """Пробы — в паспорт подключения (той же строки, что в снимке); паспорта нет — паспорт без проверки
     (`checked` None)."""
-    base = connections.passport_at(snap) or {"checked": None, "source": source,
-                                             "profile": capabilities.profile(conn), "routes": [], "models": [],
-                                             "probes": {}}
-    probes = {**(base.get("probes") or {}), **fresh}
-    return base | {"probes": probes, "models": capabilities.with_probes(base["models"], probes)}
+    return core.passport_probe(connections.passport_at(snap), source, capabilities.profile(conn), fresh)
 
 
 def _refusal(r: httpx.Response) -> str:
@@ -291,9 +286,8 @@ async def probe(conn, model: str) -> dict:
     _checked_model(conn, model)
     snap = connections.snapshot(conn)
     # параметры профиля — кроме предела ответа: проба короткая всегда
-    params = {k: v for k, v in profiles.request_params(conn, model).items() if k not in ("max_tokens", "max_completion_tokens")}
-    body = {"model": model_options.api_id(conn, "chat", model), "messages": [{"role": "user", "content": PROBE_TEXT}], **params,
-            "max_tokens": PROBE_TOKENS, "stream": False}
+    params, body = core.probe_request(profiles.request_params(conn, model), model_options.api_id(conn, "chat", model),
+                                      PROBE_TEXT, PROBE_TOKENS)
     start = clock.NOW()
 
     async def send(payload: dict) -> httpx.Response:
@@ -307,16 +301,10 @@ async def probe(conn, model: str) -> dict:
         if conn.routed:
             remote = await cleaner_route.context(conn, "probe", str(conn.id))
         r = await send(body)
-        error = upstream.json_body(r).get('error')
-        error = error if isinstance(error, dict) else {}
-        reason = str(error.get('message') or '')
-        replace_parameter = (error.get('code') == 'unsupported_parameter' and error.get('param') == 'max_tokens'
-                             or re.search(r"unsupported parameter:\s*['\"]?max_tokens\b", reason, re.IGNORECASE)
-                             or 'max_tokens' in reason and 'max_completion_tokens' in reason)
-        if r.status_code == 400 and replace_parameter:
-            # модели рассуждений OpenAI: max_tokens не принимают — один повтор
-            body = {k: v for k, v in body.items() if k != "max_tokens"} | {"max_completion_tokens": PROBE_TOKENS}
-            r = await send(body)
+        if r.status_code == 400:
+            retry = core.retry_probe(upstream.json_body(r).get("error"), body, PROBE_TOKENS)
+            if retry is not None:
+                r = await send(retry)
     except HTTPException as e:                           # Cleaner не настроен или не создал контекст: данные не отправлены
         result = {"ok": False, "ms": None, "words": str(e.detail["message"])[:WORDS_MAX]}
     except upstream.UpstreamRefused as e:
@@ -404,14 +392,15 @@ def put_passport(conn, body: PassportIn) -> dict:
         raise HTTPException(409, {"code": "server", "message": "это подключение проверяет сервер"})
     for model in body.probes or {}:
         _checked_model(conn, model)
-    fresh = {m: p.model_dump() | {"at": clock.NOW(), "source": "browser"} for m, p in (body.probes or {}).items()}
+    fresh = core.probe_snapshot(body.probes, clock.NOW)
     found = {}
     snap = connections.snapshot(conn)
     if body.routes is None and body.models is None:
         built = _with_probes(conn, snap, "browser", fresh)
     else:
         probes = {**_probes(snap), **fresh}
-        listed = [entry for m in body.models or [] if (entry := capabilities.model_entry(m.model_dump(exclude_none=True)))]
+        listed = core.passport_entries([m.model_dump(exclude_none=True) for m in body.models or []],
+                                       capabilities.ID_MAX, connections.CONTEXT_FIELDS, capabilities.NAME_RULES, MODELS_MAX)
         built = passport(conn, "browser", [r.model_dump() for r in body.routes or []],
                           capabilities.models(conn, listed, None, MODELS_MAX), probes)
         if body.models is not None:

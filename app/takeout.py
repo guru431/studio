@@ -23,12 +23,10 @@
 """
 import asyncio
 import async_file
-import hashlib
 import json
 import logging
 import secrets
 import weakref
-import zlib
 from datetime import datetime
 from functools import partial
 
@@ -242,16 +240,10 @@ def _chat_projects(user_id: int, files: dict):
             " SELECT id,parent_id,name,media_id,source_section,user_id FROM chat_project_files"
             " WHERE project_id=? AND id IN tree ORDER BY created,id", (pid, user_id, pid))
         scope = None if project["inbox"] else pid
-        card = _pick(project, "id", "name", "description", "context", "memory_on", "inbox") if own else {
-            "id": pid, "name": "", "shared": True}
-        rows = []
-        for row in entries:
-            if row["user_id"] != user_id:
-                rows.append(_pick(row, "id", "parent_id") | {"name": "folder-" + row["id"], "file": None})
-            elif not chat_project_files.protected_media(user_id, row["media_id"]):
-                rows.append(_pick(row, "id", "parent_id", "name", "source_section") | {"file": files.get(row["media_id"])})
-        yield card | {"memory_on": own and memory.enabled(user_id, scope),
-                      "memory": [] if not own or scope is None else memory.list_for(user_id, scope), "files": rows}
+        visible = (row for row in entries if row["user_id"] != user_id or
+                   not chat_project_files.protected_media(user_id, row["media_id"]))
+        yield core.takeout_project(user_id, project, visible, files, own and memory.enabled(user_id, scope),
+                                   [] if not own or scope is None else memory.list_for(user_id, scope))
 
 
 def _pages(table: str, user_id: int):
@@ -268,10 +260,6 @@ def _pages(table: str, user_id: int):
             return
         where = " AND (created > ? OR (created = ? AND id > ?))"
         args = (rows[-1]["created"], rows[-1]["created"], rows[-1]["id"])
-
-
-def _pick(row, *keys) -> dict:
-    return {k: row[k] for k in keys}
 
 
 def _images(user_id: int, rows: list, files: dict) -> list:
@@ -389,12 +377,9 @@ def export_summary(user_id: int, selected: tuple[str, ...]) -> dict:
     trashed = sum(value["count"] for value in trash.storage(user_id, set(SECTIONS))["trash"].values())
     protected = state.DB.execute("SELECT count(*) FROM chats WHERE user_id = ? AND deleted IS NULL AND protected_used = 1",
                                  (user_id,)).fetchone()[0]
-    tree = {"projects": 0, "folders": 0, "files": 0}
-    for project in _chat_projects(user_id, {r[0]: True for r in state.DB.execute(
-            "SELECT media_id FROM chat_project_files WHERE user_id=? AND media_id IS NOT NULL", (user_id,))}):
-        tree["projects"] += 1
-        for item in project["files"]:
-            tree["files" if item["file"] else "folders"] += 1
+    files = {r[0]: True for r in state.DB.execute(
+        "SELECT media_id FROM chat_project_files WHERE user_id=? AND media_id IS NOT NULL", (user_id,))}
+    tree = core.takeout_tree(_chat_projects(user_id, files))
     return {"counts": counts, "selected": list(selected), "trash": trashed, "protected_chats": protected, "tree": tree}
 
 
@@ -407,7 +392,8 @@ def _json(value) -> bytes:
 def _pack(value) -> tuple[bytes, int, str]:
     """Байты записи (JSON или готовые), CRC-32 и sha256 — в потоке: данные — уже словари, базы здесь нет."""
     data = value if isinstance(value, bytes) else _json(value)
-    return data, zlib.crc32(data), hashlib.sha256(data).hexdigest()
+    crc, _, digest = core.zip_sums((data,), True)
+    return data, crc, digest
 
 
 def _release(user_id: int, mark: object) -> None:
@@ -514,20 +500,7 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
                 continue
             counts[name] = 0
             for n, page in enumerate(_mcp_pages(user_id, query), 1):
-                items = []
-                sources = set()
-                for row in page:
-                    file = files.get(row["media_id"])
-                    if row["media_id"] and file is None:
-                        continue
-                    item = collect(row) | {"file": file}
-                    for column in columns[1:]:
-                        reference = files.get(row[column])
-                        item[column.removesuffix("_media_id") + "_file"] = reference
-                        if reference is None:
-                            item[column] = None
-                    items.append(item)
-                    sources.add(row["server_id"])
+                items, sources = core.takeout_gallery(page, files, collect, columns)
                 counts[name] += len(items)
                 async for piece in record(f"{name}/{n:04d}.json", items, source_ids=sources):
                     yield piece
@@ -572,16 +545,12 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
                         yield block
                 finally:
                     await async_file.file_io(f.close)
-                listed.append({"path": files[row["id"]], "media_id": row["id"], "mime": row["mime"], "size": size,
-                               "sha256": digest, "download_name": row["download_name"], "created": row["created"]})
+                listed.append(core.takeout_media_entry(row, files[row["id"]], size, digest))
         except OSError:
             log.warning("export: хранилище оборвало чтение")
             raise media.StorageError("хранилище оборвало чтение") from None
-        counts["files"] = len(listed)
-        manifest = {"format": "studio-export", "version": 1, "created": now, "schema": db.VERSION,
-                    "user": user, "sections": list(sections),
-                    "counts": counts, "files": listed, "entries": entries,
-                    "missing": sorted(mid for mid in missing if not chat_project_files.protected_media(user_id, mid))}
+        visible = (mid for mid in missing if not chat_project_files.protected_media(user_id, mid))
+        manifest = core.takeout_manifest(db.VERSION, now, user, sections, counts, listed, entries, visible)
         watched.update(item["media_id"] for item in listed)
         async for piece in record("manifest.json", manifest, listed=False):
             yield piece
@@ -605,19 +574,18 @@ async def _share_ready() -> None:
 
 @router.post("/me/export")
 async def create_export(body: ExportIn, request: Request):
-    if not body.sections or any(s not in SECTIONS for s in body.sections):
-        raise HTTPException(400, {"code": "invalid", "message": "выберите разделы выгрузки"})
-    chosen = tuple(s for s in SECTIONS if s in body.sections)
+    try:
+        chosen = core.export_options(body.sections, SECTIONS)
+    except ValueError:
+        raise HTTPException(400, {"code": "invalid", "message": "выберите разделы выгрузки"}) from None
     uid, now = request.state.user.id, clock.NOW()
-    for token in [t for t, (_, _, at) in EXPORTS.items() if now - at > EXPORT_TTL_SEC]:
-        del EXPORTS[token]
+    core.export_limits(EXPORTS, None, now, EXPORT_TTL_SEC, EXPORT_KEEP)
     rows = _media_rows(uid, chosen)
     if rows:
         await _share_ready()
     token = secrets.token_urlsafe(18)
     EXPORTS[token] = (uid, chosen, now)
-    for old in [t for t, (owner, _, _) in EXPORTS.items() if owner == uid][:-EXPORT_KEEP]:
-        del EXPORTS[old]
+    core.export_limits(EXPORTS, uid, now, EXPORT_TTL_SEC, EXPORT_KEEP)
     return {"id": token, "files": len(rows), "bytes": sum(r["size"] for r in rows), "summary": export_summary(uid, chosen)}
 
 

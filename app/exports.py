@@ -219,19 +219,9 @@ def _sheet(grid: list[list[tuple]]) -> str:
 
 def xlsx(grids: list[list[list[tuple]]], lang: Lang = "ru", *, index=None) -> bytes:
     """Книга без новых зависимостей: лист «Таблица N» на таблицу (`tables`), объединённые ячейки — `mergeCells`."""
-    names = [word("Таблица {}", lang, n) for n in range(1, len(grids) + 1)]
-    if index is not None:
-        grids = [*grids, _table_index(names, index, lang)]
-        names.append("Contents" if lang == "en" else "Оглавление")
-    types, rels, book, book_rels = core.workbook_parts(names)
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("[Content_Types].xml", types)
-        z.writestr("_rels/.rels", rels)
-        z.writestr("xl/workbook.xml", book)
-        z.writestr("xl/_rels/workbook.xml.rels", book_rels)
-        for n, grid in enumerate(grids, 1):
-            z.writestr(f"xl/worksheets/sheet{n}.xml", _sheet(grid))
+        core.write_workbook(grids, word("Таблица {}", lang, "{}"), index, lang == "en", z.writestr)
     return out.getvalue()
 
 
@@ -241,20 +231,12 @@ def _csv(grid: list[list[tuple]]) -> bytes:
     return core.grid_csv(grid)
 
 
-def _table_index(names, index, lang):
-    return core.table_index(names, list(index), lang == "en")
-
-
 def tables_csv(grids: list[list[list[tuple]]], stem: str, *, index=None, lang: Lang = "ru") -> tuple[bytes, str]:
     """Таблицы CSV: одна — файл «<имя>.csv», несколько — ZIP «<имя>.csv.zip» с «<имя>-N.csv» (в CSV листов нет,
     а книга с листами — уже xlsx). Итог — (содержимое, имя файла)."""
     if len(grids) == 1:
         return _csv(grids[0]), f"{stem}.csv"
     out = io.BytesIO()
-    names = [f"{stem}-{n}.csv" for n in range(1, len(grids) + 1)]
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        for name, grid in zip(names, grids):
-            z.writestr(name, _csv(grid))
-        if index is not None:
-            z.writestr("index.csv", _csv(_table_index(names, index, lang)))
+        core.write_csv_tables(grids, stem, index, lang == "en", z.writestr)
     return out.getvalue(), f"{stem}.csv.zip"

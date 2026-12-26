@@ -35,12 +35,12 @@ def djvu_pdf(data, layer):
     import ocr_pdf
     import pdf_tools
 
-    pages = layer.decode("utf-8").split("\f")
-    if pages and not pages[-1].strip():
-        pages.pop()
+    text = layer.decode("utf-8")
     reader = pdf_tools.PdfReader(BytesIO(data))
-    if len(reader.pages) != len(pages) or len(pages) > 500:
-        raise documents.DocumentError("Проверьте текстовый слой DjVu")
+    try:
+        pages = core.djvu_pages(text, len(reader.pages))
+    except ValueError as exc:
+        raise documents.DocumentError(str(exc)) from None
     source = [ocr_pdf.Page(index=i, lines=ocr_pdf.flow(text)) for i, text in enumerate(pages)]
     return ocr_pdf.build(data, source, output=pdf_tools._Output())
 

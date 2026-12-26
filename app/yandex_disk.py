@@ -1,7 +1,6 @@
 """Personal Yandex Disk WebDAV connections and file export from Media."""
 import asyncio
 import async_file
-import hashlib
 import json
 import re
 import secrets
@@ -11,7 +10,7 @@ import zipfile
 from contextlib import aclosing, contextmanager
 from dataclasses import dataclass
 from typing import Literal
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote
 from xml.etree import ElementTree
 
 import httpx
@@ -296,7 +295,7 @@ def url_path(parts, *, folder=False):
 
 
 def connection_id(blob):
-    return hashlib.sha256(blob).hexdigest()
+    return core.sha256_hex(blob)
 
 
 def connection_changed():
@@ -332,17 +331,7 @@ def check_connection(request, row):
 def check_status(status, expected):
     if status in expected:
         return
-    if status in (401, 403):
-        fail(403, "yandex_disk_refused", "Яндекс Диск отказал в доступе. Проверьте пароль приложения, тариф и права на папку")
-    if status == 404:
-        fail(404, "yandex_disk_missing", "Папка на Яндекс Диске не найдена")
-    if status in (405, 409, 412):
-        fail(409, "yandex_disk_conflict", "Имя уже занято или папка назначения изменилась")
-    if status == 413:
-        fail(413, "yandex_disk_size", "Файл слишком большой для загрузки на Яндекс Диск")
-    if status == 507:
-        fail(507, "yandex_disk_quota", "На Яндекс Диске недостаточно места")
-    fail(502, "yandex_disk_upstream", "Яндекс Диск не выполнил запрос")
+    fail(*core.disk_failure(status))
 
 
 async def dav(authn, method, path, *, wait=45, xml=False, headers=None, **kwargs):
@@ -441,11 +430,7 @@ async def export_list(request: Request):
         batch = media_library.selected(entries, body.ids)
     except (KeyError, media_library.Conflict):
         fail(404, "not_found", "Файл не найден")
-    base = entries[body.ids[0]]["path"].rpartition("/")[0]
-    items = [{"path": item["path"].removeprefix(base + "/" if base else ""),
-              "id": key if item["size"] is not None else None, "size": item["size"]}
-             for key, item in batch.items()]
-    items.sort(key=lambda i: (i["path"].count("/"), i["id"] is not None, i["path"]))
+    items = core.disk_export(batch, entries[body.ids[0]]["path"])
     check_connection(request, row)
     return {"items": items}
 
@@ -457,28 +442,23 @@ def _archive_size(size):
 
 async def _archive_plan(request, row, authn, parent, items):
     """Обходим дерево до выдачи ссылки. В ZIP попадут только перечисленные здесь пути."""
-    sizes = {}
+    children = []
     if any(not folder for _, folder in items):
-        listing_data = await listing(request, row, authn, parent)
-        sizes = {item["name"]: item["size"] for item in listing_data["items"]}
-    pending = [(parts, folder, sizes.get(parts[-1])) for parts, folder in reversed(items)]
-    plan = []
-    size = 0
-    while pending:
-        parts, folder, length = pending.pop()
-        if len(plan) >= ARCHIVE_ITEMS or len(parts) - len(parent) > ARCHIVE_DEPTH:
+        children = (await listing(request, row, authn, parent))["items"]
+    plan = core.DiskArchive(items, children, len(parent), ARCHIVE_ITEMS, ARCHIVE_DEPTH, ARCHIVE_BYTES, PATH_MAX)
+    children = []
+    while True:
+        try:
+            parts = plan.next_folder(children)
+        except ValueError as exc:
+            if str(exc) == "path" or isinstance(exc, UnicodeEncodeError):
+                fail(422, "yandex_disk_path", "Недопустимое имя или путь на Яндекс Диске")
+            if str(exc) == "size":
+                fail(413, "yandex_disk_size", "Общий размер файлов архива превышает 2 ГиБ")
             fail(413, "yandex_disk_size", "Слишком много файлов или уровней папок для архива")
-        plan.append((parts, folder))
-        if not folder:
-            size += length or 0
-            _archive_size(size)
-            continue
+        if parts is None:
+            return plan.plan
         children = (await listing(request, row, authn, parts))["items"]
-        if len(plan) + len(pending) + len(children) > ARCHIVE_ITEMS:
-            fail(413, "yandex_disk_size", "Слишком много файлов или уровней папок для архива")
-        pending.extend((child_path(parts, item["name"]), item["kind"] == "folder", item["size"])
-                       for item in reversed(children))
-    return plan
 
 
 @router.post(MEDIA + "/downloads")
@@ -486,8 +466,11 @@ async def prepare_download(request: Request):
     body = await read_model(request, Downloads, 64 * 1024)
     row, authn = selected_connection(request)
     parent = path_parts(body.path)
-    items = [(child_path(parent, item.path), item.folder) for item in body.items]
-    if len({parts for parts, _ in items}) != len(items):
+    try:
+        items = core.disk_selection(parent, body.items, PATH_MAX)
+    except ValueError as exc:
+        if str(exc) == "path" or isinstance(exc, UnicodeEncodeError):
+            fail(422, "yandex_disk_path", "Недопустимое имя или путь на Яндекс Диске")
         fail(422, "yandex_disk_input", "Проверьте данные Яндекс Диска")
     if len(items) > 1 or items[0][1]:
         try:
@@ -630,14 +613,10 @@ async def public_link(request: Request):
     check_status(status, (207,))
     props = dict(core.dav_resources(tree)).get(parts, {})
     check_status(props.get(PUBLIC_URL, (0, None))[0], (200,))
-    try:
-        link = urlsplit(core.dav_text(props, PUBLIC_URL))
-    except ValueError:
-        link = None
-    if (link is None or link.scheme not in {"http", "https"} or link.netloc.lower() not in PUBLIC_HOSTS
-            or not re.fullmatch(r"/(?:d|i)/[^/\s]+/?", link.path)):
+    link = core.disk_link(core.dav_text(props, PUBLIC_URL), PUBLIC_HOSTS)
+    if link is None:
         fail(502, "yandex_disk_public_link", "Яндекс Диск не вернул публичную ссылку")
-    return {"url": link._replace(scheme="https").geturl()}
+    return {"url": link}
 
 
 @router.post(MEDIA + "/folders")
@@ -776,17 +755,17 @@ async def upload(request: Request):
     except ValueError:
         fail(422, "yandex_disk_path", "Недопустимое имя или путь на Яндекс Диске")
     parts = path_parts(path, empty=False)
-    length = request.headers.get("content-length")
-    if length is not None:
-        if not re.fullmatch(r"[0-9]{1,20}", length):
-            fail(422, "yandex_disk_input", "Проверьте данные Яндекс Диска")
-        if int(length) > UPLOAD_MAX:
+    try:
+        length = core.disk_upload_length(request.headers.get("content-length"), UPLOAD_MAX)
+    except ValueError as exc:
+        if str(exc) == "size":
             fail(413, "yandex_disk_size", "Файл слишком большой для загрузки на Яндекс Диск")
+        fail(422, "yandex_disk_input", "Проверьте данные Яндекс Диска")
     try:
         state.CFG.tmp_dir.mkdir(mode=0o700, exist_ok=True)
         with upload_slot(uid), tempfile.TemporaryFile(dir=state.CFG.tmp_dir) as stream:
             size = await stage(request, stream)
-            if length is not None and size != int(length):
+            if length is not None and size != length:
                 fail(422, "yandex_disk_input", "Проверьте данные Яндекс Диска")
             await check_destination(request, row, authn, parts)
             await put_stream(request, row, authn, parts, stream, size)

@@ -137,3 +137,34 @@ def indexed_sheet(text, opts, number):
         raise ValueError("столбец исполнителя вне листа")
     result.update(core.sheet_page(selected, indices, min(opts.page, len(indices) + 1), bounds, col))
     return result
+
+
+def table_number(value):
+    from decimal import Decimal, InvalidOperation
+    try:
+        n = Decimal(str(value).replace(" ", "").replace("\xa0", "").replace(",", "."))
+        if n.is_finite() and abs(n.adjusted()) <= 300:
+            return n
+    except InvalidOperation:
+        pass
+    return None
+
+
+def report_rows(data, workbook, limit):
+    if not data:
+        raise ValueError("пустой лист")
+    if workbook:
+        columns, entries = table_entries(data, limit)
+        return columns, [list(row.values()) for row in entries]
+    columns = data[0]
+    if not all(columns) or len(set(columns)) != len(columns):
+        raise ValueError("в первой строке нужны уникальные имена столбцов")
+    return columns, data[1:]
+
+
+def report_settings(opts, summary):
+    import json
+    settings = [(key, json.dumps(opts[key], ensure_ascii=False)) for key in
+                ("sheet", "filters", "group", "metric", "agg", "sort", "order", "top", "chart") if key in opts]
+    settings.extend((key, json.dumps(summary[key], ensure_ascii=False)) for key in ("before", "rows", "skipped", "examples"))
+    return settings

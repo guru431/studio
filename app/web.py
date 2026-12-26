@@ -29,7 +29,6 @@ import uuid
 from asyncio.subprocess import DEVNULL, PIPE
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
 
 import httpx
 from cryptography.fernet import InvalidToken
@@ -143,19 +142,16 @@ async def _exa(key: str, path: str, body: dict) -> dict:
 
 
 async def search(key: str, query: str) -> dict:
-    data = await _exa(key, "/search", {"query": query, "type": "auto", "numResults": SEARCH_RESULTS,
-                                       "contents": {"highlights": True}})
+    data = await _exa(key, "/search", core.exa_search_request(query, SEARCH_RESULTS))
     return core.exa_results(query, data, SEARCH_RESULTS, URL_MAX)
 
 
 async def page(key: str, url: str) -> dict:
     try:
-        parts = urlsplit(url)
-    except ValueError:                   # «http://[::1» — адрес составляет модель
-        parts = None
-    if parts is None or parts.scheme.lower() not in ("http", "https") or not parts.netloc:
-        raise ToolError("адрес страницы — только http или https")
-    data = await _exa(key, "/contents", {"urls": [url], "text": {"maxCharacters": PAGE_MAX}})
+        body = core.exa_page_request(url, PAGE_MAX)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
+    data = await _exa(key, "/contents", body)
     try:
         return core.exa_page(data, url, PAGE_MAX, PAGE_CUT)
     except ValueError as exc:
@@ -167,11 +163,8 @@ def _env() -> dict:
     процессы не запускает. Корень образа только для чтения, HOME нет: кэш deno (JS-рантайм yt-dlp-ejs) и
     yt-dlp — в YTDLP_CACHE временного каталога (tmpfs `/tmp`). Не в tmp_dir: каталог, что там завели бы, уронил
     бы старт службы — audio.clean_tmp удаляет файлы `unlink`-ом."""
-    env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": "/nonexistent",
-           "DENO_DIR": str(YTDLP_CACHE / "deno"), "XDG_CACHE_HOME": str(YTDLP_CACHE / "cache")}
-    if os.name == "nt":
-        env["SYSTEMROOT"] = os.environ.get("SYSTEMROOT", r"C:\Windows")
-    return env
+    root = os.environ.get("SYSTEMROOT", r"C:\Windows") if os.name == "nt" else None
+    return core.web_environment(str(YTDLP_CACHE / "deno"), str(YTDLP_CACHE / "cache"), root)
 
 
 async def _run(argv: list[str], timeout: float) -> "tuple[int, bytes, bytes]":
@@ -194,15 +187,7 @@ RUN: Callable[[list[str], float], Awaitable[tuple[int, bytes, bytes]]] = _run   
 
 def youtube_id(url: str) -> "str | None":
     """id ролика из адреса YouTube (хвост запроса и фрагмент не важны); не разобралось — None."""
-    if not isinstance(url, str):
-        return None
-    try:
-        parts = urlsplit(url.strip())
-    except ValueError:
-        return None
-    if parts.scheme.lower() not in ("http", "https"):
-        return None
-    return core.youtube_path(parts.hostname or "", parts.path, parts.query, YOUTUBE_HOSTS)
+    return core.youtube_link(url, YOUTUBE_HOSTS)
 
 
 def pick_track(info: dict, requested="") -> "tuple[str, bool] | None":
@@ -236,16 +221,11 @@ async def _yt(argv: list[str]) -> "tuple[int, bytes, bytes]":
 
 async def playlist(url):
     try:
-        parts = urlsplit(url)
-        key = parse_qs(parts.query).get("list", [""])[0]
-    except ValueError:
-        raise ToolError("это не адрес ролика YouTube") from None
-    if (parts.scheme not in ("http", "https") or parts.hostname not in YOUTUBE_HOSTS | {"youtu.be"}
-            or not re.fullmatch(r"[a-zA-Z0-9_-]{2,100}", key)):
-        raise ToolError("это не адрес ролика YouTube")
+        command = core.playlist_command(url, YOUTUBE_HOSTS, YTDLP)
+    except ValueError as exc:
+        raise ToolError(str(exc)) from None
     async with YT_SLOTS:
-        code, raw, err = await _yt([YTDLP, "--ignore-config", "--no-cache-dir", "--flat-playlist", "--playlist-end",
-                                    "30", "-J", "https://www.youtube.com/playlist?list=" + key])
+        code, raw, err = await _yt(command)
     if code:
         raise ToolError(_yt_words(err))
     try:
@@ -340,7 +320,7 @@ def label(kind: str, args: dict) -> str:
 
 def for_model(step: dict) -> str:
     """Результат шага, как его получает модель (`role: tool`); ошибка — с запретом выдумывать (NOTHING)."""
-    return f"Ошибка инструмента: {step['error']}\n{NOTHING}" if "error" in step else step["text"]
+    return core.web_model_text(step, NOTHING)
 
 
 def history_block(steps: list[dict], text=for_model) -> str:

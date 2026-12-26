@@ -7,7 +7,6 @@ import chat_projects
 import cleaner_route
 import clock
 import connections
-import hashlib
 import json
 import mcp_client
 import mcp_sections
@@ -39,7 +38,7 @@ def _transcript_consent(chat_id: str, endpoint: tuple, model: str, *, confirmed:
         (chat_id,)).fetchone()
     if last is None:
         return False, None
-    recipient = hashlib.sha256(json.dumps(endpoint).encode()).hexdigest()
+    recipient = core.sha256_hex(json.dumps(endpoint).encode())
     approved = confirmed or state.DB.execute(
         "SELECT 1 FROM messages WHERE chat_id = ? AND role = 'assistant' AND model = ? AND transcript_consent = ?"
         " AND (created, rowid) > (?, ?) LIMIT 1",
@@ -213,17 +212,7 @@ def _message_out(row, atts: list, views: dict | None = None, pending: dict | Non
     status}]` (`messages.todo`; не было — null). `pending` — открытые паузы диалога
     (`chat_pending.open_views`): у сообщения с паузой — ключ `pending`, карточка подтверждения или вопроса."""
     task = STREAMS.get(row["id"])
-    live = None
-    if task:
-        reasoning, seconds = task.thought_out()
-        live = {"content": task.content, "reasoning": reasoning, "reasoning_sec": seconds,
-                "ocr": task.scan_state, "wait": task.waited(), "recovery": task.recovery,
-                "turn_tokens": task.reported_tokens,
-                "card": card.info("chat", row["id"]) if task.card_wait is not None else None}
-    steps = task.steps if task else json.loads(row["tools"] or "[]")
-    if file_step:
-        steps = [file_step(s) for s in steps]
-    attachments = [views[a["id"]] if views is not None else _attachment_out(a) for a in atts]
+    attachments, steps, live = core.message_parts(row, atts, views, task, file_step, _attachment_out, card.info)
     return core.message_view(row, attachments, steps, pending, _alive(row), live, SCAN_FAILED)
 
 
@@ -344,12 +333,4 @@ def _turn_receipt(chat_id: str, request_id: str | None, body: TurnIn | None = No
 
 def _turn_fingerprint(body: TurnIn) -> str:
     # Consent/one-use Cleaner tickets may change before acceptance. No copy of the text is stored.
-    fields = [body.text, body.attachment_ids, body.regenerate]
-    if body.edit is not None:
-        fields += [body.edit.id, body.edit.last_id]
-        if body.edit.remove_attachment_ids:
-            fields.append(body.edit.remove_attachment_ids)
-    if body.skill_id is not None or body.skill_keep:    # только тогда: отпечатки прежних отправок не меняются
-        fields.append([body.skill_id, body.skill_keep])
-    raw = json.dumps(fields, ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(raw.encode()).hexdigest()
+    return core.sha256_hex(core.turn_signature(body).encode())

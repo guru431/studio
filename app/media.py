@@ -24,14 +24,12 @@
 """
 import asyncio
 import contextlib
-import hashlib
 import json
 import logging
 import os
 import re
 import secrets
 import uuid
-import zlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from io import BytesIO
@@ -386,9 +384,9 @@ def queue(user_id: int, rows) -> None:
 
 async def _purge(rows: list) -> None:
     """Файлы путей очереди — в потоке; удалённые снимаются с очереди, прочие ждут следующего прохода."""
-    failed = {media_id for media_id, _ in await asyncio.to_thread(remove_files, rows)}
-    state.DB.executemany("DELETE FROM purge WHERE media_id = ?", [(m,) for m, _ in rows if m not in failed])
-    state.DB.executemany("UPDATE purge SET tries = tries + 1 WHERE media_id = ?", [(m,) for m in failed])
+    removed, failed = core.media_purged(rows, await asyncio.to_thread(remove_files, rows))
+    state.DB.executemany("DELETE FROM purge WHERE media_id = ?", removed)
+    state.DB.executemany("UPDATE purge SET tries = tries + 1 WHERE media_id = ?", failed)
     if failed:
         log.warning("очередь удаления: не удалилось файлов — %d", len(failed))
 
@@ -397,8 +395,8 @@ async def purge(user_id: int | None = None) -> None:
     """Проход очереди удаления — вся (start_purger) или одного пользователя (стирание его истории);
     пути, которые ещё пишутся (SAVING), пропускаются."""
     where, args = ("WHERE user_id = ?", (user_id,)) if user_id is not None else ("", ())
-    rows = [(r["media_id"], r["rel_path"]) for r in
-            state.DB.execute(f"SELECT media_id, rel_path FROM purge {where}", args) if r["media_id"] not in SAVING]
+    pending = state.DB.execute(f"SELECT media_id, rel_path FROM purge {where}", args)
+    rows = core.media_pending(pending, SAVING)
     if rows:
         await _purge(rows)
 
@@ -424,14 +422,13 @@ def pending(user_id: int) -> int:
 
 def usage(user_id: int) -> dict:
     """Свои файлы по видам KINDS — из строк media (размер оригинала, превью не в счёт), шару не трогает."""
-    found = {r["kind"]: (r["files"], r["bytes"]) for r in state.DB.execute(
+    rows = state.DB.execute(
         "SELECT CASE WHEN mime LIKE 'image/%' THEN 'image' WHEN mime LIKE 'video/%' THEN 'video'"
         " WHEN mime LIKE 'audio/%' THEN 'audio'"
         " WHEN mime LIKE 'text/%' OR mime IN ('application/pdf', 'application/json', ?) THEN 'document'"
         " ELSE 'other' END AS kind, COUNT(*) AS files, SUM(size) AS bytes FROM media WHERE user_id = ?"
-        " GROUP BY kind", (DOCX, user_id))}
-    kinds = [{"kind": k, "files": found.get(k, (0, 0))[0], "bytes": found.get(k, (0, 0))[1]} for k in KINDS]
-    return {"kinds": kinds, "total": {"files": sum(k["files"] for k in kinds), "bytes": sum(k["bytes"] for k in kinds)}}
+        " GROUP BY kind", (DOCX, user_id))
+    return core.media_usage(rows, KINDS)
 
 
 async def _purge_loop() -> None:
@@ -518,10 +515,10 @@ ORPHAN_BATCH = 1000
 
 def _unknown_references() -> list[str]:
     """Столбцы `*media_id` базы, которых нет в REFERENCES и NOT_REFERENCES (база новее кода)."""
-    known = {(t, c) for t, cols in REFERENCES.items() for c in cols} | NOT_REFERENCES
-    return sorted(f"{t}.{c}" for t, c in state.DB.execute(
+    columns = state.DB.execute(
         "SELECT m.name, p.name FROM sqlite_master m JOIN pragma_table_info(m.name) p"
-        " WHERE m.type = 'table' AND p.name LIKE '%media\\_id' ESCAPE '\\'") if (t, c) not in known)
+        " WHERE m.type = 'table' AND p.name LIKE '%media\\_id' ESCAPE '\\'")
+    return core.media_unknown(columns, REFERENCES, NOT_REFERENCES)
 
 
 def orphans() -> dict | None:
@@ -664,10 +661,10 @@ class ArchiveIn(BaseModel):
 def _archive_rows(user_id: int, ids: list[str]) -> list:
     """Свои строки media из ids в их порядке; чужих и неизвестных нет."""
     marks = ",".join("?" * len(ids))
-    found = {row["id"]: row for row in state.DB.execute(
+    rows = state.DB.execute(
         f"SELECT id, rel_path, download_name, created FROM media WHERE user_id = ? AND id IN ({marks})",
-        (user_id, *ids))}
-    return [found[i] for i in ids if i in found]
+        (user_id, *ids))
+    return core.media_archive_rows(rows, ids)
 
 
 async def _archive_ready(user_id: int, ids: list[str]) -> list:
@@ -698,18 +695,12 @@ def open_summed(file: Path, chunk: int = CHUNK, sha: bool = False, *, opener=Non
     уходит раньше её данных. Данные вызывающий читает с того же дескриптора (он уже в начале) и сам
     закрывает: второе открытие файла, удалённого между проходами, оборвало бы весь архив, а удалённый
     открытый файл на Linux читается. Общий у архива выделенного (_zip) и выгрузки истории (takeout.py)."""
-    crc = size = 0
-    digest = hashlib.sha256() if sha else None
     with contextlib.ExitStack() as stack:
         f = stack.enter_context(opener(file) if opener else open(file, "rb"))
-        while block := f.read(chunk):
-            crc = zlib.crc32(block, crc)
-            if digest is not None:
-                digest.update(block)
-            size += len(block)
+        crc, size, digest = core.zip_sums(iter(lambda: f.read(chunk), b""), sha)
         f.seek(0)
         stack.pop_all()                                    # сбой до этого места — файл закрыт
-    return f, crc, size, digest.hexdigest() if digest is not None else None
+    return f, crc, size, digest
 
 
 def user_zone(user_id: int) -> ZoneInfo:
@@ -717,14 +708,7 @@ def user_zone(user_id: int) -> ZoneInfo:
     return ZoneInfo(state.DB.execute("SELECT timezone FROM users WHERE id = ?", (user_id,)).fetchone()[0])
 
 
-def _dos_time(created: float, zone: ZoneInfo) -> tuple[int, int]:
-    if created <= datetime(1980, 1, 1, tzinfo=zone).timestamp():
-        return 0, 33
-    if created >= datetime(2108, 1, 1, tzinfo=zone).timestamp():
-        return (23 << 11) | (59 << 5) | 29, (127 << 9) | (12 << 5) | 31
-    t = datetime.fromtimestamp(created, zone)
-    return (t.hour << 11 | t.minute << 5 | t.second // 2,
-            (t.year - 1980) << 9 | t.month << 5 | t.day)
+_dos_time = core.zip_time
 
 
 class ZipWriter:
@@ -787,8 +771,8 @@ def _zip_chunks(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo, *
 async def create_archive(body: ArchiveIn, request: Request):
     """Список выделенного → токен архива. Список едет телом, а не строкой запроса: строка упирается
     в предел Apache (8190 знаков) и пишется в его журнал."""
-    ids = list(dict.fromkeys(body.media_ids))
-    if not 0 < len(ids) <= ARCHIVE_MAX or not all(HEX.fullmatch(i) for i in ids):
+    ids = core.archive_ids(body.media_ids, ARCHIVE_MAX)
+    if ids is None:
         raise HTTPException(400, {"code": "invalid", "message": "неверный список файлов"})
     uid, now = request.state.user.id, clock.NOW()
     for token in [t for t, (_, _, at) in ARCHIVES.items() if now - at > ARCHIVE_TTL_SEC]:
@@ -859,22 +843,13 @@ async def serve(uid: int, media_id: str, request: Request, *, thumb: str = "", d
         sections = lock_policy.media_sections(uid, media_id) if uid == viewer else {"chat"}
         def live():
             return lock_policy.stream_live(request.state.digest, viewer, sections)
-    headers = {"Accept-Ranges": "bytes", "Cache-Control": cache,
-               "X-Content-Type-Options": "nosniff"}
-    if download == "1" or filename is not None:
-        headers["Content-Disposition"] = disposition(filename or row["download_name"])
+    headers = core.media_headers(row, filename, download == "1", cache)
     return ranged_file(file, size, mime, request, headers, live)
 
 
 def ranged_file(file, size, mime, request, headers, live, *, opener=None):
-    spec = request.headers.get("range")
-    span = None if spec is None else byte_range(spec, size)
-    if span is None:
-        return StreamingResponse(checked_chunks(_read(file, 0, size, opener), live), media_type=mime,
-                                 headers=headers | {"Content-Length": str(size)})
-    if span == UNSATISFIABLE:
-        return Response(status_code=416, headers=headers | {"Content-Range": f"bytes */{size}"})
-    start, end = span
-    return StreamingResponse(checked_chunks(_read(file, start, end - start + 1, opener), live), status_code=206, media_type=mime,
-                             headers=headers | {"Content-Range": f"bytes {start}-{end}/{size}",
-                                                "Content-Length": str(end - start + 1)})
+    status, start, length, fields = core.media_range(request.headers.get("range"), size)
+    if status == 416:
+        return Response(status_code=status, headers=headers | fields)
+    return StreamingResponse(checked_chunks(_read(file, start, length, opener), live), status_code=status,
+                             media_type=mime, headers=headers | fields)

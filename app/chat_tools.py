@@ -145,9 +145,7 @@ KINDS: set[str] = set(KIND_OF.values())          # виды их шагов в `
 def for_model(step: dict) -> str:
     """Результат шага встроенного инструмента для модели; ошибка — без приписки «Интернета» (web.NOTHING). Шаг части
     без итога (прерван, пока шёл) — PART_CUT."""
-    if "error" not in step and step["kind"] == "part" and not step.get("text"):
-        return PART_CUT
-    return f"Ошибка инструмента: {step['error']}" if "error" in step else step["text"]
+    return core.builtin_text(step, PART_CUT)
 
 
 def specs(task) -> list[dict]:
@@ -155,19 +153,16 @@ def specs(task) -> list[dict]:
     доступно сохранение, а при наличии записей — и удаление. Поиск по знаниям — когда есть базы или большие
     вложения (`knowledge.offered`), `run_part` — последним, пока последний навык диалога «по частям» (`parts_offered`)."""
     scope = chat_projects.scope(task.user_id, task.chat_id)
-    tools = [ASK_USER, TODO_WRITE]
     enabled = chat_native_tools.commands(task)
-    tools.extend(s for s in chat_native_tools.SPECS if s["function"]["name"] in enabled)
-    if chat_tables.offered(task):
-        tools.append(chat_tables.SPEC)
-    if not getattr(task, "protected", False) and chat_documents.requested_formats(task):
-        tools.append(chat_documents.SPEC)
-    if memory.enabled(task.user_id, scope):
-        tools.append(MEMORY_SAVE)
-        if memory.entry_ids(task.user_id, scope):
-            tools.append(MEMORY_FORGET)
-    return (tools + ([_knowledge_spec(task)] if knowledge.offered(task.user_id, task.chat_id) else [])
-            + ([RUN_PART] if parts_offered(task.chat_id) else []))
+    table = chat_tables.offered(task)
+    document = not getattr(task, "protected", False) and chat_documents.requested_formats(task)
+    save = memory.enabled(task.user_id, scope)
+    forget = save and memory.entry_ids(task.user_id, scope)
+    return core.builtin_specs((ASK_USER, TODO_WRITE), chat_native_tools.SPECS, enabled, (
+        chat_tables.SPEC if table else None, chat_documents.SPEC if document else None,
+        MEMORY_SAVE if save else None, MEMORY_FORGET if forget else None,
+        _knowledge_spec(task) if knowledge.offered(task.user_id, task.chat_id) else None,
+        RUN_PART if parts_offered(task.chat_id) else None))
 
 
 def parts_offered(chat_id: str) -> bool:
@@ -175,25 +170,12 @@ def parts_offered(chat_id: str) -> bool:
     (`messages.skill`) несёт отметку «по частям»."""
     row = state.DB.execute("SELECT skill FROM messages WHERE chat_id = ? AND unchosen = 0 AND skill IS NOT NULL"
                            " ORDER BY created DESC, rowid DESC LIMIT 1", (chat_id,)).fetchone()
-    if row is None:
-        return False
-    try:
-        mark = json.loads(row[0])
-    except ValueError:
-        return False
-    return isinstance(mark, dict) and mark.get("parts") is True
-
-
-def part_specs(task) -> list[dict]:
-    """Встроенные инструменты внутри части: те же, что у хода, кроме PART_EXCLUDED."""
-    return [spec for spec in specs(task) if spec["function"]["name"] not in PART_EXCLUDED]
+    return row is not None and core.skill_parts(row[0])
 
 
 def part_refusal(call, words: str) -> dict:
     """Шаг отказа `run_part` до запуска (без номера и длительности): название — из аргументов, если оно строка."""
-    title = (_args(call.arguments) or {}).get("title")
-    return {"kind": "part", "title": title.strip()[:PART_TITLE_MAX] if isinstance(title, str) else "",
-            "state": "error", "error": words}
+    return core.part_rejected(_args(call.arguments), words, PART_TITLE_MAX)
 
 
 def _args(arguments: str) -> "dict | None":
@@ -277,10 +259,7 @@ async def _knowledge(task, call) -> dict:
         except (ValueError, TypeError, HTTPException):
             return {"kind": "knowledge", "error": KNOWLEDGE_ARGS}
     hits = await knowledge.search(task.user_id, query, **scope, cache=task.knowledge_cache, internal=internal)
-    return {"kind": "knowledge", "query": query, "found": len(hits),
-            "sources": list(dict.fromkeys(h.doc_name for h in hits)), "hits": knowledge.hits_view(hits),
-            "text": knowledge.render(hits) + "".join(f"Документ {h.doc_id} · часть {h.n}\n" for h in hits)
-            if hits else knowledge.NOTHING}
+    return core.knowledge_tool_result(query, hits, knowledge.hits_view(hits), knowledge.NOTHING)
 
 
 def _ask_view(arguments: str) -> "dict | None":

@@ -6,7 +6,7 @@ import os
 import re
 import secrets
 from types import SimpleNamespace
-from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 
 from defusedxml.ElementTree import fromstring
 from lxml import html
@@ -110,21 +110,15 @@ async def books(source, query, fmt, uid):
                 user = profile.get("user") or {}
             except (ValueError, KeyError, AttributeError, upstream.UpstreamRefused, httpx.HTTPError):
                 user = {}
-        if "downloads_limit" in user:
-            quota = max(0, int(user["downloads_limit"]) - int(user.get("downloads_today", 0)))
+        quota = core.catalogue_quota(user)
     else:
-        params = [("q", "(" + query + ") AND mediatype:texts"), ("rows", "75"), ("output", "json")]
-        params += [("fl[]", name) for name in ("title", "identifier", "creator", "language", "format", "date",
-                                              "year", "access-restricted-item", "item_size")]
-        found = json.loads(await request(source, "/advancedsearch.php", params=params))
+        found = json.loads(await request(source, "/advancedsearch.php", params=core.archive_books(query)))
         items = found["response"]["docs"]
     return core.catalogue_books(source, fmt, base, items, signed_in), quota
 
 
 def allowed_categories():
-    kinds = {"movies", "series", "books", "audiobooks"}
-    configured = os.getenv("STUDIO_TORRENT_CATEGORIES")
-    return kinds if configured is None else kinds.intersection(configured.split(","))
+    return core.catalogue_categories(os.getenv("STUDIO_TORRENT_CATEGORIES"))
 
 
 def trackers(query):
@@ -139,11 +133,7 @@ async def torrents(name, query, category):
 
 def remember(uid, rows):
     now = clock.NOW()
-    for key in list(SEARCHES):
-        if SEARCHES[key][0] <= now:
-            del SEARCHES[key]
-    while len(SEARCHES) >= 256:
-        SEARCHES.popitem(last=False)
+    core.catalogue_expire(SEARCHES, now)
     code = secrets.token_hex(6)
     SEARCHES[uid, code] = now + 86400, rows
     return code
@@ -180,20 +170,12 @@ async def lookup(uid, q, torrent):
 async def torrent(uid, code, number):
     import web_page
 
-    items = recall(uid, code)
-    if not 1 <= number <= len(items):
-        raise ValueError()
-    item = items[number-1]
-    if item.get("private"):
-        raise ValueError()
-    if magnet := item.get("magnet"):
-        return magnet.split("&", 1)[0], None
-    url = item.get("torrent") or item.get("_torrent")
-    if not url:
-        raise ValueError()
+    magnet, url = core.torrent_target(recall(uid, code), number)
+    if magnet is not None:
+        return magnet, None
     async with asyncio.timeout(30):
         raw, _, _ = await web_page._fetch(url, torrent=True)
-    if not raw.startswith(b"d") or not raw.endswith(b"e") or b"4:infod" not in raw:
+    if not core.torrent_content(raw):
         raise ValueError()
     return None, raw
 
@@ -208,21 +190,11 @@ async def download(uid, code, number):
         raise ValueError()
     if source == "archive":
         meta = json.loads(await request(source, "/metadata/" + key))
-        name = next((f["name"] for f in meta["files"] if f.get("name", "").lower().endswith("."+fmt)
-                     and not f.get("private") and "/" not in f["name"]), None)
-        if not name:
-            raise ValueError()
-        key = "/download/" + key + "/" + quote(name, safe="")
+        key = core.archive_book_path(meta["files"], fmt, key)
     elif source == "libgen":
         page = await request(source, "/ads.php", params={"md5": key})
         tree = html.document_fromstring(page, parser=html.HTMLParser(no_network=True, encoding="utf-8"))
-        for href in tree.xpath(".//a/@href"):
-            url = urlsplit(href)
-            if (url.path.split("/")[-1] == "get.php" and parse_qs(url.query).get("md5", [""])[0].lower() == key):
-                key = file_route(source, href)
-                break
-        else:
-            raise ValueError()
+        key = file_route(source, core.catalogue_href(tree.xpath(".//a/@href"), key))
     elif source == "zlib":
         cookie = zlib_user(uid)
         if not cookie or not re.fullmatch(r"/book/[0-9]+/[a-zA-Z0-9]+", key):

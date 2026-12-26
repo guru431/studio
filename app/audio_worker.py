@@ -37,21 +37,15 @@ def _stage(path, sources):
     remaining = media_spool.OUTPUT_MAX
     for index, source in enumerate(sources):
         with source.open("rb") as original, (path / str(index)).open("wb") as copy:
-            while chunk := original.read(min(1 << 20, remaining + 1)):
-                if len(chunk) > remaining:
-                    raise audio.AudioError()
-                copy.write(chunk)
-                remaining -= len(chunk)
+            remaining = core.audio_copy(original.read, copy.write, remaining)
+            if remaining is None:
+                raise audio.AudioError()
 
 
 def _copy_result(path, destination):
     with media_spool.open_regular(path) as source, destination.open("wb") as target:
-        remaining = media_spool.OUTPUT_MAX
-        while chunk := source.read(min(1 << 20, remaining + 1)):
-            if len(chunk) > remaining:
-                raise audio.AudioError()
-            target.write(chunk)
-            remaining -= len(chunk)
+        if core.audio_copy(source.read, target.write, media_spool.OUTPUT_MAX) is None:
+            raise audio.AudioError()
 
 
 async def request(root, operation, sources, destination, options):
@@ -90,15 +84,14 @@ async def request(root, operation, sources, destination, options):
 
 def _job(root, message):
     name, operation, count, options = json.loads(message)
-    core.check_audio_job(name, operation, count, options, TYPES, PARTS_MAX)
+    names, output = core.audio_job_files(name, operation, count, options, TYPES, PARTS_MAX)
     folder = root / DIRECTORY / name
     if folder != folder.resolve() or not folder.is_dir():
         raise ValueError("audio directory")
-    sources = [folder / str(i) for i in range(count)]
+    sources = [folder / part for part in names]
     if any(source.is_symlink() or not source.is_file() for source in sources):
         raise ValueError("audio input")
-    ext = TYPES[operation]
-    return folder, operation, sources, folder / ("result." + ext) if ext else None, options
+    return folder, operation, sources, folder / output if output else None, options
 
 
 async def _serve_job(root, binary, reader):

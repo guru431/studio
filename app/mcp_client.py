@@ -9,7 +9,6 @@
 """
 
 import asyncio
-import ipaddress
 import json
 import logging
 import re
@@ -334,10 +333,7 @@ async def catalog_for(uid, refresh=False):
             import mcp_contracts              # здесь, не при загрузке: модуль сам импортирует mcp_client
             import mcp_files                  # здесь, не при загрузке: mcp_files тянет разделы и chat
             features = mcp_contracts.features(found)
-            contracts = {"files": features.files is not None, "user_files": bool(features.user_files),
-                         "status": features.status}
-            if features.jobs and any(tool["name"] == "job_list" for tool in tools):
-                contracts["jobs"] = True
+            contracts = core.mcp_contract_flags(features, tools)
             chat_files = mcp_files.limit_of(found)          # с потолком mcp_files.MEDIA_MAX, как у загрузки
             upload_policy = None
             if chat_files is not None:
@@ -435,11 +431,7 @@ class Session:
         if method == "tools/call" and self.owner_id is None and mcp_catalog_policy.rule(self.sid)[0] != "inherit":
             await self._require_tool_contract(params["name"], offered_tool, confirmed_contract)
         self.seq += 1
-        payload = {"jsonrpc": "2.0", "method": method}
-        if params is not None:
-            payload["params"] = params
-        if not notification:
-            payload["id"] = self.seq
+        payload = core.rpc_payload(self.seq, method, params, notification)
         try:
             require_destination(self.url)
             headers = self.headers()
@@ -491,14 +483,10 @@ class Session:
     async def initialize(self):
         result = await self.rpc("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
                                                 "clientInfo": {"name": "Studio", "version": "1"}})
-        version = result.get("protocolVersion")
-        if version not in ("2024-11-05", "2025-03-26", PROTOCOL):
+        handshake = core.rpc_initialized(result, ("2024-11-05", "2025-03-26", PROTOCOL))
+        if handshake is None:
             raise refused("Версия протокола MCP не поддерживается")
-        self.version = version
-        instructions = result.get("instructions")
-        self.instructions = instructions if isinstance(instructions, str) and instructions.strip() else None
-        capabilities = result.get("capabilities")
-        self.capabilities = capabilities if isinstance(capabilities, dict) else {}
+        self.version, self.instructions, self.capabilities = handshake
         try:
             await self.rpc("notifications/initialized", notification=True)
         except HTTPException:
@@ -640,7 +628,7 @@ URL_RE = re.compile(
     r"|(?<![\w-])xn--[a-z0-9-]+", re.IGNORECASE)
 IPV6_RE = re.compile(r"(?<![\w:.])([a-f0-9:.]*:[a-f0-9:.]+)(?![\w:])", re.IGNORECASE)
 IDN_RE = re.compile(r"(?<![\w./\\-])(?:[^\W_][\w-]*\.)+([^\W\d_]{2,63})(?![\w-]|\.[\w-])")
-#: Имя хоста без схемы (`evil.com/x`, `evil.com:8080`, `sub.evil.co.uk`, `evil.ru`) — HOST_RE и `_host_like`.
+#: Имя хоста без схемы (`evil.com/x`, `evil.com:8080`, `sub.evil.co.uk`, `evil.ru`) — HOST_RE и `has_url`.
 #: Кандидат — целое слово из меток ASCII через точку, последняя (зона) — только буквы, от двух: не часть пути
 #: (перед ним нет `/` и `\`: `out/file.md` — путь), не часть версии (`v1.2`, `3.14` — зона не из букв). Почта
 #: (`user@evil.com`) — тоже адрес наружу. Расширения файлов бывают и зонами (.md, .py, .sh, .so), поэтому имя —
@@ -677,47 +665,14 @@ def _json_head(value, room: int) -> str:
     return core.json_head(value, room) if room > 0 else ""
 
 
-def _host_like(text: str) -> bool:
-    """В строке есть имя хоста без схемы по правилам HOST_RE (выше)."""
-    for found in HOST_RE.finditer(text):
-        labels = found.group(1).lower().split(".")
-        zone, tail = labels[-1], found.group(3)
-        if (zone in HOST_ZONES or (tail and zone not in FILE_EXTS)
-                or (len(labels) > 2 and labels[-2] in SECOND_LEVEL)):
-            return True
-    return any(not found.group(1).isascii() for found in IDN_RE.finditer(text))
-
-
-def _has_ipv6(text: str) -> bool:
-    for found in IPV6_RE.finditer(text):
-        try:
-            ipaddress.IPv6Address(found.group(1).rstrip("."))
-        except ValueError:
-            continue
-        return True
-    return False
-
-
 def has_url(value) -> bool:
-    """В аргументах (JSON любой вложенности; ключи тоже) есть строка со ссылкой: URL_RE или имя хоста (`_host_like`)."""
-    pending = [value]
-    while pending:
-        current = pending.pop()
-        if isinstance(current, str) and (URL_RE.search(current) or _has_ipv6(current) or _host_like(current)):
-            return True
-        if isinstance(current, dict):
-            pending.extend(current)
-            pending.extend(current.values())
-        elif isinstance(current, list):
-            pending.extend(current)
-    return False
+    """Проверка всех ключей и значений JSON по правилам защищённого источника."""
+    return core.argument_url(value, (URL_RE, IPV6_RE, HOST_RE, IDN_RE), (HOST_ZONES, FILE_EXTS, SECOND_LEVEL))
 
 
 def _unknown_tool(error, text=""):
     """Ответ сервера «нет такого инструмента»: JSON-RPC −32602 или слова в ответе-ошибке."""
-    words = (error.get("message") if isinstance(error, dict) else "") or text
-    return (isinstance(error, dict) and error.get("code") == -32602) or (
-        isinstance(words, str) and "unknown tool" in words.lower())
+    return core.unknown_tool(error, text)
 
 
 def tool_name(server: str, tool: str, taken=()) -> str:
@@ -964,20 +919,11 @@ class Tools:
                 raise
             if unified_search and not result.get("isError"):
                 return step | {"structured": result.get("structuredContent")}
-            text = "\n".join(block["text"] for block in result.get("content", [])
-                             if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str))
-            if result.get("isError") and _unknown_tool(None, text):
+            unknown, text, images = core.mcp_output(
+                result, RESULT_IMAGE_TYPES, (RESULT_TEXT_MAX, RESULT_IMAGE_CHARS, RESULT_IMAGES),
+                ONLY_IMAGES, "Инструмент MCP вернул результат без текста", _json_head)
+            if unknown:
                 mcp_sources.forget(session.sid)
-            if result.get("structuredContent") is not None:
-                text += "\n" + _json_head(result["structuredContent"], RESULT_TEXT_MAX - len(text) - 1)
-            images = [(block["data"], block["mimeType"]) for block in result.get("content", [])
-                      if isinstance(block, dict) and block.get("type") == "image" and isinstance(block.get("data"), str)
-                      and block.get("mimeType") in RESULT_IMAGE_TYPES and len(block["data"]) <= RESULT_IMAGE_CHARS]
-            images = [] if result.get("isError") else images[:RESULT_IMAGES]
-            if images and not text:
-                text = ONLY_IMAGES
-            if not text:
-                text = "Инструмент MCP вернул результат без текста"
             step["error" if result.get("isError") else "text"] = text[:RESULT_TEXT_MAX]
             import mcp_files                  # здесь, не при загрузке: mcp_files тянет разделы и chat
             files = [] if result.get("isError") else mcp_files.result_files(result)

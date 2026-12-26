@@ -6,7 +6,7 @@ import re
 import shutil
 import stat
 import tempfile
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 
 IDENT = re.compile(r"[0-9a-f]{32}")
 ACTIVE = {"uploading", "queued", "running"}
@@ -55,11 +55,9 @@ def remove_job(path):
 
 
 def relative_name(name):
-    if not isinstance(name, str) or not name or "\\" in name or PureWindowsPath(name).drive:
-        raise ValueError("invalid result name")
-    if any(part in {"", ".", ".."} for part in name.split("/")) or "\x00" in name:
-        raise ValueError("invalid result name")
-    return Path(name)
+    from studio_native import core
+
+    return Path(core.media_result_name(name))
 
 
 def open_regular(path):

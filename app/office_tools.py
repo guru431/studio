@@ -126,7 +126,6 @@ def table(data, sheet="", *, formatted=False):
 def spreadsheet(rows, *, chart=False, first_value=2, title="", settings=None):
     from openpyxl import Workbook
     from openpyxl.chart import BarChart, LineChart, PieChart, Reference
-    from openpyxl.utils import get_column_letter
     book = Workbook()
     tab = book.active
     try:
@@ -135,23 +134,15 @@ def spreadsheet(rows, *, chart=False, first_value=2, title="", settings=None):
         raise documents.DocumentError(str(exc)) from None
     if title:
         tab.title = title
-    for i, row in enumerate(rows, 1):
-        for j, value in enumerate(row, 1):
-            cell = tab.cell(i, j, value)
-            if isinstance(value, str):
-                cell.data_type = "s"
-    for j, width in enumerate(widths, 1):
-        tab.column_dimensions[get_column_letter(j)].width = width
-    tab.freeze_panes = "A2"
-    tab.auto_filter.ref = tab.dimensions
-    if chart and tab.max_row > 1 and tab.max_column >= first_value:
+    placement = core.write_sheet(tab, rows, widths, chart, first_value)
+    if placement:
+        last, max_row, anchor = placement
         graph = {"pie": PieChart, "line": LineChart}.get(chart, BarChart)()
         graph.title = str(tab.cell(1, first_value).value)
-        last = first_value if chart == "pie" else min(tab.max_column, first_value + 19)
         graph.add_data(Reference(tab, min_col=first_value, max_col=last, min_row=1,
-                                 max_row=min(501, tab.max_row)), titles_from_data=True)
-        graph.set_categories(Reference(tab, min_col=1, min_row=2, max_row=min(501, tab.max_row)))
-        tab.add_chart(graph, get_column_letter(min(16384, tab.max_column + 2)) + "2")
+                                 max_row=max_row), titles_from_data=True)
+        graph.set_categories(Reference(tab, min_col=1, min_row=2, max_row=max_row))
+        tab.add_chart(graph, anchor)
     if settings:
         info = book.create_sheet("Условия")
         for key, value in settings:
@@ -208,12 +199,11 @@ def slides(text, heading="", images=()):
                 bitmap = ImageOps.exif_transpose(img)
                 out = BytesIO()
                 bitmap.save(out, format="PNG")
-                picture_sizes[picture] = out.tell()
-                if sum(picture_sizes.values()) > MAX_EXPANDED:
-                    raise documents.DocumentError("слишком большой объём распакованных данных")
-                scale = min(4.4 / bitmap.width, 4.8 / bitmap.height)
-                w, h = bitmap.width * scale, bitmap.height * scale
-                slide.shapes.add_picture(out, Inches(10.2 - w/2), Inches(4.15 - h/2), Inches(w), Inches(h))
+                try:
+                    placement = core.slide_picture(picture_sizes, picture, out.tell(), MAX_EXPANDED, bitmap.size)
+                except ValueError as exc:
+                    raise documents.DocumentError(str(exc)) from None
+                slide.shapes.add_picture(out, *map(Inches, placement))
         for p in frame.paragraphs:
             p.font.size = Pt(19)
 
@@ -224,38 +214,15 @@ def slides(text, heading="", images=()):
 
 def redline(before, after):
     from docx import Document
-    from docx.oxml import OxmlElement
-    from docx.oxml.ns import qn
+    from docx.oxml import parse_xml
     try:
-        paragraphs, count, pairs = core.revision_plan(before, after)
+        body, count, pairs = core.revision_xml(before, after)
     except ValueError as exc:
+        if str(exc) == "недопустимый знак XML":
+            raise
         raise documents.DocumentError(str(exc)) from None
     doc = Document()
-    revision = 0
-
-    def change(p, action, line):
-        nonlocal revision
-        mark = OxmlElement("w:" + action)
-        mark.set(qn("w:id"), str(revision))
-        mark.set(qn("w:author"), "Studio")
-        revision += 1
-        run = p.add_run(line)._r
-        if action == "del":
-            for t in run.iter(qn("w:t")):
-                t.tag = qn("w:delText")
-        mark.append(run)
-        p._p.append(mark)
-
-    for plain, runs in paragraphs:
-        if plain is not None:
-            doc.add_paragraph(plain)
-            continue
-        p = doc.add_paragraph()
-        for action, text in runs:
-            if action == "equal":
-                p.add_run(text)
-            else:
-                change(p, action, text)
+    doc._element.body[:0] = list(parse_xml(body))
     out = BytesIO()
     doc.save(out)
     return out.getvalue(), count, pairs
@@ -265,38 +232,9 @@ def mail(name, data):
     if name.lower().endswith(".msg"):
         import olefile
         with olefile.OleFileIO(BytesIO(data)) as msg:
-            def prop(tag, prefix=""):
-                for kind, enc in (("001F", "utf-16-le"), ("001E", "cp1251"), ("0102", None)):
-                    key = prefix + "__substg1.0_" + tag + kind
-                    if msg.exists(key):
-                        raw = msg.openstream(key).read()
-                        return raw.decode(enc, "replace").rstrip("\x00") if enc else raw
-                return ""
-            from datetime import datetime, timedelta, timezone
-            from lxml.html import fromstring as html
-            sent = ""
-            if msg.exists("__properties_version1.0"):
-                props = msg.openstream("__properties_version1.0").read()
-                if (micros := core.sent_micros(props)) is not None:
-                    sent = (datetime(1601, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=micros)).isoformat()
-            content = prop("1000")
-            if not content and (markup := prop("1013")):
-                content = html(markup).text_content()
-            text = core.mail_text({"From": prop("0C1A"), "To": prop("0E04"), "Cc": prop("0E03"),
-                                   "Date": sent, "Subject": prop("0037")}, content)
-            folders = core.attachment_folders(msg.listdir())
-            files = [(prop("3707", f) or prop("3704", f), prop("3701", f)) for f in folders]
-    else:
-        msg = BytesParser(policy=policy.default).parsebytes(data)
-        body = msg.get_body(preferencelist=("plain", "html"))
-        content = body.get_content() if body else ""
-        if body and body.get_content_type() == "text/html":
-            from lxml.html import fromstring as html
-            content = html(content).text_content()
-        text = core.mail_text(msg, content)
-        files = [(p.get_filename(), raw if (raw := p.get_payload(decode=True)) is not None else p.as_bytes())
-                 for p in msg.walk() if p.get_filename() or p.is_attachment()]
-    return text, core.mail_files(files, documents.clean_name)
+            return core.outlook_mail(msg, documents.clean_name)
+    msg = BytesParser(policy=policy.default).parsebytes(data)
+    return core.mime_mail(msg, documents.clean_name)
 
 
 def extract(suffix, data):

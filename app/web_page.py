@@ -35,13 +35,8 @@ async def _fetch(url: str, *, torrent=False) -> tuple[bytes, str, str | None]:
                             url = urljoin(url, location).split("#", 1)[0]
                             break
                         reply.raise_for_status()
-                        kind = reply.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-                        allowed = ({"application/x-bittorrent", "application/octet-stream"} if torrent else
-                                   {"text/html", "application/xhtml+xml", "text/plain", "application/pdf"})
-                        if kind not in allowed:
-                            raise ValueError("content type")
-                        if reply.headers.get("content-encoding", "identity").lower() != "identity":
-                            raise ValueError("encoding")
+                        kind = core.page_content_type(reply.headers.get("content-type", ""),
+                                                      reply.headers.get("content-encoding", "identity"), torrent)
                         data = bytearray()
                         async for chunk in reply.aiter_raw():
                             if len(data) + len(chunk) > MAX_BYTES:

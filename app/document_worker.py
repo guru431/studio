@@ -17,12 +17,12 @@ def enabled():
 def run(kind, files, *args):
     import documents
     from starlette.responses import Response
+    from studio_native import core
 
-    meta = [kind, args, [(name, len(data)) for name, data in files]]
     if not SLOTS.acquire(blocking=False):
         raise documents.DocumentError("Подождите, пока завершится обработка документа", 429)
     try:
-        payload = b"".join([json.dumps(meta).encode(), b"\n", *(data for _, data in files)])
+        payload = core.document_packet(kind, args, files)
         try:
             with tempfile.TemporaryDirectory(prefix="studio-document-") as work:
                 result = subprocess.run([sys.executable, str(Path(__file__).resolve())], input=payload, timeout=35,
@@ -30,8 +30,7 @@ def run(kind, files, *args):
                                         env={"PATH": os.defpath, "HOME": work, "TMPDIR": work, "STUDIO_DOCUMENT_CHILD": "1",
                                              **{key: os.environ[key] for key in ("SYSTEMROOT", "TEMP", "TMP") if key in os.environ}},
                                         check=True)
-            line, data = result.stdout.split(b"\n", 1)
-            mode, value = json.loads(line)
+            mode, value, data = core.document_reply(result.stdout)
         except (OSError, ValueError, subprocess.SubprocessError):
             raise documents.DocumentError(documents.BROKEN) from None
     finally:

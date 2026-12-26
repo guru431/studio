@@ -119,17 +119,11 @@ def pdf_page_texts(data: bytes) -> list[str]:
 
 def pdf_pages(data: bytes, probe) -> list:
     """`probe(страница pypdf, её текст)` каждой страницы по порядку — с пределом и отказами pdf_page_texts."""
-    pages, chars = [], 0
     try:
-        for page in PdfReader(io.BytesIO(data)).pages:
-            text = nfc(page.extract_text() or "").strip()
-            pages.append(probe(page, text))
-            chars += len(text)
-            if chars > TEXT_MAX_CHARS:
-                break
+        pages = core.pdf_content(PdfReader(io.BytesIO(data)).pages, probe, TEXT_MAX_CHARS)
     except Exception:                                 # noqa: BLE001 — pypdf падает на битом файле по-разному
         raise DocumentError(BROKEN) from None
-    if chars > TEXT_MAX_CHARS:
+    if pages is None:
         raise DocumentError(TOO_LONG)
     return pages
 
@@ -145,15 +139,11 @@ def zip_read_limited(archive, member, limit):
     info = archive.getinfo(member) if isinstance(member, str) else member
     if info.file_size > limit or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
         raise DocumentError(BROKEN)
-    result = io.BytesIO()
     with archive.open(info) as source:
-        while chunk := source.read(min(65536, limit - result.tell() + 1)):
-            if result.tell() + len(chunk) > limit:
-                raise DocumentError(BROKEN)
-            result.write(chunk)
-    if result.tell() != info.file_size:
+        result = core.zip_content(source, info.file_size, limit)
+    if result is None:
         raise DocumentError(BROKEN)
-    return result.getvalue()
+    return result
 
 
 def _docx(data: bytes) -> str:

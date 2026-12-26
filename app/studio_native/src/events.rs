@@ -28,13 +28,15 @@ pub fn chat_id(chat: &Value<'_>) -> bool {
 
 #[pyfunction]
 pub fn project_path(path: &Value<'_>, limit: usize) -> bool {
-    path.extract::<&str>().is_ok_and(|s| {
-        s.is_empty()
-            || (s.chars().count() <= limit
-                && !s.contains('\\')
-                && !s.chars().any(char::is_control)
-                && s.split('/').all(|p| !matches!(p, "" | "." | "..")))
-    })
+    path.extract::<&str>().is_ok_and(|s| valid_path(s, limit))
+}
+
+pub(super) fn valid_path(s: &str, limit: usize) -> bool {
+    s.is_empty()
+        || (s.chars().count() <= limit
+            && !s.contains('\\')
+            && !s.chars().any(char::is_control)
+            && s.split('/').all(|p| !matches!(p, "" | "." | "..")))
 }
 
 pub(super) fn scope(item: &Value<'_>) -> bool {

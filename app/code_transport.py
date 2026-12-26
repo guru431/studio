@@ -101,13 +101,7 @@ RECEIPTS_MAX = 1000
 
 
 def _expire_receipts() -> None:
-    now = clock.NOW()
-    for key in [key for key, held in RECEIPTS.items() if held.task.done() and now - held.at > RECEIPT_SEC]:
-        del RECEIPTS[key]
-    extra = len(RECEIPTS) - RECEIPTS_MAX       # сверх предела — старейшие завершённые (идущие ждут их повторы)
-    if extra > 0:
-        for key in [key for key, held in RECEIPTS.items() if held.task.done()][:extra]:
-            del RECEIPTS[key]
+    core.expire_receipts(RECEIPTS, clock.NOW(), RECEIPT_SEC, RECEIPTS_MAX)
 
 
 def _accepted(error: BaseException | None) -> dict | None:

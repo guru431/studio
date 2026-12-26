@@ -1,10 +1,32 @@
 """Выгрузка страниц, оглавления и служебных записей XLSX."""
 from xml.sax.saxutils import escape
 
-from .reference_documents import document_blocks, md_plain, table_grid
+from .reference_documents import document_blocks, grid_csv, md_plain, table_grid, worksheet
 
 _REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
 _SHEET = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+
+def write_workbook(grids, title, index, english, write):
+    names = [title.format(n) for n in range(1, len(grids) + 1)]
+    if index is not None:
+        grids = [*grids, table_index(names, list(index), english)]
+        names.append("Contents" if english else "Оглавление")
+    types, rels, book, book_rels = workbook_parts(names)
+    write("[Content_Types].xml", types)
+    write("_rels/.rels", rels)
+    write("xl/workbook.xml", book)
+    write("xl/_rels/workbook.xml.rels", book_rels)
+    for n, grid in enumerate(grids, 1):
+        write(f"xl/worksheets/sheet{n}.xml", worksheet(grid))
+
+
+def write_csv_tables(grids, stem, index, english, write):
+    names = [f"{stem}-{n}.csv" for n in range(1, len(grids) + 1)]
+    for name, grid in zip(names, grids):
+        write(name, grid_csv(grid))
+    if index is not None:
+        write("index.csv", grid_csv(table_index(names, list(index), english)))
 
 
 def workbook_parts(names):

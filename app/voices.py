@@ -19,7 +19,6 @@ from pydantic import BaseModel, Field
 import audio
 import clock
 import dictation
-import documents
 import forms
 import media
 import model_options
@@ -68,12 +67,7 @@ def _row(user_id: int, voice_id: str):
     return row
 
 
-def _out(row, with_text: bool = False) -> dict:
-    out = {"id": row["id"], "name": row["name"], "duration": row["duration"], "created": row["created"],
-           "sample_count": row["sample_count"]}
-    if with_text:
-        out["text"] = row["ref_text"]
-    return out
+_out = core.voice_card
 
 
 async def reference(user_id: int, voice_id: str) -> tuple[bytes, str]:
@@ -177,8 +171,7 @@ async def list_voices(request: Request):
                            " FROM voices v WHERE user_id = ? AND deleted IS NULL ORDER BY created, id",
                            (request.state.user.id,))
     # SQLite NOCASE only folds ASCII. Keep Cyrillic names and Ё in alphabetical order too.
-    ordered = sorted(rows, key=lambda r: documents.nfc(r["name"]).casefold().replace("ё", "е"))
-    return {"items": [_out(r) for r in ordered]}
+    return core.voice_catalog(rows)
 
 
 @router.get("/{voice_id}")
@@ -186,10 +179,7 @@ async def get_voice(voice_id: str, request: Request):
     uid = request.state.user.id
     row = _row(uid, voice_id)
     samples = _samples(uid, voice_id)
-    return _out(row, with_text=True) | {"revision": _revision(row, samples), "samples": [
-        {"id": s["id"], "media_id": s["media_id"], "text": s["ref_text"], "duration": s["duration"], "created": s["created"],
-         "active": s["media_id"] == row["media_id"]}
-        for s in samples]}
+    return core.voice_details(row, samples, _revision(row, samples))
 
 
 def _samples(uid, voice_id):
@@ -524,8 +514,8 @@ async def probe(voice_id: str, body: ProbeIn, request: Request):
     шлюз держит запрос дольше PROBE_BUDGET_SEC — 504 словами раньше таймаута Apache; одна проба
     пользователя за раз — иначе 409."""
     uid = request.state.user.id
-    text = " ".join(documents.nfc(body.text).split())
-    if not 1 <= len(text) <= PROBE_MAX:
+    text = core.voice_probe(body.text, PROBE_MAX)
+    if text is None:
         raise _bad("text", f"фраза пробы — от 1 до {PROBE_MAX} знаков")
     conn, model = _probe_model(uid, body)
     if conn.kind != "srvllm":

@@ -150,13 +150,8 @@ class EmptyContent(Exception):
 
 def _profile(conn: Connection, body: VideoIn) -> None:
     option = model_options.get(conn, "video", body.model)
-    fixed = option.get("fixed_seconds")
-    if fixed is not None and body.seconds != fixed:
-        raise HTTPException(422, {"code": "seconds", "message": f"длительность для модели — {fixed} с"})
-    if option.get("format") == "video_native":
-        body.quality, body.smooth = "native", False
-    elif body.quality == "native":
-        raise HTTPException(422, {"code": "quality", "message": "для модели не задан нативный профиль видео"})
+    if error := core.video_profile(body, option):
+        raise HTTPException(422, error)
 
 
 # ---- строки ------------------------------------------------------------------
@@ -244,11 +239,8 @@ def _refusal(r: httpx.Response, conn: Connection) -> HTTPException:
     """Отказ шлюза — с его кодом и понятными словами; 401 — 502 со словами о ключе подключения: сессия
     студии ни при чём, страница не должна уводить на вход."""
     code = r.status_code
-    if code == 429:
-        message = "очередь роликов полна — дождитесь готовых: " + (upstream.message(r) or "код 429")
-    else:
-        message = upstream.gateway_error(r, conn)
-    return HTTPException(code if code in (400, 409, 429, 503, 504) else 502, {"code": "gateway", "message": message})
+    message = upstream.message(r) if code == 429 else upstream.gateway_error(r, conn)
+    return HTTPException(*core.video_refusal(code, message))
 
 
 async def _gateway_delete(conn: Connection, gateway_id: str) -> httpx.Response:
@@ -372,19 +364,15 @@ async def create_video(request: Request):
         # разбор формы до 20 МиБ — доли секунды: в потоке (базы он не касается)
         fields, upload, _ = await asyncio.to_thread(forms.decode, await forms.read_body(request, BODY_MAX),
                                                     request.headers.get("content-type", ""), max_upload=VIDEO_UPLOAD)
-        source_id = fields.pop("source_media_id", None)
-        # Браузерная multipart-форма превращает LF в CRLF. Предел промпта и снимок цепочки
-        # должны считать тот же текст, который пользователь редактировал в textarea.
-        if "prompt" in fields:
-            fields["prompt"] = fields["prompt"].replace("\r\n", "\n").replace("\r", "\n")
-        # пустое поле — «по умолчанию»: seed случайный, длительность 5 с
-        body = VideoIn.model_validate({k: v for k, v in fields.items() if v != ""})
+        # Поля браузера приводятся к переносу строк textarea. Пустые значения оставляют умолчания.
+        source_id, fields = core.video_request(fields)
+        body = VideoIn.model_validate(fields)
         conn, body.model = sections.resolve(uid, "video", body.connection_id, body.model)
         if body.sequence_seconds:
-            body.seconds = 5
-            fixed = model_options.get(conn, "video", body.model).get("fixed_seconds")
-            if fixed and (fixed != 5 or body.sequence_seconds % 5):
-                raise UploadError("Модель не поддерживает выбранную длину серии")
+            try:
+                core.video_sequence(body, model_options.get(conn, "video", body.model))
+            except ValueError as exc:
+                raise UploadError(str(exc)) from None
         _profile(conn, body)
         image = await forms.photo(uid, upload, source_id, VIDEO_PIXELS)
         if body.orientation != "source" or body.refine_motion:
@@ -509,12 +497,6 @@ def _attach(video_id: str, gateway_id: str, answer: dict) -> bool:
         (gateway_id, *values, video_id)).rowcount == 1
 
 
-def _asked_prompt(row) -> str:
-    """Промпт запроса ролика: свой шаг цепочки (снимок запроса; столбец prompt шлюз заменяет придуманным),
-    у строк без цепочки — столбец, если промпт не придумал шлюз."""
-    return core.asked_prompt(row)
-
-
 class RepeatIn(BaseModel):
     count: int = Field(default=1, ge=1, le=REPEAT_MAX)
     source: mcp_sections.FileIn | None = None
@@ -545,10 +527,7 @@ async def repeat_video(video_id: str, request: Request):
     except UploadError as e:
         raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
     operations.check(uid)
-    sequence = row["sequence_seconds"]
-    clip = VideoIn(prompt=_asked_prompt(row), seconds=5 if sequence else row["seconds"], sequence_seconds=sequence,
-                   quality=row["quality"],
-                   smooth=bool(row["smooth"]), model=row["model"])
+    clip = VideoIn(**core.video_repeat(row))
     made, message = [], None
     for _ in range(body.count):
         try:
@@ -567,17 +546,8 @@ async def _repeat_mcp(uid, row, repeat):
     source = mcp_sections.FileIn(media_id=row["source_media_id"]) if row["source_media_id"] else repeat.source
     if row["status"] in mcp_sections.GALLERY_ACTIVE or source is None:
         raise HTTPException(409, {"code": "source", "message": "Для повтора выберите исходное фото"})
-    if row["video"]:
-        arguments = {key: value for key, value in json.loads(row["video"])["arguments"].items() if key != "seed"}
-    else:
-        stored = _mcp_video_out(row, with_chain=False)
-        arguments = {}
-        if stored["seconds"] is not None:
-            arguments["seconds"] = stored["seconds"]
-        if row["requested_model"]:
-            arguments["model"] = row["requested_model"]
-    if row["prompt"]:
-        arguments["prompt"] = row["prompt"]
+    seconds = None if row["video"] else _mcp_video_out(row, with_chain=False)["seconds"]
+    arguments = core.video_arguments(row, seconds)
     body = mcp_sections.RunIn(tool=row["tool"], arguments=arguments, record=True,
                              files={"artifact_id": source})
     items, message = [], None
@@ -618,8 +588,7 @@ async def list_videos(request: Request, before: "float | None" = None,
     steps = chains.video_counts(uid, native)
     items = [_out(row, with_chain=False, steps=steps[row["id"]]) for row in native]
     items.extend(_mcp_video_out(row, with_chain=False) for row in remote)
-    items.sort(key=lambda item: (item["created"], item["id"]), reverse=True)
-    return {"items": items[-limit:] if newer else items[:limit]}
+    return {"items": core.gallery_page(items, limit, newer is not None)}
 
 
 @router.get("/{video_id}")
@@ -721,11 +690,7 @@ def _update(row, body: dict) -> "tuple[bool, int | None]":
     return changed, values[-2]
 
 
-def _failure_words(body: dict) -> str:
-    error = body.get("error")
-    text = error.get("message") if isinstance(error, dict) else error
-    text = text or body.get("detail")
-    return f"ролик не получился: {str(text)[:300]}" if text else "ролик не получился"
+_failure_words = core.video_error
 
 
 def _forgotten(row) -> str:
@@ -749,11 +714,7 @@ async def _fetch(row, conn: Connection, seed: "int | None") -> None:
                 else:
                     log.warning("ролик %s: mp4 не отдан — код %s", row["id"][:8], r.status_code)
                 return
-            length = r.headers.get("content-length", "")
-            total = int(length) if length.isascii() and length.isdecimal() and len(length) <= 10 else None
-            if r.headers.get("content-encoding", "identity") != "identity" or not total:
-                total = None
-            transfer = TRANSFERS[row["id"]] = {"received": 0, "total": total}
+            transfer = TRANSFERS[row["id"]] = core.video_download(r.headers)
             try:
                 media_id = await media.save_stream(uid, _limited(r.aiter_bytes(), transfer), "video/mp4", name,
                                                    max_bytes=VIDEO_CONTENT_MAX)
@@ -809,8 +770,7 @@ async def _advance(row, conn, current):
     """Checkpoint a playable prefix before scheduling the next five seconds on the same connection."""
     uid, vid = row["user_id"], row["id"]
     previous = row["media_id"]
-    assembled = row["assembled_seconds"] + row["seconds"]
-    remaining = row["sequence_seconds"] - assembled
+    assembled, remaining, next_seconds = core.video_segment(row)
     joined, image = audio.temp(".mp4"), audio.temp(".png")
     owned = {current}
     try:
@@ -825,7 +785,7 @@ async def _advance(row, conn, current):
             "UPDATE videos SET media_id=?, assembled_seconds=?, seconds=?, gateway_id=NULL, seed=?,"
             " state='queued', progress=0, detail=?"
             f" WHERE id=? AND gateway_id=? AND {WHERE_ACTIVE} AND deleted IS NULL",
-            (combined, assembled, min(5, remaining) or assembled, seed, SENDING, vid, row["gateway_id"])).rowcount
+            (combined, assembled, next_seconds, seed, SENDING, vid, row["gateway_id"])).rowcount
         if not changed:
             return
         owned.remove(combined)
@@ -950,26 +910,13 @@ def start_pass() -> "list[asyncio.Task]":
     подключение в работе или на паузе пропускается. Итог — начатые задачи. Места заняты — подключения
     берутся по кругу (сдвиг на проход), иначе свободное место снова доставалось бы самому старому."""
     now = clock.NOW()
-    for conn_id in [c for c, until in PAUSED.items() if until <= now]:
-        del PAUSED[conn_id]                       # пауза кончилась — запись не копится до перезапуска
     # строка без id шлюза — отправка (SENDING): чужая забота, пока её запрос может идти
     rows = state.DB.execute(f"SELECT * FROM videos WHERE {WHERE_ACTIVE} AND (gateway_id IS NOT NULL"
                             " OR created < ? OR created < ?) ORDER BY created",
                             (BOOT, now - SEND_STALE_SEC)).fetchall()
-    by_conn: "dict[int | None, list]" = {}
-    for row in rows:
-        by_conn.setdefault(row["connection_id"], []).append(row)
-    order = list(by_conn)
-    if order:
-        shift = next(_TURNS) % len(order)
-        order = order[shift:] + order[:shift]
+    groups = core.video_poll(rows, PAUSED, WATCHING, POLL_MAX, _TURNS, now)
     started = []
-    for conn_id in order:
-        group = by_conn[conn_id]
-        if len(WATCHING) >= POLL_MAX:
-            break
-        if conn_id in WATCHING or _paused(conn_id):
-            continue
+    for conn_id, group in groups:
         task = WATCHING[conn_id] = asyncio.create_task(_poll_rows(group))
         task.add_done_callback(lambda t, key=conn_id: WATCHING.pop(key) if WATCHING.get(key) is t else None)
         started.append(task)

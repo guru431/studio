@@ -18,7 +18,6 @@
 5. Пауза шлёт push вида `ask` без содержимого (`notify`), `remind` повторяет его, пока пауза открыта (спека
    2026-11-25-studio-skills-status-local-models, п. 20): интервал и тихие часы — «О чём уведомлять» устройства."""
 import asyncio
-import hashlib
 import json
 import logging
 import uuid
@@ -85,7 +84,7 @@ class PendingIn(BaseModel):
 
 def _fingerprint(pending_id: str, body: PendingIn) -> str:
     raw = json.dumps(["pending", pending_id, body.action, body.answer], ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(raw.encode()).hexdigest()
+    return core.sha256_hex(raw.encode())
 
 
 def _receipt(chat_id: str, pending_id: str, body: PendingIn) -> "dict | None":

@@ -1,7 +1,6 @@
 """Authenticated forms, staged uploads and private results for the Media section."""
 import asyncio
 import os
-import re
 import shutil
 import stat
 import time
@@ -106,9 +105,7 @@ def _policy(token):
         raise ValueError("inactive job")
     job = _job_metadata(path)
     if job.get("kind") == "download":
-        mode = job["download"]["proxy"]
-        if job["download"].get("fallback_routes") and status.get("route") in ("configured", "direct"):
-            mode = status["route"]
+        mode = core.broker_route(job, status)
         if mode == "configured":
             proxy = media_proxy.server()
             if proxy is None:
@@ -121,16 +118,7 @@ def _policy(token):
                 raise ValueError("proxy settings")
             return None, media_broker.Proxy(proxy), {}
         return None, "", {}
-    settings = config()
-    edit = job.get("edit") or {}
-    if edit.get("asr"):
-        endpoints = settings["asr"].split()
-        service = {key: settings[key] for key in ("asr", "asr_key", "asr_pin")}
-    elif edit.get("remote"):
-        endpoints = [settings["remote"]]
-        service = {key: settings[key] for key in ("remote", "remote_key")}
-    else:
-        endpoints, service = [], {}
+    endpoints, service = core.broker_services(job, config())
     allowed = set()
     for url in filter(None, endpoints):
         _, host, port = media_broker.target(url, None)
@@ -253,12 +241,8 @@ async def capabilities():
     worker = spool.read(path / "worker.json", {}) if path else {}
     settings = config()
     proxy = media_proxy.server()
-    return {"ready": bool(worker.get("ready") and time.time() - worker["seen"] <= 20),
-            "versions": worker.get("versions", {}), "gpu": worker.get("gpu", []),
-            "remote": bool(settings["remote"] and settings["remote_key"]),
-            "asr": bool(settings["asr"] and settings["asr_key"]), "proxy": proxy is not None,
-            "proxy_address": media_proxy.address(proxy.url) if proxy else None,
-            "upload_max": spool.UPLOAD_MAX}
+    return core.media_capabilities(worker, settings, proxy is not None, media_proxy.address(proxy.url) if proxy else None,
+                                   spool.UPLOAD_MAX, time.time())
 
 
 @router.get("")
@@ -329,12 +313,9 @@ async def browse(request: Request, parent: str = "", source: list[str] = Query(d
                 fail(422, "media_input", "В выбранных папках нет файлов")
             if len(files) > SOURCE_MAX:
                 fail(413, "media_files", "В редактор можно добавить до 100 файлов из хранилища")
-            return {"items": [{"id": key, "name": PurePosixPath(item["path"]).name, "path": item["path"], "size": item["size"]}
-                              for key, item in files.items()]}
+            return core.media_sources(files)
         data = await asyncio.to_thread(library.children, entries, parent, legacy_dir=library.directory(root, uid))
-        for item in data["items"]:
-            if item["size"] is not None and (mime := library_preview_type(item["name"])):
-                item["preview"] = mime
+        core.media_previews(data["items"], LIBRARY_PREVIEW_TYPES)
         disk = await asyncio.to_thread(shutil.disk_usage, spool.storage(root))
         return {**data, "disk_free": disk.free, "disk_floor": spool.DISK_FLOOR}
     except KeyError:
@@ -422,10 +403,8 @@ async def updates(kind: Literal["download", "edit"]):
         else:
             response = await state.HTTP.get("https://ffmpeg.org/download.html", timeout=8, follow_redirects=False)
             response.raise_for_status()
-            match = re.search(r'<h[23][^>]*>FFmpeg (\d+\.\d+(?:\.\d+)?)\b', response.text)
-            latest = match[1] if match else ""
-        if not re.fullmatch(r"v?\d+(?:\.\d+){1,3}", latest):
-            raise ValueError("version")
+            latest = response.text
+        latest = core.media_release(latest, tool == "ffmpeg")
     except (httpx.HTTPError, KeyError, TypeError, ValueError):
         fail(502, "media_updates", "Не удалось проверить обновления")
     RELEASES[tool] = (clock.NOW(), latest)
@@ -458,7 +437,8 @@ def check_queue(path, uid, inputs=0):
             continue
     active = [(folder, phase) for folder in spool.jobs(path)
               if (phase := spool.status(folder).get("state")) in spool.ACTIVE]
-    if len(active) >= 8 or sum(spool.read(folder / "job.json", {}).get("owner") == uid for folder, _ in active) >= 3:
+    owners = (spool.read(folder / "job.json", {}).get("owner") for folder, _ in active)
+    if core.media_admission(active, owners, uid):
         fail(409, "media_queue", "Очередь медиа заполнена")
     # URL jobs only queue metadata. The single worker monitors the disk during processing.
     needed = spool.DISK_FLOOR + (spool.reservation(active) + inputs if inputs else 0)
@@ -492,13 +472,9 @@ def stage(folder, job, *, phase="uploading"):
 
 
 def limits(download, confirmed):
-    def setting(key):
-        raw = os.getenv(key, "")
-        return int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 8 else 0
-
-    reason = core.download_limit(download, confirmed, setting("STUDIO_PLAYLIST_MAX_ITEMS"),
-                                 setting("STUDIO_CLIP_MAX_SECONDS"), setting("STUDIO_PLAYLIST_CONFIRM_ITEMS"),
-                                 setting("STUDIO_VIDEO_CONFIRM_SECONDS"))
+    values = [os.getenv(key, "") for key in ("STUDIO_PLAYLIST_MAX_ITEMS", "STUDIO_CLIP_MAX_SECONDS",
+                                             "STUDIO_PLAYLIST_CONFIRM_ITEMS", "STUDIO_VIDEO_CONFIRM_SECONDS")]
+    reason = core.media_limits(download, confirmed, values)
     if reason == "playlist":
         fail(422, reason, "Задайте диапазон в пределах лимита плейлиста")
     if reason == "clip":
@@ -513,13 +489,8 @@ async def new_job(body: NewJob, request: Request):
     operations.check(uid)
     path, worker = root()
     settings = config()
-    if body.download and body.download.translate and not worker["versions"].get("vot"):
-        fail(409, "media_vot", "AI-перевод аудио недоступен на сервере")
-    if body.edit:
-        if body.edit.asr and not (settings["asr"] and settings["asr_key"]):
-            fail(409, "media_asr", "Распознавание речи не настроено на сервере")
-        if body.edit.remote and not body.edit.asr and not (settings["remote"] and settings["remote_key"]):
-            fail(409, "media_transcode", "Сервер конвертации не настроен")
+    if error := core.media_unavailable(body, worker, settings):
+        fail(*error)
     if body.destination:
         relative(body.destination)
     if body.kind in {"download", "edit"}:
@@ -562,13 +533,8 @@ async def resume(ident: str, body: ResumeDownload, request: Request):
         if spool.status(folder).get("state") == "uploading":
             fail(409, "media_state", "Продолжение загрузки уже готовится")
         return await asyncio.to_thread(describe, folder, next_job, details=True)
-    options = dict(original["download"])
-    limits(options, request.headers.get("x-studio-confirmed") == "1")
-    options["cookies"] = options.get("cookies", False) or body.cookies
-    if options["cookies"]:
-        options.pop("saved_cookies", None)
-    if body.direct:
-        options["proxy"] = "direct"
+    limits(original["download"], request.headers.get("x-studio-confirmed") == "1")
+    options = core.resume_options(original, body.cookies, body.direct)
     if options["proxy"] == "configured" and media_proxy.server() is None:
         fail(409, "media_proxy", "Прокси не настроен на сервере")
     if options.get("translate") and not worker["versions"].get("vot"):
@@ -576,11 +542,7 @@ async def resume(ident: str, body: ResumeDownload, request: Request):
     check_queue(parent, uid)
     completed = core.completed_downloads(original.get("completed", []), spool.read(path / "downloaded.json", []),
                                          entries)
-    job = {"kind": "download", "owner": uid, "destination": original.get("destination", ""),
-           "created": time.time(), "download": options, "previous": path.name,
-           "completed": completed}
-    if options["proxy"] == "custom":
-        job["proxy_sealed"] = original["proxy_sealed"]
+    job = core.resume_job(original, uid, path.name, options, completed, time.time())
     return stage(folder, job, phase="uploading" if options["cookies"] else "queued")
 
 

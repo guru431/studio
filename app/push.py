@@ -13,7 +13,6 @@
 - Журнал — без адреса подписки и текста: «push: ответ <код>», «push: сбой сети», «пользователь N: …».
 """
 import asyncio
-import base64
 import hashlib
 import hmac
 import json
@@ -101,28 +100,17 @@ TASKS: set[asyncio.Task] = set()
 
 
 def b64u(data: bytes) -> str:
-    return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+    return core.url64(data)
 
 
 def unb64u(text: str) -> bytes:
     """base64url без `=` (с ними — тоже); не base64 — ValueError."""
-    t = text.rstrip("=")
-    return base64.b64decode(t.replace("-", "+").replace("_", "/") + "=" * (-len(t) % 4), validate=True)
+    return core.unurl64(text)
 
 
 def allowed(endpoint: str) -> bool:
     """Адрес подписки — https служб `HOSTS`, без порта и пользователя, не длиннее `ENDPOINT_MAX`."""
-    if not isinstance(endpoint, str) or len(endpoint) > ENDPOINT_MAX or any(c <= " " or c == "\x7f" for c in endpoint):
-        return False
-    try:
-        parts = urlsplit(endpoint)
-        port = parts.port
-    except ValueError:
-        return False
-    host = parts.hostname or ""
-    if parts.scheme != "https" or port is not None or parts.netloc.lower() != host:
-        return False
-    return any(host.endswith(h) and len(host) > len(h) if h.startswith(".") else host == h for h in HOSTS)
+    return core.push_target(endpoint, ENDPOINT_MAX, HOSTS)
 
 
 def _hmac(key: bytes, msg: bytes) -> bytes:
@@ -365,7 +353,7 @@ def _keys(keys: Keys) -> tuple[bytes, bytes] | None:
 
 def endpoint_mark(endpoint: str) -> str:
     """Признак адреса подписки для сверки страницей (push-sync.js): не сам адрес — он и есть доступ к устройству."""
-    return hashlib.sha256(endpoint.encode()).hexdigest()[:16]
+    return core.sha256_hex(endpoint.encode())[:16]
 
 
 @router.get("/me/push")

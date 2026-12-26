@@ -27,7 +27,6 @@ set-email — недостающая почта учётки; recover-email — 
 которой нет доступа к ящику или сломан SMTP (recover_email). Обе читают значения из stdin, выводят только id.
 """
 import base64
-import hashlib
 import json
 import os
 import re
@@ -364,7 +363,8 @@ def _publish_backup(local: Path, target: Path) -> None:
             staged.chmod(0o600)
         with local.open("rb") as original, staged.open("r+b") as published:
             os.fsync(published.fileno())
-            if hashlib.file_digest(original, "sha256").digest() != hashlib.file_digest(published, "sha256").digest():
+            expected = core.file_sha256(iter(lambda: original.read(256 << 10), b""))
+            if expected != core.file_sha256(iter(lambda: published.read(256 << 10), b"")):
                 raise OSError("backup differs from the verified local snapshot")
         os.replace(staged, target)
     finally:

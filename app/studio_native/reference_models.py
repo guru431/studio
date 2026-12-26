@@ -99,6 +99,11 @@ def model_entry(raw, limit, names, rules) -> "dict | None":
     return entry
 
 
+def passport_entries(data, limit, fields, rules, maximum):
+    return [entry for row in (data if isinstance(data, list) else [])
+            if (entry := model_entry(row, limit, fields, rules))][:maximum]
+
+
 def configured_models(config, listed: list[dict], slot_ids: "list[str] | None", limit: int) -> list[dict]:
     """Combine advertised model metadata with explicitly configured connection options."""
     out = {m["id"]: m for m in listed[:limit]}

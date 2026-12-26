@@ -21,7 +21,7 @@
   кроме SCREEN_LOCK_PATHS. Не путать с паузой входа
   (LOCK_SEC, locked, 429 `locked`).
 - После входа — туда, откуда пришли: страница входа (login.js) шлёт фрагмент адреса полем `next`, сервер берёт
-  его только по `NEXT_RE` (известный экран, безопасные символы) и отвечает 303 на `/#/…`, иначе — на `/`.
+  его только через `login_target` (известный экран, безопасные символы) и отвечает 303 на `/#/…`, иначе — на `/`.
 - Журнал — только адрес и итог: логин, пароль, cookie и токены туда не пишутся. Вход, неверный пароль
   известной учётки и выход — ещё и в журнал безопасности учётки (security_log).
 - Сессия помнит время входа и активности, вид устройства, браузер, ОС, доступную модель и последний IP
@@ -31,8 +31,6 @@
   (`email_accounts.notice_due`).
 """
 import asyncio
-import base64
-import hashlib
 import hmac
 import html
 import logging
@@ -56,6 +54,7 @@ import security_log
 import session_devices
 import state
 import static_assets
+from studio_native import core
 
 COOKIE = "__Host-studio_sid"
 #: выход, стирание истории и аварийный выход стирают HTTP-кэш браузера (медиа — `private, max-age=86400`).
@@ -83,8 +82,6 @@ PAGE_SECTIONS = ("chat", "photo", "video", "media", "speech", "transcribe", "ocr
                  "help", "trash", "myfiles", "admin")
 #: Поле `next` входа — фрагмент маршрута страницы `#/<экран>[/<id>…][?<параметры>]`: только ASCII-буквы, цифры и
 #: `_ - = & .`; ни схемы, ни хоста, ни `//`, `\`, `%` и управляющих символов. Иное — на главную.
-NEXT_RE = re.compile(r"#/(?:" + "|".join(PAGE_SECTIONS) + r")"
-                     r"(?:/[A-Za-z0-9_-]{1,64}){0,4}(?:\?[A-Za-z0-9_=&.-]{1,256})?")
 NEXT_MAX = 512
 
 STATIC = Path(__file__).resolve().parent / "static"
@@ -93,18 +90,15 @@ log = logging.getLogger("studio")
 
 def _static_version(root: Path) -> str:
     """Первые 12 hex sha256 всех файлов каталога (путь и содержимое): новая выкладка — новые ссылки."""
-    digest = hashlib.sha256()
-    for p in sorted(root.rglob("*")):
-        if p.is_file():
-            digest.update(p.relative_to(root).as_posix().encode() + b"\0" + p.read_bytes())
-    return digest.hexdigest()[:12]
+    return core.static_version((p.relative_to(root).as_posix(), p.read_bytes())
+                               for p in sorted(root.rglob("*")) if p.is_file())
 
 
 #: версия статики при старте — `?v=` в ссылках страниц (`{{v}}`) и VERSION служебного работника
 STATIC_VERSION = _static_version(STATIC)
 MODULE_IMPORTS = json.dumps({"imports": {"/static/js/": f"/static/v/{STATIC_VERSION}/js/",
                                        "/static/vendor/": f"/static/v/{STATIC_VERSION}/vendor/"}}, separators=(",", ":"))
-MODULE_IMPORTS_HASH = base64.b64encode(hashlib.sha256(MODULE_IMPORTS.encode()).digest()).decode("ascii")
+MODULE_IMPORTS_HASH = core.import_hash(MODULE_IMPORTS)
 MODULE_PRELOADS = html.escape(json.dumps(static_assets.module_preloads(STATIC), separators=(",", ":")))
 _PAGES = {name: (STATIC / name).read_text(encoding='utf-8')
           for name in ('index.html', 'login.html', 'offline.html', 'share.html', 'account.html', 'file.html')}
@@ -127,8 +121,7 @@ class User:
 def client_ip(request: Request) -> str:
     """Последний элемент X-Forwarded-For — его дописал Apache; начало мог прислать сам клиент."""
     values = request.headers.getlist("x-forwarded-for")
-    forwarded = values[-1].rsplit(",", 1)[-1].strip() if values else ""
-    return forwarded or (request.client.host if request.client else "?")
+    return core.forwarded_ip(values, request.client.host if request.client else "?")
 
 
 # ---- сессии ----------------------------------------------------------------
@@ -141,15 +134,9 @@ def clear_file_cookie(response):
     response.delete_cookie("studio_file", path="/f/file", secure=True, httponly=True, samesite="strict")
 
 
-#: User-Agent телефона и планшета — только для грубого вида устройства в списке сессий; сама строка не хранится
-MOBILE_UA = re.compile(r"Mobi|Android|iPhone|iPad|iPod", re.IGNORECASE)
-
-
 def device_class(user_agent: str | None) -> str | None:
     """'phone' | 'computer' по User-Agent входа; пусто — None. Грубо: «версия для ПК» на телефоне — компьютер."""
-    if not user_agent:
-        return None
-    return "phone" if MOBILE_UA.search(user_agent) else "computer"
+    return core.device_class(user_agent)
 
 
 def create_session(user_id: int, device: str | None = None) -> tuple[str, str]:
@@ -414,28 +401,20 @@ def _forget(attempt):
 # ---- страницы --------------------------------------------------------------
 
 def page(name: str, error: str = "") -> str:
-    template = _PAGES[name].replace("{{v}}", STATIC_VERSION)
-    # Офлайн-оболочка использует точные адреса SHELL из sw.js, уже сохранённые при установке.
-    if name != 'offline.html':
-        template = re.sub(r'((?:src|href)=")/static/(?!v/)',
-                          lambda match: match[1] + f'/static/v/{STATIC_VERSION}/', template)
-    return (template.replace("{{error}}", html.escape(error)).replace("{{imports}}", MODULE_IMPORTS)
-            .replace("{{preloads}}", MODULE_PRELOADS))
+    return core.render_page(_PAGES[name], name == "offline.html", STATIC_VERSION, error, MODULE_IMPORTS, MODULE_PRELOADS)
 
 
 def login_target(value: str) -> str:
     """Внутренний путь после входа: продолжение для Cleaner, проверенный фрагмент раздела или главная."""
     import cleaner_oidc
-    if value == cleaner_oidc.LOGIN_NEXT:
-        return cleaner_oidc.RESUME_PATH
-    return "/" + value if len(value) <= NEXT_MAX and NEXT_RE.fullmatch(value) else "/"
+    return core.login_target(value, PAGE_SECTIONS, NEXT_MAX, cleaner_oidc.LOGIN_NEXT, cleaner_oidc.RESUME_PATH)
 
 
 def _login_page(error: str = "", status: int = 200, login: str = "", *, sso: bool = False) -> HTMLResponse:
     """`login` — набранное в поле логина: после отказа его не набирать заново (пароль — заново)."""
     import cleaner_oidc
-    body = (page("login.html", error).replace("{{login}}", html.escape(login[:254], quote=True))
-            .replace("{{next}}", cleaner_oidc.LOGIN_NEXT if sso else ""))
+    body = core.page_field(page("login.html", error), "{{login}}", login[:254])
+    body = body.replace("{{next}}", cleaner_oidc.LOGIN_NEXT if sso else "")
     return HTMLResponse(body, status_code=status, headers={"Cache-Control": "no-store"})
 
 
@@ -443,13 +422,8 @@ def request_origin(request: Request) -> str | None:
     """В профиле с несколькими адресами Apache передаёт исходный Host вместе с портом."""
     import site_https
 
-    primary = state.CFG.origin.rstrip("/")
-    alternate = state.CFG.alternate_origin
-    managed = site_https.origin()
-    if not alternate and not managed:
-        return primary
-    target = "https://" + request.headers.get("host", "").lower()
-    return next((origin for origin in (primary, alternate, managed) if origin.lower() == target), None)
+    return core.request_origin(state.CFG.origin, state.CFG.alternate_origin, site_https.origin(),
+                               request.headers.get("host", ""))
 
 
 def foreign_origin(request: Request) -> bool:

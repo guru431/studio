@@ -24,11 +24,11 @@ from typing import Annotated, Any
 from chat_context import _cancel, _stop_unstarted
 from chat_core import (
     CalculationIn, ChatIn, ChatPatch, ChatsMoveIn, ModelParametersIn, _attachments, _busy, _chat_row,
-    _chat_streams, _messages,
+    _alive, _chat_streams, _messages,
 )
 from chat_limits import NO_EFFORT, NO_THINKING, PROTECTED_OUT, PROTECTED_WEB, SUGGESTIONS_MAX, log
 from chat_records import (
-    _chat_connection, _chat_out, _chat_pair, _chat_view, _message_out, _thinking_mode,
+    _chat_connection, _chat_pair, _chat_view, _message_out, _thinking_mode,
 )
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -38,7 +38,6 @@ router = APIRouter()
 
 @router.get("/chats", response_model=dict[str, Any])
 async def list_chats(request: Request):
-    import chat_list
     import chat_pending
     uid = request.state.user.id
     now = clock.NOW()
@@ -58,10 +57,7 @@ async def list_chats(request: Request):
         " WHERE c.writable AND chat_id = c.id AND unchosen = 0 ORDER BY created DESC, rowid DESC LIMIT 1)"
         " ORDER BY c.updated DESC, c.sort_id DESC",
         {"uid": uid, "now": now, "since": now - chat_pending.PENDING_TTL_SEC})
-    return {"items": [(_chat_out(row) | chat_list.marks(row) if row["writable"] else
-                       {key: row[key] for key in ("id", "title", "updated", "project_id")} | {"readonly": True}
-                       | ({"can_reclaim": True} if row["user_id"] == uid else {}))
-                      | {"last_message_at": row["last_message_at"]} for row in rows]}
+    return core.dialog_list(rows, uid, chat_projects.inbox, _alive)
 
 
 @router.post("/chats/check-table")

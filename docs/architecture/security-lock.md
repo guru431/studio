@@ -33,7 +33,7 @@
 - Возврат после входа: `/` без сессии уводит на `/login`, браузер сохраняет фрагмент (`#/code/…` из push).
   `app/static/login.js` кладёт его в скрытое поле `next` и в `action` формы (неудачная попытка не теряет адрес),
   `api.js::toLogin` (сессия кончилась в открытой студии) переходит на `/login` с текущим фрагментом. Сервер берёт
-  `next` только по `auth.NEXT_RE` — экраны `auth.PAGE_SECTIONS` (= `LOADERS` роутера, сверяет `test_sections_meta.py`),
+  `next` через `auth.login_target`. Допустимы экраны `auth.PAGE_SECTIONS` (= `LOADERS` роутера, сверяет `test_sections_meta.py`),
   ASCII-буквы, цифры и `_ - = & .`, до `auth.NEXT_MAX` (512) знаков — и отвечает 303 на `/#/…`; иное — `/`
   (`auth.login_target`). Открытого перенаправления нет: путь всегда этого сайта. Отпирание открытой страницы
   сохраняет адрес. Проверки — `test_auth.py`, `tests/test_ui_shell.py` (Chromium, WebKit).

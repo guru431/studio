@@ -1,7 +1,6 @@
 """Операции с загруженным PDF без распознавания и записи в историю."""
 
 import asyncio
-import base64
 import io
 from pathlib import PurePosixPath
 from typing import Literal
@@ -98,22 +97,18 @@ def _halves(reader, right_first, cuts):
         if page.rotation:
             page.transfer_rotation_to_content()
         data = _write(upright)
-        x0, y0, x1, y1 = map(float, page.cropbox)
-        middle = (x0 + x1) / 2
+        size, boxes = core.spread_boxes(tuple(map(float, page.cropbox)))
         with ocr_render.PDFIUM:
             pdf = ocr_render._open(data)
             try:
                 layer = pdf[0].get_textpage()
-                texts = [layer.get_text_bounded(left, y0, right, y1)
-                         for left, right in ((x0, middle), (middle, x1))]
+                texts = [layer.get_text_bounded(*box) for box in boxes]
             finally:
                 pdf.close()
         with Image.open(io.BytesIO(ocr_render.render_page(data, 0))) as bitmap:
-            split = bitmap.width // 2
             for index in ((1, 0) if right_first else (0, 1)):
-                part = bitmap.crop((split if index else 0, 0, bitmap.width if index else split, bitmap.height))
-                yield ocr_pdf.Page(image=ocr_render._png(part), size=(middle - x0, y1 - y0),
-                                   lines=ocr_pdf.flow(texts[index]))
+                part = bitmap.crop(core.spread_crop(bitmap.size, bool(index)))
+                yield ocr_pdf.Page(image=ocr_render._png(part), size=size, lines=ocr_pdf.flow(texts[index]))
 
 
 def _merge_input(data):
@@ -152,10 +147,9 @@ def _preview(operation, files, plan, right_first, angle):
         i, n = ref
         with Image.open(io.BytesIO(ocr_render.render_page(files[i][1], n))) as image:
             if side is not None:
-                mid = image.width // 2
-                image = image.crop((mid if side else 0, 0, image.width if side else mid, image.height))
+                image = image.crop(core.spread_crop(image.size, side))
             image.thumbnail((180, 180))
-            return base64.b64encode(ocr_render._png(image)).decode("ascii")
+            return core.base64_text(ocr_render._png(image))
 
     return core.pdf_preview(operation, plan, right_first, angle, thumbnail)
 
@@ -200,9 +194,7 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
         result = _info(data)
         if details:
             box = reader.pages[0].cropbox
-            result.update(width_mm=round(float(box.width) * 25.4 / 72, 1),
-                          height_mm=round(float(box.height) * 25.4 / 72, 1),
-                          metadata={k: v[:500] for k, v in (reader.metadata or {}).items() if isinstance(v, str)})
+            result.update(core.pdf_details(float(box.width), float(box.height), reader.metadata))
         return result
     if operation == "tables":
         return _tables(reader, picks), output_name
@@ -237,21 +229,7 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
         return _write(writer), output_name
 
     writer = PdfWriter(clone_from=reader)
-    seen = set()
-    for page in writer.pages:
-        page.compress_content_streams()
-        if quality != "lossless":
-            side, jpeg = {"screen": (1024, 55), "ebook": (1600, 72), "printer": (2400, 85),
-                          "prepress": (3600, 93)}[quality]
-            for picture in page.images:
-                ref = picture.indirect_reference
-                if not ref or ref.idnum in seen or "/SMask" in ref.get_object() or "/Mask" in ref.get_object():
-                    continue
-                seen.add(ref.idnum)
-                if picture.image and picture.image.mode in ("RGB", "L") and len(picture.data) > 32768:
-                    image = picture.image.copy()
-                    image.thumbnail((side, side), Image.Resampling.LANCZOS)
-                    picture.replace(image, quality=jpeg)
+    core.pdf_compress(writer.pages, quality, Image.Resampling.LANCZOS)
     writer.compress_identical_objects()
     packed = _write(writer)
     return min(data, packed, key=len), output_name

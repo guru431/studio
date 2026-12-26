@@ -10,7 +10,6 @@
 Функции, кроме `adopt`, без своих транзакций: записи вызывающий оборачивает в `transaction()`.
 Блобы состояний при переносе пар не расшифровываются. В журнал — только числа.
 """
-import hashlib
 import json
 import logging
 import sqlite3
@@ -213,7 +212,7 @@ def pair(x: int, y: int) -> Pair:
         return Pair(None, None, None, None)
     mine, theirs = _sides(row, x)
     return Pair(_state(mine), _state(theirs), row["synced"],
-                hashlib.sha256(theirs).hexdigest() if theirs is not None else None)
+                core.sha256_hex(theirs) if theirs is not None else None)
 
 
 def synced(x: int, y: int) -> float | None:

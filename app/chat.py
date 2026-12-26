@@ -210,11 +210,7 @@ def _cleaner_messages(uid, chat_id, body, atts, model, conn):
         kept = _edit_files(body.edit, _attachments(chat_id))
         messages = compose(chat_id, edit["id"], model, limit, replacement=(text, [*kept, *atts]))
     elif not body.regenerate:
-        content = _content(text, atts)
-        if messages and messages[-1]["role"] == "user":
-            messages[-1]["content"] = _merge(messages[-1]["content"], content)
-        else:
-            messages.append({"role": "user", "content": content})
+        core.append_user(messages, _content(text, atts))
         _cap_images(messages, limit)                 # фото этого хода — в тот же предел запроса
     # Cleaner — дата и роль диалога, профиля у него нет
     row = _chat_row(uid, chat_id)
@@ -295,10 +291,10 @@ async def turn_receipt(chat_id: str, request_id: str, request: Request):
 
 
 def _validate_turn(body, atts, saved):
-    if (not body.regenerate and not body.text.strip() and not atts and not saved
-            and body.skill_id is None and not body.skill_keep):
+    reason = core.turn_check(body, atts, saved, ATTACH_MAX)
+    if reason == "empty":
         raise HTTPException(422, {"code": "empty", "message": "пустое сообщение"})
-    if len(atts) + len(saved) > ATTACH_MAX:
+    if reason == "attachments":
         raise HTTPException(422, {"code": "attachments", "message": ATTACHMENTS})
 
 

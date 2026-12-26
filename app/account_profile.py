@@ -4,11 +4,9 @@ sections.py), тема и вид ленты разделов (общие для 
 всей своей истории (спека, раздел 7.9; ответ — число файлов в очереди удаления, media.py), объём
 своих файлов и очередь удаления (`GET /api/me/storage`)."""
 import asyncio
-import hashlib
 import json
 import logging
 import re
-import unicodedata
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -86,24 +84,13 @@ class MePatch(BaseModel):
     @field_validator("code_defaults")
     @classmethod
     def _code_defaults(cls, value):
-        if value is None or any(engine == "claude" and choice.effort not in
-                               (None, "low", "medium", "high", "xhigh", "max") for engine, choice in value.items()):
-            raise ValueError("code_defaults")
         import bridge
         import claude_code
         import studio_cli
 
         models = {**dict.fromkeys(bridge.ACP_CATALOGS, bridge.OPENCODE_MODEL_ID), "deepseek": bridge.DEEPSEEK_MODEL_ID}
-        for engine, choice in value.items():
-            if engine == "studio" and (choice.model is not None or choice.effort not in (None, *studio_cli.EFFORTS)):
-                raise ValueError("studio")
-            if choice.model is not None and not (models.get(engine) or bridge.MODEL_ID).fullmatch(choice.model):
-                raise ValueError("model")
-            if engine == "codex" and choice.effort is not None and choice.effort not in bridge.CODEX_EFFORTS:
-                raise ValueError("effort")
-            if choice.access is not None and choice.access not in claude_code.ACCESS[engine]:
-                raise ValueError("access")
-        return value
+        return core.agent_choices(value, models, bridge.MODEL_ID, studio_cli.EFFORTS, bridge.CODEX_EFFORTS,
+                                  claude_code.ACCESS)
 
 
 class ExaKey(BaseModel):
@@ -125,7 +112,7 @@ def _me(request: Request) -> dict:
                            " FROM users WHERE id = ?",
                            (uid,)).fetchone()
     subject = state.DB.execute("SELECT subject FROM cleaner_oidc_subjects WHERE user_id = ?", (uid,)).fetchone()[0]
-    recording_owner = hashlib.sha256(f"recorder:{subject}".encode()).hexdigest()
+    recording_owner = core.sha256_hex(f"recorder:{subject}".encode())
     chat = sections.default(uid, "chat")
     return {**core.account_profile(row, ACCENTS, state.CFG.managed_https), "recording_owner": recording_owner,
             "yandex_disk": access.in_system_group(uid, "yandex_disk"),
@@ -151,53 +138,25 @@ async def get_me(request: Request):
 @router.patch("/me")
 async def patch_me(body: MePatch, request: Request):
     uid = request.state.user.id
-    sent = body.model_fields_set
-    changes = {}
-    if "name" in sent:
-        name = (body.name or "").strip()
-        if not name or any(unicodedata.category(char).startswith("C") for char in name):
-            raise HTTPException(422, {"code": "name", "message": "Введите имя без управляющих символов."})
-        changes["name"] = name
-    if "timezone" in sent:
-        if body.timezone is None:
-            raise HTTPException(422, {"code": "timezone", "message": "укажите часовой пояс"})
-        changes["timezone"] = body.timezone
-    if "computer_pin_timeout" in sent:
-        if body.computer_pin_timeout is None:
-            raise HTTPException(422, {"code": "timeout", "message": "укажите таймер PIN компьютера"})
-        changes["computer_pin_timeout"] = body.computer_pin_timeout
-    if "theme" in sent:
-        if body.theme not in THEMES:
-            raise HTTPException(422, {"code": "theme", "message": "тема — auto, dark или light"})
-        changes["theme"] = body.theme
-    if "accent" in sent and (not isinstance(body.accent, str) or body.accent not in ACCENTS):
-        raise HTTPException(422, {"code": "accent", "message": "акцент — " + ", ".join(ACCENTS)})
-    update_views = "views" in sent or "accent" in sent or body.model_source_order is not None
-    update_defaults = "code_defaults" in sent
-    if body.memory_on is not None:
-        changes["memory_on"] = int(body.memory_on)
-    if changes or update_views or update_defaults:
-        with sections.transaction(immediate=update_views or update_defaults):
-            _save_profile(uid, body, changes, update_views=update_views, update_defaults=update_defaults)
+    try:
+        changes, views, choices = core.profile_patch(body, THEMES, ACCENTS, VIEW_SECTIONS, VIEWS)
+    except ValueError as exc:
+        code, message = exc.args
+        raise HTTPException(422, {"code": code, "message": message}) from None
+    if changes or views is not None or choices is not None:
+        with sections.transaction(immediate=views is not None or choices is not None):
+            _save_profile(uid, body, changes, views, choices)
     if body.notify_lang is not None:
         ntfy.set_session_lang(request.state.digest, body.notify_lang)
     return _me(request)
 
 
-def _save_profile(uid: int, body: MePatch, changes: dict, *, update_views: bool, update_defaults: bool) -> None:
-    if update_views:
-        sent = body.model_fields_set
-        if "views" in sent and (body.views is None
-                                or any(k not in VIEW_SECTIONS or v not in VIEWS for k, v in body.views.items())):
-            raise HTTPException(422, {"code": "views", "message": "вид ленты — preview, tiles или table у photo, video и speech"})
+def _save_profile(uid: int, body: MePatch, changes: dict, views: dict | None, choices: dict | None) -> None:
+    if views is not None:
         stored = state.DB.execute("SELECT views FROM users WHERE id = ?", (uid,)).fetchone()["views"]
-        views = dict(body.views or {})
-        if "accent" in sent:
-            views["accent"] = body.accent
         changes["views"] = json.dumps(core.profile_views(stored, views, body.model_source_order))
-    if update_defaults:
+    if choices is not None:
         stored = state.DB.execute("SELECT code_defaults FROM users WHERE id = ?", (uid,)).fetchone()[0]
-        choices = {k: v.model_dump(exclude_unset=True) for k, v in body.code_defaults.items()}
         engines = ("claude", "codex", "opencode", "deepseek", "antigravity", "pi", "studio")
         merged = core.profile_defaults(stored, choices, engines)
         if merged is None:

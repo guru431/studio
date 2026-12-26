@@ -4,7 +4,6 @@ from fastapi import HTTPException
 
 import audio
 import clock
-import document_layout
 import lock_policy
 import media
 import operations
@@ -25,7 +24,7 @@ MAX_SECONDS = 600
 def plan(uid, mode, mix, volume, *, submitting=False):
     if submitting and lock_policy.RESTRICTED.get().intersection({"translate", "transcribe", "speech", "media"}):
         raise HTTPException(423, {"code": "screen_locked", "message": "студия заперта"})
-    if (mode not in ("timed", "samples", "vot") or mix not in ("mix", "replace", "add") or not 0 <= volume <= 1):
+    if not core.dub_settings(mode, mix, volume):
         raise HTTPException(422, {"code": "dub", "message": "Проверьте параметры озвучки видео"})
     operations.check(uid)
     sources = {}
@@ -71,8 +70,7 @@ async def _when_available(job, section, run):
 async def translated(job, cues):
     glossary, tone = translate.preferences(job.user_id)
     texts = []
-    for start in range(0, len(cues), 6):
-        lines = [text for _, _, text in cues[start:start+6]]
+    for lines in core.dub_batches(cues):
         if job.language == "ru":
             texts.extend(lines)
             continue
@@ -99,8 +97,7 @@ async def translated(job, cues):
                 compact = await _when_available(job, "translate", lambda conn, model: translate_text.chunk(
                     conn, model, task or f"Сократи до {maximum} знаков без потери смысла.\n{text}",
                     "ru", "ru", lambda _: None, system_override=shortening or "Верни только сокращённую реплику."))
-                if 0 < len(compact.strip()) < len(text):
-                    text = " ".join(compact.split()).replace("-->", "→")
+                text = core.dub_compact(text, compact)
         result.append((a, b, text))
     return result
 
@@ -113,11 +110,11 @@ async def synthesis(job, src, original, translated_cues, temporary, stage):
     else:
         fallback = job.dubbing["voice"]
     sounds, timings = [], []
-    for i, (start, end, text) in enumerate(translated_cues):
+    plan = core.dub_plan(translated_cues, original, job.dubbing["mode"])
+    for i, (start, end, text, span, next_start) in enumerate(plan):
         stage("озвучиваю реплики")
         reference = fallback
-        span = (end-start)/1000
-        if job.dubbing["mode"] == "samples" and 4.5 <= span <= 15:
+        if span is not None:
             sample = temporary(".wav")
             try:
                 actual = await audio.to_wav(src, sample, max_sec=span, start=start/1000)
@@ -138,7 +135,6 @@ async def synthesis(job, src, original, translated_cues, temporary, stage):
         path = temporary(".wav" if mime == "audio/wav" else ".mp3")
         await audio.file_io(path.write_bytes, raw)
         length = await audio.probe(path)
-        next_start = original[i+1][0] if i+1 < len(original) else None
         timing = core.dub_timing(start, end, next_start, length)
         if timing is None:
             raise audio.AudioError()
@@ -158,17 +154,8 @@ def audible(wav, seconds):
     import wave
 
     with wave.open(str(wav), "rb") as stream:
-        if stream.getsampwidth() != 2 or stream.getnchannels() != 1:
-            return False
-        rate = stream.getframerate()
-        if not 0.75 * seconds <= stream.getnframes()/rate <= seconds*1.15:
-            return False
-        blocks = voiced = 0
-        while raw := stream.readframes(rate//4):
-            blocks += 1
-            if core.voiced_pcm(raw):
-                voiced += 1
-        return blocks > 0 and voiced >= blocks*0.1
+        return core.dub_audible(stream.getsampwidth(), stream.getnchannels(), stream.getframerate(),
+                                stream.getnframes(), seconds, stream.readframes)
 
 
 async def vot_track(source, duration, target):
@@ -203,16 +190,14 @@ async def create(job, source, compressed, segments, duration, store):
             sounds, times = await synthesis(job, compressed, original, russian, temporary, stage)
         stage("собираю видео")
         subtitles = temporary(".srt")
-        marked = list(russian)
-        start, end, text = marked[0]
-        marked[0] = start, end, "Синтез речи\n" + text
-        await audio.file_io(subtitles.write_text, document_layout.srt(marked), "utf-8")
+        marked, downloads = core.dub_captions(russian, original)
+        await audio.file_io(subtitles.write_text, marked, "utf-8")
         output = temporary(".mp4")
         await audio._operate("dub", [source, subtitles, *sounds], output, cues=times,
                              duration=round(duration*1000), mix=job.dubbing["mix"], volume=job.dubbing["volume"])
         job.files.append(await media.save_stream(job.user_id, chunks(output), "video/mp4", "voiceover.mp4", 1 << 30))
-        for name, items in (("ru.srt", russian), ("original.srt", original)):
-            job.files.append(await media.save_async(job.user_id, document_layout.srt(items).encode(), "text/plain", name))
+        for name, data in downloads:
+            job.files.append(await media.save_async(job.user_id, data, "text/plain", name))
     except (translate_text.TranslateError, OSError, ValueError, audio.AudioError) as e:
         if isinstance(e, audio.AudioError):
             raise

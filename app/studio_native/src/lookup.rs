@@ -5,8 +5,9 @@ use crate::records::{
 };
 use crate::text::{lines, trim};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyString};
+use pyo3::types::{PyDict, PyString};
 use regex::Regex;
+use sha2::{Digest, Sha256};
 use std::sync::LazyLock;
 use std::vec::IntoIter;
 
@@ -112,10 +113,7 @@ impl LookupRows {
                 };
                 // Ключ сохранённой отметки зависит от всей строки, включая невидимый хвост.
                 let source = format!("{i}\n{line}");
-                let key = py
-                    .import("hashlib")?
-                    .call_method1("sha256", (PyBytes::new(py, source.as_bytes()),))?
-                    .call_method0("hexdigest")?;
+                let key = crate::digests::hex(Sha256::digest(source.as_bytes()).into());
                 let item = obj!(py,"date"=>iso(day),"text"=>line.chars().take(1000).collect::<String>(),"key"=>key);
                 if *meetings {
                     item.set_item("people", &*people)?;

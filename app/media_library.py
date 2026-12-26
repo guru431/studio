@@ -54,12 +54,11 @@ def writing(root, uid):
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
         entries = read(root, uid)
-        previous = {key for key, row in entries.items() if row["size"] is not None}
+        previous = core.library_previous(entries)
         # После аварии файлы могли быть переименованы до атомарной записи index.json.
         intent = folder / ".publishing.json"
-        for key in spool.read(intent, []):
-            if isinstance(key, str) and spool.IDENT.fullmatch(key) and key not in entries:
-                file_path(root, uid, key).unlink(missing_ok=True)
+        for key in core.library_unclaimed(entries, spool.read(intent, [])):
+            file_path(root, uid, key).unlink(missing_ok=True)
         intent.unlink(missing_ok=True)
         try:
             yield folder, entries
@@ -103,10 +102,9 @@ def children(entries, parent="", *, legacy_dir=None):
     prefix = entry(entries, parent, folder=True)["path"] + "/" if parent else ""
     if legacy_dir:
         # The first library version recorded only job creation time.
-        for key, item in entries.items():
-            if item["size"] is not None and "modified" not in item and item["path"].startswith(prefix):
-                with contextlib.suppress(OSError):
-                    item["modified"] = (legacy_dir / key).stat().st_mtime
+        for key, item in core.library_legacy(entries, prefix):
+            with contextlib.suppress(OSError):
+                item["modified"] = (legacy_dir / key).stat().st_mtime
     return core.library_children(entries, prefix, spool.LIBRARY_MAX)
 
 
@@ -153,16 +151,9 @@ def publish(path, job, names, *, snapshots=None, downloads=None):
             existing = spool.read(path / "assets.json", [])
             if existing and all(key in entries for key in existing):
                 return True
-            files = []
-            for index, name in enumerate(names):
-                if index not in prepared:
-                    files.append(None)
-                    continue
-                source, modified = prepared[index]
-                previous = None
-                if legacy and index < len(changes) and changes[index] == "inherited":
-                    previous = snapshots.get(history, {}).get(name)
-                files.append((PurePosixPath(destination, name), source.stat().st_size, modified, previous))
+            stats = {index: (source.stat().st_size, modified) for index, (source, modified) in prepared.items()}
+            previous = snapshots.get(history, {}) if legacy else {}
+            files = core.library_plan(names, stats, destination, changes, previous)
             try:
                 ids, copies = core.library_publish(entries, files, created, None if legacy else usage(entries)["free"],
                                                    create)
@@ -173,8 +164,7 @@ def publish(path, job, names, *, snapshots=None, downloads=None):
             links = [(prepared[i][0], folder / ids[i]) for i in copies]
             if downloads:
                 # Resume checks these IDs against the committed index before skipping a download.
-                spool.write(path / "downloaded.json", [[*downloads[name], key] for name, key in zip(names, ids)
-                                                        if name in downloads])
+                spool.write(path / "downloaded.json", core.library_downloaded(names, ids, downloads))
             spool.write(path / "assets.json", ids)
             spool.write(directory(path.parent, uid) / ".publishing.json", [target.name for _, target in links])
             for source, target in links:
@@ -213,7 +203,6 @@ def purge(root, uid):
         with writing(root, uid) as (_, entries):
             for base in {folder, directory(spool.storage(root), uid)}:
                 if base.is_dir():
-                    for item in base.iterdir():
-                        if spool.IDENT.fullmatch(item.name) and item.name not in entries:
-                            item.unlink(missing_ok=True)
+                    for key in core.library_unclaimed(entries, (item.name for item in base.iterdir())):
+                        (base / key).unlink(missing_ok=True)
             entries.clear()

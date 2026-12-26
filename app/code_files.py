@@ -2,7 +2,6 @@
 from pydantic import BaseModel
 import asyncio
 import auth
-import base64
 import bridge
 import clock
 import code_transport
@@ -48,11 +47,10 @@ async def file_suggestions(aid: int, pid: str, body: DiscoveryQuery, request: Re
     check_pid(pid)
     require_capability(aid, "file_suggestions")
     data = await code_transport.ask(request, aid, "file_suggestions", project=pid, query=body.query.strip())
-    if not isinstance(data.get("items"), list):
-        raise _refuse(502, "bridge", ODD)
-    return {"items": [path for path in data["items"][:50]
-                      if isinstance(path, str) and len(path) <= PATH_MAX],
-            "complete": data.get("complete") is True, "more": data.get("more") is True}
+    try:
+        return core.path_suggestions(data, PATH_MAX)
+    except ValueError:
+        raise _refuse(502, "bridge", ODD) from None
 
 
 class FileSearch(DiscoveryQuery):
@@ -68,19 +66,7 @@ async def file_search(aid: int, pid: str, body: FileSearch, request: Request):
     path = check_path(body.path)
     require_capability(aid, "file_search")
     data = await code_transport.ask(request, aid, "file_search", project=pid, path=path, query=body.query.strip())
-    items = []
-    for row in data.get("items", [])[:100] if isinstance(data.get("items"), list) else ():
-        if (not isinstance(row, dict) or not isinstance(row.get("path"), str) or not row["path"]
-                or type(row.get("line")) is not int
-                or row["line"] < 1 or not isinstance(row.get("text"), str)
-                or path and not row["path"].startswith(path + "/")):
-            continue
-        try:
-            check_path(row["path"])
-        except HTTPException:
-            continue
-        items.append({"path": row["path"], "line": row["line"], "text": row["text"][:400]})
-    return {"items": items, "complete": data.get("complete") is True, "more": data.get("more") is True}
+    return core.path_search(data, path, PATH_MAX)
 
 
 #: имя навыка проекта (`skills.NAME` моста), папки (`skills.FOLDERS`), предел текста — `limits.SKILL_MAX` моста
@@ -285,9 +271,10 @@ def check_path(path: object) -> str:
 
 def _strings(data: dict, *names: str) -> dict:
     """Поля ответа моста, которые страница берёт строками; не строка — мост ответил непонятно."""
-    if not all(isinstance(data.get(n), str) for n in names):
-        raise _refuse(502, "bridge", ODD)
-    return {n: data[n] for n in names}
+    try:
+        return core.bridge_strings(data, names)
+    except ValueError:
+        raise _refuse(502, "bridge", ODD) from None
 
 
 @router.post("/agents/{aid}/projects/{pid}/files")
@@ -357,7 +344,7 @@ async def file_upload(aid: int, pid: str, request: Request):
             raise _refuse(422, "invalid", BAD_BODY)
         offset, total = span
         parts = {"transfer": token, "offset": offset, "total": total}
-    await code_transport.ask(request, aid, "file_upload", project=pid, path=path, data=base64.b64encode(raw).decode("ascii"),
+    await code_transport.ask(request, aid, "file_upload", project=pid, path=path, data=core.base64_text(raw),
               replace=request.headers.get("x-studio-replace") == "1",
               reply_timeout=60 if parts and offset + len(raw) == total else None, **parts)
     _forget_pdf(request.state.user.id, bridge.tag(request.state.digest))
@@ -419,36 +406,21 @@ async def export_pdf(aid: int, pid: str, request: Request):
         "X-Content-Type-Options": "nosniff"})
 
 
-def _file_archive_names(names):
-    # Эти имена попадут в ZIP: двоеточие Windows трактует как диск или поток файла.
-    return media._entry_names([{"download_name": name.replace(":", "_").rstrip(" .")} for name in names])
-
-
-async def _selected_zip(request, aid, pid, paths, directories):
-    entry_limit = 1000
-    names = _file_archive_names([path.rsplit("/", 1)[-1] for path in paths])
-    pending = list(reversed([(path, name, path in directories) for path, name in zip(paths, names, strict=True)]))
-    count = len(pending)
+async def _selected_zip(request, aid, pid, plan):
     output = io.BytesIO()
     with zipfile.ZipFile(output, "w") as archive:
-        while pending:
-            path, name, directory = pending.pop()
+        while entry := plan.pop():
+            path, name, directory = entry
             if directory:
                 listing = await code_transport.ask(request, aid, "files", project=pid, path=path)
-                children = listing.get("items")
-                if not isinstance(children, list):
-                    raise _refuse(502, "bridge", ODD)
-                if listing.get("truncated") or count + len(children) > entry_limit:
-                    raise _refuse(413, "too_large", "В архиве больше 1000 файлов и папок")
-                if any(not isinstance(child, dict) or not isinstance(child.get("name"), str)
-                       or not child["name"] or "/" in child["name"] or type(child.get("dir")) is not bool
-                       for child in children):
-                    raise _refuse(502, "bridge", ODD)
-                count += len(children)
-                child_names = _file_archive_names([child["name"] for child in children])
-                entries = [(check_path(f"{path}/{child['name']}"), f"{name}/{child_name}", child["dir"])
-                           for child, child_name in zip(children, child_names, strict=True)]
-                pending.extend(reversed(entries))
+                try:
+                    plan.expand(path, name, listing)
+                except OverflowError:
+                    raise _refuse(413, "too_large", "В архиве больше 1000 файлов и папок") from None
+                except ValueError as exc:
+                    if str(exc) == "path":
+                        raise _refuse(422, "path", BAD_PATH) from None
+                    raise _refuse(502, "bridge", ODD) from None
                 archive.writestr(name + "/", b"")
                 continue
             data = await code_transport.ask(request, aid, "raw", project=pid, path=path)
@@ -465,13 +437,13 @@ async def _selected_zip(request, aid, pid, paths, directories):
 async def file_archive(aid: int, pid: str, body: FileSelection, request: Request):
     own_agent(request, aid)
     check_pid(pid)
-    paths = list(dict.fromkeys(check_path(path) for path in body.paths))
-    directories = {check_path(path) for path in body.directories}
-    if not all(paths) or not directories.issubset(paths) or len({path.rpartition("/")[0] for path in paths}) != 1:
-        raise _refuse(422, "path", BAD_PATH)
+    try:
+        plan = core.FolderArchive(body.paths, body.directories, PATH_MAX, 1000)
+    except ValueError:
+        raise _refuse(422, "path", BAD_PATH) from None
     try:
         async with asyncio.timeout(45):
-            output = await _selected_zip(request, aid, pid, paths, directories)
+            output = await _selected_zip(request, aid, pid, plan)
     except TimeoutError:
         raise _refuse(504, "timeout", "Подготовка архива заняла слишком много времени") from None
     own_agent(request, aid)

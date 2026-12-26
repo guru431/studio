@@ -18,8 +18,6 @@ PIN check grants a separate, expiring read token, never a Studio account session
 содержимое под тем же адресом, сроком и PIN, счётчики остаются.
 """
 import asyncio
-import base64
-import hashlib
 import json
 import logging
 import uuid
@@ -239,17 +237,15 @@ def _out(row, request: Request) -> dict:
         published = _inventory(_published(row))
     except InvalidToken:          # сменили STUDIO_DATA_KEY: ссылку не показать и не открыть — создать новую
         url = published = None
-    return {"enabled": True, "url": url, "published": published, "created": row["created"], "expires": row["expires"],
-            "views": row["views"], "viewed": row["viewed"], "fails": row["fails"]}
+    return core.share_card(row, url, published)
 
 
 def _encode(snapshot: dict) -> str:
     try:
-        raw = json.dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
-        size = len(raw.encode("utf-8"))
+        raw = core.share_encoded(snapshot, MAX_SNAPSHOT, MAX_MESSAGES)
     except (ValueError, UnicodeEncodeError):
         raise _refuse(422, "invalid", "неверные данные переписки") from None
-    if size > MAX_SNAPSHOT or len(snapshot["messages"]) > MAX_MESSAGES:
+    if raw is None:
         raise _refuse(413, "share_size", "переписка слишком большая для ссылки")
     return raw
 
@@ -285,15 +281,9 @@ async def _store(request: Request, body: RefreshIn, snapshot: dict, expected, fi
         except InvalidToken:
             raise _refuse(409, "share_gone", "адрес этой ссылки не восстановить — создайте новую") from None
     if refresh and (body.preview or body.expected_snapshot):
-        version = hashlib.sha256((current["id"] + _encode(previous) + raw).encode()).hexdigest()
+        version = core.sha256_hex((current["id"] + _encode(previous) + raw).encode())
         if body.preview:
-            preview = {"published": _inventory(previous), "proposed": _inventory(snapshot), "version": version}
-            if kind == "transcripts":
-                from itertools import zip_longest
-                old = previous["item"]["segments"]
-                new = snapshot["item"]["segments"]
-                preview["changes"] = [{"before": a, "after": b} for a, b in zip_longest(old, new) if a != b]
-            return preview
+            return core.share_comparison(previous, snapshot, version, kind == "transcripts")
         if version != body.expected_snapshot:
             raise _refuse(409, "share_changed", "настройки ссылки изменились — откройте окно заново")
     # название чата без своей строки в базе Студии — шифром у ссылки («Доступы и ссылки»)
@@ -419,12 +409,7 @@ async def _history_images(request: Request, aid: int, pid: str, session_id: str,
             if error.detail.get("code") in ("closed", "offline"):
                 raise
             continue
-        encoded = base64.b64encode(raw).decode("ascii")
-        if size + len(encoded) + 64 > MAX_SNAPSHOT:
-            continue
-        size += len(encoded) + 64
-        image.pop("missing")
-        image.update(mime=mime, data=encoded)
+        size = core.share_history_image(image, raw, mime, size, MAX_SNAPSHOT)
 
 
 UNREADABLE = "Историю этой версии DeepSeek Harness студия пока не читает"
@@ -449,11 +434,10 @@ async def agent_snapshot(request: Request, aid: int, pid: str, session_id: str, 
     while True:
         data = await claude_code.ask(request, aid, "history", project=pid, chat=session_id, before=before, limit=100)
         unreadable(data)
-        items, start = data.get("items"), data.get("start")
-        if not isinstance(items, list) or type(start) is not int or start < 0 or (before is not None and start >= before):
+        page = core.share_history_page(data, before, total_size, count)
+        if page is None:
             raise _refuse(502, "bridge", "мост ответил непонятно")
-        total_size += len(json.dumps(items, ensure_ascii=True))
-        count += len(items)
+        items, start, total_size, count = page
         if total_size > MAX_SNAPSHOT or count > MAX_MESSAGES:
             raise _refuse(413, "share_size", "переписка слишком большая для ссылки")
         pages.append(items)
@@ -553,10 +537,9 @@ async def item_snapshot(uid: int, kind: str, item_id: str, source: bool = False)
         title, attach = row["name"], row["source_media_id"]
     elif kind in ("speeches", "speech_chats"):
         speech_rows = [row] if kind == "speeches" else row
-        if any(r["state"] not in speeches.TERMINAL for r in speech_rows):
+        records = core.shared_speech(speech_rows, speeches.TERMINAL, uid, _media)
+        if records is None:
             raise _not_ready("дождитесь озвучки или отмените её")
-        records = [{"text": r["text"], "voice": r["voice_name"] or r["voice"], "duration": r["duration"], "file": shown}
-                   for r in speech_rows if r["state"] == "done" and (shown := _media(uid, r["media_id"]))]
         if not records:
             raise _not_ready("озвучка ещё не готова" if kind == "speeches" else "в чате ещё нет готовых озвучек")
         item["records"] = records
@@ -569,11 +552,7 @@ async def item_snapshot(uid: int, kind: str, item_id: str, source: bool = False)
             raise HTTPException(404, media.GONE)
         item |= {"prompt": row["prompt"], "model": row["model"], "file": shown}
         item |= {"size": row["size"]} if kind == "images" else {"seconds": row["seconds"]}
-    files = [item["file"]["file"]] if "file" in item else [r["file"]["file"] for r in item.get("records", ())]
-    if source and (extra := _media(uid, attach)):
-        item["attachments"] = [extra]
-        files.append(extra["file"])
-    snapshot = {"title": title, "messages": PLACEHOLDER["messages"], "item": item}
+    snapshot, files = core.shared_item(item, title, PLACEHOLDER, _media(uid, attach) if source else None)
     _encode(snapshot)
     return snapshot, files
 

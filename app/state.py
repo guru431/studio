@@ -1,6 +1,5 @@
 """Общие объекты процесса: ставит lifespan приложения, тесты подменяют."""
 import asyncio
-import hashlib
 import sqlite3
 import ssl
 from contextlib import contextmanager
@@ -10,6 +9,7 @@ import httpx
 
 import clock
 from config import Config
+from studio_native import core
 
 CFG: Config | None = None
 DB: sqlite3.Connection | None = None
@@ -67,7 +67,7 @@ async def _retire(client: httpx.AsyncClient) -> None:
 def pinned_http(pem: str) -> httpx.AsyncClient:
     """Клиент, доверяющий ровно этому сертификату (`upstream.pinned_context`); тот же PEM — тот же клиент."""
     import upstream                      # upstream импортирует state
-    key = hashlib.sha256(pem.encode()).hexdigest()
+    key = core.sha256_hex(pem.encode())
     evict = key not in PINNED and len(PINNED) >= PINNED_MAX
     if evict:
         if len(RETIRED) >= 2 * PINNED_MAX:

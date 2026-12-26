@@ -6,7 +6,6 @@ import bridge
 import clock
 import code_attention
 import code_transport
-import hashlib
 import json
 import operations
 import project_access
@@ -131,10 +130,8 @@ def _turn_counts(link, images: int, attachments: int) -> None:
     """Число вложений хода — по пределам моста (`bridge.turn_limits`); без канала — `bridge.LIMITS_MAX`, и `ask`
     скажет `offline`. Отказ — до моста, словами с действующим числом."""
     counts = bridge.turn_limits(link.hello) if link is not None else bridge.LIMITS_MAX
-    if images > counts["images"]:
-        raise _refuse(422, "invalid", f"можно прикрепить до {counts['images']} изображений")
-    if images + attachments > counts["attachments"]:
-        raise _refuse(422, "invalid", f"можно прикрепить до {counts['attachments']} файлов")
+    if message := core.attachment_error(counts, images, attachments):
+        raise _refuse(422, "invalid", message)
 
 
 def _turn_attachments(items: list[TurnAttachment], images: list[dict]) -> list[dict]:
@@ -155,15 +152,7 @@ class Answer(BaseModel):
     @field_validator("answers")
     @classmethod
     def _answers(cls, value):
-        if value is not None:
-            if len(value) > ANSWERS_MAX:
-                raise ValueError("answers")
-            for key, answer in value.items():
-                parts = answer if isinstance(answer, list) else [answer]
-                if (len(key) > ANSWER_MAX or len(parts) > 100
-                        or sum(map(len, parts)) > ANSWER_MAX):
-                    raise ValueError("answers")
-        return value
+        return core.turn_answers(value, ANSWERS_MAX, ANSWER_MAX)
 
     @model_validator(mode="after")
     def _message_only_with_deny(self):
@@ -590,11 +579,11 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
     if link and link.hello.get("android_v1"):
         if not key:
             raise _refuse(422, "invalid", "Для телефона нужен идентификатор отправки")
-        opencode_settings["turn_receipt"] = hashlib.sha256(json.dumps(key).encode()).hexdigest()
+        opencode_settings["turn_receipt"] = core.sha256_hex(json.dumps(key).encode())
     if (prior := await _prior(key)) is not None:
         return _repeated(request, aid, *prior)
     if op == "steer":
-        receipt = hashlib.sha256(json.dumps(key).encode()).hexdigest() if key and link and link.hello.get("steer_receipts") else None
+        receipt = core.sha256_hex(json.dumps(key).encode()) if key and link and link.hello.get("steer_receipts") else None
         return _relay(await _first(key, op, code_transport.ask(request, aid, "steer", project=pid, chat=chat, text=body.text,
                                                 **({"receipt": receipt} if receipt else {}),
                                                 **({"mode": "queue"} if body.mode == "queue" else {}),

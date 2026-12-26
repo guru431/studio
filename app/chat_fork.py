@@ -7,7 +7,6 @@
 Ветка — диалог-наследник `new_dialog`: подключение, модель, роль, MCP, базы знаний и отметка защищённого источника
 (`chats.protected_used`) — как у исходного. Пересказ переносится, если его граница лежит в скопированной истории.
 Диалог через Cleaner (предпросмотр или шлюз `cleaner_route`) не ветвится: контексты замен привязаны к диалогу."""
-import json
 import logging
 import uuid
 
@@ -22,6 +21,7 @@ import connections
 import ocr
 import operations
 import state
+from studio_native import core
 
 CLEANER = "диалог через Cleaner не ветвится: замены Cleaner привязаны к диалогу"
 #: столбцы сообщения, которые ветка переносит; запрос и ответ Cleaner (`cleaner_raw`, `cleaner_request`) и живость
@@ -47,9 +47,9 @@ def _draft_attachments(uid: int, message_id: str, expected: list[str] | None = N
     """Копии для поля ввода в транзакции вызывающего. Срок уборки начинается с момента копирования."""
     rows = state.DB.execute("SELECT * FROM attachments WHERE user_id = ? AND message_id = ? ORDER BY created, rowid",
                             (uid, message_id)).fetchall()
-    if expected is not None and expected != [a["id"] for a in rows]:
+    unread = core.draft_files(rows, expected)
+    if unread is None:
         raise HTTPException(409, {"code": "edit_stale", "message": "диалог изменился — откройте сообщение заново"})
-    unread = [a["id"] for a in rows if a["kind"] == "document" and a["text"] is None]
     if unread and ocr.pending(uid, unread):
         raise HTTPException(409, {"code": "not_ready", "message": chat.NOT_READY})
     draft = []
@@ -164,22 +164,8 @@ async def fork(chat_id: str, body: ForkIn, request: Request):
                     f"INSERT INTO attachments(id, user_id, message_id, {', '.join(ATTACHMENT_COLUMNS)})"
                     f" VALUES (?, ?, ?, {', '.join('?' * len(ATTACHMENT_COLUMNS))})",
                     (attachments[a["id"]], uid, ids[a["message_id"]], *(a[c] for c in ATTACHMENT_COLUMNS)))
-            for message in rows:
-                if not attachments or not message["tools"]:
-                    continue
-                steps = json.loads(message["tools"])
-                changed = False
-                for step in steps:
-                    if not isinstance(step, dict) or step.get("kind") != "knowledge":
-                        continue
-                    for hit in step.get("hits") or []:
-                        ref = hit.get("id", "").split(":") if isinstance(hit, dict) else []
-                        if len(ref) == 3 and ref[0] == "attachment" and ref[1] in attachments:
-                            hit["id"] = f"attachment:{attachments[ref[1]]}:{ref[2]}"
-                            changed = True
-                if changed:
-                    state.DB.execute("UPDATE messages SET tools = ? WHERE id = ?",
-                                     (json.dumps(steps, ensure_ascii=False), ids[message["id"]]))
+            updates = core.fork_references(rows, ids, attachments)
+            state.DB.executemany("UPDATE messages SET tools = ? WHERE id = ?", updates)
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")

@@ -41,7 +41,6 @@
    повторная выгрузка шлюз не зовёт. s06 координат не даёт: слой его страниц — текст без координат.
 """
 import asyncio
-import base64
 import json
 import logging
 import uuid
@@ -196,7 +195,7 @@ async def recognize(conn, png: bytes, prompt: str = PROMPT, *, model: str | None
             raise OcrError("выберите модель сканов")
         model = link.models[0]
     model = model_options.api_id(conn, "ocr", model)
-    image = base64.b64encode(png).decode("ascii")
+    image = core.base64_text(png)
     instruction = (prompt_catalog.render("ocr") or prompt) if not conn.s06 and prompt == PROMPT else prompt
     body = core.scan_request(model, image, instruction, MAX_TOKENS, conn.s06)
     try:
@@ -347,7 +346,7 @@ def create(user_id: int, conn, model: str, name: str, *, origin: str, source_med
         raise HTTPException(409, {"code": "busy", "message": (
             f"в очереди уже {QUEUE_MAX} документов — дождитесь их или отмените")})
     sid, now = uuid.uuid4().hex, clock.NOW()
-    ready = sum(p["state"] != "waiting" for p in pages)
+    ready, rows = core.scan_rows(sid, user_id, pages)
     state.DB.execute("BEGIN")
     try:
         state.DB.execute("INSERT INTO scans(id, user_id, connection_id, model, name, source_media_id, origin,"
@@ -356,7 +355,7 @@ def create(user_id: int, conn, model: str, name: str, *, origin: str, source_med
                          (sid, user_id, conn.id if conn else None, model, name, source_media_id, origin, attachment_id,
                           len(pages), ready, QUEUED, now, json.dumps(mcp_source) if mcp_source else None))
         state.DB.executemany("INSERT INTO scan_pages(scan_id, user_id, n, media_id, state, text) VALUES (?, ?, ?, ?, ?, ?)",
-                             [(sid, user_id, p["n"], p.get("media_id"), p["state"], p.get("text")) for p in pages])
+                             rows)
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")
@@ -401,7 +400,7 @@ def retry(user_id: int, scan_id: str, page: "int | None" = None) -> None:
                         (user_id,)).fetchone()[0] >= QUEUE_MAX:
         raise HTTPException(409, {"code": "busy", "message": (
             f"в очереди уже {QUEUE_MAX} документов — дождитесь их или отмените")})
-    numbers, counted = [p["n"] for p in pages], sum(p["state"] == "failed" for p in pages)
+    numbers, counted = core.scan_retry(pages)
     marks = ", ".join("?" * len(numbers))
     state.DB.execute("BEGIN")
     try:
@@ -432,10 +431,9 @@ def again(user_id: int, scan_id: str, conn, model: str, *, mcp_source=None) -> s
         raise HTTPException(404, {"code": "gone", "message": "такого документа нет"})
     if row["state"] not in TERMINAL:
         raise HTTPException(409, {"code": "running", "message": "документ ещё распознаётся"})
-    pages = [{"n": p["n"], "state": "layer", "media_id": None, "text": p["text"]} if p["state"] == "layer"
-             else {"n": p["n"], "state": "waiting", "media_id": p["media_id"], "text": None}
-             for p in state.DB.execute("SELECT n, state, media_id, coalesce(recognized, text) AS text FROM scan_pages"
-                                       " WHERE scan_id = ? ORDER BY n", (scan_id,))]
+    pages = core.scan_repeat(state.DB.execute(
+        "SELECT n, state, media_id, coalesce(recognized, text) AS text FROM scan_pages"
+        " WHERE scan_id = ? ORDER BY n", (scan_id,)))
     source = row["source_media_id"]
     files = [source] if source else [p["media_id"] for p in pages if p["state"] == "waiting"]
     mcp_sections.require_repeat_target(user_id, "scans", scan_id, mcp_source, source, *(p["media_id"] for p in pages))
@@ -526,9 +524,8 @@ def _store(job: Job) -> None:
 
 def _text(scan_id: str) -> str:
     """Текст документа для поиска (`scans.text`): страницы с текстом (`done`, `layer`) подряд."""
-    texts = [p["text"] for p in state.DB.execute(
-        "SELECT text FROM scan_pages WHERE scan_id = ? AND state IN ('done', 'layer') ORDER BY n", (scan_id,))]
-    return "\n\n".join(t for t in texts if t)
+    return core.scan_text(state.DB.execute(
+        "SELECT text FROM scan_pages WHERE scan_id = ? AND state IN ('done', 'layer') ORDER BY n", (scan_id,)))
 
 
 def _finish(scan_id: str, state_: str, detail_: str, text: "str | None" = None) -> None:
@@ -653,8 +650,7 @@ async def _mcp_page(job: Job, png: bytes) -> str:
     data = result.get("structuredContent")
     text = mcp_sections.result_text(data, limit=PAGE_TEXT_MAX + 1).strip() if isinstance(data, dict) else ""
     if not text:
-        text = "\n".join(b["text"] for b in mcp_sections.blocks(result)
-                         if b.get("type") == "text" and isinstance(b.get("text"), str)).strip()
+        text = core.scan_mcp_text(mcp_sections.blocks(result))
     if not text:
         raise PageFailed(EMPTY)
     if len(text) > PAGE_TEXT_MAX:
@@ -716,15 +712,11 @@ async def _reconcile(job: Job, fresh: set[int]) -> None:
     pages = state.DB.execute("SELECT n, text, detail, recognized FROM scan_pages WHERE scan_id = ?"
                              " AND state IN ('done', 'layer') AND text IS NOT NULL",
                              (job.id,)).fetchall()
-    texts = {p["n"]: p["text"] for p in pages if p["recognized"] is None or p["n"] in fresh}
-    corrected = await asyncio.to_thread(ocr_quality.reconcile, texts, fresh & texts.keys())
+    corrected = await asyncio.to_thread(core.scan_corrections, pages, fresh, ocr_quality.INCOMPLETE, ocr_quality.CHECK_TEXT)
     _check(job)
-    for p in pages:
-        if p["n"] in corrected:
-            text = corrected[p["n"]]
-            warning = p["detail"] if p["detail"] in ocr_quality.INCOMPLETE else ocr_quality.text_warning(text)
-            state.DB.execute("UPDATE scan_pages SET text = ?, recognized = coalesce(recognized, text), detail = ?"
-                             " WHERE scan_id = ? AND n = ?", (text, warning, job.id, p["n"]))
+    for text, warning, n in corrected:
+        state.DB.execute("UPDATE scan_pages SET text = ?, recognized = coalesce(recognized, text), detail = ?"
+                         " WHERE scan_id = ? AND n = ?", (text, warning, job.id, n))
 
 
 async def _recognize_pages(job: Job, row) -> str:
@@ -1118,9 +1110,9 @@ def _out(row) -> dict:
 
 def _page_list(sid: str) -> list[dict]:
     """Страницы документа; `edited` — текст правлен (`edit_page`), распознанный хранится рядом."""
-    return [dict(r) | {"edited": bool(r["edited"])} for r in state.DB.execute(
+    return core.scan_items(state.DB.execute(
         "SELECT n, state, text, detail, media_id, recognized IS NOT NULL AS edited FROM scan_pages"
-        " WHERE scan_id = ? ORDER BY n", (sid,))]
+        " WHERE scan_id = ? ORDER BY n", (sid,)))
 
 
 def _stem(name: str) -> str:
@@ -1148,7 +1140,8 @@ def _inspect(files: list[tuple[str, bytes]], first: "int | None" = None,
             message = TOO_MANY_PAGES if str(exc) == "many" else BAD_RANGE.format(count)
             raise _Range(message, count) from None
 
-    if len(files) == 1 and files[0][1].startswith((b"II*\x00", b"MM\x00*")):
+    kind = core.scan_input(files)
+    if kind == "tiff":
         import io
         from PIL import Image, ImageOps
         try:
@@ -1171,7 +1164,7 @@ def _inspect(files: list[tuple[str, bytes]], first: "int | None" = None,
                 return pages, ["PNG"] * len(pages)
         except (OSError, EOFError, Image.DecompressionBombError):
             raise ocr_render.ScanError(ocr_render.BROKEN) from None
-    if any(data[:5] == b"%PDF-" or name.lower().endswith(".pdf") for name, data in files):
+    if kind == "pdf":
         if len(files) != 1:
             raise ocr_render.ScanError(FORMAT, 415)
         total = ocr_render.pdf_page_count(files[0][1])
@@ -1197,10 +1190,10 @@ async def _drop(user_id: int, media_ids: list[str]) -> None:
 def _int_header(request: Request, key: str) -> "int | None":
     if key not in request.headers:
         return None
-    value = request.headers[key].strip()
     page = key.endswith("-page")
-    if value.isascii() and value.isdigit() and len(value) <= (9 if page else 18):
-        return int(value)
+    value = core.document_integer(request.headers[key], 9 if page else 18)
+    if value is not None:
+        return value
     if page:
         raise HTTPException(422, {"code": "pages", "message": "Проверьте номера и диапазоны страниц PDF"})
     raise HTTPException(422, {"code": "connection", "message": "подключение недоступно"})
@@ -1246,10 +1239,7 @@ async def upload(request: Request):
     if not all(media.alive(uid, m) for m in saved):          # история стёрта, пока шла запись
         await _drop(uid, saved)
         raise HTTPException(409, {"code": "gone", "message": "файл удалён во время загрузки"})
-    if formats:
-        pages = [{"n": n, "state": "waiting", "media_id": m, "text": None} for n, m in zip(numbers, saved)]
-    else:
-        pages = [{"n": n, "state": "waiting", "media_id": None, "text": None} for n in numbers]
+    pages = core.scan_waiting(numbers, saved if formats else None)
     try:
         sid = create(uid, conn, model, files[0][0], origin="section",
                      source_media_id=None if formats else saved[0], pages=pages, mcp_source=mcp_source)
@@ -1480,12 +1470,7 @@ def _readable(user_id: int, sid: str):
 def _layer_lines(page) -> list:
     """Строки слоя страницы для `ocr_pdf`: распознанная — по рамкам (`find_lines`), без них (правленая, s06, ответ
     без координат, рамок не искали) — её текст без координат; страница слоя PDF несёт свой текст, прочие — без."""
-    if page["state"] != "done":
-        return []
-    boxes = json.loads(page["boxes"]) if page["recognized"] is None and page["boxes"] else []
-    if boxes:
-        return [(text, tuple(box)) for text, *box in boxes]
-    return ocr_pdf.flow(exports.md_plain(page["text"] or ""))
+    return core.scan_layer_lines(page, (ocr_pdf.SCALE, ocr_pdf.FLOW_TOP, ocr_pdf.FLOW_STEP, ocr_pdf.FLOW_CHAR))
 
 
 async def _file(user_id: int, media_id: str) -> bytes:

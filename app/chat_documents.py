@@ -1,7 +1,6 @@
 """Render model-authored Markdown into real, local reply attachments."""
 import asyncio
 import io
-import re
 import sqlite3
 
 from docx import Document
@@ -27,7 +26,6 @@ MAX_FILES = 4
 MIMES = {"docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
          "pdf": "application/pdf"}
 PARSER = parser(html=False).enable("table").enable("strikethrough")
-INVALID_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 PROTECTED = "В диалоге с защищённым источником создание файлов недоступно."
 FORMAT_REQUIRED = "Word и PDF создаются, когда пользователь явно просит этот формат."
 
@@ -43,9 +41,6 @@ def _request_text(task):
 
 def requested_formats(task) -> set[str]:
     return core.document_formats(_request_text(task))
-
-
-_requested_names = core.document_names
 
 
 class DocumentIn(BaseModel):
@@ -157,20 +152,16 @@ async def create(task, arguments: str) -> dict:
     step = {"kind": "document"}
     try:
         body = DocumentIn.model_validate_json(arguments)
-        markdown = INVALID_XML.sub("�", body.markdown).strip()
+        markdown = core.reply_markdown(body.markdown)
         if not markdown:
             raise ValueError("empty")
         if task.protected:
             return step | {"error": PROTECTED}
         if chat_artifacts.WEB_FILENAME.search(body.filename):
             return step | {"error": "Для HTML и SVG верни полный исходник в именованном блоке кода. Studio сохранит файл."}
-        requested = requested_formats(task)
-        formats = [kind for kind in dict.fromkeys(body.formats) if kind in requested]
+        formats, missing = core.reply_documents(_request_text(task), body.filename, body.formats)
         if not formats:
             return step | {"error": FORMAT_REQUIRED}
-        name = core.document_title(body.filename)
-        requested_names = _requested_names(_request_text(task))
-        missing = requested.difference(formats)
         if missing:
             existing = state.DB.execute("SELECT name FROM attachments WHERE user_id=? AND message_id=? AND kind='document'",
                                         (task.user_id, task.message_id))
@@ -178,8 +169,7 @@ async def create(task, arguments: str) -> dict:
         if ready_attachment_count(task.user_id, task.chat_id, task.message_id) + len(formats) > MAX_FILES:
             return step | {"error": "Достигнут предел файлов для одного ответа."}
         rendered = []
-        for suffix in formats:
-            stem = requested_names.get(suffix, name)
+        for suffix, stem in formats:
             if suffix == "pdf":
                 async with pdf_slot(task.user_id):
                     pdf = await asyncio.to_thread(_safe_html, markdown)
@@ -196,7 +186,4 @@ async def create(task, arguments: str) -> dict:
         return step | {"error": "Нужны имя, формат docx и/или pdf и непустой текст Markdown. В таблице не более 20 столбцов."}
     except (OSError, sqlite3.Error, media.StorageError):
         return step | {"error": "Не удалось сохранить документ в хранилище Studio."}
-    text = "Под ответом доступны вложения: " + ", ".join(names)
-    if missing:
-        text += ". Для завершения запроса подготовь ещё: " + ", ".join(sorted(missing))
-    return step | {"documents": len(names), "text": text}
+    return core.reply_documents_step(names, missing)

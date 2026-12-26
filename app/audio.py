@@ -100,26 +100,15 @@ def validate_dub(options, count):
     core.validate_dub(options, count)
 
 
-def voiceover(sources, destination, options):
-    paths = [str(path) for path in sources]
-    if len(paths) > 1:
-        paths[1] = sources[1].as_posix()
-    try:
-        return core.voiceover(FFMPEG, paths, str(destination), options)
-    except ValueError as exc:
-        if str(exc) == "caption":
-            raise AudioError() from None
-        raise
-
-
 async def transcode(operation, sources, destination, *, start=None, length=None, speed=1, runner=_run, **options):
     """Build the same fixed FFmpeg commands in the isolated worker and on the systemd profile."""
-    if operation == "dub":
-        return await runner(voiceover(sources, destination, options))
-    listing = destination.with_suffix(".txt") if operation in ("concat", "concat_video") else None
-    codec = EXPORTS[operation.removeprefix("speech-")][0] if operation.startswith("speech-") else ""
-    argv, text = core.audio_plan(FFMPEG, operation, [str(p) for p in sources], str(destination),
-                                 (start, length), (str(speed), codec), str(listing) if listing else None)
+    try:
+        argv, text, listing = core.audio_command(FFMPEG, operation, sources, destination, (start, length),
+                                                 speed, options, EXPORTS)
+    except ValueError as exc:
+        if operation == "dub" and str(exc) == "caption":
+            raise AudioError() from None
+        raise
     if listing is None:
         return await runner(argv)
     try:

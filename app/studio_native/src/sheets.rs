@@ -175,7 +175,7 @@ pub fn escaped(s: &str) -> String {
     out
 }
 
-fn column(mut n: usize) -> String {
+pub(crate) fn column(mut n: usize) -> String {
     let mut chars = vec![];
     loop {
         chars.push((b'A' + (n % 26) as u8) as char);

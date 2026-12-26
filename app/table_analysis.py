@@ -1,5 +1,4 @@
 """Shared analysis of uploaded tables and the masked rows of indexed workbooks."""
-from decimal import Decimal, InvalidOperation
 import json
 
 import documents
@@ -7,16 +6,7 @@ import office_tools as office
 from studio_native import core
 
 Error = documents.DocumentError
-
-
-def number(value):
-    try:
-        n = Decimal(str(value).replace(" ", "").replace("\xa0", "").replace(",", "."))
-        if n.is_finite() and abs(n.adjusted()) <= 300:
-            return n
-    except InvalidOperation:
-        pass
-    return None
+number = core.table_number
 
 
 def conditions(filters, width):
@@ -60,23 +50,19 @@ def analyze(data, suffix, opts, inspect=False):
             raise
         except ValueError as exc:
             raise Error(str(exc)) from None
-    if suffix in (".csv", ".tsv"):
-        rows = office.text_rows(documents._plain(data), opts.get("delimiter"))
-        columns, rows = rows[0], rows[1:]
-        if not all(columns) or len(set(columns)) != len(columns):
-            raise Error("в первой строке нужны уникальные имена столбцов")
+    workbook = suffix not in (".csv", ".tsv")
+    if workbook:
+        values = [r for _, _, r in office.sheet_rows(data, sheet, check_formulas=True)]
     else:
-        columns, entries = office.table(data, sheet)
-        rows = [list(row.values()) for row in entries]
+        values = office.text_rows(documents._plain(data), opts.get("delimiter"))
     try:
+        columns, rows = core.report_rows(values, workbook, office.MAX_CELLS)
         summary, rows, chart, first_value = core.table_report(columns, rows, opts, inspect, office.MAX_CELLS, number)
     except ValueError as exc:
         raise Error(str(exc)) from None
     if rows is None:
         return summary
-    settings = [(key, json.dumps(opts[key], ensure_ascii=False)) for key in
-                ("sheet", "filters", "group", "metric", "agg", "sort", "order", "top", "chart") if key in opts]
-    settings.extend((key, json.dumps(summary[key], ensure_ascii=False)) for key in ("before", "rows", "skipped", "examples"))
+    settings = core.report_settings(opts, summary)
     data = office.spreadsheet([summary["columns"], *rows], chart=chart, first_value=first_value,
                               title="Результат", settings=settings)
     if opts.get("summary"):

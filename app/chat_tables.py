@@ -1,7 +1,6 @@
 """Read-only decimal subtotals for small, complete CSV/TSV sources in this chat."""
 
 import csv
-import io
 import json
 
 import state
@@ -79,9 +78,7 @@ def sources(task):
 
 
 def subtotal(text, delimiter, column, groups, where, subtract=None):
-    reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter, strict=True)
-    header = next(reader, [])
-    return core.subtotal_report(reader, header, column, groups, where, subtract)
+    return core.chat_subtotal(text, delimiter, column, groups, where, subtract, csv.field_size_limit())
 
 
 def call(task, args):
@@ -117,47 +114,19 @@ class DuplicateField(InputError):
 
 def _json(text, field, line=1):
     def unique(pairs):
-        values = {}
-        for key, value in pairs:
-            if key in values:
-                raise DuplicateField(f"{field}, строка {line}: повторяется поле {key!r}.")
-            values[key] = value
-        return values
+        return core.unique_pairs(pairs, field, line, DuplicateField)
 
     return json.loads(text, parse_float=str, object_pairs_hook=unique)
 
 
 def _records(text, field):
-    if not text.strip():
-        return []
-    if text.lstrip().startswith("{"):
-        rows = [_json(line, field, n) for n, line in enumerate(text.splitlines(), 1) if line.strip()]
-    else:
-        reader = csv.DictReader(io.StringIO(text, newline=""), delimiter="\t" if "\t" in text.splitlines()[0] else ",",
-                                strict=True)
-        if len(set(reader.fieldnames)) != len(reader.fieldnames):
-            raise ValueError
-        rows = list(reader)
-    return core.strict_records(rows)
+    return core.review_records(text, field, _json, csv.field_size_limit())
 
 
 def audit(source, corrections, key, column, group, where, model):
     """Apply an explicit patch to copies of unique rows and check decimal totals."""
     rows, updates = _records(source, "Исходные строки"), _records(corrections, "Поправки")
-    if not rows:
-        raise ValueError
-    columns = list(rows[0])
-    if not key:
-        return {"columns": columns, "rows": rows}
-    if not {key, column, group, *where}.issubset(columns) or len({key, column, group}) != 3:
-        raise ValueError
-    result = core.audit_rows(rows, updates, key, column, group, where)
-    if result["duplicates"] or result["unmatched"]:
-        return result
-    if model:
-        expected = _json(model, "Ответ модели")
-        difference = core.group_difference(result["after"]["groups"], expected)
-        if difference is None:
-            raise InputError("В ответе модели нужны группы и их числовые суммы.")
-        result["difference"] = difference
+    result = core.review_table(rows, updates, key, column, group, where, model, _json)
+    if result is None:
+        raise InputError("В ответе модели нужны группы и их числовые суммы.")
     return result

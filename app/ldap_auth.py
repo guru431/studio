@@ -1,6 +1,5 @@
 """Optional AD password verification and revocation for explicitly linked Studio accounts."""
 import asyncio
-import base64
 import json
 import logging
 import os
@@ -71,7 +70,7 @@ def configuration() -> tuple[dict, bool]:
                "bind_password": "BIND_PASSWORD"}.items()}
     config["enabled"] = bool(config["url"])
     try:
-        config["ca_pem"] = base64.b64decode(os.environ.get("STUDIO_LDAP_CA_PEM_B64", ""), validate=True).decode("ascii").strip()
+        config["ca_pem"] = core.base64_data(os.environ.get("STUDIO_LDAP_CA_PEM_B64", "")).decode("ascii").strip()
     except ValueError:
         return config, True
     return config, False

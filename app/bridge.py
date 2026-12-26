@@ -23,7 +23,6 @@
 - Журнал — «агент N: …» и адрес неизвестного ключа: ни ключа, ни имени компьютера, проектов и чатов.
 """
 import asyncio
-import hashlib
 import json
 import logging
 import re
@@ -218,7 +217,7 @@ def _close_later(link: "Link", code: int) -> None:
 
 def tag(digest: str) -> str:
     """Признак сессии студии для моста: из него не получить ни дайджест, ни токен сессии."""
-    return hashlib.sha256(("studio-code\0" + digest).encode()).hexdigest()[:32]
+    return core.sha256_hex(("studio-code\0" + digest).encode())[:32]
 
 
 def device(request: Request) -> str:
@@ -266,22 +265,9 @@ def parse_hello(frame: dict) -> dict:
     from agent_release import VERSION
     try:
         result = core.bridge_hello(frame, HELLO_FLAGS, HELLO_CATALOGS, ENGINE_FEATURES, DEEPSEEK_SKIPPED, VERSION)
+        return core.bridge_runtime(frame, result, ACP_CATALOGS)
     except ValueError:
         raise ProtocolError("hello") from None
-    models, efforts = result["models"], result["efforts"]
-    if result.get("platform") == "android":
-        if (not result.get("android_v1") or frame.get("studio_runtime") != "android"
-                or not result.get("studio") or not result.get("agent_version") or not result["has_pin"]
-                or not result.get("pin_timeout") or not result.get("passive_requests")
-                or result.get("claude_installed") is not False or models or efforts or result["projects_root"]
-                or any(result.get(key) for key in ("project_sharing", "project_mirror", "terminal", "worktrees",
-                                                    "agent_update", "codex", "deepseek", *ACP_CATALOGS))
-                or result.get("desktop_touch") and not result.get("desktop")):
-            raise ProtocolError("hello")
-        result["studio_runtime"] = "android"
-    elif "studio_runtime" in frame or result.get("android_v1") or result.get("desktop_touch"):
-        raise ProtocolError("hello")
-    return result
 
 
 def turn_limits(hello: dict) -> dict:
@@ -503,21 +489,16 @@ def _completions(link: Link, frame: dict) -> None:
     for item in items:
         if link.hello.get("android_v1") and not _phone_turn(link, item, item["status"] in DONE_WORDS):
             continue
-        if item["status"] in ASK_WORDS:
-            card = {"project": item["project"], "chat": item["chat"], "project_name": item.get("project_name"),
-                    "e": {"k": "ask", "kind": item["status"], "request_id": item.get("request_id")}}
-            held = CARDS.get((link.agent_id, item["project"], item["chat"]))
-            if held is not None:
-                held.pop("check", None)          # мост её прислал: открыта (другую `request_id` заменит `_push`)
-            if item.get("known") is not True:
-                _push(link, card)
-            elif held is None or held["request_id"] not in (None, item.get("request_id")):
-                _push(link, card, notify=False)   # напоминания — и после перезапуска службы; знакомая — без сброса счёта
+        question = item["status"] in ASK_WORDS
+        held = CARDS.get((link.agent_id, item["project"], item["chat"]))
+        card, notify = core.completion_notice(item, held, question)
+        if question:
+            if card is not None:
+                _push(link, card, notify=notify)
             continue
         finished = clock.NOW() - min(item["ago"], COMPLETION_AGE_MAX)
         code_attention.completed(link.agent_id, item["project"], item["chat"], finished)
-        _push(link, {"project": item["project"], "chat": item["chat"], "project_name": item.get("project_name"),
-                     "e": {"k": "done", "status": item["status"]}})
+        _push(link, card)
         _after_turn(link, {**item, "e": {"status": item["status"]}}, recovered=True)
     if link.hello.get("open_asks") is True and len(items) < COMPLETIONS_MAX:   # полный кадр мог урезать карточки
         for key in [key for key, card in CARDS.items() if key[0] == link.agent_id and "check" in card]:
@@ -688,12 +669,7 @@ def remind() -> None:
             card["seen"] = now
             continue
         intervals, muted = push.reminders(user_id), push.muted(user_id, "ask")
-        due = set()
-        for digest, interval in intervals.items():
-            times, last = card["sent"].get(digest, (0, card["at"]))
-            if interval and times < REMIND_TIMES and digest not in muted and now - max(last, card["seen"]) >= interval:
-                due.add(digest)
-                card["sent"][digest] = (times + 1, now)
+        due = core.reminder_due(card, intervals, muted, now, REMIND_TIMES)
         if due:
             push.notify_later(user_id, card["body"], f"code/{agent_id}/{card['project']}/{chat}", f"code-{chat}",
                               kind="ask", skip=frozenset(intervals) - due)
@@ -769,13 +745,13 @@ def unwatch(agent_id: int, chat: str, q: Watch) -> None:
 def watching(agent_id: int, chat: str, user_id: int | None = None, project=None) -> bool:
     """Чат кто-то смотрит; с `user_id` — именно эта учётка (чужой взгляд участника не глушит push владельцу)."""
     queues = WATCHERS.get((agent_id, chat), ())
-    return any((user_id is None or q.user_id == user_id) and (project is None or q.project in (None, project)) for q in queues)
+    return core.watching_chat(queues, user_id, project)
 
 
 def windows(agent_id: int, chat: str, project: str) -> list[str]:
     """Окна страниц, что сейчас смотрят чат (не больше `WATCHED_MAX`): ответ на карточку из другого окна мост
     примет без «Продолжить здесь», если окна-владельца хода среди них нет (`hello.answer_takeover`)."""
-    return sorted({q.window for q in WATCHERS.get((agent_id, chat), ()) if q.window and q.project == project})[:WATCHED_MAX]
+    return core.chat_windows(WATCHERS.get((agent_id, chat), ()), project, WATCHED_MAX)
 
 
 def _put_event(agent_id: int, chat: str, q: Watch, e: dict) -> None:

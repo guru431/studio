@@ -16,16 +16,8 @@ from studio_native import core
 MAX_DEPTH = 50                     # шагов, собранных по ссылкам у старой строки
 
 
-def image_step(*, image_id: str, kind: str, model: str, prompt: str, size: str, seed: int,
-               strength: "float | None", created: float) -> dict:
-    return {"kind": kind, "image_id": image_id, "model": model, "prompt": prompt, "size": size, "seed": seed,
-            "strength": strength, "created": created}
-
-
-def video_step(*, video_id: str, prompt: str, prompt_source: "str | None", seconds: int, quality: str,
-               created: float) -> dict:
-    return {"kind": "video", "video_id": video_id, "prompt": prompt, "prompt_source": prompt_source,
-            "seconds": seconds, "quality": quality, "created": created}
+image_step = core.image_step
+video_step = core.video_step
 
 
 def _image_row(user_id: int, media_id: str):

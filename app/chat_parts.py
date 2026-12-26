@@ -69,10 +69,9 @@ def _request(task, title: str, job: str) -> list[dict]:
 
 def _specs(task) -> list[dict]:
     """Инструменты части: «Интернет» хода, MCP без пометки подтверждения, встроенные без PART_EXCLUDED."""
-    mcp = [spec for spec in (task.mcp.specs if task.mcp else [])
-           if ((task.mcp.confirm_hint(spec["function"]["name"]) or {}).get("confirm")) is None]
-    builtin = [] if task.builtin_off else chat_tools.part_specs(task)
-    return web.specs(task.tools) + mcp + builtin
+    return core.part_offers(web.specs(task.tools), task.mcp.specs if task.mcp else [],
+                            task.mcp.confirm_hint if task.mcp else None,
+                            [] if task.builtin_off else chat_tools.specs(task), chat_tools.PART_EXCLUDED)
 
 
 async def _rounds(task) -> "tuple[str | None, str]":
@@ -85,12 +84,10 @@ async def _rounds(task) -> "tuple[str | None, str]":
             task.tools = []
         specs = _specs(task) if rounds < chat_tools.PART_ROUNDS else []
         task.spec_size = chat.spec_tokens(specs, task.ratio)
-        payload = {**task.params, "model": model_options.api_id(task.conn, "chat", task.model),
-                   "messages": task._request(bool(specs)), "stream": True}
-        if specs:
-            payload |= {"tools": specs, "tool_choice": "auto"}
-        if task.conn is not None and task.thinking is not None and sections.is_local(task.conn, task.model):
-            payload["chat_template_kwargs"] = {"enable_thinking": task.thinking}
+        thinking = (task.thinking if task.conn is not None and task.thinking is not None
+                    and sections.is_local(task.conn, task.model) else None)
+        payload = core.round_payload(task.params, model_options.api_id(task.conn, "chat", task.model),
+                                     task._request(bool(specs)), specs, thinking, None)
         error, ending, calls, text = await task._round(payload, False, part=True)
         if error is not None:
             return error, text
@@ -106,8 +103,7 @@ async def _rounds(task) -> "tuple[str | None, str]":
             return (chat.PARAM_TOO_BIG if task._answer_limit_too_big() else chat.TOO_LONG_WORDS), text
         if specs and not calls:
             cleaned, parsed = task._fallback_calls(text, ending)
-            offered = {spec["function"]["name"] for spec in specs}
-            calls = [call for call in parsed if call.name in offered]
+            calls = core.offered_calls(specs, parsed)
             if calls:
                 text = cleaned
         # Не исполняем структурный вызов при обрыве или отсечении по длине.

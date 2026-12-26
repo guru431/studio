@@ -108,19 +108,13 @@ async def limits(conn, model: str) -> Limits:
 
 def tool_limits(tool: dict) -> "Limits | None":
     """Предел инструмента MCP из `_meta["studio/limits"].max_seconds`; нет или неверный — None."""
-    meta = tool.get("_meta") if isinstance(tool, dict) else None
-    raw = meta.get("studio/limits") if isinstance(meta, dict) else None
-    seconds = raw.get("max_seconds") if isinstance(raw, dict) else None
-    return Limits(seconds) if type(seconds) is int and seconds > 0 else None
+    seconds = core.asr_tool_seconds(tool)
+    return Limits(seconds) if seconds is not None else None
 
 
 def language_of(value) -> "str | None":
     """Язык запроса: «ru»/«en», пусто — «Авто» (None); другое — ValueError."""
-    if value in (None, "", "auto"):
-        return None
-    if value not in LANGUAGES:
-        raise ValueError(value)
-    return value
+    return core.asr_language(value, LANGUAGES)
 
 
 async def _post(conn, url: str, timeout: float, **kw) -> httpx.Response:

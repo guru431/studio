@@ -78,9 +78,7 @@ def links(user_id: int | None, section: str, *, gate: bool = True) -> list[Link]
     rows = _rows(user_id, section, gate=gate)
     if not rows:
         return []
-    by_id = {c.id: c for c in connections.list_for(user_id, gate=gate)}
-    return [Link(section, by_id[r["connection_id"]], tuple(json.loads(r["models"])))
-            for r in rows if r["connection_id"] in by_id]
+    return core.section_links(rows, connections.list_for(user_id, gate=gate), section, Link)
 
 
 def sections_of(user_id: int | None, conn_id: int) -> list[str]:
@@ -106,21 +104,13 @@ def default(user_id: int | None, section: str, available: list[Link] | None = No
 
 def is_local(conn: "connections.Connection", model: str, section: str = "chat") -> bool:
     """Use the declared locality for a connection or a particular chat model."""
-    if not conn.proxied:
-        return False
-    own = model_options.get(conn, section, model)
-    if "local" in own:
-        return own["local"]
-    if section == "translate" and model_options.api_id(conn, section, model) == model_options.api_id(conn, "chat", model):
-        return model_options.get(conn, "chat", model).get("local", conn.local_models)
-    return conn.local_models
+    return core.model_local(conn, model, section)
 
 
 def transcript_local_models(conn: "connections.Connection", models: Iterable[str]) -> list[str]:
     """Модели для передачи расшифровки по внутренним IP шлюзов s06, srvllm и настроенного API Spark."""
     spark = conn.kind == "openai" and conn.base_url == state.CFG.spark_chat_url
-    local = [model for model in models if model_options.get(conn, "chat", model).get(
-        "transcript", spark or is_local(conn, model))]
+    local = core.transcript_choices(conn, models, spark)
     return local if local and not cleaner_route.is_external(conn) else []
 
 
@@ -176,7 +166,7 @@ def accepts(conn: "connections.Connection") -> list[str]:
     """Разделы, которые подключение принимает по виду (Cleaner и подключение через Cleaner — только CLEANER, s06 — S06_CATALOG, иначе
     `connections.KINDS`); список разрешённых — отдельно (SERVER_ONLY). Страница по нему строит выбор «+ Адрес для раздела»."""
     kinds = connections.NATIVE_SECTIONS if conn.s06 else connections.KINDS[conn.kind]
-    return [s for s in SECTIONS if s in kinds and (not (conn.cleaner or conn.routed) or s in CLEANER)]
+    return core.accepted_sections(SECTIONS, kinds, conn.cleaner or conn.routed, CLEANER)
 
 
 def check_link(conn: "connections.Connection", section: str) -> None:
@@ -184,17 +174,8 @@ def check_link(conn: "connections.Connection", section: str) -> None:
     `cleaner_forced`), вид (`accepts`) и, для раздела только через сервер, список."""
     if section not in CLEANER:                  # роль srvllm связь не выбирает: её отказ — при запросе (`resolve`)
         cleaner_route.refuse_forced(conn, section, "")
-    if section not in accepts(conn):
-        if conn.cleaner:
-            raise _bad("kind", "Cleaner поддерживает чат и перевод")
-        if conn.routed:
-            raise _bad("kind", "через Cleaner работают чат и перевод")
-        if conn.s06:
-            raise _bad("kind", "шлюз s06 поддерживает чат, перевод, расшифровку, сканы и голосовой ввод")
-        raise _bad("kind", f"раздел «{NAMES[section]}» — только через шлюз srvllm")
-    if not conn.proxied and (section in SERVER_ONLY or conn.shared):
-        raise _bad("server", f"раздел «{NAMES[section]}» — только через сервер: попросите администратора"
-                             " внести адрес в список разрешённых")
+    if issue := core.section_denial(conn, section, accepts(conn), NAMES, SERVER_ONLY):
+        raise _bad(*issue)
 
 
 def link(user_id: int | None, section: str, conn_id: int) -> None:
@@ -338,17 +319,12 @@ def _settle(user_id: int | None, section: str) -> None:
     if user_id is None:
         return
     row = _default_row(user_id, section)
-    if row is not None:
-        if any(r["connection_id"] == row["connection_id"] and row["model"] in json.loads(r["models"])
-               for r in _rows(user_id, section, gate=False)):
-            return
+    if row is not None and core.section_kept(row, _rows(user_id, section, gate=False)):
+        return
     state.DB.execute("DELETE FROM section_defaults WHERE user_id = ? AND section = ?", (user_id, section))
-    for r in _rows(user_id, section, include_shared=False):
-        models = json.loads(r["models"])
-        if models:
-            state.DB.execute("INSERT INTO section_defaults(user_id, section, connection_id, model) VALUES (?, ?, ?, ?)",
-                             (user_id, section, r["connection_id"], models[0]))
-            return
+    if first := core.section_first(_rows(user_id, section, include_shared=False)):
+        state.DB.execute("INSERT INTO section_defaults(user_id, section, connection_id, model) VALUES (?, ?, ?, ?)",
+                         (user_id, section, *first))
 
 
 def _sync_legacy(user_id: int | None) -> None:
@@ -436,13 +412,9 @@ def _link_out(user_id: int | None, section: str, link: Link, passport: bool) -> 
     conn = link.connection
     item = connections.out(conn, passport)
     inherited = conn.shared and user_id is not None
-    result = {"connection": item, "models": list(link.models),
-              "catalog": None if inherited else catalog(conn, section),
-              "local_models": [m for m in link.models if is_local(conn, m, section)]}
     options = model_options.for_section(conn, section)
-    if not inherited:
-        result["model_options"] = options
-    result.update(core.section_fields(section, link.models, options, conn.kind, conn.proxied, conn.s06))
+    result = core.section_link_view(conn, section, item, link.models, None if inherited else catalog(conn, section),
+                                    inherited, options)
     if section == "transcribe":
         import speech
         result["diarize_models"] = [m for m in link.models if speech.separates_speakers(conn, m)]
@@ -455,8 +427,7 @@ def _link_out(user_id: int | None, section: str, link: Link, passport: bool) -> 
     if section == "chat" and passport:
         # Unverified models remain absent. Never expose the passport's routes, probes or ungranted model IDs.
         checked = connections.passport_of(conn) if inherited else item.get("passport")
-        granted = (model for model in (checked or {}).get("models", ()) if model["id"] in link.models)
-        result["capabilities"] = core.section_caps(granted, link.models, options)
+        result["capabilities"] = core.granted_capabilities(checked, link.models, options)
     return result
 
 

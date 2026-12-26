@@ -127,6 +127,15 @@ def documents_and_files(repeat):
 
 
 def server_tasks(repeat):
+    binary = bytes(range(256)) * 12288
+    encoded = reference.base64_text(binary)
+    compare("Base64 encode 3 MiB", repeat, lambda engine: engine.base64_text(binary))
+    compare("Base64 decode 3 MiB", repeat, lambda engine: engine.base64_data(encoded))
+    paths = {"items": [{"path": f"src/mod-{i}.rs", "text": "код " * 120, "line": i + 1} for i in range(100)]}
+    compare("file search 100", repeat, lambda engine: engine.path_search(paths, "src", 1024))
+    models = [{"id": f"model-{i}", "context_length": 8192} for i in range(500)]
+    rules = [(("model-*",), ("chat",))]
+    compare("model entries 500", repeat, lambda engine: engine.passport_entries(models, 100, ("context_length",), rules, 500))
     numbers = ",".join(str(70000000000 + i) for i in range(1000))
     compare("phone list 1000", repeat, lambda engine: engine.mts_numbers(numbers, False, 1000))
     chunks = [(i, "Документ " * 200) for i in range(1, 1001)]

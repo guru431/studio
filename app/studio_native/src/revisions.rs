@@ -4,6 +4,7 @@ use crate::text::{lines, space, word};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use std::collections::HashMap;
+use std::fmt::Write;
 use std::ops::Range;
 
 type Run = (&'static str, String);
@@ -202,6 +203,73 @@ fn plan(before: &str, after: &str) -> Option<Plan> {
 pub fn revision_plan(py: Python<'_>, before: &str, after: &str) -> PyResult<Plan> {
     py.detach(|| plan(before, after))
         .ok_or_else(|| PyValueError::new_err("слишком много строк для сравнения"))
+}
+
+fn run_xml(xml: &mut String, text: &str, deleted: bool) -> PyResult<()> {
+    let tag = if deleted { "delText" } else { "t" };
+    xml.push_str("<w:r>");
+    for (i, part) in text.split('\t').enumerate() {
+        if i > 0 {
+            xml.push_str("<w:tab/>");
+        }
+        if part.is_empty() {
+            continue;
+        }
+        write!(xml, "<w:{tag}").unwrap();
+        if part.starts_with(space) || part.ends_with(space) {
+            xml.push_str(r#" xml:space="preserve""#);
+        }
+        xml.push('>');
+        for ch in part.chars() {
+            match ch {
+                '&' => xml.push_str("&amp;"),
+                '<' => xml.push_str("&lt;"),
+                '>' => xml.push_str("&gt;"),
+                '\0'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {
+                    return Err(PyValueError::new_err("недопустимый знак XML"));
+                }
+                _ => xml.push(ch),
+            }
+        }
+        write!(xml, "</w:{tag}>").unwrap();
+    }
+    xml.push_str("</w:r>");
+    Ok(())
+}
+
+// Сразу формируем WordprocessingML, не передавая в Python отдельные слова и правки.
+#[pyfunction]
+pub fn revision_xml(
+    py: Python<'_>,
+    before: &str,
+    after: &str,
+) -> PyResult<(String, usize, Vec<Vec<String>>)> {
+    let (paragraphs, count, pairs) = revision_plan(py, before, after)?;
+    py.detach(move || {
+        let mut xml = String::from(
+            r#"<w:body xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">"#,
+        );
+        let mut id = 0usize;
+        for (plain, runs) in paragraphs {
+            xml.push_str("<w:p>");
+            if let Some(text) = plain.filter(|s| !s.is_empty()) {
+                run_xml(&mut xml, &text, false)?;
+            }
+            for (action, text) in runs {
+                if action == "equal" {
+                    run_xml(&mut xml, &text, false)?;
+                } else {
+                    write!(xml, r#"<w:{action} w:id="{id}" w:author="Studio">"#).unwrap();
+                    id += 1;
+                    run_xml(&mut xml, &text, action == "del")?;
+                    write!(xml, "</w:{action}>").unwrap();
+                }
+            }
+            xml.push_str("</w:p>");
+        }
+        xml.push_str("</w:body>");
+        Ok((xml, count, pairs))
+    })
 }
 
 #[cfg(test)]

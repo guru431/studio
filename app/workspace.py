@@ -22,6 +22,7 @@ import clock
 import operations
 import project_access
 import state
+from studio_native import core
 
 router = APIRouter(prefix="/api/code")
 
@@ -63,13 +64,7 @@ def doc(user_id: int) -> dict:
             return True
         except HTTPException:
             return False
-    pins = [item for item in json.loads(place["pinned_projects"]) if allowed(item["aid"], item["pid"])] if place else []
-    return {"panel": place["panel_id"] if place and allowed(place["panel_id"]) else None,
-            "place": ({"aid": place["agent_id"], "pid": place["project"], "view": place["view"]}
-                      if place and allowed(place["agent_id"], place["project"]) else None),
-            "projects": [{"aid": r["agent_id"], "pid": r["project"], "tabs": json.loads(r["tabs"]),
-                          "active": r["active"]} for r in rows if allowed(r["agent_id"], r["project"])],
-            **({"pins": pins} if pins else {})}
+    return core.workspace_doc(place, rows, allowed)
 
 
 def _table(uid: int, aid: int) -> str:
@@ -87,9 +82,7 @@ def _open(uid: int, aid: int, pid: str, chat: str) -> None:
     """Вкладка — в конец ряда, если её нет, и активна; проект — открытый (вид «Чат»)."""
     table = _table(uid, aid)
     tabs, _ = _tabs(uid, aid, pid) or ([], None)
-    if chat not in tabs:
-        tabs.append(chat)
-        del tabs[:max(0, len(tabs) - TABS_MAX)]         # новая — в конце и активна: уходят самые левые
+    core.tab_open(tabs, chat, TABS_MAX)
     state.DB.execute(f"INSERT INTO {table}(user_id, agent_id, project, tabs, active, touched) VALUES (?, ?, ?, ?, ?, ?)"
                      " ON CONFLICT DO UPDATE SET tabs = excluded.tabs, active = excluded.active,"
                      " touched = excluded.touched", (uid, aid, pid, json.dumps(tabs), chat, clock.NOW()))
@@ -107,15 +100,12 @@ def _close(uid: int, aid: int, pid: str, chat: str) -> None:
     """Вкладка уходит; активная — соседняя справа, иначе слева; последняя — проект без вкладок. Чужая — ничего."""
     table = _table(uid, aid)
     tabs, active = _tabs(uid, aid, pid) or ([], None)
-    if chat not in tabs:
+    changed, active = core.tab_close(tabs, chat, active)
+    if not changed:
         return
-    i = tabs.index(chat)
-    del tabs[i]
     if not tabs:
         state.DB.execute(f"DELETE FROM {table} WHERE user_id = ? AND agent_id = ? AND project = ?", (uid, aid, pid))
         return
-    if active == chat:
-        active = tabs[min(i, len(tabs) - 1)]
     state.DB.execute(f"UPDATE {table} SET tabs = ?, active = ? WHERE user_id = ? AND agent_id = ? AND project = ?",
                      (json.dumps(tabs), active, uid, aid, pid))
 
@@ -131,10 +121,8 @@ def drop_chat(aid: int, pid: str, chat: str) -> None:
 def _move(uid: int, aid: int, pid: str, chat: str, index: int) -> None:
     """Вкладка — на место index (дальше конца — в конец); активная и `touched` прежние. Чужая — ничего."""
     tabs, _ = _tabs(uid, aid, pid) or ([], None)
-    if chat not in tabs:
+    if not core.tab_move(tabs, chat, index):
         return
-    tabs.remove(chat)
-    tabs.insert(min(index, len(tabs)), chat)
     state.DB.execute(f"UPDATE {_table(uid, aid)} SET tabs = ? WHERE user_id = ? AND agent_id = ? AND project = ?",
                      (json.dumps(tabs), uid, aid, pid))
 
@@ -155,13 +143,10 @@ def _panel(uid: int, aid: int) -> None:
 def _pin(uid: int, aid: int, pid: str, pinned: bool) -> None:
     """Закрепление проекта независимо от открытых вкладок этого проекта."""
     row = state.DB.execute("SELECT pinned_projects FROM code_place WHERE user_id = ?", (uid,)).fetchone()
-    project = {"aid": aid, "pid": pid}
-    pins = [item for item in json.loads(row[0]) if item != project] if row else []
-    if pinned:
-        pins.insert(0, project)
+    pins = core.workspace_pins(json.loads(row[0]) if row else [], aid, pid, pinned, PROJECTS_MAX)
     state.DB.execute("INSERT INTO code_place(user_id, pinned_projects) VALUES (?, ?)"
                      " ON CONFLICT(user_id) DO UPDATE SET pinned_projects = excluded.pinned_projects",
-                     (uid, json.dumps(pins[:PROJECTS_MAX])))
+                     (uid, json.dumps(pins)))
 
 
 @router.get("/workspace")

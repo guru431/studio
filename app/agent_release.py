@@ -1,6 +1,5 @@
 """Версия и контрольная сумма именно того ZIP, который публикует выкладка."""
 import functools
-import hashlib
 import json
 import os
 import re
@@ -25,7 +24,7 @@ def _android(path, apk_stamp, manifest_stamp, size):
     if not core.android_manifest(data, size):
         return None
     with path.open("rb") as source:
-        if hashlib.file_digest(source, "sha256").hexdigest() != data["sha256"]:
+        if core.file_sha256(iter(lambda: source.read(256 << 10), b"")) != data["sha256"]:
             return None
     return data
 
@@ -49,7 +48,7 @@ def android():
 @functools.lru_cache(maxsize=2)
 def _read(path: Path, stamp: int, size: int) -> dict:
     with path.open('rb') as source:
-        digest = hashlib.file_digest(source, 'sha256').hexdigest()
+        digest = core.file_sha256(iter(lambda: source.read(256 << 10), b""))
         source.seek(0)
         with zipfile.ZipFile(source) as archive:
             prefix = 'studio-agent/' if 'studio-agent/studio_agent/__init__.py' in archive.namelist() else ''
