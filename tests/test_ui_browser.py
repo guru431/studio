@@ -866,7 +866,9 @@ def recognized(login, files):
     return [*signin(login), ("wait", READY), add_gateway(),
             *go("ocr"), ("wait", "document.querySelector('#ocr-add input')"),
             put_files("#ocr-add input", files),
-            ("wait", "document.querySelector('.ocr-item[data-state=done]') && document.querySelector('.ocr-text')")]
+            # Список обновляется раньше открытого документа. У заглушки ожидающей страницы тоже есть .ocr-text.
+            ("wait", "document.querySelector('.ocr-item[data-state=done]') && document.querySelector('.ocr-text')"
+                     " && !document.querySelector('#ocr-cancel')")]
 
 
 @pytest.fixture

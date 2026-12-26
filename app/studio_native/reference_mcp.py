@@ -434,11 +434,11 @@ def mcp_result_text(data, limit=60_000):
 
 
 def mcp_artifacts(data):
-    return list(_artifacts(data))
+    return [file for file, _ in artifact_items(data)]
 
 
-def _artifacts(data):
-    """Файлы итога `(id, mime, имя)` с путём скачивания по контракту; прочие записи `artifacts` пропускаются."""
+def artifact_items(data):
+    """Каждый файл (id, mime, имя) вместе с той записью, которая прошла проверку пути."""
     found = data.get("artifacts") if isinstance(data, dict) else None
     for artifact in found[:128] if isinstance(found, list) else ():
         if not isinstance(artifact, dict):
@@ -446,7 +446,7 @@ def _artifacts(data):
         aid, mime = artifact.get("id"), artifact.get("mime_type")
         if (isinstance(aid, str) and ARTIFACT_ID.fullmatch(aid) and isinstance(mime, str)
                 and artifact.get("download_path") == f"/artifacts/{aid}/content"):
-            yield aid, mime, clean_text(artifact.get("name"), 120)
+            yield (aid, mime, clean_text(artifact.get("name"), 120)), artifact
 
 
 def mcp_chat_reply(data, applied) -> tuple[str, str | None, dict, dict]:

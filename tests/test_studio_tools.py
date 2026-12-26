@@ -57,6 +57,15 @@ def test_office_previews_and_exact_inputs(studio):
     assert run(studio, "mail", ("test.eml", msg.as_bytes())).json()["files"][0]["data"] == ""
 
 
+def test_extract_first_rows_preserves_row_and_column_boundaries(studio):
+    signin_as(studio)
+    book = office_tools.spreadsheet([["a\nb", "x\ty"], ["z", "w"]])
+    assert run(studio, "extract", ("data.xlsx", book), first_rows=1).json()["text"] == "Sheet [1] a b\tx y"
+    for name, sep in (("data.csv", ","), ("data.tsv", "\t")):
+        data = f'"a\nb"{sep}"x\ty"\nz{sep}w'.encode()
+        assert run(studio, "extract", (name, data), first_rows=1).json()["text"] == "a b\tx y"
+
+
 def test_xlsx_merge_report_and_slide_text(studio):
     from openpyxl import load_workbook
     signin_as(studio)

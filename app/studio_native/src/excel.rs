@@ -130,23 +130,14 @@ pub fn sheet_text(rows: &Value<'_>, limit: Option<usize>) -> PyResult<String> {
         if !text.is_empty() {
             text.push('\n');
         }
-        if limit.is_none() {
-            text.push_str(&BREAK.replace_all(sheet, " "));
-        } else {
-            text.push_str(sheet);
-        }
+        text.push_str(&BREAK.replace_all(sheet, " "));
         text.push_str(&format!(" [{index}] "));
         for (i, value) in cells.try_iter()?.enumerate() {
             if i > 0 {
                 text.push('\t');
             }
             let cell = value?.cast_into::<PyString>()?;
-            let s = cell.to_str()?;
-            if limit.is_none() {
-                text.push_str(&BREAK.replace_all(s, " "));
-            } else {
-                text.push_str(s);
-            }
+            text.push_str(&BREAK.replace_all(cell.to_str()?, " "));
         }
     }
     Ok(text)

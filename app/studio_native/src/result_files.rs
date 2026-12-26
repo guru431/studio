@@ -1,5 +1,5 @@
 //! Представление результата MCP. Сервер выдаёт билеты только для отобранных файлов.
-use crate::contracts::{clean, mcp_artifacts, mcp_first_text, mcp_result_text};
+use crate::contracts::{artifact_items, clean, mcp_first_text, mcp_result_text};
 use crate::schema::{at, items};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyString};
@@ -63,15 +63,7 @@ pub fn present_files<'py>(
     else {
         return Ok((mcp_first_text(result, 60000)?, files, downloads));
     };
-    let metadata = PyDict::new(py);
-    if jobs {
-        for item in items(data.get_item("artifacts")?).take(128) {
-            if let Some(id) = at(&item, &["id"]).filter(|v| v.is_instance_of::<PyString>()) {
-                metadata.set_item(id, item)?;
-            }
-        }
-    }
-    for (aid, mut mime, name) in mcp_artifacts(&data)? {
+    for ((aid, mut mime, name), item) in artifact_items(&data)? {
         if !allowed.contains(&mime)? {
             mime = "application/octet-stream".to_owned();
         }
@@ -83,7 +75,7 @@ pub fn present_files<'py>(
             .take(80)
             .collect();
         let info = obj!(py, "mime" => &mime, "name" => name);
-        if let Some(item) = metadata.get_item(&aid)? {
+        if jobs {
             details(&info, &item, &aid)?;
         }
         downloads.push((aid, mime, plain, info));

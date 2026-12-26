@@ -39,7 +39,8 @@ def test_relative_link_in_a_new_mirrored_folder_resolves_inside_the_project(tmp_
                                                         "docs": mirror.DIRECTORY}, [])
         except OSError as error:
             if getattr(error, "winerror", None) == 1314:
-                pytest.skip("Создание символьной ссылки требует разрешения Windows")
+                assert mirror.scan(dest)["entries"] == before
+                pytest.skip("символические ссылки недоступны без разрешения Windows (1314)")
             raise
         assert (dest / "docs" / "link").resolve(strict=True) == dest / "note.txt"
     finally:

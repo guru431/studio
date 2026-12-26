@@ -397,8 +397,13 @@ def test_excel_formats_formula_cache_and_budget():
         with pytest.raises(ValueError) as error:
             module.excel_row([cell(None)]*12, iter([formulas]), "x", 12, True)
         assert "A9:" in str(error.value) and "A10" not in str(error.value)
-    for limit in (None, 1):
-        same("sheet_text", [("A\tB", 1, ["x\r\nу", "т"]), ("B", 2, ["\t"])], limit)
+
+
+def test_sheet_text_keeps_one_line_per_row_with_and_without_limit():
+    rows = [("A\tB", 1, ["x\r\nу", "a\tb"]), ("A\tB", 2, ["c"]), ("B", 1, ["d"])]
+    first = "A B [1] x у\ta b"
+    assert same("sheet_text", rows, 1) == first + "\nB [1] d"
+    assert same("sheet_text", rows, None) == first + "\nA B [2] c\nB [1] d"
 
 
 def test_presentation_order_notes_and_epub_deduplication():

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from platform_fs import create_directory_link
 from studio_agent import deepseek_history as history
 
 FIXTURES = Path(__file__).parent / "fixtures" / "deepseek"
@@ -210,13 +211,9 @@ def test_locate_finds_the_session_of_this_project_only(tmp_path):
         history.locate(home, tmp_path / "other", SESSION)
     assert error.value.code == "cwd"                                          # пояснение, не «нет такого чата»
     link = tmp_path / "link"
-    try:
-        link.symlink_to(project.parent, target_is_directory=True)
-    except (OSError, NotImplementedError):
-        pass
-    else:                                                                     # тот же каталог по ссылке
-        project.mkdir(parents=True, exist_ok=True)
-        assert history.locate(home, link / "project", SESSION) == path
+    project.mkdir(parents=True)
+    create_directory_link(project.parent, link)
+    assert history.locate(home, link / "project", SESSION) == path
     assert history.locate(home, project, "00000000-0000-4000-8000-000000000000") is None
     assert history.read(history.locate(home, project, SESSION))[0]["role"] == "user"
 
@@ -257,10 +254,7 @@ def test_locate_does_not_follow_a_link_out_of_sessions(tmp_path):
     real = tmp_path / "home" / "sessions" / "--proj--" / "aaaaaaaa-0000-4000-8000-000000000000"
     target = elsewhere / "aaaaaaaa-0000-4000-8000-000000000000"
     real.rename(target)
-    try:
-        real.symlink_to(target, target_is_directory=True)
-    except (OSError, NotImplementedError):
-        pytest.skip("ссылки недоступны")
+    create_directory_link(target, real)
     assert history.locate(tmp_path / "home", project, "aaaaaaaa-0000-4000-8000-000000000000") is None
 
 

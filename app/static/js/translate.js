@@ -835,7 +835,7 @@ function build(view, ctx) {
         nodes.push(dayNodes.get(label));
         last = label;
       }
-      const sig = JSON.stringify({ ...item, detail: undefined });   // слова состояния — ниже, на месте
+      const sig = JSON.stringify({ ...item, detail: undefined, card: undefined });   // состояние и очередь обновляем на месте
       const old = rows.get(item.id);
       const r = old && old.sig === sig ? old : { sig, ...row(item) };
       const meta = metaText(item);

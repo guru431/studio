@@ -1,16 +1,26 @@
 //! Вложения хода моста. Для обычного base64 достаточно проверить алфавит и длину,
 // не выделяя ещё один буфер размером с файл.
+use crate::schema::at;
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyString};
 
 type List<'py> = Bound<'py, PyList>;
 
-fn decoded_size(s: &Bound<'_, PyAny>, message: &'static str) -> PyResult<usize> {
-    let py = s.py();
-    let s = s
-        .extract::<&str>()
-        .map_err(|_| PyValueError::new_err(message))?;
+fn field<'py>(
+    item: &Bound<'py, PyAny>,
+    key: &str,
+    message: &'static str,
+) -> PyResult<Bound<'py, PyString>> {
+    at(item, &[key])
+        .and_then(|v| v.cast_into::<PyString>().ok())
+        .ok_or_else(|| PyValueError::new_err(message))
+}
+
+fn decoded_size(item: &Bound<'_, PyAny>, message: &'static str) -> PyResult<usize> {
+    let py = item.py();
+    let data = field(item, "data", message)?;
+    let s = data.to_str().map_err(|_| PyValueError::new_err(message))?;
     let payload = s.trim_end_matches('=');
     let padding = s.len() - payload.len();
     if payload
@@ -40,7 +50,7 @@ fn decoded_size(s: &Bound<'_, PyAny>, message: &'static str) -> PyResult<usize> 
 pub fn turn_images<'py>(images: &List<'py>, limit: usize, maximum: usize) -> PyResult<List<'py>> {
     let mut remaining = maximum;
     for image in images {
-        let n = decoded_size(&image.get_item("data")?, "изображение не читается")?;
+        let n = decoded_size(&image, "изображение не читается")?;
         if n == 0 {
             return Err(PyValueError::new_err("изображение пустое"));
         }
@@ -64,8 +74,8 @@ pub fn turn_attachments<'py>(
     let py = items.py();
     let mut total = 0usize;
     for image in images {
-        let data = image.get_item("data")?;
-        let s = data.extract::<&str>()?;
+        let data = field(&image, "data", "изображение не читается")?;
+        let s = data.to_str()?;
         total = total.saturating_add(
             (s.len() / 4 * 3)
                 .saturating_sub(s.bytes().rev().take(2).filter(|b| *b == b'=').count()),
@@ -73,8 +83,7 @@ pub fn turn_attachments<'py>(
     }
     let out = PyList::empty(py);
     for item in items {
-        let raw = item.get_item("name")?;
-        let raw = raw.cast::<PyString>()?;
+        let raw = field(&item, "name", "нужно имя вложения")?;
         let normalized;
         let basename = if let Ok(name) = raw.to_str() {
             name
@@ -100,7 +109,7 @@ pub fn turn_attachments<'py>(
         if name.is_empty() {
             return Err(PyValueError::new_err("нужно имя вложения"));
         }
-        let n = decoded_size(&item.get_item("data")?, "вложение не читается")?;
+        let n = decoded_size(&item, "вложение не читается")?;
         total = total.saturating_add(n);
         if n > limit || total > maximum {
             return Err(PyOverflowError::new_err(

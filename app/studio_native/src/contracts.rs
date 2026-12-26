@@ -10,6 +10,7 @@ type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 type Features<'py> = (Option<Dict<'py>>, List<'py>, bool, bool);
+type Artifact = (String, String, String);
 
 fn text(v: Option<Value<'_>>, limit: usize) -> String {
     static HIDDEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{C}\p{Z}&&[^ ]]").unwrap());
@@ -238,7 +239,14 @@ pub fn mcp_first_text(result: &Value<'_>, limit: usize) -> PyResult<String> {
 }
 
 #[pyfunction]
-pub fn mcp_artifacts(data: &Value<'_>) -> PyResult<Vec<(String, String, String)>> {
+pub fn mcp_artifacts(data: &Value<'_>) -> PyResult<Vec<Artifact>> {
+    Ok(artifact_items(data)?
+        .into_iter()
+        .map(|(file, _)| file)
+        .collect())
+}
+
+pub(super) fn artifact_items<'py>(data: &Value<'py>) -> PyResult<Vec<(Artifact, Value<'py>)>> {
     let mut found = vec![];
     for a in items(at(data, &["artifacts"])).take(128) {
         let Some(key) = id(&a, "id", "art_") else {
@@ -248,7 +256,8 @@ pub fn mcp_artifacts(data: &Value<'_>) -> PyResult<Vec<(String, String, String)>
             continue;
         };
         if is(&a, &["download_path"], &format!("/artifacts/{key}/content")) {
-            found.push((key, mime, clean(at(&a, &["name"]), 120)?));
+            let file = (key, mime, clean(at(&a, &["name"]), 120)?);
+            found.push((file, a));
         }
     }
     Ok(found)

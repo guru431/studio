@@ -1826,13 +1826,17 @@ def test_translate_running_record_grows_in_place_and_stops(browser, live, transl
     assert not problems(r), problems(r)
 
 
-def test_translate_waiting_row_keeps_its_node_and_open_clears_poll_error(browser, live, translator, monkeypatch):
-    """Запись ждёт карту: «жду карту · м:сс» меняется каждую секунду, а строка истории — тот же узел через два
+@pytest.mark.parametrize("width", [320, 1280])
+def test_translate_waiting_row_keeps_its_node_and_open_clears_poll_error(browser, live, translator, monkeypatch, width):
+    """Запись ждёт карту. Меняются время и место в очереди, а строка истории — тот же узел через два
     обновления ленты (слова — на месте, фокус на строке остаётся). Опрос открытой записи не удался — слова под
     окнами; нажатие на её строку (свежая копия той же записи) их снимает, хоть опрос и не наладился."""
-    import translate
-    monkeypatch.setattr(translate, "RETRY_SEC", 1)                     # «Остановить» — после паузы
-    live.add_user("tl-wait")
+    from itertools import count
+    import card
+    ahead = count(1)
+    monkeypatch.setattr(card, "info", lambda section, job_id: {"busy": "image", "minutes": None, "ahead": next(ahead)})
+    login = f"tl-wait{width}"
+    live.add_user(login)
     gw = translator
     gw.chat_error = (503, {"error": {"message": "карта занята"}})
     spy = r"""(() => { window.lists = 0; window.failPolls = 0; const real = window.fetch;
@@ -1844,14 +1848,8 @@ def test_translate_waiting_row_keeps_its_node_and_open_clears_poll_error(browser
         return real(url, opts); };
       return true; })()"""
     meta = "document.querySelector('.tl-row[aria-current=true] .tl-meta').textContent"
-    reopen = """(async () => { document.querySelector('.tl-row[aria-current=true] .tl-open').click();
-      for (let i = 0; i < 100; i++) {
-        if (document.querySelector('.tl-error').textContent === '') return window.failPolls > 0;
-        await new Promise((ok) => setTimeout(ok, 20));
-      }
-      return false; })()"""
     try:
-        r = browser.drive(live.url + "/", [*translating("tl-wait"),
+        r = browser.drive(live.url + "/", [*translating(login),
             ("eval", "spy", spy),
             set_value("#tl-source", "en"),
             ("type", "#tl-input", "Hello"), ("click", "#tl-go"),
@@ -1862,20 +1860,21 @@ def test_translate_waiting_row_keeps_its_node_and_open_clears_poll_error(browser
             ("wait", f"window.lists - window.keep[2] >= 2 && {meta} !== window.keep[1]"),
             ("eval", "kept", f"""[window.keep[0] === document.querySelector('.tl-row[aria-current=true]'),
               window.keep[0].isConnected, document.activeElement === window.keep[0].querySelector('.tl-open'),
-              {meta}.includes('жду карту')]"""),
+              {meta}.includes('жду карту') && {meta}.includes('перед вами заданий')]"""),
             ("eval", "fail", "window.failPolls = 1"),
             ("wait", "document.querySelector('.tl-error').textContent === 'Нет связи с сервером'"),
-            ("eval", "reopened", reopen),
+            ("click", ".tl-row[aria-current=true] .tl-open"),
+            ("wait", "document.querySelector('.tl-error').textContent === '' && window.failPolls > 0"),
             ("eval", "heal", "window.failPolls = 0"),
             ("click", "#tl-stop"),
             ("wait", "document.querySelector('.tl-row[data-state=cancelled]')"
-                     " && document.querySelector('#tl-status').textContent === 'остановлено'")])
+                     " && document.querySelector('#tl-status').textContent === 'остановлено'")],
+            width=width, mobile=width == 320, touch=width == 320)
     finally:
         gw.chat_error = None
     assert not r.get("failed"), r
     v = r["values"]
     assert v["kept"] == [True, True, True, True]
-    assert v["reopened"] is True
     assert not problems(r), problems(r)
 
 

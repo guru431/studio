@@ -402,6 +402,14 @@ def test_turn_input_validation_padding_and_combined_budget():
             module.turn_attachments([file], images, 4, 4)
 
 
+def test_turn_input_rejects_malformed_fields():
+    for image in (None, {}, {"data": None}, {"data": 3}, {"data": b"YQ=="}):
+        invalid("turn_images", [image], 4, 4)
+        invalid("turn_attachments", [], [image], 4, 4)
+    for item in (None, {}, {"name": 3, "data": "YQ=="}, {"name": "a"}, {"name": "a", "data": None}):
+        invalid("turn_attachments", [item], [], 4, 4)
+
+
 def test_exact_report_differences_and_input_types():
     rows = [["A", "1.230", "in"], ["A", "0.235", "out"]]
     report = same("subtotal_report", rows, ["name", "price", "dir"], "price", ["name"], {"dir": "in"}, {"dir": "out"})
@@ -426,6 +434,18 @@ def test_file_presentation_separates_inline_and_downloads():
         assert len(inline) == 1 and files[0][2] == "sample.srt"
         same("present_files", result, False, set(), {"text/plain"})
     same("present_files", {"structuredContent": {"value": "тест"}}, True, set(), set())
+
+
+def test_file_presentation_uses_metadata_from_the_validated_artifact():
+    aid = "art_" + "1" * 32
+    valid = {"id": aid, "name": "a.txt", "mime_type": "text/plain", "download_path": f"/artifacts/{aid}/content",
+             "path": "out/a.txt", "expires_at": 42}
+    malformed = {"id": aid, "path": "out/b.txt", "expires_at": None}
+    result = {"structuredContent": {"artifacts": [None, valid, malformed, *[None] * 125, valid]}}
+    _, _, [(_, _, _, info)] = same("present_files", result, True, set(), {"text/plain"})
+    assert info["path"] == valid["path"] and info["expires_at"] == 42
+    _, _, [(_, _, _, info)] = same("present_files", result, False, set(), {"text/plain"})
+    assert info == {"mime": "text/plain", "name": "a.txt"}
 
 
 def test_media_form_compatibility_and_order():

@@ -1,5 +1,6 @@
 """Detailed reading for the explicit file dialog. Chat and KB indexing keep their original visibility."""
 import posixpath
+import re
 from defusedxml.ElementTree import fromstring
 
 import documents
@@ -87,7 +88,9 @@ def read(name, data, opts):
         if suffix == ".xlsx":
             text = core.sheet_text(office.sheet_rows(data, all_sheets=True), limit)
         else:
-            text = "\n".join("\t".join(row) for row in office.text_rows(documents._plain(data))[:limit])
+            rows = office.text_rows(documents._plain(data))[:limit]
+            breaks = re.compile(r"[\r\n\t]+")
+            text = "\n".join("\t".join(breaks.sub(" ", cell) for cell in row) for row in rows)
     else:
         text = documents.extract(name, data)
     meta = book_metadata(suffix, data) if suffix in (".epub", ".fb2") else ""

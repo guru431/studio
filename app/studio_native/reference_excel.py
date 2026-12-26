@@ -41,6 +41,6 @@ def excel_row(cells, formulas, title, budget, formatted):
 
 def sheet_text(rows, limit):
     def clean(s):
-        return re.sub(r"[\r\n\t]+", " ", s) if limit is None else s
+        return re.sub(r"[\r\n\t]+", " ", s)
     return "\n".join(f"{clean(sheet)} [{n}] " + "\t".join(map(clean, row))
                      for sheet, n, row in rows if limit is None or n <= limit)
