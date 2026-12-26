@@ -662,7 +662,8 @@ function build(view, ctx) {
       if (!sending) closeEdit();
     }));
   let passportKey = '';
-  const ring = contextRing(estimateContext, { open: () => ctxWindow.open() });
+  const canEstimate = () => !!chatId && chat?.chat.id === chatId && !editing;
+  const ring = contextRing(estimateContext, { open: () => ctxWindow.open(), available: canEstimate });
   // навык над полем (chat-skills.js): меню «/» и чип #skill-chip; выбор и снятие — новая оценка контекста
   const skillHost = el('div', { class: 'chat-skill', id: 'chat-skill', hidden: true });
   const options = el('div', { class: 'chat-options' }, webToggle, thinkToggle, roles.chip, roles.menu,
@@ -1905,8 +1906,8 @@ function build(view, ctx) {
      (грузятся при отправке) — здесь грубо: фото — 1000 токенов (как chat.estimate_tokens), текстовый файл — байты / 3,
      PDF и DOCX — не оценить до разбора. Новый диалог — нечего оценивать */
   async function estimateContext() {
+    if (!canEstimate()) return null;
     const id = chatId;
-    if (!id || chat?.chat.id !== id || editing) return null;
     const sent = atts.filter((a) => a.meta && !a.error);
     const local = atts.filter((a) => !a.meta && !a.error && a.file);
     const skillId = skills.chosen()?.id;
@@ -3399,6 +3400,7 @@ function build(view, ctx) {
     queue.show(created.id);
     made.id = created.id;
     chat = { chat: created, messages: [], file_count: 0 };
+    ring.schedule();
     shareContext();
     draft = null;
     // ушли из раздела или в другой диалог, пока создавался этот, — адрес не трогать: ход дочитает «В работе»

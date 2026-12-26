@@ -2,9 +2,10 @@ import { contextMeter } from './context-meter.js';
 
 const DELAY_MS = 800;
 
-/** Кольцо: `request()` — Promise оценки {tokens, limit} или null (оценивать нечего); `open()` — окно по нажатию.
+/** Кольцо: `available()` — можно ли оценить контекст до отправки запроса, `open()` — окно по нажатию.
+ * `request()` — Promise оценки {tokens, limit} или null, если диалог уже закрыт.
  * → { node, schedule, hide } */
-export function contextRing(request, { open } = {}) {
+export function contextRing(request, { open, available = () => true } = {}) {
   const { node, set } = contextMeter('ctx-meter', { estimated: true });
   node.hidden = true;
   if (open) node.addEventListener('click', () => open());
@@ -36,6 +37,9 @@ export function contextRing(request, { open } = {}) {
     schedule(now = false) {
       clearTimeout(timer);
       const mine = ++seq;
+      if (!available()) return paint(null);
+      // Занимаем место сразу, чтобы ответ /estimate не сдвинул действия под пальцем.
+      if (node.hidden) paint({ tokens: null, limit: null });
       if (now) run(mine);
       else timer = setTimeout(() => run(mine), DELAY_MS);
     },

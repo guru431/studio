@@ -178,14 +178,24 @@ if True:
         route = 'chat/' + cid
         trigger_id, content_id = 'chat-share', 'messages'
     try:
+        delayed = section == 'chat' and width == 852
         with focus_browser.new_context(viewport={'width': width, 'height': 900}, is_mobile=mobile,
+                                       service_workers='block' if delayed else 'allow',
                                        has_touch=mobile, extra_http_headers={'Cookie': cookie}) as context:
             if focus_browser.browser_type.name == 'firefox':
                 context.add_cookies([{'name': key, 'value': value, 'url': live.url, 'secure': True,
                                      'httpOnly': True, 'sameSite': 'Lax'} for key, value in cookies.items()])
             page = context.new_page()
             page.set_default_timeout(15000)
-            page.goto(live.url + '/#/' + route, wait_until='commit')
+            if delayed:
+                # Удерживаем первую оценку контекста до выбора кнопки экспорта.
+                estimate = f'{live.url}/api/chats/{cid}/estimate'
+                pending = []
+                page.route(estimate, lambda route: pending.append(route), times=1)
+                with page.expect_request(estimate):
+                    page.goto(live.url + '/#/' + route, wait_until='commit')
+            else:
+                page.goto(live.url + '/#/' + route, wait_until='commit')
             md = page.locator(f'#{content_id} .md').last
             pw.expect(md.locator('pre code')).to_contain_text('Сохранено', timeout=15000)
             trigger = page.locator('#' + trigger_id)
@@ -245,9 +255,19 @@ if True:
             }''')
             layout = 'document.fonts.ready.then(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))'
             page.evaluate(layout)
-            if not trigger.is_visible():
-                more = page.locator(f'#{section}-status-more')
+            more = page.locator(f'#{section}-status-more')
+            inline = trigger.is_visible()
+            if delayed:
+                target = trigger if inline else more
+                before = target.bounding_box()
+                pending.pop().fulfill(json={'tokens': 250, 'limit': 1000})
+                pw.expect(page.locator('#ctx-meter-text')).to_have_text('25%')
+                page.evaluate(layout)
+                assert before and target.bounding_box() == before
+                assert trigger.is_visible() == inline
+            if not inline:
                 more.tap() if mobile else more.click()
+                pw.expect(trigger).to_be_visible()
                 if width == 320:
                     # Перенос кнопок не должен закрыть «⋯» между двумя касаниями.
                     for size in (1280, width):

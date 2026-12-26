@@ -91,7 +91,7 @@ def test_passport_warning_and_context_ring(browser, live, width):
         ("eval", "left", "document.querySelector('#composer .att-chip .att-name').textContent"),
         ("click", "#composer .att-chip .att-remove"), ("wait", f"{CHIPS} === 0"),
         ("type", "#chat-input", "Привет"), ("click", "#send"), ("wait", ANSWERED),
-        ("wait", f"!{RING}.hidden"),
+        ("wait", f"{RING}.dataset.level === 'green'"),
         ("eval", "calm", f"[{RING}.className, {RING}.getAttribute('aria-label')]"),
         ("eval", "sizes", f"""[{RING}.getBoundingClientRect().width,
           !!{RING}.closest('.code-status-bar')]"""),
@@ -99,6 +99,12 @@ def test_passport_warning_and_context_ring(browser, live, width):
         ("eval", "warn", f"[{RING}.dataset.level, {RING}.title]"),
         long_text(28500), ("wait", f"{RING}.dataset.level === 'red'"),
         ("eval", "full", f"{RING}.dataset.level"),
+        ("click", ".msg-edit"), ("eval", "editing", f"{RING}.hidden"),
+        ("eval", "pending", """(() => {
+          document.querySelector('.chat-edit-cancel').click();
+          const ring = document.querySelector('#ctx-meter');
+          return [ring.hidden, ring.textContent, ring.hasAttribute('data-used')];
+        })()"""),
         ("eval", "fits", NO_OVERFLOW)],
         width=width, mobile=width == 320)
     assert not r.get("failed"), r
@@ -115,6 +121,7 @@ def test_passport_warning_and_context_ring(browser, live, width):
     assert limit == "10 000"
     assert usage == f"Контекст ~{(int(used.replace(' ', '')) + 50) // 100}"
     assert v["full"] == "red"
+    assert v["editing"] is True and v["pending"] == [False, "—", False]
     assert v["fits"] is True
     assert not problems(r), problems(r)
 
