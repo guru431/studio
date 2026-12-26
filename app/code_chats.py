@@ -1,5 +1,4 @@
 """Сессии помощников проекта, история, ходы и очередь ввода."""
-from pathlib import PurePosixPath, PureWindowsPath
 from pydantic import BaseModel
 import asyncio
 import auth
@@ -510,28 +509,16 @@ async def chat_state(aid: int, pid: str, chat: str, body: ChatSettings, request:
 
 def _agent_settings(aid, engine, body):
     link = bridge.LINKS.get(aid)
-    if link and link.hello.get("android_v1"):
-        if (engine != "studio" or body.access not in (None, "default") or body.agent_mode or body.additional_directories
-                or body.android_mode == "system"):
-            raise _refuse(422, "invalid", "Выберите режим управления телефоном")
-        return {"android_mode": body.android_mode} if body.android_mode else {}
-    if body.android_mode:
-        raise _refuse(422, "invalid", "Режим телефона доступен только на Android")
-    extra = body.model_dump(include={'agent_mode', 'additional_directories'}, exclude_none=True)
-    if extra:
-        if engine == "antigravity":
-            if "agent_mode" in extra:
-                raise _refuse(422, "invalid", "Эти настройки недоступны у выбранного помощника")
-            if "additional_directories" in extra:
-                require_engine_feature(aid, engine, "directories")
-        elif engine == "opencode":
-            require_capability(aid, 'opencode_features')
-        else:
-            raise _refuse(422, 'invalid', 'Эти настройки недоступны у выбранного помощника')
-        directories = extra.get('additional_directories', [])
-        if any(not 1 <= len(path) <= 1024 or not (PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute())
-           or any(ord(c) < 32 or c in '*?' for c in path) for path in directories):
-            raise _refuse(422, 'invalid', 'Нужны полные пути каталогов без шаблонов')
+    try:
+        extra, required = core.turn_settings(bool(link and link.hello.get("android_v1")), engine, body)
+    except ValueError as exc:
+        raise _refuse(422, "invalid", str(exc)) from None
+    if required == "directories":
+        require_engine_feature(aid, engine, required)
+    elif required:
+        require_capability(aid, required)
+    if extra.get("additional_directories") and not core.turn_directories(extra["additional_directories"]):
+        raise _refuse(422, "invalid", "Нужны полные пути каталогов без шаблонов")
     return extra
 
 
@@ -593,26 +580,12 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
     if engine in bridge.ENGINE_FEATURES and body.access not in (None, "default"):
         require_engine_feature(aid, engine, "rights")
     if link is not None:
-        if body.access is not None and not link.hello.get("chat_state"):
-            raise _refuse(409, "unsupported", "обновите мост для выбора прав доступа")
-        if images and link.hello.get("images") is not True:
-            raise _refuse(409, "unsupported", "обновите мост на компьютере для отправки изображений")
-        if attachments and link.hello.get("attachments") is not True:
-            raise _refuse(409, "unsupported", "обновите мост на компьютере для отправки вложений")
-        if not link.hello.get("large_attachments"):
-            sizes = [len(item["data"]) // 4 * 3 - item["data"][-2:].count("=") for item in [*images, *attachments]]
-            if any(size > 5 * 1024 * 1024 for size in sizes) or sum(sizes) > 8 * 1024 * 1024:
-                raise _refuse(409, "unsupported", "Обновите мост на компьютере для вложений до 10 МиБ и 30 МиБ на сообщение")
+        if reason := core.turn_support(link.hello, body.access is not None, images, attachments):
+            raise _refuse(409, "unsupported", reason)
         catalog = (studio_cli.catalog() if engine == "studio" else
                    link.hello if engine == "claude" else link.hello.get(engine, {}))
-        efforts = catalog.get("efforts", ())
-        if body.model is not None:
-            model = next((m for m in catalog.get("models", ()) if m["id"] == body.model), None)
-            if model is None:
-                raise _refuse(422, "model", NO_MODEL)
-            efforts = model.get("efforts", efforts)
-        if body.effort is not None and body.effort not in efforts:
-            raise _refuse(422, "effort", NO_EFFORT)
+        if issue := core.turn_choice(catalog, body.model, body.effort):
+            raise _refuse(422, issue, NO_MODEL if issue == "model" else NO_EFFORT)
     key = (request.state.user.id, aid, pid, chat, engine, body.request_id) if body.request_id is not None else None
     if link and link.hello.get("android_v1"):
         if not key:

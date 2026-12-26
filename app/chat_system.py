@@ -69,21 +69,13 @@ def base(user_id: int, conn, role_row: "dict | None", project_id: str | None = N
     """Куски 1–3: дата, профиль подключения `conn` (None или Cleaner — без профиля), роль (`roles.get`)."""
     operations.check(user_id)
     zone = state.DB.execute("SELECT timezone FROM users WHERE id = ?", (user_id,)).fetchone()[0]
-    pieces = [today_line(clock.NOW(), zone)]
-    profile = profiles.text_of(conn)[:PROFILE_MAX] if conn is not None else ""
-    if profile:
-        pieces.append(profile)
-    if role_row is not None:
-        pieces.append(f"{ROLE_HEAD.format(clean(role_row['name'], roles.NAME_MAX))}\n{clean(role_row['text'], ROLE_MAX)}")
+    date = today_line(clock.NOW(), zone)
+    profile = profiles.text_of(conn) if conn is not None else ""
     project = chat_projects.owned(user_id, project_id) if project_id else None
-    if project and project["context"]:
-        pieces.append("Инструкции пользователя для проекта:\n" + clean(project["context"], 8000))
     remembered = memory_block(user_id, project_id if project_id and not (project and project["inbox"]) else None)
-    if remembered:
-        pieces.append(remembered)
-    if project_id:
-        pieces.append(ARTIFACT_NOTE)
-    return "\n\n".join(pieces)
+    labels = ROLE_HEAD, "Инструкции пользователя для проекта:\n", ARTIFACT_NOTE if project_id else "", CUT
+    return core.system_text(date, profile, role_row, project["context"] if project else None, remembered,
+                            labels, (PROFILE_MAX, roles.NAME_MAX, ROLE_MAX, 8000))
 
 
 def memory_block(user_id: int, project_id: str | None = None) -> str:

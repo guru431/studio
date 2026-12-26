@@ -2,13 +2,9 @@
 
 The fragment may load libraries from the CDN hosts below. Studio serves its own lucide and image scripts when needed,
 and includes project image data in the document itself."""
-import json
-import posixpath
-import re
 import secrets
 from collections.abc import Sequence
 from html.parser import HTMLParser
-from pathlib import PurePosixPath, PureWindowsPath
 
 import clock
 from studio_native import core
@@ -27,16 +23,11 @@ CDNS = ('https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://esm.sh '
 FONTS = 'https://fonts.googleapis.com https://fonts.gstatic.com https://fonts.bunny.net'
 LUCIDE = '/static/vendor/lucide.min.js'
 IMAGE_SCRIPT = '/static/js/code-visualization-images.js'
-USES_LUCIDE = re.compile(r'lucide', re.IGNORECASE)
+
+
 # 'self' allows the Studio static scripts in the sandboxed frame.
 def frame_policy(external=False):
-    libraries = " " + CDNS if external else ""
-    styles = libraries + " " + FONTS if external else ""
-    return (f"default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'self'{libraries}; "
-       f"style-src 'unsafe-inline'{styles}; img-src data: blob:; "
-       f"font-src data:{styles}; media-src data: blob:; connect-src data: blob:; "
-       "worker-src blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; "
-       "form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts")
+    return core.preview_policy(external, CDNS, FONTS)
 
 
 def forget(user_id: int, session: str) -> None:
@@ -65,13 +56,10 @@ class _ImageReferences(HTMLParser):
         'textarea', 'title', 'noscript', 'xmp', 'iframe', 'noembed', 'noframes',
     }
 
-    def __init__(self, fragment: str, directory: str, path_max: int):
+    def __init__(self, directory: str, path_max: int):
         super().__init__()
-        self.fragment = fragment
         self.references = core.ImageReferences(directory, path_max, MAX_IMAGES, MAX_IMAGE_REFERENCES, IMAGE_SUFFIXES)
-        self.tags: list[tuple[int, int, str]] = []
-        self.line = 1
-        self.line_start = 0
+        self.tags: list[tuple[int, int, int, str]] = []
 
     def handle_starttag(self, tag, attrs):
         if tag not in ("img", "a") or len(self.tags) >= MAX_IMAGE_TAGS:
@@ -80,52 +68,23 @@ class _ImageReferences(HTMLParser):
         replacement = self.references.rewrite(tag, attrs, original)
         if replacement is None:
             return
-        line, column = self.getpos()
-        for _ in range(line - self.line):
-            self.line_start = self.fragment.index('\n', self.line_start) + 1
-        self.line = line
-        start = self.line_start + column
-        self.tags.append((start, start + len(original), replacement))
-
-    def rewritten(self) -> str:
-        chunks = []
-        previous = 0
-        for start, end, replacement in self.tags:
-            chunks.extend((self.fragment[previous:start], replacement))
-            previous = end
-        chunks.append(self.fragment[previous:])
-        return ''.join(chunks)
+        self.tags.append((*self.getpos(), len(original), replacement))
 
 
 def relative_images(fragment: str, source: str, project_dir: str, path_max: int) -> tuple[str, dict[str, list[str]]]:
     """Only paths below the bridge's project root, using the HTML's directory as the base."""
-    source = source.replace('\\', '/')
-    if source.startswith('/') or re.match(r'^[A-Za-z]:', source):
-        root = project_dir.replace('\\', '/')
-        flavor = PureWindowsPath if root.startswith('//') or re.match(r'^[A-Za-z]:', root) else PurePosixPath
-        if not flavor(root).is_absolute():
-            return fragment, {}
-        try:
-            source = flavor(source).relative_to(flavor(root)).as_posix()
-        except ValueError:
-            return fragment, {}
-    if any(part in ('', '.', '..') for part in source.split('/')):
+    directory = core.preview_directory(source, project_dir)
+    if directory is None:
         return fragment, {}
-    parser = _ImageReferences(fragment, posixpath.dirname(source), path_max)
+    parser = _ImageReferences(directory, path_max)
     parser.feed(fragment)
     parser.close()
-    return parser.rewritten(), parser.references.mapping()
+    return core.preview_fragment(fragment, parser.tags), parser.references.mapping()
 
 
 def document(fragment: str, images: Sequence[tuple[list[str], str]] = ()) -> str:
     # The same font/color variables used by Codex fragments; all styles stay in the frame.
-    icons = (f'\n<script src="{LUCIDE}"></script>\n'
-             '<script>globalThis.lucide?.createIcons({attrs:{width:16,height:16}});</script>'
-             if USES_LUCIDE.search(fragment) else '')
-    # The map keys are original HTML attribute values, so prevent an embedded closing script tag.
-    assets = ('<script type="application/json">' + json.dumps(images).replace('<', r'\u003c') + '</script>'
-              + f'<script src="{IMAGE_SCRIPT}"></script>' if images else '')
-    return ('''<!doctype html><html lang="ru"><head><meta charset="utf-8">
+    header = '''<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="no-referrer"><title>Визуализация</title>
 <style>:root{color-scheme:light dark;--color-background-primary:light-dark(#fff,#202020);
@@ -138,5 +97,5 @@ def document(fragment: str, images: Sequence[tuple[list[str], str]] = ()) -> str
 *{box-sizing:border-box}body{margin:0;padding:12px;font:14px var(--font-sans);
 color:var(--color-text-primary);background:var(--color-background-primary)}
 button,input,select,textarea{font:inherit}svg{max-width:100%}</style>
-</head><body>''' + fragment + icons + assets + '''
-</body></html>''')
+</head><body>'''
+    return core.preview_document(header, fragment, images, LUCIDE, IMAGE_SCRIPT)

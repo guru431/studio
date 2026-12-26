@@ -47,6 +47,7 @@ MAX_BYTES = 1024 * 1024
 TIMEOUT = 30
 DISCOVER_SEC = 60                            # срок списка инструментов одного сервера в ходе чата
 PROMPTS_MAX = 32                             # подсказок сервера в каталоге
+NAME = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 PROMPT_TITLE_MAX = 120
 PROMPT_DESCRIPTION_MAX = 300
 PROMPT_ARGUMENTS_MAX = 16
@@ -55,7 +56,6 @@ RESOURCES_MAX = 64                           # ресурсов сервера �
 RESOURCE_URI_MAX = 2048
 RESOURCE_MAX = 1024 * 1024                   # текст ресурса из resources/read, байт UTF-8
 PROTOCOL = "2025-06-18"
-NAME = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
 HEADER = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 FORBIDDEN = {"host", "cookie", "content-length", "transfer-encoding", "connection", "content-type", "accept",
              "mcp-session-id", "mcp-protocol-version", "x-studio-user"}
@@ -111,16 +111,10 @@ def secret(item):
 
 
 def public(item, uid=None):
-    shared = item["user_id"] is None
-    out = {"id": item["id"], "name": item["name"], "url": "" if shared and uid is not None else item["url"],
-           "enabled": bool(item["enabled"])}
-    if shared:
-        out["shared"] = True
-        out["dialog_default"] = bool(item["dialog_default"])
-        if uid is None:                          # флажок — редактору администратора
-            out["protected"] = bool(item["protected"])
-            mode, approved, observed = mcp_catalog_policy.rule(item["id"])
-            out.update(default_new_tool_policy=mode, catalog_changed=approved != observed)
+    out = core.mcp_card(item, uid is None)
+    if item["user_id"] is None and uid is None:
+        mode, approved, observed = mcp_catalog_policy.rule(item["id"])
+        out.update(default_new_tool_policy=mode, catalog_changed=approved != observed)
     return out
 
 
@@ -331,8 +325,7 @@ async def catalog_for(uid, refresh=False):
             mode, approved, _ = mcp_catalog_policy.rule(item["id"])
             tools = []
             for tool in found.tools:
-                if (not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or not NAME.fullmatch(tool["name"])
-                        or not access.tool_allowed(uid, item["id"], tool["name"])):
+                if not core.mcp_tool_valid(tool, False) or not access.tool_allowed(uid, item["id"], tool["name"]):
                     continue
                 review = mcp_catalog_policy.state_for(tool, mode, approved)
                 if review != "deny":
@@ -517,27 +510,28 @@ class Session:
         if self.version is None:
             await self.initialize()
 
-    async def tools(self):
-        """Инструменты сервера (`tools/list` с листанием): не больше MAX_TOOLS — набрав их, листание
-        останавливается, лишнее отбрасывается, `trimmed` — признак урезанного списка."""
+    async def _pages(self, kind, maximum, invalid_list, invalid_page):
         await self.ensure()
-        tools, cursor, seen = [], None, set()
-        self.trimmed = False
+        found, cursor, seen = [], None, set()
+        limits = PROMPT_TITLE_MAX, PROMPT_DESCRIPTION_MAX, PROMPT_ARGUMENTS_MAX, RESOURCE_URI_MAX
         while True:
-            result = await self.rpc("tools/list", {"cursor": cursor} if cursor else {})
-            batch = result.get("tools")
-            if not isinstance(batch, list):
-                raise refused("MCP вернул неверный список инструментов")
-            tools.extend(batch)
-            cursor = result.get("nextCursor")
-            if len(tools) >= MAX_TOOLS:
-                self.trimmed = len(tools) > MAX_TOOLS or bool(cursor)
-                return self._observe_tools(tools[:MAX_TOOLS])
-            if not cursor:
-                return self._observe_tools(tools)
-            if not isinstance(cursor, str) or len(cursor) > 8192 or cursor in seen or not batch:
-                raise refused("MCP вернул неверную страницу инструментов")
+            result = await self.rpc(f"{kind}/list", {"cursor": cursor} if cursor else {})
+            error, page, cursor, trimmed = core.mcp_page(result, kind, seen, maximum - len(found), limits)
+            if error == "list":
+                raise refused(invalid_list)
+            if error:
+                raise refused(invalid_page)
+            found.extend(page)
+            if cursor is None:
+                return found, trimmed
             seen.add(cursor)
+
+    async def tools(self):
+        """Каталог инструментов до MAX_TOOLS с пометкой урезанного списка."""
+        self.trimmed = False
+        tools, self.trimmed = await self._pages("tools", MAX_TOOLS, "MCP вернул неверный список инструментов",
+                                               "MCP вернул неверную страницу инструментов")
+        return self._observe_tools(tools)
 
     def _observe_tools(self, tools):
         if self.owner_id is None and mcp_catalog_policy.rule(self.sid)[0] != "inherit":
@@ -573,66 +567,33 @@ class Session:
     async def prompts(self):
         """Подсказки сервера (`prompts/list` с листанием): не больше PROMPTS_MAX, неверные пропускаются, длинные
         подписи обрезаются."""
-        await self.ensure()
-        prompts, cursor, seen = [], None, set()
-        while True:
-            result = await self.rpc("prompts/list", {"cursor": cursor} if cursor else {})
-            batch = result.get("prompts")
-            if not isinstance(batch, list):
-                raise refused("MCP вернул неверный список подсказок")
-            prompts.extend(item for item in map(_prompt, batch) if item is not None)
-            cursor = result.get("nextCursor")
-            if len(prompts) >= PROMPTS_MAX or not cursor:
-                return prompts[:PROMPTS_MAX]
-            if not isinstance(cursor, str) or len(cursor) > 8192 or cursor in seen or not batch:
-                raise refused("MCP вернул неверную страницу подсказок")
-            seen.add(cursor)
+        prompts, _ = await self._pages("prompts", PROMPTS_MAX, "MCP вернул неверный список подсказок",
+                                       "MCP вернул неверную страницу подсказок")
+        return prompts
 
     async def prompt(self, name, args):
         """Текст сообщений `user` подсказки (`prompts/get`), не длиннее PROMPT_TEXT_MAX."""
-        if (not isinstance(name, str) or not NAME.fullmatch(name) or not isinstance(args, dict)
-                or len(args) > PROMPT_ARGUMENTS_MAX
-                or any(not isinstance(k, str) or not NAME.fullmatch(k) or not isinstance(v, str)
-                       or len(v) > PROMPT_TEXT_MAX for k, v in args.items())):
+        if not core.prompt_valid(name, args, PROMPT_ARGUMENTS_MAX, PROMPT_TEXT_MAX):
             raise refused("Неверные параметры подсказки MCP", "invalid", 422)
         await self.ensure()
         result = await self.rpc("prompts/get", {"name": name, "arguments": args})
-        messages = result.get("messages")
-        texts = [message["content"]["text"] for message in messages if isinstance(message, dict)
-                 and message.get("role") == "user" and isinstance(message.get("content"), dict)
-                 and message["content"].get("type") == "text" and isinstance(message["content"].get("text"), str)
-                 ] if isinstance(messages, list) else []
-        text = "\n\n".join(texts)[:PROMPT_TEXT_MAX]
+        text = core.mcp_prompt_text(result, PROMPT_TEXT_MAX)
         if not text.strip():
             raise refused("MCP вернул подсказку без текста")
         return text
 
     async def resources(self):
         """Ресурсы сервера (`resources/list` с листанием): не больше RESOURCES_MAX словарей с `uri`-строкой."""
-        await self.ensure()
-        found, cursor, seen = [], None, set()
-        while True:
-            result = await self.rpc("resources/list", {"cursor": cursor} if cursor else {})
-            batch = result.get("resources")
-            if not isinstance(batch, list):
-                raise refused("MCP вернул неверный список ресурсов")
-            found.extend(item for item in batch if isinstance(item, dict) and isinstance(item.get("uri"), str)
-                         and 0 < len(item["uri"]) <= RESOURCE_URI_MAX)
-            cursor = result.get("nextCursor")
-            if len(found) >= RESOURCES_MAX or not cursor:
-                return found[:RESOURCES_MAX]
-            if not isinstance(cursor, str) or len(cursor) > 8192 or cursor in seen or not batch:
-                raise refused("MCP вернул неверную страницу ресурсов")
-            seen.add(cursor)
+        found, _ = await self._pages("resources", RESOURCES_MAX, "MCP вернул неверный список ресурсов",
+                                     "MCP вернул неверную страницу ресурсов")
+        return found
 
     async def read_resource(self, uri):
         """Текст ресурса `uri` (`resources/read`): текстовые части подряд, не больше RESOURCE_MAX байт UTF-8."""
         await self.ensure()
         result = await self.rpc("resources/read", {"uri": uri}, max_bytes=8 * RESOURCE_MAX)
-        contents = result.get("contents")
-        text = "".join(part["text"] for part in contents if isinstance(part, dict) and isinstance(part.get("text"), str)
-                       ) if isinstance(contents, list) else ""
-        if len(text.encode("utf-8", "replace")) > RESOURCE_MAX:
+        text = core.mcp_resource_text(result, RESOURCE_MAX)
+        if text is None:
             raise refused("Ресурс MCP больше 1 МиБ")   # = RESOURCE_MAX
         return text
 
@@ -651,11 +612,6 @@ class Session:
 
 def _text(value, limit):
     return value.strip()[:limit] if isinstance(value, str) else ""
-
-
-def _prompt(item):
-    """Подсказка `prompts/list` в виде для каталога или None — неверное имя."""
-    return core.catalog_prompt(item, PROMPT_TITLE_MAX, PROMPT_DESCRIPTION_MAX, PROMPT_ARGUMENTS_MAX)
 
 
 TOOL_OFF = "Инструмент выключен в этом диалоге"
@@ -835,8 +791,7 @@ class Tools:
             return exc.detail["message"]
         except TimeoutError:
             return "MCP не ответил вовремя"
-        if any(not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or not NAME.fullmatch(tool["name"])
-               or not isinstance(tool.get("inputSchema"), dict) for tool in found.tools):
+        if any(not core.mcp_tool_valid(tool, True) for tool in found.tools):
             return "MCP вернул неверное описание инструмента"
         return found
 
@@ -918,9 +873,9 @@ class Tools:
             self.found.append((item, session, catalog))
             if item["user_id"] is None and item["protected"]:
                 self.protected.add(item["id"])
-            rules =mcp_sources.policy(item["id"]) if item["user_id"] is None else {}
+            rules = mcp_sources.policy(item["id"]) if item["user_id"] is None else {}
             mode, approved, _ = mcp_catalog_policy.rule(item["id"])
-            given = trimmed = 0
+            candidates = []
             for tool in catalog.tools:
                 if not access.tool_allowed(self.uid, item["id"], tool["name"]):   # закрыт группами доступа
                     continue
@@ -932,26 +887,21 @@ class Tools:
                 gated = tool["name"] == UPLOAD and hint["confirm"] is not None and tool["name"] not in on.get(item["id"], ())
                 if tool["name"] in off.get(item["id"], ()) or refusal is not None or gated:
                     continue
-                if len(self.calls) >= cap:
-                    trimmed += 1
-                    continue
-                name = tool_name(item["name"], tool["name"], self.calls)
+                automatic = (item["user_id"] is None and not item["protected"]
+                             and hint["confirm"] is None and review == "inherit")
+                candidates.append((tool, hint["open_world"], automatic))
+            offers, trimmed = core.mcp_offers(item["name"], candidates, self.calls,
+                                              (cap, described, SERVER_PART, CALL_MAX))
+            for name, tool, spec, open_world, search in offers:
                 self.calls[name] = (session, tool["name"], item["name"], tool)
-                if hint["open_world"]:
+                if open_world:
                     self.open_world.add(name)
-                meta = tool.get("_meta")
-                if (self.web_search_name is None and tool["name"] == "web_search_ddgs"
-                        and isinstance(meta, dict) and meta.get("studio/web-search") == "ddgs"
-                        and item["user_id"] is None and not item["protected"]
-                        and hint["open_world"] and hint["confirm"] is None and review == "inherit"):
+                if self.web_search_name is None and search:
                     self.web_search_name = name
-                self.specs.append({"type": "function", "function": {"name": name,
-                    "description": (f"{item['name']}: {tool['name']}. " + str(tool.get("description", "")))[:described],
-                    "parameters": tool["inputSchema"]}})
-                given += 1
+                self.specs.append(spec)
             if trimmed or catalog.trimmed:
                 self.notes.append((item["name"], TRIMMED.format(cap if trimmed else MAX_TOOLS)))
-            if given:
+            if offers:
                 self.instructions.append((item["name"], catalog.instructions))
 
     def _check_call(self, session, tool, spec, unified_search):

@@ -25,6 +25,7 @@ import clock
 import forms
 import sections
 import state
+from studio_native import core
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/roles")
@@ -146,17 +147,6 @@ async def read(request: Request, model: type[BaseModel]):
         raise HTTPException(422, INPUT) from None
 
 
-def _out(row) -> dict:
-    return {"id": row["id"], "name": row["name"], "text": row["text"], "position": row["position"],
-            "origin": row["origin"], "created": row["created"], "updated": row["updated"]}
-
-
-def _default_out(row) -> dict:
-    return {"id": row["id"], "lang": row["lang"], "name": row["name"], "text": row["text"],
-            "position": row["position"], "builtin": row["builtin"], "created": row["created"],
-            "updated": row["updated"]}
-
-
 def _rows(uid: int) -> list:
     return state.DB.execute("SELECT * FROM chat_roles WHERE user_id = ? ORDER BY position, created, id",
                             (uid,)).fetchall()
@@ -190,7 +180,7 @@ def seed_defaults() -> None:
 def defaults(lang: "str | None" = None) -> list[dict]:
     rows = state.DB.execute("SELECT * FROM role_defaults WHERE ? IS NULL OR lang = ? ORDER BY lang, position, id",
                             (lang, lang)).fetchall()
-    return [_default_out(r) for r in rows]
+    return core.role_rows(rows, True)
 
 
 def _default(did: int):
@@ -210,7 +200,7 @@ def create_default(lang: str, name: str, text: str) -> dict:
         did = state.DB.execute("INSERT INTO role_defaults(lang, name, text, position, created, updated)"
                                " VALUES (?, ?, ?, ?, ?, ?)", (lang, name, text, position, now, now)).lastrowid
     log.info("умолчание роли %d создано", did)
-    return _default_out(_default(did))
+    return core.role_rows([_default(did)], True)[0]
 
 
 def update_default(did: int, name: "str | None", text: "str | None") -> dict:
@@ -218,7 +208,7 @@ def update_default(did: int, name: "str | None", text: "str | None") -> dict:
     state.DB.execute("UPDATE role_defaults SET name = ?, text = ?, updated = ? WHERE id = ?",
                      (name or row["name"], text or row["text"], clock.NOW(), did))
     log.info("умолчание роли %d изменено", did)
-    return _default_out(_default(did))
+    return core.role_rows([_default(did)], True)[0]
 
 
 def delete_default(did: int) -> None:
@@ -231,17 +221,15 @@ def delete_default(did: int) -> None:
 
 def _copy(uid: int, lang: str, skip: set) -> int:
     """Умолчания языка, которых нет в `skip` (по id умолчания), — в конец библиотеки до `MAX_ROLES`."""
-    room, position, now, added = MAX_ROLES - _count(uid), _next(uid), clock.NOW(), 0
-    for row in state.DB.execute("SELECT id, name, text FROM role_defaults WHERE lang = ? ORDER BY position, id",
-                                (lang,)).fetchall():
-        if row["id"] in skip or added >= room:
-            continue
+    room, position, now = MAX_ROLES - _count(uid), _next(uid), clock.NOW()
+    rows = state.DB.execute("SELECT id, name, text FROM role_defaults WHERE lang = ? ORDER BY position, id", (lang,))
+    copies = core.role_copies(rows, skip, room)
+    for added, row in enumerate(copies):
         state.DB.execute("INSERT INTO chat_roles(id, user_id, name, text, position, origin, created, updated)"
                          " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                          (uuid.uuid4().hex, uid, row["name"], row["text"], position + added, row["id"], now, now))
-        added += 1
     state.DB.execute("UPDATE users SET roles_seeded = ? WHERE id = ? AND roles_seeded IS NULL", (now, uid))
-    return added
+    return len(copies)
 
 
 def list_for(uid: int, lang: str) -> list[dict]:
@@ -251,12 +239,12 @@ def list_for(uid: int, lang: str) -> list[dict]:
         if row is not None and row["roles_seeded"] is None:
             added = _copy(uid, lang, set())
             log.info("роли учётки %d: засеяно %d", uid, added)
-    return [_out(r) for r in _rows(uid)]
+    return core.role_rows(_rows(uid), False)
 
 
 def get(uid: int, role_id: str) -> "dict | None":
     row = state.DB.execute("SELECT * FROM chat_roles WHERE id = ? AND user_id = ?", (role_id, uid)).fetchone()
-    return _out(row) if row is not None else None
+    return core.role_rows([row], False)[0] if row is not None else None
 
 
 def create(uid: int, name: str, text: str) -> dict:
@@ -294,7 +282,7 @@ def add_defaults(uid: int, lang: str) -> list[dict]:
                                                (uid,))}
         added = _copy(uid, lang, have)
     log.info("роли учётки %d: добавлено умолчаний %d", uid, added)
-    return [_out(r) for r in _rows(uid)]
+    return core.role_rows(_rows(uid), False)
 
 
 # ---- API учётки ------------------------------------------------------------------

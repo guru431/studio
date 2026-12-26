@@ -66,36 +66,9 @@ def office(data, suffix, edit, *, rich=False):
     with office_tools.package(data) as archive, ZipFile(out, "w", ZIP_DEFLATED) as result:
         for path in archive.namelist():
             raw = archive.read(path)
-            word = suffix == ".docx"
-            slides = suffix == ".pptx"
             if core.office_part(suffix, path, rich):
                 tree = etree.fromstring(raw, etree.XMLParser(resolve_entities=False, no_network=True))
-                if word:
-                    tag = documents.W + "p"
-                elif slides:
-                    tag = "{http://schemas.openxmlformats.org/drawingml/2006/main}p"
-                else:
-                    tag = "{*}si" if path.endswith("sharedStrings.xml") else "{*}is"
-                for p in tree.iter(tag):
-                    nodes = list(p.iter(documents.W + "t" if word else "{*}t"))
-                    if rich and word:
-                        nodes = list(p.iter(documents.W+"t", documents.W+"delText"))
-                    if rich and (word or slides):
-                        for node in nodes:
-                            if (node.text or "").strip():
-                                edit([node], node.text)
-                    else:
-                        text = "".join(t.text or "" for t in nodes)
-                        if text.strip():
-                            edit(nodes, text)
-                if rich and word:
-                    for table in tree.iter(documents.W+"tbl"):
-                        props = table.find(documents.W+"tblPr")
-                        if props is not None:
-                            layout = props.find(documents.W+"tblLayout")
-                            if layout is None:
-                                layout = etree.SubElement(props, documents.W+"tblLayout")
-                            layout.set(documents.W+"type", "autofit")
+                core.office_edit(tree, suffix, path, rich, edit, documents.W, etree.SubElement)
                 raw = etree.tostring(tree, encoding="utf-8", xml_declaration=True)
             result.writestr(path, raw)
     return out.getvalue()
@@ -105,12 +78,7 @@ def fill(data, fields, *, preview=False):
     found = set()
 
     def edit(nodes, text):
-        edits = []
-        for m in office_tools.FIELD.finditer(text):
-            key = m[1].strip()
-            found.add(key)
-            if not preview and key in fields:
-                edits.append((m.start(), m.end(), str(fields[key])))
+        edits = core.template_edits(text, fields, found, preview)
         if edits:
             _apply(nodes, edits)
     body = office(data, ".docx", edit)

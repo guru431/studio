@@ -95,8 +95,6 @@ FAIL_SEC = 900
 COOKIE = "studio_file"
 TOKEN_RE = re.compile(r"[A-Za-z0-9_-]{43}")
 ID_RE = re.compile(r"[0-9a-f]{32}")
-RANGE_RE = re.compile(r"bytes (\d{1,15})-(\d{1,15})/(\d{1,15})")
-EMPTY_RANGE = "bytes */0"
 GONE = "Ссылка недоступна"
 UNAVAILABLE = "Файл недоступен"
 PROTECTED = "Сервер MCP — защищённый источник: ссылкой на его файл поделиться нельзя"
@@ -143,10 +141,6 @@ def _b64(path):
     return base64.urlsafe_b64encode(path.encode()).decode().rstrip("=")
 
 
-def _name(value):
-    return core.storage_name(value, NAME_MAX)
-
-
 _size = core.storage_size
 
 
@@ -187,9 +181,6 @@ async def _post(session, route, body, reply_max=mcp_contracts.REPLY_MAX, timeout
 file_timestamp = core.file_timestamp
 
 
-_file_entry = core.storage_entry
-
-
 def _listing(reply, path):
     return core.storage_listing(reply, path, NAME_MAX, ENTRIES_MAX)
 
@@ -198,11 +189,10 @@ async def _entry(session, path, *, timeout=mcp.TIMEOUT):
     """Запись файла `path` из списка его папки (имя, размер); нет или папка — 404."""
     parent, _, name = path.rpartition("/")
     reply = await _post(session, "list", {"path": parent}, LIST_MAX, timeout=timeout)
-    entries = reply.get("entries") if isinstance(reply, dict) else None
-    for entry in entries if isinstance(entries, list) else []:
-        if isinstance(entry, dict) and _name(entry.get("name")) == name and entry.get("dir") is not True:
-            return _file_entry(entry, name)
-    raise _not_found("Файла нет на сервере MCP")
+    entry = core.personal_entry(reply, name, NAME_MAX)
+    if entry is None:
+        raise _not_found("Файла нет на сервере MCP")
+    return entry
 
 
 # ---- ticket скачивания ---------------------------------------------------------------------------------------
@@ -412,8 +402,7 @@ def web_preview(document):
                     "Referrer-Policy": "no-referrer", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
-def web_document(kind, text):
-    return '<!doctype html><meta charset="utf-8"><body style="margin:0">' + text if kind == "svg" else text
+web_document = core.personal_preview_text
 
 
 @router.get("/servers")
@@ -421,18 +410,14 @@ async def servers(request: Request, sections: bool = False):
     """[{sid, name, max_upload, chunk, protected}] серверов учётки с «Моими файлами»; кусок — не больше CHUNK;
     `protected` — защищённый источник: ссылки на файл нет (`create_link` — 409 `protected`)."""
     uid = request.state.user.id
-    items = [{"sid": item["id"], "name": item["name"], "max_upload": files["max_upload"],
-              "chunk": min(files["chunk"], CHUNK), "protected": bool(item["protected"])}
-             for item, files in await _declared(uid)]
-    if studio_files(uid, limit=1):
-        studio = {"sid": 0, "name": "Студия", "local": True}
-        if sections:
-            found = {row[0] for row in state.DB.execute(STUDIO_FILE_SOURCES +
-                     " SELECT DISTINCT f.section FROM section_files f JOIN media m ON m.id = f.id WHERE m.user_id = :uid",
-                     {"uid": uid})}
-            studio["sections"] = [s for s in STUDIO_SECTIONS if s in found]
-        items.append(studio)
-    return items
+    rows = [(item["id"], item["name"], item["protected"], files) for item, files in await _declared(uid)]
+    local = bool(studio_files(uid, limit=1))
+    found = None
+    if local and sections:
+        found = {row[0] for row in state.DB.execute(STUDIO_FILE_SOURCES +
+                 " SELECT DISTINCT f.section FROM section_files f JOIN media m ON m.id = f.id WHERE m.user_id = :uid",
+                 {"uid": uid})}
+    return core.personal_servers(rows, CHUNK, local, STUDIO_SECTIONS, found)
 
 
 async def storage(uid) -> list:
@@ -460,11 +445,8 @@ async def list_files(sid: int, body: PathIn, request: Request, after: str = "", 
         return studio_file_entries(request.state.user.id, after, section, sort=sort, direction=direction)
     path = _path(body.path, root=True)
     async with _server(request, sid) as (session, _):
-        listed = _listing(await _post(session, "list", {"path": path}, LIST_MAX), path)
-        for entry in listed["entries"]:
-            if not entry["dir"]:
-                entry["preview_kind"] = preview_kind(entry["name"])
-        return listed
+        reply = await _post(session, "list", {"path": path}, LIST_MAX)
+        return core.personal_listing(reply, path, NAME_MAX, ENTRIES_MAX, PREVIEW_MEDIA, PREVIEW_TEXT)
 
 
 @router.post("/{sid}/ticket")
@@ -513,12 +495,11 @@ async def render_document_preview(kind, name, content):
         if kind == "pdf":
             png = await asyncio.to_thread(ocr_render.render_page, content, 0)
             return Response(png, media_type="image/png", headers=response_headers)
-        if name.lower().endswith((".srt", ".vtt")):
-            name += ".txt"
+        name = core.personal_preview_name(name, kind == "text", PREVIEW_MEDIA, PREVIEW_TEXT)
         text = await asyncio.to_thread(documents.extract, name, content)
     except (documents.DocumentError, ocr_render.ScanError):
         raise mcp.refused("Не удалось открыть предпросмотр файла", "invalid", 422) from None
-    return JSONResponse({"text": text[:60_000]}, headers=response_headers)
+    return JSONResponse({"text": core.personal_preview_text("text", text)}, headers=response_headers)
 
 
 @router.get("/0/preview/{mid}")
@@ -595,8 +576,6 @@ async def local_preview(uid: int, mid: str, name: str, *, kind=None, page=None):
             return web_preview(web_document(kind, content.decode("utf-8-sig")))
         except UnicodeDecodeError:
             raise mcp.refused("Не удалось открыть предпросмотр файла", "invalid", 422) from None
-    if kind == "text" and preview_kind(name) != "text":
-        name += ".txt"
     return await render_document_preview(kind, name, content)
 
 
@@ -621,19 +600,16 @@ async def upload(sid: int, request: Request):
     не больше CHUNK. Кусок дальше принятого — 409 `gap` с `size`, с которого продолжить."""
     path = _path(unquote(request.headers.get("x-studio-name", "")))
     header = request.headers.get("content-range", "")
-    found = RANGE_RE.fullmatch(header)
-    if header == EMPTY_RANGE:
-        start, end, total = 0, -1, 0
-    elif found:
-        start, end, total = map(int, found.groups())
-        if not start <= end < total:
-            raise mcp.refused("Неверный Content-Range", "invalid", 422)
-    else:
-        raise mcp.refused("Нужен Content-Range: bytes a-b/total", "invalid", 422)
-    if end - start + 1 > CHUNK:
-        raise mcp.refused("Кусок больше предела", "too_big", 413)
+    try:
+        length, total = core.personal_range(header, CHUNK)
+    except ValueError as exc:
+        if str(exc) == "limit":
+            raise mcp.refused("Кусок больше предела", "too_big", 413) from None
+        if str(exc) == "range":
+            raise mcp.refused("Неверный Content-Range", "invalid", 422) from None
+        raise mcp.refused("Нужен Content-Range: bytes a-b/total", "invalid", 422) from None
     data = await forms.read_body(request, CHUNK)
-    if len(data) != end - start + 1:
+    if len(data) != length:
         raise mcp.refused("Длина куска не совпадает с Content-Range", "invalid", 422)
     async with _server(request, sid) as (session, files):
         if total > files["max_upload"]:
@@ -650,8 +626,7 @@ async def upload(sid: int, request: Request):
                                   "size": _size(reply["size"])})
     if code != 200:
         raise mcp_contracts._failed(code, reply)
-    reply = reply if isinstance(reply, dict) else {}
-    return {"done": reply.get("done") is True, "size": _size(reply.get("size"))}
+    return core.personal_upload(reply)
 
 
 @router.post("/{sid}/mkdir")
@@ -673,10 +648,7 @@ async def delete(sid: int, body: PathIn, request: Request):
 async def trash(sid: int, request: Request):
     async with _server(request, sid) as (session, _):
         reply = await _post(session, "trash", {}, LIST_MAX)
-    return [{"id": item["id"], "path": item["path"], "deleted": item.get("deleted"), "size": _size(item.get("size"))}
-            for item in (reply if isinstance(reply, list) else [])[:ENTRIES_MAX]
-            if isinstance(item, dict) and isinstance(item.get("id"), str) and ID_RE.fullmatch(item["id"])
-            and isinstance(item.get("path"), str)]
+    return core.personal_trash(reply, ENTRIES_MAX)
 
 
 @router.post("/{sid}/restore")
@@ -701,14 +673,14 @@ async def zip_files(sid: int, body: ZipIn, request: Request):
     """ZIP папки или файла на сервере → `{url, size}`: адрес скачивания по ticket (Range — докачка)."""
     path = _path(body.path, root=True)
     async with _server(request, sid) as (session, _):
-        if any(not _name(name) or name in (".", "..") for name in body.exclude):
-            raise mcp.refused("Неверное имя файла", "invalid", 422)
-        data = {"path": path, **({"exclude": body.exclude} if body.exclude else {})}
+        try:
+            data, name = core.personal_zip(path, body.exclude, NAME_MAX)
+        except ValueError:
+            raise mcp.refused("Неверное имя файла", "invalid", 422) from None
         reply = await _post(session, "zip", data, timeout=ZIP_SEC)
         zid = reply.get("id")
         if not isinstance(zid, str) or not ID_RE.fullmatch(zid):
             raise mcp.refused("MCP не вернул архив")
-        name = (path.rpartition("/")[2] or "files") + ".zip"
         return {"url": _ticket(session, "zip", [zid, name]), "size": _size(reply.get("size"))}
 
 
@@ -771,8 +743,8 @@ async def links(request: Request):
                             " WHERE l.user_id = ? AND l.revoked IS NULL ORDER BY l.created DESC",
                             (request.state.user.id,)).fetchall()
     import project_links
-    result = [{"id": row["id"], "sid": row["server_id"], "server": row["server"], "name": _plain(row["name_enc"]) or "",
-               "size": row["size"], "created": row["created"], "expires": row["expires"]} for row in rows]
+    result = [core.personal_link_card(row["id"], row["server_id"], row["server"], _plain(row["name_enc"]),
+                                      row["size"], row["created"], row["expires"]) for row in rows]
     return sorted([*result, *project_links.links(request)], key=lambda r: r["created"], reverse=True)
 
 
@@ -968,8 +940,7 @@ async def page():
 async def check(body: TokenIn, request: Request):
     row, name, size = await _verified(body, request)
     if isinstance(size, dict):
-        return JSONResponse({"name": name, "expires": row["expires"], "remaining": row["remaining"],
-                             "items": [{"id": key, "name": value[0]} for key, value in size.items()]},
+        return JSONResponse(core.project_link_listing(name, row["expires"], row["remaining"], size),
                             headers=chat_shares.PUBLIC_HEADERS)
     return JSONResponse({"name": name, "size": size, "expires": row["expires"]},
                         headers=chat_shares.PUBLIC_HEADERS)

@@ -306,11 +306,8 @@ def out(conn: Connection, passport: bool = True) -> dict:
             if e.reason != "token":
                 raise
             hint = "нужно ввести заново"
-    item = {"id": conn.id, "name": conn.name, "kind": conn.kind, "base_url": "" if inherited else conn.base_url,
-            "sections": [s for s in sections.SECTIONS if s in conn.sections], "accepts": sections.accepts(conn),
-            "proxied": conn.proxied,
-            "dropped": dropped(conn), "token_hint": hint, "cleaner": conn.cleaner, "s06": conn.s06,
-            "via_cleaner": conn.via_cleaner, "routed": conn.routed}
+    item = core.connection_view(conn, "" if inherited else conn.base_url, sections.SECTIONS,
+                                sections.accepts(conn), dropped(conn), hint)
     external = cleaner_route.is_external(conn)
     item["external"] = external
     # переключатель есть только у `openai` (не шлюза s06): внешний шлюз s06 или srvllm через Cleaner не идёт
@@ -384,9 +381,10 @@ def check_sections(kind: str, wanted: list[str], s06: bool = False) -> list[str]
     if kind not in KINDS:
         raise _bad("kind", "вид подключения — openai или srvllm")
     supported = NATIVE_SECTIONS if s06 else KINDS[kind]
-    if not set(wanted) <= supported:
-        raise _bad("sections", "разделы — " + ", ".join(s for s in sections.SECTIONS if s in supported))
-    return [s for s in sections.SECTIONS if s in wanted]
+    try:
+        return core.connection_sections(wanted, supported, sections.SECTIONS)
+    except ValueError as exc:
+        raise _bad("sections", str(exc)) from None
 
 
 # ---- общие действия (профиль и панель администратора) ------------------------
@@ -516,11 +514,7 @@ def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
         raise _bad("token", "новый адрес — введите токен заново")
     if moved:
         same_protocol = (kind, cleaner, s06) == (conn.kind, conn.cleaner, conn.s06)
-        options = {
-            section: {model: {key: value for key, value in item.items() if key not in {"local", "transcript"}}
-                      for model, item in catalog.items()}
-            for section, catalog in conn.model_options.items()
-        } if same_protocol else {}
+        options = core.moved_options(conn.model_options) if same_protocol else {}
         changes["model_options"] = json.dumps(options)
         local_models = conn.local_models if same_protocol and body.local_models is None else body.local_models
         changes["local_models"] = int(bool(local_models) and admin_controls(user_id))
@@ -624,17 +618,7 @@ async def gateway_model_parameters(conn: Connection, model: str) -> dict:
     except (httpx.HTTPError, upstream.UpstreamRefused):
         return {}
     rows = upstream.json_body(response).get("data") if response.is_success else None
-    for row in rows if isinstance(rows, list) else ():
-        if not isinstance(row, dict) or row.get("model_group") != model:
-            continue
-        metadata = row.get("custom_metadata")
-        value = metadata.get("generation_parameters") if isinstance(metadata, dict) else None
-        if isinstance(value, str) and len(value) <= 4096:
-            try:
-                return chat_sampling.catalogue(json.loads(value))
-            except (ValueError, RecursionError):
-                return {}
-    return {}
+    return core.gateway_parameters(rows, model, chat_sampling.catalogue)
 
 
 async def catalogue_items(conn: Connection, data) -> list[dict]:

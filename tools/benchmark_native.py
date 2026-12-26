@@ -127,6 +127,18 @@ def documents_and_files(repeat):
 
 
 def server_tasks(repeat):
+    numbers = ",".join(str(70000000000 + i) for i in range(1000))
+    compare("phone list 1000", repeat, lambda engine: engine.mts_numbers(numbers, False, 1000))
+    chunks = [(i, "Документ " * 200) for i in range(1, 1001)]
+    compare("document chunks 1000", repeat, lambda engine: engine.join_chunks(chunks, 200))
+    payload = {"messages": [{"role": "user", "content": f"Вопрос {i}"} for i in range(5000)]}
+    compare("request size 5000", repeat, lambda engine: engine.request_size(payload))
+    folders = [str(n) for n in range(100)]
+    members = [{"folder": folders[n % 100], "media_id": str(n), "user_id": 1, "size": n} for n in range(10000)]
+    compare("project totals 10000", repeat, lambda engine: engine.project_totals(folders, members, set()))
+    items = [{"path": f"папка/{i}", "files": i, "size": 20*i, "folders": 0, "complete": True} for i in range(4999)]
+    stats = {"items": [dict(items[0], path="папка"), *items], "complete": True}
+    compare("folder stats 5000", repeat, lambda engine: engine.folder_stats(stats, "папка", 1024))
     rows = [("Итоги", n, [f"{i}\nячейка {n}" for i in range(10)]) for n in range(1, 2001)]
     compare("sheet text 2000 x 10", repeat, lambda engine: engine.sheet_text(rows, None))
     html = "<pre>строка\r\n\r\nкод</pre>\n\n<p>Текст</p>\n" * 3000

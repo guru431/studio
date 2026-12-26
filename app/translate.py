@@ -54,7 +54,6 @@
 import asyncio
 import json
 import logging
-import re
 import uuid
 from dataclasses import dataclass
 from itertools import groupby
@@ -118,9 +117,6 @@ NAME_CHARS = 60                 # имя текстовой записи — н�
 HEAD_CHARS = 200                 # начало исходника и перевода в ленте
 #: полоса → виды записей в ней
 LANES = {"text": ("text",), "file": ("file", "photo")}
-#: заголовок страницы исходника скана (`ocr.attachment_text`): определению языка — не текст документа; его номер —
-#: какие страницы скана в исходнике есть (`_missing`)
-_PAGE_HEAD = re.compile(r"^Страница (\d+)\n\n", re.M)
 UNREAD = "не распознано страниц: {} из {}"
 SCAN_REVIEW = "нужно сверить со сканом: {} из {} стр."
 
@@ -441,7 +437,7 @@ async def _languages(job: Job, row) -> tuple[str, str]:
         if origin is None and row["result_lang"] is None and job.conn is not None:
             # Cleaner receives every model-bound text through its checked request API, including language detection.
             # The translation prompt already supports AUTO; do not send a separate unreviewed request.
-            sample = row["source"] if row["scan_id"] is None else _PAGE_HEAD.sub("", row["source"])
+            sample = row["source"] if row["scan_id"] is None else core.scan_sample(row["source"])
             remote = await _remote(job)
             origin = (None if job.conn.cleaner
                       else await _abortable(job, translate_text.detect(job.conn, job.model, sample, remote)))
@@ -508,24 +504,17 @@ def _scan_notice(row) -> "str | None":
     scan = state.DB.execute("SELECT pages FROM scans WHERE id = ?", (row["scan_id"],)).fetchone()
     if scan is None:
         return None
-    present = {int(n) for n in _PAGE_HEAD.findall(row["source"])}
     pages = state.DB.execute("SELECT n, state, detail FROM scan_pages WHERE scan_id = ?"
                              " AND state IN ('done', 'layer', 'failed')", (row["scan_id"],)).fetchall()
-    missing = sum(p["n"] not in present for p in pages)
-    review = sum(p["n"] in present and p["state"] != "failed" and bool(p["detail"]) for p in pages)
-    if review:
-        return SCAN_REVIEW.format(missing + review, scan["pages"])
-    return UNREAD.format(missing, scan["pages"]) if missing else None
+    count, review = core.scan_notice(row["source"], pages)
+    return (SCAN_REVIEW if review else UNREAD).format(count, scan["pages"]) if count else None
 
 
 def _unread(sid: str) -> "str | None":
     """Готовый скан без единой страницы с текстом (распознанной или слоя) — слова (отказ первой нераспознанной
     или «текст не найден»): переводить нечего, кроме пометок. Есть текст — None."""
     pages = state.DB.execute("SELECT state, detail FROM scan_pages WHERE scan_id = ? ORDER BY n", (sid,)).fetchall()
-    if any(p["state"] in ("done", "layer") for p in pages):
-        return None
-    failed = next((p for p in pages if p["state"] == "failed"), None)
-    return failed["detail"] if failed is not None and failed["detail"] else "текст не найден"
+    return core.unread_scan(pages)
 
 
 def _set_source(job: Job, source: str, rows: list[tuple]) -> None:
@@ -680,28 +669,16 @@ async def _blocks(job: Job, waiting: list, parts: int, origin: str, lang: str) -
 
 async def _subtitles(job, waiting, parts, origin, lang):
     # Reuse translations only inside this document. The timing budget belongs to each occurrence.
-    unique = {}
-    for part in waiting:
-        unique.setdefault(part["source"], part)
-    await _blocks(job, list(unique.values()), parts, origin, lang)
+    unique, firsts = core.subtitle_plan(waiting)
+    await _blocks(job, unique, parts, origin, lang)
     cached = {p["n"]: p["text"] for p in state.DB.execute(
         "SELECT n,text FROM translation_parts WHERE translation_id=? AND state='done'", (job.id,))}
-    for part in waiting:
-        first = unique[part["source"]]["n"]
-        value = cached[first]
-        budget = json.loads(part["box"]).get("budget")
-        if lang == "ru" and budget and len(value) > budget:
-            for verbose, compact in (("в настоящее время", "сейчас"), ("в связи с тем, что", "потому что"),
-                                     ("для того чтобы", "чтобы"), ("в том случае, если", "если")):
-                if len(value) <= budget:
-                    break
-                value = re.sub(r"\b" + verbose + r"\b", lambda m: compact.capitalize() if m[0][0].isupper() else compact,
-                               value, flags=re.I)
-        if part["n"] != first:
-            _done(job, part["n"], value)
-        elif value != cached[first]:
+    for n, value, duplicate in core.subtitle_updates(waiting, firsts, cached, lang):
+        if duplicate:
+            _done(job, n, value)
+        else:
             state.DB.execute("UPDATE translation_parts SET text=? WHERE translation_id=? AND n=?",
-                             (value, job.id, first))
+                             (value, job.id, n))
 
 
 async def _translate(job: Job, row) -> "str | None":
@@ -1007,19 +984,12 @@ def _langs(source: str, target: str) -> None:
 
 def mcp_metadata(args: dict, sid: int) -> "dict | None":
     """Keep the submitted source and the language choices declared by the MCP tool."""
-    text = args.get("text")
-    source = args.get("source_lang", args.get("source_language", translate_text.AUTO))
-    target = args.get("target_lang", args.get("target_language"))
-    if not isinstance(text, str) or len(text) > 2 * translate_text.TEXT_MAX:
+    meta = core.translation_metadata(args, translate_text.AUTO, translate_text.LANGS,
+                                     translate_text.TEXT_MAX, translate_text.normalize)
+    if meta is None or not state.DB.execute(
+            "SELECT 1 FROM mcp_servers WHERE id = ? AND protected = 0", (sid,)).fetchone():
         return None
-    value = translate_text.normalize(text)
-    if not value or len(value) > translate_text.TEXT_MAX or not isinstance(source, str) or not isinstance(target, str):
-        return None
-    if (source != translate_text.AUTO and source not in translate_text.LANGS) or target not in translate_text.LANGS:
-        return None
-    if not state.DB.execute("SELECT 1 FROM mcp_servers WHERE id = ? AND protected = 0", (sid,)).fetchone():
-        return None
-    return {"source": value, "source_lang": source, "target_lang": target}
+    return meta
 
 
 def store_mcp_translation(user_id: int, rid: str, meta: dict, text: str) -> bool:
@@ -1072,14 +1042,10 @@ async def put_glossary(body: GlossaryIn, request: Request):
     """Глоссарий и тон учётки целиком. Пробельные внутри — одним пробелом; пустая пара пропускается, половина
     пары — 422. Действует с начала следующего задания (и «Продолжить»)."""
     uid = request.state.user.id
-    pairs = []
-    for p in body.glossary:
-        term, translation = " ".join(p.term.split()), " ".join(p.translation.split())
-        if not term and not translation:
-            continue
-        if not term or not translation:
-            raise HTTPException(422, {"code": "glossary", "message": "у каждого термина нужен перевод"})
-        pairs.append((term, translation))
+    try:
+        pairs = core.glossary_pairs(body.glossary)
+    except ValueError as exc:
+        raise HTTPException(422, {"code": "glossary", "message": str(exc)}) from None
     state.DB.execute("BEGIN")
     try:
         state.DB.execute("DELETE FROM translate_glossary WHERE user_id = ?", (uid,))

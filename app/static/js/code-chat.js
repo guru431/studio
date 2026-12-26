@@ -323,10 +323,11 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     canReset: engine === 'claude' ? agent?.claude_usage_reset : agent?.usage_reset,
     model: () => model.value || effectiveModel || catalog?.defaults?.model || '' });
   if (!canReadUsage) usage.button.hidden = true;
-  const changedFiles = changesView(host, { openFile: (path) => {
-    const relative = projectFilePath(path, agent, project);
-    if (relative) openFile(relative);
-  } });
+  const changedFiles = changesView(host, {
+    relative: (path) => projectFilePath(path.replaceAll('%', '%25').replaceAll('#', '%23'), agent, project),
+    windows: agent?.platform === 'win32', openFile, closed,
+    compare: (path) => api('POST', `/api/code/agents/${aid}/projects/${pid}/git/compare`, { path }),
+  });
   function paintChangedFiles() {
     const latest = [...feed.children].findLast((node) => node.classList.contains('assistant'));
     changedFiles.update(messageViews.get(latest)?.progress.changes());
@@ -334,6 +335,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
   let hasGit = false;
   const unsubscribeGit = git?.subscribe(({ data }) => {
     hasGit = !!data;
+    changedFiles.git(data);
   });
 
   const profileDefaults = me?.code_defaults?.[engine] || {};

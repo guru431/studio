@@ -115,14 +115,8 @@ def forget(sid) -> None:
         del CACHE[key]
 
 
-def _confirm(raw):
-    """`true` или `{"message", "when"}` → `{"message": str | None, "when": [...]}`; иначе None. Пустой `when` —
-    подтверждение всегда; неверное условие тоже делает подтверждение безусловным (ошибка разметки не снимает его)."""
-    return core.mcp_confirmation(raw, CONFIRM_MESSAGE_MAX, CONFIRM_WHEN_MAX)
-
-
 def hints(tool) -> dict:
-    """Пометки инструмента: `open_world` (аннотация или известное имя), `confirm` (см. `_confirm`), `chat_files` —
+    """Пометки инструмента: `open_world` (аннотация или известное имя), `confirm` (подтверждение), `chat_files` —
     `max_bytes` из `_meta["studio/chat-files"]` или None, `poll` — опрос (`_meta["studio/poll"]`, только явное
     true): его повтор с теми же аргументами в одном ответе исполняется (`chat.StreamTask._calls`)."""
     return core.mcp_hints(tool, PUBLIC_WEB_TOOLS, CONFIRM_MESSAGE_MAX, CONFIRM_WHEN_MAX)
@@ -131,9 +125,7 @@ def hints(tool) -> dict:
 def chat_files(found: Catalog) -> "int | None":
     """Предел файлов чата сервера: `max_bytes` пометки `studio/chat-files` у его `artifact_upload`; нет — None
     (сервер файлов диалога не получает)."""
-    upload = next((tool for tool in found.tools if isinstance(tool, dict) and tool.get("name") == "artifact_upload"),
-                  None)
-    return hints(upload)["chat_files"] if upload is not None else None
+    return core.upload_hint(found.tools)
 
 
 def confirm_needed(hint, args) -> bool:
@@ -156,10 +148,7 @@ def dialog_servers(uid, row, conn) -> list:
     if row["mcp_model_sid"] is None and (conn is None or not conn.proxied or conn.cleaner):
         return explicit
     off = set(json.loads(row["mcp_off"]))
-    defaults = [item["id"] for item in mcp_client.servers(uid, enabled_only=True)
-                if item["user_id"] is None and item["dialog_default"] and item["id"] not in off
-                and item["id"] not in explicit]
-    return (explicit + defaults)[:mcp_client.MAX_SERVERS]
+    return core.mcp_defaults(explicit, mcp_client.servers(uid, enabled_only=True), off, mcp_client.MAX_SERVERS)
 
 
 def tool_state(raw) -> tuple[dict, dict]:
@@ -178,16 +167,4 @@ def effective(tool, rule=None) -> dict:
     """Пометки инструмента для Studio: подсказки сервера (`hints`), поверх — политика администратора `rule`
     (строка `mcp_tool_policy` общего сервера): `open_world` 0/1 — вместо подсказки; `confirm` 'never' —
     без подтверждения, JSON — по нему (неверный — подтверждение всегда), NULL — как у сервера."""
-    hint = hints(tool)
-    if rule is None:
-        return hint
-    if rule["open_world"] is not None:
-        hint["open_world"] = bool(rule["open_world"])
-    if rule["confirm"] == "never":
-        hint["confirm"] = None
-    elif rule["confirm"] is not None:
-        try:
-            hint["confirm"] = _confirm(json.loads(rule["confirm"])) or {"message": None, "when": []}
-        except ValueError:
-            hint["confirm"] = {"message": None, "when": []}
-    return hint
+    return core.mcp_effective(tool, rule, PUBLIC_WEB_TOOLS, CONFIRM_MESSAGE_MAX, CONFIRM_WHEN_MAX)

@@ -68,10 +68,6 @@ def _write_fonts(writer: PdfWriter, refs: list, fonts: core.PdfFonts) -> None:
         })
 
 
-def _num(v: float) -> str:
-    return f"{v:.2f}".rstrip("0").rstrip(".")
-
-
 def _text(lines: list, box: tuple, fonts: core.PdfFonts) -> str:
     return fonts.text(lines, box, SCALE, BASELINE, GLYPH)
 
@@ -97,7 +93,8 @@ def build(source: "bytes | None", pages: list, *, output=None) -> bytes:
     texts = []                                       # (страница writer, операторы) — шрифты известны в конце
     compressed = 0
     for page in pages:
-        if page.index is not None:
+        mode = core.pdf_picture_mode(page.index is not None, page.image is not None, bool(page.size))
+        if mode == "source":
             out = writer.add_page(reader.pages[page.index])
             if out.get("/Rotate"):
                 out.transfer_rotation_to_content()
@@ -105,17 +102,15 @@ def build(source: "bytes | None", pages: list, *, output=None) -> bytes:
             texts.append((out, _text(page.lines, (float(crop.left), float(crop.bottom), float(crop.right),
                                                   float(crop.top)), fonts), None))
             continue
-        if page.image is None:
+        if mode == "blank":
             writer.add_blank_page(595, PHOTO_SIDE)
             continue
-        if page.size:
+        if mode == "flate":
             with Image.open(io.BytesIO(page.image)) as img:
                 data, w, h = img.convert("RGB").tobytes(), img.width, img.height
-            width, height = page.size
         else:
             data, w, h = _jpeg(page.image)
-            scale = PHOTO_SIDE / max(w, h)
-            width, height = w * scale, h * scale
+        width, height, draw = core.pdf_picture(w, h, PHOTO_SIDE, page.size or None)
         out = writer.add_blank_page(width, height)
         picture = DecodedStreamObject()
         picture._data = data
@@ -123,13 +118,12 @@ def build(source: "bytes | None", pages: list, *, output=None) -> bytes:
                         NameObject("/Width"): NumberObject(w), NameObject("/Height"): NumberObject(h),
                         NameObject("/ColorSpace"): NameObject("/DeviceRGB"),
                         NameObject("/BitsPerComponent"): NumberObject(8),
-                         **({} if page.size else {NameObject("/Filter"): NameObject("/DCTDecode")})})
-        if page.size:
+                         **({} if mode == "flate" else {NameObject("/Filter"): NameObject("/DCTDecode")})})
+        if mode == "flate":
             picture = picture.flate_encode()
         if output is not None:
             compressed += len(picture._data)
             output.check_size(compressed)
-        draw = f"q {_num(width)} 0 0 {_num(height)} 0 0 cm /StudioPage Do Q\n"
         texts.append((out, draw + _text(page.lines, (0, 0, width, height), fonts), writer._add_object(picture)))
     refs = [writer._add_object(DictionaryObject()) for _ in range(fonts.count())]
     _write_fonts(writer, refs, fonts)

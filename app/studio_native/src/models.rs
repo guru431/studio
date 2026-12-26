@@ -213,7 +213,7 @@ pub fn resolve_aliases<'py>(
     Ok(models.clone())
 }
 
-fn wire(option: &Value<'_>, name: &str) -> String {
+pub(super) fn wire(option: &Value<'_>, name: &str) -> String {
     at(option, &["api_id"])
         .and_then(string)
         .filter(|s| !s.is_empty())

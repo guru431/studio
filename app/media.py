@@ -38,7 +38,6 @@ from io import BytesIO
 from pathlib import Path
 from typing import AsyncIterator
 from zoneinfo import ZoneInfo
-from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
@@ -631,11 +630,7 @@ def byte_range(header: str, size: int) -> "tuple[int, int] | str | None":
 
 def disposition(name: str) -> str:
     """ASCII-замена в `filename` (без кавычек, `\\` и управляющих), полное имя — в `filename*` (RFC 5987)."""
-    plain = "".join(ch if " " <= ch <= "~" and ch not in '"\\' else "_" for ch in name) or "file"
-    header = f'attachment; filename="{plain}"'
-    if plain != name:
-        header += f"; filename*=UTF-8''{quote(name, safe='')}"
-    return header
+    return core.media_disposition(name)
 
 
 def _read(file: Path, start: int, length: int, opener=None):

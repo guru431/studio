@@ -27,6 +27,18 @@ def test_parse_keeps_at_most_git_files_max(monkeypatch):
     monkeypatch.setattr(limits, "GIT_FILES_MAX", 2)
     out = b"# branch.head main\0? a\0? b\0? c\0"
     assert [f["path"] for f in gitinfo.parse(out)["files"]] == ["a", "b"]
+    assert gitinfo.parse(out)["truncated"] is True
+    assert "truncated" not in gitinfo.parse(out, truncate=False)
+
+
+@pytest.mark.integration
+def test_status_lists_script_outputs_inside_new_directory(tmp_path):
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, timeout=10)
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "a.txt").write_bytes(b"one")
+    (tmp_path / "out" / "b.txt").write_bytes(b"two")
+    assert [row["path"] for row in gitinfo.status(tmp_path)["files"]] == ["out/a.txt", "out/b.txt"]
+    assert gitinfo.compare(tmp_path, "out/b.txt") == {"before": "", "after": "two", "exists": True}
 
 
 SAFE = ["-c", "core.fsmonitor=false", "-c", "log.showSignature=false"]
@@ -44,7 +56,7 @@ def test_status_runs_git_without_shell_window_and_locks(monkeypatch, tmp_path):
     monkeypatch.setattr(subprocess, "run", run)
     assert gitinfo.status(tmp_path)["branch"] == "main"
     assert seen["args"] == ["git", "-C", str(tmp_path), *SAFE, "status", "--ignore-submodules=dirty",
-                            "--porcelain=v2", "--branch", "-z"]
+                            "--porcelain=v2", "--branch", "-z", "--untracked-files=all"]
     assert seen["env"]["GIT_OPTIONAL_LOCKS"] == "0" and seen["env"]["GIT_TERMINAL_PROMPT"] == "0"
     assert seen["env"]["PATH"] == os.environ["PATH"]
     assert seen["env"]["GIT_CEILING_DIRECTORIES"] == os.path.realpath(tmp_path.parent)  # выше проекта не искать

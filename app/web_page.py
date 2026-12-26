@@ -65,21 +65,7 @@ def _extract(raw: bytes, kind: str, encoding: str | None) -> tuple[str, str]:
     if kind == "text/plain":
         return "", raw.decode(encoding or "utf-8", errors="replace")
     tree = html.document_fromstring(raw, parser=html.HTMLParser(encoding=encoding, no_network=True))
-    title = " ".join(tree.xpath("string(//title)").split())[:300]
-    for node in tree.iter(*IGNORED):
-        node.drop_tree()
-    body = next(iter(tree.xpath("//main | //article | //*[@role='main']")), None)
-    if body is None:
-        body = next(iter(tree.xpath("//body")), tree)
-    for table in reversed(body.xpath(".//table")):
-        rows = [[cell.text_content() for cell in row.xpath("./th|./td")]
-                for row in table.xpath("./tr|./thead/tr|./tbody/tr|./tfoot/tr")]
-        if markdown := core.web_table(rows):
-            table.clear(keep_tail=True)
-            table.text = markdown
-    for node in body.iter("p", "div", "li", "tr", "h1", "h2", "h3", "br"):
-        node.tail = "\n" + (node.tail or "")
-    return title, core.web_page_text(body.text_content())
+    return core.html_source(tree, IGNORED)
 
 
 async def read(url: str) -> tuple[str, str]:

@@ -19,6 +19,7 @@ import bridge
 import clock
 import security_log
 import state
+from studio_native import core
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/code/agents/{aid}/projects/{pid}/members")
@@ -117,9 +118,10 @@ async def _check(request: Request, aid: int, pid: str):
 async def members(aid: int, pid: str, request: Request):
     await _check(request, aid, pid)
     expire()
-    return {"items": [dict(r) for r in state.DB.execute(
+    rows = state.DB.execute(
         "SELECT u.id, u.login, u.disabled, m.role, m.expires FROM project_members m JOIN users u ON u.id = m.user_id"
-        " WHERE m.agent_id = ? AND m.project = ? AND " + LIVE + " ORDER BY u.login", (aid, pid, clock.NOW()))]}
+        " WHERE m.agent_id = ? AND m.project = ? AND " + LIVE + " ORDER BY u.login", (aid, pid, clock.NOW()))
+    return core.project_members(rows)
 
 
 def _journal(request: Request, row, kind: str) -> None:

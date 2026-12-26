@@ -1,5 +1,6 @@
 """Правила MCP, подсказки и схемы разделов. Эталон разработки без сборки Rust."""
 import html
+import json
 import math
 import re
 import unicodedata
@@ -71,8 +72,43 @@ def mcp_confirmation(raw, message_max, when_max):
     return {"message": message, "when": [] if None in conditions else conditions}
 
 
+def mcp_effective(tool, rule, public, message_max, when_max):
+    hint = mcp_hints(tool, public, message_max, when_max)
+    if rule is None:
+        return hint
+    if rule["open_world"] is not None:
+        hint["open_world"] = bool(rule["open_world"])
+    if rule["confirm"] == "never":
+        hint["confirm"] = None
+    elif rule["confirm"] is not None:
+        try:
+            test = mcp_confirmation(json.loads(rule["confirm"]), message_max, when_max)
+        except ValueError:
+            test = None
+        hint["confirm"] = test or {"message": None, "when": []}
+    return hint
+
+
+def upload_hint(tools):
+    upload = next((tool for tool in tools if isinstance(tool, dict) and tool.get("name") == "artifact_upload"), None)
+    if upload is not None:
+        return mcp_hints(upload, set(), 300, 16)["chat_files"]
+
+
+def mcp_card(item, editor):
+    shared = item["user_id"] is None
+    out = {"id": item["id"], "name": item["name"], "url": "" if shared and not editor else item["url"],
+           "enabled": bool(item["enabled"])}
+    if shared:
+        out["shared"] = True
+        out["dialog_default"] = bool(item["dialog_default"])
+        if editor:
+            out["protected"] = bool(item["protected"])
+    return out
+
+
 def mcp_hints(tool, public, message_max, when_max) -> dict:
-    """Пометки инструмента: `open_world` (аннотация или известное имя), `confirm` (см. `_confirm`), `chat_files` —
+    """Пометки инструмента: `open_world` (аннотация или известное имя), `confirm` (подтверждение), `chat_files` —
     `max_bytes` из `_meta["studio/chat-files"]` или None, `poll` — опрос (`_meta["studio/poll"]`, только явное
     true): его повтор с теми же аргументами в одном ответе исполняется (`chat.StreamTask._calls`)."""
     annotations = tool.get("annotations")

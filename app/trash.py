@@ -53,6 +53,7 @@ import transcripts
 import translate
 import videos
 import voices
+from studio_native import core
 
 TABLES = ("chats", "images", "videos", "speeches", "transcripts", "scans", "translations", "voices",
           "chat_media", "knowledge_bases", "kb_documents")
@@ -111,13 +112,13 @@ class Kind:
     table: str
     section: str                                  # раздел страницы (`sections-meta.js`) и блокировки
     purge: Callable[[int, str], Awaitable[None]]  # окончательное удаление раздела; записи нет — ничего
-    title: Callable[[object], str | None]         # название строки таблицы для списка
+    title: Callable[[object], str | None] | None  # готовое название или None для сокращения текста из column
     files: str                                    # SQL: id файлов записи (`:id`), для `bytes`
     search: "str | None" = None                   # раздел поиска (`search.TITLES`), если запись в индексе
     live: str = ""                                # условие строки, которую видно и можно вернуть
     group: str = ""                               # столбец группы: строки с тем же значением и той же отметкой
                                                   # `deleted` (удалены одним действием) — одна запись корзины
-    column: str = "name"                          # столбец, который читает `title`: списки корзины и «Хранилища»
+    column: str = "name"                          # столбец названия: списки корзины и «Хранилища»
                                                   # не читают полных текстов записей на цикле событий
     fallback: str = ""
     restoring: "Callable[[int, list[str]], None] | None" = None   # перед «Вернуть» строк (`uid`, id): отказ —
@@ -133,9 +134,9 @@ HEAD = 80                                         # знаков текста з
 NO_FILES = "SELECT NULL WHERE :id IS NULL"        # у записи нет файлов
 
 
-def _head(text: "str | None") -> str:
-    text = " ".join((text or "").split())
-    return text[:HEAD].rstrip() + "…" if len(text) > HEAD else text
+def _entry(name: str, kind: Kind, row) -> tuple:
+    title = kind.title(row) if kind.title else row[kind.column]
+    return name, kind.section, row["id"], title, kind.fallback, kind.title is None
 
 
 KINDS: dict[str, Kind] = {
@@ -148,26 +149,26 @@ KINDS: dict[str, Kind] = {
     "chat_media": Kind("chat_media", "chat", mcp_files.purge_media, lambda row: row["name"],
                        "SELECT media_id FROM chat_media WHERE id = :id",
                        live=" AND chat_id IN (SELECT id FROM chats WHERE deleted IS NULL)"),
-    "images": Kind("images", "photo", images.purge, lambda row: _head(row["prompt"]),
+    "images": Kind("images", "photo", images.purge, None,
                    "SELECT media_id FROM images WHERE id = :id UNION SELECT source_media_id FROM images WHERE id = :id"
                    " UNION SELECT mask_media_id FROM images WHERE id = :id", search="photo", column="prompt",
                    fallback="Картинка"),
-    "videos": Kind("videos", "video", videos.purge, lambda row: _head(row["prompt"]),
+    "videos": Kind("videos", "video", videos.purge, None,
                    "SELECT media_id FROM videos WHERE id = :id UNION SELECT source_media_id FROM videos WHERE id = :id",
                    search="video", column="prompt", fallback="Ролик"),
-    "mcp_photo_trash": Kind("mcp_photo_trash", "photo", mcp_sections.purge_gallery, lambda row: _head(row["prompt"]),
+    "mcp_photo_trash": Kind("mcp_photo_trash", "photo", mcp_sections.purge_gallery, None,
                             "SELECT media_id FROM mcp_gallery_trash WHERE id = :id"
                             " UNION SELECT source_media_id FROM mcp_gallery_trash WHERE id = :id"
                             " UNION SELECT json_extract(j.result, '$.photo.mask_media_id') FROM mcp_gallery_trash g"
                             " JOIN mcp_section_jobs j ON j.id = g.mcp_job_id WHERE g.id = :id", column="prompt", fallback="Картинка"),
-    "mcp_video_trash": Kind("mcp_video_trash", "video", mcp_sections.purge_gallery, lambda row: _head(row["prompt"]),
+    "mcp_video_trash": Kind("mcp_video_trash", "video", mcp_sections.purge_gallery, None,
                             "SELECT media_id FROM mcp_gallery_trash WHERE id = :id"
                             " UNION SELECT source_media_id FROM mcp_gallery_trash WHERE id = :id", column="prompt", fallback="Ролик"),
     # чат озвучки, удалённый целиком («Удалить чат»), — одна запись корзины: возвращается и удаляется весь
-    "speeches": Kind("speeches", "speech", speeches.purge, lambda row: _head(row["text"]),
+    "speeches": Kind("speeches", "speech", speeches.purge, None,
                      "SELECT media_id FROM speeches WHERE id = :id", search="speech", group="chat_id", column="text",
                      fallback="Озвучка"),
-    "transcripts": Kind("transcripts", "transcribe", transcripts.purge, lambda row: _head(row["name"]),
+    "transcripts": Kind("transcripts", "transcribe", transcripts.purge, None,
                         "SELECT source_media_id FROM transcripts WHERE id = :id"
                         " UNION SELECT result_media_id FROM transcripts WHERE id = :id"
                         " UNION SELECT listen_media_id FROM transcripts WHERE id = :id"
@@ -175,10 +176,10 @@ KINDS: dict[str, Kind] = {
                         search="transcribe", fallback="Запись"),
     # скан, что ушёл в корзину со своим переводом, — часть строки перевода: объём — в ней, «Вернуть» перевода
     # возвращает и его (`translate.restoring`), удаляет его `translate.purge`
-    "scans": Kind("scans", "ocr", ocr.purge, lambda row: _head(row["name"]),
+    "scans": Kind("scans", "ocr", ocr.purge, None,
                   "SELECT source_media_id FROM scans WHERE id = :id UNION SELECT media_id FROM scan_pages WHERE scan_id = :id",
                   search="ocr", fallback="Документ", part=translate.SCAN_WITH),
-    "translations": Kind("translations", "translate", translate.purge, lambda row: _head(row["name"]),
+    "translations": Kind("translations", "translate", translate.purge, None,
                          "SELECT source_media_id FROM translations WHERE id = :id UNION SELECT p.media_id"
                          " FROM scan_pages p JOIN scans s ON s.id = p.scan_id JOIN translations x ON x.scan_id = s.id"
                          " WHERE x.id = :id AND s.deleted IS NOT NULL AND s.trashed_with_translation = 1"
@@ -186,7 +187,7 @@ KINDS: dict[str, Kind] = {
                          " ORDER BY a.deleted DESC, a.id LIMIT 1)",
                          search="translate", fallback="Перевод", restoring=translate.restoring),
     # образцы голоса из корзины — в весе голоса, только когда в корзине и он (иначе — своей строкой)
-    "voices": Kind("voices", "speech", voices.purge, lambda row: _head(row["name"]),
+    "voices": Kind("voices", "speech", voices.purge, None,
                    "SELECT media_id FROM voices WHERE id = :id UNION SELECT s.media_id FROM voice_sample_items s"
                    " JOIN voices v ON v.id = s.voice_id WHERE s.voice_id = :id"
                    " AND (s.deleted IS NULL OR v.deleted IS NOT NULL)",
@@ -199,9 +200,9 @@ KINDS: dict[str, Kind] = {
                           restoring=voices.restoring),
     # личные базы знаний и их документы (общие удаляет панель сразу); файлов нет — только куски текста.
     # Документ базы в корзине вместе с базой — часть её строки
-    "knowledge_bases": Kind("knowledge_bases", "chat", knowledge.purge_base, lambda row: _head(row["name"]),
+    "knowledge_bases": Kind("knowledge_bases", "chat", knowledge.purge_base, None,
                             NO_FILES, fallback="База знаний"),
-    "kb_documents": Kind("kb_documents", "chat", knowledge.purge_document, lambda row: _head(row["name"]),
+    "kb_documents": Kind("kb_documents", "chat", knowledge.purge_document, None,
                          NO_FILES, live=" AND (kb_id IS NULL OR kb_id IN"
                                         " (SELECT id FROM knowledge_bases WHERE deleted IS NULL))", fallback="Документ"),
 }
@@ -248,32 +249,22 @@ def _locked(kind: Kind, uid: int, hidden) -> "tuple[str, tuple]":
     return (f" AND id NOT IN ({sub})", args) if sub else ("", ())
 
 
-@router.get("")
-async def list_trash(request: Request, details: bool = False):
-    """Группа (`Kind.group`) — одна строка: id и название первой записи, объём — всех."""
-    uid = request.state.user.id
-    hidden = lock_policy.hidden(request.state.digest)
-    items = []
+def _trash_rows(uid: int, hidden):
     for name, kind in KINDS.items():
         if kind.section in hidden:
             continue
         locked, args = _locked(kind, uid, hidden)
-        groups = {}
         cols = ", ".join(dict.fromkeys(("id", "deleted", *([kind.group] if kind.group else []), kind.column)))
         for row in state.DB.execute(f"SELECT {cols} FROM {kind.table} WHERE user_id = ? AND deleted IS NOT NULL"
                                     f"{kind.live}{_alone(kind)}{locked} ORDER BY created, id", (uid, *args)).fetchall():
-            key = (row[kind.group], row["deleted"]) if kind.group else row["id"]
-            size = _bytes(kind, uid, row["id"])
-            if key in groups:
-                groups[key]["bytes"] += size
-                continue
-            title = kind.title(row)
-            groups[key] = {"kind": name, "section": kind.section, "id": row["id"], "title": title or kind.fallback,
-                           "deleted": row["deleted"], "bytes": size}
-            if not title and kind.fallback:
-                groups[key]["title_default"] = True
-            items.append(groups[key])
-    items.sort(key=lambda item: item["deleted"], reverse=True)
+            yield _entry(name, kind, row), row[kind.group or "id"], row["deleted"], _bytes(kind, uid, row["id"])
+
+
+@router.get("")
+async def list_trash(request: Request, details: bool = False):
+    """Группа (`Kind.group`) — одна строка: id и название первой записи, объём — всех."""
+    hidden = lock_policy.hidden(request.state.digest)
+    items = core.recycle_items(_trash_rows(request.state.user.id, hidden), HEAD)
     return {"items": items, "days": TRASH_SEC // 86400} if details else items
 
 
@@ -384,12 +375,11 @@ def _sized(kind: Kind) -> str:
 
 def storage(user_id: int, hidden: "set[str] | frozenset[str]") -> dict:
     """`heaviest` — без разделов, закрытых блокировкой (названия — содержимое); медиа диалога — в весе диалога."""
-    heaviest, trashed, failed = [], {}, {}
+    heaviest, trashed, failed = [], [], []
     for name, kind in KINDS.items():
         if not kind.live and kind.section not in hidden:
             locked, args = _locked(kind, user_id, hidden)
-            heaviest += [{"kind": name, "section": kind.section, "id": row["id"], "title": kind.title(row) or kind.fallback,
-                          "bytes": row["bytes"]}
+            heaviest += [(_entry(name, kind, row), row["bytes"])
                          for row in state.DB.execute(
                              f"SELECT * FROM (SELECT t.id, t.{kind.column}, {_sized(kind)} AS bytes FROM {kind.table} t"
                              f" WHERE t.user_id = ? AND t.deleted IS NULL{locked}) WHERE bytes > 0"
@@ -400,15 +390,11 @@ def storage(user_id: int, hidden: "set[str] | frozenset[str]") -> dict:
             f"SELECT SUM({_sized(kind)}) AS bytes FROM {kind.table} t"
             f" WHERE t.user_id = ? AND t.deleted IS NOT NULL{kind.live}{_alone(kind, 't.id')} GROUP BY {group})",
             (user_id,)).fetchone()
-        if count:
-            got = trashed.setdefault(kind.section, {"count": 0, "bytes": 0})
-            got["count"] += count
-            got["bytes"] += size
+        trashed.append((kind.section, count, size))
     for table, where in FAILED.items():
         count = state.DB.execute(f"SELECT COUNT(*) FROM {table} WHERE user_id = ? AND deleted IS NULL AND {where}",
                                  (user_id,)).fetchone()[0]
-        if count:
-            failed[KINDS[table].section] = count
+        failed.append((KINDS[table].section, count))
     for name, section, query, source_keys in (
             ("mcp_photo", "photo", images.MCP_PHOTOS,
              "json_extract(t.photo, '$.source_media_id'), json_extract(t.photo, '$.mask_media_id')"),
@@ -419,10 +405,8 @@ def storage(user_id: int, hidden: "set[str] | frozenset[str]") -> dict:
                                     f" ON m.user_id = t.user_id AND m.id IN (t.media_id, {source_keys})"
                                     " WHERE t.user_id = ? AND t.media_id IS NOT NULL"
                                     " GROUP BY t.id ORDER BY bytes DESC LIMIT ?", (user_id, HEAVIEST)):
-            heaviest.append({"kind": name, "section": section, "id": row["id"], "bytes": row["bytes"],
-                             "title": _head(row["prompt"]) or ("Картинка" if section == "photo" else "Ролик")})
-    heaviest.sort(key=lambda item: item["bytes"], reverse=True)
-    return {"heaviest": heaviest[:HEAVIEST], "trash": trashed, "failed": failed}
+            heaviest.append((_entry(name, KINDS[name + "_trash"], row), row["bytes"]))
+    return core.recycle_storage(heaviest, trashed, failed, HEAD, HEAVIEST)
 
 
 def move_failed(user_id: int, sections: list[str]) -> int:

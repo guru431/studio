@@ -30,6 +30,7 @@ import connections
 import model_options
 import state
 from state import transaction
+from studio_native import core
 
 SECTIONS = ("chat", "photo", "video", "speech", "transcribe", "ocr", "translate", "dictation")   # порядок вкладок
 NAMES = {"chat": "Проекты", "photo": "Фото", "video": "Видео", "speech": "Аудио", "transcribe": "Звук", "ocr": "Сканы",
@@ -98,16 +99,9 @@ def _default_row(user_id: int | None, section: str):
 def default(user_id: int | None, section: str, available: list[Link] | None = None) -> "tuple[connections.Connection, str] | None":
     available = links(user_id, section) if available is None else available
     row = _default_row(user_id, section)
-    if row is not None:
-        for link in available:
-            conn = link.connection
-            if conn.id == row["connection_id"] and row["model"] in link.models:
-                if not conn.shared or not connections.dropped(conn):
-                    return conn, row["model"]
-    for link in available:
-        if link.models and (not link.connection.shared or not connections.dropped(link.connection)):
-            return link.connection, link.models[0]
-    return None
+    eligible = (link for link in available if link.models and
+                (not link.connection.shared or not connections.dropped(link.connection)))
+    return core.section_default(eligible, row)
 
 
 def is_local(conn: "connections.Connection", model: str, section: str = "chat") -> bool:
@@ -156,15 +150,10 @@ def resolve(user_id: int, section: str, connection_id: "int | None",
             raise _bad("no_model", f"выберите модель в настройках раздела «{NAMES[section]}»", 409)
         conn, model = chosen
     else:
-        found = sorted(available, key=lambda l: chosen is None or l.connection.id != chosen[0].id)
-        if connection_id is not None:
-            found = [l for l in found if l.connection.id == connection_id]
-        if not model and found:
-            model = chosen[1] if chosen and chosen[0].id == connection_id else (found[0].models or ("",))[0]
-        link = next((l for l in found if model and model in l.models), None)
-        if link is None:
+        pair = core.section_pair(available, chosen, connection_id, model)
+        if pair is None:
             raise _bad("model", "этой модели нет среди отмеченных в настройках раздела")
-        conn = link.connection
+        conn, model = pair
     if (section in SERVER_ONLY and not conn.proxied) or connections.dropped(conn):
         raise _bad("server", unlisted(conn), 409)
     cleaner_route.refuse_forced(conn, section, model)       # принудительный Cleaner: 409 `cleaner_forced`
@@ -234,16 +223,10 @@ def unlink(user_id: int | None, section: str, conn_id: int) -> None:
 
 
 def _clean(models: list[str]) -> list[str]:
-    out = []
-    for raw in models:
-        model = raw.strip() if isinstance(raw, str) else ""
-        if (not model or len(model) > MODEL_MAX or model in out
-                or any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in model)):
-            raise _bad("model", f"модель — от 1 до {MODEL_MAX} знаков, без повторов")
-        out.append(model)
-    if len(out) > MODELS_MAX:
-        raise _bad("model", f"отмечено больше {MODELS_MAX} моделей")
-    return out
+    try:
+        return core.checked_models(models, MODEL_MAX, MODELS_MAX)
+    except ValueError as exc:
+        raise _bad("model", str(exc)) from None
 
 
 def set_models(user_id: int | None, section: str, conn_id: int, models: list[str]) -> None:
@@ -437,19 +420,16 @@ class DefaultIn(BaseModel):
 def catalog(conn: "connections.Connection", section: str) -> list[str] | None:
     if conn.s06 and section in ("chat", "translate"):
         return None   # migrated locality metadata is not the provider's catalog
-    return [model for model, option in model_options.for_section(conn, section).items()
-            if option.get("format") not in ("description", "upscale_fast", "upscale_restore")] or None
+    options = model_options.for_section(conn, section)
+    return core.section_catalog(options, options) or None
 
 
 def discovered(conn: "connections.Connection", section: str, ids: list[str]) -> list[str]:
     options = model_options.for_section(conn, section)
     if conn.kind == "srvllm" and section in ("photo", "video"):
         sibling = "video" if section == "photo" else "photo"
-        own_ids = {model_options.api_id(conn, section, model) for model in options}
-        other_ids = {model_options.api_id(conn, sibling, model) for model in model_options.for_section(conn, sibling)}
-        ids = [model for model in ids if model in own_ids or model not in other_ids]
-    return [model for model in model_options.discovered(conn, section, ids)
-            if options.get(model, {}).get("format") not in ("description", "upscale_fast", "upscale_restore")]
+        ids = core.slot_models(ids, options, model_options.for_section(conn, sibling))
+    return core.section_catalog(options, model_options.discovered(conn, section, ids))
 
 
 def _link_out(user_id: int | None, section: str, link: Link, passport: bool) -> dict:
@@ -462,36 +442,10 @@ def _link_out(user_id: int | None, section: str, link: Link, passport: bool) -> 
     options = model_options.for_section(conn, section)
     if not inherited:
         result["model_options"] = options
-    result["model_labels"] = {m: options[m]["label"] for m in link.models if options.get(m, {}).get("label")}
-    if section == "photo":
-        def permits(model, capability):
-            capabilities = options.get(model, {}).get("capabilities")
-            return conn.kind == "srvllm" and (capabilities is None or capability in capabilities)
-
-        result["strength_models"] = [m for m in link.models if conn.kind == "srvllm"
-                                     and "strength" in options.get(m, {}).get("capabilities", ())]
-        result["mask_models"] = [m for m in link.models if permits(m, "mask")]
-        sizes = {m: options[m]["image_sizes"] for m in link.models if options.get(m, {}).get("image_sizes")}
-        if sizes:
-            result["image_sizes"] = sizes
-        result["seed_models"] = [m for m in link.models if permits(m, "seed")]
-        descriptions = [option for option in options.values() if option.get("format") == "description"]
-        result["operations"] = [
-            *[cap for cap in ("describe", "translate") if any(cap in option.get("capabilities", ()) for option in descriptions)],
-            *[op for op in ("upscale_fast", "upscale_restore") if model_options.operation(conn, section, op)],
-        ] if conn.kind == "srvllm" and conn.proxied else []
-    if section == "video":
-        result["video_options"] = {m: {"native": options[m].get("format") == "video_native",
-                                       "fixed_seconds": options[m].get("fixed_seconds")}
-                                   for m in link.models if m in options}
-    if section in ("transcribe", "dictation"):
-        result["russian_only"] = [m for m in link.models if "dictation_ru" in options.get(m, {}).get("capabilities", ())]
+    result.update(core.section_fields(section, link.models, options, conn.kind, conn.proxied, conn.s06))
     if section == "transcribe":
         import speech
         result["diarize_models"] = [m for m in link.models if speech.separates_speakers(conn, m)]
-    if section == "speech":
-        import speech
-        result["preset_voices"] = {m: voices for m in link.models if (voices := speech.preset_voices(conn, m))}
     if section == "chat":
         import profiles
 
@@ -501,10 +455,8 @@ def _link_out(user_id: int | None, section: str, link: Link, passport: bool) -> 
     if section == "chat" and passport:
         # Unverified models remain absent. Never expose the passport's routes, probes or ungranted model IDs.
         checked = connections.passport_of(conn) if inherited else item.get("passport")
-        caps = {model["id"]: [cap["name"] for cap in model["caps"]]
-                for model in (checked or {}).get("models", ()) if model["id"] in link.models}
-        caps.update({m: options[m]["capabilities"] for m in link.models if "capabilities" in options.get(m, {})})
-        result["capabilities"] = caps
+        granted = (model for model in (checked or {}).get("models", ()) if model["id"] in link.models)
+        result["capabilities"] = core.section_caps(granted, link.models, options)
     return result
 
 

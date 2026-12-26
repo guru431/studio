@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 type Value<'py> = Bound<'py, PyAny>;
 
-fn node_text(node: &Value<'_>) -> PyResult<String> {
+pub(super) fn node_text(node: &Value<'_>) -> PyResult<String> {
     Ok(node
         .getattr("text")?
         .extract::<Option<String>>()?

@@ -199,7 +199,7 @@ async def mts(action, q, request):
     if local is not None:
         return {"result": local}
     if action == "bulk":
-        numbers = mts_tools.numbers(q.number.strip(), mts_tools.PHONE, 50)
+        numbers = mts_tools.phones(q.number, 50)
         requests = [mts_tools.method("balance", q.model_copy(update={"number": n}), period) for n in numbers]
     else:
         requests = [mts_tools.method(action, q, period)]
@@ -213,7 +213,7 @@ async def mts(action, q, request):
         for route, params, body in requests:
             auth.recheck(request)
             value = await fetch(MTS + route, params, body=body, auth="Bearer " + token, headers=mts_tools.headers(action, q))
-            results.append(value if admin_only else mts_tools.masked(value))
+            results.append(value if admin_only else core.masked_fields(value))
         result = dict(zip(numbers, results)) if action == "bulk" else results[0]
     except upstream.UpstreamRefused:
         error("Адрес МТС отклонён сетевой политикой Studio", 403)

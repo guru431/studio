@@ -123,10 +123,6 @@ def language_of(value) -> "str | None":
     return value
 
 
-def _lang(language: "str | None") -> dict:
-    return {"language": language} if language else {}
-
-
 async def _post(conn, url: str, timeout: float, **kw) -> httpx.Response:
     try:
         r = await upstream.request(conn, "POST", url, timeout=timeout, **kw)
@@ -176,76 +172,43 @@ async def read_recording(audio: Path) -> bytes:
 
 
 def separates_speakers(conn, model: str) -> bool:
-    option = model_options.get(conn, "transcribe", model)
-    if conn.s06:
-        return True
-    if conn.kind == "srvllm":
-        return option.get("format") != "asr_lite"
-    return "-diarize" in (option.get("api_id") or model)
+    return core.diarizes(conn.kind, conn.s06, model, model_options.get(conn, "transcribe", model))
+
+
+async def _recognize(conn, model, data, mime, name, language, *, dictation):
+    option = model_options.get(conn, "dictation" if dictation else "transcribe", model)
+    try:
+        path, fields, retry = core.asr_plan(conn.kind, conn.s06, model, option, language, dictation, ASR_QUERY)
+    except ValueError as exc:
+        raise SpeechError(str(exc)) from None
+    url = f"{conn.base_url}{path}"
+    audio = (name, data, mime)
+    if path == "/speech/asr":
+        r = await _post(conn, f"{url}?{urlencode(fields)}", ASR_TIMEOUT_SEC, files={"audio_file": audio})
+        return _segments(upstream.json_body(r))
+    timeout = {"/speech/lite/transcriptions": LITE_TIMEOUT_SEC,
+               "/audio/transcriptions": EXTERNAL_TIMEOUT_SEC}.get(path, ASR_TIMEOUT_SEC)
+    try:
+        r = await _post(conn, url, timeout, data=fields, files={"file": audio})
+    except BadRequest:
+        # Некоторые совместимые модели не принимают verbose_json.
+        if retry is None:
+            raise
+        r = await _post(conn, url, timeout, data=retry, files={"file": audio})
+    if dictation:
+        return _text(r)
+    return _segments({"text": _text(r)} if path == "/speech/lite/transcriptions" else upstream.json_body(r))
 
 
 async def transcribe(conn, model: str, audio: Path, mime: str, language: "str | None" = None) -> list[Segment]:
     """Расшифровка сжатой записи (audio.compress) — сегменты по порядку; `language` — из LANGUAGES, None — «Авто»."""
     data = await read_recording(audio)
-    option = model_options.get(conn, "transcribe", model)
-    diarization = separates_speakers(conn, model)
-    model = option.get("api_id") or model
-    if conn.s06:
-        r = await _post(conn, f"{conn.base_url}/speech/transcriptions", ASR_TIMEOUT_SEC,
-                        data={"model": model, **_lang(language), "diarize": "true"},
-                        files={"file": ("audio.mp3", data, mime)})
-    elif conn.kind == "srvllm":
-        if not diarization:
-            text = await _lite(conn, model, data, mime, "audio.mp3", language,
-                               ru_only="dictation_ru" in option.get("capabilities", ()))
-            return _segments({"text": text})
-        query = urlencode({**_lang(language), **ASR_QUERY, "model": model})
-        r = await _post(conn, f"{conn.base_url}/speech/asr?{query}",
-                        ASR_TIMEOUT_SEC, files={"audio_file": ("audio.mp3", data, mime)})
-    else:
-        url = f"{conn.base_url}/audio/transcriptions"
-        # модели *-diarize* (gpt-4o-transcribe-diarize) отдают реплики по `speaker` в diarized_json; запись длиннее 30 с
-        # они принимают только с chunking_strategy
-        shape = ({"response_format": "diarized_json", "chunking_strategy": "auto"} if diarization
-                 else {"response_format": "verbose_json"})
-        try:
-            r = await _post(conn, url, EXTERNAL_TIMEOUT_SEC, data={"model": model, **shape, **_lang(language)},
-                            files={"file": ("audio.mp3", data, mime)})
-        except BadRequest:
-            # OpenAI gpt-4o-transcribe и gpt-4o-mini-transcribe понимают только json/text: текст одной репликой
-            r = await _post(conn, url, EXTERNAL_TIMEOUT_SEC, data={"model": model, "response_format": "json",
-                                                                   **_lang(language)},
-                            files={"file": ("audio.mp3", data, mime)})
-    return _segments(upstream.json_body(r))
-
-
-async def _lite(conn, model: str, data: bytes, mime: str, name: str, language: "str | None", *, ru_only: bool) -> str:
-    if ru_only and language not in (None, "ru"):
-        raise SpeechError("Модель распознаёт только русский язык")
-    r = await _post(conn, f"{conn.base_url}/speech/lite/transcriptions", LITE_TIMEOUT_SEC,
-                    data={"model": model, "response_format": "json"}, files={"file": (name, data, mime)})
-    return _text(r)
+    return await _recognize(conn, model, data, mime, "audio.mp3", language, dictation=False)
 
 
 async def dictate(conn, model: str, data: bytes, mime: str, name: str, language: "str | None" = None) -> str:
     """Голосовой ввод: запись как есть (m4a iPhone, webm Chrome) — текст; `language` — как у `transcribe`."""
-    option = model_options.get(conn, "dictation", model)
-    model = option.get("api_id") or model
-    if conn.s06:
-        r = await _post(conn, f"{conn.base_url}/speech/transcriptions", ASR_TIMEOUT_SEC,
-                        data={"model": model, **_lang(language), "diarize": "false"}, files={"file": (name, data, mime)})
-    elif conn.kind != "srvllm":
-        r = await _post(conn, f"{conn.base_url}/audio/transcriptions", EXTERNAL_TIMEOUT_SEC,
-                        data={"model": model, "response_format": "json", **_lang(language)},
-                        files={"file": (name, data, mime)})
-    elif option.get("format") == "asr_lite":
-        return await _lite(conn, model, data, mime, name, language,
-                           ru_only="dictation_ru" in option.get("capabilities", ()))
-    else:
-        r = await _post(conn, f"{conn.base_url}/speech/transcriptions", ASR_TIMEOUT_SEC,
-                        data={"model": model, **_lang(language), "response_format": "json"},
-                        files={"file": (name, data, mime)})
-    return _text(r)
+    return await _recognize(conn, model, data, mime, name, language, dictation=True)
 
 
 def preset_voices(conn, model: str) -> dict[str, str]:
@@ -256,21 +219,17 @@ async def say(conn, model: str, text: str, voice, language: "str | None" = None)
     """Одна фраза: srvllm — `voice` = (WAV образца, его текст), ответ WAV; совместимый API — имя голоса.
     Silero возвращает WAV, остальные совместимые сервисы — MP3. Язык передаётся только шлюзу."""
     option = model_options.get(conn, "speech", model)
-    if conn.kind == "srvllm":
-        route = option.get("route")
-        if route is None:
-            raise SpeechError("для модели озвучки не задан путь API")
-        wav, ref_text = voice
-        r = await _post(conn, f"{conn.base_url}{route}", TTS_TIMEOUT_SEC,
-                        data={"text": text, "language": TTS_LANGUAGES.get(language, TTS_LANGUAGE), "ref_text": ref_text},
-                        files={"ref_audio": ("voice.wav", wav, "audio/wav")})
-        mime = "audio/wav"
+    sample = conn.kind == "srvllm"
+    try:
+        route, fields, mime = core.tts_plan(sample, model, option, text, voice, TTS_LANGUAGES.get(language, TTS_LANGUAGE))
+    except ValueError as exc:
+        raise SpeechError(str(exc)) from None
+    url = f"{conn.base_url}{route}"
+    if sample:
+        r = await _post(conn, url, TTS_TIMEOUT_SEC, data=fields,
+                        files={"ref_audio": ("voice.wav", voice[0], "audio/wav")})
     else:
-        response_format = "wav" if option.get("format") == "named_wav" else "mp3"
-        r = await _post(conn, f"{conn.base_url}/audio/speech", EXTERNAL_TIMEOUT_SEC,
-                        json={"model": option.get("api_id") or model, "input": text, "voice": voice,
-                              "response_format": response_format})
-        mime = "audio/wav" if response_format == "wav" else "audio/mpeg"
+        r = await _post(conn, url, EXTERNAL_TIMEOUT_SEC, json=fields)
     if not r.content or r.headers.get("content-type", "").startswith("application/json"):
         raise SpeechError("служба озвучки не вернула звук")
     return r.content, mime

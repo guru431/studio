@@ -2,7 +2,6 @@
 import hashlib
 import os
 from pathlib import Path
-import re
 import stat
 from threading import Lock
 import time
@@ -20,9 +19,7 @@ def verified(directory):
     manifest = directory / "current.sha256"
     if directory.resolve() != directory or manifest.is_symlink() or manifest.stat().st_size > 256:
         raise ValueError()
-    digest = manifest.read_text(encoding="ascii").strip()
-    if not re.fullmatch("[0-9a-f]{64}", digest):
-        raise ValueError()
+    digest = core.approved_digest(manifest.read_text(encoding="ascii"))
     program = directory / ("yt-dlp-" + digest)
     if program.is_symlink() or not os.access(program, os.X_OK):
         raise ValueError()

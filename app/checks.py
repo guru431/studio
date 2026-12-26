@@ -38,6 +38,7 @@ import model_options
 import profiles
 import sections
 import upstream
+from studio_native import core
 
 CHECK_TIMEOUT_SEC = 10
 PROBE_TIMEOUT_SEC = 60
@@ -79,15 +80,8 @@ KEY_WORDS = {401: "не принят (401): введите токен занов
 
 def key_of(response: httpx.Response) -> dict:
     code = response.status_code
-    if code == 200:
-        return {"state": "accepted", "code": code, "words": "принят"}
-    if code == 401:
-        return {"state": "refused", "code": code, "words": KEY_WORDS[401]}
-    if code == 403:
-        return {"state": "limited", "code": code, "words": KEY_WORDS[403]}
-    reason = upstream.message(response)
-    return {"state": "unknown", "code": code,
-            "words": (f"неясно: сервис ответил {code}" + (f" — {reason}" if reason else ""))[:WORDS_MAX]}
+    body = {} if code in (200, 401, 403) else upstream.json_body(response)
+    return core.key_state(code, body, KEY_WORDS, WORDS_MAX)
 
 
 UNVERIFIED = {"state": "unverified", "code": 200,
@@ -142,10 +136,8 @@ def _layers(row: dict, r: "httpx.Response | None") -> None:
     if r.status_code != 200:
         row["reach"] = {"ok": False, "words": cleaner_route.words(r)[:WORDS_MAX]}
     else:
-        body = upstream.json_body(r)
-        failed = [str(c.get("name"))[:32] for c in body.get("checks") or [] if isinstance(c, dict) and c.get("ok") is False]
-        if body.get("ok") is False or failed:
-            row["reach"] = {"ok": False, "words": f"Cleaner: не пройдено — {', '.join(failed[:8]) or '?'}"}
+        if words := core.cleaner_layers(upstream.json_body(r)):
+            row["reach"] = {"ok": False, "words": words}
     row["key"] = None                         # ключ провайдера показывает строка списка моделей
 
 
@@ -186,11 +178,7 @@ def passport(conn, source: str, routes: list[dict], models: list[dict], probes: 
 
 def outcome(routes: list[dict]) -> str:
     """Итог одним словом — для журнала."""
-    if not all(r["reach"]["ok"] for r in routes):
-        return "нет-ответа"
-    if any((r["key"] or {}).get("state") == "refused" for r in routes):
-        return "ключ-не-принят"
-    return "ok"
+    return core.route_outcome(routes)
 
 
 def found_of(conn, slot_ids: "list[str] | None", listed: "list[str] | None") -> dict:

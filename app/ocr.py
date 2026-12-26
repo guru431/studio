@@ -186,9 +186,6 @@ LINES_FAILED: dict[str, str] = {}
 
 # ---- шлюз --------------------------------------------------------------------
 
-_layout_only = core.layout_only
-
-
 async def recognize(conn, png: bytes, prompt: str = PROMPT, *, model: str | None = None) -> str:
     """Ответ модели на страницу: с PROMPT — Markdown, со своим указанием (`translate_spot`) — его формат."""
     if conn.s06 and prompt not in (PROMPT, RETRY_PROMPT):
@@ -200,14 +197,8 @@ async def recognize(conn, png: bytes, prompt: str = PROMPT, *, model: str | None
         model = link.models[0]
     model = model_options.api_id(conn, "ocr", model)
     image = base64.b64encode(png).decode("ascii")
-    if conn.s06:
-        body = {"model": model, "image": image}
-    else:
-        body = {"model": model, "temperature": 0, "max_tokens": MAX_TOKENS, "messages": [
-            {"role": "system", "content": ""},
-            {"role": "user", "content": [
-                {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image}"}},
-                {"type": "text", "text": (prompt_catalog.render("ocr") or prompt) if prompt == PROMPT else prompt}]}]}
+    instruction = (prompt_catalog.render("ocr") or prompt) if not conn.s06 and prompt == PROMPT else prompt
+    body = core.scan_request(model, image, instruction, MAX_TOKENS, conn.s06)
     try:
         r = await upstream.request(conn, "POST", f"{conn.base_url}/pages/ocr",
                                    timeout=S06_PAGE_TIMEOUT_SEC if conn.s06 else PAGE_TIMEOUT_SEC, json=body)
@@ -221,26 +212,10 @@ async def recognize(conn, png: bytes, prompt: str = PROMPT, *, model: str | None
         raise Busy(upstream.message(r) or "карта занята")
     if r.status_code != 200:
         raise OcrError(upstream.gateway_error(r, conn))
-    data = upstream.json_body(r)
-    if conn.s06:
-        content, finish = data.get("markdown"), data.get("finish_reason")
-    else:
-        try:
-            choice = data["choices"][0]
-            content, finish = choice["message"].get("content"), choice.get("finish_reason")
-        except (KeyError, IndexError, TypeError, AttributeError):
-            raise PageFailed("ответ шлюза не разбирается") from None
-    markdown = prompt in (PROMPT, RETRY_PROMPT)
-    if isinstance(content, str) and _layout_only(content):
-        raise PageFailed("модель вернула разметку без текста")
-    content = ocr_quality.unwrap(content) if isinstance(content, str) else ""
-    if markdown and ocr_quality.repeated(content):
-        raise PageFailed(ocr_quality.REPEAT)
-    if finish == "length":
-        partial = documents.nfc(content) if markdown and ocr_quality.visible_chars(content) >= 120 else ""
-        raise PageFailed("ответ модели обрезан — страница слишком плотная", partial=partial)
-    if not content:
-        raise PageFailed(EMPTY)
+    content, failure = core.scan_response(upstream.json_body(r), conn.s06, prompt in (PROMPT, RETRY_PROMPT),
+                                          EMPTY, ocr_quality.REPEAT)
+    if failure:
+        raise PageFailed(failure, partial=documents.nfc(content) if content else "")
     return documents.nfc(content)                 # итог идёт в поиск (search_scans_*), как текст документов
 
 

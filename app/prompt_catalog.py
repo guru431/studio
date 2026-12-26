@@ -4,7 +4,6 @@ import difflib
 import json
 import os
 from pathlib import Path
-import re
 from string import Formatter
 import sys
 import tempfile
@@ -40,10 +39,15 @@ def versions(name):
     return sorted(directory().glob(name + ".[0-9]" + "[0-9]"*7 + ".json"))
 
 
+def _history(name):
+    return core.prompt_history([path.name for path in versions(name)])
+
+
 def read(name, version=None):
-    if name not in RULES or version is not None and not re.fullmatch("[0-9]{8}", version):
+    if name not in RULES:
         raise ValueError("invalid version")
-    path = directory() / (name + "." + (version or "current") + ".json")
+    revision = core.prompt_version(version)
+    path = directory() / (name + "." + revision + ".json")
     if not path.exists() and not version:
         return None
     if path.is_symlink() or path.stat().st_size > 100000:
@@ -73,10 +77,9 @@ def save(name, value):
         effective(name, value)
     root = directory()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    records = versions(name)
-    n = 1 + (int(records[-1].name.split(".")[1]) if records else 0)
+    _, revision = _history(name)
     content = json.dumps(value, ensure_ascii=False).encode("utf-8")
-    record = root / f"{name}.{n:08}.json"
+    record = root / f"{name}.{revision}.json"
     with record.open("xb") as stream:
         stream.write(content)
     with tempfile.NamedTemporaryFile(dir=root, delete=False) as tmp:
@@ -85,7 +88,7 @@ def save(name, value):
         os.replace(tmp.name, root / (name + ".current.json"))
     finally:
         Path(tmp.name).unlink(missing_ok=True)
-    return f"{n:08}"
+    return revision
 
 
 def main():
@@ -97,13 +100,13 @@ def main():
     action, name, version = args.action, args.name, args.version
     if action == "list":
         for key, (fields, required) in RULES.items():
-            print(key, " ".join(field + ("*" if field in required else "") for field in fields))
+            print(key, core.prompt_fields(fields, required))
         return
     if not name or action in ("restore", "diff") and not version:
         parser.error("specify name and required version")
     if action == "history":
-        for path in versions(name):
-            print(path.name.split(".")[1])
+        for revision in _history(name)[0]:
+            print(revision)
     elif action == "show":
         print(read(name, version) or "")
     elif action == "diff":

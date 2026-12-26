@@ -3,13 +3,11 @@ from pydantic import BaseModel
 import asyncio
 import auth
 import base64
-import binascii
 import bridge
 import clock
 import code_transport
 import code_visualizations
 from studio_native import core
-import codecs
 import io
 import json
 import media
@@ -19,7 +17,7 @@ import re
 import zipfile
 from PIL import Image, UnidentifiedImageError
 from code_transport import (
-    BAD_BODY, DiscoveryQuery, ODD, PATH_MAX, PDFS, PDF_RENDERS, _forget_pdf, _refuse, _relay, _time,
+    BAD_BODY, DiscoveryQuery, ODD, PATH_MAX, PDFS, PDF_RENDERS, _forget_pdf, _refuse, _relay,
     _warn, check_chat, check_pid, own_agent, require_capability,
 )
 from fastapi import APIRouter, HTTPException, Request
@@ -101,15 +99,7 @@ async def project_skills(aid: int, pid: str, request: Request):
     check_pid(pid)
     require_capability(aid, "skills")
     data = await code_transport.ask(request, aid, "skills", project=pid)
-    items = []
-    for row in data.get("items") if isinstance(data.get("items"), list) else ():
-        if (not isinstance(row, dict) or not isinstance(row.get("name"), str)
-                or re.fullmatch(SKILL_NAME, row["name"]) is None or row.get("folder") not in SKILL_FOLDERS):
-            continue
-        description = row.get("description")
-        items.append({"name": row["name"], "folder": row["folder"],
-                      "description": description[:SKILL_DESCRIPTION_MAX] if isinstance(description, str) else ""})
-    return {"items": items[:SKILLS_MAX], "truncated": data.get("truncated") is True or len(items) > SKILLS_MAX}
+    return core.folder_skills(data, SKILL_FOLDERS, SKILLS_MAX, SKILL_DESCRIPTION_MAX)
 
 
 class ProjectSkill(BaseModel):
@@ -316,26 +306,10 @@ async def file_stats(aid: int, pid: str, body: PathBody, request: Request):
     if link is not None and not link.hello.get("file_stats"):
         raise _refuse(409, "unsupported", "обновите мост на компьютере для подсчёта всех подпапок")
     data = await code_transport.ask(request, aid, "file_stats", project=pid, path=path)
-    items = data.get("items")
-    if not isinstance(items, list) or not items or len(items) > 5000:
-        raise _refuse(502, "bridge", ODD)
-    result = []
-    for item in items:
-        if (not isinstance(item, dict) or not isinstance(item.get("path"), str)
-                or (path and item["path"] != path and not item["path"].startswith(path + "/"))
-                or not all(type(item.get(key)) is int and item[key] >= 0 for key in ("size", "files", "folders"))):
-            raise _refuse(502, "bridge", ODD)
-        try:
-            check_path(item["path"])
-        except HTTPException:
-            raise _refuse(502, "bridge", ODD) from None
-        result.append({key: item[key] for key in ("path", "size", "files", "folders")}
-                      | {"complete": item.get("complete") is True})
-    if not any(item["path"] == path for item in result):
-        raise _refuse(502, "bridge", ODD)
-    return {"items": result, "complete": data.get("complete") is True and all(item["complete"] for item in result),
-            "skipped_links": data.get("skipped_links") if type(data.get("skipped_links")) is int and data["skipped_links"] >= 0 else 0,
-            "checked_at": _time(data.get("checked_at"))}
+    try:
+        return core.folder_stats(data, path, PATH_MAX)
+    except ValueError:
+        raise _refuse(502, "bridge", ODD) from None
 
 
 @router.post("/agents/{aid}/projects/{pid}/files/operate", status_code=204)
@@ -377,17 +351,15 @@ async def file_upload(aid: int, pid: str, request: Request):
     if "x-studio-transfer" in request.headers:
         require_capability(aid, "file_upload_parts")
         token = request.headers["x-studio-transfer"]
-        span = re.fullmatch(r"bytes (\d{1,10})-(\d{1,10})/(\d{1,10})", request.headers.get("content-range", ""))
-        if (not re.fullmatch("[a-f0-9]{32}", token) or not span or not raw or
-                request.headers.get("x-studio-replace") or own_agent(request, aid)["user_id"] != request.state.user.id):
+        span = core.upload_span(token, request.headers.get("content-range", ""), len(raw))
+        if (not span or request.headers.get("x-studio-replace")
+                or own_agent(request, aid)["user_id"] != request.state.user.id):
             raise _refuse(422, "invalid", BAD_BODY)
-        offset, end, total = map(int, span.groups())
-        if end != offset + len(raw) - 1 or end >= total or total > 2 << 30:
-            raise _refuse(422, "invalid", BAD_BODY)
+        offset, total = span
         parts = {"transfer": token, "offset": offset, "total": total}
     await code_transport.ask(request, aid, "file_upload", project=pid, path=path, data=base64.b64encode(raw).decode("ascii"),
               replace=request.headers.get("x-studio-replace") == "1",
-              reply_timeout=60 if parts and end + 1 == total else None, **parts)
+              reply_timeout=60 if parts and offset + len(raw) == total else None, **parts)
     _forget_pdf(request.state.user.id, bridge.tag(request.state.digest))
     return Response(status_code=204)
 
@@ -539,39 +511,22 @@ async def read(aid: int, pid: str, body: TextReadBody, request: Request):
 async def _text_preview(request: Request, aid: int, pid: str, path: str) -> Response:
     """Собирает один снимок файла по частям, проверяет UTF-8 и отдаёт исходные байты без JSON."""
     content = bytearray()
-    decoder = codecs.getincrementaldecoder("utf-8")()
-    snapshot = None
-    size = None
+    preview = core.TextPreview(FILE_PREVIEW_MAX, FILE_PREVIEW_CHUNK)
 
-    def append(encoded, count):
+    def append(part):
         try:
-            chunk = base64.b64decode(encoded, validate=True)
-        except ValueError:
+            content.extend(preview.append(part))
+        except ValueError as exc:
+            if str(exc) == "binary":
+                raise _refuse(415, "binary", "двоичный файл") from None
             raise _refuse(502, "bridge", ODD) from None
-        if len(chunk) != count:
-            raise _refuse(502, "bridge", ODD)
-        if b"\0" in chunk:
-            raise _refuse(415, "binary", "двоичный файл")
-        try:
-            decoder.decode(chunk, final=len(content) + count == size)
-        except UnicodeDecodeError:
-            raise _refuse(415, "binary", "двоичный файл") from None
-        content.extend(chunk)
 
-    while size is None or len(content) < size:
+    while not preview.complete:
         if await request.is_disconnected():
             return Response(status_code=499)
-        part = await code_transport.ask(request, aid, "read_part", project=pid, path=path, offset=len(content), expected=snapshot)
-        fields = _strings(part, "data", "snapshot")
-        if size is None:
-            size = part.get("size")
-            snapshot = fields["snapshot"]
-            if type(size) is not int or not 0 <= size <= FILE_PREVIEW_MAX or not re.fullmatch(r"[0-9a-f]{64}", snapshot):
-                raise _refuse(502, "bridge", ODD)
-        count = min(size - len(content), FILE_PREVIEW_CHUNK)
-        if part.get("size") != size or fields["snapshot"] != snapshot or len(fields["data"]) != ((count + 2) // 3) * 4:
-            raise _refuse(502, "bridge", ODD)
-        await asyncio.to_thread(append, fields["data"], count)
+        part = await code_transport.ask(request, aid, "read_part", project=pid, path=path,
+                                        offset=preview.offset, expected=preview.snapshot)
+        await asyncio.to_thread(append, part)
     return Response(memoryview(content), media_type="text/plain",
                     headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
@@ -609,17 +564,12 @@ async def save(aid: int, pid: str, request: Request):
 def _raw_bytes(data: dict) -> bytes:
     """Файл из ответа `raw`: не больше RAW_MAX (предел протокола держит и мост) — иначе 413 `too_large`. Зовётся
     в потоке (`_pdf_load` / `_image_bytes`): раскодировать до 14 МиБ base64 — десятки миллисекунд."""
-    text = data.get("data")
-    if isinstance(text, str) and len(text) > (RAW_MAX + 2) // 3 * 4:          # не раскодировать заведомо лишнее
-        raise _refuse(413, "too_large", TOO_LARGE_RAW)
     try:
-        # ASCII-строка разбирается напрямую, без промежуточной копии Base64 в bytes.
-        raw = binascii.a2b_base64(text, strict_mode=True)
-    except (TypeError, ValueError):           # не строка, не ASCII, не base64 (binascii.Error — ValueError)
+        return core.bridge_bytes(data, RAW_MAX)
+    except OverflowError:
+        raise _refuse(413, "too_large", TOO_LARGE_RAW) from None
+    except ValueError:
         raise _refuse(502, "bridge", ODD) from None
-    if len(raw) > RAW_MAX:
-        raise _refuse(413, "too_large", TOO_LARGE_RAW)
-    return raw
 
 
 def _pdf_bytes(data: dict) -> bytes:

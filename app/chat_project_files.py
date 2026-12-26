@@ -30,6 +30,7 @@ import office_preview
 import operations
 import protected_policy
 import state
+from studio_native import core
 
 router = APIRouter(prefix="/api/chat-projects/{pid}/files")
 CHAT_FILES = "chats"
@@ -44,8 +45,6 @@ INDEX_DIRTY = False
 log = logging.getLogger("studio")
 _ID = re.compile(r"[0-9a-f]{32}")
 _MILLISECONDS = re.compile(r"-?[0-9]{1,16}")
-_UNSAFE = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f-\x9f]')
-_RESERVED = re.compile(r"(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)", re.IGNORECASE)
 
 
 class FolderIn(BaseModel):
@@ -90,15 +89,14 @@ def _error(status, code, message):
 
 
 def _name(raw: str) -> str:
-    name = unicodedata.normalize("NFC", raw).strip()
-    if not name or len(name) > NAME_MAX or name.endswith(".") or _UNSAFE.search(name) or _RESERVED.match(name):
+    name = core.project_name(unicodedata.normalize("NFC", raw), NAME_MAX, False)
+    if name is None:
         raise _error(422, "invalid", "недопустимое имя файла или папки")
     return name
 
 
 def _source_name(raw: str) -> str:
-    name = _UNSAFE.sub("_", unicodedata.normalize("NFC", raw)).strip(" .")[:NAME_MAX].rstrip(" .") or "file"
-    return "_" + name[:NAME_MAX - 1] if _RESERVED.match(name) else name
+    return core.project_name(unicodedata.normalize("NFC", raw), NAME_MAX, True)
 
 
 def _entry(pid: str, item_id: str):
@@ -158,16 +156,9 @@ def _available_name(pid, parent, raw):
     if not state.DB.execute("SELECT 1 FROM chat_project_files WHERE project_id=? AND parent_id IS ? AND name_key=?",
                             (pid, parent, name.casefold())).fetchone():
         return name
-    stem, dot, extension = name.rpartition(".")
-    if not stem or len(extension) > 24:
-        stem, dot, extension = name, "", ""
     names = {row[0] for row in state.DB.execute(
         "SELECT name_key FROM chat_project_files WHERE project_id=? AND parent_id IS ?", (pid, parent))}
-    for index in range(2, len(names) + 2):
-        suffix = f" ({index}){dot}{extension}"
-        candidate = stem[:NAME_MAX - len(suffix)] + suffix
-        if candidate.casefold() not in names:
-            return candidate
+    return core.available_project_name(name, names, NAME_MAX)
 
 
 def preserve_member_files(uid):
@@ -187,15 +178,9 @@ def preserve_member_files(uid):
         " WHERE project_id IN (SELECT DISTINCT f.project_id FROM chat_project_files f"
         " JOIN chat_projects p ON p.id = f.project_id WHERE f.user_id = ? AND (p.user_id != ? OR p.inbox = 1))"
         " ORDER BY name_key, id", (uid, uid)).fetchall()
-    by_id = {row["id"]: row for row in rows}
     now = clock.NOW()
-    for row in rows:
-        parent = by_id.get(row["parent_id"])
-        if row["user_id"] == uid or parent is None or parent["user_id"] != uid:
-            continue
-        while parent is not None and parent["user_id"] == uid:
-            parent = by_id.get(parent["parent_id"])
-        pid, target = row["project_id"], parent["id"] if parent is not None else None
+    for row, target in core.project_reparent(rows, uid):
+        pid = row["project_id"]
         name = _available_name(pid, target, row["name"])
         state.DB.execute("UPDATE chat_project_files SET parent_id = ?, name = ?, name_key = ? WHERE id = ?",
                          (target, name, name.casefold(), row["id"]))
@@ -326,8 +311,6 @@ def _readable(uid, author, mid):
 
 
 def member_preview(uid, pid):
-    entries = []
-    children = {}
     rows = state.DB.execute(
         "WITH project_files AS MATERIALIZED (SELECT * FROM chat_project_files WHERE project_id = :pid),"
         " protected AS MATERIALIZED (SELECT DISTINCT user_id, media_id FROM (" + PROTECTED_MEDIA + ")"
@@ -338,33 +321,21 @@ def member_preview(uid, pid):
         " WHERE f.project_id = :pid AND (f.media_id IS NULL OR (m.id IS NOT NULL AND p.media_id IS NULL))"
         " AND (f.expires_at IS NULL OR f.expires_at>:now)"
         " ORDER BY f.media_id IS NOT NULL, f.name_key, f.id", {"pid": pid, "now": clock.NOW()})
-    assets = set()
-    for row in rows:
-        children.setdefault(row["parent_id"], []).append(row)
-        if row["media_id"] is not None:
-            assets.add((row["user_id"], row["media_id"]))
+    rows = list(rows)
+    assets = {(row["user_id"], row["media_id"]) for row in rows if row["media_id"] is not None}
     chat_files = _chat_files(uid, pid, limit=-1, public_only=True)
     assets.update((row["user_id"], row["id"]) for row in chat_files)
     hidden = lock_policy.restricted_media(assets)
 
-    def visit(parent=None, prefix=""):
-        for row in children.get(parent, ()):
-            name, mid = prefix + row["name"], row["media_id"]
-            if mid is None:
-                entries.append({"path": name + "/", "dir": True})
-                visit(row["id"], name + "/")
-            elif (row["user_id"], mid) not in hidden:
-                entries.append({"path": name, "dir": False})
+    visible = (r for r in rows if r["media_id"] is None or (r["user_id"], r["media_id"]) not in hidden)
+    names = (_source_name(r["download_name"]) for r in chat_files if (r["user_id"], r["id"]) not in hidden)
+    return core.project_preview(visible, names)
 
-    visit()
-    entries.extend({"path": _source_name(row["download_name"]), "dir": False, "from_chat": True}
-                   for row in chat_files if (row["user_id"], row["id"]) not in hidden)
-    return entries
 
 def _folder_totals(uid, pid, parent, children):
-    totals = {row["id"]: {"size": 0, "files": 0, "folders": 0} for row in children if row["media_id"] is None}
-    if not totals:
-        return totals
+    folders = [row["id"] for row in children if row["media_id"] is None]
+    if not folders:
+        return {}
     rows = state.DB.execute(
         "WITH RECURSIVE tree(folder, id, user_id, media_id) AS ("
         " SELECT id, id, user_id, media_id FROM chat_project_files"
@@ -381,26 +352,7 @@ def _folder_totals(uid, pid, parent, children):
             "SELECT DISTINCT user_id, media_id FROM (" + PROTECTED_MEDIA + ")"
             " WHERE (user_id, media_id) IN (SELECT user_id, media_id FROM chat_project_files WHERE project_id = ? AND user_id <> ?)",
             (pid, uid)))
-    for row in rows:
-        total = totals.get(row["folder"])
-        if total is None:
-            continue
-        mid = row["media_id"]
-        if mid is None:
-            total["folders"] += 1
-        elif row["size"] is not None and (row["user_id"], mid) not in hidden:
-            total["files"] += 1
-            total["size"] += row["size"]
-    return totals
-
-
-def _file(pid, item_id, name, size, mime, *, created, mtime=None, from_chat=False):
-    kind = _preview_kind(name, mime)
-    source = f"/api/chat-projects/{pid}/files/content/{item_id}"
-    preview = f"/api/chat-projects/{pid}/files/preview/{item_id}" if kind in ("pdf", "text", "html", "svg", "office") else source
-    return {"id": item_id, "name": name, "dir": False, "size": size, "from_chat": from_chat,
-            "created": created, "mtime": mtime,
-            "download": source + "?download=1", "preview": {"url": preview, "kind": kind} if kind else None}
+    return core.project_totals(folders, rows, hidden)
 
 
 def _preview_kind(name, mime):
@@ -599,21 +551,15 @@ async def search(pid: str, body: SearchIn, request: Request):
                 break
     counters = dict(pending=0, failed=0, unsupported=0, empty=0)
     if project["file_search"]:
-        for row in state.DB.execute(
+        rows = state.DB.execute(
                 "SELECT f.id,f.name,f.media_id,m.size,idx.rowid,idx.text='',bad.file_id,f.user_id FROM chat_project_files f"
                 " LEFT JOIN project_index_failures bad ON bad.file_id=f.id AND bad.media_id=f.media_id"
                 " JOIN media m ON m.id=f.media_id AND m.user_id=f.user_id"
                 " LEFT JOIN project_file_fts idx ON idx.rowid=f.seq WHERE f.project_id=?"
-                " AND (f.expires_at IS NULL OR f.expires_at>?)", (pid, clock.NOW())):
-            if not _readable(uid, row["user_id"], row["media_id"]) or protected_media(row["user_id"], row["media_id"]):
-                continue
-            if row[3] > documents.DOC_MAX or PurePosixPath(row[1].lower()).suffix not in (
-                    *documents.SUFFIXES, *office_preview.EXTENSIONS):
-                counters["unsupported"] += 1
-            elif row[4] is None and row[3]:
-                counters["failed" if row[6] else "pending"] += 1
-            elif row[5] or not row[3]:
-                counters["empty"] += 1
+                " AND (f.expires_at IS NULL OR f.expires_at>?)", (pid, clock.NOW()))
+        visible = (r for r in rows if _readable(uid, r["user_id"], r["media_id"])
+                   and not protected_media(r["user_id"], r["media_id"]))
+        counters = core.project_index(visible, documents.DOC_MAX, {*documents.SUFFIXES, *office_preview.EXTENSIONS})
     if counters["pending"]:
         index_project_files(pid)
     return {"items": items[:PAGE], "more": len(items) > PAGE, "complete": not (counters["pending"] or counters["failed"]),
@@ -628,25 +574,14 @@ async def list_files(pid: str, request: Request, parent: str | None = None, afte
     expire_files(pid)
     if parent == CHAT_FILES:
         rows = _chat_files(uid, pid, after=after, limit=PAGE + 1, sort=sort, direction=direction)
-        entries = [_file(pid, f"chat-{r['id']}", r["download_name"], r["size"], r["mime"], created=r["created"], from_chat=True)
-                   for r in rows[:PAGE] if _visible(r["user_id"], r["id"])]
+        visible = (r for r in rows[:PAGE] if _visible(r["user_id"], r["id"]))
+        entries = core.project_entries(pid, visible, {}, None, True, _preview_kind)
         return {"entries": entries, "next": rows[PAGE - 1]["id"] if len(rows) > PAGE else None}
     _folder(pid, parent)
     children = _children(pid, parent)
     totals = _folder_totals(uid, pid, parent, children)
-    results_folder = _results_folder_id(pid)
-    entries = []
-    for row in children:
-        mid = row["media_id"]
-        if mid is None:
-            entries.append({"id": row["id"], "name": row["name"], "dir": True,
-                            "created": row["created"], "mtime": row["mtime"], **totals[row["id"]]})
-            if row["id"] == results_folder:
-                entries[-1]["chat_results"] = True
-        elif _readable(uid, row["user_id"], mid):
-            entries.append(_file(pid, row["id"], row["name"], row["size"], row["mime"], created=row["created"], mtime=row["mtime"]))
-            if row["expires_at"]:
-                entries[-1].update(expires_at=row["expires_at"], ttl_days=row["ttl_days"])
+    visible = (r for r in children if r["media_id"] is None or _readable(uid, r["user_id"], r["media_id"]))
+    entries = core.project_entries(pid, visible, totals, _results_folder_id(pid), False, _preview_kind)
     if parent is None:
         chat_files = [row for row in _chat_files(uid, pid, limit=-1) if _visible(row["user_id"], row["id"])]
         if chat_files:
@@ -675,43 +610,10 @@ async def import_preview(pid: str, body: ImportPreview, request: Request):
     uid = request.state.user.id
     chat_projects.access(uid, pid, write=True)
     depth = _folder(pid, body.parent)
-    children = {}
-    planned = {}
-    results = []
-    for file in body.files:
-        try:
-            parts = [_name(part).casefold() for part in file.path.split("/")]
-        except HTTPException:
-            results.append("invalid")
-            continue
-        if depth + len(parts) - 1 > DEPTH_MAX:
-            results.append("invalid")
-            continue
-        if file.size > UPLOAD_MAX:
-            results.append("too_large")
-            continue
-        parent = body.parent
-        existing = True
-        issue = None
-        for index, name in enumerate(parts):
-            final = index == len(parts) - 1
-            key = tuple(parts[:index + 1])
-            if existing and parent not in children:
-                children[parent] = {row["name_key"]: row for row in _children(pid, parent)}
-            row = children[parent].get(name) if existing else None
-            if row is not None and (final or row["media_id"] is not None):
-                issue = "exists"
-                break
-            if key in planned and (final or planned[key]):
-                issue = "exists"
-                break
-            existing = row is not None
-            parent = row["id"] if existing else None
-        if issue is None:
-            for index in range(len(parts)):
-                planned[tuple(parts[:index + 1])] = index == len(parts) - 1
-        results.append(issue)
-    return {"issues": results}
+    files = ((unicodedata.normalize("NFC", f.path), f.size) for f in body.files)
+    issues = core.project_import(files, body.parent, lambda parent: _children(pid, parent),
+                                 DEPTH_MAX - depth, NAME_MAX, UPLOAD_MAX)
+    return {"issues": issues}
 
 
 BLOCK = 1 << 20

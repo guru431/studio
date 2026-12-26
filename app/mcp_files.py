@@ -132,28 +132,19 @@ def _candidates(task) -> list[dict]:
     """Файлы диалога для серверов: PER_TURN новейших вложений (кроме ходов, отклонённых моделью хода) и PER_TURN
     новейших медиа диалога; строки без файла учётки пропускаются."""
     refused = chat._refused_turns(chat._messages(task.chat_id), task.model) - {task.user_message_id}
-    files = []
-    for r in state.DB.execute(
+    attachments = state.DB.execute(
             "SELECT a.id, a.name, a.media_id, a.message_id, m.mime, m.size FROM attachments a"
             " JOIN messages g ON g.id = a.message_id JOIN media m ON m.id = a.media_id AND m.user_id = a.user_id"
             " WHERE g.chat_id = ? AND a.user_id = ? AND a.cleaner_used = 0"
             " AND g.role = 'user'"           # картинки результатов MCP (вложения ответа) серверам не уходят
             " ORDER BY a.created DESC, a.rowid DESC",
-            (task.chat_id, task.user_id)):
-        if r["message_id"] in refused:
-            continue
-        files.append({"table": "mcp_uploads", "key": "attachment_id", "id": r["id"], "name": r["name"],
-                      "media_id": r["media_id"], "mime": r["mime"], "size": r["size"]})
-        if len(files) >= PER_TURN:
-            break
-    for r in state.DB.execute(
+            (task.chat_id, task.user_id))
+    media_rows = state.DB.execute(
             "SELECT c.id, c.name, c.media_id, c.mime, c.size FROM chat_media c JOIN media m ON m.id = c.media_id"
             " AND m.user_id = c.user_id WHERE c.chat_id = ? AND c.user_id = ? AND c.deleted IS NULL"
             " ORDER BY c.created DESC, c.rowid DESC"
-            " LIMIT ?", (task.chat_id, task.user_id, PER_TURN)):
-        files.append({"table": "mcp_media_uploads", "key": "chat_media_id", "id": r["id"], "name": r["name"],
-                      "media_id": r["media_id"], "mime": r["mime"], "size": r["size"]})
-    return files
+            " LIMIT ?", (task.chat_id, task.user_id, PER_TURN))
+    return core.mcp_candidates(attachments, media_rows, refused, PER_TURN)
 
 
 def _fresh(f: dict, sid: int, stamp: str):

@@ -1,6 +1,5 @@
 """Explicit file-dialog action. Only a preinstalled, rootless Podman image can execute user code."""
 import asyncio
-import base64
 import json
 import os
 import re
@@ -8,6 +7,7 @@ import sys
 import uuid
 
 import documents
+from studio_native import core
 
 # The container receives input through stdin. No host paths or environment are passed to it.
 RUNNER = r"""
@@ -48,31 +48,17 @@ def command(image, ident, timeout):
 
 
 def decode(raw):
-    status, stdout, stderr, outputs = json.loads(raw)
-    if type(status) is not int or not isinstance(stdout, str) or not isinstance(stderr, str) or len(outputs) > 50:
-        raise ValueError()
-    result = []
-    for name, value in outputs:
-        if not name or name != documents.clean_name(name) or "/" in name or "\\" in name:
-            raise ValueError()
-        result.append((name, base64.b64decode(value, validate=True)))
-    return result, f"exit {status}\nstdout\n{stdout[:65536]}\nstderr\n{stderr[:65536]}"
+    return core.python_result(json.loads(raw), documents.clean_name)
 
 
 async def run(files, opts):
     error = documents.DocumentError("Проверьте подтверждение, лимиты и настройку изолированного Python")
     if opts.get("confirmed") is not True or not files:
         raise error
-    name, code = files[-1]
-    if name != "main.py" or not 1 <= len(code) <= 256 << 10:
-        raise error
-    inputs = []
-    for name, raw in files[:-1]:
-        if not name or name in (".", "..") or "/" in name or "\\" in name or name != documents.clean_name(name):
-            raise error
-        inputs.append([name, base64.b64encode(raw).decode()])
-    if len({n for n, _ in inputs}) != len(inputs):
-        raise error
+    try:
+        code, inputs = core.python_inputs(files, documents.clean_name)
+    except ValueError:
+        raise error from None
     timeout = opts.get("timeout", 60)
     ident = "studio-file-" + uuid.uuid4().hex
     try:

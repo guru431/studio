@@ -172,17 +172,13 @@ class StreamTask:
 
     def metrics(self) -> dict:
         """Токены и время ответа — для `_finish` и события `done`."""
-        return {**({"applied_parameters": self.applied_parameters} if self.applied_parameters else {}),
-                "usage": self.usage or None,
-                "gen_ms": None if self.gen_sec is None else round(self.gen_sec * 1000),
-                "total_ms": self.spent_ms + round((clock.NOW() - self.began) * 1000)}
+        return core.chat_metrics(self.applied_parameters, self.usage, self.gen_sec, self.spent_ms, clock.NOW() - self.began)
 
     def _report_tokens(self, usage: dict) -> None:
-        if "in" in usage and "out" in usage:
-            total = sum(self.usage.get(key, 0) + usage[key] for key in ("in", "out"))
-            if self.reported_tokens is None or total > self.reported_tokens:
-                self.reported_tokens = total
-                self.put("usage", {"tokens": total})
+        total = core.token_report(self.usage, usage, self.reported_tokens)
+        if total is not None:
+            self.reported_tokens = total
+            self.put("usage", {"tokens": total})
 
     def waited(self) -> "float | None":
         """Секунды ожидания карты для страницы; не ждём — None."""
@@ -557,18 +553,9 @@ class StreamTask:
             chat_core.compose(self.chat_id, self.user_message_id, self.model, ids=ids)
         if len(ids) != self.history_end:       # история уже изменилась: границу в базе установить нельзя
             return chat_limits.TOO_LONG_WORDS if force else None
-        boundary = self.history_end if force else None     # принудительно — всё до сообщения хода
-        remaining = chat_core.estimate_tokens(request[self.history_end:], self.ratio)
-        for i in range(self.history_end, 1, -1) if not force else ():
-            cost = remaining + overhead + chat_limits.SUMMARY_TOKENS
-            if cost > target:
-                break
-            if request[i]["role"] == "user":
-                skill = chat_core._last_skill(self.chat_id, ids[i - 2][-1])
-                skill_cost = chat_core.estimate_tokens([{"content": skill[1]}], self.ratio) if skill is not None else 0
-                if cost + skill_cost <= target:
-                    boundary = i
-            remaining += chat_core.estimate_tokens([request[i - 1]], self.ratio)
+        boundary = self.history_end if force else core.summary_boundary(
+            request, self.history_end, self.ratio, target, overhead + chat_limits.SUMMARY_TOKENS,
+            lambda i: chat_core._last_skill(self.chat_id, ids[i - 2][-1]))
         if boundary is None:
             return None
         # A proactive cut is based on an estimate. A real length refusal can still leave many
@@ -642,12 +629,12 @@ class StreamTask:
                 error, ending, _, text = await self._round(payload, False, silent=True)
                 if ending is chat_limits.BUSY:
                     return None, chat_limits.SUMMARY_BUSY
-                candidate = text.strip()
-                if error or ending not in ("stop", "length") or not candidate:
+                candidate = core.summary_candidate(text, summary, chunk, int(chat_limits.SUMMARY_TOKENS * self.ratio))
+                if error or ending not in ("stop", "length") or candidate is None:
                     return None, error
                 # A long prior handoff can collapse to the transcript's final acknowledgement.
-                if len(candidate) >= len(summary) or not chunk.rstrip().endswith("\n\nassistant: " + candidate):
-                    summary = candidate[:int(chat_limits.SUMMARY_TOKENS * self.ratio)]
+                if candidate:
+                    summary = candidate
                     break
                 if retried_echo:
                     return None, chat_limits.SUMMARY_FAILED
@@ -700,13 +687,8 @@ class StreamTask:
 
     async def _tools(self, calls: "list[chat_context.ToolCall]", text: str) -> "str | object | None":
         """Вызовы круга: в историю — сообщение модели с ними, затем исполнение (`_calls`)."""
-        for n, c in enumerate(calls):
-            c.id = c.id or f"call_{len(self.steps)}_{n}"
         # битые аргументы — не назад в запрос: vLLM их разбирает и ответил бы 400
-        self.messages.append({"role": "assistant", "content": text or None, "tool_calls": [
-            {"id": c.id, "type": "function",
-             "function": {"name": c.name, "arguments": c.arguments if web.args_of(c.arguments) is not None else "{}"}}
-            for c in calls]})
+        self.messages.append(core.tool_message(calls, text, len(self.steps), web.args_of))
         return await self._calls(calls, 0)
 
     async def _calls(self, calls: "list[chat_context.ToolCall]", start: int) -> "str | object | None":
@@ -923,17 +905,11 @@ class StreamTask:
         except OSError as e:
             chat_limits.log.warning("чат %s: вложение не прочиталось (%s)", self.chat_id[:8], type(e).__name__)
             return chat_limits.STORAGE
-        names = {(session.sid, tool): name for name, (session, tool, _, _) in (self.mcp.calls.items() if self.mcp else ())}
         calls = []
-        for raw in [r["call"], *r["rest"]]:
-            c = chat_context.ToolCall(**raw)
-            target = r["targets"].get(c.name)
-            if target is not None:
-                found = names.get((target[0], target[1]))
-                if found is None:
-                    self.gone.append((c, (target[2], target[1])))
-                else:
-                    c.name = found
+        for ident, name, args, gone in core.resumed_calls(r, self.mcp.calls if self.mcp else {}):
+            c = chat_context.ToolCall(ident, name, args)
+            if gone is not None:
+                self.gone.append((c, gone))
             calls.append(c)
         if r["action"] == "run":
             self.confirmed = calls[0]
@@ -950,28 +926,11 @@ class StreamTask:
         """Шаг ответа — в `steps` и сразу в `messages.tools`; в журнал — только вид и итог. Шаг, уже лежащий в `steps`
         (тот же объект: шаг части получает итог), — только запись. Внутри части шаг хранится копией с `"part": n` и
         пустым `text` (ключ нужен прежнему compose при откате): следующим ходам итог идёт шагом самой части."""
-        if self.part is not None:
-            step = {**step, "text": "", "part": self.part}
-        new = not any(s is step for s in self.steps)
-        if new:
-            self.steps.append(step)
-        # A null SID records a present-day refusal before a call reached the MCP server.
-        # A missing SID on a saved MCP tool step means the historical origin is unknown.
-        def encode(s):
-            if s["kind"] == "mcp" and "tool" in s:
-                s = s | {"sid": s.get("sid")}
-            return json.dumps(s, ensure_ascii=False)
-
-        if new and len(self._encoded_steps) == len(self.steps) - 1:
-            self._encoded_steps.append(encode(step))
-        else:  # Возобновление после паузы или изменение уже показанного шага части.
-            self._encoded_steps = [encode(s) for s in self.steps]
+        encoded, source = core.chat_step(self.steps, self._encoded_steps, step, self.part)
         state.DB.execute("UPDATE messages SET tools = ? WHERE id = ? AND status = 'streaming'",
-                         ("[" + ", ".join(self._encoded_steps) + "]", self.message_id))
-        if new and step["kind"] in ("search", "page", "youtube", "mcp", "knowledge") and not any(
-                key in step for key in ("error", "refused", "waiting")):
-            self.put("source", {key: step[key] for key in ("kind", "query", "url", "title", "server", "tool", "sources")
-                                if key in step})
+                         (encoded, self.message_id))
+        if source is not None:
+            self.put("source", source)
         chat_limits.log.info("чат %s: ответ %s — шаг %s: %s", self.chat_id[:8], self.message_id[:8], step["kind"],
                  "ошибка" if "error" in step else "заметка" if "note" in step else "ok")
 
@@ -1229,17 +1188,12 @@ class StreamTask:
                 return error
             if text and not text[-1].isspace():          # текст до вызовов и ответ — не слитно
                 self._delta("\n\n")
-        if self.mcp_model_sid is not None and not self.content.strip() and not text.strip() and ending != "length":
+        reason = core.chat_end(ending, bool(calls), text, self.content, self.mcp_model_sid is not None, continuing)
+        if reason == "empty":
             return chat_limits.NO_ANSWER
-        if ending is None:
+        if reason == "lost":
             return chat_limits.CUT_OFF
-        if (calls or ending == "tool_calls") and ending != "length" and not text.strip():
-            return chat_limits.NO_ANSWER
-        if ending == "stop" and continuing and not text.strip():
-            if not self.content.strip():
-                return chat_limits.NO_ANSWER
-            ending = "length"
-        if ending == "length":
+        if reason == "length":
             self.content += chat_limits.CUT_LENGTH
             return chat_limits.CUT_LENGTH_REASON
         return None
@@ -1392,27 +1346,9 @@ async def _events(st: StreamTask, user_message_id: str, digest: "str | None" = N
                 chat_limits.log.info("чат %s: поток ответа %s закрыт — сессия", st.chat_id[:8], st.message_id[:8])
                 yield _sse("closed", {})
                 return
-        if kind == "ping":
-            yield ": ping\n\n"
-        elif kind == "delta":
-            yield _sse("delta", {"text": data})
-        elif kind == "think":
-            yield _sse("think", {"text": data} if data is not None else {})
-        elif kind == "tool":
-            yield _sse("tool", data)
-        elif kind == "ocr":
-            yield _sse("ocr", data)
-        elif kind == "wait":
-            yield _sse("wait", data if data is not None else {})
-        elif kind in ("replace", "cleaner", "pending", "todo", "recovery", "usage", "source"):
-            yield _sse(kind, data)
-        elif kind == "part":                         # часть ответа (chat_parts): {n, title, state[, ms]}
-            yield _sse(kind, data)
-        elif kind == "done":
-            yield _sse("done", data)
-            return
-        else:
-            yield _sse("error", {"message": data})
+        frame, finished = core.chat_event(kind, data)
+        yield frame
+        if finished:
             return
 
 

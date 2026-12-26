@@ -27,6 +27,7 @@ from dataclasses import dataclass
 import httpx
 
 import state
+from studio_native import core
 from public_address import public_ip
 
 DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -294,34 +295,12 @@ def json_body(response: httpx.Response) -> dict:
 
 def message(response: httpx.Response, *, body: dict | None = None) -> str | None:
     """Сообщение отказа шлюза: OpenAI `error.message`, LiteLLM `detail` или None."""
-    if body is None:
-        body = json_body(response)
-    error = body.get("error")
-    text = error.get("message") if isinstance(error, dict) else error
-    if not text and isinstance(body.get("detail"), dict):
-        text = body["detail"].get("message") or body["detail"].get("error")
-    text = text or body.get("detail")
-    return str(text)[:300] if text else None
-
-
-def _reason(response: httpx.Response) -> str:
-    return message(response) or f"код {response.status_code}"
+    return core.gateway_message(json_body(response) if body is None else body)
 
 
 def deployment_failure(response: httpx.Response) -> bool:
     """Distinguish an explicit backend failure from the slot gate's retryable 503."""
-    body = json_body(response)
-    error = body.get("error")
-    if not isinstance(error, dict):
-        return False
-    labels = {v.lower() for k in ("type", "code") if isinstance(v := error.get(k), str)}
-    reason = (message(response, body=body) or "").lower()
-    if labels & {"slot_busy", "queue_full", "gpu_busy"} or any(
-            word in reason for word in ("slot busy", "slot is busy", "gpu busy", "gpu is busy", "queue full",
-                                        "карта занята", "слот занят", "очередь заполнена")):
-        return False
-    return bool(labels & {"internal_server_error", "apiconnectionerror", "api_connection_error",
-                          "all_deployments_in_cooldown"} or "litellm.apiconnectionerror" in reason)
+    return core.deployment_failure(json_body(response))
 
 
 #: где правят ключ подключения (раздела «Профиль» больше нет)
@@ -333,37 +312,6 @@ def gateway_error(response: httpx.Response, conn) -> str:
     """Отказ сервиса словами. Шлюз студии (srvllm, s06) — словами шлюза и карты; облако и прочие
     OpenAI-совместимые (и Cleaner) — «сервис «имя» …»: карты у них нет."""
     code = response.status_code
-    if code in (429, 503) and deployment_failure(response):
-        words = f"{DEPLOYMENT_DOWN} ({code})"
-        return (words + " — обратитесь к администратору" if conn.shared and conn.user_id is not None
-                else f"{words}: {_reason(response)}")
-    if conn.shared and conn.user_id is not None:
-        return f"общее подключение «{conn.name}» ответило HTTP {code} — обратитесь к администратору"
-    if code == 401:
-        return f"ключ подключения «{conn.name}» не принят (401) — замените его: {KEY_PLACE}"
-    if code == 429:
-        return f"«{conn.name}»: слишком много запросов или исчерпан лимит (429) — {_reason(response)}"
-    if code == 402:
-        return f"«{conn.name}»: закончились средства или лимит оплаты (402) — {_reason(response)}"
-    if not (conn.kind == "srvllm" or conn.s06):
-        if code == 403:
-            return f"сервис «{conn.name}» отказал ключу в доступе (403): {_reason(response)}"
-        if code == 400:
-            return f"сервис «{conn.name}» отклонил запрос: {_reason(response)}"
-        if code == 404:
-            return f"сервис «{conn.name}» не нашёл адрес или модель (404): {_reason(response)}"
-        if code in (502, 503, 504):
-            return f"сервис «{conn.name}» временно недоступен ({code}): {_reason(response)}"
-        return f"сервис «{conn.name}» ответил {code}: {_reason(response)}"
-    if code == 403:
-        return "ключу закрыт этот маршрут шлюза"
-    if code == 400:
-        return f"шлюз отклонил запрос: {_reason(response)}"
-    if code == 409:
-        # slot-gate и переводчик говорят, чем занята карта («идут ролики: 2»)
-        return message(response) or "карта занята генерацией"
-    if code == 503:
-        return f"карта занята или недоступна: {_reason(response)}"
-    if code in (502, 504):
-        return f"шлюз не дождался службы: {_reason(response)}"
-    return f"шлюз ответил {code}: {_reason(response)}"
+    hidden = conn.shared and conn.user_id is not None
+    body = {} if code == 401 or (hidden and code not in (429, 503)) else json_body(response)
+    return core.gateway_words(code, body, conn, KEY_PLACE, DEPLOYMENT_DOWN)

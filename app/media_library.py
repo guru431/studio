@@ -153,42 +153,24 @@ def publish(path, job, names, *, snapshots=None, downloads=None):
             existing = spool.read(path / "assets.json", [])
             if existing and all(key in entries for key in existing):
                 return True
-            paths = {item["path"]: key for key, item in entries.items()}
-            free = usage(entries)["free"]
-            ids, links = [], []
+            files = []
             for index, name in enumerate(names):
                 if index not in prepared:
-                    ids.append(None)
+                    files.append(None)
                     continue
                 source, modified = prepared[index]
-                size = source.stat().st_size
-                prefix = ""
-                relative = PurePosixPath(destination, name)
-                for part in relative.parts[:-1]:
-                    prefix += part
-                    if prefix in paths and entries[paths[prefix]]["size"] is not None:
-                        raise Conflict()
-                    if prefix not in paths:
-                        paths[prefix] = create(entries, prefix, None, created)
-                    prefix += "/"
-                target = prefix + relative.name
+                previous = None
                 if legacy and index < len(changes) and changes[index] == "inherited":
                     previous = snapshots.get(history, {}).get(name)
-                    if previous in entries:
-                        ids.append(previous)
-                        continue
-                free -= size
-                if free < 0 and not legacy:
-                    raise Full()
-                n = 1
-                while target in paths:
-                    n += 1
-                    target = f"{prefix}{relative.stem} ({n}){relative.suffix}"
-                ident = create(entries, target, size, created)
-                entries[ident]["modified"] = modified
-                paths[target] = ident
-                ids.append(ident)
-                links.append((source, folder / ident))
+                files.append((PurePosixPath(destination, name), source.stat().st_size, modified, previous))
+            try:
+                ids, copies = core.library_publish(entries, files, created, None if legacy else usage(entries)["free"],
+                                                   create)
+            except ValueError as exc:
+                if str(exc) == "quota":
+                    raise Full() from None
+                raise Conflict() from None
+            links = [(prepared[i][0], folder / ids[i]) for i in copies]
             if downloads:
                 # Resume checks these IDs against the committed index before skipping a download.
                 spool.write(path / "downloaded.json", [[*downloads[name], key] for name, key in zip(names, ids)
@@ -215,31 +197,14 @@ def change(root, uid, action, ids=(), parent="", name=""):
     with writing(root, uid) as (_, entries):
         prefix = entry(entries, parent, folder=True)["path"] + "/" if parent else ""
         now = time.time()
-        if parent and action != "delete":
-            entries[parent]["modified"] = now
-        if action == "mkdir":
-            if any(item["path"] == prefix + name for item in entries.values()):
-                raise Conflict()
-            return create(entries, prefix + name, None, now)
-        batch = selected(entries, ids)
-        old = entries[ids[0]]["path"].rpartition("/")[0]
-        if old:
-            for item in entries.values():
-                if item["path"] == old:
-                    item["modified"] = now
-                    break
-        if action == "move":
-            try:
-                new_paths = core.library_move(entries, batch, parent, prefix, old)
-            except ValueError:
-                raise Conflict() from None
-            for key, path in new_paths.items():
-                batch[key]["path"] = path
-            return
-        if action != "delete":
-            raise ValueError(action)
-        for key in batch:
-            del entries[key]
+        batch = None if action == "mkdir" else selected(entries, ids)
+        old = "" if batch is None else entries[ids[0]]["path"].rpartition("/")[0]
+        try:
+            return core.library_change(entries, batch, action, parent, prefix, old, name, now, create)
+        except ValueError:
+            if action not in ("mkdir", "move", "delete"):
+                raise
+            raise Conflict() from None
 
 
 def purge(root, uid):

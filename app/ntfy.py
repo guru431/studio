@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field, StrictBool
 import clock
 import security
 import state
+from studio_native import core
 
 DEFAULT_SERVER = "https://psh.example.net"
 #: языки уведомлений — языки интерфейса (static/i18n.js); первый — умолчание строк до шага 51 и прежнего кода
@@ -40,7 +41,7 @@ class Settings(BaseModel):
 def pick(text: str | dict[str, str], lang: str) -> str:
     """Текст уведомления на языке устройства: строка — одна на все языки, словарь — по языку (нет — русский).
     Пользовательские имена (компьютер, проект) входят в текст как есть, без перевода."""
-    return text if isinstance(text, str) else text.get(lang, text[LANGS[0]])
+    return core.notice_text(text, lang, LANGS[0])
 
 
 def session_lang(digest: str) -> str:
@@ -82,15 +83,13 @@ def check_server(value: str) -> str:
 def settings(user_id: int, digest: str) -> dict:
     row = state.DB.execute("SELECT server, topic, enabled, token_enc IS NOT NULL AS has_token"
                            " FROM ntfy_devices WHERE user_id = ? AND digest = ?", (user_id, digest)).fetchone()
-    if row:
-        return {**dict(row), "enabled": bool(row["enabled"]), "has_token": bool(row["has_token"]), "configured": True}
-    old = state.DB.execute("SELECT server, topic, token_enc IS NOT NULL AS has_token FROM ntfy_settings WHERE user_id = ?",
-                           (user_id,)).fetchone()
     # Прежние параметры — только подсказка. Общая тема никогда не становится темой нового устройства.
-    suffix = hashlib.sha256(digest.encode()).hexdigest()[:32]
-    return {"server": old["server"] if old else DEFAULT_SERVER,
-            "topic": old["topic"][:31] + "-" + suffix if old else "",
-            "enabled": False, "has_token": bool(old and old["has_token"]), "configured": False}
+    old, suffix = None, ""
+    if row is None:
+        old = state.DB.execute("SELECT server, topic, token_enc IS NOT NULL AS has_token FROM ntfy_settings"
+                               " WHERE user_id = ?", (user_id,)).fetchone()
+        suffix = hashlib.sha256(digest.encode()).hexdigest()[:32]
+    return core.ntfy_settings(row, old, DEFAULT_SERVER, suffix)
 
 
 def save(user_id: int, digest: str, body: Settings) -> dict:
@@ -122,10 +121,10 @@ async def _send(row, body: str | dict[str, str], href: str, title: str | dict[st
     try:
         if row["token_enc"] is not None:
             headers["Authorization"] = f"Bearer {security.decrypt(row['token_enc'])}"
+        click = state.CFG.origin.rstrip("/") + "/#/" + href
+        fields = core.ntfy_fields(title, body, row["lang"], LANGS[0], row["topic"], click)
         response = await upstream.request(SimpleNamespace(id=row["user_id"]), "POST", row["server"] + "/", keyless=True,
-            headers=headers, timeout=10,
-            json={"topic": row["topic"], "title": pick(title, row["lang"]), "message": pick(body, row["lang"]),
-                  "click": state.CFG.origin.rstrip("/") + "/#/" + href, "priority": 4})
+                                          headers=headers, timeout=10, json=fields)
     except InvalidToken:
         raise HTTPException(409, {"code": "ntfy_token", "message": "токен ntfy не удалось расшифровать — введите его заново"}) from None
     except upstream.UpstreamRefused:

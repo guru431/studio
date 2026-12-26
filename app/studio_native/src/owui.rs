@@ -119,7 +119,7 @@ fn updated<'py>(d: &Obj<'py>) -> PyResult<Value<'py>> {
 }
 
 #[pyfunction]
-fn chat_item<'py>(py: Python<'py>, raw: &Value<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn chat_item<'py>(py: Python<'py>, raw: &Value<'py>) -> PyResult<Obj<'py>> {
     let d = dict(raw, "chat")?;
     let id = d.nonempty("id").ok_or_else(|| Shape::new_err("chat id"))?;
     Ok(
@@ -129,7 +129,7 @@ fn chat_item<'py>(py: Python<'py>, raw: &Value<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn folder_item<'py>(py: Python<'py>, raw: &Value<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn folder_item<'py>(py: Python<'py>, raw: &Value<'py>) -> PyResult<Obj<'py>> {
     let d = dict(raw, "folder")?;
     let id = d
         .nonempty("id")
@@ -180,7 +180,7 @@ fn prompt_suggestions<'py>(
 }
 
 #[pyfunction(signature=(raw,suggestions_lang=None))]
-fn model_item<'py>(
+pub(super) fn model_item<'py>(
     py: Python<'py>,
     raw: &Value<'py>,
     suggestions_lang: Option<&str>,
@@ -628,7 +628,7 @@ fn paused(output: Option<Value<'_>>) -> bool {
 }
 
 #[pyfunction]
-fn normalize<'py>(py: Python<'py>, payload: &Value<'py>) -> PyResult<Vec<Obj<'py>>> {
+pub(super) fn normalize<'py>(py: Python<'py>, payload: &Value<'py>) -> PyResult<Vec<Obj<'py>>> {
     let Ok(payload) = payload.cast::<PyDict>() else {
         return Ok(vec![]);
     };

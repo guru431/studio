@@ -54,7 +54,7 @@ TITLES = {"chat": ("chats", "title"), "photo": ("images", "prompt"), "video": ("
 THUMBNAILS = {"photo": "media_id", "video": "source_media_id"}
 EMPTY = {"code": "input", "message": "введите слова или выберите фильтр"}
 #: строки разделов новее этого кода (откат install.sh после следующего шага схемы) — мимо выдачи, курсоров и
-#: моделей: заголовка у них нет (_title), а ссылка вела бы в никуда. «+» — без индекса по section: план
+#: моделей: заголовка у них нет, а ссылка вела бы в никуда. «+» — без индекса по section: план
 #: запроса прежний (FTS5 внешним циклом, иначе индекс search_docs_user)
 KNOWN = "+d.section IN ({})".format(", ".join(f"'{s}'" for s in TITLES))
 NFC_FLAG = "search:nfc"          # compose_once уже прошёл по этой базе
@@ -172,13 +172,12 @@ def compose_once(conn) -> int:
         if conn.execute("SELECT 1 FROM settings WHERE key = ?", (NFC_FLAG,)).fetchone() is not None:
             conn.execute("COMMIT")
             return 0
-        stale = [tuple(row) for row in conn.execute(
-            "SELECT id, section, item, part, user_id, model, created, body FROM search_docs")
-            if not unicodedata.is_normalized("NFC", row[7])]
+        stale = core.search_nfc(conn.execute(
+            "SELECT id, section, item, part, user_id, model, created, body FROM search_docs"))
         for row in stale:
             conn.execute("DELETE FROM search_docs WHERE id = ?", (row[0],))
             conn.execute("INSERT INTO search_docs(id, section, item, part, user_id, model, created, body)"
-                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (*row[:7], unicodedata.normalize("NFC", row[7])))
+                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", row)
         conn.execute("INSERT INTO settings(key, value) VALUES (?, '1')", (NFC_FLAG,))
         conn.execute("COMMIT")
     except BaseException:
@@ -189,25 +188,11 @@ def compose_once(conn) -> int:
     return len(stale)
 
 
-def _title(section: str, value: str | None) -> str:
-    text = " ".join((value or "").split())
-    if not text:
-        return "Новый диалог" if section == "chat" else ""
-    return text if len(text) <= TITLE_MAX else text[:TITLE_MAX].rstrip() + "…"
-
-
-def _href(section: str, item: str, message: "str | None" = None) -> str:
-    if section != "chat":
-        return f"{section}?id={item}"
-    return f"chat/{item}?m={message}" if message else f"chat/{item}"
-
-
 def _details(rows, uid):
     """Только отобранная страница. Один запрос на раздел, с проверками владельцев файлов."""
     details = {}
-    for section in {row["section"] for row in rows}:
+    for section, ids in core.search_groups(rows, "doc").items():
         table, column = TITLES[section]
-        ids = [row["doc"] for row in rows if row["section"] == section]
         fields, joins = "", ""
         if section == "chat":
             fields = ", COALESCE(am.id, m.id) AS message, CASE WHEN am.id IS NOT NULL THEN a.name END AS attachment"
@@ -290,21 +275,12 @@ async def find(body: SearchIn, request: Request):
     # строки одной записи — по d.id (порядку в индексе): ход пишет вопрос и ответ с одним временем, ответ
     # индексируется после «готово» — он и «последний». Курсор (created, item, part) этим не сбит: строка
     # другой записи отличается created или item, а прочие строки диалога курсора — в shown
-    rows = []
     found = state.DB.execute(f"SELECT d.id AS doc, d.section, d.item, d.part, d.model, d.created FROM {source}"
                              f" WHERE {cond}{cursor} ORDER BY d.created DESC, d.item DESC, d.id DESC", (*args, *tail))
     try:
-        for row in found:
-            if row["section"] == "chat":
-                if row["item"] in shown:
-                    continue
-                shown.add(row["item"])
-            rows.append(row)
-            if len(rows) > body.limit:
-                break
+        page, more = core.search_page(found, shown, body.limit)
     finally:
         found.close()
-    page = rows[:body.limit]
     details = _details(page, uid)
     snippets = {}
     if match and page:
@@ -312,29 +288,20 @@ async def find(body: SearchIn, request: Request):
             "SELECT rowid, snippet(search, 0, ?, ?, '…', ?) FROM search"
             f" WHERE search MATCH ? AND rowid IN ({','.join('?' * len(page))})",
             (*MARK, SNIPPET_TOKENS, match, *(row["doc"] for row in page))))
-    items = []
-    for row in page:
-        meta = details[row["doc"]]
-        item = {"section": row["section"], "id": row["item"], "part": row["part"],
-                "title": _title(row["section"], meta["title"]), "snippet": snippets.get(row["doc"], ""),
-                "model": row["model"], "created": row["created"],
-                "href": _href(row["section"], row["item"], meta.get("message")), "attachment": meta.get("attachment")}
-        thumbnail = meta.get("thumbnail")
-        if thumbnail and not (hidden and lock_policy.media_sections(uid, thumbnail).intersection(hidden)):
-            item["thumbnail_id"] = thumbnail
-        items.append(item)
+    if hidden:
+        for meta in details.values():
+            if (thumbnail := meta.get("thumbnail")) and lock_policy.media_sections(uid, thumbnail).intersection(hidden):
+                del meta["thumbnail"]
+    items = core.search_items(page, details, snippets, TITLE_MAX)
     log.info("search: %d", len(items))
-    return {"items": items, "more": len(rows) > body.limit}
+    return {"items": items, "more": more}
 
 
 @router.get("/models")
 async def models(request: Request):
-    out: dict[str, list[str]] = {}
     hidden = lock_policy.hidden(request.state.digest)
-    for row in state.DB.execute("SELECT DISTINCT d.section, d.model FROM search_docs d WHERE d.user_id = ?"
-                                f" AND d.model IS NOT NULL AND {TRASHED} AND {UNCHOSEN} ORDER BY d.section, d.model",
-                                (request.state.user.id,) * (1 + TRASHED.count("?"))):
-        if row["section"] not in TITLES or row["section"] in hidden:
-            continue
-        out.setdefault(row["section"], []).append(row["model"])
-    return {"models": out}
+    rows = state.DB.execute("SELECT DISTINCT d.section, d.model FROM search_docs d WHERE d.user_id = ?"
+                            f" AND d.model IS NOT NULL AND {TRASHED} AND {UNCHOSEN} ORDER BY d.section, d.model",
+                            (request.state.user.id,) * (1 + TRASHED.count("?")))
+    visible = (row for row in rows if row["section"] in TITLES and row["section"] not in hidden)
+    return {"models": core.search_groups(visible, "model")}

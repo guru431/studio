@@ -270,16 +270,8 @@ async def job_services(path, proxy, service_key):
         writer.write(b"C" + path.name.encode("ascii"))
         await writer.drain()
         counts = json.loads(await asyncio.wait_for(reader.read(4096), 5))
-        services = {}
-        for kind in ("asr", "remote"):
-            count = counts.get(kind, 0)
-            if type(count) is not int or not 0 <= count <= 100:
-                raise ValueError("service count")
-            if count:
-                suffix = "/v1" if kind == "remote" else ""
-                services[kind] = " ".join(f"{proxy}/studio-{kind}/{n}{suffix}" for n in range(count))
-                services[kind + "_key"] = service_key
-        return services
+        services = core.service_urls(counts, proxy)
+        return {**services, **{kind + "_key": service_key for kind in services}}
     finally:
         writer.close()
 
@@ -576,17 +568,16 @@ class Job:
         if reason or failed:
             if data["kind"] == "download" and reason not in ("space", "quota") and not (path / "purge").exists():
                 await asyncio.to_thread(partial_files, self.data / "output", self.data / "partial", path, spool.OUTPUT_MAX)
-            # Only yt-dlp's confirmed after_move results survive an interrupted playlist.
-            outputs = [file for file in outputs if file in self.tracker.finished]
-        files = [file.relative_to(self.data / "output").as_posix() for file in outputs]
+        # Only yt-dlp's confirmed after_move results survive an interrupted playlist.
+        output = self.data / "output"
+        files, downloads = core.finished_outputs(((file, file.relative_to(output).as_posix()) for file in outputs),
+                                                 self.tracker.finished, bool(reason or failed))
         if not files and data["kind"] == "download" and not reason and (failed or not archives):
             if self.youtube_login:
                 reason = "youtube_login"
             else:
                 reason = self.download_error or ("network" if "retry" in self.status else "empty")
         if files and not (data.get("edit") or {}).get("dry_run"):
-            downloads = {name: archive for name, file in zip(files, outputs)
-                         if (archive := self.tracker.finished.get(file)) is not None}
             try:
                 if not await asyncio.to_thread(library.publish, path, data, files, downloads=downloads):
                     files, reason = [], "cancelled"
@@ -597,15 +588,7 @@ class Job:
         if not files:
             shutil.rmtree(self.data / "output", ignore_errors=True)
         spool.write(path / "files.json", files)
-        terminal = "cancelled" if reason == "cancelled" else "failed" if failed or reason else "done"
-        self.status.pop("retry", None)
-        if terminal == "done":
-            for item in self.tracker.rows:
-                for key in item.keys() - {"name"}:
-                    item[key] = 100
-            self.status.update(progress=100, file_progress=100)
-        self.status.update(state=terminal, finished=time.time(), reason=reason, file_count=len(files), archive=len(files) > 1,
-                           files=files[:100])
+        core.finish_media(self.status, self.tracker.rows, files, failed, reason, time.time())
         self.save()
 
 

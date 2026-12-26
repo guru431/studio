@@ -1,5 +1,6 @@
 """Чтение диалога, проверка получателей и сохранение ответов."""
 import asyncio
+import capabilities
 import card
 import chat_artifacts
 import chat_projects
@@ -27,9 +28,7 @@ from fastapi import HTTPException
 
 def _chat_out(row) -> dict:
     # protected — сработал защищённый источник MCP: «Интернет» не включить, «Поделиться» и экспорт — 409
-    return {"id": row["id"], "title": row["title"], "connection_id": row["connection_id"], "model": row["model"],
-            "updated": row["updated"], "protected": bool(row["protected_used"]), "mcp_model_sid": row["mcp_model_sid"],
-            "pinned": bool(row["pinned"]), "project_id": row["project_id"] or chat_projects.inbox(row["user_id"])}
+    return core.dialog_card(row, row["project_id"] or chat_projects.inbox(row["user_id"]))
 
 
 def _transcript_consent(chat_id: str, endpoint: tuple, model: str, *, confirmed: bool = False) -> tuple[bool, str | None]:
@@ -141,20 +140,10 @@ async def _chat_view(user_id: int, row) -> dict:
     out["web_tools"] = [] if out["cleaner"] or out["model_protected"] else web.tools_for(conn, mcp_model=mcp_ok)
     out["external_web"] = out["web"] and "search" in out["web_tools"] and _needs_web_consent(
         row["id"], row["web_consent"])
-    out["thinking"] = bool(row["thinking"])
-    out["thinking_ok"] = bool(_thinking_mode(conn, model) if conn is not None else controls["thinking_ok"])
-    # уровень рассуждения диалога и выбирается ли он у подключения (profiles.effort_ok)
-    out["effort"] = row["effort"]
-    out["effort_levels"] = list(profiles.EFFORTS) if conn is not None and profiles.effort_ok(conn) else controls["effort_levels"]
-    out["effort_ok"] = bool(out["effort_levels"])
-    out["sampling"] = json.loads(row["sampling"] or "{}")
-    # MCP: `mcp_ids` — действующий набор (явные и общие по умолчанию), `mcp_off` — выключенные общие,
-    # `mcp_tools_off` / `mcp_tools_on` — выключенные и явно включённые инструменты {sid: [имена]}
-    out["mcp_ids"] = mcp_sources.dialog_servers(user_id, row, conn)
-    out["mcp_off"] = json.loads(row["mcp_off"])
-    off, on = mcp_sources.tool_state(row["mcp_tools_off"])
-    out["mcp_tools_off"] = {str(sid): sorted(names) for sid, names in off.items()}
-    out["mcp_tools_on"] = {str(sid): sorted(names) for sid, names in on.items()}
+    thinking = _thinking_mode(conn, model) if conn is not None else controls["thinking_ok"]
+    levels = list(profiles.EFFORTS) if conn is not None and profiles.effort_ok(conn) else controls["effort_levels"]
+    ids = mcp_sources.dialog_servers(user_id, row, conn)
+    out.update(core.dialog_settings(row, thinking, levels, ids, mcp_sources.ON))
     out["mcp_ok"] = mcp_ok or (out["proxied"] and not out["cleaner"])
     out["mcp_file_consent"] = mcp_files.consent_state(user_id, row)   # {sid: "allowed" | "refused"}
     if out["mcp_ids"] and out["mcp_ok"] and _needs_web_consent(row["id"], row["web_consent"]):
@@ -170,24 +159,11 @@ def _thinking_mode(conn, model):
 
 
 def reasoning_options(conn, model, row, tool=None):
-    enabled = bool(row["thinking"])
-    override = json.loads(row["sampling"] or "{}").get("reasoning_effort")
-    level = override if override is not None else row["effort"]
     if conn is None:
-        params = {"reasoning_effort": level}
-        if mcp_sections.chat_controls(tool)["thinking_ok"]:
-            return enabled, params | {"thinking": enabled}
-        return None, params
+        return core.reasoning_options(row, None, mcp_sections.chat_controls(tool)["thinking_ok"], None)
     mode = _thinking_mode(conn, model)
-    if mode:
-        params = profiles.thinking_params(mode, enabled, level)
-        if enabled and override and mode == "template":
-            params["reasoning_effort"] = override
-        return enabled, params
-    params = profiles.effort_params(conn, level)
-    if override and not params:
-        params["reasoning_effort"] = override
-    return None, params
+    provider = capabilities.profile(conn) if not mode and profiles.effort_ok(conn) else None
+    return core.reasoning_options(row, mode, False, provider)
 
 
 def _chat_pair(user_id: int, conn_id: "int | None", model: "str | None") -> tuple[Connection, str]:
@@ -260,21 +236,15 @@ def _attachment_out(a, scans: dict | None = None, sources: set | None = None, re
     документ модели выдержками (`knowledge.big_attachments`, «модель видит выдержки»); оба считаются только в GET
     диалога."""
     import ocr
-    out = {"id": a["id"], "kind": a["kind"], "name": a["name"], "media_id": a["media_id"], "chars": a["chars"]}
+    pending, exists = [], False
     if a["kind"] == "document" and a["text"] is None:
         pending = ocr.pending(a["user_id"], [a["id"]]) if scans is None else scans.get(a["id"], [])
-        if pending:
-            out["ocr"] = {"id": pending[0]}
-    if rescan is not None and a["id"] in rescan:
-        out["rescan"] = True
-    if excerpts is not None and a["id"] in excerpts:
-        out["excerpts"] = True
     if a["source_transcript_id"] is not None:
         exists = (state.DB.execute("SELECT 1 FROM transcripts WHERE id = ? AND user_id = ? AND deleted IS NULL",
                                    (a["source_transcript_id"], a["user_id"])).fetchone() is not None
                   if sources is None else a["source_transcript_id"] in sources)
-        out["source"] = {"transcript_id": a["source_transcript_id"], "exists": exists}
-    return out
+    return core.attachment_view(a, pending, rescan is not None and a["id"] in rescan,
+                                excerpts is not None and a["id"] in excerpts, exists)
 
 
 def _sane(text: str) -> str:

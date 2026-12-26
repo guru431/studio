@@ -3,7 +3,6 @@ import asyncio
 import json
 from pathlib import Path
 from typing import Literal
-from urllib.parse import urlsplit
 
 from fastapi import HTTPException, Request
 from pydantic import BaseModel, Field
@@ -11,6 +10,7 @@ from pydantic import BaseModel, Field
 import auth
 import security
 import state
+from studio_native import core
 
 
 HOST_DIR = Path("/var/lib/studio-https")
@@ -59,7 +59,7 @@ def origin() -> str:
 def settings():
     if not state.CFG.managed_https:
         raise HTTPException(404)
-    return {"port": urlsplit(state.CFG.origin).port or 443, **status()}
+    return core.https_public(state.CFG.origin, status())
 
 
 async def _apply(payload):
@@ -96,7 +96,6 @@ async def apply(request: Request):
     auth.require_admin(request)
     reply = await _apply(body.model_dump(exclude={"password"}))
     if reply.get("ok") is not True:
-        error = reply.get("error", "unavailable")
-        code = {"busy": 409, "unavailable": 503, "apply": 503}.get(error, 422)
-        raise HTTPException(code, {"code": "https", "message": MESSAGES.get(error, MESSAGES["unavailable"])})
+        code, detail = core.https_error(reply.get("error", "unavailable"), MESSAGES)
+        raise HTTPException(code, detail)
     return settings()

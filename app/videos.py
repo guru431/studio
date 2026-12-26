@@ -31,7 +31,6 @@ import asyncio
 import itertools
 import json
 import logging
-import re
 import secrets
 import uuid
 from typing import AsyncIterator, Literal
@@ -84,7 +83,6 @@ WHERE j.section = 'video' AND j.tool IN {tuple(sorted(mcp_sections.VIDEO_TOOLS))
   AND (f.media_id IS NOT NULL OR j.status <> 'completed')
   AND NOT EXISTS (SELECT 1 FROM mcp_gallery_trash g WHERE g.id = COALESCE(f.media_id, j.id) AND g.user_id = j.user_id)
 """
-VIDEO_ID_RE = re.compile(r"video_[0-9a-f]{24}")
 # загрузка картинки и ответ `queued` — ролик шлюз не ждёт; чтение mp4 — тот же срок на кусок
 VIDEO_TIMEOUT_SEC = 120
 # поиск задания, ответ на создание которого потерялся: список шлюза — один короткий запрос
@@ -220,14 +218,6 @@ def _settle(video_id: str, state_: str, detail: str, media_id: "str | None" = No
     return changed
 
 
-def _int(value, default):
-    return value if isinstance(value, int) and not isinstance(value, bool) else default
-
-
-def _text(value, default):
-    return value if isinstance(value, str) and value.strip() else default
-
-
 def _connection(row, *, gate: bool = False) -> "Connection | None":
     try:
         # ролик принят до смены правил доступа — наблюдатель доводит его и без доступа к общему подключению
@@ -336,15 +326,8 @@ async def _adopt(conn: Connection, form: dict, since: float) -> "dict | None":
 
 
 def _pick(data: list, form: dict, since: float) -> "dict | None":
-    found = [v for v in data
-             if isinstance(v, dict) and isinstance(v.get("id"), str) and VIDEO_ID_RE.fullmatch(v["id"])
-             and str(v.get("seed")) == form["seed"] and str(v.get("seconds")) == form["seconds"]
-              and v.get("model", form.get("model")) == form.get("model")
-             and v.get("quality") == form["quality"] and v.get("smooth") is (form["smooth"] == "true")
-             and ((v.get("prompt"), v.get("prompt_source")) == (form["prompt"], "given") if "prompt" in form
-                  else v.get("prompt_source") != "given")
-             and _int(v.get("created_at"), 0) >= since - ADOPT_SKEW_SEC
-             and state.DB.execute("SELECT 1 FROM videos WHERE gateway_id = ?", (v["id"],)).fetchone() is None]
+    found = [v for v in core.video_candidates(data, form, since - ADOPT_SKEW_SEC)
+             if state.DB.execute("SELECT 1 FROM videos WHERE gateway_id = ?", (v["id"],)).fetchone() is None]
     return found[0] if len(found) == 1 else None
 
 
@@ -437,16 +420,13 @@ async def _send(uid: int, conn: Connection, image: bytes, source_id: str, body: 
     chosen = body.seed is None                   # seed выбрала студия — по нему можно найти своё задание
     seed = secrets.randbelow(2**32) if chosen else body.seed
     model = body.model
-    form = {"model": model_options.api_id(conn, "video", model), "seconds": str(body.seconds), "quality": body.quality,
-            "smooth": "true" if body.smooth else "false", "seed": str(seed)}
     prompt = body.prompt.strip()
-    if prompt:
-        form["prompt"] = prompt
+    form = core.video_form(model_options.api_id(conn, "video", model), body.seconds, body.quality,
+                           body.smooth, seed, prompt)
     video_id, started = uuid.uuid4().hex, clock.NOW()
 
     def insert(gateway_id: "str | None", answer: dict) -> None:
-        status = answer.get("status")
-        prompt_source = _text(answer.get("prompt_source"), None)
+        status, progress, detail, prompt_source, used_seed = core.video_initial(answer, ACTIVE, seed)
         chain = chains.of_source(uid, source_id) + [chains.video_step(
             video_id=video_id, prompt=prompt, prompt_source=prompt_source, seconds=body.sequence_seconds or body.seconds,
             quality=body.quality, created=started)]
@@ -455,8 +435,7 @@ async def _send(uid: int, conn: Connection, image: bytes, source_id: str, body: 
             " seconds, quality, smooth, seed, state, progress, detail, created, chain, model, sequence_seconds)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (video_id, uid, conn.id, gateway_id, source_id, prompt, prompt_source, body.seconds, body.quality,
-             int(body.smooth), _int(answer.get("seed"), seed), status if status in ACTIVE else "queued",
-             min(100, max(0, _int(answer.get("progress"), 0))), _text(answer.get("detail"), "в очереди"), started,
+             int(body.smooth), used_seed, status, progress, detail, started,
              json.dumps(chain, ensure_ascii=False), model, body.sequence_seconds))
 
     if chosen:
@@ -507,7 +486,7 @@ async def _submit(uid, conn, form, image, started, chosen):
         if not r.is_success:
             failure = _refusal(r, conn)
             lost = r.status_code in (502, 504)          # отказ прокси перед переводчиком
-        elif not isinstance(answer.get("id"), str) or not VIDEO_ID_RE.fullmatch(answer["id"]):
+        elif not core.video_identifier(answer.get("id")):
             failure = HTTPException(502, {"code": "gateway", "message": "шлюз вернул ролик без id"})
     if lost:
         # seed пользователя в общем списке шлюза ничего не доказывает: ищем только по seed студии
@@ -522,14 +501,12 @@ async def _submit(uid, conn, form, image, started, chosen):
 
 def _attach(video_id: str, gateway_id: str, answer: dict) -> bool:
     """Строке, ушедшей шлюзу (SENDING), — id его задания и ход; False — её уже отменили или удалили."""
-    status = answer.get("status")
+    values = core.video_initial(answer, ACTIVE, None)
     return state.DB.execute(
         "UPDATE videos SET gateway_id = ?, state = ?, progress = ?, detail = ?,"
         " prompt_source = COALESCE(?, prompt_source), seed = COALESCE(?, seed)"
         f" WHERE id = ? AND gateway_id IS NULL AND {WHERE_ACTIVE}",
-        (gateway_id, status if status in ACTIVE else "queued", min(100, max(0, _int(answer.get("progress"), 0))),
-         _text(answer.get("detail"), "в очереди"), _text(answer.get("prompt_source"), None),
-         _int(answer.get("seed"), None), video_id)).rowcount == 1
+        (gateway_id, *values, video_id)).rowcount == 1
 
 
 def _asked_prompt(row) -> str:
@@ -713,8 +690,7 @@ async def purge(user_id: int, item_id: str) -> None:
 # ---- наблюдатель -------------------------------------------------------------
 
 def transfer_status(video_id):
-    transfer = TRANSFERS.get(video_id)
-    return {"transfer": dict(transfer), "detail": "Сохраняю в Studio", "progress": None} if transfer is not None else {}
+    return core.video_transfer(TRANSFERS, video_id)
 
 
 async def _limited(chunks: AsyncIterator[bytes], transfer: dict) -> AsyncIterator[bytes]:
@@ -892,12 +868,8 @@ def recover() -> None:
 
 
 def _form_of(row, conn) -> dict:
-    form = {"model": model_options.api_id(conn, "video", row["model"]), "seconds": str(row["seconds"]),
-            "quality": row["quality"], "smooth": "true" if row["smooth"] else "false",
-            "seed": str(row["seed"])}
-    if row["prompt"]:
-        form["prompt"] = row["prompt"]
-    return form
+    return core.video_form(model_options.api_id(conn, "video", row["model"]), row["seconds"], row["quality"],
+                           bool(row["smooth"]), row["seed"], row["prompt"])
 
 
 async def _resume(row, conn: Connection) -> None:

@@ -92,20 +92,7 @@ def tools_for(conn: "Connection | None", *, mcp_model: bool = False) -> list[str
 
 def specs(kinds: list[str]) -> list[dict]:
     """Определения инструментов OpenAI (`tools` запроса) для видов `kinds` в их порядке."""
-    out = []
-    for kind in kinds:
-        name, about, param, param_about = _SPECS[kind]
-        out.append({"type": "function", "function": {
-            "name": name, "description": about,
-            "parameters": {"type": "object", "properties": {param: {"type": "string", "description": param_about}},
-                           "required": [param]}}})
-        props = out[-1]["function"]["parameters"]["properties"]
-        if kind == "search" and "page" in kinds:
-            props["read_top"] = {"type": "integer", "minimum": 1, "maximum": 5,
-                                 "description": "Сразу прочитать первые N источников и отметить недоступные."}
-        if kind == "page":
-            props["max_chars"] = {"type": "integer", "minimum": 1, "maximum": PAGE_MAX}
-    return out
+    return core.web_specs(kinds, _SPECS, PAGE_MAX)
 
 
 def has_exa_key(user_id: int) -> bool:
@@ -291,21 +278,14 @@ async def youtube(url: str, *, info_only=False, timed=False, language="", fallba
             if info_only:
                 import media_metadata
                 return {**media_metadata.summary(info), **core.video_details(info, canon)}
-            track = pick_track(info, language)
-            if not track and fallback:
-                track = pick_track(info)
+            try:
+                track = core.subtitle_request(info, language, fallback, timed, base, f"{folder}/{name}", canon)
+            except ValueError as exc:
+                raise ToolError(str(exc)) from None
             if track is None:
-                if fallback and timed:
-                    return {"missing_track": True}
-                if language:
-                    raise ToolError("Нет дорожки на выбранном языке")
-                raise ToolError("у ролика нет субтитров")
-            key, auto = track
-            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,40}", key):
-                raise ToolError("субтитры не получены")
-            code, _out, err = await _yt([*base, "--skip-download", "--write-auto-subs" if auto else "--write-subs",
-                                         "--sub-langs", key, "--sub-format", "vtt",
-                                         "-o", f"{folder}/{name}.%(ext)s", canon])
+                return {"missing_track": True}
+            key, auto, command = track
+            code, _out, err = await _yt(command)
             path = Path(f"{folder}/{name}.{key}.vtt")
             if code != 0 or not path.is_file():
                 raise ToolError(_yt_words(err))
@@ -419,9 +399,7 @@ def ddgs_search(query: str) -> dict | None:
         rows = DDGS(timeout=5).text(query, region="ru-ru", max_results=SEARCH_RESULTS, backend="yandex,yahoo")
     except Exception:  # Provider diagnostics can contain the query.
         return None
-    return {"provider": "ddgs", "results": [
-        {"url": row.get("href"), "title": row.get("title"), "snippet": row.get("body")}
-        for row in rows if isinstance(row, dict)]}
+    return core.ddgs_results(rows)
 
 
 async def _public_page(url: str) -> dict:
@@ -444,20 +422,20 @@ async def _cached(url, key, cache):
 
 
 async def _research(step, count, cache, web_on):
-    async def source(n, row):
+    async def source(row):
         if web_on is not None and not web_on():
             raise ToolError("Интернет выключен")
         url = row["url"]
         if len(url) <= URL_MAX and url.startswith(("https://", "http://")):
             try:
                 result = await _cached(_bare(url), None, cache)
-                return f"[{n}] " + result["text"][:PAGE_MAX // count]
+                return result["text"]
             except ToolError:
                 pass
-        return f"[{n}] Только описание из поиска."
+        return None
 
-    pages = await asyncio.gather(*(source(i, row) for i, row in enumerate(step["results"][:count], 1)))
-    step["text"] += "\n\n" + "\n\n".join(pages)
+    pages = await asyncio.gather(*(source(row) for row in step["results"][:count]))
+    step["text"] = core.research_text(step["text"], pages, PAGE_MAX // count)
     return step
 
 
@@ -473,14 +451,10 @@ async def call(name: str, arguments: str, key: "str | Callable[[], str | None] |
     if kind is None or (kinds is not None and kind not in kinds):
         return {"kind": "unknown", "error": NOT_OFFERED}
     args, param = args_of(arguments), _SPECS[kind][2]
-    value = args.get(param) if args is not None else None
-    if not isinstance(value, str) or not value.strip():
-        return {"kind": "unknown", "error": f"модель вызвала {name} с неверными аргументами"}
-    value = value.strip()
-    if kind == "search" and len(value) > QUERY_MAX:
-        return {"kind": kind, param: value[:QUERY_MAX], "error": "запрос слишком длинный"}
-    if kind != "search" and len(value) > URL_MAX:
-        return {"kind": kind, param: value[:URL_MAX], "error": "адрес слишком длинный"}
+    request = core.web_request(name, kind, param, args, QUERY_MAX if kind == "search" else URL_MAX)
+    if "error" in request:
+        return request
+    value = request[param]
     if kind == "page":
         if known is not None and norm(value) not in known:
             return {"kind": kind, param: value, "error": NOT_KNOWN}
@@ -503,8 +477,8 @@ async def call(name: str, arguments: str, key: "str | Callable[[], str | None] |
                     pass
             if web_on is not None and not web_on():
                 raise ToolError("Интернет выключен")
-            count = args.get("read_top", 0)
-            if type(count) is not int or not 0 <= count <= 5 or count and kinds is not None and "page" not in kinds:
+            count = core.read_limit(args, True, kinds is None or "page" in kinds, PAGE_MAX)
+            if count is None:
                 raise ToolError("Можно прочитать от одной до пяти страниц при включённом чтении")
             if preferred is None:
                 key = key() if callable(key) else key
@@ -513,8 +487,8 @@ async def call(name: str, arguments: str, key: "str | Callable[[], str | None] |
                             "error": "DDGS недоступен или ничего не нашёл — для резерва задайте ключ Exa"}
                 preferred = await search(key, value)
             return await _research(preferred, count, page_cache, web_on) if count else preferred
-        size = args.get("max_chars", PAGE_MAX)
-        if type(size) is not int or not 1 <= size <= PAGE_MAX:
+        size = core.read_limit(args, False, True, PAGE_MAX)
+        if size is None:
             raise ToolError("Проверьте предел символов")
         result = await _cached(value, key, page_cache)
         if "max_chars" in args:

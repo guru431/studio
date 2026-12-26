@@ -67,7 +67,6 @@ FRAME_MAX = 48 * 1024 * 1024
 #: первыми, как пишет мост); без просьбы (срок вышел) — не разбирается.
 EVENT_FRAME_MAX = 10 * 1024 * 1024
 VALUES_MAX = 2_000_000
-RES_HEAD = re.compile(r'\{\s*"t"\s*:\s*"res"\s*,\s*"id"\s*:\s*"([0-9a-f]{1,64})"')
 HELLO_SEC = 10
 CALL_SEC = 30
 #: отправка кадра просьбы (с ожиданием замка канала): 40 МиБ вложений хода — около 1 Мбит/с; вместе с `CALL_SEC`
@@ -287,11 +286,7 @@ def parse_hello(frame: dict) -> dict:
 
 def turn_limits(hello: dict) -> dict:
     """Пределы вложений хода моста: `hello.limits`, но не больше `LIMITS_MAX`; без поля — `LEGACY_LIMITS`."""
-    limits = hello.get("limits") if isinstance(hello, dict) else None
-    if not isinstance(limits, dict):
-        return dict(LEGACY_LIMITS)
-    return {key: min(value, maximum) if type(value := limits.get(key)) is int and value >= 0 else LEGACY_LIMITS[key]
-            for key, maximum in LIMITS_MAX.items()}
+    return core.turn_limits(hello, LEGACY_LIMITS, LIMITS_MAX)
 
 
 async def attach(link: Link) -> None:
@@ -719,21 +714,12 @@ def start_reminders() -> asyncio.Task:
 
 # ---- просьбы -------------------------------------------------------------------
 
-SURROGATE = re.compile(r"[\ud800-\udfff]")
 
 
 def _refusal(frame: dict) -> BridgeError:
     """Слова и `version` отказа уходят браузеру обычным ответом FastAPI (UTF-8): одинокий суррогат (Node режет
     UTF-16 посреди эмодзи) уронил бы его 500 — в словах он заменяется «�», `version` с ним не передаётся."""
-    code = frame.get("code")
-    message = frame.get("message")
-    extra = {}
-    if type(frame.get("left")) is int:
-        extra["left"] = frame["left"]
-    if isinstance(frame.get("version"), str) and not SURROGATE.search(frame["version"]):
-        extra["version"] = frame["version"]
-    return BridgeError(SURROGATE.sub("�", code[:CODE_MAX]) if isinstance(code, str) and code else "bridge",
-                       SURROGATE.sub("�", message[:MESSAGE_MAX]) if isinstance(message, str) else "", extra)
+    return BridgeError(*core.bridge_refusal(frame, CODE_MAX, MESSAGE_MAX))
 
 
 async def call(agent_id: int, op: str, session: str, timeout: float | None = None, **args) -> dict:
@@ -869,15 +855,12 @@ def _frame(message: dict, link: Link) -> "dict | None":
     if message.get("type") == "websocket.disconnect":
         raise WebSocketDisconnect(message.get("code", 1000))
     text = message.get("text")
-    if not isinstance(text, str) or len(text) > FRAME_MAX:
-        raise ProtocolError("frame")
-    if not text.isascii() and (SURROGATE.search(text) or len(text) > FRAME_MAX // 4 and len(text.encode()) > FRAME_MAX):
-        raise ProtocolError("frame")
-    if len(text) > EVENT_FRAME_MAX:
-        head = RES_HEAD.match(text)
-        if head is None:
-            raise ProtocolError("frame")
-        fut = link.pending.get(head[1])
+    try:
+        request_id = core.response_head(text, FRAME_MAX, EVENT_FRAME_MAX)
+    except ValueError:
+        raise ProtocolError("frame") from None
+    if request_id is not None:
+        fut = link.pending.get(request_id)
         if fut is None or fut.done():
             log.warning("агент %d: большой ответ без просьбы — пропущен", link.agent_id)
             return None

@@ -167,8 +167,7 @@ def _docx(data: bytes) -> str:
         if isinstance(e, DocumentError):
             raise
         raise DocumentError(BROKEN) from None
-    paragraphs = ("".join(t.text or "" for t in p.iter(f"{W}t")) for p in root.iter(f"{W}p"))
-    return "\n".join(paragraphs)
+    return core.word_xml(root, W)
 
 
 def _plain(data: bytes) -> str:

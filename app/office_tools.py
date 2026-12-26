@@ -3,7 +3,6 @@ import csv
 from email import policy
 from email.parser import BytesParser
 from io import BytesIO
-import re
 import tarfile
 import textwrap
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -16,7 +15,6 @@ from studio_native import core
 MAX_FILES = 500
 MAX_CELLS = 250_000
 MAX_EXPANDED = 48 << 20
-FIELD = re.compile(r"{{\s*([^{}\n]+?)\s*}}")
 
 
 class Package(ZipFile):
@@ -41,18 +39,20 @@ def workbook_data(data):
 def package(data):
     archive = Package(BytesIO(data))
     entries = archive.infolist()
-    if (len(entries) > 4000 or sum(f.file_size for f in entries) > MAX_EXPANDED
-            or len({f.filename for f in entries}) != len(entries)):
-        raise documents.DocumentError("слишком большой объём распакованных данных")
+    try:
+        core.check_package(entries, MAX_EXPANDED)
+    except ValueError as exc:
+        raise documents.DocumentError(str(exc)) from None
     return archive
 
 
 def fb2_book(data):
     with package(data) as archive:
-        books = [entry for entry in archive.infolist() if entry.filename.lower().endswith(".fb2")]
-        if len(books) != 1 or books[0].file_size > documents.DOC_MAX:
-            raise documents.DocumentError("ожидается один файл FB2 до 20 МиБ")
-        return archive.read(books[0])
+        try:
+            book = core.fb2_entry(archive.infolist(), documents.DOC_MAX)
+        except ValueError as exc:
+            raise documents.DocumentError(str(exc)) from None
+        return archive.read(book)
 
 
 def packed(files, *, limit=MAX_FILES):
@@ -73,22 +73,16 @@ def packed(files, *, limit=MAX_FILES):
 def unpack(name, data):
     if name.lower().endswith(".zip"):
         with package(data) as z:
-            entries = [f for f in z.infolist() if not f.is_dir()]
-            if len(entries) > MAX_FILES:
-                raise documents.DocumentError("архив превышает лимит")
-            return [(f.filename.replace("\\", "/"), z.read(f)) for f in entries]
-    result = []
-    size = 0
+            try:
+                entries = core.zip_entries(z.infolist(), MAX_FILES)
+            except ValueError as exc:
+                raise documents.DocumentError(str(exc)) from None
+            return [(path, z.read(member)) for path, member in entries]
     with tarfile.open(fileobj=BytesIO(data), mode="r|*") as archive:
-        for i, item in enumerate(archive):
-            size += item.size
-            if i >= MAX_FILES or size > MAX_EXPANDED or item.size < 0:
-                raise documents.DocumentError("архив превышает лимит")
-            if item.isfile():
-                result.append((item.name.removeprefix("./"), archive.extractfile(item).read()))
-            elif not item.isdir():
-                raise documents.DocumentError("архив содержит ссылки или специальные файлы")
-    return result
+        try:
+            return core.tar_contents(archive, MAX_FILES, MAX_EXPANDED, lambda item: archive.extractfile(item).read())
+        except OverflowError as exc:
+            raise documents.DocumentError(str(exc)) from None
 
 
 def sheet_rows(data, sheet="", *, all_sheets=False, check_formulas=False, formatted=False):
@@ -312,18 +306,14 @@ def extract(suffix, data):
         text, files = mail(suffix, data)
         return "\n".join([text, *(n for n, _ in files)])
     if suffix == ".fb2":
-        return "\n".join("".join(p.itertext()) for p in fromstring(data).findall(".//{*}p"))
+        return core.fb2_text(fromstring(data))
     with package(data) as archive:
         if suffix == ".pptx":
-            slides = core.slide_paths(archive.namelist())
-            return "\n\n".join("\n".join(t.text or "" for t in fromstring(archive.read(p)).findall(".//{*}t"))
-                               for p in slides)
+            return "\n\n".join(core.slide_sections(archive.namelist(), lambda p: fromstring(archive.read(p)), False))
         root = fromstring(archive.read("META-INF/container.xml")).find(".//{*}rootfile").get("full-path")
         book = fromstring(archive.read(root))
-        items = {t.get("id"): t.get("href") for t in book.findall(".//{*}item")}
-        ids = [ref.get("idref") for ref in book.findall(".//{*}itemref")]
         try:
-            pages = core.epub_pages(root, items, ids)
+            pages = core.epub_sections(root, book)
         except ValueError as exc:
             raise documents.DocumentError(str(exc)) from None
         return "\n\n".join(" ".join(fromstring(archive.read(path)).itertext()) for path in pages)

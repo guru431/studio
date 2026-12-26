@@ -37,6 +37,7 @@ import state
 import takeout
 import totp
 import trash
+from studio_native import core
 
 THEMES = ("auto", "dark", "light")
 #: акцент учётки (appearance.js, `[data-accent]` в app.css): первый — умолчание. Хранится ключом `accent` в JSON
@@ -120,35 +121,21 @@ def _me(request: Request) -> dict:
     row = state.DB.execute("SELECT id, login, name, is_admin, theme, timezone, views, screen_lock,"
                            " exa_key IS NOT NULL AS exa_key, pin_hash IS NOT NULL AS pin, code_defaults,"
                            " screen_lock_sections, screen_lock_timeout, computer_pin_timeout,"
-                           " password_reset, email, email_codes, memory_on, login_notice, ldap_guid FROM users WHERE id = ?",
+                           " password_reset, email, email_codes, memory_on, login_notice, ldap_guid IS NOT NULL AS ldap"
+                           " FROM users WHERE id = ?",
                            (uid,)).fetchone()
     subject = state.DB.execute("SELECT subject FROM cleaner_oidc_subjects WHERE user_id = ?", (uid,)).fetchone()[0]
     recording_owner = hashlib.sha256(f"recorder:{subject}".encode()).hexdigest()
     chat = sections.default(uid, "chat")
-    views = json.loads(row["views"])
-    accent = views.pop("accent", None)
-    model_source_order = views.pop("model_source_order", [])
-    return {"id": row["id"], "recording_owner": recording_owner, "login": row["login"], "name": row["name"], "is_admin": bool(row["is_admin"]),
-            "managed_https": bool(row["is_admin"] and state.CFG.managed_https),
+    return {**core.account_profile(row, ACCENTS, state.CFG.managed_https), "recording_owner": recording_owner,
             "yandex_disk": access.in_system_group(uid, "yandex_disk"),
-            "email": row["email"], "email_codes": bool(row["email_codes"]),
             # приложение-аутентификатор: on | off | reenter (ключ сервера сменился), резервных кодов осталось
             "totp": totp.status(uid), "totp_backup_left": totp.backup_left(uid),
-            "login_notice": bool(row["login_notice"]),     # письмо о входе с нового устройства
-            "theme": row["theme"], "accent": accent if accent in ACCENTS else ACCENTS[0],
-            "timezone": row["timezone"], "views": views, "studio_version": release.VERSION,
-            "model_source_order": model_source_order,
+            "studio_version": release.VERSION,
             "default_connection_id": chat[0].id if chat else None,
             "default_model": chat[1] if chat else None, "csrf": request.state.csrf,
             "photo_series_max": images.series_limit(), **prompt_catalog.public(),
-            "capabilities": sections.capabilities(uid), "screen_lock": bool(row["screen_lock"]),
-            "exa_key": bool(row["exa_key"]), "pin": bool(row["pin"]), "code_defaults": json.loads(row["code_defaults"]),
-            "screen_lock_sections": json.loads(row["screen_lock_sections"]),
-            "screen_lock_timeout": row["screen_lock_timeout"], "computer_pin_timeout": row["computer_pin_timeout"],
-            # когда пароль сбросил администратор (до «Понятно» или аварийного выхода, account.py), иначе null
-            "password_reset": row["password_reset"],
-            "ldap": row["ldap_guid"] is not None,
-            "memory_on": bool(row["memory_on"]),     # личная память «Чата» (memory.py)
+            "capabilities": sections.capabilities(uid),
             # флажок администратора «Веб и внешние MCP — только через Cleaner»: «Интернет» вне Cleaner выключен,
             # «Open WebUI» показывает предупреждение
             "cleaner_web": cleaner_route.web_only(), "cleaner_forced": cleaner_route.forced(),
@@ -204,23 +191,18 @@ def _save_profile(uid: int, body: MePatch, changes: dict, *, update_views: bool,
                                 or any(k not in VIEW_SECTIONS or v not in VIEWS for k, v in body.views.items())):
             raise HTTPException(422, {"code": "views", "message": "вид ленты — preview, tiles или table у photo, video и speech"})
         stored = state.DB.execute("SELECT views FROM users WHERE id = ?", (uid,)).fetchone()["views"]
-        views = {**json.loads(stored), **(body.views or {})}
+        views = dict(body.views or {})
         if "accent" in sent:
             views["accent"] = body.accent
-        if body.model_source_order is not None:
-            views["model_source_order"] = list(dict.fromkeys(body.model_source_order))
-        changes["views"] = json.dumps(views)
+        changes["views"] = json.dumps(core.profile_views(stored, views, body.model_source_order))
     if update_defaults:
-        stored = json.loads(state.DB.execute("SELECT code_defaults FROM users WHERE id = ?", (uid,)).fetchone()[0])
-        for engine, choice in body.code_defaults.items():
-            stored[engine] = {**stored.get(engine, {}), **choice.model_dump(exclude_unset=True)}
+        stored = state.DB.execute("SELECT code_defaults FROM users WHERE id = ?", (uid,)).fetchone()[0]
+        choices = {k: v.model_dump(exclude_unset=True) for k, v in body.code_defaults.items()}
         engines = ("claude", "codex", "opencode", "deepseek", "antigravity", "pi", "studio")
-        priorities = [stored.get(engine, {}).get("priority") for engine in engines]
-        ranked = [value for value in priorities if value is not None]
-        # Порядок, сохранённый до появления новых агентов, остаётся действительным.
-        if ranked and (None in priorities[:3] or set(ranked) != set(range(1, len(ranked) + 1))):
+        merged = core.profile_defaults(stored, choices, engines)
+        if merged is None:
             raise HTTPException(422, {"code": "priority", "message": "укажите разные приоритеты агентов по порядку"})
-        changes["code_defaults"] = json.dumps(stored)
+        changes["code_defaults"] = json.dumps(merged)
     if changes:
         cols = ", ".join(f"{k} = ?" for k in changes)        # имена — из кода выше, не из запроса
         state.DB.execute(f"UPDATE users SET {cols} WHERE id = ?", (*changes.values(), uid))

@@ -72,42 +72,18 @@ def _entries() -> list[Entry]:
         if gpu is not None and (role is None or sections.is_local(conn, role)):     # role — модель чата или перевода
             out.append(Entry((section, job_id), gpu, kind, model, phase, since))
 
-    for job_id, job in list(images.JOBS.items()):
-        if job.finished_at is None and job.state == "working":
-            add("photo", job_id, job.conn, job.kind if job.kind in images.TEXT_KINDS else "image", job.model,
-                "maybe", job.started)
-    for row in state.DB.execute("SELECT id, user_id, connection_id, model, state, created FROM videos"
-                                " WHERE state IN ('queued', 'in_progress')").fetchall():
-        try:
-            conn = connections.get(row["user_id"], row["connection_id"], gate=False)
-        except HTTPException:                        # подключение удалено: ролик своё доживает без нас
-            continue
-        add("video", row["id"], conn, "video", row["model"], "busy" if row["state"] == "in_progress" else "queued",
-            row["created"])
-    for job_id, job in list(transcripts.JOBS.items()):
-        if job.stage in ("распознаю", "жду карту"):
-            add("transcribe", job_id, job.conn, "transcript", None, "wait" if job.stage == "жду карту" else "busy",
-                job.stage_at)
-    for job_id, job in list(speeches.JOBS.items()):
-        if job.stage.startswith(("озвучиваю", "жду карту")):
-            add("speech", job_id, job.conn, "speech", None, "wait" if job.stage.startswith("жду") else "busy",
-                job.stage_at)
-    for job_id, job in list(ocr.JOBS.items()):
-        if job.stage not in (ocr.QUEUED, "готовлю страницы"):
-            add("ocr", job_id, job.conn, "scan", None, "wait" if job.stage == "жду карту" else "busy", job.stage_at)
-    for job_id, job in list(translate.JOBS.items()):
-        if job.stage in (translate.QUEUED, "готовлю") or job.stage.startswith(translate.SCANNING):
-            continue                                 # ждёт свой скан: карту держит запись ocr.JOBS
-        if job.stage == "распознаю снимок":
-            add("translate", job_id, job.ocr_conn, "scan", None, "busy", job.stage_at)
-        else:
-            add("translate", job_id, job.conn, "translate", None, "wait" if job.stage == "жду карту" else "busy",
-                job.stage_at, job.model)
-    now = clock.NOW()
-    for message_id, stream in list(chat.STREAMS.items()):
-        wait = stream.card_wait
-        add("chat", message_id, stream.conn, "chat", stream.model, "busy" if wait is None else "wait",
-            now if wait is None else wait[0], stream.model)
+    def videos():
+        for row in state.DB.execute("SELECT id, user_id, connection_id, model, state, created FROM videos"
+                                    " WHERE state IN ('queued', 'in_progress')").fetchall():
+            try:
+                conn = connections.get(row["user_id"], row["connection_id"], gate=False)
+            except HTTPException:                    # подключение удалено: ролик своё доживает без нас
+                continue
+            yield row, conn
+
+    core.card_jobs(images.JOBS, videos(), (transcripts.JOBS, speeches.JOBS, ocr.JOBS, translate.JOBS),
+                   chat.STREAMS, (images.TEXT_KINDS, ocr.QUEUED, translate.QUEUED, translate.SCANNING),
+                   clock.NOW, add)
     return out
 
 

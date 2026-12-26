@@ -244,12 +244,8 @@ async def _memory(task, call) -> dict:
     if not ids:
         return {"kind": "memory", "action": action, "note": memory.EMPTY,
                 "text": f"{memory.EMPTY} Сообщи, что удалять нечего, и не повторяй вызов."}
-    handle = args.get("id")
-    handle = handle.strip().lower() if isinstance(handle, str) else ""
-    if handle.startswith("[") and handle.endswith("]"):
-        handle = handle[1:-1].strip()
-    found = [item_id for item_id in ids if item_id.startswith(handle)] if len(handle) >= 6 else []
-    if len(found) != 1 or not memory.forget(task.user_id, found[0], scope):
+    found = core.memory_target(ids, args.get("id"))
+    if found is None or not memory.forget(task.user_id, found, scope):
         return {"kind": "memory", "action": action, "note": MEMORY_GONE,
                 "text": (f"{MEMORY_GONE} Повтори вызов только с точным номером нужной записи из блока памяти. "
                          "Если нужной записи там нет, сообщи, что ничего не удалено.")}
@@ -263,11 +259,10 @@ def _knowledge_spec(task) -> dict:
 
 async def _knowledge(task, call) -> dict:
     args = _args(call.arguments) or {}
-    query, ids = args.get("query"), args.get("kb_ids")
-    if (not isinstance(query, str) or not query.strip() or len(query) > knowledge.QUERY_MAX
-            or (ids is not None and (not isinstance(ids, list) or len(ids) > 16
-                                     or any(not isinstance(i, str) for i in ids)))):
+    parsed = core.knowledge_arguments(args, knowledge.QUERY_MAX)
+    if parsed is None:
         return {"kind": "knowledge", "error": KNOWLEDGE_ARGS}
+    query, ids, filtered = parsed
     if ids:
         scope = {"kb_ids": ids}
     else:
@@ -275,14 +270,14 @@ async def _knowledge(task, call) -> dict:
         scope = {"kb_ids": chosen or [b["id"] for b in knowledge.bases(task.user_id)],
                  "attachment_ids": list(knowledge.big_attachments(task.chat_id))}
     internal = protected_policy.dialog(task.user_id, task.chat_id) or bool(task.conn and task.conn.routed)
-    if set(args) - {"query", "kb_ids"}:
+    if filtered:
         import knowledge_records
         try:
             return await knowledge_records.filtered(task, args, scope, internal)
         except (ValueError, TypeError, HTTPException):
             return {"kind": "knowledge", "error": KNOWLEDGE_ARGS}
-    hits = await knowledge.search(task.user_id, query.strip(), **scope, cache=task.knowledge_cache, internal=internal)
-    return {"kind": "knowledge", "query": query.strip(), "found": len(hits),
+    hits = await knowledge.search(task.user_id, query, **scope, cache=task.knowledge_cache, internal=internal)
+    return {"kind": "knowledge", "query": query, "found": len(hits),
             "sources": list(dict.fromkeys(h.doc_name for h in hits)), "hits": knowledge.hits_view(hits),
             "text": knowledge.render(hits) + "".join(f"Документ {h.doc_id} · часть {h.n}\n" for h in hits)
             if hits else knowledge.NOTHING}

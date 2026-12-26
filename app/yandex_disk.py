@@ -11,7 +11,7 @@ import zipfile
 from contextlib import aclosing, contextmanager
 from dataclasses import dataclass
 from typing import Literal
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree
 
 import httpx
@@ -32,6 +32,7 @@ import media_spool
 import sections
 import security
 import state
+from studio_native import core
 
 router = APIRouter()
 SETTINGS = "/api/me/yandex-disk"
@@ -47,7 +48,6 @@ ARCHIVE_ITEMS = 10_000
 ARCHIVE_DEPTH = 64
 UPLOADS: set[int] = set()
 DOWNLOADS = {}
-DAV = {"d": "DAV:"}
 PROPERTIES = b'<propfind xmlns="DAV:"><prop><resourcetype/></prop></propfind>'
 LIST_PROPERTIES = (b'<propfind xmlns="DAV:"><prop><resourcetype/><getlastmodified/><getcontentlength/>'
                    b'</prop></propfind>')
@@ -271,28 +271,28 @@ async def media_config(request: Request):
             "accounts": items, "upload_max": UPLOAD_MAX}
 
 
-def valid_name(name):
-    return (name and name not in (".", "..") and "/" not in name and not BAD_NAME.search(name)
-            and len(name.encode("utf-8")) <= 255)
-
-
 def path_parts(path, *, empty=True):
-    if not path and empty:
-        return ()
-    parts = tuple(path.split("/"))
-    if not all(map(valid_name, parts)) or len(path.encode("utf-8")) > PATH_MAX:
+    try:
+        parts = core.disk_parts(path, empty, PATH_MAX)
+    except UnicodeEncodeError:
+        parts = None
+    if parts is None:
         fail(422, "yandex_disk_path", "Недопустимое имя или путь на Яндекс Диске")
     return parts
 
 
 def child_path(parent, name):
-    if not valid_name(name):
+    try:
+        parts = core.disk_child(parent, name, PATH_MAX)
+    except UnicodeEncodeError:
+        parts = None
+    if parts is None:
         fail(422, "yandex_disk_path", "Недопустимое имя или путь на Яндекс Диске")
-    return path_parts("/".join((*parent, name)))
+    return parts
 
 
 def url_path(parts, *, folder=False):
-    return "/" + "/".join(quote(part, safe="") for part in parts) + ("/" if folder and parts else "")
+    return core.disk_url(parts, folder)
 
 
 def connection_id(blob):
@@ -376,41 +376,8 @@ async def properties(authn, parts, *, depth=0, folder=False):
                      headers={"Depth": str(depth), "Content-Type": "application/xml"})
 
 
-def dav_resources(tree):
-    """Use the names in DAV responses, never a returned URL as a request address."""
-    for item in tree.findall("d:response", DAV):
-        href = item.findtext("d:href", "", DAV).strip()
-        try:
-            path = urlsplit(href).path
-            if not path.startswith("/"):
-                continue
-            parts = tuple(unquote(part, errors="strict") for part in path[1:].removesuffix("/").split("/")) if path != "/" else ()
-        except ValueError:
-            continue
-        if not all(map(valid_name, parts)):
-            continue
-        props = {}
-        for item_status in item.findall("d:propstat", DAV):
-            status = item_status.findtext("d:status", "", DAV).split()[1:2]
-            if status and re.fullmatch(r"[1-5][0-9]{2}", status[0]):
-                props.update((value.tag, (int(status[0]), value)) for value in item_status.findall("d:prop/*", DAV))
-        yield parts, props
-
-
-def resource_type(props):
-    status, value = props.get("{DAV:}resourcetype", (0, None))
-    if status != 200:
-        return None
-    return "folder" if value.find("d:collection", DAV) is not None else "file"
-
-
 def collections(tree):
-    return (parts for parts, props in dav_resources(tree) if resource_type(props) == "folder")
-
-
-def prop_text(props, name):
-    status, value = props.get(name, (0, None))
-    return (value.text or "").strip() if status == 200 else ""
+    return (parts for parts, props in core.dav_resources(tree) if core.dav_kind(props) == "folder")
 
 
 async def verify_root(authn):
@@ -436,19 +403,10 @@ async def listing(request, row, authn, parent):
     status, tree = await properties(authn, parent, depth=1, folder=True)
     check_connection(request, row)
     check_status(status, (207,))
-    resources = dict(dav_resources(tree))
-    if resource_type(resources.get(parent, {})) != "folder":
+    resources = dict(core.dav_resources(tree))
+    if core.dav_kind(resources.get(parent, {})) != "folder":
         fail(404, "yandex_disk_missing", "Папка на Яндекс Диске не найдена")
-    items = []
-    for parts, props in resources.items():
-        kind = resource_type(props)
-        if kind is None or len(parts) != len(parent) + 1 or parts[:-1] != parent:
-            continue
-        length = prop_text(props, "{DAV:}getcontentlength")
-        items.append({"name": parts[-1], "kind": kind, "modified": prop_text(props, "{DAV:}getlastmodified"),
-                      "size": int(length) if kind == "file" and re.fullmatch(r"[0-9]{1,16}", length) else None})
-    items.sort(key=lambda item: (item["kind"] != "folder", item["name"].casefold()))
-    return {"folders": [item["name"] for item in items if item["kind"] == "folder"], "items": items}
+    return core.dav_listing(resources, parent)
 
 
 @router.post(MEDIA + "/operation", status_code=204)
@@ -464,7 +422,7 @@ async def item_action(request: Request):
         headers = {"Destination": url_path(target, folder=body.folder), "Overwrite": "F"}
     status, tree = await properties(authn, parts, folder=body.folder)
     check_status(status, (207,))
-    if resource_type(dict(dav_resources(tree)).get(parts, {})) != ("folder" if body.folder else "file"):
+    if core.dav_kind(dict(core.dav_resources(tree)).get(parts, {})) != ("folder" if body.folder else "file"):
         fail(409, "yandex_disk_conflict", "Содержимое папки изменилось. Обновите список")
     check_connection(request, row)
     status, _ = await dav(authn, body.action.upper(), url_path(parts, folder=body.folder), headers=headers)
@@ -670,10 +628,10 @@ async def public_link(request: Request):
                              content=PUBLISH, headers={"Content-Type": "application/xml"})
     check_connection(request, row)
     check_status(status, (207,))
-    props = dict(dav_resources(tree)).get(parts, {})
+    props = dict(core.dav_resources(tree)).get(parts, {})
     check_status(props.get(PUBLIC_URL, (0, None))[0], (200,))
     try:
-        link = urlsplit(prop_text(props, PUBLIC_URL))
+        link = urlsplit(core.dav_text(props, PUBLIC_URL))
     except ValueError:
         link = None
     if (link is None or link.scheme not in {"http", "https"} or link.netloc.lower() not in PUBLIC_HOSTS

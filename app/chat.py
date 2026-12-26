@@ -59,6 +59,7 @@ import protected_policy
 import state
 import uuid
 import web
+from studio_native import core
 from chat_context import (
     ToolCall, _answered, _cancel, _ended_with, _excerpt_plan, _knowledge_step, _known_links,
     _pending_scans, _plan_excerpts, _sent_documents, _stop_unstarted, _text_calls, _too_big,
@@ -145,11 +146,10 @@ def _edit_target(chat_id: str, body: TurnIn):
 
 
 def _edit_files(edit: EditTurnIn, history: dict) -> list:
-    original = history.get(edit.id, [])
-    removed = set(edit.remove_attachment_ids)
-    if not removed.issubset(a["id"] for a in original):
+    kept = core.edited_files(history.get(edit.id, []), set(edit.remove_attachment_ids))
+    if kept is None:
         raise HTTPException(409, {"code": "edit_stale", "message": "диалог изменился — откройте сообщение заново"})
-    return [a for a in original if a["id"] not in removed]
+    return kept
 
 
 def _trim_edit(chat_id: str, target, edit: EditTurnIn) -> None:
@@ -189,10 +189,7 @@ async def delete_turn(chat_id: str, user_message_id: str, request: Request):
 
 
 def _title(text: str) -> str | None:
-    lines = text.strip().splitlines()
-    if not lines:
-        return None
-    return lines[0].strip()[:TITLE_CHARS].rstrip() or None
+    return core.conversation_title(text, TITLE_CHARS)
 
 
 def _cleaner_messages(uid, chat_id, body, atts, model, conn):

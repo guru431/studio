@@ -28,7 +28,7 @@ from chat_core import (
 )
 from chat_limits import NO_EFFORT, NO_THINKING, PROTECTED_OUT, PROTECTED_WEB, SUGGESTIONS_MAX, log
 from chat_records import (
-    _attachment_out, _chat_connection, _chat_out, _chat_pair, _chat_view, _message_out, _thinking_mode,
+    _chat_connection, _chat_out, _chat_pair, _chat_view, _message_out, _thinking_mode,
 )
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -80,11 +80,10 @@ async def model_parameters(body: ModelParametersIn, request: Request):
     conn, model = _chat_pair(uid, body.connection_id, body.model)
     items = await connections.fetch_models(conn)
     wire = model_options.api_id(conn, "chat", model)
-    item = next((item for item in items if item["id"] == wire), {})
+    parameters, probe = core.model_probe(items, wire)
     auth.recheck(request)
     _chat_pair(uid, body.connection_id, body.model)
-    parameters = item.get("parameters", {})
-    if not item or parameters:
+    if not probe:
         return parameters
     parameters = await connections.gateway_model_parameters(conn, wire)
     auth.recheck(request)
@@ -133,9 +132,7 @@ async def _mcp_prompts(uid: int, ids: list[int]) -> list[dict]:
             await session.close()
 
     found = await asyncio.gather(*(one(item) for item in items))
-    return [{"title": p["title"] or p["name"], "text": p["description"], "source": "mcp", "server": item["name"],
-             "prompt": {"sid": item["id"], "name": p["name"], "arguments": p["arguments"]}}
-            for item, prompts in zip(items, found) for p in prompts]
+    return core.mcp_suggestions(items, found)
 
 
 @router.get("/chats/suggestions")
@@ -158,7 +155,7 @@ async def suggestions(request: Request, connection_id: "int | None" = None, mode
         if not mcp_sections.chat_controls(model_tool)["mcp_ok"]:
             return out
     else:
-        out = [{"title": s["title"], "text": s["text"], "source": "profile"} for s in profiles.suggestions_of(conn)]
+        out = core.profile_suggestions(profiles.suggestions_of(conn))
     if len(out) < SUGGESTIONS_MAX:
         out += await _mcp_prompts(uid, mcp_sources.dialog_servers(uid, row, conn))
     return out[:SUGGESTIONS_MAX]
@@ -178,20 +175,9 @@ def _page(chat_id: str, limit: int, before: str | None, since: str | None):
             args.extend(point)
         elif point is None:
             since = None  # первый загруженный ход удалили, открываем свежий конец
-    result, count = [], 0
     rows = state.DB.execute("SELECT rowid, * FROM messages WHERE chat_id = ?" + bound +
                             " ORDER BY created DESC, rowid DESC", args)
-    for row in rows:
-        result.append(row)
-        if not row["unchosen"]:
-            count += 1
-        if row["id"] == since:
-            since = None
-        if row["role"] == "user" and count >= limit and since is None:
-            if next(rows, None) is not None:
-                return result[::-1], row["id"]
-            break
-    return result[::-1], None
+    return core.conversation_page(rows, limit, since)
 
 
 # Только публичные поля, которые читает projectSources в session-sources.js.
@@ -244,36 +230,22 @@ async def get_chat(chat_id: str, request: Request, limit: Annotated[int | None, 
         if before is None and cursor:
             page["prior"] = _prior(chat_id, rows[0])
     atts = _attachments(chat_id, rows if limit is not None else None)
-    all_atts = [a for group in atts.values() for a in group]
+    all_atts, docs, linked = core.dialog_attachments(atts)
     scans, sources, rescan = {}, set(), set()
-    docs = [a["id"] for a in all_atts if a["kind"] == "document"]
     if docs:
         # одним запросом: идущие сканы вложений (`ocr`) и кончившиеся с нераспознанными страницами (`rescan`)
         marks = ",".join("?" * len(docs))
-        for scan in state.DB.execute(
+        scan_rows = state.DB.execute(
                 f"SELECT s.attachment_id, s.id, s.state, EXISTS (SELECT 1 FROM scan_pages p WHERE p.scan_id = s.id"
                 f" AND p.state IN ('failed', 'waiting')) AS unread FROM scans s WHERE s.user_id = ? AND s.deleted IS NULL"
-                f" AND s.attachment_id IN ({marks}) ORDER BY s.created, s.rowid", (uid, *docs)):
-            if scan["state"] in ocr.RUNNING:
-                scans.setdefault(scan["attachment_id"], []).append(scan["id"])
-            elif scan["unread"]:
-                rescan.add(scan["attachment_id"])
-        rescan -= set(scans)
-    linked = {a["source_transcript_id"] for a in all_atts if a["source_transcript_id"] is not None}
+                f" AND s.attachment_id IN ({marks}) ORDER BY s.created, s.rowid", (uid, *docs))
+        scans, rescan = core.scan_groups(scan_rows, ocr.RUNNING)
     if linked:
         marks = ",".join("?" * len(linked))
         sources = {r[0] for r in state.DB.execute(
             f"SELECT id FROM transcripts WHERE user_id = ? AND deleted IS NULL AND id IN ({marks})", (uid, *linked))}
     excerpts = set(knowledge.big_attachments(chat_id)) if docs else set()
-    views = {a["id"]: _attachment_out(a, scans, sources, rescan, excerpts) for a in all_atts}
-    for a in all_atts:
-        if a["message_role"] != "assistant" or not a["mime"]:
-            continue
-        if a["artifact_name"]:
-            views[a["id"]]["saved_to_project"] = True
-        kind = stored_preview_kind(a["name"], a["mime"])
-        if kind and not (kind in ("html", "svg") and row["protected_used"]):
-            views[a["id"]]["preview_kind"] = kind
+    views = core.attachment_views(all_atts, scans, sources, rescan, excerpts, bool(row["protected_used"]), stored_preview_kind)
     servers = mcp_files.chat_result_servers(uid, row)
     def file_step(step):
         return mcp_files.chat_result(uid, row, step, servers=servers, with_previews=True)

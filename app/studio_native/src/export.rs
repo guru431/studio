@@ -1,4 +1,4 @@
-//! Представление доступного снимка чата для Markdown и PDF. Ссылок на вложения в тексте нет.
+//! Снимки чатов, страницы сканов и расшифровки для выгрузок на языке пользователя.
 use crate::phrases::compact;
 use crate::schema::{at, is, items, string};
 use crate::text::trim;
@@ -123,6 +123,43 @@ impl Labels<'_, '_> {
         } else {
             plain(v)
         }
+    }
+
+    fn turn(&self, row: &Value<'_>) -> PyResult<(String, String)> {
+        static LABEL: LazyLock<Regex> =
+            LazyLock::new(|| Regex::new(r"^Собеседник (\d+)$").unwrap());
+        let mut speaker = truth(row, "speaker")
+            .map(|v| v.extract::<String>())
+            .transpose()?
+            .unwrap_or_default();
+        if let Some(found) = LABEL.captures(&speaker) {
+            if row.call_method1("get", ("label",))?.eq(&speaker)? {
+                speaker = self.format("Собеседник {}", &found[1])?;
+            }
+        }
+        let text = row.get_item("text")?;
+        let text = if truth(row, "system").is_some() {
+            self.system(text)?
+        } else {
+            text.extract()?
+        };
+        Ok((speaker, text))
+    }
+
+    fn transcript(&self, segments: &Value<'_>) -> PyResult<Vec<(String, String)>> {
+        let mut turns = Vec::new();
+        for row in segments.try_iter()? {
+            let row = row?;
+            let (speaker, text) = self.turn(&row)?;
+            let stamp = transcript_stamp(&row.get_item("start")?)?;
+            let header = if speaker.is_empty() {
+                stamp
+            } else {
+                format!("{speaker} · {stamp}")
+            };
+            turns.push((header, text));
+        }
+        Ok(turns)
     }
 
     fn sources(&self, steps: &[Value<'_>]) -> PyResult<String> {
@@ -289,6 +326,137 @@ fn details(out: &mut String, row: &Value<'_>, keys: &[&str]) -> PyResult<()> {
         }
     }
     Ok(())
+}
+
+#[pyfunction]
+pub fn transcript_stamp(seconds: &Value<'_>) -> PyResult<String> {
+    let n = seconds
+        .py()
+        .get_type::<pyo3::types::PyInt>()
+        .call1((seconds,))?;
+    if n.lt(0)? {
+        return Ok("00:00".to_owned());
+    }
+    let (h, rest) = n
+        .call_method1("__divmod__", (3600,))?
+        .extract::<(Value<'_>, u32)>()?;
+    let time = format!("{:02}:{:02}", rest / 60, rest % 60);
+    Ok(if h.is_truthy()? {
+        format!("{}:{time}", h.str()?)
+    } else {
+        time
+    })
+}
+
+#[pyfunction]
+pub fn transcript_txt<'py>(
+    segments: &Value<'py>,
+    lang: &str,
+    english: &Bound<'py, PyDict>,
+    server_word: &Value<'py>,
+) -> PyResult<String> {
+    let labels = Labels {
+        lang,
+        english,
+        server_word,
+    };
+    let mut out = String::new();
+    for (header, text) in labels.transcript(segments)? {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        writeln!(out, "{header}\n{text}").unwrap();
+    }
+    Ok(out)
+}
+
+#[pyfunction]
+pub fn transcript_word<'py>(
+    segments: &Value<'py>,
+    title: &str,
+    lang: &str,
+    english: &Bound<'py, PyDict>,
+    server_word: &Value<'py>,
+) -> PyResult<(String, String)> {
+    let labels = Labels {
+        lang,
+        english,
+        server_word,
+    };
+    Ok(crate::word::word_transcript(
+        title,
+        labels.transcript(segments)?,
+    ))
+}
+
+#[pyfunction]
+pub fn transcript_captions<'py>(
+    segments: &Value<'py>,
+    raw: &Value<'py>,
+    limits: (f64, usize),
+    lang: &str,
+    english: &Bound<'py, PyDict>,
+    server_word: &Value<'py>,
+) -> PyResult<String> {
+    let labels = Labels {
+        lang,
+        english,
+        server_word,
+    };
+    let mut turns = Vec::new();
+    for row in segments.try_iter()? {
+        let row = row?;
+        let (speaker, text) = labels.turn(&row)?;
+        turns.push((
+            row.get_item("start")?.extract()?,
+            row.get_item("end")?.extract()?,
+            speaker,
+            text,
+            truth(&row, "edited").is_some(),
+            truth(&row, "system").is_some(),
+        ));
+    }
+    crate::subtitles::transcript_srt(turns, raw, limits.0, limits.1)
+}
+
+#[pyfunction]
+pub fn scan_sections<'py>(
+    pages: &Value<'py>,
+    lang: &str,
+    english: &Bound<'py, PyDict>,
+    server_word: &Value<'py>,
+) -> PyResult<Vec<(String, String, bool)>> {
+    let labels = Labels {
+        lang,
+        english,
+        server_word,
+    };
+    let mut sections = Vec::new();
+    for page in pages.try_iter()? {
+        let page = page?;
+        let title = labels.format("Страница {}", page.get_item("n")?.str()?.to_str()?)?;
+        let state = page.get_item("state")?;
+        let ready = state.eq("done")? || state.eq("layer")?;
+        let text = if ready {
+            let value = page.get_item("text")?;
+            if value.is_truthy()? {
+                value.str()?.extract()?
+            } else {
+                String::new()
+            }
+        } else if state.eq("blank")? {
+            labels.word("[пустая страница]")?
+        } else {
+            let detail = page.get_item("detail")?;
+            if detail.is_truthy()? {
+                labels.format("[не распознана: {}]", &labels.system(detail)?)?
+            } else {
+                labels.word("[не распознана]")?
+            }
+        };
+        sections.push((title, text, ready));
+    }
+    Ok(sections)
 }
 
 #[pyfunction]

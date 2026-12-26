@@ -2,8 +2,6 @@
 import asyncio
 import base64
 from datetime import date, datetime, timedelta
-import heapq
-import html
 import json
 import re
 from typing import Any, Literal
@@ -58,8 +56,8 @@ def document(uid, doc_id):
 
 
 def contents(doc_id, conn=None):
-    return "".join(text[knowledge.OVERLAP if n > 1 else 0:] for n, text in (conn or state.DB).execute(
-        "SELECT n,text FROM kb_chunks WHERE doc_id=? ORDER BY n", (doc_id,)))
+    rows = (conn or state.DB).execute("SELECT n,text FROM kb_chunks WHERE doc_id=? ORDER BY n", (doc_id,))
+    return core.join_chunks(rows, knowledge.OVERLAP)
 
 
 @router.get("/documents/{doc_id}")
@@ -171,17 +169,11 @@ async def filtered(task, args, scope, internal):
     opts = SearchOptions.model_validate(args)
     uid = task.user_id
     docs = knowledge._scope(uid, scope.get("kb_ids", ()), scope.get("attachment_ids", ()))
-    dates = {}
     zone = media.user_zone(uid)
-    for row in state.DB.execute("SELECT id,created,(SELECT substr(text,1,500) FROM kb_chunks c"
-                                " WHERE c.doc_id=d.id AND n=1) AS intro FROM kb_documents d"
-                                " WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(list(docs)),)):
-        name = docs[row["id"]]
-        day = dated(name) or dated(row["intro"] or "") or datetime.fromtimestamp(row["created"], zone).date()
-        if (opts.kind and not name.lower().endswith("." + opts.kind.lower().lstrip(".")) or
-                opts.source.casefold() not in name.casefold() or opts.start and day < opts.start or opts.end and day > opts.end):
-            continue
-        dates[row["id"]] = day.isoformat()
+    rows = state.DB.execute("SELECT id,created,(SELECT substr(text,1,500) FROM kb_chunks c"
+                            " WHERE c.doc_id=d.id AND n=1) AS intro FROM kb_documents d"
+                            " WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(list(docs)),))
+    dates = core.knowledge_dates(rows, docs, opts, lambda created: datetime.fromtimestamp(created, zone).date())
     query = args["query"].strip()
     if opts.document_id:
         ident = opts.document_id
@@ -198,24 +190,12 @@ async def filtered(task, args, scope, internal):
     current = knowledge._scope(uid, scope.get("kb_ids", ()), scope.get("attachment_ids", ()))
     hits = [h for h in hits if h.doc_id in current]
     view = knowledge.hits_view(hits)
-    blocks = []
-    for h, ref in zip(hits, view):
-        ref["date"] = dates[h.doc_id]
-        if h.doc_name.lower().endswith(".pdf"):
-            page = state.DB.execute("SELECT text FROM kb_chunks WHERE doc_id=? AND n<=? AND instr(text,'[стр. ')"
-                                    " ORDER BY n DESC LIMIT 1", (h.doc_id, h.n)).fetchone()
-            marks = re.findall(r"\[стр\. (\d+)]", page[0]) if page else []
-            if marks:
-                ref["page"] = marks[0] if "[стр. " in h.text else marks[-1]
-        blocks.append(f"Документ {h.doc_id} · часть {h.n} · {ref['date']} · стр. {ref.get('page','—')}\n" +
-                      knowledge.render([h]))
-    return {"kind": "knowledge", "query": query, "found": len(hits), "sources": list(dict.fromkeys(
-            h.doc_name for h in hits)), "hits": view, "text": "\n".join(blocks) or knowledge.NOTHING}
 
+    def marked_page(doc_id, n):
+        return state.DB.execute("SELECT text FROM kb_chunks WHERE doc_id=? AND n<=? AND instr(text,'[стр. ')"
+                                " ORDER BY n DESC LIMIT 1", (doc_id, n)).fetchone()
 
-def dated(line):
-    found = core.dated(line)
-    return date(*found) if found else None
+    return core.knowledge_result(query, hits, view, dates, marked_page, knowledge.NOTHING)
 
 
 def records(doc, text, body):
@@ -270,29 +250,13 @@ async def _export(uid, body, items):
 
     if not items:
         raise HTTPException(422, {"code": "empty", "message": "нет строк для выгрузки"})
-    english = body.lang == "en"
-    rows = [["Date", "Knowledge base", "Source", "Text"] if english else ["Дата", "База знаний", "Источник", "Текст"]]
-    rows[0].extend(["Attendees" if body.mode == "meetings" else "Assignee", "Object"] if english else
-                   ["Участники" if body.mode == "meetings" else "Исполнитель", "Объект"])
-    if body.mode == "deadlines":
-        rows[0].append("Status" if english else "Статус")
-    for item in items:
-        row = [("≈ " if item.get("approximate") else "") + item.get("date", ""), item["base"], item["name"],
-               item["text"], ", ".join(item["people"]), ", ".join(item["objects"])]
-        if body.mode == "deadlines":
-            states = ("Done", "Overdue", "Open") if english else ("Выполнено", "Просрочено", "В работе")
-            row.append(states[0] if item["done"] else states[1] if item["overdue"] else states[2])
-        rows.append(row)
+    rows = core.record_table(items, body.mode == "meetings", body.lang == "en")
     if body.export == "xlsx":
         raw = await asyncio.to_thread(office_tools.spreadsheet, rows)
     else:
         async with chat_exports.pdf_slot(uid):
-            parts = ["<style>" + chat_exports.LANDSCAPE + "</style><table>"]
-            for i, row in enumerate(rows):
-                tag = "th" if not i else "td"
-                parts.append("<tr>" + "".join(f"<{tag}>{html.escape(v)}</{tag}>" for v in row) + "</tr>")
-            parts.append("</table>")
-            raw = await chat_exports.render_pdf_async(chat_exports._html_block("".join(parts)))
+            table = core.record_html(rows, chat_exports.LANDSCAPE)
+            raw = await chat_exports.render_pdf_async(chat_exports._html_block(table))
     return file_tools.download(f"{body.mode}.{body.export}", raw)
 
 
@@ -303,51 +267,16 @@ def _lookup(conn, uid, bases, body, today):
             done.update(map(tuple, conn.execute("SELECT doc_id,substr(item,8) FROM kb_completed WHERE item LIKE 'shared:%'")))
         else:
             done.update(map(tuple, conn.execute("SELECT doc_id,item FROM kb_completed WHERE user_id=?", (uid,))))
-    total = pending = week = late = 0
-    candidates = set()
 
-    def matches():
-        nonlocal total, pending, week, late
-        for base in bases:
-            if body.shared and not base["shared"]:
-                continue
-            if body.source.strip().casefold() not in base["name"].casefold():
-                continue
-            for doc in base["documents"]:
-                if body.kind and not doc["name"].casefold().endswith("." + body.kind.lower().lstrip(".")):
-                    continue
-                if doc["state"] not in ("ready", "done") and not knowledge.complete_text(doc["id"], conn):
-                    pending += 1
-                    continue
-                text = contents(doc["id"], conn)
-                if body.mode in ("mentions", "person", "connections"):
-                    day = dated(doc["name"]) or dated(text[:500]) or doc["uploaded"]
-                    if (body.start and body.start > day) or (body.end and body.end < day):
-                        continue
-                for item in records(doc, text, body):
-                    if body.mode in ("mentions", "person", "connections"):
-                        item["date"] = day.isoformat()
-                        candidates.update(item.get("candidates", ()))
-                    if total >= MAX_MATCHES:
-                        raise HTTPException(413, {"code": "too_large", "message": "Слишком много совпадений, уточните запрос"})
-                    if body.mode == "deadlines":
-                        item.update(done=(doc["id"], item["key"]) in done, overdue=item["date"] < today,
-                                    days=(date.fromisoformat(item["date"]) - date.fromisoformat(today)).days)
-                        if not item["done"]:
-                            week += 0 <= item["days"] <= 6
-                            late += item["overdue"]
-                        if ((body.status == "done" and not item["done"])
-                                or (body.status in ("open", "overdue") and item["done"])
-                                or (body.status == "overdue" and not item["overdue"])):
-                            continue
-                    total += 1
-                    yield dict(item, id=doc["id"], name=doc["name"], base=base["name"])
+    def read_text(doc_id, state):
+        if state in ("ready", "done") or knowledge.complete_text(doc_id, conn):
+            return contents(doc_id, conn)
+        return None
 
-    select = heapq.nlargest if body.mode in ("meetings", "person", "connections") or body.recent else heapq.nsmallest
-    result = select(body.offset + body.limit, matches(), key=lambda i: (
-        not body.stable_order and i.get("done", False), i.get("date", ""), i["name"], i["id"], i.get("key", "")))
-    return {"items": result[body.offset:], "total": total, "week": week, "overdue": late, "pending": pending,
-            "candidates": sorted(candidates)[:20]}
+    try:
+        return core.record_page(bases, body, today, done, read_text, MAX_MATCHES)
+    except OverflowError as exc:
+        raise HTTPException(413, {"code": "too_large", "message": str(exc)}) from None
 
 
 class Mark(BaseModel):

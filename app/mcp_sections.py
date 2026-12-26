@@ -971,9 +971,7 @@ def uploaded_artifact(reply):
 def accepts_name(tools, tool_name="artifact_upload") -> bool:
     """Схема `artifact_upload` сервера принимает `name` — как у файлов чата (`mcp_files.sync`): имя файла уходит только
     такому серверу. По нему сервер называет итоги («Совещание — протокол.docx»), а не по номеру загрузки."""
-    upload_tool = next((t for t in tools if isinstance(t, dict) and t.get("name") == tool_name), None)
-    schema = upload_tool.get("inputSchema") if upload_tool else None
-    return isinstance(schema, dict) and isinstance(schema.get("properties"), dict) and "name" in schema["properties"]
+    return core.mcp_accepts_name(tools, tool_name)
 
 
 async def upload_artifact_chunks(session, data, mime, name, allow_transfer=None):

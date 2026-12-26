@@ -20,6 +20,7 @@ import clock
 import security
 import operations
 import state
+from studio_native import core
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/memory")
@@ -66,8 +67,8 @@ def entry_ids(uid: int, project_id: str | None = None) -> list[str]:
 def save(uid: int, text: str, project_id: str | None = None) -> str:
     """Новая запись шифром; итог — её id. Пустая или длиннее ITEM_MAX — 422 `invalid`, уже MAX_ITEMS — 409
     `memory_full`. Проверка числа и вставка — без await между ними."""
-    text = " ".join(text.split())                    # одной строкой: блок системного сообщения — строки записей
-    if not 1 <= len(text) <= ITEM_MAX:
+    text = core.memory_entry(text, ITEM_MAX)
+    if text is None:
         raise HTTPException(422, INVALID)
     table, column, scope = _scope(uid, project_id)
     if state.DB.execute(f"SELECT COUNT(*) FROM {table} WHERE {column} = ?", (scope,)).fetchone()[0] >= MAX_ITEMS:

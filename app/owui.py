@@ -258,12 +258,8 @@ def _fingerprint(der: bytes) -> str:
 
 def _out(row) -> dict:
     """Строка списка. `who_enc` не расшифровался — `reenter` и состояние `relogin`: вход заново спросит и email."""
-    who = _who(row)
-    reenter = "owui_user_id" not in who
-    return {"id": row["id"], "label": row["label"], "url": row["base_url"],
-            "who": {"name": who.get("name"), "email": who.get("email")},
-            "state": "relogin" if reenter else row["state"], "reenter": reenter, "version": row["version"],
-            "cert": _fingerprint(ssl.PEM_cert_to_DER_cert(row["cert_pem"])) if row["cert_pem"] else None}
+    cert = _fingerprint(ssl.PEM_cert_to_DER_cert(row["cert_pem"])) if row["cert_pem"] else None
+    return core.owui_account(row, _who(row), cert)
 
 
 def _label(text: str) -> str:
@@ -409,8 +405,7 @@ async def call(acc, method: str, path: str, *, timeout: float = TIMEOUT_SEC, **k
 
 
 def _at_least(version: str) -> bool:
-    found = re.match(r"(\d+)\.(\d+)", version)
-    return found is not None and (int(found[1]), int(found[2])) >= MIN_VERSION
+    return core.owui_version(version, MIN_VERSION)
 
 
 async def _config(acc) -> str:
@@ -565,7 +560,7 @@ def _view(acc, make, raw):
 
 
 def _chats(acc, response: httpx.Response) -> list[dict]:
-    return [_view(acc, owui_view.chat_item, raw) for raw in _ok(acc, response, list)]
+    return _view(acc, lambda rows: core.owui_lists(rows, False), _ok(acc, response, list))
 
 
 @router.get("/accounts/{aid}/tree")
@@ -577,7 +572,7 @@ async def tree(aid: int, request: Request):
     return {"pinned": _chats(acc, pinned),
             # папки выключены на сервере или не разрешены учётке — дерево без них
             "folders": [] if folders.status_code in (403, 404) else
-            [_view(acc, owui_view.folder_item, raw) for raw in _ok(acc, folders, list)],
+            _view(acc, lambda rows: core.owui_lists(rows, True), _ok(acc, folders, list)),
             "chats": _chats(acc, chats)}
 
 
@@ -640,13 +635,9 @@ async def models(aid: int, request: Request, suggestions_lang: Literal["ru-RU", 
         log.warning("owui %d: список моделей не той формы", acc.id)
         raise shape_error(acc)
 
-    def model_item(raw):
-        return owui_view.model_item(raw, suggestions_lang)
-
-    found = [item for item in (_view(acc, model_item, raw) for raw in body["data"]) if item]
-    known = {item["id"] for item in found}
+    found, known, global_prompts = _view(acc, lambda rows: core.owui_catalog(rows, suggestions_lang), body["data"])
     default, suggestions = None, []
-    if suggestions_lang and any(item["suggestions"] is None for item in found):
+    if global_prompts:
         default, suggestions = await asyncio.gather(_last_model(acc, known), _global_suggestions(acc, suggestions_lang))
     elif found:
         default = await _last_model(acc, known)
@@ -809,11 +800,7 @@ async def _attachment(acc, file_id: str) -> dict:
     response = await call(acc, "GET", f"/api/v1/files/{_owui_id(file_id, NO_FILE)}")
     _cut_status(acc, response, NO_FILE)
     body = _ok(acc, response, dict)
-    meta = body.get("meta") if isinstance(body.get("meta"), dict) else {}
-    name = meta.get("name") or body.get("filename") or file_id
-    return {"type": "file", "id": file_id, "url": file_id, "name": name if isinstance(name, str) else file_id,
-            "collection_name": meta.get("collection_name") or body.get("collection_name") or "",
-            "status": "uploaded", "size": meta.get("size"), "error": "", "content_type": meta.get("content_type")}
+    return core.owui_attachment(body, file_id)
 
 
 async def _chat_files(acc, chat: str | None, parent: str | None) -> list[dict]:
@@ -863,14 +850,10 @@ async def _send_turn(acc, body: SendIn, chat: str | None, parent: str | None,
     config = _ok(acc, config_r, dict)
     _refused(acc, settings_r)
     settings = upstream.json_body(settings_r) if settings_r.status_code == 200 else {}
-    ui = settings.get("ui") if isinstance(settings.get("ui"), dict) else {}
-    listed = _ok(acc, models_r, dict).get("data")
-    raw = next((m for m in listed if isinstance(m, dict) and m.get("id") == model), None) \
-        if isinstance(listed, list) else None
-    if raw is None or model.startswith("agent:"):
+    options = core.owui_options(_ok(acc, models_r, dict).get("data"), settings, model)
+    if options is None:
         raise HTTPException(422, NO_MODEL)
-    info = raw.get("info") if isinstance(raw.get("info"), dict) else {}
-    meta = info.get("meta") if isinstance(info.get("meta"), dict) else {}
+    meta, ui = options
     message_id, answer_id = str(uuid.uuid4()), str(uuid.uuid4())
     turn = (model, text, sid, chat, parent, message_id, answer_id, int(clock.NOW()))
     payload = core.owui_payload(config, meta, ui, turn, previous, items, APPROVAL_MODES)
@@ -942,22 +925,8 @@ async def _resolve_answers(acc, chat: str, message_id: str, call_id: str,
     response = await call(acc, "GET", f"/api/v1/chats/{chat}")
     _cut_status(acc, response, NO_CHAT)
     questions = _view(acc, lambda raw: owui_view.call_questions(raw, message_id, call_id), _ok(acc, response, dict))
-    by_id = {q["id"]: q for q in questions}
-    answers = {}
-    for key, answer in submitted.items():
-        question = by_id.get(key)
-        if not question:
-            raise HTTPException(422, ANSWERS)
-        if isinstance(answer, OptionAnswer):
-            index = answer.option_index
-            if index >= len(question["options"]):
-                raise HTTPException(422, ANSWERS)
-            answers[key] = {"type": "option", "option_index": index, **question["options"][index]}
-        elif question["allow_other"]:
-            answers[key] = answer.model_dump()
-        else:
-            raise HTTPException(422, ANSWERS)
-    if answers.keys() != by_id.keys() or not answers:
+    answers = core.owui_answers(questions, {key: answer.model_dump() for key, answer in submitted.items()})
+    if answers is None:
         raise HTTPException(422, ANSWERS)
     return answers
 

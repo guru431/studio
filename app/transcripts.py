@@ -38,9 +38,8 @@ from contextlib import asynccontextmanager
 from functools import partial
 import json
 import logging
-import math
 import uuid
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from urllib.parse import unquote
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -327,15 +326,6 @@ async def _recognizer(job: Job):
         yield step, recognize
 
 
-def _stamp(sec: float) -> str:
-    s = int(sec)
-    return f"{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}"
-
-
-def _shift(s: speech.Segment, offset: float) -> speech.Segment:
-    return speech.Segment(s.start + offset, s.end + offset, s.speaker, s.text)
-
-
 async def _in_parts(job: Job, whole, duration: float, step: int, tmp, recognize) -> tuple[list, list]:
     """Длинная запись равными частями не длиннее `step` секунд (п. 8 шапки): равные — чтобы хвост в доли секунды
     не стал отдельной частью (внешний сервис ему откажет, и пропадёт вся расшифровка). Режется `whole` — запись,
@@ -343,24 +333,16 @@ async def _in_parts(job: Job, whole, duration: float, step: int, tmp, recognize)
     mp3 — приблизительный. Реплики и сегменты до склейки — со сдвигом времени, собеседники каждой части — свои
     (speech.turns по части), перед частью после первой — служебная реплика MARKER. Часть — тот же временный файл
     `tmp`: следующая перезаписывает прежнюю, уборка — у `run`."""
-    total = math.ceil(duration / step)
-    length = duration / total
     replicas: list = []
     raw: list = []
-    for n in range(total):
-        start = n * length
-        job.part = f"часть {n + 1} из {total}"
+    for start, length, label, marker in core.recording_parts(duration, step, MARKER):
+        job.part = label
         job.stage, job.stage_at = "готовлю запись", clock.NOW()
         _store(job)
-        await audio.cut(whole, start, length if n < total - 1 else duration - start, tmp)
-        part, part_raw = speech.turns([_shift(s, start) for s in await recognize(tmp)])
-        if not part:
-            continue
-        if replicas:
-            replicas.append(speech.Segment(start, start, None, MARKER.format(n + 1, _stamp(start))))
-        base = len(replicas)
-        replicas += part
-        raw += [{**r, "turn": r["turn"] + base} for r in part_raw]
+        await audio.cut(whole, start, length, tmp)
+        part, part_raw = core.recording_turns(await recognize(tmp), start, marker, len(replicas))
+        replicas.extend(speech.Segment(*s) for s in part)
+        raw.extend(part_raw)
     return replicas, raw
 
 
@@ -438,21 +420,20 @@ async def run(job: Job) -> None:
                 new_copy = await _save_playback(job.user_id, compressed, name)
             if job.dubbing:
                 await video_dub.create(job, source, compressed, raw, duration, _store)
+            segments, speakers, text, draft = core.recording_result(replicas, bool(job.minutes_kind))
             if job.minutes_kind:
-                draft = "\n".join(f"{r.speaker or ''} {r.text}".strip() for r in replicas)
                 outputs = await asyncio.to_thread(minutes.build, draft, job.minutes_kind)
                 for filename, body in outputs:
                     mime = "text/markdown" if filename.endswith(".md") else exports.TYPES["docx"]
                     job.files.append(await media.save_async(job.user_id, body, mime, filename))
-            payload = json.dumps({"segments": [asdict(s) for s in replicas], "raw": raw},
+            payload = json.dumps({"segments": segments, "raw": raw},
                                  ensure_ascii=False).encode("utf-8")
             result = await media.save_async(job.user_id, payload, "application/json", "transcript.json")
             state.DB.executemany("INSERT INTO transcript_files(transcript_id, user_id, media_id) VALUES (?, ?, ?)",
                                  ((job.id, job.user_id, mid) for mid in job.files))
             outcome = ("done", "готово", {"result_media_id": result,
                                           "listen_media_id": job.listen_media_id or new_copy,
-                                          "speakers": len({s.speaker for s in replicas if s.speaker}),
-                                          "text": " ".join(s.text for s in replicas)})
+                                          "speakers": speakers, "text": text})
             log.info("расшифровка %s: готова", job.id[:8])
         except (JobError, audio.AudioError, speech.SpeechError, media.StorageError) as e:
             outcome = ("error", str(e), {})
@@ -512,8 +493,9 @@ def import_mcp_history(rid: "str | None" = None) -> None:
                 log.warning("расшифровка %s: неверный сохранённый результат", row["id"][:8])
                 saved = {}
                 status = "error"
-            segments = speech._segments({"segments": saved.get("turns"), "text": saved.get("text")})
-            result = json.dumps({"segments": [asdict(s) for s in segments]}, ensure_ascii=False)
+            replicas = speech._segments({"segments": saved.get("turns"), "text": saved.get("text")})
+            segments, speakers, text, _ = core.recording_result(replicas, False)
+            result = json.dumps({"segments": segments}, ensure_ascii=False)
             files = state.DB.execute(
                 "SELECT m.id, m.mime, m.download_name FROM mcp_section_files f JOIN media m"
                 " ON m.id = f.media_id AND m.user_id = f.user_id"
@@ -528,9 +510,9 @@ def import_mcp_history(rid: "str | None" = None) -> None:
                 " state, detail, created, finished, text, mcp_source, legacy_result)"
                 " VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (row["id"], row["user_id"], row["model"] or row["tool"], _name(name),
-                 playback["id"] if playback else None, len({s.speaker for s in segments if s.speaker}) or None,
+                 playback["id"] if playback else None, speakers or None,
                  status, row["error"] or {"done": "готово", "cancelled": "отменено", "error": "ошибка"}[status],
-                 row["created"], row["created"], " ".join(s.text for s in segments), source, result))
+                 row["created"], row["created"], text, source, result))
             state.DB.executemany("INSERT INTO transcript_files(transcript_id, user_id, media_id) VALUES (?, ?, ?)",
                                  ((row["id"], row["user_id"], file["id"]) for file in files
                                   if playback is None or file["id"] != playback["id"]))

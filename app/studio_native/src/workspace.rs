@@ -15,7 +15,7 @@ pub fn event_time<'py>(v: &Value<'py>) -> Option<Value<'py>> {
     .then(|| v.clone())
 }
 
-fn count<'py>(data: &Value<'py>, key: &str) -> Option<Value<'py>> {
+pub(super) fn count<'py>(data: &Value<'py>, key: &str) -> Option<Value<'py>> {
     at(data, &[key]).filter(|v| v.is_exact_instance_of::<PyInt>() && v.ge(0).unwrap_or(false))
 }
 

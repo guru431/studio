@@ -32,19 +32,12 @@ class Options(BaseModel):
     @field_validator("label", "api_id", "release_id")
     @classmethod
     def valid_text(cls, value):
-        if any(ord(char) < 32 or 0xD800 <= ord(char) <= 0xDFFF for char in value):
-            raise ValueError("недопустимые знаки")
-        return value
+        return core.model_text(value)
 
     @field_validator("voices")
     @classmethod
     def valid_voices(cls, value):
-        if any(not 0 < len(key) <= 100 or not 0 < len(label) <= 100 for key, label in value.items()):
-            raise ValueError("ID и подпись голоса — от 1 до 100 знаков")
-        for key, label in value.items():
-            cls.valid_text(key)
-            cls.valid_text(label)
-        return value
+        return core.model_voices(value)
 
 
 def for_section(conn, section):
@@ -56,12 +49,11 @@ def get(conn, section, model):
 
 
 def api_id(conn, section, model):
-    return get(conn, section, model).get("api_id") or model
+    return core.model_api_id(for_section(conn, section), model)
 
 
 def operation(conn, section, format):
-    return next((model for model, option in for_section(conn, section).items()
-                 if option.get("format") == format), None)
+    return core.model_operation(for_section(conn, section), format)
 
 
 def discovered(conn, section, ids):

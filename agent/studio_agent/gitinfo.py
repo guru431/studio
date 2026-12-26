@@ -49,7 +49,8 @@ def parse(out: bytes, *, truncate: bool = True, originals: bool = False) -> dict
             res["files"].append({"path": _path(rec.split(b" ", 10)[10]), "status": "U"})
         elif rec.startswith(b"? "):
             res["files"].append({"path": _path(rec[2:]), "status": "??"})
-    if truncate:
+    if truncate and len(res["files"]) > limits.GIT_FILES_MAX:
+        res["truncated"] = True
         del res["files"][limits.GIT_FILES_MAX:]
     return res
 
@@ -114,7 +115,7 @@ def run(project: Path, args: list[str], *, timeout: float = GIT_SEC) -> subproce
 
 def _status_bytes(project: Path, *, timeout: float = GIT_SEC) -> bytes:
     try:
-        r = run(project, ["status", "--porcelain=v2", "--branch", "-z"], timeout=timeout)
+        r = run(project, ["status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all"], timeout=timeout)
     except FileNotFoundError:
         raise Refused("git_unavailable", NO_GIT) from None
     if r.returncode != 0:

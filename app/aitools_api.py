@@ -14,6 +14,7 @@ import file_tools
 import forms
 import pdf_tools
 import state
+from studio_native import core
 
 router = APIRouter(prefix="/api/my-files/tools")
 PROTOCOL = "2025-06-18"
@@ -48,37 +49,11 @@ class PdfOptions(BaseModel):
 
 
 def catalog():
-    for name in FILES | PDF:
-        options = PdfOptions.model_json_schema() if name in PDF else {"type": "object"}
-        yield {"name": name, "description": "Studio " + name.replace("_", " ") +
-               ". Send files as base64 in order and Studio form parameters as options. Never send local paths.",
-               "inputSchema": {"type": "object", "properties": {
-                   "files": {"type": "array", "minItems": 1, "maxItems": 50,
-                             "items": {"type": "object", "properties": {
-                                 "name": {"type": "string"}, "data": {"type": "string", "contentEncoding": "base64"}},
-                                 "required": ["name", "data"]}},
-                   "options": options}, "required": ["files"], "additionalProperties": False}}
+    yield from core.file_catalog(FILES, PDF, PdfOptions.model_json_schema())
 
 
 async def call(request, name, args):
-    if name not in FILES and name not in PDF or not isinstance(args, dict) or set(args) - {"files", "options"}:
-        raise ValueError()
-    inputs, options = args["files"], args.get("options", {})
-    if not isinstance(inputs, list) or not 1 <= len(inputs) <= 50 or not isinstance(options, dict):
-        raise ValueError()
-    if name not in ("pack_archive", "create_pptx", "pdf_merge") and len(inputs) > 2:
-        raise ValueError()
-    files = []
-    size = len(json.dumps(options).encode())
-    for item in inputs:
-        filename = item["name"]
-        if not filename or len(filename) > 180 or filename != documents.clean_name(filename) or "/" in filename or "\\" in filename:
-            raise ValueError()
-        data = base64.b64decode(item["data"], validate=True)
-        size += len(data)
-        if size > documents.DOC_MAX:
-            raise ValueError()
-        files.append((filename, data))
+    files, options = core.file_arguments(name, args, FILES, PDF, documents.DOC_MAX, documents.clean_name)
     if name in PDF:
         result = await pdf_tools.execute_pdf(PDF[name], request, files, **PdfOptions.model_validate(options).model_dump())
     else:
@@ -108,37 +83,23 @@ async def mcp(request: Request):
         rpc = json.loads(raw)
     except (ValueError, RecursionError):
         return error(-32700, "Invalid JSON")
-    if (not isinstance(rpc, dict) or rpc.get("jsonrpc") != "2.0" or not isinstance(rpc.get("method"), str)
-            or "id" in rpc and type(rpc["id"]) not in (str, int)):
-        return error(-32600, "Invalid request")
-    if "id" not in rpc:
+    response = core.file_rpc(rpc, PROTOCOL, PROMPTS, catalog)
+    if response is None:
         return Response(status_code=202)
-    method, ident, args = rpc["method"], rpc["id"], rpc.get("params", {})
-    if not isinstance(args, dict):
-        return error(-32602, "Invalid params")
-    if method == "initialize":
-        result = {"protocolVersion": PROTOCOL, "serverInfo": {"name": "studio-files", "version": "1.0"},
-                  "capabilities": {"tools": {}, "prompts": {}}}
-    elif method == "ping":
-        result = {}
-    elif method == "tools/list":
-        result = {"tools": list(catalog())}
-    elif method == "prompts/list":
-        result = {"prompts": [{"name": k, "description": v} for k, v in PROMPTS.items()]}
-    elif method == "prompts/get" and isinstance(args.get("name"), str) and args["name"] in PROMPTS:
-        result = {"messages": [{"role": "user", "content": {"type": "text", "text": PROMPTS[args["name"]]}}]}
-    elif method == "tools/call":
-        try:
-            value = await call(request, args["name"], args.get("arguments"))
-        except (ValueError, KeyError, TypeError, RecursionError):
-            return error(-32602, "Invalid tool or file arguments")
-        except HTTPException as exc:
-            if exc.status_code in (401, 403, 423, 428):
-                raise
-            result = {"isError": True, "content": [{"type": "text", "text": "Studio could not process these files."}]}
-        else:
-            result = {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}]}
+    if isinstance(response, dict):
+        if "result" in response:
+            auth.recheck(request)
+        return response
+    ident, args = response
+    try:
+        value = await call(request, args["name"], args.get("arguments"))
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return error(-32602, "Invalid tool or file arguments")
+    except HTTPException as exc:
+        if exc.status_code in (401, 403, 423, 428):
+            raise
+        result = {"isError": True, "content": [{"type": "text", "text": "Studio could not process these files."}]}
     else:
-        return error(-32601, "Method not found")
+        result = {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}]}
     auth.recheck(request)
     return {"jsonrpc": "2.0", "id": ident, "result": result}

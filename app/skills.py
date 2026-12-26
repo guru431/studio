@@ -31,6 +31,7 @@ import code_actions
 import forms
 import sections
 import state
+from studio_native import core
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/skills")
@@ -49,6 +50,7 @@ _ADDED_V2 = ("find-frustrations", "check-functionality", "suggest-features")
 _ADDED_V4 = ("update-project-docs",)
 _V2_QUICK = _ORIGINAL_QUICK + _ADDED_V2
 QUICK_KEYS = _V2_QUICK + _ADDED_V4
+_BUTTON_BATCHES = _ORIGINAL_QUICK, _ADDED_V2, _ADDED_V4
 #: ключ встроенного навыка — имя папки и поле `name` файла `SKILL.md` в проекте («Агенты»)
 KEY = re.compile(r"[a-z][a-z0-9-]{0,39}")
 INPUT = {"code": "input",
@@ -344,20 +346,6 @@ def _fields(body: SkillIn) -> tuple:
     return body.name, body.description, body.text, body.scope, int(body.quick), int(body.parts)
 
 
-def _out(row, text: bool = True) -> dict:
-    item = {"id": row["id"], "name": row["name"], "description": row["description"], "scope": row["scope"],
-            "quick": bool(row["quick"]), "parts": bool(row["parts"]), "origin": row["origin"]}
-    if text:
-        item["text"] = row["text"]
-    return item
-
-
-def _default_out(row) -> dict:
-    return {"id": row["id"], "lang": row["lang"], "builtin": row["builtin"], "name": row["name"],
-            "description": row["description"], "text": row["text"], "scope": row["scope"],
-            "quick": bool(row["quick"]), "parts": bool(row["parts"]), "position": row["position"]}
-
-
 def _rows(uid: int, scope: "str | None" = None) -> list:
     shown = SCOPES.get(scope, ("chat", "agents", "both"))
     marks = ", ".join("?" * len(shown))
@@ -381,10 +369,8 @@ def _seeded(uid: int) -> bool:
 
 # ---- умолчания -------------------------------------------------------------------
 
-def _new_buttons(lang: str, rows: list[Builtin], keys: tuple[str, ...]) -> list[Builtin]:
-    names = {r.name for r in rows}
-    return [b for b in _from_defaults(lang, {r.key for r in rows})
-            if b.key in keys and b.quick and b.scope != "chat" and b.name not in names]
+def _new_buttons(lang, rows, keys):
+    return _from_defaults(lang, {row[0] for row in rows}, names={row[1] for row in rows}, only=keys)
 
 
 def _extend_buttons(version: str) -> None:
@@ -395,21 +381,10 @@ def _extend_buttons(version: str) -> None:
                                        " WHERE skills_seeded IS NOT NULL"):
         rows = [Builtin(*r) for r in state.DB.execute("SELECT origin, name, description, text, scope, quick, parts"
                                                        " FROM skills WHERE user_id = ? ORDER BY position, id", (uid,))]
-        buttons = tuple(r for r in rows if r.quick and r.scope != "chat")
-        if len(buttons) == len(_V2_QUICK) or set(_V2_QUICK).issubset(b.key for b in buttons):
-            keys = _ADDED_V4
-        elif version in ("1", "2") and len(buttons) == len(_ORIGINAL_QUICK):
-            if version == "2" and not legacy and buttons in original:
-                continue  # Версия 2 уже добавляла их. После ручного удаления не возвращаем.
-            keys = _ADDED_V2 + _ADDED_V4
-            if any(b.key in keys for b in buttons):
-                continue
-        else:
-            continue
-        # Язык посева не хранится. Учитываем и другие навыки, если кнопки переименованы.
-        names = {r.name for r in rows}
-        lang = max(LANGS, key=lambda lang: len(names & titles[lang]))
-        _insert(uid, _new_buttons(lang, rows, keys))
+        plan = core.skill_extension(rows, version, bool(legacy), original, titles, _BUTTON_BATCHES)
+        if plan is not None:
+            lang, keys = plan
+            _insert(uid, _new_buttons(lang, rows, keys))
 
 
 def _seed_builtin(lang: str, version: str | None) -> int:
@@ -446,7 +421,7 @@ def seed_defaults() -> None:
 def defaults(lang: "str | None" = None) -> list[dict]:
     rows = state.DB.execute("SELECT * FROM skill_defaults WHERE ? IS NULL OR lang = ? ORDER BY lang, position, id",
                             (lang, lang)).fetchall()
-    return [_default_out(r) for r in rows]
+    return core.skill_rows(rows, True, True)
 
 
 def _default(did: int):
@@ -465,7 +440,7 @@ def create_default(body: DefaultIn) -> dict:
         did = state.DB.execute("INSERT INTO skill_defaults(lang, name, description, text, scope, quick, parts, position)"
                                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (body.lang, *_fields(body), position)).lastrowid
     log.info("умолчание навыка %d создано", did)
-    return _default_out(_default(did))
+    return core.skill_rows([_default(did)], True, True)[0]
 
 
 def update_default(did: int, body: SkillIn) -> dict:
@@ -473,7 +448,7 @@ def update_default(did: int, body: SkillIn) -> dict:
     state.DB.execute("UPDATE skill_defaults SET name = ?, description = ?, text = ?, scope = ?, quick = ?, parts = ?"
                      " WHERE id = ?", (*_fields(body), did))
     log.info("умолчание навыка %d изменено", did)
-    return _default_out(_default(did))
+    return core.skill_rows([_default(did)], True, True)[0]
 
 
 def delete_default(did: int) -> None:
@@ -495,31 +470,20 @@ def _insert(uid: int, rows: list[tuple]) -> int:
     return len(rows)
 
 
-def _from_defaults(lang: str, skip, quick: bool = True) -> list[Builtin]:
+def _from_defaults(lang: str, skip, quick: bool = True, *, names=(), only=None) -> list[tuple]:
     """Умолчания языка по порядку, кроме `skip` (по `origin`); без быстрых — при `quick=False`."""
-    rows = []
-    for row in state.DB.execute("SELECT * FROM skill_defaults WHERE lang = ? ORDER BY position, id", (lang,)):
-        origin = row["builtin"] or f"default-{row['id']}"
-        if origin not in skip and (quick or not row["quick"]):
-            rows.append(Builtin(origin, row["name"], row["description"], row["text"], row["scope"], row["quick"], row["parts"]))
-    return rows
+    rows = state.DB.execute("SELECT * FROM skill_defaults WHERE lang = ? ORDER BY position, id", (lang,))
+    return core.skill_defaults(rows, skip, quick, names, only)
 
 
 def _seed(uid: int, lang: str) -> None:
     """Посев (внутри транзакции): свои быстрые действия, затем умолчания языка; отметка `users.skills_seeded`."""
     saved = state.DB.execute("SELECT code_quick_actions FROM users WHERE id = ?", (uid,)).fetchone()[0]
-    rows = []
-    if saved is not None:
-        for action in code_actions.for_account(saved):
-            origin = next((key for key, known in zip(QUICK_KEYS, code_actions.DEFAULTS)
-                           if known["text"] == action["text"]), None)
-            rows.append(Builtin(origin, action["title"], "", action["text"], "agents", 1, 0))
+    actions = code_actions.for_account(saved) if saved is not None else []
+    rows, keys = core.skill_legacy(actions, code_actions.DEFAULTS, _BUTTON_BATCHES)
     moved = len(rows)
-    keys = {row.key for row in rows}
-    if set(_ORIGINAL_QUICK) <= keys or moved == len(_ORIGINAL_QUICK):
-        rows += _new_buttons(lang, rows, _ADDED_V2 + _ADDED_V4)
-    elif moved == len(_V2_QUICK):
-        rows += _new_buttons(lang, rows, _ADDED_V4)
+    if keys:
+        rows += _new_buttons(lang, rows, keys)
     added = _insert(uid, rows + _from_defaults(lang, set(), quick=saved is None))
     state.DB.execute("UPDATE users SET skills_seeded = ? WHERE id = ?", (clock.NOW(), uid))
     log.info("навыки учётки %d: засеяно %d, из них быстрых действий %d", uid, added, min(moved, added))
@@ -530,14 +494,14 @@ def list_for(uid: int, lang: str, scope: "str | None" = None) -> list[dict]:
     with sections.transaction():
         if not _seeded(uid):
             _seed(uid, lang)
-    return [_out(r, text=False) for r in _rows(uid, scope)]
+    return core.skill_rows(_rows(uid, scope), False, False)
 
 
 def get(uid: int, skill_id: str) -> dict:
     row = state.DB.execute("SELECT * FROM skills WHERE id = ? AND user_id = ?", (skill_id, uid)).fetchone()
     if row is None:
         raise HTTPException(404, GONE)
-    return _out(row)
+    return core.skill_rows([row], False, True)[0]
 
 
 def _ensure_seeded(uid: int, lang: str) -> None:
@@ -577,7 +541,7 @@ def reorder(uid: int, ids: list[str], lang: str = "ru") -> list[dict]:
         for position, skill_id in enumerate(ids):
             state.DB.execute("UPDATE skills SET position = ? WHERE id = ? AND user_id = ?", (position, skill_id, uid))
     log.info("навыки учётки %d: порядок изменён, %d", uid, len(ids))
-    return [_out(r, text=False) for r in _rows(uid)]
+    return core.skill_rows(_rows(uid), False, False)
 
 
 def delete(uid: int, skill_id: str) -> None:
@@ -597,7 +561,7 @@ def add_defaults(uid: int, lang: str) -> list[dict]:
                                                    (uid,))}
             added = _insert(uid, _from_defaults(lang, have))
             log.info("навыки учётки %d: добавлено умолчаний %d", uid, added)
-    return [_out(r, text=False) for r in _rows(uid)]
+    return core.skill_rows(_rows(uid), False, False)
 
 
 # ---- API учётки ------------------------------------------------------------------

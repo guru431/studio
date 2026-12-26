@@ -1706,6 +1706,7 @@ export function gitView(host, { id = 'code-git', git, compare, openFile, failed 
           ? button(String(f.path), { class: 'btn-link code-git-path', 'aria-haspopup': 'dialog' }, () => showComparison(f.path))
           : el('span', { class: 'code-git-path' }, String(f.path)))))
       : el('p', { class: 'muted code-git-empty' }, NO_CHANGES));
+    if (git.truncated) box.append(el('p', { class: 'muted small' }, tr("Показана часть изменений")));
   });
   return {
     unmount() {

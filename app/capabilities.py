@@ -6,8 +6,6 @@
 («по названию, не проверено»), `probe` — пробный ответ прошёл. Профиль — что за сервис за адресом.
 Имена возможностей — слова страницы (settings.js `CAPS`).
 """
-import httpx
-
 import connections
 from studio_native import core
 
@@ -24,11 +22,7 @@ NAME_RULES = (
 
 
 def profile(conn) -> str:
-    if conn.s06:
-        return "s06"
-    if conn.kind == "srvllm":
-        return "srvllm"
-    return PROFILES.get(httpx.URL(conn.base_url).host, "compatible")
+    return core.provider_profile(conn.s06, getattr(conn, "kind", None), getattr(conn, "base_url", None), PROFILES)
 
 
 def by_name(model_id: str) -> tuple[str, ...]:

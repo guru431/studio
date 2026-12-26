@@ -543,7 +543,8 @@ function enter(aid, pid) {
     ui.repoStatus.replaceChildren(glyph, el('span', { class: 'code-repo-branch' }, `${branch}${files.length ? '*' : ''}`));
     if (behind) ui.repoStatus.append(el('span', { class: 'code-repo-sync' }, `↓${behind}`));
     if (ahead) ui.repoStatus.append(el('span', { class: 'code-repo-sync' }, `↑${ahead}`));
-    ui.repoStatus.title = [tr("Ветка {0}", branch), files.length ? tr("Незакоммиченных файлов: {0}", files.length) : tr("Изменений нет"),
+    const changed = data.truncated ? `≥${files.length}` : files.length;
+    ui.repoStatus.title = [tr("Ветка {0}", branch), files.length ? tr("Незакоммиченных файлов: {0}", changed) : tr("Изменений нет"),
       data.upstream || '', behind ? tr("Позади на {0}", behind) : '', ahead ? tr("Не запушено: {0}", ahead) : '',
       tr("По локальным данным Git, без fetch"), tr("Действия Git")].filter(Boolean).join(' · ');
     ui.repoStatus.setAttribute('aria-label', ui.repoStatus.title);

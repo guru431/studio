@@ -4,7 +4,6 @@ import base64
 from io import BytesIO
 import json
 import os
-import re
 from types import SimpleNamespace
 import uuid
 import wave
@@ -101,21 +100,13 @@ async def face(send, files, opts):
         if saved.get("name") != name or saved.get("subfolder"):
             raise ValueError()
     job = await send("/prompt", method="POST", json={"prompt": workflow})
-    key = job["prompt_id"]
-    if not re.fullmatch("[a-zA-Z0-9_-]{1,100}", key):
-        raise ValueError()
+    key = core.face_job(job)
     for _ in range(90):
         info = (await send("/history/" + key)).get(key)
         if not info:
             await clock.SLEEP(1)
             continue
-        if info.get("status", {}).get("status_str") == "error":
-            raise ValueError()
-        output, = info["outputs"]["4"]["images"]
-        filename = output["filename"]
-        if (output.get("type") != "output" or output.get("subfolder")
-                or not re.fullmatch(ident + r"_[0-9]+_?\.png", filename)):
-            raise ValueError()
+        filename = core.face_output(info, ident)
         data = await send("/view", params={"filename": filename, "type": "output"}, raw=True, limit=16 << 20)
         return "portrait.png", await asyncio.to_thread(changed, data, pictures[1])
     raise TimeoutError()

@@ -243,12 +243,6 @@ class UpscaleIn(BaseModel):
     source_media_id: str | None = Field(default=None, max_length=64)
 
 
-def series_strengths(start: float, end: float, count: int) -> list[float]:
-    """`count` сил поровну от start до end включительно, округлённые до 0.05 (целыми двадцатыми — как
-    series.js на странице); повтор после округления — ValueError."""
-    return core.series_strengths(start, end, count)
-
-
 def _seeds(seed: "int | None", count: int, vary: str) -> list[int]:
     """seed, seed+1, … (по модулю 2³²) серии по seed; пусто — случайные разные. Серия по силе — один seed."""
     return core.series_seeds(seed, count, vary, secrets.randbelow)
@@ -265,13 +259,11 @@ class TranslationIn(BaseModel):
 # ---- задания в памяти и строки истории -----------------------------------------
 
 def _prune() -> None:
-    now = clock.NOW()
-    for job_id in [j.id for j in JOBS.values() if j.finished_at is not None and now - j.finished_at > KEEP_DONE_SEC
-                   and (j.delivered_at is None or now - j.delivered_at > TEXT_KEEP_SEC)]:
+    expired, delivered = core.photo_expired(JOBS.values(), clock.NOW(), KEEP_DONE_SEC, TEXT_KEEP_SEC)
+    for job_id in expired:
         JOBS.pop(job_id, None)
-    for job in JOBS.values():
-        if job.delivered_at is not None and now - job.delivered_at > TEXT_KEEP_SEC:
-            job.description = None
+    for job in delivered:
+        job.description = None
 
 
 def _active(user_id: int) -> "Job | None":
@@ -571,18 +563,10 @@ async def create_job(request: Request):
     option = model_options.get(conn, "photo", model)
     if option.get("format") in ("description", *UPSCALE_FORMATS):
         raise HTTPException(422, {"code": "model", "message": "выбранная модель не предназначена для генерации фото"})
-    edit_with_strength = image is not None and conn.kind == "srvllm" and "strength" in option.get("capabilities", ())
-    count, vary = (body.series.count, body.series.vary) if body.series else (1, "seed")
-    strengths = [body.strength if edit_with_strength else None] * count
-    if vary == "strength":
-        if not edit_with_strength:
-            raise _series_refused("серия по силе — только модели с силой изменения и с исходным фото")
-        if body.series.strength_to is None:
-            raise _series_refused("для серии по силе нужна сила «до»")
-        try:
-            strengths = series_strengths(body.strength, body.series.strength_to, count)
-        except ValueError:
-            raise _series_refused(f"слишком узкий диапазон для {count} вариантов") from None
+    try:
+        count, vary, strengths = core.photo_series(body.series, body.strength, image is not None, conn.kind, option)
+    except ValueError as exc:
+        raise _series_refused(str(exc)) from None
     # Parsing uploads yields to other requests: recheck before inserting the job.
     ensure_idle(uid)
     seeds = _seeds(body.seed, count, vary)
@@ -1010,12 +994,7 @@ async def release(conn: Connection, model: str) -> httpx.Response:
 
 def release_targets(conn: Connection) -> dict[str, str]:
     """Один запрос на каждый настроенный слот. Возвращает id слота и первую подпись модели."""
-    targets = {}
-    for model, option in model_options.for_section(conn, "photo").items():
-        slot = option.get("release_id")
-        if slot and option.get("format") != "description":
-            targets.setdefault(slot, model)
-    return targets
+    return core.photo_slots(model_options.for_section(conn, "photo"))
 
 
 async def free_models(conn: Connection) -> bool:
@@ -1097,16 +1076,13 @@ async def _release_others(job: Job) -> None:
 
 async def _generate_external(job: Job) -> "tuple[bytes, int | None, str]":
     """Внешний сервис OpenAI-стиля (п. 7 шапки)."""
-    payload = {"model": job.gateway_model, "prompt": job.prompt, "n": 1, "response_format": "b64_json"}
-    sizes = {**EXTERNAL_SIZES, **job.options.get("image_sizes", {})}
-    if job.size in sizes:               # «original» — размер фото, у сервиса его нет
-        payload["size"] = sizes[job.size]
+    payload = core.photo_payload(job, EXTERNAL_SIZES)
     url = f"{job.conn.base_url}/images/{'edits' if job.image is not None else 'generations'}"
     timeout = job.options.get("timeout") or GENERATE_TIMEOUT_SEC
     try:
         if job.image is not None:
             r = await upstream.request(job.conn, "POST", url, timeout=timeout,
-                                       data={k: str(v) for k, v in payload.items()},
+                                       data=payload,
                                        files={"image": ("input.png", job.image, "image/png")})
         else:
             r = await upstream.request(job.conn, "POST", url, timeout=timeout, json=payload)
@@ -1131,10 +1107,7 @@ async def generate(job: Job) -> "tuple[bytes, int | None, str]":
     """Картинка ответа, seed шлюза (или None) и её MIME."""
     if job.conn.kind != "srvllm":
         return await _generate_external(job)
-    size = job.options.get("image_sizes", {}).get(job.size, job.size)
-    payload = {"model": job.gateway_model, "prompt": job.prompt, "n": 1, "size": size, "response_format": "b64_json"}
-    if _seed_allowed(job.conn, job.model):
-        payload["seed"] = job.seed
+    payload = core.photo_payload(job, None)
     await _release_others(job)
     if job.state == "cancelling":
         raise JobError("cancelled", "отменено")
@@ -1149,10 +1122,8 @@ async def generate(job: Job) -> "tuple[bytes, int | None, str]":
                             data={"mode": mode, "scale": str(job.upscale_scale)},
                             files={"image": ("input", job.image, "application/octet-stream")})
         elif job.image is not None:
-            if "strength" in option.get("capabilities", ()):
-                payload["strength"] = job.strength
             r = await _slot(job.conn, "/images/edits", timeout,
-                            data={k: str(v) for k, v in payload.items()},
+                            data=payload,
                             files={"image": ("input.png", job.image, "image/png")})
         else:
             r = await _slot(job.conn, "/images/generations", timeout, json=payload)
@@ -1185,14 +1156,9 @@ async def describe(job: Job):
         raise _refused(job.conn, e) from None
     if job.state == "cancelling":
         raise JobError("cancelled", "отменено")
-    if job.kind == "translation":
-        content, max_tokens = TRANSLATION_PROMPT + job.prompt, TRANSLATION_MAX_TOKENS
-    else:
-        image = "data:image/png;base64," + base64.b64encode(job.image).decode("ascii")
-        content = [{"type": "text", "text": DESCRIPTION_PROMPT}, {"type": "image_url", "image_url": {"url": image}}]
-        max_tokens = 4096
-    payload = {"model": job.gateway_model, "messages": [{"role": "user", "content": content}],
-               "temperature": 0.2, "max_tokens": max_tokens, "chat_template_kwargs": {"enable_thinking": False}}
+    image = None if job.kind == "translation" else base64.b64encode(job.image)
+    payload = core.photo_description(job.gateway_model, job.prompt, image, DESCRIPTION_PROMPT, TRANSLATION_PROMPT,
+                                     TRANSLATION_MAX_TOKENS)
     job.description_started = True
     try:
         response = await _slot(job.conn, "/images/descriptions",
@@ -1205,16 +1171,13 @@ async def describe(job: Job):
         raise _refused(job.conn, e) from None
     if response.status_code != 200:
         raise JobError(f"http_{response.status_code}", upstream.gateway_error(response, job.conn))
-    choices = upstream.json_body(response).get("choices") or []
-    choice = choices[0] if choices and isinstance(choices[0], dict) else {}
-    text = (choice.get("message") or {}).get("content")
-    if not isinstance(text, str) or not text.strip():
+    text, job.truncated = core.photo_text(upstream.json_body(response))
+    if not text:
         raise JobError("no_description", TEXT_WORDS[job.kind][2])
-    job.truncated = choice.get("finish_reason") == "length"
     if job.truncated and job.kind == "translation":
         # обрезанный перевод заменил бы промпт его половиной
         raise JobError("length", "перевод не уместился в ответ модели — сократите промпт")
-    job.description = text.strip()
+    job.description = text
 
 
 async def release_after_cancel(job: Job, *, cancelled=True, wait=CANCEL_RELEASE_SEC) -> str:

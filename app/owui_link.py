@@ -34,10 +34,10 @@ from websockets.asyncio.client import connect as _ws_connect
 
 import clock
 import owui_tokens
-import owui_view
 import push
 import state
 import upstream
+from studio_native import core
 
 log = logging.getLogger("studio")
 
@@ -257,14 +257,7 @@ class Link:
         opening = await self._recv(CONNECT_WAIT_SEC)
         if not opening.startswith("0"):
             raise _Dropped("open")
-        try:
-            info = json.loads(opening[1:])
-            times = info["pingInterval"], info["pingTimeout"]
-            if not all(type(ms) in (int, float) and 0 < ms <= MAX_SILENCE_SEC * 1000 for ms in times):
-                raise ValueError()
-            self.silence = min(MAX_SILENCE_SEC, max(MIN_SILENCE_SEC, sum(times) / 1000))
-        except (ValueError, KeyError, TypeError):
-            self.silence = SILENCE_SEC
+        self.silence = core.owui_silence(opening[1:], MIN_SILENCE_SEC, MAX_SILENCE_SEC, SILENCE_SEC)
         await self.transport.send("40" + json.dumps({"token": token}))
         while True:
             frame = await self._recv(CONNECT_WAIT_SEC)
@@ -321,22 +314,12 @@ class Link:
             self.sent_token = token
 
     async def _event(self, body: str) -> None:
-        if body.startswith("/"):
-            namespace, _, body = body.partition(",")
-            if namespace != "/":
-                return
-        digits = len(body) - len(body.lstrip("0123456789"))
-        if digits:                                     # обратный вызов: ответ сразу, иначе Open WebUI ждёт минуты
-            await self.transport.send(f"43{body[:digits]}" + json.dumps([{"error": REFUSAL}]))
+        callback, events = core.owui_frame(body)
+        if callback:                                  # обратный вызов: ответ сразу, иначе Open WebUI ждёт минуты
+            await self.transport.send(f"43{callback}" + json.dumps([{"error": REFUSAL}]))
             log.info("owui %d: отказ обратному вызову", self.acc.id)
             return
-        try:
-            args = json.loads(body)
-        except ValueError:
-            return
-        if not isinstance(args, list) or len(args) < 2 or args[0] != "events":
-            return
-        for event in owui_view.normalize(args[1]):
+        for event in events:
             self._release(event)
             self.publish(event)
 
@@ -350,23 +333,21 @@ class Link:
                 WAITING.setdefault(key, (self.acc.user_id, clock.NOW()))
             else:
                 WAITING.pop(key, None)
-        if kind in ("done", "pending") and event.get("message_id") in self.turns:
-            message_id = event["message_id"]
+        release = core.owui_release(event, self.turns)
+        if release is None:
+            return
+        messages, unknown, notice = release
+        if unknown:
+            self.inactive[event["chat_id"]] = clock.NOW()
+            if len(self.inactive) > 128:
+                self.inactive.pop(next(iter(self.inactive)))
+        for message_id in messages:
             del self.turns[message_id]
             self.started.pop(message_id, None)
-            words = push.DECISION_NOTICE if kind == "pending" else push.CHAT_NOTICES[0 if event["error"] is None else 1]
-            push.notify_later(self.acc.user_id, words, f"owui/{self.acc.id}/{event['chat_id']}", message_id,
-                              title=push.OWUI_TITLE, quiet=True, kind="ask" if kind == "pending" else "done")
-        elif kind == "active" and not event["active"]:
-            if "" in self.turns.values():
-                self.inactive[event["chat_id"]] = clock.NOW()
-                if len(self.inactive) > 128:
-                    self.inactive.pop(next(iter(self.inactive)))
-            for message_id in [m for m, chat_id in self.turns.items() if chat_id == event["chat_id"]]:
-                del self.turns[message_id]
-                self.started.pop(message_id, None)
-        else:
-            return
+        if notice:
+            words = push.DECISION_NOTICE if notice == "ask" else push.CHAT_NOTICES[0 if event["error"] is None else 1]
+            push.notify_later(self.acc.user_id, words, f"owui/{self.acc.id}/{event['chat_id']}", event["message_id"],
+                              title=push.OWUI_TITLE, quiet=True, kind=notice)
         self._released()
 
     async def close(self) -> None:

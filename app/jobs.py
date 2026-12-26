@@ -131,44 +131,31 @@ def _rows(table: str, uid: int, running: tuple, after: float, columns: str = "*"
     return going, done
 
 
+def _panels(section, rows, jobs, unread=()):
+    return core.job_panels(section, rows, jobs, (STATES, CANCEL[section], MODEL_NAMES), _card,
+                           transcripts.waiting, (unread, push.JOB_NOTICES["scans"][2]["ru"]))
+
+
 def _photo(uid: int, after: float) -> list:
     going, done = _rows("images", uid, RUNNING["images"], after)
-    out = []
-    for row in going + done:
-        job = images.JOBS.get(row["id"])
-        detail = job.detail if job is not None and row["finished"] is None else row["detail"]
-        item = _item("photo", row, detail)
-        item["started"] = images.started(row)        # строка серии — с перехода в работу, не с создания
-        out.append(item)
-    return out
+    return _panels("photo", going + done, images.JOBS)
 
 
 def _photo_text(uid: int, after: float) -> list:
     """Описания и переводы промпта — из памяти `images.JOBS` (в истории их нет, текст сюда не идёт): идущие — с
     «Отменить», кончившиеся после `after` — пока задание помнится. «Открыть» — раздел: он сам покажет окно задания
     (`images.current_text`)."""
-    out = []
-    for job in list(images.JOBS.values()):
-        if job.user_id != uid or job.kind not in images.TEXT_KINDS or (job.finished_at or after) < after:
-            continue
-        item = {"section": "photo", "id": job.id, "kind": job.kind, "title": TEXT_TITLES[job.kind],
-                "state": "running" if job.finished_at is None else STATES[job.state], "detail": job.detail,
-                "started": job.started, "finished": job.finished_at, "href": "photo"}
-        if job.finished_at is None:
-            item["cancel"] = CANCEL["photo"].format(job.id)
-            _card(item, "photo", job.id)
-        out.append(item)
+    mine = (job for job in images.JOBS.values() if job.user_id == uid and job.kind in images.TEXT_KINDS)
+    out = core.photo_text_jobs(mine, after, TEXT_TITLES, STATES, CANCEL["photo"])
+    for item in out:
+        if item["finished"] is None:
+            _card(item, "photo", item["id"])
     return out
 
 
 def _video(uid: int, after: float) -> list:
     going, done = _rows("videos", uid, RUNNING["videos"], after)
-    out = []
-    for row in going + done:
-        item = _item("video", row, row["detail"])
-        item.update(videos.transfer_status(row["id"]))
-        out.append(item)
-    return out
+    return _panels("video", going + done, videos.TRANSFERS)
 
 
 def _mcp_gallery(uid: int, after: float) -> list:
@@ -183,14 +170,7 @@ def _mcp_gallery(uid: int, after: float) -> list:
 
 def _transcribe(uid: int, after: float) -> list:
     going, done = _rows("transcripts", uid, RUNNING["transcripts"], after)
-    out = []
-    for row in going + done:
-        job = transcripts.JOBS.get(row["id"])
-        # этап без своего времени: время одно — общее, его считает страница
-        detail = (job.stage if job is not None and row["finished"] is None
-                  else transcripts.waiting(row) if row["state"] == "queued" else row["detail"])
-        out.append(_item("transcribe", row, detail))
-    return out
+    return _panels("transcribe", going + done, transcripts.JOBS)
 
 
 def _ocr(uid: int, after: float, hidden: set) -> list:
@@ -200,29 +180,15 @@ def _ocr(uid: int, after: float, hidden: set) -> list:
     served = f"SELECT id FROM scans WHERE user_id = ? AND {ocr.SERVED}"
     going, done = _rows("scans", uid, RUNNING["scans"], after,
                         hidden=(f"{closed} UNION {served}" if closed else served, (*args, uid)))
-    out = []
     unread = push.unread_scans(row["id"] for row in done if row["state"] == "done")
-    for row in going + done:
-        job = ocr.JOBS.get(row["id"])
-        # этап идущего — без своего времени (как у расшифровки); ждущий и отменяемый — слова строки
-        detail = job.stage if job is not None and row["state"] == "working" else row["detail"]
-        item = _item("ocr", row, detail)
-        if item["state"] == "done" and row["id"] in unread:     # ни одной прочитанной страницы — как push
-            item.update(state="error", detail=push.JOB_NOTICES["scans"][2]["ru"])
-        out.append(item)
-    return out
+    return _panels("ocr", going + done, ocr.JOBS, unread)
 
 
 def _translate(uid: int, after: float, hidden: set) -> list:
     # без исходника и перевода: до 300 000 знаков каждой записи на каждый опрос
     going, done = _rows("translations", uid, RUNNING["translations"], after, "id, name, state, detail, created, finished",
                         lock_policy.hidden_translations(uid, hidden))
-    out = []
-    for row in going + done:
-        job = translate.JOBS.get(row["id"])
-        detail = job.stage if job is not None and row["state"] == "working" else row["detail"]
-        out.append(_item("translate", row, detail))
-    return out
+    return _panels("translate", going + done, translate.JOBS)
 
 
 def _speech(uid: int, after: float) -> list:
@@ -269,7 +235,7 @@ def _chat_done(uid: int, after: float) -> list:
     marks = ", ".join("?" * len(mine))
     rows = state.DB.execute(f"SELECT m.id, m.created, c.title FROM messages m JOIN chats c ON c.id = m.chat_id"
                             f" WHERE c.user_id = ? AND c.deleted IS NULL AND m.id IN ({marks})", (uid, *mine)).fetchall()
-    return [core.chat_job(row, mine[row["id"]], False) for row in rows]
+    return core.chat_panels(rows, chat.STREAMS, mine, _card)
 
 
 def _chat(uid: int) -> list:
@@ -277,13 +243,7 @@ def _chat(uid: int) -> list:
     rows = state.DB.execute("SELECT m.id, m.chat_id, m.created, c.title FROM messages m JOIN chats c ON c.id = m.chat_id"
                             " WHERE c.user_id = ? AND c.deleted IS NULL AND m.status = 'streaming' AND m.via = 'server'"
                             " ORDER BY m.created DESC", (uid,)).fetchall()
-    out = []
-    for row in rows:
-        live = chat.STREAMS.get(row["id"])
-        item = core.chat_job(row, None, live is not None and bool(live.content))
-        _card(item, "chat", row["id"])
-        out.append(item)
-    return out
+    return core.chat_panels(rows, chat.STREAMS, None, _card)
 
 
 def _workbench_items(uid, after):
@@ -383,9 +343,7 @@ async def job_history(query: HistoryQuery, request: Request):
         info = await asyncio.to_thread(media_workbench.describe, folder, job, details=True)
         for row in rows:
             if row["section"] == "media":
-                row.update(files=info["files"], log=info["log"].splitlines()[-20:],
-                           results=[{"name": name, "id": key} for name, key in
-                                    zip(info["files"], info.get("assets", ())) if key])
+                row.update(core.media_details(info))
     auth.recheck(request)
     hidden = lock_policy.hidden(digest)
     visible = [row for row in rows[:12] if row["section"] not in hidden]

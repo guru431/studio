@@ -239,12 +239,9 @@ async def embed(texts: list[str], timeout: float = TIMEOUT_SEC, *, internal=Fals
     for i in range(0, len(texts), EMBED_BATCH):
         batch = texts[i:i + EMBED_BATCH]
         data = (await _post(conn, "/embeddings", {"model": src["embed_model"], "input": batch}, timeout)).get("data")
-        if not isinstance(data, list) or len(data) != len(batch):
-            raise SourceError("shape")
         try:
-            ordered = sorted(data, key=lambda d: d["index"])
-            out += [_pack(d["embedding"]) for d in ordered]
-        except (KeyError, TypeError):
+            out.extend(core.embedding_batch(data, len(batch), _pack))
+        except ValueError:
             raise SourceError("shape") from None
     return out
 
@@ -258,19 +255,10 @@ async def rerank(query: str, docs: list[str], *, internal=False) -> list[float]:
     src, conn = found
     results = (await _post(conn, "/rerank", {"model": src["rerank_model"], "query": query, "documents": docs},
                            TURN_TIMEOUT_SEC)).get("results")
-    scores = [None] * len(docs)
     try:
-        for item in results:
-            index = item["index"]
-            score = float(item["relevance_score"])
-            if type(index) is not int or not 0 <= index < len(scores) or scores[index] is not None or not math.isfinite(score):
-                raise SourceError("shape")
-            scores[index] = score
-    except (KeyError, TypeError, ValueError, OverflowError):
+        return core.rerank_scores(results, len(docs))
+    except ValueError:
         raise SourceError("shape") from None
-    if any(s is None for s in scores):
-        raise SourceError("shape")
-    return scores
 
 
 # ---- индекс ---------------------------------------------------------------------
@@ -567,14 +555,7 @@ def hits_view(hits: list[Hit]) -> list[dict]:
     attachments = dict(state.DB.execute(
         "SELECT id, attachment_id FROM kb_documents WHERE attachment_id IS NOT NULL"
         " AND id IN (SELECT value FROM json_each(?))", (json.dumps(list({h.doc_id for h in hits})),)).fetchall())
-    seen, out = set(), []
-    for h in hits:
-        if (h.doc_id, h.n) not in seen:
-            seen.add((h.doc_id, h.n))
-            att_id = attachments.get(h.doc_id)
-            doc_id = h.doc_id if att_id is None else f"attachment:{att_id}:{_chunk_hash(h.text)}"
-            out.append({"doc": h.doc_name, "n": h.n, "id": doc_id})
-    return out
+    return core.hit_references(hits, attachments, _chunk_hash)
 
 
 def _chunk_hash(text: str) -> str:

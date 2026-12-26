@@ -1,6 +1,4 @@
 """Timed voice-over of a recording in the owner's transcription queue."""
-import math
-import re
 
 from fastapi import HTTPException
 
@@ -91,13 +89,10 @@ async def translated(job, cues):
         texts.extend(group)
     result = []
     for (a, b, _), text in zip(cues, texts, strict=True):
-        text = " ".join(text.split()).replace("-->", "→")
-        if not text or len(text) > speeches.SAY_MAX:
+        text, maximum = core.dub_line(text, b - a, speeches.SAY_MAX)
+        if not text:
             raise audio.AudioError("Разделите запись на фрагменты до 80 реплик")
-        if len(text) > 17 * (b-a)/1000:
-            text = re.sub(r"(?i)\bв настоящее время\b", "сейчас", text)
-            text = re.sub(r"(?i)\bдля того чтобы\b", "чтобы", text)
-            maximum = max(1, round(17*(b-a)/1000))
+        if maximum is not None:
             shortening = prompt_catalog.render("dub_shorten_system")
             task = prompt_catalog.render("dub_shorten_task", length=len(text), max_chars=maximum, text=text)
             if len(text) > maximum and (shortening or task):
@@ -143,14 +138,11 @@ async def synthesis(job, src, original, translated_cues, temporary, stage):
         path = temporary(".wav" if mime == "audio/wav" else ".mp3")
         await audio.file_io(path.write_bytes, raw)
         length = await audio.probe(path)
-        if not math.isfinite(length) or length > 120:
+        next_start = original[i+1][0] if i+1 < len(original) else None
+        timing = core.dub_timing(start, end, next_start, length)
+        if timing is None:
             raise audio.AudioError()
-        if i+1 < len(original):
-            end = min(end, max(start+100, original[i+1][0]))
-        else:
-            end = max(end, start + math.ceil(length*500))
-        speed = min(8.0, max(1.0, length*1000 / (end-start)))
-        timings.append([start, end, round(speed, 4)])
+        timings.append(timing)
         sounds.append(path)
     return sounds, timings
 

@@ -21,7 +21,6 @@
 имя шага моста (`server_word`, как страница — `i18n_words.message`); имена собеседников, заданные пользователем,
 тексты и имена файлов остаются как есть."""
 import io
-import re
 import zipfile
 from typing import Literal
 
@@ -96,7 +95,6 @@ ENGLISH = {
     "Навык: {}": "Skill: {}",
     "Часть: {}": "Part: {}",
 }
-_LABEL = re.compile(r"Собеседник (\d+)")       # speech.LABEL
 
 
 def word(text: str, lang: str, *values) -> str:
@@ -109,29 +107,13 @@ def server_word(text: str, lang: str) -> str:
     return i18n_words.message(text) if lang == "en" else text
 
 
-def _speaker(seg: dict, lang: str) -> str:
-    """Имя собеседника: заданное пользователем — как есть, метка сервера (`label`, speech.LABEL) — на языке выгрузки."""
-    found = _LABEL.fullmatch(seg["speaker"]) if seg["speaker"] == seg.get("label") else None
-    return word("Собеседник {}", lang, found[1]) if found else seg["speaker"]
-
-
 def stamp(seconds: float) -> str:
     """мм:сс, с часом — ч:мм:сс."""
-    s = max(0, int(seconds))
-    h, rest = divmod(s, 3600)
-    return f"{h}:{rest // 60:02d}:{rest % 60:02d}" if h else f"{rest // 60:02d}:{rest % 60:02d}"
-
-
-def _head(seg: dict, lang: str) -> str:
-    return f"{_speaker(seg, lang)} · {stamp(seg['start'])}" if seg.get("speaker") else stamp(seg["start"])
-
-
-def _transcript_text(seg: dict, lang: str) -> str:
-    return server_word(seg["text"], lang) if seg.get("system") else seg["text"]
+    return core.transcript_stamp(seconds)
 
 
 def txt(segments: list[dict], lang: Lang = "ru") -> str:
-    return "\n".join(f"{_head(s, lang)}\n{_transcript_text(s, lang)}\n" for s in segments)
+    return core.transcript_txt(segments, lang, ENGLISH, server_word)
 
 
 def srt(segments: list[dict], raw: "list[dict] | None" = None, lang: Lang = "ru") -> str:
@@ -139,14 +121,11 @@ def srt(segments: list[dict], raw: "list[dict] | None" = None, lang: Lang = "ru"
     распознавания (`raw`, поле `turn`), иначе — по своему тексту; имя — у первого субтитра реплики.
     Время не убывает, субтитры не перекрываются; без длительности (внешний сервис) — 1 с, но не дальше
     начала следующего."""
-    turns = [(s["start"], s["end"], _speaker(s, lang) if s.get("speaker") else "",
-              _transcript_text(s, lang), bool(s.get("edited")), bool(s.get("system"))) for s in segments]
-    return core.transcript_srt(turns, raw or (), SRT_MAX_SEC, SRT_MAX_CHARS)
+    return core.transcript_captions(segments, raw or (), (SRT_MAX_SEC, SRT_MAX_CHARS), lang, ENGLISH, server_word)
 
 
 def docx(segments: list[dict], title: str, lang: Lang = "ru") -> bytes:
-    turns = [(_head(s, lang), _transcript_text(s, lang)) for s in segments]
-    return _package(*core.word_transcript(title, turns))
+    return _package(*core.transcript_word(segments, title, lang, ENGLISH, server_word))
 
 
 # ---- распознавание (спека 2026-10-27-studio-ocr-design, 6.4): страница — {"n", "state", "text", "detail"} ----
@@ -189,18 +168,8 @@ def table_catalog(pages: list[dict]) -> list[tuple[list, int, str]]:
     return core.table_catalog(pages)
 
 
-def _page_body(page: dict, convert, lang: str) -> str:
-    if page["state"] in ("done", "layer"):
-        return convert(page["text"] or "")
-    if page["state"] == "blank":
-        return word("[пустая страница]", lang)
-    return (word("[не распознана: {}]", lang, server_word(page["detail"], lang)) if page["detail"]
-            else word("[не распознана]", lang))
-
-
 def _page_sections(pages, lang):
-    return [(word("Страница {}", lang, p["n"]), _page_body(p, str, lang), p["state"] in ("done", "layer"))
-            for p in pages]
+    return core.scan_sections(pages, lang, ENGLISH, server_word)
 
 
 def pages_txt(pages: list[dict], lang: Lang = "ru") -> str:

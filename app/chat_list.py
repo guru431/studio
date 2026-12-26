@@ -13,17 +13,14 @@ from fastapi.responses import Response
 import chat
 import clock
 import state
+from studio_native import core
 
 router = APIRouter(prefix="/api")
 
 
 def marks(row) -> dict:
     """Метки по последнему выбранному сообщению, прочитанному вместе с диалогом."""
-    busy = row["status"] == "streaming" and (row["via"] == "server" or chat._alive(row))
-    asking = bool(row["asking"])
-    unread = (not asking and row["seen"] is not None and row["role"] == "assistant"
-              and row["status"] != "streaming" and row["updated"] > row["seen"])
-    return {"busy": busy, "asking": asking, "unread": unread}
+    return core.dialog_marks(row, chat._alive)
 
 
 @router.post("/chats/{chat_id}/seen", status_code=204)

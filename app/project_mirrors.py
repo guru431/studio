@@ -45,7 +45,6 @@ SKIP = ["skip", "", 0, 0]
 SKIP_REASONS = ("sqlite", "sqlite-journal")  # причина пропуска из моста (`hello.mirror_groups`)
 DIR = ["dir", "", 0, 0]
 SHA256 = re.compile(r"[0-9a-f]{64}")
-REVISION = re.compile(r"[0-9a-f]{32}")
 WINDOWS_DEVICE = re.compile(core.WINDOWS_DEVICE, re.IGNORECASE)
 WINDOWS_BAD = set(core.WINDOWS_BAD)
 # Как `files.DEVICE` и `files.BAD_CHARS` моста (без `\`: его протокол не пропускает ни на одной ОС).
@@ -528,19 +527,14 @@ async def _compare(request, mine, other, background=False, *, automatic=False):
         entries = _portable(dict(raw), platform, source_platform)
         revisions = {} if revisions_option else None
         current = _entries(target, missing=True, reasons=reasons, revisions=revisions)
-        revised = {path for path, entry in (current or {}).items()
-                   if revisions is not None and entry[0] == "file"
-                   and (path not in revisions or revisions[path] != known.get(path))}
-        updates, remove, changes, conflicts, skipped = _plan(entries, current, pair.state_y,
-                                                             windows=platform == "win32",
-                                                             held=mirror_groups.held_from(held) if held is not None else None,
-                                                             revised=revised)
+        planned = _plan(entries, current, pair.state_y, windows=platform == "win32",
+                        held=mirror_groups.held_from(held) if held is not None else None,
+                        revised=core.mirror_revised(current, revisions, known))
+        updates, remove = planned[:2]
         marker = pair.mark if pair.state_y is not None and (updates or remove) else None
         token = _digest([mine["id"], aid, pid, other["id"], to, project, pair.synced, marker,
                          entries, current, revisions])
-        result = {"plan": token, "exists": current is not None, "project": project,
-                  "changes": changes, "conflicts": conflicts, "skipped": skipped, "deletions": len(remove),
-                  "bytes": sum(info[2] for info in updates.values()), "reasons": reasons}
+        result = core.mirror_result(token, current, project, planned, reasons)
         return _Comparison(result, to, raw, entries, current, updates, remove, pair, exclude, other["id"],
                            platform, source_platform, revisions)
 
@@ -560,13 +554,13 @@ def _batches(updates):
     return core.MirrorBatches(updates, CHUNK)
 
 
-def _states(comparison, updates, remove):
+def _states(comparison, updates, remove, reported):
     """Оба состояния пары после отправки. Пути плана, не применённые в копии (оставленные, пропущенные), сохраняют
     прежнее состояние источника: иначе обратная отправка молча заменила бы правку источника."""
-    applied = set(updates) | set(remove)
-    pending = {change[0] for change in comparison.result["changes"]} - applied
-    return (_source_state(comparison.raw, comparison.pair.state_x, pending),
-            _next_baseline(comparison.entries, comparison.current, comparison.pair.state_y, updates, remove))
+    state_y = _next_baseline(comparison.entries, comparison.current, comparison.pair.state_y, updates, remove)
+    pending, confirmed = core.mirror_confirmed(comparison.result["changes"], updates, remove, state_y,
+                                               comparison.revisions, reported)
+    return _source_state(comparison.raw, comparison.pair.state_x, pending), state_y, confirmed
 
 
 async def _record(x, y, state_x, state_y, synced, *, first=False, revisions=None, addresses=()):
@@ -597,7 +591,7 @@ async def _sync(request, mine, other, selected, progress, comparison=None):
     aid, pid, destination = mine["agent"], mine["project"], other["agent"]
     ticket = secrets.token_hex(16)
     started = False
-    applied_revisions = {}
+    reported = None
     try:
         if comparison is None:
             comparison = await _compare(request, mine, other, background=True)
@@ -605,20 +599,19 @@ async def _sync(request, mine, other, selected, progress, comparison=None):
         if plan["plan"] != selected.plan:
             raise code._refuse(409, "conflict", "проект или зеркало изменились — обновите сравнение")
         updates, remove = await asyncio.to_thread(_selection, plan, selected, comparison.updates, comparison.remove)
-        progress.update(bytes=0, total=sum(info[2] for info in updates.values()))
+        progress.update(bytes=0, total=core.mirror_bytes(updates))
         if updates or remove or comparison.current is None:
             started = True
             await _ask(request, destination, "mirror_begin", ticket=ticket, background=True, **to)
             for reads in _batches(updates):
                 data = await _ask(request, aid, "mirror_read", project=pid, reads=reads, background=True)
                 chunks = data.get("chunks")
-                if (not isinstance(chunks, list) or len(chunks) != len(reads) or
-                        any(not isinstance(chunk, list) or len(chunk) != 3 or chunk[:2] != read[:2]
-                            or not isinstance(chunk[2], str) or len(chunk[2]) != ((read[2] + 2) // 3) * 4
-                            for chunk, read in zip(chunks, reads))):
-                    raise code._refuse(502, "bridge", "мост вернул неверный блок файла")
+                try:
+                    size = core.mirror_chunk_bytes(reads, chunks)
+                except ValueError:
+                    raise code._refuse(502, "bridge", "мост вернул неверный блок файла") from None
                 await _ask(request, destination, "mirror_chunk", ticket=ticket, chunks=chunks, background=True)
-                progress["bytes"] += sum(read[2] for read in reads)
+                progress["bytes"] += size
             latest = await _listed(request, aid, "mirror_scan", project=pid, background=True, **exclude,
                                    **_reasons(aid))
             fresh = await asyncio.to_thread(
@@ -631,15 +624,9 @@ async def _sync(request, mine, other, selected, progress, comparison=None):
             response = await _ask(request, destination, "mirror_apply", ticket=ticket, expected=expected,
                                   updates=updates, remove=remove, background=True, **to, **exclude, **options)
             reported = response.get("revisions")
-            if options and isinstance(reported, dict):
-                applied_revisions = {path: stamp for path, stamp in reported.items() if path in updates
-                                     and updates[path][0] == "file" and isinstance(stamp, str) and REVISION.fullmatch(stamp)}
             started = False
-        state_x, state_y = await asyncio.to_thread(_states, comparison, updates, remove)
-        changed = {row[0] for row in comparison.result["changes"]}
-        observed = {path: value for path, value in (comparison.revisions or {}).items()
-                    if path in state_y and path not in changed}
-        await _record(mine["id"], comparison.copy, state_x, state_y, clock.NOW(), revisions=observed | applied_revisions)
+        state_x, state_y, confirmed = await asyncio.to_thread(_states, comparison, updates, remove, reported)
+        await _record(mine["id"], comparison.copy, state_x, state_y, clock.NOW(), revisions=confirmed)
         progress["state"] = "done"
     except HTTPException as error:
         progress.update(state="failed", error=error.detail)

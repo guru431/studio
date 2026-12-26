@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import math
 from pathlib import Path
 import shutil
 import sys
@@ -10,6 +9,7 @@ import tempfile
 
 import audio
 import media_spool
+from studio_native import core
 
 
 SOCKET = "audio.sock"
@@ -90,35 +90,7 @@ async def request(root, operation, sources, destination, options):
 
 def _job(root, message):
     name, operation, count, options = json.loads(message)
-    if not (isinstance(name, str) and name.startswith("job-") and name[4:].isascii()
-            and name[4:].replace("_", "").isalnum()):
-        raise ValueError("audio job")
-    if operation not in TYPES or type(count) is not int or not 0 < count <= PARTS_MAX:
-        raise ValueError("audio operation")
-    if operation == "concat_video" and count != 2:
-        raise ValueError("video inputs")
-    if operation not in {"join", "concat", "concat_video", "dub"} and count != 1:
-        raise ValueError("audio inputs")
-    expected = {"start", "length"} if operation in {"cut", "wav"} else set()
-    if operation.startswith("speech-"):
-        expected = {"speed"}
-    if operation == "dub":
-        expected = {"cues", "duration", "mix", "volume"}
-    if not isinstance(options, dict) or set(options) != expected:
-        raise ValueError("audio options")
-    if operation == "dub":
-        audio.validate_dub(options, count)
-    elif operation.startswith("speech-"):
-        speed = options["speed"]
-        if type(speed) not in (int, float) or not 0.5 <= speed <= 2:
-            raise ValueError("audio speed")
-    elif options:
-        start, length = options["start"], options["length"]
-        if start is None and operation == "wav":
-            start = 0
-        if (type(start) not in (int, float) or type(length) not in (int, float)
-                or not math.isfinite(start) or not math.isfinite(length) or not 0 <= start or not 0 < length):
-            raise ValueError("audio timing")
+    core.check_audio_job(name, operation, count, options, TYPES, PARTS_MAX)
     folder = root / DIRECTORY / name
     if folder != folder.resolve() or not folder.is_dir():
         raise ValueError("audio directory")

@@ -253,6 +253,65 @@ def test_long_completed_timeline_keeps_all_text_and_toggles_commands(desktop_bro
 
 
 @pytest.mark.parametrize('width', [320, 1280])
+def test_changed_files_include_script_writes_from_git(desktop_browser, live, width, tmp_path):
+    import subprocess
+    import sys
+
+    def git(*args):
+        return subprocess.check_output(['git', *args], cwd=tmp_path, timeout=10)
+
+    git('init', '-q')
+    (tmp_path / 'base.py').write_bytes(b'old')
+    git('add', 'base.py')
+    subprocess.run([sys.executable, '-c', "from pathlib import Path; Path('base.py').write_bytes(b'new'); "
+                    "Path('made #1.py').write_bytes(b'script')"], cwd=tmp_path, check=True, timeout=10)
+    files = [{'path': row[3:], 'status': row[:2].strip()} for row in
+             git('status', '--porcelain', '-z', '--untracked-files=all').decode().split('\0') if row]
+    assert {row['path'] for row in files} == {'base.py', 'made #1.py'}
+    login = f'git-progress-{desktop_browser.browser_type.name}-{width}'
+    live.add_user(login)
+    answer = {'id': 'answer', 'role': 'assistant', 'text': 'Готово', 'time': T0,
+              'steps': [{'id': 'shell', 'tool': 'Shell', 'input': {'command': 'python make.py'}, 'text': ''}],
+              'progress': {'changes': {'files': [{'path': './base.py'}, {'path': 'committed.py'}]}}}
+    session = code_session('Изменения', messages=[answer])
+    session['engine'] = 'codex'
+    machine = FakeMachine({'alpha': {'files': {'made #1.py': b'script'}, 'chats': {CODE_CHAT_A: session},
+                            'git': {'branch': 'main', 'files': files, 'truncated': width == 320},
+                            'git_comparisons': {'made #1.py': {'before': '', 'after': 'script', 'exists': True}}}})
+    machine.codex, machine.git_compare = CATALOG, True
+    aid, channel = code_online(live, login, machine)
+    signed = httpx.post(live.url + '/login', data={'login': login, 'password': 'password-123'})
+    cookie = '; '.join(f'{key}={value}' for key, value in signed.cookies.items())
+    try:
+        with desktop_browser.new_context(viewport={'width': width, 'height': 850}, has_touch=width == 320,
+                                         extra_http_headers={'Cookie': cookie}) as context:
+            if desktop_browser.browser_type.name == 'firefox':
+                context.add_cookies([{'name': key, 'value': value, 'url': live.url, 'secure': True,
+                    'httpOnly': True, 'sameSite': 'Lax'} for key, value in signed.cookies.items()])
+            page = context.new_page()
+            page.set_default_timeout(10000)
+            page.goto(f'{live.url}/#/code/{aid}/{pid("alpha")}/{CODE_CHAT_A}')
+            page.locator('#code-chat[data-loaded="1"] .code-msg.assistant').wait_for()
+            page.wait_for_function("() => document.querySelector('#code-repo-status')?.textContent.includes('main*')")
+            button = page.locator('#code-changed-files')
+            assert button.inner_text() == ('≥3' if width == 320 else '3')
+            if not button.is_visible():
+                page.locator('#code-status-more').click()
+            button.tap() if width == 320 else button.click()
+            dialog = page.locator('#code-changed-dialog')
+            assert dialog.locator('.code-changed-file').count() == 3
+            assert ('Показана часть изменений' in dialog.inner_text()) == (width == 320)
+            assert dialog.evaluate('node => node.scrollWidth <= node.clientWidth')
+            dialog.locator('.code-changed-file', has_text='made #1.py').click()
+            dialog.locator('.code-changes').wait_for()
+            assert 'script' in dialog.inner_text()
+            dialog.locator('.code-changed-open').click()
+            page.locator('#code-changed-dialog').wait_for(state='detached')
+    finally:
+        channel.stop()
+
+
+@pytest.mark.parametrize('width', [320, 1280])
 def test_timeline_changes_agents_and_running_output_survive_reload(desktop_browser, live, width, tmp_path):
     login = f'progress-{desktop_browser.browser_type.name}-{width}'
     live.add_user(login)

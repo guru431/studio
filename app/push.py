@@ -39,6 +39,7 @@ import clock
 import ntfy
 import security
 import state
+from studio_native import core
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api")
@@ -200,7 +201,7 @@ def vapid_header(endpoint: str) -> str:
 def screen(digest: str, visible: bool) -> None:
     """Страница сессии на экране (`visible`) или ушла с него; заодно — прочь отметки старше SCREEN_SEC."""
     now = clock.NOW()
-    for key in [key for key, seen in ON_SCREEN.items() if now - seen >= SCREEN_SEC]:
+    for key in core.notice_screens(ON_SCREEN, now, SCREEN_SEC, expired=True):
         del ON_SCREEN[key]
     if visible:
         ON_SCREEN[digest] = now
@@ -210,8 +211,7 @@ def screen(digest: str, visible: bool) -> None:
 
 def on_screen() -> frozenset[str]:
     """Сессии, чья страница сейчас на экране."""
-    now = clock.NOW()
-    return frozenset(key for key, seen in ON_SCREEN.items() if now - seen < SCREEN_SEC)
+    return frozenset(core.notice_screens(ON_SCREEN, clock.NOW(), SCREEN_SEC, expired=False))
 
 
 async def notify(user_id: int, body: str | dict[str, str], href: str, tag: str, *,
@@ -227,8 +227,8 @@ async def notify(user_id: int, body: str | dict[str, str], href: str, tag: str, 
         if row["digest"] in skip:
             continue
         endpoint = row["endpoint"]
-        payload = json.dumps({"title": ntfy.pick(title, row["lang"]), "body": ntfy.pick(body, row["lang"]),
-                              "href": href, "tag": tag}, ensure_ascii=False).encode()
+        fields = core.push_fields(title, body, row["lang"], ntfy.LANGS[0], href, tag)
+        payload = json.dumps(fields, ensure_ascii=False).encode()
         # A previous network send can yield long enough for another device to be revoked.
         if state.DB.execute(
             "SELECT 1 FROM push_subs p JOIN sessions s ON s.digest = p.digest AND s.user_id = p.user_id"
@@ -250,14 +250,9 @@ async def notify(user_id: int, body: str | dict[str, str], href: str, tag: str, 
             log.warning("push: ответ %d", r.status_code)
 
 
-def _quiet(row, now: float) -> bool:
-    """Тихие часы строки `notify_prefs` идут сейчас по поясу учётки; через полночь — «с 22:00 по 08:00»."""
-    start, end = row["quiet_from"], row["quiet_to"]
-    if start is None or end is None:
-        return False
-    moment = datetime.fromtimestamp(now, ZoneInfo(row["timezone"]))
-    minute = moment.hour * 60 + moment.minute
-    return start <= minute < end if start < end else minute >= start or minute < end
+def _local_minute(now: float, zone: str) -> int:
+    moment = datetime.fromtimestamp(now, ZoneInfo(zone))
+    return moment.hour * 60 + moment.minute
 
 
 def muted(user_id: int, kind: str) -> frozenset[str]:
@@ -265,7 +260,7 @@ def muted(user_id: int, kind: str) -> frozenset[str]:
     now = clock.NOW()
     rows = state.DB.execute("SELECT n.digest, n.off, n.quiet_from, n.quiet_to, u.timezone FROM notify_prefs n"
                             " JOIN users u ON u.id = n.user_id WHERE n.user_id = ?", (user_id,)).fetchall()
-    return frozenset(row["digest"] for row in rows if kind in json.loads(row["off"]) or _quiet(row, now))
+    return frozenset(core.notice_muted(rows, kind, now, _local_minute))
 
 
 def reminders(user_id: int) -> dict[str, int]:
@@ -428,22 +423,11 @@ class Prefs(BaseModel):
         return self
 
 
-def _minute(text: str | None) -> int | None:
-    return None if text is None else int(text[:2]) * 60 + int(text[3:])
-
-
-def _clock(minute: int | None) -> str | None:
-    return None if minute is None else f"{minute // 60:02d}:{minute % 60:02d}"
-
-
 def prefs(user_id: int, digest: str) -> dict:
     row = state.DB.execute("SELECT off, quiet_from, quiet_to, remind FROM notify_prefs WHERE digest = ?",
                            (digest,)).fetchone()
     zone = state.DB.execute("SELECT timezone FROM users WHERE id = ?", (user_id,)).fetchone()[0]
-    if row is None:
-        return {"off": [], "quiet_from": None, "quiet_to": None, "remind": REMIND_DEFAULT, "timezone": zone}
-    return {"off": [k for k in KINDS if k in json.loads(row["off"])], "quiet_from": _clock(row["quiet_from"]),
-            "quiet_to": _clock(row["quiet_to"]), "remind": row["remind"], "timezone": zone}
+    return core.notice_prefs(row, zone, KINDS, REMIND_DEFAULT)
 
 
 @router.get("/me/notify")
@@ -458,7 +442,6 @@ async def put_prefs(body: Prefs, request: Request):
         "INSERT INTO notify_prefs(digest, user_id, off, quiet_from, quiet_to, remind) VALUES (?, ?, ?, ?, ?, ?)"
         " ON CONFLICT(digest) DO UPDATE SET off = excluded.off, quiet_from = excluded.quiet_from,"
         " quiet_to = excluded.quiet_to, remind = excluded.remind",
-        (request.state.digest, uid, json.dumps(sorted(set(body.off))), _minute(body.quiet_from),
-         _minute(body.quiet_to), body.remind))
+        (request.state.digest, uid, *core.notice_values(body)))
     log.info("пользователь %d: настройка уведомлений устройства сохранена", uid)
     return prefs(uid, request.state.digest)

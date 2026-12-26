@@ -370,8 +370,8 @@ async def download_selection(request: Request, item: list[str] = Query(min_lengt
         parent = entries[item[0]]["path"].rpartition("/")[0]
     except (KeyError, library.Conflict):
         fail(404, "not_found", "Файл не найден")
-    files = [(row["path"].removeprefix(parent + "/" if parent else "") + ("/" if row["size"] is None else ""),
-              None if row["size"] is None else library.file_path(root, uid, key), row["created"]) for key, row in batch.items()]
+    files = [(name, library.file_path(root, uid, key) if key is not None else None, created)
+             for name, key, created in core.library_archive(batch, parent)]
     return StreamingResponse(_archive(request, files), media_type="application/zip",
                              headers={"Cache-Control": "private, no-store",
                                       "Content-Disposition": media.disposition("media.zip")})
@@ -574,11 +574,11 @@ async def resume(ident: str, body: ResumeDownload, request: Request):
     if options.get("translate") and not worker["versions"].get("vot"):
         fail(409, "media_vot", "AI-перевод аудио недоступен на сервере")
     check_queue(parent, uid)
-    completed = {(index, video): asset for index, video, asset in
-                 original.get("completed", []) + spool.read(path / "downloaded.json", []) if asset in entries}
+    completed = core.completed_downloads(original.get("completed", []), spool.read(path / "downloaded.json", []),
+                                         entries)
     job = {"kind": "download", "owner": uid, "destination": original.get("destination", ""),
            "created": time.time(), "download": options, "previous": path.name,
-           "completed": [[index, video, asset] for (index, video), asset in completed.items()]}
+           "completed": completed}
     if options["proxy"] == "custom":
         job["proxy_sealed"] = original["proxy_sealed"]
     return stage(folder, job, phase="uploading" if options["cookies"] else "queued")
@@ -688,21 +688,16 @@ async def result(ident: str, request: Request, file: int | None = None, changed:
     names = spool.read(path / "files.json", [])
     headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
     if file is None and names:
-        if changed:
-            changes = spool.read(path / "changes.json", [])
-            names = [name for i, name in enumerate(names) if i >= len(changes) or changes[i] != "inherited"]
-            if not names:
-                fail(404, "empty", "Нет новых файлов")
+        changes = spool.read(path / "changes.json", []) if changed else []
         assets = spool.read(path / "assets.json")
-        if assets is None:
-            entries = [(name, _output_file(path, name), job["created"]) for name in names]
-        else:
-            indexed = await asyncio.to_thread(library.read, path.parent, job["owner"])
-            chosen = set(names)
-            entries = [(name, library.file_path(path.parent, job["owner"], key), job["created"]) for name, key in
-                       zip(spool.read(path / "files.json"), assets) if key in indexed and name in chosen]
-            if not entries:
-                fail(404, "empty", "Файл не найден")
+        indexed = await asyncio.to_thread(library.read, path.parent, job["owner"]) if assets is not None else None
+        selected = core.result_archive(names, changes, assets, indexed)
+        if selected is None:
+            fail(404, "empty", "Нет новых файлов")
+        if not selected:
+            fail(404, "empty", "Файл не найден")
+        entries = [(name, _output_file(path, name) if assets is None else library.file_path(path.parent, job["owner"], key),
+                    job["created"]) for name, key in selected]
         if not await asyncio.to_thread(lambda: all(asset.is_file() for _, asset, _ in entries)):
             fail(409, "missing", "Файл результата уже недоступен")
         return StreamingResponse(_archive(request, entries),

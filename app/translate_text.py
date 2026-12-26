@@ -31,7 +31,6 @@
    карты у такого подключения нет. Провайдеру мимо Cleaner запросов нет.
 7. В журнал модуль ничего не пишет: текст и языки исходника — данные пользователя.
 """
-import json
 import unicodedata
 from collections.abc import Sequence
 
@@ -243,13 +242,8 @@ def parse_numbered(answer: str, count: int) -> "list[str] | None":
 def _body(conn, model: str, system: str, text: str, temperature: float, max_tokens: int) -> dict:
     """Тело запроса. `temperature` и `max_tokens` — только локальной модели srvllm (vLLM их берёт): прочим —
     как в чате, без них — модели рассуждений OpenAI отвечают 400 на `max_tokens` и на `temperature` не 1."""
-    body = {"model": model_options.api_id(conn, "translate", model),
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": text}]}
-    if sections.is_local(conn, model, "translate"):
-        # рассуждение не перевод: у локальной модели — выключено, как в чате без кнопки «Рассуждение»
-        body |= {"temperature": temperature, "max_tokens": max_tokens,
-                 "chat_template_kwargs": {"enable_thinking": False}}
-    return body
+    return core.translation_request(model_options.api_id(conn, "translate", model), system, text, temperature,
+                                    max_tokens, sections.is_local(conn, model, "translate"))
 
 
 def _code(content: str) -> "str | None":
@@ -296,7 +290,7 @@ async def chunk(conn, model: str, text: str, source: str, target: str, on_delta,
     if subtitle and (hint := subtitle_instructions(target)):
         system += "\n" + hint
     body = _body(conn, model, system, text, 0.2, MAX_TOKENS) | {"stream": True}
-    answer, ending = "", None
+    stream = core.TranslationStream()
     routed = remote is not None
     timeout = httpx.Timeout(READ_SEC, connect=30)
     try:
@@ -316,32 +310,14 @@ async def chunk(conn, model: str, text: str, source: str, target: str, on_delta,
                     raise Busy(upstream.message(r) or "карта занята")
                 raise TranslateError(upstream.gateway_error(r, conn))
             async for line in r.aiter_lines():
-                if not line.startswith("data:"):
-                    continue
-                data = line[len("data:"):].strip()
-                if data == "[DONE]":
-                    ending = ending or "stop"
-                    break
                 try:
-                    event = json.loads(data)
-                except ValueError:
-                    continue
-                if not isinstance(event, dict):
-                    continue
-                if event.get("error"):
-                    error = event["error"]
-                    words = error.get("message") if isinstance(error, dict) else error
-                    raise TranslateError(f"модель прервала ответ: {str(words)[:300]}")
-                for choice in event.get("choices") or []:
-                    if not isinstance(choice, dict):
-                        continue
-                    delta = choice.get("delta")
-                    piece = delta.get("content") if isinstance(delta, dict) else None
-                    if isinstance(piece, str) and piece:
-                        answer += piece
-                        on_delta(piece)
-                    if isinstance(choice.get("finish_reason"), str) and choice["finish_reason"]:
-                        ending = choice["finish_reason"]
+                    pieces = stream.feed(line)
+                except ValueError as exc:
+                    raise TranslateError(str(exc)) from None
+                if pieces is None:
+                    break
+                for piece in pieces:
+                    on_delta(piece)
     except upstream.UpstreamRefused as e:
         raise TranslateError(cleaner_route.unreachable(e, conn) if routed else upstream.refused_words(e, conn)) from None
     except httpx.TimeoutException as e:
@@ -350,12 +326,12 @@ async def chunk(conn, model: str, text: str, source: str, target: str, on_delta,
         raise TranslateError(cleaner_route.down(e, READ_SEC) if routed else f"шлюз недоступен: {type(e).__name__}") from None
     except HTTPException as e:                   # Cleaner не настроен (`cleaner_route.stream`): данные не отправлены
         raise TranslateError(e.detail["message"]) from None
-    if ending == "length":
-        raise Cut("ответ модели обрезан")
-    if ending is None:
-        raise TranslateError("модель оборвала ответ")
-    if ending != "stop":                         # content_filter, error: перевод куска оборван посередине
-        raise TranslateError(f"модель прервала ответ: {ending[:60]}")
+    try:
+        answer = stream.finish()
+    except OverflowError as exc:
+        raise Cut(str(exc)) from None
+    except ValueError as exc:
+        raise TranslateError(str(exc)) from None
     result = without_echo(unicodedata.normalize("NFC", unwrap(answer, text).strip()), context)
     if not result:
         raise TranslateError(EMPTY)

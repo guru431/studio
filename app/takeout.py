@@ -51,6 +51,7 @@ import trash
 import videos
 import voices
 import workspace
+from studio_native import core
 
 #: порядок вкладок студии; Claude Code — в конце: отметки чатов (code) и история подключений (agents)
 SECTIONS = ("chat", "photo", "video", "transcribe", "speech", "voices", "ocr", "translate", "knowledge",
@@ -164,13 +165,6 @@ class ExportIn(BaseModel):
 
 # ---- чтение базы (цикл событий) --------------------------------------------------
 
-def _maybe_json(text):
-    try:
-        return json.loads(text) if isinstance(text, str) else text
-    except ValueError:
-        return text
-
-
 def _media_rows(user_id: int, sections: tuple[str, ...]) -> list:
     """Свои строки media, на которые ссылаются записи выбранных разделов, — по времени."""
     parts = [f"SELECT {col} FROM {table} WHERE user_id = ?{extra}"
@@ -194,33 +188,20 @@ def _settings(user_id: int) -> dict | None:
                             " WHERE id = ?", (user_id,)).fetchone()
     if user is None:
         return None
-    return {
-        "profile": {"login": user["login"], "name": user["name"], "theme": user["theme"],
-                    "views": _maybe_json(user["views"]), "screen_lock": bool(user["screen_lock"])},
-        "connections": [{"id": r["id"], "name": r["name"], "kind": r["kind"], "base_url": r["base_url"]}
-                        for r in state.DB.execute("SELECT id, name, kind, base_url FROM connections"
-                                                  " WHERE user_id = ? ORDER BY id", (user_id,))],
-        "sections": {
-            "links": [{"section": r["section"], "connection_id": r["connection_id"], "models": _maybe_json(r["models"])}
-                      for r in state.DB.execute("SELECT section, connection_id, models FROM section_links"
-                                                " WHERE user_id = ? ORDER BY section, connection_id", (user_id,))],
-            "defaults": [dict(r) for r in state.DB.execute("SELECT section, connection_id, model FROM section_defaults"
-                                                           " WHERE user_id = ? ORDER BY section", (user_id,))],
-        },
-        "presets": [{k: _maybe_json(r[k]) if k == "params" else r[k] for k in r.keys() if k != "user_id"}
-                    for r in state.DB.execute("SELECT * FROM presets WHERE user_id = ? ORDER BY created, id",
-                                              (user_id,))],
-        "roles": [{k: r[k] for k in r.keys() if k != "user_id"}
-                  for r in state.DB.execute("SELECT * FROM chat_roles WHERE user_id = ? ORDER BY position, created, id",
-                                            (user_id,))],
-        "skills": [{k: r[k] for k in r.keys() if k != "user_id"}
-                   for r in state.DB.execute("SELECT * FROM skills WHERE user_id = ? ORDER BY position, id", (user_id,))],
-        "memory_on": bool(user["memory_on"]),
-        "memory": memory.list_for(user_id),            # личная память «Чата» — расшифрованной, новые первыми
-        "translate": {"tone": user["translate_tone"],  # тон и глоссарий «Перевода» (translate.preferences)
-                      "glossary": [dict(r) for r in state.DB.execute(
-                          "SELECT term, translation FROM translate_glossary WHERE user_id = ? ORDER BY n", (user_id,))]},
+    data = {
+        "connections": state.DB.execute("SELECT id, name, kind, base_url FROM connections"
+                                        " WHERE user_id = ? ORDER BY id", (user_id,)),
+        "links": state.DB.execute("SELECT section, connection_id, models FROM section_links"
+                                  " WHERE user_id = ? ORDER BY section, connection_id", (user_id,)),
+        "defaults": state.DB.execute("SELECT section, connection_id, model FROM section_defaults"
+                                     " WHERE user_id = ? ORDER BY section", (user_id,)),
+        "presets": state.DB.execute("SELECT * FROM presets WHERE user_id = ? ORDER BY created, id", (user_id,)),
+        "roles": state.DB.execute("SELECT * FROM chat_roles WHERE user_id = ? ORDER BY position, created, id", (user_id,)),
+        "skills": state.DB.execute("SELECT * FROM skills WHERE user_id = ? ORDER BY position, id", (user_id,)),
+        "glossary": state.DB.execute("SELECT term, translation FROM translate_glossary WHERE user_id = ? ORDER BY n",
+                                     (user_id,)),
     }
+    return core.takeout_settings(user, data, memory.list_for(user_id))
 
 
 def _chat(user_id: int, chat_id: str, files: dict) -> "dict | None":
@@ -228,35 +209,23 @@ def _chat(user_id: int, chat_id: str, files: dict) -> "dict | None":
                             " WHERE id = ? AND user_id = ?" + LIVE, (chat_id, user_id)).fetchone()
     if chat is None:
         return None                                        # удалён (или в корзину) во время выгрузки
-    meta = {key: chat[key] for key in ("id", "title", "model", "created", "updated", "project_id")}
     if chat["protected_used"]:                             # сработал защищённый источник — только сведения диалога
-        return {**meta, "protected": True, "messages": [], "media": []}
-    attachments: dict[str, list] = {}
-    for a in state.DB.execute(
-            "SELECT id, message_id, kind, name, chars, text, media_id FROM attachments WHERE user_id = ?"
-            " AND message_id IN (SELECT id FROM messages WHERE unchosen = 0 AND chat_id = ?) ORDER BY created, rowid", (user_id, chat_id)):
-        if chat_project_files.protected_media(user_id, a["media_id"]):
-            continue
-        attachments.setdefault(a["message_id"], []).append(
-            {"id": a["id"], "kind": a["kind"], "name": a["name"], "chars": a["chars"], "text": a["text"],
-             "file": files.get(a["media_id"])})
-    messages = [{"id": m["id"], "role": m["role"], "content": m["content"], "status": m["status"], "model": m["model"],
-                 "created": m["created"], "attachments": attachments.get(m["id"], []),
-                 "tools": _maybe_json(m["tools"] or "[]"),                 # шаги «Интернета» целиком
-                 "reasoning": m["reasoning"], "reasoning_sec": m["reasoning_sec"],
-                 "todo": _maybe_json(m["todo"]),                            # план ответа (todo_write)
-                 "skill": _maybe_json(m["skill"])}                          # навык; его текст — в начале content
-                for m in state.DB.execute("SELECT id, role, content, status, model, created, tools, reasoning,"
-                                          " reasoning_sec, todo, skill FROM messages"
-                                          " WHERE chat_id = ? AND unchosen = 0 ORDER BY created, rowid", (chat_id,))]
-    chat_media = [{"id": r["id"], "name": r["name"], "mime": r["mime"], "size": r["size"], "created": r["created"],
-                   "file": files.get(r["media_id"])}
-                  for r in state.DB.execute("SELECT id, name, mime, size, created, media_id FROM chat_media"
-                                            " WHERE chat_id = ? AND user_id = ? AND deleted IS NULL"
-                                            " ORDER BY created, rowid",
-                                            (chat_id, user_id))
-                  if not chat_project_files.protected_media(user_id, r["media_id"])]
-    return {**meta, "messages": messages, "media": chat_media}
+        return core.takeout_chat(chat, files, (), (), ())
+
+    def visible(rows):
+        return (r for r in rows if not chat_project_files.protected_media(user_id, r["media_id"]))
+
+    attachments = state.DB.execute(
+        "SELECT id, message_id, kind, name, chars, text, media_id FROM attachments WHERE user_id = ?"
+        " AND message_id IN (SELECT id FROM messages WHERE unchosen = 0 AND chat_id = ?) ORDER BY created, rowid",
+        (user_id, chat_id))
+    messages = state.DB.execute("SELECT id, role, content, status, model, created, tools, reasoning,"
+                                " reasoning_sec, todo, skill FROM messages"
+                                " WHERE chat_id = ? AND unchosen = 0 ORDER BY created, rowid", (chat_id,))
+    chat_media = state.DB.execute("SELECT id, name, mime, size, created, media_id FROM chat_media"
+                                  " WHERE chat_id = ? AND user_id = ? AND deleted IS NULL"
+                                  " ORDER BY created, rowid", (chat_id, user_id))
+    return core.takeout_chat(chat, files, visible(attachments), messages, visible(chat_media))
 
 
 def _chat_projects(user_id: int, files: dict):
@@ -306,11 +275,7 @@ def _pick(row, *keys) -> dict:
 
 
 def _images(user_id: int, rows: list, files: dict) -> list:
-    return [_pick(r, "id", "kind", "model", "prompt", "size", "seed", "strength", "state", "detail", "created",
-                  "finished")
-            | {"chain": chains.of_image(user_id, r), "file": files.get(r["media_id"]),
-               "source_file": files.get(r["source_media_id"]), "mask_file": files.get(r["mask_media_id"])}
-            for r in rows]
+    return core.takeout_images(((r, chains.of_image(user_id, r)) for r in rows), files)
 
 
 def _mcp_pages(uid, query):
@@ -323,122 +288,86 @@ def _mcp_pages(uid, query):
 
 
 def _videos(user_id: int, rows: list, files: dict) -> list:
-    return [_pick(r, "id", "model", "prompt", "prompt_source", "seconds", "quality", "smooth", "seed", "state", "progress",
-                  "detail", "created", "finished")
-            | {"chain": chains.of_video(user_id, r), "file": files.get(r["media_id"]),
-               "source_file": files.get(r["source_media_id"])}
-            for r in rows]
+    return core.takeout_videos(((r, chains.of_video(user_id, r)) for r in rows), files)
 
 
 def _transcripts(user_id: int, rows: list, files: dict) -> list:
-    extra = {}
+    related = ()
     if rows:
         placeholders = ",".join("?" for _ in rows)
-        for row in state.DB.execute(
+        related = state.DB.execute(
             "SELECT f.transcript_id, f.media_id, m.download_name FROM transcript_files f"
             " JOIN media m ON m.id = f.media_id AND m.user_id = f.user_id"
             f" WHERE f.user_id = ? AND f.transcript_id IN ({placeholders}) ORDER BY f.rowid",
-            (user_id, *(r["id"] for r in rows))):
-            if (file := files.get(row["media_id"])) is not None:
-                extra.setdefault(row["transcript_id"], []).append({"name": row["download_name"], "file": file})
-    return [_pick(r, "id", "model", "name", "duration", "speakers", "state", "detail", "created", "finished")
-            | {"file": files.get(r["source_media_id"]), "listen_file": files.get(r["listen_media_id"]),
-               "result_file": files.get(r["result_media_id"]),
-                "edits": _maybe_json(r["edits"]), "files": extra.get(r["id"], [])}
-            | ({"result": json.loads(r["legacy_result"])} if r["legacy_result"] is not None else {})
-            for r in rows]
+            (user_id, *(r["id"] for r in rows)))
+    return core.takeout_transcripts(rows, files, related)
 
 
 def _scans(user_id: int, rows: list, files: dict) -> list:
     """Документы распознавания со страницами (страницы — одним запросом на страницу выгрузки)."""
-    pages: dict[str, list] = {}
+    related = ()
     if rows:
         marks = ", ".join("?" * len(rows))
-        for p in state.DB.execute(f"SELECT scan_id, n, state, text, recognized, detail, media_id FROM scan_pages"
+        related = state.DB.execute(f"SELECT scan_id, n, state, text, recognized, detail, media_id FROM scan_pages"
                                   f" WHERE user_id = ? AND scan_id IN ({marks}) ORDER BY scan_id, n",
-                                  (user_id, *(r["id"] for r in rows))):
-            pages.setdefault(p["scan_id"], []).append(_pick(p, "n", "state", "text", "recognized", "detail")
-                                                      | {"file": files.get(p["media_id"])})
-    return [_pick(r, "id", "model", "name", "origin", "state", "detail", "created", "finished")
-            | {"file": files.get(r["source_media_id"]), "pages": pages.get(r["id"], [])}
-            for r in rows]
+                                  (user_id, *(r["id"] for r in rows)))
+    return core.takeout_scans(rows, files, related)
 
 
 def _speeches(user_id: int, rows: list, files: dict) -> list:
-    return [_pick(r, "id", "chat_id", "chat_created", "model", "voice", "voice_name", "text", "duration",
-                  "state", "detail", "created", "finished")
-            | {"file": files.get(r["media_id"])} for r in rows]
+    return core.takeout_speeches(rows, files)
 
 
 def _voices(user_id: int, rows: list, files: dict) -> list:
-    samples: dict[str, list] = {}
+    related = ()
     if rows:
         marks = ", ".join("?" * len(rows))
-        for sample in state.DB.execute(f"SELECT * FROM voice_samples s WHERE user_id = ? AND voice_id IN ({marks})"
-                                        f" AND {voices.LIVE} ORDER BY created, id", (user_id, *(r["id"] for r in rows))):
-            samples.setdefault(sample["voice_id"], []).append(
-                _pick(sample, "id", "ref_text", "duration", "created") | {"file": files.get(sample["media_id"])})
-    return [_pick(r, "id", "name", "ref_text", "duration", "created") | {"file": files.get(r["media_id"])}
-            | {"samples": samples.get(r["id"], [])}
-            for r in rows]
+        related = state.DB.execute(f"SELECT * FROM voice_samples s WHERE user_id = ? AND voice_id IN ({marks})"
+                                   f" AND {voices.LIVE} ORDER BY created, id", (user_id, *(r["id"] for r in rows)))
+    return core.takeout_voices(rows, files, related)
 
 
 def _translations(user_id: int, rows: list, files: dict) -> list:
     """Переводы с кусками (куски — одним запросом на страницу выгрузки; своего user_id у них нет — только
     записи из `rows`, а те — свои). Тексты кусков — только у снимка (блоки с рамками): у текста и файла исходник
     и перевод уже в записи, куски — номер, состояние и слова отказа."""
-    parts: dict[str, list] = {}
+    related = ()
     if rows:
         marks = ", ".join("?" * len(rows))
-        for p in state.DB.execute(f"SELECT p.translation_id, t.kind = 'photo' AS photo, p.n, p.state, p.detail,"
+        related = state.DB.execute(f"SELECT p.translation_id, t.kind = 'photo' AS photo, p.n, p.state, p.detail,"
                                   f" CASE WHEN t.kind = 'photo' THEN p.source END AS source,"
                                   f" CASE WHEN t.kind = 'photo' THEN p.text END AS text, p.box"
                                   f" FROM translation_parts p JOIN translations t ON t.id = p.translation_id"
                                   f" WHERE p.translation_id IN ({marks}) ORDER BY p.translation_id, p.n",
-                                  tuple(r["id"] for r in rows)):
-            part = (_pick(p, "n", "source", "text", "state", "detail") | {"box": _maybe_json(p["box"])} if p["photo"]
-                    else _pick(p, "n", "state", "detail"))
-            parts.setdefault(p["translation_id"], []).append(part)
-    return [_pick(r, "id", "kind", "model", "name", "source_lang", "target_lang", "detected_lang", "result_lang",
-                  "source", "text", "state", "detail", "created", "finished")
-            | {"file": files.get(r["source_media_id"]), "parts": parts.get(r["id"], [])}
-            for r in rows]
+                                  tuple(r["id"] for r in rows))
+    return core.takeout_translations(rows, files, related)
 
 
 def _knowledge_bases(user_id: int, rows: list, files: dict) -> list:
-    bases = {row["id"]: _pick(row, "id", "name", "created") | {"documents": []} for row in rows}
-    if not bases:
+    if not rows:
         return []
-    docs = {}
-    for row in state.DB.execute("SELECT id, kb_id, name, chars, state, created FROM kb_documents"
-                                " WHERE user_id = ? AND deleted IS NULL AND kb_id IN (SELECT value FROM json_each(?))"
-                                " ORDER BY created, id", (user_id, json.dumps(list(bases)))):
-        doc = docs[row["id"]] = _pick(row, "id", "name", "chars", "state", "created") | {"chunks": [], "original": False}
-        bases[row["kb_id"]]["documents"].append(doc)
-    for row in state.DB.execute("SELECT doc_id, n, text FROM kb_chunks WHERE doc_id IN (SELECT value FROM json_each(?))"
-                                " ORDER BY doc_id, n", (json.dumps(list(docs)),)):
-        docs[row["doc_id"]]["chunks"].append(_pick(row, "n", "text"))
-    for doc in docs.values():
-        pieces = doc["chunks"]
-        length = sum(len(part["text"]) for part in pieces) - max(0, len(pieces) - 1) * knowledge.OVERLAP
-        doc["extraction"] = ("unavailable" if not pieces else "complete" if length == doc["chars"]
-                             and all(part["n"] == n for n, part in enumerate(pieces, 1)) else "partial")
-    return list(bases.values())
+    documents = state.DB.execute(
+        "SELECT id, kb_id, name, chars, state, created FROM kb_documents"
+        " WHERE user_id = ? AND deleted IS NULL AND kb_id IN (SELECT value FROM json_each(?))"
+        " ORDER BY created, id", (user_id, json.dumps([r["id"] for r in rows]))).fetchall()
+    chunks = state.DB.execute("SELECT doc_id, n, text FROM kb_chunks WHERE doc_id IN (SELECT value FROM json_each(?))"
+                              " ORDER BY doc_id, n", (json.dumps([r["id"] for r in documents]),))
+    return core.takeout_knowledge(rows, documents, chunks, knowledge.OVERLAP)
 
 
 def _code_chats(user_id: int, rows: list, files: dict) -> list:
     """Отметки студии о чатах Claude Code — без текста: он на компьютере."""
-    return [_pick(r, "agent_id", "project", "session_id", "state", "created", "updated", "engine") for r in rows]
+    return core.takeout_code_chats(rows)
 
 
 def _agent_events(user_id: int, rows: list, files: dict) -> list:
     """История подключений компьютеров (с именем компьютера на момент события); ключа устройства тут нет."""
-    return [_pick(r, "id", "created", "kind", "agent_id", "agent_name", "device", "ip") for r in rows]
+    return core.takeout_agent_events(rows)
 
 
 def _security_events(user_id: int, rows: list, files: dict) -> list:
     """Журнал безопасности учётки (security_log.py): входы, отпирания, сессии, ссылки — без секретов."""
-    return [_pick(r, "id", "created", "kind", "detail", "device", "session", "ip", "count", "first") for r in rows]
+    return core.takeout_security_events(rows)
 
 
 #: раздел → (таблица и каталог страниц, сборщик страницы); чат — отдельно, по файлу на диалог

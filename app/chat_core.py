@@ -170,10 +170,7 @@ def _attachments(chat_id: str, page=None) -> dict[str, list]:
                             " FROM attachments a JOIN messages m ON m.id = a.message_id"
                             " LEFT JOIN media ON media.id = a.media_id AND media.user_id = a.user_id"
                             f" WHERE m.chat_id = ?{bounds} ORDER BY a.created, a.rowid", args)
-    out: dict[str, list] = {}
-    for row in rows:
-        out.setdefault(row["message_id"], []).append(row)
-    return out
+    return core.attachment_groups(rows)
 
 
 def _messages(chat_id: str, variants: bool = False):

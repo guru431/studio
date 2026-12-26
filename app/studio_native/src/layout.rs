@@ -90,7 +90,7 @@ pub fn pdf_flow(text: &str, scale: f64, top: f64, step: f64, width: f64) -> Vec<
         .collect()
 }
 
-fn num(v: f64) -> String {
+pub(crate) fn num(v: f64) -> String {
     format!("{v:.2}")
         .trim_end_matches('0')
         .trim_end_matches('.')

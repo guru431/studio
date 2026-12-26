@@ -4,7 +4,6 @@ Preview tickets are bounded, short-lived process memory. Remote contexts and del
 durable; deleting local history also schedules removal of its encrypted replacement table.
 """
 import asyncio
-import json
 import logging
 import uuid
 from dataclasses import dataclass, field
@@ -18,6 +17,7 @@ import connections
 import security
 import state
 import upstream
+from studio_native import core
 
 log = logging.getLogger("studio")
 
@@ -105,25 +105,26 @@ async def context(conn, resource: str, item_id: str) -> str:
 
 
 async def prepare(conn, resource, item_id, model, messages, rules=(), *, local=False):
-    if not conn.cleaner or any(not isinstance(m.get("content"), str) for m in messages):
+    if not conn.cleaner or not core.cleaner_text_messages(messages):
         raise refused("Через Cleaner можно отправить текст и распознанные документы; изображения не передаются")
     remote = await context(conn, resource, item_id)
     snap = connections.snapshot(conn)
     path = "local-requests" if local else "requests"
-    payload = {"messages": messages} if local else {"model": model, "messages": messages, "rules": list(rules)}
+    payload = core.cleaner_payload(model, messages, rules, local)
     shown = await call(conn, "POST", f"/chats/{remote}/{path}", json=payload)
     if connections.snapshot(conn) != snap:
         raise refused("Подключение изменилось: проверьте запрос ещё раз")
-    if not isinstance(shown.get("receipt"), str) or not isinstance(shown.get("messages"), list):
+    if not isinstance(shown.get("receipt"), str):
         raise refused("Cleaner вернул неверный предпросмотр", 502)
+    try:
+        fields = core.cleaner_preview_fields(shown, local)
+    except ValueError as exc:
+        raise refused(str(exc), 502) from None
     preview = Preview(conn.user_id, item_id, conn, snap, model, messages, remote, shown["receipt"],
                       clock.NOW() + TICKET_SECONDS)
     if local:
-        destination = shown.get("destination")
-        if not isinstance(destination, dict) or not isinstance(destination.get("model"), str) or not isinstance(destination.get("url"), str):
-            raise refused("Cleaner не показал назначение локального запроса", 502)
-        preview.route, preview.local_model = "local", destination["model"]
-    return preview, {k: shown.get(k) for k in ("messages", "counts", "deliverable", "blocked", "leaks", "replacements", "destination", "route")}
+        preview.route, preview.local_model = "local", fields["destination"]["model"]
+    return preview, fields
 
 
 def remember(preview):
@@ -176,17 +177,11 @@ async def events(preview):
                 raise refused("Не удалось прочитать ответ Cleaner", 502)
             kind = ""
             async for line in response.aiter_lines():
-                if len(line) > 24_000_000:
-                    raise refused("Ответ Cleaner слишком длинный", 502)
-                if line.startswith("event: "):
-                    kind = line[7:]
-                elif line.startswith("data: "):
-                    try:
-                        data = json.loads(line[6:])
-                    except ValueError:
-                        raise refused("Cleaner оборвал ответ", 502) from None
-                    if not isinstance(data, dict):
-                        raise refused("Cleaner вернул неверный ответ", 502)
+                try:
+                    kind, data = core.cleaner_event(kind, line, 24_000_000)
+                except ValueError as exc:
+                    raise refused(str(exc), 502) from None
+                if data is not None:
                     if kind == "done":
                         done = True
                     yield kind, data
@@ -208,11 +203,12 @@ async def translate(conn, item_id, model, system, text, on_text):
         raise refused("Cleaner заблокировал перевод по политике данных")
     answer = ""
     async for kind, data in events(preview):
-        if isinstance(data.get("text"), str):
-            answer = data["text"]
+        translated, error = core.cleaner_translation(kind, data)
+        if translated is not None:
+            answer = translated
             on_text(answer)
-        if kind == "done" and data.get("status") != "done":
-            raise refused(data.get("error") or "Перевод оборвался")
+        if error is not None:
+            raise refused(error)
     return answer
 
 

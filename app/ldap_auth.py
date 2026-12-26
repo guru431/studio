@@ -9,7 +9,6 @@ import ssl
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from itertools import batched
-from urllib.parse import urlsplit
 from uuid import UUID
 
 from cryptography.fernet import InvalidToken
@@ -24,6 +23,7 @@ import operations
 import security
 import security_log
 import state
+from studio_native import core
 
 CHECK_SEC = 60
 NETWORK_SEC = 5
@@ -79,38 +79,29 @@ def configuration() -> tuple[dict, bool]:
 
 def public_settings() -> dict:
     config, reenter = configuration()
-    return {**{key: config.get(key, "") for key in ("url", "base", "group", "bind_dn", "ca_pem")},
-            "enabled": bool(config.get("enabled")), "password_set": bool(config.get("bind_password")) and not reenter,
-            "reenter": reenter}
+    fields = config.copy()
+    fields.pop("admin_password", None)
+    password_set = bool(fields.pop("bind_password", ""))
+    return core.ldap_public(fields, password_set, reenter)
 
 
 def prepare(body: SettingsIn, previous: tuple[dict, bool]) -> dict:
     old, reenter = previous
-    config = body.model_dump(exclude={"admin_password"})
-    for key in ("url", "base", "group", "bind_dn", "ca_pem"):
-        config[key] = config[key].strip()
-    if body.bind_password is None:
+    config = core.ldap_fields(body.model_dump(exclude={"admin_password", "bind_password"}))
+    password = body.bind_password
+    if password is None:
         same_target = all(config[key] == old.get(key, "") for key in ("url", "bind_dn", "ca_pem"))
-        config["bind_password"] = old.get("bind_password", "") if same_target and not reenter else ""
+        password = old.get("bind_password", "") if same_target and not reenter else ""
+    config["bind_password"] = password
     return config
 
 
 def _connection_settings(config: dict) -> Settings:
-    address = config.get("url", "")
-    url = urlsplit(address)
-    port = url.port
-    if (url.scheme not in ("ldap", "ldaps") or not url.hostname or url.username is not None or port == 0
-            or url.path not in ("", "/") or url.query or url.fragment
-            or any(c.isspace() or ord(c) < 32 or c in "\\%" for c in address)):
-        raise ValueError()
     base, group, dn, password = (config.get(key, "") for key in ("base", "group", "bind_dn", "bind_password"))
-    if not all((base.strip(), group.strip(), dn.strip(), password)) or any(
-        ord(c) < 32 or ord(c) == 127 for value in (base, group, dn) for c in value
-    ):
+    host, port, ldaps = core.ldap_endpoint(config.get("url", ""), base, group, dn)
+    if not password:
         raise ValueError()
-    ldaps = url.scheme == "ldaps"
-    return Settings(url.hostname, port or (636 if ldaps else 389), ldaps, base, group, dn, password,
-                    config.get("ca_pem") or None)
+    return Settings(host, port, ldaps, base, group, dn, password, config.get("ca_pem") or None)
 
 
 def settings() -> Settings:

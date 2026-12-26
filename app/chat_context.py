@@ -23,7 +23,7 @@ import upstream
 import web
 from studio_native import core
 from chat_core import (
-    EditTurnIn, _attachments, _max_images, _messages, _prefix, _refused_turns, compose,
+    EditTurnIn, _attachments, _max_images, _messages, _refused_turns, compose,
     estimate_tokens, fill_photos,
 )
 from chat_limits import (
@@ -106,7 +106,7 @@ async def _list_windows(conn: Connection) -> "dict[str, int] | None":
             items = await cleaner_route.models(conn)
         except (HTTPException, httpx.HTTPError, upstream.UpstreamRefused):
             return None
-        return {m["id"]: m["context_length"] for m in reversed(items) if "context_length" in m}
+        return core.model_windows(items)
     try:
         r = await upstream.request(conn, "GET", connections.models_url(conn), timeout=MODELS_TIMEOUT_SEC)
     except (httpx.HTTPError, upstream.UpstreamRefused):
@@ -115,7 +115,7 @@ async def _list_windows(conn: Connection) -> "dict[str, int] | None":
     if not isinstance(data, list):
         return None
     items = await connections.catalogue_items(conn, data)
-    return {m["id"]: m["context_length"] for m in reversed(items) if "context_length" in m}
+    return core.model_windows(items)
 
 
 def _too_big(tokens: int, limit: int) -> HTTPException:
@@ -325,18 +325,12 @@ async def _turn_context(uid: int, chat_id: str, upto: str, model: str, conn: "Co
 def _knowledge_step(found: list) -> "dict | None":
     """Шаг автоматического блока знаний под ответом (спека 2026-11-25 п. 28): источники найденного по вопросу хода;
     ничего не нашлось — None. `text` пуст — ради прежнего compose при откате; модели шаг не идёт (`auto`)."""
-    hits = knowledge.hits_view(found)
-    if not hits:
-        return None
-    return {"kind": "knowledge", "auto": True, "found": len(hits),
-            "sources": list(dict.fromkeys(h["doc"] for h in hits)), "hits": hits, "text": ""}
+    return core.knowledge_step(knowledge.hits_view(found))
 
 
 def _with_block(messages: list[dict], block: str) -> list[dict]:
     """Найденное в базах диалога — в начало сообщения пользователя хода (последнего в `messages`)."""
-    if block and messages and messages[-1]["role"] == "user":
-        messages[-1]["content"] = _prefix(block, messages[-1]["content"])
-    return messages
+    return core.knowledge_prefix(messages, block)
 
 
 def spec_tokens(specs: list[dict], ratio: float = DEFAULT_RATIO) -> int:
@@ -351,10 +345,7 @@ def _usage_refused(response: httpx.Response) -> bool:
     body = upstream.json_body(response)
     detail = body.get("detail")
     if isinstance(detail, list):
-        return bool(detail) and all(
-            isinstance(item, dict) and item.get("type") in ("extra_forbidden", "value_error.extra")
-            and isinstance(item.get("loc"), list) and any(mark in item["loc"] for mark in USAGE_MARKS)
-            for item in detail)
+        return core.usage_detail(detail, USAGE_MARKS)
     words = upstream.message(response, body=body) if body else response.text[:300]
     return bool(words and USAGE_REFUSAL.search(words))
 
@@ -367,12 +358,7 @@ def _usage_of(raw: dict) -> dict:
 def request_chars(payload: dict) -> "int | None":
     """Знаков в запросе к модели: текст сообщений, аргументы `tool_calls` и описания инструментов (JSON); в запросе
     есть картинка — None (её токены по знакам не посчитать)."""
-    chars, _, plain = core.message_size(payload.get("messages") or [])
-    if not plain:
-        return None
-    if payload.get("tools"):
-        chars += len(json.dumps(payload["tools"], ensure_ascii=False))
-    return chars
+    return core.request_size(payload)
 
 
 def note_usage(conn: Connection, model: str, chars: int, usage: dict) -> None:

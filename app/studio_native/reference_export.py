@@ -5,6 +5,64 @@ import re
 import struct
 
 
+_LABEL = re.compile(r"Собеседник (\d+)")
+
+
+def transcript_stamp(seconds: float) -> str:
+    """мм:сс, с часом — ч:мм:сс."""
+    s = max(0, int(seconds))
+    h, rest = divmod(s, 3600)
+    return f"{h}:{rest // 60:02d}:{rest % 60:02d}" if h else f"{rest // 60:02d}:{rest % 60:02d}"
+
+
+def _turn(segment, lang, english, server_word):
+    speaker = segment.get("speaker") or ""
+    found = _LABEL.fullmatch(speaker) if speaker == segment.get("label") else None
+    if found and lang == "en":
+        speaker = english["Собеседник {}"].format(found[1])
+    text = server_word(segment["text"], lang) if segment.get("system") and lang == "en" else segment["text"]
+    return speaker, text
+
+
+def _transcript_rows(segments, lang, english, server_word):
+    for segment in segments:
+        speaker, text = _turn(segment, lang, english, server_word)
+        stamp = transcript_stamp(segment["start"])
+        yield (f"{speaker} · {stamp}" if speaker else stamp, text)
+
+
+def transcript_txt(segments, lang, english, server_word):
+    return "\n".join(f"{head}\n{text}\n" for head, text in _transcript_rows(segments, lang, english, server_word))
+
+
+def transcript_word(segments, title, lang, english, server_word):
+    from .reference_documents import word_transcript
+    return word_transcript(title, list(_transcript_rows(segments, lang, english, server_word)))
+
+
+def transcript_captions(segments, raw, limits, lang, english, server_word):
+    from .reference_speech import transcript_srt
+    rows = [(s["start"], s["end"], *_turn(s, lang, english, server_word),
+             bool(s.get("edited")), bool(s.get("system"))) for s in segments]
+    return transcript_srt(rows, raw, *limits)
+
+
+def scan_sections(pages, lang, english, server_word):
+    def word(key, *values):
+        return (english[key] if lang == "en" else key).format(*values)
+
+    def body(page):
+        if page["state"] in ("done", "layer"):
+            return str(page["text"] or "")
+        if page["state"] == "blank":
+            return word("[пустая страница]")
+        return (word("[не распознана: {}]", server_word(page["detail"], lang)) if page["detail"]
+                else word("[не распознана]"))
+
+    return [(word("Страница {}", page["n"]), body(page), page["state"] in ("done", "layer"))
+            for page in pages]
+
+
 def _plain(value) -> str:
     return value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, indent=2)
 

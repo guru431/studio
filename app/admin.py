@@ -12,7 +12,6 @@ import fnmatch
 import json
 import logging
 import os
-import re
 import shutil
 import sqlite3
 import threading
@@ -55,6 +54,7 @@ import skills
 import state
 import studio_cli
 import upstream
+from studio_native import core
 
 NAME_MAX = 64
 RECENT_SEC = 3600
@@ -245,34 +245,11 @@ def _user_out(uid: int) -> dict:
     row = state.DB.execute(USERS_SQL + ' WHERE u.id = ?', (uid,)).fetchone()
     if row is None:
         raise HTTPException(404, {"code": "gone", "message": "такого пользователя нет"})
-    return _user_doc(row)
-
-
-def _user_doc(row) -> dict:
-    groups = json.loads(row["access_groups"])
-    return {"id": row["id"], "login": row["login"], "name": row["name"], "is_admin": bool(row["is_admin"]),
-            "email": row["email"],
-            "disabled": bool(row["disabled"]), "created": row["created"], "connections": row["connections"],
-            "ldap": row["ldap_guid"] is not None,
-            "groups": [gid for gid, _ in groups], "group_names": [name for _, name in groups]}
-
-
-def _login(text: str) -> str:
-    login = text.strip().lower()
-    if not re.fullmatch(auth.LOGIN_RE, login):
-        raise HTTPException(422, {"code": "login", "message": "логин — 2–32 знака: латиница, цифры, . _ -"})
-    return login
+    return core.admin_user(row)
 
 
 def _taken() -> HTTPException:
     return HTTPException(409, {"code": "taken", "message": "такой логин уже есть"})
-
-
-def _name(text: str) -> str:
-    name = text.strip()
-    if not name:
-        raise HTTPException(422, {"code": "name", "message": "нужно имя"})
-    return name
 
 
 def _self(admin: auth.User, uid: int) -> None:
@@ -286,22 +263,8 @@ async def list_users():
     busy = jobs.active_users(now)
     present = {row[0] for row in state.DB.execute("SELECT DISTINCT user_id FROM sessions WHERE expires > ? AND present > ?",
                                                   (now, now - PRESENT_SEC))}
-    items = []
-    for row in state.DB.execute(USERS_SQL + ' ORDER BY u.id'):
-        uid, last = row["id"], row["last_activity"]
-        online = not row["disabled"] and uid in present
-        recently_active = not row["disabled"] and last is not None and now - last < RECENT_SEC
-        status = "inactive"
-        if not row["disabled"]:
-            if uid in busy:
-                status = "working"
-            elif recently_active:
-                status = "recent"
-        item = {**_user_doc(row), "activity": status, "last_activity": last, "online": online,
-                "recently_active": recently_active}
-        if state.CFG.cleaner_oidc is not None:
-            item["cleaner_oidc_subject"] = row["cleaner_oidc_subject"]
-        items.append(item)
+    rows = state.DB.execute(USERS_SQL + ' ORDER BY u.id')
+    items = core.admin_users(rows, busy, present, now, RECENT_SEC, state.CFG.cleaner_oidc is not None)
     return {"items": items, "ldap_configured": ldap_auth.configured()}
 
 
@@ -384,15 +347,12 @@ async def patch_user(uid: int, body: UserPatch, admin: auth.User, *, request: Re
         # свой — только с текущим (POST /api/me/password): иначе получивший телефон открытым на минуту
         # сменил бы пароль и потом открывал бы запертую студию сам (спека screen-lock, раздел 4)
         raise HTTPException(409, {"code": "self", "message": "свой пароль меняют в «Настройках» → «Защита»"})
-    changes = {}
-    if body.login is not None:
-        changes["login"] = _login(body.login)               # сессии — по id: переименование их не гасит
-    if body.name is not None:
-        changes["name"] = _name(body.name)
-    if body.is_admin is not None:
-        changes["is_admin"] = int(body.is_admin)
-    if body.disabled is not None:
-        changes["disabled"] = int(body.disabled)
+    try:
+        changes = core.admin_patch(body.login, body.name, body.is_admin, body.disabled, auth.LOGIN_RE)
+    except ValueError as exc:
+        if str(exc) == "login":
+            raise HTTPException(422, {"code": "login", "message": "логин — 2–32 знака: латиница, цифры, . _ -"}) from None
+        raise HTTPException(422, {"code": "name", "message": "нужно имя"}) from None
     if body.password is not None:
         if user["ldap"]:
             raise HTTPException(409, {"code": "ldap_password", "message": "Пароль этой учётной записи меняется в Active Directory"})
@@ -468,11 +428,10 @@ PROBE_SEC = 5
 PROBE: "concurrent.futures.Future | None" = None
 
 
-def _probe(media_dir: Path) -> dict:
+def _probe(media_dir: Path) -> tuple[int, int, int | None, float | None]:
     """В потоке: место на шаре и копии базы (manage.backup). Каталога медиа нет (шара не
     смонтирована) — OSError наружу; каталога копий нет — копий нет; список не прочитался — неизвестно."""
     disk = shutil.disk_usage(media_dir)
-    share = {"state": "ok", "free": disk.free, "total": disk.total}
     try:
         names = sorted(e.name for e in os.scandir(media_dir / "backup")
                        if fnmatch.fnmatchcase(e.name, manage.BACKUP_GLOB))
@@ -481,8 +440,8 @@ def _probe(media_dir: Path) -> dict:
         names, newest = [], None
     except OSError as e:
         log.warning("хранилище: список копий базы не прочитан (%s)", type(e).__name__)
-        return {"share": share, "backup": {"state": "unknown"}}
-    return {"share": share, "backup": {"state": "ok", "copies": len(names), "at": newest} if names else {"state": "none"}}
+        return disk.free, disk.total, None, None
+    return disk.free, disk.total, len(names), newest
 
 
 def _daemon(name: str, fn, *args) -> concurrent.futures.Future:
@@ -512,26 +471,22 @@ async def get_storage():
     global PROBE
     if PROBE is None or PROBE.done():
         PROBE = _start_probe(state.CFG.media_dir)
-    files, since = media.waiting()
+    waiting = media.waiting()
     copy = manage.last_copy(state.DB)
-    out = {"pending": {"files": files, "since": since}, "orphans": media.orphans(), "check": _last_check(),
-           "copy": {"ok": copy["ok"], "at": copy["at"]} if copy else None, "stale_sec": COPY_STALE_SEC}
+    out = core.admin_storage(waiting, media.orphans(), manage.last_check(state.DB), copy, COPY_STALE_SEC, clock.NOW())
     probe = asyncio.wrap_future(PROBE)
     done, _ = await asyncio.wait({probe}, timeout=PROBE_SEC)
     if not done:
         # отказ, пришедший позже, забрать здесь: иначе asyncio запишет в журнал его текст — с путём
         probe.add_done_callback(lambda f: f.cancelled() or f.exception())
         log.warning("хранилище: проба не ответила за %s с", PROBE_SEC)
-        return out | {"share": {"state": "stalled", "message": "хранилище не отвечает"}, "backup": {"state": "unknown"}}
+        return out | core.admin_share("stalled", None, None)
     try:
         found = probe.result()
     except OSError as e:
         log.warning("хранилище: недоступно (%s)", type(e).__name__)
-        return out | {"share": {"state": "down", "message": "хранилище недоступно"}, "backup": {"state": "unknown"}}
-    backup = found["backup"]                  # итог пробы общий для запросов, ждавших её: не править
-    if backup.get("at") is not None:
-        backup = backup | {"age": clock.NOW() - backup["at"]}
-    return out | {"share": found["share"], "backup": backup}
+        return out | core.admin_share("down", None, None)
+    return out | core.admin_share("ok", found, clock.NOW())
 
 
 #: идущая или последняя проверка копии базы (manage.verify_backup) — одна за раз; итог живёт в памяти
@@ -596,13 +551,6 @@ def _record_panel_check(done: concurrent.futures.Future) -> None:
     result = None if done.cancelled() or done.exception() else done.result()
     if result is not None and result is not CHECK_FAILED:
         manage.record_check(state.DB, result, notified=True)
-
-
-def _last_check() -> "dict | None":
-    """Последний записанный итог проверки новейшей копии (ночной или из панели) с возрастом; None — не было."""
-    last = manage.last_check(state.DB)
-    return None if last is None else {k: last[k] for k in ("ok", "problems", "at", "backup_at")} | {
-        "skipped": bool(last.get("skipped")), "age": clock.NOW() - last["at"]}
 
 
 #: как часто служба смотрит итоги копирования и проверки, записанные другим процессом
@@ -782,8 +730,7 @@ async def get_allowlist():
 async def put_allowlist(body: Allowlist, admin: auth.User = Depends(auth.require_admin)):
     if body.expected_entries is not None and body.expected_entries != upstream.allowlist():
         raise HTTPException(409, {"code": "allowlist_changed", "message": "Список адресов изменился. Откройте раздел заново"})
-    entries = []
-    comments = {}
+    parsed = []
     supplied = _allowlist_comments() if body.comments is None else body.comments
     for text in body.entries:
         try:
@@ -791,16 +738,13 @@ async def put_allowlist(body: Allowlist, admin: auth.User = Depends(auth.require
         except ValueError:
             raise HTTPException(422, {"code": "entry", "message": f"«{text[:100]}» — не IP:порт и не имя:порт"
                                                                   " (имя — только для https)"}) from None
-        if entry not in entries:
-            entries.append(entry)
-            comment = supplied.get(entry, supplied.get(text, ""))
-            if comment:
-                comments[entry] = comment
+        parsed.append((text, entry))
+    result = core.admin_allowlist(parsed, supplied)
     state.DB.execute("INSERT INTO settings(key, value) VALUES ('allowlist', ?), ('allowlist_comments', ?)"
                      " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                     (json.dumps(entries), json.dumps(comments)))
-    log.info("администратор %d: список разрешённых адресов — %d записей", admin.id, len(entries))
-    return {"entries": entries, "comments": comments}
+                     (json.dumps(result["entries"]), json.dumps(result["comments"])))
+    log.info("администратор %d: список разрешённых адресов — %d записей", admin.id, len(result["entries"]))
+    return result
 
 
 # ---- подключения пользователя: те же действия, что в профиле, но для `uid` ------
@@ -1148,10 +1092,7 @@ class McpPolicyIn(BaseModel):
 
 
 def _mcp_policy(sid: int) -> dict:
-    return {"tools": {tool: {"open_world": None if r["open_world"] is None else bool(r["open_world"]),
-                             "confirm": None if r["confirm"] is None else "never" if r["confirm"] == "never"
-                             else "always"}
-                      for tool, r in sorted(mcp_sources.policy(sid).items())}}
+    return core.admin_policy(mcp_sources.policy(sid))
 
 
 @router.get("/shared/mcp/{sid}/policy")
@@ -1165,9 +1106,7 @@ async def put_mcp_policy(sid: int, body: McpPolicyIn):
     mcp_client.row(None, sid, own=True)
     if any(not mcp_client.NAME.fullmatch(tool) for tool in body.tools):
         raise HTTPException(422, {"code": "tool", "message": "неверное имя инструмента MCP"})
-    rows = [(sid, tool, None if rule.open_world is None else int(rule.open_world),
-             {"never": "never", "always": "true"}.get(rule.confirm))
-            for tool, rule in body.tools.items() if rule.open_world is not None or rule.confirm is not None]
+    rows = core.admin_policy_rows(sid, body.tools)
     with sections.transaction():
         state.DB.execute("DELETE FROM mcp_tool_policy WHERE server_id = ?", (sid,))
         state.DB.executemany("INSERT INTO mcp_tool_policy(server_id, tool, open_world, confirm) VALUES (?, ?, ?, ?)",

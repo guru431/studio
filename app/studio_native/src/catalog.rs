@@ -68,12 +68,16 @@ pub fn tool_name(
     Ok(name)
 }
 
-fn name(item: &Value<'_>) -> Option<String> {
-    at(item, &["name"])?.extract::<String>().ok().filter(|s| {
+pub(super) fn valid_name(value: &Value<'_>) -> bool {
+    value.extract::<&str>().is_ok_and(|s| {
         (1..=128).contains(&s.len())
             && s.bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"_.:-".contains(&c))
     })
+}
+
+fn name(item: &Value<'_>) -> Option<String> {
+    at(item, &["name"]).filter(valid_name)?.extract().ok()
 }
 
 fn text<'py>(item: &Value<'py>, field: &str, limit: isize) -> PyResult<Value<'py>> {

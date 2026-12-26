@@ -68,11 +68,7 @@ def _for_user(item) -> bool:
 
 
 def _name(item) -> str:
-    for key in ("title", "name"):
-        value = item.get(key)
-        if isinstance(value, str) and value.strip():
-            return "".join(c for c in value if c.isprintable()).strip()[:NAME_MAX]
-    return item["uri"][:NAME_MAX]
+    return core.guide_name(item, NAME_MAX)
 
 
 async def guides(session) -> list[dict]:
@@ -105,8 +101,7 @@ async def index(request: Request):
     except HTTPException:
         titles = []
     servers = await asyncio.gather(*(_server(item, uid) for item in mcp.servers(uid, enabled_only=True)))
-    return {"studio": {"sections": [{"id": f"s{n}", "title": title} for n, title in enumerate(titles, 1)]},
-            "servers": [server for server in servers if server is not None]}
+    return core.guide_index(titles, servers)
 
 
 @router.get("/studio")

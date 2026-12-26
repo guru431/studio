@@ -16,12 +16,12 @@ import sections
 import security
 import state
 import upstream
+from studio_native import core
 
 MODELS = {"model": "ANTHROPIC_MODEL", "small": "ANTHROPIC_SMALL_FAST_MODEL", "ccr": "CCR_CLAUDE_CODE_MODEL",
           "codexl": "CODEXL_CLAUDE_CODE_MODEL", **{k: f"ANTHROPIC_DEFAULT_{k.upper()}_MODEL"
                                                  for k in ("fable", "opus", "sonnet", "haiku")}}
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]/@+-]{0,299}")
 FORBIDDEN = {"code": "studio_cli", "message": "Нет доступа к Studio CLI"}
 
 
@@ -42,13 +42,7 @@ class Config(BaseModel):
     disable_cost_warnings: bool = True
 
     def profile(self):
-        env = {key: self.aliases.get(k) or self.model for k, key in MODELS.items()}
-        env.update(CLAUDE_CODE_MAX_CONTEXT_TOKENS=str(self.context), CLAUDE_CODE_MAX_OUTPUT_TOKENS=str(self.output),
-                   CLAUDE_CODE_AUTO_COMPACT_WINDOW=str(self.compact), CLAUDE_CODE_EFFORT_LEVEL=self.effort,
-                   CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=str(int(self.disable_traffic)),
-                   DISABLE_TELEMETRY=str(self.disable_telemetry).lower(),
-                   DISABLE_COST_WARNINGS=str(self.disable_cost_warnings).lower(), API_TIMEOUT_MS=str(self.timeout_ms))
-        return {"env": env}
+        return core.cli_profile(self.model_dump(exclude={"api_url"}), MODELS)
 
 
 class AdminConfig(Config):
@@ -94,13 +88,8 @@ async def save(request: Request):
         _bad("Укажите адрес шлюза без пути, логина и параметров")
     if config.enabled and not gateway(url):
         _bad("Проверьте адрес шлюза, список разрешённых адресов и правила Cleaner")
-    if (config.effort not in EFFORTS or not MODEL.fullmatch(config.model)
-            or config.vision_model is not None and not MODEL.fullmatch(config.vision_model)
-            or set(config.aliases) - (MODELS.keys() - {"model"})
-            or any(v and not MODEL.fullmatch(v) for v in config.aliases.values())):
-        _bad("Проверьте модель и усилие Studio CLI")
-    if config.compact >= config.context or config.output > config.context:
-        _bad("Порог сжатия должен быть меньше контекста, а ответ должен помещаться в контекст")
+    if error := core.cli_config_error(config.model_dump(exclude={"api_url"}), MODELS, EFFORTS):
+        _bad(error)
     previous = state.DB.execute("SELECT settings, token_enc FROM studio_cli").fetchone()
     same = previous and json.loads(previous[0])["api_url"] == url
     encrypted = security.encrypt(config.api_key) if config.api_key else previous[1] if same else None
@@ -137,9 +126,7 @@ def require(uid, owner_id=None):
 
 def catalog():
     data = settings()
-    model = data["model"]
-    return {"models": [{"id": model, "label": model}], "efforts": list(EFFORTS),
-            "defaults": {"model": model, "effort": data["effort"]}, "context": data["context"]}
+    return core.cli_catalog(data["model"], data["effort"], data["context"], EFFORTS)
 
 
 def info(uid):
@@ -160,9 +147,8 @@ def configure(uid, aid, op, args, *, android=False):
         _bad("Модель Studio CLI задаёт администратор")
     args["model"] = config.model
     if android:
-        args["android_profile"] = {k: data[k] for k in ("model", "context", "output", "compact", "timeout_ms")}
-        args["android_profile"].update(effort=args.get("effort") or config.effort,
-                                       vision_model=config.model if vision_model == "main" else vision_model)
+        args["android_profile"] = core.cli_android_profile(config.model_dump(exclude={"api_url"}),
+                                                           args.get("effort"), vision_model)
     else:
         args["studio_settings"] = config.profile()
     if op == "turn":

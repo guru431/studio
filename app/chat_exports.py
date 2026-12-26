@@ -10,11 +10,9 @@ import async_file
 import contextlib
 import html
 from html.parser import HTMLParser
-import json
 import logging
 import os
 from pathlib import Path
-import re
 import secrets
 import shutil
 import subprocess
@@ -72,10 +70,6 @@ class ExportIn(BaseModel):
         return self
 
 
-def _lines(text: str) -> str:
-    return re.sub(r"\r\n?", "\n", text)
-
-
 def _parts(snapshot: dict, lang: str) -> list[tuple[str, str]]:
     """The whole conversation as ("md", Markdown) and ("plain", text shown as is) parts: without tokens, project
     metadata or private attachment URLs. Studio's own words in `lang` (exports.word), the conversation as is."""
@@ -101,17 +95,13 @@ def _safe_html(markdown_text: str) -> str:
 
 def file_pdf_html(text: str, *, markdown: bool) -> str:
     """Print an editor buffer without chat headings. Only Markdown files interpret markup."""
-    body = _render(text) if markdown else f"<pre><code>{html.escape(text)}</code></pre>"
-    return _html_block(f'<style>{CSS}</style><div class="chat-export">{body}</div>')
+    return core.print_file(text, CSS, markdown, _render)
 
 
 def pdf_html(snapshot: dict, lang: exports.Lang = "ru") -> str:
     """The whole conversation for md2pdf: model text as Markdown, a user's message line by line and never as
     Markdown — the same pre-wrap block as in a selected fragment (`chat-export-plain`)."""
-    body = "".join(_render(text) if kind == "md" else
-                   '<div class="chat-export-plain">' + html.escape(_lines(text)).replace("\n", "&#10;") + "</div>\n"
-                   for kind, text in _parts(snapshot, lang))
-    return _html_block("<style>" + CSS + "</style>" + body)
+    return core.print_chat(_parts(snapshot, lang), CSS, _render)
 
 
 def _html_block(body: str) -> str:
@@ -265,7 +255,7 @@ def render_pdf(text: str, *, selection: bool = False) -> bytes:
 
 
 def _stem(title: str, lang: str) -> str:
-    return re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', "_", title).strip(' .')[:100] or word("Чат", lang)
+    return core.export_stem(title) or word("Чат", lang)
 
 
 @contextlib.asynccontextmanager
@@ -392,28 +382,18 @@ def _plan(uid: int, chat_id: str, lang: str) -> tuple[str, bytes, list, list]:
         "SELECT c.name, m.rel_path, m.size, c.created FROM chat_media c"
         " LEFT JOIN media m ON m.id = c.media_id AND m.user_id = c.user_id"
         " WHERE c.chat_id = ? AND c.user_id = ? AND c.deleted IS NULL ORDER BY c.created, c.rowid", (chat_id, uid))]
-    results, copied = [], set()
-    for row in state.DB.execute("SELECT tools FROM messages WHERE chat_id = ? AND unchosen = 0 ORDER BY created, rowid", (chat_id,)):
-        try:
-            steps = json.loads(row["tools"] or "[]")
-        except ValueError:
-            continue
-        for step in steps if isinstance(steps, list) else ():
-            files = step.get("files") if isinstance(step, dict) else None
-            for entry in files if isinstance(files, list) else ():
-                if not isinstance(entry, dict):
-                    continue
-                mid = entry.get("local_media")
-                if mid in copied:
-                    continue
-                local_file = state.DB.execute("SELECT download_name,rel_path,size,created FROM media WHERE id=? AND user_id=?",
-                                              (mid, uid)).fetchone() if mid else None
-                if local_file is not None:
-                    protected_policy.require_media(uid, False, mid)
-                    local.append(tuple(local_file))
-                    copied.add(mid)
-                else:
-                    results.append((entry.get("name"), step.get("sid"), step.get("stamp"), entry.get("aid"), entry.get("mime")))
+
+    def resolve(mid):
+        row = state.DB.execute("SELECT download_name,rel_path,size,created FROM media WHERE id=? AND user_id=?",
+                               (mid, uid)).fetchone()
+        if row is not None:
+            protected_policy.require_media(uid, False, mid)
+            return tuple(row)
+
+    messages = state.DB.execute("SELECT tools FROM messages WHERE chat_id = ? AND unchosen = 0 ORDER BY created, rowid",
+                                (chat_id,))
+    copies, results = core.chat_archive_results(messages, resolve)
+    local.extend(copies)
     if len(text) + sum(item[2] or 0 for item in local) > ARCHIVE_MAX:
         raise HTTPException(413, ARCHIVE_BIG)
     return snapshot["title"], text, local, results

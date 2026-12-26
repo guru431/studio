@@ -179,7 +179,7 @@ SQL — как у шага 16 ниже.
   подключения srvllm отвечает 422, пока есть строки `ocr`. Обход: `DELETE FROM section_links WHERE
   section = 'ocr'; DELETE FROM section_defaults WHERE section = 'ocr';` (второе — для чистоты: прежний
   код читает умолчание только по своим разделам).
-- Поиск, в выдачу которого попал распознанный документ, отвечает 500 (прежний `search._title` не знает
+- Поиск, в выдачу которого попал распознанный документ, отвечает 500 (прежний обработчик заголовка не знает
   `ocr`). Обход: `DELETE FROM search_docs WHERE section = 'ocr';` (FTS чистит триггер `search_docs_ad`);
   до возврата вперёд документов «Сканов» в поиске нет. Вернувшись вперёд — вернуть их: `INSERT OR
   IGNORE INTO search_docs(section, item, part, user_id, model, created, body) SELECT 'ocr', id, '', user_id,

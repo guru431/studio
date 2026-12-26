@@ -75,17 +75,14 @@ async def probe(uid, kind=None):
             timeout=min(30, config.timeout_ms / 1000))
         if not studio_cli.allowed(uid):
             return None
-        if response.status_code in (401, 403):
-            return {"warning": "auth"}
-        if response.status_code != 200:
-            return {"warning": "model"}
-        body = response.json()
-        if not isinstance(body, dict) or body.get("type") != "message" or not isinstance(body.get("content"), list):
-            return {"warning": "model"}
+        status = response.status_code
+        content = core.cli_probe_content(status, response.json() if status == 200 else None)
+        if isinstance(content, str):
+            return {"warning": content}
         if (state.DB.execute("SELECT settings, token_enc FROM studio_cli").fetchone() != row
                 or kind == "vision" and studio_cli.vision() != vision):
             return {"warning": "changed"}
-        if warning := core.cli_warning(body["content"], kind):
+        if warning := core.cli_warning(content, kind):
             return {"warning": warning}
         return {"model": model, "context": config.context}
     except InvalidToken:

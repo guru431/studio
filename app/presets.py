@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 import clock
 import forms
 import state
+from studio_native import core
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/images/presets")
@@ -44,14 +45,10 @@ class PresetIn(BaseModel):
     params: ParamsIn
 
 
-def _out(row) -> dict:
-    return {"id": row["id"], "name": row["name"], "params": json.loads(row["params"]), "created": row["created"]}
-
-
 def items(uid, section):
     rows = state.DB.execute("SELECT * FROM presets WHERE user_id = ? AND section = ? ORDER BY created DESC, id DESC",
                             (uid, section))
-    return [_out(r) for r in rows]
+    return core.preset_items(rows.fetchall())
 
 
 def save(uid, section, name, values):
@@ -72,7 +69,7 @@ def save(uid, section, name, values):
         state.DB.execute("INSERT INTO presets(id, user_id, section, name, params, created) VALUES (?, ?, ?, ?, ?, ?)",
                          (preset_id, uid, section, name, params, now))
     log.info("пресет %s сохранён", preset_id[:8])
-    return _out(state.DB.execute("SELECT * FROM presets WHERE id = ?", (preset_id,)).fetchone())
+    return core.preset_items(state.DB.execute("SELECT * FROM presets WHERE id = ?", (preset_id,)).fetchall())[0]
 
 
 def remove(uid, section, preset_id):

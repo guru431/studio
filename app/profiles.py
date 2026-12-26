@@ -91,13 +91,7 @@ class ProfileIn(BaseModel):
     @field_validator("model_params")
     @classmethod
     def _models(cls, value: dict) -> dict:
-        if len(value) > sections.MODELS_MAX:
-            raise ValueError(f"не больше {sections.MODELS_MAX} моделей")
-        for name in value:
-            if not 1 <= len(name) <= sections.MODEL_MAX:
-                raise ValueError(f"имя модели — от 1 до {sections.MODEL_MAX} знаков")
-            _plain(name)
-        return value
+        return core.profile_models(value, sections.MODELS_MAX, sections.MODEL_MAX)
 
 
 def _no_cleaner(conn: connections.Connection) -> None:
@@ -111,12 +105,7 @@ def _row(conn_id: int):
 
 
 def _view(conn: connections.Connection) -> dict:
-    row = _row(conn.id)
-    return {"system_text": row["system_text"] if row else "",
-            "params": json.loads(row["params"]) if row else {},
-            "suggestions": json.loads(row["suggestions"]) if row else [],
-            "model_params": json.loads(row["model_params"]) if row else {},
-            "provider": capabilities.profile(conn)}
+    return core.profile_view(_row(conn.id), capabilities.profile(conn))
 
 
 def get(owner_id: int | None, conn_id: int) -> dict:
@@ -130,11 +119,8 @@ def put(owner_id: int | None, conn_id: int, body: ProfileIn) -> dict:
     """Профиль целиком; пустой — строка удаляется (`profile_set` снова ложь)."""
     conn = connections.get(owner_id, conn_id, own=True)
     _no_cleaner(conn)
-    text = body.system_text.strip()
-    params = body.params.model_dump(exclude_none=True)
-    suggestions = [s.model_dump() for s in body.suggestions]
-    per_model = {name: kept for name, value in body.model_params.items() if (kept := value.model_dump(exclude_none=True))}
-    if not (text or params or suggestions or per_model):
+    values = core.profile_values(body.model_dump(exclude_none=True))
+    if values is None:
         state.DB.execute("DELETE FROM connection_profiles WHERE connection_id = ?", (conn.id,))
     else:
         state.DB.execute(
@@ -142,8 +128,7 @@ def put(owner_id: int | None, conn_id: int, body: ProfileIn) -> dict:
             " VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(connection_id) DO UPDATE SET system_text = excluded.system_text,"
             " params = excluded.params, suggestions = excluded.suggestions, model_params = excluded.model_params,"
             " updated = excluded.updated",
-            (conn.id, text, json.dumps(params), json.dumps(suggestions, ensure_ascii=False),
-             json.dumps(per_model, ensure_ascii=False), clock.NOW()))
+            (conn.id, *values, clock.NOW()))
     log.info("подключение %d: профиль сохранён", conn.id)
     return _view(conn)
 
@@ -155,11 +140,7 @@ def is_set(conn: connections.Connection) -> bool:
 def model_params(conn: connections.Connection, model: "str | None") -> dict:
     """Сохранённые параметры подключения, поверх — параметры модели `model` (None — только подключения);
     у Cleaner — {}."""
-    row = None if conn.cleaner else _row(conn.id)
-    if row is None:
-        return {}
-    own = json.loads(row["model_params"]).get(model, {}) if model is not None else {}
-    return {**json.loads(row["params"]), **own}
+    return core.saved_params(None if conn.cleaner else _row(conn.id), model)
 
 
 def request_params(conn: connections.Connection, model: "str | None" = None) -> dict:
@@ -181,9 +162,7 @@ def effort_params(conn: connections.Connection, level: "str | None") -> dict:
     без уровня или без `effort_ok` — {}."""
     if level is None or not effort_ok(conn):
         return {}
-    if capabilities.profile(conn) == "openai":
-        return {"reasoning_effort": level}
-    return {"reasoning": {"effort": level}}
+    return core.effort_params(capabilities.profile(conn), level)
 
 
 def thinking_mode(conn: connections.Connection, model: str, *, local: bool = False) -> str:

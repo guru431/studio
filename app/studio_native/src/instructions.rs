@@ -189,20 +189,6 @@ pub fn mcp_hints<'py>(
         Some(d) => flag(d.get_item("openWorldHint")?),
         None => false,
     };
-    let mut limit = None;
-    if let Some(d) = meta
-        .get_item("studio/chat-files")?
-        .and_then(|v| v.cast_into::<PyDict>().ok())
-    {
-        if let Some(v) = d
-            .get_item("max_bytes")?
-            .filter(|v| v.is_exact_instance_of::<PyInt>())
-        {
-            if v.gt(0)? {
-                limit = Some(v);
-            }
-        }
-    }
     let confirm = match meta.get_item("studio/confirm")? {
         Some(raw) => mcp_confirmation(py, &raw, message_max, when_max)?,
         None => None,
@@ -210,9 +196,86 @@ pub fn mcp_hints<'py>(
     let out = PyDict::new(py);
     out.set_item("open_world", web || world)?;
     out.set_item("confirm", confirm)?;
-    out.set_item("chat_files", limit)?;
+    out.set_item("chat_files", upload_limit(tool))?;
     out.set_item("poll", flag(meta.get_item("studio/poll")?))?;
     Ok(out)
+}
+
+#[pyfunction]
+pub fn mcp_effective<'py>(
+    py: Python<'py>,
+    tool: &Dict<'py>,
+    rule: &Value<'py>,
+    public: &Value<'py>,
+    message_max: usize,
+    when_max: usize,
+) -> PyResult<Dict<'py>> {
+    let hint = mcp_hints(py, tool, public, message_max, when_max)?;
+    if rule.is_none() {
+        return Ok(hint);
+    }
+    let world = rule.get_item("open_world")?;
+    if !world.is_none() {
+        hint.set_item("open_world", world.is_truthy()?)?;
+    }
+    let raw = rule.get_item("confirm")?;
+    if raw.eq("never")? {
+        hint.set_item("confirm", py.None())?;
+    } else if !raw.is_none() {
+        let confirmation = py
+            .import("json")?
+            .getattr("loads")?
+            .call1((raw,))
+            .and_then(|v| mcp_confirmation(py, &v, message_max, when_max));
+        // Только явное never снимает подтверждение. Битое правило требует его при каждом вызове.
+        let confirm = match confirmation {
+            Ok(Some(d)) => d,
+            Err(e) if !e.is_instance_of::<pyo3::exceptions::PyValueError>(py) => return Err(e),
+            _ => obj!(py,"message"=>py.None(),"when"=>PyList::empty(py)),
+        };
+        hint.set_item("confirm", confirm)?;
+    }
+    Ok(hint)
+}
+
+fn upload_limit<'py>(tool: &Value<'py>) -> Option<Value<'py>> {
+    crate::schema::at(tool, &["_meta", "studio/chat-files", "max_bytes"])
+        .filter(|v| v.is_exact_instance_of::<PyInt>() && v.gt(0).unwrap_or(false))
+}
+
+#[pyfunction]
+pub fn upload_hint<'py>(tools: &Value<'py>) -> PyResult<Option<Value<'py>>> {
+    for tool in tools.try_iter()? {
+        let tool = tool?;
+        if crate::schema::is(&tool, &["name"], "artifact_upload") {
+            return Ok(upload_limit(&tool));
+        }
+    }
+    Ok(None)
+}
+
+#[pyfunction]
+pub fn mcp_card<'py>(row: &Value<'py>, editor: bool) -> PyResult<Dict<'py>> {
+    let shared = row.get_item("user_id")?.is_none();
+    let py = row.py();
+    let card = obj!(py, "id"=>row.get_item("id")?, "name"=>row.get_item("name")?,
+        "enabled"=>row.get_item("enabled")?.is_truthy()?);
+    if shared && !editor {
+        card.set_item("url", "")?;
+    } else {
+        card.set_item("url", row.get_item("url")?)?;
+    }
+    if shared {
+        card.set_item("shared", true)?;
+        card.set_item(
+            "dialog_default",
+            row.get_item("dialog_default")?.is_truthy()?,
+        )?;
+        if editor {
+            card.set_item("protected", row.get_item("protected")?.is_truthy()?)?;
+        }
+    }
+    Ok(card)
 }
 
 fn exceeds(py: Python<'_>, value: &Value<'_>, bound: &Value<'_>) -> PyResult<bool> {

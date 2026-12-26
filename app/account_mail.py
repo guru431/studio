@@ -9,7 +9,6 @@ import sqlite3
 import ssl
 from contextlib import contextmanager
 from email.message import EmailMessage
-from email.utils import parseaddr
 from enum import StrEnum
 
 from cryptography.fernet import InvalidToken
@@ -19,6 +18,7 @@ from pydantic import BaseModel, Field
 import clock
 import security
 import state
+from studio_native import core
 
 log = logging.getLogger("studio")
 
@@ -27,9 +27,6 @@ class SMTPMode(StrEnum):
     STARTTLS = "starttls"
     SSL = "ssl"
     PLAIN = "plain"
-
-
-DEFAULT_PORTS = {SMTPMode.STARTTLS: 587, SMTPMode.SSL: 465, SMTPMode.PLAIN: 25}
 
 
 class Settings(BaseModel):
@@ -45,13 +42,12 @@ class Settings(BaseModel):
 
 def _environment():
     mode = os.environ.get("STUDIO_SMTP_TLS", SMTPMode.STARTTLS)
-    default_port = DEFAULT_PORTS.get(mode, DEFAULT_PORTS[SMTPMode.STARTTLS])
     try:
-        port = int(os.environ.get("STUDIO_SMTP_PORT", default_port))
+        port = int(os.environ.get("STUDIO_SMTP_PORT", 0))
     except ValueError:
-        port = default_port
+        port = 0
     return {"host": os.environ.get("STUDIO_SMTP_HOST", ""), "sender": os.environ.get("STUDIO_MAIL_FROM", ""),
-            "tls": mode, "port": port if 1 <= port <= 65535 else default_port,
+            "tls": mode, "port": core.smtp_port(mode, port),
             "username": os.environ.get("STUDIO_SMTP_USER", ""), "password": os.environ.get("STUDIO_SMTP_PASSWORD", ""),
             "connect_ip": os.environ.get("STUDIO_SMTP_CONNECT_IP", "").strip()}
 
@@ -72,9 +68,9 @@ def settings():
 
 def public_settings():
     config = settings()
-    return {**{k: v for k, v in config.items() if k not in ("password", "reenter")},
-            "password_set": bool(config.get("password")), "reenter": bool(config.get("reenter")),
-            "delivery": delivery_status(config)}
+    fields = config.copy()
+    password_set = bool(fields.pop("password", ""))
+    return core.smtp_public(fields, password_set, delivery_status(config))
 
 
 def delivery_status(config):
@@ -96,22 +92,15 @@ def _record_delivery(config, code: str) -> None:
 
 
 def prepare_settings(body: Settings) -> dict:
-    config = body.model_dump(exclude={"admin_password"})
-    for key in ("host", "sender", "connect_ip"):
-        config[key] = config[key].strip()
-    if any(any(ord(c) < 32 or ord(c) == 127 for c in value) for value in config.values() if isinstance(value, str)):
-        raise HTTPException(422, {"code": "smtp", "message": "Поля SMTP не должны содержать управляющие символы"})
-    host = config["host"]
     try:
-        if not host or any(c in host for c in "/\\@?# "):
-            raise ValueError()
-        if config["connect_ip"]:
-            config["connect_ip"] = str(ipaddress.ip_address(config["connect_ip"]))
-        _, address = parseaddr(config["sender"], strict=True)
-        if not address or "@" not in address or any(c.isspace() for c in address):
-            raise ValueError()
-    except ValueError:
-        raise HTTPException(422, {"code": "smtp", "message": "Проверьте сервер SMTP, IP и адрес отправителя"}) from None
+        if any(ord(c) < 32 or ord(c) == 127 for c in body.password or ""):
+            raise ValueError("control")
+        config = core.smtp_fields(body.model_dump(exclude={"admin_password", "password"}))
+    except ValueError as err:
+        message = ("Поля SMTP не должны содержать управляющие символы" if str(err) == "control"
+                   else "Проверьте сервер SMTP, IP и адрес отправителя")
+        raise HTTPException(422, {"code": "smtp", "message": message}) from None
+    config["password"] = body.password
     return config
 
 

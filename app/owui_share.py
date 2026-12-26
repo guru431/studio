@@ -18,6 +18,7 @@ import chat_exports
 import chat_shares
 import owui
 import state
+from studio_native import core
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/owui")
@@ -26,16 +27,7 @@ router = APIRouter(prefix="/api/owui")
 async def snapshot(acc, chat: str) -> dict:
     """Снимок переписки для ссылки и экспорта; больше предела ссылки — 413 `share_size`."""
     view = await owui.read_chat(acc, chat)
-    messages = []
-    for m in view["messages"]:
-        if m["role"] not in ("user", "assistant"):
-            continue
-        messages.append({"role": m["role"], "text": m["text"], "attachments": [],
-                         "files": [f["name"] for f in m["files"] if f["name"]],
-                         "steps": [{"name": t["name"], "text": t["result"] or ""} for t in m["tools"]],
-                         "reasoning": None, "status": "done" if m["done"] else "streaming", "tools": [],
-                         "error": m["error"], "todo": None})
-    shot = {"title": view["title"], "messages": messages}
+    shot = core.owui_snapshot(view)
     chat_shares._encode(shot)
     return shot
 

@@ -1,10 +1,8 @@
 """Short, stateless operations for the Studio file tools dialog."""
 import asyncio
-from base64 import b64encode
 from io import BytesIO
 from pathlib import PurePosixPath
 import json
-import re
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
@@ -21,6 +19,7 @@ import python_tool
 import sample_tools
 import office_tools as office
 import table_analysis
+from studio_native import core
 
 router = APIRouter(prefix="/api/my-files/tools")
 SLOTS = asyncio.Semaphore(2)
@@ -34,31 +33,26 @@ def download(name, body):
 def collection(files, text=""):
     # Validate all paths and limits before offering files to the project uploader.
     office.packed(files)
-    if sum(len(raw) for _, raw in files) > documents.DOC_MAX:
-        raise documents.DocumentError("распакованные файлы занимают больше 20 МиБ")
-    return {"text": text, "files": [{"name": name, "data": b64encode(raw).decode()} for name, raw in files]}
+    try:
+        return core.file_collection(files, text, documents.DOC_MAX)
+    except ValueError as exc:
+        raise documents.DocumentError(str(exc)) from None
 
 
 def merge(template, source, sheet, pattern=""):
     name, data = source
     if name.lower().endswith((".csv", ".tsv")):
-        header, *values = office.text_rows(documents._plain(data))
-        if not all(header) or len(set(header)) != len(header) or len(values) > 1000:
-            raise documents.DocumentError("проверьте заголовки и число строк (до 1000)")
-        rows = [dict(zip(header, row)) for row in values]
+        values = office.text_rows(documents._plain(data))
+        try:
+            rows = core.merge_rows(values)
+        except ValueError as exc:
+            raise documents.DocumentError(str(exc)) from None
     else:
         _, rows = office.table(data, sheet, formatted=True)
     if len(rows) > 1000 or len(rows) * len(template) > office.MAX_EXPANDED:
         raise documents.DocumentError("разделите таблицу на части")
 
-    def filename(i, row):
-        if not pattern:
-            return f"{i:03}.docx"
-        stem = office.FIELD.sub(lambda m: row[m[1].strip()], pattern)
-        stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", stem).strip(". ")
-        return (stem[:120] or f"{i:03}") + ".docx"
-
-    return office.packed(((filename(i, row), document_layout.fill(template, row))
+    return office.packed(((core.merge_name(i, row, pattern or ""), document_layout.fill(template, row))
                           for i, row in enumerate(rows, 1)), limit=1000)
 
 
@@ -114,24 +108,14 @@ def operation(action, files, opts):
         return download("documents.zip", merge(data, other[0], sheet, opts.get("pattern")))
     if action == "fill":
         text = documents.extract(*other[0]) if other else ""
-        fields = {}
-        duplicates = set()
-        for line in re.split(r"\r?\n|;\s*(?=[^;:=\n]+=)", text):
-            entry = re.match(r"^([^:=]+)[:=](.*)$", line)
-            if entry:
-                field, value = entry.groups()
-                key = field.strip()
-                if key in fields:
-                    duplicates.add(key)
-                fields[key] = value.strip()
         required = document_layout.fill(data, {}, preview=True)
-        missing = [key for key in required if not fields.get(key)]
-        if opts.get("preview"):
-            return {"fields": required, "missing": missing, "duplicates": sorted(duplicates)}
-        if duplicates:
-            raise documents.DocumentError("повторяются поля: " + ", ".join(sorted(duplicates)))
-        if missing:
-            raise documents.DocumentError("заполните поля: " + ", ".join(missing))
+        preview = bool(opts.get("preview"))
+        try:
+            fields = core.template_values(text, required, preview)
+        except ValueError as exc:
+            raise documents.DocumentError(str(exc)) from None
+        if preview:
+            return fields
         return download("minutes.docx", document_layout.fill(data, fields))
     if action == "subtitles":
         source = documents._plain(data)

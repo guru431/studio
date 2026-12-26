@@ -54,6 +54,7 @@ import config
 import db
 import security
 import state
+from studio_native import core
 
 USAGE = ("использование: manage.py create-admin < файл со строками KEY=VALUE | manage.py backup"
          " | manage.py verify-backup [ПУТЬ] | manage.py migration-backup | manage.py rehearse-restore ПУТЬ [--record]"
@@ -113,6 +114,7 @@ ENCRYPTED_BACKUP_FIELDS = tuple(
                                       for table, column, *condition in columns))
     for name, label, columns in _ENCRYPTED_COLUMNS
 )
+_BACKUP_NAMES = tuple(name for name, _, _ in ENCRYPTED_BACKUP_FIELDS)
 
 
 def read_pairs(text: str) -> dict[str, str]:
@@ -613,7 +615,7 @@ def rotate_data_key(target: Path, values: dict[str, str]) -> int:
             _rotation_snapshot(original, candidate)
             with closing(db.connect(candidate)) as conn:
                 _rotated_copy(conn, cfg, new_key)
-                report = {"problems": [], **{name: {"ok": 0, "failed": 0} for name, _, _ in ENCRYPTED_BACKUP_FIELDS}}
+                report = core.backup_report(_BACKUP_NAMES, False)
                 _check_copy(conn, replace(cfg, data_key=new_key), report, check_media=False)
                 if report["problems"]:
                     raise ValueError("verification failed")
@@ -642,10 +644,7 @@ def verify_backup(path: "str | Path | None" = None) -> dict:
     Итог — только числа и слова, без путей, логинов и имён: его видит панель (state.CFG — из службы
     или из main)."""
     cfg, start = state.CFG, clock.NOW()
-    out = {"backup": None, "at": None, "size": None, "integrity": None, "schema_from": None, "schema_to": None,
-           "users": None, **{name: {"ok": 0, "failed": 0} for name, _, _ in ENCRYPTED_BACKUP_FIELDS},
-           "files": {"state": "skipped", "present": 0, "missing": 0, "mismatched": 0, "checked": 0, "total": 0},
-           "ok": False, "skipped": False, "took": 0, "problems": []}
+    out = core.backup_report(_BACKUP_NAMES, True)
     try:
         source = Path(path) if path else _newest_backup(_backup_folder(cfg))
         # stat — в том же try: между is_file и stat копию убирает уборка backup() или мигает шара
@@ -684,15 +683,7 @@ def check_summary(out: dict, *, notified: bool) -> dict:
     """Краткий итог verify_backup для `settings`: без путей, имён и слов — флаг, число проблем, время
     проверки и время копии (None — копии нет). notified — о провале уже знают (проверка из панели);
     пропуск (`skipped`) — не провал, уведомлять не о чем."""
-    skipped = bool(out.get("skipped"))
-    details = {}
-    if "files" in out:
-        details["database_ok"] = bool(out.get("schema_to") and not out.get("foreign_key_violations")
-                                       and out.get("users") and not any(out.get(k, {}).get("failed")
-                                                                        for k, _, _ in ENCRYPTED_BACKUP_FIELDS))
-        details["files"] = {key: out["files"][key] for key in ("state", "checked", "total", "missing", "mismatched")}
-    return {**details, "ok": bool(out["ok"]), "skipped": skipped, "problems": len(out["problems"]), "at": clock.NOW(),
-            "backup_at": out.get("at"), "notified": bool(out["ok"] or skipped or notified)}
+    return core.backup_summary(out, _BACKUP_NAMES, notified, clock.NOW())
 
 
 def record_check(conn: sqlite3.Connection, out: dict, *, notified: bool = False) -> None:
@@ -763,11 +754,7 @@ def reconcile_media(source: Path, folder: Path, *, list_paths=False) -> dict:
                 file = Path(directory) / name
                 if stat.S_ISREG(file.lstat().st_mode):
                     available.add(file.relative_to(folder).as_posix())
-    missing, extra = expected - available, available - expected
-    result = {"expected": len(expected), "available": len(available), "missing": len(missing), "extra": len(extra)}
-    if list_paths:
-        result.update(missing_paths=sorted(missing), extra_paths=sorted(extra))
-    return result
+    return core.reconcile_report(expected, available, list_paths)
 
 
 class _RehearsalTransport(httpx.HTTPTransport):
@@ -806,16 +793,13 @@ def rehearsal(source: Path, record: Path | None = None) -> int:
             shutil.copyfile(source, copy)
             origin = "https://studio.example.com"
             cfg = config.Config(key, copy, media_dir, origin)
-            report = {"problems": [], **{name: {"ok": 0, "failed": 0} for name, _, _ in ENCRYPTED_BACKUP_FIELDS}}
+            report = core.backup_report(_BACKUP_NAMES, False)
             login, password, file_id = secrets.token_hex(12), secrets.token_urlsafe(24), secrets.token_hex(16)
             with closing(db.connect(copy)) as conn:
                 _check_copy(conn, cfg, report, check_media=False)
                 meta.update(schema_from=report.get("schema_from"), schema_to=report.get("schema_to"))
-                if any(report[name]["failed"] for name, _, _ in ENCRYPTED_BACKUP_FIELDS):
-                    meta["stage"] = "key"
-                    return 1
-                if report.get("skipped") or report["problems"]:
-                    meta["stage"] = "schema"
+                if issue := core.rehearsal_issue(report, _BACKUP_NAMES):
+                    meta["stage"] = issue
                     return 1
                 uid = db.next_user_id(conn)
                 conn.execute("INSERT INTO users(id, login, name, pw_hash, created, email) VALUES (?, ?, ?, ?, ?, ?)",
@@ -873,23 +857,24 @@ def rehearsal(source: Path, record: Path | None = None) -> int:
 
 
 def main(argv: list[str]) -> int:
-    if argv == ["set-email"]:
+    command = core.manage_operation(argv)
+    if command == "set-email":
         return set_email(read_pairs(sys.stdin.read()))
-    if argv == ["recover-email"]:
+    if command == "recover-email":
         return recover_email(read_pairs(sys.stdin.read()))
-    if argv == ["create-admin"]:
+    if command == "create-admin":
         return create_admin(read_pairs(sys.stdin.read()))
-    if argv == ["backup"]:
+    if command == "backup":
         return backup()
-    if argv == ["migration-backup"]:
+    if command == "migration-backup":
         try:
             return migration_backup(config.load())
         except (OSError, sqlite3.Error, RuntimeError) as exc:
             print(f"migration backup failed ({type(exc).__name__})", file=sys.stderr)
             return 1
-    if argv[:1] == ["verify-backup"] and len(argv) <= 2:
+    if command == "verify-backup":
         return verify_command(argv[1:])
-    if argv[:1] == ["rehearse-restore"] and len(argv) == 2:
+    if command == "rehearse-restore" and len(argv) == 2:
         if argv[1] == "newest":
             folder = os.environ.get("STUDIO_MEDIA_DIR")
             if not folder:
@@ -898,11 +883,11 @@ def main(argv: list[str]) -> int:
             source = _newest_backup(Path(folder) / "backup")
             return rehearsal(source) if source is not None else 1
         return rehearsal(Path(argv[1]))
-    if len(argv) == 2 and argv[0] == "record-rehearsal" and argv[1] in {"ok", "failed"}:
+    if command == "record-rehearsal":
         with closing(db.connect(config.load().db_path)) as conn:
             _record_result(conn, "restore_rehearsal", {"ok": argv[1] == "ok", "at": clock.NOW()})
         return 0
-    if argv[:1] == ["rehearse-restore"] and len(argv) == 3 and argv[2] == "--record":
+    if command == "rehearse-restore":
         cfg = config.load()
         source = _newest_backup(cfg.media_dir / "backup") if argv[1] == "newest" else Path(argv[1])
         destination = cfg.db_path
@@ -910,9 +895,9 @@ def main(argv: list[str]) -> int:
             print("rehearsal requires a backup separate from STUDIO_DB", file=sys.stderr)
             return 1
         return rehearsal(source, record=destination)
-    if argv[:1] == ["rotate-data-key"] and len(argv) == 2:
+    if command == "rotate-data-key":
         return rotate_data_key(Path(argv[1]), read_pairs(sys.stdin.read()))
-    if argv[:1] == ["reconcile-media"] and (len(argv) == 2 or (len(argv) == 3 and argv[2] == "--list")):
+    if command == "reconcile-media":
         folder = os.environ.get("STUDIO_MEDIA_DIR")
         if not folder:
             print("укажите каталог хранилища в STUDIO_MEDIA_DIR", file=sys.stderr)

@@ -51,6 +51,7 @@ import screenlock
 import security
 import security_log
 import state
+from studio_native import core
 
 EVENTS_PAGE = 50
 HANDLE = re.compile(r"[0-9a-f]{16}")
@@ -147,12 +148,12 @@ async def list_sessions(request: Request):
         " EXISTS (SELECT 1 FROM push_subs p WHERE p.digest = s.digest) AS push,"
         " EXISTS (SELECT 1 FROM ntfy_devices n WHERE n.digest = s.digest AND n.enabled = 1) AS ntfy"
         " FROM sessions s WHERE s.user_id = ? AND s.expires > ?", (uid, clock.NOW())).fetchall()
-    items = [{"id": security_log.handle(r["digest"]), "current": r["digest"] == current, "created": r["created"],
-              "active": r["active"], "device": r["device"] or ("phone" if r["mobile"] else None),
-              "browser": r["browser"], "os": r["os"], "model": r["model"], "label": r["label"], "ip": r["ip"],
-              "push": bool(r["push"]), "ntfy": bool(r["ntfy"])} for r in rows]
-    items.sort(key=lambda i: (not i["current"], -(i["active"] or 0)))
-    return {"items": items}
+    items = []
+    for row in rows:
+        item = dict(row)
+        digest = item.pop("digest")
+        items.append(dict(item, id=security_log.handle(digest), current=digest == current))
+    return {"items": core.account_sessions(items)}
 
 
 @router.patch("/sessions/{sid}", status_code=204)
@@ -240,16 +241,9 @@ async def _project_names(request: Request, aids) -> dict:
                                           ACCESS_NAMES_SEC)
         except (HTTPException, TimeoutError):
             return aid, None
-        return aid, {i["pid"]: i["name"] for i in data.get("items", [])
-                     if isinstance(i, dict) and isinstance(i.get("pid"), str) and isinstance(i.get("name"), str)}
+        return aid, core.account_project_names(data.get("items", []))
 
     return dict(await asyncio.gather(*(one(aid) for aid in aids)))
-
-
-def _place(names: dict, aid, pid) -> dict:
-    """Имя проекта, если мост его назвал; `missing` — мост ответил, а такой папки нет (удалили, переименовали)."""
-    known = names.get(aid)
-    return {"name": None if known is None else known.get(pid), "missing": None if known is None else pid not in known}
 
 
 def _label(blob) -> "str | None":
@@ -268,9 +262,10 @@ def _item_share(row) -> dict:
     `label`) и в корзине ли она: тогда получателю ссылка недоступна."""
     import chat_shares
     out = dict(row) | {"section": None}
+    label = out.pop("label")
     kind = row["item_kind"]
     if kind == chat_shares.OWUI:                # переписка Open WebUI: название — шифром у ссылки
-        return out | {"section": chat_shares.SECTIONS[kind], "title": _label(row["label"]), "trashed": False}
+        return out | {"section": chat_shares.SECTIONS[kind], "title": _label(label), "trashed": False}
     if kind == "speech_chats":                  # чат «Озвучки»: название — первая озвученная запись не из корзины,
         item = state.DB.execute(                # как первая запись снимка получателя (иначе — первая не из корзины,
             # весь чат в корзине — первая из всех); в корзине — нет живых
@@ -287,6 +282,8 @@ def _item_share(row) -> dict:
             item = state.DB.execute("SELECT substr(prompt, 1, 80) AS title, 0 AS trashed FROM (" + feed + ")"
                                     " WHERE user_id = ? AND media_id = ?", (row["user_id"], row["item_id"])).fetchone()
     else:
+        if not row["chat_id"]:
+            out["title"] = _label(label)
         return out
     return out | {"section": chat_shares.SECTIONS[kind], "title": item["title"] if item else None,
                   "trashed": bool(item and item["trashed"])}
@@ -315,32 +312,14 @@ async def access(request: Request):
         " s.views, s.viewed, s.fails, s.item_kind, s.item_id, s.user_id FROM chat_shares s LEFT JOIN chats c ON c.id = s.chat_id"
         " LEFT JOIN agents a ON a.id = s.agent_id WHERE s.user_id = ? AND (s.expires IS NULL OR s.expires > ?)"
         " ORDER BY s.created DESC", (uid, clock.NOW()))]
-    aids = sorted({r["agent_id"] for r in members} | {r["agent_id"] for r in shares if r["agent_id"] is not None})
+    aids = core.account_computers(members, shares)
     names = await _project_names(request, aids) if aids else {}
     chat_projects.expire(clock.NOW())
-    chat_members = [dict(row, disabled=bool(row["disabled"])) for row in state.DB.execute(
+    chat_members = state.DB.execute(
         "SELECT p.id AS project, p.name, u.id AS user_id, u.login, u.disabled, m.role, m.expires"
         " FROM chat_project_members m JOIN chat_projects p ON p.id = m.project_id"
-        " JOIN users u ON u.id = m.user_id WHERE p.user_id = ? ORDER BY p.name, u.login", (uid,))]
-    return {"members": [{"computer_id": r["agent_id"], "computer": r["computer"], "project": r["project"],
-                         **_place(names, r["agent_id"], r["project"]), "user_id": r["user_id"], "login": r["login"],
-                         "disabled": bool(r["disabled"]), "created": r["created"], "role": r["role"],
-                         "expires": r["expires"]} for r in members],
-            "chat_members": chat_members,
-            "shares": [{"id": r["id"], "kind": r["section"] or ("code" if r["agent_id"] else "chat"),
-                        "title": r["title"] if r["chat_id"] or r["section"] else _label(r["label"]),
-                        # запись раздела (chat_shares.ITEMS): открыть — #/<раздел>?id=<item_id>
-                        "item_id": r["item_id"], "item_kind": r["item_kind"],
-                        "chat_id": r["chat_id"], "computer_id": r["agent_id"], "session_id": r["session_id"],
-                        # чат в корзине: ссылка получателю недоступна, после «Вернуть» откроется снова (trash.py)
-                        "trashed": bool(r["trashed"]),
-                        # в чате сработал защищённый источник: ссылка недоступна навсегда (chat_shares.LIVE)
-                        "protected": bool(r["protected"]),
-                        "computer": r["computer"], "project": r["project"],
-                        **(_place(names, r["agent_id"], r["project"]) if r["agent_id"] else {}),
-                        "created": r["created"], "expires": r["expires"], "views": r["views"], "viewed": r["viewed"],
-                        "fails": r["fails"]} for r in shares],
-            "file_links": _file_links(uid)}
+        " JOIN users u ON u.id = m.user_id WHERE p.user_id = ? ORDER BY p.name, u.login", (uid,)).fetchall()
+    return {**core.account_access(members, chat_members, shares, names), "file_links": _file_links(uid)}
 
 
 @router.delete("/access/members/{aid}/{pid}/{member}", status_code=204)
@@ -433,5 +412,4 @@ async def security_events(request: Request, before: int | None = None):
     where, args = ("", ()) if before is None else (" AND id < ?", (before,))
     rows = state.DB.execute("SELECT id, created, kind, detail, device, session, ip, count, first FROM security_events"
                             f" WHERE user_id = ?{where} ORDER BY id DESC LIMIT ?", (uid, *args, EVENTS_PAGE)).fetchall()
-    items = [dict(r) | {"current": r["session"] == current} for r in rows]
-    return {"items": items, "next": items[-1]["id"] if len(items) == EVENTS_PAGE else None}
+    return core.account_events(rows, current, EVENTS_PAGE)

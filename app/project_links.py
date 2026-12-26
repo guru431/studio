@@ -19,6 +19,7 @@ import my_files
 import security
 import security_log
 import state
+from studio_native import core
 
 router = APIRouter(prefix="/api/my-files")
 SELECT = ("SELECT l.*, f.name, f.project_id, f.media_id FROM project_links l JOIN users u ON u.id=l.user_id"
@@ -52,19 +53,19 @@ def url(request, token):
 
 
 def entries(row):
-    uid = row["user_id"]
-    result = {}
+    uid, pid = row["user_id"], row["project_id"]
 
-    def add(item, prefix):
-        if item["user_id"] != uid:
-            return
-        if item["media_id"]:
-            if not files.protected_media(uid, item["media_id"]) and files._readable(uid, uid, item["media_id"]):
-                result[item["id"]] = (prefix + item["name"], item["media_id"])
-        else:
-            for child in files._children(row["project_id"], item["id"]):
-                add(child, prefix + (item["name"] + "/" if item["id"] != row["item_id"] else ""))
-    add(files._entry(row["project_id"], row["item_id"]), "")
+    def visible(items):
+        for item in items:
+            if item["user_id"] != uid:
+                continue
+            mid = item["media_id"]
+            if mid and (files.protected_media(uid, mid) or not files._readable(uid, uid, mid)):
+                continue
+            yield item["id"], item["name"], mid
+
+    root = files._entry(pid, row["item_id"])
+    result = core.project_link_entries(visible([root]), lambda parent: visible(files._children(pid, parent)))
     if row["media_id"] and not result:
         raise my_files._gone()
     return result
@@ -77,7 +78,7 @@ async def create(body: Link, request: Request):
         raise HTTPException(422, {"code": "password", "message": "Пароль ссылки должен содержать не менее 8 символов"})
     names = None
     if body.audience == "selected":
-        names = {login.strip().casefold() for login in body.logins if login.strip()}
+        names = core.project_link_logins(body.logins)
         email_accounts.limit_recipients(request, max(1, len(names)))
     password = await asyncio.to_thread(security.hash_password, body.password) if body.password else None
     auth.recheck(request)
@@ -105,8 +106,10 @@ def links(request):
             address = url(request, security.decrypt(row["token_enc"]))
         except InvalidToken:
             address = None
-        yield {"id": row["id"], "name": row["name"], "server": "Studio", "url": address, "expires": row["expires"],
-               "remaining": row["remaining"], "audience": row["audience"], "created": row["created"]}
+        card = core.project_link_card(row["id"], row["name"], row["expires"], row["remaining"],
+                                      row["audience"], row["created"])
+        card["url"] = address
+        yield card
 
 
 def live(request, *, token=None, lid=None, streaming=False):

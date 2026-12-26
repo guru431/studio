@@ -1,6 +1,4 @@
 """Detailed reading for the explicit file dialog. Chat and KB indexing keep their original visibility."""
-import posixpath
-import re
 from defusedxml.ElementTree import fromstring
 
 import documents
@@ -13,51 +11,23 @@ W = documents.W
 def word(data, detailed):
     with office.package(data) as archive:
         root = fromstring(archive.read("word/document.xml"))
-        annotations = {}
-        if detailed:
-            for tag in ("footnote", "endnote", "comment"):
-                path = f"word/{tag}s.xml"
-                if path in archive.namelist():
-                    for part in fromstring(archive.read(path)):
-                        annotations[tag, part.get(W+"id")] = " ".join(
-                            n.text or "" for n in part.iter(W+"t"))
+        annotations = (core.word_notes(archive.namelist(), lambda path: fromstring(archive.read(path)), W)
+                       if detailed else {})
     return core.word_content(root, annotations, detailed, W)
 
 
 def slides(data):
     with office.package(data) as z:
-        def parts(path):
-            return "\n".join(t.text or "" for t in fromstring(z.read(path)).findall(".//{*}t"))
-        names = z.namelist()
-        pages = core.slide_paths(names)
-        names = set(names)
-        if "ppt/_rels/presentation.xml.rels" in names:
-            links = [(r.get("Id"), r.get("Target")) for r in fromstring(z.read("ppt/_rels/presentation.xml.rels"))]
-            ids = [n.get("{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id")
-                   for n in fromstring(z.read("ppt/presentation.xml")).findall(".//{*}sldId")]
-            pages = core.slide_order(pages, links, ids)
-        for i, path in enumerate(pages, 1):
-            yield f"Слайд {i}\n{parts(path)}"
-            rels = "ppt/slides/_rels/" + posixpath.basename(path) + ".rels"
-            if rels in names:
-                links = [(r.get("Type", ""), r.get("Target")) for r in fromstring(z.read(rels))]
-                for notes in core.slide_notes(names, links):
-                    yield "Заметки · " + parts(notes)
+        yield from core.slide_sections(z.namelist(), lambda path: fromstring(z.read(path)), True)
 
 
 def book_metadata(suffix, data):
     if suffix == ".fb2":
         root = fromstring(data)
-        title = root.findtext(".//{*}book-title")
-        authors = [" ".join(s.strip() for s in person.itertext() if s.strip())
-                   for person in root.findall(".//{*}title-info/{*}author")]
-    else:
-        with office.package(data) as archive:
-            root = fromstring(archive.read("META-INF/container.xml")).find(".//{*}rootfile").get("full-path")
-            info = fromstring(archive.read(root))
-            title = info.findtext(".//{*}metadata/{*}title")
-            authors = [item.text for item in info.findall(".//{*}metadata/{*}creator")]
-    return core.book_header(title, authors)
+        return core.book_metadata(root, True)
+    with office.package(data) as archive:
+        path = fromstring(archive.read("META-INF/container.xml")).find(".//{*}rootfile").get("full-path")
+        return core.book_metadata(fromstring(archive.read(path)), False)
 
 
 def djvu_pdf(data, layer):
@@ -88,9 +58,7 @@ def read(name, data, opts):
         if suffix == ".xlsx":
             text = core.sheet_text(office.sheet_rows(data, all_sheets=True), limit)
         else:
-            rows = office.text_rows(documents._plain(data))[:limit]
-            breaks = re.compile(r"[\r\n\t]+")
-            text = "\n".join("\t".join(breaks.sub(" ", cell) for cell in row) for row in rows)
+            text = core.csv_sample(office.text_rows(documents._plain(data)), limit)
     else:
         text = documents.extract(name, data)
     meta = book_metadata(suffix, data) if suffix in (".epub", ".fb2") else ""

@@ -25,6 +25,7 @@ import security
 import site_https
 import security_log
 import state
+from studio_native import core
 
 log = logging.getLogger("studio")
 router = APIRouter()
@@ -38,7 +39,6 @@ SMTP_TEST_SEC = 60
 LOGIN_NOTICE_SEC = 180 * 86400
 PUBLIC_HEADERS = {"Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Robots-Tag": "noindex"}
 EMAIL_PATHS = frozenset({"/api/me", "/api/me/email", "/api/me/email/confirm"})
-EMAIL_RE = re.compile(r"[a-z0-9!#$%&'*+/=?^_`{|}~.-]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,63}")  # после lower(); re.I сопоставил бы «ſ» и «ı» с s и i
 
 
 class BadEmail(ValueError):
@@ -49,14 +49,10 @@ BAD_EMAIL = "Укажите корректный адрес электронно
 
 
 def email_address(value: str) -> str:
-    value = value.strip().lower()
-    if (len(value) > 254 or not EMAIL_RE.fullmatch(value) or ".." in value
-            or value.startswith(".") or ".@" in value
-            or len(value.split("@")[0]) > 64
-            or any(not label or len(label) > 63 or label.startswith("-") or label.endswith("-")
-                   for label in value.split("@")[-1].split("."))):
+    address = core.email_address(value)
+    if address is None:
         raise BadEmail(BAD_EMAIL)
-    return value
+    return address
 
 
 class InviteIn(BaseModel):
@@ -275,17 +271,13 @@ async def account_page(screen: str):
 
 
 def invitation(row) -> dict:
-    """Статус: принятое без учётки (`user_id` обнулило её удаление) — `deleted`, адрес можно пригласить снова."""
-    return {"id": row["id"], "email": row["email"], "comment": row["comment"], "is_admin": bool(row["is_admin"]),
-            "created": row["created"], "expires": row["expires"], "user_id": row["user_id"],
-            "status": (("accepted" if row["user_id"] is not None else "deleted") if row["accepted"] is not None
-                       else "revoked" if row["revoked"] is not None else "failed" if not row["sent"]
-                       else "expired" if row["expires"] <= clock.NOW() else "pending")}
+    return core.mail_invitation(row, clock.NOW)
 
 
 @router.get("/api/admin/invitations", dependencies=[Depends(auth.require_admin)])
 async def invitations():
-    return {"items": [invitation(r) for r in state.DB.execute("SELECT * FROM invitations ORDER BY created DESC, id")]}
+    rows = state.DB.execute("SELECT * FROM invitations ORDER BY created DESC, id")
+    return {"items": core.mail_invitations(rows, clock.NOW)}
 
 
 @router.post("/api/admin/invitations", status_code=201)
@@ -665,9 +657,6 @@ def notice_due(uid: int, device: str | None, browser: str | None, ip: str) -> bo
                             (uid, since, device, ip, browser)).fetchone() is None
 
 
-DEVICE_WORDS = {"phone": ("телефон", "phone"), "computer": ("компьютер", "computer")}
-
-
 async def login_notice(uid: int, when: float, device: str | None, browser: str | None, system: str | None,
                        ip: str) -> None:
     """Письмо «Новый вход в Студию»: только время, устройство, браузер и адрес — без ссылок. Отказ почты вход не
@@ -679,17 +668,8 @@ async def login_notice(uid: int, when: float, device: str | None, browser: str |
         moment = datetime.fromtimestamp(when, ZoneInfo(row["timezone"])).strftime("%Y-%m-%d %H:%M ") + row["timezone"]
     except (ValueError, KeyError):
         moment = datetime.fromtimestamp(when, ZoneInfo("UTC")).strftime("%Y-%m-%d %H:%M UTC")
-    ru, en = DEVICE_WORDS.get(device, ("неизвестно", "unknown"))
-    unknown = ("неизвестен", "unknown")
     try:
         await account_mail.send(row["email"], "Студия: новый вход / Studio: new sign-in",
-                                "В вашу учётную запись Студии вошли с нового устройства, браузера или адреса.\n"
-                                f"Время: {moment}\nУстройство: {', '.join(filter(None, (ru, system)))}\n"
-                                f"Браузер: {browser or unknown[0]}\nАдрес: {ip}\n"
-                                "Если это были не вы, завершите эту сессию в «Настройки → Защита» и смените пароль.\n\n"
-                                "Someone signed in to your Studio account from a new device, browser or address.\n"
-                                f"Time: {moment}\nDevice: {', '.join(filter(None, (en, system)))}\n"
-                                f"Browser: {browser or unknown[1]}\nAddress: {ip}\n"
-                                "If it was not you, end this session in Settings → Security and change your password.")
+                                core.mail_login_notice(moment, device, browser, system, ip))
     except HTTPException as err:
         log.warning("account email: login notice for user %d failed (%s)", uid, err.detail.get("code"))

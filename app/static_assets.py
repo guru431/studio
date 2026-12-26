@@ -19,12 +19,8 @@ def module_preloads(directory: Path) -> dict[str, list[str]]:
         path = path.resolve()
         if not path.is_relative_to(root) or not path.is_file():
             raise ValueError('Invalid local module dependency')
-        children = []
-        for target in core.static_imports(path.read_text(encoding='utf-8')):
-            if target.startswith('.'):
-                children.append(path.parent / target)
-            elif target.startswith('/static/'):
-                children.append(root / target.removeprefix('/static/'))
+        targets = core.static_targets(path.read_text(encoding='utf-8'))
+        children = [(root if absolute else path.parent) / target for absolute, target in targets]
         return path.relative_to(root).as_posix(), children
 
     sections = ('chat', 'photo', 'video', 'speech', 'transcribe', 'ocr', 'translate', 'cleaner', 'owui',

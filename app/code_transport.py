@@ -179,10 +179,7 @@ def _turn_back(key: tuple | None, undo, error: BaseException | None = None) -> N
 def _repeated(request: Request, aid: int, op: str, data: dict) -> Response:
     """Ответ повтору: ход или уточнение уже у моста — второй раз не просим (`repeat` — что принято первым)."""
     log.info("пользователь %d: компьютер %d — %s повтором", request.state.user.id, aid, op)
-    if op == "turn":
-        turn_id = data.get("turn")
-        return _relay({"repeat": "turn", "turn": turn_id if isinstance(turn_id, str) else None})
-    return _relay({**data, "repeat": "steer"})
+    return _relay(core.receipt_response(op, data))
 
 
 def _refuse(status: int, code: str, message: str, **extra) -> HTTPException:
@@ -417,17 +414,8 @@ def require_capability(aid: int, capability: str):
 SSE_HEADERS = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
 
 
-def _without_overlay(data: dict) -> dict:
-    """Проекция для участника: та же очередь событий может читаться владельцем."""
-    result = {k: v for k, v in data.items() if k != "overlay"}
-    if isinstance(settings := result.get("settings"), dict):
-        result["settings"] = {k: v for k, v in settings.items() if k != "overlay"}
-    return result
-
-
-def _sse(event: str, data: dict) -> str:
-    """Строка SSE; данные — ASCII-JSON (одинокий суррогат из JSON моста уронил бы поток), NaN — ValueError."""
-    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=True, allow_nan=False)}\n\n"
+_without_overlay = core.without_overlay
+_sse = core.bridge_sse
 
 
 def _session_open(digest: str, while_locked: bool = False) -> bool:
@@ -488,15 +476,9 @@ async def _events(q: bridge.Watch, first: tuple[str, dict] | None, live: bool, d
         k = e["k"]
         if waiting and k not in ("snapshot", "done"):
             continue
-        try:
-            data = {name: value for name, value in e.items() if name != "k"}
-            if k == "done" and "unsent" in data:
-                data["unsent"] = _unsent(data["unsent"], q.user_id)
-            line = _sse(k, _without_overlay(data) if access is not None and k in ("settings", "snapshot") else data)
-        except (ValueError, RecursionError):          # NaN или Infinity в событии моста — не JSON
-            if k != "done":
-                continue
-            line = _sse("done", {})
+        line = core.bridge_event_line(e, q.user_id, access is not None)
+        if line is None:                            # NaN или Infinity в событии моста — не JSON
+            continue
         waiting = False
         yield line
         if k == "done":

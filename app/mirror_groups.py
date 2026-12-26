@@ -143,6 +143,13 @@ def clashes(g1: int, g2: int) -> list[str]:
         " AND EXISTS (SELECT 1 FROM mirror_copies WHERE grp=? AND agent=a.id) ORDER BY a.id", (g1, g2))]
 
 
+def _union(left, right):
+    try:
+        return core.mirror_union(left, right, EXCLUDE_MAX)
+    except ValueError:
+        raise TooManyExclusions from None
+
+
 def merge(into: int, other: int) -> None:
     """Копии `other` — в `into`, исключения — объединением (нечитаемые уступают читаемым), `other` удаляется."""
     if into == other:
@@ -154,9 +161,7 @@ def merge(into: int, other: int) -> None:
         except InvalidToken:
             lists.append(None)
     if lists[0] is not None and lists[1] is not None:
-        paths, patterns = [list(dict.fromkeys(a + b)) for a, b in zip(*lists)]
-        if max(len(paths), len(patterns)) > EXCLUDE_MAX:
-            raise TooManyExclusions
+        paths, patterns = [_union(a, b) for a, b in zip(*lists)]
         set_exclusions(into, paths, patterns)
     elif lists[0] is None and lists[1] is not None:
         set_exclusions(into, *lists[1])
@@ -410,11 +415,9 @@ def _adopt_row(row) -> None:
         blob, exclude = row["location"], []
     if exclude:
         try:
-            joined = list(dict.fromkeys(exclusions(grp) + exclude))
+            joined = _union(exclusions(grp), exclude)
         except InvalidToken:
             joined = []
-        if len(joined) > EXCLUDE_MAX:
-            raise TooManyExclusions
         if joined:
             set_exclusions(grp, joined)
     target = state.DB.execute("SELECT * FROM mirror_copies WHERE agent=? AND root=? AND name_key=?",

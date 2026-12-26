@@ -32,21 +32,21 @@ def _image_row(user_id: int, media_id: str):
     return state.DB.execute("SELECT * FROM images WHERE user_id = ? AND media_id = ?", (user_id, media_id)).fetchone()
 
 
-def of_source(user_id: int, media_id: "str | None", *, seen: frozenset[str] = frozenset()) -> list[dict]:
+def of_source(user_id: int, media_id: "str | None") -> list[dict]:
     """Цепочка исходника: картинка истории этого пользователя — её цепочка, прочее — шаг `upload`."""
-    if media_id is None:
-        return []
-    row = _image_row(user_id, media_id)
-    if row is not None:
-        return of_image(user_id, row)
-    if media_id not in seen and len(seen) < MAX_DEPTH:
+    def local(mid):
+        row = _image_row(user_id, mid)
+        return of_image(user_id, row) if row is not None else None
+
+    def external(mid):
         import images
-        remote = images._mcp_photo_row(user_id, media_id)
+        remote = images._mcp_photo_row(user_id, mid)
         if remote and state.DB.execute("SELECT 1 FROM mcp_servers WHERE id = ? AND protected = 0",
                                        (remote["server_id"],)).fetchone():
-            photo = images._mcp_photo_out(remote)
-            return of_source(user_id, photo["source_media_id"], seen=seen | {media_id}) + photo["chain"]
-    return [{"kind": "upload", "media_id": media_id}]
+            return images._mcp_photo_out(remote)
+        return None
+
+    return core.source_chain(media_id, local, external, MAX_DEPTH)
 
 
 def of_image(user_id: int, row) -> list[dict]:
@@ -76,27 +76,16 @@ def video_counts(user_id: int, rows) -> dict[str, int]:
     return core.video_counts(rows, parents, lambda mid: of_source(user_id, mid), MAX_DEPTH)
 
 
-def _exists(table: str, user_id: int, key: str, value: str, extra: str = "") -> bool:
-    # table, key и extra — из кода этого модуля, не из запроса
-    return state.DB.execute(f"SELECT 1 FROM {table} WHERE {key} = ? AND user_id = ?{extra}",
-                            (value, user_id)).fetchone() is not None
-
-
 def annotate(user_id: int, chain: list[dict]) -> list[dict]:
     """Копия для ответа API: `gone` — картинки или ролика шага больше нет или он в корзине (сборка цепочки
     старой строки корзину читает: промпт шага — часть снимка); `media_id` — только своего живого файла."""
-    out = []
-    for step in chain:
-        step = dict(step)
-        if "image_id" in step:
-            if step.get("mcp_job_id"):
-                import images
-                step["gone"] = images._mcp_photo_row(user_id, step["image_id"]) is None
-            else:
-                step["gone"] = not _exists("images", user_id, "id", step["image_id"], " AND deleted IS NULL")
-        elif "video_id" in step:
-            step["gone"] = not _exists("videos", user_id, "id", step["video_id"], " AND deleted IS NULL")
-        if "media_id" in step and not (step["media_id"] and _exists("media", user_id, "id", step["media_id"])):
-            del step["media_id"]
-        out.append(step)
-    return out
+    def live(kind, ident):
+        if kind == "mcp":
+            import images
+            return images._mcp_photo_row(user_id, ident) is not None
+        sql = {"image": "SELECT 1 FROM images WHERE id = ? AND user_id = ? AND deleted IS NULL",
+               "video": "SELECT 1 FROM videos WHERE id = ? AND user_id = ? AND deleted IS NULL",
+               "media": "SELECT 1 FROM media WHERE id = ? AND user_id = ?"}
+        return state.DB.execute(sql[kind], (ident, user_id)).fetchone() is not None
+
+    return core.visible_chain(chain, live)

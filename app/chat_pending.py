@@ -119,19 +119,8 @@ async def pause(task, kind: str, call, view: dict) -> str:
     """Пауза хода `task` (`chat_stream.StreamTask`) на вызове `call`: строка `chat_pending`, событие `pending {id, kind,
     ...view}`; `task.paused` — её id, ход кончается статусом `done` (`chat_stream.StreamTask._calls`)."""
     pid = uuid.uuid4().hex
-    rest = [{"id": c.id, "name": c.name, "arguments": c.arguments} for c in task.rest]
-    targets = {c.name: t for c in [call, *task.rest] if (t := _target(task, c.name)) is not None}
-    # картинки — ссылкой на media, не base64 (фото телефона — десятки мегабайт): продолжение прочитает файлы заново
-    payload = {"messages": chat_core.photo_refs(task.messages, task.photos),
-               "call": {"id": call.id, "name": call.name, "arguments": call.arguments},
-               "rounds": task.rounds, "seen": sorted(task.seen), "steps": task.steps, "rest": rest, "index": task.index,
-               "targets": targets, "view": view, "conn_id": task.conn.id if task.conn else None, "model": task.model}
-    if task.mcp_model_sid is not None:
-        payload.update(mcp_model_sid=task.mcp_model_sid, mcp_model_target=task.mcp_model_target)
-    payload["parts"], payload["part_round"] = task.parts, task.part_round   # счёт частей ответа (chat_parts)
-    payload["images"] = task.round_images            # id media картинок результатов круга (chat_stream.StreamTask._flush_images)
-    payload["history_end"], payload["compacted"] = task.history_end, task.compacted
-    payload["forced"] = task.forced
+    # Картинки в паузе храним ссылками на media. Продолжение прочитает файлы заново.
+    payload = core.paused_turn(task, call, view, chat_core.photo_refs(task.messages, task.photos), _target)
     sealed = security.encrypt(json.dumps(payload, ensure_ascii=False)).decode("ascii")
     shown = security.encrypt(json.dumps(view, ensure_ascii=False)).decode("ascii")   # выдаче сообщений — только он
     state.DB.execute("INSERT INTO chat_pending(id, chat_id, message_id, kind, payload, view, created)"
@@ -192,8 +181,7 @@ def open_views(chat_id: str) -> dict:
             continue
         view = _payload(row, "view")
         if view is not None:
-            show = {"memory_text": view["memory_text"]} if "memory_text" in view else {k: view.get(k) for k in VIEW}
-            out[row["message_id"]] = {"id": row["id"], "kind": row["kind"], **show}
+            out[row["message_id"]] = core.paused_view(row, view, VIEW)
     return out
 
 
@@ -377,16 +365,10 @@ def remind() -> None:
     for row in rows:
         uid = row["user_id"]
         intervals, muted, sent = push.reminders(uid), push.muted(uid, "ask"), SENT.get(row["id"], {})
-        due = set()
-        for digest, interval in intervals.items():
-            times, last = sent.get(digest, (0, max(row["created"], STARTED)))
-            if digest in screen:                    # смотрит на страницу — как `bridge.watching` у «Агентов»
-                SENT.setdefault(row["id"], {})[digest] = (times, now)
-                continue
-            if (interval and times < REMIND_TIMES and digest not in muted
-                    and now - max(last, row["seen"] or 0) >= interval):
-                due.add(digest)
-                SENT.setdefault(row["id"], {})[digest] = (times + 1, now)
+        times = now, max(row["created"], STARTED), row["seen"] or 0
+        due, updates = core.reminder_plan(intervals, muted, screen, sent, times, REMIND_TIMES)
+        if updates:
+            SENT.setdefault(row["id"], {}).update(updates)
         if due:
             push.notify_later(uid, push.DECISION_NOTICE, f"chat/{row['chat_id']}", f"chat-ask-{row['chat_id']}",
                               title=push.STUDIO, quiet=True, kind="ask", skip=frozenset(intervals) - due)

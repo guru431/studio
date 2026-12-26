@@ -486,40 +486,12 @@ async def request(conn: "connections.Connection", method: str, path: str, *, rem
 def refusal(response: httpx.Response) -> "tuple[str, str] | None":
     """Отказ самого Cleaner (`{"error": {"message": "Cleaner: …", "code"}}`) — (код, сообщение без «Cleaner: »);
     ответ провайдера, который шлюз передал как есть, — None."""
-    error = upstream.json_body(response).get("error")
-    message = error.get("message") if isinstance(error, dict) else None
-    if not isinstance(message, str) or not message.startswith("Cleaner"):
-        return None
-    code = error.get("code")
-    return (code if isinstance(code, str) else ""), message.removeprefix("Cleaner:").strip()[:300]
+    return core.cleaner_refusal(upstream.json_body(response))
 
 
 def words(response: httpx.Response) -> str:
     """Слова отказа Cleaner по коду ответа и `error.code` (контракт шлюза); ключей и адресов в них нет."""
-    code, message = refusal(response) or ("", upstream.message(response) or "")
-    status = response.status_code
-    if status == 400 and code == "upstream":
-        return ("Cleaner ходит только на публичные https-адреса; "
-                "локальную модель администратор может добавить в список разрешённых")
-    if status == 400 and code == "hold_tools":
-        return "Cleaner не принял список веб-инструментов хода — обратитесь к администратору"
-    if status == 401 and code == "client_login":
-        return ("Cleaner не принял ключи запроса: ключ подключения пустой или начинается с ck_, либо служебный ключ"
-                " не тот — проверьте ключ подключения или обратитесь к администратору")
-    if status == 403 and code == "client_role":
-        return ROLE
-    if status in (401, 403):
-        return KEY_REFUSED
-    if status == 404 and code == "chat":
-        return "Cleaner не нашёл контекст диалога — отправьте запрос ещё раз"
-    if status == 429 or (status == 503 and code == "busy"):
-        return "Cleaner занят — повторите запрос через минуту"
-    if status == 503:
-        return "Cleaner: слой очистки недоступен — данные не отправлены, повторите позже"
-    if status in (502, 504):
-        return f"Cleaner не дождался провайдера ({status}): {message}" if message else \
-            f"Cleaner не дождался провайдера ({status})"
-    return f"Cleaner отклонил запрос ({status}): {message}" if message else f"Cleaner отклонил запрос ({status})"
+    return core.cleaner_words(response.status_code, upstream.json_body(response), ROLE, KEY_REFUSED)
 
 
 def failure(response: httpx.Response, conn: "connections.Connection") -> str:

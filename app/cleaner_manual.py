@@ -18,6 +18,7 @@ import security
 import sections
 import state
 import upstream
+from studio_native import core
 
 router = APIRouter(prefix="/api/cleaner/manual")
 _ID_RE = r"^[0-9a-f]{32}$"
@@ -111,10 +112,8 @@ def _studio_token(request: Request, address: str) -> str:
 def _access_status(uid: int) -> dict:
     legacy = _active(uid)
     address = _automatic_address()
-    if address:
-        return {"configured": upstream.is_allowed(address), "base_url": address, "automatic": True,
-                "legacy_base_url": legacy["base_url"] if legacy else ""}
-    return {"configured": legacy is not None, "base_url": legacy["base_url"] if legacy else ""}
+    return core.cleaner_manual_status(address, bool(address) and upstream.is_allowed(address),
+                                      legacy["base_url"] if legacy else None)
 
 
 def _reference(uid: int, chat_id: str):
@@ -172,13 +171,13 @@ async def _chat(request: Request, chat_id: str, method: str, path: str = "", **k
         if request.query_params.get("unified") != "1":
             _context(uid, chat_id)
         address, result = await _current_call(request, method, f"/chats/{chat_id}{path}", **kwargs)
-        return result | {"url": f"{address}/chats/{chat_id}"} if method == "GET" else result
+        return core.cleaner_manual_view(result, address, chat_id) if method == "GET" else result
     address = row["base_url"]
     token = _studio_token(request, address) if row["connection_id"] == _STUDIO_CONNECTION else _secret(row)
     result = await _call(uid, address, token, method, f'/chats/{row["remote_id"]}{path}', **kwargs)
     operations.check(uid)
     _context(uid, chat_id)
-    return result | {"url": f"{address}/chats/{row['remote_id']}"} if method == "GET" else result
+    return core.cleaner_manual_view(result, address, row["remote_id"]) if method == "GET" else result
 
 
 @router.get("/access")
@@ -241,12 +240,10 @@ async def chats(request: Request, unified: bool = False):
         if access["configured"]:
             _, result = await _current_call(request, "GET", "/chats", timeout=httpx.Timeout(10, connect=3))
             items = result.get("items", [])
-        return {"items": items, "configured": access["configured"], "automatic": access.get("automatic", False),
-                "workspace_origin": workspace_origin()}
+        return core.cleaner_manual_chats(access, items, workspace_origin())
     rows = state.DB.execute("SELECT id, created FROM cleaner_contexts WHERE resource = 'manual' AND user_id = ?"
                             " ORDER BY created DESC, id DESC", (uid,))
-    return {"items": [dict(row) for row in rows], "configured": access["configured"],
-            "automatic": access.get("automatic", False)}
+    return core.cleaner_manual_chats(access, [dict(row) for row in rows], None)
 
 
 @router.get("/history")
@@ -258,7 +255,7 @@ async def history(request: Request):
 @router.get("/history/{chat_id}")
 async def history_view(chat_id: _PathID, request: Request):
     address, result = await _current_call(request, "GET", f"/history/{chat_id}", timeout=httpx.Timeout(60, connect=5))
-    return result | {"url": f"{address}/chats/{chat_id}"}
+    return core.cleaner_manual_view(result, address, chat_id)
 
 
 @router.post("/chats", status_code=201)

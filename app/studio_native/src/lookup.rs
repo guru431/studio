@@ -17,7 +17,7 @@ fn folded(py: Python<'_>, text: &str) -> PyResult<String> {
     PyString::new(py, text).call_method0("casefold")?.extract()
 }
 
-fn date_bound(query: &Value<'_>, attr: &str) -> PyResult<Option<String>> {
+pub(super) fn date_bound(query: &Value<'_>, attr: &str) -> PyResult<Option<String>> {
     let day = query.getattr(attr)?;
     if day.is_none() {
         Ok(None)
@@ -26,7 +26,7 @@ fn date_bound(query: &Value<'_>, attr: &str) -> PyResult<Option<String>> {
     }
 }
 
-fn iso((y, m, d): Day) -> String {
+pub(super) fn iso((y, m, d): Day) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
@@ -64,7 +64,7 @@ impl LookupRows {
         slf
     }
 
-    fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Dict<'py>>> {
+    pub(super) fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Dict<'py>>> {
         static ABOUT: LazyLock<Regex> =
             LazyLock::new(|| Regex::new(r"(?i)около|примерно|ориентир|приблиз").unwrap());
         let row = match &mut self.0 {

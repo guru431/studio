@@ -46,23 +46,17 @@ def has_layer(text: str) -> bool:
     return core.has_layer(text, LAYER_MIN_CHARS)
 
 
+def _xobjects(resources):
+    xobjects = resources.get_object().get("/XObject")
+    if xobjects is not None:
+        for ref in xobjects.get_object().values():
+            yield ref.get_object()
+
+
 def _has_image(resources, depth: int = 0) -> bool:
     """В ресурсах страницы есть картинка — XObject `/Image`, в том числе внутри `/Form` (до 3 уровней).
     Ресурсы не разбираются — True: тогда страница распознаётся, как по прежнему правилу."""
-    try:
-        xobjects = resources.get_object().get("/XObject") if resources is not None else None
-        if xobjects is None:
-            return False
-        for ref in xobjects.get_object().values():
-            obj = ref.get_object()
-            subtype = obj.get("/Subtype")
-            if subtype == "/Image":
-                return True
-            if subtype == "/Form" and depth < 3 and _has_image(obj.get("/Resources"), depth + 1):
-                return True
-        return False
-    except Exception:                                 # noqa: BLE001 — битые ресурсы pypdf роняет по-разному
-        return True
+    return core.pdf_has_image(resources, depth, _xobjects)
 
 
 def is_scan(page, text: str) -> bool:
@@ -121,8 +115,7 @@ def render_page(data: bytes, index: int, dpi: int = RENDER_DPI) -> bytes:
                 raise ScanError(BROKEN)
             page = pdf[index]
             try:
-                width, height = page.get_size()
-                scale = min(dpi / 72, MAX_SIDE / max(width, height, 1))
+                scale = core.scan_scale(page.get_size(), dpi, MAX_SIDE)
                 bitmap = page.render(scale=scale, draw_annots=True, force_halftone=True)
                 try:
                     image = bitmap.to_pil().convert("RGB")    # копия из буфера PDFium
@@ -149,15 +142,14 @@ def check_photo(raw: bytes) -> str:
     Pillow (больше MAX_IMAGE_PIXELS) ловится, если фильтр «ошибка» всё же стоит (копия image_upload)."""
     try:
         with Image.open(io.BytesIO(raw)) as image:
-            fmt, pixels = image.format, image.width * image.height
+            fmt, size = image.format, image.size
     except (Image.DecompressionBombError, Image.DecompressionBombWarning):
         raise ScanError(PHOTO_TOO_BIG, 413) from None
     except (UnidentifiedImageError, OSError, ValueError):
         raise ScanError(NOT_PHOTO, 415) from None
-    if fmt not in PHOTO_FORMATS:
-        raise ScanError(NOT_PHOTO, 415)
-    if pixels > image_upload.VIDEO_PIXELS:
-        raise ScanError(PHOTO_TOO_BIG, 413)
+    status = core.scan_photo_status(fmt, size, PHOTO_FORMATS, image_upload.VIDEO_PIXELS)
+    if status:
+        raise ScanError(NOT_PHOTO if status == 415 else PHOTO_TOO_BIG, status)
     return fmt
 
 
@@ -202,20 +194,22 @@ def is_blank(png: bytes) -> bool:
     return core.blank_scan(gray.histogram(), BLANK_STDDEV, lambda: gray.reduce(2).histogram())
 
 
-def _ink_mask(gray: Image.Image) -> Image.Image:
-    if core.dark_scan(gray.histogram()):
+def _ink_mask(gray: Image.Image, *, deskew: bool) -> Image.Image | None:
+    plan = core.scan_mask(gray.size, deskew, gray.histogram)
+    if plan is None:
+        return None
+    invert, table = plan
+    if invert:
         gray = ImageOps.invert(gray)
     contrast = ImageChops.subtract(gray.filter(ImageFilter.BoxBlur(7)), gray)
-    return contrast.point([0] * 18 + [255] * (256 - 18))
+    return contrast.point(table)
 
 
 def _deskew_angle(gray: Image.Image) -> float:
     """Искать угол, при котором штрихи собираются в горизонтальные строки."""
     gray.thumbnail((640, 640), Image.Resampling.LANCZOS)
-    w, h = gray.size
-    if min(w, h) < 180:
-        return 0
-    return core.deskew_angle(_ink_mask(gray).tobytes(), w, h)
+    mask = _ink_mask(gray, deskew=True)
+    return 0 if mask is None else core.deskew_angle(mask.tobytes(), *gray.size)
 
 
 def deskew(png: bytes) -> bytes:
@@ -234,20 +228,17 @@ def estimate_glyphs(png: bytes) -> int:
     with Image.open(io.BytesIO(png)) as image:
         gray = image.convert("L")
     gray.thumbnail((1100, 1100), Image.Resampling.LANCZOS)
-    if min(gray.size) < 100:
-        return 0
-    return core.scan_glyphs(_ink_mask(gray).tobytes(), *gray.size)
+    mask = _ink_mask(gray, deskew=False)
+    return 0 if mask is None else core.scan_glyphs(mask.tobytes(), *gray.size)
 
 
 def heading_png(png: bytes) -> bytes | None:
     """Верхняя треть скана отдельно, чтобы движок видел мелкие буквы шапки крупнее."""
     with Image.open(io.BytesIO(png)) as image:
-        top = image.crop((0, 0, image.width, max(1, image.height // 3)))
-    lo, hi = top.convert("L").getextrema()
-    if hi - lo < 12:
+        top = image.crop(core.heading_crop(image.size))
+    size = core.heading_size(top.size, top.convert("L").getextrema(), MAX_SIDE)
+    if size is None:
         return None
-    scale = min(2.0, MAX_SIDE / max(top.size))
-    size = tuple(max(1, round(side * scale)) for side in top.size)
     return _png(top.resize(size, Image.Resampling.LANCZOS) if size != top.size else top)
 
 
