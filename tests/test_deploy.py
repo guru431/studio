@@ -997,6 +997,11 @@ def test_docker_entrypoint_requires_the_configured_media_filesystem(configured, 
     assert (result.returncode == 0) == success, result.stderr
 
 
+def test_pdf_converter_matches_deployment_checksum():
+    expected = (DEPLOY / "md2pdf.sha256").read_text(encoding="ascii").strip()
+    assert hashlib.sha256((DEPLOY / "md2pdf.py").read_bytes()).hexdigest() == expected
+
+
 @pytest.mark.integration  # Launches Git and Bash to check the deployed wrapper.
 def test_pdf_chromium_wrapper_reaches_the_image_and_adds_the_offline_flags(tmp_path):
     """chat_exports.OFFLINE_BROWSER: in the image, executable, LF, and every md2pdf argument passed through."""
