@@ -1248,8 +1248,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     send.querySelector('.go-label').textContent = label;
     paintCopy();
     text.placeholder = running ? tr("Уточнение…") : tr("Задание…");
-    // Мост 0.47.0 примет ответ из этого окна, если окно-владельца хода никто не смотрит (иначе — `owned` словами).
-    for (const button of feed.querySelectorAll('.code-ask button')) button.disabled = foreign && !agent?.answer_takeover;
+    for (const card of feed.querySelectorAll('.code-ask')) updateAskButtons(card);
     paintSessionNotice();
   }
 
@@ -1509,18 +1508,25 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
 
   /* ---- карточки ----------------------------------------------------------------- */
 
+  function updateAskButtons(card) {
+    // Мост 0.47.0 примет ответ из этого окна, если окно-владельца хода никто не смотрит (иначе — `owned` словами).
+    const disabled = card.hasAttribute('aria-busy') || (foreign && !agent?.answer_takeover);
+    for (const button of card.querySelectorAll('button')) button.disabled = disabled;
+  }
+
   function askNode(a) {
     const card = el('div', { class: 'code-ask', 'data-request': String(a.request_id ?? '') });
     const error = el('p', { class: 'error code-ask-error', 'aria-live': 'polite' });
-    const buttons = [];
     // Запрос субагента хода (Codex, OpenCode): ответ уходит ему же; без поля — запрос самого хода
     if (typeof a.subtask === 'string' && a.subtask) {
       card.append(el('p', { class: 'code-ask-subtask muted small' }, tr("Подзадача · {0}", a.subtask)));
     }
 
     async function reply(body) {
+      if (card.hasAttribute('aria-busy')) return;
       acted = Date.now();
-      for (const b of buttons) b.disabled = true;
+      card.setAttribute('aria-busy', 'true');
+      updateAskButtons(card);
       error.textContent = '';
       try {
         await api('POST', endpoint('/answer'), { request_id: a.request_id, ...body });
@@ -1528,7 +1534,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         if (err.code === 'gone') card.remove();             // запроса уже нет: ответили в другой вкладке
         else if (err.code === 'closed') closed();
         else {
-          for (const b of buttons) b.disabled = false;
+          card.removeAttribute('aria-busy');
+          updateAskButtons(card);
           error.textContent = words(err);
         }
       }
@@ -1537,7 +1544,6 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     function action(cls, label, body, accent = false) {
       const b = el('button', { type: 'button', class: `btn ${accent ? 'btn-accent ' : ''}${cls}` }, label);
       b.addEventListener('click', () => reply(body()));
-      buttons.push(b);
       return b;
     }
 
@@ -1574,7 +1580,6 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
         }
         reply({ decision: 'allow', answers });
       });
-      buttons.push(go);
       card.append(...groups.map((g) => g.box), el('div', { class: 'code-ask-actions' }, go,
         engine === 'pi' ? action('code-ask-cancel', tr("Отмена"), () => ({ decision: 'deny' })) : null), error);
       return card;

@@ -69,12 +69,16 @@ def _send(request: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
         raise EnrollError("unavailable", tr(UNAVAILABLE, type(e).__name__)) from None
 
 
-def enroll(url: str, login: str, password: str, name: str, *, timeout: float = 30, code: str = "") -> tuple[int, str, str]:
-    """→ (id компьютера, ключ устройства, логин учётки); прежняя студия логина не отдаёт — введённый `strip().lower()`."""
+def _login_data(login, password, name, code):
     data = {"login": login, "password": password, "name": name}
     if code:
         data["code"] = code
-    body = json.dumps(data).encode("utf-8")
+    return data
+
+
+def enroll(url: str, login: str, password: str, name: str, *, timeout: float = 30, code: str = "") -> tuple[int, str, str]:
+    """→ (id компьютера, ключ устройства, логин учётки); прежняя студия логина не отдаёт — введённый `strip().lower()`."""
+    body = json.dumps(_login_data(login, password, name, code)).encode("utf-8")
     request = urllib.request.Request(base_url(url) + PATH, data=body, method="POST", headers={
         "Content-Type": "application/json", "Accept": "application/json", "User-Agent": f"studio-agent/{VERSION}"})
     try:
@@ -113,8 +117,9 @@ def key_device(url: str, key: str) -> int | None:
 
 
 def rotate(url: str, current: str, replacement: str, login: str, password: str, name: str, code: str = "") -> int | None:
-    return _rotation(url, current, {"login": login, "password": password, "name": name, "code": code,
-                                   "rotate_to": hashlib.sha256(replacement.encode()).hexdigest()})
+    data = _login_data(login, password, name, code)
+    data["rotate_to"] = hashlib.sha256(replacement.encode()).hexdigest()
+    return _rotation(url, current, data)
 
 
 def _rotation(url, key, data=None):

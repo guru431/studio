@@ -89,8 +89,7 @@ def key(home: Path, environ=None) -> str | None:
     """Ключ DeepSeek, как его берёт DSH: `refs.DEEPSEEK_API_KEY` `.credentials.yaml`, затем окружение моста,
     затем `$DSH_HOME/.env`."""
     env = os.environ if environ is None else environ
-    found = _sources(home, env, KEY_NAME)
-    return found[0] if found and KEY.fullmatch(found[0]) else None
+    return next((value for value in _sources(home, env, KEY_NAME) if KEY.fullmatch(value)), None)
 
 
 def _official(url: str) -> bool:

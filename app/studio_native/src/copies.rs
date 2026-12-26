@@ -140,7 +140,7 @@ pub fn copy_catalog<'py>(data: &Value<'py>) -> PyResult<(Dict<'py>, bool)> {
     Ok((
         out,
         at(data, &["complete"])
-            .is_none_or(|v| v.is_exact_instance_of::<PyBool>() && v.is_truthy().unwrap_or(false)),
+            .is_some_and(|v| v.is_exact_instance_of::<PyBool>() && v.is_truthy().unwrap_or(false)),
     ))
 }
 

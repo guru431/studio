@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from platform_fs import create_directory_link
 from studio_agent import antigravity, antigravity_tasks
 from studio_agent.errors import Refused
 
@@ -144,6 +145,19 @@ def test_bad_step_metadata_does_not_hide_stopped_task_or_summary_times(cli):
     assert antigravity_tasks.listing(cli, PARENT)["items"][1] == {
         "id": FINISHED, "title": "Finished", "status": "stopped", "started_at": 100,
         "ended_at": 105, "duration_ms": 5000}
+
+
+def test_linked_cli_root_keeps_tasks_but_links_inside_do_not_redirect_reads(cli, tmp_path):
+    alias = tmp_path / "linked"
+    create_directory_link(cli, alias)
+    assert [row["id"] for row in antigravity_tasks.listing(alias, PARENT)["items"]] == [WORKER, FINISHED]
+    assert antigravity_tasks.history(alias, FINISHED)["complete"]
+    nested = tmp_path / "nested"
+    nested.mkdir()
+    create_directory_link(cli / "conversations", nested / "conversations")
+    assert not antigravity_tasks.history(nested, FINISHED)["items"]
+    with pytest.raises(FileNotFoundError), antigravity_tasks._read(cli, f"conversations/{FINISHED}.db"):
+        pass
 
 
 def test_invalid_session_id_does_not_read_child(cli):

@@ -51,6 +51,7 @@ class MirrorMachine(FakeMachine):
         if self.real_catalog:
             return mirror.projects.Catalog().snapshot(self.roots)
         data = super()._op_projects(req, events)
+        data["complete"] = True
         for item in data["items"]:
             if self.source and item["pid"] == pid(self.source.name):
                 item["dir"] = str(self.source)

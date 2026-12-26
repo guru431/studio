@@ -46,6 +46,19 @@ def test_session_changes_compare_saved_revisions_and_keep_file_links(studio):
     assert studio.c.get(f"{base}/{last}", params={"before": "foreign"}).status_code == 404
 
 
+def test_changes_report_older_tool_files_even_across_steps_without_files(studio, monkeypatch):
+    import chat_info
+    monkeypatch.setattr(chat_info, "CHANGES_LIMIT", 2)
+    add_gateway(studio)
+    cid = new_chat(studio)
+    for i in range(3):
+        answer(cid, i * 2, "model", tools=[{"files": [{"local_media": str(i), "name": f"{i}.txt"}]}])
+        answer(cid, i * 2 + 1, "model", tools=[{"kind": "search"}])
+        result = studio.c.get(f"/api/chats/{cid}/changes").json()
+        assert result["truncated"] == (i == 2)
+    assert [item["media_id"] for item in result["items"]] == ["1", "2"]
+
+
 def test_stats_group_answers_by_account_day_and_model(studio):
     add_gateway(studio)
     now = studio.clock[0]

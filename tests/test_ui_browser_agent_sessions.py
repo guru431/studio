@@ -8,7 +8,7 @@ from test_ui_browser import (
     code_permission, code_project, code_requests, code_send, code_session, code_start_elsewhere,
     code_tab_click, code_three, controlled_visibility, enroll_live, fake_bridge, go, hide, httpx,
     is_open, json, known_refusals, live, live_sql, phone_with_key, problems, push_init, push_keys,
-    push_rows, pytest, pytestmark, re, release, set_value, settled, show, signin, threading, time,
+    push_rows, put_file, pytest, pytestmark, re, release, set_value, settled, show, signin, threading, time,
     wait_for,
 )
 
@@ -1285,6 +1285,42 @@ def test_code_subtask_permission_card_names_the_subagent(browser, live, width):
     assert v["card"] == ["code-ask-subtask muted small", f"Подзадача · {name}", "Claude Code просит разрешения", "Shell"]
     assert v["fits"] is True and v["plain"] is True
     assert [(a["request_id"], a["decision"]) for a in code_requests(machine, "answer")] == [("r1", "allow"), ("r2", "allow")]
+    assert not known_refusals(problems(r), 409), problems(r)
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_code_answer_stays_disabled_during_a_request_and_allows_retry(browser, live, width):
+    login = f"answer-pending-{width}"
+    live.add_user(login)
+    machine = code_free_machine({CODE_CHAT_A: code_session("Чат")})
+    machine.script = [code_permission("r1", True, "Read", {"file_path": "README.md"}), {"k": "done", "status": "done"}]
+    aid, sb = code_online(live, login, machine)
+    try:
+        r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_chat(aid, CODE_CHAT_A),
+            *code_send("Проверь описание"), ("wait", "document.querySelector('.code-ask-yes:enabled')"),
+            ("eval", "delay", """(() => {
+              const real = window.fetch;
+              window.fetch = (url, init) => {
+                if (!url.endsWith('/answer')) return real(url, init);
+                window.fetch = real;
+                return new Promise((resolve, reject) => { window.failAnswer = () => reject(new TypeError()); });
+              };
+            })()"""),
+            ("click", ".code-ask-yes"), ("wait", "!!window.failAnswer"),
+            # Вложение к следующему сообщению обновляет все кнопки ещё до окончания POST /answer.
+            put_file("#code-image-input", PNG_REAL),
+            ("eval", "disabled", """!document.querySelector('.code-ask button:enabled')
+              && document.querySelector('#code-ask-pin-allow').disabled
+              && document.querySelector('#code-ask-pin-deny').disabled"""),
+            ("eval", "fail", "window.failAnswer()"),
+            ("wait", "document.querySelector('.code-ask-error').textContent && document.querySelector('#code-ask-pin-allow:enabled')"),
+            ("click", "#code-ask-pin-allow"), ("wait", CODE_IDLE_AFTER.format(n=1)),
+            ("eval", "fits", NO_OVERFLOW)], width=width, mobile=width == 320)
+    finally:
+        sb.stop()
+    assert not r.get("failed"), r
+    assert r["values"]["disabled"] and r["values"]["fits"]
+    assert [a["request_id"] for a in code_requests(machine, "answer")] == ["r1"]
     assert not known_refusals(problems(r), 409), problems(r)
 
 

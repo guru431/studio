@@ -26,6 +26,7 @@ HISTORY_MAX = 50 * 1024 * 1024
 HISTORY_PIXELS = 4096 * 4096
 #: отказ decode_form форме без файла фото — тогда фото может прийти полем source_media_id
 NO_FILE = f"нужен файл {IMAGE_FIELDS[0]} (PNG, JPEG или WebP)"
+BRUSH_SOURCE = "для правки кистью нужно исходное фото"
 STORAGE = {"code": "storage", "message": "хранилище недоступно"}
 #: расширение имени → тип звука, когда браузер его не назвал (пусто или application/octet-stream)
 AUDIO_EXT = {".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".mp4": "audio/mp4", ".wav": "audio/wav", ".ogg": "audio/ogg",
@@ -59,6 +60,8 @@ def decode(raw: bytes, content_type: str, *, with_mask: bool = False,
         try:
             fields, source = decode_form(raw, content_type, extra_files=extra, file_fields=("source_media_id",))
         except UploadError:
+            if extra and "mask" in extra:
+                raise UploadError(BRUSH_SOURCE, 422) from None
             raise e from None                   # ни файла, ни фото истории
         fields["source_media_id"], image = source.decode("utf-8", "replace"), None
     else:

@@ -148,6 +148,8 @@ def test_key_from_credentials_file(tmp_path):
     (tmp_path / "dotenv").mkdir()
     (tmp_path / "dotenv" / ".env").write_text("DEEPSEEK_API_KEY=sk-dotenv\n", encoding="utf-8")
     assert deepseek_usage.key(tmp_path / "dotenv", {}) == "sk-dotenv"
+    assert deepseek_usage.key(tmp_path / "dotenv", {"DEEPSEEK_API_KEY": "bad value"}) == "sk-dotenv"
+    assert deepseek_usage.key(tmp_path / "dotenv", {"DEEPSEEK_API_KEY": "sk-env"}) == "sk-env"
     opener = Opener(BODY)
     deepseek_usage.read(model=OFFICIAL, home=tmp_path, environ={}, opener=opener, now=lambda: 1)
     assert opener.requests[0][0].get_header("Authorization") == "Bearer sk-file"

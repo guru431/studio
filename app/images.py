@@ -550,6 +550,8 @@ async def create_job(request: Request):
         if body.series is not None and (mask is not None or body.mask_media_id is not None):
             raise _series_refused("серия — без кисти: правка по маске — только одиночная")
         image = await forms.photo(uid, upload, body.source_media_id, VIDEO_PIXELS)
+        if image is None and (mask is not None or body.mask_media_id is not None):
+            raise UploadError(forms.BRUSH_SOURCE, 422)
         if body.mask_media_id is not None:
             if mask is not None:
                 raise UploadError("нужна одна маска: файл или маска прежней правки")

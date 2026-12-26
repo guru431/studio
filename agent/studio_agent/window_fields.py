@@ -45,7 +45,7 @@ def view_of(enrolled: bool) -> str:
     return "link" if enrolled else "login"
 
 def status_of(state: str) -> tuple[str, str]:
-    """Слова и цвет карточки «Подключение»; `setup` здесь — только что привязан, канал ещё не поднят."""
+    """Резервная подпись карточки до обновления состояния. Само состояние setup открывает форму входа."""
     words, token = STATUS["connecting"] if state == "setup" else STATUS.get(state, STATUS["connecting"])
     return tr(words), token
 

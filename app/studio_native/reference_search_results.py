@@ -52,6 +52,8 @@ def exa_results(query, data, limit, maximum=2048):
 
 
 def exa_page(data, url, limit, cut):
+    if not isinstance(data, dict):
+        raise ValueError("страница не прочиталась")
     statuses = data.get('statuses')
     if statuses is not None and (not isinstance(statuses, list) or any(not isinstance(row, dict) for row in statuses)):
         raise ValueError('страница не прочиталась')
@@ -60,10 +62,12 @@ def exa_page(data, url, limit, cut):
         error = status.get('error')
         tag = (error.get('tag') if isinstance(error, dict) else None) or '?'
         raise ValueError("страница не найдена" if tag == "CRAWL_NOT_FOUND" else f"страница не прочиталась ({tag})")
-    results = data.get("results") or []
-    if not results:
+    results = data.get("results")
+    if not isinstance(results, list) or not results or not isinstance(results[0], dict):
         raise ValueError("страница не прочиталась")
-    title, text = results[0].get("title") or "", results[0].get("text") or ""
+    row = results[0]
+    title = row["title"] if isinstance(row.get("title"), str) else ""
+    text = row["text"] if isinstance(row.get("text"), str) else ""
     if len(text) >= limit:                    # Exa резал по maxCharacters (или не резал вовсе)
         text = text[:limit] + cut
     return {"kind": "page", "url": url, "title": title, "text": f"{title}\n{url}\n\n{text}"}

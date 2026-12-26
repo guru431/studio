@@ -3,7 +3,7 @@ import pytest
 
 import ldap_auth
 from live_app import start_live_app
-from test_ui_browser import READY, go, is_open, problems, set_value, signin
+from test_ui_browser import FAIL_GETS, NO_OVERFLOW, READY, go, is_open, problems, set_value, signin
 
 pytestmark = pytest.mark.integration
 
@@ -20,6 +20,21 @@ def live_ldap(tmp_path, monkeypatch):
         yield app
     finally:
         app.stop()
+
+
+@pytest.mark.timeout(300)
+def test_ldap_settings_can_retry_after_a_failed_load(browser, live_ldap):
+    r = browser.drive(live_ldap.url + "/", [*signin(), ("wait", READY),
+        ("eval", "fail", "sessionStorage.setItem('fail', JSON.stringify({'/api/admin/ldap': 1}))"),
+        *go("admin"), ("wait", "document.querySelector('#ldap-config-status button')"),
+        ("click", "#ldap-settings summary"),
+        ("eval", "blocked", "document.querySelector('#ldap-config-save').disabled && document.querySelector('#ldap-config-check').disabled"),
+        ("click", "#ldap-config-status button"),
+        ("wait", "document.querySelector('#ldap-config-save:enabled') && document.querySelector('#ldap-config-check:enabled')"),
+        ("eval", "fits", NO_OVERFLOW)], width=320, mobile=True, init=FAIL_GETS)
+    assert not r.get("failed"), r
+    assert r["values"]["blocked"] and r["values"]["fits"]
+    assert not problems(r), problems(r)
 
 
 @pytest.mark.timeout(300)

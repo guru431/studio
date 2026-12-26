@@ -20,7 +20,7 @@ STATUSES = {"CASCADE_RUN_STATUS_BUSY": "running", "CASCADE_RUN_STATUS_RUNNING": 
 @contextmanager
 def _read(folder, name):
     path = folder / name
-    if path.resolve() != path or not path.is_file():
+    if Path(name).name != name or path.resolve() != path or not path.is_file():
         raise FileNotFoundError
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as db:
         db.execute("PRAGMA trusted_schema = OFF")
@@ -175,6 +175,8 @@ def listing(folder, parent, *, metrics=True):
     if not ID.fullmatch(parent):
         return {"items": [], "complete": True}
     try:
+        # Корень данных может быть ссылкой. Ссылки внутри него по-прежнему проверяет _read.
+        folder = folder.resolve()
         workflows = _workflow_children(folder, parent)
     except (OSError, sqlite3.Error):
         workflows = {}
@@ -229,6 +231,7 @@ def history(folder: Path, child):
         return {"items": [], "complete": False}
     items, scanned, clipped = [], 0, False
     try:
+        folder = folder.resolve()
         with _read(folder / "conversations", child + ".db") as db:
             rows = db.execute("SELECT idx, step_type, step_payload FROM steps WHERE step_format = 0 "
                               "AND length(step_payload) <= ? AND (step_type IN (14, 15) OR "

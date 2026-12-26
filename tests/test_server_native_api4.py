@@ -166,6 +166,10 @@ def test_request_parts_memory_and_continuation():
         same("tool_request", messages, web, True, "no", "mcp", "rules")
     for partial in ("", "partial"):
         same("continue_request", deepcopy(messages), partial, "note")
+        empty = []
+        same("continue_request", empty, partial, "note")
+        expected = [{"role": "assistant", "content": partial}] if partial else []
+        assert empty == [*expected, {"role": "user", "content": "note"}]
     for budget in (100, 501, 502, 800):
         same("fit_result", {"text": "🌳" * 700}, budget, 1, 700, 1.0, "…", "error")
 

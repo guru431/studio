@@ -124,13 +124,15 @@ def watch(sleep=time.sleep) -> None:
 
 
 def _wait_launcher(pid_text: str, repo: Path) -> bool:
-    """Ждёт выхода запускателя этой копии (`Studio Agent.exe` рядом с `repo`) по pid из `LAUNCHER_ENV`. False — следить
-    не за кем: pid не число, процесс уже вышел или это не запускатель этой копии (pid мог достаться другому)."""
+    """True, если запускатель завершился до открытия процесса или за время ожидания.
+    Неверный pid, отказ в доступе и живой процесс другой копии не дают права завершить мост."""
     import ctypes
     from ctypes import wintypes
     try:
         pid = int(pid_text)
     except ValueError:
+        return False
+    if not 0 < pid <= 0xFFFFFFFF:
         return False
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
@@ -142,7 +144,7 @@ def _wait_launcher(pid_text: str, repo: Path) -> bool:
     kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
     handle = kernel.OpenProcess(0x00100000 | 0x1000, False, pid)  # SYNCHRONIZE | QUERY_LIMITED_INFORMATION
     if not handle:
-        return False
+        return ctypes.get_last_error() == 87  # ERROR_INVALID_PARAMETER у уже исчезнувшего pid
     try:
         buffer = ctypes.create_unicode_buffer(32768)
         size = wintypes.DWORD(len(buffer))
@@ -153,8 +155,7 @@ def _wait_launcher(pid_text: str, repo: Path) -> bool:
                 return False
         except OSError:
             return False
-        kernel.WaitForSingleObject(handle, 0xFFFFFFFF)  # INFINITE
-        return True
+        return kernel.WaitForSingleObject(handle, 0xFFFFFFFF) == 0  # INFINITE, WAIT_OBJECT_0
     finally:
         kernel.CloseHandle(handle)
 

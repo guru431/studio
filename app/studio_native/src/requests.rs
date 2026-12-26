@@ -133,8 +133,8 @@ pub fn continue_request(
         messages.append(obj!(py, "role" => "assistant", "content" => partial))?;
     }
     let last = messages.len().saturating_sub(1);
-    let item = messages.get_item(last)?;
-    if is(&item, &["role"], "user") {
+    if !messages.is_empty() && is(&messages.get_item(last)?, &["role"], "user") {
+        let item = messages.get_item(last)?;
         let updated = item.cast::<PyDict>()?.copy()?;
         updated.set_item(
             "content",

@@ -102,7 +102,7 @@ def model_entry(raw, limit, names, rules) -> "dict | None":
 def configured_models(config, listed: list[dict], slot_ids: "list[str] | None", limit: int) -> list[dict]:
     """Combine advertised model metadata with explicitly configured connection options."""
     out = {m["id"]: m for m in listed[:limit]}
-    represented = set()
+    represented, keep = set(), set()
     for section, options in config.items():
         for name, option in options.items():
             wire = option.get("api_id") or name
@@ -114,6 +114,11 @@ def configured_models(config, listed: list[dict], slot_ids: "list[str] | None", 
                 entry["absent"] = True
             out[name] = entry
             represented.add(wire)
+            keep.add(name)
+            if option.get("format") in ("description", "upscale_fast", "upscale_restore"):
+                keep.add(wire)
+    for model in represented - keep:
+        out.pop(model, None)
     if slot_ids is not None:
         for model in slot_ids[:limit]:
             if model not in represented:

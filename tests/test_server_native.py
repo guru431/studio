@@ -671,6 +671,16 @@ def test_catalogue_keeps_only_listed_aliases_and_prioritizes_explicit_capabiliti
     same("discovered_models", options["photo"], ["m", "named", "other"])
     entries = same("configured_models", options, [{"id": "m", "caps": [{"name": "vision", "source": "name"}]}],
                    ["m", "other"], 4)
+    assert [entry["id"] for entry in entries] == ["named", "missing", "other"]
+    listed = [{"id": "m", "caps": [], "context_length": 8192}]
+    shared = {"photo": {"one": {"api_id": "m"}, "two": {"api_id": "m"}}}
+    aliases = same("configured_models", shared, listed, None, 4)
+    assert aliases == [dict(listed[0], id=name) for name in ("one", "two")]
+    both = same("configured_models", {**shared, "chat": {"m": {}}}, listed, ["m"], 4)
+    assert {model["id"] for model in both} == {"m", "one", "two"}
+    operation = {"photo": {"describe": {"api_id": "m", "format": "description", "capabilities": ["describe"]}}}
+    chat, description = same("configured_models", operation, listed, None, 4)
+    assert chat == listed[0] and description["id"] == "describe" and description["caps"]
     probes = {"named": {"ok": True}, "other": {"ok": False}, "new": {"ok": True, "source": "browser"}}
     assert core.with_probes(deepcopy(entries), probes) == reference.with_probes(deepcopy(entries), probes)
 
@@ -880,6 +890,7 @@ def test_chat_export_escapes_literals_fences_and_source_links_in_both_languages(
     tools = [
         {"kind": "search", "query": " <поиск> ", "results": [
             {"title": "[title]", "url": "https://example.org/a", "published": "2026"},
+            *[{"title": "разделитель", "url": f"https://example.org/{chr(n)}b"} for n in range(28, 32)],
             {"title": "a", "url": "file://local"}]},
         {"kind": "page", "url": "https://example.org/", "error": "fail"},
         {"kind": "mcp", "server": "A", "tool": "b", "files": [{"name": "[x]", "url": "private"}]},
@@ -893,6 +904,7 @@ def test_chat_export_escapes_literals_fences_and_source_links_in_both_languages(
     for lang in ("ru", "en"):
         parts = same("export_parts", snapshot, lang, exports.ENGLISH, exports.server_word)
         result = same("chat_markdown", parts)
+        assert "разделитель" in result and "[разделитель](" not in result
         assert "private" not in result and "\\## heading" in result and "**ответ**" in result
 
 
@@ -1081,6 +1093,10 @@ def test_job_history_merges_sections_and_speech_chats_stably():
         same("video_update", row, data, ("queued", "in_progress"))
     for n in range(2, 17):
         same("series_strengths", 1.0, 0.05, n)
+    for engine in (reference, core):
+        for n in (0, 1):
+            with pytest.raises(ValueError):
+                engine.series_strengths(1.0, 0.05, n)
 
 
 def test_progress_tracks_independent_phases_retry_and_repeated_completion():

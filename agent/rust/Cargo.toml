@@ -1,6 +1,6 @@
 [package]
 name = "studio-agent"
-version = "0.72.4"
+version = "0.72.5"
 edition = "2024"
 publish = false
 

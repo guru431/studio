@@ -116,8 +116,10 @@ def _session_versions(uid, row):
         " JOIN messages m ON m.id = a.message_id JOIN media md ON md.id = a.media_id AND md.user_id = a.user_id"
         " WHERE m.chat_id = ? AND m.role = 'assistant' AND m.unchosen = 0 AND a.user_id = ?"
         " ORDER BY m.created DESC, m.rowid DESC, a.rowid DESC LIMIT ?", (chat_id, uid, CHANGES_LIMIT + 1)).fetchall()
-    messages = state.DB.execute("SELECT id, tools, created, rowid FROM messages WHERE chat_id = ? AND role = 'assistant' AND unchosen = 0"
-                                " AND tools IS NOT NULL ORDER BY created DESC, rowid DESC LIMIT ?", (chat_id, CHANGES_LIMIT))
+    # Шаги без сохранённых файлов не должны вытеснять старые версии из выборки.
+    messages = state.DB.execute(
+        "SELECT id, tools, created, rowid FROM messages WHERE chat_id = ? AND role = 'assistant' AND unchosen = 0"
+        " AND instr(tools, '\"local_media\"') > 0 ORDER BY created DESC, rowid DESC LIMIT ?", (chat_id, CHANGES_LIMIT + 1))
     return core.session_versions(recent, messages, CHANGES_LIMIT)
 
 

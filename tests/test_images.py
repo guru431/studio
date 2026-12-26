@@ -486,6 +486,17 @@ def test_invalid_photo_creates_no_studio_job(studio):
     assert state.DB.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 0 and media_rows() == 0
 
 
+def test_brush_requires_a_source_before_reading_the_mask(studio):
+    add_gateway(studio)
+    uploaded = studio.c.post("/api/images", data={"prompt": PROMPT, "size": "square"},
+                             files={"mask": ("mask.png", photo(), "image/png")})
+    for response in (uploaded, start(studio, mask_media_id="0" * 32)):
+        assert response.status_code == 422
+        assert response.json()["detail"] == {"code": "image", "message": "для правки кистью нужно исходное фото"}
+    assert not studio.gw.requests and not images.JOBS
+    assert state.DB.execute("SELECT COUNT(*) FROM images").fetchone()[0] == 0 and media_rows() == 0
+
+
 def test_masked_edit_preserves_source_size_and_pixels_without_forwarding_mask(studio):
     source = photo()
     mask = Image.new("L", (48, 32), 0)

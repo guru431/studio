@@ -57,7 +57,7 @@ def part_request(messages, steps, title, job, note, limit, cut):
 def continue_request(messages, partial, note):
     if partial:
         messages.append({"role": "assistant", "content": partial})
-    if messages[-1]["role"] == "user":
+    if messages and messages[-1]["role"] == "user":
         last = messages[-1]
         messages[-1] = {**last, "content": merge_content(last["content"], note)}
     else:

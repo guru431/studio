@@ -68,6 +68,8 @@ def speech_jobs(going, done):
 def series_strengths(start: float, end: float, count: int) -> list[float]:
     """`count` сил поровну от start до end включительно, округлённые до 0.05 (целыми двадцатыми — как
     series.js на странице); повтор после округления — ValueError."""
+    if count < 2:
+        raise ValueError(count)
     steps = [math.floor((start + (end - start) * i / (count - 1)) * 20 + 0.5) for i in range(count)]
     if len(set(steps)) != count:
         raise ValueError(count)

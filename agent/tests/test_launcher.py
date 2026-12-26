@@ -141,6 +141,23 @@ def test_bridge_quits_with_a_closed_launcher_but_outlives_a_removed_one(monkeypa
     assert steps == ['42', autostart.LAUNCHER_GRACE_SEC, 'quit' if present else 'repair']
 
 
+@pytest.mark.parametrize('present', [True, False])
+def test_launcher_exited_before_open_process(monkeypatch, ready, present):
+    import ctypes
+    kernel = Mock()
+    kernel.OpenProcess.return_value = None
+    monkeypatch.setattr(ctypes, 'WinDLL', lambda *args, **kwargs: kernel)
+    monkeypatch.setattr(ctypes, 'get_last_error', lambda: 87)  # ERROR_INVALID_PARAMETER
+    ready(present)
+    steps = []
+    autostart.follow_launcher('42', lambda: steps.append('quit'), sleep=steps.append, fix=lambda: steps.append('repair'))
+    assert steps == [autostart.LAUNCHER_GRACE_SEC, 'quit' if present else 'repair']
+    for pid in ('0', '-1', str(2**32 + 42)):
+        assert not autostart._wait_launcher(pid, REPO)
+    monkeypatch.setattr(ctypes, 'get_last_error', lambda: 5)   # ERROR_ACCESS_DENIED
+    assert not autostart._wait_launcher('42', REPO)
+
+
 def test_launcher_follower_survives_a_registry_failure_and_ignores_foreign_processes(ready):
     ready(False)
     autostart.follow_launcher('42', _raise, wait=lambda pid, repo: True, sleep=lambda s: None, fix=_raise)  # не падает

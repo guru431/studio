@@ -252,10 +252,20 @@ pub fn configured_models<'py>(
         out.set_item(entry.get_item("id")?, entry)?;
     }
     let mut represented = HashSet::new();
+    let mut keep = HashSet::new();
     for (section, options) in config.iter() {
         let media = matches!(section.extract::<&str>()?, "photo" | "video");
         for (name, option) in options.cast::<PyDict>()?.iter() {
-            let id = wire(&option, name.extract()?);
+            let key = name.extract::<String>()?;
+            let id = wire(&option, &key);
+            keep.insert(key);
+            // Операция раздела не заменяет модель чата с тем же API ID.
+            if matches!(
+                at(&option, &["format"]).and_then(string).as_deref(),
+                Some("description" | "upscale_fast" | "upscale_restore")
+            ) {
+                keep.insert(id.clone());
+            }
             let d = PyDict::new(py);
             d.set_item("caps", PyList::empty(py))?;
             if let Some(item) = out.get_item(&id)? {
@@ -284,6 +294,12 @@ pub fn configured_models<'py>(
             }
             out.set_item(name, d)?;
             represented.insert(id);
+        }
+    }
+    // Удаляем служебные ID после переноса метаданных во все их псевдонимы.
+    for id in represented.difference(&keep) {
+        if out.contains(id)? {
+            out.del_item(id)?;
         }
     }
     for id in slots.into_iter().flatten().take(limit) {

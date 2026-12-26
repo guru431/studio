@@ -5480,6 +5480,7 @@ globalThis.StudioEnglish = Object.freeze({
   "{0} Мп": "{0} MP",
   "нужна одна маска: файл или маска прежней правки": "one mask required: file or mask from a previous edit",
   "для исходного размера нужно фото": "a photo is required for original dimensions",
+  "для правки кистью нужно исходное фото": "a source photo is required for brush editing",
   "проверьте промпт, модель, размер, seed и силу изменения": "check prompt, model, size, seed and edit strength",
   "нужен промпт до 24000 знаков": "prompt up to 24,000 characters required",
   "не удалось подготовить карту: ": "could not prepare GPU: ",

@@ -154,7 +154,10 @@ pub fn exa_page<'py>(data: &Value<'py>, url: &str, limit: usize, cut: &str) -> P
             }
         }
     }
-    let first = items(at(data, &["results"])).next().ok_or_else(failed)?;
+    let first = items(at(data, &["results"]))
+        .next()
+        .filter(|row| row.is_instance_of::<PyDict>())
+        .ok_or_else(failed)?;
     page(
         data.py(),
         url,

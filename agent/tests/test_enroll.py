@@ -83,6 +83,15 @@ def test_email_code_is_sent_only_in_request_body(studio):
     assert "123456" not in path + str(headers)
 
 
+@pytest.mark.parametrize("code", ["", "123456"])
+def test_rotation_only_sends_a_supplied_code(studio, code):
+    s = studio(200, {"agent_id": 7})
+    assert enroll.rotate(s.url, "current", "replacement", "owner", "password", "Computer", code) == 7
+    path, headers, body = s.requests[0]
+    assert path == "/api/agent/rotate" and headers["Authorization"] == "Bearer current"
+    assert json.loads(body).get("code") == (code or None)
+
+
 def test_email_code_request_is_reported_to_the_setup_form(studio):
     s = studio(428, {"detail": {"code": "email_code"}})
     with pytest.raises(enroll.EnrollError) as caught:

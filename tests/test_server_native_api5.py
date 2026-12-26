@@ -375,7 +375,11 @@ def test_copy_catalog_ownership_and_platform_paths():
         same("copy_candidates", {"items": [None, row]}, 2, groups, shared, own, str.lower)
     inventory = same("copy_catalog", {"items": [row]})
     place = same("copy_identity", row)
+    for flags, status in (({}, "partial"), ({"complete": 1}, "partial"), ({"complete": True}, "missing")):
+        empty = same("copy_catalog", {"items": [], **flags})
+        assert core.copy_state(pid, place, empty, ntpath) == reference.copy_state(pid, place, empty, ntpath) == status
     invalid("copy_catalog", {"items": [None]})
+    invalid("copy_catalog", None)
     invalid("copy_identity", dict(row, root="x"))
     for path in (ntpath, posixpath):
         assert core.copy_state(pid, place, inventory, path) == reference.copy_state(pid, place, inventory, path)
@@ -668,6 +672,10 @@ def test_search_results_and_exact_page_cut_behavior():
         assert b["text"].endswith("…") == (limit < 2)
     for statuses in (["bad"], [{"status": "error", "error": {"tag": "CRAWL_NOT_FOUND"}}], []):
         invalid("exa_page", {"statuses": statuses}, url, 5, "…")
+    for data in (None, [], {"results": "bad"}, {"results": [None]}, {"results": [42]}):
+        assert not same("exa_results", "q", data, 10)["results"]
+        invalid("exa_page", data, url, 5, "…")
+    assert same("exa_page", {"results": [{"title": [], "text": 1}]}, url, 5, "…")["title"] == ""
 
 
 def test_playlist_metadata_translated_captions_and_truncation():

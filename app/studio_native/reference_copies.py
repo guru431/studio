@@ -56,11 +56,11 @@ def copy_candidates(data, aid, groups, shared, own, name_key):
 
 
 def copy_catalog(data):
-    items = data.get("items")
+    items = data.get("items") if isinstance(data, dict) else None
     if not isinstance(items, list) or any(not isinstance(i, dict) or not isinstance(i.get("pid"), str)
                                           or not PID.fullmatch(i["pid"]) for i in items):
         raise ValueError("project")
-    return {i["pid"]: i for i in items}, data.get("complete", True) is True
+    return {i["pid"]: i for i in items}, data.get("complete") is True
 
 
 def copy_state(project, place, inventory, path):
