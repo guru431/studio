@@ -196,7 +196,7 @@ def test_lock_state_gives_csrf_and_keys_but_no_profile(studio):
     studio.c.post("/api/lock/now")
     r = studio.c.get("/api/lock")
     assert r.status_code == 200 and r.json() == {"locked": True, "keys": False, "csrf": csrf, "pin": False,
-                                                 "pin_left": 10, "enabled": True, "sections": ["*"], "timeout": 60}
+                                                 "pin_left": PIN_FAILS, "pin_limit": PIN_FAILS, "enabled": True, "sections": ["*"], "timeout": 60}
     assert "owner" not in r.text
     assert studio.c.post("/api/lock/password", json={"password": "password-123"}).status_code == 204
     assert studio.c.get("/api/lock").json()["locked"] is False
@@ -414,7 +414,7 @@ def test_passkey_opens_a_locked_phone(studio):
     lock_on(uid); phone(studio)
     assert studio.c.post("/api/lock/now").status_code == 204
     assert studio.c.get("/api/lock").json() == {"locked": True, "keys": True, "csrf": studio.c.headers[auth.CSRF_HEADER],
-                                                "pin": False, "pin_left": 10, "enabled": True, "sections": ["*"], "timeout": 60}
+                                                "pin": False, "pin_left": PIN_FAILS, "pin_limit": PIN_FAILS, "enabled": True, "sections": ["*"], "timeout": 60}
     options = studio.c.post("/api/lock/challenge").json()
     assert [(c["id"], c["transports"]) for c in options["allowCredentials"]] == [(key.id, ["internal"])]
     assert options["userVerification"] == "required" and options["rpId"] == "testserver"

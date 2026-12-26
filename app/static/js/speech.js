@@ -666,7 +666,7 @@ function build(view, ctx) {
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (go.disabled) return;
-    const value = text.value.trim();
+    const value = text.value.normalize('NFC').trim();
     const voiceField = voiceBox.querySelector('#chip-voice');
     const voice = voiceField ? voiceField.value.trim() : '';
     if (!value) {

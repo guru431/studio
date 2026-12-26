@@ -488,6 +488,7 @@ function build(view, ctx) {
     } else if (rec.layout && rec.parts.some(p => p.box?.cue)) {
       const cues = new Map();
       for (const p of rec.parts) {
+        if (!p.box?.cue) continue;
         const c = cues.get(p.box.cue) || { limit: 0, text: '', source: '' };
         c.limit += p.box.budget;
         c.text += p.text || '';
@@ -882,7 +883,7 @@ function build(view, ctx) {
   input.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
-      if (!goBtn.hidden) go();
+      if (!goBtn.hidden && !goBtn.disabled) go();
     }
   });
   goBtn.addEventListener('click', go);

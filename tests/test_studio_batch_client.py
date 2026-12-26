@@ -93,16 +93,17 @@ def test_powershell_parses_script_and_defaults_match_contract():
     d = out["defaults"]
     assert "Model" not in d and d["Url"] == ""
     assert d["Size"] == "portrait"
-    assert d["Token"] == ""
+    assert "Token" not in d
     assert "VaultPath" not in d
 
 
 @pytest.fixture
-def images():
+def images(monkeypatch):
     """Подставной API картинок на 127.0.0.1: журнал (путь, Authorization, поля или JSON).
     generations отдаёт «png-<номер>» без seed (так отвечает FLUX), на промпт «bad» — 400;
     edits — «result-png» и seed 7. files — (поле, имя файла, тип) файловых частей multipart.
     statuses — коды отказа очередных generations (429, 503) до обычного ответа."""
+    monkeypatch.setenv("STUDIO_GATEWAY_TOKEN", "test-key")
     log = []
     files = []
     seeds = []
@@ -169,7 +170,7 @@ def images():
 def run_script(runner, images, *args, code=0):
     """code — ожидаемый код выхода: 0 — все картинки готовы, 3 — хотя бы одна не вышла."""
     model = [] if "-Model" in args else ["-Model", IMAGE_MODEL]
-    r = run_client(runner, SCRIPT, [*args, *model, "-Token", "test-key", "-Url", images.url])
+    r = run_client(runner, SCRIPT, [*args, *model, "-Url", images.url])
     out = r.stdout.decode("utf-8", "replace") + r.stderr.decode("utf-8", "replace")
     assert r.returncode == code, out
     assert b"test-key" not in r.stdout + r.stderr, "ключ не печатается"
@@ -183,7 +184,7 @@ def test_python_run_survives_a_pipe_in_a_non_utf8_encoding(images, tmp_path):
     prompts = tmp_path / "prompts.txt"
     prompts.write_text("first\n", encoding="utf-8")
     r = subprocess.run([sys.executable, str(SCRIPT.with_suffix(".py")), "--prompts-file", str(prompts),
-                        "--model", IMAGE_MODEL, "--token", "test-key", "--url", images.url,
+                        "--model", IMAGE_MODEL, "--url", images.url,
                         "--out-dir", str(tmp_path / "out")],
                        capture_output=True, timeout=25, env={**os.environ, "PYTHONIOENCODING": "cp1251"})
     assert r.returncode == 0, r.stderr.decode("cp1251", "replace")
@@ -201,7 +202,7 @@ def test_relative_out_dir_is_taken_from_the_powershell_location(images, tmp_path
     elsewhere.mkdir()
     (here / "prompts.txt").write_text("first\n", encoding="utf-8")
     command = (f"Set-Location -LiteralPath '{here}'; & '{SCRIPT}' -PromptsFile prompts.txt -OutDir out "
-               f"-Seed 5 -KeepCard -Model {IMAGE_MODEL} -Token test-key -Url '{images.url}'; if (-not $?) {{ exit 1 }}")
+               f"-Seed 5 -KeepCard -Model {IMAGE_MODEL} -Url '{images.url}'; if (-not $?) {{ exit 1 }}")
     r = subprocess.run([ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", command],
                        cwd=elsewhere, capture_output=True, timeout=25)
     assert r.returncode == 0, r.stdout.decode("utf-8", "replace") + r.stderr.decode("utf-8", "replace")

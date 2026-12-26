@@ -111,7 +111,10 @@ pub fn preview_kind(path: &str, media: &Dict<'_>, text: &Value<'_>) -> PyResult<
     let name = path.rsplit('/').next().unwrap_or_default();
     let suffix = format!(
         ".{}",
-        name.rsplit('.').next().unwrap_or_default().to_lowercase()
+        name.rsplit_once('.')
+            .map(|(_, ext)| ext)
+            .unwrap_or_default()
+            .to_lowercase()
     );
     if let Some(mime) = media.get_item(&suffix)? {
         return mime.extract();

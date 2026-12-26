@@ -20,16 +20,32 @@ def exa_error(data, status, bad_key):
     return f"Exa ответил {status}"
 
 
-def exa_results(query, data, limit):
+def _url(url, maximum):
+    if not isinstance(url, str) or len(url) > maximum or any(c.isspace() for c in url):
+        return False
+    try:
+        target = urlsplit(url)
+    except ValueError:
+        return False
+    return target.scheme in ("https", "http") and bool(target.hostname) and target.username is None
+
+
+def exa_results(query, data, limit, maximum=2048):
     results, blocks = [], []
-    for n, res in enumerate((data.get("results") or [])[:limit], 1):
-        title, url = res.get("title") or "", res.get("url") or ""
-        published = (res.get("publishedDate") or "")[:10]
+    rows = data.get("results") if isinstance(data, dict) else None
+    for res in rows[:limit] if isinstance(rows, list) else ():
+        if not isinstance(res, dict) or not _url(res.get("url"), maximum):
+            continue
+        n = len(results) + 1
+        title = res["title"] if isinstance(res.get("title"), str) else ""
+        url = res["url"]
+        published = res["publishedDate"][:10] if isinstance(res.get("publishedDate"), str) else ""
         results.append({"title": title, "url": url, "published": published})
         lines = [f"{n}. {title or url}", url]
         if published:
             lines.append(published)
-        lines += [h.strip() for h in res.get("highlights") or [] if isinstance(h, str) and h.strip()]
+        if isinstance(res.get("highlights"), list):
+            lines += [h.strip() for h in res["highlights"] if isinstance(h, str) and h.strip()]
         blocks.append("\n".join(lines))
     text = "\n\n".join(blocks) if blocks else "Поиск ничего не нашёл."
     return {"kind": "search", "query": query, "results": results, "text": text}
@@ -66,13 +82,7 @@ def ddgs_step(query, data, limit, maximum) -> dict | None:
     results, blocks = [], []
     for row in rows[:limit]:
         url = row.get("url") if isinstance(row, dict) else None
-        if not isinstance(url, str) or len(url) > maximum or any(c.isspace() for c in url):
-            continue
-        try:
-            target = urlsplit(url)
-        except ValueError:
-            continue
-        if target.scheme not in ("https", "http") or not target.hostname or target.username is not None:
+        if not _url(url, maximum):
             continue
         title = row.get("title")
         title = title[:300] if isinstance(title, str) else ""

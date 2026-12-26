@@ -171,7 +171,7 @@ def compare(project: Path, path: str) -> dict:
         raise Refused("invalid")
     target = files.resolve(project, path)
     raw = _status_bytes(project, timeout=8)
-    row = next((row for row in parse(raw, originals=True)["files"] if row["path"] == path), None)
+    row = next((row for row in parse(raw, truncate=False, originals=True)["files"] if row["path"] == path), None)
     if row is None:
         raise Refused("not_found", "файл больше не числится изменённым")
     if target != Path(os.path.realpath(project)).joinpath(*path.split('/')):

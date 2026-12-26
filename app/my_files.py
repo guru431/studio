@@ -246,14 +246,14 @@ def _redeem(request, sid, encoded):
 async def _stream(session, route, extra, request, name, missing, *, inline=None):
     """Файл сервера потоком через Studio: Range, всегда вложением (`application/octet-stream`, `nosniff`,
     песочница CSP). Сервер ответил 404 — `missing()`."""
-    headers = {**session.headers(rpc=False), **extra, "Accept-Encoding": "identity"}
-    value = request.headers.get("range", "")
-    if value:
-        if len(value) > 64 or not media.RANGE_RE.fullmatch(value):
-            return Response(status_code=416)
-        headers["Range"] = value
     async with AsyncExitStack() as stack:
         stack.push_async_callback(session.close)
+        headers = {**session.headers(rpc=False), **extra, "Accept-Encoding": "identity"}
+        value = request.headers.get("range", "")
+        if value:
+            if len(value) > 64 or not media.RANGE_RE.fullmatch(value):
+                return Response(status_code=416)
+            headers["Range"] = value
         try:
             response = await stack.enter_async_context(upstream.stream(
                 SimpleNamespace(id=session.sid), "GET", mcp_sections.endpoint(session, route), keyless=True,
@@ -441,11 +441,11 @@ async def storage(uid) -> list:
         session = mcp.Session(item, uid=uid)
         try:
             reply = await _post(session, "list", {"path": ""}, LIST_MAX, timeout=STORAGE_SEC)
+            return {"sid": item["id"], "name": item["name"], "bytes": _listing(reply, "")["total_bytes"]}
         except Exception:
             return None
         finally:
             await session.close()
-        return {"sid": item["id"], "name": item["name"], "bytes": _listing(reply, "")["total_bytes"]}
 
     found = await asyncio.gather(*(one(item) for item, _ in await _declared(uid)))
     return [row for row in found if row is not None]

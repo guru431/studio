@@ -8,6 +8,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / "agent"))
 # Слова окна, трея и консоли тесты сверяют по-русски на любом языке системы; английский — `tests/test_i18n.py`.
 os.environ.update(STUDIO_AGENT_LANG="ru")
 from tools.pytest_support import check_pytest_paths, new_event_loop, strict_skip
@@ -38,6 +39,11 @@ def pytest_make_collect_report(collector):
 def pytest_configure(config):
     """Очистка pytest моста не затрагивает временные каталоги других проектов."""
     check_pytest_paths(config)
+    try:
+        from studio_agent import native
+    except ImportError as exc:
+        location = f" ({exc.path})" if exc.path else ""
+        raise pytest.UsageError(f"{exc}{location}. Из agent/ выполните .venv/Scripts/python rust/build.py") from exc
     if config.option.basetemp is not None or os.environ.get("PYTEST_DEBUG_TEMPROOT"):
         return
     root = ROOT / ".tmp" / ".pytest_cache" / "agent"

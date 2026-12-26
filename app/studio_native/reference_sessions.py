@@ -41,7 +41,8 @@ def agent_chats(data, marks, pid, include_studio, access):
 
 def agent_activity(data, hello, deepseek, opencode, unread):
     items = {}
-    for item in data.get("items", []):
+    rows = data.get("items")
+    for item in rows if isinstance(rows, list) else ():
         if (isinstance(item, dict) and isinstance(item.get("project"), str)
                 and PID.fullmatch(item["project"]) and isinstance(item.get("chat"), str)
                 and UUID.fullmatch(item["chat"]) and (item.get("running") or item.get("asking"))):

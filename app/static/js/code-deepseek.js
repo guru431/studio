@@ -6,10 +6,10 @@ import { tr } from './i18n.js';
 import { el } from './ui.js';
 
 const REASONS = {
-  unknown: tr("неизвестный вид настройки"),
-  acp_own: tr("задано в профиле acp или общем патче DSH"),
-  env_key: tr("ключ из переменной окружения недоступен мосту"),
-  unreadable: tr("профиль не читается"),
+  unknown: () => tr("неизвестный вид настройки"),
+  acp_own: () => tr("задано в профиле acp или общем патче DSH"),
+  env_key: () => tr("ключ из переменной окружения недоступен мосту"),
+  unreadable: () => tr("профиль не читается"),
 };
 
 function source(profile) {
@@ -41,7 +41,7 @@ export function deepseekView(host, settings) {
     profile.textContent = rows.some(row => row.reason === 'unreadable' && row.name === summary.profile)
       ? tr("Профиль DeepSeek Harness не читается — наложение настроек недоступно") : source(summary.profile);
     skipped.replaceChildren(...rows.map((row) =>
-      el('li', {}, `${row.name} — ${REASONS[row.reason] || String(row.reason ?? '')}`)));
+      el('li', {}, `${row.name} — ${REASONS[row.reason]?.() || String(row.reason ?? '')}`)));
     skippedBox.hidden = !rows.length;
   }
 

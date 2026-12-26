@@ -450,6 +450,25 @@ def test_restart_keeps_only_the_queued_scans_of_unsent_attachments(studio):
     assert att_text(studio, unsent["id"])[0] == f"Страница 1\n\n{TEXT}"
 
 
+def test_stalled_scan_ends_turn_without_sending_or_stopping_recognition(studio, monkeypatch):
+    monkeypatch.setattr(chat_limits, "SCAN_IDLE_SEC", 30)
+    add_gateway(studio)
+    cid = new_chat(studio)
+    studio.gw.ocr_hold = True
+    att = upload(studio, scan_pdf("ink"))
+    try:
+        with studio.c.stream("POST", f"/api/chats/{cid}/turns",
+                             json={"text": QUESTION, "attachment_ids": [att["id"]]}) as response:
+            events = events_of(response.iter_lines())
+            assert next(e for e, _ in events if e == "ocr")
+            studio.clock[0] += 31
+            assert any(e == "error" for e, _ in events)
+        assert not studio.gw.chat_requests
+        assert scan_of(studio, att["ocr"]["id"])["state"] in ("queued", "working")
+    finally:
+        studio.gw.ocr_hold = False
+
+
 def test_wait_does_not_eat_the_answer_deadline(studio, monkeypatch):
     monkeypatch.setattr(chat_limits, "STREAM_TOTAL_SEC", 3000)
     add_gateway(studio); cid = new_chat(studio)

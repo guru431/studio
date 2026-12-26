@@ -7,7 +7,7 @@ import { locale, message, tr } from './i18n.js';
  * знает части по событиям SSE `part` (`noteParts`), до перечитывания — без текста итога.
  * partNode(step, { ended }) — `li.web-step.web-part`: «Часть N: название · идёт / готово / ошибка · м:сс» и раскрываемый
  * итог; шаг `running` у кончившегося ответа — «прервана».
- * partsButton({ root }) → { node, paint(message, available) } — постоянный индикатор частей в открытом диалоге,
+ * partsButton({ root, signal }) → { node, paint(message, available) } — постоянный индикатор частей в открытом диалоге,
  * без частей показывает ноль;
  * нажатие — окно со списком частей. */
 import { icon } from './icons.js';
@@ -35,7 +35,7 @@ export function partNode(step, { ended = false } = {}) {
   const li = el('li', { class: 'web-step web-part', 'data-state': state, 'data-part': step.n ?? null });
   if (step.text) li.append(el('details', { class: 'part-result' }, el('summary', {}, ...head, error),
     el('div', { class: 'part-text' }, step.text)));
-  else li.append(...head, error);
+  else li.append(...[...head, error].filter(Boolean));
   return li;
 }
 
@@ -56,7 +56,7 @@ export function partsOf(m) {
   return saved.length ? saved : [...(m?.liveParts?.values() || [])];
 }
 
-export function partsButton({ root }) {
+export function partsButton({ root, signal }) {
   const count = el('span', { class: 'code-subagents-count chat-parts-count', 'aria-hidden': 'true' });
   const node = el('button', { type: 'button', id: 'chat-parts', class: 'icon-btn', 'aria-haspopup': 'dialog', hidden: true },
     icon('subagents'), count);
@@ -85,7 +85,7 @@ export function partsButton({ root }) {
     drawn = '';
     body.replaceChildren();
     paintDialog(partsOf(shown), shown?.status !== 'streaming');
-    dialog = openDialog(root, { id: 'chat-parts-dialog', title: tr("Части ответа"), cancelText: tr("Закрыть"), body: [body] });
+    dialog = openDialog(root, { id: 'chat-parts-dialog', signal, title: tr("Части ответа"), cancelText: tr("Закрыть"), body: [body] });
   });
 
   return {

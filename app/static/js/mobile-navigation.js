@@ -87,7 +87,7 @@ export function setupMobileNavigation(me) {
 
   function paint() {
     const ordered = mobile.matches && mode !== 'all'
-      ? [...primary.map(id => tabs.find(tab => tab.dataset.section === id)), ...tabs.filter(tab => !primary.includes(tab.dataset.section))]
+      ? [...primary.map(id => tabs.find(tab => tab.dataset.section === id)).filter(Boolean), ...tabs.filter(tab => !primary.includes(tab.dataset.section))]
       : tabs;
     for (const tab of ordered) rail.insertBefore(tab, more);
     rail.classList.toggle('mobile-all', mode === 'all');

@@ -81,6 +81,17 @@ def hidden_scans(uid: int, closed) -> tuple[str, tuple]:
     return " UNION ".join(parts), tuple(args)
 
 
+def hidden_translations(uid: int, closed) -> tuple[str, tuple]:
+    """Перевод существующего скана сохраняет защиту исходного раздела."""
+    if "ocr" in closed:
+        return ("SELECT id FROM translations WHERE user_id = ? AND scan_id IS NOT NULL AND source_media_id IS NULL",
+                (uid,))
+    if "chat" in closed:
+        return ("SELECT t.id FROM translations t JOIN scans s ON s.id=t.scan_id AND s.user_id=t.user_id"
+                " WHERE t.user_id=? AND s.origin='chat'", (uid,))
+    return "", ()
+
+
 #: раздел → таблицы и столбцы файлов его истории; сканы и снимки «Поделиться» — отдельными запросами
 #: `media_sections`. Вместе — все ссылки `media.REFERENCES` (сверяет tests/test_lock_policy.py).
 MEDIA_SOURCES = {

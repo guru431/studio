@@ -106,33 +106,41 @@ export async function startRecording(maxSec, onTick, owner = null) {
     release();
     return null;
   }
-  const type = TYPES.find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t));
-  const recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
-  const chunks = [];
-  const started = Date.now();
   let timer = null;
-  const stop = () => { if (recorder.state !== 'inactive') recorder.stop(); };
-  mine.cancel = () => { cancelled = true; stop(); };
-  recorder.addEventListener('dataavailable', (event) => { if (event.data && event.data.size) chunks.push(event.data); });
-  const done = new Promise((resolve) => {
-    recorder.addEventListener('stop', () => {
-      clearInterval(timer);
-      for (const track of stream.getTracks()) track.stop();
-      release();
-      resolve(cancelled ? null : new Blob(chunks, { type: (recorder.mimeType || type || 'audio/webm').split(';')[0] }));
+  const releaseStream = () => {
+    clearInterval(timer);
+    for (const track of stream.getTracks()) track.stop();
+    release();
+  };
+  try {
+    const type = TYPES.find((t) => MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(t));
+    const recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
+    const chunks = [];
+    const started = Date.now();
+    const stop = () => { if (recorder.state !== 'inactive') recorder.stop(); };
+    mine.cancel = () => { cancelled = true; stop(); };
+    recorder.addEventListener('dataavailable', (event) => { if (event.data && event.data.size) chunks.push(event.data); });
+    const done = new Promise((resolve) => {
+      recorder.addEventListener('stop', () => {
+        releaseStream();
+        resolve(cancelled ? null : new Blob(chunks, { type: (recorder.mimeType || type || 'audio/webm').split(';')[0] }));
+      });
     });
-  });
-  timer = setInterval(() => {
-    if (owner && !owner.isConnected) {
-      mine.cancel();
-      return;
-    }
-    const sec = (Date.now() - started) / 1000;
-    if (onTick) onTick(sec);
-    if (sec >= maxSec) stop();
-  }, 250);
-  recorder.start();
-  return { stop, done };
+    timer = setInterval(() => {
+      if (owner && !owner.isConnected) {
+        mine.cancel();
+        return;
+      }
+      const sec = (Date.now() - started) / 1000;
+      if (onTick) onTick(sec);
+      if (sec >= maxSec) stop();
+    }, 250);
+    recorder.start();
+    return { stop, done };
+  } catch (error) {
+    releaseStream();
+    throw error;
+  }
 }
 
 /** Имя файла записи по её типу: сервер и шлюз узнают формат по нему, если тип потерялся. */

@@ -379,15 +379,17 @@ export function settingsView(host, { sections: base, connections: connBase, sect
     // свои диалоги на подключении (в панели администратора чужих диалогов нет): после удаления их ход попросит
     // выбрать модель (`connections.delete` обнуляет `connection_id`)
     let count = 0;
-    if (direct) {
+    function loadChats() {
+      fail.replaceChildren();
       yes.disabled = true;
       api('GET', '/api/chats').then(({ items }) => {
         count = items.filter((c) => c.connection_id === conn.id).length;
         if (count) chats.textContent = tr("Диалогов на этом подключении: {0}. Они останутся, но продолжить их можно будет только с другой моделью.", count);
         moveRow.hidden = !count || move.options.length < 2;
         yes.disabled = false;
-      }).catch(err => { fail.textContent = words(err); });
+      }).catch(err => { fail.replaceChildren(words(err), ' ', button(tr('Повторить'), { type: 'button' }, loadChats)); });
     }
+    if (direct) loadChats();
     yes.addEventListener('click', async () => {
       yes.disabled = true;
       try {

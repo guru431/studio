@@ -32,7 +32,7 @@ def install_home():
 
 
 def python(stage):
-    return stage / ('.venv/bin/python' if MACOS else '.venv/Scripts/pythonw.exe')
+    return stage / ('.venv/bin/python' if MACOS or LINUX else '.venv/Scripts/pythonw.exe')
 
 
 def _macos_startup():
@@ -70,7 +70,7 @@ def launch_arguments(stage, env=None):
 
 
 def wait_old(pid: int, timeout: int = 120000) -> bool:
-    if MACOS:
+    if MACOS or LINUX:
         deadline = time.monotonic() + timeout / 1000
         while time.monotonic() < deadline:
             try:
@@ -352,7 +352,8 @@ def running_releases(base):
             if len(result.stdout) > 4 * 1024 * 1024:
                 return None
             pattern = re.escape(str(base)) + r'/(release-[A-Za-z0-9_-]{1,64})(?:/|\s|$)'
-            return ProcessReleases(re.findall(pattern, result.stdout.decode('utf-8', 'replace')), complete=not LINUX)
+            return ProcessReleases((name.casefold() for name in re.findall(pattern, result.stdout.decode('utf-8', 'replace'))),
+                               complete=not LINUX)
         except (OSError, subprocess.SubprocessError):
             return None
     script = r'''

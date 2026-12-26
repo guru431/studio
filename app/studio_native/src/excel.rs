@@ -25,12 +25,15 @@ fn display(cell: &Value<'_>, value: &Value<'_>, date: &Value<'_>) -> PyResult<St
     }
     if value.is_exact_instance_of::<PyFloat>() || value.is_exact_instance_of::<PyInt>() {
         if (2..=64).contains(&fmt.len()) && fmt.bytes().all(|v| v == b'0') {
-            return value
-                .py()
-                .get_type::<PyInt>()
-                .call1((value,))?
+            let rounded = if value.is_exact_instance_of::<PyFloat>() {
+                let n = value.extract::<f64>()?.round();
+                value.py().get_type::<PyInt>().call1((n,))?
+            } else {
+                value.clone()
+            };
+            return rounded
                 .str()?
-                .call_method1("zfill", (fmt.len(),))?
+                .call_method1("zfill", (fmt.len() + usize::from(rounded.lt(0)?),))?
                 .extract();
         }
         if let Some(spec) = SPEC.captures(&fmt) {

@@ -451,8 +451,10 @@ class MCP:
         )
         if method == "initialize" and headers.get("Mcp-Session-Id"):
             self.http.headers["Mcp-Session-Id"] = headers["Mcp-Session-Id"]
-        if result.get("id") != self.seq or "error" in result:
-            raise RuntimeError(f"{method}: RPC {result.get('error', {}).get('code')}")
+        error = result.get("error")
+        if result.get("id") != self.seq or error is not None:
+            code = error.get("code") if isinstance(error, dict) else None
+            raise RuntimeError(f"{method}: RPC {code}")
         return result["result"]
 
     def call(self, name, args):

@@ -100,6 +100,7 @@ def test_row_filters_keep_decimal_precision_and_first_group_order():
     assert same("filter_rows", rows, bounds, table_analysis.number) == [1]
     same("filter_rows", rows, [(0, "contains", "ая"), (1, "ne", "")], table_analysis.number)
     same("groups", rows, [0])
+    assert same("groups", [["a"], ["b", ""]], [1]) == [(["—"], [0, 1])]
 
 
 def test_chat_sizes_count_characters_and_replace_media_for_summary():
@@ -136,6 +137,9 @@ def test_rpc_containers_numbers_and_prefix_match_cpython():
                                       [False, True, None, "🚀\n"], [], {}]}
     data = json.dumps(value, ensure_ascii=False).encode()
     assert same("rpc_json", data, 500) == value
+    for impl in (core, reference):
+        with pytest.raises(RecursionError):
+            impl.rpc_json(b'{"a":[1]}', 1)
     for room in (0, 7, 37, 1400):
         assert same("json_head", value, room) == json.dumps(value)[:room]
     assert mcp_client._rpc_json(b'{"name":"\\ud800"}') == {"name": "\ud800"}
@@ -246,6 +250,11 @@ def test_markup_sheet_grid_csv_and_word_parts():
         same("worksheet", grid)
     same("table_grid", [[("a", 16_385, 1, False), ("b", 1, 1, False)]])
     same("grid_csv", [[None], [], [("cell", ("", 1, 1, False))]])
+    grid = same("table_grid", [[("a", 1, 2_000_000, False)], [("b", 1, 1, False)]])
+    assert 'ref="A1:A2"' in same("worksheet", grid)
+    nested = "<table><tr><td>A<table><tr><td>B</td></tr></table>C</td></tr></table>"
+    plain = same("md_plain", nested)
+    assert "C" in plain and "</" not in plain
 
 
 def test_photo_lines_translation_and_pdf_fonts():
@@ -687,6 +696,8 @@ def test_strict_csv_json_rows_and_dialect_detection():
     same("text_rows", "Итог;Доля\n\n1;0.2\n", ";", csv.field_size_limit())
     with pytest.raises(csv.Error):
         core.text_rows("A;длинное", ";", 3)
+    with pytest.raises(csv.Error):
+        reference.text_rows("A;длинное", ";", 3)
     same("object_rows", [{"a": "x", "b": False}, {"b": 0, "c": None}], 9)
     for data in ([{}], [{"a": []}], [{"a": float("inf")}], [{"a": 1, "b": 2}, {"c": 1}]):
         for impl in (reference, core):
@@ -843,8 +854,8 @@ def test_pdf_selection_layout_and_scan_attachment_limits():
     rows = [dict(n=1, state="failed", detail="нет"), dict(n=2, state="blank", detail=None),
             dict(n=3, state="done", detail="☀", text="🔍" * 90)]
     for marks in (True, False):
-        for limit in (64, 500):
-            same("scan_attachment", rows, marks, limit, "[…]")
+        for limit in (0, 1, 64, 500):
+            assert len(same("scan_attachment", rows, marks, limit, "[…]")) <= limit
 
 
 def test_scan_projection_keeps_quarter_degree_steps_and_ignores_single_stamp():

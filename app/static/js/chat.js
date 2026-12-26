@@ -860,7 +860,7 @@ function build(view, ctx) {
       return m ? liveOf(m) : null;
     },
     local: () => !!chat?.chat.local, stepNode, stats: () => statsDialog(root),
-    files: showFiles, parts: partsButton({ root }),
+    files: showFiles, parts: partsButton({ root, signal }),
     buttons: [share, title.actions, title.menu, branches, branchMenu] });
   form.before(status.bar, status.metrics);
   const inputDraft = sectionDraft('chat', input);      // поле общее для диалогов — и черновик один на раздел
@@ -2013,7 +2013,7 @@ function build(view, ctx) {
   async function fromScan(sid, ask) {
     const view = opened;
     const key = chatId ?? draftProject ?? '';
-    history.replaceState(history.state, '', `#/${newDialogRoute()}`);  // перезагрузка не сделает второе вложение
+    history.replaceState(history.state, '', `#/${newDialogRoute(draftProject)}`);  // перезагрузка не сделает второе вложение
     if (ctx.hint) return;
     notice.textContent = '';
     putAsk(SCAN_ASKS[ask] || '');
@@ -3071,6 +3071,8 @@ function build(view, ctx) {
     earlierRead = null;
     more.hidden = true;
     more.disabled = false;
+    draft = null;
+    needModel = false;
     draftWeb = false;
     draftMcp = null;
     draftThink = null;

@@ -23,6 +23,7 @@ export function phoneView(host, { locked }) {
     }
     function select(tab) {
       clearTimeout(timer);
+      timer = null;
       for (const button of [system, apps]) button.setAttribute('aria-pressed', String(button === tab));
       content.replaceChildren();
       status.textContent = tr('Загрузка…');

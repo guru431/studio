@@ -11,7 +11,7 @@ from .limits import LOG_LINE_MAX, LOG_TAIL, MIB
 FORMAT = "%(asctime)s %(levelname)s %(message)s"
 # Журнал путей не пишет, но хвост для Студии всё равно маскирует похожее на путь: диск Windows, UNC, `~/`,
 # домашние и системные каталоги POSIX.
-PATH = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\[^\\\s]|~[\\/]|/(?:home|Users|root|tmp|var|opt|mnt|media|srv|private|Volumes|etc|usr|run)/)\S*")
+PATH = re.compile(r"(?:[A-Za-z]:[\\/]|\\\\[^\\\s]|~[\\/]|/(?:home|Users|root|tmp|var|opt|mnt|media|srv|private|Volumes|etc|usr|run)/).*")
 MASK = "<path>"
 
 

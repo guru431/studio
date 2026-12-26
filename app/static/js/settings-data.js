@@ -209,7 +209,8 @@ export function memoryBlock(host) {
       body: [el('p', {}, tr("Все записи памяти будут удалены без возможности вернуть."))] });
     yes.addEventListener('click', () => run(async () => {
       yes.disabled = true;
-      await api('DELETE', '/api/memory');
+      try { await api('DELETE', '/api/memory'); }
+      finally { yes.disabled = false; }
       dialog.close();
       say(note, tr("Память очищена"), 'ok');
     }));

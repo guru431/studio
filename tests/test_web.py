@@ -526,6 +526,23 @@ def test_youtube_runs_no_more_than_two_at_once(studio, monkeypatch):
 
 # --- вызов модели: пределы аргументов и адреса страниц (спека 6.4) -------------------------------
 
+def test_disabled_web_never_starts_fetch(studio, monkeypatch):
+    import web
+
+    def unexpected(*args):
+        pytest.fail("Запрос после отключения Интернета")
+
+    monkeypatch.setattr(web, "ddgs_search", unexpected)
+    monkeypatch.setattr(web, "_cached", unexpected)
+
+    async def check():
+        for name, args in (("web_search", {"query": "q"}), ("read_page", {"url": "https://example.test/a"})):
+            result = await web.call(name, json.dumps(args), KEY, web_on=lambda: False)
+            assert result["error"] == "Интернет выключен"
+
+    run(studio, check)
+
+
 def test_long_query_or_address_is_refused_without_a_call(studio, monkeypatch):
     import web
     yt = FakeYtDlp()

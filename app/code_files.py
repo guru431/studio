@@ -50,7 +50,9 @@ async def file_suggestions(aid: int, pid: str, body: DiscoveryQuery, request: Re
     check_pid(pid)
     require_capability(aid, "file_suggestions")
     data = await code_transport.ask(request, aid, "file_suggestions", project=pid, query=body.query.strip())
-    return {"items": [path for path in data.get("items", [])[:50]
+    if not isinstance(data.get("items"), list):
+        raise _refuse(502, "bridge", ODD)
+    return {"items": [path for path in data["items"][:50]
                       if isinstance(path, str) and len(path) <= PATH_MAX],
             "complete": data.get("complete") is True, "more": data.get("more") is True}
 
@@ -580,6 +582,7 @@ async def save(aid: int, pid: str, request: Request):
     `version` совпал с нынешним (иначе 409 `conflict` с нынешним `version`)."""
     own_agent(request, aid)
     check_pid(pid)
+    project_access.editable(request, aid, pid)
     raw = await auth.small_body(request, FILE_BODY_MAX)
     if raw is None:
         raise _refuse(413, "too_large", TOO_LARGE)

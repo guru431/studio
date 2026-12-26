@@ -430,6 +430,25 @@ def test_demoted_author_can_explicitly_end_a_pause_and_reclaim_their_chat(studio
     assert len(studio.gw.chat_requests) == 1
 
 
+def test_member_file_expires_in_shared_project(studio):
+    add_gateway(studio)
+    author = make_user(studio, "file-author")
+    pid = project(studio, "Expiry")
+    url = f"{BASE}/{pid}"
+    assert studio.c.post(url + "/members", json={"login": "file-author", "role": "editor"}).status_code == 201
+    signin(studio, "file-author")
+    item = studio.c.post(url + "/files/upload", content=b"test", headers={"x-studio-name": "note.txt"}).json()["id"]
+    assert studio.c.post(f"{url}/files/{item}/retention", json={"days": 1}).status_code == 404
+    # Менять срок может только владелец проекта. Восстанавливаем запись с уже заданным сроком.
+    state.DB.execute("UPDATE chat_project_files SET expires_at=?, ttl_days=1 WHERE id=?", (clock.NOW()+86400, item))
+    studio.clock[0] += 86401
+    signin(studio, "file-author")
+    archived, = studio.c.get(url + "/files/trash").json()["items"]
+    assert archived["name"] == "note.txt"
+    assert not state.DB.execute("SELECT id FROM chat_project_files WHERE id=?", (item,)).fetchone()
+    assert state.DB.execute("SELECT user_id FROM project_file_trash WHERE project_id=?", (pid,)).fetchone()[0] == author
+
+
 def test_shared_project_hides_protected_chat_and_its_file_aliases(studio):
     add_gateway(studio)
     make_user(studio, "project-viewer")

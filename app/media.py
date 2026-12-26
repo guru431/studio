@@ -771,7 +771,7 @@ def _zip_chunks(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo, *
                 f, crc, size, _ = open_summed(file, opener=opener) if opener else open_summed(file)
             except FileNotFoundError:
                 if strict:
-                    raise
+                    raise StorageError("файл архива не найден") from None
                 continue
             with f:
                 yield file, out.entry(name, created, crc, size)

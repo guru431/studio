@@ -165,7 +165,7 @@ export function subagentView(host, { endpoint, supported = true, polling = () =>
       if (alive && !own.signal.aborted && dialog.open) status.textContent = words(err);
     } finally {
       if (listing === own) listing = null;
-      if (alive && (pending || wanted())) timer = setTimeout(load, pending ? 150 : dialog.open && selected ? HISTORY_POLL_MS : POLL_MS);
+      if (alive && !document.hidden && (pending || wanted())) timer = setTimeout(load, pending ? 150 : dialog.open && selected ? HISTORY_POLL_MS : POLL_MS);
       pending = false;
     }
   }
@@ -196,9 +196,11 @@ export function subagentView(host, { endpoint, supported = true, polling = () =>
     request?.abort(); selected = null; historyVersion = null; history.replaceChildren();
   });
   const visibility = () => {
-    if (document.hidden) { clearTimeout(timer); listing?.abort(); request?.abort(); }
+    if (document.hidden) suspend();
     else load();
   };
+  const suspend = () => { clearTimeout(timer); listing?.abort(); request?.abort(); };
+  window.addEventListener('pagehide', suspend);
   document.addEventListener('visibilitychange', visibility);
   const ticker = setInterval(() => {
     if (!alive || !dialog.open || document.hidden) return;
@@ -211,6 +213,7 @@ export function subagentView(host, { endpoint, supported = true, polling = () =>
   return { button, refresh: schedule, update, open(row) { touch(); dialog.showModal(); paint(); openChild(row); load(); },
     unmount() {
       alive = false; request?.abort(); listing?.abort(); clearTimeout(timer); clearInterval(ticker);
+      window.removeEventListener('pagehide', suspend);
       document.removeEventListener('visibilitychange', visibility);
       known.clear(); dialog.remove();
     } };

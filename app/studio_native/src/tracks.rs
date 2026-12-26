@@ -164,7 +164,13 @@ pub fn track_commands(
     };
     let mut cmd = vec![];
     if mode == "probe" {
-        add!(cmd, "/usr/bin/ffprobe", "-v", "error");
+        let probe =
+            Path::new(ffmpeg).with_file_name(if ffmpeg.to_ascii_lowercase().ends_with(".exe") {
+                "ffprobe.exe"
+            } else {
+                "ffprobe"
+            });
+        add!(cmd, probe.display(), "-v", "error");
         input(&mut cmd, source);
         add!(
             cmd,

@@ -167,15 +167,21 @@ async def service_declarations(session):
         return (await call(session, "services_list", {}, timeout=DISCOVERY_TIMEOUT)).get("structuredContent")
 
 
+def _model_property(tool):
+    properties = tool["schema"].get("properties")
+    model = properties.get("model") if isinstance(properties, dict) else None
+    return model if isinstance(model, dict) else {}
+
+
 async def section_models(section, session, tools, listed, uid, *, load_services=None):
     """Some MCP servers expose model choices in services_list instead of the tool schema."""
     candidates = [tool for tool in tools
                   if (section != "photo" or tool["name"] in {"image_generate", "image_edit", "generate_image", "edit_image"})
-                  and ((prop := tool["schema"].get("properties", {}).get("model", {})).get("type") == "string"
+                  and ((prop := _model_property(tool)).get("type") == "string"
                        or (section == "ocr" and not prop))
                   and not prop.keys() & {"enum", "const", "default"}]
     describers = [tool for tool in tools if tool["name"] in {"image_describe", "describe_image"}
-                  and not tool["schema"].get("properties", {}).get("model")]
+                  and not _model_property(tool)]
     if not (candidates or describers) or not any(isinstance(tool, dict) and tool.get("name") == "services_list" for tool in listed):
         return
     if not access.tool_allowed(uid, session.sid, "services_list"):
@@ -256,7 +262,7 @@ async def chat_models(session, uid, *, managing=False, load_services=None):
     entries = model_catalog(result.get("structuredContent"))
     models = {name: model_mode(item) for name, item in entries.items()}
     chosen = model_selection(session.sid, "chat")
-    schema = tool["schema"].get("properties", {}).get("model", {})
+    schema = _model_property(tool)
     choices = schema.get("enum")
     if isinstance(schema.get("const"), str):
         choices = [schema["const"]]
@@ -860,7 +866,7 @@ async def media_result(uid, section, source, session, tool, listed, args):
         if any(entry.get("name") == "job_cancel" for entry in listed):
             try:
                 await call(session, "job_cancel", job_args, timeout=DISCOVERY_TIMEOUT)
-            except HTTPException:
+            except (HTTPException, TimeoutError):
                 pass
         raise
 

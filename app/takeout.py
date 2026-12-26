@@ -76,7 +76,7 @@ _LIVE_MCP_RECORDS = {table: f" AND NOT {protected_policy.record_sql(table)}"
                      for table in ("transcripts", "scans", "speeches", "translations")}
 REFS = {
     "chat": ("attachments", ("media_id",),
-             f" AND message_id IN (SELECT id FROM messages WHERE chat_id IN ({_LIVE_CHATS}))"),
+             f" AND message_id IN (SELECT id FROM messages WHERE unchosen = 0 AND chat_id IN ({_LIVE_CHATS}))"),
     "photo": ("images", ("media_id", "source_media_id", "mask_media_id"), LIVE),
     "video": ("videos", ("media_id", "source_media_id"), LIVE),
     "transcribe": ("transcripts", ("source_media_id", "result_media_id", "listen_media_id"),
@@ -234,7 +234,7 @@ def _chat(user_id: int, chat_id: str, files: dict) -> "dict | None":
     attachments: dict[str, list] = {}
     for a in state.DB.execute(
             "SELECT id, message_id, kind, name, chars, text, media_id FROM attachments WHERE user_id = ?"
-            " AND message_id IN (SELECT id FROM messages WHERE chat_id = ?) ORDER BY created, rowid", (user_id, chat_id)):
+            " AND message_id IN (SELECT id FROM messages WHERE unchosen = 0 AND chat_id = ?) ORDER BY created, rowid", (user_id, chat_id)):
         if chat_project_files.protected_media(user_id, a["media_id"]):
             continue
         attachments.setdefault(a["message_id"], []).append(

@@ -123,7 +123,7 @@ class Connection:
             return True
         if t == "studio_info" and agent.studio is not None:
             agent.studio.checked(frame)
-        elif t == "studio_api":
+        elif t == "studio_api" and getattr(agent, "studio_api", None) is not None:
             agent.studio_api.receive(frame)
         elif t in ("close", "desktop_close"):
             session = frame.get("session")

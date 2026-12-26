@@ -27,9 +27,18 @@ pub fn table_conditions(filters: &Value<'_>, width: usize, number: &Value<'_>) -
         return Err(invalid("укажите до 20 условий отбора"));
     }
     for item in filters.cast::<PyList>()?.iter() {
+        let bad = || invalid("проверьте столбец и значение фильтра");
+        if !item.is_instance_of::<PyDict>()
+            || !item.contains("column")?
+            || !item.contains("op")?
+            || !item.contains("value")?
+        {
+            return Err(bad());
+        }
         let column = py
             .get_type::<PyInt>()
-            .call1((item.get_item("column")?,))?
+            .call1((item.get_item("column")?,))
+            .map_err(|_| bad())?
             .extract::<usize>()
             .unwrap_or_default();
         let op = item.get_item("op")?.extract::<String>().unwrap_or_default();
@@ -399,7 +408,8 @@ pub fn indexed_sheet<'py>(
     };
     let col = if checks.is_some() {
         opts.getattr("assignee_column")?
-            .extract::<usize>()?
+            .extract::<usize>()
+            .map_err(|_| invalid("столбец исполнителя вне листа"))?
             .checked_sub(1)
     } else {
         None

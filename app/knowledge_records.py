@@ -27,6 +27,15 @@ router = APIRouter(prefix="/api/knowledge")
 SEARCH_SLOTS = asyncio.Semaphore(2)
 MAX_MATCHES = 100_000
 PASSWORD = re.compile(r"(?i)\b(пароль|password)([ \t]*[:=][ \t]*)([^\t\n\r]+)")
+# Документ после индексации неизменяем. Сохраняем только ключи недавно показанных
+# сроков. Доступ к документу проверяется заново даже при попадании в кэш.
+_DEADLINES = {}
+
+
+def _remember_deadline(doc_id, key):
+    _DEADLINES[doc_id, key] = None
+    if len(_DEADLINES) > 1024:
+        del _DEADLINES[next(iter(_DEADLINES))]
 
 
 def prepare(name, data, text):
@@ -247,6 +256,9 @@ async def lookup(body: Lookup, request: Request):
     if ids != knowledge.visible_ids(uid, ids):
         raise HTTPException(409, {"code": "changed", "message": "Доступ к базе знаний изменился"})
     if isinstance(result, dict):
+        if body.mode == "deadlines":
+            for item in result["items"]:
+                _remember_deadline(item["id"], item["key"])
         result["may_mark_shared"] = request.state.user.is_admin
     return result
 
@@ -349,8 +361,21 @@ async def mark(doc_id: str, body: Mark, request: Request):
     uid = request.state.user.id
     operations.check(uid)
     doc = document(uid, doc_id)
-    if not any(row["key"] == body.key for row in records(doc, contents(doc_id), Lookup(mode="deadlines"))):
-        raise HTTPException(404, knowledge.DOC_GONE)
+    if (doc_id, body.key) not in _DEADLINES:
+        reader = db.reader(state.DB)
+
+        def verify():
+            with reader() as conn:
+                return any(row["key"] == body.key for row in records(doc, contents(doc_id, conn), Lookup(mode="deadlines")))
+
+        async with SEARCH_SLOTS:
+            from async_file import file_io
+            found = await file_io(verify)
+        auth.recheck(request)
+        operations.check(uid)
+        if not found or document(uid, doc_id)["kb_id"] != doc["kb_id"]:
+            raise HTTPException(404, knowledge.DOC_GONE)
+        _remember_deadline(doc_id, body.key)
     if body.shared:
         auth.require_admin(request)
         if not state.DB.execute("SELECT 1 FROM knowledge_bases WHERE id=? AND user_id IS NULL", (doc["kb_id"],)).fetchone():

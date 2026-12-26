@@ -14,6 +14,10 @@ WORKLOAD = ("case", "version", "seed", "window", "batches", "temperature", "thin
             "records", "profile", "observed_window", "observed_output_limit", "oracle_version", "scoring_version", "corpus_digest", "archive_digest")
 
 
+class NoRuns(ValueError):
+    """Пока нет данных для первого отчёта."""
+
+
 class OutsideRun(ValueError):
     """Недопустимый путь в описании прогона."""
 
@@ -101,7 +105,7 @@ def render(runs, directory):
             row["report"] = Path(os.path.relpath(path, directory)).as_posix()
             cells.append(row)
     if not cells:
-        raise ValueError("no runs to compare")
+        raise NoRuns("no runs to compare")
     workloads = {}
     for cell in cells:
         if cell.get("status") not in ("pass", "fail", "limited"):
@@ -283,7 +287,7 @@ def main():
             parser.error("use a separate directory for the combined report")
         try:
             cells = render(list(dict.fromkeys(runs)), directory)
-        except (FileNotFoundError, json.JSONDecodeError, OutsideRun) as error:
+        except (FileNotFoundError, json.JSONDecodeError, OutsideRun, NoRuns) as error:
             if not args.watch:
                 raise
             if isinstance(error, OutsideRun):

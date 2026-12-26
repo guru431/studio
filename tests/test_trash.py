@@ -381,6 +381,15 @@ def speech_chat(s, uid: int, parts: int = 4) -> list:
     return clips
 
 
+def test_legacy_speeches_without_chat_restore_individually(s):
+    uid = owner(s)
+    for sid in ("one", "two"):
+        state.DB.execute(SPEECH, (sid, uid, sid, None, T0, T0, None, None))
+    state.DB.execute("UPDATE speeches SET deleted=?", (T0,))
+    assert s.c.post("/api/trash/speeches/one/restore").status_code == 204
+    assert s.c.get("/api/trash").json()[0]["id"] == "two"
+
+
 def test_speech_chat_delete_trashes_all_parts(s):
     """Удаление чата озвучки — `deleted` всем его записям: чат и записи уходят из лент, файлы — до окончательного
     удаления. Ревью B1-I2: в корзине чат — одна строка (первая запись, объём — всех), «Вернуть» возвращает весь чат,
@@ -600,6 +609,21 @@ def test_scans_of_locked_chat_and_translation_stay_hidden_in_trash_and_heaviest(
     state.DB.execute("UPDATE sessions SET seen = NULL WHERE user_id = ?", (uid,))
     assert [i["id"] for i in s.c.get("/api/trash").json()] == ["plain-gone"]
     assert [h["id"] for h in s.c.get("/api/me/storage").json()["heaviest"]] == ["plain"]
+
+
+@pytest.mark.parametrize("section", ["chat", "ocr"])
+def test_locked_source_scan_hides_its_translation(s, section):
+    uid = owner(s)
+    pdf = save(uid, b"%PDF- test", "application/pdf", "file.pdf")
+    state.DB.execute("INSERT INTO scans(id,user_id,model,name,source_media_id,origin,pages,done_pages,state,"
+                     " detail,created,finished,text) VALUES ('source',?,'ocr','file.pdf',?,'chat',1,1,'done','',?,?,'')",
+                     (uid, pdf, T0, T0))
+    state.DB.execute(TRANSLATION, ("derived", uid, "file.pdf", None, "source", "text", "result", T0, T0))
+    assert s.c.get("/api/translate/derived").status_code == 200
+    state.DB.execute("UPDATE users SET screen_lock=1,screen_lock_sections=? WHERE id=?", (json.dumps([section]), uid))
+    state.DB.execute("UPDATE sessions SET seen=NULL WHERE user_id=?", (uid,))
+    assert s.c.get("/api/translate/derived").status_code == 423
+    assert s.c.get("/api/translate").json()["items"] == []
 
 
 def test_trash_and_storage_lists_do_not_read_full_texts(s):

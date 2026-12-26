@@ -42,7 +42,7 @@
   При необходимости соберите локальную копию с выбранным ключом из файла .env:
     powershell -File studio-video.ps1 -MakeLocal -VaultPath vault.env -VaultKey MEDIA_API_KEY
   Рядом появится studio-video.local.ps1 (в .gitignore) — дальше запускайте её; её можно
-  переносить на другие компьютеры как есть. Ключ на один запуск — параметром -Token.
+  переносить на другие компьютеры как есть. Для одного запуска задайте переменную окружения STUDIO_GATEWAY_TOKEN.
 
   При долгой загрузке модели задайте -Timeout. Если шлюз использует общий слот,
   -ReleaseModel задаёт его имя для освобождения. -KeepCard пропускает освобождение.
@@ -73,8 +73,6 @@
   Точный идентификатор или алиас модели в API. Источник по умолчанию — STUDIO_VIDEO_MODEL.
 .PARAMETER Url
   База API видео шлюза или STUDIO_GATEWAY_URL.
-.PARAMETER Token
-  Ключ шлюза. Можно передать его в STUDIO_GATEWAY_TOKEN.
 .PARAMETER MakeLocal
   Собрать рядом studio-video.local.ps1 с выбранным ключом из файла .env.
 .PARAMETER VaultPath
@@ -111,8 +109,6 @@ param(
     [Parameter(ParameterSetName = 'ListModels', Mandatory = $true)][switch]$ListModels,
     [Parameter(ParameterSetName = 'ListModels')]
     [Parameter(ParameterSetName = 'Run')][string]$Url = '',
-    [Parameter(ParameterSetName = 'ListModels')]
-    [Parameter(ParameterSetName = 'Run')][string]$Token = '',
     [Parameter(ParameterSetName = 'MakeLocal', Mandatory = $true)][switch]$MakeLocal,
     [Parameter(ParameterSetName = 'MakeLocal')][string]$VaultPath = $env:STUDIO_GATEWAY_VAULT_PATH,
     [Parameter(ParameterSetName = 'MakeLocal')][string]$VaultKey = $env:STUDIO_GATEWAY_VAULT_KEY,
@@ -214,10 +210,10 @@ public static extern bool MoveFileEx(string source, string destination, uint fla
     return
 }
 
-if (-not $Token) { $Token = $env:STUDIO_GATEWAY_TOKEN }
+$Token = $env:STUDIO_GATEWAY_TOKEN
 if (-not $Token) { $Token = $EmbeddedKey }
 if (-not $Token -and -not $Plan) {
-    throw 'Нет ключа шлюза. Задайте STUDIO_GATEWAY_TOKEN, -Token или соберите копию через -MakeLocal'
+    throw 'Нет ключа шлюза. Задайте STUDIO_GATEWAY_TOKEN или соберите копию через -MakeLocal'
 }
 if (-not $Url) { $Url = $env:STUDIO_GATEWAY_URL }
 if (-not $Plan -and $Url -notmatch '^https?://[^\s''"`?#]+\z') { throw 'Укажите базу API через -Url или STUDIO_GATEWAY_URL' }

@@ -20,6 +20,7 @@ WORKERS = {"audio_worker", "office_preview", "media_broker", "media_worker"}
 
 CACHE_NAMES = {
     "card": "TYPICAL",
+    "knowledge_records": "_DEADLINES",
     "chat_limits": "COMPACTING LIMITS NO_TOOLS NO_USAGE STREAMS ANSWERED",
     "chat_exports": "RUNNING ARCHIVES",
     "chat_project_files": "PARTIAL",

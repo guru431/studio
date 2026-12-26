@@ -616,11 +616,8 @@ fn paused(output: Option<Value<'_>>) -> bool {
         match d.text("type").as_str() {
             "function_call_output" => {
                 let value = d.field("call_id");
-                if value
-                    .as_ref()
-                    .is_none_or(|v| v.is_none() || v.is_instance_of::<PyString>())
-                {
-                    answered.insert(value.and_then(string));
+                if let Some(id) = value.and_then(string).filter(|s| !s.is_empty()) {
+                    answered.insert(Some(id));
                 }
             }
             "function_call" if d.paused() => waiting.push(d.call_id()),

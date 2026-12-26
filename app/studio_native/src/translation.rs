@@ -177,7 +177,7 @@ pub fn layout_srt(
             }
             let total = sizes.iter().sum::<usize>();
             for (i, size) in (start..).zip(sizes) {
-                let budget = (17. * seconds * size as f64 / total as f64)
+                let budget = (17. * seconds * size as f64 / total.max(1) as f64)
                     .round_ties_even()
                     .max(1.) as usize;
                 let layout = blocks.get_item(i)?.get_item("box")?;

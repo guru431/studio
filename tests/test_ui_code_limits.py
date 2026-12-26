@@ -111,7 +111,9 @@ def test_agent_turn_metrics_show_estimated_speed_and_reported_usage(browser, liv
             ("eval", "right", f"""(() => {{ const node = {metrics}, range = document.createRange();
               range.selectNodeContents(node);
               return Math.abs(range.getBoundingClientRect().right - node.getBoundingClientRect().right) < 2; }})()"""),
-            ("eval", "fits", NO_OVERFLOW), ("click", ".code-ask-yes"),
+            ("eval", "fits", NO_OVERFLOW),
+            ("wait", "document.querySelector('#code-ask-pin:not([hidden]) #code-ask-pin-allow:enabled')"),
+            ("click", "#code-ask-pin-allow"),
             ("wait", f"{full} === '20 т/с · Токены: 2 376 270 (50 240 220) · Таймер кэша: —'")], width=320, mobile=True)
     finally:
         sb.stop()

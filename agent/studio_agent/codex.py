@@ -700,14 +700,18 @@ class CodexRunner(Runner):
         page = await asyncio.to_thread(sessions.fit, items[max(0, end - limit):end], budget=512 * 1024)
         return {"items": page, "start": end - len(page), "total": total, "engine": "codex"}
 
-    async def history_image(self, project, chat, message_id, index):
-        target = await asyncio.to_thread(self.aliases.target, project, chat)
+    async def _read_turns(self, project, thread):
         try:
-            source = (await self._metadata(project, "thread/read", {"threadId": target, "includeTurns": True})).get("thread", {})
+            data = await self._metadata(project, "thread/read", {"threadId": thread, "includeTurns": True})
         except codex_rpc.RpcError as error:
             if error.not_found:
                 raise Refused("not_found", "нет такого чата") from None
             raise
+        return data.get("thread", {})
+
+    async def history_image(self, project, chat, message_id, index):
+        target = await asyncio.to_thread(self.aliases.target, project, chat)
+        source = await self._read_turns(project, target)
         if not same_project(source.get("cwd"), project):
             raise Refused("not_found")
         for turn in source.get("turns", []):
@@ -718,7 +722,7 @@ class CodexRunner(Runner):
 
     async def fork_chat(self, project, chat, before=None):
         target = await asyncio.to_thread(self.aliases.target, project, chat)
-        source = (await self._metadata(project, "thread/read", {"threadId": target, "includeTurns": True})).get("thread", {})
+        source = await self._read_turns(project, target)
         if not same_project(source.get("cwd"), project):
             raise Refused("not_found")
         turns = source.get("turns", [])
@@ -747,7 +751,7 @@ class CodexRunner(Runner):
                 raise Refused("unsupported", "Codex не создал независимую ветку")
             # Старый CLI может проигнорировать неизвестный lastTurnId: проверяем реальный результат.
             if last_turn is not None:
-                copied = (await self._metadata(project, "thread/read", {"threadId": tid, "includeTurns": True})).get("thread", {})
+                copied = await self._read_turns(project, tid)
                 if [turn.get("id") for turn in copied.get("turns", [])] != [turn.get("id") for turn in turns[:index]]:
                     raise Refused("unsupported", "Обновите Codex: ветвление до выбранного сообщения не поддерживается")
             chat_id = str(uuid.uuid4())
@@ -820,7 +824,7 @@ class CodexRunner(Runner):
     async def subagent_history(self, project, chat, child):
         if child not in {row["id"] for row in (await self.subagents(project, chat))["items"]}:
             raise Refused("not_found", "Подзадача не принадлежит этому чату")
-        data = (await self._metadata(project, "thread/read", {"threadId": child, "includeTurns": True})).get("thread", {})
+        data = await self._read_turns(project, child)
         if not same_project(data.get("cwd"), project):
             raise Refused("not_found")
         items = await asyncio.to_thread(normalize, data.get("turns", []))

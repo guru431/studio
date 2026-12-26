@@ -725,7 +725,10 @@ def test_security_log_sees_sent_and_wrong_codes_with_address(studio, mail):
         assert studio.c.post("/account/code", json={"code": wrong}).status_code == 400
     body = {"login": "owner", "password": PASSWORD, "name": "Computer"}
     assert studio.c.post("/api/agent/enroll", json=body).status_code == 428
-    assert studio.c.post("/api/agent/enroll", json={**body, "code": wrong}).status_code == 400
+    wrong = "000000" if code(mail) != "000000" else "111111"
+    rejected = studio.c.post("/api/agent/enroll", json={**body, "code": wrong})
+    assert rejected.status_code == 400 and rejected.json()["detail"]["code"] == "wrong_code"
+    assert rejected.json()["detail"]["left"] > 0
     rows = [tuple(r) for r in state.DB.execute("SELECT kind,detail,count,ip IS NOT NULL FROM security_events"
                                                " WHERE user_id=? ORDER BY id", (uid,))]
     assert rows == [("login_code_sent", "login", 1, 1), ("login_code_fail", "login", 3, 1),

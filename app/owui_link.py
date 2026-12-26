@@ -484,6 +484,8 @@ async def restart_account(acc) -> None:
     replacement = LINKS[acc.id] = Link(acc)
     replacement.watchers, replacement.turns = previous.watchers, previous.turns
     replacement.since, replacement.shown = previous.since, previous.shown
+    replacement.started, replacement.inactive = previous.started, previous.inactive
+    previous.started, previous.inactive = {}, {}
     previous.watchers, previous.turns = [], {}
     replacement._set("down")
     await previous.close()

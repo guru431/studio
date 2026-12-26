@@ -74,9 +74,6 @@ def copy_state(project, place, inventory, path):
     current = items.get(project)
     if name and folder:
         expected = path.normcase(path.normpath(path.join(folder, name)))
-        actual = current.get("dir") if current is not None else None
-        if current is not None and (not isinstance(actual, str) or path.normcase(path.normpath(actual)) == expected):
-            return "present"
         if any(isinstance(actual := item.get("dir"), str) and path.normcase(path.normpath(actual)) == expected
                for item in items.values()):
             return "present"

@@ -609,7 +609,7 @@ def test_video_refinement_only_changes_gateway_prompt_and_first_frame(studio):
     assert Image.open(BytesIO(image)).size == (720, 1280)
 
 
-def test_common_deadlines_are_separate_and_admin_only(studio):
+def test_common_deadlines_are_separate_and_admin_only(studio, monkeypatch):
     from test_knowledge import upload
     member = make_user(studio, "member")
     make_user(studio, "manager", is_admin=True)
@@ -624,7 +624,11 @@ def test_common_deadlines_are_separate_and_admin_only(studio):
     row, = studio.c.post(path, json=query).json()["items"]
     url = f"/api/knowledge/documents/{doc['id']}/deadline"
     mark = {"shared": True, "key": row["key"], "done": True}
-    assert studio.c.put(url, json=mark).status_code == 200
+    import knowledge_records
+    with monkeypatch.context() as patch:
+        patch.setattr(knowledge_records, "contents", lambda *args: pytest.fail("Повторное чтение документа"))
+        assert studio.c.put(url, json=mark).status_code == 200
+    assert studio.c.put(url, json=dict(mark, key="a" * 64)).status_code == 404
     signin(studio, "member")
     result = studio.c.post(path, json=query).json()
     assert result["items"][0]["done"] and not result["may_mark_shared"]
@@ -750,7 +754,8 @@ def test_book_file_links_are_scoped_to_user_and_permitted_hosts(studio, monkeypa
     monkeypatch.setenv("STUDIO_BOOK_LIBGEN_URL", "https://index.example.test")
     assert lib.zlib_user(10) and not lib.zlib_user(11)
     for url in ("http://books.example.test/file", "https://private.example.test/file",
-                "https://user@books.example.test/file"):
+                "https://user@books.example.test/file",
+                "/files/%2e%2e/book", "/files/x%5cname"):
         with pytest.raises(ValueError):
             lib.file_route("zlib", url)
 

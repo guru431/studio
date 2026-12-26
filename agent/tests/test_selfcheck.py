@@ -80,7 +80,7 @@ def test_login_signs_come_from_files_and_variables_only(tmp_path, monkeypatch):
 
 async def test_agent_log_returns_masked_tail_of_both_files(opened, home):
     (home / "agent.log.1").write_text("".join(f"old {i}\n" for i in range(300)), encoding="utf-8")
-    (home / "agent.log").write_text("new C:\\Users\\someone\\x.txt\nnew /home/someone/x\x1b[0m\nnew \\\\host\\share\n"
+    (home / "agent.log").write_text("new C:\\Users\\someone name\\x.txt\nnew /home/someone name/x\x1b[0m\nnew \\\\host\\share\n"
                                     + "".join(f"new {i}\n" for i in range(150)), encoding="utf-8")
     lines = (await opened.handle(req("agent_log")))[0]["data"]["lines"]
     assert len(lines) == limits.LOG_TAIL

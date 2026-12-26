@@ -7,6 +7,17 @@ from studio_agent.turns import Runner
 from test_turns import CHAT, PID, marked, project, settle
 
 
+def test_tail_retains_phase_boundaries_next_to_prefix():
+    from studio_agent import timeline
+
+    parts = []
+    timeline.text_part(parts, 0, 3, phase="commentary")
+    timeline.text_part(parts, 3, 5, phase="final_answer")
+    result = timeline.tail(parts, [], cut=1, prefix="…")
+    assert [part.get("phase") for part in result] == [None, "commentary", "final_answer"]
+    assert [(part["start"], part["end"]) for part in result] == [(0, 1), (1, 3), (3, 5)]
+
+
 class StateClient(FakeClient):
     async def get_server_info(self):
         return {"current_permission_mode": self.options.permission_mode or "auto", "models": [

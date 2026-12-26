@@ -14,7 +14,9 @@ def _display(cell):
         return value.strftime("%d.%m.%Y %H:%M" if "h" in fmt else "%d.%m.%Y")
     if type(value) in (float, int):
         if re.fullmatch("0{2,64}", fmt):
-            return str(int(value)).zfill(len(fmt))
+            from decimal import Decimal, ROUND_HALF_UP
+            rounded = int(Decimal(value).to_integral_value(rounding=ROUND_HALF_UP))
+            return str(rounded).zfill(len(fmt) + (rounded < 0))
         spec = re.fullmatch(r"(?:#,##)?0(?:\.(0{1,15}))?(%?)", fmt)
         if spec:
             n = len(spec[1] or "")

@@ -190,7 +190,7 @@ class MainWindow(ConnectionTab, SettingsTabs):
                 width += self.scroll.winfo_reqwidth()
         x = max(left, min(self.win.winfo_x(), left + available_width - width - self.px(16)))
         y = max(top, min(self.win.winfo_y(), top + available_height - height - self.px(48)))
-        self.win.geometry(f"{x:+d}{y:+d}")
+        self.win.geometry(f"+{x}+{y}")
 
     def scroll_wheel(self, event):
         if self.viewport.yview() != (0.0, 1.0):

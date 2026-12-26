@@ -261,7 +261,7 @@ export function mount(host, ctx) {
 
   function drawList() {
     const needle = search.value.trim().toLocaleLowerCase();
-    const links = chatItems.filter((item) => item.title.toLocaleLowerCase().includes(needle)).map(chatLink);
+    const links = chatItems.filter((item) => (item.title || '').toLocaleLowerCase().includes(needle)).map(chatLink);
     list.replaceChildren(...links);
     if (!links.length) list.append(el('p', { class: 'muted small' }, tr("Диалогов пока нет")));
   }

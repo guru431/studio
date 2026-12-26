@@ -385,10 +385,11 @@ def test_excel_formats_formula_cache_and_budget():
     from datetime import datetime
     def cell(value, fmt="", kind="n", key="A1"):
         return SimpleNamespace(value=value, number_format=fmt, data_type=kind, coordinate=key)
-    row = [cell(1.125, "0.00"), cell(12345.6, "#,##0.0"), cell(-5, "0000"), cell(0.125, "0%"), cell(True),
+    row = [cell(1.125, "0.00"), cell(12345.6, "#,##0.0"), cell(-5, "0000"), cell(12.5, "0000"), cell(-12.5, "0000"), cell(0.125, "0%"), cell(True),
            cell(datetime(2024, 1, 2, 4, 5), "dd.mm.yyyy hh:mm"), cell(None), cell("=x"), cell(2.5, "general")]
     for formatted in (True, False):
         same("excel_row", row, None, "лист", len(row), formatted)
+    assert same("excel_row", [cell(12.5, "0000"), cell(-12.5, "0000")], None, "", 2, True)[1] == ["0013", "-0013"]
     same("excel_row", [], None, "", 1, True)
     invalid("excel_row", row, None, "Лист", 1, False)
     formulas = [cell("=0", "", "f", f"A{i}") for i in range(12)]
@@ -459,7 +460,7 @@ def test_media_target_paths_and_archive_limits():
 def test_voice_samples_drafts_range_and_wav_bytes():
     for fields in ({"start": "1.5", "end": "6"}, {}, {"start": "  0.1 "}):
         same("sample_range", fields, 4.5, 60.)
-    for fields in ({"start": "-1"}, {"end": "NaN"}, {"start": "bad"}, {"end": "61"}):
+    for fields in ({"start": "-1"}, {"end": "NaN"}, {"start": "bad"}, {"end": "61"}, {"end": 0}, {"end": False}):
         invalid("sample_range", fields, 4.5, 60.)
     invalid("sample_text", " \t", 20)
     same("sample_text", "  📢 ", 1)
@@ -537,7 +538,9 @@ def test_mcp_settings_reset_consent_only_for_changed_fields():
         result = same("mcp_patch", row, ids, off, tools, on, "on", 10)
         same("tool_state", result.get("mcp_tools_off", row["mcp_tools_off"]), "on")
     invalid("mcp_patch", row, None, [2, 2], None, None, "on", 10)
-    for tools in ({"01": ["x"]}, {"1": ["A", "B"]}, {"1": ["a b"]}, {"1": ["я"]}):
+    for ids in (5, [True], [[], 1], ["1"], [2, 2]):
+        invalid("mcp_patch", row, ids, None, None, None, "on", 10)
+    for tools in ([], {"1": None}, {"1": "a"}, {"1": [42]}, {"01": ["x"]}, {"1": ["A", "B"]}, {"1": ["a b"]}, {"1": ["я"]}):
         invalid("tool_names", tools, 1)
     raw = json.dumps({"server_id": 1, "stamp": "private", "arguments": {}, "voice_id": "v", "tool": "ask"})
     assert "stamp" not in same("media_source", raw, True)
@@ -646,6 +649,8 @@ def test_search_results_and_exact_page_cut_behavior():
             {"url": url, "snippet": "я"*1400}]
     same("exa_results", "q", {"results": rows}, 10)
     same("exa_results", "q", {}, 10)
+    bad = [None, {"url": "javascript:1"}, {"url": "https://a b/"}, {"url": "https://u@a/"}]
+    assert not same("exa_results", "q", {"results": bad}, 10)["results"]
     for code, tag in ((401, ""), (403, "CRAWL_BUDGET_EXCEEDED"), (402, "ROBOTS_FILTER_FAILED"), (429, 1)):
         same("exa_error", {"tag": tag}, code, "auth")
     rows += [None, {"url": "https://user@example.test/"}, {"url": "a b"}, {"url": "http://["}]

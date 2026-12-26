@@ -11,7 +11,7 @@ from fakes import PNG_REAL
 from scans import scan_pdf
 from test_mcp import TOKEN as MCP_TOKEN, URL as MCP_URL
 from test_mcp_dialog import server
-from test_ui_browser import (ANSWERED, API, NO_OVERFLOW, READY, attach, browser, live,  # noqa: F401
+from test_ui_browser import (ANSWERED, API, NO_OVERFLOW, READY, add_gateway, attach, browser, go, live,  # noqa: F401
                              live_sql, open_new_chat, problems, set_value, signin)
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(120)]
@@ -241,7 +241,8 @@ def test_quick_media_actions_open_forms_with_presets_and_keep_draft(browser, liv
     assert not r.get("failed"), r
     v = r["values"]
     assert v["download"] == ["#/media/download?action=download", ""]
-    assert v["catalog"][0] == "download" and len(set(v["catalog"])) == len(v["catalog"]) == 97
+    assert v["catalog"][0] == "download" and len(set(v["catalog"])) == len(v["catalog"]) == 98
+    assert 'pdf-tool-spread' in v['catalog']
     assert v["layout"] == [2 if width == 320 else 5, 1, "Быстрые действия",
                            "Напишите сообщение или прикрепите документ — PDF, DOCX, TXT, MD или фото", True, "auto", 7]
     assert v["quickSizing"] == [True, True, True]
@@ -253,7 +254,10 @@ def test_quick_media_actions_open_forms_with_presets_and_keep_draft(browser, liv
     assert not problems(r), problems(r)
 
 
-def test_quick_catalog_opens_every_tool_and_hides_external_actions_when_restricted(browser, live):
+@pytest.mark.parametrize("admin", [False, True])
+def test_quick_catalog_opens_every_tool_and_hides_external_actions_when_restricted(browser, live, admin):
+    login = f"catalog-{int(admin)}"
+    live.add_user(login, is_admin=admin)
     check = """(async () => {
       const root = document.querySelector('.chat-quick');
       const groups = [...root.querySelectorAll('.chat-quick-group')];
@@ -281,7 +285,17 @@ def test_quick_catalog_opens_every_tool_and_hides_external_actions_when_restrict
         + 'mts-statement mts-plan mts-structure mts-delivery mts-status mts-codes').split(' ')) await open(id);
       document.querySelector('#composer .add-source').click();
       document.querySelector('#chat-file-tools').click();
-      const missing = [...document.querySelector('#tool-operation').options].filter(o => !names.has(o.value)).map(o => o.value);
+      const selector = document.querySelector('#tool-operation');
+      const additional = [...selector.options].map(o => o.value).filter(name => !names.has(name));
+      for (const key of additional) {
+        selector.value = key;
+        selector.onchange();
+        if (selector.value === key && document.querySelector('#tool-run')?.textContent) names.add(key);
+      }
+      const { toolTitles } = await import('/static/js/studio-tools.js');
+      const admin = ['mts-location', 'mts-structure-sim', 'mts-personal-status', 'mts-personal', 'mts-sim-list'];
+      const missing = [...toolTitles.keys()].filter(name => !admin.includes(name) && !names.has(name));
+      const adminTools = [...names].filter(name => admin.includes(name));
       document.querySelector('#studio-tools').close();
       const find = root.querySelector('input'), select = root.querySelector('select');
       function matches(query) {
@@ -296,16 +310,20 @@ def test_quick_catalog_opens_every_tool_and_hides_external_actions_when_restrict
       const protectedIds = ['mts-balance', 'web-page', 'youtube', 'torrents', 'get-book', 'rates', 'dub', 'share', 'computer'];
       const secured = protectedIds.every(id => quick(id).hidden) && !quick('compare').hidden && select.value === '';
       root.setRestricted(false);
-      return {groups:groups.map(g=>g.querySelectorAll('button').length), operations, help, search, selected, secured, missing,
+      return {groups:groups.map(g=>g.querySelectorAll('button').length), operations, help, search, selected, secured, additional, missing, adminTools,
               restored:protectedIds.every(id => !quick(id).hidden)};
     })()"""
-    result = browser.drive(live.url + "/", [*signin(), ("wait", READY), *open_new_chat(),
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_gateway(),
+        *go("settings"), ("wait", "document.querySelector('.settings-nav')"), *open_new_chat(),
+        ("wait", "!document.querySelector('#composer').hidden"),
         set_value("#chat-input", "Черновик"), ("eval", "check", check),
         ("eval", "draft", "document.getElementById('chat-input').value")])
     assert not result.get("failed"), result
     data = result["values"]["check"]
-    assert data["groups"] == [7, 7, 4, 3, 3, 7, 10, 2, 3, 3, 13, 5, 4, 5, 11, 10]
-    assert set(data["missing"]) == {"youtube", "video-info", "dub", "subtitles", "track", "probe"}
+    assert data["groups"] == [7, 7, 4, 3, 3, 7, 10, 2, 3, 3, 14, 5, 4, 5, 11, 10]
+    assert data["missing"] == []
+    assert len(data["adminTools"]) == (5 if admin else 0)
+    assert {"youtube", "video-info", "dub", "subtitles", "track", "probe", "searchable", "kb-task", "python"} <= set(data["additional"])
     assert len(data["operations"]) == 40
     for action, (operation, target) in data["operations"].items():
         assert operation == {"word-merge": "merge", "markdown-file": "document", "convert-book": "convert", "djvu": "convert",

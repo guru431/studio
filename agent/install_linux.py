@@ -127,8 +127,8 @@ def main():
     parser.add_argument("--system-command-for", metavar="USER",
                         help="зарегистрировать системную команду для существующей установки пользователя")
     args = parser.parse_args()
-    if sys.platform != "linux" or sys.version_info < (3, 11):
-        parser.error("Нужны Linux и Python 3.11+ для запуска установки")
+    if sys.platform != "linux" or sys.version_info < (3, 11) or not hasattr(tarfile, "data_filter"):
+        parser.error("Нужны Linux и Python 3.11+ с поддержкой tarfile.data_filter для запуска установки")
     os.umask(0o077)
     import pwd
     from studio_agent import host, linux_dispatch, linux_register

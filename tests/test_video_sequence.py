@@ -29,6 +29,14 @@ def test_step_118_accepts_previous_single_video_writer(migration_db):
         ("after", 5, None, 0), ("before", 5, None, 0)]
 
 
+def test_repeat_active_sequence_uses_requested_duration(studio):
+    add_gateway(studio)
+    first = create_video(studio, sequence_seconds=12).json()["id"]
+    repeated = studio.c.post(f"/api/videos/{first}/repeat", json={})
+    assert repeated.status_code == 201
+    assert [r[0] for r in state.DB.execute("SELECT sequence_seconds FROM videos")] == [12, 12]
+
+
 @pytest.mark.parametrize("outcome", ["done", "cancel", "failed", "conversion"])
 def test_continue_from_last_frame_and_preserve_playable_prefix(studio, monkeypatch, outcome):
     add_gateway(studio)
@@ -64,6 +72,8 @@ def test_continue_from_last_frame_and_preserve_playable_prefix(studio, monkeypat
             assert [v[0]["seconds"] for v in studio.gw.video_forms] == ["5", "5", "2"]
     record = item(studio, vid)
     assert record["state"] == "done" and record["seconds"] == (12 if outcome == "done" else 5)
+    if outcome != "done":
+        assert record["detail"] == "Сохранена готовая часть ролика"
     body = studio.c.get("/api/media/" + record["media_id"]).content
     assert body == MP4*(3 if outcome == "done" else 1)
     assert state.DB.execute("SELECT count(*) FROM videos").fetchone()[0] == 1

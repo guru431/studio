@@ -56,7 +56,8 @@ const PIN_MAX = 8;
 const PIN_WARN = 5;                    // с этого остатка подпись называет число попыток
 const CHANNEL = 'studio-lock';
 const SHARE_MS = 1000;
-const EXHAUSTED = tr("PIN не принимается после 10 ошибок — откройте паролем учётки");     // = screenlock pin_exhausted
+let pinLimit;
+const exhausted = () => tr("PIN не принимается после {0} ошибок — откройте паролем учётки", pinLimit);
 
 /** «осталась 1 попытка», «осталось 3 попытки», «осталось 5 попыток». */
 export function attemptsLeft(n) {
@@ -182,6 +183,7 @@ function cover(on) {
 /** Снимок из HTML или API: только состояние и CSRF, доступ по-прежнему проверяет сервер. */
 function useLockState(state) {
   useCsrf(state.csrf);
+  pinLimit = state.pin_limit;
   token = true;
   pinOn = !!state.pin && state.pin_left > 0;
   policy = { enabled: state.enabled, sections: state.sections || ['*'], timeout: state.timeout ?? 60 };
@@ -498,7 +500,7 @@ function applyState(state) {
   } else if (pinOn) {
     if (pinPad.hidden) offerPin();     // свежий ответ не стирает уже набранные во время проверки цифры
     openButton.hidden = !keys;
-  } else if (state.pin) pinGone(EXHAUSTED);
+  } else if (state.pin) pinGone(exhausted());
   else if (!keys) offerPassword();
   else {
     forgetDigits();
@@ -656,7 +658,7 @@ async function openWithPin() {
     pinGoing = false;
     paintPin();
     const left = err.detail ? err.detail.left : undefined;
-    if (err.code === 'pin_exhausted' || (err.code === 'pin' && left === 0)) pinGone(EXHAUSTED);
+    if (err.code === 'pin_exhausted' || (err.code === 'pin' && left === 0)) pinGone(exhausted());
     else if (err.code === 'no_pin') pinGone('');                // PIN убрали на другом устройстве
     else if (err.code === 'pin') say(left <= PIN_WARN ? tr("Неверный PIN — {0}", attemptsLeft(left)) : tr("Неверный PIN"), 'error');
     else say(words(err), 'error');
@@ -690,7 +692,8 @@ function onVisibility() {
       cover(true);
     }
     if (currentPolicy().enabled && currentPolicy().timeout === 0 && !waiting) {
-      waitOpen(requestLock());
+      if (guarded()) waitOpen(requestLock());
+      else requestLock().then(() => forgetGuarded(true));
     }
     return;
   }

@@ -65,6 +65,11 @@ export function ldapSettings(onSave) {
 
   form.addEventListener('submit', event => { event.preventDefault(); send(true); });
   check.addEventListener('click', () => send(false));
-  api('GET', endpoint).then(value => { fill(value); busy(false); }).catch(error => { note.textContent = words(error); });
+  async function load() {
+    note.replaceChildren();
+    try { fill(await api('GET', endpoint)); busy(false); }
+    catch (error) { note.replaceChildren(words(error), ' ', button(tr('Повторить'), { type: 'button' }, load)); }
+  }
+  load();
   return root;
 }

@@ -150,7 +150,7 @@ def test_late_recovery_does_not_replace_another_chat_or_its_draft(browser, live)
           window.firstId=String(url).split('/')[3]; await response.arrayBuffer();
           throw new TypeError('Lost accepted response');
         }
-        if (String(url)==='/api/chats/'+window.firstId && (options.method||'GET')==='GET')
+        if (String(url).split('?')[0]==='/api/chats/'+window.firstId && (options.method||'GET')==='GET')
           return new Promise(resolve=>window.releaseHistory=()=>resolve(response));
         return response;
       }; return true;

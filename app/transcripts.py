@@ -629,7 +629,7 @@ def _name(raw: str) -> str:
 
 def _int_header(request: Request, key: str) -> "int | None":
     value = request.headers.get(key, "").strip()
-    return int(value) if value.isdigit() else None
+    return int(value) if len(value) <= 19 and value.isascii() and value.isdigit() else None
 
 
 def _language(value) -> "str | None":

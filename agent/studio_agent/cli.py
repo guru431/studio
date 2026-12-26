@@ -163,7 +163,8 @@ def settings_from(info, root, context=None, *, model=None, effort=None, access=N
     """Конкретные значения от CLI; auto — штатное автоматическое усилие, если уровень не задан."""
     context = context or {}
     rows = info.get("models", []) if isinstance(info, dict) else []
-    selected = next((r for r in rows if r.get("value") == (model or "default")), {})
+    rows = rows if isinstance(rows, list) else []
+    selected = next((r for r in rows if isinstance(r, dict) and r.get("value") == (model or "default")), {})
     actual_model = context.get("model") or selected.get("resolvedModel") or model
     level = None
     for path in [Path(os.environ.get("CLAUDE_CONFIG_DIR", str(Path.home() / ".claude"))) / "settings.json",

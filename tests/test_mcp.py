@@ -27,6 +27,28 @@ def test_mcp_module_can_be_loaded_by_the_service_console_before_main():
     assert result.returncode == 0, result.stderr.decode(errors='replace')
 
 
+def test_forced_cleaner_blocks_all_external_rpc_and_session_close(studio, monkeypatch):
+    from fastapi import HTTPException
+
+    sid = add(studio)
+    calls = mock(studio)
+    uid = studio.c.get("/api/me").json()["id"]
+    session = mcp_client.Session(mcp_client.row(uid, sid), uid=uid)
+    session.session = "active"
+    monkeypatch.setattr(mcp_client.cleaner_route, "forced", lambda: True)
+    monkeypatch.setattr(mcp_client.cleaner_route, "is_external_url", lambda url: True)
+
+    async def blocked():
+        for method in ("initialize", "tools/list", "prompts/get", "resources/read", "tools/call"):
+            with pytest.raises(HTTPException) as exc:
+                await session.rpc(method)
+            assert exc.value.detail["code"] == "cleaner_forced"
+        await session.close()
+
+    studio.c.portal.call(blocked)
+    assert not calls
+
+
 def add(studio):
     add_gateway(studio)
     response = studio.c.post('/api/mcp', json={'name': 'Tools', 'url': URL, 'token': TOKEN})

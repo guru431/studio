@@ -182,7 +182,8 @@ export function softwareView({ locked }) {
     host.querySelectorAll('button').forEach((button) => { button.disabled = true; });
     try {
       const query = path.includes('?') ? '&inventory=1' : '?inventory=1';
-      if (target.studio_install) {
+      if (target.studio_install && (path.includes('refresh=true') || target.studio_install === 'installing'
+          || target.studio_install === 'ready' && !target.studio_verified && !target.studio_warning)) {
         const { items } = await api('GET', '/api/agents', undefined, { signal });
         const updated = items.find(row => row.id === target.id);
         if (mine !== generation || !agent) return;

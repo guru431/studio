@@ -113,7 +113,7 @@ def list_children(project, chat, *, choices=None, live=()):
         rows[row["id"]] = dict(row)
     unfinished = {aid for aid, row in rows.items() if row["status"] != "running"}
     for aid, status in _transcript_statuses(project, chat, unfinished).items():
-        if status == "completed" or rows[aid]["status"] not in ("failed", "stopped"):
+        if status == "completed":
             rows[aid]["status"] = status
     base = _resolve_subagents_dir(chat, str(project)) if rows else None
     if base is not None:

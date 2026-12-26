@@ -211,16 +211,22 @@ class Portal:
     def input(self, events):
         s = self.session
         for event in events:
-            kind = event['type']
+            kind = event.get('type') if isinstance(event, dict) else None
             if kind == 'move':
+                if any(type(event.get(k)) not in (int, float) or not 0 <= event[k] <= 1 for k in ('x', 'y')):
+                    raise Denied('invalid')
                 node, w, h = self.monitor(event['monitor'])
                 s.pointer_position(node, event['x'] * (w - 1), event['y'] * (h - 1))
             elif kind == 'button':
+                if event.get('button') not in ('left', 'right', 'middle') or type(event.get('down')) is not bool:
+                    raise Denied('invalid')
                 s.pointer_button({'left': 272, 'right': 273, 'middle': 274}[event['button']], int(event['down']))
             elif kind == 'wheel':
                 s.pointer_axis(False, event['dx'], event['dy'])
                 s.pointer_axis(True, 0, 0)
             elif kind == 'key':
+                if not isinstance(event.get('code'), str) or event['code'] not in KEYS or type(event.get('down')) is not bool:
+                    raise Denied('invalid')
                 s.keyboard_key(False, KEYS[event['code']], int(event['down']))
             elif kind == 'text':
                 # Keysyms carry Unicode independently of the local keymap.
@@ -232,6 +238,8 @@ class Portal:
                         key |= 0x01000000
                     s.keyboard_key(True, key, 1)
                     s.keyboard_key(True, key, 0)
+            else:
+                raise Denied('invalid')
         return {}
 
     def _clipboard_transfer(self, session, mime, serial):
@@ -309,12 +317,14 @@ class Portal:
                 query = receive(sock)
                 self.ready()
                 send(sock, {'value': calls[query.pop('op')](**query)})
+            except (KeyError, TypeError):
+                send(sock, {'error': 'invalid'})
             except Denied as error:
                 send(sock, {'error': str(error)})
                 if str(error) == 'desktop_unavailable':
                     loop.quit()
                     return False
-            except (EOFError, OSError, ValueError, KeyError, TypeError, self.glib.Error):
+            except (EOFError, OSError, ValueError, self.glib.Error):
                 loop.quit()
                 return False
             return True

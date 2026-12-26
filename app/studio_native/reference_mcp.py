@@ -44,7 +44,7 @@ ARG = re.compile(r"[A-Za-z0-9_.-]{1,128}")
 
 
 def _mcp_number(value):
-    return type(value) in (int, float) and math.isfinite(value)
+    return type(value) is int or (type(value) is float and math.isfinite(value))
 
 
 def _condition(raw):
@@ -113,7 +113,8 @@ def confirm_needed(hint, args) -> bool:
         return False
     if not confirm["when"]:
         return True
-    args = args if isinstance(args, dict) else {}
+    if not isinstance(args, dict):
+        return True
     return any(_exceeds(args.get(item["arg"]), item["gt"]) if "gt" in item else _filled(args.get(item["arg"]))
                for item in confirm["when"])
 
@@ -133,8 +134,9 @@ def model_catalog(payload, limit, maximum):
 
 
 def declared_models(tool, limit, maximum):
-    prop = tool["schema"].get("properties", {}).get("model", {})
-    models = tool.get("models")
+    prop = _schema_at(tool, "schema", "properties", "model")
+    prop = prop if isinstance(prop, dict) else {}
+    models = _schema_at(tool, "models")
     if models is None:
         models = [prop["const"]] if "const" in prop else prop.get("enum", [prop.get("default")])
     return [model for model in models[:maximum] if valid_model_id(model, limit)
@@ -175,9 +177,9 @@ def service_models(data, paths):
 
 def chat_sampling(tool, keys):
     """Per-chat overrides are sent only for numeric fields declared by this llm_ask tool."""
-    properties = tool["schema"].get("properties", {})
+    properties = _schema_at(tool, "schema", "properties")
     return [key for key in keys if key != "reasoning_effort"
-            and properties.get(key, {}).get("type") in ("number", "integer")]
+            and _schema_at(properties, key, "type") in ("number", "integer")]
 
 
 def chat_message_limit(tool, default_count):
@@ -380,7 +382,8 @@ def mcp_state(body, states, maximum, limit):
 
 def mcp_jobs(body, states):
     found = []
-    for item in body["jobs"]:
+    jobs = _schema_at(body, "jobs")
+    for item in jobs if isinstance(jobs, list) else ():
         if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not JOB_ID.fullmatch(item["id"]):
             continue
         created = item.get("created_at")
@@ -389,7 +392,7 @@ def mcp_jobs(body, states):
                       "status": state if state in states else "unknown",
                       "tool": _text(item.get("tool"), 64),
                       "created": created if type(created) in (int, float) and 0 <= created < 4102444800 else None})
-    next_cursor = body.get("next_cursor")
+    next_cursor = _schema_at(body, "next_cursor")
     if isinstance(next_cursor, str) and JOB_ID.fullmatch(next_cursor):
         return {"jobs": found, "next_cursor": next_cursor}
     return {"jobs": found}
@@ -418,10 +421,10 @@ def mcp_result_text(data, limit=60_000):
                 speaker = clean_text(segment.get("speaker"), 80)
                 lines.append(f"{speaker}: {segment['text']}" if speaker else segment["text"])
         if lines:
-            return "\n".join(lines)
+            return clean_text("\n".join(lines), limit)
     for key in ("text", "markdown", "translation"):
         if isinstance(data.get(key), str):
-            return data[key]
+            return clean_text(data[key], limit)
     choices = data.get("choices")
     if isinstance(choices, list) and choices and isinstance(choices[0], dict):
         message = choices[0].get("message")

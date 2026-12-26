@@ -5,6 +5,7 @@ import asyncio
 import os
 import stat
 import time
+import weakref
 
 from . import files, limits
 from .errors import Refused
@@ -46,7 +47,7 @@ def _walk(project, start, deadline, state, monotonic):
                         break
                     try:
                         info = entry.stat(follow_symlinks=False)
-                        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                        if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
                             continue
                         path = f"{relative}/{entry.name}" if relative else entry.name
                         files._parts(path)
@@ -86,11 +87,11 @@ class FileIndex:
     """Восемь индексов имён на 30 с; одновременные запросы не запускают повторные обходы."""
 
     def __init__(self, *, now=time.monotonic):
-        self.now, self.cache, self.lock = now, {}, asyncio.Lock()
+        self.now, self.cache, self.locks = now, {}, weakref.WeakValueDictionary()
 
     async def read(self, project, query):
         key = os.path.normcase(os.path.realpath(project))
-        async with self.lock:
+        async with self.locks.setdefault(key, asyncio.Lock()):
             hit = self.cache.get(key)
             if hit is None or self.now() - hit[0] >= 30:
                 data = await asyncio.to_thread(suggest, project, "", limit=None)

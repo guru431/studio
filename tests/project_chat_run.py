@@ -347,6 +347,16 @@ class Dialog:
             self.decisions.append((words, item[-1]))
         page.on("response", self.observe_response)
 
+    def check_history(self, timeout=5000):
+        users = self.page.locator("#messages .msg.user")
+        more = self.page.locator("#chat-more")
+        expect(users.first).to_be_attached(timeout=timeout)
+        while users.count() < self.count and more.is_visible():
+            previous = users.count()
+            more.click(timeout=timeout)
+            expect(users.nth(previous)).to_be_attached(timeout=timeout)
+        expect(users).to_have_count(self.count, timeout=timeout)
+
     def observe_response(self, response):
         if response.request.method == "POST" and (
             response.url.endswith(self.base + "/turns") or self.base + "/pending/" in response.url
@@ -671,6 +681,7 @@ def check_compaction(dialog, *, manual):
 def delivery(page, dialog, case, codes):
     report = dialog.report
     page.reload()
+    dialog.check_history()
     if dialog.summary:
         mark = page.locator("#messages .msg-summary")
         expect(mark).to_be_visible()
@@ -683,7 +694,6 @@ def delivery(page, dialog, case, codes):
             api(page, "GET", dialog.base + "/summary")["text"]
         )
         page.locator("#chat-summary-dialog .dialog-close").click()
-    expect(page.locator("#messages .msg.user")).to_have_count(dialog.count)
     report.check(
         "history-after-reload", case.ticket in page.locator("#messages .msg.user").first.inner_text()
     )
@@ -789,7 +799,7 @@ def exercise_challenge(page, report, case, model, password, window, mcp_id):
                 "correction", case.correction + " Пересчитай план и объясни, какие строки изменились."
             )
             page.reload()
-            expect(page.locator("#messages .msg.user")).to_have_count(dialog.count)
+            dialog.check_history()
     check_compaction(dialog, manual=True)
     # Fork at the latest user turn. The branch must be usable and its new facts must stay out of the parent.
     original = api(page, "GET", dialog.base)["messages"]
@@ -797,8 +807,9 @@ def exercise_challenge(page, report, case, model, password, window, mcp_id):
     page.goto(page.url.split("#")[0] + "#/chat/" + fork["chat_id"])
     branch = Dialog(page, report, fork["chat_id"])
     branch.count = dialog.count - 1
-    expect(page.locator("#messages .msg.user")).to_have_count(branch.count)
     copied = api(page, "GET", branch.base)
+    expect(page.locator(f'#messages .msg[data-id="{copied["messages"][-1]["id"]}"]')).to_be_attached()
+    branch.check_history()
     report.check(
         "fork-boundary", [m["content"] for m in copied["messages"]] == [m["content"] for m in original[:-2]]
     )

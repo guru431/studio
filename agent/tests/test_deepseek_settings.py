@@ -141,6 +141,14 @@ def test_rows_of_the_shared_patch_are_not_overridden_and_base_urls_noted(tmp_pat
     assert summary["skipped"] == [{"name": "cordis.patch.yml", "reason": "unreadable"}]
 
 
+def test_model_before_unavailable_provider_is_skipped(tmp_path):
+    home = dsh(tmp_path, credentials=None)
+    source = parsed(**{WEB_TEXT: [WEB[1], WEB[0]]})
+    path, summary = ds.build(home, {}, tmp_path / "bridge", INSTALL, run=node(source))
+    assert {"name": "agent-default-model", "reason": "env_key"} in summary["skipped"]
+    assert path is None
+
+
 def test_provider_key_from_missing_env_var_is_skipped(tmp_path):
     home = dsh(tmp_path, credentials=None)
     path, summary = ds.build(home, {"PATH": "x"}, tmp_path / "bridge", INSTALL, run=node(parsed()))

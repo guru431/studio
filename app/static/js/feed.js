@@ -77,6 +77,7 @@ export function createPicker({ url, size, pollMs, running, paint, show, fail, po
   const s = { items: [], current: null, done: false, paging: false, load, more, refresh, select, deselect, forget, stop };
   let alive = true;
   let poll = null;
+  let failures = 0;
   let listing = 0;             // номер чтения первой страницы: запоздавшее прежнее не ляжет
   let removals = 0;            // удаления: страница, начатая до удаления, не вернёт удалённую
   let picking = 0;             // номер выбора: запоздалый ответ прежнего вид не займёт
@@ -88,17 +89,19 @@ export function createPicker({ url, size, pollMs, running, paint, show, fail, po
     try {
       const first = (await api('GET', `${url}?limit=${size}`)).items;
       if (mine !== listing) return;
+      failures = 0;
       if (removed === removals) {
         s.items = withFirstPage(first, s.items, size);
         if (first.length < size) s.done = true;
       }
     } catch (err) {
       if (mine !== listing) return;
+      failures = Math.min(failures + 1, 4);
       fail(err);
     }
     paint();
     clearTimeout(poll);
-    if (alive && (s.items.some(running) || pollSelected && s.current && running(s.current))) poll = setTimeout(refresh, pollMs);
+    if (alive && (s.items.some(running) || pollSelected && s.current && running(s.current))) poll = setTimeout(refresh, pollMs * 2 ** failures);
   }
 
   async function more() {
@@ -122,10 +125,11 @@ export function createPicker({ url, size, pollMs, running, paint, show, fail, po
 
   async function refresh() {
     await load();
+    if (!alive || failures) return;
     const { current } = s;
     if (current && wanted === current.id && !(polled && running(current))) {   // выбор другой в пути — не перебивать
       const fresh = s.items.find((i) => i.id === current.id);
-      if (fresh && changed(fresh, current) || pollSelected && running(current)) await select(current.id);
+      if ((fresh && changed(fresh, current)) || (pollSelected && running(current))) await select(current.id);
     }
   }
 

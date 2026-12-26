@@ -561,7 +561,7 @@ async def resume(ident: str, body: ResumeDownload, request: Request):
         _, next_job = owned(request, folder.name)
         if spool.status(folder).get("state") == "uploading":
             fail(409, "media_state", "Продолжение загрузки уже готовится")
-        return describe(folder, next_job, details=True)
+        return await asyncio.to_thread(describe, folder, next_job, details=True)
     options = dict(original["download"])
     limits(options, request.headers.get("x-studio-confirmed") == "1")
     options["cookies"] = options.get("cookies", False) or body.cookies
@@ -662,7 +662,7 @@ async def start(ident: str, request: Request):
 @router.get("/jobs/{ident}")
 async def get_job(ident: str, request: Request, offset: int = 0):
     path, job = owned(request, ident)
-    return describe(path, job, details=True, offset=max(0, offset))
+    return await asyncio.to_thread(describe, path, job, details=True, offset=max(0, offset))
 
 
 @router.delete("/jobs/{ident}", status_code=204)
@@ -697,7 +697,7 @@ async def result(ident: str, request: Request, file: int | None = None, changed:
         if assets is None:
             entries = [(name, _output_file(path, name), job["created"]) for name in names]
         else:
-            indexed = library.read(path.parent, job["owner"])
+            indexed = await asyncio.to_thread(library.read, path.parent, job["owner"])
             chosen = set(names)
             entries = [(name, library.file_path(path.parent, job["owner"], key), job["created"]) for name, key in
                        zip(spool.read(path / "files.json"), assets) if key in indexed and name in chosen]

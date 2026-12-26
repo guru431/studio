@@ -878,12 +878,16 @@ async def _send_turn(acc, body: SendIn, chat: str | None, parent: str | None,
     require_delivery()
     owui_link.track(acc, chat or "", answer_id)                        # события ответа идут сразу за ответом POST
     try:
-        # По сетевой ошибке нельзя узнать, добавил ли Open WebUI сообщение. Сразу снимаем право удалить его файлы.
-        if items:
-            placeholders = ", ".join("?" for _ in items)
-            state.DB.execute(f"DELETE FROM owui_file_drafts WHERE account_id = ? AND file_id IN ({placeholders})",
-                             (acc.id, *(item["id"] for item in items)))
-        response = await call(acc, "POST", "/api/chat/completions", json=payload)
+        # Пока удерживается _file_lock, удалить черновик параллельно нельзя.
+        # При неопределённом исходе сообщение уже могло получить вложения.
+        response = None
+        try:
+            response = await call(acc, "POST", "/api/chat/completions", json=payload)
+        finally:
+            if items and (response is None or response.status_code not in (400, 401, 403, 404, 413, 422)):
+                placeholders = ", ".join("?" for _ in items)
+                state.DB.execute(f"DELETE FROM owui_file_drafts WHERE account_id = ? AND file_id IN ({placeholders})",
+                                 (acc.id, *(item["id"] for item in items)))
         _cut_status(acc, response, NO_CHAT)
         result = _ok(acc, response, dict)
         if result.get("queued") is True:                               # в чате идёт ответ: Open WebUI взял в очередь
@@ -1077,15 +1081,15 @@ async def upload(aid: int, request: Request):
                 log.info("owui %d: файл не обработан за %d с", acc.id, FILE_WAIT_SEC)
                 raise HTTPException(504, FILE_SLOW)
             await clock.SLEEP(FILE_POLL_SEC)
+        if await request.is_disconnected():
+            await _cleanup_upload(acc, file_id)
+            return Response(status_code=204)
         auth.recheck(request)
-    except HTTPException:
+        _row(acc.user_id, aid)
+        state.DB.execute("INSERT OR IGNORE INTO owui_file_drafts(account_id, file_id) VALUES (?, ?)", (aid, file_id))
+    except (HTTPException, asyncio.CancelledError):
         await _cleanup_upload(acc, file_id)
         raise
-    if await request.is_disconnected():
-        await _cleanup_upload(acc, file_id)
-        return Response(status_code=204)
-    _row(acc.user_id, aid)
-    state.DB.execute("INSERT OR IGNORE INTO owui_file_drafts(account_id, file_id) VALUES (?, ?)", (aid, file_id))
     log.info("owui %d: файл загружен, байт %d%s", acc.id, len(data), ", обработка не удалась" if stage == "failed" else "")
     found = {"id": file_id, "name": name, "kind": "image" if image else "file"}
     return {**found, "failed": True} if stage == "failed" else found
@@ -1236,8 +1240,8 @@ async def relogin(aid: int, body: LoginIn, request: Request):
     row = _row(uid, aid)
     acc, who = _account(row), _who(row)
     known = who.get("owui_user_id")
-    email = (who.get("email") or "") if known else " ".join((body.email or "").split())
-    if not known and not email:                # сохранённое не читается: email спросить, неудачей входа это не считать
+    email = (who.get("email") if known else None) or " ".join((body.email or "").split())
+    if not email:                # сохранённое не читается: email спросить, неудачей входа это не считать
         raise HTTPException(422, NEED_EMAIL)
     with _attempt(uid):
         async with _errors(acc):

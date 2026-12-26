@@ -234,9 +234,16 @@ async function chooseSessions() {
       const chosen = items.filter((_, n) => boxes[n].checked);
       take.disabled = all.disabled = true;
       for (const box of boxes) box.disabled = true;
-      const failed = await claimActiveSessions(chosen);
-      status.textContent = tr("Перенесено: {0} из {1}", chosen.length - failed, chosen.length);
-      document.dispatchEvent(new Event('studio-session-claimed'));
+      try {
+        const failed = await claimActiveSessions(chosen);
+        status.textContent = tr("Перенесено: {0} из {1}", chosen.length - failed, chosen.length);
+        document.dispatchEvent(new Event('studio-session-claimed'));
+      } catch (err) {
+        status.textContent = words(err);
+        all.disabled = false;
+        for (const box of boxes) box.disabled = false;
+        sync();
+      }
     };
   } catch (err) { status.textContent = words(err); }
 }

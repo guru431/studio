@@ -210,7 +210,7 @@ def _settle(video_id: str, state_: str, detail: str, media_id: "str | None" = No
         partial = state.DB.execute(f"SELECT media_id FROM videos WHERE id=? AND {WHERE_ACTIVE}"
                                    " AND assembled_seconds>0 AND media_id IS NOT NULL", (video_id,)).fetchone()
         if partial:
-            state_, detail_, media_id = "done", "Сохранена готовая часть ролика", partial[0]
+            state_, detail, media_id = "done", "Сохранена готовая часть ролика", partial[0]
     progress = ", progress = 100, seconds = coalesce(nullif(assembled_seconds,0), seconds)" if state_ == "done" else ""
     changed = state.DB.execute(f"UPDATE videos SET state = ?, detail = ?, media_id = ?, finished = ?{progress}"
                                f" WHERE id = ? AND {WHERE_ACTIVE}",
@@ -568,7 +568,7 @@ async def repeat_video(video_id: str, request: Request):
     except UploadError as e:
         raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
     operations.check(uid)
-    sequence = row["seconds"] if row["sequence_seconds"] and row["seconds"] > 5 else None
+    sequence = row["sequence_seconds"]
     clip = VideoIn(prompt=_asked_prompt(row), seconds=5 if sequence else row["seconds"], sequence_seconds=sequence,
                    quality=row["quality"],
                    smooth=bool(row["smooth"]), model=row["model"])

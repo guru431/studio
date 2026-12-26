@@ -165,11 +165,6 @@ pub fn copy_state<'py>(
         let normalize =
             |v: Value<'py>| path.call_method1("normcase", (path.call_method1("normpath", (v,))?,));
         let expected = normalize(path.call_method1("join", (folder, name))?)?;
-        if let Some(row) = current {
-            if at(&row, &["dir"]).is_none_or(|v| !v.is_instance_of::<PyString>()) {
-                return Ok("present".into());
-            }
-        }
         for (_, row) in catalog.iter() {
             if let Some(actual) = at(&row, &["dir"]).filter(|v| v.is_instance_of::<PyString>()) {
                 if normalize(actual)?.eq(&expected)? {

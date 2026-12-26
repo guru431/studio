@@ -23,8 +23,7 @@ request_sha256 в журнале. Строки старого формата б�
 При необходимости соберите локальную копию с выбранным ключом из файла .env:
     python3 studio-batch.py --make-local --vault-path vault.env --vault-key MEDIA_API_KEY
 Рядом появится studio-batch.local.py (в .gitignore, права 0700) — дальше запускайте её; её
-можно переносить на другие компьютеры как есть. Ключ на один запуск — --token (он виден в
-списке процессов).
+можно переносить на другие компьютеры как есть. Для одного запуска задайте переменную окружения STUDIO_GATEWAY_TOKEN.
 
 При долгой загрузке модели задайте --timeout. Если шлюз использует общий слот,
 --release-model задаёт его имя для освобождения. --keep-card пропускает освобождение.
@@ -137,7 +136,6 @@ def parse_args(argv):
                         "для --count картинок одного промпта")
     p.add_argument("--keep-card", action="store_true", help="не освобождать карту в конце")
     p.add_argument("--url", default=URL or os.environ.get("STUDIO_GATEWAY_URL", ""), help="база API или STUDIO_GATEWAY_URL")
-    p.add_argument("--token", default="", help="ключ API; можно передать в STUDIO_GATEWAY_TOKEN")
     p.add_argument("--plan", action="store_true", help="показать план без запросов и записи файлов")
     p.add_argument("--plan-json", action="store_true", help="показать план в JSON без запросов и записи файлов")
     p.add_argument("--list-models", action="store_true", help="показать каталог GET /models и выйти")
@@ -379,11 +377,11 @@ def write_picture(folder, stem, content):
 
 def run(args):
     """Прогон по файлу промптов; возвращает число не вышедших картинок."""
-    token = args.token or os.environ.get("STUDIO_GATEWAY_TOKEN", "") or EMBEDDED_KEY
+    token = os.environ.get("STUDIO_GATEWAY_TOKEN", "") or EMBEDDED_KEY
     if args.plan and (args.list_models or args.make_local):
         raise Fail("--plan несовместим с --list-models и --make-local")
     if not token and not args.plan:
-        raise Fail("Нет ключа шлюза. Задайте STUDIO_GATEWAY_TOKEN, --token или соберите копию через --make-local")
+        raise Fail("Нет ключа шлюза. Задайте STUDIO_GATEWAY_TOKEN или соберите копию через --make-local")
     url = args.url.rstrip("/")
     if not args.plan and not re.fullmatch(r"https?://[^\s'\"\x60?#]+", url):
         raise Fail("Укажите базу API через --url или STUDIO_GATEWAY_URL")

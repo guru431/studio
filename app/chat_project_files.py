@@ -370,10 +370,11 @@ def _folder_totals(uid, pid, parent, children):
         " SELECT id, id, user_id, media_id FROM chat_project_files"
         " WHERE project_id = :pid AND parent_id IS :parent AND media_id IS NULL"
         " UNION ALL SELECT tree.folder, f.id, f.user_id, f.media_id FROM tree JOIN chat_project_files f"
-        " ON f.parent_id = tree.id AND f.project_id = :pid WHERE tree.media_id IS NULL)"
+        " ON f.parent_id = tree.id AND f.project_id = :pid WHERE tree.media_id IS NULL"
+        " AND (f.expires_at IS NULL OR f.expires_at > :now))"
         " SELECT tree.folder, tree.user_id, tree.media_id, m.size FROM tree"
         " LEFT JOIN media m ON m.id = tree.media_id AND m.user_id = tree.user_id WHERE tree.id != tree.folder",
-        {"pid": pid, "parent": parent}).fetchall()
+        {"pid": pid, "parent": parent, "now": clock.NOW()}).fetchall()
     hidden = lock_policy.restricted_media({(r["user_id"], r["media_id"]) for r in rows if r["media_id"]})
     if any(r["media_id"] and r["user_id"] != uid for r in rows):
         hidden.update((r["user_id"], r["media_id"]) for r in state.DB.execute(
@@ -403,7 +404,7 @@ def _file(pid, item_id, name, size, mime, *, created, mtime=None, from_chat=Fals
 
 
 def _preview_kind(name, mime):
-    suffix = name.lower().rpartition(".")[2]
+    suffix = name.lower().rpartition(".")[2] if "." in name else ""
     if "." + suffix in office_preview.EXTENSIONS:
         return "office"
     if suffix in ("markdown", "mdown"):
@@ -912,7 +913,7 @@ def expire_files(pid=None):
     if state.DB.in_transaction:
         return
     candidates = state.DB.execute(
-        "SELECT f.* FROM chat_project_files f JOIN chat_projects p ON p.id=f.project_id AND p.user_id=f.user_id"
+        "SELECT f.* FROM chat_project_files f"
         " WHERE f.expires_at<=? AND f.media_id IS NOT NULL AND (? IS NULL OR f.project_id=?)"
         " ORDER BY f.expires_at LIMIT 256", (clock.NOW(), pid, pid)).fetchall()
     for row in candidates:
@@ -1056,7 +1057,8 @@ async def remove(pid: str, item_id: str, request: Request):
 def _asset(uid: int, pid: str, item_id: str):
     chat_projects.access(uid, pid)
     if item_id.startswith("chat-"):
-        rows = _chat_files(uid, pid, mid=item_id.removeprefix("chat-"), limit=1)
+        mid = item_id.removeprefix("chat-")
+        rows = _chat_files(uid, pid, mid=mid, limit=1) if _ID.fullmatch(mid) else []
         if not rows:
             raise _error(404, "gone", "файл не найден")
         author, mid, name, mime = (rows[0][key] for key in ("user_id", "id", "download_name", "mime"))

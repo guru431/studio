@@ -86,6 +86,16 @@ def _comparator(version: tuple[int, int, int], token: str) -> bool | None:
     if not match:
         return None
     op, base = match.group(1) or "=", _triple(match.group(2))
+    major, minor, patch = base
+    precision = match.group(2).count(".") + 1
+    if precision < 3:
+        upper = (major + 1, 0, 0) if precision == 1 else (major, minor + 1, 0)
+        if op == "=":
+            return base <= version < upper
+        if op == ">":
+            return version >= upper
+        if op == "<=":
+            return version < upper
     if op == ">=":
         return version >= base
     if op == ">":
@@ -96,12 +106,13 @@ def _comparator(version: tuple[int, int, int], token: str) -> bool | None:
         return version < base
     if op == "=":
         return version == base
-    major, minor, patch = base
-    if op == "~":
+    if precision == 1:
+        upper = (major + 1, 0, 0)
+    elif op == "~":
         upper = (major, minor + 1, 0)
     elif major:
         upper = (major + 1, 0, 0)
-    elif minor:
+    elif minor or precision == 2:
         upper = (0, minor + 1, 0)
     else:
         upper = (0, 0, patch + 1)

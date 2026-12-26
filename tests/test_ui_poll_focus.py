@@ -192,7 +192,7 @@ def test_panel_cancel_keeps_focus_through_detail_changes(browser, live, section)
 GROWING = """((cid, mid) => { window.polls = 0; const wait = window.setTimeout.bind(window); const real = window.fetch;
   window.setTimeout = (f, t, ...a) => wait(f, t === 2000 ? 50 : t, ...a);
   window.fetch = async (path, opts = {}) => {
-    if ((opts.method || 'GET') !== 'GET' || String(path) !== `/api/chats/${cid}`) return real(path, opts);
+    if ((opts.method || 'GET') !== 'GET' || String(path).split('?')[0] !== `/api/chats/${cid}`) return real(path, opts);
     window.polls += 1;
     const res = await real(path, opts);
     const body = await res.json();

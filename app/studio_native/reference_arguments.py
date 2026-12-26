@@ -107,7 +107,7 @@ def check_bounds(tool: dict, args: dict, limits) -> None:
         name = clean_text(key, 80)
         if kind == "boolean" and not isinstance(value, bool):
             raise ValueError(f"Значение «{name}» — да или нет")
-        if kind == "integer" and isinstance(value, float) and not value.is_integer():
+        if kind == "integer" and (isinstance(value, bool) or isinstance(value, float) and not value.is_integer()):
             raise ValueError(f"Значение «{name}» — целое число")
         longest = prop.get("maxLength") if kind == "string" else None
         if (isinstance(longest, int) and not isinstance(longest, bool) and 0 < longest <= maximum

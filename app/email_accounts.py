@@ -253,10 +253,12 @@ def bridge_code(uid: int, code: str, *, ip: str | None = None) -> None:
     if (row is None or row["expires"] <= clock.NOW() or row["attempts"] >= CODE_ATTEMPTS
             or row["password_stamp"] != security.digest(row["pw_hash"]) or row["email"] != row["current_email"]):
         raise invalid_token()
-    reserve_code_attempt(row["digest"])
+    left = reserve_code_attempt(row["digest"])
     supplied = hmac.digest(security.derivation_seed().encode(), (row["digest"] + ":" + code).encode(), "sha256").hex()
     if not hmac.compare_digest(supplied, row["secret_hash"]):
         security_log.record(uid, "login_code_fail", detail="bridge", ip=ip)
+        if left > 0:
+            raise HTTPException(400, {"code": "wrong_code", "message": "Неверный код", "left": left})
         raise invalid_token()
     if not state.DB.execute(
         "DELETE FROM email_tokens WHERE user_id = ? AND kind = 'bridge'"

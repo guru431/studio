@@ -19,7 +19,12 @@ def table_conditions(filters, width, number):
         raise ValueError("укажите до 20 условий отбора")
     tests = []
     for item in filters:
-        col = int(item["column"]) - 1
+        try:
+            if not isinstance(item, dict) or not {"column", "op", "value"} <= item.keys():
+                raise ValueError
+            col = int(item["column"]) - 1
+        except (ValueError, TypeError, OverflowError):
+            raise ValueError("проверьте столбец и значение фильтра") from None
         op = item["op"]
         value = str(item["value"]).strip()
         if not 0 <= col < width or len(value) > 500:
@@ -104,7 +109,7 @@ def table_report(columns, rows, opts, inspect, limit, number):
 def indexed_sheet(text, opts, number):
     from . import reference as core
     sheets, records = core.sheet_rows(text, opts.sheet)
-    if not 1 <= opts.sheet <= len(sheets):
+    if not 1 <= opts.sheet <= len(sheets) or not records:
         raise ValueError("выберите лист со строками")
     name = sheets[opts.sheet - 1]
     header = opts.header_row or records[0][0]
@@ -128,7 +133,7 @@ def indexed_sheet(text, opts, number):
     indices = core.filter_rows([v for _, v in selected], tests, number) if tests else range(len(selected))
     bounds = (left - 1, right) if opts.checks_columns else None
     col = opts.assignee_column - 1 if bounds and opts.assignee_column else None
-    if col is not None and col >= width:
+    if col is not None and not 0 <= col < width:
         raise ValueError("столбец исполнителя вне листа")
     result.update(core.sheet_page(selected, indices, min(opts.page, len(indices) + 1), bounds, col))
     return result

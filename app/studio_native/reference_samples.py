@@ -8,8 +8,8 @@ def sample_range(fields, minimum, maximum) -> tuple[float, float]:
     try:
         start = float(fields.get("start") or 0)
         end = fields.get("end")
-        length = float(end) - start if end else maximum
-    except (ValueError, OverflowError):
+        length = float(end) - start if end is not None and end != "" else maximum
+    except (TypeError, ValueError, OverflowError):
         start, length = -1, 0
     if not math.isfinite(start) or start < 0 or not minimum <= length <= maximum:
         raise ValueError("range")

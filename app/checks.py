@@ -423,7 +423,7 @@ def put_passport(conn, body: PassportIn) -> dict:
         built = _with_probes(conn, snap, "browser", fresh)
     else:
         probes = {**_probes(snap), **fresh}
-        listed = [capabilities.model_entry(m.model_dump(exclude_none=True)) for m in body.models or []]
+        listed = [entry for m in body.models or [] if (entry := capabilities.model_entry(m.model_dump(exclude_none=True)))]
         built = passport(conn, "browser", [r.model_dump() for r in body.routes or []],
                           capabilities.models(conn, listed, None, MODELS_MAX), probes)
         if body.models is not None:

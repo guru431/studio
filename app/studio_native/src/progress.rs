@@ -75,7 +75,7 @@ pub fn track_percent(line: &str, duration: f64) -> Option<f64> {
 
 #[pyfunction]
 pub fn merge_percent(data: &[u8], duration: f64) -> Option<f64> {
-    if duration == 0. {
+    if duration <= 0. {
         return None;
     }
     // bytes.splitlines() counts CRLF as a single line and drops the final separator.

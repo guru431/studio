@@ -630,13 +630,15 @@ def notify_failed_check() -> int:
         last = json.loads(row["value"]) if row else None
         if last is None or last["notified"]:
             continue
+        admins = [r["id"] for r in state.DB.execute("SELECT id FROM users WHERE is_admin = 1 AND disabled = 0")]
+        if not admins:
+            continue
         marked = json.dumps(last | {"notified": True})
         if state.DB.execute("UPDATE settings SET value = ? WHERE key = ? AND value = ?",
                             (marked, key, row["value"])).rowcount != 1:
             continue
         notice = COPY_NOTICE if key == manage.COPY_KEY else {
             lang: text.format(last["problems"]) for lang, text in CHECK_NOTICE.items()}
-        admins = [r["id"] for r in state.DB.execute("SELECT id FROM users WHERE is_admin = 1 AND disabled = 0")]
         for uid in admins:
             push.notify_later(uid, notice, "admin", tag, title=push.STUDIO)
         notified.update(admins)

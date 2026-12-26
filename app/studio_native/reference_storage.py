@@ -54,7 +54,8 @@ def storage_listing(reply, path, limit, maximum):
 
 
 def preview_kind(path, media, text):
-    suffix = "." + path.rpartition("/")[2].rpartition(".")[2].lower()
+    _, dot, ext = path.rpartition("/")[2].rpartition(".")
+    suffix = dot + ext.lower() if dot else "."
     if suffix in media:
         return media[suffix]
     if suffix == ".pdf":

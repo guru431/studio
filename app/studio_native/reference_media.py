@@ -65,7 +65,7 @@ def voiceover(binary, sources, destination, options):
     caption = sources[1]
     if any(c in caption for c in "'\n\r,;[]"):
         raise ValueError("caption")
-    caption = caption.replace(":", r"\:")
+    caption = caption.replace("\\", "\\\\").replace(":", r"\:")
     cmd = [*BASE, *INPUT, str(sources[0])]
     filters, tracks, active = [], [], []
     for i, (start, stop, speed) in enumerate(cues, 1):
@@ -105,6 +105,8 @@ def audio_plan(binary, operation, sources, destination, timing, speech, listing)
         return [*BASE, "-sseof", "-1", *INPUT, sources[0], "-map", "0:V:0", "-an",
                              "-fps_mode", "passthrough", "-update", "1", destination], None
     if operation in ("concat", "concat_video"):
+        if any("\n" in str(p) or "\r" in str(p) for p in sources):
+            raise ValueError("audio options")
         text = "".join("file '{}'\n".format(str(p).replace("'", "'\\''")) for p in sources)
         formats = "concat,mp3" if operation == "concat" else "concat,mov,mp4,m4a,3gp,3g2,mj2"
         return [*BASE, "-protocol_whitelist", "file", "-format_whitelist", formats,
@@ -163,7 +165,7 @@ def track_percent(line, duration):
 
 
 def merge_percent(data, duration):
-    if duration:
+    if duration > 0:
         for line in reversed(data.splitlines()[-40:]):
             if match := re.fullmatch(rb"out_time_us=(\d+)\s*", line):
                 return min(99.9, round(int(match[1]) / (duration * 10000), 1))
@@ -204,7 +206,8 @@ def track_commands(ffmpeg, inputs, run, output, opts, ext):
     manifest_data = None
     video = ["-protocol_whitelist", "file,pipe", "-i", str(inputs[0])]
     if mode == "probe":
-        return [["/usr/bin/ffprobe", "-v", "error", *video, "-show_entries",
+        probe = Path(ffmpeg).with_name("ffprobe.exe" if str(ffmpeg).lower().endswith(".exe") else "ffprobe")
+        return [[str(probe), "-v", "error", *video, "-show_entries",
                  "format=format_name,duration,size,bit_rate:stream=codec_name,codec_type,width,height,sample_rate,channels,"
                  "avg_frame_rate,r_frame_rate,bit_rate:stream_tags=language",
                  "-of", "json", "-o", str(output / "info.json")]], None

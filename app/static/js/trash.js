@@ -9,7 +9,6 @@ import { sizeText } from './settings.js';
 import { dateTime } from './time.js';
 import { button, el, field, openDialog, words } from './ui.js';
 
-const TRASH_DAYS = 14;                       // trash.TRASH_SEC: запись удалится сама через столько дней
 const KIND_TAGS = { chat_media: tr("файл диалога"), voices: tr("голос"), voice_samples: tr("образец голоса"),
   knowledge_bases: tr("база знаний"), kb_documents: tr("документ базы знаний") };
 const moment = (ts) => dateTime(ts, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
@@ -18,12 +17,14 @@ export function renderTrash(view) {
   const controller = new AbortController();
   const { signal } = controller;
   const host = view;
+  let days;
+  const retention = el('p', { class: 'muted small' });
   const note = el('p', { id: 'trash-status', class: 'status', role: 'status', 'aria-live': 'polite' });
   const list = el('div', { id: 'trash-list', class: 'trash-list' });
   const empty = button(tr("Очистить корзину"), { class: 'btn btn-danger', id: 'trash-empty', hidden: true },
     () => emptyDialog());
   view.append(el('div', { class: 'trash-page' },
-      el('p', { class: 'muted small' }, tr("Удалённое лежит здесь {0} дней, потом удаляется само. Вернуть может только владелец записи.", TRASH_DAYS)),
+      retention,
       el('div', { class: 'row' }, empty), note, list));
 
   const say = (text, kind) => {
@@ -62,7 +63,7 @@ export function renderTrash(view) {
         });
       }));
     const facts = [KIND_TAGS[item.kind], tr("удалено {0}", moment(item.deleted)),
-      tr("удалится {0}", moment(item.deleted + TRASH_DAYS * 86400)), item.bytes ? sizeText(item.bytes) : null];
+      tr("удалится {0}", moment(item.deleted + days * 86400)), item.bytes ? sizeText(item.bytes) : null];
     return el('li', { class: 'agent session trash-item', 'data-kind': item.kind, 'data-id': item.id },
       el('div', { class: 'session-info' }, el('b', {}, title),
         el('p', { class: 'muted small' }, facts.filter(Boolean).join(' · '))), actions);
@@ -71,7 +72,8 @@ export function renderTrash(view) {
   async function load() {
     let items;
     try {
-      items = await api('GET', '/api/trash', undefined, { signal });
+      ({ items, days } = await api('GET', '/api/trash?details=true', undefined, { signal }));
+      retention.textContent = tr("Удалённое лежит здесь {0} дней, потом удаляется само. Вернуть может только владелец записи.", days);
     } catch (err) {
       if (!signal.aborted) say(words(err), 'error');
       return;

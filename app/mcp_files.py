@@ -362,8 +362,10 @@ _PATH_MIME = {".docx": media.DOCX, ".pdf": "application/pdf", ".md": "text/markd
 
 
 async def _result_response(uid, server, tool, entry, request):
+    if not access.tool_allowed(uid, server["id"], tool):
+        raise HTTPException(404, {"code": "gone", "message": GONE})
     if "path" in entry:
-        if not _valid_output(entry["path"], tool) or not access.tool_allowed(uid, server["id"], tool):
+        if not _valid_output(entry["path"], tool):
             raise HTTPException(404, {"code": "gone", "message": GONE})
         import my_files
         session, _ = await my_files._features(server, uid)
@@ -506,7 +508,8 @@ async def media_limit(uid: int, row) -> "int | None":
             item = mcp_client.row(uid, sid)
         except HTTPException:
             continue
-        if (item["enabled"] and consent.get(str(sid)) == mcp_sources.stamp(item["secret_enc"])
+        if (item["enabled"] and (not row["protected_used"] or protected_policy.mcp_model_trusted(item))
+                and consent.get(str(sid)) == mcp_sources.stamp(item["secret_enc"])
                 and UPLOAD not in off.get(sid, ()) and access.tool_allowed(uid, sid, UPLOAD)):
             items.append(item)
 
@@ -608,7 +611,7 @@ async def result_file(chat_id: str, message_id: str, step: int, n: int, request:
     server = mcp_client.row(uid, item["sid"])
     if not server["enabled"] or mcp_sources.stamp(server["secret_enc"]) != item.get("stamp"):
         raise HTTPException(404, {"code": "gone", "message": GONE})
-    if "path" in entry and not access.tool_allowed(uid, server["id"], item.get("tool", "")):
+    if not access.tool_allowed(uid, server["id"], item.get("tool", "")):
         raise HTTPException(404, {"code": "gone", "message": GONE})
     local = entry.get("local_media")
     if local and state.DB.execute("SELECT 1 FROM media WHERE id=? AND user_id=?", (local, uid)).fetchone():

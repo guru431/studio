@@ -775,11 +775,19 @@ function build(view, ctx) {
     uploading = true;
     paintBusy();
     const files = [];
-    for (const file of chosen) {                 // по одному: 50 декодированных снимков разом телефону не по силам
-      if (file.type !== 'application/pdf') progress.textContent = tr("Уменьшаю фото · {0} из {1}", files.length + 1, chosen.length);
-      files.push(/\.tiff?$/i.test(file.name) ? file : await resizePhoto(file, DOCUMENT_PHOTO_SIDE, true));
+    try {
+      for (const file of chosen) {                 // по одному: 50 декодированных снимков разом телефону не по силам
+        if (file.type !== 'application/pdf') progress.textContent = tr("Уменьшаю фото · {0} из {1}", files.length + 1, chosen.length);
+        files.push(/\.tiff?$/i.test(file.name) ? file : await resizePhoto(file, DOCUMENT_PHOTO_SIDE, true));
+      }
+    } catch (err) {
+      uploading = false;
+      paintBusy();
+      error.textContent = words(err);
+      return;
+    } finally {
+      progress.textContent = '';
     }
-    progress.textContent = '';
     if (files.reduce((sum, f) => sum + f.size, 0) > UPLOAD_MAX) {
       uploading = false;
       paintBusy();

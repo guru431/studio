@@ -72,6 +72,7 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
   let reloadTimer = 0;
   let paintFrame = 0;
   const dirty = new Set();         // id сообщений, ждущих перерисовки в следующем кадре
+  const rendered = new WeakMap();
   const nodes = new Map();         // id сообщения → узел ленты
   const openThink = new Set();     // id ответов с раскрытым рассуждением
   const openTools = new Set();     // `${id}:${call_id}` раскрытых плашек
@@ -216,13 +217,17 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
         m.text ? el('div', { class: 'bubble' }, m.text) : null);
     }
     const body = el('div', { class: 'msg-body' });
-    const md = el('div', { class: 'md' });
-    if (m.done && m.text) renderMarkdownInto(md, ownFiles(m.text), { valid: () => md.isConnected, update: (change) => {
-      const stick = follow;            // разметка дорисовывается после render(): вид у конца — докрутить
-      change();
-      if (stick) scroller.scrollTop = scroller.scrollHeight;
-    } });
-    else if (m.text) md.append(el('div', { class: 'owui-stream' }, m.text));
+    const previous = m.done && m.text && nodes.get(m.id)?.querySelector('.msg-body > .md');
+    const reuse = previous && rendered.get(previous) === m.text;
+    const md = reuse ? previous : el('div', { class: 'md' });
+    if (m.done && m.text && !reuse) {
+      rendered.set(md, m.text);
+      renderMarkdownInto(md, ownFiles(m.text), { valid: () => md.isConnected, update: (change) => {
+        const stick = follow;            // разметка дорисовывается после render(): вид у конца — докрутить
+        change();
+        if (stick) scroller.scrollTop = scroller.scrollHeight;
+      } });
+    } else if (m.text && !reuse) md.append(el('div', { class: 'owui-stream' }, m.text));
     let pending = pendingBoxes.get(m.id);
     if (!pending) {
       pending = el('div', { class: 'msg-pending' });
@@ -271,8 +276,9 @@ export function chatView(host, { account, chatId = null, readOnly = false, manag
 
   function render() {
     const stick = follow;
-    nodes.clear();
-    for (const id of pendingBoxes.keys()) if (!messages.some((m) => m.id === id)) pendingBoxes.delete(id);
+    const visible = new Set(messages.map(m => m.id));
+    for (const id of nodes.keys()) if (!visible.has(id)) nodes.delete(id);
+    for (const id of pendingBoxes.keys()) if (!visible.has(id)) pendingBoxes.delete(id);
     feed.replaceChildren(...messages.map((m) => {
       const node = build(m);
       nodes.set(m.id, node);

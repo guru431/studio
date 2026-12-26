@@ -194,7 +194,7 @@ async def emergency(body: Emergency, request: Request):
     await auth.confirm_password(uid, body.password, "аварийный выход", digest=request.state.digest)
     security_log.record(uid, "emergency", detail="agents" if body.agents else None, digest=request.state.digest,
                         ip=auth.client_ip(request))
-    state.DB.execute("BEGIN")
+    state.DB.execute("BEGIN IMMEDIATE")
     try:
         # выдачи проектов её компьютеров — всегда: украденная сессия могла выдать доступ своей учётке
         grants = project_access.granted(uid)
@@ -318,7 +318,7 @@ async def access(request: Request):
     aids = sorted({r["agent_id"] for r in members} | {r["agent_id"] for r in shares if r["agent_id"] is not None})
     names = await _project_names(request, aids) if aids else {}
     chat_projects.expire(clock.NOW())
-    chat_members = [dict(row) for row in state.DB.execute(
+    chat_members = [dict(row, disabled=bool(row["disabled"])) for row in state.DB.execute(
         "SELECT p.id AS project, p.name, u.id AS user_id, u.login, u.disabled, m.role, m.expires"
         " FROM chat_project_members m JOIN chat_projects p ON p.id = m.project_id"
         " JOIN users u ON u.id = m.user_id WHERE p.user_id = ? ORDER BY p.name, u.login", (uid,))]

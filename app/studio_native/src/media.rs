@@ -183,7 +183,7 @@ pub fn voiceover(
     if sources[1].contains(['\'', '\n', '\r', ',', ';', '[', ']']) {
         return Err(PyValueError::new_err("caption"));
     }
-    let caption = sources[1].replace(':', r"\:");
+    let caption = sources[1].replace('\\', r"\\").replace(':', r"\:");
     let mut cmd = base(binary);
     input(&mut cmd, &sources[0]);
     let mut filters = vec![];
@@ -270,6 +270,9 @@ pub fn audio_plan(
         return Err(invalid());
     };
     if matches!(operation, "concat" | "concat_video") {
+        if sources.iter().any(|s| s.contains(['\n', '\r'])) {
+            return Err(invalid());
+        }
         let path = listing.ok_or_else(invalid)?;
         let text = sources
             .iter()

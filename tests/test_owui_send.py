@@ -319,6 +319,26 @@ def test_upload_waits_for_processing_and_limits_size(setup, monkeypatch):
     assert s.c.post(f"{BASE}/{aid}/files", content=b"", headers={"X-Studio-Name": "e.txt"}).status_code == 422
 
 
+def test_refused_send_leaves_original_draft_deletable(setup, monkeypatch):
+    import httpx
+
+    s, fake, aid, _ = setup
+    url = f"{BASE}/{aid}"
+    file_id = s.c.post(url + "/files", content=b"test", headers={
+        "X-Studio-Name": "draft.png", "Content-Type": "image/png"}).json()["id"]
+    call = owui.call
+
+    async def refuse(acc, method, path, **kwargs):
+        if path == "/api/chat/completions":
+            return httpx.Response(422)
+        return await call(acc, method, path, **kwargs)
+
+    monkeypatch.setattr(owui, "call", refuse)
+    assert s.c.post(url + "/chats", json={"model": "m1", "text": "test", "files": [file_id]}).status_code == 422
+    assert s.c.delete(f"{url}/files/{file_id}").status_code == 204
+    assert file_id not in fake.files
+
+
 def test_only_unsent_studio_uploads_can_be_discarded(setup):
     s, fake, aid, _ = setup
     url = f"{BASE}/{aid}/files"

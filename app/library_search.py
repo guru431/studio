@@ -6,7 +6,7 @@ import os
 import re
 import secrets
 from types import SimpleNamespace
-from urllib.parse import parse_qs, quote, urljoin, urlsplit
+from urllib.parse import parse_qs, quote, unquote, urljoin, urlsplit
 
 from defusedxml.ElementTree import fromstring
 from lxml import html
@@ -47,6 +47,9 @@ def zlib_user(uid):
 
 def file_route(source, link):
     base = origin(source)
+    path = unquote(urlsplit(link).path)
+    if ".." in path.split("/") or "\\" in path:
+        raise ValueError()
     parts = urlsplit(urljoin(base + "/", link))
     if (parts.scheme != "https" or not parts.hostname or parts.username is not None or parts.fragment
             or ".." in parts.path.split("/") or "\\" in link):
@@ -279,7 +282,7 @@ async def download(uid, code, number):
     if not 1 <= number <= len(rows):
         raise ValueError()
     item = rows[number-1]
-    source, key, fmt = item["source"], item["_file"], item["format"]
+    source, key, fmt = item["source"], item.get("_file"), item.get("format")
     if not key or fmt not in FORMATS or not item["url"].startswith(origin(source)+"/"):
         raise ValueError()
     if source == "archive":

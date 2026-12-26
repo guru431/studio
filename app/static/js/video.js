@@ -959,11 +959,17 @@ function build(view, ctx) {
   });
   prompt.addEventListener('input', autosize);
   prompt.addEventListener('input', paintPromptHint);
-  photoPrompt.addEventListener('input', paintPromptHint);
+  photoPrompt.addEventListener('input', () => {
+    if (source) {
+      source.photoPrompt = photoPrompt.value;
+      sources.set('source', source);
+    }
+    paintPromptHint();
+  });
   photoDrop.addEventListener('click', () => {
     photoPrompt.value = '';
     photoContext.hidden = true;
-    paintPromptHint();
+    photoPrompt.dispatchEvent(new Event('input'));
     prompt.focus();
   });
   enterSends(prompt, () => form.requestSubmit());

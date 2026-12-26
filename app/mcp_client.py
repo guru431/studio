@@ -448,8 +448,7 @@ class Session:
         if not notification:
             payload["id"] = self.seq
         try:
-            if method == "tools/call":
-                require_destination(self.url)
+            require_destination(self.url)
             headers = self.headers()
             if on_call is not None:
                 on_call()
@@ -641,6 +640,7 @@ class Session:
         if not self.session:
             return
         try:
+            require_destination(self.url)
             async with asyncio.timeout(5):
                 async with upstream.stream(SimpleNamespace(id=self.sid), "DELETE", self.url, keyless=True,
                                            headers=self.headers(), timeout=5):
@@ -817,7 +817,14 @@ class Tools:
         if self.conn is not None:
             return protected_policy.api_model_trusted(self.conn)
         sid = chat["mcp_model_sid"]
-        return sid is not None and protected_policy.mcp_model_trusted(row(self.uid, sid))
+        if sid is None:
+            return False
+        try:
+            return protected_policy.mcp_model_trusted(row(self.uid, sid))
+        except HTTPException as error:
+            if error.status_code != 404:
+                raise
+            return False
 
     @staticmethod
     async def _list(session, timeout):

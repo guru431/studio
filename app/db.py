@@ -28,6 +28,7 @@ def reader(conn):
     def open_reader():
         db = sqlite3.connect(uri, uri=True)
         db.row_factory = sqlite3.Row
+        db.create_function("casefold", 1, str.casefold, deterministic=True)
         return closing(db)
     return open_reader
 

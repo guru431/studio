@@ -27,7 +27,7 @@ def read_code_sizes() -> dict[str, int]:
     """Последние успешные замеры по хешу каталога. Ошибка кэша не мешает показать проекты."""
     try:
         with (home() / CODE_SIZES).open("rb") as stream:
-            raw = json.loads(stream.read(128 * 1024))
+            raw = json.load(stream)
         return {k: v for k, v in raw.items() if type(v) is int and v >= 0} if isinstance(raw, dict) else {}
     except (OSError, ValueError, RecursionError):
         return {}

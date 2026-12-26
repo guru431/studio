@@ -217,9 +217,11 @@ def test_translation_units_subtitles_and_contiguous_batches():
 
 
 def test_workbook_catalog_index_and_rendered_pages():
-    names = ["Лист <1>", "Лист & 2"]
+    names = ["Лист <1>", 'Лист & "2"']
     index = [(1, "X"), (2, "Y")]
-    same("workbook_parts", names)
+    from xml.etree import ElementTree
+    xml = same("workbook_parts", names)[2]
+    assert [sheet.get("name") for sheet in ElementTree.fromstring(xml)[0]] == names
     same("table_index", names, index, True)
     invalid("table_index", names, index[:1], False)
     table = "<table><caption>Шапка</caption><tr><th colspan='2'>X</th></tr></table>"

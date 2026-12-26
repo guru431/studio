@@ -121,7 +121,7 @@ def test_choices_fit_and_support_keyboard_touch_and_lifecycle(focus_browser, liv
             page.keyboard.press("Enter")
             pw.expect(page.locator("#code-model")).to_have_value("long-model")
             page.locator("#code-access-pick").click()
-            page.locator("#code-access-menu").get_by_role("menuitemradio", name="Проект", exact=True).click()
+            page.locator("#code-access-menu").get_by_role("menuitemradio", name="Правка в папке проекта", exact=True).click()
             pw.expect(page.locator("#code-access")).to_have_value("workspace-write")
             page.locator("#code-access-pick").click()
             page.keyboard.press("Escape")

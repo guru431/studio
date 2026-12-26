@@ -597,7 +597,7 @@ function editForm(form, pickStored) {
     if (toggle('quality').checked && toggle('video_bitrate').checked) toggle('video_bitrate').checked = false;
     setFlags(audioFields, encode);
     setFlags(videoFields, video);
-    setFlags(['speed'], encode);
+    setFlags(['speed'], encode && !op);
     by('hw_accel').disabled = by('keep_aspect_ratio').disabled = !video;
     setFlags(['gpu_preset'], video && by('hw_accel').value !== 'off');
     setFlags(['gpu_rc', 'gpu_tune'], video && by('hw_accel').value === 'nvidia');

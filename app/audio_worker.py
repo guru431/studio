@@ -58,7 +58,7 @@ async def request(root, operation, sources, destination, options):
     try:
         async with asyncio.timeout(audio.TIMEOUT_SEC + 5), _slots:
             path = Path(tempfile.mkdtemp(dir=root / DIRECTORY, prefix="job-"))
-            submitted = completed = False
+            submitted = accepted = False
             try:
                 await audio.file_io(_stage, path, sources)
                 reader, writer = await asyncio.open_unix_connection(str(root / SOCKET), limit=RESULT_MAX + 1)
@@ -68,6 +68,7 @@ async def request(root, operation, sources, destination, options):
                     await writer.drain()
                     if await reader.readexactly(1) != b"+":
                         raise audio.AudioError()
+                    accepted = True
                     result = bytearray()
                     while part := await reader.read(65536):
                         result.extend(part)
@@ -75,12 +76,11 @@ async def request(root, operation, sources, destination, options):
                             raise audio.AudioError()
                     if destination is not None:
                         await audio.file_io(_copy_result, path / ("result." + TYPES[operation]), destination)
-                    completed = True
                     return bytes(result)
                 finally:
                     writer.close()
             finally:
-                if completed or not submitted:
+                if accepted or not submitted:
                     await audio.file_io(shutil.rmtree, path, True)
     except TimeoutError:
         raise audio.AudioError("запись обрабатывается слишком долго") from None
@@ -138,6 +138,7 @@ async def _serve_job(root, binary, reader):
 
     work = asyncio.create_task(audio.transcode(operation, sources, destination, runner=run, **options))
     disconnected = asyncio.create_task(reader.read(1))
+    ready = False
     try:
         await asyncio.wait((work, disconnected), return_when=asyncio.FIRST_COMPLETED)
         if disconnected.done():
@@ -145,12 +146,13 @@ async def _serve_job(root, binary, reader):
         data = work.result()
         if len(data) > RESULT_MAX:
             raise audio.AudioError()
+        ready = True
         return data
     finally:
         work.cancel()
         disconnected.cancel()
         await asyncio.gather(work, disconnected, return_exceptions=True)
-        if not disconnected.cancelled() or work.cancelled() or work.exception():
+        if not ready or not disconnected.cancelled():
             await audio.file_io(shutil.rmtree, folder, True)
 
 

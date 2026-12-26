@@ -48,8 +48,9 @@ def test_batch_settings_read_the_installation_environment(monkeypatch):
     m = load(BATCH)
     assert m.SIZES == {"portrait": "832x1216", "square": "1024x1024", "landscape": "1216x832"}
     a = m.parse_args(["--prompts-file", "p.txt"])
-    assert (a.model, a.size, a.count, a.strength, a.url, a.token, a.vault_path, a.resume) == (
-        "custom/image-alias", "portrait", 1, None, "https://gateway.example/slot", "", "", False)
+    assert not hasattr(a, "token")
+    assert (a.model, a.size, a.count, a.strength, a.url, a.vault_path, a.resume) == (
+        "custom/image-alias", "portrait", 1, None, "https://gateway.example/slot", "", False)
     with pytest.raises(SystemExit):            # в новой папке по умолчанию возобновлять нечего
         m.parse_args(["--prompts-file", "p.txt", "--resume"])
     assert m.LOCAL_NAME == "studio-batch.local.py"
@@ -61,8 +62,9 @@ def test_video_settings_are_customizable(monkeypatch):
     monkeypatch.setenv("STUDIO_VIDEO_MODEL", "custom/video-alias")
     m = load(VIDEO)
     a = m.parse_args(["--folder", "pics"])
-    assert (a.model, a.seconds, a.quality, a.count, a.prompt, a.url, a.token, a.vault_path) == (
-        "custom/video-alias", 5, "standard", 1, "", "", "", "")
+    assert not hasattr(a, "token")
+    assert (a.model, a.seconds, a.quality, a.count, a.prompt, a.url, a.vault_path) == (
+        "custom/video-alias", 5, "standard", 1, "", "", "")
     assert (m.LOCAL_NAME, m.MANIFEST) == ("studio-video.local.py", "video-manifest.tsv")
 
 

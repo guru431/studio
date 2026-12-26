@@ -34,6 +34,8 @@ No LaTeX, no pandoc: md -> HTML -> headless `--print-to-pdf`.
 from __future__ import annotations
 
 import argparse
+import base64
+import mimetypes
 import html
 import json
 import os
@@ -141,11 +143,11 @@ def find_browser() -> str:
 # helped: the browser resolves the last two forms itself. A policy is enforced by
 # the browser whatever the URL looks like.
 #
-# Still allowed: images from disk, data: and the web (what documents actually
+# Still allowed: embedded local images, data: and the web (what documents actually
 # embed), inline <style> and style="" (md2pdf's own CSS, Markdown tables). Blocked:
 # frames, objects, embeds, scripts, fonts and external stylesheets — nothing a
 # printed Markdown document needs.
-CONTENT_POLICY = ("default-src 'none'; img-src file: data: http: https:; "
+CONTENT_POLICY = ("default-src 'none'; img-src data: http: https:; "
                   "style-src 'unsafe-inline'")
 
 # A link a browser can only print as a local file: URL. Chromium writes every
@@ -186,11 +188,19 @@ def _print_links(body: str, md_dir: Path) -> str:
     class Links(HTMLParser):
         def handle_starttag(self, tag, attrs):
             original = self.get_starttag_text()
+            if tag in ("meta", "base"):
+                line, column = self.getpos()
+                at = starts[line - 1] + column
+                edits.append((at, at + len(original), ""))
+                return
             clean = []
             changed = False
             for name, value in attrs:
+                if name in ("srcset", "imagesrcset", "poster", "background", "action", "formaction", "xlink:href"):
+                    changed = True
+                    continue
                 if value is not None and name in ("src", "href"):
-                    stripped = value.strip()
+                    stripped = re.sub(r"[\r\n\t]", "", value).strip()
                     if stripped.lower().startswith("file:"):
                         changed = True
                         continue
@@ -204,9 +214,11 @@ def _print_links(body: str, md_dir: Path) -> str:
                             if not target.is_relative_to(md_dir):
                                 changed = True
                                 continue
-                            if target.is_file():
-                                value = target.as_uri()
-                                changed = True
+                            mime = mimetypes.guess_type(target.name)[0] or ""
+                            changed = True
+                            if tag != "img" or not mime.startswith("image/") or not target.is_file():
+                                continue
+                            value = f"data:{mime};base64," + base64.b64encode(target.read_bytes()).decode("ascii")
                         except (OSError, ValueError, RuntimeError):
                             changed = True
                             continue

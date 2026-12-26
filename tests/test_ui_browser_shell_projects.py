@@ -1161,8 +1161,8 @@ def test_chat_shows_turns_made_on_another_device(browser, live):
 def test_chat_internet_toggle_search_and_sources(browser, live, monkeypatch):
     """«Интернет»: кнопка выключена → включить → ход: плашка «🌐 Ищу: …», ответ, над ним зелёная плашка, под ним
     «Источники» со ссылками в новую вкладку без адреса студии; перезагрузка — кнопка включена (хранится у диалога);
-    диалог на прямом подключении — кнопки нет. Результат с адресом `javascript:` или `data:` — текстом, не
-    ссылкой, и в число «Источников» (ссылки, а не шаги) не идёт."""
+    диалог на прямом подключении — кнопки нет. Сервер отбрасывает адреса javascript: и data: из новой выдачи.
+    Для старой истории страница показывает их подписи текстом без ссылок."""
     from fakes import EXA_SEARCH
     live.add_user("webber")
     live.gw.chat_script = [{"tool_calls": [("web_search", json.dumps({"query": "python 3.14"}))]},
@@ -1197,6 +1197,12 @@ def test_chat_internet_toggle_search_and_sources(browser, live, monkeypatch):
                               ".map(a => [a.href, a.textContent, a.target, a.rel])"),
             ("eval", "found", f"[...{LAST_ANSWER}.querySelectorAll('details.web-steps li li')]"
                               ".map(li => [li.firstChild.tagName, li.firstChild.textContent])"),
+            ("eval", "legacy", """(async () => {
+                const { sourcesNode } = await import('/static/js/chat-messages.js');
+                const results = [{title: 'Скрипт', url: 'javascript:alert(1)'}, {title: 'Данные', url: 'data:text/plain,x'}];
+                const block = sourcesNode([{kind: 'search', query: 'old', results}], true);
+                return [...block.querySelectorAll('li li')].map(li => [li.firstChild.tagName, li.firstChild.textContent]);
+            })()"""),
             ("eval", "reload", "location.reload()"),
             ("wait", f"performance.getEntriesByType('navigation')[0].type === 'reload' && {READY}"),
             ("wait", f"document.querySelectorAll('#messages .msg').length === 2 && {WEB_TOGGLE}"),
@@ -1223,8 +1229,8 @@ def test_chat_internet_toggle_search_and_sources(browser, live, monkeypatch):
     assert v["links"] == [
         ["https://www.python.org/downloads/", "Download Python", "_blank", "noopener noreferrer"],
         ["https://docs.python.org/3/whatsnew/", "What's New in Python", "_blank", "noopener noreferrer"]]
-    assert v["found"] == [["A", "Download Python"], ["A", "What's New in Python"], ["SPAN", "Скрипт"],
-                          ["SPAN", "Данные"]]
+    assert v["found"] == [["A", "Download Python"], ["A", "What's New in Python"]]
+    assert v["legacy"] == [["SPAN", "Скрипт"], ["SPAN", "Данные"]]
     assert v["kept"] == [False, "true", True] and v["direct"] == ""
     assert [(p, b["query"], k) for p, b, k in live.gw.exa_requests[searches:]] == [("/search", "python 3.14", "exa-test-key")]
     assert not problems(r), problems(r)

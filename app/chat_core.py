@@ -238,7 +238,9 @@ def _sees_images(conn: "Connection | None", model: str) -> bool:
     if configured is not None:
         return "vision" in configured
     passport = connections.passport_of(conn) or {}
-    return any(isinstance(m, dict) and m.get("id") == model
+    if not isinstance(passport, dict) or not isinstance(passport.get("models"), list):
+        return False
+    return any(isinstance(m, dict) and m.get("id") == model and isinstance(m.get("caps"), list)
                and any(isinstance(c, dict) and c.get("name") == "vision" for c in m.get("caps") or ())
                for m in passport.get("models") or ())
 
@@ -325,7 +327,7 @@ def _for_summary(chat_id: str, upto: str, turns: list[dict], ids: list, *,
     первым сообщением — его пересказывают, как другие ранние навыки. `keep_skill` — последний навык тоже
     пересказывается («Новый диалог с итогом»: у наследника шапки нет, навык живёт только в итоге)."""
     applied = _history_head(chat_id, _messages(chat_id), upto)
-    skill = None if keep_skill else _last_skill(chat_id, ids[-1][-1] if ids else upto)
+    skill = None if keep_skill else _last_skill(chat_id, ids[-1][-1] if ids and ids[-1] else upto)
     return core.summary_turns(turns, ids, applied, skill)
 
 
@@ -370,12 +372,12 @@ def _read_photos(paths: dict) -> dict:
     """id media → data: URL; файла (или строки) нет — None. Без базы — для asyncio.to_thread;
     прочая OSError (шара недоступна) — наружу."""
     urls = {}
-    for media_id, path in paths.items():
+    for media_id, (path, mime) in paths.items():
         try:
             data = path.read_bytes() if path is not None else None
         except FileNotFoundError:
             data = None
-        urls[media_id] = None if data is None else "data:image/png;base64," + base64.b64encode(data).decode("ascii")
+        urls[media_id] = None if data is None else f"data:{mime};base64," + base64.b64encode(data).decode("ascii")
     return urls
 
 
@@ -389,9 +391,10 @@ async def fill_photos(chat_id: str, user_id: int, messages: list[dict], refs: "d
     paths = {}
     for media_id in ids:
         try:
-            paths[media_id] = media.path(user_id, media_id)
+            row = media._row(user_id, media_id)
+            paths[media_id] = media._file(row, False), row["mime"]
         except HTTPException:                        # строки media нет
-            paths[media_id] = None
+            paths[media_id] = None, None
     urls = await asyncio.to_thread(_read_photos, paths)
     for media_id in sorted(m for m in ids if urls[m] is None):
         log.warning("чат %s: фото %s нет в хранилище — вместо него пометка", chat_id[:8], media_id)

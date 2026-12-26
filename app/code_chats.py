@@ -1,4 +1,5 @@
 """Сессии помощников проекта, история, ходы и очередь ввода."""
+from pathlib import PurePosixPath, PureWindowsPath
 from pydantic import BaseModel
 import asyncio
 import auth
@@ -528,7 +529,8 @@ def _agent_settings(aid, engine, body):
         else:
             raise _refuse(422, 'invalid', 'Эти настройки недоступны у выбранного помощника')
         directories = extra.get('additional_directories', [])
-        if any(not 1 <= len(path) <= 1024 or any(ord(c) < 32 or c in '*?' for c in path) for path in directories):
+        if any(not 1 <= len(path) <= 1024 or not (PurePosixPath(path).is_absolute() or PureWindowsPath(path).is_absolute())
+           or any(ord(c) < 32 or c in '*?' for c in path) for path in directories):
             raise _refuse(422, 'invalid', 'Нужны полные пути каталогов без шаблонов')
     return extra
 

@@ -98,6 +98,7 @@ async def mcp(request: Request):
     if request.headers.get("origin", "").rstrip("/") not in ("", state.CFG.origin.rstrip("/")):
         raise HTTPException(403)
     raw = await forms.read_body(request, 30 << 20)
+    auth.recheck(request)
     ident = None
 
     def error(code, message):

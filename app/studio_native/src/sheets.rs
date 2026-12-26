@@ -213,6 +213,7 @@ pub fn worksheet(grid: &Bound<'_, PyList>) -> PyResult<String> {
             let Some((text, cols, rows)) = origin(&slot)? else {
                 continue;
             };
+            let rows = rows.min(grid.len() - r + 1);
             let col = column(c);
             if cols > 1 || rows > 1 {
                 let last = column(c.saturating_add(cols.saturating_sub(1)));

@@ -287,7 +287,7 @@ async def enable(body: EnableIn, request: Request):
         secret = base64.b32decode(secret_b32)
     except (InvalidToken, TypeError, ValueError, UnicodeError):
         raise HTTPException(400, {"code": "expired", "message": "Настройка устарела. Начните заново."}) from None
-    code = re.sub(r"\s", "", body.code)
+    code = re.sub(r"[\s-]", "", body.code)
     step = matching_step(secret, code, clock.NOW()) if CODE_RE.fullmatch(code) else None
     if step is None:
         raise HTTPException(400, {"code": "wrong_code", "message": "Неверный код"})

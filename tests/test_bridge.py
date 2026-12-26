@@ -851,6 +851,7 @@ def test_hello_limits_and_skills_and_the_old_bridge_defaults():
     m.skills, m.limits = True, {"images": 12, "attachments": 12}
     assert bridge.parse_hello(m.hello)["skills"] is True and bridge.turn_limits(bridge.parse_hello(m.hello)) == m.limits
     assert bridge.turn_limits({"limits": {"images": 50, "attachments": 90}}) == bridge.LIMITS_MAX
+    assert bridge.turn_limits({"limits": {"images": 2}}) == dict(bridge.LEGACY_LIMITS, images=2)
     for bad in ({"images": 0, "attachments": 8}, {"images": True, "attachments": 8}, {"images": 4}, [4, 8],
                 {"images": 9, "attachments": 8}, {"images": 4, "attachments": 101}):
         with pytest.raises(bridge.ProtocolError):

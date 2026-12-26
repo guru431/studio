@@ -310,7 +310,7 @@ def test_cleaner_preview_preserves_the_pending_queue(browser, live, reload_page)
             deliverable: true, ticket: 't', destination: null }), { headers: { 'content-type': 'application/json' } });
         }
         const response = await real(url, opts);
-        if (window.fakeCleaner && (!opts?.method || opts.method === 'GET') && /\\/api\\/chats\\/[0-9a-f]+$/.test(path)
+        if (window.fakeCleaner && (!opts?.method || opts.method === 'GET') && /\\/api\\/chats\\/[0-9a-f]+$/.test(path.split('?')[0])
             && response.ok) {
           const data = await response.json();
           data.chat.cleaner = true;

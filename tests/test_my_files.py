@@ -207,6 +207,17 @@ def upload(studio, sid, path, data, start=0, total=None):
         "Content-Type": "application/octet-stream"})
 
 
+def test_bad_range_closes_session_before_upstream_request(studio):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    session = SimpleNamespace(headers=lambda **kwargs: {}, close=AsyncMock())
+    request = SimpleNamespace(headers={"range": "bytes=invalid"})
+    result = studio.c.portal.call(my_files._stream, session, "/file", {}, request, "sample", None)
+    assert result.status_code == 416
+    session.close.assert_awaited_once()
+
+
 def test_list_download_range_upload_chunks_delete_restore_zip_proxy_with_studio_user(studio, monkeypatch):
     member, sid, server = member_with_files(studio)
     me = access.studio_user(member, sid)

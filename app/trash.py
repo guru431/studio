@@ -230,7 +230,7 @@ def _members(kind: Kind, uid: int, item_id: str, live: str = "") -> list[str]:
     row = state.DB.execute(f"SELECT deleted{', ' + kind.group if kind.group else ''} FROM {kind.table}"
                            f" WHERE id = ? AND user_id = ? AND deleted IS NOT NULL{live}{_alone(kind)}",
                            (item_id, uid)).fetchone()
-    if row is None or not kind.group:
+    if row is None or not kind.group or row[kind.group] is None:
         return [] if row is None else [item_id]
     return [r["id"] for r in state.DB.execute(f"SELECT id FROM {kind.table} WHERE user_id = ? AND deleted = ?"
                                               f" AND {kind.group} IS ?", (uid, row["deleted"], row[kind.group]))]
@@ -239,14 +239,17 @@ def _members(kind: Kind, uid: int, item_id: str, live: str = "") -> list[str]:
 def _locked(kind: Kind, uid: int, hidden) -> "tuple[str, tuple]":
     """Условие (`AND …`) и аргументы: строки вида, закрытые блокировкой сверх своего раздела, — сканы запертых
     «Чата» и «Перевода» (`lock_policy.hidden_scans`, как лента и поиск «Сканов»: имя документа — содержимое)."""
-    if kind.table != "scans":
+    if kind.table == "translations":
+        sub, args = lock_policy.hidden_translations(uid, hidden)
+    elif kind.table == "scans":
+        sub, args = lock_policy.hidden_scans(uid, hidden)
+    else:
         return "", ()
-    sub, args = lock_policy.hidden_scans(uid, hidden)
     return (f" AND id NOT IN ({sub})", args) if sub else ("", ())
 
 
 @router.get("")
-async def list_trash(request: Request):
+async def list_trash(request: Request, details: bool = False):
     """Группа (`Kind.group`) — одна строка: id и название первой записи, объём — всех."""
     uid = request.state.user.id
     hidden = lock_policy.hidden(request.state.digest)
@@ -271,7 +274,7 @@ async def list_trash(request: Request):
                 groups[key]["title_default"] = True
             items.append(groups[key])
     items.sort(key=lambda item: item["deleted"], reverse=True)
-    return items
+    return {"items": items, "days": TRASH_SEC // 86400} if details else items
 
 
 @router.post("/{kind}/{item_id}/restore", status_code=204)
@@ -327,6 +330,8 @@ async def empty(body: Confirm, request: Request):
     409), остаётся в корзине: `left`."""
     uid = request.state.user.id
     await auth.confirm_password(uid, body.password, "очистка корзины", digest=request.state.digest)
+    auth.recheck(request)
+    operations.check(uid)
     done, left = set(), set()
     for name, kind in KINDS.items():
         group = f", {kind.group}" if kind.group else ""
@@ -338,6 +343,7 @@ async def empty(body: Confirm, request: Request):
                 continue
             key = (name, row[kind.group] or row["id"], row["deleted"]) if kind.group else (name, row["id"])
             try:
+                operations.check(uid)
                 await kind.purge(uid, row["id"])
                 done.add(key)
             except HTTPException:

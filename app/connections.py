@@ -475,9 +475,11 @@ def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
     s06 = body.s06 if body.s06 is not None else conn.s06
     chosen = check_sections(kind, wanted, s06)                      # разделы — против вида всегда
     cleaner = body.cleaner if body.cleaner is not None else conn.cleaner
-    if s06 and (not conn.s06 or kind != conn.kind or cleaner != conn.cleaner
-                or base_url.strip().rstrip("/") != conn.base_url):
-        _check_s06(kind, base_url.strip().rstrip("/"), cleaner)
+    # Прежний адрес могли убрать из списка. Это не мешает сменить имя подключения.
+    kept = kind == conn.kind and base_url.strip().rstrip("/") == conn.base_url
+    changes["base_url"] = conn.base_url if kept else check_base_url(kind, base_url)
+    if s06 and (not conn.s06 or cleaner != conn.cleaner or not kept):
+        _check_s06(kind, changes["base_url"], cleaner)
     changes["s06"] = int(s06)
     if body.local_models is not None:
         if body.local_models != conn.local_models and not admin_controls(user_id):
@@ -485,15 +487,11 @@ def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
         changes["local_models"] = int(body.local_models)
     if cleaner and (not (kind == conn.kind and base_url == conn.base_url and set(chosen) <= conn.sections)
                     or not conn.cleaner):
-        _check_cleaner(kind, base_url.strip().rstrip("/"), chosen)
+        _check_cleaner(kind, changes["base_url"], chosen)
     changes["cleaner"] = int(cleaner)
     via = body.via_cleaner if body.via_cleaner is not None else conn.via_cleaner
     if body.via_cleaner is not None and cleaner_route.forced() and cleaner_route.is_external(conn):
         raise _bad("via_cleaner", "администратор требует Cleaner для внешних моделей: переключатель заблокирован")
-    # вид и адрес прежние — адрес не перепроверяется: его могли убрать из списка (dropped), и тогда отказ
-    # получало бы любое изменение, даже имя. Серверные разделы такому — только прежние, новых нет
-    kept = kind == conn.kind and base_url.strip().rstrip("/") == conn.base_url
-    changes["base_url"] = conn.base_url if kept else check_base_url(kind, base_url)
     changes["kind"] = kind
     proxied = upstream.is_allowed(changes["base_url"])
     if via and (not conn.via_cleaner or not kept or cleaner != conn.cleaner or s06 != conn.s06

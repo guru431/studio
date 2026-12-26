@@ -123,6 +123,17 @@ def test_bm25_only_without_source(studio):
     assert find(studio, other, "ёлка", kb_ids=(kb,)) == []           # чужая личная база — мимо
 
 
+def test_rerank_rejects_negative_index_even_for_a_single_document(studio, monkeypatch):
+    monkeypatch.setattr(knowledge, "_source_conn", lambda **kwargs: ({"rerank_model": "local"}, None))
+
+    async def reply(*args):
+        return {"results": [{"index": -1, "relevance_score": 0.9}]}
+
+    monkeypatch.setattr(knowledge, "_post", reply)
+    with pytest.raises(knowledge.SourceError):
+        studio.c.portal.call(knowledge.rerank, "q", ["doc"])
+
+
 def test_embeddings_and_rerank_order_hits(studio):
     gateway(studio)
     shared_source(studio)

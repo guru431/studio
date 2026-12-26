@@ -20,7 +20,8 @@ pub fn sample_range(fields: &Value<'_>, minimum: f64, maximum: f64) -> PyResult<
             })
     };
     let start = number("start", 0.);
-    let length = if at(fields, &["end"]).is_some_and(|v| v.is_truthy().unwrap_or(false)) {
+    let length = if at(fields, &["end"]).is_some_and(|v| !v.is_none() && !v.eq("").unwrap_or(false))
+    {
         number("end", 0.) - start
     } else {
         maximum

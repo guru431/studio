@@ -28,7 +28,8 @@ def load(directory):
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     if module.VERSION != VERSION:
-        raise ImportError("Версия ядра Studio Agent отличается от версии адаптеров")
+        raise ImportError(f"Версия ядра Studio Agent {module.VERSION} отличается от версии адаптеров {VERSION}",
+                          path=spec.origin)
     return module
 
 

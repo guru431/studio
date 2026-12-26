@@ -72,7 +72,7 @@ def layout_srt(text, blocks, pending, bilingual, unescape):
             seconds = (millis(b)-millis(a))/1000
             total = sum(len(part["source"]) for part in blocks[previous:])
             for part in blocks[previous:]:
-                part["box"].update(cue=n, budget=max(1, round(17*seconds*len(part["source"])/total)))
+                part["box"].update(cue=n, budget=max(1, round(17*seconds*len(part["source"])/max(1, total))))
         if bilingual:
             body = text + "\n" + body
         lines.append(f"{n}\n{a} --> {b}{extra}\n{body}\n")

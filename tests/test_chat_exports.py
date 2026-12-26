@@ -572,4 +572,6 @@ def test_converter_preserves_quoted_prose_and_resolves_only_document_images(tmp_
     prose = '<p>Example: src="sample.png"</p>\n'
     rendered = convert(prose + '<img alt="sample" src="sample.png"><img alt="other" src="../outside.png">', folder)
     assert rendered.startswith(prose)
-    assert image.as_uri() in rendered and "outside.png" not in rendered
+    assert "data:image/png;base64,Zml4dHVyZQ==" in rendered and "outside.png" not in rendered
+    raw = '<meta http-equiv="refresh" content="0;url=file:///outside"><img srcset="file:///outside" src="sample.png">'
+    assert "outside" not in convert(raw, folder)

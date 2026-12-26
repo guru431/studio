@@ -607,11 +607,13 @@ function allowlistBlock() {
 
   async function load() {
     editable(false);
+    say('');
     try {
       show(await api('GET', '/api/admin/allowlist'));
       editable(true);
     } catch (err) {
       say(words(err), 'error');
+      note.append(' ', button(tr('Повторить'), { type: 'button' }, load));
     }
   }
 

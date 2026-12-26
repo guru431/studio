@@ -312,7 +312,9 @@ def test_confirm_hint_and_conditions():
     assert video["confirm"] == {"message": "Долгий ролик", "when": [{"arg": "seconds", "gt": 30}]}
     assert mcp_sources.confirm_needed(video, {"seconds": 31})
     assert mcp_sources.confirm_needed(video, {"seconds": "45"})
-    for args in ({"seconds": 30}, {"seconds": 5}, {}, {"seconds": True}, {"seconds": "много"}, None):
+    for args in (None, [], {"seconds": 10**400}):
+        assert mcp_sources.confirm_needed(video, args)
+    for args in ({"seconds": 30}, {"seconds": 5}, {}, {"seconds": True}, {"seconds": "много"}):
         assert not mcp_sources.confirm_needed(video, args)
 
     playlist = hint({"when": [{"arg": "playlist_items", "nonempty": True}]})

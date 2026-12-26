@@ -207,7 +207,7 @@ def _cleaner_messages(uid, chat_id, body, atts, model, conn):
     if body.regenerate and last is None:
         raise cleaner.refused("Нечего переспрашивать")
     limit = profiles.max_images(conn)
-    messages = compose(chat_id, last["id"], model, limit) if last else []
+    messages = compose(chat_id, last["id"], model, limit) if last and edit is None else []
     text, _ = chat_skills.apply(uid, body, edit)     # с текстом навыка — как его запишет ход
     if edit is not None:
         kept = _edit_files(body.edit, _attachments(chat_id))

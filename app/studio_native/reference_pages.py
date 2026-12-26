@@ -56,8 +56,8 @@ def scan_pages(pages):
 
 def scan_plan(scanned, maximum):
     texts = [t for t, _ in scanned]
-    pages = [{"n": n, "state": "waiting", "media_id": None, "text": None} if wanted
-             else {"n": n, "state": "layer", "media_id": None, "text": t} for n, (t, wanted) in enumerate(scanned, 1)]
+    pages = [{"n": n, "state": "waiting", "media_id": None, "detail": None, "text": None} if wanted
+             else {"n": n, "state": "layer", "media_id": None, "detail": None, "text": t} for n, (t, wanted) in enumerate(scanned, 1)]
     waiting = sum(p["state"] == "waiting" for p in pages)
     if waiting > maximum:
         raise ValueError("pages")
@@ -76,7 +76,7 @@ def scan_attachment(rows, marks, limit, cut):
         elif p["state"] == "failed" and marks:
             parts.append(f"[страница {p['n']} не распознана: {p['detail']}]")
     text = "\n\n".join(parts)
-    return text[:limit - len(cut)] + cut if len(text) > limit else text
+    return text[:max(0, limit - len(cut))] + cut[:limit] if len(text) > limit else text
 
 
 def deskew_angle(pixels, w, h):

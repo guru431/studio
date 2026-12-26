@@ -294,7 +294,7 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
     }
     if (group.children.length) selector.append(group);
   }
-  selector.value = start;
+  selector.value = panels.has(start) ? start : inline ? '' : panels.keys().next().value || '';
   const fields = el('div');
   const status = el('p', { role: 'status' });
   const result = el('div', { class: 'tool-result' });
@@ -334,6 +334,7 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
       inline.change(key);
       if (!key) return;
     }
+    if (!panels.has(key)) { run.disabled = true; return; }
     const hint = key.startsWith('mts-') ? tr("МТС Бизнес API. Только чтение. Токен действует в этом окне, Studio его не сохраняет.") : hints[key];
     if (hint) fields.append(el('p', { class: 'muted small' }, hint));
     if (key === 'books' || key === 'torrents') fields.append(el('p', { class: 'muted small' },
@@ -571,6 +572,14 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
 
   const lookup = (action, params) => api('POST', `${BASE}/reference/${action}`, params, { signal });
 
+  function catalogLink(value, magnet = false) {
+    if (typeof value !== "string") return false;
+    try {
+      const url = new URL(value);
+      return magnet ? url.protocol === "magnet:" : ["http:", "https:"].includes(url.protocol) && !url.username && !url.password;
+    } catch { return false; }
+  }
+
   function showBooks(items, data = books) {
     result.replaceChildren();
     if (data.search_id) {
@@ -596,9 +605,9 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
       const caption = (i+1) + '. ' + item.title;
       const meta = [...(item.authors || []), item.source, item.year || item.date, item.language, item.format,
         item.size, item.seeds != null ? tr("Сидов") + ' ' + item.seeds : '', item.private ? tr("Закрытая раздача") : ''];
-      result.append(el('p', {}, item.url ? el('a', { href: item.url, rel: 'noreferrer', target: '_blank' }, caption) : caption,
-        ' ' + meta.filter(Boolean).join(' · ') + ' ', item.torrent ? el('a', { href: item.torrent, rel: 'noreferrer' }, '.torrent')
-          : item.magnet ? el('a', { href: item.magnet, rel: 'noreferrer' }, 'magnet') : item.id || item.available ? get : null));
+      result.append(el('p', {}, catalogLink(item.url) ? el('a', { href: item.url, rel: 'noreferrer', target: '_blank' }, caption) : caption,
+        ' ' + meta.filter(Boolean).join(' · ') + ' ', catalogLink(item.torrent) ? el('a', { href: item.torrent, rel: 'noreferrer' }, '.torrent')
+          : catalogLink(item.magnet, true) ? el('a', { href: item.magnet, rel: 'noreferrer' }, 'magnet') : item.id || item.available ? get : null));
     }
   }
 

@@ -81,6 +81,10 @@ def test_monitor_index_maps_to_only_locally_selected_stream(monkeypatch):
     worker.input([{'type': 'move', 'monitor': 1, 'x': 1, 'y': 0},
                   {'type': 'key', 'code': 'KeyA', 'down': True},
                   {'type': 'text', 'text': 'я'}])
+    for bad in ({'type': 'move', 'monitor': 0, 'x': -1, 'y': 0}, {'type': 'key', 'code': 'IntlRo', 'down': True},
+                {'type': 'button', 'button': 'unknown', 'down': True}):
+        with pytest.raises(portal.Denied, match='invalid'):
+            worker.input([bad])
     assert calls == [(51, 799, 0), (False, 30, 1), (True, 0x0100044f, 1), (True, 0x0100044f, 0)]
     with pytest.raises(portal.Denied, match='invalid'):
         worker.frame(-1, 800)

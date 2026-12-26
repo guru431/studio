@@ -225,8 +225,7 @@ function chooseDiskFolder(host, signal, title, submit, count, perform, fixed = n
       lock(false);
     } catch (error) {
       note.textContent = words(error);
-      account.disabled = !!fixed;
-      up.disabled = !path;
+      lock(false);
     }
   }
   up.onclick = () => browse(parentOf(path));

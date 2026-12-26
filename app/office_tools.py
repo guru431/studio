@@ -172,6 +172,8 @@ def spreadsheet(rows, *, chart=False, first_value=2, title="", settings=None):
 def text_rows(text, delimiter=""):
     try:
         return core.text_rows(text, delimiter if isinstance(delimiter, str) else "", csv.field_size_limit())
+    except csv.Error:
+        raise documents.DocumentError("проверьте разделитель и число столбцов в каждой строке") from None
     except ValueError as exc:
         raise documents.DocumentError(str(exc)) from None
 

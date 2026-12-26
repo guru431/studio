@@ -136,7 +136,7 @@ export function mount(view, ctx) {
     source.value = '';
     const cards = topic.id === START ? el('div', { class: 'help-cards' },
       ...quick.map((key) => topics.find((item) => item.id === key)).filter(Boolean).map((item) => topicLink(item, true))) : null;
-    article.replaceChildren(title, articleBody(topic.markdown, article.lang), cards);
+    article.replaceChildren(title, articleBody(topic.markdown, article.lang), ...(cards ? [cards] : []));
     if (focus) focusArticle(title);
   }
 

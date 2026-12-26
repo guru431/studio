@@ -11,7 +11,8 @@ def text_part(parts, start, end, *, block=None, phase=None):
     if end <= start:
         return
     previous = parts[-1] if parts else {}
-    if previous.get("kind") == "text" and previous.get("end") == start and previous.get("block") == block:
+    if (previous.get("kind") == "text" and previous.get("end") == start
+            and previous.get("block") == block and previous.get("phase") == phase):
         previous["end"] = end
         return
     part = {"kind": "text", "start": start, "end": end}

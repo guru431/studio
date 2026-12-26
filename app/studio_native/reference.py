@@ -440,13 +440,15 @@ def dated(line):
 
 
 def record_hits(text, folded, term, limit):
-    found = [(i, pos, line) for i, line in enumerate(text.splitlines()) if (pos := line.casefold().find(term)) >= 0]
+    found = [(i, pos, line) for i, (line, lower) in enumerate(zip(text.splitlines(), (folded or text).splitlines()))
+             if (pos := lower.find(term)) >= 0]
     return len(found), found[:limit]
 
 
 def record_dates(name, text, folded, deadlines, who, term):
     dates = []
     lines = text.splitlines()
+    lower = folded.splitlines() if deadlines and folded else []
     meeting = MEETING.search(name)
     columns = {}
     for i, line in enumerate(lines):
@@ -463,9 +465,7 @@ def record_dates(name, text, folded, deadlines, who, term):
                 if not deadlines and not dated(date_source):
                     date_source = line
         if deadlines:
-            if who and who not in line.casefold():
-                continue
-            if term not in line.casefold():
+            if folded and (i >= len(lower) or who not in lower[i] or term not in lower[i]):
                 continue
             if not MARK.search(line) and date_source == line:
                 continue
@@ -503,7 +503,7 @@ def filter_rows(rows, tests, number):
 def groups(rows, by):
     grouped = {}
     for i, row in enumerate(rows):
-        key = tuple(row[j] or "—" for j in by)
+        key = tuple(row[j] if j < len(row) and row[j] else "—" for j in by)
         grouped.setdefault(key, []).append(i)
     return [(list(key), indices) for key, indices in grouped.items()]
 
@@ -573,7 +573,16 @@ def mp3_header(data):
 
 
 def rpc_json(data, max_depth):
-    return json.loads(data)
+    result = json.loads(data)
+    pending = [(result, 0)]
+    while pending:
+        item, depth = pending.pop()
+        if isinstance(item, (list, dict)) and item:
+            if depth >= max_depth:
+                raise RecursionError("JSON")
+            children = item.values() if isinstance(item, dict) else item
+            pending.extend((child, depth + 1) for child in children if isinstance(child, (dict, list)))
+    return result
 
 
 class Events:

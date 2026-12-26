@@ -150,7 +150,7 @@ pub fn scan_plan<'py>(
     for (i, (layer, wanted)) in pages.into_iter().enumerate() {
         out.append(
             obj!(py,"n"=>i+1, "state"=>if wanted {"waiting"}else{"layer"},
-            "media_id"=>py.None(),"text"=>(!wanted).then_some(layer)),
+            "media_id"=>py.None(),"text"=>(!wanted).then_some(layer), "detail"=>py.None()),
         )?;
     }
     Ok((None, Some(out)))
@@ -191,14 +191,9 @@ pub fn scan_attachment(
         chars += line.chars().count();
         out.push_str(&line);
         if chars > limit {
-            let keep = limit as isize - cut.chars().count() as isize;
-            let keep = if keep < 0 {
-                chars.saturating_sub(keep.unsigned_abs())
-            } else {
-                keep as usize
-            };
+            let keep = limit.saturating_sub(cut.chars().count());
             out.truncate(out.char_indices().nth(keep).map_or(out.len(), |(i, _)| i));
-            out.push_str(cut);
+            out.extend(cut.chars().take(limit));
             break;
         }
     }

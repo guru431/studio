@@ -31,7 +31,8 @@ pub fn workbook_parts(names: Vec<String>) -> (String, String, String, String) {
         let name = name
             .replace('&', "&amp;")
             .replace('<', "&lt;")
-            .replace('>', "&gt;");
+            .replace('>', "&gt;")
+            .replace('"', "&quot;");
         write!(types,r#"<Override PartName="/xl/worksheets/sheet{n}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#).unwrap();
         write!(
             book,

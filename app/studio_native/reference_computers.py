@@ -145,10 +145,10 @@ def agent_hits(data, single_project, ACCESS) -> list[dict]:
         except ValueError:
             continue
         snippets = row.get("snippets")
-        items.append({"chat": row["chat"], "engine": engine, "title": str(row.get("title", ""))[:200],
-                      "snippets": [{"text": str(s.get("text", ""))[:400], "role": s.get("role")}
+        items.append({"chat": row["chat"], "engine": engine, "title": str(row.get("title") or "")[:200],
+                      "snippets": [{"text": str(s.get("text") or "")[:400], "role": s.get("role")}
                                    for s in (snippets[:3] if isinstance(snippets, list) else []) if isinstance(s, dict)
                                    and s.get("role") in ("user", "assistant")]})
         if not single_project:
-            items[-1].update(project=row["project"], project_name=str(row.get("project_name", ""))[:255])
+            items[-1].update(project=row["project"], project_name=str(row.get("project_name") or "")[:255])
     return items

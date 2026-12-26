@@ -233,6 +233,21 @@ def test_duplicate_account_is_409_exists(setup):
     assert len(rows()) == 1 and fake.session_names == ["Studio"]
 
 
+def test_relogin_accepts_missing_email_only_for_the_saved_user(setup, monkeypatch):
+    s, fake, _ = setup
+    aid = connect(s).json()["id"]
+    who = owui._who(rows()[0])
+    who.pop("email", None)
+    monkeypatch.setattr(owui, "_who", lambda row: who)
+    path = f"/api/owui/accounts/{aid}/login"
+    credentials = {"password": FakeOwui.PASSWORD}
+    assert s.c.post(path, json=credentials).json()["detail"]["code"] == "owui_email"
+    credentials["email"] = FakeOwui.EMAIL
+    assert s.c.post(path, json=credentials).status_code == 200
+    fake.user_id = "another"
+    assert s.c.post(path, json=credentials).json()["detail"]["code"] == "other_user"
+
+
 def test_relogin_with_other_user_is_409_other_user(setup):
     s, fake, uid = setup
     aid = connect(s).json()["id"]

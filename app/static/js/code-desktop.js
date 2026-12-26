@@ -271,6 +271,8 @@ export function desktopView(host, { locked }) {
         { control: value.control, monitor: selected, max_edge: edge }, { signal: value.abort.signal });
       if (!current(value)) return;
       if (!data || !Number.isInteger(data.width) || !Number.isInteger(data.height)
+          || !Number.isInteger(data.screen_width) || data.screen_width < 1
+          || !Number.isInteger(data.screen_height) || data.screen_height < 1
         || data.width < 1 || data.height < 1 || data.width > 8192 || data.height > 8192
         || typeof data.image !== 'string' || data.image.length > 960000
         || !/^[A-Za-z0-9+/]+={0,2}$/.test(data.image)) throw new Error(tr("Не удалось получить изображение экрана"));
@@ -343,9 +345,11 @@ export function desktopView(host, { locked }) {
         && data.monitors.every((item) => Number.isInteger(item.id) && Number.isInteger(item.width)
           && Number.isInteger(item.height) && item.width > 0 && item.height > 0)
         && data.monitors.some((item) => item.id === data.monitor);
-      if (!valid) throw new Error(tr("Мост вернул неверные параметры рабочего стола"));
-      if (mine !== generation || !dialog.open || disposed || background()) {
-        await api('POST', path(target, '/stop'), { control: data.control }, { signal: AbortSignal.timeout(3000) });
+      if (!valid || mine !== generation || !dialog.open || disposed || background()) {
+        if (/^[0-9a-f]{32}$/.test(data?.control)) {
+          await api('POST', path(target, '/stop'), { control: data.control }, { signal: AbortSignal.timeout(3000) });
+        }
+        if (!valid) throw new Error(tr("Мост вернул неверные параметры рабочего стола"));
         return;
       }
       monitor.replaceChildren(...data.monitors.map((item, index) => el('option', { value: item.id },

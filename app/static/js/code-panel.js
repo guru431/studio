@@ -1005,6 +1005,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     refreshBusy(false);
     const agent = items.find((a) => a.id === aid);
     if (!agent) {
+      status.textContent = agentsError;
       mode = 'idle';
       body.replaceChildren();
       return;

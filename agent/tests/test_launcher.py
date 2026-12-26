@@ -260,6 +260,7 @@ def _copy(built, tmp_path, *, venv=True):
         '        creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP).pid\n'
         'Path(__file__).with_name("out.json").write_text(json.dumps({"pid": os.getpid(), "cwd": os.getcwd(),\n'
         '    "exe": sys.executable, "child": child, "mark": os.environ.get("MARK"),\n'
+        '    "flags": [sys.flags.ignore_environment, sys.flags.no_user_site, sys.flags.dont_write_bytecode],\n'
         '    "launcher": os.environ.get("STUDIO_AGENT_LAUNCHER")}))\n'
         'if os.environ["MODE"] == "follow":\n'      # как `app.main`, но вместо выхода и реестра — отметки-файлы
         '    sys.path.insert(0, os.environ["AGENT_REPO"])\n'
@@ -309,6 +310,7 @@ def test_launcher_runs_venv_pythonw_as_its_child_and_returns_its_code(built, tmp
     assert r.returncode == 7
     out = json.loads((repo / 'out.json').read_text(encoding='utf-8'))
     assert out['cwd'] == str(repo) and out['mark'] == 'm'
+    assert out['flags'] == [1, 1, 1]
     assert os.path.normcase(out['exe']) == os.path.normcase(str(repo / '.venv/Scripts/pythonw.exe'))  # sys.executable
 
 

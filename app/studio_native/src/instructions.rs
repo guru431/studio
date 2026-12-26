@@ -88,10 +88,8 @@ fn flag(v: Option<Value<'_>>) -> bool {
 }
 
 fn number(v: &Value<'_>) -> PyResult<bool> {
-    Ok(
-        (v.is_exact_instance_of::<PyInt>() || v.is_exact_instance_of::<PyFloat>())
-            && v.extract::<f64>()?.is_finite(),
-    )
+    Ok(v.is_exact_instance_of::<PyInt>()
+        || (v.is_exact_instance_of::<PyFloat>() && v.extract::<f64>()?.is_finite()))
 }
 
 fn condition<'py>(py: Python<'py>, v: &Value<'py>) -> PyResult<Option<Dict<'py>>> {
@@ -253,7 +251,7 @@ pub fn confirm_needed(py: Python<'_>, hint: &Dict<'_>, args: &Value<'_>) -> PyRe
         return Ok(true);
     }
     let Ok(args) = args.cast::<PyDict>() else {
-        return Ok(false);
+        return Ok(true);
     };
     for item in items.iter() {
         let d = item.cast::<PyDict>()?;

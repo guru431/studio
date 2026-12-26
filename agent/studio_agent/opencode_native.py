@@ -69,7 +69,10 @@ class Client:
                 return {}
             if response.status != 200 or len(raw) > limits.HISTORY_BUDGET:
                 raise Refused('invalid', 'Локальный API OpenCode отказал в операции')
-            return json.loads(raw)
+            try:
+                return json.loads(raw)
+            except (ValueError, RecursionError):
+                raise Refused("invalid", "Некорректный ответ локального API OpenCode") from None
         finally:
             connection.close()
 

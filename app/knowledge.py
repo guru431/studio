@@ -140,12 +140,15 @@ def set_source(body: SourceIn) -> "dict | None":
             raise HTTPException(422, {"code": "model", "message": "укажите модель эмбеддингов"})
         value = {"connection_id": conn.id, "embed_model": embed_model,
                  "rerank_model": (body.rerank_model or "").strip() or None}
-    state.DB.execute("INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                     (SOURCE_KEY, json.dumps(value) if value else ""))
     old = (before or {}).get("connection_id"), (before or {}).get("embed_model")
-    if value is not None and old != (value["connection_id"], value["embed_model"]):
-        state.DB.execute("UPDATE kb_chunks SET vector = NULL")
-        count = state.DB.execute("UPDATE kb_documents SET state = 'queued' WHERE " + ELIGIBLE).rowcount
+    rebuild = value is not None and old != (value["connection_id"], value["embed_model"])
+    with sections.transaction():
+        state.DB.execute("INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                         (SOURCE_KEY, json.dumps(value) if value else ""))
+        if rebuild:
+            state.DB.execute("UPDATE kb_chunks SET vector = NULL")
+            count = state.DB.execute("UPDATE kb_documents SET state = 'queued' WHERE " + ELIGIBLE).rowcount
+    if rebuild:
         log.info("знания: источник сменён, документов на векторы — %d", count)
         kick()
     return value
@@ -258,8 +261,12 @@ async def rerank(query: str, docs: list[str], *, internal=False) -> list[float]:
     scores = [None] * len(docs)
     try:
         for item in results:
-            scores[item["index"]] = float(item["relevance_score"])
-    except (KeyError, TypeError, ValueError, IndexError):
+            index = item["index"]
+            score = float(item["relevance_score"])
+            if type(index) is not int or not 0 <= index < len(scores) or scores[index] is not None or not math.isfinite(score):
+                raise SourceError("shape")
+            scores[index] = score
+    except (KeyError, TypeError, ValueError, OverflowError):
         raise SourceError("shape") from None
     if any(s is None for s in scores):
         raise SourceError("shape")

@@ -36,6 +36,10 @@ def inventory(entries):
     expanded = []
     for raw in entries:
         entry = dict(raw)
+        try:
+            re.compile(entry.get("model_pattern", ".*"))
+        except (TypeError, re.error, OverflowError) as exc:
+            raise ValueError(f"invalid model_pattern for {entry.get('id')}") from exc
         adapters = entry.pop("adapters", [])
         if not isinstance(adapters, list) or (
             adapters and (entry.get("layer", "studio") != "studio" or entry.get("adapter"))

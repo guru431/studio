@@ -290,7 +290,8 @@ def turn_limits(hello: dict) -> dict:
     limits = hello.get("limits") if isinstance(hello, dict) else None
     if not isinstance(limits, dict):
         return dict(LEGACY_LIMITS)
-    return {key: min(limits[key], LIMITS_MAX[key]) for key in LIMITS_MAX}
+    return {key: min(value, maximum) if type(value := limits.get(key)) is int and value >= 0 else LEGACY_LIMITS[key]
+            for key, maximum in LIMITS_MAX.items()}
 
 
 async def attach(link: Link) -> None:
@@ -731,7 +732,7 @@ def _refusal(frame: dict) -> BridgeError:
         extra["left"] = frame["left"]
     if isinstance(frame.get("version"), str) and not SURROGATE.search(frame["version"]):
         extra["version"] = frame["version"]
-    return BridgeError(code[:CODE_MAX] if isinstance(code, str) and code else "bridge",
+    return BridgeError(SURROGATE.sub("�", code[:CODE_MAX]) if isinstance(code, str) and code else "bridge",
                        SURROGATE.sub("�", message[:MESSAGE_MAX]) if isinstance(message, str) else "", extra)
 
 
@@ -870,7 +871,7 @@ def _frame(message: dict, link: Link) -> "dict | None":
     text = message.get("text")
     if not isinstance(text, str) or len(text) > FRAME_MAX:
         raise ProtocolError("frame")
-    if len(text) > FRAME_MAX // 4 and not text.isascii() and len(text.encode()) > FRAME_MAX:
+    if not text.isascii() and (SURROGATE.search(text) or len(text) > FRAME_MAX // 4 and len(text.encode()) > FRAME_MAX):
         raise ProtocolError("frame")
     if len(text) > EVENT_FRAME_MAX:
         head = RES_HEAD.match(text)

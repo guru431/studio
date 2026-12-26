@@ -5,19 +5,24 @@ import json
 def tool_names(raw, maximum) -> dict:
     """{sid: [имена]} из PATCH: ключ — id сервера, имена — по mcp_client.NAME, не больше 16×128."""
     import re
-    if any(not re.fullmatch(r"[1-9][0-9]{0,17}", sid) or len(names) > maximum
-           or any(not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", name) for name in names) for sid, names in raw.items()):
+    if not isinstance(raw, dict):
         raise ValueError("tools")
+    for sid, names in raw.items():
+        if (not isinstance(sid, str) or not re.fullmatch(r"[1-9][0-9]{0,17}", sid)
+                or not isinstance(names, list) or len(names) > maximum
+                or any(not isinstance(n, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,128}", n) for n in names)):
+            raise ValueError("tools")
     return {sid: sorted(set(names)) for sid, names in raw.items() if names}
 
 
 def mcp_patch(row, ids, off, tools, on, key, maximum):
     changes = {}
+    for key_name, values in (("ids", ids), ("off", off)):
+        if values is not None and (not isinstance(values, list) or any(type(v) is not int for v in values)
+                                   or len(set(values)) != len(values)):
+            raise ValueError(key_name)
     if ids is not None:
         changes["mcp_ids"] = json.dumps(ids)
-    if off is not None:
-        if any(type(sid) is not int for sid in off) or len(set(off)) != len(off):
-            raise ValueError("off")
     if off is not None or ids is not None:
         off = json.loads(row["mcp_off"]) if off is None else off
         ids = json.loads(row["mcp_ids"]) if ids is None else ids

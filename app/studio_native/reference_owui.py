@@ -359,7 +359,8 @@ DELTAS = {"response.output_text.delta": "text", "response.reasoning_text.delta":
 def _paused(output) -> bool:
     """В `output` есть вызов, ждущий решения: статус паузы и нет результата."""
     items = [item for item in output if isinstance(item, dict)] if isinstance(output, list) else []
-    answered = {item.get("call_id") for item in items if item.get("type") == "function_call_output"}
+    answered = {item.get("call_id") for item in items if item.get("type") == "function_call_output"
+                and isinstance(item.get("call_id"), str) and item["call_id"]}
     return any(item.get("type") == "function_call" and item.get("status") in PAUSED
                and (_str(item.get("call_id")) or _str(item.get("id"))) not in answered for item in items)
 

@@ -27,7 +27,7 @@ internal static class Launcher
         var start = new ProcessStartInfo
         {
             FileName = python,
-            Arguments = "\"" + script + "\"",  // в пути Windows кавычки быть не может
+            Arguments = "-E -s -B \"" + script + "\"",  // в пути Windows кавычки быть не может
             WorkingDirectory = repo,
             UseShellExecute = false
         };

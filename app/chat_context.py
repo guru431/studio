@@ -104,7 +104,7 @@ async def _list_windows(conn: Connection) -> "dict[str, int] | None":
     if conn.routed:                                  # список — только через Cleaner (`cleaner_route.models`)
         try:
             items = await cleaner_route.models(conn)
-        except HTTPException:
+        except (HTTPException, httpx.HTTPError, upstream.UpstreamRefused):
             return None
         return {m["id"]: m["context_length"] for m in reversed(items) if "context_length" in m}
     try:

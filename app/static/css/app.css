@@ -3100,6 +3100,8 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   .code-delivery-short { display: block; }
   .code-composer .composer-opts .pick-trigger:disabled { justify-content: center; padding-inline: var(--space-1); }
   .code-composer .composer-opts .pick-trigger:disabled::after { display: none; }
+  .code-composer .composer-opts:not(:has(#code-agent-mode)) .pick:has(#code-effort:enabled) { flex-shrink: 0; max-width: 40%; }
+  .code-composer .composer-opts:not(:has(#code-agent-mode)) .pick:has(#code-model:enabled, #code-access:enabled) { min-width: min(44px, 27%); }
   .code-composer .composer-opts:not(:has(#code-agent-mode)) .pick:has(#code-model:disabled) { flex-shrink: 0; max-width: 38%; }
   .code-composer .composer-opts:not(:has(#code-agent-mode)) .pick:has(#code-effort:disabled) { flex-shrink: 0; max-width: 30%; }
 }

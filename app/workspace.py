@@ -93,8 +93,13 @@ def _open(uid: int, aid: int, pid: str, chat: str) -> None:
     state.DB.execute(f"INSERT INTO {table}(user_id, agent_id, project, tabs, active, touched) VALUES (?, ?, ?, ?, ?, ?)"
                      " ON CONFLICT DO UPDATE SET tabs = excluded.tabs, active = excluded.active,"
                      " touched = excluded.touched", (uid, aid, pid, json.dumps(tabs), chat, clock.NOW()))
-    state.DB.execute(f"DELETE FROM {table} WHERE user_id = ? AND rowid NOT IN (SELECT rowid FROM {table}"
-                     " WHERE user_id = ? ORDER BY touched DESC, rowid DESC LIMIT ?)", (uid, uid, PROJECTS_MAX))
+    extra = state.DB.execute(
+        "SELECT 0 AS member, rowid AS pos, touched FROM code_tabs WHERE user_id = ?"
+        " UNION ALL SELECT 1, rowid, touched FROM code_member_tabs WHERE user_id = ?"
+        " ORDER BY touched DESC, pos DESC LIMIT -1 OFFSET ?", (uid, uid, PROJECTS_MAX)).fetchall()
+    for member, pos, _ in extra:
+        stale = "code_member_tabs" if member else "code_tabs"
+        state.DB.execute(f"DELETE FROM {stale} WHERE user_id = ? AND rowid = ?", (uid, pos))
     _place(uid, aid, pid, "chat")
 
 

@@ -250,6 +250,10 @@ async def find(body: SearchIn, request: Request):
         if closed:
             where.append(f"NOT (d.section = 'ocr' AND d.item IN ({closed}))")
             args.extend(closed_args)
+        blocked, blocked_args = lock_policy.hidden_translations(uid, hidden)
+        if blocked:
+            where.append(f"NOT (d.section = 'translate' AND d.item IN ({blocked}))")
+            args.extend(blocked_args)
     for column, value in (("section", body.section), ("model", body.model)):
         if value:
             where.append(f"d.{column} = ?")

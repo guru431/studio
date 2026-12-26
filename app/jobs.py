@@ -213,9 +213,10 @@ def _ocr(uid: int, after: float, hidden: set) -> list:
     return out
 
 
-def _translate(uid: int, after: float) -> list:
+def _translate(uid: int, after: float, hidden: set) -> list:
     # без исходника и перевода: до 300 000 знаков каждой записи на каждый опрос
-    going, done = _rows("translations", uid, RUNNING["translations"], after, "id, name, state, detail, created, finished")
+    going, done = _rows("translations", uid, RUNNING["translations"], after, "id, name, state, detail, created, finished",
+                        lock_policy.hidden_translations(uid, hidden))
     out = []
     for row in going + done:
         job = translate.JOBS.get(row["id"])
@@ -228,13 +229,14 @@ def _speech(uid: int, after: float) -> list:
     """Строка на чат озвучки (части длинного текста — записи одного чата), id — id чата (строки прежнего кода без
     чата — своя): идущий — по идущей или первой ждущей записи, готовый — когда в чате ничего не ждёт и не идёт, по
     последней кончившейся; запись чата, не получившаяся за JOBS_RECENT_SEC, делает готовый чат ошибкой (как push)."""
-    going, done = _rows("speeches", uid, RUNNING["speeches"], after)
+    columns = f"id, user_id, chat_id, created, queued, state, detail, finished, substr(text, 1, {SPEECH_TITLE + 1}) AS text"
+    going, done = _rows("speeches", uid, RUNNING["speeches"], after, columns)
     running, finished = core.speech_jobs(going, done)
     out = []
 
     def head(row) -> str:
         first = row if row["chat_id"] is None else state.DB.execute(
-            "SELECT text FROM speeches WHERE user_id = ? AND chat_id = ? AND deleted IS NULL ORDER BY created, rowid LIMIT 1",
+            f"SELECT substr(text, 1, {SPEECH_TITLE + 1}) AS text FROM speeches WHERE user_id = ? AND chat_id = ? AND deleted IS NULL ORDER BY created, rowid LIMIT 1",
             (uid, row["chat_id"])).fetchone()
         text = (first if first is not None else row)["text"]
         return text if len(text) <= SPEECH_TITLE else text[:SPEECH_TITLE].rstrip() + "…"
@@ -315,8 +317,8 @@ async def history(uid, hidden, limit, offset=0, ident="", queues=None):
         if ident:
             where += " AND id=?"
             values.append(ident)
-        if table == "scans":
-            omit, args = lock_policy.hidden_scans(uid, hidden)
+        if table in ("scans", "translations"):
+            omit, args = (lock_policy.hidden_scans if table == "scans" else lock_policy.hidden_translations)(uid, hidden)
             if omit:
                 where += f" AND id NOT IN ({omit})"
                 values.extend(args)
@@ -406,7 +408,7 @@ async def list_jobs(request: Request, since: "float | None" = None, visible: "bo
     hidden = lock_policy.hidden(request.state.digest)
     items = (_photo(uid, after) + _photo_text(uid, after) + _video(uid, after) + _mcp_gallery(uid, after)
              + _transcribe(uid, after) + _ocr(uid, after, hidden)
-             + _translate(uid, after) + _speech(uid, after) + ([] if "chat" in hidden else _chat_done(uid, after)))
+             + _translate(uid, after, hidden) + _speech(uid, after) + ([] if "chat" in hidden else _chat_done(uid, after)))
     if "media" not in hidden:
         items.extend(await asyncio.to_thread(lambda: list(_workbench_items(uid, after))))
         hidden = lock_policy.hidden(request.state.digest)

@@ -64,6 +64,7 @@ fn check_width(width: usize) -> PyResult<()> {
 }
 
 pub fn captions(text: &str, limit: usize, width: usize) -> Vec<String> {
+    let limit = limit.min(width);
     let mut result = Parts::default();
     for sentence in sentences(text, false) {
         if sentence.chars().count() <= limit {

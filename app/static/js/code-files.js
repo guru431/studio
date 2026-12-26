@@ -505,10 +505,9 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
     directories.set('', { group: list, loaded: false, pending: null });
     clearStats();
     dir = currentDir;
-    if (movedFile) openFile(movedFile);
-    else showPath(selected || dir, !!selected);
+    if (!movedFile) showPath(selected || dir, !!selected);
     if (!(await loadDir('')) || !alive) return;
-    for (const target of [...expanded, currentDir]) {
+    for (const target of [...expanded, currentDir, ...(movedFile ? [parentOf(movedFile)] : [])]) {
       const parts = target.split('/').filter(Boolean);
       for (let i = 1; i <= parts.length; i += 1) {
         const node = nodes.get(parts.slice(0, i).join('/'));
@@ -518,7 +517,8 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
       }
     }
     dir = currentDir;
-    showPath(selected || dir, !!selected);
+    if (movedFile) openFile(movedFile);
+    else showPath(selected || dir, !!selected);
     git?.refresh(true);
   }
 
@@ -1387,7 +1387,7 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
         if (alive && mine === fileGen) say(status, SAVED, false);
         if (alive) {
           loadDir(parentOf(path), true);
-          git.refresh(true);
+          git?.refresh(true);
         }
         return true;
       } catch (err) {

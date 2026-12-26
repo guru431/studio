@@ -10,8 +10,8 @@ import { el } from './ui.js';
 import { dateOnly } from './time.js';
 import { LABELS } from './models.js';
 
-const KINDS = { generation: tr("Генерация"), upload: tr("Фото с устройства"), edit: tr("Правка"), brush: tr("Правка кистью"),
-  upscale: tr("Улучшение фото"), video: tr("Ролик") };
+const KINDS = { generation: () => tr("Генерация"), upload: () => tr("Фото с устройства"), edit: () => tr("Правка"), brush: () => tr("Правка кистью"),
+  upscale: () => tr("Улучшение фото"), video: () => tr("Ролик") };
 /** До сохранения признака seed его показывали для этих исторических записей. */
 const LEGACY_NAMES = Object.fromEntries(['lustify', 'flux', 'snofs', 'big-love', 'fineview', 'muse', 'jib-moss', 'fineporn',
   'moody-krea'].map((id) => [id, LABELS[id]]));
@@ -43,7 +43,7 @@ function meta(step, n) {
   const parts = step.kind === 'video'
     ? [step.seconds != null ? tr("{0} с", step.seconds) : null, RESOLUTION[step.quality] || step.quality]
     : paramParts(step);
-  return [`${n}. ${KINDS[step.kind] || step.kind}`, ...parts, step.model ? step.server : null, date].filter(Boolean).join(' · ');
+  return [`${n}. ${KINDS[step.kind]?.() || step.kind}`, ...parts, step.model ? step.server : null, date].filter(Boolean).join(' · ');
 }
 
 function thumb(step, isNow, onOpen) {

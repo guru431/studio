@@ -92,7 +92,7 @@ def test_powershell_parses_script_and_defaults_match_contract():
     d = out["defaults"]
     assert "Model" not in d and d["Url"] == ""
     assert d["Seconds"] == 5 and d["Quality"] == "standard" and d["Count"] == 1
-    assert d["Token"] == "" and d["Prompt"] == ""
+    assert "Token" not in d and d["Prompt"] == ""
     assert "VaultPath" not in d
 
 
@@ -241,7 +241,8 @@ class FakeVideos:
 
 
 @pytest.fixture
-def service():
+def service(monkeypatch):
+    monkeypatch.setenv("STUDIO_GATEWAY_TOKEN", "test-key")
     fakes = []
 
     def start(**kw):
@@ -263,7 +264,7 @@ def service():
 def run_script(runner, fake, folder, *extra, code=0):
     """code — ожидаемый код выхода: 0 — всё готово или уже было, 3 — хотя бы один ролик не вышел."""
     model = [] if "-Model" in extra else ["-Model", MODEL]
-    r = run_client(runner, SCRIPT, ["-Folder", str(folder), "-Token", "test-key", "-Url", fake.url, *model, *extra])
+    r = run_client(runner, SCRIPT, ["-Folder", str(folder), "-Url", fake.url, *model, *extra])
     out = r.stdout.decode("utf-8", "replace") + r.stderr.decode("utf-8", "replace")
     assert r.returncode == code, out
     assert b"test-key" not in r.stdout + r.stderr, "ключ не печатается"

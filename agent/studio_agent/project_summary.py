@@ -71,7 +71,7 @@ def code_bytes(project: Path, *, monotonic=time.monotonic) -> int | None:
                     if paths is not None and os.path.normcase(child) not in paths:
                         continue
                     info = entry.stat(follow_symlinks=False)
-                    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                    if stat.S_ISLNK(info.st_mode) or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0):
                         continue
                     if stat.S_ISDIR(info.st_mode):
                         if name in CODE_SKIP_DIRS or name.startswith((".venv-", ".venv_", ".venv.")):

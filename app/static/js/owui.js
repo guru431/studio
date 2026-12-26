@@ -50,7 +50,8 @@ export function listen(fn) {
 }
 
 function parseId(id) {
-  const [aid, chat] = String(id || '').split('/');
+  const [aid, ...parts] = String(id || '').split('/');
+  const chat = parts.join('/');
   if (!/^\d+$/.test(aid || '')) return { aid: null, chat: null };
   return { aid: Number(aid), chat: chat || null };
 }

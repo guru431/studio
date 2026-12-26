@@ -955,6 +955,9 @@ def _row(user_id: int, tid: str):
                            (tid, user_id)).fetchone()
     if row is None:
         raise HTTPException(404, {"code": "gone", "message": "такого перевода нет"})
+    if row["scan_id"] and row["source_media_id"] is None and lock_policy.RESTRICTED.get():
+        if lock_policy.scan_sections(user_id, row["scan_id"]) & lock_policy.RESTRICTED.get():
+            raise HTTPException(423, {"code": "locked", "message": "Раздел заблокирован"})
     return row
 
 
@@ -1140,7 +1143,7 @@ def _require_scan_route(uid, sid, conn, mcp_source):
 
 def _int_header(request: Request, key: str) -> "int | None":
     value = request.headers.get(key, "").strip()
-    return int(value) if value.isdigit() else None
+    return int(value) if len(value) <= 19 and value.isascii() and value.isdigit() else None
 
 
 def _source(uid, request, connection_id=None, model=None):
@@ -1361,8 +1364,10 @@ async def _read_media(user_id: int, media_id: str) -> bytes:
 async def list_translations(request: Request, before: "float | None" = None,
                             before_id: "str | None" = Query(None, max_length=64), limit: int = Query(60, ge=1, le=100)):
     """Новые сверху; следующая страница — before=<created>&before_id=<id> последней."""
-    rows = db.page(state.DB, "translations", request.state.user.id, before, before_id, limit, COLUMNS,
-                   " AND deleted IS NULL").fetchall()
+    uid = request.state.user.id
+    omit, args = lock_policy.hidden_translations(uid, lock_policy.RESTRICTED.get())
+    extra = " AND deleted IS NULL" + (f" AND id NOT IN ({omit})" if omit else "")
+    rows = db.page(state.DB, "translations", uid, before, before_id, limit, COLUMNS, extra, args).fetchall()
     previews = _photo_previews([r["id"] for r in rows if r["kind"] == "photo"])
     return {"items": [_out(r, previews) for r in rows]}
 

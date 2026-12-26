@@ -197,10 +197,23 @@ def queued_at(row) -> float:
     return row["created"] if row["queued"] is None else row["queued"]
 
 
-def _out(row) -> dict:
+def _batch(rows):
+    rows = list(rows)
+    queued = next((r for r in rows if r["state"] == "queued"), None)
+    positions = {}
+    if queued is not None:
+        order = state.DB.execute(f"SELECT id FROM speeches WHERE user_id = ? AND state = 'queued' ORDER BY {QUEUE_KEY}, id",
+                                 (queued["user_id"],))
+        positions = {sid: i for i, (sid,) in enumerate(order, 1)}
+    return [_out(row, positions.get(row["id"])) for row in rows]
+
+
+def _out(row, position=None) -> dict:
     job = JOBS.get(row["id"])
     working = job is not None and row["state"] == "working"
-    stage = job.stage if working else waiting(row) if row["state"] == "queued" else row["detail"]
+    stage = job.stage if working else row["detail"]
+    if row["state"] == "queued":
+        stage = f"{QUEUED} · {position}" if position else waiting(row)
     out = core.speech_view(row, stage, job.ready if working else 0)
     if row["mcp_source"]:
         import mcp_sections
@@ -595,7 +608,7 @@ def _chat_rows(uid: int, cid: str):
 
 
 def _chat_out(rows, *, full=False):
-    return core.speech_summary(rows[0], [_out(r) for r in rows], TERMINAL, full)
+    return core.speech_summary(rows[0], _batch(rows), TERMINAL, full)
 
 
 @router.post("", status_code=202)
@@ -789,7 +802,7 @@ async def list_speeches(request: Request, before: "float | None" = None,
                         before_id: "str | None" = Query(None, max_length=64), limit: int = Query(60, ge=1, le=100)):
     """Новые сверху; следующая страница — before=<created>&before_id=<id> последней."""
     rows = db.page(state.DB, "speeches", request.state.user.id, before, before_id, limit, extra=" AND deleted IS NULL")
-    return {"items": [_out(r) for r in rows]}
+    return {"items": _batch(rows)}
 
 
 @router.get("/chats")

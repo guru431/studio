@@ -298,7 +298,7 @@ export function panelView(host, { selected: first = null, chose, opened, pinChat
     };
     save.addEventListener('click', submit);
     input.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter') { event.preventDefault(); submit(); }
+      if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); submit(); }
     });
     input.focus();
     input.select();

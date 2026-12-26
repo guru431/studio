@@ -253,7 +253,9 @@ pub fn check_bounds(tool: &Dict<'_>, args: &Dict<'_>, limits: Limits) -> PyResul
         if is(&prop, &["type"], "boolean") && !boolean {
             return Err(bad("да или нет"));
         }
-        if is(&prop, &["type"], "integer") && float && value.extract::<f64>()?.fract() != 0.0 {
+        if is(&prop, &["type"], "integer")
+            && (boolean || float && value.extract::<f64>()?.fract() != 0.0)
+        {
             return Err(bad("целое число"));
         }
         if is(&prop, &["type"], "string") {

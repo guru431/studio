@@ -482,6 +482,7 @@ function build(view, ctx) {
       try {
         const got = await api('DELETE', `/api/transcripts/${item.id}/edits`);
         dialog.close();
+        drafts.delete(item.id);
         editing = null;
         adopt(got);
       } catch (err) {

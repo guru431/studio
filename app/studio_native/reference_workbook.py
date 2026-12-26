@@ -20,7 +20,8 @@ def workbook_parts(names):
     rels = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
             f'<Relationship Id="rId1" Type="{_REL}officeDocument" Target="xl/workbook.xml"/></Relationships>')
-    sheets = "".join(f'<sheet name="{escape(name)}" sheetId="{n}" r:id="rId{n}"/>'
+    entities = {'"': "&quot;"}
+    sheets = "".join(f'<sheet name="{escape(name, entities)}" sheetId="{n}" r:id="rId{n}"/>'
                      for n, name in enumerate(names, 1))
     book = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
             f'<workbook xmlns="{_SHEET}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'

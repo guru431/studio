@@ -107,7 +107,11 @@ pub fn groups(rows: &Bound<'_, PyList>, by: Vec<usize>) -> PyResult<Groups> {
         let mut key = Vec::with_capacity(by.len());
         let row = row.cast::<PyList>()?;
         for &col in &by {
-            let value = row.get_item(col)?.extract::<String>()?;
+            let value = if col < row.len() {
+                row.get_item(col)?.extract::<String>()?
+            } else {
+                String::new()
+            };
             key.push(if value.is_empty() {
                 "—".to_string()
             } else {

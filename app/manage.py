@@ -891,7 +891,11 @@ def main(argv: list[str]) -> int:
         return verify_command(argv[1:])
     if argv[:1] == ["rehearse-restore"] and len(argv) == 2:
         if argv[1] == "newest":
-            source = _newest_backup(Path(os.environ["STUDIO_MEDIA_DIR"]) / "backup")
+            folder = os.environ.get("STUDIO_MEDIA_DIR")
+            if not folder:
+                print("укажите каталог хранилища в STUDIO_MEDIA_DIR", file=sys.stderr)
+                return 2
+            source = _newest_backup(Path(folder) / "backup")
             return rehearsal(source) if source is not None else 1
         return rehearsal(Path(argv[1]))
     if len(argv) == 2 and argv[0] == "record-rehearsal" and argv[1] in {"ok", "failed"}:

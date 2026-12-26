@@ -158,7 +158,7 @@ async def _exa(key: str, path: str, body: dict) -> dict:
 async def search(key: str, query: str) -> dict:
     data = await _exa(key, "/search", {"query": query, "type": "auto", "numResults": SEARCH_RESULTS,
                                        "contents": {"highlights": True}})
-    return core.exa_results(query, data, SEARCH_RESULTS)
+    return core.exa_results(query, data, SEARCH_RESULTS, URL_MAX)
 
 
 async def page(key: str, url: str) -> dict:
@@ -261,7 +261,12 @@ async def playlist(url):
                                     "30", "-J", "https://www.youtube.com/playlist?list=" + key])
     if code:
         raise ToolError(_yt_words(err))
-    data = await asyncio.to_thread(json.loads, raw)
+    try:
+        data = await asyncio.to_thread(json.loads, raw)
+    except (ValueError, RecursionError):
+        data = None
+    if not isinstance(data, dict):
+        raise ToolError("список роликов не получен")
     return core.playlist_view(data)
 
 
@@ -485,6 +490,8 @@ async def call(name: str, arguments: str, key: "str | Callable[[], str | None] |
         if vid is not None and vid not in {youtube_id(url) for url in known.values()}:
             return {"kind": kind, param: value, "error": NOT_KNOWN}
     try:
+        if web_on is not None and not web_on():
+            raise ToolError("Интернет выключен")
         if kind == "youtube":
             return await youtube(value)
         if kind == "search":

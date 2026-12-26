@@ -267,7 +267,7 @@ pub fn computer_snapshot<'py>(data: &Dict<'py>) -> PyResult<Dict<'py>> {
 }
 
 fn label<'py>(row: &Value<'py>, k: &str, max: isize) -> PyResult<Value<'py>> {
-    let Some(value) = at(row, &[k]) else {
+    let Some(value) = at(row, &[k]).filter(|v| !v.is_none()) else {
         return Ok(PyString::new(row.py(), "").into_any());
     };
     value.str()?.get_item(PySlice::new(row.py(), 0, max, 1))

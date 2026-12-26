@@ -276,11 +276,12 @@ pub fn mcp_result_text<'py>(
         }
     }
     if !lines.is_empty() {
-        return PyString::new(py, "\n").call_method1("join", (lines,));
+        let joined = PyString::new(py, "\n").call_method1("join", (lines,))?;
+        return Ok(PyString::new(py, &clean(Some(joined), limit)?).into_any());
     }
     for key in ["text", "markdown", "translation"] {
         if let Some(s) = at(data, &[key]).filter(|v| v.is_instance_of::<PyString>()) {
-            return Ok(s);
+            return Ok(PyString::new(py, &clean(Some(s), limit)?).into_any());
         }
     }
     let content = choice(data).and_then(|v| at(&v, &["message", "content"]));

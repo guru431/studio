@@ -102,7 +102,7 @@ def test_install_with_personal_claude(touch_browser, live):
             page.locator("#studio-cli-enabled").check()
             page.locator("#studio-cli-api_url").fill(GATEWAY_URL)
             page.locator("#studio-cli-key").fill("test-key-not-a-secret")
-            page.locator("#admin-studio-cli summary").tap()
+            page.locator("#admin-studio-cli details:has(#studio-cli-opus) > summary").tap()
             page.locator("#studio-cli-opus").fill("example-opus")
             assert page.evaluate(NO_OVERFLOW)
             page.locator("#studio-cli-save").tap()

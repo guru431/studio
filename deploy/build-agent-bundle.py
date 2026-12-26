@@ -80,20 +80,20 @@ def lease(path):
             held.write(b"\0")
         held.flush()
         held.seek(0)
-        if os.name == "nt":
-            import msvcrt
-            limit = time.monotonic() + BUILD_TIMEOUT
-            while True:
-                try:
+        limit = time.monotonic() + BUILD_TIMEOUT
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
                     msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
-                    break
-                except OSError as error:
-                    if time.monotonic() >= limit:
-                        raise TimeoutError("Studio bridge bundle cache is busy") from error
-                    time.sleep(1)
-        else:
-            import fcntl
-            fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+                else:
+                    import fcntl
+                    fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except (PermissionError, BlockingIOError) as error:
+                if time.monotonic() >= limit:
+                    raise TimeoutError("Studio bridge bundle cache is busy") from error
+                time.sleep(1)
         yield
 
 

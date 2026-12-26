@@ -239,7 +239,18 @@ class _Summary:
 def _translate(entries, own: set[str], keys: Callable[[str], bool], presets: dict | None, summary: _Summary,
                *, mcp: bool, permission: bool) -> list:
     """Строки источника → строки наложения `acp` по таблице «Строки наложения»."""
+    entries = list(entries)
     rows, dropped = [], set()
+    for name, entry, inserted in entries:
+        if _kind(name, entry, inserted) != "llm-pi-ai" or _has_js(entry) or name in own:
+            continue
+        providers = _config(entry).get("providers")
+        if isinstance(providers, dict):
+            for provider, spec in providers.items():
+                env = spec.get("apiKeyEnv") if isinstance(spec, dict) else None
+                if isinstance(env, str) and env and not keys(env):
+                    dropped.add((id(entry), provider))
+    unavailable = {provider for _, provider in dropped}
     for name, entry, inserted in entries:
         kind = _kind(name, entry, inserted)
         if kind is None:
@@ -257,9 +268,7 @@ def _translate(entries, own: set[str], keys: Callable[[str], bool], presets: dic
             if isinstance(providers, dict):
                 kept = {}
                 for provider, spec in providers.items():
-                    env = spec.get("apiKeyEnv") if isinstance(spec, dict) else None
-                    if isinstance(env, str) and env and not keys(env):
-                        dropped.add(provider)
+                    if (id(entry), provider) in dropped:
                         summary.skip(f"{name}:{provider}", "env_key")
                     else:
                         kept[provider] = spec
@@ -270,7 +279,7 @@ def _translate(entries, own: set[str], keys: Callable[[str], bool], presets: dic
         elif kind == "agent-default-model":
             config = _config(entry)
             provider, model = config.get("provider"), config.get("model")
-            if provider in dropped:
+            if isinstance(provider, str) and provider in unavailable:
                 summary.skip(name, "env_key")
                 continue
             rows.append(entry)

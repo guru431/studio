@@ -138,6 +138,9 @@ def test_missing_node_is_reported_not_ready(tmp_path, monkeypatch):
 
 
 def test_node_ok_ranges():
+    assert rpc.node_ok("v24.9.1", "24") and rpc.node_ok("v24.9.1", "~24")
+    assert rpc.node_ok("v24.9.1", "24.9") and rpc.node_ok("v24.9.1", "<=24")
+    assert not rpc.node_ok("v24.9.1", ">24") and not rpc.node_ok("v25.0.0", "24")
     assert rpc.node_ok("v26.7.0", ">=24.9.0") and not rpc.node_ok("v26.7.0", "^24.22.3 || >=26.13.1")
     assert rpc.node_ok("v24.22.3", "^24.22.3 || >=26.13.1") and not rpc.node_ok("v25.0.0", "^24.22.3 || >=26.13.1")
     assert rpc.node_ok("v24.30.1", NEWER) and rpc.node_ok("v26.13.1", NEWER) and not rpc.node_ok("v24.22.2", NEWER)

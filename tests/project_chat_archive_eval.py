@@ -60,18 +60,18 @@ def exercise_archive(page, report, case, model, password, window, mcp_id, live):
     )
     before_reload = time.monotonic()
     page.reload()
-    expect(page.locator("#messages .msg.user")).to_have_count(turns, timeout=60000)
+    dialog.count = turns
+    dialog.check_history(timeout=60000)
     report.event(
         "history-render", messages=turns * 2, seconds_from_reload=round(time.monotonic() - before_reload, 3)
     )
-    dialog.count = turns
     _, reply = dialog.turn("archive-recall", "Дай только три архивных кода для сдачи в порядке поступления.")
     report.check("archive-compacted", bool(dialog.summary))
     report.check("archive-answer", re.findall(r"ARC-\d{6}", reply) == codes)
     sent = history_text(report.by_chat.get(dialog.id, []))
     report.check("archive-codes-at-model", all(code in sent for code in codes))
     page.reload()
-    expect(page.locator("#messages .msg.user")).to_have_count(turns + 1, timeout=60000)
+    dialog.check_history(timeout=60000)
     if dialog.summary:
         mark = page.locator("#messages .msg-summary")
         expect(mark).to_be_visible(timeout=60000)

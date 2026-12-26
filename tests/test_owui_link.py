@@ -300,6 +300,26 @@ def test_link_closes_after_idle(setup):
     asyncio.run(scenario())
 
 
+def test_restart_transfers_active_turn_timing_and_early_finish(setup):
+    s, _, acc = setup
+
+    async def scenario():
+        await owui_link.ensure(acc)
+        owui_link.track(acc, "", "pending")
+        owui_link.track(acc, "", "finished")
+        old = owui_link.LINKS[acc.id]
+        old.inactive["chat"] = s.clock[0]
+        started = old.started["pending"]
+        await owui_link.restart_account(acc)
+        owui_link.rekey(acc.id, "pending", "other")
+        owui_link.rekey(acc.id, "finished", "chat")
+        new = owui_link.LINKS[acc.id]
+        assert new.turns == {"pending": "other"} and new.started == {"pending": started}
+        await owui_link.drop_account(acc.id)
+
+    asyncio.run(scenario())
+
+
 def test_pause_releases_tracked_turn(setup):
     s, fake, acc = setup
 

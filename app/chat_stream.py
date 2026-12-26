@@ -1258,6 +1258,7 @@ class StreamTask:
         import ocr
         chat_limits.log.info("чат %s: ответ %s — жду скан (%d док.)", self.chat_id[:8], self.message_id[:8], len(self.scans))
         marks = ", ".join("?" * len(self.scans))
+        deadline = clock.NOW() + chat_limits.SCAN_IDLE_SEC
         try:
             while True:
                 rows = state.DB.execute(f"SELECT state, detail FROM scans WHERE id IN ({marks})",
@@ -1270,11 +1271,15 @@ class StreamTask:
                     return self.content
                 page, pages = ocr.progress(self.scans)
                 if self.scan_state != {"page": page, "pages": pages}:
+                    deadline = clock.NOW() + chat_limits.SCAN_IDLE_SEC
                     self.scan_state = {"page": page, "pages": pages}
                     self.fresh = True
                     self.put("ocr", self.scan_state)
                 if all(r["state"] == "done" for r in rows) and ocr.idle(self.user_id):
                     break
+                if clock.NOW() >= deadline:
+                    self.content = f"{chat_limits.SCAN_FAILED}: истекло время ожидания распознавания"
+                    return self.content
                 await clock.SLEEP(chat_limits.SCAN_POLL_SEC)
         except asyncio.CancelledError:
             # «Остановить» ответа отменяет только ждущие в очереди документы; идущий дорабатывает — распознанное

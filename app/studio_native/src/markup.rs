@@ -88,7 +88,21 @@ impl Tags {
         std::iter::from_fn(move || {
             let open = self.open.find_at(text, pos)?;
             let gt = open.end() + text[open.end()..].find('>')?;
-            let end = self.close.find_at(text, gt + 1)?;
+            let mut end = self.close.find_at(text, gt + 1)?;
+            let mut nested = self.open.find_at(text, gt + 1);
+            let mut depth = 1usize;
+            loop {
+                if let Some(next) = nested.filter(|m| m.start() < end.start()) {
+                    depth += 1;
+                    nested = self.open.find_at(text, next.end());
+                } else {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                    end = self.close.find_at(text, end.end())?;
+                }
+            }
             pos = end.end();
             Some(Element {
                 start: open.start(),

@@ -191,7 +191,7 @@ def snapshot(uid: int, digest: str, csrf: str, section: str | None = None) -> di
     if policy is None or row is None:
         raise HTTPException(401, {"code": "login", "message": "нужен вход"})
     return {"locked": lock_policy.expired(policy) and lock_policy.protected(policy, section), "keys": _has_keys(uid), "csrf": csrf,
-            "pin": bool(row["pin"]), "pin_left": max(0, PIN_FAILS - row["pin_fails"]),
+            "pin": bool(row["pin"]), "pin_left": max(0, PIN_FAILS - row["pin_fails"]), "pin_limit": PIN_FAILS,
             "sections": json.loads(policy["screen_lock_sections"]), "timeout": policy["screen_lock_timeout"],
             "enabled": bool(policy["screen_lock"])}
 
@@ -267,7 +267,7 @@ async def open_with_pin(body: Pin, request: Request):
             raise HTTPException(409, {"code": "no_pin", "message": "PIN не задан — откройте паролем"})
         log.warning("пользователь %d: PIN исчерпан", uid)
         raise HTTPException(403, {"code": "pin_exhausted",
-                                  "message": "PIN не принимается после 10 ошибок — откройте паролем учётки"})
+                                  "message": f"PIN не принимается после {PIN_FAILS} ошибок — откройте паролем учётки"})
     fails, stored = rows[0]["pin_fails"], rows[0]["pin_hash"]
     right = bool(PIN_RE.fullmatch(body.pin)) and await asyncio.to_thread(security.verify_password, body.pin, stored)
     if right:

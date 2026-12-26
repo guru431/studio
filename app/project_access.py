@@ -255,14 +255,16 @@ async def set_role(aid: int, pid: str, uid: int, body: Role, request: Request):
     row = owner(request, aid)
     claude_code.check_pid(pid)
     expire()
-    current = state.DB.execute("SELECT role FROM project_members WHERE agent_id = ? AND project = ? AND user_id = ?",
+    current = state.DB.execute("SELECT role, created, expires FROM project_members WHERE agent_id = ? AND project = ? AND user_id = ?",
                                (aid, pid, uid)).fetchone()
     if current is None:
         raise HTTPException(404, {"code": "not_found", "message": "нет такого участника"})
     if body.role == "editor" and current[0] != "editor":
         await _check(request, aid, pid)
-    if not state.DB.execute("UPDATE project_members SET role = ? WHERE agent_id = ? AND project = ? AND user_id = ?",
-                            (body.role, aid, pid, uid)).rowcount:
+        expire()
+    if not state.DB.execute("UPDATE project_members SET role = ? WHERE agent_id = ? AND project = ? AND user_id = ?"
+                            " AND role = ? AND created = ? AND expires IS ?",
+                            (body.role, aid, pid, uid, *current)).rowcount:
         raise HTTPException(404, {"code": "not_found", "message": "нет такого участника"})
     _journal(request, row, "add")
     log.info("пользователь %d: роль участника %d проекта компьютера %d изменена", request.state.user.id, uid, aid)

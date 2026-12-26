@@ -31,15 +31,23 @@ _TABLE, _CAPTION, _TR, _CELL = _tags("table"), _tags("caption"), _tags("tr"), _t
 
 
 def _elements(tags: tuple["re.Pattern", "re.Pattern"], text: str) -> list[tuple[int, int, str, str]]:
-    """Элементы `<имя атрибуты>тело</имя>` по порядку: начало, конец, атрибуты, тело до ближайшего закрывающего тега —
-    как `<имя\\b([^>]*)>(.*?)</имя\\s*>`, но за один проход. Выражение на повторённом открывающем теге без `>` или без
-    закрывающего искало бы конец с каждого начала — квадратично (FXg G1); здесь нет `>` или конца после одного начала —
-    нет и после следующих."""
+    """Внешние элементы с учётом вложенности одноимённых тегов за один проход."""
     opening, closing = tags
     out, pos = [], 0
     while m := opening.search(text, pos):
         gt = text.find(">", m.end())
         end = closing.search(text, gt + 1) if gt >= 0 else None
+        nested = opening.search(text, gt + 1) if end else None
+        depth = 1
+        while end:
+            if nested and nested.start() < end.start():
+                depth += 1
+                nested = opening.search(text, nested.end())
+            else:
+                depth -= 1
+                if not depth:
+                    break
+                end = closing.search(text, end.end())
         if not end:
             break
         out.append((m.start(), end.end(), text[m.end():gt], text[gt + 1:end.start()]))
@@ -312,8 +320,8 @@ def worksheet(grid: list[list[tuple]]) -> str:
         cells = []
         for c, (text, slot) in enumerate(zip(texts, slots)):
             ref = f"{_column(c)}{r}"
-            if slot and slot[0] == "cell" and (slot[1][1] > 1 or slot[1][2] > 1):
-                merges.append(f'<mergeCell ref="{ref}:{_column(c + slot[1][1] - 1)}{r + slot[1][2] - 1}"/>')
+            if slot and slot[0] == "cell" and (slot[1][1] > 1 or (slot[1][2] > 1 and r < len(grid))):
+                merges.append(f'<mergeCell ref="{ref}:{_column(c + slot[1][1] - 1)}{min(len(grid), r + slot[1][2] - 1)}"/>')
             text = CONTROL.sub(" ", text)
             if _NUMBER.fullmatch(text) and len(text.lstrip("-").replace(".", "").lstrip("0").rstrip("0")) <= 15:
                 cells.append(f'<c r="{ref}"><v>{text}</v></c>')
@@ -627,7 +635,13 @@ class PdfFonts:
 
 def text_rows(text, delimiter, limit):
     def parse(char):
-        return [r for r in csv.reader(io.StringIO(text), delimiter=char, strict=True) if r]
+        rows = []
+        for row in csv.reader(io.StringIO(text), delimiter=char, strict=True):
+            if any(len(field) > limit for field in row):
+                raise csv.Error(f"field larger than field limit ({limit})")
+            if row:
+                rows.append(row)
+        return rows
 
     choices = ("\t", ";", "|", ",")
     if delimiter in choices:
