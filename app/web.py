@@ -20,7 +20,6 @@ YouTube — yt-dlp образа Docker (`/usr/local/bin/yt-dlp`, версия з
 убираются в finally. stderr yt-dlp — только для выбора слов ошибки, в журнал не идёт. Шаг —
 `{"kind": "youtube", "id", "url", "title", "channel", "duration", "lang", "text"}`."""
 import asyncio
-import contextlib
 import json
 import os
 import re
@@ -38,6 +37,7 @@ import security
 import state
 import web_page
 import ytdlp_versions
+from async_file import communicate
 from connections import Connection
 from studio_native import core
 
@@ -172,13 +172,7 @@ async def _run(argv: list[str], timeout: float) -> "tuple[int, bytes, bytes]":
         proc = await asyncio.create_subprocess_exec(*argv, stdin=DEVNULL, stdout=PIPE, stderr=PIPE, env=_env())
     except OSError:
         raise ToolError("чтение YouTube на сервере недоступно") from None
-    try:
-        out, err = await asyncio.wait_for(proc.communicate(), timeout)
-    except BaseException:                        # срок, «Стоп», остановка службы
-        with contextlib.suppress(ProcessLookupError):
-            proc.kill()
-        await proc.wait()
-        raise
+    out, err = await communicate(proc, timeout)
     return proc.returncode, out, err
 
 

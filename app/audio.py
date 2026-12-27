@@ -12,7 +12,7 @@
   слова для человека, без имён и путей.
 """
 import asyncio
-from async_file import file_io
+from async_file import communicate, file_io
 import logging
 import os
 import uuid
@@ -48,18 +48,10 @@ async def _run(argv: list[str]) -> bytes:
         log.warning("звук: %s не запустился", argv[0])
         raise AudioError("обработка звука недоступна") from None
     try:
-        out, _err = await asyncio.wait_for(proc.communicate(), TIMEOUT_SEC)
-    except BaseException as e:                   # таймаут, отмена задания, остановка службы
-        if proc.returncode is None:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-        await proc.wait()
-        if isinstance(e, TimeoutError):
-            log.warning("звук: %s дольше %d с", argv[0], TIMEOUT_SEC)
-            raise AudioError("запись обрабатывается слишком долго") from None
-        raise
+        out, _err = await communicate(proc, TIMEOUT_SEC)
+    except TimeoutError:
+        log.warning("звук: %s дольше %d с", argv[0], TIMEOUT_SEC)
+        raise AudioError("запись обрабатывается слишком долго") from None
     if proc.returncode != 0:
         log.warning("звук: %s — код %d", argv[0], proc.returncode)
         raise AudioError()

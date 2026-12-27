@@ -1,4 +1,5 @@
 """Выкладка на debian (deploy/): юнит, vhost Apache, копия базы и скрипты договорены друг с другом."""
+from contextlib import closing
 import hashlib
 import io
 import os
@@ -923,7 +924,7 @@ def test_backup_is_a_consistent_copy_and_keeps_two_daily_snapshots_until_a_migra
     monkeypatch.setattr(clock, "NOW", lambda: 1_792_454_400.0)   # 2026-10-20 00:00 UTC
     assert manage.main(["backup"]) == 0
     copy = folder / "studio-20261020.db"
-    with sqlite3.connect(copy) as c:
+    with closing(sqlite3.connect(copy)) as c:
         assert c.execute("SELECT value FROM settings WHERE key = 'marker'").fetchone() == ("kept",)
         assert c.execute("PRAGMA user_version").fetchone()[0] == db.VERSION
     names = sorted(p.name for p in folder.iterdir())

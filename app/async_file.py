@@ -1,6 +1,21 @@
-"""Wait for blocking file operations before releasing their resources on cancellation."""
+"""Release files and subprocess pipes on cancellation."""
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+
+
+async def communicate(proc, timeout):
+    """Собрать stdout и stderr утилиты, при отмене закрыть оба канала до выхода из цикла."""
+    try:
+        return await asyncio.wait_for(proc.communicate(), timeout)
+    except BaseException:
+        with suppress(ProcessLookupError):
+            proc.kill()
+        # В Python 3.14 wait() может вернуться раньше EOF, а потомок может удерживать
+        # каналы. У Process нет публичного close(), он есть у транспортов каналов.
+        for fd in (1, 2):
+            proc._transport.get_pipe_transport(fd).close()
+        await proc.wait()
+        raise
 
 
 async def file_io(fn, *args, dispose=None):

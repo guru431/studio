@@ -446,23 +446,41 @@ def test_run_preserves_cancellation_when_process_exits_before_kill(studio, monke
     from unittest.mock import AsyncMock, Mock
     import web
 
+    pipes = {1: Mock(), 2: Mock()}
     process = SimpleNamespace(communicate=AsyncMock(side_effect=error),
-                              kill=Mock(side_effect=ProcessLookupError), wait=AsyncMock())
+                              kill=Mock(side_effect=ProcessLookupError), wait=AsyncMock(),
+                              _transport=SimpleNamespace(get_pipe_transport=pipes.__getitem__))
     monkeypatch.setattr(web.asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
     async def check():
         with pytest.raises(error):
             await web._run(["yt-dlp"], 1)
     run(studio, check)
+    for pipe in pipes.values():
+        pipe.close.assert_called_once()
     process.wait.assert_awaited_once()
 
 
 @pytest.mark.integration  # настоящий процесс и настоящий срок: > 1 с под нагрузкой Windows
-def test_run_kills_the_process_after_the_deadline(studio):
+def test_run_kills_the_process_after_the_deadline(studio, monkeypatch):
     import web
+    spawn = asyncio.create_subprocess_exec
+    pipes = []
+
+    async def delayed_eof(*args, **kwargs):
+        proc = await spawn(*args, **kwargs)
+        # Задержать EOF на обоих каналах до завершения процесса, как при наследовании дескрипторов.
+        for fd in (1, 2):
+            pipe = proc._transport.get_pipe_transport(fd)
+            pipe.pause_reading()
+            pipes.append(pipe)
+        return proc
+
+    monkeypatch.setattr(web.asyncio, "create_subprocess_exec", delayed_eof)
     started = time.monotonic()
     with pytest.raises(TimeoutError):
         run(studio, web.RUN, [sys.executable, "-c", "import time; time.sleep(20)"], 0.3)
     assert time.monotonic() - started < 5
+    assert len(pipes) == 2 and all(pipe.is_closing() for pipe in pipes)
 
 
 @pytest.mark.integration  # настоящий дочерний Python: > 1 с под нагрузкой Windows

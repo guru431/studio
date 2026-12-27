@@ -215,7 +215,8 @@ def test_verify_backup_of_an_old_schema_steps_it_up(base, env):
     old.close()
     out = manage.verify_backup()
     assert out["ok"] is True and (out["schema_from"], out["schema_to"]) == (8, db.VERSION)
-    assert sqlite3.connect(folder / "studio-20270101.db").execute("PRAGMA user_version").fetchone()[0] == 8
+    with closing(sqlite3.connect(folder / "studio-20270101.db")) as original:
+        assert original.execute("PRAGMA user_version").fetchone()[0] == 8
 
 
 def test_verify_backup_of_garbage_fails_and_cleans_up(base, env):
