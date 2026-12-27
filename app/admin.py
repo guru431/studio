@@ -403,7 +403,7 @@ async def _apply_user_patch(uid: int, body: UserPatch, admin: auth.User, changes
     if body.password is not None:      # в журнал владельца: без адреса и устройства администратора
         security_log.record(uid, "password_reset")
     log.info("администратор %d: пользователь %d изменён (%s)", admin.id, uid,
-             ", ".join(sorted(k if k != "pw_hash" else "password" for k in changes if k != "password_reset")) or "ничего")
+             core.admin_changed_fields(changes))
     if body.disabled:
         # мосты — 4403 (вернутся после «Включить»; прежние — 4401); смена пароля их не рвёт: ключ устройства
         # самостоятелен (спека 6.2)
@@ -581,7 +581,7 @@ def notify_failed_check() -> int:
         admins = [r["id"] for r in state.DB.execute("SELECT id FROM users WHERE is_admin = 1 AND disabled = 0")]
         if not admins:
             continue
-        marked = json.dumps(last | {"notified": True})
+        marked = core.json_encode(last | {"notified": True})
         if state.DB.execute("UPDATE settings SET value = ? WHERE key = ? AND value = ?",
                             (marked, key, row["value"])).rowcount != 1:
             continue
@@ -603,7 +603,7 @@ def notify_stale_copy() -> int:
     if row is None:
         key = "backup_first_due"
         state.DB.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)",
-                         (key, json.dumps({"at": clock.NOW()})))
+                         (key, core.json_encode({"at": clock.NOW()})))
         row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
     last = json.loads(row["value"]) if row else None
     if last is None or last.get("stale") or clock.NOW() - last["at"] <= COPY_STALE_SEC:
@@ -612,7 +612,7 @@ def notify_stale_copy() -> int:
     if not admins:
         return 0
     if state.DB.execute("UPDATE settings SET value = ? WHERE key = ? AND value = ?",
-                        (json.dumps(last | {"stale": True}), key, row["value"])).rowcount != 1:
+                        (core.json_encode(last | {"stale": True}), key, row["value"])).rowcount != 1:
         return 0
     for uid in admins:
         push.notify_later(uid, STALE_NOTICE, "admin", "backup-stale", title=push.STUDIO)
@@ -742,7 +742,7 @@ async def put_allowlist(body: Allowlist, admin: auth.User = Depends(auth.require
     result = core.admin_allowlist(parsed, supplied)
     state.DB.execute("INSERT INTO settings(key, value) VALUES ('allowlist', ?), ('allowlist_comments', ?)"
                      " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                     (json.dumps(result["entries"]), json.dumps(result["comments"])))
+                     (core.json_encode(result["entries"]), core.json_encode(result["comments"])))
     log.info("администратор %d: список разрешённых адресов — %d записей", admin.id, len(result["entries"]))
     return result
 

@@ -53,9 +53,9 @@ def session_lang(digest: str) -> str:
 
 def session_langs(digest: str) -> list[str]:
     """Языки уведомлений сессии (push и ntfy) для сверки страницей при запуске (`/api/me.notify_langs`)."""
-    return sorted({row["lang"] for row in state.DB.execute(
+    return core.delivery_languages(state.DB.execute(
         "SELECT lang FROM ntfy_devices WHERE digest = ? UNION SELECT lang FROM push_subs WHERE digest = ?",
-        (digest, digest))})
+        (digest, digest)))
 
 
 def set_session_lang(digest: str, lang: str) -> None:
@@ -70,8 +70,7 @@ def check_server(value: str) -> str:
 
     try:
         url = httpx.URL(value.strip().rstrip("/"))
-        valid = (url.scheme == "https" and url.host and not url.userinfo and not url.query
-                 and not url.fragment and url.path == "/" and upstream.is_allowed(url))
+        valid = core.ntfy_origin(url) and upstream.is_allowed(url)
     except (httpx.InvalidURL, UnicodeError, ValueError):
         valid = False
     if not valid:
@@ -101,7 +100,7 @@ def save(user_id: int, digest: str, body: Settings) -> dict:
     if old is None:
         old = state.DB.execute("SELECT server, token_enc FROM ntfy_settings WHERE user_id = ?", (user_id,)).fetchone()
     # Прежний токен можно сохранить только для прежнего сервера. Пустая строка явно удаляет его.
-    token = old["token_enc"] if old and old["server"] == server else None
+    token = core.ntfy_previous(old, server)
     if body.token is not None:
         token = security.encrypt(body.token) if body.token else None
     state.DB.execute("INSERT INTO ntfy_devices(digest, user_id, server, topic, enabled, token_enc, lang)"
@@ -130,9 +129,8 @@ async def _send(row, body: str | dict[str, str], href: str, title: str | dict[st
         raise HTTPException(422, {"code": "ntfy_server", "message": "сервер ntfy недоступен по списку разрешённых адресов"}) from None
     except httpx.HTTPError:
         raise HTTPException(502, {"code": "ntfy_network", "message": "не удалось связаться с ntfy"}) from None
-    if not 200 <= response.status_code < 300:
+    if words := core.ntfy_issue(response.status_code):
         log.warning("пользователь %d: ntfy ответ %d", row["user_id"], response.status_code)
-        words = "ntfy не разрешил отправку — проверьте тему и токен" if response.status_code in (401, 403) else "ntfy отклонил уведомление"
         raise HTTPException(502, {"code": "ntfy_delivery", "message": words})
 
 
@@ -151,8 +149,8 @@ async def notify(user_id: int, body: str | dict[str, str], href: str, *, title: 
     rows = state.DB.execute(sql, params).fetchall()
     if test and not rows:
         raise HTTPException(409, {"code": "ntfy_settings", "message": "сначала сохраните настройки ntfy на этом устройстве"})
-    targets = {(row["server"], row["topic"]): row for row in rows if row["digest"] not in skip}
-    results = await asyncio.gather(*(_send(row, body, href, title) for row in targets.values()), return_exceptions=True)
+    targets = core.ntfy_targets(rows, skip)
+    results = await asyncio.gather(*(_send(row, body, href, title) for row in targets), return_exceptions=True)
     for result in results:
         if isinstance(result, Exception):
             if test:

@@ -31,16 +31,11 @@ def frame_policy(external=False):
 
 
 def forget(user_id: int, session: str) -> None:
-    kept = VIEWS.get(user_id)
-    if kept and kept[1] == session:
-        del VIEWS[user_id]
+    core.forget_agent_preview(VIEWS, user_id, session, False)
 
 
 def expire() -> None:
-    now = clock.NOW()
-    for user_id, kept in list(VIEWS.items()):
-        if kept[-1] <= now:
-            del VIEWS[user_id]
+    core.expire_agent_previews(VIEWS, clock.NOW(), None)
 
 
 def keep(user_id: int, session: str, aid: int, pid: str, text: str, source: str | None = '', *, external=False) -> str:

@@ -16,7 +16,6 @@ Importmap сохраняет один экземпляр API-модуля; не�
 Обычные ссылки `/static/*` без версии по-прежнему проверяются через сеть.
 """
 import asyncio
-import json
 import logging
 import mimetypes
 import os
@@ -208,19 +207,11 @@ async def lifespan(_app):
 
 async def headers(request: Request, call_next):
     response = await chat_shares.public_guard(request, call_next)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers.setdefault("Referrer-Policy", "same-origin")
-    if request.url.path in ("/share", "/f") or request.url.path.startswith(("/share/", "/f/")):
-        response.headers.update(chat_shares.PUBLIC_HEADERS)
-    if request.url.path.startswith("/account/"):
-        response.headers.update(email_accounts.PUBLIC_HEADERS)
-    if response.headers.get("content-type", "").startswith("text/html"):
-        cleaner_origin = cleaner_manual.workspace_origin() if request.url.path == "/" else ""
-        frame = f"; frame-src 'self' {cleaner_origin}" if cleaner_origin else ""
-        response.headers.setdefault("Content-Security-Policy", CSP + frame)
-    if request.url.path.startswith("/static/"):
-        response.headers["Cache-Control"] = core.static_cache(request.url.path, "v" in request.query_params,
-                                                               response.status_code, STATIC_VERSION, VERSIONED)
+    path = request.url.path
+    assets = (("v" in request.query_params, response.status_code, STATIC_VERSION, VERSIONED)
+              if path.startswith("/static/") else None)
+    core.response_headers(response.headers, path, chat_shares.PUBLIC_HEADERS, email_accounts.PUBLIC_HEADERS, CSP,
+                          cleaner_manual.workspace_origin, assets)
     return response
 
 
@@ -339,7 +330,7 @@ async def index(request: Request):
     # Hash-маршрут виден только браузеру: security даёт истечение общей сессии,
     # а lock.js применяет область защиты к открытому разделу до показа панели.
     lock = screenlock.snapshot(user.id, security.digest(request.cookies[auth.COOKIE]), csrf, "security")
-    page = core.page_field(auth.page("index.html"), "{{lock_state}}", json.dumps(lock))
+    page = core.page_field(auth.page("index.html"), "{{lock_state}}", core.json_encode(lock))
     return HTMLResponse(page, headers={"Cache-Control": "no-store"})
 
 

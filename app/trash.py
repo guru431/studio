@@ -254,9 +254,8 @@ def _trash_rows(uid: int, hidden):
         if kind.section in hidden:
             continue
         locked, args = _locked(kind, uid, hidden)
-        cols = ", ".join(dict.fromkeys(("id", "deleted", *([kind.group] if kind.group else []), kind.column)))
-        for row in state.DB.execute(f"SELECT {cols} FROM {kind.table} WHERE user_id = ? AND deleted IS NOT NULL"
-                                    f"{kind.live}{_alone(kind)}{locked} ORDER BY created, id", (uid, *args)).fetchall():
+        sql = core.trash_query(kind, _alone(kind), locked)
+        for row in state.DB.execute(sql, (uid, *args)).fetchall():
             yield _entry(name, kind, row), row[kind.group or "id"], row["deleted"], _bytes(kind, uid, row["id"])
 
 
@@ -283,7 +282,7 @@ async def restore(kind: str, item_id: str, request: Request):
     if found.restoring is not None:
         found.restoring(uid, ids)
     state.DB.execute(f"UPDATE {found.table} SET deleted = NULL WHERE user_id = ?"
-                     " AND id IN (SELECT value FROM json_each(?))", (uid, json.dumps(ids)))
+                     " AND id IN (SELECT value FROM json_each(?))", (uid, core.json_encode(ids)))
     if found.search is not None:
         for one in ids:
             search.reindex_item(found.search, one)
@@ -367,29 +366,17 @@ FAILED = {
 FAILED_SECTIONS = {KINDS[table].section: table for table in FAILED}
 
 
-def _sized(kind: Kind) -> str:
-    """SQL: сумма `media.size` файлов строки `t` (тот же запрос файлов, что у `_bytes`, по `t.id`)."""
-    return (f"(SELECT COALESCE(SUM(size), 0) FROM media WHERE user_id = t.user_id"
-            f" AND id IN ({kind.files.replace(':id', 't.id')}))")
-
-
 def storage(user_id: int, hidden: "set[str] | frozenset[str]") -> dict:
     """`heaviest` — без разделов, закрытых блокировкой (названия — содержимое); медиа диалога — в весе диалога."""
     heaviest, trashed, failed = [], [], []
     for name, kind in KINDS.items():
-        if not kind.live and kind.section not in hidden:
-            locked, args = _locked(kind, user_id, hidden)
-            heaviest += [(_entry(name, kind, row), row["bytes"])
-                         for row in state.DB.execute(
-                             f"SELECT * FROM (SELECT t.id, t.{kind.column}, {_sized(kind)} AS bytes FROM {kind.table} t"
-                             f" WHERE t.user_id = ? AND t.deleted IS NULL{locked}) WHERE bytes > 0"
-                             " ORDER BY bytes DESC LIMIT ?", (user_id, *args, HEAVIEST))]
-        group = f"t.{kind.group}, t.deleted" if kind.group else "t.id"
-        count, size = state.DB.execute(
-            f"SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM ("
-            f"SELECT SUM({_sized(kind)}) AS bytes FROM {kind.table} t"
-            f" WHERE t.user_id = ? AND t.deleted IS NOT NULL{kind.live}{_alone(kind, 't.id')} GROUP BY {group})",
-            (user_id,)).fetchone()
+        visible = not kind.live and kind.section not in hidden
+        locked, args = _locked(kind, user_id, hidden) if visible else ("", ())
+        top, total = core.storage_queries(kind, _alone(kind, "t.id"), locked)
+        if visible:
+            heaviest.extend((_entry(name, kind, row), row["bytes"])
+                            for row in state.DB.execute(top, (user_id, *args, HEAVIEST)))
+        count, size = state.DB.execute(total, (user_id,)).fetchone()
         trashed.append((kind.section, count, size))
     for table, where in FAILED.items():
         count = state.DB.execute(f"SELECT COUNT(*) FROM {table} WHERE user_id = ? AND deleted IS NULL AND {where}",
@@ -456,7 +443,7 @@ async def purge_expired() -> int:
     done += chat_project_files.purge_expired(edge)
     state.DB.execute("DELETE FROM chat_daily_usage WHERE created < ?", (clock.NOW() - 4 * 86400,))
     state.DB.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
-                     (PURGE_KEY, json.dumps({"at": clock.NOW(), "purged": done})))
+                     (PURGE_KEY, core.json_encode({"at": clock.NOW(), "purged": done})))
     if done:
         log.info("корзина: удалено по сроку — %d", done)
     return done

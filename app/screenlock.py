@@ -1,7 +1,7 @@
 """Блокировка приложения/разделов: отметки активности, «заперто»,
 отпирание паролем учётки, passkey и PIN, ключи учётки, PIN учётки, включение и выключение.
 
-Признак «заперто» считает auth.guard (auth.screen_locked); запертая сессия делает только запросы
+Признак «заперто» проверяет auth.guard по общему таймеру lock_policy; запертая сессия делает только запросы
 auth.SCREEN_LOCK_PATHS. Сессия запроса — request.state.digest. Passkey: RP ID — хост STUDIO_ORIGIN,
 проверка ответов — библиотекой webauthn (origin, RP ID, вызов, UV, подпись, счётчик). PIN (спека
 2026-10-28-studio-lock-pin): 4–8 цифр ASCII, хеш users.pin_hash (scrypt, как пароль); задать и сменить —
@@ -149,20 +149,12 @@ def _rp(request: Request) -> tuple[str, str]:
 def _issue(digest: str, kind: str, origin: str) -> bytes:
     """Новый вызов сессии (прежний того же вида заменяется). Заодно забыть просроченные: иначе вызовы
     закрытых сессий лежали бы до перезапуска."""
-    now = clock.NOW()
-    for k in [k for k, (_, issued) in CHALLENGES.items() if now - issued > CHALLENGE_SEC]:
-        del CHALLENGES[k]
-    challenge = secrets.token_bytes(32)
-    CHALLENGES[(digest, kind, origin)] = (challenge, now)
-    return challenge
+    return core.challenge_issue(CHALLENGES, (digest, kind, origin), secrets.token_bytes(32), clock.NOW(), CHALLENGE_SEC)
 
 
 def _take(digest: str, kind: str, origin: str) -> bytes | None:
     """Вызов одноразовый: взятие удаляет; старше CHALLENGE_SEC — вызова нет."""
-    issued = CHALLENGES.pop((digest, kind, origin), None)
-    if issued is None or clock.NOW() - issued[1] > CHALLENGE_SEC:
-        return None
-    return issued[0]
+    return core.challenge_take(CHALLENGES, (digest, kind, origin), clock.NOW(), CHALLENGE_SEC)
 
 
 def _handle(key_id: str) -> str:
@@ -187,10 +179,8 @@ def snapshot(uid: int, digest: str, csrf: str, section: str | None = None) -> di
     policy = lock_policy.session(digest)
     if policy is None or row is None:
         raise HTTPException(401, {"code": "login", "message": "нужен вход"})
-    return {"locked": lock_policy.expired(policy) and lock_policy.protected(policy, section), "keys": _has_keys(uid), "csrf": csrf,
-            "pin": bool(row["pin"]), "pin_left": max(0, PIN_FAILS - row["pin_fails"]), "pin_limit": PIN_FAILS,
-            "sections": json.loads(policy["screen_lock_sections"]), "timeout": policy["screen_lock_timeout"],
-            "enabled": bool(policy["screen_lock"])}
+    locked = lock_policy.expired(policy) and lock_policy.protected(policy, section)
+    return core.screen_state(row, policy, json.loads(policy["screen_lock_sections"]), locked, _has_keys(uid), csrf, PIN_FAILS)
 
 
 @router.get("/lock")
@@ -297,7 +287,7 @@ async def set_screen_lock(body: ScreenLock, request: Request):
     sections = body.sections if body.sections is not None else json.loads(current["screen_lock_sections"])
     timeout = body.timeout if body.timeout is not None else current["screen_lock_timeout"]
     state.DB.execute("UPDATE users SET screen_lock = ?, screen_lock_sections = ?, screen_lock_timeout = ? WHERE id = ?",
-                     (int(body.enabled), json.dumps(sections), timeout, uid))
+                     (int(body.enabled), core.json_encode(sections), timeout, uid))
     if body.enabled != bool(current["screen_lock"]):
         _journal(request, "screen_lock_on" if body.enabled else "screen_lock_off")
     elif body.enabled and (sections != json.loads(current["screen_lock_sections"])
@@ -384,7 +374,7 @@ async def add_passkey(body: NewKey, request: Request):
     try:
         state.DB.execute("INSERT INTO passkeys(id, user_id, public_key, sign_count, transports, name, created, login_rp_id)"
                          " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (key_id, uid, verified.credential_public_key,
-                                                            verified.sign_count, json.dumps(transports), body.name, now,
+                                                            verified.sign_count, core.json_encode(transports), body.name, now,
                                                             rp_id if body.sign_in else None))
     except sqlite3.IntegrityError:
         raise HTTPException(409, {"code": "exists", "message": "этот ключ уже добавлен"}) from None

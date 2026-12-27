@@ -241,8 +241,7 @@ async def youtube(url: str, *, info_only=False, timed=False, language="", fallba
     vid = youtube_id(url)
     if vid is None:
         raise ToolError("это не адрес ролика YouTube")
-    canon = f"https://www.youtube.com/watch?v={vid}"
-    base = [YTDLP, "--ignore-config", "--no-playlist", "--no-cache-dir"]
+    base, canon = core.youtube_command(YTDLP, vid)
     folder, name = state.CFG.tmp_dir, uuid.uuid4().hex
     async with YT_SLOTS:
         try:
@@ -256,8 +255,7 @@ async def youtube(url: str, *, info_only=False, timed=False, language="", fallba
             if not isinstance(info, dict):
                 raise ToolError("субтитры не получены")
             if info_only:
-                import media_metadata
-                return {**media_metadata.summary(info), **core.video_details(info, canon)}
+                return core.video_overview(info, canon)
             try:
                 track = core.subtitle_request(info, language, fallback, timed, base, f"{folder}/{name}", canon)
             except ValueError as exc:
@@ -346,10 +344,6 @@ def public(step: dict) -> dict:
 # переписки в журнал чужого сервиса. Читается только ролик, чей id совпал с id адреса из переписки или выдачи
 # (любая форма: watch, youtu.be, shorts, live, embed, music, m.); yt-dlp получает канонический адрес из id.
 
-def _bare(url: str) -> str:
-    return url.strip().split("#", 1)[0]
-
-
 def norm(url: str) -> str:
     """Адрес для сравнения: без пробелов по краям, фрагмента, меток рекламы (`utm_*`, `fbclid`…) и одного «/» в
     конце; схема и хост — в нижнем регистре, %-коды раскрыты (модель пишет «/wiki/Москва» вместо
@@ -405,10 +399,10 @@ async def _research(step, count, cache, web_on):
     async def source(row):
         if web_on is not None and not web_on():
             raise ToolError("Интернет выключен")
-        url = row["url"]
-        if len(url) <= URL_MAX and url.startswith(("https://", "http://")):
+        url = core.research_page(row["url"], URL_MAX)
+        if url is not None:
             try:
-                result = await _cached(_bare(url), None, cache)
+                result = await _cached(url, None, cache)
                 return result["text"]
             except ToolError:
                 pass
@@ -434,15 +428,9 @@ async def call(name: str, arguments: str, key: "str | Callable[[], str | None] |
     request = core.web_request(name, kind, param, args, QUERY_MAX if kind == "search" else URL_MAX)
     if "error" in request:
         return request
-    value = request[param]
-    if kind == "page":
-        if known is not None and norm(value) not in known:
-            return {"kind": kind, param: value, "error": NOT_KNOWN}
-        value = known[norm(value)] if known is not None else _bare(value)
-    if kind == "youtube" and known is not None:
-        vid = youtube_id(value)
-        if vid is not None and vid not in {youtube_id(url) for url in known.values()}:
-            return {"kind": kind, param: value, "error": NOT_KNOWN}
+    value = core.web_destination(kind, request[param], known, YOUTUBE_HOSTS)
+    if value is None:
+        return {"kind": kind, param: request[param], "error": NOT_KNOWN}
     try:
         if web_on is not None and not web_on():
             raise ToolError("Интернет выключен")

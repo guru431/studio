@@ -28,7 +28,6 @@
 import asyncio
 import json
 import logging
-import re
 import ssl
 import uuid
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
@@ -261,7 +260,7 @@ def _out(row) -> dict:
 
 
 def _label(text: str) -> str:
-    label = " ".join(text.split())
+    label = core.owui_label(text)
     if not label:
         raise HTTPException(422, NO_LABEL)
     return label
@@ -270,22 +269,19 @@ def _label(text: str) -> str:
 def _base(text: str) -> str:
     """Адрес Open WebUI: схема, хост, порт и путь-префикс без `/` в конце; userinfo, query и fragment отбрасываются."""
     try:
-        url = httpx.URL(text.strip())
-        host = url.host
+        base = core.owui_base(httpx.URL(text.strip()), upstream.DEFAULT_PORTS)
     except (httpx.InvalidURL, UnicodeError, ValueError, TypeError):
         raise HTTPException(422, BAD_URL) from None
-    if url.scheme not in upstream.DEFAULT_PORTS or not host:
+    if base is None:
         raise HTTPException(422, BAD_URL)
-    return f"{url.scheme}://{url.netloc.decode('ascii')}{url.path.rstrip('/')}"
+    return base
 
 
 def _listed(base: str) -> None:
     """Адрес — в списке разрешённых до всякого запроса: иначе 422 `unlisted` с записью, которую добавить."""
     if upstream.is_allowed(base):
         return
-    url = httpx.URL(base)
-    host = f"[{url.host}]" if ":" in url.host else url.host
-    entry = f"{host}:{url.port or upstream.DEFAULT_PORTS[url.scheme]}"
+    entry = core.owui_host(httpx.URL(base), upstream.DEFAULT_PORTS)
     if entry in upstream.allowlist():
         raise HTTPException(422, HTTPS_ONLY)
     raise HTTPException(422, {"code": "unlisted",
@@ -310,17 +306,7 @@ def shape_error(acc) -> HTTPException:
 
 def _untrusted(error: BaseException | None) -> bool:
     """В цепочке причин — несверенный сертификат (httpx → httpcore → ssl)."""
-    for _ in range(8):
-        if error is None:
-            return False
-        if isinstance(error, ssl.SSLCertVerificationError):
-            return True
-        error = error.__cause__ or error.__context__
-    return False
-
-
-def _hex(fingerprint: str | None) -> str:
-    return re.sub(r"[^0-9a-f]", "", (fingerprint or "").lower())
+    return core.owui_cert_error(error, ssl.SSLCertVerificationError)
 
 
 def _certificate_info(der: bytes) -> dict:
@@ -347,7 +333,7 @@ async def _confirm(acc, sha256: str | None, pinned: str | None = None) -> str:
         log.info("owui %s: закреплённый сертификат не прошёл проверку", acc.id)
         raise HTTPException(502, PINNED_BROKEN)
     info = _certificate_info(der)
-    if not sha256 or _hex(sha256) != _hex(info["sha256"]):
+    if not sha256 or core.owui_fingerprint(sha256) != core.owui_fingerprint(info["sha256"]):
         raise HTTPException(409, {"code": "certificate", "message": CERT_WORDS, **info})
     return ssl.DER_cert_to_PEM_cert(der)
 
@@ -402,20 +388,13 @@ async def call(acc, method: str, path: str, *, timeout: float = TIMEOUT_SEC, **k
         return response
 
 
-def _at_least(version: str) -> bool:
-    return core.owui_version(version, MIN_VERSION)
-
-
 async def _config(acc) -> str:
     """Версия Open WebUI; ниже 0.13 или без постоянных сессий — 422 `unsupported`."""
     response = await upstream.request(acc, "GET", f"{acc.base_url}/api/config", keyless=True, timeout=TIMEOUT_SEC)
     _refused(acc, response)
-    body = upstream.json_body(response)
-    version, features = body.get("version"), body.get("features")
-    if (response.status_code == 200 and isinstance(version, str) and _at_least(version)
-            and isinstance(features, dict) and features.get("auth_sessions") is True):
-        return version
-    shown = version if isinstance(version, str) and len(version) <= 32 else "?"
+    supported, shown = core.owui_server(response.status_code, upstream.json_body(response), MIN_VERSION)
+    if supported:
+        return shown
     raise HTTPException(422, {"code": "unsupported", "message":
                               f"Open WebUI {shown} не поддерживается: нужна версия 0.13 или новее с постоянными сессиями"})
 
@@ -430,11 +409,12 @@ async def _signin(acc, email: str, password: str) -> dict:
         raise HTTPException(422, LOGIN)
     _refused(acc, response)
     body = upstream.json_body(response)
-    if response.status_code == 200 and "pending" in (body.get("next_step"), body.get("role")):
+    stage = core.owui_signin(response.status_code, body)
+    if stage == "pending":
         raise HTTPException(422, PENDING)
-    if response.status_code == 200 and body.get("next_step") in ("enroll", "verify", "recover"):
+    if stage == "mfa":
         raise HTTPException(422, MFA)
-    if response.status_code != 200 or not all(isinstance(body.get(k), str) for k in ("token", "id")):
+    if stage != "ok":
         raise shape_error(acc)
     return body
 
@@ -445,8 +425,7 @@ async def _session(acc, login_token: str) -> dict:
                                       auth=f"Bearer {login_token}", timeout=TIMEOUT_SEC, json={"name": SESSION_NAME})
     _refused(acc, response)
     body = upstream.json_body(response)
-    if response.status_code != 200 or not all(isinstance(body.get(k), str)
-                                              for k in ("session_id", "token", "refresh_token")):
+    if not core.owui_session_valid(response.status_code, body, True):
         raise shape_error(acc)
     return body
 
@@ -468,12 +447,9 @@ async def _config_trusting(acc, sha256: str | None) -> Account:
 def _attempt(uid: int):
     """Попытка входа на счету учётки Студии сразу (и параллельные считаются); неверный пароль её оставляет."""
     now = clock.NOW()
-    fails = [t for t in FAILS.get(uid, ()) if now - t < LOGIN_WINDOW_SEC]
-    FAILS[uid] = fails
-    if len(fails) >= LOGIN_FAILS:
-        log.warning("пользователь %d: вход в Open WebUI на паузе, неудач %d", uid, len(fails))
+    if not core.owui_attempt(FAILS, uid, now, LOGIN_WINDOW_SEC, LOGIN_FAILS):
+        log.warning("пользователь %d: вход в Open WebUI на паузе, неудач %d", uid, len(FAILS[uid]))
         raise HTTPException(429, LOCKED)
-    fails.append(now)
     failed = False
     try:
         yield
@@ -500,7 +476,7 @@ async def _revoke(acc) -> None:
 
 
 async def _revoke_issued(acc, session_id: str, token: str) -> None:
-    if not isinstance(session_id, str) or not OWUI_ID.fullmatch(session_id) or not session_id.strip("."):
+    if not core.owui_id_valid(session_id, True, False):
         return
     try:
         response = await upstream.request(acc, "DELETE", f"{acc.base_url}/api/v1/auths/sessions/{session_id}",
@@ -526,11 +502,8 @@ async def drop_user(uid: int, *, revoke: bool = True) -> None:
 # ---- чтение --------------------------------------------------------------------------------------------------------
 
 #: id чата, папки и файла Open WebUI — в путь запроса только такие: без `/`, `?`, `%` и сегментов `.`/`..`
-OWUI_ID = re.compile(r"[A-Za-z0-9_.:-]{1,128}")
-
-
 def _owui_id(value: str, missing: dict) -> str:
-    if not isinstance(value, str) or not OWUI_ID.fullmatch(value) or not value.strip("."):
+    if not core.owui_id_valid(value, True, False):
         raise HTTPException(404, missing)
     return value
 
@@ -587,10 +560,8 @@ async def folder_chats(aid: int, fid: str, request: Request):
     found: dict[str, dict] = {}
     for page in range(1, FOLDER_PAGES_MAX + 1):
         response = await call(acc, "GET", f"/api/v1/chats/folder/{fid}/list", params={"page": page})
-        fresh = [item for item in _chats(acc, response) if item["id"] not in found]
-        if not fresh:
+        if not core.owui_merge_chats(found, _chats(acc, response)):
             break
-        found.update((item["id"], item) for item in fresh)
     return {"chats": list(found.values())}
 
 
@@ -639,10 +610,7 @@ async def models(aid: int, request: Request, suggestions_lang: Literal["ru-RU", 
         default, suggestions = await asyncio.gather(_last_model(acc, known), _global_suggestions(acc, suggestions_lang))
     elif found:
         default = await _last_model(acc, known)
-    result = {"models": found, "default": default or (found[0]["id"] if found else None)}
-    if suggestions_lang:
-        result["suggestions"] = suggestions
-    return result
+    return core.owui_model_list(found, default, suggestions_lang, suggestions)
 
 
 async def read_chat(acc, chat: str) -> dict:
@@ -873,7 +841,7 @@ async def _send_turn(acc, body: SendIn, chat: str | None, parent: str | None,
             log.info("owui %d: сообщение в очереди", acc.id)
             return chat, answer_id, True
         found = result.get("chat_id")
-        if chat is None and not (isinstance(found, str) and OWUI_ID.fullmatch(found)):
+        if chat is None and not core.owui_id_valid(found, False, False):
             log.warning("owui %d: ответ отправки без чата", acc.id)
             raise shape_error(acc)
     except BaseException:
@@ -1023,8 +991,7 @@ async def upload(aid: int, request: Request):
         raise HTTPException(413, TOO_LARGE)
     _cut_status(acc, response, NO_FILE)
     file_id = _ok(acc, response, dict).get("id")
-    if (not isinstance(file_id, str) or not OWUI_ID.fullmatch(file_id) or not file_id.strip(".")
-            or file_id.lower() == "all"):
+    if not core.owui_id_valid(file_id, True, True):
         log.warning("owui %d: ответ загрузки без id", acc.id)
         raise shape_error(acc)
     try:
@@ -1049,8 +1016,7 @@ async def upload(aid: int, request: Request):
         await _cleanup_upload(acc, file_id)
         raise
     log.info("owui %d: файл загружен, байт %d%s", acc.id, len(data), ", обработка не удалась" if stage == "failed" else "")
-    found = {"id": file_id, "name": name, "kind": "image" if image else "file"}
-    return {**found, "failed": True} if stage == "failed" else found
+    return core.owui_file_card(file_id, name, image, stage == "failed")
 
 
 # ---- поток на страницу ---------------------------------------------------------------------------------------------
@@ -1171,13 +1137,13 @@ async def connect(body: ConnectIn, request: Request):
     except HTTPException:
         await _revoke_issued(target, issue["session_id"], found["token"])
         raise
-    who = {"owui_user_id": found["id"], "name": found.get("name"), "email": found.get("email")}
+    who = core.owui_identity(found)
     secret = owui_tokens.Secret(issue["session_id"], issue["refresh_token"], None)
     now = clock.NOW()
     aid = state.DB.execute(
         "INSERT INTO owui_accounts(user_id, label, base_url, who_enc, secret_enc, cert_pem, state, version, created, used)"
         " VALUES (?, ?, ?, ?, ?, ?, 'ok', ?, ?, ?)",
-        (uid, label, base, security.encrypt(json.dumps(who)), security.encrypt(json.dumps(asdict(secret))),
+        (uid, label, base, security.encrypt(core.json_encode(who)), security.encrypt(core.json_encode(asdict(secret))),
          target.cert_pem, target.version, now, now)).lastrowid
     owui_tokens.TOKENS[aid] = (issue["token"], now + owui_tokens.TOKEN_SEC)
     log.info("owui %d: подключена учётке Студии %d", aid, uid)
@@ -1198,7 +1164,7 @@ async def relogin(aid: int, body: LoginIn, request: Request):
     row = _row(uid, aid)
     acc, who = _account(row), _who(row)
     known = who.get("owui_user_id")
-    email = (who.get("email") if known else None) or " ".join((body.email or "").split())
+    email = (who.get("email") if known else None) or core.owui_label(body.email or "")
     if not email:                # сохранённое не читается: email спросить, неудачей входа это не считать
         raise HTTPException(422, NEED_EMAIL)
     with _attempt(uid):
@@ -1226,9 +1192,9 @@ async def relogin(aid: int, body: LoginIn, request: Request):
             now = clock.NOW()
             owui_tokens.save(aid, owui_tokens.Secret(issue["session_id"], issue["refresh_token"], None))
             if not current:
-                fresh = {"owui_user_id": found["id"], "name": found.get("name"), "email": found.get("email")}
+                fresh = core.owui_identity(found)
                 state.DB.execute("UPDATE owui_accounts SET who_enc = ? WHERE id = ?",
-                                 (security.encrypt(json.dumps(fresh)), aid))
+                                 (security.encrypt(core.json_encode(fresh)), aid))
             state.DB.execute("UPDATE owui_accounts SET state = 'ok', version = ?, used = ? WHERE id = ?",
                              (acc.version, now, aid))
             owui_tokens.TOKENS[aid] = (issue["token"], now + owui_tokens.TOKEN_SEC)

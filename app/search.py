@@ -192,23 +192,8 @@ def _details(rows, uid):
     """Только отобранная страница. Один запрос на раздел, с проверками владельцев файлов."""
     details = {}
     for section, ids in core.search_groups(rows, "doc").items():
-        table, column = TITLES[section]
-        fields, joins = "", ""
-        if section == "chat":
-            fields = ", COALESCE(am.id, m.id) AS message, CASE WHEN am.id IS NOT NULL THEN a.name END AS attachment"
-            joins = (" LEFT JOIN messages m ON m.id = d.part AND m.chat_id = t.id AND d.part <> 'title'"
-                     " LEFT JOIN attachments a ON a.id = d.part AND a.user_id = d.user_id AND d.part <> 'title'"
-                     " LEFT JOIN messages am ON am.id = a.message_id AND am.chat_id = t.id")
-        elif section in THUMBNAILS:
-            fields = ", md.id AS thumbnail"
-            joins = (f" LEFT JOIN media md ON md.id = t.{THUMBNAILS[section]} AND md.user_id = t.user_id"
-                     " AND md.has_thumb = 1 AND md.mime LIKE 'image/%'")
-        # Поиск по первичному ключу страницы. Иначе SQLite выбирает search_docs_user
-        # и обходит всю историю учётки даже ради нескольких известных id.
-        details.update((r["doc"], dict(r)) for r in state.DB.execute(
-            f"SELECT d.id AS doc, t.{column} AS title{fields} FROM search_docs d NOT INDEXED"
-            f" LEFT JOIN {table} t ON t.id = d.item AND t.user_id = d.user_id AND t.deleted IS NULL{joins}"
-            f" WHERE d.user_id = ? AND d.id IN ({','.join('?' * len(ids))})", (uid, *ids)))
+        sql = core.search_detail_query(section, len(ids), TITLES, THUMBNAILS)
+        details.update((r["doc"], dict(r)) for r in state.DB.execute(sql, (uid, *ids)))
     return details
 
 
@@ -216,67 +201,29 @@ def _details(rows, uid):
 async def find(body: SearchIn, request: Request):
     uid = request.state.user.id
     match = _match(body.q)
-    where, args = ["d.user_id = ?", KNOWN, TRASHED, UNCHOSEN], [uid] * (1 + TRASHED.count("?"))
+    project_access = False
     if body.project_id is not None:
         project = chat_projects.access(uid, body.project_id)
         if not match:
             return {"items": [], "more": False}
-        where.extend(("d.section = 'chat'", "d.part <> 'title'",
-                      "d.item IN (SELECT id FROM chats WHERE project_id = ? AND user_id = ? AND deleted IS NULL"
-                      " AND (protected_used = 0 OR ?))"))
-        args.extend((body.project_id, uid, project["role"] != "viewer"))
+        project_access = project["role"] != "viewer"
     elif not match and not (body.section or body.model or body.since or body.until):
         raise HTTPException(400, EMPTY)
     hidden = sorted(lock_policy.hidden(request.state.digest))
-    if hidden:
-        where.append("d.section NOT IN (" + ",".join("?" for _ in hidden) + ")")
-        args.extend(hidden)
-        closed, closed_args = lock_policy.hidden_scans(uid, hidden)    # скан закрытого чата или перевода
-        if closed:
-            where.append(f"NOT (d.section = 'ocr' AND d.item IN ({closed}))")
-            args.extend(closed_args)
-        blocked, blocked_args = lock_policy.hidden_translations(uid, hidden)
-        if blocked:
-            where.append(f"NOT (d.section = 'translate' AND d.item IN ({blocked}))")
-            args.extend(blocked_args)
-    for column, value in (("section", body.section), ("model", body.model)):
-        if value:
-            where.append(f"d.{column} = ?")
-            args.append(value)
     if body.since and body.until and body.since > body.until:
         raise HTTPException(422, {"code": "invalid", "message": "Конечная дата должна быть не раньше начальной."})
+    start = end = None
     if body.since or body.until:
         zone = ZoneInfo(state.DB.execute('SELECT timezone FROM users WHERE id = ?', (uid,)).fetchone()[0])
-    if body.since:
-        where.append("d.created >= ?")
-        args.append(_day(body.since).replace(tzinfo=zone).timestamp())
-    if body.until:
-        where.append("d.created < ?")
-        args.append((_day(body.until).replace(tzinfo=zone) + timedelta(days=1)).timestamp())
-    if match:
-        # CROSS JOIN держит FTS5 внешним циклом и при курсоре, и при фильтрах: иначе планировщик идёт от
-        # индекса search_docs и гоняет MATCH заново на каждую строку истории (вторая страница — секунды)
-        source = "search CROSS JOIN search_docs d ON d.id = search.rowid"
-        where.insert(0, "search MATCH ?")
-        args.insert(0, match)
-    else:
-        source = "search_docs d"
-    cond = " AND ".join(where)
-    cursor, tail, shown = "", [], set()
-    if body.before is not None:
-        cursor = " AND (d.created, d.item, d.part) < (?, ?, ?)"
-        tail = [body.before.created, body.before.item, body.before.part]
-        # диалоги прежних страниц: их последнее совпадение — выше курсора
-        shown = {r[0] for r in state.DB.execute(
-            f"SELECT DISTINCT d.item FROM {source} WHERE {cond} AND d.section = 'chat'"
-            " AND (d.created, d.item, d.part) >= (?, ?, ?)", (*args, *tail))}
-    # по порядку, без LIMIT: строки читаются, пока страница не наберётся; диалог — первым (последним по
-    # времени) совпадением. Окно row_number() по всем совпадениям — впятеро дольше. При одном created
-    # строки одной записи — по d.id (порядку в индексе): ход пишет вопрос и ответ с одним временем, ответ
-    # индексируется после «готово» — он и «последний». Курсор (created, item, part) этим не сбит: строка
-    # другой записи отличается created или item, а прочие строки диалога курсора — в shown
-    found = state.DB.execute(f"SELECT d.id AS doc, d.section, d.item, d.part, d.model, d.created FROM {source}"
-                             f" WHERE {cond}{cursor} ORDER BY d.created DESC, d.item DESC, d.id DESC", (*args, *tail))
+        if body.since:
+            start = _day(body.since).replace(tzinfo=zone).timestamp()
+        if body.until:
+            end = (_day(body.until).replace(tzinfo=zone) + timedelta(days=1)).timestamp()
+    previous, sql, args = core.search_queries(uid, body, match, project_access, hidden, (start, end),
+                                              (KNOWN, TRASHED, UNCHOSEN))
+    # Не повторяем диалоги прежних страниц. Читаем по убыванию времени до заполнения страницы.
+    shown = {r[0] for r in state.DB.execute(previous, args)} if previous else set()
+    found = state.DB.execute(sql, args)
     try:
         page, more = core.search_page(found, shown, body.limit)
     finally:

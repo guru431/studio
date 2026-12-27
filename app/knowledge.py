@@ -140,7 +140,7 @@ def set_source(body: SourceIn) -> "dict | None":
         raise HTTPException(422, {"code": "model", "message": str(exc)}) from None
     with sections.transaction():
         state.DB.execute("INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                         (SOURCE_KEY, json.dumps(value) if value else ""))
+                         (SOURCE_KEY, core.json_encode(value) if value else ""))
         if rebuild:
             state.DB.execute("UPDATE kb_chunks SET vector = NULL")
             count = state.DB.execute("UPDATE kb_documents SET state = 'queued' WHERE " + ELIGIBLE).rowcount
@@ -232,11 +232,10 @@ async def embed(texts: list[str], timeout: float = TIMEOUT_SEC, *, internal=Fals
         raise SourceError("none")
     src, conn = found
     out = []
-    for i in range(0, len(texts), EMBED_BATCH):
-        batch = texts[i:i + EMBED_BATCH]
-        data = (await _post(conn, "/embeddings", {"model": src["embed_model"], "input": batch}, timeout)).get("data")
+    for payload in core.knowledge_embeds(texts, src["embed_model"], EMBED_BATCH):
+        data = (await _post(conn, "/embeddings", payload, timeout)).get("data")
         try:
-            out.extend(core.embedding_batch(data, len(batch), _pack))
+            out.extend(core.embedding_batch(data, len(payload["input"]), _pack))
         except ValueError:
             raise SourceError("shape") from None
     return out
@@ -263,9 +262,8 @@ def index(doc_id: str, text: str, vectors: bool = True) -> bool:
     """Куски документа — сразу (BM25 находит их тотчас); векторы — фоновый обработчик (`kick`): `queued` →
     `ready` / `error`. Без источника (или `vectors` False — вложение диалога через Cleaner при внешнем источнике) —
     сразу `ready`."""
-    parts = chunks(text)
-    state.DB.executemany("INSERT INTO kb_chunks(doc_id, n, text) VALUES (?, ?, ?)",
-                         [(doc_id, n, part) for n, part in enumerate(parts, 1)])
+    parts = core.knowledge_rows(doc_id, text, CHUNK_CHARS, OVERLAP)
+    state.DB.executemany("INSERT INTO kb_chunks(doc_id, n, text) VALUES (?, ?, ?)", parts)
     queued = vectors and _source_conn() is not None
     state.DB.execute("UPDATE kb_documents SET state = ? WHERE id = ?", ("queued" if queued else "ready", doc_id))
     log.info("знания: документ %s — кусков %d", doc_id[:8], len(parts))
@@ -313,11 +311,7 @@ async def _drain() -> None:
 def complete_text(doc_id: str, conn=None) -> bool:
     row = (conn or state.DB).execute("SELECT d.chars, count(c.id), min(c.n), max(c.n) FROM kb_documents d"
                            " LEFT JOIN kb_chunks c ON c.doc_id = d.id WHERE d.id = ? GROUP BY d.id", (doc_id,)).fetchone()
-    if row is None:
-        return False
-    chars, count, first, last = row
-    expected = 1 + max(0, math.ceil((chars - CHUNK_CHARS) / (CHUNK_CHARS - OVERLAP)))
-    return first == 1 and last == count == expected
+    return core.knowledge_complete(row, CHUNK_CHARS, OVERLAP)
 
 
 async def _vectors(doc_id: str) -> None:
@@ -343,7 +337,7 @@ async def _vectors(doc_id: str) -> None:
             if latest[0] != found[0]:
                 continue                       # смена источника уже сбросила векторы, не писать поверх них старые
             state.DB.executemany("UPDATE kb_chunks SET vector = ? WHERE id = ?",
-                                 [(v, r["id"]) for v, r in zip(vectors, rows)])
+                                 core.knowledge_vectors(rows, vectors))
         state.DB.execute("UPDATE kb_documents SET state = 'ready' WHERE id = ?", (doc_id,))
     except SourceError as e:
         state.DB.execute("UPDATE kb_documents SET state = ? WHERE id = ?",
@@ -396,7 +390,7 @@ def visible_ids(uid: int, kb_ids) -> list[str]:
     clause, args = _open(uid)
     rows = state.DB.execute(
         f"SELECT b.id FROM knowledge_bases b WHERE b.id IN (SELECT value FROM json_each(?)) AND {clause}",
-        (json.dumps(list(kb_ids)), *args))
+        (core.json_encode(list(kb_ids)), *args))
     return core.knowledge_visible(kb_ids, rows)
 
 
@@ -455,11 +449,11 @@ def _scope(uid: int, kb_ids, attachment_ids) -> dict[str, str]:
     if kbs:
         docs |= {r[0]: r[1] for r in state.DB.execute(
             "SELECT id, name FROM kb_documents WHERE deleted IS NULL AND kb_id IN (SELECT value FROM json_each(?))",
-            (json.dumps(kbs),))}
+            (core.json_encode(kbs),))}
     if attachment_ids:
         docs |= {r[0]: r[1] for r in state.DB.execute(
             "SELECT id, name FROM kb_documents WHERE deleted IS NULL AND user_id = ?"
-            " AND attachment_id IN (SELECT value FROM json_each(?))", (uid, json.dumps(list(attachment_ids))))}
+            " AND attachment_id IN (SELECT value FROM json_each(?))", (uid, core.json_encode(list(attachment_ids))))}
     return docs
 
 
@@ -476,7 +470,7 @@ def _bm25(query: str, docs: dict) -> list[int]:
     return [r[0] for r in state.DB.execute(
         "SELECT c.id FROM kb_fts JOIN kb_chunks c ON c.id = kb_fts.rowid WHERE kb_fts MATCH ?"
         " AND c.doc_id IN (SELECT value FROM json_each(?)) ORDER BY bm25(kb_fts) LIMIT ?",
-        (match, json.dumps(list(docs)), CANDIDATES))]
+        (match, core.json_encode(list(docs)), CANDIDATES))]
 
 
 def _nearest(query: bytes, rows) -> list[int]:
@@ -490,7 +484,7 @@ async def _vector(query: str, docs: dict, cache: dict, *, internal=False) -> lis
     if _source_conn(internal=internal) is None or cache.get("down"):
         return []
     where = " FROM kb_chunks WHERE vector IS NOT NULL AND doc_id IN (SELECT value FROM json_each(?))"
-    args = (json.dumps(list(docs)),)
+    args = (core.json_encode(list(docs)),)
     if not state.DB.execute("SELECT 1" + where + " LIMIT 1", args).fetchone():
         return []
     key = ("vector", query, internal)
@@ -519,13 +513,13 @@ async def _search(uid: int, query: str, docs: dict, k: int, cache: dict, vectors
     if not best:
         return []
     rows = state.DB.execute(
-        "SELECT id, doc_id, n, text FROM kb_chunks WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(list(best)),))
+        "SELECT id, doc_id, n, text FROM kb_chunks WHERE id IN (SELECT value FROM json_each(?))", (core.json_encode(list(best)),))
     found = core.knowledge_candidates(best, rows)
     scores = None
     src = _source_conn(internal=internal) if vectors else None
-    if src and src[0].get("rerank_model") and len(found) > 1 and not cache.get("down"):
+    if (texts := core.knowledge_rerank(found, src, cache)) is not None:
         try:
-            scores = await rerank(query, [row["text"] for row, _ in found], internal=internal)
+            scores = await rerank(query, texts, internal=internal)
         except SourceError as e:
             cache["down"] = True
             log.warning("знания: переранжирование не прошло (%s)", e.code)
@@ -548,7 +542,7 @@ def hits_view(hits: list[Hit]) -> list[dict]:
         return []
     attachments = dict(state.DB.execute(
         "SELECT id, attachment_id FROM kb_documents WHERE attachment_id IS NOT NULL"
-        " AND id IN (SELECT value FROM json_each(?))", (json.dumps(list({h.doc_id for h in hits})),)).fetchall())
+        " AND id IN (SELECT value FROM json_each(?))", (core.json_encode(list({h.doc_id for h in hits})),)).fetchall())
     return core.hit_references(hits, attachments, _chunk_hash)
 
 
@@ -562,13 +556,7 @@ def _attachment_chunk(uid: int, chat_id: str, reference: str, n: int) -> "dict |
         return None
     row = state.DB.execute("SELECT a.name, a.text FROM attachments a JOIN messages m ON m.id = a.message_id"
                            " WHERE a.id = ? AND a.user_id = ? AND m.chat_id = ?", (att_id, uid, chat_id)).fetchone()
-    if row is None or not row["text"]:
-        return None
-    start = (n - 1) * (CHUNK_CHARS - OVERLAP)
-    if n > 1 and start + OVERLAP >= len(row["text"]):    # chunks() ends as soon as the previous chunk reached EOF
-        return None
-    text = row["text"][start:start + CHUNK_CHARS]
-    return {"doc": row["name"], "n": n, "text": text} if _chunk_hash(text) == digest else None
+    return core.knowledge_attached(row, n, digest, CHUNK_CHARS, OVERLAP)
 
 
 def chunk(uid: int, chat_id: str, doc_id: str, n: int) -> "dict | None":
@@ -606,8 +594,8 @@ def excerpts(hits: list[Hit]) -> str:
 
 def _head(doc_id: str, name: str, k: int) -> list[Hit]:
     """Начало документа — когда по сообщению ничего не нашлось (модель хотя бы знает, о чём он)."""
-    return [Hit(name, r["n"], r["text"], 0.0, doc_id) for r in state.DB.execute(
-        "SELECT n, text FROM kb_chunks WHERE doc_id = ? ORDER BY n LIMIT ?", (doc_id, k))]
+    rows = state.DB.execute("SELECT n, text FROM kb_chunks WHERE doc_id = ? ORDER BY n LIMIT ?", (doc_id, k))
+    return core.knowledge_head(rows, doc_id, name, Hit)
 
 
 def _adopted(att_id: str):
@@ -682,7 +670,7 @@ def release(att_ids) -> None:
     """Вложения, которые ход отдаёт модели целиком: их документы знаний не нужны (куски — каскадом); отметка
     «модель видит выдержки» (`big_attachments`) снимается."""
     count = state.DB.execute("DELETE FROM kb_documents WHERE attachment_id IN (SELECT value FROM json_each(?))",
-                             (json.dumps(list(att_ids)),)).rowcount
+                             (core.json_encode(list(att_ids)),)).rowcount
     if count:
         log.info("знания: документов вложений целиком — %d", count)
 
@@ -698,7 +686,7 @@ class ChatKbsIn(BaseModel):
 
 
 def _name(text: str) -> str:
-    clean = " ".join(text.split())
+    clean = core.knowledge_title(text)
     if not clean:
         raise HTTPException(422, {"code": "name", "message": NAME_WORDS})
     return clean
@@ -835,7 +823,7 @@ def set_access(kb_id: str, groups: "list[int] | None") -> list[int]:
         if not clean:
             raise HTTPException(422, {"code": "group", "message": "выберите хотя бы одну группу"})
         known = {r[0] for r in state.DB.execute("SELECT id FROM access_groups WHERE id IN (SELECT value FROM json_each(?))",
-                                                (json.dumps(clean),))}
+                                                (core.json_encode(clean),))}
         if known != set(clean):
             raise HTTPException(422, {"code": "group", "message": "такой группы нет"})
     with sections.transaction():

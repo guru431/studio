@@ -100,10 +100,11 @@ class Clipboard(Control):
 async def call(request, aid, op, **values):
     agent = own_agent(request, aid)
     require_capability(aid, "desktop")
-    if agent["platform"] == "android":
-        if op == "clipboard" or values.get("monitor", 0) != 0:
-            raise _refuse(409, "unsupported", "Недоступно на телефоне")
-    return await ask(request, aid, "desktop_" + op, **values)
+    try:
+        command = core.desktop_operation(op, values, agent["platform"] == "android")
+    except ValueError:
+        raise _refuse(409, "unsupported", "Недоступно на телефоне") from None
+    return await ask(request, aid, command, **values)
 
 
 def checked(operation, *args):
@@ -122,12 +123,8 @@ async def status(aid: int, request: Request):
 @router.post("/start")
 async def start(aid: int, body: Empty, request: Request):
     data = await call(request, aid, "start")
-    if data.get("waiting") is True and own_agent(request, aid)["platform"] == "android":
-        return _BridgeJSON({"waiting": True}, status_code=202)
-    result = checked(core.desktop_start, data)
-    if "touch" in data and own_agent(request, aid)["platform"] == "android":
-        result["touch"] = data["touch"] is True
-    return result
+    result, status_code = checked(core.desktop_open, data, own_agent(request, aid)["platform"] == "android")
+    return _BridgeJSON(result, status_code=status_code) if status_code == 202 else result
 
 
 @router.post("/frame")

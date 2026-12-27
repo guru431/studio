@@ -78,7 +78,7 @@ def save(name, value):
     root = directory()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     _, revision = _history(name)
-    content = json.dumps(value, ensure_ascii=False).encode("utf-8")
+    content = core.json_encode(value, ensure_ascii=False).encode("utf-8")
     record = root / f"{name}.{revision}.json"
     with record.open("xb") as stream:
         stream.write(content)

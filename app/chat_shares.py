@@ -65,7 +65,7 @@ DAYS_DEFAULT = 7
 PLACEHOLDER = {"title": "Ссылка недоступна", "messages": [{
     "role": "assistant", "attachments": [], "text": "Эту ссылку создала более новая версия Студии, и сейчас её не "
     "открыть. Попросите владельца прислать ссылку заново."}]}
-PLACEHOLDER_RAW = json.dumps(PLACEHOLDER, ensure_ascii=False, separators=(",", ":"))
+PLACEHOLDER_RAW = core.json_encode(PLACEHOLDER, ensure_ascii=False, separators=(",", ":"))
 VIEW_SEC = 8 * 3600
 MAX_MESSAGES = 10000
 MAX_SNAPSHOT = 16 * 1024 * 1024
@@ -399,7 +399,7 @@ async def _history_images(request: Request, aid: int, pid: str, session_id: str,
     link = bridge.LINKS.get(aid)
     if not wanted or link is None or not link.hello.get("history_images"):
         return
-    size = len(json.dumps(snapshot, ensure_ascii=False).encode("utf-8"))
+    size = len(core.json_encode(snapshot, ensure_ascii=False).encode("utf-8"))
     for image, message_id, index in wanted[:SHARE_IMAGES_MAX]:
         try:
             data = await claude_code.ask(request, aid, "history_image", quiet=True, passive=True, project=pid,

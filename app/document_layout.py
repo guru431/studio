@@ -11,8 +11,6 @@ import documents
 import office_tools
 from studio_native import core
 
-XML_SPACE = "{http://www.w3.org/XML/1998/namespace}space"
-
 
 def millis(value):
     return core.millis(value)
@@ -50,16 +48,6 @@ def subtitles(text, width=42, *, vtt=False, reflow=False):
         raise documents.DocumentError(str(exc)) from None
 
 
-def replace(nodes, start, end, value):
-    _apply(nodes, [(start, end, value)])
-
-
-def _apply(nodes, edits):
-    for index, value in core.run_edits([node.text or "" for node in nodes], edits):
-        nodes[index].text = value
-        nodes[index].set(XML_SPACE, "preserve")
-
-
 def office(data, suffix, edit, *, rich=False):
     """Edit only text nodes. Preserve the rest of the package, including charts, styles and formulas."""
     out = BytesIO()
@@ -78,20 +66,16 @@ def fill(data, fields, *, preview=False):
     found = set()
 
     def edit(nodes, text):
-        edits = core.template_edits(text, fields, found, preview)
-        if edits:
-            _apply(nodes, edits)
+        core.fill_nodes(nodes, text, fields, found, preview)
+
     body = office(data, ".docx", edit)
-    if not found:
-        raise documents.DocumentError("в шаблоне нужны поля вида {{Дата}}")
-    if preview:
-        return sorted(found)
-    if missing := found - fields.keys():
-        raise documents.DocumentError("нет значений для полей шаблона: " + ", ".join(sorted(missing)))
-    return body
+    try:
+        return core.filled_document(found, fields, preview, body)
+    except ValueError as exc:
+        raise documents.DocumentError(str(exc)) from None
 
 
-def pdf(data, translate):
+def pdf(data, translate, editor):
     import pypdfium2 as pdfium
     import ocr_render
     from reportlab.pdfgen.canvas import Canvas
@@ -116,22 +100,11 @@ def pdf(data, translate):
                 canvas.setPageSize((w, h))
                 canvas.drawImage(ImageReader(page.render(scale=scale).to_pil()), 0, 0, w, h)
             layer = page.get_textpage()
-            for i in range(layer.count_rects()):
-                l, b, r, t = layer.get_rect(i)
-                text = layer.get_text_bounded(l, b, r, t).strip()
-                if not text or r <= l or t <= b:
-                    continue
-                replacement = yield text
-                if translate:
-                    x, y, width, height, size, baseline, replacement = core.pdf_translation_rect(
-                        (l, b, r, t), replacement, pdfmetrics.stringWidth)
-                    canvas.setFillColorRGB(1, 1, 1)
-                    canvas.rect(x, y, width, height, fill=1, stroke=0)
-                    canvas.setFillColorRGB(0, 0, 0)
-                    canvas.setFont("Studio", size)
-                    canvas.drawString(x, baseline, replacement)
-            layer.close()
-            page.close()
+            try:
+                editor.page(layer, canvas if translate else None, pdfmetrics.stringWidth)
+            finally:
+                layer.close()
+                page.close()
             if translate:
                 canvas.showPage()
         if translate:
@@ -141,54 +114,20 @@ def pdf(data, translate):
 
 def layout(suffix, data, translations=None, *, bilingual=False, rich=True):
     """Read or replay identical units. Fail closed on missing, reordered or incomplete translations."""
-    blocks = []
-    pending = iter(translations or ())
-
-    def unit(text):
-        try:
-            return core.layout_unit(text, suffix, blocks, None if translations is None else pending)
-        except ValueError as exc:
-            if not str(exc):
-                raise
+    editor = core.LayoutEditor(suffix, translations)
+    try:
+        if suffix == ".srt":
+            result = editor.subtitles(documents._plain(data), bilingual, html.unescape)
+        elif suffix == ".pdf":
+            result = pdf(data, translations is not None, editor)
+        elif suffix in {".docx", ".xlsx", ".xlsm", ".pptx"}:
+            result = office(data, suffix, editor, rich=rich)
+        else:
+            raise ValueError()
+        return editor.finish(result)
+    except (ValueError, StopIteration) as exc:
+        if rich and translations is not None and suffix == ".docx":
+            return layout(suffix, data, translations, rich=False)
+        if isinstance(exc, ValueError) and str(exc) and not isinstance(exc, documents.DocumentError):
             raise documents.DocumentError(str(exc)) from None
-
-    if suffix == ".srt":
-        try:
-            result = core.layout_srt(documents._plain(data), blocks, None if translations is None else pending,
-                                     bilingual, html.unescape)
-        except ValueError as exc:
-            if not str(exc):
-                raise
-            raise documents.DocumentError(str(exc)) from None
-    elif suffix == ".pdf":
-        task = pdf(data, translations is not None)
-        value = None
-        while True:
-            try:
-                line = task.send(value)
-            except StopIteration as done:
-                result = done.value
-                break
-            value = unit(line)
-    elif suffix in {".docx", ".xlsx", ".xlsm", ".pptx"}:
-        def edit(nodes, text):
-            value = unit(text)
-            if translations is not None:
-                replace(nodes, 0, len(text), value)
-        try:
-            result = office(data, suffix, edit, rich=rich)
-            if translations is not None and next(pending, None) is not None:
-                raise ValueError()
-        except (ValueError, StopIteration):
-            if rich and translations is not None and suffix == ".docx":
-                return layout(suffix, data, translations, rich=False)
-            raise
-    else:
-        raise ValueError()
-    if translations is None:
-        if not blocks:
-            raise documents.DocumentError("нет текста для перевода")
-        return blocks
-    if next(pending, None) is not None:
-        raise ValueError()
-    return result
+        raise

@@ -38,10 +38,7 @@ def _env() -> dict:
     """Окружение ffmpeg — по образцу web._env: без окружения службы (там STUDIO_DATA_KEY), а он разбирает
     загруженные записи. PATH — службы: по нему ищется сам ffmpeg (на машине разработки — не /usr/bin);
     Windows (тесты) без SYSTEMROOT процессы не запускает."""
-    env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "LANG": "C.UTF-8", "HOME": "/nonexistent"}
-    if os.name == "nt":
-        env["SYSTEMROOT"] = os.environ.get("SYSTEMROOT", r"C:\Windows")
-    return env
+    return core.audio_environment(os.environ, os.name == "nt")
 
 
 async def _run(argv: list[str]) -> bytes:
@@ -163,8 +160,8 @@ def mp3_format(path: Path) -> "tuple | None":
 async def join_mp3(parts: list[Path], dst: Path) -> None:
     """mp3 записей озвучки по порядку — один mp3: одного вида (`mp3_format`) — без перекодирования (демультиплексор
     concat, `-c copy`), иначе (разные частоты моделей чата) — `mp3_of`. Список частей — рядом с `dst`, уходит сразу."""
-    formats = await file_io(lambda: {mp3_format(p) for p in parts})
-    if len(formats) != 1 or None in formats:
+    compatible = await file_io(core.audio_compatible, (mp3_format(p) for p in parts))
+    if not compatible:
         await mp3_of(parts, dst)
         return
     await _operate("concat", parts, dst)

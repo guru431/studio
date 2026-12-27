@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 import bridge
 import claude_code
+from studio_native import core
 
 router = APIRouter(prefix="/api/code")
 
@@ -126,18 +127,13 @@ async def reset_usage(aid: int, body: ResetRequest, request: Request):
 @router.get("/agents/{aid}/usage")
 async def usage(aid: int, request: Request, engine: str = "claude", refresh: bool = False, model: str | None = None):
     claude_code.own_agent(request, aid)
-    if engine not in LINKS:
-        raise claude_code._refuse(422, "engine", "неверный помощник")
-    if model is not None and (engine not in MODELS or not MODELS[engine][0].fullmatch(model)):
-        raise claude_code._refuse(422, "model", "неверная модель")
     link = bridge.LINKS.get(aid)
-    if link is not None and not link.hello.get("subscription_usage"):
-        raise claude_code._refuse(409, "unsupported", "обновите мост для просмотра лимитов")
-    if engine == "antigravity" and link is not None and not link.hello.get("antigravity_usage"):
-        raise claude_code._refuse(409, "unsupported", "обновите мост для просмотра лимитов Antigravity")
+    try:
+        extra = core.usage_options(link.hello if link is not None else None, engine, model, LINKS, MODELS)
+    except ValueError as exc:
+        raise claude_code._refuse(*exc.args) from None
     if engine != "claude":
         claude_code.require_engine(aid, engine)
-    extra = {"model": model} if model and link is not None and link.hello.get(MODELS[engine][1]) else {}
     raw = await claude_code.ask(request, aid, "usage", engine=engine, refresh=refresh, **extra)
     try:
         value = Usage.model_validate(raw)

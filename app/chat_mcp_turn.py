@@ -4,7 +4,6 @@ import auth
 import chat_skills
 import chat_system
 import clock
-import json
 import knowledge
 import mcp_client
 import mcp_sections
@@ -14,6 +13,7 @@ import protected_policy
 import state
 import uuid
 import web
+from studio_native import core as native
 
 
 async def create_mcp_turn(uid, row, body, request):
@@ -102,10 +102,8 @@ async def create_mcp_turn(uid, row, body, request):
     except BaseException:
         state.DB.execute("ROLLBACK")
         raise
-    sampling = json.loads(row["sampling"] or "{}")
     thinking, reasoning = core.reasoning_options(None, model, row, model_tool)
-    params = {key: value for key, value in sampling.items() if key != "reasoning_effort"}
-    params.update({key: value for key, value in reasoning.items() if value is not None})
+    sampling, params = native.turn_parameters({}, row["sampling"], reasoning, False)
     task = core.StreamTask(user_id=uid, chat_id=chat_id, message_id=answer_id, conn=None, model=model, messages=messages,
                       mcp_model_sid=sid, mcp_model_target=endpoint[2:], mcp_model_tool=model_tool, user_message_id=user_mid,
                       limit=limit,

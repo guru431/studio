@@ -59,8 +59,6 @@ INPUT = {"code": "input",
 FULL = {"code": "skills", "message": f"не больше {MAX_SKILLS} навыков — удалите ненужные"}
 GONE = {"code": "gone", "message": "такого навыка нет"}
 ORDER = {"code": "order", "message": "список навыков изменился — обновите страницу"}
-# NUL и одиночные суррогаты: SQLite и JSON страницы их не перенесут
-BAD = re.compile("[\x00\ud800-\udfff]")
 
 Lang = Literal["ru", "en"]
 Scope = Literal["chat", "agents", "both"]
@@ -295,16 +293,12 @@ BUILTIN = {
 
 
 def _clean(text: str) -> str:
-    if BAD.search(text):
-        raise ValueError("bad character")
-    return text
+    return core.library_text(text, False)
 
 
 def _text(text: str) -> str:
     """Текст — как введён (быстрое действие уходит в чат слово в слово), но не пустой."""
-    if not text.strip():
-        raise ValueError("blank")
-    return _clean(text)
+    return core.library_text(text, True)
 
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=NAME_MAX, pattern=r"^[^\r\n]*$"),
@@ -388,20 +382,11 @@ def _extend_buttons(version: str) -> None:
 
 
 def _seed_builtin(lang: str, version: str | None) -> int:
-    items = BUILTIN[lang]
-    start = 0
-    if version:
-        existing = defaults(lang)
-        start = max((s["position"] for s in existing), default=-1) + 1
-        have = {s["builtin"] for s in existing}
-        keys = _ADDED_V2 + _ADDED_V4 if version == "1" else _ADDED_V4
-        new = [b for b in items if b.key in keys and b.key not in have]
-        items = new[:max(0, MAX_SKILLS - len(existing))]
-    for position, b in enumerate(items, start):
-        state.DB.execute("INSERT INTO skill_defaults(builtin, lang, name, description, text, scope, quick, parts,"
-                         " position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                         (b.key, lang, b.name, b.description, b.text, b.scope, int(b.quick), int(b.parts), position))
-    return len(items)
+    keys = _ADDED_V2 + _ADDED_V4 if version == "1" else _ADDED_V4
+    rows = core.library_skill_defaults(lang, BUILTIN[lang], defaults(lang) if version else None, keys, MAX_SKILLS)
+    state.DB.executemany("INSERT INTO skill_defaults(builtin, lang, name, description, text, scope, quick, parts,"
+                         " position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
+    return len(rows)
 
 
 def seed_defaults() -> None:

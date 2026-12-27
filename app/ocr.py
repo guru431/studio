@@ -353,7 +353,7 @@ def create(user_id: int, conn, model: str, name: str, *, origin: str, source_med
                          " attachment_id, pages, done_pages, state, detail, created, mcp_source)"
                          " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)",
                          (sid, user_id, conn.id if conn else None, model, name, source_media_id, origin, attachment_id,
-                          len(pages), ready, QUEUED, now, json.dumps(mcp_source) if mcp_source else None))
+                          len(pages), ready, QUEUED, now, core.json_encode(mcp_source) if mcp_source else None))
         state.DB.executemany("INSERT INTO scan_pages(scan_id, user_id, n, media_id, state, text) VALUES (?, ?, ?, ?, ?, ?)",
                              rows)
         state.DB.execute("COMMIT")
@@ -489,7 +489,7 @@ def find_lines(user_id: int, scan_id: str) -> bool:
                         (user_id,)).fetchone()[0] >= QUEUE_MAX:
         raise HTTPException(409, {"code": "busy", "message": (
             f"в очереди уже {QUEUE_MAX} документов — дождитесь их или отмените")})
-    prior = json.dumps({"state": row["state"], "detail": row["detail"], "finished": row["finished"]},
+    prior = core.json_encode({"state": row["state"], "detail": row["detail"], "finished": row["finished"]},
                        ensure_ascii=False)
     state.DB.execute("UPDATE scans SET state = 'queued', detail = ?, finished = NULL, layer_prior = ? WHERE id = ?",
                      (QUEUED, prior, scan_id))
@@ -506,16 +506,9 @@ def kick(user_id: int) -> None:
         RUNNERS[user_id] = asyncio.create_task(_runner(user_id))
 
 
-def _clock(sec: float) -> str:
-    s = max(0, int(sec))
-    return f"{s // 60}:{s % 60:02d}"
-
-
 def detail(job: Job) -> str:
     """Состояние идущего документа словами: ожидание карты — со временем."""
-    if job.stage == "жду карту":
-        return f"{job.stage} · {_clock(clock.NOW() - job.stage_at)}"
-    return job.stage
+    return core.document_stage(job.stage, clock.NOW() - job.stage_at if job.stage == "жду карту" else 0)
 
 
 def _store(job: Job) -> None:
@@ -651,10 +644,10 @@ async def _mcp_page(job: Job, png: bytes) -> str:
     text = mcp_sections.result_text(data, limit=PAGE_TEXT_MAX + 1).strip() if isinstance(data, dict) else ""
     if not text:
         text = core.scan_mcp_text(mcp_sections.blocks(result))
-    if not text:
-        raise PageFailed(EMPTY)
-    if len(text) > PAGE_TEXT_MAX:
-        raise PageFailed("ответ модели обрезан — страница слишком плотная")
+    try:
+        text = core.scan_mcp_result(text, PAGE_TEXT_MAX, EMPTY)
+    except ValueError as exc:
+        raise PageFailed(str(exc)) from None
     return documents.nfc(mcp_sections.clean_text(text, PAGE_TEXT_MAX))
 
 
@@ -682,10 +675,10 @@ async def _checked_page(job: Job, png: bytes, retries: int) -> tuple[str | None,
                 if not original or ocr_quality.extends(original, candidate):
                     original, failure = candidate, None
                     short = ocr_quality.short_read(candidate, glyphs)
-    if failure:
-        return (original, ocr_quality.TRUNCATED, retries) if original else (None, str(failure), retries)
-    warning = ocr_quality.SHORT if short else await asyncio.to_thread(ocr_quality.text_warning, original)
-    return original, warning, retries
+    outcome = core.scan_attempt(original, failure, short, retries, (ocr_quality.TRUNCATED, ocr_quality.SHORT))
+    if outcome is not None:
+        return outcome
+    return original, await asyncio.to_thread(ocr_quality.text_warning, original), retries
 
 
 async def _check_heading(job: Job, png: bytes, text: str, start) -> str:
@@ -721,13 +714,12 @@ async def _reconcile(job: Job, fresh: set[int]) -> None:
 
 async def _recognize_pages(job: Job, row) -> str:
     """Страницы `waiting` по порядку; итог — текст документа."""
-    stem = row["name"].rsplit(".", 1)[0] if "." in row["name"] else row["name"]
     source = await _read(job.user_id, row["source_media_id"]) if row["source_media_id"] else None
     waiting = state.DB.execute("SELECT n, media_id FROM scan_pages WHERE scan_id = ? AND state = 'waiting' ORDER BY n",
                                (job.id,)).fetchall()
     # n — номер страницы исходника (PDF диапазоном — не с 1): в состоянии — место страницы в документе
     first = state.DB.execute("SELECT min(n) FROM scan_pages WHERE scan_id = ?", (job.id,)).fetchone()[0]
-    retries = max(3, len(waiting) // 4)
+    stem, retries = core.scan_progress(row["name"], len(waiting))
     check_heading = True                                     # один второй взгляд на шапку на документ
     fresh = set()
     for page in waiting:
@@ -795,7 +787,7 @@ async def _find_lines(job: Job, row) -> None:
                 pass
             _check(job)                                   # ответ отменённого — выбросить
         state.DB.execute("UPDATE scan_pages SET boxes = ? WHERE scan_id = ? AND n = ?",
-                         (json.dumps([[line.text, *line.box] for line in lines], ensure_ascii=False), job.id, page["n"]))
+                         (core.json_encode(core.scan_box_rows(lines), ensure_ascii=False), job.id, page["n"]))
 
 
 async def _settle() -> None:
@@ -1067,7 +1059,7 @@ async def stop() -> None:
     await asyncio.gather(*tasks, return_exceptions=True)
     if LEASED:
         state.DB.execute("INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                         (LEASE_KEY, json.dumps(sorted({(c.user_id, c.id) for c in LEASED.values()}))))
+                         (LEASE_KEY, core.json_encode(sorted({(c.user_id, c.id) for c in LEASED.values()}))))
 
 
 # ---- API раздела (спека 6.4, 6.6) --------------------------------------------------
@@ -1147,19 +1139,12 @@ def _inspect(files: list[tuple[str, bytes]], first: "int | None" = None,
         try:
             with Image.open(io.BytesIO(files[0][1]), formats=("TIFF",)) as image:
                 pages = selection(image.n_frames, tiff=True)
-                converted = []
-                size = 0
-                for n in pages:
-                    image.seek(n-1)
-                    if image.width * image.height > ocr_render.image_upload.VIDEO_PIXELS:
-                        raise ocr_render.ScanError(ocr_render.PHOTO_TOO_BIG, 413)
-                    frame = ImageOps.exif_transpose(image).convert("RGB")
-                    frame.thumbnail((ocr_render.MAX_SIDE, ocr_render.MAX_SIDE))
-                    raw = ocr_render._png(frame)
-                    size += len(raw)
-                    if size > documents.DOC_MAX:
-                        raise ocr_render.ScanError(TOO_MANY_PAGES, 413)
-                    converted.append((f"{files[0][0]}.{n}.png", raw))
+                limits = ocr_render.image_upload.VIDEO_PIXELS, ocr_render.MAX_SIDE, documents.DOC_MAX
+                converted = core.scan_tiff(image, pages, files[0][0], limits, ImageOps.exif_transpose, ocr_render._png)
+                if converted == "pixels":
+                    raise ocr_render.ScanError(ocr_render.PHOTO_TOO_BIG, 413)
+                if converted == "size":
+                    raise ocr_render.ScanError(TOO_MANY_PAGES, 413)
                 files[:] = converted
                 return pages, ["PNG"] * len(pages)
         except (OSError, EOFError, Image.DecompressionBombError):
@@ -1225,11 +1210,8 @@ async def upload(request: Request):
         raise HTTPException(e.status, {"code": "format" if e.status == 415 else "scan", "message": str(e)}) from None
     saved: list[str] = []
     try:
-        if formats:
-            for (name, data), fmt in zip(files, formats):
-                saved.append(await media.save_async(uid, data, PHOTO_MIME[fmt], name))
-        else:
-            saved.append(await media.save_async(uid, files[0][1], "application/pdf", files[0][0]))
+        for name, data, mime in core.scan_uploads(files, formats, PHOTO_MIME):
+            saved.append(await media.save_async(uid, data, mime, name))
     except media.StorageError as e:
         await _drop(uid, saved)
         raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
@@ -1334,12 +1316,10 @@ async def edit_page(sid: str, n: int, body: PageIn, request: Request):
     со страницами, как GET."""
     uid = request.state.user.id
     row = _editable(uid, sid, n)
-    text = documents.nfc(body.text).strip()
-    if not text:
-        raise HTTPException(422, {"code": "input", "message": "текст страницы пуст"})
-    if len(text) > PAGE_TEXT_MAX:
-        raise HTTPException(422, {"code": "input", "message": (
-            f"текст страницы длиннее {PAGE_TEXT_MAX:,} знаков".replace(",", " "))})
+    try:
+        text = core.scan_edited(documents.nfc(body.text), PAGE_TEXT_MAX)
+    except ValueError as exc:
+        raise HTTPException(422, {"code": "input", "message": str(exc)}) from None
     state.DB.execute("BEGIN")
     try:
         # SET видит прежнюю строку: recognized — распознанный до первой правки
@@ -1490,12 +1470,11 @@ async def _layer_pdf(user_id: int, row) -> bytes:
     for p in state.DB.execute("SELECT n, state, text, recognized, boxes, media_id FROM scan_pages WHERE scan_id = ?"
                               " ORDER BY n", (row["id"],)).fetchall():
         lines = await asyncio.to_thread(_layer_lines, p)
-        if source is not None:
-            plan.append(ocr_pdf.Page(index=p["n"] - 1, lines=lines))
-        elif p["media_id"] is None and p["state"] in ("failed", "blank"):
-            plan.append(ocr_pdf.Page())
-        else:
+        index, image = core.scan_page_ref(p, source is not None)
+        if image:
             plan.append(ocr_pdf.Page(image=await _file(user_id, p["media_id"]), lines=lines))
+        else:
+            plan.append(ocr_pdf.Page(index=index, lines=lines if index is not None else []))
     try:
         return await asyncio.to_thread(ocr_pdf.build, source, plan)
     except Exception:                                 # noqa: BLE001 — pypdf и Pillow падают на чужом файле по-разному

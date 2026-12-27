@@ -1,5 +1,5 @@
 """Начальные быстрые действия «Агентов»; собственный список хранится в профиле учётки."""
-import json
+from studio_native import core
 
 DEFAULTS = [
     {"title": "Закрыть задачи и идеи", "text": (
@@ -72,13 +72,4 @@ LEGACY_VIDEO_ACTION = {"title": "Скачать ролик", "text": (
 
 
 def for_account(saved: str | None) -> list[dict]:
-    if saved is None:
-        return DEFAULTS
-    try:
-        actions = json.loads(saved)
-    except (ValueError, RecursionError):
-        return DEFAULTS
-    if not isinstance(actions, list) or not all(isinstance(a, dict) and isinstance(a.get("title"), str)
-                                               and isinstance(a.get("text"), str) for a in actions):
-        return DEFAULTS
-    return [action for action in actions if action != LEGACY_VIDEO_ACTION]
+    return core.agent_actions(saved, DEFAULTS, LEGACY_VIDEO_ACTION)

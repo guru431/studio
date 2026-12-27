@@ -3,7 +3,6 @@ import hashlib
 import hmac
 import html
 import json
-import re
 from dataclasses import dataclass
 from urllib.parse import parse_qs, urlencode
 
@@ -35,11 +34,6 @@ MANUAL_TOKEN_AGE = 60
 MANUAL_TOKEN_PREFIX = "sm1_"
 WORKSPACE_TOKEN_PREFIX = "sw1_"
 HEADERS = {"Cache-Control": "no-store", "Pragma": "no-cache", "Referrer-Policy": "no-referrer"}
-_TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
-_MANUAL_TOKEN = re.compile(r"sm1_[A-Za-z0-9_-]{43}")
-_WORKSPACE_TOKEN = re.compile(r"sw1_[A-Za-z0-9_-]{43}")
-_OPAQUE = re.compile(r"[A-Za-z0-9_-]{16,128}")
-_VERIFIER = re.compile(r"[A-Za-z0-9._~-]{43,128}")
 _SOURCE = (
     "SELECT u.login, o.subject, s.expires FROM sessions s"
     " JOIN users u ON u.id = s.user_id JOIN cleaner_oidc_subjects o ON o.user_id = u.id"
@@ -117,7 +111,7 @@ def manual_access(session_digest: str) -> str | None:
 
 
 def _part(value: dict) -> str:
-    return _b64(json.dumps(value, separators=(",", ":")).encode("utf-8"))
+    return _b64(core.json_encode(value, separators=(",", ":")).encode("utf-8"))
 
 
 def _id_token(cfg: CleanerOidc, source, nonce: str, access: str, now: int) -> str:
@@ -137,22 +131,7 @@ async def discovery():
     cfg = _settings()
     if cfg is None:
         return _error("not_configured", 404)
-    return JSONResponse({
-        "issuer": cfg.issuer,
-        "authorization_endpoint": cfg.issuer + "/oidc/authorize",
-        "token_endpoint": cfg.issuer + "/oidc/token",
-        "userinfo_endpoint": cfg.issuer + "/oidc/userinfo",
-        "jwks_uri": cfg.issuer + "/oidc/jwks",
-        "response_types_supported": ["code"],
-        "response_modes_supported": ["query"],
-        "grant_types_supported": ["authorization_code"],
-        "subject_types_supported": ["public"],
-        "scopes_supported": ["openid"],
-        "id_token_signing_alg_values_supported": ["RS256"],
-        "token_endpoint_auth_methods_supported": ["client_secret_basic"],
-        "code_challenge_methods_supported": ["S256"],
-        "claims_supported": ["iss", "aud", "sub", "nonce", "iat", "exp", "preferred_username", "at_hash"],
-    }, headers=HEADERS)
+    return JSONResponse(core.oidc_metadata(cfg.issuer), headers=HEADERS)
 
 
 @router.get("/oidc/jwks")
@@ -184,7 +163,7 @@ def pending(request: Request) -> Flow | None:
 
 
 def _continue_at(cfg: CleanerOidc, flow: Flow, target: str) -> RedirectResponse:
-    payload = json.dumps(("cleaner-oidc", cfg.issuer, cfg.redirect_uri, flow.state, flow.nonce, flow.challenge))
+    payload = core.json_encode(("cleaner-oidc", cfg.issuer, cfg.redirect_uri, flow.state, flow.nonce, flow.challenge))
     value = Fernet(state.CFG.data_key).encrypt_at_time(payload.encode(), int(clock.NOW())).decode("ascii")
     response = RedirectResponse(target, status_code=303, headers=HEADERS)
     response.set_cookie(
@@ -248,21 +227,13 @@ async def authorize(request: Request):
     if len(request.scope["query_string"]) > 2048:
         return _error("invalid_request")
     params = request.query_params
-    if (params.getlist("client_id") != [CLIENT_ID] or params.getlist("redirect_uri") != [cfg.redirect_uri]
-            or len(params.getlist("state")) != 1 or not _OPAQUE.fullmatch(params["state"])):
-        return _error("invalid_request")
-    valid_state = params["state"]
-    if params.getlist("response_type") != ["code"] or params.getlist("response_mode") not in ([], ["query"]):
-        return _return(cfg, valid_state, error="unsupported_response_type")
-    if params.getlist("scope") != ["openid"]:
-        return _return(cfg, valid_state, error="invalid_scope")
-    nonce, challenge = params.get("nonce", ""), params.get("code_challenge", "")
-    if (params.getlist("code_challenge_method") != ["S256"] or len(params.getlist("code_challenge")) != 1
-            or len(params.getlist("nonce")) != 1 or not _OPAQUE.fullmatch(nonce) or not _TOKEN.fullmatch(challenge)):
-        return _return(cfg, valid_state, error="invalid_request")
-    if params.getlist("prompt") not in ([], ["none"]):
-        return _return(cfg, valid_state, error="invalid_request")
-    return _authorize(cfg, request, Flow(valid_state, nonce, challenge), silent=params.get("prompt") == "none")
+    valid_state, issue = core.oidc_request(params.multi_items(), CLIENT_ID, cfg.redirect_uri)
+    if valid_state is None:
+        return _error(issue)
+    if issue is not None:
+        return _return(cfg, valid_state, error=issue)
+    flow = Flow(valid_state, params["nonce"], params["code_challenge"])
+    return _authorize(cfg, request, flow, silent=params.get("prompt") == "none")
 
 
 @router.get(RESUME_PATH)
@@ -339,18 +310,9 @@ async def token(request: Request):
         form = parse_qs(body.decode("ascii"), strict_parsing=True, max_num_fields=8, errors="strict")
     except (UnicodeError, ValueError):
         return _error("invalid_request")
-    if form.get("grant_type") != ["authorization_code"]:
-        return _error("unsupported_grant_type")
-    if form.get("redirect_uri") != [cfg.redirect_uri] or "client_secret" in form or (
-        "client_id" in form and form["client_id"] != [CLIENT_ID]
-    ):
-        return _error("invalid_grant")
-    if len(form.get("code", [])) != 1 or len(form.get("code_verifier", [])) != 1:
-        return _error("invalid_request")
-    code, verifier = form["code"][0], form["code_verifier"][0]
-    if not _TOKEN.fullmatch(code) or not _VERIFIER.fullmatch(verifier):
-        return _error("invalid_grant")
-    result = _exchange(cfg, code, verifier)
+    if issue := core.oidc_grant(form, CLIENT_ID, cfg.redirect_uri):
+        return _error(issue)
+    result = _exchange(cfg, form["code"][0], form["code_verifier"][0])
     return JSONResponse(result, headers=HEADERS) if result else _error("invalid_grant")
 
 
@@ -359,20 +321,17 @@ async def userinfo(request: Request):
     cfg = _settings()
     if cfg is None:
         return _error("not_configured", 404)
-    headers = request.headers.getlist("authorization")
-    if len(headers) == 1:
-        scheme, _, access = headers[0].partition(" ")
-        if scheme.lower() == "bearer" and _TOKEN.fullmatch(access):
-            now = clock.NOW()
-            entry = state.DB.execute(
-                "SELECT session_digest, client_binding FROM cleaner_oidc_tokens "
-                "WHERE digest = ? AND client_binding IN (?, ?) AND expires > ?",
-                (security.digest(access), _client_binding(cfg), "workspace:" + _client_binding(cfg), now),
-            ).fetchone()
-            if entry is not None:
-                source = state.DB.execute(_SOURCE, (entry["session_digest"], now)).fetchone()
-                if source is not None and not lock_policy.locked(entry["session_digest"], "cleaner"):
-                    return JSONResponse({"sub": source["subject"]}, headers=HEADERS)
+    if access := core.oidc_bearer(request.headers.getlist("authorization")):
+        now = clock.NOW()
+        entry = state.DB.execute(
+            "SELECT session_digest, client_binding FROM cleaner_oidc_tokens "
+            "WHERE digest = ? AND client_binding IN (?, ?) AND expires > ?",
+            (security.digest(access), _client_binding(cfg), "workspace:" + _client_binding(cfg), now),
+        ).fetchone()
+        if entry is not None:
+            source = state.DB.execute(_SOURCE, (entry["session_digest"], now)).fetchone()
+            if source is not None and not lock_policy.locked(entry["session_digest"], "cleaner"):
+                return JSONResponse({"sub": source["subject"]}, headers=HEADERS)
     return _error("invalid_token", 401, **{"WWW-Authenticate": 'Bearer error="invalid_token"'})
 
 
@@ -390,8 +349,8 @@ async def workspace_token(request: Request):
         payload = json.loads(body) if body is not None else None
     except (ValueError, UnicodeError):
         return _error("invalid_request")
-    token = payload.get("token") if isinstance(payload, dict) else None
-    if not isinstance(token, str) or not _WORKSPACE_TOKEN.fullmatch(token):
+    token = core.oidc_ticket(payload, WORKSPACE_TOKEN_PREFIX)
+    if token is None:
         return _error("invalid_token", 401)
     now = clock.NOW()
     binding = _client_binding(cfg)
@@ -411,8 +370,7 @@ async def workspace_token(request: Request):
                 "INSERT INTO cleaner_oidc_tokens(digest,session_digest,client_binding,expires) VALUES (?, ?, ?, ?) ON CONFLICT(digest) DO UPDATE SET expires=excluded.expires",
                 (security.digest(access), digest, "workspace:" + binding, min(now + ACCESS_TOKEN_AGE, source["expires"])),
             )
-            return JSONResponse({"sub": source["subject"], "preferred_username": source["login"],
-                                 "access_token": access}, headers=HEADERS)
+            return JSONResponse(core.oidc_profile(source, access), headers=HEADERS)
     return _error("invalid_token", 401)
 
 
@@ -430,8 +388,8 @@ async def manual_userinfo(request: Request):
         payload = json.loads(body) if body is not None else None
     except (ValueError, UnicodeError):
         return _error("invalid_request")
-    token = payload.get("token") if isinstance(payload, dict) else None
-    if not isinstance(token, str) or not _MANUAL_TOKEN.fullmatch(token):
+    token = core.oidc_ticket(payload, MANUAL_TOKEN_PREFIX)
+    if token is None:
         return _error("invalid_token", 401)
     now = clock.NOW()
     entry = state.DB.execute(
@@ -443,5 +401,5 @@ async def manual_userinfo(request: Request):
         digest = entry["session_digest"]
         source = state.DB.execute(_SOURCE, (digest, now)).fetchone()
         if source is not None and not lock_policy.locked(digest, "cleaner"):
-            return JSONResponse({"sub": source["subject"], "preferred_username": source["login"]}, headers=HEADERS)
+            return JSONResponse(core.oidc_profile(source, None), headers=HEADERS)
     return _error("invalid_token", 401)

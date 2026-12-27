@@ -83,8 +83,7 @@ class PendingIn(BaseModel):
 
 
 def _fingerprint(pending_id: str, body: PendingIn) -> str:
-    raw = json.dumps(["pending", pending_id, body.action, body.answer], ensure_ascii=False, separators=(",", ":"))
-    return core.sha256_hex(raw.encode())
+    return core.pending_signature(pending_id, body)
 
 
 def _receipt(chat_id: str, pending_id: str, body: PendingIn) -> "dict | None":
@@ -120,8 +119,8 @@ async def pause(task, kind: str, call, view: dict) -> str:
     pid = uuid.uuid4().hex
     # Картинки в паузе храним ссылками на media. Продолжение прочитает файлы заново.
     payload = core.paused_turn(task, call, view, chat_core.photo_refs(task.messages, task.photos), _target)
-    sealed = security.encrypt(json.dumps(payload, ensure_ascii=False)).decode("ascii")
-    shown = security.encrypt(json.dumps(view, ensure_ascii=False)).decode("ascii")   # выдаче сообщений — только он
+    sealed = security.encrypt(core.json_encode(payload, ensure_ascii=False)).decode("ascii")
+    shown = security.encrypt(core.json_encode(view, ensure_ascii=False)).decode("ascii")   # выдаче сообщений — только он
     state.DB.execute("INSERT INTO chat_pending(id, chat_id, message_id, kind, payload, view, created)"
                      " VALUES (?, ?, ?, ?, ?, ?, ?)", (pid, task.chat_id, task.message_id, kind, sealed, shown, clock.NOW()))
     # шаг вызова — сразу (в payload его нет: продолжение запишет вместо него итог вызова)
@@ -151,7 +150,7 @@ def _unanswer(message_id: str) -> None:
     steps = core.expire_steps(steps)
     if steps is None:
         return
-    state.DB.execute("UPDATE messages SET tools = ? WHERE id = ?", (json.dumps(steps, ensure_ascii=False), message_id))
+    state.DB.execute("UPDATE messages SET tools = ? WHERE id = ?", (core.json_encode(steps, ensure_ascii=False), message_id))
 
 
 def _payload(row, column: str = "payload") -> "dict | None":
@@ -221,10 +220,10 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
     payload = _payload(pending)
     if payload is None:
         raise _gone()
-    view, answer = payload["view"], None
+    answer = None
     if body.action == "answer":
-        answer = (body.answer or "").strip()
-        if not answer or (not view["allow_text"] and answer not in view["options"]):
+        answer = core.pending_answer(payload["view"], body.answer)
+        if answer is None:
             raise HTTPException(422, {"code": "invalid", "message": "выберите один из вариантов"})
     chat_core._busy(chat_id)
     conn = chat_records._chat_connection(uid, row["connection_id"])
@@ -257,7 +256,7 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
     state.DB.execute("BEGIN")
     try:
         fresh = chat_core._chat_row(uid, chat_id)
-        if any(fresh[key] != row[key] for key in ("connection_id", "model", "mcp_model_sid")):
+        if core.dialog_model_changed(fresh, row, False):
             raise _changed()
         if conn is not None:
             if conn.shared:
@@ -297,26 +296,19 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
         state.DB.execute("ROLLBACK")
         raise
     log.info("чат %s: ответ %s — продолжение после паузы %s (%s)", chat_id[:8], mid[:8], pending_id[:8], body.action)
-    sampling = json.loads(fresh["sampling"] or "{}")
     thinking, reasoning = chat_records.reasoning_options(conn, model, fresh, model_tool)
-    params = profiles.request_params(conn, model) if conn is not None else {}
-    params.update({k: v for k, v in sampling.items() if k != "reasoning_effort"})
-    params.update({k: v for k, v in reasoning.items() if v is not None})
+    profile = profiles.request_params(conn, model) if conn is not None else {}
+    sampling, params = core.turn_parameters(profile, fresh["sampling"], reasoning, False)
+    # Токены и время продолжения прибавляются к исходному ходу без ожидания человека.
+    resumed = core.pending_resume_fields(message, payload, pending["kind"], body.action, answer)
     st = chat_stream.StreamTask(user_id=uid, chat_id=chat_id, message_id=mid, conn=conn, model=model,
-                         messages=payload["messages"], content=message["content"], tools=kinds,
+                         tools=kinds,
                          mcp_model_sid=sid, mcp_model_target=target, mcp_model_tool=model_tool, limit=limit,
                          ratio=chat_core.ratio(conn, model) if conn is not None else chat_limits.DEFAULT_RATIO,
                          known=chat_context._known_links(chat_id) if kinds else {},
                          mcp_ids=mcp_ids,
                          mcp_explicit=mcp_client.present(uid, fresh["mcp_ids"]), sampling=sampling,
-                         params=params, thinking=thinking,
-                         steps=payload["steps"], reasoning=message["reasoning"] or "",
-                         reasoning_sec=message["reasoning_sec"] or 0.0, user_message_id=user["id"] if user else None,
-                         # токены и время до паузы: продолжение прибавляет своё (ожидание человека не в счёт)
-                         usage=json.loads(message["usage"] or "{}"),
-                         gen_sec=None if message["gen_ms"] is None else message["gen_ms"] / 1000,
-                         spent_ms=message["total_ms"] or 0,
-                         resume={"kind": pending["kind"], "action": body.action, "answer": answer, **payload})
+                         params=params, thinking=thinking, user_message_id=user["id"] if user else None, **resumed)
     chat_limits.STREAMS[mid] = st
     st.task = asyncio.create_task(st.run())
     return chat_stream._EventStream(st, st.user_message_id or "", getattr(request.state, "digest", None))

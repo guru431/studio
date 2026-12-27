@@ -85,7 +85,7 @@ def _open(uid: int, aid: int, pid: str, chat: str) -> None:
     core.tab_open(tabs, chat, TABS_MAX)
     state.DB.execute(f"INSERT INTO {table}(user_id, agent_id, project, tabs, active, touched) VALUES (?, ?, ?, ?, ?, ?)"
                      " ON CONFLICT DO UPDATE SET tabs = excluded.tabs, active = excluded.active,"
-                     " touched = excluded.touched", (uid, aid, pid, json.dumps(tabs), chat, clock.NOW()))
+                     " touched = excluded.touched", (uid, aid, pid, core.json_encode(tabs), chat, clock.NOW()))
     extra = state.DB.execute(
         "SELECT 0 AS member, rowid AS pos, touched FROM code_tabs WHERE user_id = ?"
         " UNION ALL SELECT 1, rowid, touched FROM code_member_tabs WHERE user_id = ?"
@@ -107,7 +107,7 @@ def _close(uid: int, aid: int, pid: str, chat: str) -> None:
         state.DB.execute(f"DELETE FROM {table} WHERE user_id = ? AND agent_id = ? AND project = ?", (uid, aid, pid))
         return
     state.DB.execute(f"UPDATE {table} SET tabs = ?, active = ? WHERE user_id = ? AND agent_id = ? AND project = ?",
-                     (json.dumps(tabs), active, uid, aid, pid))
+                     (core.json_encode(tabs), active, uid, aid, pid))
 
 
 def drop_chat(aid: int, pid: str, chat: str) -> None:
@@ -124,7 +124,7 @@ def _move(uid: int, aid: int, pid: str, chat: str, index: int) -> None:
     if not core.tab_move(tabs, chat, index):
         return
     state.DB.execute(f"UPDATE {_table(uid, aid)} SET tabs = ? WHERE user_id = ? AND agent_id = ? AND project = ?",
-                     (json.dumps(tabs), uid, aid, pid))
+                     (core.json_encode(tabs), uid, aid, pid))
 
 
 def _place(uid: int, aid: int, pid: str, view: str) -> None:
@@ -146,7 +146,7 @@ def _pin(uid: int, aid: int, pid: str, pinned: bool) -> None:
     pins = core.workspace_pins(json.loads(row[0]) if row else [], aid, pid, pinned, PROJECTS_MAX)
     state.DB.execute("INSERT INTO code_place(user_id, pinned_projects) VALUES (?, ?)"
                      " ON CONFLICT(user_id) DO UPDATE SET pinned_projects = excluded.pinned_projects",
-                     (uid, json.dumps(pins)))
+                     (uid, core.json_encode(pins)))
 
 
 @router.get("/workspace")

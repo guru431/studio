@@ -33,8 +33,7 @@ def session(digest: str):
 
 def expired(row, now: float | None = None) -> bool:
     now = clock.NOW() if now is None else now
-    return bool(row and row["screen_lock"] and
-                (row["seen"] is None or now - row["seen"] > row["screen_lock_timeout"] + HEARTBEAT_GRACE))
+    return core.lock_expired(row, now, HEARTBEAT_GRACE)
 
 
 def protected(row, section: str | None) -> bool:
@@ -51,8 +50,7 @@ def hidden(digest: str) -> set[str]:
     row = session(digest)
     if not expired(row):
         return set()
-    selected = set(json.loads(row["screen_lock_sections"]))
-    return set(SECTIONS) if "*" in selected else selected
+    return core.lock_selection(json.loads(row["screen_lock_sections"]), SECTIONS)
 
 
 def scan_sections(uid: int, sid: str) -> set[str]:
@@ -72,25 +70,12 @@ def scan_sections(uid: int, sid: str) -> set[str]:
 def hidden_scans(uid: int, closed) -> tuple[str, tuple]:
     """Подзапрос id сканов закрытых разделов `closed` (как `scan_sections`, но для ленты и поиска) и его
     аргументы; нечего прятать — ('', ()). «Сканы» целиком закрывает сам маршрут/раздел, не этот подзапрос."""
-    parts, args = [], []
-    if "chat" in closed:
-        parts.append("SELECT id FROM scans WHERE user_id = ? AND origin = 'chat'")
-        args.append(uid)
-    if "translate" in closed:
-        parts.append("SELECT scan_id FROM translations WHERE user_id = ? AND scan_id IS NOT NULL")
-        args.append(uid)
-    return " UNION ".join(parts), tuple(args)
+    return core.hidden_records(uid, closed, False)
 
 
 def hidden_translations(uid: int, closed) -> tuple[str, tuple]:
     """Перевод существующего скана сохраняет защиту исходного раздела."""
-    if "ocr" in closed:
-        return ("SELECT id FROM translations WHERE user_id = ? AND scan_id IS NOT NULL AND source_media_id IS NULL",
-                (uid,))
-    if "chat" in closed:
-        return ("SELECT t.id FROM translations t JOIN scans s ON s.id=t.scan_id AND s.user_id=t.user_id"
-                " WHERE t.user_id=? AND s.origin='chat'", (uid,))
-    return "", ()
+    return core.hidden_records(uid, closed, True)
 
 
 #: раздел → таблицы и столбцы файлов его истории; сканы и снимки «Поделиться» — отдельными запросами
@@ -181,7 +166,7 @@ def restricted_media(assets) -> set[tuple[int, str]]:
         " OR ('translate' IN closed AND EXISTS (SELECT 1 FROM translations t"
         " WHERE t.user_id = s.user_id AND t.scan_id = s.id)))) "
         + " UNION ".join(queries),
-        {"assets": json.dumps(list(assets)), "closed": json.dumps(list(closed)), "item_kinds": json.dumps(list(item_kinds))})}
+        {"assets": core.json_encode(list(assets)), "closed": core.json_encode(list(closed)), "item_kinds": core.json_encode(list(item_kinds))})}
 
 
 def stream_live(digest, uid, sections=None, *, chat_id=None):

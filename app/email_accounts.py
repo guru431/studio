@@ -191,7 +191,7 @@ async def public_data(request: Request) -> dict:
         data = json.loads(raw)
     except ValueError:
         data = None
-    if not isinstance(data, dict) or any(not isinstance(v, str) for v in data.values()):
+    if not core.mail_public_fields(data):
         raise HTTPException(422, {"code": "invalid", "message": "Неверные данные запроса"})
     return data
 
@@ -307,9 +307,7 @@ async def invite(body: InviteIn, request: Request, admin: auth.User = Depends(au
     links = invite_links(token)
     if not manual:
         await account_mail.send_admin(body.email, "Приглашение в Студию / Invitation to Studio",
-                                      "Вы приглашены в Студию. Выберите логин и пароль по одноразовой ссылке, она действует 48 часов.\n"
-                                      "You are invited to Studio. Choose a login and password with this one-time link,"
-                                      " valid for 48 hours.\n\n" + "\n\nДругой адрес / Alternate address\n".join(links))
+                                      core.mail_invite_body(links))
     # После SMTP (или пароля) снова проверить права пригласившего и состояние приглашения.
     auth.recheck(request)
     changed = state.DB.execute("UPDATE invitations SET comment=?,is_admin=?,invited_by=?,created=?,expires=?,"
@@ -323,18 +321,13 @@ async def invite(body: InviteIn, request: Request, admin: auth.User = Depends(au
     if not manual:
         return item
     security_log.record(admin.id, "invite_link", digest=request.state.digest, ip=auth.client_ip(request))
-    return Response(json.dumps({**item, "links": links}), status_code=201, media_type="application/json",
+    return Response(core.json_encode({**item, "links": links}), status_code=201, media_type="application/json",
                     headers={"Cache-Control": "no-store"})
 
 
 def invite_links(token: str) -> list[str]:
     """Ссылка приглашения и, если задан, та же на другой адрес — для письма и для показа администратору."""
-    if origin := site_https.origin():
-        return [link("invite", token, origin)]
-    links = [link("invite", token)]
-    if state.CFG.alternate_origin:
-        links.append(link("invite", token, state.CFG.alternate_origin))
-    return links
+    return core.mail_invite_links(token, site_https.origin(), state.CFG.origin, state.CFG.alternate_origin)
 
 
 @router.post("/api/admin/smtp/test")
@@ -388,7 +381,7 @@ async def show_link(iid: str, body: PasswordIn, request: Request, admin: auth.Us
                             (admin.id, now, now + INVITE_SEC, security.digest(token), iid)).rowcount:
         raise HTTPException(409, {"code": "state", "message": "Ссылку можно показать только у непринятого и неотозванного приглашения"})
     security_log.record(admin.id, "invite_link", digest=request.state.digest, ip=auth.client_ip(request))
-    return Response(json.dumps({"links": invite_links(token), "expires": now + INVITE_SEC}), media_type="application/json",
+    return Response(core.json_encode({"links": invite_links(token), "expires": now + INVITE_SEC}), media_type="application/json",
                     headers={"Cache-Control": "no-store"})
 
 

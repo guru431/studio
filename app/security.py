@@ -7,6 +7,7 @@ import secrets
 from cryptography.fernet import Fernet
 
 import state
+from studio_native import core
 
 DERIVATION_SEED_KEY = "data_derivation_seed"
 
@@ -64,4 +65,4 @@ def new_token() -> str:
 
 
 def digest(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+    return core.sha256_hex(token.encode("utf-8"))

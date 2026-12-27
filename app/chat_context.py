@@ -121,11 +121,7 @@ def _too_big(tokens: int, limit: int) -> HTTPException:
 def tool_rounds() -> int:
     """Кругов с инструментами на ответ: настройка администратора (`settings.chat_tool_rounds`), иначе TOOL_ROUNDS."""
     row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (ROUNDS_KEY,)).fetchone()
-    try:
-        value = int(row[0]) if row is not None else TOOL_ROUNDS
-    except (TypeError, ValueError):
-        return TOOL_ROUNDS
-    return min(max(value, ROUNDS_MIN), ROUNDS_MAX)
+    return core.chat_tool_rounds(row, TOOL_ROUNDS, ROUNDS_MIN, ROUNDS_MAX)
 
 
 def set_tool_rounds(value: int) -> None:

@@ -42,7 +42,7 @@ def recipients(names):
     if names is None:
         return []
     ids = [r[0] for r in state.DB.execute("SELECT id FROM users WHERE disabled=0 AND casefold(login)"
-                                         " IN (SELECT value FROM json_each(?))", (json.dumps(list(names)),))]
+                                         " IN (SELECT value FROM json_each(?))", (core.json_encode(list(names)),))]
     if not ids or len(ids) != len(names):
         raise HTTPException(422, {"code": "users", "message": "проверьте логины получателей"})
     return ids
@@ -95,7 +95,7 @@ async def create(body: Link, request: Request):
     state.DB.execute("INSERT INTO project_links(id,token_hash,token_enc,user_id,item_id,audience,recipients,password_hash,"
                      " remaining,created,expires) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
                      (lid, security.digest(token), security.encrypt(token), uid, body.item, body.audience,
-                      json.dumps(recipients(names)), password, body.limit, now, expires))
+                      core.json_encode(recipients(names)), password, body.limit, now, expires))
     security_log.record(uid, "file_link_create", digest=request.state.digest, ip=auth.client_ip(request))
     return {"id": lid, "url": url(request, token), "expires": expires}
 

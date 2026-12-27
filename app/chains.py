@@ -51,7 +51,7 @@ def of_video(user_id: int, row) -> list[dict]:
 
 def video_counts(user_id: int, rows) -> dict[str, int]:
     """Число шагов ленты без полных цепочек; предки старых роликов — одним запросом, только свои."""
-    sources = list({r["source_media_id"] for r in rows if r["chain"] is None and r["source_media_id"] is not None})
+    sources = core.video_sources(rows)
     parents = {}
     if sources:
         marks = ",".join("?" for _ in sources)
@@ -64,7 +64,7 @@ def video_counts(user_id: int, rows) -> dict[str, int]:
             " WHERE i.user_id = ? AND a.steps IS NULL AND a.depth < ?)"
             " SELECT id, media_id, source_media_id, steps FROM ancestors",
             (user_id, *sources, user_id, MAX_DEPTH))
-        parents = {r["media_id"]: r for r in ancestors}
+        parents = core.video_ancestors(ancestors)
     return core.video_counts(rows, parents, lambda mid: of_source(user_id, mid), MAX_DEPTH)
 
 

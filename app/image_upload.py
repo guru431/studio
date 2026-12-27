@@ -30,9 +30,9 @@ class UploadError(ValueError):
 
 
 def decode_form(raw, content_type, *, extra_files=None, file_fields=IMAGE_FIELDS, max_upload=MAX_UPLOAD):
-    parts = upload_parts.parse(raw, content_type, f"файлом {file_fields[0]}", UploadError)
+    _, parts = upload_parts.parse(raw, content_type, f"файлом {file_fields[0]}", UploadError)
     try:
-        return core.image_fields(upload_parts.decoded(parts), extra_files, file_fields, max_upload, MAX_UPLOAD)
+        return core.image_fields(parts, extra_files, file_fields, max_upload, MAX_UPLOAD)
     except ValueError as exc:
         raise UploadError(*exc.args) from None
 
@@ -44,19 +44,11 @@ def normalize_image(raw, max_pixels=MAX_PIXELS, *, fit=True):
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             with Image.open(io.BytesIO(raw)) as image:
-                draft = core.picture_decode(image.format, image.width, image.height, max_pixels, fit, MAX_PIXELS)
-                if draft is None:
+                normalized = core.picture_normalize(image, max_pixels, fit, MAX_PIXELS, ImageOps.exif_transpose)
+                if normalized is None:
                     raise UploadError(f"нужен PNG, JPEG или WebP не больше {limit}")
-                if draft:
-                    image.draft("RGB", (2048, 2048))   # декодер сразу уменьшает в 2–8 раз
-                image.load()
-                image = ImageOps.exif_transpose(image).convert("RGB")
-                # The graph rescales to the selected output size. Bound normalized memory too.
-                if fit:
-                    image.thumbnail(core.thumbnail_size(*image.size))
-                image.info.clear()
                 output = io.BytesIO()
-                image.save(output, format="PNG")
+                normalized.save(output, format="PNG")
                 return output.getvalue()
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError,
             Image.DecompressionBombWarning):
@@ -74,12 +66,9 @@ def prepare_mask(raw, source):
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             with Image.open(io.BytesIO(raw)) as image:
-                if image.format != "PNG" or image.size != image_size(source):
-                    raise UploadError("маска должна быть PNG того же размера, что исходное фото")
-                mask = image.convert("L")
-                if mask.getextrema()[1] == 0:
-                    raise UploadError("выделите кистью область для изменения")
-                mask.info.clear()
+                mask, reason = core.picture_mask(image, source, image_size)
+                if reason:
+                    raise UploadError(reason)
                 output = io.BytesIO()
                 mask.save(output, format="PNG")
                 return output.getvalue()
@@ -93,11 +82,7 @@ def restrict_edit(source, edited, mask):
     """Preserve decoded source pixels wherever the selection is black."""
     with Image.open(io.BytesIO(source)) as original, Image.open(io.BytesIO(edited)) as result, \
             Image.open(io.BytesIO(mask)) as selection:
-        original = original.convert("RGB")
-        result = result.convert("RGB")
-        if result.size != original.size:
-            result = result.resize(original.size, Image.Resampling.LANCZOS)
-        merged = Image.composite(result, original, selection.convert("L"))
+        merged = core.picture_merge(original, result, selection, Image.Resampling.LANCZOS, Image.composite)
         output = io.BytesIO()
         merged.save(output, format="PNG")
         return output.getvalue()

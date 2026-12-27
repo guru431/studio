@@ -9,7 +9,6 @@ import asyncio
 import binascii
 from contextlib import AsyncExitStack, asynccontextmanager
 import json
-import math
 import re
 from types import SimpleNamespace
 import uuid
@@ -73,7 +72,6 @@ CHAT_IMAGE_TOTAL_MAX = 28 << 20
 CHAT_MAX_OUTPUT = 32768
 CHAT_MAX_MESSAGES = 100
 TICKET_AGE = 3 * 60 * 60
-JOB_ID = re.compile(r"job_[0-9a-f]{32}")
 ARTIFACT_ID = re.compile(r"art_[0-9a-f]{32}")
 ACTIVE = {"queued", "running", "waiting_gpu"}
 GALLERY_ACTIVE = ACTIVE | {"saving"}
@@ -94,21 +92,17 @@ def section_tools(section: str) -> set[str]:
 
 
 def clean_text(value, limit=60_000):
-    return value[:limit].encode("utf-8", "replace").decode() if isinstance(value, str) else ""
+    return core.mcp_clean_text(value, limit)
 
 
 def supported(section, tools, *, uid=None, sid=None, item=None):
     """Section tools of one server; with `sid` — only those the account may call (`access.tool_allowed`). With the
     server row `item` and the admin flag "web only through Cleaner" (`cleaner_route.web_only`) — no web tools (the
     "internet" mark with the admin policy, `mcp_sources.effective`): sections have no path through Cleaner."""
-    by_name = {t["name"]: t for t in tools if isinstance(t, dict) and isinstance(t.get("name"), str)}
-    has_upload = "artifact_upload" in by_name
+    selected, has_upload, jobs = core.mcp_section_tools(tools, TOOLS[section])
     closed = item is not None and cleaner_route.web_only()
     rules = mcp_sources.policy(item["id"]) if closed and item["user_id"] is None else {}
-    for name, tool in by_name.items():
-        schema = tool.get("inputSchema")
-        if name not in TOOLS[section] or not isinstance(schema, dict) or schema.get("type") != "object":
-            continue
+    for name, tool, schema in selected:
         if sid is not None and not access.tool_allowed(uid, sid, name):
             continue
         if closed and mcp_sources.effective(tool, rules.get(name))["open_world"]:
@@ -119,21 +113,13 @@ def supported(section, tools, *, uid=None, sid=None, item=None):
             continue
         schema, files = spec
         limits = speech.tool_limits(tool)
-        yield core.section_card(tool, schema, files, {"job_status", "job_result"} <= by_name.keys(),
+        yield core.section_card(tool, schema, files, jobs,
                                 limits.max_seconds if limits else None, TRANSCRIBE_PART_MAX if section == "transcribe" else None)
-
-
-def valid_model_id(model):
-    return core.valid_model_id(model, MODEL_ID_MAX)
 
 
 def model_catalog(payload):
     """Models from the OpenAI-style listing returned by an MCP catalog tool, by valid ID."""
     return core.model_catalog(payload, MODEL_ID_MAX, MODEL_CHOICES_MAX)
-
-
-def declared_models(tool):
-    return core.declared_models(tool, MODEL_ID_MAX, MODEL_CHOICES_MAX)
 
 
 def model_selection(sid, section):
@@ -345,26 +331,24 @@ async def ask_chat(uid, sid, model, messages, *, target, tool, options, continui
         if accepted is not None:
             accepted()
         data = result.get("structuredContent")
-        job_id = data.get("id") if isinstance(data, dict) else None
-        if not isinstance(job_id, str) or not JOB_ID.fullmatch(job_id):
+        job_id = core.mcp_job_id(result)
+        if job_id is None:
             return chat_reply(data) if isinstance(data, dict) else (first_text(result, RESULT_MAX), None, {}, {})
         args = {"job_id": job_id}
         while True:
-            status = (await call(session, "job_status", args)).get("structuredContent")
-            if isinstance(status, dict) and status.get("status") == "completed":
+            job = (await call(session, "job_status", args)).get("structuredContent")
+            status = core.mcp_job_status(job, ACTIVE)
+            if status["status"] == "completed":
                 job_id = None
-                reply = (await call(session, "job_result", args)).get("structuredContent")
-                value = reply.get("result") if isinstance(reply, dict) else None
-                return chat_reply(value) if isinstance(value, dict) else ("", None, {}, {})
-            if not isinstance(status, dict) or status.get("status") not in ACTIVE:
-                error = status.get("error") if isinstance(status, dict) else None
-                words = clean_text(error.get("message"), 600) if isinstance(error, dict) else ""
-                raise mcp.refused(words or "Не удалось получить ответ модели MCP")
+                reply = core.mcp_job_result(await call(session, "job_result", args))
+                return chat_reply(reply["structuredContent"]) if reply is not None else ("", None, {}, {})
+            if not status["active"]:
+                raise mcp.refused(status["error"] or "Не удалось получить ответ модели MCP")
             await asyncio.sleep(2)
     except asyncio.CancelledError:
         # A closed SSE reader leaves the server task running. Only cancellation of the task itself
         # reaches this branch. Never guess a job ID or send it to a changed connector.
-        if isinstance(job_id, str) and JOB_ID.fullmatch(job_id):
+        if job_id is not None:
             try:
                 async with asyncio.timeout(DISCOVERY_TIMEOUT):
                     current = mcp.row(uid, sid)
@@ -448,9 +432,9 @@ async def model_settings(sid: int, request: Request, shared: bool = False):
         for section in (name for name in TOOLS if name != "chat"):
             tools = list(supported(section, found.tools, uid=uid, sid=sid))
             await section_models(section, session, tools, found.tools, uid, load_services=load_services)
-            models = [model for tool in tools for model in declared_models(tool)]
+            models = core.mcp_section_models(tools, MODEL_ID_MAX, MODEL_CHOICES_MAX)
             if models:
-                sections[section] = list(dict.fromkeys(models))[:MODEL_CHOICES_MAX]
+                sections[section] = models
         models, _ = await chat_models(session, uid, managing=True, load_services=load_services)
         if models:
             sections["chat"] = models
@@ -460,8 +444,7 @@ async def model_settings(sid: int, request: Request, shared: bool = False):
         await session.close()
     saved = {row["section"]: json.loads(row["models"]) for row in state.DB.execute(
         "SELECT section, models FROM mcp_section_models WHERE server_id=?", (sid,))}
-    return {"sections": {section: {"available": sections.get(section, []), "selected": saved.get(section)}
-                         for section in TOOLS if section in sections or section in saved}, "error": error}
+    return {"sections": core.mcp_model_settings(TOOLS, sections, saved), "error": error}
 
 
 class ModelSelectionIn(BaseModel):
@@ -475,11 +458,12 @@ async def update_model_settings(sid: int, section: str, body: ModelSelectionIn, 
     if body.models is None:
         state.DB.execute("DELETE FROM mcp_section_models WHERE server_id=? AND section=?", (sid, section))
     else:
-        if any(not valid_model_id(model) or section != "chat" and model in {"auto", "default"} for model in body.models):
+        selected = core.mcp_selected_models(body.models, section, MODEL_ID_MAX)
+        if selected is None:
             raise mcp.refused("Неверный ID модели", "invalid", 422)
         state.DB.execute("INSERT INTO mcp_section_models(server_id,section,models) VALUES(?,?,?)"
                          " ON CONFLICT(server_id,section) DO UPDATE SET models=excluded.models",
-                         (sid, section, json.dumps(list(dict.fromkeys(body.models)), ensure_ascii=False)))
+                         (sid, section, core.json_encode(selected, ensure_ascii=False)))
 
 
 class FileIn(BaseModel):
@@ -535,7 +519,7 @@ def pin_media_source(uid, section, selection: MediaSource):
     source = selection.model_dump(exclude_none=True)
     item = media_source_item(uid, section, source)
     try:
-        packed = json.dumps(source, allow_nan=False)
+        packed = core.json_encode(source, allow_nan=False)
     except (ValueError, RecursionError):
         packed = ""
     if not packed or len(packed) > PARAMS_MAX:
@@ -565,7 +549,7 @@ def require_repeat_target(uid, table, record_id, target, *media_ids):
 
 
 def ticket(session: mcp.Session, section: str, kind: str, *payload) -> str:
-    return security.encrypt(json.dumps([session.uid, session.sid, security.digest(session.stamp.decode()),
+    return security.encrypt(core.json_encode([session.uid, session.sid, security.digest(session.stamp.decode()),
                                        section, kind, clock.NOW(), *payload], ensure_ascii=False)).decode()
 
 
@@ -596,13 +580,8 @@ async def call(session, name, args, *, timeout=mcp.TIMEOUT, section_tool=False, 
             raise mcp.refused(mcp.URL_REFUSED, "protected")
     result = await session.rpc("tools/call", {"name": name, "arguments": args}, max_bytes=RESULT_MAX, timeout=timeout,
                                on_call=check_section_tool if section_tool or allow is not None else None)
-    if result.get("isError"):
-        data = result.get("structuredContent")
-        error = data.get("error") if isinstance(data, dict) else None
-        message = clean_text(error.get("message"), 600) if isinstance(error, dict) else ""
-        if name == "llm_ask" and isinstance(error, dict) and error.get("code") == "queue_full":
-            raise mcp.refused(message or "Очередь модели MCP занята", "queue_full", 429)
-        raise mcp.refused(message or first_text(result, 600) or "Инструмент MCP вернул ошибку")
+    if error := core.mcp_tool_error(name, result):
+        raise mcp.refused(*error)
     return result
 
 
@@ -731,25 +710,22 @@ async def media_result(uid, section, source, session, tool, listed, args):
     operations.check(uid)
     await session.ensure()
     result = await call(session, tool["name"], args, timeout=speech.ASR_TIMEOUT_SEC)
-    data = result.get("structuredContent")
-    jid = data.get("id") if isinstance(data, dict) else None
-    if not tool["jobs"] or not isinstance(jid, str) or not JOB_ID.fullmatch(jid):
+    jid = core.mcp_job_id(result) if tool["jobs"] else None
+    if jid is None:
         return result
     job_args = {"job_id": jid}
     try:
         async with asyncio.timeout(speech.ASR_TIMEOUT_SEC):
             while True:
                 job = (await call(session, "job_status", job_args)).get("structuredContent")
-                status = job.get("status") if isinstance(job, dict) else None
-                if status == "completed":
-                    response = (await call(session, "job_result", job_args)).get("structuredContent")
-                    if isinstance(response, dict) and isinstance(response.get("result"), dict):
-                        return {"structuredContent": response["result"]}
+                status = core.mcp_job_status(job, ACTIVE)
+                if status["status"] == "completed":
+                    response = core.mcp_job_result(await call(session, "job_result", job_args))
+                    if response is not None:
+                        return response
                     raise mcp.refused("MCP не вернул результат задания")
-                if not isinstance(status, str) or status not in ACTIVE:
-                    error = job.get("error") if isinstance(job, dict) else None
-                    words = clean_text(error.get("message"), 600) if isinstance(error, dict) else ""
-                    raise mcp.refused(words or "Задание MCP не завершилось")
+                if not status["active"]:
+                    raise mcp.refused(status["error"] or "Задание MCP не завершилось")
                 await clock.SLEEP(3)
     except TimeoutError:
         raise mcp.refused("Истекло время ожидания задания MCP") from None
@@ -798,15 +774,8 @@ async def transcript_files(session, result):
 
 
 async def speech_audio(session, result):
-    for block in blocks(result):
-        mime, encoded = block.get("mimeType"), block.get("data")
-        if block.get("type") == "audio" and mime in {"audio/wav", "audio/mpeg"} and isinstance(encoded, str):
-            try:
-                data = core.base64_data(encoded)
-            except (ValueError, binascii.Error):
-                break
-            if data:
-                return data, mime
+    if inline := core.mcp_inline_audio(result):
+        return inline
     for aid, mime, name in artifacts(result.get("structuredContent")):
         if mime not in {"audio/wav", "audio/mpeg"}:
             continue
@@ -835,11 +804,9 @@ def artifact_transfer(tools):
 async def upload_artifact(session, data, mime, name=None, *, transfer=None, allow_transfer=None, allow_upload=None):
     """Файл на сервер MCP (`artifact_upload`) → `{id, path}`; `path` — путь файла на сервере, если сервер его
     сообщил (иначе пусто), `name` — имя файла для сервера (файлы чата)."""
-    args = {"data_base64": core.base64_text(data), "mime_type": mime}
-    if name:
-        args["name"] = name
     # Keep the normal response budget and allow for sending the encoded body at 512 KiB/s.
-    timeout = mcp.TIMEOUT + math.ceil(len(args["data_base64"]) / (512 << 10))
+    args, extra_timeout = core.mcp_upload_payload(data, mime, name)
+    timeout = mcp.TIMEOUT + extra_timeout
     try:
         reply = await call(session, "artifact_upload", args, timeout=timeout, allow=allow_upload)
     except HTTPException as exc:
@@ -887,7 +854,7 @@ async def upload_artifact_chunks(session, data, mime, name, allow_transfer=None)
             raise _failed(code, part)
         if not isinstance(part, dict) or part.get("id") != aid or part.get("received") != end:
             raise mcp.refused("MCP не подтвердил загрузку файла")
-    checksum = json.dumps({"sha256": core.sha256_hex(data)}).encode("ascii")
+    checksum = core.json_encode({"sha256": core.sha256_hex(data)}).encode("ascii")
     if allow_transfer is not None and not allow_transfer():
         raise mcp.refused("Подключение или права MCP изменились")
     code, done = await http_call(session, "POST", f"/artifacts/{aid}/complete", content=checksum,
@@ -960,10 +927,7 @@ async def prepare_photo_mask(uid, file, image, item):
 
 
 async def voice_arguments(session, section, tool, voice_id, files, args, *, transfer=None):
-    props = tool["schema"].get("properties", {})
-    engine = props.get("engine", {}).get("enum")
-    if (section != "speech" or files or "reference_artifact_id" not in tool["files"] or "reference_text" not in props
-            or not isinstance(engine, list) or "clone" not in engine):
+    if not core.mcp_clone_supported(section, tool, files):
         raise mcp.refused("Инструмент MCP не принимает образец голоса", "invalid", 422)
     audio, text = await voices.reference(session.uid, voice_id)
     if not audio or len(audio) > UPLOAD_MAX:
@@ -1029,7 +993,7 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
     if long_speech and len(body.arguments["text"]) > speeches.LONG_MAX:
         raise mcp.refused("Текст озвучки больше 200 000 знаков", "too_big", 413)
     try:
-        arguments = json.dumps(parameters, allow_nan=False)
+        arguments = core.json_encode(parameters, allow_nan=False)
     except (ValueError, RecursionError):
         raise mcp.refused("Неверные параметры инструмента MCP", "invalid", 422) from None
     if body.tool not in names or len(arguments) > PARAMS_MAX or not access.tool_allowed(uid, sid, body.tool):
@@ -1117,13 +1081,11 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
         if body.origin is not None:
             _check_read_source(uid, body.origin, session.url)
         result = await call(session, body.tool, args, section_tool=True)
-        data = result.get("structuredContent")
-        jid = data.get("id") if isinstance(data, dict) else None
+        jid = core.mcp_job_id(result) if tool["jobs"] else None
         if body.record:
-            remote_id = jid if tool["jobs"] and isinstance(jid, str) and JOB_ID.fullmatch(jid) else None
-            return await record_result(session, section, item["name"], body.tool, args, result, remote_id,
+            return await record_result(session, section, item["name"], body.tool, args, result, jid,
                                        gallery_source=gallery_source, gallery_mask=gallery_mask)
-        if tool["jobs"] and isinstance(jid, str) and JOB_ID.fullmatch(jid):
+        if jid:
             return {"job": ticket(session, section, "job", jid), "status": "queued"}
         return await shown(session, section, result)
     except TimeoutError:
@@ -1156,16 +1118,15 @@ async def status(section: str, body: JobIn, request: Request):
     try:
         await session.initialize()
         job = (await call(session, "job_status", {"job_id": jid})).get("structuredContent")
-        if not isinstance(job, dict) or not isinstance(job.get("status"), str):
+        status_data = core.mcp_job_status(job, ACTIVE)
+        if status_data["status"] is None:
             raise mcp.refused("MCP вернул неверное состояние задания")
-        if job["status"] == "completed":
-            reply = (await call(session, "job_result", {"job_id": jid})).get("structuredContent")
-            if isinstance(reply, dict) and isinstance(reply.get("result"), dict):
-                return await shown(session, section, {"structuredContent": reply["result"]})
+        if status_data["status"] == "completed":
+            reply = core.mcp_job_result(await call(session, "job_result", {"job_id": jid}))
+            if reply is not None:
+                return await shown(session, section, reply)
             raise mcp.refused("MCP не вернул результат задания")
-        error = job.get("error")
-        return {"status": clean_text(job["status"], 80), "active": job["status"] in ACTIVE,
-                "error": clean_text(error.get("message"), 600) if isinstance(error, dict) else ""}
+        return status_data
     finally:
         await session.close()
 
@@ -1196,7 +1157,7 @@ async def record_result(session, section, server, tool, args, result, remote_id,
         state.DB.execute("INSERT INTO mcp_section_jobs(id, user_id, section, server_id, server, tool, model, prompt, "
                          "created, stamp, remote_id, status, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                          (rid, session.uid, section, session.sid, server, tool, model, prompt, clock.NOW(), stamp,
-                          remote_id, "queued" if remote_id else "saving", json.dumps(initial) if initial else None))
+                          remote_id, "queued" if remote_id else "saving", core.json_encode(initial) if initial else None))
         state.DB.executemany("INSERT INTO mcp_section_files(job_id, user_id, media_id) VALUES (?, ?, ?)",
                              ((rid, session.uid, mid) for mid in dict.fromkeys((gallery_source, gallery_mask))
                               if mid and media.alive(session.uid, mid)))
@@ -1273,10 +1234,9 @@ async def save_history(session, section, rid, result):
     output = await shown(session, section, result)
     operations.check(session.uid)
     data = result.get("structuredContent")
-    sources = iter(artifacts(data) if isinstance(data, dict) else ())
     remaining = DOWNLOAD_MAX
     saved, media_ids, retryable = [], [], []
-    missing = False
+    plan, missing = core.mcp_history_files(data, output["files"], media.EXT)
     row = state.DB.execute("SELECT result, tool FROM mcp_section_jobs WHERE id = ?", (rid,)).fetchone()
     stored = row["result"]
     previous = json.loads(stored) if stored else {}
@@ -1285,18 +1245,9 @@ async def save_history(session, section, rid, result):
         remaining -= state.DB.execute(
             "SELECT COALESCE(SUM(m.size), 0) FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = ?",
             (rid,)).fetchone()[0]
-    for file in output["files"]:
-        aid = None
-        mime = file["mime"]
-        name = clean_text(file.get("name"), 120).replace("\\", "/").rsplit("/", 1)[-1]
-        name = name or "result" + media.EXT.get(mime, ".bin")
+    for file, mime, name, aid in plan:
         try:
-            if "url" in file:
-                source = next(sources, None)
-                if source is None:
-                    missing = True
-                    continue
-                aid, _, _ = source
+            if aid is not None:
                 mid = await _save_artifact(session, aid, mime, name, remaining)
             else:
                 raw = core.base64_data(file["base64"])
@@ -1327,7 +1278,7 @@ async def save_history(session, section, rid, result):
             if translate.store_mcp_translation(session.uid, rid, previous["translate"], output["text"]):
                 output["translation_id"] = rid
         state.DB.execute("UPDATE mcp_section_jobs SET result = ? WHERE id = ?",
-                         (json.dumps(output, ensure_ascii=False), rid))
+                         (core.json_encode(output, ensure_ascii=False), rid))
         if "speech_batch" in output:
             state.DB.execute("UPDATE mcp_section_jobs SET status = 'queued', remote_id = ? WHERE id = ?",
                              (SPEECH_QUEUE, rid))
@@ -1364,9 +1315,8 @@ async def start_speech_part(session, row, item):
                 return
             result = await call(session, row["tool"], args, section_tool=True)
             operations.check(session.uid)
-            data = result.get("structuredContent")
-            remote = data.get("id") if isinstance(data, dict) else None
-            if batch["jobs"] and isinstance(remote, str) and JOB_ID.fullmatch(remote):
+            remote = core.mcp_job_id(result) if batch["jobs"] else None
+            if remote is not None:
                 state.DB.execute("UPDATE mcp_section_jobs SET status = 'queued', remote_id = ? WHERE id = ?", (remote, rid))
             else:
                 await save_history(session, "speech", rid, result)
@@ -1412,24 +1362,23 @@ async def refresh_history(row):
                 return
             args = {"job_id": row["remote_id"]}
             job = (await call(session, "job_status", args, timeout=DISCOVERY_TIMEOUT)).get("structuredContent")
-            if not isinstance(job, dict) or not isinstance(job.get("status"), str):
+            result = core.mcp_job_status(job, ACTIVE)
+            if result["status"] is None:
                 return
-            status = job["status"]
-            if status in ACTIVE:
+            status = result["status"]
+            if result["active"]:
                 state.DB.execute("UPDATE mcp_section_jobs SET status = ? WHERE id = ?", (status, rid))
             elif status == "completed":
-                response = (await call(session, "job_result", args, timeout=DISCOVERY_TIMEOUT)).get("structuredContent")
-                if isinstance(response, dict) and isinstance(response.get("result"), dict):
+                response = core.mcp_job_result(await call(session, "job_result", args, timeout=DISCOVERY_TIMEOUT))
+                if response is not None:
                     with operations.bind(uid):
                         operations.check(uid)
                         if state.DB.execute("SELECT 1 FROM mcp_section_jobs WHERE id = ?", (rid,)).fetchone():
-                            await save_history(session, row["section"], rid, {"structuredContent": response["result"]})
+                            await save_history(session, row["section"], rid, response)
                 else:
                     end_history(rid, "failed", "MCP не вернул результат задания")
             else:
-                error = job.get("error")
-                words = clean_text(error.get("message"), 600) if isinstance(error, dict) else ""
-                end_history(rid, clean_text(status, 80), words or "Задание MCP не завершилось")
+                end_history(rid, status, result["error"] or "Задание MCP не завершилось")
         except HTTPException as error:
             if error.status_code == 401 or (isinstance(error.detail, dict) and
                                             error.detail.get("code") in ("history_changed", "cleaner_forced")):
@@ -1490,8 +1439,7 @@ async def history(section: str, request: Request, before: str = "", without_clip
                             " FROM mcp_section_jobs j WHERE user_id = ? AND section = ?"
                             + extra + " ORDER BY created DESC, rowid DESC LIMIT ?",
                             (uid, section, *(tuple(cursor) if cursor else ()), HISTORY_PAGE + 1)).fetchall()
-    page = {"items": [history_view(row, details=False) for row in rows[:HISTORY_PAGE]],
-            "next": rows[HISTORY_PAGE - 1]["id"] if len(rows) > HISTORY_PAGE else None}
+    page = core.mcp_history_page(rows, HISTORY_PAGE)
     if filtered and not before:
         active = state.DB.execute("SELECT * FROM mcp_section_jobs WHERE user_id = ? AND section = 'video'"
                                   " AND remote_id IS NOT NULL ORDER BY created DESC, rowid DESC LIMIT 1", (uid,)).fetchone()
@@ -1522,14 +1470,10 @@ async def retry_files(section: str, rid: str, request: Request):
     uid = request.state.user.id
     row = history_row(uid, section, rid)
     saved = json.loads(row["result"] or "{}")
-    pending = saved.get("retry_artifacts") if isinstance(saved, dict) else None
-    if (section not in ("photo", "video") or row["remote_id"] or rid in HISTORY_ACTIVE
-            or not isinstance(pending, list) or not pending
-            or not isinstance(saved.get("files"), list)
-            or any(not isinstance(f, dict) or not isinstance(f.get("url"), str) for f in saved["files"])
-            or any(not isinstance(f, dict) or not all(isinstance(f.get(k), str) for k in ("id", "mime", "name"))
-                   for f in pending)):
+    media_ids = core.mcp_retry_ids(saved)
+    if section not in ("photo", "video") or row["remote_id"] or rid in HISTORY_ACTIVE or media_ids is None:
         raise mcp.refused("Нет доступной повторной передачи", "gone", 409)
+    pending = saved["retry_artifacts"]
     item = media_source_item(uid, section, {"server_id": row["server_id"], "tool": row["tool"],
                                            "stamp": row["stamp"], "arguments": {}})
     session = mcp.Session(item, uid=uid)
@@ -1538,7 +1482,7 @@ async def retry_files(section: str, rid: str, request: Request):
         await session.ensure()
         remaining = DOWNLOAD_MAX - state.DB.execute(
             "SELECT coalesce(sum(size), 0) FROM media WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))",
-            (uid, json.dumps([file["url"].removeprefix("/api/media/") for file in saved["files"]]))).fetchone()[0]
+            (uid, core.json_encode(media_ids))).fetchone()[0]
         for file in list(pending):
             with operations.bind(uid):
                 operations.check(uid)
@@ -1552,7 +1496,7 @@ async def retry_files(section: str, rid: str, request: Request):
                     pending.remove(file)
                     saved["expired_artifacts"] = saved.get("expired_artifacts", 0) + 1
                     state.DB.execute("UPDATE mcp_section_jobs SET result = ? WHERE id = ?",
-                                     (json.dumps(saved, ensure_ascii=False), rid))
+                                     (core.json_encode(saved, ensure_ascii=False), rid))
                     continue
                 except (media.StorageError, ConnectionError, ValueError):
                     continue
@@ -1565,7 +1509,7 @@ async def retry_files(section: str, rid: str, request: Request):
                     pending.remove(file)
                     saved["files"].append({"mime": file["mime"], "name": file["name"], "url": f"/api/media/{mid}"})
                     state.DB.execute("UPDATE mcp_section_jobs SET result = ?, status = 'completed' WHERE id = ?",
-                                     (json.dumps(saved, ensure_ascii=False), rid))
+                                     (core.json_encode(saved, ensure_ascii=False), rid))
                     state.DB.execute("COMMIT")
                 except BaseException:
                     state.DB.execute("ROLLBACK")
@@ -1576,7 +1520,7 @@ async def retry_files(section: str, rid: str, request: Request):
         if not pending:
             saved.pop("retry_artifacts", None)
         state.DB.execute("UPDATE mcp_section_jobs SET result = ?, error = ? WHERE id = ?",
-                         (json.dumps(saved, ensure_ascii=False), error, rid))
+                         (core.json_encode(saved, ensure_ascii=False), error, rid))
         return history_view(history_row(uid, section, rid))
     finally:
         HISTORY_ACTIVE.discard(rid)
@@ -1652,7 +1596,7 @@ async def delete_gallery_file(row, *, source_id=None, mask_id=None, share_kind=N
         elif remaining["result"]:
             result = json.loads(remaining["result"])
             result["files"] = [file for file in result.get("files", []) if file["url"] != f"/api/media/{mid}"]
-            state.DB.execute("UPDATE mcp_section_jobs SET result = ? WHERE id = ?", (json.dumps(result, ensure_ascii=False), job_id))
+            state.DB.execute("UPDATE mcp_section_jobs SET result = ? WHERE id = ?", (core.json_encode(result, ensure_ascii=False), job_id))
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")

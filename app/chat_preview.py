@@ -18,6 +18,7 @@ import media
 import my_files
 import protected_policy
 import state
+from studio_native import core
 
 PREVIEW_MAX = media.WEB_PREVIEW_MAX
 TTL_SEC = 300
@@ -45,18 +46,12 @@ async def open_preview(chat_id: str, body: PreviewIn, request: Request):
     row = chat._chat_row(uid, chat_id)
     if row["protected_used"]:
         raise HTTPException(409, {"code": "protected", "message": chat.PROTECTED_PREVIEW})
-    try:
-        size = len(body.text.encode("utf-8"))
-    except UnicodeEncodeError:                  # одиночный суррогат — не текст блока
-        size = PREVIEW_MAX + 1
-    if size > PREVIEW_MAX:
+    size = core.preview_size(body.text, PREVIEW_MAX)
+    if size is None:
         raise HTTPException(413, {"code": "preview_size", "message": TOO_BIG})
     document = my_files.web_document(body.kind, body.text)
     token = secrets.token_hex(16)
-    now = clock.NOW()
-    for owner in [owner for owner, kept in VIEWS.items() if kept[4] <= now]:   # истёкшие окна всех учёток — из памяти
-        del VIEWS[owner]
-    VIEWS[uid] = (token, request.state.digest, chat_id, document, now + TTL_SEC)
+    core.preview_hold(VIEWS, uid, token, request.state.digest, chat_id, document, (clock.NOW(), TTL_SEC))
     log.info("чат %s: окно HTML, %d байт", chat_id[:8], size)
     return {"token": token}
 
@@ -64,13 +59,12 @@ async def open_preview(chat_id: str, body: PreviewIn, request: Request):
 @router.get("/chats/preview/{token}")
 async def preview(token: str, request: Request):
     uid = request.state.user.id
-    kept = VIEWS.get(uid)
-    if kept is None or kept[0] != token or kept[1] != request.state.digest:
+    kept = core.preview_owner(VIEWS, uid, token, request.state.digest)
+    if kept is None:
         raise _closed()
     fresh = state.DB.execute("SELECT protected_used FROM chats WHERE id = ? AND user_id = ? AND deleted IS NULL",
                              (kept[2], uid)).fetchone()
-    if kept[4] <= clock.NOW() or fresh is None or fresh["protected_used"]:
-        del VIEWS[uid]
+    if not core.preview_check(VIEWS, uid, kept, fresh, clock.NOW()):
         raise _closed()
     return my_files.web_preview(kept[3])
 

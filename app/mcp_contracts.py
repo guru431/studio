@@ -142,9 +142,7 @@ async def user_files(sid: int, request: Request):
         code, body = await call(session, "GET", "/user-files")
         if code != 200:
             raise _failed(code, body)
-        found = {item["key"]: item for item in body if isinstance(item, dict) and isinstance(item.get("key"), str)
-                 } if isinstance(body, list) else {}
-        return {"items": [_item(spec, found.get(spec["key"])) for spec in declared]}
+        return core.mcp_user_files(declared, body)
     finally:
         await session.close()
 
@@ -213,10 +211,7 @@ async def _status_of(item, uid):
         except HTTPException:
             value = None
         value = value or {"state": "down", "queue": 0, "message": STATUS_FAILED}
-        STATUS.pop(key, None)
-        STATUS[key] = (clock.NOW(), value)
-        while len(STATUS) > STATUS_KEEP:
-            del STATUS[next(iter(STATUS))]
+        core.mcp_cache_put(STATUS, key, (clock.NOW(), value), STATUS_KEEP)
         return value
     finally:
         await session.close()
@@ -263,10 +258,9 @@ async def job_result(sid: int, jid: str, request: Request):
         if not (await server_features(session)).jobs:
             raise HTTPException(404, "Сервер не объявляет список заданий")
         await session.initialize()
-        reply = await mcp_sections.call(session, "job_result", {"job_id": jid})
-        data = reply.get("structuredContent")
-        if not isinstance(data, dict) or not isinstance(data.get("result"), dict):
+        reply = core.mcp_job_result(await mcp_sections.call(session, "job_result", {"job_id": jid}))
+        if reply is None:
             raise HTTPException(409, "Результат задания недоступен")
-        return mcp_sections.present(session, "jobs", {"structuredContent": data["result"]})
+        return mcp_sections.present(session, "jobs", reply)
     finally:
         await session.close()

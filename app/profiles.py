@@ -212,11 +212,7 @@ def refusal(text: str, params: dict, *, sampling=()) -> "str | None":
     (`REJECTED`); иначе None. Одного имени мало: ошибка длины контекста vLLM называет `max_tokens`. Параметр уровня
     рассуждения (`reasoning_effort`, `reasoning`) — слова EFFORT_REFUSED: он не из профиля, а из выбора диалога."""
     name = core.rejected_param(text, params, REJECTED)
-    if name is None:
-        return None
-    if name in EFFORT_PARAMS:
-        return EFFORT_REFUSED
-    return (SAMPLING_REFUSED if name in sampling else REFUSED).format(name)
+    return core.profile_refusal(name, sampling, EFFORT_PARAMS, (EFFORT_REFUSED, SAMPLING_REFUSED, REFUSED))
 
 
 # ---- API своего профиля ---------------------------------------------------------

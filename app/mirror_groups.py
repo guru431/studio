@@ -39,8 +39,7 @@ class Pair(NamedTuple):
     mark: str | None
 
 
-def _json(value):
-    return json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+_json = core.mirror_json
 
 
 @contextmanager
@@ -159,11 +158,12 @@ def merge(into: int, other: int) -> None:
             lists.append(exclusion_policy(grp))
         except InvalidToken:
             lists.append(None)
-    if lists[0] is not None and lists[1] is not None:
-        paths, patterns = [_union(a, b) for a, b in zip(*lists)]
-        set_exclusions(into, paths, patterns)
-    elif lists[0] is None and lists[1] is not None:
-        set_exclusions(into, *lists[1])
+    try:
+        combined = core.mirror_rules(*lists, EXCLUDE_MAX)
+    except ValueError:
+        raise TooManyExclusions from None
+    if combined is not None:
+        set_exclusions(into, *combined)
     state.DB.execute("UPDATE mirror_copies SET grp=? WHERE grp=?", (into, other))
     state.DB.execute("DELETE FROM mirror_groups WHERE id=?", (other,))
 
@@ -323,10 +323,6 @@ def seal(x: int, y: int, state_x: dict, state_y: dict) -> None:
     commit(x, y, snap, compute(snap, state_x, state_y), None, only_new=True)
 
 
-def _later(new, old):
-    return new is not None and (old is None or new > old)
-
-
 def _merge_copies(keep, drop):
     """Две строки одной папки — в одну: группы сливаются, пары `drop` переходят к `keep` (из двух пар с одной
     третьей копией остаётся более поздняя), строка `drop` удаляется, недостающие поля `keep` — из неё. Накопленное
@@ -345,20 +341,14 @@ def _merge_copies(keep, drop):
 
     for row in state.DB.execute("SELECT * FROM mirror_pairs WHERE a=? OR b=?", (d, d)).fetchall():
         other = row["b"] if row["a"] == d else row["a"]
-        mine, theirs = _sides(row, d)
-        _absorb(kept, mine)
-        if other == k:
-            _absorb(kept, theirs)
-            continue
-        current = _row(k, other)
-        if current is None or _later(row["synced"], current["synced"]):
-            if current is not None:
-                own, peer = _sides(current, k)
-                _absorb(kept, own)
-                remember(other, peer)
-            _put(k, other, mine, theirs, row["synced"])
-        else:
-            remember(other, theirs)
+        current = _row(k, other) if other != k else None
+        own, peer, replacement = core.mirror_relink(k, d, row, current)
+        for blob in own:
+            _absorb(kept, blob)
+        if peer is not None:
+            remember(*peer)
+        if replacement is not None:
+            _put(k, *replacement)
     _store(k, kept)
     state.DB.execute("DELETE FROM mirror_copies WHERE id=?", (d,))
     if keep["project"] is None and drop["project"] is not None:

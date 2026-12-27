@@ -4,7 +4,6 @@ import os
 from pathlib import Path
 import shutil
 import signal
-import struct
 import sys
 import tempfile
 
@@ -22,8 +21,8 @@ PAIRS = core.office_pairs(EXTENSIONS, BOOKS, OCR_LANGS)
 LIMIT = 16 << 20
 TIMEOUT = 35
 RESTART = 81  # LibreOffice's normal restart after initializing a fresh profile.
-SIZE = struct.Struct("!I")
-REQUEST = struct.Struct("!II")
+SIZE_BYTES = 4
+REQUEST_BYTES = 8
 SOCKET = "office-preview.sock"
 PROFILE = """<?xml version="1.0" encoding="UTF-8"?>
 <oor:items xmlns:oor="http://openoffice.org/2001/registry">
@@ -49,17 +48,18 @@ class PreviewError(Exception):
 
 async def convert(data: bytes, suffix: str, target=".pdf") -> bytes:
     root = media_spool.root()
-    if root is None or (suffix, target) not in PAIRS or not 0 < len(data) <= LIMIT:
+    header = core.office_request(suffix, target, len(data), PAIRS, LIMIT)
+    if root is None or header is None:
         raise PreviewError()
     try:
         async with asyncio.timeout(TIMEOUT + 5):
             reader, writer = await asyncio.open_unix_connection(str(root / SOCKET))
             try:
-                writer.write(REQUEST.pack(PAIRS.index((suffix, target)), len(data)))
+                writer.write(header)
                 writer.write(data)
                 await writer.drain()
-                size, = SIZE.unpack(await reader.readexactly(SIZE.size))
-                if not 0 < size <= LIMIT:
+                size = core.office_size(await reader.readexactly(SIZE_BYTES), LIMIT)
+                if size is None:
                     raise PreviewError()
                 return await reader.readexactly(size)
             finally:
@@ -80,7 +80,7 @@ def _stage(directory, data, suffix):
 def _read_result(directory, suffix):
     with media_spool.open_regular(directory / ("source" + suffix)) as output:
         data = output.read(LIMIT + 1)
-    if not 0 < len(data) <= LIMIT or (suffix == ".pdf" and not data.startswith(b"%PDF-")):
+    if not core.office_result(data, suffix, LIMIT):
         raise PreviewError()
     return data
 
@@ -96,8 +96,7 @@ async def render(data, suffix, binary, target=".pdf"):
             suffix, target, BOOKS, OCR_LANGS, (str(binary), profile.as_uri(), str(input_path), temp))
         if rename:
             input_path.rename(directory / rename)
-        env = {"PATH": os.defpath, "HOME": temp, "TMPDIR": temp, "OSL_SOCKET_PATH": temp, "LANG": "C.UTF-8",
-               "QT_QPA_PLATFORM": "offscreen", "CALIBRE_TEMP_DIR": temp}
+        env = core.office_environment(os.defpath, temp)
         restarted = False
         while commands:
             command = (*prefix, *commands[0])
@@ -142,9 +141,10 @@ async def start(root):
                 if slots.locked():
                     raise PreviewError()
                 async with slots:
-                    index, size = REQUEST.unpack(await reader.readexactly(REQUEST.size))
-                    if index >= len(PAIRS) or not 0 < size <= LIMIT:
+                    header = core.office_header(await reader.readexactly(REQUEST_BYTES), len(PAIRS), LIMIT)
+                    if header is None:
                         raise PreviewError()
+                    index, size = header
                     data = await reader.readexactly(size)
                     suffix, target = PAIRS[index]
                     work = asyncio.create_task(render(data, suffix, binary, target))
@@ -158,11 +158,11 @@ async def start(root):
                         work.cancel()
                         disconnected.cancel()
                         await asyncio.gather(work, disconnected, return_exceptions=True)
-                writer.write(SIZE.pack(len(pdf)))
+                writer.write(len(pdf).to_bytes(SIZE_BYTES, "big"))
                 writer.write(pdf)
                 await writer.drain()
         except (PreviewError, OSError, EOFError):
-            writer.write(SIZE.pack(0))
+            writer.write(bytes(SIZE_BYTES))
         finally:
             writer.close()
 

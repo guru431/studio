@@ -102,17 +102,13 @@ async def catalog(session, timeout, *, refresh=False) -> Catalog:
         except (HTTPException, TimeoutError):
             log.info("mcp %d: подсказки не прочитаны", session.sid)
     item = Catalog(clock.NOW(), tools, session.instructions, prompts, session.capabilities, session.trimmed)
-    CACHE.pop(key, None)
-    CACHE[key] = item
-    while len(CACHE) > CACHE_KEEP:
-        del CACHE[next(iter(CACHE))]
+    core.mcp_cache_put(CACHE, key, item, CACHE_KEEP)
     log.info("mcp %d: каталог, инструментов %d", session.sid, len(tools))
     return item
 
 
 def forget(sid) -> None:
-    for key in [key for key in CACHE if key[0] == sid]:
-        del CACHE[key]
+    core.mcp_cache_forget(CACHE, sid)
 
 
 def hints(tool) -> dict:

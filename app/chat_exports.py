@@ -25,7 +25,6 @@ from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Literal
 import weakref
-import zlib
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
@@ -85,8 +84,7 @@ def _render(markdown_text: str) -> str:
     parser = markdown_parser.parser(html=False).enable("table").enable("strikethrough")
     # Images in model Markdown must never read local files or contact an external host.
     parser.renderer.rules["image"] = lambda tokens, idx, options, env: html.escape(tokens[idx].content)
-    body = parser.render(markdown_text)
-    return body.replace('<pre>', '<pre style="white-space:pre-wrap;overflow-wrap:anywhere">')
+    return core.chat_print_html(parser.render(markdown_text))
 
 
 def _safe_html(markdown_text: str) -> str:
@@ -124,11 +122,7 @@ class _Printed(HTMLParser):
     """Only the tags and attributes Studio's two sanitizers write; none of them loads a resource."""
 
     def handle_starttag(self, tag, attrs):
-        if tag not in TAGS | {"style"}:
-            raise ValueError("pdf")
-        for key, value in attrs:
-            if key not in PRINTED_ATTRS or (key == "style" and value not in PRINTED_STYLES):
-                raise ValueError("pdf")
+        core.chat_print_tag(tag, attrs, TAGS, PRINTED_ATTRS, PRINTED_STYLES)
 
     def handle_data(self, data):
         if self.cdata_elem == "style" and data not in (CSS, LANDSCAPE):
@@ -210,19 +204,10 @@ def render_pdf(text: str, *, selection: bool = False) -> bytes:
     try:
         source, target = root / "chat.md", root / "chat.pdf"
         document = _html_block(selection_html(text)) if selection else text
-        env = {key: os.environ[key] for key in ("PATH", "LANG", "SYSTEMROOT", "LOCALAPPDATA", "MD2PDF_BROWSER")
-               if key in os.environ}
-        env["MD2PDF_TIMEOUT"] = str(PDF_SECONDS)
-        # Temporary HTML and the private browser profile stay in this local work directory.
-        env["TMPDIR"] = env["TMP"] = env["TEMP"] = str(root)
-        # Service accounts can have /nonexistent as HOME. Chromium's crash handler
-        # still needs writable config/cache paths even with a private user-data-dir.
-        env["HOME"] = str(root)
-        env["XDG_CONFIG_HOME"] = str(root / "config")
-        env["XDG_CACHE_HOME"] = str(root / "cache")
-        if sys.platform.startswith("linux"):
-            # The server's Chromium: no network, whatever reaches the page (deploy/chromium-offline.sh).
-            env["MD2PDF_BROWSER"] = str(OFFLINE_BROWSER)
+        # Isolate all profile and cache paths. On Linux Chromium runs through the offline wrapper.
+        browser = OFFLINE_BROWSER if sys.platform.startswith("linux") else None
+        env = core.chat_pdf_env(os.environ, root, PDF_SECONDS, browser)
+        if browser is not None:
             # Chromium binds a filesystem socket below TMPDIR. sockaddr_un.sun_path on Linux is
             # 108 bytes including NUL. Keep the Markdown, PDF and browser profile in the export directory.
             if os.name == "posix" and len(os.fsencode(root / "org.chromium.Chromium.XXXXXX/SingletonSocket")) >= 108:
@@ -394,7 +379,7 @@ def _plan(uid: int, chat_id: str, lang: str) -> tuple[str, bytes, list, list]:
                                 (chat_id,))
     copies, results = core.chat_archive_results(messages, resolve)
     local.extend(copies)
-    if len(text) + sum(item[2] or 0 for item in local) > ARCHIVE_MAX:
+    if core.chat_archive_size(text, local) > ARCHIVE_MAX:
         raise HTTPException(413, ARCHIVE_BIG)
     return snapshot["title"], text, local, results
 
@@ -423,7 +408,7 @@ async def _result(uid: int, sid, stamp, aid, mime, room: int, live):
                 size += len(chunk)
                 if size > room or not live():
                     raise ConnectionError("archive transfer stopped")
-                crc = zlib.crc32(chunk, crc)
+                crc = core.chat_archive_crc(chunk, crc)
                 spool.write(chunk)
         finally:
             await response.stack.aclose()
@@ -439,7 +424,7 @@ async def _result(uid: int, sid, stamp, aid, mime, room: int, live):
 
 async def _archive(uid: int, chat_id: str, text: bytes, local: list, results: list, mark: object, digest: str):
     out, now = media.ZipWriter(media.user_zone(uid)), clock.NOW()
-    names, missing, total = core.ArchiveNames(), [], len(text) + sum(item[2] or 0 for item in local)
+    names, missing, total = core.ArchiveNames(), [], core.chat_archive_size(text, local)
 
     def live() -> bool:        # the session closed or a protected source was used meanwhile — stop (the ZIP stays cut)
         return lock_policy.stream_live(digest, uid, {"chat"}, chat_id=chat_id)
@@ -464,7 +449,7 @@ async def _archive(uid: int, chat_id: str, text: bytes, local: list, results: li
     try:
         if not live():
             return
-        yield out.entry("chat.md", now, zlib.crc32(text), len(text))
+        yield out.entry("chat.md", now, core.chat_archive_crc(text, 0), len(text))
         if not live():
             return
         yield text
@@ -502,7 +487,7 @@ async def _archive(uid: int, chat_id: str, text: bytes, local: list, results: li
             return
         if missing:
             listed = ("\n".join(missing) + "\n").encode("utf-8")
-            yield out.entry("missing.txt", now, zlib.crc32(listed), len(listed))
+            yield out.entry("missing.txt", now, core.chat_archive_crc(listed, 0), len(listed))
             if not live():
                 return
             yield listed
@@ -523,20 +508,16 @@ async def create_archive(chat_id: str, body: ArchiveIn, request: Request):
     _, _, local, _ = _plan(uid, chat_id, body.lang)
     if any(item[1] for item in local):
         await takeout._share_ready()
-    for token in [t for t, held in ARCHIVES.items() if now - held[3] > ARCHIVE_TTL_SEC]:
-        del ARCHIVES[token]
     token = secrets.token_urlsafe(18)
-    ARCHIVES[token] = (uid, chat_id, body.lang, now)
-    for old in [t for t, held in ARCHIVES.items() if held[0] == uid][:-takeout.EXPORT_KEEP]:
-        del ARCHIVES[old]
+    core.chat_archive_create(ARCHIVES, token, uid, chat_id, body.lang, now, (ARCHIVE_TTL_SEC, takeout.EXPORT_KEEP))
     return {"token": token}
 
 
 @router.get("/api/chats/archive/{token}")
 async def get_archive(token: str, request: Request):
     uid = request.state.user.id
-    held = ARCHIVES.get(token)
-    if held is None or held[0] != uid or clock.NOW() - held[3] > ARCHIVE_TTL_SEC:
+    held = core.chat_archive_lookup(ARCHIVES, token, uid, clock.NOW(), ARCHIVE_TTL_SEC)
+    if held is None:
         raise HTTPException(404, media.GONE)
     title, text, local, results = _plan(uid, held[1], held[2])
     if any(item[1] for item in local):

@@ -250,11 +250,8 @@ async def get_chat(chat_id: str, request: Request, limit: Annotated[int | None, 
         m, atts.get(m["id"], []), views, pending, file_step=file_step) for m in rows])
     if before is not None:
         return page
-    return {**page, "chat": view, "media": mcp_files.media_of(chat_id),
-            "file_count": len(chat_info.file_items(uid, row, servers=servers)),
-            "knowledge": knowledge.chat_kbs(uid, chat_id),        # базы знаний диалога (чип «Знания»)
-            # хранимый пересказ (отметка в ленте после сообщения `upto`); текст — GET …/summary
-            "summary": {"upto": row["summary_upto"], "at": row["summary_at"]} if row["summary"] is not None else None}
+    return core.dialog_page_view(page, row, view, mcp_files.media_of(chat_id),
+                                 len(chat_info.file_items(uid, row, servers=servers)), knowledge.chat_kbs(uid, chat_id))
 
 
 def _with_variants(rows, out: list[dict]) -> list[dict]:
@@ -298,11 +295,7 @@ async def patch_chat(chat_id: str, body: ChatPatch, request: Request, cancel_pen
                                  (chat_projects.inbox(uid), chat_id, uid))
         return await _chat_view(uid, _chat_row(uid, chat_id))
     _chat_row(uid, chat_id)
-    sent, changes = body.model_fields_set, {}
-    if "title" in sent:
-        changes["title"] = (body.title or "").strip() or None
-    if body.pinned is not None:
-        changes["pinned"] = int(body.pinned)
+    sent, changes = body.model_fields_set, core.dialog_patch_fields(body)
     if body.mcp_model_sid is not None:
         row = _chat_row(uid, chat_id)
         conn = _chat_connection(uid, row["connection_id"])
@@ -311,8 +304,7 @@ async def patch_chat(chat_id: str, body: ChatPatch, request: Request, cancel_pen
         await mcp_sections.check_chat_model(uid, body.mcp_model_sid, body.model)
         operations.check(uid)
         current = _chat_row(uid, chat_id)
-        if (current["connection_id"], current["model"], current["mcp_model_sid"], current["protected_used"]) != (
-                row["connection_id"], row["model"], row["mcp_model_sid"], row["protected_used"]):
+        if core.dialog_model_changed(current, row, True):
             raise mcp_client.refused("Диалог изменился — выберите модель заново", "changed")
         if current["protected_used"] and not protected_policy.mcp_model_trusted(mcp_client.row(uid, body.mcp_model_sid)):
             raise mcp_client.refused(PROTECTED_OUT, "protected")
@@ -347,26 +339,20 @@ async def patch_chat(chat_id: str, body: ChatPatch, request: Request, cancel_pen
             raise HTTPException(409, {"code": "cleaner_web", "message": cleaner_route.WEB_ONLY})
         if body.web and sid is not None and not controls["mcp_ok"]:
             raise mcp_client.refused("Модель MCP не объявляет поддержку инструментов")
-        changes["web"] = int(body.web)
     if body.thinking is not None:
         # по паре, какой она станет; смена пары кнопку не сбрасывает — у модели без поддержки она хранится
         model = destination["model"]
         if not (_thinking_mode(conn, model) if conn is not None else controls["thinking_ok"]):
             raise HTTPException(409, {"code": "no_thinking", "message": NO_THINKING})
-        changes["thinking"] = int(body.thinking)
     if "effort" in sent:
         # по подключению, каким оно станет; null — сброс. Смена подключения или модели уровень не сбрасывает:
         # непринимающему подключению он не уходит (profiles.effort_params)
         effort_ok = profiles.effort_ok(conn) if conn is not None else body.effort in controls["effort_levels"]
         if body.effort is not None and not effort_ok:
             raise HTTPException(409, {"code": "no_effort", "message": NO_EFFORT})
-        changes["effort"] = body.effort
-    if "sampling" in sent:
-        changes["sampling"] = body.sampling.model_dump_json(exclude_none=True) if body.sampling else None
-    if "role_id" in sent:
-        if body.role_id is not None and roles.get(uid, body.role_id) is None:
-            raise HTTPException(404, roles.GONE)
-        changes["role_id"] = body.role_id
+    if "role_id" in sent and body.role_id is not None and roles.get(uid, body.role_id) is None:
+        raise HTTPException(404, roles.GONE)
+    changes.update(core.dialog_profile_fields(body))
     if "mcp_ids" in changes or "connection_id" in changes:
         row = _chat_row(uid, chat_id)
         ids = body.mcp_ids if body.mcp_ids is not None else mcp_client.present(uid, row["mcp_ids"])

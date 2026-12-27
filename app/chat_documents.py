@@ -4,9 +4,6 @@ import io
 import sqlite3
 
 from docx import Document
-from docx.opc.constants import RELATIONSHIP_TYPE
-from docx.oxml import OxmlElement
-from docx.oxml.ns import qn
 from docx.shared import Mm, Pt
 from fastapi import HTTPException
 from markdown_parser import parser
@@ -14,7 +11,6 @@ from markdown_it.tree import SyntaxTreeNode
 from pydantic import BaseModel, ConfigDict, Field
 from pypdf import PdfWriter
 from typing import Literal
-from urllib.parse import urlsplit
 
 import chat_artifacts
 import media
@@ -64,63 +60,6 @@ SPEC = {"type": "function", "function": {
 }}
 
 
-def _link(paragraph, url, runs):
-    try:
-        target = urlsplit(url or "")
-    except ValueError:
-        target = None
-    before = len(paragraph.runs)
-    _inline(paragraph, runs)
-    if target is None or target.scheme not in ("http", "https") or not target.netloc or target.username is not None:
-        return
-    hyperlink = OxmlElement("w:hyperlink")
-    hyperlink.set(qn("r:id"), paragraph.part.relate_to(url, RELATIONSHIP_TYPE.HYPERLINK, is_external=True))
-    for run in paragraph.runs[before:]:
-        run.underline = True
-        hyperlink.append(run._r)
-    paragraph._p.append(hyperlink)
-
-
-def _inline(paragraph, runs):
-    for kind, value, formatting in runs:
-        if kind == "link":
-            _link(paragraph, value, formatting)
-            continue
-        run = paragraph.add_run(value)
-        for name in formatting:
-            setattr(run.font, name, True)
-        if kind == "code":
-            run.font.name = "Courier New"
-
-
-def _table(document, rows):
-    table = document.add_table(rows=0, cols=len(rows[0]))
-    table.style = "Table Grid"
-    for index, row in enumerate(rows):
-        target = table.add_row()
-        if index == 0:
-            target._tr.get_or_add_trPr().append(OxmlElement("w:tblHeader"))
-        for cell, runs in zip(target.cells, row):
-            _inline(cell.paragraphs[0], runs)
-
-
-def _blocks(document, nodes):
-    for kind, level, prefix, content in core.reply_word(nodes):
-        if kind == "heading":
-            _inline(document.add_heading(level=level), content)
-        elif kind in ("paragraph", "quote"):
-            paragraph = document.add_paragraph(prefix, style="Quote" if kind == "quote" else None)
-            if level:
-                paragraph.paragraph_format.left_indent = Mm(level)
-            _inline(paragraph, content)
-        elif kind == "table":
-            _table(document, content)
-        elif kind == "code":
-            document.add_paragraph().add_run(prefix).font.name = "Courier New"
-        elif kind == "hr":
-            document.add_paragraph()
-
-
 def _pdf_title(data: bytes, title: str) -> bytes:
     writer = PdfWriter(clone_from=io.BytesIO(data))
     writer.add_metadata({"/Title": title})
@@ -139,7 +78,7 @@ def docx_bytes(markdown: str, title: str) -> bytes:
     normal = document.styles["Normal"]
     normal.font.name, normal.font.size = "Calibri", Pt(11)
     normal.paragraph_format.space_after = Pt(6)
-    _blocks(document, SyntaxTreeNode(PARSER.parse(markdown)).children)
+    core.reply_word_body(document, SyntaxTreeNode(PARSER.parse(markdown)).children)
     target = io.BytesIO()
     document.save(target)
     return target.getvalue()
@@ -165,7 +104,7 @@ async def create(task, arguments: str) -> dict:
         if missing:
             existing = state.DB.execute("SELECT name FROM attachments WHERE user_id=? AND message_id=? AND kind='document'",
                                         (task.user_id, task.message_id))
-            missing.difference_update(r[0].rpartition(".")[2].lower() for r in existing)
+            missing = core.reply_remaining_formats(missing, existing)
         if ready_attachment_count(task.user_id, task.chat_id, task.message_id) + len(formats) > MAX_FILES:
             return step | {"error": "Достигнут предел файлов для одного ответа."}
         rendered = []

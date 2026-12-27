@@ -54,11 +54,8 @@ def environment(root):
     _, outcome = os.waitpid(pid, 0)
     versions = {"ffmpeg": version("ffmpeg", "-version"), "yt-dlp": version("yt-dlp", "--version"),
                 "deno": version("deno", "--version"), "vot": version("vot-cli-live", "--version")}
-    gpu = ["intel"] if Path("/dev/dri/renderD128").exists() else []
-    return {"ready": not outcome and bool(versions["ffmpeg"] and versions["yt-dlp"] and
-                                          (TOOLS / "ffmpeg" / FFMPEG).is_file() and
-                                          (TOOLS / "yt-dlp" / YTDLP).is_file()),
-            "versions": versions, "gpu": gpu}
+    scripts = (TOOLS / "ffmpeg" / FFMPEG).is_file() and (TOOLS / "yt-dlp" / YTDLP).is_file()
+    return core.worker_tools(not outcome, versions, scripts, Path("/dev/dri/renderD128").exists())
 
 
 def ini(path, sections):
@@ -85,24 +82,18 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
         opts, proxy, available, str(spool.work(path) / "output"), str(run_dir / "cookies.txt"),
         (run_dir / ".merge-progress").as_posix())
     ini(path / "config.ini", config)
-    command = ["/bin/bash", str(runner), "--config", str(path / "config.ini")]
-    if subtitle_only:
-        command.append("--subs")
     launcher = path / "yt-dlp"
     launcher.write_text(core.download_script(ytdlp_bin, flags, override), encoding="utf-8")
     launcher.chmod(0o700)
-    extra = {"YTDLP_BIN": str(launcher)}
+    verified = None
     if translate:
         # The pinned shell runner sets this variable to 0 for VOT. Enforce certificate checks in the child.
         verified = run_dir / "vot-verified"
         verified.write_text('#!/bin/sh\nexport NODE_TLS_REJECT_UNAUTHORIZED=1\nexec /usr/local/bin/vot-cli-live "$@"\n',
                             encoding="utf-8", newline="\n")
         verified.chmod(0o700)
-        extra["VOT_BIN"] = str(verified)
-    return [command + [url] for url in opts["urls"]], extra
-
-
-_profile = core.download_profile
+    return core.worker_download_commands(opts["urls"], str(runner), str(path / "config.ini"), str(launcher),
+                                         subtitle_only, str(verified) if verified else None)
 
 
 def partial_files(source, dest, control, limit):
@@ -138,7 +129,7 @@ def download_archives(path, job, entries):
             if folder == path or (folder / "purge").exists() or (not reuse and folder.name != previous):
                 continue
             original = spool.read(folder / "job.json", {})
-            if original.get("owner") != job["owner"] or _profile(original) != _profile(job):
+            if not core.worker_reuse(original, job):
                 continue
             if reuse and spool.status(folder).get("state") in {"failed", "cancelled", "done"}:
                 completed.extend(spool.read(folder / "downloaded.json", []))
@@ -218,13 +209,10 @@ async def proxy_socket(path):
         other = None
         try:
             header = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 15)
-            lines = header.split(b"\r\n")
-            request_line = lines[0].split()
-            service = len(request_line) == 3 and request_line[1].startswith(b"/studio-")
-            if service:
-                auth = [line.partition(b":")[2].strip() for line in lines[1:] if line.partition(b":")[0].lower() == b"authorization"]
-                if len(auth) != 1 or not hmac.compare_digest(auth[0], b"Bearer " + service_key.encode("ascii")):
-                    return
+            credential = core.worker_credential(header)
+            service = credential is not None
+            if service and not hmac.compare_digest(credential, b"Bearer " + service_key.encode("ascii")):
+                return
             remote, other = await asyncio.open_unix_connection(path.parent / "egress.sock")
             other.write((b"S" if service else b"P") + path.name.encode("ascii") + header)
             await other.drain()
@@ -249,8 +237,7 @@ async def job_services(path, proxy, service_key):
         writer.write(b"C" + path.name.encode("ascii"))
         await writer.drain()
         counts = json.loads(await asyncio.wait_for(reader.read(4096), 5))
-        services = core.service_urls(counts, proxy)
-        return {**services, **{kind + "_key": service_key for kind in services}}
+        return core.worker_job_services(counts, proxy, service_key)
     finally:
         writer.close()
 
@@ -321,9 +308,9 @@ class Job:
     def save(self):
         try:
             with spool.open_regular(self.path / "run" / ".ffmpeg-command") as stream:
-                line = stream.read(3000).decode("utf-8", "replace").strip()
-            if line:
-                self.status["command"] = line.replace(str(self.path) + "/", "").replace(str(self.data) + "/", "")
+                line = core.worker_command(stream.read(3000), (str(self.path), str(self.data)))
+            if line is not None:
+                self.status["command"] = line
         except OSError:
             pass
         spool.write(self.path / "status.json", self.status)
@@ -334,20 +321,12 @@ class Job:
             event = self.tracker.accept(line, index, total)
         except (ValueError, TypeError):
             event = False  # Truncated or incomplete progress output must not abort the download.
-        output = core.worker_output(line, (str(self.path), str(self.data)), self.secrets, bool(event), self.log_bytes)
-        if "reason" in output:
-            self.status["reason"] = output["reason"]
-            if output["reason"] == "space":
-                self.status["disk_free"] = shutil.disk_usage(self.data).free
-        if output.get("youtube_login"):
-            self.youtube_login = True
-        if "download_error" in output:
-            self.download_error = output["download_error"]
-        if "data" in output:
-            self.log_bytes += stream.write(output["data"])
+        space, data = core.worker_event(self, line, (str(self.path), str(self.data)), bool(event))
+        if space:
+            self.status["disk_free"] = shutil.disk_usage(self.data).free
+        if data is not None:
+            self.log_bytes += stream.write(data)
             stream.flush()
-        if "command" in output:
-            self.status["command"] = output["command"]
         now = time.monotonic()
         if now - self.last_save >= 0.4:
             self.save()
@@ -436,14 +415,12 @@ class Job:
         failed = False
         archives = {}
         try:
-            kind = data["kind"]
-            options = data.get("edit") or {}
-            needs_service = kind.endswith("edit") and (options.get("asr") or options.get("remote"))
+            kind, needs_service, needs_broker = core.worker_needs(data)
             (self.data / "output").mkdir(mode=0o700)
             home = self.data / "home"
             home.mkdir(mode=0o700)
             proxy = ""
-            if kind == "download" or needs_service:
+            if needs_broker:
                 broker = await proxy_socket(path)
                 proxy = "http://127.0.0.1:" + str(broker.sockets[0].getsockname()[1])
             env = core.worker_environment(BASE_ENV, str(home), str(home / "deno"), proxy,
@@ -462,7 +439,7 @@ class Job:
             elif kind.endswith("edit"):
                 opts = data["edit"]
                 services = await job_services(path, proxy, broker.service_key) if needs_service else {}
-                self.secrets = [value for key, value in services.items() if key.endswith("_key") and value]
+                self.secrets = core.worker_secrets(services)
                 commands, extra = edit_plan(path, opts, services)
                 if opts and opts.get("operation"):
                     self.tracker.begin(min(spool.files(self.data / "inputs")).name)
@@ -477,12 +454,7 @@ class Job:
                     if (path / "cancel").exists():
                         reason = "cancelled"
                         break
-                    command_env = {**env, **extra}
-                    if index in archives:
-                        command_env["STUDIO_DOWNLOAD_ARCHIVE"] = archives[index]
-                    self.youtube_login = False
-                    self.download_error = ""
-                    self.status.pop("route", None)
+                    command_env = core.worker_begin(self, env, extra, archives, index)
                     if kind == "download" and data["download"].get("fallback_routes"):
                         self.save()
                     code, reason = await self.run(command, command_env, stream, index, len(commands))

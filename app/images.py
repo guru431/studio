@@ -362,7 +362,7 @@ def recover() -> None:
 
 
 def _route(conn, model):
-    return json.dumps([*connections.model_endpoint(conn), model_options.api_id(conn, "photo", model),
+    return core.json_encode([*connections.model_endpoint(conn), model_options.api_id(conn, "photo", model),
                        _upscale_mode(conn, model)])
 
 
@@ -400,28 +400,17 @@ def resume() -> None:
     for uid, jobs in queues.items():
         with operations.bind(uid):                   # очистка истории после старта запретит их сохранение
             task = asyncio.create_task(run_series(jobs))
-        for job in jobs:
-            job.series = jobs if len(jobs) > 1 else None
-            job.task = task
+        core.photo_bind_series(jobs, task)
         log.info("картинки: повтор после перезапуска — %d", len(jobs))
-
-
-def _end_queued(job: Job, state_: str, detail: str) -> None:
-    """Строка серии в очереди кончается, не начавшись (отмена, остановка службы)."""
-    job.state, job.detail, job.finished_at = state_, detail, clock.NOW()
-    job.image = job.mask = None
-    job.prompt = ""
-    _store(job)
 
 
 def _cancel(job: Job) -> None:
     """Идущее — «отменяется» (run_job дождётся запроса и освободит карту), в очереди — сразу «отменено»."""
-    if job.state == "working":
-        job.state, job.detail = "cancelling", CANCELLING
+    change = core.photo_cancel(job, CANCELLING, clock.NOW)
+    if change:
         _store(job)
+    if change == "cancelling":
         log.info("задание %s: отменяется", job.id[:8])
-    elif job.state == "queued":
-        _end_queued(job, "cancelled", "отменено")
 
 
 def forget_user(user_id: int) -> None:
@@ -439,7 +428,7 @@ async def settle_user(user_id: int) -> bool:
     """Ждать конца заданий пользователя (после forget_user они сами освобождают карту) не дольше
     SETTLE_SEC; True — все кончились."""
     deadline = clock.NOW() + SETTLE_SEC
-    while any(j.user_id == user_id and j.task is not None and not j.task.done() for j in JOBS.values()):
+    while core.photo_tasks(JOBS.values(), user_id):
         if clock.NOW() >= deadline:
             return False
         await clock.SLEEP(1)
@@ -450,13 +439,14 @@ async def stop() -> None:
     """Остановка службы: идущие задания отменяются и успевают записать итог до закрытия базы; строки
     серии в очереди — «прервано перезапуском» здесь же: откат install.sh вернул бы код, чей recover()
     о `queued` не знает, и строки остались бы неудаляемыми. Итог — RESTARTING (п. 10 шапки), у повтора — INTERRUPTED."""
-    tasks = {j.task for j in JOBS.values() if j.task and not j.task.done()}   # у серии задача одна на все строки
+    tasks = core.photo_tasks(JOBS.values())   # у серии задача одна на все строки
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
     for job in JOBS.values():
         if job.state == "queued":
-            _end_queued(job, "error", INTERRUPTED if job.resumed else RESTARTING)
+            core.photo_end_queued(job, "error", INTERRUPTED if job.resumed else RESTARTING, clock.NOW())
+            _store(job)
 
 
 # ---- ввод: форма, фото, маска --------------------------------------------------
@@ -481,10 +471,9 @@ def _fit_mask(mask: bytes, image: "bytes | None") -> bytes:
     target = image_size(image)
     try:
         with Image.open(io.BytesIO(mask)) as picture:
-            width, height = picture.size
-            if not core.fit_brush(picture.format, width, height, target, RESULT_PIXELS):
+            fitted = core.picture_brush(picture, target, RESULT_PIXELS, Image.Resampling.NEAREST)
+            if fitted is None:
                 return mask
-            fitted = picture.convert("L").resize(target, Image.Resampling.NEAREST)
     except (OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning):
         return mask
     out = io.BytesIO()
@@ -581,9 +570,7 @@ async def create_job(request: Request):
         _insert(job, before + [step], strengths[i])
         jobs.append(job)
     task = asyncio.create_task(run_series(jobs) if count > 1 else run_job(jobs[0]))
-    for job in jobs:
-        job.series = jobs if count > 1 else None
-        job.task = task
+    core.photo_bind_series(jobs, task)
     log.info("задание %s: %s, строк — %d", jobs[0].id[:8], size, count)
     return {"id": jobs[0].id, "seed": seed, "ids": ids}
 
@@ -593,18 +580,16 @@ def _insert(job: Job, chain: list[dict], strength: float | None = None) -> None:
                      " mask_media_id, state, detail, created, chain, route) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                      (job.id, job.user_id, job.kind, job.model, job.prompt, job.size, job.seed, strength,
                       job.source_media_id, job.mask_media_id, job.state, job.detail, job.started,
-                      json.dumps(chain, ensure_ascii=False), _route(job.conn, job.model)))
+                      core.json_encode(chain, ensure_ascii=False), _route(job.conn, job.model)))
     JOBS[job.id] = job
 
 
 def _upscale_source(image: bytes, body: UpscaleIn) -> tuple[str, str]:
     mime = _picture(image)
     with Image.open(io.BytesIO(image)) as photo:
-        width, height = photo.size
-        if photo.getexif().get(274) in (5, 6, 7, 8):
-            width, height = height, width
+        size, orientation = photo.size, photo.getexif().get(274)
     try:
-        return mime, core.upscale_size(width, height, body.scale, body.mode == "fast")
+        return mime, core.picture_upscale(size, orientation, body.scale, body.mode == "fast")
     except ValueError as exc:
         raise UploadError(str(exc)) from None
 
@@ -680,11 +665,8 @@ def mcp_photo_metadata(result):
 
 
 def _mcp_photo_row(uid, image_id, *, status=False):
-    query = " AND j.user_id = ? AND COALESCE(m.id, j.id) = ?"
-    args = (uid, image_id)
-    if status:  # карточка опрашивает ID задания, пока полученные файлы ещё не появились в ленте
-        query = " AND j.user_id = ? AND (COALESCE(m.id, j.id) = ? OR j.id = ?) ORDER BY m.id LIMIT 1"
-        args += (image_id,)
+    # Карточка опрашивает ID задания, пока полученные файлы ещё не появились в ленте.
+    query, args = core.gallery_mcp_query(uid, image_id, False, status)
     return state.DB.execute(MCP_PHOTOS + query, args).fetchone()
 
 
@@ -701,15 +683,15 @@ async def list_images(request: Request, before: "float | None" = None,
     """Лента: новые сверху, вместе с идущими; следующая страница — before=<created>&before_id=<id> последней;
     after=<created>&after_id=<id> записи — ближайшие более новые (просмотр записи вне загруженной ленты);
     model — только записи этой модели (чип модели в шапке ленты)."""
-    if (after is None) != (after_id is None):
-        raise HTTPException(422, {"code": "after", "message": "after и after_id — только вместе"})
-    extra, args = (" AND deleted IS NULL AND model = ?", (model,)) if model else (" AND deleted IS NULL", ())
+    try:
+        extra, remote_extra, args, newer = core.gallery_filters(model, after, after_id)
+    except ValueError as exc:
+        raise HTTPException(422, {"code": "after", "message": str(exc)}) from None
     uid = request.state.user.id
     cursors = (before, before_id, limit)
-    newer = None if after is None else (after, after_id)
     native = db.page(state.DB, "images", uid, *cursors, extra=extra, extra_args=args, after=newer)
     remote = db.page(state.DB, "(" + MCP_PHOTOS + ")", uid, *cursors,
-                     extra=" AND model = ?" if model else "", extra_args=args, after=newer)
+                     extra=remote_extra, extra_args=args, after=newer)
     rows = core.gallery_page([*native, *remote], limit, newer is not None)
     return {"items": [_mcp_photo_out(r) if "mcp_job_id" in r.keys() else _out(r, with_chain=False) for r in rows]}
 
@@ -748,12 +730,10 @@ def _text_status(job_id: str, request: Request, kind: str):
         raise HTTPException(404, {"code": "gone", "message": "задание забыто или не существовало"})
     if job.state != "done":
         return _status(job)
-    if job.description is None:
+    result = core.photo_deliver(job, clock.NOW)
+    if result is None:
         raise HTTPException(404, {"code": "gone", "message": TEXT_WORDS[kind][1]})
-    if job.delivered_at is None:
-        job.delivered_at = clock.NOW()
-    return JSONResponse({"state": "done", "text": job.description, "truncated": job.truncated},
-                        headers={"Cache-Control": "no-store"})
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 def _text_received(job_id: str, request: Request, kind: str) -> Response:
@@ -850,10 +830,8 @@ async def release_card(request: Request):
             message = upstream.gateway_error(r, conn)
         results[name] = core.photo_released(r.status_code, message)
     ocr_options = model_options.for_section(conn, "ocr")
-    ocr_model = next(iter(ocr_options), None)
-    if ocr_model is not None:
-        name = "ocr: " + ocr_model if ocr_model in results else ocr_model
-        labels[name] = ocr_options[ocr_model].get("label") or ocr_model
+    name = core.photo_release_ocr(ocr_options, results, labels)
+    if name is not None:
         try:
             if loop.time() >= deadline:
                 raise TimeoutError
@@ -1009,12 +987,12 @@ def _picture(data: bytes) -> str:
     # может остаться на процесс от перекрывшихся catch_warnings копии image_upload (находка 2026-11-09)
     try:
         with Image.open(io.BytesIO(data)) as image:
-            if image.format not in RESULT_TYPES:
-                raise JobError("not_image", NOT_PICTURE)
-            if image.width * image.height > RESULT_PIXELS:   # до декодирования: размер — из заголовка
+            mime, oversized = core.picture_result(image, RESULT_TYPES, RESULT_PIXELS)
+            if oversized:
                 raise too_big
-            image.load()
-            return RESULT_TYPES[image.format]
+            if mime is None:
+                raise JobError("not_image", NOT_PICTURE)
+            return mime
     except (Image.DecompressionBombError, Image.DecompressionBombWarning):
         raise too_big from None
     except (OSError, ValueError, SyntaxError, EOFError):
@@ -1114,13 +1092,8 @@ async def describe(job: Job):
         raise _refused(job.conn, e) from None
     if response.status_code != 200:
         raise JobError(f"http_{response.status_code}", upstream.gateway_error(response, job.conn))
-    text, job.truncated = core.photo_text(upstream.json_body(response))
-    if not text:
-        raise JobError("no_description", TEXT_WORDS[job.kind][2])
-    if job.truncated and job.kind == "translation":
-        # обрезанный перевод заменил бы промпт его половиной
-        raise JobError("length", "перевод не уместился в ответ модели — сократите промпт")
-    job.description = text
+    if error := core.photo_accept_text(job, upstream.json_body(response), TEXT_WORDS):
+        raise JobError(*error)
 
 
 async def release_after_cancel(job: Job, *, cancelled=True, wait=CANCEL_RELEASE_SEC) -> str:
@@ -1209,10 +1182,10 @@ async def run_job(job: Job) -> None:
             outcome = ("error", f"сбой службы: {type(e).__name__}", None, None)
             log.warning("задание %s: сбой %s", job.id[:8], type(e).__name__)
         description_cleanup = None
-        if job.kind in TEXT_KINDS and job.description_started:
-            cancelled = job.state == "cancelling"
-            # готовый текст не ждёт чужой запрос к модели описания; отменённое ждёт свой запрос
-            wait = DONE_RELEASE_SEC if outcome[0] == "done" and not cancelled else CANCEL_RELEASE_SEC
+        # Готовый текст не ждёт чужой запрос к модели описания, отменённое ждёт свой запрос.
+        release_plan = core.photo_release_wait(job, TEXT_KINDS, outcome[0] == "done", DONE_RELEASE_SEC, CANCEL_RELEASE_SEC)
+        if release_plan:
+            cancelled, wait = release_plan
             description_cleanup = await release_after_cancel(job, cancelled=cancelled, wait=wait)
             if outcome[0] == "done":
                 outcome = ("done", description_cleanup, None, None)

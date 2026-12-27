@@ -46,10 +46,7 @@ def _environment():
         port = int(os.environ.get("STUDIO_SMTP_PORT", 0))
     except ValueError:
         port = 0
-    return {"host": os.environ.get("STUDIO_SMTP_HOST", ""), "sender": os.environ.get("STUDIO_MAIL_FROM", ""),
-            "tls": mode, "port": core.smtp_port(mode, port),
-            "username": os.environ.get("STUDIO_SMTP_USER", ""), "password": os.environ.get("STUDIO_SMTP_PASSWORD", ""),
-            "connect_ip": os.environ.get("STUDIO_SMTP_CONNECT_IP", "").strip()}
+    return core.smtp_environment(os.environ, mode, port)
 
 
 def settings():
@@ -86,14 +83,14 @@ def _record_delivery(config, code: str) -> None:
             return
         state.DB.execute("INSERT INTO settings(key, value) VALUES('smtp_delivery', ?)"
                          " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                         (json.dumps({"at": clock.NOW(), "code": code}),))
+                         (core.json_encode({"at": clock.NOW(), "code": code}),))
     except sqlite3.Error:
         log.warning("account email: could not record delivery status")
 
 
 def prepare_settings(body: Settings) -> dict:
     try:
-        if any(ord(c) < 32 or ord(c) == 127 for c in body.password or ""):
+        if core.smtp_control(body.password):
             raise ValueError("control")
         config = core.smtp_fields(body.model_dump(exclude={"admin_password", "password"}))
     except ValueError as err:
@@ -105,17 +102,15 @@ def prepare_settings(body: Settings) -> dict:
 
 
 def destination(config: dict) -> tuple:
-    return (config["host"].strip().lower(), config["port"], config.get("connect_ip", ""), config["tls"])
+    return core.smtp_destination(config)
 
 
 def save_settings(config: dict, previous: dict):
-    if config["password"] is None:
-        if previous.get("password") and destination(config) != destination(previous):
-            raise HTTPException(422, {"code": "smtp_password", "message":
-                                      "Для другого адреса или режима TLS введите пароль SMTP заново или удалите его"})
-        config["password"] = previous.get("password", "")
+    if not core.smtp_apply(config, previous):
+        raise HTTPException(422, {"code": "smtp_password", "message":
+                                  "Для другого адреса или режима TLS введите пароль SMTP заново или удалите его"})
     state.DB.execute("INSERT INTO settings(key,value) VALUES('smtp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                     (security.encrypt(json.dumps(config)),))
+                     (security.encrypt(core.json_encode(config)),))
     if config != previous:
         state.DB.execute("DELETE FROM settings WHERE key = 'smtp_delivery'")
     return public_settings()

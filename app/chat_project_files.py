@@ -245,14 +245,12 @@ async def store_attachments(uid, chat_id, message_id, rendered, *, limit, finali
         state.DB.execute("BEGIN")
         try:
             names = save_chat_results(uid, chat_id, saved)
-            now = clock.NOW()
-            attachments = [(name, mid) for name, (_, mid) in zip(names, saved, strict=True)]
+            updates, attachments = core.project_file_bindings(uid, message_id, saved, names,
+                                                               [uuid.uuid4().hex for _ in saved], clock.NOW())
             state.DB.executemany("UPDATE media SET download_name = ? WHERE id = ? AND user_id = ?",
-                                 [(name, mid, uid) for name, mid in attachments])
+                                 updates)
             state.DB.executemany("INSERT INTO attachments(id,user_id,message_id,kind,name,media_id,chars,created,artifact_name)"
-                                 " VALUES (?,?,?,'document',?,?,0,?,?)",
-                                 [(uuid.uuid4().hex, uid, message_id, name, mid, now, original)
-                                  for (name, mid), (original, _) in zip(attachments, saved, strict=True)])
+                                 " VALUES (?,?,?,'document',?,?,0,?,?)", attachments)
             if finalize is not None and not finalize():
                 raise _error(409, "state", "ответ уже завершён")
             state.DB.execute("COMMIT")
@@ -629,25 +627,24 @@ async def receive_block(uid, pid, parent, name, request):
     _folder(pid, parent)
     key = pid, parent, name, size, root
     item = PARTIAL.get(uid)
-    if item and item["busy"]:
+    mode = core.project_upload_mode(PARTIAL, uid, key, start, UPLOAD_MAX)
+    if mode == "busy":
         raise _error(409, "upload", "Дождитесь окончания записи файла")
-    if not item or item["key"] != key:
-        reserved = sum(v["key"][3] for owner, v in PARTIAL.items() if owner != uid)
-        if start or (not item and len(PARTIAL) >= 64) or reserved + size > 4*UPLOAD_MAX:
-            raise _error(409, "upload", "Повторите загрузку файла")
+    if mode == "reject":
+        raise _error(409, "upload", "Повторите загрузку файла")
+    if mode == "new":
         stop_uploads(uid)
         item = PARTIAL[uid] = {"key": key, "file": tempfile.TemporaryFile(dir=state.CFG.tmp_dir), "offset": 0,
                                "busy": False, "hashes": [], "timer": None}
     if item["timer"]:
         item["timer"].cancel()
     item["timer"] = asyncio.get_running_loop().call_later(1800, discard_partial, uid, item)
-    if start > item["offset"]:
+    action, block_hash = core.project_block_action(item, raw, start, BLOCK)
+    if action == "retry":
         raise _error(409, "upload", "Повторите загрузку файла")
-    block_hash = core.sha256_bytes(raw)
-    if start < item["offset"]:
-        if item["hashes"][start//BLOCK] != block_hash:
-            raise _error(409, "upload", "Проверьте диапазон и контрольную сумму файла")
-    else:
+    if action == "mismatch":
+        raise _error(409, "upload", "Проверьте диапазон и контрольную сумму файла")
+    if action == "append":
         def write():
             item["file"].seek(start)
             if item["file"].write(raw) != len(raw):
@@ -823,9 +820,7 @@ def _trash(uid, pid, selected):
         state.DB.executemany(
             "INSERT INTO project_file_trash(id, root_id, deleted, actor, project_id, user_id, parent_id, name,"
             " created, mtime, media_id, source_section, sources, ttl_days) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            ((archived[r["id"]], archived[r["root"]], now, uid, pid, r["user_id"],
-              archived.get(r["parent_id"], r["parent_id"]), r["name"], r["created"],
-              r["mtime"], r["media_id"], r["source_section"], r["sources"], r["ttl_days"]) for r in rows))
+            core.project_trash_bindings(rows, archived, now, uid, pid))
         state.DB.execute(f"DELETE FROM chat_project_files WHERE project_id = ? AND id IN ({marks})", (pid, *ids))
         _touch_folder(pid, selected[0]["parent_id"], now)
         state.DB.execute("COMMIT")
@@ -1017,27 +1012,23 @@ def _archive_asset(assets, row, mid):
     return file
 
 
-def _append_archive_rows(uid, pid, entries, assets, rows, prefix="", *, selected=False):
-    for row in rows:
-        name = prefix + row["name"]
-        timestamp = row["created"] if row["mtime"] is None else row["mtime"]
-        mid = row["media_id"]
-        if mid is None:
-            entries.append((name + "/", None, timestamp))
-            _append_archive_rows(uid, pid, entries, assets, _children(pid, row["id"]), name + "/")
-        else:
-            lock_policy.require_media(row["user_id"], mid)
-            if _readable(uid, row["user_id"], mid):
-                entries.append((name, _archive_asset(assets, row, mid), timestamp))
-            elif selected:
-                raise _error(404, "gone", "файл или папка не найдены")
+def _archive_rows(uid, pid, assets, rows, *, selected=False):
+    def asset(row, mid, strict):
+        lock_policy.require_media(row["user_id"], mid)
+        if _readable(uid, row["user_id"], mid):
+            return _archive_asset(assets, row, mid)
+        if strict:
+            raise _error(404, "gone", "файл или папка не найдены")
+        return None
+
+    return core.project_zip_tree(rows, lambda parent: _children(pid, parent), asset, selected)
 
 
 def _archive_entries(uid, pid, parent, assets):
     entries = []
     if parent != CHAT_FILES:
         _folder(pid, parent)
-        _append_archive_rows(uid, pid, entries, assets, _children(pid, parent))
+        entries = _archive_rows(uid, pid, assets, _children(pid, parent))
     if parent is None or parent == CHAT_FILES:
         rows = _chat_files(uid, pid, limit=-1)
         if any(row["protected"] for row in rows):
@@ -1061,15 +1052,14 @@ async def download_zip(pid: str, request: Request, parent: str | None = None,
             selection = core.project_selection(item, SELECTION_MAX, True)
             if selection is None:
                 raise _error(422, "invalid", "неверный список файлов проекта")
-            rows = {f"chat-{row['id']}": row for row in _chat_files(uid, pid, limit=-1)}
-            if any(key not in rows or rows[key]["protected"] for key in selection):
+            chosen = core.project_chat_selection(_chat_files(uid, pid, limit=-1), selection)
+            if chosen is None:
                 raise _error(404, "gone", "файл или папка не найдены")
-            chosen = [rows[key] for key in selection]
             for name, row in zip(media._entry_names(chosen), chosen, strict=True):
                 lock_policy.require_media(row["user_id"], row["id"])
                 entries.append((name, _archive_asset(assets, row, row["id"]), row["created"]))
         else:
-            _append_archive_rows(uid, pid, entries, assets, _selection(pid, item), selected=True)
+            entries = _archive_rows(uid, pid, assets, _selection(pid, item), selected=True)
         title = project["name"]
     else:
         entries = _archive_entries(uid, pid, parent, assets)

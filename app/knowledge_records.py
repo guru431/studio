@@ -1,6 +1,6 @@
 """Full documents, private deadline marks and evidence from visible knowledge bases."""
 import asyncio
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 import json
 from typing import Any, Literal
 
@@ -27,15 +27,9 @@ MAX_MATCHES = 100_000
 _DEADLINES = {}
 
 
-def _remember_deadline(doc_id, key):
-    _DEADLINES[doc_id, key] = None
-    if len(_DEADLINES) > 1024:
-        del _DEADLINES[next(iter(_DEADLINES))]
-
-
 def prepare(name, data, text):
     text, secrets = core.knowledge_mask(text, name.lower().endswith(".xlsx"))
-    return text, security.encrypt(core.base64_text(data)), security.encrypt(json.dumps(secrets)) if secrets else None
+    return text, security.encrypt(core.base64_text(data)), security.encrypt(core.json_encode(secrets)) if secrets else None
 
 
 def document(uid, doc_id):
@@ -163,7 +157,7 @@ async def filtered(task, args, scope, internal):
     zone = media.user_zone(uid)
     rows = state.DB.execute("SELECT id,created,(SELECT substr(text,1,500) FROM kb_chunks c"
                             " WHERE c.doc_id=d.id AND n=1) AS intro FROM kb_documents d"
-                            " WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(list(docs)),))
+                            " WHERE id IN (SELECT value FROM json_each(?))", (core.json_encode(list(docs)),))
     dates = core.knowledge_dates(rows, docs, opts, lambda created: datetime.fromtimestamp(created, zone).date())
     query = args["query"].strip()
     if opts.document_id:
@@ -194,21 +188,14 @@ def records(doc, text, body):
 @router.post("/records", response_model=dict[str, Any])
 async def lookup(body: Lookup, request: Request):
     uid = request.state.user.id
-    if body.mode == "mentions" and not body.query.strip():
-        raise HTTPException(422, {"code": "name", "message": "укажите слово или фразу"})
-    if body.mode in {"person", "connections"} and not body.query.strip():
-        raise HTTPException(422, {"code": "name", "message": "укажите фамилию"})
+    if issue := core.lookup_name(body.mode, body.query):
+        raise HTTPException(422, {"code": "name", "message": issue})
     zone = media.user_zone(uid)
     today = datetime.fromtimestamp(clock.NOW(), zone).date()
-    if body.mode == "deadlines" and body.days is not None and not body.start and not body.end:
-        body.start = today - timedelta(days=30)
-        body.end = today + timedelta(days=body.days)
-    if body.start and body.end and body.start > body.end:
+    if not core.lookup_period(body, today):
         raise HTTPException(422, {"code": "period", "message": "проверьте начало и конец периода"})
     bases = knowledge.bases(uid)
-    for base in bases:
-        for doc in base["documents"]:
-            doc["uploaded"] = datetime.fromtimestamp(doc["created"], zone).date()
+    core.lookup_uploads(bases, lambda created: datetime.fromtimestamp(created, zone).date())
     reader = db.reader(state.DB)
     def search():
         with reader() as conn:
@@ -226,8 +213,7 @@ async def lookup(body: Lookup, request: Request):
         raise HTTPException(409, {"code": "changed", "message": "Доступ к базе знаний изменился"})
     if isinstance(result, dict):
         if body.mode == "deadlines":
-            for item in result["items"]:
-                _remember_deadline(item["id"], item["key"])
+            core.deadline_keys(_DEADLINES, ((item["id"], item["key"]) for item in result["items"]), 1024)
         result["may_mark_shared"] = request.state.user.is_admin
     return result
 
@@ -293,7 +279,7 @@ async def mark(doc_id: str, body: Mark, request: Request):
         operations.check(uid)
         if not found or document(uid, doc_id)["kb_id"] != doc["kb_id"]:
             raise HTTPException(404, knowledge.DOC_GONE)
-        _remember_deadline(doc_id, body.key)
+        core.deadline_keys(_DEADLINES, [(doc_id, body.key)], 1024)
     if body.shared:
         auth.require_admin(request)
         if not state.DB.execute("SELECT 1 FROM knowledge_bases WHERE id=? AND user_id IS NULL", (doc["kb_id"],)).fetchone():

@@ -127,7 +127,18 @@ def documents_and_files(repeat):
 
 
 def server_tasks(repeat):
+    import upload_parts
+
     binary = bytes(range(256)) * 12288
+    content_type = "multipart/form-data; boundary=----Studio_123"
+    upload = (b'------Studio_123\r\nContent-Disposition: form-data; name="file"; filename="input.bin"\r\n'
+              b'Content-Type: application/octet-stream\r\n\r\n' + binary + b'\r\n------Studio_123--\r\n')
+
+    def uploaded(engine):
+        count, fields = engine.multipart_form(upload, content_type, "file", ValueError, upload_parts._mime)
+        return count, list(fields)
+
+    compare("multipart 3 MiB", repeat, uploaded)
     encoded = reference.base64_text(binary)
     compare("Base64 encode 3 MiB", repeat, lambda engine: engine.base64_text(binary))
     compare("Base64 decode 3 MiB", repeat, lambda engine: engine.base64_data(encoded))
@@ -142,6 +153,9 @@ def server_tasks(repeat):
     compare("document chunks 1000", repeat, lambda engine: engine.join_chunks(chunks, 200))
     payload = {"messages": [{"role": "user", "content": f"Вопрос {i}"} for i in range(5000)]}
     compare("request size 5000", repeat, lambda engine: engine.request_size(payload))
+    compare("JSON 5000", repeat, lambda engine: engine.json_encode(payload))
+    compare("archive JSON 5000", repeat, lambda engine: engine.json_encode(payload, ensure_ascii=False, indent=1))
+    compare("agent frame 5000", repeat, lambda engine: engine.bridge_json_bytes(payload))
     folders = [str(n) for n in range(100)]
     members = [{"folder": folders[n % 100], "media_id": str(n), "user_id": 1, "size": n} for n in range(10000)]
     compare("project totals 10000", repeat, lambda engine: engine.project_totals(folders, members, set()))

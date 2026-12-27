@@ -49,12 +49,6 @@ def human(row) -> str:
     return core.human_text(row)
 
 
-def title(mark: "str | None") -> "str | None":
-    """Название диалога из отметки навыка (JSON `messages.skill`), когда человек ничего не дописал."""
-    found = _mark(mark)
-    return found["name"] if found is not None else None
-
-
 def preview(uid: int, text: str, skill_id: "str | None") -> str:
     """Текст сообщения для оценки заполнения контекста: с текстом навыка `skill_id`; незнакомый навык — `text`."""
     if skill_id is None:

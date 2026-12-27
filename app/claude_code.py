@@ -33,7 +33,6 @@ import code_files
 import code_git
 import code_transport
 import code_visualizations
-import json
 import mirror_groups
 import project_access
 import re
@@ -160,7 +159,7 @@ async def save_mcp_settings(aid: int, pid: str, body: McpSettings, request: Requ
     require_capability(aid, "mcp")
     if engine in bridge.ENGINE_FEATURES:
         require_engine_feature(aid, engine, "mcp")
-    if len(json.dumps(body.config, ensure_ascii=True)) > 65536:
+    if len(core.json_encode(body.config, ensure_ascii=True)) > 65536:
         raise _refuse(413, "too_large", "Настройки MCP больше 64 КиБ")
     return _relay(await code_transport.ask(request, aid, "mcp_save", project=pid, engine=engine, config=body.config))
 
@@ -295,15 +294,12 @@ async def software_update(aid: int, tool: str, request: Request, installation: s
 
     own_agent(request, aid)
     require_capability(aid, 'software_versions')
-    if tool not in (*SOFTWARE, 'all'):
-        raise _refuse(422, 'invalid', 'неизвестная программа')
-    if installation is not None and (tool == 'all' or not INSTALLATION.fullmatch(installation)):
-        raise _refuse(422, 'invalid', 'неизвестная установка')
-    if installation is not None or tool in ('vscode', 'vscode-insiders'):
-        require_capability(aid, 'software_installations')
-    if tool == 'all':
-        require_capability(aid, 'software_update_all')
-    selector = {'installation': installation} if installation is not None else {}
+    try:
+        required, selector = core.software_options(tool, installation, SOFTWARE, INSTALLATION)
+    except ValueError as exc:
+        raise _refuse(422, 'invalid', str(exc)) from None
+    if required:
+        require_capability(aid, required)
     return _BridgeJSON(software(await code_transport.ask(request, aid, 'software_update', software=tool, **selector), inventory=inventory),
                        headers={'Cache-Control': 'no-store'})
 

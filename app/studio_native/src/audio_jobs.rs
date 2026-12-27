@@ -13,7 +13,7 @@ use std::sync::LazyLock;
 type Value<'py> = Bound<'py, PyAny>;
 type Segment = (f64, f64, Option<String>, String);
 type Turns<'py> = (Vec<Segment>, Vec<Bound<'py, PyDict>>);
-type Recording<'py> = (Bound<'py, PyList>, usize, String, Option<String>);
+pub(super) type Recording<'py> = (Bound<'py, PyList>, usize, String, Option<String>);
 
 fn number(value: &Value<'_>) -> PyResult<Option<f64>> {
     if !value.is_exact_instance_of::<PyFloat>() && !value.is_exact_instance_of::<PyInt>() {
@@ -152,38 +152,59 @@ pub fn recording_turns<'py>(
     Ok((turns, raw))
 }
 
-#[pyfunction]
-pub fn recording_result<'py>(replicas: &Value<'py>, minutes: bool) -> PyResult<Recording<'py>> {
-    let py = replicas.py();
-    let rows = PyList::empty(py);
-    let mut speakers = HashSet::new();
-    let mut text = String::new();
-    let mut draft = minutes.then(String::new);
-    for (i, segment) in replicas.try_iter()?.enumerate() {
-        let segment = segment?;
-        let who = segment.getattr("speaker")?;
-        let message = segment.getattr("text")?;
-        let speaker = who.extract::<Option<&str>>()?.unwrap_or_default();
+pub(super) struct RecordingText {
+    speakers: HashSet<String>,
+    text: String,
+    draft: Option<String>,
+}
+
+impl RecordingText {
+    pub(super) fn new(minutes: bool) -> Self {
+        Self {
+            speakers: HashSet::new(),
+            text: String::new(),
+            draft: minutes.then(String::new),
+        }
+    }
+
+    pub(super) fn push(&mut self, i: usize, speaker: &str, body: &str) {
         if !speaker.is_empty() {
-            speakers.insert(speaker.to_owned());
+            self.speakers.insert(speaker.to_owned());
         }
-        let body = message.extract::<&str>()?;
         if i != 0 {
-            text.push(' ');
+            self.text.push(' ');
         }
-        text.push_str(body);
-        if let Some(lines) = &mut draft {
+        self.text.push_str(body);
+        if let Some(lines) = &mut self.draft {
             if i != 0 {
                 lines.push('\n');
             }
             lines.push_str(trim(&format!("{speaker} {body}")));
         }
+    }
+
+    pub(super) fn finish(self, rows: Bound<'_, PyList>) -> Recording<'_> {
+        (rows, self.speakers.len(), self.text, self.draft)
+    }
+}
+
+#[pyfunction]
+pub fn recording_result<'py>(replicas: &Value<'py>, minutes: bool) -> PyResult<Recording<'py>> {
+    let py = replicas.py();
+    let rows = PyList::empty(py);
+    let mut text = RecordingText::new(minutes);
+    for (i, segment) in replicas.try_iter()?.enumerate() {
+        let segment = segment?;
+        let who = segment.getattr("speaker")?;
+        let message = segment.getattr("text")?;
+        let speaker = who.extract::<Option<&str>>()?.unwrap_or_default();
+        text.push(i, speaker, message.extract()?);
         rows.append(
             obj!(py, "start" => segment.getattr("start")?, "end" => segment.getattr("end")?,
                              "speaker" => who, "text" => message),
         )?;
     }
-    Ok((rows, speakers.len(), text, draft))
+    Ok(text.finish(rows))
 }
 
 #[pyfunction]

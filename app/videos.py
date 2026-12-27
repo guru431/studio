@@ -29,7 +29,6 @@
 """
 import asyncio
 import itertools
-import json
 import logging
 import secrets
 import uuid
@@ -177,11 +176,7 @@ def _out(row, with_chain=True, steps=None) -> dict:
 
 
 def _mcp_video(uid, video_id, *, job=False):
-    query = " AND j.user_id = ? AND COALESCE(f.media_id, j.id) = ?"
-    args = (uid, video_id)
-    if job:
-        query = " AND j.user_id = ? AND (COALESCE(f.media_id, j.id) = ? OR j.id = ?) ORDER BY f.media_id LIMIT 1"
-        args += (video_id,)
+    query, args = core.gallery_mcp_query(uid, video_id, True, job)
     return state.DB.execute(MCP_VIDEOS + query, args).fetchone()
 
 
@@ -189,11 +184,7 @@ def _mcp_video_out(row, *, with_chain=True):
     source_chain = chains.of_source(row["user_id"], row["source_media_id"])
     out = core.mcp_video_view(row, len(source_chain) + 1, clock.NOW(), ACTIVE, with_chain)
     if with_chain:
-        step = chains.video_step(video_id=row["id"], prompt=out["prompt"], prompt_source=out["prompt_source"],
-                                 seconds=out["seconds"], quality=out["quality"], created=out["created"])
-        if out["media_id"]:
-            step["media_id"] = out["media_id"]
-        out["chain"] = chains.annotate(row["user_id"], source_chain) + [step]
+        core.video_mcp_chain(out, chains.annotate(row["user_id"], source_chain))
     return out
 
 
@@ -337,22 +328,16 @@ def prepare_frame(data, body):
     with Image.open(BytesIO(data), formats=("PNG", "JPEG", "WEBP")) as img:
         source = img.convert("RGB")
     if body.orientation != "source":
-        size = {"portrait": (720, 1280), "landscape": (1280, 720), "square": (1024, 1024)}[body.orientation]
-        frame = ImageOps.fit(source, size).filter(ImageFilter.GaussianBlur(radius=26))
-        fitted = ImageOps.contain(source, size)
-        frame.paste(fitted, ((size[0]-fitted.width)//2, (size[1]-fitted.height)//2))
+        frame = core.video_frame(source, body.orientation, ImageOps, ImageFilter.GaussianBlur)
         stream = BytesIO()
         frame.save(stream, format="PNG")
         data = stream.getvalue()
     else:
         frame = source
-    prompt = body.prompt.strip()
-    if body.refine_motion:
-        light = frame.convert("L").resize((1, 1)).getpixel((0, 0))
-        try:
-            prompt = core.motion_prompt(prompt, frame.width, frame.height, light, body.seconds, prompt_catalog.render)
-        except ValueError as exc:
-            raise UploadError(str(exc)) from None
+    try:
+        prompt = core.video_motion(frame, body, prompt_catalog.render)
+    except ValueError as exc:
+        raise UploadError(str(exc)) from None
     return data, prompt
 
 
@@ -424,7 +409,7 @@ async def _send(uid: int, conn: Connection, image: bytes, source_id: str, body: 
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (video_id, uid, conn.id, gateway_id, source_id, prompt, prompt_source, body.seconds, body.quality,
              int(body.smooth), used_seed, status, progress, detail, started,
-             json.dumps(chain, ensure_ascii=False), model, body.sequence_seconds))
+             core.json_encode(chain, ensure_ascii=False), model, body.sequence_seconds))
 
     if chosen:
         insert(None, {"detail": SENDING})
@@ -539,7 +524,7 @@ async def repeat_video(video_id: str, request: Request):
             break
     log.info("ролик %s: повтор — %d из %d", video_id[:8], len(made), body.count)
     rows = [state.DB.execute("SELECT * FROM videos WHERE id = ?", (v,)).fetchone() for v in made]
-    return {"items": [_out(r) for r in rows if r is not None], "message": message}
+    return core.video_repeat_items(rows, _out, message)
 
 
 async def _repeat_mcp(uid, row, repeat):
@@ -559,9 +544,7 @@ async def _repeat_mcp(uid, row, repeat):
                 raise
             message = exc.detail.get("message") if isinstance(exc.detail, dict) else str(exc.detail)
             break
-        saved = reply["history"]
-        job_id = saved["id"]
-        source_id = ((saved["result"] or {}).get("video") or {}).get("source_media_id")
+        job_id, source_id = core.video_repeat_source(reply)
         if source_id:
             body.files["artifact_id"] = mcp_sections.FileIn(media_id=source_id)
         entries = state.DB.execute(MCP_VIDEOS + " AND j.user_id = ? AND j.id = ? ORDER BY f.media_id", (uid, job_id))
@@ -577,14 +560,14 @@ async def list_videos(request: Request, before: "float | None" = None,
     """Лента: новые сверху, вместе с идущими; следующая страница — before=<created>&before_id=<id> последней;
     after=<created>&after_id=<id> записи — ближайшие более новые (просмотр записи вне загруженной ленты);
     model — только ролики этой модели (чип модели в шапке ленты)."""
-    if (after is None) != (after_id is None):
-        raise HTTPException(422, {"code": "after", "message": "after и after_id — только вместе"})
+    try:
+        extra, remote_extra, args, newer = core.gallery_filters(model, after, after_id)
+    except ValueError as exc:
+        raise HTTPException(422, {"code": "after", "message": str(exc)}) from None
     uid = request.state.user.id
-    extra, args = (" AND deleted IS NULL AND model = ?", (model,)) if model else (" AND deleted IS NULL", ())
-    newer = None if after is None else (after, after_id)
     native = db.page(state.DB, "videos", uid, before, before_id, limit, extra=extra, extra_args=args, after=newer).fetchall()
     remote = db.page(state.DB, "(" + MCP_VIDEOS + ")", uid, before, before_id, limit,
-                     extra=" AND model = ?" if model else "", extra_args=args, after=newer)
+                     extra=remote_extra, extra_args=args, after=newer)
     steps = chains.video_counts(uid, native)
     items = [_out(row, with_chain=False, steps=steps[row["id"]]) for row in native]
     items.extend(_mcp_video_out(row, with_chain=False) for row in remote)

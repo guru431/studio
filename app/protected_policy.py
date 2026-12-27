@@ -1,8 +1,7 @@
 """MCP provenance checks for model calls, stored records and file exports."""
-import json
-
 import cleaner_route
 import state
+from studio_native import core
 
 
 def api_model_trusted(conn) -> bool:
@@ -33,15 +32,7 @@ def protect_dialogs(sid: int | None = None) -> None:
         (sid, sid))
 
 
-def source_sql(column: str) -> str:
-    """Boolean expression for a stored MCP JSON source. SQL names always come from the caller's code."""
-    sid = f"json_extract({column}, '$.server_id')"
-    return (f"(CASE WHEN {column} IS NULL THEN 0 WHEN NOT json_valid({column}) THEN 1"
-            f" WHEN json_type({column}) <> 'object' THEN 1"
-            f" WHEN COALESCE(json_extract({column}, '$.protected'), 0) THEN 1"
-            f" WHEN json_type({column}, '$.server_id') = 'integer' AND {sid} > 0"
-            " THEN NOT EXISTS (SELECT 1 FROM mcp_servers AS policy_server"
-            f" WHERE policy_server.id = {sid} AND NOT policy_server.protected) ELSE 1 END)")
+source_sql = core.protected_source_sql
 
 
 def source(raw: str | None) -> bool:
@@ -49,15 +40,7 @@ def source(raw: str | None) -> bool:
         f"SELECT {source_sql('mcp_source')} FROM (SELECT ? AS mcp_source)", (raw,)).fetchone()[0])
 
 
-def record_sql(table: str) -> str:
-    own_source = source_sql(f"{table}.mcp_source")
-    if table != "translations":
-        return own_source
-    return (f"({own_source} OR EXISTS (SELECT 1 FROM mcp_section_jobs j LEFT JOIN mcp_servers s ON s.id = j.server_id"
-            " WHERE j.section = 'translate' AND j.user_id = translations.user_id AND j.id = translations.id"
-            " AND json_extract(j.result, '$.translation_id') = translations.id AND (s.id IS NULL OR s.protected))"
-            " OR EXISTS (SELECT 1 FROM scans WHERE scans.id = translations.scan_id"
-            f" AND scans.user_id = translations.user_id AND {source_sql('scans.mcp_source')}))")
+record_sql = core.protected_record_sql
 
 
 def record(table: str, uid: int, record_id: str) -> bool:
@@ -71,14 +54,7 @@ _MEDIA_REFS = {
     "speeches": ("media_id", "previous_media_id"),
     "translations": ("source_media_id",),
 }
-SECTION_MEDIA = " UNION ALL ".join([
-    *(f"SELECT {column} AS media_id, user_id FROM {table} WHERE {record_sql(table)}"
-      for table, columns in _MEDIA_REFS.items() for column in columns),
-    "SELECT f.media_id, f.user_id FROM transcript_files f JOIN transcripts"
-    f" ON transcripts.id = f.transcript_id AND transcripts.user_id = f.user_id WHERE {record_sql('transcripts')}",
-    "SELECT p.media_id, p.user_id FROM scan_pages p JOIN scans"
-    f" ON scans.id = p.scan_id AND scans.user_id = p.user_id WHERE {record_sql('scans')}",
-])
+SECTION_MEDIA = core.protected_media_sql(_MEDIA_REFS)
 
 
 ATTACHED_MEDIA = """
@@ -127,7 +103,7 @@ def any_protected_media(uid, ids):
         return media_is_protected(uid, ids[0])
     return bool(ids) and state.DB.execute(
         "SELECT 1 FROM (" + PROTECTED_MEDIA + ") WHERE user_id=?"
-        " AND media_id IN (SELECT value FROM json_each(?)) LIMIT 1", (uid, json.dumps(ids))).fetchone() is not None
+        " AND media_id IN (SELECT value FROM json_each(?)) LIMIT 1", (uid, core.json_encode(ids))).fetchone() is not None
 
 
 def require_media(uid, trusted, *ids):

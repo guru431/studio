@@ -218,7 +218,7 @@ def set_models(user_id: int | None, section: str, conn_id: int, models: list[str
         raise _bad("link", "подключения нет в этом разделе", 404)
     with transaction():
         state.DB.execute("UPDATE section_links SET models = ? WHERE user_id IS ? AND section = ? AND connection_id = ?",
-                         (json.dumps(clean), user_id, section, conn_id))
+                         (core.json_encode(clean), user_id, section, conn_id))
         _settle(user_id, section)
         _sync_legacy(user_id)
     log.info("владелец %s: раздел %s, подключение %d — отмечено моделей %d", user_id, section, conn_id, len(clean))
@@ -244,11 +244,11 @@ def set_sections(user_id: int | None, conn_id: int, wanted: list[str]) -> None:
     """Связи подключения — ровно эти разделы (поле `sections` прежнего API подключений)."""
     for section in wanted:
         check_section(section)
-    have = set(sections_of(user_id, conn_id))
+    removed, added = core.section_changes(SECTIONS, set(sections_of(user_id, conn_id)), wanted)
     with transaction():
-        for section in [s for s in SECTIONS if s in have and s not in wanted]:
+        for section in removed:
             unlink(user_id, section, conn_id)
-        for section in [s for s in SECTIONS if s in wanted and s not in have]:
+        for section in added:
             link(user_id, section, conn_id)
 
 
@@ -332,7 +332,7 @@ def _sync_legacy(user_id: int | None) -> None:
         return
     for row in state.DB.execute("SELECT id FROM connections WHERE user_id = ?", (user_id,)).fetchall():
         linked = [s for s in sections_of(user_id, row["id"]) if s in LEGACY]
-        state.DB.execute("UPDATE connections SET sections = ? WHERE id = ?", (json.dumps(sorted(linked)), row["id"]))
+        state.DB.execute("UPDATE connections SET sections = ? WHERE id = ?", (core.json_encode(sorted(linked)), row["id"]))
     chat = _default_row(user_id, "chat")
     if chat and _link_row(user_id, "chat", chat["connection_id"]) is None:
         chat = None  # The previous version only resolves personal connections.
@@ -385,7 +385,7 @@ def set_model_options(user_id: int | None, section: str, conn_id: int, body: Mod
         section_options[model] = option
     all_options[section] = section_options
     state.DB.execute("UPDATE connections SET model_options = ? WHERE id = ?",
-                     (json.dumps(all_options, ensure_ascii=False), conn_id))
+                     (core.json_encode(all_options, ensure_ascii=False), conn_id))
 
 
 class DefaultIn(BaseModel):
@@ -435,9 +435,7 @@ def section_out(user_id: int | None, section: str, passport: bool = True) -> dic
     """passport=False — панель администратора: паспорт подключения туда не идёт."""
     available = links(user_id, section)
     chosen = default(user_id, section, available)
-    return {"id": section, "name": NAMES[section],
-            "links": [_link_out(user_id, section, link, passport) for link in available],
-            "default": {"connection_id": chosen[0].id, "model": chosen[1]} if chosen else None}
+    return core.section_overview(section, NAMES, [_link_out(user_id, section, link, passport) for link in available], chosen)
 
 
 def all_out(user_id: int | None, passport: bool = True) -> dict:

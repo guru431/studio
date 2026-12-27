@@ -5,7 +5,6 @@
 подключается раньше `images.router`: иначе `/api/images/presets` взял бы `GET /api/images/{id}`.
 Журнал — только id: имена и промпты туда не пишутся.
 """
-import json
 import logging
 import uuid
 from typing import Annotated, Literal
@@ -52,7 +51,7 @@ def items(uid, section):
 
 
 def save(uid, section, name, values):
-    params, now = json.dumps(values, ensure_ascii=False), clock.NOW()
+    params, now = core.json_encode(values, ensure_ascii=False), clock.NOW()
     # без await от проверки до записи: предел и замена по имени не гоняются с другой вкладкой
     row = state.DB.execute("SELECT id FROM presets WHERE user_id = ? AND section = ? AND name = ?",
                            (uid, section, name)).fetchone()

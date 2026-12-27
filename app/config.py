@@ -1,6 +1,5 @@
 """Переменные окружения службы → Config."""
 import os
-import re
 from base64 import b64decode
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -10,6 +9,8 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
+
+from studio_native import core
 
 REQUIRED = ("STUDIO_DATA_KEY", "STUDIO_DB", "STUDIO_MEDIA_DIR", "STUDIO_ORIGIN")
 OIDC_ENV = ("STUDIO_CLEANER_OIDC_REDIRECT_URI", "STUDIO_CLEANER_OIDC_CLIENT_SECRET",
@@ -25,7 +26,7 @@ class CleanerOidc:
 
 
 def _https_url(value: str, path: str) -> bool:
-    if not value.isascii() or not re.fullmatch(r"https://[a-zA-Z0-9.\-:\[\]]+" + re.escape(path), value):
+    if not core.oidc_endpoint(value, path):
         return False
     try:
         parts = urlsplit(value)
@@ -40,7 +41,7 @@ def _cleaner_oidc(origin: str) -> CleanerOidc | None:
         return None
     issuer = origin.rstrip("/")
     if (not _https_url(issuer, "") or not _https_url(redirect, "/login/studio/callback")
-            or not re.fullmatch(r"[A-Za-z0-9_-]{43,128}", secret) or len(pem) > 8192):
+            or not core.oidc_settings(secret, len(pem))):
         raise RuntimeError("Неполная или неверная конфигурация STUDIO_CLEANER_OIDC_*")
     try:
         key = load_pem_private_key(b64decode(pem, validate=True), password=None)
@@ -78,11 +79,12 @@ def load() -> Config:
         Fernet(os.environ["STUDIO_DATA_KEY"])
     except (ValueError, TypeError):
         raise RuntimeError("STUDIO_DATA_KEY — не ключ Fernet (32 байта в base64url)") from None
+    alternate, spark = core.service_origins(os.environ.get("STUDIO_ALTERNATE_ORIGIN", ""),
+                                             os.environ.get("STUDIO_SPARK_CHAT_URL", ""))
     return Config(data_key=os.environ["STUDIO_DATA_KEY"], db_path=Path(os.environ["STUDIO_DB"]),
                   media_dir=Path(os.environ["STUDIO_MEDIA_DIR"]), origin=os.environ["STUDIO_ORIGIN"],
                   hairpin_ip=os.environ.get("STUDIO_HAIRPIN_IP", Config.hairpin_ip),
                   cleaner_ca=Path(os.environ["STUDIO_CLEANER_CA"]) if os.environ.get("STUDIO_CLEANER_CA") else None,
-                  alternate_origin=os.environ.get("STUDIO_ALTERNATE_ORIGIN", "").rstrip("/"),
-                  spark_chat_url=os.environ.get("STUDIO_SPARK_CHAT_URL", "").strip().rstrip("/"),
+                  alternate_origin=alternate, spark_chat_url=spark,
                   managed_https=os.environ.get("STUDIO_MANAGED_HTTPS") == "1",
                   cleaner_oidc=_cleaner_oidc(os.environ["STUDIO_ORIGIN"]))

@@ -102,7 +102,7 @@ def _halves(reader, right_first, cuts):
             pdf = ocr_render._open(data)
             try:
                 layer = pdf[0].get_textpage()
-                texts = [layer.get_text_bounded(*box) for box in boxes]
+                texts = core.pdf_crops(layer, boxes)
             finally:
                 pdf.close()
         with Image.open(io.BytesIO(ocr_render.render_page(data, 0))) as bitmap:
@@ -156,10 +156,8 @@ def _preview(operation, files, plan, right_first, angle):
 
 def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angle: int,
           right_first: bool, preview=False, dpi=300, details=False, quality="lossless", max_chars=0, single_png=False) -> dict | tuple[bytes, str]:
-    if operation == "merge" and len(files) < 2:
-        raise PdfToolError("Для объединения выберите два или больше PDF")
-    if operation != "merge" and len(files) != 1:
-        raise PdfToolError("Выберите один PDF")
+    if issue := core.pdf_inputs(operation, len(files)):
+        raise PdfToolError(issue)
     if operation == "merge":
         files = [(name, _merge_input(data)) for name, data in files]
         if sum(len(data) for _, data in files) > OUTPUT_MAX:
@@ -182,10 +180,7 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
     output_name = plan["parts"][0][0]
     if operation == "merge":
         writer = PdfWriter()
-        for index, reader in enumerate(readers, 1):
-            if reader.get_fields():
-                reader.add_form_topname(f"document{index}")
-            writer.append(reader)
+        core.pdf_merge(writer, readers)
         return _write(writer), output_name
 
     _, data = files[0]
@@ -207,12 +202,14 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
     if operation == "split":
         return _split(reader, plan["parts"], stem)
     if operation == "png":
-        if single_png and len(picks) == 1:
-            return ocr_render.render_page(data, picks[0], dpi), f"{stem}-{picks[0]+1:02d}.png"
+        names = core.pdf_png_names(stem, picks)
+        if single_png and len(names) == 1:
+            index, name = names[0]
+            return ocr_render.render_page(data, index, dpi), name
         with _Output() as out:
             with ZipFile(out, "w") as archive:
-                for index in picks:
-                    archive.writestr(f"{stem}-{index + 1:02d}.png", ocr_render.render_page(data, index, dpi))
+                for index, name in names:
+                    archive.writestr(name, ocr_render.render_page(data, index, dpi))
             return out.getvalue(), output_name
     if operation == "spread":
         with _Output() as output:

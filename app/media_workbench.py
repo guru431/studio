@@ -199,20 +199,17 @@ def describe(path, job, *, details=False, offset=0):
         changes = spool.read(path / "changes.json", [])
         core.download_page(result, info, files, assets, entries, offset, changes, transcribe_type)
         if job.get("download") and result.get("state") in spool.INTERRUPTED:
-            result["resume"] = {"cookies": job["download"].get("cookies", False),
-                                "untracked_files": bool(files and not (path / "downloaded.json").is_file())}
+            untracked = bool(files and not (path / "downloaded.json").is_file())
             next_path = continuation(path)
-            if (next_path / "status.json").is_file() and not (next_path / "purge").exists():
-                result["resume"]["job_id"] = next_path.name
+            ready = (next_path / "status.json").is_file() and not (next_path / "purge").exists()
+            result["resume"] = core.media_resume_info(job, untracked, next_path.name if ready else None)
         try:
             with spool.open_regular(path / "log.txt") as stream:
                 stream.seek(max(0, os.fstat(stream.fileno()).st_size - 32768))
-                result["log"] = stream.read(32768).decode("utf-8", "replace")
+                data = stream.read(32768)
         except OSError:
-            result["log"] = ""
-        if (job["kind"] == "download" and result.get("reason") == "empty"
-                and core.youtube_login(result["log"])):
-            result["reason"] = "youtube_login"
+            data = b""
+        core.media_job_log(result, job["kind"], data)
     return result
 
 
@@ -384,7 +381,7 @@ async def list_jobs(request: Request):
             job = spool.read(folder / "job.json", {})
             if job.get("owner") == request.state.user.id and not (folder / "purge").exists():
                 items.append(describe(folder, job))
-    return {"items": sorted(items, key=lambda item: item["created"], reverse=True)}
+    return core.media_job_page(items)
 
 
 @router.get("/updates/{kind}")
@@ -416,10 +413,8 @@ async def check_library(request, path, sources=()):
     entries = await asyncio.to_thread(library.read, path, uid)
     auth.recheck(request)
     operations.check(uid)
-    if not library.usage(entries)["free"]:
-        fail(507, "media_quota", "Хранилище Медиа заполнено. Освободите место и повторите задание.")
-    if any(key not in entries or entries[key]["size"] is None for key in sources):
-        fail(404, "not_found", "Файл не найден")
+    if error := core.media_source_status(entries, sources, library.usage(entries)["free"]):
+        fail(*error)
     return entries
 
 
@@ -441,11 +436,10 @@ def check_queue(path, uid, inputs=0):
     if core.media_admission(active, owners, uid):
         fail(409, "media_queue", "Очередь медиа заполнена")
     # URL jobs only queue metadata. The single worker monitors the disk during processing.
-    needed = spool.DISK_FLOOR + (spool.reservation(active) + inputs if inputs else 0)
+    reserve = spool.reservation(active) if inputs else 0
     free = shutil.disk_usage(spool.storage(path)).free
-    if free < needed:
-        raise HTTPException(507, {"code": "media_space", "message": "Недостаточно места для обработки медиа",
-                                  "disk_free": free, "required": needed})
+    if error := core.media_job_space(spool.DISK_FLOOR, reserve, inputs, free):
+        raise HTTPException(507, error)
 
 
 def stage(folder, job, *, phase="uploading"):
@@ -495,19 +489,13 @@ async def new_job(body: NewJob, request: Request):
         relative(body.destination)
     if body.kind in {"download", "edit"}:
         await check_library(request, path, body.sources)
-    check_queue(path, uid, 2 * spool.UPLOAD_MAX if body.edit and (not body.sources or body.library_audio) else 0)
+    check_queue(path, uid, core.media_job_inputs(body, spool.UPLOAD_MAX))
     job = {**body.model_dump(mode="json"), "owner": uid, "created": time.time()}
     if download := job["download"]:
         limits(download, request.headers.get("x-studio-confirmed") == "1")
-        proxy_url = download.pop("proxy_url")
-        proxy = download["proxy"]
-        if proxy == "default":
-            personal = media_proxy.personal_sealed(uid)
-            if personal:
-                download["proxy"] = "personal"
-            else:
-                download["proxy"] = "configured" if media_proxy.server() else "direct"
-        elif proxy == "configured" and media_proxy.server() is None:
+        try:
+            proxy_url = core.media_proxy_mode(download, uid, media_proxy.personal_sealed, media_proxy.server)
+        except ValueError:
             fail(409, "media_proxy", "Прокси не настроен на сервере")
         if proxy_url:
             job["proxy_sealed"] = security.encrypt(proxy_url).decode("ascii")

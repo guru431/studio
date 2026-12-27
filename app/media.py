@@ -31,7 +31,7 @@ import re
 import secrets
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 from typing import AsyncIterator
@@ -107,9 +107,7 @@ class TooBig(StorageError):
 
 def _plan(user_id: int, mime: str) -> tuple[str, str]:
     """(id, rel_path) нового файла; дата каталога — по clock.NOW() в UTC."""
-    media_id = uuid.uuid4().hex
-    day = datetime.fromtimestamp(clock.NOW(), timezone.utc)
-    return media_id, f"u{user_id}/{day:%Y}/{day:%m}/{media_id}{EXT.get(mime, '.bin')}"
+    return core.media_storage_path(user_id, mime, uuid.uuid4().hex, clock.NOW(), EXT)
 
 
 def _thumb_of(full: Path, media_id: str) -> Path:
@@ -132,11 +130,9 @@ def _thumbnail(data: bytes) -> bytes | None:
     """WebP с длинной стороной ≤ THUMB_SIDE; не картинка — None (файл сохранится без превью)."""
     try:
         with Image.open(BytesIO(data)) as img:
-            img.thumbnail((THUMB_SIDE, THUMB_SIDE))
-            if img.mode not in ("RGB", "RGBA"):
-                img = img.convert("RGBA" if "A" in img.getbands() or "transparency" in img.info else "RGB")
+            thumb = core.picture_thumbnail(img, THUMB_SIDE)
             out = BytesIO()
-            img.save(out, "WEBP", quality=80)
+            thumb.save(out, "WEBP", quality=80)
             return out.getvalue()
     except (OSError, ValueError, Image.DecompressionBombError):
         return None
@@ -376,10 +372,12 @@ def remove_files(rows) -> list:
 SAVING: set[str] = set()
 
 
+_QUEUE = "INSERT OR IGNORE INTO purge(media_id, user_id, rel_path, queued) VALUES (?, ?, ?, ?)"
+
+
 def queue(user_id: int, rows) -> None:
     """Пути `(id, rel_path)` — в очередь удаления; с цикла событий (внутри транзакции зовущего — тоже)."""
-    state.DB.executemany("INSERT OR IGNORE INTO purge(media_id, user_id, rel_path, queued) VALUES (?, ?, ?, ?)",
-                         [(media_id, user_id, rel, clock.NOW()) for media_id, rel in rows])
+    state.DB.executemany(_QUEUE, core.media_purge_values(user_id, rows, clock.NOW))
 
 
 async def _purge(rows: list) -> None:
@@ -405,12 +403,7 @@ def waiting(user_id: int | None = None) -> tuple[int, float | None]:
     """Очередь удаления пользователя или вся (панель — только числом): сколько путей ждут и когда
     встал самый старый; пути, которые пишутся сейчас (SAVING), не в счёт."""
     # счёт — в SQLite: после долгого простоя шары очередь — тысячи путей, а SAVING — единицы
-    saving = list(SAVING)
-    conds, args = (["user_id = ?"], [user_id]) if user_id is not None else ([], [])
-    if saving:
-        conds.append(f"media_id NOT IN ({', '.join('?' * len(saving))})")
-        args += saving
-    where = f"WHERE {' AND '.join(conds)}" if conds else ""
+    where, args = core.media_waiting_filter(user_id, SAVING)
     count, oldest = state.DB.execute(f"SELECT COUNT(*), MIN(queued) FROM purge {where}", args).fetchone()
     return count, oldest
 
@@ -547,13 +540,13 @@ async def sweep_orphans() -> int | None:
     state.DB.execute("BEGIN")
     try:
         # NOT IN по списку с NULL не находит ничего: NULL отсеяны
-        rows = [r for r in state.DB.execute(
+        candidates = state.DB.execute(
             f"SELECT id, user_id, rel_path FROM media WHERE created < ? AND id NOT IN"
             f" (SELECT ref FROM ({held}) WHERE ref IS NOT NULL) ORDER BY created LIMIT ?",
-            (clock.NOW() - ORPHAN_AGE_SEC, ORPHAN_BATCH)) if r["id"] not in SAVING]
-        for r in rows:
-            queue(r["user_id"], [(r["id"], r["rel_path"])])
-        state.DB.executemany("DELETE FROM media WHERE id = ?", [(r["id"],) for r in rows])
+            (clock.NOW() - ORPHAN_AGE_SEC, ORPHAN_BATCH))
+        queued, ids, rows = core.media_orphan_batch(candidates, SAVING, clock.NOW)
+        state.DB.executemany(_QUEUE, queued)
+        state.DB.executemany("DELETE FROM media WHERE id = ?", ids)
         _record_orphans(len(rows))
         state.DB.execute("COMMIT")
     except BaseException:
@@ -561,14 +554,14 @@ async def sweep_orphans() -> int | None:
         raise
     if rows:
         log.info("чистка файлов: без записи истории — %d", len(rows))
-        await _purge([(r["id"], r["rel_path"]) for r in rows])
+        await _purge(rows)
     return len(rows)
 
 
 def _record_orphans(found: "int | None") -> None:
     """Отметка прохода; found None — проход пропущен (база с незнакомыми ссылками), панель так и скажет."""
     state.DB.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('orphans', ?)",
-                     (json.dumps({"at": clock.NOW(), "found": found}),))
+                     (core.json_encode({"at": clock.NOW(), "found": found}),))
 
 
 #: удаления файлов, которых delete_async не дождался за DELETE_WAIT_SEC (шара зависла): пока такое идёт,
@@ -775,38 +768,30 @@ async def create_archive(body: ArchiveIn, request: Request):
     if ids is None:
         raise HTTPException(400, {"code": "invalid", "message": "неверный список файлов"})
     uid, now = request.state.user.id, clock.NOW()
-    for token in [t for t, (_, _, at) in ARCHIVES.items() if now - at > ARCHIVE_TTL_SEC]:
-        del ARCHIVES[token]
+    core.media_archive_expire(ARCHIVES, now, ARCHIVE_TTL_SEC)
     rows = await _archive_ready(uid, ids)
     token = secrets.token_urlsafe(18)
-    ARCHIVES[token] = (uid, [row["id"] for row in rows], now)
-    for old in [t for t, (owner, _, _) in ARCHIVES.items() if owner == uid][:-ARCHIVE_KEEP]:
-        del ARCHIVES[old]
-    return {"id": token, "files": len(rows)}
+    return core.media_archive_create(ARCHIVES, uid, token, rows, now, ARCHIVE_KEEP)
 
 
 @router.get("/media/archives/{token}")
 async def get_archive(token: str, request: Request):
     uid = request.state.user.id
-    held = ARCHIVES.get(token)
-    if held is None or held[0] != uid or clock.NOW() - held[2] > ARCHIVE_TTL_SEC:
+    held = core.media_archive_get(ARCHIVES, uid, token, clock.NOW(), ARCHIVE_TTL_SEC)
+    if held is None:
         raise HTTPException(404, GONE)
-    rows = await _archive_ready(uid, held[1])
+    rows = await _archive_ready(uid, held)
     log.info("archive: %d файлов", len(rows))
-    entries = [(name, state.CFG.media_dir / row["rel_path"], row["created"])
-               for name, row in zip(_entry_names(rows), rows)]
+    entries, assets = core.media_archive_entries(rows, state.CFG.media_dir)
     zone = user_zone(uid)
     day = datetime.fromtimestamp(clock.NOW(), zone).strftime("%Y-%m-%d")
-    assets = {}
-    for (_, path, _), row in zip(entries, rows, strict=True):
-        assets.setdefault(path, []).append(row["id"])
 
     async def stream():
         chunks = _zip_chunks(entries, zone)
         try:
             async for path, block in iterate_in_threadpool(chunks):
                 # У центрального каталога общий блок с именами всех файлов.
-                ids = held[1] if path is None else assets[path]
+                ids = held if path is None else assets[path]
                 if (not lock_policy.stream_live(request.state.digest, uid)
                         or protected_policy.any_protected_media(uid, ids)):
                     raise StorageError("доступ к файлу архива изменился")

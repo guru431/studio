@@ -24,7 +24,6 @@ socket.io», «Поток на страницу»).
 - Журнал — только id учётки, коды отказов, числа и имена классов исключений: ни адреса, ни токенов, ни id чатов.
 """
 import asyncio
-import json
 import logging
 from dataclasses import replace
 from typing import Awaitable, Callable, Protocol
@@ -144,10 +143,9 @@ class Link:
 
     def _set(self, value: str) -> None:
         self.state = value
-        shown = "down" if value == "unsupported" else value
-        if shown in ("up", "down", "relogin") and shown != self.shown:
-            self.shown = shown
-            self.publish({"type": "link", "state": shown})
+        if event := core.owui_link_update(value, self.shown):
+            self.shown = event["state"]
+            self.publish(event)
 
     # ---- работа ----
 
@@ -254,7 +252,7 @@ class Link:
         if not opening.startswith("0"):
             raise _Dropped("open")
         self.silence = core.owui_silence(opening[1:], MIN_SILENCE_SEC, MAX_SILENCE_SEC, SILENCE_SEC)
-        await self.transport.send("40" + json.dumps({"token": token}))
+        await self.transport.send(core.owui_wire_token(token, False))
         while True:
             frame = await self._recv(CONNECT_WAIT_SEC)
             if frame == "2":
@@ -269,7 +267,7 @@ class Link:
         self.sid, self.sent_token = sid, token
         if self.turns:
             for chat in set(self.turns.values()) - {""}:
-                pending = {mid for mid, cid in self.turns.items() if cid == chat}
+                pending = core.owui_pending_ids(self.turns, chat)
                 tasks = await owui.call(acc, "GET", f"/api/tasks/chat/{chat}")
                 if tasks.status_code == 404 or tasks.status_code == 200 and upstream.json_body(tasks).get("task_ids") == []:
                     for mid in pending:
@@ -303,13 +301,13 @@ class Link:
             log.info("owui %d: токен не обновлён (код %s)", self.acc.id, e.code)
             return
         if token != self.sent_token:
-            await self.transport.send("42" + json.dumps(["user-join", {"auth": {"token": token}}]))
+            await self.transport.send(core.owui_wire_token(token, True))
             self.sent_token = token
 
     async def _event(self, body: str) -> None:
         callback, events = core.owui_frame(body)
         if callback:                                  # обратный вызов: ответ сразу, иначе Open WebUI ждёт минуты
-            await self.transport.send(f"43{callback}" + json.dumps([{"error": REFUSAL}]))
+            await self.transport.send(core.owui_wire_refusal(callback, REFUSAL))
             log.info("owui %d: отказ обратному вызову", self.acc.id)
             return
         for event in events:
@@ -319,14 +317,9 @@ class Link:
     def _release(self, event: dict) -> None:
         """Ответ из Студии кончился (итог, ошибка, пауза или конец ответа в чате) — он больше не держит сокет.
         Итог, ошибка и пауза такого ответа — push владельцу (вне экрана, без текста ответа и вопроса модели)."""
-        kind = event["type"]
-        if kind in ("pending", "done"):
-            key = self.acc.id, event["chat_id"]
-            if kind == "pending":
-                WAITING.setdefault(key, (self.acc.user_id, clock.NOW()))
-            else:
-                WAITING.pop(key, None)
-        released, notice = core.owui_settle(event, self.turns, self.started, self.inactive, clock.NOW())
+        now = clock.NOW()
+        core.owui_waiting(WAITING, event, self.acc.id, self.acc.user_id, now)
+        released, notice = core.owui_settle(event, self.turns, self.started, self.inactive, now)
         if not released:
             return
         if notice:
@@ -409,11 +402,8 @@ def rekey(aid: int, message_id: str, chat_id: str) -> None:
     """Ответ из Студии узнал свой чат (новый чат — из ответа POST). Ответ, чей итог, ошибка или пауза пришли раньше
     ответа POST, уже снят `_release` — его не возвращать: иначе он держал бы соединение до следующего ответа в чате."""
     link = LINKS.get(aid)
-    if link is not None and message_id in link.turns:
-        if link.inactive.pop(chat_id, float("-inf")) >= link.started[message_id]:
-            untrack(aid, message_id)
-        else:
-            link.turns[message_id] = chat_id
+    if link is not None and core.owui_rekey(link.turns, link.started, link.inactive, message_id, chat_id):
+        untrack(aid, message_id)
 
 
 def untrack(aid: int, message_id: str) -> None:
@@ -429,7 +419,7 @@ def forget_chat(aid, chat_id):
     link = LINKS.get(aid)
     if link:
         link.inactive.pop(chat_id, None)
-        for mid in [mid for mid, cid in link.turns.items() if cid == chat_id]:
+        for mid in core.owui_pending_ids(link.turns, chat_id):
             untrack(aid, mid)
 
 

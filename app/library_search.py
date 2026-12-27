@@ -3,10 +3,9 @@ import asyncio
 from collections import OrderedDict
 import json
 import os
-import re
 import secrets
 from types import SimpleNamespace
-from urllib.parse import unquote, urljoin, urlsplit
+from urllib.parse import urljoin
 
 from defusedxml.ElementTree import fromstring
 from lxml import html
@@ -28,46 +27,20 @@ def origin(source):
     if source not in (*BOOKS, "jackett"):
         raise ValueError()
     setting = "STUDIO_JACKETT_URL" if source == "jackett" else "STUDIO_BOOK_" + source.upper() + "_URL"
-    host = os.getenv(setting, "https://archive.org" if source == "archive" else "").rstrip("/")
-    parts = urlsplit(host)
-    if parts.scheme != "https" or not parts.hostname or parts.username or parts.query or parts.fragment:
-        raise ValueError()
-    return host
+    return core.catalogue_origin(os.getenv(setting, "https://archive.org" if source == "archive" else ""))
 
 
 def zlib_user(uid):
-    try:
-        account = json.loads(os.getenv("STUDIO_BOOK_ZLIB_ACCOUNTS", "{}"))[str(uid)]
-        user, key = account["userid"], account["key"]
-        if re.fullmatch("[0-9]{1,24}", user) and re.fullmatch("[0-9a-zA-Z_-]{8,256}", key):
-            return f"remix_userid={user}; remix_userkey={key}"
-    except (ValueError, KeyError, TypeError):
-        pass
-    return ""
+    return core.catalogue_account(os.getenv("STUDIO_BOOK_ZLIB_ACCOUNTS", "{}"), uid)
 
 
 def file_route(source, link):
-    base = origin(source)
-    path = unquote(urlsplit(link).path)
-    if ".." in path.split("/") or "\\" in path:
-        raise ValueError()
-    parts = urlsplit(urljoin(base + "/", link))
-    if (parts.scheme != "https" or not parts.hostname or parts.username is not None or parts.fragment
-            or ".." in parts.path.split("/") or "\\" in link):
-        raise ValueError()
-    permitted = {urlsplit(base).netloc}
-    permitted.update(s.strip().lower() for s in os.getenv("STUDIO_BOOK_" + source.upper() + "_FILES", "").split(","))
-    if parts.netloc.lower() not in permitted:
-        raise ValueError()
-    return parts.geturl()
+    return core.catalogue_file_route(origin(source), link, os.getenv("STUDIO_BOOK_" + source.upper() + "_FILES", ""))
 
 
 async def request(source, route, *, params=None, form=None, limit=4 << 20, cookie="", download=False, redirects=3):
-    headers = {}
-    if source == "jackett":
-        headers["X-Api-Key"] = os.environ["STUDIO_JACKETT_KEY"]
-    if cookie and source == "zlib" and route.startswith("/eapi/") and not download:
-        headers["Cookie"] = cookie
+    key = os.environ["STUDIO_JACKETT_KEY"] if source == "jackett" else None
+    headers = core.catalogue_headers(source, route, cookie, download, key)
     url = file_route(source, route) if download else origin(source) + route
     async with reference_routes.stream(source, "POST" if form else "GET", url, conn=CATALOG,
                                        headers=headers, data=form, params=params, timeout=20) as res:
@@ -139,18 +112,13 @@ def remember(uid, rows):
     return code
 
 
-def recall(uid, code):
-    expires, rows = SEARCHES.get((uid, code), (0, []))
-    if expires <= clock.NOW():
-        raise ValueError()
-    return rows
+def recall(uid, code, torrent=None):
+    return core.catalogue_recall(SEARCHES, uid, code, clock.NOW(), torrent)
 
 
 async def lookup(uid, q, torrent):
     if q.search_id:
-        rows = recall(uid, q.search_id)
-        if rows and (("private" in rows[0] or "torrent" in rows[0]) != torrent):
-            raise ValueError()
+        rows = recall(uid, q.search_id, torrent)
         code, missing, quota = q.search_id, [], None
     else:
         query = core.catalogue_query(q.query)
@@ -163,8 +131,7 @@ async def lookup(uid, q, torrent):
         found = await asyncio.gather(*tasks, return_exceptions=True)
         rows, missing, quota = core.catalogue_merge(sources, found, q.limit)
         code = remember(uid, rows)
-    return {"results": core.catalogue_public(rows),
-            "search_id": code, "unavailable": missing, "quota": quota}
+    return core.catalogue_response(rows, code, missing, quota)
 
 
 async def torrent(uid, code, number):
@@ -181,13 +148,7 @@ async def torrent(uid, code, number):
 
 
 async def download(uid, code, number):
-    rows = recall(uid, code)
-    if not 1 <= number <= len(rows):
-        raise ValueError()
-    item = rows[number-1]
-    source, key, fmt = item["source"], item.get("_file"), item.get("format")
-    if not key or fmt not in FORMATS or not item["url"].startswith(origin(source)+"/"):
-        raise ValueError()
+    source, key, fmt = core.catalogue_selection(recall(uid, code), number, FORMATS, origin)
     if source == "archive":
         meta = json.loads(await request(source, "/metadata/" + key))
         key = core.archive_book_path(meta["files"], fmt, key)
@@ -197,7 +158,7 @@ async def download(uid, code, number):
         key = file_route(source, core.catalogue_href(tree.xpath(".//a/@href"), key))
     elif source == "zlib":
         cookie = zlib_user(uid)
-        if not cookie or not re.fullmatch(r"/book/[0-9]+/[a-zA-Z0-9]+", key):
+        if not cookie:
             raise ValueError()
         result = json.loads(await request(source, "/eapi" + key + "/file", cookie=cookie))
         if result.get("success") != 1:
@@ -209,9 +170,7 @@ async def download(uid, code, number):
     if raw.startswith(b"PK") and fmt not in ("epub", "docx"):
         import office_tools
         entries = await asyncio.to_thread(office_tools.unpack, "book.zip", raw)
-        if len(entries) != 1 or not entries[0][0].lower().endswith("."+fmt):
-            raise ValueError()
-        raw = entries[0][1]
+        raw = core.catalogue_unpacked(entries, fmt)
     if not core.book_content(fmt, raw):
         raise ValueError()
     return fmt, raw

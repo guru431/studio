@@ -76,9 +76,9 @@ def rename(raw: str, old: str, limit: int) -> str:
 
 def _parts(raw: bytes, content_type: str, max_files: int) -> list[tuple[str, bytes]]:
     """Части `file` по порядку: от 1 до max_files, каждая непустая, вместе — не больше DOC_MAX."""
-    parts = upload_parts.parse(raw, content_type, "файлом в поле file", DocumentError)
+    count, parts = upload_parts.parse(raw, content_type, "файлом в поле file", DocumentError)
     try:
-        return core.document_fields(upload_parts.decoded(parts), len(parts), max_files, DOC_MAX, clean_name)
+        return core.document_fields(parts, count, max_files, DOC_MAX, clean_name)
     except ValueError as exc:
         raise DocumentError(*exc.args) from None
 

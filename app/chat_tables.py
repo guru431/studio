@@ -101,7 +101,7 @@ def call(task, args):
         )
     except (ValueError, csv.Error) as exc:
         return {"kind": "table", "error": str(exc)}
-    return {"kind": "table", "text": json.dumps(result, ensure_ascii=False)}
+    return {"kind": "table", "text": core.json_encode(result, ensure_ascii=False)}
 
 
 class InputError(ValueError):

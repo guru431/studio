@@ -15,7 +15,6 @@
 import asyncio
 import hashlib
 import hmac
-import json
 import logging
 import os
 from datetime import datetime
@@ -171,7 +170,7 @@ def public_key() -> str:
 
 
 def _json64(obj: dict) -> str:
-    return b64u(json.dumps(obj, separators=(",", ":")).encode())
+    return b64u(core.json_encode(obj, separators=(",", ":")).encode())
 
 
 def vapid_header(endpoint: str) -> str:
@@ -188,13 +187,7 @@ def vapid_header(endpoint: str) -> str:
 
 def screen(digest: str, visible: bool) -> None:
     """Страница сессии на экране (`visible`) или ушла с него; заодно — прочь отметки старше SCREEN_SEC."""
-    now = clock.NOW()
-    for key in core.notice_screens(ON_SCREEN, now, SCREEN_SEC, expired=True):
-        del ON_SCREEN[key]
-    if visible:
-        ON_SCREEN[digest] = now
-    else:
-        ON_SCREEN.pop(digest, None)
+    core.notice_visible(ON_SCREEN, clock.NOW(), SCREEN_SEC, digest, visible)
 
 
 def on_screen() -> frozenset[str]:
@@ -216,15 +209,14 @@ async def notify(user_id: int, body: str | dict[str, str], href: str, tag: str, 
             continue
         endpoint = row["endpoint"]
         fields = core.push_fields(title, body, row["lang"], ntfy.LANGS[0], href, tag)
-        payload = json.dumps(fields, ensure_ascii=False).encode()
+        payload = core.json_encode(fields, ensure_ascii=False).encode()
         # A previous network send can yield long enough for another device to be revoked.
         if state.DB.execute(
             "SELECT 1 FROM push_subs p JOIN sessions s ON s.digest = p.digest AND s.user_id = p.user_id"
             " JOIN users u ON u.id = p.user_id WHERE p.endpoint = ? AND p.digest = ?"
             " AND s.expires > ? AND u.disabled = 0", (endpoint, row["digest"], clock.NOW())).fetchone() is None:
             continue
-        headers = {"TTL": str(TTL_SEC), "Urgency": "high", "Content-Encoding": "aes128gcm",
-                   "Content-Type": "application/octet-stream", "Authorization": vapid_header(endpoint)}
+        headers = core.push_headers(TTL_SEC, vapid_header(endpoint))
         try:
             r = await state.HTTP.post(endpoint, content=encrypt(payload, unb64u(row["p256dh"]), unb64u(row["auth"])),
                                       headers=headers)

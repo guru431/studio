@@ -196,14 +196,11 @@ def queued_at(row) -> float:
 
 
 def _batch(rows):
-    rows = list(rows)
-    queued = next((r for r in rows if r["state"] == "queued"), None)
-    positions = {}
-    if queued is not None:
-        order = state.DB.execute(f"SELECT id FROM speeches WHERE user_id = ? AND state = 'queued' ORDER BY {QUEUE_KEY}, id",
-                                 (queued["user_id"],))
-        positions = {sid: i for i, (sid,) in enumerate(order, 1)}
-    return [_out(row, positions.get(row["id"])) for row in rows]
+    def order(uid):
+        return state.DB.execute(f"SELECT id FROM speeches WHERE user_id = ? AND state = 'queued' ORDER BY {QUEUE_KEY}, id",
+                                (uid,))
+
+    return core.speech_batch(rows, order, _out)
 
 
 def _out(row, position=None) -> dict:
@@ -248,15 +245,11 @@ def _notify(sid: str, state_: str) -> None:
     if row is None:
         return
     chat = row["chat_id"] or sid
-    if state_ == "error":
-        FAILED.add(chat)
-    if row["chat_id"] and state.DB.execute("SELECT 1 FROM speeches WHERE user_id = ? AND chat_id = ? AND id != ?"
-                                           " AND state IN ('queued', 'working')",
-                                           (row["user_id"], chat, sid)).fetchone():
-        return
-    failed = chat in FAILED
-    FAILED.discard(chat)
-    if state_ != "cancelled":
+    pending = row["chat_id"] and state.DB.execute("SELECT 1 FROM speeches WHERE user_id = ? AND chat_id = ? AND id != ?"
+                                                " AND state IN ('queued', 'working')",
+                                                (row["user_id"], chat, sid)).fetchone()
+    failed = core.speech_notice(FAILED, chat, state_, bool(pending))
+    if failed is not None:
         push.job_finished("speeches", sid, tag=chat, failed=failed)
 
 
@@ -557,7 +550,7 @@ def _enqueue(uid: int, conn, model: str, voice: str, name: str, language: "str |
                          " created, queued, chat_id, chat_created, language, mcp_source)"
                          " VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)",
                          (sid, uid, conn.id if conn else None, model, voice, name, piece, QUEUED, at, at,
-                          chat_id, chat_created, language, json.dumps(source) if source else None))
+                          chat_id, chat_created, language, core.json_encode(source) if source else None))
         EPOCHS[sid] = operations.capture(uid)
     kick(uid)
     log.info("озвучка %s: принята, частей %d", first[:8], len(plan))
@@ -770,12 +763,9 @@ async def list_speeches(request: Request, before: "float | None" = None,
 async def list_chats(request: Request, before: "float | None" = None,
                      before_id: "str | None" = Query(None, max_length=64), limit: int = Query(60, ge=1, le=100)):
     uid = request.state.user.id
-    where, args = "", [uid]
-    if before is not None:
-        where = " AND (chat_created < ? OR (chat_created = ? AND chat_id < ?))" if before_id else " AND chat_created < ?"
-        args.extend((before, before, before_id) if before_id else (before,))
+    where, args = core.speech_chat_cursor(uid, before, before_id, limit)
     chats = state.DB.execute("SELECT chat_id FROM speeches WHERE user_id = ? AND deleted IS NULL" + where
-                             + " GROUP BY chat_id ORDER BY chat_created DESC, chat_id DESC LIMIT ?", (*args, limit)).fetchall()
+                             + " GROUP BY chat_id ORDER BY chat_created DESC, chat_id DESC LIMIT ?", args).fetchall()
     return {"items": [_chat_out(_chat_rows(uid, r["chat_id"])) for r in chats]}
 
 
@@ -876,12 +866,12 @@ async def edit(sid: str, body: SpeechIn, request: Request):
     if row["state"] not in TERMINAL:
         raise HTTPException(409, {"code": "running", "message": "дождитесь озвучки или отмените её"})
     # прежние поля и звук — до итога новой озвучки (п. 5 шапки); записи без звука возвращать нечего
-    previous = json.dumps({k: row[k] for k in KEPT}, ensure_ascii=False) if row["media_id"] else None
+    previous = core.speech_previous(row, KEPT)
     state.DB.execute("UPDATE speeches SET text = ?, connection_id = ?, model = ?, voice = ?, voice_name = ?, language = ?,"
                      " state = 'queued', detail = ?, media_id = NULL, duration = NULL, finished = NULL, queued = ?,"
                      " previous = ?, previous_media_id = ?, mcp_source = ? WHERE id = ?",
                      (text, conn.id if conn else None, model, voice, name, language, QUEUED, clock.NOW(), previous,
-                      row["media_id"], json.dumps(source) if source else None, sid))
+                      row["media_id"], core.json_encode(source) if source else None, sid))
     EPOCHS[sid] = operations.capture(uid)
     kick(uid)
     return _out(_row(uid, sid))

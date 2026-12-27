@@ -274,7 +274,7 @@ async def sync_access() -> None:
 
 async def save(config: dict) -> dict:
     revoked = [] if config["enabled"] else linked_active()
-    await _apply_revocation(revoked, security.encrypt(json.dumps(config)))
+    await _apply_revocation(revoked, security.encrypt(core.json_encode(config)))
     return public_settings()
 
 

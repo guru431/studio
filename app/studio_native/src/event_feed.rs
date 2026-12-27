@@ -49,16 +49,8 @@ pub fn without_overlay<'py>(data: &Dict<'py>) -> PyResult<Dict<'py>> {
 
 #[pyfunction]
 pub fn bridge_sse(event: &str, data: &Value<'_>) -> PyResult<String> {
-    // Сохраняем представление чисел и одиночных суррогатов кодировщика Python.
-    let py = data.py();
-    let options = obj!(py, "ensure_ascii" => true, "allow_nan" => false);
-    let json = py
-        .import("json")?
-        .call_method("dumps", (data,), Some(&options))?;
-    Ok(format!(
-        "event: {event}\ndata: {}\n\n",
-        json.extract::<&str>()?
-    ))
+    let json = crate::agent_json::event_json(data)?;
+    Ok(format!("event: {event}\ndata: {json}\n\n"))
 }
 
 #[pyfunction]

@@ -128,17 +128,9 @@ MINUTES: dict[str, str] = {}
 DUBBING: dict[str, dict] = {}
 
 
-def _clock(sec: float) -> str:
-    s = max(0, int(sec))
-    return f"{s // 60}:{s % 60:02d}"
-
-
 def detail(job: Job) -> str:
     """Состояние идущего задания словами со временем этапа."""
-    if job.stage in ("распознаю", "жду карту"):
-        part = f" · {job.part}" if job.part else ""
-        return f"{job.stage}{part} · {_clock(clock.NOW() - job.stage_at)}"
-    return job.stage
+    return core.transcript_detail(job, clock.NOW())
 
 
 def waiting(row) -> str:
@@ -321,24 +313,19 @@ async def _recognizer(job: Job):
         yield step, recognize
 
 
-async def _in_parts(job: Job, whole, duration: float, step: int, tmp, recognize) -> tuple[list, list]:
+async def _in_parts(job: Job, whole, duration: float, step: int, tmp, recognize, recording) -> None:
     """Длинная запись равными частями не длиннее `step` секунд (п. 8 шапки): равные — чтобы хвост в доли секунды
     не стал отдельной частью (внешний сервис ему откажет, и пропадёт вся расшифровка). Режется `whole` — запись,
     уже сжатая `audio.compress` в CBR mp3: поиск по нему точный и дешёвый, а в webm браузера без индекса и в VBR
     mp3 — приблизительный. Реплики и сегменты до склейки — со сдвигом времени, собеседники каждой части — свои
     (speech.turns по части), перед частью после первой — служебная реплика MARKER. Часть — тот же временный файл
     `tmp`: следующая перезаписывает прежнюю, уборка — у `run`."""
-    replicas: list = []
-    raw: list = []
     for start, length, label, marker in core.recording_parts(duration, step, MARKER):
         job.part = label
         job.stage, job.stage_at = "готовлю запись", clock.NOW()
         _store(job)
         await audio.cut(whole, start, length, tmp)
-        part, part_raw = core.recording_turns(await recognize(tmp), start, marker, len(replicas))
-        replicas.extend(speech.Segment(*s) for s in part)
-        raw.extend(part_raw)
-    return replicas, raw
+        recording.append(await recognize(tmp), start, marker)
 
 
 async def _save_playback(uid: int, path, name: str) -> str:
@@ -404,24 +391,27 @@ async def run(job: Job) -> None:
                     await audio._operate("original_voice", [source], compressed)
                 elif not job.listen_media_id:
                     await audio.compress(source, compressed)
+                recording = core.RecordingBatch(bool(job.minutes_kind))
                 if duration <= step:
-                    replicas, raw = speech.turns(await recognize(compressed))
+                    recording.append(await recognize(compressed), 0.0, "")
                 else:
-                    replicas, raw = await _in_parts(job, compressed, duration, step, tmp, recognize)
-            if not replicas:
+                    await _in_parts(job, compressed, duration, step, tmp, recognize, recording)
+            raw = recording.raw
+            if not raw:
                 raise JobError("в записи не распознано ни слова")
             if not job.listen_media_id:
                 name = _row(job.user_id, job.id)["name"]
                 new_copy = await _save_playback(job.user_id, compressed, name)
             if job.dubbing:
                 await video_dub.create(job, source, compressed, raw, duration, _store)
-            segments, speakers, text, draft = core.recording_result(replicas, bool(job.minutes_kind))
+            segments, speakers, text, draft = recording.result()
+            del recording
             if job.minutes_kind:
                 outputs = await asyncio.to_thread(minutes.build, draft, job.minutes_kind)
                 for filename, body in outputs:
                     mime = "text/markdown" if filename.endswith(".md") else exports.TYPES["docx"]
                     job.files.append(await media.save_async(job.user_id, body, mime, filename))
-            payload = json.dumps({"segments": segments, "raw": raw},
+            payload = core.json_encode({"segments": segments, "raw": raw},
                                  ensure_ascii=False).encode("utf-8")
             result = await media.save_async(job.user_id, payload, "application/json", "transcript.json")
             state.DB.executemany("INSERT INTO transcript_files(transcript_id, user_id, media_id) VALUES (?, ?, ?)",
@@ -479,28 +469,19 @@ def import_mcp_history(rid: "str | None" = None) -> None:
             " AND j.status <> 'saving' AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.id = j.id)"
             + (" AND j.id = ?" if rid is not None else ""), (rid,) if rid is not None else ())
         for row in rows:
-            valid = True
-            try:
-                saved = json.loads(row["result"] or "{}")
-                if not isinstance(saved, dict):
-                    raise ValueError("stored result is not an object")
-            except ValueError:
+            saved, valid = core.transcript_stored(row["result"])
+            if not valid:
                 log.warning("расшифровка %s: неверный сохранённый результат", row["id"][:8])
-                saved = {}
-                valid = False
             files = state.DB.execute(
                 "SELECT m.id, m.mime, m.download_name FROM mcp_section_files f JOIN media m"
                 " ON m.id = f.media_id AND m.user_id = f.user_id"
                 " WHERE f.job_id = ? AND f.user_id = ? ORDER BY f.rowid", (row["id"], row["user_id"])).fetchall()
             item = core.legacy_transcript(row, saved, valid, files, NAME_MAX)
-            result = json.dumps({"segments": item["segments"]}, ensure_ascii=False)
             state.DB.execute(
                 "INSERT INTO transcripts(id, user_id, model, name, source_media_id, listen_media_id, speakers,"
                 " state, detail, created, finished, text, mcp_source, legacy_result)"
                 " VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (row["id"], row["user_id"], row["model"] or row["tool"], item["name"],
-                 item["playback"], item["speakers"] or None, item["state"], row["error"] or item["label"],
-                 row["created"], row["created"], item["text"], json.dumps(item["source"]), result))
+                core.transcript_legacy_values(row, item))
             state.DB.executemany("INSERT INTO transcript_files(transcript_id, user_id, media_id) VALUES (?, ?, ?)",
                                  item["attachments"])
 
@@ -654,15 +635,13 @@ async def enqueue_stream(request, stream, name, mime, conn, model, language, *, 
     if _full_queue(uid):
         raise _busy()
     dub = None
-    if mode := request.headers.get("x-studio-dub"):
+    try:
+        selected = core.dub_upload(request.headers, bool(mcp_source))
+    except ValueError:
+        raise _bad("Проверьте параметры озвучки видео") from None
+    if selected:
         import video_dub
-        if mcp_source or request.headers.get("x-studio-confirmed") != "1":
-            raise _bad("Проверьте параметры озвучки видео")
-        try:
-            volume = float(request.headers.get("x-studio-volume", "0.3"))
-        except ValueError:
-            raise _bad("Проверьте параметры озвучки видео") from None
-        dub = video_dub.plan(uid, mode, request.headers.get("x-studio-mix", "mix"), volume, submitting=True)
+        dub = video_dub.plan(uid, *selected, submitting=True)
         if (conn.id, model, conn.base_url) != dub["sources"]["transcribe"]:
             raise _bad("Проверьте параметры озвучки видео")
     too_big = {"code": "too_big", "message": "запись больше 1 ГиБ"}
@@ -703,7 +682,7 @@ def _enqueue(uid: int, conn, model: str, name: str, source: str, language: "str 
     state.DB.execute("INSERT INTO transcripts(id, user_id, connection_id, model, name, source_media_id, state, detail,"
                      " created, language, listen_media_id, mcp_source) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)",
                      (tid, uid, conn.id if conn else None, model, name, source, QUEUED, now, language, listen,
-                      json.dumps(mcp_source) if mcp_source else None))
+                      core.json_encode(mcp_source) if mcp_source else None))
     return _start_queued(uid, tid)
 
 
@@ -747,7 +726,7 @@ async def retry(tid: str, body: RetryIn, request: Request):
     if row["state"] in ("error", "cancelled"):
         state.DB.execute("UPDATE transcripts SET connection_id = ?, model = ?, language = ?, mcp_source = ?, state = 'queued',"
                          " detail = ?, created = ?, finished = NULL, duration = NULL WHERE id = ? AND user_id = ?",
-                         (conn.id if conn else None, model, language, json.dumps(mcp_source) if mcp_source else None,
+                         (conn.id if conn else None, model, language, core.json_encode(mcp_source) if mcp_source else None,
                           QUEUED, clock.NOW(), tid, uid))
         return _start_queued(uid, tid)
     # Готовый результат остаётся доступен, пока другая попытка с тем же источником выполняется независимо.
@@ -798,8 +777,7 @@ def _done(user_id: int, tid: str):
     return row
 
 
-def _ready(row) -> bool:
-    return row["state"] == "done" and (row["result_media_id"] is not None or bool(row["legacy"]))
+_ready = core.transcript_ready
 
 
 async def _full(user_id: int, row) -> dict:
@@ -872,7 +850,7 @@ async def patch_transcript(tid: str, body: EditIn, request: Request):
         _rename(uid, tid, body.name)
     edits = edits_of(row)
     segments, edited, text = core.apply_edits(result["segments"], edits, checked, MARKER_PREFIX, MARKER_SUFFIX)
-    stored = json.dumps(edits, ensure_ascii=False) if edited else None
+    stored = core.json_encode(edits, ensure_ascii=False) if edited else None
     state.DB.execute("UPDATE transcripts SET edits = ?, text = ? WHERE id = ?",
                      (stored, text, tid))
     log.info("расшифровка %s: правка", tid[:8])
@@ -970,8 +948,7 @@ async def purge(user_id: int, item_id: str) -> None:
     log.info("расшифровка %s: удалена", item_id[:8])
 
 
-def _stem(name: str) -> str:
-    return name.rsplit(".", 1)[0] if "." in name else name
+_stem = core.transcript_stem
 
 
 @router.post("/{tid}/attachments", status_code=201)
@@ -983,12 +960,11 @@ async def to_chat(tid: str, request: Request):
     row = _done(uid, tid)
     mcp_sections.require_media_share(row)
     segments = view(row, await result_of(uid, row))
-    head = f"Расшифровка «{row['name']}»" + (f" · {exports.stamp(row['duration'])}" if row["duration"] else "")
-    text = f"{head}\n\n{exports.txt(segments)}"
-    if len(text) > documents.TEXT_MAX_CHARS:
+    attachment = core.transcript_attachment(row, exports.txt(segments), documents.TEXT_MAX_CHARS)
+    if attachment is None:
         raise HTTPException(413, {"code": "too_big", "message": (
             f"расшифровка длиннее {documents.TEXT_MAX_CHARS:,} знаков — в чат её не передать".replace(",", " "))})
-    name = f"{_stem(row['name'])}.txt"
+    name, text = attachment
     try:
         media_id = await media.save_async(uid, text.encode("utf-8"), "text/plain", name)
     except media.StorageError as e:
@@ -998,8 +974,7 @@ async def to_chat(tid: str, request: Request):
                      " source_transcript_id) VALUES (?, ?, NULL, 'document', ?, ?, ?, ?, ?, ?)",
                      (att_id, uid, name, media_id, text, len(text), clock.NOW(), tid))
     log.info("вложение %s: из расшифровки %s, %d знаков", att_id[:8], tid[:8], len(text))
-    return {"id": att_id, "kind": "document", "name": name, "chars": len(text), "media_id": media_id, "text": text,
-            "tokens": chat.estimate_tokens([{"role": "user", "content": text}])}
+    return core.transcript_attachment_view(att_id, name, media_id, text, chat.estimate_tokens)
 
 
 @router.get("/{tid}/export")

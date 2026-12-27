@@ -3,12 +3,8 @@ import asyncio
 import contextlib
 import hmac
 from dataclasses import dataclass
-import ipaddress
-import json
-import re
 import socket
 import ssl
-from urllib.parse import unquote, urlsplit
 
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
@@ -55,10 +51,7 @@ target = core.broker_target
 
 async def addresses(host, port, *, public):
     result = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    ips = list(dict.fromkeys(record[4][0] for record in result))
-    if not ips or (public and not all(public_ip(ip) for ip in ips)):
-        raise ValueError("address")
-    return ips
+    return core.broker_ips(result, public, public_ip)
 
 
 async def connect(host, port, *, public, tls=False):
@@ -101,12 +94,7 @@ async def via_proxy(proxy, host, port):
     reader, writer = await connect_proxy(proxy, parts, port_of_proxy)
     try:
         if parts.scheme in ("http", "https"):
-            address = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
-            auth = b""
-            if parts.username is not None:
-                pair = unquote(parts.username) + ":" + unquote(parts.password or "")
-                auth = b"Proxy-Authorization: Basic " + core.base64_text(pair.encode()).encode("ascii") + b"\r\n"
-            writer.write(f"CONNECT {address} HTTP/1.1\r\nHost: {address}\r\n".encode() + auth + b"\r\n")
+            writer.write(core.proxy_connect(parts, host, port))
             await writer.drain()
             reply = await reader.readuntil(b"\r\n\r\n")
             if not reply.startswith((b"HTTP/1.1 200 ", b"HTTP/1.0 200 ")):
@@ -120,59 +108,35 @@ async def via_proxy(proxy, host, port):
 
 
 async def socks_proxy(reader, writer, proxy, host, port):
-    ip = ipaddress.ip_address(host)
-    port_bytes = port.to_bytes(2, "big")
-    username = unquote(proxy.username or "").encode()
-    password = unquote(proxy.password or "").encode()
-    if proxy.scheme.startswith("socks4"):
-        if ip.version != 4 or b"\0" in username:
-            raise ValueError("SOCKS4 destination")
-        writer.write(b"\x04\x01" + port_bytes + ip.packed + username + b"\0")
-        await writer.drain()
+    first, auth, connect = core.socks_packets(proxy, host, port)
+    writer.write(first)
+    await writer.drain()
+    if connect is None:
         if (await reader.readexactly(8))[:2] != b"\x00\x5a":
             raise ValueError("SOCKS4 proxy")
         return
-    method = b"\x02" if proxy.username is not None else b"\x00"
-    writer.write(b"\x05\x01" + method)
-    await writer.drain()
-    if await reader.readexactly(2) != b"\x05" + method:
+    if await reader.readexactly(2) != b"\x05" + first[-1:]:
         raise ValueError("SOCKS5 proxy")
-    if method == b"\x02":
-        writer.write(b"\x01" + bytes([len(username)]) + username + bytes([len(password)]) + password)
+    if auth is not None:
+        writer.write(auth)
         await writer.drain()
         if await reader.readexactly(2) != b"\x01\x00":
             raise ValueError("SOCKS5 credentials")
-    writer.write(b"\x05\x01\x00" + (b"\x01" if ip.version == 4 else b"\x04") + ip.packed + port_bytes)
+    writer.write(connect)
     await writer.drain()
-    version, status, _, address_type = await reader.readexactly(4)
-    if version != 5 or status != 0:
-        raise ValueError("SOCKS5 connection")
-    length = {1: 4, 4: 16}.get(address_type)
-    if address_type == 3:
-        length = (await reader.readexactly(1))[0]
+    length = core.socks_reply(await reader.readexactly(4))
     if length is None:
-        raise ValueError("SOCKS5 address")
+        length = (await reader.readexactly(1))[0]
     await reader.readexactly(length + 2)
 
 
 async def service_request(raw, service, reader, writer):
     """Передать один HTTP-запрос локального клиента на выбранный сервер с ключом этого задания."""
-    method, route, version = raw[0].decode("ascii").split()
-    parsed = urlsplit(route)
-    kind, path, destination = core.service_route(method, parsed, version, service)
-    base, host, port = target(destination, None)
-    token = service.get(kind + "_key")
-    if not isinstance(token, str) or not re.fullmatch(r"[!-~]+", token):
-        raise ValueError("service credential")
-    pin = service.get("asr_pin") if kind == "asr" else None
-    tls = base.scheme == "https"
+    host, port, tls, pin, length, expect, packet = core.service_packet(raw, service)
     if pin:
-        if not tls or not re.fullmatch(r"sha256//[A-Za-z0-9+/]{43}=", pin):
-            raise ValueError("service pin")
         tls = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         tls.check_hostname = False
         tls.verify_mode = ssl.CERT_NONE  # SPKI проверяется до передачи заголовков и тела.
-    headers, length, expect = core.service_headers(raw)
     remote, upstream = await connect(host, port, public=False, tls=tls)
     try:
         if pin:
@@ -182,10 +146,7 @@ async def service_request(raw, service, reader, writer):
             actual = core.base64_text(core.sha256_bytes(key))
             if not hmac.compare_digest(actual, pin[8:]):
                 raise ValueError("service pin")
-        suffix = path + ("?" + parsed.query if parsed.query else "")
-        head = (f"{method} {base.path.rstrip('/')}{suffix} HTTP/1.1\r\nHost: {base.netloc}\r\n"
-                f"Authorization: Bearer {token}\r\nConnection: close\r\n").encode("ascii")
-        upstream.write(head + headers + b"\r\n")
+        upstream.write(packet)
         await upstream.drain()
         if expect:
             writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
@@ -263,7 +224,7 @@ class Broker:
                 allowed, proxy, service = self.policy(token)
                 if mode == "C":
                     counts = core.broker_counts(service)
-                    writer.write(json.dumps(counts).encode("ascii"))
+                    writer.write(core.json_encode(counts).encode("ascii"))
                     await writer.drain()
                     return
                 if mode not in ("P", "S"):
@@ -279,18 +240,7 @@ class Broker:
                     admission.reschedule(asyncio.get_running_loop().time() + 1800)
                     await service_request(raw, service, reader, writer)
                     return
-                if not method.isalpha() or http not in ("HTTP/1.0", "HTTP/1.1"):
-                    raise ValueError("request")
-                tunnel = method == "CONNECT"
-                parts, host, port = target(destination, "https" if tunnel else None)
-                if tunnel and (parts.path or parts.query):
-                    raise ValueError("tunnel")
-                if not tunnel and parts.scheme != "http":
-                    raise ValueError("proxy scheme")
-                if allowed is None and port not in DOWNLOAD_PORTS:
-                    raise ValueError("download port")
-                if allowed is not None and (host, port) not in allowed:
-                    raise ValueError("service")
+                host, port, packet = core.proxy_packet(method, destination, http, raw, allowed, DOWNLOAD_PORTS)
                 self.policy(token)
                 if proxy:
                     # A hostname here would allow the proxy to resolve a different destination.
@@ -298,15 +248,11 @@ class Broker:
                     upstream_reader, upstream_writer = await via_proxy(proxy, ip, port)
                 else:
                     upstream_reader, upstream_writer = await connect(host, port, public=allowed is None)
-                if tunnel:
+                if packet is None:
                     writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                     await writer.drain()
                 else:
-                    path = parts.path or "/"
-                    if parts.query:
-                        path += "?" + parts.query
-                    upstream_writer.write(f"{method} {path} {http}\r\nHost: {parts.netloc}\r\n".encode("ascii")
-                                          + b"Connection: close\r\n" + core.proxy_headers(raw))
+                    upstream_writer.write(packet)
                     await upstream_writer.drain()
             async with asyncio.timeout(1800):
                 await exchange(reader, writer, upstream_reader, upstream_writer)

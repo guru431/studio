@@ -87,17 +87,13 @@ async def translated(job, cues):
         texts.extend(group)
     result = []
     for (a, b, _), text in zip(cues, texts, strict=True):
-        text, maximum = core.dub_line(text, b - a, speeches.SAY_MAX)
+        text, task, shortening = core.dub_translation(text, b - a, speeches.SAY_MAX, prompt_catalog.render)
         if not text:
             raise audio.AudioError("Разделите запись на фрагменты до 80 реплик")
-        if maximum is not None:
-            shortening = prompt_catalog.render("dub_shorten_system")
-            task = prompt_catalog.render("dub_shorten_task", length=len(text), max_chars=maximum, text=text)
-            if len(text) > maximum and (shortening or task):
-                compact = await _when_available(job, "translate", lambda conn, model: translate_text.chunk(
-                    conn, model, task or f"Сократи до {maximum} знаков без потери смысла.\n{text}",
-                    "ru", "ru", lambda _: None, system_override=shortening or "Верни только сокращённую реплику."))
-                text = core.dub_compact(text, compact)
+        if task is not None:
+            compact = await _when_available(job, "translate", lambda conn, model: translate_text.chunk(
+                conn, model, task, "ru", "ru", lambda _: None, system_override=shortening))
+            text = core.dub_compact(text, compact)
         result.append((a, b, text))
     return result
 
@@ -184,8 +180,9 @@ async def create(job, source, compressed, segments, duration, store):
         stage("перевожу реплики")
         russian = await translated(job, original)
         vot = temporary(".wav")
-        if job.dubbing["mode"] == "vot" and await vot_track(source, duration, vot):
-            sounds, times = [vot], [[0, round(duration*1000), 1]]
+        use_vot = job.dubbing["mode"] == "vot" and await vot_track(source, duration, vot)
+        if use_vot:
+            sounds, times = [vot], None
         else:
             sounds, times = await synthesis(job, compressed, original, russian, temporary, stage)
         stage("собираю видео")
@@ -193,8 +190,8 @@ async def create(job, source, compressed, segments, duration, store):
         marked, downloads = core.dub_captions(russian, original)
         await audio.file_io(subtitles.write_text, marked, "utf-8")
         output = temporary(".mp4")
-        await audio._operate("dub", [source, subtitles, *sounds], output, cues=times,
-                             duration=round(duration*1000), mix=job.dubbing["mix"], volume=job.dubbing["volume"])
+        await audio._operate("dub", [source, subtitles, *sounds], output,
+                             **core.dub_parameters(duration, job.dubbing, use_vot, times))
         job.files.append(await media.save_stream(job.user_id, chunks(output), "video/mp4", "voiceover.mp4", 1 << 30))
         for name, data in downloads:
             job.files.append(await media.save_async(job.user_id, data, "text/plain", name))

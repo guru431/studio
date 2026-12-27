@@ -8,12 +8,9 @@ import code_transport
 import code_visualizations
 from studio_native import core
 import io
-import json
 import media
 import ocr_render
 import project_access
-import re
-import zipfile
 from PIL import Image, UnidentifiedImageError
 from code_transport import (
     BAD_BODY, DiscoveryQuery, ODD, PATH_MAX, PDFS, PDF_RENDERS, _forget_pdf, _refuse, _relay,
@@ -23,7 +20,6 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import Field, StrictInt
 from typing import Any, Literal
-from urllib.parse import unquote
 
 router = APIRouter()
 
@@ -101,12 +97,12 @@ async def project_skill_text(aid: int, pid: str, body: ProjectSkill, request: Re
     check_pid(pid)
     require_capability(aid, "skills")
     data = await code_transport.ask(request, aid, "skill", project=pid, name=body.name, folder=body.folder)
-    text = data.get("text")
-    if not isinstance(text, str) or len(text.encode("utf-8", "surrogatepass")) > SKILL_TEXT_MAX:
+    try:
+        return {"text": core.project_preview_text(data, SKILL_TEXT_MAX, True)}
+    except ValueError:
         error = _refuse(502, "bridge", ODD)
         _warn(request, aid, "skill", error)
-        raise error
-    return {"text": text}
+        raise error from None
 
 BAD_PATH = "неверный путь"
 
@@ -138,20 +134,16 @@ async def visualization(aid: int, pid: str, body: VisualizationBody, request: Re
     agent = own_agent(request, aid)
     check_pid(pid)
     require_capability(aid, "visualizations")
-    raster = body.source.lower().endswith(code_visualizations.IMAGE_SUFFIXES)
+    raster, absolute = core.visualization_source(body.source, code_visualizations.IMAGE_SUFFIXES)
     if raster:
         require_capability(aid, 'visualization_images')
     # Мост до `hello.visualization_scope` открывает участнику и общий каталог визуализаций Codex с HTML всех
     # проектов владельца: ему — только относительный путь, файл внутри проекта (протокол §17).
-    if agent["user_id"] != request.state.user.id and re.match(r"[A-Za-z]:|[\\/]", body.source):
+    if agent["user_id"] != request.state.user.id and absolute:
         require_capability(aid, "visualization_scope")
     data = await code_transport.ask(request, aid, "visualization", project=pid, source=body.source)
     if raster:
-        image = data.get('image')
-        if not isinstance(image, dict):
-            raise _refuse(502, 'bridge', ODD)
-        if isinstance(image.get('data'), str) and len(image['data']) > (code_transport.IMAGE_MAX + 2) // 3 * 4:
-            raise _refuse(413, 'too_large', 'Изображение больше 10 МиБ')
+        image = _image_payload(data, inline=True)
         raw, mime = await asyncio.to_thread(_image_bytes, image, max_bytes=code_transport.IMAGE_MAX)
         # _image_bytes проверил и base64 (включая алфавит), и изображение; повторное кодирование не нужно.
         text = '<img alt="Визуализация" style="max-width:100%;height:auto" src="data:' + mime + ';base64,' + image['data'] + '">'
@@ -159,14 +151,7 @@ async def visualization(aid: int, pid: str, body: VisualizationBody, request: Re
         if not code_transport._session_open(request.state.digest):
             raise _refuse(409, 'closed', 'Сеанс Студии закрыт')
     else:
-        text = _strings(data, "text")["text"]
-    if not raster:
-        try:
-            size = len(text.encode('utf-8'))
-        except UnicodeEncodeError:
-            raise _refuse(502, "bridge", ODD) from None
-        if size > code_visualizations.MAX_BYTES:
-            raise _refuse(413, "too_large", "Визуализация больше 10 МиБ")
+        text = _preview_text(data, code_visualizations.MAX_BYTES, "Визуализация больше 10 МиБ")
     token = code_visualizations.keep(request.state.user.id, bridge.tag(request.state.digest), aid, pid, text,
                                      source='' if raster else body.source, external=body.external_libraries and not raster)
     return {"token": token}
@@ -193,8 +178,7 @@ async def visualization_frame(aid: int, pid: str, token: str, request: Request):
         return web_preview(fragment)
     images = []
     if source:
-        project_dir = next((row['dir'] for row in projects.get('items', []) if isinstance(row, dict)
-                            and row.get('pid') == pid and isinstance(row.get('dir'), str)), '')
+        project_dir = core.visualization_directory(projects, pid)
         fragment, references = await asyncio.to_thread(code_visualizations.relative_images, fragment, source,
                                                        project_dir, PATH_MAX)
         remaining = code_visualizations.MAX_IMAGE_BYTES
@@ -233,12 +217,7 @@ async def project_web_preview(aid: int, pid: str, body: PathBody, request: Reque
     if not path.lower().endswith((".html", ".htm", ".svg")):
         raise _refuse(422, "invalid", "Не удалось открыть предпросмотр файла")
     result = await code_transport.ask(request, aid, "read", project=pid, path=path)
-    text = _strings(result, "text")["text"]
-    try:
-        if len(text.encode("utf-8")) > media.WEB_PREVIEW_MAX:
-            raise _refuse(413, "too_large", TOO_LARGE)
-    except UnicodeEncodeError:
-        raise _refuse(502, "bridge", ODD) from None
+    text = _preview_text(result, media.WEB_PREVIEW_MAX, TOO_LARGE)
     own_agent(request, aid)
     if not code_transport._session_open(request.state.digest):
         raise _refuse(409, "closed", "Сеанс Студии закрыт")
@@ -267,6 +246,15 @@ def check_path(path: object) -> str:
     if core.project_path(path, PATH_MAX):
         return path
     raise _refuse(422, "path", BAD_PATH)
+
+
+def _preview_text(data: dict, maximum: int, too_large: str) -> str:
+    try:
+        return core.project_preview_text(data, maximum, False)
+    except ValueError:
+        raise _refuse(502, "bridge", ODD) from None
+    except OverflowError:
+        raise _refuse(413, "too_large", too_large) from None
 
 
 def _strings(data: dict, *names: str) -> dict:
@@ -303,14 +291,15 @@ async def file_stats(aid: int, pid: str, body: PathBody, request: Request):
 async def file_operation(aid: int, pid: str, body: FileOperation, request: Request):
     own_agent(request, aid)
     check_pid(pid)
-    path = check_path(body.path)
-    destination = check_path(body.destination) if body.destination is not None else None
-    if not path or (body.operation == "move") != (destination is not None) or destination == "":
-        raise _refuse(422, "invalid", BAD_BODY)
+    try:
+        args = core.project_file_operation(body.operation, body.path, body.destination, PATH_MAX)
+    except ValueError as exc:
+        if str(exc) == "path":
+            raise _refuse(422, "path", BAD_PATH) from None
+        raise _refuse(422, "invalid", BAD_BODY) from None
     project_access.editable(request, aid, pid)      # наблюдателю — 403 `readonly`, не `unsupported` старого моста
     require_capability(aid, "file_operations")
-    await code_transport.ask(request, aid, "file_operation", project=pid, operation=body.operation, path=path,
-              destination=destination)
+    await code_transport.ask(request, aid, "file_operation", project=pid, **args)
     # Перенос/удаление PDF не оставляет старую копию в кэше просмотра.
     _forget_pdf(request.state.user.id, bridge.tag(request.state.digest))
     return Response(status_code=204)
@@ -325,28 +314,26 @@ async def file_upload(aid: int, pid: str, request: Request):
     check_pid(pid)
     project_access.editable(request, aid, pid)      # наблюдателю — 403 `readonly` до чтения тела
     try:
-        path = check_path(unquote(request.headers.get("x-studio-name", ""), errors="strict"))
-    except UnicodeDecodeError:
+        path = core.project_upload_name(request.headers.get("x-studio-name", ""), PATH_MAX)
+    except ValueError:
         raise _refuse(422, "path", BAD_PATH) from None
-    if not path:
-        raise _refuse(422, "path", BAD_PATH)
     require_capability(aid, "file_upload")
     raw = await auth.small_body(request, RAW_MAX)
     if raw is None:
         raise _refuse(413, "too_large", TOO_LARGE_RAW)
-    parts = {}
+    parts, timeout = {}, None
+    replace = request.headers.get("x-studio-replace")
     if "x-studio-transfer" in request.headers:
         require_capability(aid, "file_upload_parts")
-        token = request.headers["x-studio-transfer"]
-        span = core.upload_span(token, request.headers.get("content-range", ""), len(raw))
-        if (not span or request.headers.get("x-studio-replace")
-                or own_agent(request, aid)["user_id"] != request.state.user.id):
+        try:
+            parts, timeout = core.project_upload_part(request.headers["x-studio-transfer"],
+                                                       request.headers.get("content-range", ""), len(raw), replace)
+        except ValueError:
+            raise _refuse(422, "invalid", BAD_BODY) from None
+        if own_agent(request, aid)["user_id"] != request.state.user.id:
             raise _refuse(422, "invalid", BAD_BODY)
-        offset, total = span
-        parts = {"transfer": token, "offset": offset, "total": total}
     await code_transport.ask(request, aid, "file_upload", project=pid, path=path, data=core.base64_text(raw),
-              replace=request.headers.get("x-studio-replace") == "1",
-              reply_timeout=60 if parts and offset + len(raw) == total else None, **parts)
+                             replace=replace == "1", reply_timeout=timeout, **parts)
     _forget_pdf(request.state.user.id, bridge.tag(request.state.digest))
     return Response(status_code=204)
 
@@ -384,11 +371,11 @@ async def export_pdf(aid: int, pid: str, request: Request):
     if raw is None:
         raise _refuse(413, "too_large", TOO_LARGE)
     try:
-        text = raw.decode("utf-8-sig")
-    except UnicodeDecodeError:
+        text = core.project_pdf_text(raw)
+    except ValueError as exc:
+        if str(exc) == "empty":
+            raise _refuse(422, "empty", "Нет текста для экспорта в PDF") from None
         raise _refuse(422, "invalid", BAD_BODY) from None
-    if not text.strip():
-        raise _refuse(422, "empty", "Нет текста для экспорта в PDF")
 
     async def check():
         projects = await code_transport.ask(request, aid, "projects", project=pid)
@@ -407,30 +394,25 @@ async def export_pdf(aid: int, pid: str, request: Request):
 
 
 async def _selected_zip(request, aid, pid, plan):
-    output = io.BytesIO()
-    with zipfile.ZipFile(output, "w") as archive:
-        while entry := plan.pop():
-            path, name, directory = entry
-            if directory:
-                listing = await code_transport.ask(request, aid, "files", project=pid, path=path)
-                try:
-                    plan.expand(path, name, listing)
-                except OverflowError:
-                    raise _refuse(413, "too_large", "В архиве больше 1000 файлов и папок") from None
-                except ValueError as exc:
-                    if str(exc) == "path":
-                        raise _refuse(422, "path", BAD_PATH) from None
-                    raise _refuse(502, "bridge", ODD) from None
-                archive.writestr(name + "/", b"")
-                continue
+    archive = core.StoredZip(64 << 20)
+    while entry := plan.pop():
+        path, name, directory = entry
+        if directory:
+            listing = await code_transport.ask(request, aid, "files", project=pid, path=path)
+            try:
+                plan.expand(path, name, listing)
+            except OverflowError:
+                raise _refuse(413, "too_large", "В архиве больше 1000 файлов и папок") from None
+            except ValueError as exc:
+                if str(exc) == "path":
+                    raise _refuse(422, "path", BAD_PATH) from None
+                raise _refuse(502, "bridge", ODD) from None
+            name, raw = name + "/", b""
+        else:
             data = await code_transport.ask(request, aid, "raw", project=pid, path=path)
             raw = await asyncio.to_thread(_raw_bytes, data)
-            if output.tell() + len(raw) > 64 << 20:
-                raise _refuse(413, "too_large", "Архив выбранных файлов больше 64 МиБ")
-            archive.writestr(name, raw)
-    if output.tell() > 64 << 20:
-        raise _refuse(413, "too_large", "Архив выбранных файлов больше 64 МиБ")
-    return output.getvalue()
+        archive.add(name, raw, clock.NOW())
+    return archive.finish()
 
 
 @router.post("/agents/{aid}/projects/{pid}/files/archive")
@@ -444,6 +426,8 @@ async def file_archive(aid: int, pid: str, body: FileSelection, request: Request
     try:
         async with asyncio.timeout(45):
             output = await _selected_zip(request, aid, pid, plan)
+    except OverflowError:
+        raise _refuse(413, "too_large", "Архив выбранных файлов больше 64 МиБ") from None
     except TimeoutError:
         raise _refuse(504, "timeout", "Подготовка архива заняла слишком много времени") from None
     own_agent(request, aid)
@@ -514,22 +498,14 @@ async def save(aid: int, pid: str, request: Request):
     if raw is None:
         raise _refuse(413, "too_large", TOO_LARGE)
     try:
-        body = json.loads(raw)
-    except (ValueError, RecursionError):
-        body = None
-    if not isinstance(body, dict):
-        raise _refuse(422, "invalid", BAD_BODY)
-    path = check_path(body.get("path"))
-    text, version = body.get("text"), body.get("version")
-    if not isinstance(text, str) or not isinstance(version, str):
-        raise _refuse(422, "invalid", BAD_BODY)
-    try:
-        size = len(text.encode())
-    except UnicodeEncodeError:                # одинокий суррогат из JSON — в UTF-8 его нет
+        fields = core.project_edit(raw, PATH_MAX, FILE_MAX)
+    except ValueError as exc:
+        if str(exc) == "path":
+            raise _refuse(422, "path", BAD_PATH) from None
         raise _refuse(422, "invalid", BAD_BODY) from None
-    if size > FILE_MAX:
-        raise _refuse(413, "too_large", TOO_LARGE)
-    data = await code_transport.ask(request, aid, "save", project=pid, path=path, text=text, version=version)
+    except OverflowError:
+        raise _refuse(413, "too_large", TOO_LARGE) from None
+    data = await code_transport.ask(request, aid, "save", project=pid, **fields)
     return _strings(data, "version")
 
 
@@ -551,17 +527,27 @@ def _pdf_bytes(data: dict) -> bytes:
     return raw
 
 
+def _image_payload(data, *, inline=False):
+    try:
+        return core.project_image_payload(data, inline, code_transport.IMAGE_MAX)
+    except OverflowError:
+        raise _refuse(413, 'too_large', 'Изображение больше 10 МиБ') from None
+    except ValueError:
+        raise _refuse(502, 'bridge', ODD) from None
+
+
 def _image_bytes(data: dict, *, max_bytes: int | None = None) -> tuple[bytes, str]:
     raw = _raw_bytes(data)
     if max_bytes is not None and len(raw) > max_bytes:
         raise _refuse(413, 'too_large', 'Изображение больше 10 МиБ')
     try:
         with Image.open(io.BytesIO(raw)) as image:
-            mime = {'PNG': 'image/png', 'JPEG': 'image/jpeg', 'WEBP': 'image/webp', 'GIF': 'image/gif'}.get(image.format)
-            if not mime:
-                raise _refuse(415, 'not_image', 'Формат изображения не поддерживается')
-            if image.width * image.height > 16_000_000:
-                raise _refuse(413, 'too_large', 'Изображение больше 16 мегапикселей')
+            try:
+                mime = core.project_image_mime(image.format, image.width, image.height)
+            except ValueError:
+                raise _refuse(415, 'not_image', 'Формат изображения не поддерживается') from None
+            except OverflowError:
+                raise _refuse(413, 'too_large', 'Изображение больше 16 мегапикселей') from None
             image.verify()
     except (Image.DecompressionBombError, Image.DecompressionBombWarning):
         # больше MAX_IMAGE_PIXELS Pillow, то есть и 16 Мп; предупреждение — ошибка, если фильтр
@@ -594,9 +580,7 @@ async def history_image(aid: int, pid: str, chat: str, body: HistoryImage, reque
     require_capability(aid, 'history_images')
     data = await code_transport.ask(request, aid, 'history_image', project=pid, chat=chat,
                      message_id=body.message_id, index=body.index, passive=True)
-    if isinstance(data.get('data'), str) and len(data['data']) > (code_transport.IMAGE_MAX + 2) // 3 * 4:
-        raise _refuse(413, 'too_large', 'Изображение больше 10 МиБ')
-    raw, mime = await asyncio.to_thread(_image_bytes, data)
+    raw, mime = await asyncio.to_thread(_image_bytes, _image_payload(data))
     if len(raw) > code_transport.IMAGE_MAX:
         raise _refuse(413, 'too_large', 'Изображение больше 10 МиБ')
     own_agent(request, aid)

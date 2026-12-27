@@ -12,6 +12,195 @@ import re
 from statistics import median
 import unicodedata
 
+from .reference_activity_queries import (
+    active_accounts, history_queries, visible_jobs, job_results, trash_query, storage_queries,
+    takeout_media_query, takeout_filenames,
+)
+from .reference_agent_dispatch import (
+    bridge_arguments, bridge_window, bridge_options, bridge_visible, bridge_engine, engine_error,
+    usage_options, software_options,
+)
+from .reference_agent_feed import (
+    agent_devices, refresh_targets, device_events, activity_devices, activity_grants,
+    activity_sessions, activity_visible, expire_agent_previews, forget_agent_preview, AgentFeed,
+)
+from .reference_agent_files import (
+    project_edit, project_file_operation, project_upload_name, project_upload_part, project_pdf_text,
+    project_preview_text, visualization_source, visualization_directory, project_image_payload,
+    project_image_mime, desktop_operation, desktop_open,
+)
+from .reference_agent_json import (
+    json_encode, bridge_json_bytes, bridge_socket_text, mirror_json, mirror_digest,
+)
+from .reference_agent_turns import (
+    agent_actions, agent_search_page, chat_quota, studio_session, recovered_ids, agent_turn_request,
+    reserve_turn, restore_turn, sync_intent,
+)
+from .reference_audio_transport import (
+    asr_request, asr_result, asr_text_segments, tts_request, audio_environment, audio_sources,
+    audio_compatible, dub_translation, dub_upload, dub_parameters,
+)
+from .reference_backup_checks import (
+    management_pairs, backup_retired, backup_integrity, backup_schema, backup_relations,
+    backup_secrets, backup_space, backup_file,
+)
+from .reference_bridge_lifecycle import (
+    agent_welcome, bridge_frame_json, bridge_frame_kind, bridge_event_done, bridge_event_targets,
+    bridge_watchers, bridge_unsubscribe, bridge_close_targets, bridge_push_body, bridge_reminders,
+    bridge_prune_cards, bridge_unread,
+)
+from .reference_broker_wire import (
+    worker_credential, service_packet, proxy_packet, proxy_connect, socks_packets, socks_reply,
+    broker_ips,
+)
+from .reference_catalogue_routes import (
+    catalogue_origin, catalogue_account, catalogue_file_route, catalogue_headers, catalogue_recall,
+    catalogue_response, catalogue_selection, catalogue_unpacked,
+)
+from .reference_chat_library import (
+    chat_project_fields, chat_project_card, chat_project_list, chat_member_preview, shared_dialog,
+    library_text, library_role_defaults, library_skill_defaults, project_file_bindings,
+    project_trash_bindings, project_upload_mode, project_block_action, project_chat_selection,
+    project_zip_tree,
+)
+from .reference_cli_session import (
+    cli_settings, cli_valid_endpoint, cli_bind_profile, cli_target_model, cli_probe_result,
+    cli_check_plan, cli_check_reply, cli_response_status, CliChunks,
+)
+from .reference_connection_rules import (
+    connection_secret, endpoint_problem, provider_problem, gateway_problem, via_problem,
+    connection_flags, connection_effects, section_changes, section_overview, cleaner_policy,
+    cleaner_config, cleaner_public, ntfy_origin,
+)
+from .reference_creation_epoch import (
+    CreationEpoch,
+)
+from .reference_delivery_rules import (
+    delivery_languages, ntfy_targets, ntfy_previous, ntfy_issue, push_headers, notice_visible,
+    smtp_environment, smtp_control, smtp_destination, smtp_apply, mail_invite_links,
+    mail_invite_body, mail_public_fields, session_cards, profile_exa_key,
+)
+from .reference_device_catalog import (
+    enrollment_fields, device_details, refresh_catalog, device_event_filter,
+)
+from .reference_diagnostics import (
+    probe_millis, probe_down, probe_urls, probe_route, probe_layers, probe_model_ids,
+    probe_discovery, probe_refused, probe_result, browser_check, profile_refusal,
+)
+from .reference_dialog_turns import (
+    turn_parameters, browser_turn, browser_answer, browser_answer_fields, dialog_title,
+    dialog_model_changed, dialog_patch_fields, dialog_profile_fields, dialog_page_view,
+    dialog_source_flags, turn_history_policy, pending_answer, pending_signature,
+    pending_resume_fields, chat_prompt_date, chat_tool_rounds, chat_history_excerpt,
+    chat_summary_head,
+)
+from .reference_disk_transfers import (
+    disk_login, disk_accounts, disk_duplicate, disk_settings, disk_destination, DiskDownload,
+    disk_issue, DiskZipBuffer, disk_upload_event,
+)
+from .reference_document_steps import (
+    office_request, office_header, office_size, office_result, office_environment,
+    document_environment, pdf_inputs, pdf_merge, pdf_png_names, pdf_crops, sheet_chart,
+    sheet_conditions, slide_content,
+)
+from .reference_file_zip import (
+    StoredZip,
+)
+from .reference_gallery_state import (
+    gallery_filters, gallery_mcp_query, photo_bind_series, photo_end_queued, photo_cancel,
+    photo_tasks, photo_accept_text, photo_deliver, photo_release_ocr, photo_release_wait,
+    video_sources, video_ancestors, video_mcp_chain, video_repeat_source, video_repeat_items,
+)
+from .reference_history_queries import (
+    lock_expired, lock_selection, hidden_records, search_queries, search_detail_query, job_queries,
+    history_cursor,
+)
+from .reference_knowledge_tasks import (
+    knowledge_rows, knowledge_complete, knowledge_attached, knowledge_head, knowledge_embeds,
+    knowledge_vectors, knowledge_rerank, lookup_name, lookup_period, lookup_uploads, deadline_keys,
+    knowledge_title, knowledge_source,
+)
+from .reference_layout_editor import (
+    fill_nodes, filled_document, LayoutEditor, translation_layer, translation_sources,
+    translation_batch,
+)
+from .reference_lookup_requests import (
+    web_destination, research_page, youtube_command, reference_limit, gutenberg_download,
+    mts_directory, mts_headers, mts_requests, mts_credential, rates_params, video_overview,
+)
+from .reference_mcp_pipeline import (
+    mcp_clean_text, mcp_user_files, mcp_section_models, mcp_model_settings, mcp_selected_models,
+    mcp_tool_error, mcp_job_id, mcp_job_status, mcp_job_result, mcp_inline_audio, mcp_upload_payload,
+    mcp_clone_supported, mcp_history_files, mcp_history_page, mcp_retry_ids,
+)
+from .reference_mcp_session import (
+    mcp_ids_valid, mcp_name_valid, mcp_connection_values, mcp_session_valid, mcp_signature,
+    mcp_review, mcp_contract_decision, mcp_catalog_tools, mcp_chat_tools, mcp_without_specs,
+    mcp_section_tools, mcp_cache_put, mcp_cache_forget, mcp_chat_media,
+)
+from .reference_media_records import (
+    media_storage_path, media_purge_values, media_waiting_filter, media_orphan_batch,
+    media_archive_expire, media_archive_create, media_archive_get, media_archive_entries,
+    library_unpublished, library_item, library_destination, library_committed, library_transfers,
+)
+from .reference_media_runner import (
+    worker_tools, worker_download_commands, worker_reuse, worker_needs, worker_job_services,
+    worker_secrets, worker_command, worker_begin, worker_event, media_resume_info, media_job_log,
+    media_source_status, media_proxy_mode, media_job_inputs, media_job_page, media_job_space,
+)
+from .reference_mirror_transfer import (
+    mirror_rules, mirror_relink, mirror_listing, mirror_probe, mirror_states, mirror_auto_action,
+    mirror_started, mirror_running, mirror_targets, mirror_same_address, mirror_destination,
+)
+from .reference_multipart import (
+    multipart_form, history_fit, photo_fields,
+)
+from .reference_oidc_fields import (
+    oidc_metadata, oidc_request, oidc_grant, oidc_bearer, oidc_ticket, oidc_profile,
+)
+from .reference_owui_session import (
+    owui_label, owui_base, owui_host, owui_id_valid, owui_fingerprint, owui_cert_error, owui_server,
+    owui_signin, owui_identity, owui_session_valid, owui_attempt, owui_merge_chats, owui_model_list,
+    owui_file_card, owui_link_update, owui_wire_token, owui_wire_refusal, owui_pending_ids,
+    owui_rekey, owui_waiting,
+)
+from .reference_picture_pipeline import (
+    picture_normalize, picture_mask, picture_brush, picture_merge, picture_thumbnail,
+    picture_upscale, picture_result, video_frame, video_motion,
+)
+from .reference_recording_report import (
+    RecordingBatch, minutes_document,
+)
+from .reference_reply_export import (
+    reply_word_body, reply_remaining_formats, chat_print_tag, chat_print_html, chat_pdf_env,
+    chat_archive_size, chat_archive_crc, chat_archive_create, chat_archive_lookup,
+)
+from .reference_scan_pipeline import (
+    document_stage, photo_reader, scan_tiff, scan_uploads, scan_edited, scan_box_rows, scan_page_ref,
+    scan_progress, scan_attempt, scan_mcp_result,
+)
+from .reference_server_fields import (
+    studio_revision, studio_instance, service_origins, oidc_endpoint, oidc_settings, service_proxy,
+    lookup_route, authenticator_input, authenticator_uri, backup_labels, preview_size, preview_hold,
+    preview_owner, preview_check,
+)
+from .reference_session_state import (
+    session_view, login_buckets, password_length, login_delay, challenge_issue, challenge_take,
+    challenges_forget, screen_state, admin_changed_fields, response_headers,
+)
+from .reference_source_policy import (
+    protected_source_sql, protected_record_sql, protected_media_sql,
+)
+from .reference_speech_records import (
+    speech_batch, speech_notice, speech_previous, speech_chat_cursor, speech_release_models,
+    speech_clip_limit, speech_group, transcript_detail, transcript_stored, transcript_legacy_values,
+    transcript_ready, transcript_stem, transcript_attachment, transcript_attachment_view,
+    voice_gateway, voice_changes,
+)
+from .reference_stream_round import (
+    ChatRound, mcp_thought, mcp_delta, stream_call_key, held_tools, compacted_dialog,
+    summary_layout_fits, summary_request, stream_sse,
+)
 from .reference_relay import (
     cli_part, cli_route, cli_request,
 )

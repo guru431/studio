@@ -117,12 +117,22 @@ pub struct ZipDirectory {
     threshold: u64,
     central: Vec<u8>,
     offset: u64,
+    file_attributes: bool,
     #[pyo3(get)]
     count: u64,
 }
 
 fn overflow() -> PyErr {
     PyOverflowError::new_err("ZIP64")
+}
+
+impl ZipDirectory {
+    pub(super) fn for_files() -> Self {
+        Self {
+            file_attributes: true,
+            ..Self::new(u32::MAX)
+        }
+    }
 }
 
 #[pymethods]
@@ -133,11 +143,12 @@ impl ZipDirectory {
             threshold: threshold.into(),
             central: vec![],
             offset: 0,
+            file_attributes: false,
             count: 0,
         }
     }
 
-    fn entry<'py>(
+    pub(super) fn entry<'py>(
         &mut self,
         py: Python<'py>,
         name: &str,
@@ -153,10 +164,12 @@ impl ZipDirectory {
         let field = if big { u32::MAX } else { size as u32 };
         let here = if far { u32::MAX } else { self.offset as u32 };
         let (time, date) = dos;
-        let attrs = if name.ends_with('/') {
-            0o40755u32 << 16 | 0x10
-        } else {
-            0o100644u32 << 16
+        // Выделенные файлы сохраняют атрибуты прежнего zipfile.writestr.
+        let attrs = match (self.file_attributes, name.ends_with('/')) {
+            (true, true) => 0o40775u32 << 16 | 0x10,
+            (true, false) => 0o600u32 << 16,
+            (false, true) => 0o40755u32 << 16 | 0x10,
+            (false, false) => 0o100644u32 << 16,
         };
         // CRC и размер сразу в локальном заголовке, без необязательного дескриптора данных.
         let mut local = Vec::with_capacity(name.len() + 50);
@@ -187,7 +200,11 @@ impl ZipDirectory {
 
         let data = 16 * u16::from(big) + 8 * u16::from(far);
         let extra = if data > 0 { data + 4 } else { 0 };
-        let made = (3 << 8) | version;
+        let made = if self.file_attributes && cfg!(windows) {
+            version
+        } else {
+            (3 << 8) | version
+        };
         let row = &mut self.central;
         fields!(
             row,
@@ -224,7 +241,7 @@ impl ZipDirectory {
         Ok(PyBytes::new(py, &local))
     }
 
-    fn end<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+    pub(super) fn end<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let (count, start, size) = (self.count, self.offset, self.central.len() as u64);
         let mut end = Vec::with_capacity(98);
         if count >= u16::MAX as u64 || start >= self.threshold || size >= self.threshold {

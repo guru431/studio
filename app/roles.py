@@ -13,7 +13,6 @@
 пишутся.
 """
 import logging
-import re
 import uuid
 from typing import Annotated, Literal
 
@@ -41,8 +40,6 @@ INPUT = {"code": "input",
          "message": f"имя роли — от 1 до {NAME_MAX} знаков одной строкой, текст — от 1 до {TEXT_MAX} знаков"}
 FULL = {"code": "roles", "message": f"не больше {MAX_ROLES} ролей — удалите ненужные"}
 GONE = {"code": "gone", "message": "такой роли нет"}
-# NUL и одиночные суррогаты: SQLite и JSON страницы их не перенесут
-BAD = re.compile("[\x00\ud800-\udfff]")
 
 Lang = Literal["ru", "en"]
 
@@ -112,9 +109,7 @@ BUILTIN = {
 
 
 def _clean(text: str) -> str:
-    if BAD.search(text):
-        raise ValueError("bad character")
-    return text
+    return core.library_text(text, False)
 
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=NAME_MAX, pattern=r"^[^\r\n]*$"),
@@ -168,13 +163,11 @@ def seed_defaults() -> None:
     with sections.transaction():
         if state.DB.execute("SELECT 1 FROM settings WHERE key = ?", (SEEDED,)).fetchone() is not None:
             return
-        now = clock.NOW()
-        for lang, items in BUILTIN.items():
-            for position, (key, name, text) in enumerate(items):
-                state.DB.execute("INSERT INTO role_defaults(lang, name, text, position, builtin, created, updated)"
-                                 " VALUES (?, ?, ?, ?, ?, ?, ?)", (lang, name, text, position, key, now, now))
+        rows = core.library_role_defaults(BUILTIN, clock.NOW())
+        state.DB.executemany("INSERT INTO role_defaults(lang, name, text, position, builtin, created, updated)"
+                             " VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
         state.DB.execute("INSERT INTO settings(key, value) VALUES (?, '1')", (SEEDED,))
-    log.info("роли: умолчания засеяны, %d", sum(len(items) for items in BUILTIN.values()))
+    log.info("роли: умолчания засеяны, %d", len(rows))
 
 
 def defaults(lang: "str | None" = None) -> list[dict]:

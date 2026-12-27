@@ -22,7 +22,6 @@ sections-voice-design, 6.1 и 6.3–6.5; контракт шлюза свере�
 import asyncio
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlencode
 
 import httpx
 
@@ -75,10 +74,6 @@ class Limits:
     max_seconds: int
 
 
-def _max_seconds(value) -> "int | None":
-    return value if type(value) is int and value >= LIMITS_MIN_SEC else None
-
-
 async def limits(conn, model: str) -> Limits:
     """Самая длинная запись, которую источник распознаёт за один запрос. srvllm и s06 — их маршрут пределов (кэш
     LIMITS_TTL_SEC и на «нет маршрута»); внешний сервис, нет маршрута, неверный ответ — `transcripts.DURATION_MAX`.
@@ -98,9 +93,10 @@ async def limits(conn, model: str) -> Limits:
         r = await upstream.request(conn, "GET", f"{conn.base_url}/speech/limits", timeout=LIMITS_TIMEOUT_SEC)
     except (httpx.HTTPError, upstream.UpstreamRefused):
         return fallback
-    if r.status_code not in (200, 404):
+    cacheable, seconds = core.speech_clip_limit(
+        r.status_code, upstream.json_body(r) if r.status_code == 200 else None, LIMITS_MIN_SEC)
+    if not cacheable:
         return fallback
-    seconds = _max_seconds(upstream.json_body(r).get("max_seconds")) if r.status_code == 200 else None
     found = Limits(seconds) if seconds else fallback
     LIMITS[key] = (clock.NOW(), found)
     return found
@@ -134,20 +130,15 @@ async def _post(conn, url: str, timeout: float, **kw) -> httpx.Response:
 
 
 def _segments(body: dict) -> list[Segment]:
-    return [Segment(*s) for s in core.speech_segments(body)]
+    return core.asr_result(body, "", False, Segment)
 
 
 def segments_from_labeled(text: str) -> list[Segment]:
-    return [Segment(*s) for s in core.labeled_segments(text)]
+    return core.asr_text_segments(text, False, Segment)
 
 
 def segments_from_srt(text: str) -> list[Segment]:
-    return [Segment(*s) for s in core.srt_segments(text)]
-
-
-def _text(r: httpx.Response) -> str:
-    text = upstream.json_body(r).get("text")
-    return text.strip() if isinstance(text, str) else ""
+    return core.asr_text_segments(text, True, Segment)
 
 
 async def read_recording(audio: Path) -> bytes:
@@ -172,26 +163,19 @@ def separates_speakers(conn, model: str) -> bool:
 async def _recognize(conn, model, data, mime, name, language, *, dictation):
     option = model_options.get(conn, "dictation" if dictation else "transcribe", model)
     try:
-        path, fields, retry = core.asr_plan(conn.kind, conn.s06, model, option, language, dictation, ASR_QUERY)
+        path, url, timeout, request, retry = core.asr_request(
+            conn, model, option, language, dictation, ASR_QUERY, (name, data, mime),
+            (ASR_TIMEOUT_SEC, LITE_TIMEOUT_SEC, EXTERNAL_TIMEOUT_SEC))
     except ValueError as exc:
         raise SpeechError(str(exc)) from None
-    url = f"{conn.base_url}{path}"
-    audio = (name, data, mime)
-    if path == "/speech/asr":
-        r = await _post(conn, f"{url}?{urlencode(fields)}", ASR_TIMEOUT_SEC, files={"audio_file": audio})
-        return _segments(upstream.json_body(r))
-    timeout = {"/speech/lite/transcriptions": LITE_TIMEOUT_SEC,
-               "/audio/transcriptions": EXTERNAL_TIMEOUT_SEC}.get(path, ASR_TIMEOUT_SEC)
     try:
-        r = await _post(conn, url, timeout, data=fields, files={"file": audio})
+        r = await _post(conn, url, timeout, **request)
     except BadRequest:
         # Некоторые совместимые модели не принимают verbose_json.
         if retry is None:
             raise
-        r = await _post(conn, url, timeout, data=retry, files={"file": audio})
-    if dictation:
-        return _text(r)
-    return _segments({"text": _text(r)} if path == "/speech/lite/transcriptions" else upstream.json_body(r))
+        r = await _post(conn, url, timeout, **retry)
+    return core.asr_result(upstream.json_body(r), path, dictation, Segment)
 
 
 async def transcribe(conn, model: str, audio: Path, mime: str, language: "str | None" = None) -> list[Segment]:
@@ -213,17 +197,13 @@ async def say(conn, model: str, text: str, voice, language: "str | None" = None)
     """Одна фраза: srvllm — `voice` = (WAV образца, его текст), ответ WAV; совместимый API — имя голоса.
     Silero возвращает WAV, остальные совместимые сервисы — MP3. Язык передаётся только шлюзу."""
     option = model_options.get(conn, "speech", model)
-    sample = conn.kind == "srvllm"
     try:
-        route, fields, mime = core.tts_plan(sample, model, option, text, voice, TTS_LANGUAGES.get(language, TTS_LANGUAGE))
+        url, timeout, request, mime = core.tts_request(conn, model, option, text, voice,
+                                                       TTS_LANGUAGES.get(language, TTS_LANGUAGE),
+                                                       (TTS_TIMEOUT_SEC, EXTERNAL_TIMEOUT_SEC))
     except ValueError as exc:
         raise SpeechError(str(exc)) from None
-    url = f"{conn.base_url}{route}"
-    if sample:
-        r = await _post(conn, url, TTS_TIMEOUT_SEC, data=fields,
-                        files={"ref_audio": ("voice.wav", voice[0], "audio/wav")})
-    else:
-        r = await _post(conn, url, EXTERNAL_TIMEOUT_SEC, json=fields)
+    r = await _post(conn, url, timeout, **request)
     if not r.content or r.headers.get("content-type", "").startswith("application/json"):
         raise SpeechError("служба озвучки не вернула звук")
     return r.content, mime
@@ -233,20 +213,18 @@ async def free_card(conn) -> None:
     """Release моделей картинок и gemma-abl перед речью srvllm; итог не важен (занятую дождётся шлюз)."""
     if conn.kind != "srvllm" or not await images.free_models(conn):
         return
-    for model, option in model_options.for_section(conn, "photo").items():
-        if option.get("format") == "description":
-            try:
-                await images.release_description(conn, model)
-            except (httpx.HTTPError, upstream.UpstreamRefused):
-                continue
+    for model in core.speech_release_models(model_options.for_section(conn, "photo")):
+        try:
+            await images.release_description(conn, model)
+        except (httpx.HTTPError, upstream.UpstreamRefused):
+            continue
 
 
 def turns(segments: list[Segment]) -> tuple[list[Segment], list[dict]]:
     """`SPEAKER_xx` → «Собеседник N» по первому появлению; соседние реплики одного собеседника —
     одна. Без собеседников сегменты остаются как есть. Второе — сегменты до склейки
     `{start, end, speaker, text, turn}` (`turn` — номер реплики): по ним SRT."""
-    rows, raw = core.speech_turns([(s.start, s.end, s.speaker, s.text) for s in segments])
-    return [Segment(*s) for s in rows], raw
+    return core.speech_group(segments, Segment)
 
 
 def speakers(segments: list[Segment]) -> list[Segment]:

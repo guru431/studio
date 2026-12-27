@@ -76,14 +76,10 @@ async def probe(uid, kind=None):
             return None
         status = response.status_code
         content = core.cli_probe_content(status, response.json() if status == 200 else None)
-        if isinstance(content, str):
-            return {"warning": content}
-        if (state.DB.execute("SELECT settings, token_enc FROM studio_cli").fetchone() != row
-                or kind == "vision" and studio_cli.vision() != vision):
-            return {"warning": "changed"}
-        if warning := core.cli_warning(content, kind):
-            return {"warning": warning}
-        return {"model": model, "context": config.context}
+        changed = not isinstance(content, str) and (
+            state.DB.execute("SELECT settings, token_enc FROM studio_cli").fetchone() != row
+            or kind == "vision" and studio_cli.vision() != vision)
+        return core.cli_probe_result(content, kind, changed, model, config.context)
     except InvalidToken:
         return {"warning": "auth"}
     except (ValueError, RecursionError, TimeoutError, httpx.HTTPError, upstream.UpstreamRefused):
@@ -106,17 +102,10 @@ def authorize(link, turn, purpose=None):
     config = studio_cli.Config.model_validate_json(row["settings"])
     if not studio_cli.gateway(config.api_url):
         raise PermissionError
-    if getattr(link, "hello", {}).get("android_v1"):
-        if uid != link.user_id or purpose not in ("agent", "vision"):
-            raise PermissionError
-        if purpose == "vision":
-            target = studio_cli.vision()
-            if not target:
-                raise PermissionError
-            if target != "main":
-                config.model = target
-    elif purpose is not None:
-        raise PermissionError
+    android = bool(getattr(link, "hello", {}).get("android_v1"))
+    owner = uid == link.user_id
+    target = studio_cli.vision() if android and owner and purpose == "vision" else None
+    config.model = core.cli_target_model(config.model, android, owner, purpose, target)
     return config, row["token_enc"]
 
 
@@ -212,15 +201,14 @@ class Relay:
             status = 502
             async with upstream.stream(SimpleNamespace(id="studio_cli"), "POST", url, headers=headers,
                                        auth="Bearer " + security.decrypt(token), json=body, timeout=timeout) as response:
-                if response.status_code != 200:
-                    # Ошибки провайдера могут содержать ключ или служебный адрес.
-                    status = response.status_code if 400 <= response.status_code <= 599 else 502
-                else:
-                    stream = response.headers.get("content-type", "").startswith("text/event-stream")
+                # Ошибки провайдера могут содержать ключ или служебный адрес.
+                status, stream = core.cli_response_status(response.status_code, response.headers.get("content-type", ""))
+                if status == 200:
+                    status = 502  # при обрыве потока после отправки заголовка
                     await send(status=200, stream=stream)
                     async for block in response.aiter_bytes():
-                        for start in range(0, len(block), 65536):
-                            await send(data=core.base64_text(block[start:start + 65536]))
+                        for chunk in core.CliChunks(block):
+                            await send(data=chunk)
                     await send(end=True)
                     return
         except (HTTPException, PermissionError, InvalidToken):

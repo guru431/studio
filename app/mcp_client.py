@@ -55,7 +55,6 @@ RESOURCES_MAX = 64                           # ресурсов сервера �
 RESOURCE_URI_MAX = 2048
 RESOURCE_MAX = 1024 * 1024                   # текст ресурса из resources/read, байт UTF-8
 PROTOCOL = "2025-06-18"
-HEADER = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+")
 FORBIDDEN = {"host", "cookie", "content-length", "transfer-encoding", "connection", "content-type", "accept",
              "mcp-session-id", "mcp-protocol-version", "x-studio-user"}
 
@@ -125,8 +124,7 @@ def servers(uid, *, enabled_only=False):
 
 
 def selected(uid, ids):
-    if (not isinstance(ids, list) or len(ids) > MAX_SERVERS
-            or any(type(sid) is not int for sid in ids) or len(set(ids)) != len(ids)):
+    if not core.mcp_ids_valid(ids, MAX_SERVERS):
         raise refused("Выберите не больше 16 подключений MCP", "invalid", 422)
     return [row(uid, sid) for sid in ids]
 
@@ -151,8 +149,7 @@ def _address(url):
 
 
 def _values(body, old=None):
-    if (not body.name.strip() or any(ord(c) < 32 or 0xD800 <= ord(c) <= 0xDFFF for c in body.name)
-            or not upstream.is_allowed(body.url) or httpx.URL(body.url).fragment):
+    if not core.mcp_name_valid(body.name) or not upstream.is_allowed(body.url) or httpx.URL(body.url).fragment:
         raise refused("Укажите имя и адрес MCP из списка разрешённых адресов администратора", "invalid", 422)
     keep = body.token is None or body.headers is None or None in body.headers.values()
     previous = secret(old) if old is not None and keep else {}
@@ -162,13 +159,10 @@ def _values(body, old=None):
             (body.token is None and previous.get("token")) or (body.headers is None and previous.get("headers"))
             or (body.headers is not None and None in body.headers.values())):
         raise refused("Новый адрес MCP — введите токен и значения заголовков заново", "invalid", 422)
-    token = body.token if body.token is not None else previous.get("token", "")
-    kept = previous.get("headers", {})
-    headers = kept if body.headers is None else {k: kept.get(k) if v is None else v for k, v in body.headers.items()}
-    if (len(headers) > 32 or any(v is None or not HEADER.fullmatch(k) or k.lower() in FORBIDDEN or len(v) > 8192
-                              or any(not 32 <= ord(c) <= 126 for c in v) for k, v in headers.items())
-            or any(not 32 <= ord(c) <= 126 for c in token)):
+    values = core.mcp_connection_values(body.token, body.headers, previous, FORBIDDEN)
+    if values is None:
         raise refused("Проверьте токен и дополнительные HTTP-заголовки", "invalid", 422)
+    token, headers = values
     encrypted = None
     if old is not None and (body.url, bool(body.enabled), bool(body.protected)) == (
             old["url"], bool(old["enabled"]), bool(old["protected"])):
@@ -179,7 +173,7 @@ def _values(body, old=None):
         if (token, headers) == (previous.get("token"), previous.get("headers", {})):
             encrypted = old["secret_enc"]
     if encrypted is None:
-        encrypted = security.encrypt(json.dumps({"token": token, "headers": headers}))
+        encrypted = security.encrypt(core.json_encode({"token": token, "headers": headers}))
     return body.name.strip(), body.url, encrypted, int(body.enabled)
 
 
@@ -295,11 +289,8 @@ class PromptIn(BaseModel):
     arguments: dict[str, str] = Field(default_factory=dict, max_length=PROMPT_ARGUMENTS_MAX)
 
 
-def _catalog_tool(item, tool, rules, review):
-    hint = mcp_sources.effective(tool, rules.get(tool["name"]) if item["user_id"] is None else None)
-    return {"name": tool["name"], "title": _text(tool.get("title"), 160),
-            "description": _text(tool.get("description"), 2000), "open_world": hint["open_world"],
-            "confirm": hint["confirm"] is not None or review == "confirm"}
+def _hint_settings():
+    return mcp_sources.PUBLIC_WEB_TOOLS, mcp_sources.CONFIRM_MESSAGE_MAX, mcp_sources.CONFIRM_WHEN_MAX
 
 
 async def catalog_for(uid, refresh=False):
@@ -322,13 +313,9 @@ async def catalog_for(uid, refresh=False):
             found = await mcp_sources.catalog(session, mcp_sources.LIST_SEC, refresh=refresh)
             rules = mcp_sources.policy(item["id"]) if item["user_id"] is None else {}
             mode, approved, _ = mcp_catalog_policy.rule(item["id"])
-            tools = []
-            for tool in found.tools:
-                if not core.mcp_tool_valid(tool, False) or not access.tool_allowed(uid, item["id"], tool["name"]):
-                    continue
-                review = mcp_catalog_policy.state_for(tool, mode, approved)
-                if review != "deny":
-                    tools.append(_catalog_tool(item, tool, rules, review))
+            visible = [tool for tool in found.tools if core.mcp_tool_valid(tool, False)
+                       and access.tool_allowed(uid, item["id"], tool["name"])]
+            tools = core.mcp_catalog_tools(visible, rules, (mode, approved), _hint_settings())
             instructions = (found.instructions or "").strip()[:mcp_sources.INSTRUCTIONS_MAX] or None
             import mcp_contracts              # здесь, не при загрузке: модуль сам импортирует mcp_client
             import mcp_files                  # здесь, не при загрузке: mcp_files тянет разделы и chat
@@ -446,7 +433,7 @@ class Session:
                         raise refused(f"MCP ответил HTTP {response.status_code}")
                     if method == "initialize":
                         session = response.headers.get("mcp-session-id")
-                        if session and (len(session) > 1024 or any(not 0x21 <= ord(c) <= 0x7e for c in session)):
+                        if not core.mcp_session_valid(session):
                             raise refused("MCP вернул неверный идентификатор сессии")
                         self.session = session
                     if notification:
@@ -539,18 +526,11 @@ class Session:
         except TimeoutError:
             raise refused("MCP не подтвердил текущий контракт инструмента", "catalog_changed") from None
         mode, approved, _ = mcp_catalog_policy.rule(self.sid)
-        if mode == "inherit":
-            return
-        observed = next((tool for tool in tools if isinstance(tool, dict) and tool.get("name") == name
-                         and isinstance(tool.get("inputSchema"), dict)), None)
-        if observed is not None:
-            current = mcp_catalog_policy.signature(observed)
-            if offered is not None and mcp_catalog_policy.signature(offered) != current:
-                raise refused("Контракт инструмента MCP изменился — повторите вызов", "catalog_changed")
-            decision = mcp_catalog_policy.state_for(observed, mode, approved)
-            if decision == "inherit" or (decision == "confirm" and confirmed == current):
-                return
-        raise refused("Контракт инструмента MCP требует проверки администратора", "catalog_changed")
+        decision = core.mcp_contract_decision(tools, name, offered, confirmed, mode, approved)
+        if decision == "changed":
+            raise refused("Контракт инструмента MCP изменился — повторите вызов", "catalog_changed")
+        if decision != "allow":
+            raise refused("Контракт инструмента MCP требует проверки администратора", "catalog_changed")
 
     async def prompts(self):
         """Подсказки сервера (`prompts/list` с листанием): не больше PROMPTS_MAX, неверные пропускаются, длинные
@@ -596,10 +576,6 @@ class Session:
                     pass
         except (HTTPException, httpx.HTTPError, upstream.UpstreamRefused, TimeoutError, ValueError):
             pass
-
-
-def _text(value, limit):
-    return value.strip()[:limit] if isinstance(value, str) else ""
 
 
 TOOL_OFF = "Инструмент выключен в этом диалоге"
@@ -705,14 +681,14 @@ class Tools:
         """DDGS входит в общий web_search, сохраняя доступ через тот же MCP-вызов."""
         if self.web_search_name is None:
             return kinds
-        self.specs = [spec for spec in self.specs if spec["function"]["name"] != self.web_search_name]
+        self.specs = core.mcp_without_specs(self.specs, (self.web_search_name,))
         return kinds if "search" in kinds else ["search", *kinds]
 
     async def search(self, query):
         if self.web_search_name is None:
             return None
         async with asyncio.timeout(8):
-            step = await self.call(self.web_search_name, json.dumps({"query": query}, ensure_ascii=False),
+            step = await self.call(self.web_search_name, core.json_encode({"query": query}, ensure_ascii=False),
                                    unified_search=True)
         return step.get("structured")
 
@@ -769,7 +745,7 @@ class Tools:
     def lock(self):
         """Защищённый источник сработал: веб-инструменты MCP больше не предлагаются модели в этом ходе (вызов и так
         перепроверит «Интернет» в `call`)."""
-        self.specs = [spec for spec in self.specs if spec["function"]["name"] not in self.open_world]
+        self.specs = core.mcp_without_specs(self.specs, self.open_world)
 
     def confirm_hint(self, name):
         """Пометки инструмента хода `name` с политикой администратора, прочитанной заново (`mcp_sources.effective`);
@@ -830,21 +806,10 @@ class Tools:
                 self.protected.add(item["id"])
             rules = mcp_sources.policy(item["id"]) if item["user_id"] is None else {}
             mode, approved, _ = mcp_catalog_policy.rule(item["id"])
-            candidates = []
-            for tool in catalog.tools:
-                if not access.tool_allowed(self.uid, item["id"], tool["name"]):   # закрыт группами доступа
-                    continue
-                review = mcp_catalog_policy.state_for(tool, mode, approved)
-                if review == "deny":
-                    continue
-                hint, refusal = self._offered(item, tool, rules, web)
-                # загрузка файлов «с подтверждением» — только явно включённая, как в окне MCP (mcp_files.CONFIRM)
-                gated = tool["name"] == UPLOAD and hint["confirm"] is not None and tool["name"] not in on.get(item["id"], ())
-                if tool["name"] in off.get(item["id"], ()) or refusal is not None or gated:
-                    continue
-                automatic = (item["user_id"] is None and not item["protected"]
-                             and hint["confirm"] is None and review == "inherit")
-                candidates.append((tool, hint["open_world"], automatic))
+            visible = [tool for tool in catalog.tools if access.tool_allowed(self.uid, item["id"], tool["name"])]
+            selection = off.get(item["id"], ()), on.get(item["id"], ()), UPLOAD
+            candidates = core.mcp_chat_tools(visible, rules, (mode, approved), _hint_settings(), selection,
+                                             bool(web), item["user_id"] is None and not item["protected"])
             offers, trimmed = core.mcp_offers(item["name"], candidates, self.calls,
                                               (cap, described, SERVER_PART, CALL_MAX))
             for name, tool, spec, open_world, search in offers:

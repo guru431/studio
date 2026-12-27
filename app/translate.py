@@ -187,7 +187,7 @@ def create(user_id: int, conn, model: str, *, kind: str, name: str, source_lang:
                          " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?)",
                          (tid, user_id, kind, conn.id if conn else None, model, source_lang, target_lang, name, source_media_id,
                           scan_id, source, len(rows), QUEUED, now, int(conn is not None and (conn.cleaner or conn.routed)),
-                          json.dumps(mcp_source) if mcp_source else None))
+                          core.json_encode(mcp_source) if mcp_source else None))
         state.DB.executemany("INSERT INTO translation_parts(translation_id, n, source, sep, box, state)"
                              " VALUES (?, ?, ?, ?, ?, 'waiting')", rows)
         state.DB.execute("COMMIT")
@@ -215,16 +215,9 @@ def kick(user_id: int, lane: str) -> None:
         RUNNERS[(user_id, lane)] = asyncio.create_task(_runner(user_id, lane))
 
 
-def _clock(sec: float) -> str:
-    s = max(0, int(sec))
-    return f"{s // 60}:{s % 60:02d}"
-
-
 def detail(job: Job) -> str:
     """Состояние идущей записи словами: ожидание карты — со временем."""
-    if job.stage == "жду карту":
-        return f"{job.stage} · {_clock(clock.NOW() - job.stage_at)}"
-    return job.stage
+    return core.document_stage(job.stage, clock.NOW() - job.stage_at if job.stage == "жду карту" else 0)
 
 
 def joined(tid: str) -> str:
@@ -573,7 +566,7 @@ async def _spot(job: Job, row):
         if content.strip():                          # текст есть, координат нет — повтор может помочь
             raise translate_text.TranslateError(NO_BOXES)
         return None
-    source = "\n".join(b["source"] for b in blocks)
+    source = core.translation_sources(blocks)
     _set_source(job, source, core.translation_rows(job.id, source, blocks, translate_text.CHUNK_CHARS))
     return await _await_idle(job)
 
@@ -627,11 +620,11 @@ async def _blocks(job: Job, waiting: list, parts: int, origin: str, lang: str) -
             await _part(job, batch[0]["n"], batch[0]["source"], parts, origin, lang)
             continue
         _check(job)
-        first, last = batch[0]["n"], batch[-1]["n"]
-        job.stage, job.live = f"перевожу · {first}–{last} из {parts}", ""
+        first, last, job.stage, sources = core.translation_batch(batch, parts)
+        job.live = ""
         _store(job)
         try:
-            answer = await _attempt(job, translate_text.numbered([p["source"] for p in batch]), origin, lang,
+            answer = await _attempt(job, translate_text.numbered(sources), origin, lang,
                                     blocks=True)
             texts = translate_text.parse_numbered(answer, len(batch))
         except translate_text.Cut:
@@ -925,7 +918,7 @@ def _photo_previews(ids):
         return {}
     parts = state.DB.execute("SELECT translation_id, state, source, text, sep FROM translation_parts"
                              " WHERE translation_id IN (SELECT value FROM json_each(?)) ORDER BY translation_id, n",
-                             (json.dumps(ids),))
+                             (core.json_encode(ids),))
     return core.translation_previews(parts, HEAD_CHARS)
 
 
@@ -1128,7 +1121,7 @@ async def _read_file(user_id: int, name: str, data: bytes) -> "tuple[str | None,
             text, pages = ocr.plan_pages(await asyncio.to_thread(ocr_render.pdf_scan_pages, data))
         elif suffix == ".pdf":
             layer = await asyncio.to_thread(ocr_render.pdf_layer_pages, data)
-            wanted = sum(scan for _, scan in layer)
+            wanted, text = core.translation_layer(layer)
             if wanted:
                 # и часть страниц-сканов — отказ: иначе перевод молча вышел бы без них
                 if wanted == len(layer):
@@ -1138,7 +1131,7 @@ async def _read_file(user_id: int, name: str, data: bytes) -> "tuple[str | None,
                         " — подключите «Сканы» в настройках" if reader is None
                         else f"; {sections.unlisted(reader[0])}")
                 raise HTTPException(422, {"code": "scan", "message": words})
-            text, pages = "\n\n".join(t for t, _ in layer if t), None
+            pages = None
         else:
             text, pages = await asyncio.to_thread(documents.extract, name, data), None
     except documents.DocumentError as e:
@@ -1171,13 +1164,10 @@ def _photo_reader(user_id: int, *, gate: bool = True):
     связь «Сканов» с HunyuanOCR (не s06; через сервер — первой); такой нет — 409 no_ocr NO_HUNYUAN. Только через
     сервер, иначе 409 no_ocr словами."""
     links = sections.links(user_id, "ocr", gate=gate)
-    reader = sections.default(user_id, "ocr", links)
-    if reader is not None and reader[0].s06:
-        found = sorted(((l.connection, l.models[0]) for l in links
-                        if not l.connection.s06 and l.models), key=lambda r: not r[0].proxied)
-        if not found:
-            raise HTTPException(409, {"code": "no_ocr", "message": NO_HUNYUAN})
-        reader = found[0]
+    try:
+        reader = core.photo_reader(links, sections.default(user_id, "ocr", links))
+    except ValueError:
+        raise HTTPException(409, {"code": "no_ocr", "message": NO_HUNYUAN}) from None
     if reader is None or not reader[0].proxied:
         raise HTTPException(409, {"code": "no_ocr", "message": (
             NO_OCR_PHOTO if reader is None else sections.unlisted(reader[0]))})
@@ -1257,7 +1247,7 @@ async def translate_file(request: Request):
             raise HTTPException(422, {"code": "layout", "message": str(e)}) from None
         except Exception:
             raise HTTPException(422, {"code": "layout", "message": documents.BROKEN}) from None
-        text = "\n".join(b["source"] for b in blocks)
+        text = core.translation_sources(blocks)
         if len(text) > translate_text.TEXT_MAX:
             raise HTTPException(422, {"code": "too_long", "message": TOO_LONG})
     needs_ocr = pages is not None or kind == "photo"
@@ -1492,7 +1482,7 @@ def restoring(user_id: int, ids: "list[str]") -> None:
     for (sid,) in state.DB.execute(
             f"SELECT id FROM scans WHERE user_id = ? AND deleted IS NOT NULL AND {SCAN_WITH} AND id IN"
             " (SELECT scan_id FROM translations WHERE id IN (SELECT value FROM json_each(?)))",
-            (user_id, json.dumps(ids))).fetchall():
+            (user_id, core.json_encode(ids))).fetchall():
         state.DB.execute("UPDATE scans SET deleted = NULL, trashed_with_translation = 0 WHERE id = ?", (sid,))
         search.reindex_item("ocr", sid)
         log.info("перевод: скан %s возвращён с записью", sid[:8])

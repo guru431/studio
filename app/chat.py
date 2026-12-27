@@ -48,7 +48,6 @@ import cleaner_client as cleaner
 import cleaner_route
 import clock
 import connections
-import json
 import knowledge
 import mcp_client
 import mcp_sources
@@ -188,10 +187,6 @@ async def delete_turn(chat_id: str, user_message_id: str, request: Request):
     return Response(status_code=204)
 
 
-def _title(text: str) -> str | None:
-    return core.conversation_title(text, TITLE_CHARS)
-
-
 def _cleaner_messages(uid, chat_id, body, atts, model, conn):
     edit = _edit_target(chat_id, body)
     if _pending_scans(uid, chat_id, atts, edit, body.edit):
@@ -299,7 +294,7 @@ def _validate_turn(body, atts, saved):
 
 
 def _record_turn(row, body, mark, user_mid, answer_id, now, protected):
-    title = row["title"] or (None if body.regenerate else _title(body.text) or chat_skills.title(mark))
+    title = core.dialog_title(row["title"], body, mark, TITLE_CHARS)
     state.DB.execute("UPDATE chats SET title = ?, updated = ?, protected_used = max(protected_used, ?),"
                      " web = CASE WHEN protected_used OR ? THEN 0 ELSE web END WHERE id = ?",
                      (title, now, protected, protected, row["id"]))
@@ -384,8 +379,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
         # инструменты «Интернета» этого хода — по кнопке, какой она стала к ходу (`row` прочитан до await
         # model_window); прямому подключению — никаких. Ключ Exa не расшифровался — шаги поиска скажут это (web.NO_KEY)
         fresh = _chat_row(uid, chat_id)
-        if (any(fresh[k] != row[k] for k in ("connection_id", "model", "mcp_model_sid"))
-                or _chat_connection(uid, fresh["connection_id"]) != conn):
+        if core.dialog_model_changed(fresh, row, False) or _chat_connection(uid, fresh["connection_id"]) != conn:
             raise HTTPException(409, {"code": "changed", "message": "Подключение изменилось — повторите запрос"})
         _admit(uid, conn, fresh["model"], fresh["mcp_ids"])
         if fresh["protected_used"] and not protected_policy.api_model_trusted(conn):
@@ -402,11 +396,9 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
         # браузеру не уходит (его текст и параметры учётке не видны)
         profiled = conn if conn.proxied or not conn.shared else None
         system = chat_system.base(uid, profiled, _role(uid, fresh["role_id"]), fresh["project_id"])
-        params = profiles.request_params(profiled, model) if profiled is not None else {}
-        sampling = {} if conn.cleaner else json.loads(fresh["sampling"] or "{}")
-        params.update({k: v for k, v in sampling.items() if k != "reasoning_effort"})
+        profile = profiles.request_params(profiled, model) if profiled is not None else {}
         thinking, reasoning = reasoning_options(conn, model, fresh)
-        params |= reasoning
+        sampling, params = core.turn_parameters(profile, None if conn.cleaner else fresh["sampling"], reasoning, True)
         kinds = (web.tools_for(conn)
                  if fresh["web"] and not fresh["protected_used"] and not conn.cleaner else [])
         mcp_ids = mcp_sources.dialog_servers(uid, fresh, conn)
@@ -489,7 +481,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
             auto = _knowledge_step(found)
             if auto is not None:                     # источники под ответом — шагом идущего ответа
                 state.DB.execute("UPDATE messages SET tools = ? WHERE id = ? AND status = 'streaming'",
-                                 (json.dumps([auto], ensure_ascii=False), answer_id))
+                                 (core.json_encode([auto], ensure_ascii=False), answer_id))
         elif not scans and not search:
             photos = await fill_photos(chat_id, uid, messages, refs)   # файлы — после COMMIT и в потоке
             operations.check(uid)
@@ -515,10 +507,8 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
                                  headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
     log.info("чат %s: ход %s, %s%s", chat_id[:8], answer_id[:8], via, " через Cleaner" if conn.routed else "")
     if not conn.proxied:
-        return {"user_message_id": user_mid, "assistant_message_id": answer_id,
-                "url": connections.chat_url(conn), "model": model_options.api_id(conn, "chat", model),
-                "messages": messages, "params": params,
-                "sampling": list(sampling)} | ({"thinking": thinking} if thinking is not None else {})
+        return core.browser_turn((user_mid, answer_id), connections.chat_url(conn), model_options.api_id(conn, "chat", model),
+                                 messages, params, sampling, thinking)
     st = StreamTask(user_id=uid, chat_id=chat_id, message_id=answer_id, conn=conn, model=model, messages=messages,
                     tools=kinds, limit=limit, known=known, mcp_ids=mcp_ids, params=params, sampling=sampling,
                     mcp_explicit=mcp_explicit, ratio=rate, spec_size=spec,
@@ -540,22 +530,18 @@ async def put_answer(chat_id: str, message_id: str, body: AnswerIn, request: Req
                            (message_id, chat_id)).fetchone()
     if row is None:
         raise _gone("такого сообщения нет")
-    expected = ("assistant", body.status, "browser", body.content)
-    if tuple(row) == expected:
+    action = core.browser_answer(row, body)
+    if action == "saved":
         return {"id": message_id, "status": body.status}
-    error = (body.error or "").strip() or None if body.status == "error" else None
-    if (row["role"], row["status"], row["via"]) != ("assistant", "streaming", "browser"):
+    if action != "new":
         raise HTTPException(409, {"code": "state", "message": "этот ответ уже сохранён"})
-    finished = await _finish_answer(request.state.user.id, message_id, chat_id, body.content, body.status, error=error,
-                                    guard=lambda: auth.recheck(request),
-                                    usage=body.usage.model_dump(by_alias=True, exclude_none=True) if body.usage else None,
-                                    gen_ms=body.gen_ms, total_ms=body.total_ms,
-                                    applied_parameters=body.applied_parameters.model_dump(exclude_none=True) if body.applied_parameters else None)
+    finished = await _finish_answer(request.state.user.id, message_id, chat_id, body.content, body.status,
+                                    guard=lambda: auth.recheck(request), **core.browser_answer_fields(body))
     if not finished:
         # A concurrent retry may have committed the same answer while the files were being written.
         saved = state.DB.execute("SELECT role, status, via, content FROM messages WHERE id = ? AND chat_id = ?",
                                  (message_id, chat_id)).fetchone()
-        if saved is not None and tuple(saved) == expected:
+        if saved is not None and core.browser_answer(saved, body) == "saved":
             return {"id": message_id, "status": body.status}
         raise HTTPException(409, {"code": "state", "message": "этот ответ уже сохранён"})
     log.info("чат %s: ответ %s от браузера — %s", chat_id[:8], message_id[:8], body.status)

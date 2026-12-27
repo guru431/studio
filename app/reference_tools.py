@@ -3,7 +3,6 @@ import asyncio
 from datetime import date, datetime
 import json
 import os
-import re
 from types import SimpleNamespace
 
 from defusedxml.ElementTree import fromstring
@@ -134,9 +133,7 @@ async def calendar(q):
 async def rates(q):
     if q.end:
         period(q)
-    when = q.end or q.start
-    raw = await fetch("https://www.cbr.ru/scripts/XML_daily.asp",
-                      {"date_req": when.strftime("%d/%m/%Y")} if when else None, raw=True)
+    raw = await fetch("https://www.cbr.ru/scripts/XML_daily.asp", core.rates_params(q.start, q.end, None), raw=True)
     problem, snapshot = core.rate_snapshot(fromstring(raw), q.query, bool(q.end))
     if problem:
         error(problem)
@@ -145,8 +142,7 @@ async def rates(q):
     series = {}
     for code, identifier in snapshot.items():
         raw = await fetch("https://www.cbr.ru/scripts/XML_dynamic.asp",
-                          {"date_req1": q.start.strftime("%d/%m/%Y"), "date_req2": q.end.strftime("%d/%m/%Y"),
-                           "VAL_NM_RQ": identifier}, raw=True)
+                          core.rates_params(q.start, q.end, identifier), raw=True)
         series[code] = core.rate_history(fromstring(raw))
     return {"series": series}
 
@@ -179,15 +175,14 @@ async def mts(action, q, request):
     local = mts_tools.directory(action, q.query)
     if local is not None:
         return {"result": local}
-    if action == "bulk":
-        numbers = mts_tools.phones(q.number, 50)
-        requests = [mts_tools.method("balance", q.model_copy(update={"number": n}), period) for n in numbers]
-    else:
-        requests = [mts_tools.method(action, q, period)]
+    try:
+        numbers, requests = core.mts_requests(action, q, period)
+    except ValueError as exc:
+        error(str(exc))
     if not upstream.is_allowed(MTS + requests[0][0]):
         error("Администратору нужно разрешить api.mts.ru", 403)
-    token = q.token.get_secret_value().strip() if q.token else ""
-    if not token or not re.fullmatch(r"[!-~]+", token):
+    token = core.mts_credential(q.token.get_secret_value() if q.token else "")
+    if token is None:
         error("Нужен токен МТС Бизнес API")
     try:
         results = []
@@ -224,11 +219,10 @@ async def lookup(action: str, q: Query, request: Request):
                                          language=q.language, fallback=q.fallback)
             if action == "torrents":
                 categories = library_search.allowed_categories()
-                if not categories or q.category != "all" and q.category not in categories:
+                limit = core.reference_limit(q.category, categories, q.limit, os.getenv("STUDIO_TORRENT_MAX", ""))
+                if limit is None:
                     error("Категория не разрешена для поиска", 403)
-                top = os.getenv("STUDIO_TORRENT_MAX", "")
-                if top.isascii() and top.isdigit() and len(top) <= 2 and int(top) > 0:
-                    q.limit = min(q.limit, int(top))
+                q.limit = limit
             if action == "catalogue-book" or (action in ("books", "torrents") and (q.catalogues or q.search_id)):
                 try:
                     if action == "catalogue-book":
@@ -245,9 +239,8 @@ async def lookup(action: str, q: Query, request: Request):
                 if action == "torrents":
                     result["search_id"] = library_search.remember(request.state.user.id, result["results"])
                 return result
-            if action == "book" and re.fullmatch("[0-9]{1,8}", q.number):
-                data = await fetch(f"https://www.gutenberg.org/cache/epub/{q.number}/pg{q.number}-images.epub",
-                                   raw=True, limit=documents.DOC_MAX, missing="Проверьте номер книги")
+            if action == "book" and (url := core.gutenberg_download(q.number)):
+                data = await fetch(url, raw=True, limit=documents.DOC_MAX, missing="Проверьте номер книги")
                 if data.startswith(b"PK"):
                     auth.recheck(request)
                     if q.book_format != "epub":

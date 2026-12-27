@@ -1,6 +1,5 @@
 """Tools enabled by explicit commands in the current user's message, scoped to a private project."""
 import asyncio
-import json
 import re
 from pathlib import PurePosixPath
 
@@ -95,10 +94,10 @@ async def call(task, action, args):
             limit, ident = core.job_tool_request(action, args)
             items = await jobs.history(uid, lock_policy.RESTRICTED.get(), limit, ident=ident)
             # Do not send logs, titles, filenames or details to the model.
-            return step | {"text": json.dumps(core.job_tool_rows(items))}
+            return step | {"text": core.json_encode(core.job_tool_rows(items))}
         if action == "list_files":
             rows = core.project_listing(entries(uid, pid), args.get("mask", "*"), args.get("path", "").strip("/"))
-            return step | {"text": json.dumps(rows, ensure_ascii=False)}
+            return step | {"text": core.json_encode(rows, ensure_ascii=False)}
         if action in ("book_file", "torrent_file"):
             code, number = args["search_id"], args["row"]
             if not task._web_on() or not core.library_command(chat_documents._request_text(task), action, code, number):

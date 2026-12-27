@@ -12,7 +12,6 @@ Cleaner (`chat.StreamTask._read_model`). Спека 2026-11-21-studio-source-cap
 
 Новый инструмент: спецификация, строка в `KIND_OF`, ветка в `call`. В журнал — ничего: вопрос, ответ, план и
 запрос пишет только шаг в `messages.tools` и `messages.todo`, текст памяти — только `user_memory` шифром."""
-import json
 
 from fastapi import HTTPException
 
@@ -193,7 +192,7 @@ def _todo(task, call) -> dict:
     if items is None:
         return {"kind": "todo", "error": TODO_BAD}
     state.DB.execute("UPDATE messages SET todo = ? WHERE id = ? AND status = 'streaming'",
-                     (json.dumps(items, ensure_ascii=False), task.message_id))
+                     (core.json_encode(items, ensure_ascii=False), task.message_id))
     task.fresh = True
     task.put("todo", {"items": items})
     return {"kind": "todo", "text": TODO_SAVED.format(len(items))}

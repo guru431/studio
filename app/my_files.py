@@ -169,7 +169,7 @@ async def _server(request, sid):
 
 
 async def _post(session, route, body, reply_max=mcp_contracts.REPLY_MAX, timeout=mcp.TIMEOUT):
-    code, reply = await mcp_contracts.call(session, "POST", f"/files/{route}", content=json.dumps(body).encode(),
+    code, reply = await mcp_contracts.call(session, "POST", f"/files/{route}", content=core.json_encode(body).encode(),
                                            content_type="application/json", reply_max=reply_max, timeout=timeout)
     if code != 200:
         raise mcp_contracts._failed(code, reply)
@@ -210,7 +210,7 @@ def preview_kind(path):
 
 
 def _ticket(session, kind, value):
-    raw = json.dumps([session.uid, session.sid, mcp_sources.stamp(session.stamp), kind, clock.NOW(), value],
+    raw = core.json_encode([session.uid, session.sid, mcp_sources.stamp(session.stamp), kind, clock.NOW(), value],
                      ensure_ascii=False)
     return f"/api/my-files/{session.sid}/download/{security.encrypt(raw).decode()}"
 
@@ -947,7 +947,7 @@ async def open_link(body: TokenIn, request: Request):
         if body.item not in entries:
             raise _gone()
         ticket.extend((body.item, security.digest(request.cookies[auth.COOKIE]) if row["audience"] != "public" else None))
-    opened = security.encrypt(json.dumps(ticket)).decode("ascii")
+    opened = security.encrypt(core.json_encode(ticket)).decode("ascii")
     log.info("ссылка на файл %s открыта", row["id"][:8])
     response = Response(status_code=204, headers=chat_shares.PUBLIC_HEADERS)
     response.set_cookie(COOKIE, opened, max_age=OPEN_SEC, path="/f/file", secure=True, httponly=True,

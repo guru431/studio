@@ -7,13 +7,11 @@ from studio_native import core
 
 
 def _pack(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return core.json_encode(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
 def signature(tool):
-    declaration = {key: tool[key] for key in ("name", "description", "title", "inputSchema", "outputSchema",
-                                              "annotations", "_meta") if key in tool}
-    return security.digest(_pack(declaration))
+    return core.mcp_signature(tool)
 
 
 def inventory(tools):
@@ -30,9 +28,7 @@ def rule(sid):
 
 
 def state_for(tool, mode, approved):
-    if mode == "inherit" or approved.get(tool["name"], {}).get("signature") == signature(tool):
-        return "inherit"
-    return mode
+    return core.mcp_review(tool, mode, approved)
 
 
 def observe(sid, catalog):

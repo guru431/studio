@@ -136,19 +136,10 @@ def spreadsheet(rows, *, chart=False, first_value=2, title="", settings=None):
         tab.title = title
     placement = core.write_sheet(tab, rows, widths, chart, first_value)
     if placement:
-        last, max_row, anchor = placement
         graph = {"pie": PieChart, "line": LineChart}.get(chart, BarChart)()
-        graph.title = str(tab.cell(1, first_value).value)
-        graph.add_data(Reference(tab, min_col=first_value, max_col=last, min_row=1,
-                                 max_row=max_row), titles_from_data=True)
-        graph.set_categories(Reference(tab, min_col=1, min_row=2, max_row=max_row))
-        tab.add_chart(graph, anchor)
+        core.sheet_chart(tab, graph, Reference, placement, first_value)
     if settings:
-        info = book.create_sheet("Условия")
-        for key, value in settings:
-            info.append([key, value])
-        info.column_dimensions["A"].width = 20
-        info.column_dimensions["B"].width = 64
+        core.sheet_conditions(book, settings)
     out = BytesIO()
     book.save(out)
     return out.getvalue()
@@ -178,20 +169,9 @@ def slides(text, heading="", images=()):
     except ValueError as exc:
         raise documents.DocumentError(str(exc)) from None
     picture_sizes = {}
-    for is_title, title, notes, lines, picture in plan:
-        slide = deck.slides.add_slide(deck.slide_layouts[0 if is_title else 1])
-        slide.shapes.title.text = title
-        slide.shapes.title.width = Inches(12)
-        if notes:
-            slide.notes_slide.notes_text_frame.text = notes
-        area = slide.placeholders[1]
-        area.width = Inches(12)
-        frame = area.text_frame
-        for index, (level, part) in enumerate(lines):
-            paragraph = frame.add_paragraph() if index else frame.paragraphs[0]
-            paragraph.text, paragraph.level = part, level
-        if picture:
-            area.width = Inches(6.7)
+    for item in plan:
+        slide = core.slide_content(deck, item, Inches, Pt)
+        if picture := item[4]:
             with Image.open(BytesIO(available[picture]), formats=("PNG", "JPEG", "WEBP")) as img:
                 if img.width * img.height > 20_000_000:
                     raise documents.DocumentError("уменьшите иллюстрацию до 20 мегапикселей")
@@ -204,8 +184,6 @@ def slides(text, heading="", images=()):
                 except ValueError as exc:
                     raise documents.DocumentError(str(exc)) from None
                 slide.shapes.add_picture(out, *map(Inches, placement))
-        for p in frame.paragraphs:
-            p.font.size = Pt(19)
 
     out = BytesIO()
     deck.save(out)

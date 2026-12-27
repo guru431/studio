@@ -189,7 +189,7 @@ def _samples(uid, voice_id):
 
 
 def _revision(voice, samples) -> str:
-    return security.digest(json.dumps([voice["name"], voice["media_id"], [tuple(s) for s in samples]]))
+    return security.digest(core.json_encode([voice["name"], voice["media_id"], [tuple(s) for s in samples]]))
 
 
 class VoiceIn(BaseModel):
@@ -266,7 +266,7 @@ async def prepare_sample(request: Request):
 async def _draft_of(uid: int, wav: bytes, duration: float) -> str:
     """WAV образца — в media без ссылки; токен на DRAFT_SEC для batch. media.StorageError — как есть."""
     mid = await media.save_async(uid, wav, "audio/wav", "voice-sample.wav")
-    return security.encrypt(json.dumps(["voice-draft", uid, mid, duration, clock.NOW() + DRAFT_SEC])).decode("ascii")
+    return security.encrypt(core.json_encode(["voice-draft", uid, mid, duration, clock.NOW() + DRAFT_SEC])).decode("ascii")
 
 
 def _draft(uid: int, token: str):
@@ -336,7 +336,7 @@ async def save_batch(body: BatchIn, request: Request, voice_id: str = Path(patte
             raise changed
         old = {s["id"]: s for s in samples}
         plan = _batch_plan(uid, body, old, voice_id if creating else None)
-        _, active_text, active_media, active_duration, _ = plan[body.selected]
+        changes, active, retired = core.voice_changes(plan, old, body.selected, voice_id if creating else None)
         if creating:
             # Триггер voices_sample_ai добавляет первый образец с id голоса.
             _, text, mid, duration, created = plan[0]
@@ -344,22 +344,22 @@ async def save_batch(body: BatchIn, request: Request, voice_id: str = Path(patte
                                     " VALUES (?, ?, ?, ?, ?, ?, ?)",
                                     (voice_id, uid, name, text, mid, duration, created)).rowcount:
                 raise changed
-        for sid, text, mid, duration, created in plan:
-            if sid in old:
-                if old[sid]["media_id"] != mid:
-                    _archive_recording(old[sid], clock.NOW())
-                state.DB.execute("UPDATE voice_samples SET ref_text = ?, media_id = ?, duration = ? WHERE id = ?",
-                                 (text, mid, duration, sid))
-            elif not creating or sid != voice_id:
+        for insert, archive, fields in changes:
+            if archive is not None:
+                _archive_recording(archive, clock.NOW())
+            if insert:
+                sid, text, mid, duration, created = fields
                 state.DB.execute("INSERT INTO voice_samples(id,voice_id,user_id,ref_text,media_id,duration,created) VALUES (?, ?, ?, ?, ?, ?, ?)",
                                  (sid, voice_id, uid, text, mid, duration, created))
-        if not creating or body.selected != 0:
+            else:
+                state.DB.execute("UPDATE voice_samples SET ref_text = ?, media_id = ?, duration = ? WHERE id = ?", fields)
+        if active is not None:
             state.DB.execute("UPDATE voices SET name = ?, ref_text = ?, media_id = ?, duration = ? WHERE id = ?",
-                             (name, active_text, active_media, active_duration, voice_id))
+                             (name, *active, voice_id))
         if not creating:                             # убранные из списка — в корзину, их файлы остаются
             now = clock.NOW()
             state.DB.executemany("INSERT INTO voice_sample_trash(id, deleted) VALUES (?, ?)",
-                                 [(sid, now) for sid in old.keys() - {s[0] for s in plan}])
+                                 [(sid, now) for sid in retired])
     log.info("пользователь %d: голос %s сохранён", uid, voice_id[:8])
     return _out(_row(uid, voice_id))
 
@@ -468,7 +468,7 @@ def restoring(user_id: int, ids: "list[str]") -> None:
     """Перед «Вернуть» образца (trash.py): у голоса стало бы больше SAMPLES_MAX живых — 409 `samples`."""
     for voice_id, count in state.DB.execute(
             "SELECT voice_id, count(*) FROM voice_samples WHERE user_id = ?"
-            " AND id IN (SELECT value FROM json_each(?)) GROUP BY voice_id", (user_id, json.dumps(ids))).fetchall():
+            " AND id IN (SELECT value FROM json_each(?)) GROUP BY voice_id", (user_id, core.json_encode(ids))).fetchall():
         if _row(user_id, voice_id)["sample_count"] + count > SAMPLES_MAX:
             raise HTTPException(409, {"code": "samples", "message": (
                 f"у голоса уже {SAMPLES_MAX} образцов — удалите лишний, чтобы вернуть этот")})
@@ -499,11 +499,8 @@ def _probe_model(uid: int, body: ProbeIn):
     if body.connection_id is not None or body.model:
         return sections.resolve(uid, "speech", body.connection_id, body.model)
     chosen = sections.default(uid, "speech")
-    if chosen is None or chosen[0].kind != "srvllm":
-        gateway = next((l for l in sections.links(uid, "speech") if l.connection.kind == "srvllm" and l.models), None)
-        if gateway is not None:
-            return sections.resolve(uid, "speech", gateway.connection.id, gateway.models[0])
-    return sections.resolve(uid, "speech", None, None)
+    connection_id, model = core.voice_gateway(chosen, lambda: sections.links(uid, "speech"))
+    return sections.resolve(uid, "speech", connection_id, model)
 
 
 @router.post("/{voice_id}/probe")

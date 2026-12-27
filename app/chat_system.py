@@ -61,8 +61,7 @@ MONTHS = ("января", "февраля", "марта", "апреля", "ма�
 
 def today_line(now: float, zone: str = "Europe/Moscow") -> str:
     d = datetime.fromtimestamp(now, ZoneInfo(zone))
-    label = "Москва" if zone == "Europe/Moscow" else zone
-    return f"Сегодня {WEEKDAYS[d.weekday()]}, {d.day} {MONTHS[d.month - 1]} {d.year} года ({label})."
+    return core.chat_prompt_date(d, zone, WEEKDAYS, MONTHS)
 
 
 def base(user_id: int, conn, role_row: "dict | None", project_id: str | None = None) -> str:

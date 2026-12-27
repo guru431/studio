@@ -4,6 +4,7 @@ import secrets
 
 import clock
 import state
+from studio_native import core
 
 
 def completed(aid: int, project: str, chat: str, finished: float | None = None) -> str:
@@ -47,4 +48,4 @@ def unread(aid: int, user_id: int, since: dict[str, float] | None = None) -> lis
         "SELECT c.project, c.chat, c.revision, c.finished FROM code_attention c LEFT JOIN code_attention_seen s"
         " ON s.agent_id = c.agent_id AND s.chat = c.chat AND s.user_id = ? AND s.revision = c.revision"
         " WHERE c.agent_id = ? AND s.user_id IS NULL ORDER BY c.finished DESC", (user_id, aid)).fetchall()
-    return [r for r in rows if since is None or (r["project"] in since and r["finished"] >= since[r["project"]])]
+    return core.bridge_unread(rows, since)

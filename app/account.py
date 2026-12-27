@@ -148,12 +148,7 @@ async def list_sessions(request: Request):
         " EXISTS (SELECT 1 FROM push_subs p WHERE p.digest = s.digest) AS push,"
         " EXISTS (SELECT 1 FROM ntfy_devices n WHERE n.digest = s.digest AND n.enabled = 1) AS ntfy"
         " FROM sessions s WHERE s.user_id = ? AND s.expires > ?", (uid, clock.NOW())).fetchall()
-    items = []
-    for row in rows:
-        item = dict(row)
-        digest = item.pop("digest")
-        items.append(dict(item, id=security_log.handle(digest), current=digest == current))
-    return {"items": core.account_sessions(items)}
+    return {"items": core.session_cards(rows, current, security_log.handle)}
 
 
 @router.patch("/sessions/{sid}", status_code=204)

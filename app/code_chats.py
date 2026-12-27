@@ -9,7 +9,6 @@ import code_transport
 import json
 import operations
 import project_access
-import re
 import state
 import studio_cli
 from studio_native import core
@@ -187,19 +186,15 @@ async def search_everywhere(body: DiscoveryQuery, request: Request):
                                                 " ORDER BY created, id", (request.state.user.id,))]
 
     async def one(agent: dict) -> dict:
-        out = {"aid": agent["id"], "name": agent["name"], "items": [], "complete": False}
         link = bridge.LINKS.get(agent["id"])
-        if link is None:
-            return {**out, "state": "offline"}
-        if not link.hello.get("chat_search_all"):
-            return {**out, "state": "unsupported"}
+        if link is None or not link.hello.get("chat_search_all"):
+            return core.agent_search_page(agent, None, "offline" if link is None else "unsupported", ACCESS)
         try:
             data = await open_without_pin(request, agent, lambda: code_transport.ask(
                 request, agent["id"], "chat_search_all", quiet=True, reply_timeout=SEARCH_WAIT, query=query))
         except HTTPException as error:
-            code = error.detail.get("code") if isinstance(error.detail, dict) else None
-            return {**out, "state": code if code in ("closed", "offline", "timeout", "busy") else "error"}
-        return {**out, "state": "ok", "items": _search_hits(data), "complete": data.get("complete") is True}
+            return core.agent_search_page(agent, None, error.detail if isinstance(error.detail, dict) else None, ACCESS)
+        return core.agent_search_page(agent, data, None, ACCESS)
 
     found = await asyncio.gather(*(one(agent) for agent in agents))
     if not code_transport._session_open(request.state.digest):
@@ -259,9 +254,7 @@ async def fork_chat(aid: int, pid: str, chat: str, body: ForkPoint, request: Req
         _forkable(aid, engine)
     now = clock.NOW()
     recent = NEW_CHATS.setdefault(aid, deque())
-    while recent and now - recent[0] >= 60:
-        recent.popleft()
-    if len(recent) >= NEW_CHATS_PER_MIN:
+    if not core.chat_quota(recent, now, NEW_CHATS_PER_MIN):
         raise _refuse(429, "too_many", TOO_MANY)
     recent.append(now)
     try:
@@ -300,7 +293,7 @@ async def chats(aid: int, pid: str, request: Request):
     result, drafts = core.agent_chats(data, marks, pid, include_studio, ACCESS)
     if drafts:
         state.DB.execute("UPDATE code_chats SET new_draft = 0 WHERE agent_id = ? AND project = ?"
-                         " AND session_id IN (SELECT value FROM json_each(?))", (aid, pid, json.dumps(drafts)))
+                         " AND session_id IN (SELECT value FROM json_each(?))", (aid, pid, core.json_encode(drafts)))
     return result
 
 
@@ -321,9 +314,7 @@ async def new_chat(aid: int, pid: str, request: Request):
         raise _refuse(409, "unsupported", "Установите Claude Code на компьютере")
     chat, now = str(uuid.uuid4()), clock.NOW()
     recent = NEW_CHATS.setdefault(aid, deque())
-    while recent and now - recent[0] >= 60:
-        recent.popleft()
-    if len(recent) >= NEW_CHATS_PER_MIN:
+    if not core.chat_quota(recent, now, NEW_CHATS_PER_MIN):
         raise _refuse(429, "too_many", TOO_MANY)
     state.DB.execute("INSERT INTO code_chats(user_id, agent_id, project, session_id, state, created, updated, engine,"
                      " origin, new_draft) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, 'studio', 1)",
@@ -391,8 +382,7 @@ async def delete_chat(aid: int, pid: str, chat: str, request: Request):
     if row is None or row["origin"] != "studio":
         # Как «студия» в списке: и метка моста (сессии, начатые до `code_chats.origin` или другой Студией).
         listed = (await code_transport.ask(request, aid, "chats", project=pid)).get("items")
-        if not any(isinstance(i, dict) and i.get("chat") == chat and i.get("tag") == "studio"
-                   for i in (listed if isinstance(listed, list) else [])):
+        if not core.studio_session(listed, chat):
             raise _refuse(409, "not_studio", "удалить можно только сессию, начатую в Студии")
     try:
         await code_transport.ask(request, aid, "chat_delete", quiet=True, project=pid, chat=chat)
@@ -576,19 +566,15 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
         if issue := core.turn_choice(catalog, body.model, body.effort):
             raise _refuse(422, issue, NO_MODEL if issue == "model" else NO_EFFORT)
     key = (request.state.user.id, aid, pid, chat, engine, body.request_id) if body.request_id is not None else None
-    if link and link.hello.get("android_v1"):
-        if not key:
-            raise _refuse(422, "invalid", "Для телефона нужен идентификатор отправки")
-        opencode_settings["turn_receipt"] = core.sha256_hex(json.dumps(key).encode())
+    try:
+        args = core.agent_turn_request(op, body, opencode_settings, link.hello if link else None,
+                                       key, images, attachments)
+    except ValueError as exc:
+        raise _refuse(422, "invalid", str(exc)) from None
     if (prior := await _prior(key)) is not None:
         return _repeated(request, aid, *prior)
     if op == "steer":
-        receipt = core.sha256_hex(json.dumps(key).encode()) if key and link and link.hello.get("steer_receipts") else None
-        return _relay(await _first(key, op, code_transport.ask(request, aid, "steer", project=pid, chat=chat, text=body.text,
-                                                **({"receipt": receipt} if receipt else {}),
-                                                **({"mode": "queue"} if body.mode == "queue" else {}),
-                                                **({"attachments": attachments} if attachments else {}),
-                                                **({"images": images} if images else {}))))
+        return _relay(await _first(key, op, code_transport.ask(request, aid, op, project=pid, chat=chat, **args)))
     state.DB.execute("UPDATE code_chats SET new_draft = 0 WHERE agent_id = ? AND project = ? AND session_id = ?",
                      (aid, pid, chat))
     # Push хода — начавшему его участнику; не принят — прежний адресат идущего хода.
@@ -600,13 +586,7 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
     # до просьбы, как `_watched`; окно, начавшее ход, читает этот поток — оно смотрит чат (`bridge.windows`)
     q = bridge.watch(aid, chat, bridge.tag(request.state.digest), request.state.user.id, _window(request), pid)
     try:
-        data = await _first(key, op, code_transport.ask(request, aid, "turn", chat=chat, project=pid, text=body.text,
-                                         model=body.model, effort=body.effort,
-                                         **opencode_settings,
-                                         **({"replace_message_id": body.replace_message_id} if body.replace_message_id else {}),
-                                         **({"access": body.access} if body.access is not None else {}),
-                                         **({"attachments": attachments} if attachments else {}),
-                                         **({"images": images} if images else {})))
+        data = await _first(key, op, code_transport.ask(request, aid, op, chat=chat, project=pid, **args))
     except BaseException as error:
         bridge.unwatch(aid, chat, q)
 
@@ -652,7 +632,7 @@ async def unsent_ack(aid: int, pid: str, chat: str, body: UnsentAck, request: Re
     own_agent(request, aid)
     check_pid(pid)
     check_chat(chat)
-    if any(not re.fullmatch(r"[0-9a-f]{16}", item) for item in body.items):
+    if not core.recovered_ids(body.items):
         raise _refuse(422, "invalid", BAD_BODY)
     link = bridge.LINKS.get(aid)
     if link and link.hello.get("unsent_recovery"):

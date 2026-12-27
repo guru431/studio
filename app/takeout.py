@@ -23,7 +23,6 @@
 """
 import asyncio
 import async_file
-import json
 import logging
 import secrets
 import weakref
@@ -165,20 +164,15 @@ class ExportIn(BaseModel):
 
 def _media_rows(user_id: int, sections: tuple[str, ...]) -> list:
     """Свои строки media, на которые ссылаются записи выбранных разделов, — по времени."""
-    parts = [f"SELECT {col} FROM {table} WHERE user_id = ?{extra}"
-             for table, cols, extra in (r for s in sections if s in REFS for r in (REFS[s], *MORE_REFS.get(s, ())))
-             for col in cols]
-    if not parts:
+    query = core.takeout_media_query(sections, REFS, MORE_REFS, chat_project_files.PROTECTED_MEDIA)
+    if query is None:
         return []
-    return state.DB.execute(
-        "SELECT id, rel_path, mime, size, download_name, created FROM media WHERE user_id = ?"
-         f" AND id IN ({' UNION '.join(parts)}) AND NOT EXISTS (SELECT 1 FROM ({chat_project_files.PROTECTED_MEDIA}) a"
-         " WHERE a.media_id = media.id AND a.user_id = media.user_id) ORDER BY created, id",
-         (user_id,) * (len(parts) + 1)).fetchall()
+    sql, count = query
+    return state.DB.execute(sql, (user_id,) * count).fetchall()
 
 
-def _file_name(row) -> str:
-    return f"files/{row['id']}{media.EXT.get(row['mime'], '.bin')}"
+def _file_names(rows, mapping=dict):
+    return core.takeout_filenames(rows, media.EXT, mapping())
 
 
 def _settings(user_id: int) -> dict | None:
@@ -337,9 +331,9 @@ def _knowledge_bases(user_id: int, rows: list, files: dict) -> list:
     documents = state.DB.execute(
         "SELECT id, kb_id, name, chars, state, created FROM kb_documents"
         " WHERE user_id = ? AND deleted IS NULL AND kb_id IN (SELECT value FROM json_each(?))"
-        " ORDER BY created, id", (user_id, json.dumps([r["id"] for r in rows]))).fetchall()
+        " ORDER BY created, id", (user_id, core.json_encode([r["id"] for r in rows]))).fetchall()
     chunks = state.DB.execute("SELECT doc_id, n, text FROM kb_chunks WHERE doc_id IN (SELECT value FROM json_each(?))"
-                              " ORDER BY doc_id, n", (json.dumps([r["id"] for r in documents]),))
+                              " ORDER BY doc_id, n", (core.json_encode([r["id"] for r in documents]),))
     return core.takeout_knowledge(rows, documents, chunks, knowledge.OVERLAP)
 
 
@@ -386,7 +380,7 @@ def export_summary(user_id: int, selected: tuple[str, ...]) -> dict:
 # ---- запись: JSON и суммы — в потоке ------------------------------------------------
 
 def _json(value) -> bytes:
-    return json.dumps(value, ensure_ascii=False, indent=1).encode("utf-8")
+    return core.json_encode(value, ensure_ascii=False, indent=1).encode("utf-8")
 
 
 def _pack(value) -> tuple[bytes, int, str]:
@@ -419,7 +413,7 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
                 return super().get(key, default)
             return default
 
-    files = ExportFiles((r["id"], _file_name(r)) for r in rows)
+    files = _file_names(rows, ExportFiles)
     entries, counts = [], {}
 
     def check_session():

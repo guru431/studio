@@ -1,14 +1,11 @@
 """Personal Yandex Disk WebDAV connections and file export from Media."""
 import asyncio
 import async_file
-import json
-import re
 import secrets
 import shutil
 import tempfile
 import zipfile
 from contextlib import aclosing, contextmanager
-from dataclasses import dataclass
 from typing import Literal
 from urllib.parse import unquote
 from xml.etree import ElementTree
@@ -54,7 +51,6 @@ PUBLIC_URL = "{urn:yandex:disk:meta}public_url"
 PUBLISH = (b'<propertyupdate xmlns="DAV:"><set><prop><public_url xmlns="urn:yandex:disk:meta">true</public_url>'
            b'</prop></set></propertyupdate>')
 PUBLIC_HOSTS = {"disk.yandex.ru", "disk.yandex.com", "yadi.sk"}
-BAD_NAME = re.compile(r'[\x00-\x1f\x7f\\\ud800-\udfff]')
 
 
 class Credentials(BaseModel):
@@ -99,20 +95,7 @@ class Downloads(Folder):
     items: list[PublishItem] = Field(min_length=1, max_length=100)
 
 
-@dataclass
-class Download:
-    created: float
-    uid: int
-    account: int
-    connection: str
-    items: list
-    status: str = "ready"
-    error: str = ""
-    touched: float | None = None
-
-    def expired(self, now, *, status=False):
-        since = self.touched if status and self.touched is not None else self.created
-        return now - since > media.ARCHIVE_TTL_SEC
+Download = core.DiskDownload
 
 
 class DAVTree(ElementTree.TreeBuilder):
@@ -151,15 +134,7 @@ def credentials(blob):
 
 
 def accounts(uid, *, media=False):
-    result = []
-    for row in account_rows(uid):
-        saved = credentials(row["secret_enc"])
-        if saved is not None:
-            item = {"id": row["id"], "login": saved.login}
-            if media:
-                item["connection"] = connection_id(row["secret_enc"])
-            result.append(item)
-    return result
+    return core.disk_accounts(account_rows(uid), credentials, connection_id, media)
 
 
 async def read_model(request, model, limit=8192):
@@ -176,8 +151,7 @@ async def read_model(request, model, limit=8192):
 
 @router.get(SETTINGS)
 async def get_settings(request: Request):
-    items = accounts(member(request))
-    return {"login": items[0]["login"] if items else "", "configured": bool(items), "accounts": items}
+    return core.disk_settings(accounts(member(request)), None)
 
 
 @router.put(SETTINGS)
@@ -204,10 +178,10 @@ def require_account(uid, account_id):
 
 async def save_account(request, account_id, *, add):
     saved = await read_model(request, Credentials)
-    saved.login = saved.login.strip()
-    if (not saved.login or ":" in saved.login or any(c.isspace() for c in saved.login)
-            or BAD_NAME.search(saved.login) or not saved.password.strip() or BAD_NAME.search(saved.password)):
+    login = core.disk_login(saved.login, saved.password)
+    if login is None:
         fail(422, "yandex_disk_input", "Проверьте логин и пароль приложения Яндекс Диска")
+    saved.login = login
     uid = member(request)
     if account_id is not None:
         previous = require_account(uid, account_id)
@@ -223,7 +197,7 @@ async def save_account(request, account_id, *, add):
             member(request)
             if not add and account_rows(uid):
                 connection_changed()
-        if any(item["id"] != account_id and item["login"].casefold() == saved.login.casefold() for item in accounts(uid)):
+        if core.disk_duplicate(accounts(uid), account_id, saved.login):
             fail(409, "yandex_disk_duplicate", "Аккаунт с таким логином уже добавлен")
         if previous is None or credentials(previous["secret_enc"]) != saved:
             encrypted = security.encrypt(saved.model_dump_json())
@@ -265,9 +239,7 @@ async def check_settings_account(account_id: int, request: Request):
 
 @router.get(MEDIA)
 async def media_config(request: Request):
-    items = accounts(member(request), media=True)
-    return {"configured": bool(items), "connection": items[0]["connection"] if items else "",
-            "accounts": items, "upload_max": UPLOAD_MAX}
+    return core.disk_settings(accounts(member(request), media=True), UPLOAD_MAX)
 
 
 def path_parts(path, *, empty=True):
@@ -406,9 +378,9 @@ async def item_action(request: Request):
     headers = {}
     if body.action != "delete":
         target = child_path(path_parts(body.destination), parts[-1])
-        if target == parts or body.folder and target[:len(parts)] == parts:
+        headers = core.disk_destination(parts, target, body.folder)
+        if headers is None:
             fail(409, "yandex_disk_conflict", "Проверьте папку назначения и совпадения имён")
-        headers = {"Destination": url_path(target, folder=body.folder), "Overwrite": "F"}
     status, tree = await properties(authn, parts, folder=body.folder)
     check_status(status, (207,))
     if core.dav_kind(dict(core.dav_resources(tree)).get(parts, {})) != ("folder" if body.folder else "file"):
@@ -480,32 +452,13 @@ async def prepare_download(request: Request):
             fail(504, "yandex_disk_timeout", "Подготовка архива заняла слишком много времени")
         check_connection(request, row)
     uid, now = member(request), clock.NOW()
-    for token, held in list(DOWNLOADS.items()):
-        if held.expired(now, status=True):
-            del DOWNLOADS[token]
     token = secrets.token_urlsafe(18)
-    DOWNLOADS[token] = Download(now, uid, row["id"], connection_id(row["secret_enc"]), items)
-    for old in [key for key, held in DOWNLOADS.items() if held.uid == uid][:-media.ARCHIVE_KEEP]:
-        del DOWNLOADS[old]
+    held = Download(now, uid, row["id"], connection_id(row["secret_enc"]), items)
+    core.disk_issue(DOWNLOADS, token, held, media.ARCHIVE_TTL_SEC, media.ARCHIVE_KEEP)
     return {"id": token}
 
 
-class ZipBuffer:
-    """Non-seekable ZIP output, drained after each chunk from WebDAV."""
-    def __init__(self):
-        self.data = bytearray()
-
-    def write(self, data):
-        self.data.extend(data)
-        return len(data)
-
-    def flush(self):
-        pass
-
-    def take(self):
-        data = bytes(self.data)
-        self.data.clear()
-        return data
+ZipBuffer = core.DiskZipBuffer
 
 
 async def disk_bytes(request, row, authn, parts):
@@ -544,7 +497,7 @@ async def disk_archive(request, row, authn, items):
 def _download(request, token, *, status=False):
     uid = member(request)
     held = DOWNLOADS.get(token)
-    if not held or held.uid != uid or held.expired(clock.NOW(), status=status):
+    if not held or held.uid != uid or held.expired(clock.NOW(), media.ARCHIVE_TTL_SEC, status=status):
         fail(404, "not_found", "Файл не найден")
     row = require_account(uid, held.account)
     if connection_id(row["secret_enc"]) != held.connection:
@@ -555,7 +508,7 @@ def _download(request, token, *, status=False):
 @router.get(MEDIA + "/downloads/{token}/status")
 async def download_status(token: str, request: Request):
     held, _ = _download(request, token, status=True)
-    return {"state": held.status, "message": held.error}
+    return held.response()
 
 
 @router.get(MEDIA + "/downloads/{token}")
@@ -563,11 +516,8 @@ async def download(token: str, request: Request):
     held, row = _download(request, token)
     items = held.items
     authn = account_auth(row)
-    single = len(items) == 1 and not items[0][1]
-    name = items[0][0][-1] if single else "yandex-disk.zip"
+    single, name = held.begin(clock.NOW())
     stream = disk_bytes(request, row, authn, items[0][0]) if single else disk_archive(request, row, authn, items)
-    held.status, held.error = "streaming", ""
-    held.touched = clock.NOW()
     try:
         first = await anext(stream, b"")
     except asyncio.CancelledError:
@@ -592,9 +542,7 @@ async def download(token: str, request: Request):
             held.error = exc.detail["message"] if isinstance(exc, HTTPException) else "Яндекс Диск не выполнил запрос"
             raise media.StorageError("WebDAV download interrupted") from None
         finally:
-            held.touched = clock.NOW()
-            if held.status == "streaming":
-                held.status, held.error = "error", "Скачивание прервано"
+            held.finish(clock.NOW())
             await stream.aclose()
 
     return StreamingResponse(content(), media_type="application/octet-stream" if single else "application/zip",
@@ -726,21 +674,21 @@ async def export_file(request: Request):
                 async with async_file.reading(target) as stream:
                     task = asyncio.create_task(put_stream(request, row, authn, parts, stream, size, wait=4 * 3600, progress=sent))
                     try:
-                        yield "event: progress\ndata: 0\n\n"
+                        yield core.disk_upload_event(0, size, None)
                         while not task.done():
                             await asyncio.wait([task], timeout=1)
                             if not task.done():
                                 check_connection(request, row)
-                                yield f"event: progress\ndata: {min(99, sent[0] * 100 // max(1, size))}\n\n"
+                                yield core.disk_upload_event(sent[0], size, None)
                         await task
                     finally:
                         task.cancel()
                         await asyncio.gather(task, return_exceptions=True)
-            yield "event: done\ndata: 100\n\n"
+            yield core.disk_upload_event(None, size, None)
         except HTTPException as error:
-            yield f"event: error\ndata: {json.dumps(error.detail)}\n\n"
+            yield core.disk_upload_event(None, size, error.detail)
         except OSError:
-            yield f"event: error\ndata: {json.dumps(forms.STORAGE)}\n\n"
+            yield core.disk_upload_event(None, size, forms.STORAGE)
 
     return StreamingResponse(progress(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})

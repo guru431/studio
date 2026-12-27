@@ -63,11 +63,13 @@ def decode(raw: bytes, content_type: str, *, with_mask: bool = False,
             if extra and "mask" in extra:
                 raise UploadError(BRUSH_SOURCE, 422) from None
             raise e from None                   # ни файла, ни фото истории
-        fields["source_media_id"], image = source.decode("utf-8", "replace"), None
+        image = None
     else:
-        if "source_media_id" in fields:
-            raise UploadError("нужно одно фото: файл или фото из истории")
-    return fields, image, (extra or {}).get("mask")
+        source = None
+    try:
+        return core.photo_fields(fields, source), image, (extra or {}).get("mask")
+    except ValueError as exc:
+        raise UploadError(str(exc)) from None
 
 
 def _load(file: Path, limit: int) -> bytes:
@@ -84,8 +86,7 @@ def _fit_history(raw: bytes, max_pixels: int) -> bytes:
     try:
         with Image.open(io.BytesIO(raw)) as picture:
             width, height = picture.size
-            if (picture.format not in ("PNG", "JPEG", "WEBP") or width * height <= max_pixels
-                    or width * height > HISTORY_PIXELS):
+            if not core.history_fit(picture.format, picture.size, max_pixels, HISTORY_PIXELS):
                 return raw
             # рамка симметрична по сторонам: уменьшить до поворота по EXIF — то же, что после, но быстрее
             picture.thumbnail(core.thumbnail_size(width, height))
@@ -129,8 +130,8 @@ def audio_type(mime: str, name: str) -> "str | None":
 def audio_form(raw: bytes, content_type: str, *, max_bytes: int) -> tuple[dict[str, str], bytes, str, str]:
     """(поля, звук части `audio`, её тип, имя файла) multipart-формы; отказ — UploadError (415 — не звук,
     413 — больше max_bytes)."""
-    parts = upload_parts.parse(raw, content_type, "записью audio", UploadError)
+    _, parts = upload_parts.parse(raw, content_type, "записью audio", UploadError)
     try:
-        return core.audio_fields(upload_parts.decoded(parts), max_bytes, FIELD_MAX, AUDIO_EXT, NOT_AUDIO)
+        return core.audio_fields(parts, max_bytes, FIELD_MAX, AUDIO_EXT, NOT_AUDIO)
     except ValueError as exc:
         raise UploadError(*exc.args) from None

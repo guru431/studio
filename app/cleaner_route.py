@@ -127,7 +127,7 @@ def _settings_row():
 
 
 def _policy_value(blob: bytes, config: dict) -> str:
-    return json.dumps({"digest": core.sha256_hex(blob), "forced": config["forced"], "web": config["web"]})
+    return core.json_encode({"digest": core.sha256_hex(blob), "forced": config["forced"], "web": config["web"]})
 
 
 def _saved_policy(row) -> dict:
@@ -137,9 +137,7 @@ def _saved_policy(row) -> dict:
         except (TypeError, ValueError):
             return {}
         # Прежняя версия могла заменить зашифрованные настройки, не зная об этой строке.
-        if (isinstance(policy, dict) and policy.get("digest") == core.sha256_hex(row["value"])
-                and type(policy.get("forced")) is bool and type(policy.get("web")) is bool):
-            return {"forced": policy["forced"], "web": policy["web"]}
+        return core.cleaner_policy(policy, core.sha256_hex(row["value"]))
     return {}
 
 
@@ -157,13 +155,11 @@ def settings() -> dict:
             _WARNED.append(True)
             log.warning("cleaner settings: not decryptable with the current data key")
         return _empty(forced=True, web=True, reenter=True) | _saved_policy(row)
-    return _empty() | {k: saved[k] for k in ("base_url", "key", "forced", "web") if k in saved}
+    return _empty() | core.cleaner_config(saved)
 
 
 def public_settings() -> dict:
-    config = settings()
-    return {"base_url": config["base_url"], "key_set": bool(config["key"]), "forced": config["forced"],
-            "web": config["web"], "reenter": config["reenter"]}
+    return core.cleaner_public(settings())
 
 
 def configured() -> bool:
@@ -317,24 +313,16 @@ def _address(text: str) -> str:
     raw = text.strip().rstrip("/")
     if not raw:
         return ""
-    try:
-        url = httpx.URL(raw)
-        url.host                     # имя IDNA httpx разбирает лениво: IDNAError — это UnicodeError
-    except (httpx.InvalidURL, UnicodeError, ValueError):
-        url = None
-    if (url is None or url.scheme not in upstream.DEFAULT_PORTS or not url.host or url.userinfo or url.path not in ("", "/")
-            or "?" in raw or "#" in raw):
-        raise _bad("url", "адрес Cleaner — http(s)://хост[:порт], без пути, логина, ? и #")
+    if issue := core.endpoint_problem(raw, upstream._parse(raw), upstream.DEFAULT_PORTS, True):
+        raise _bad(*issue)
     if not upstream.is_allowed(raw):
         raise _bad("server", "адрес Cleaner должен быть в списке разрешённых адресов")
     return raw
 
 
 def _key(text: str) -> str:
-    from connections import TOKEN_RE
-
-    secret = text.strip()
-    if not re.fullmatch(TOKEN_RE, secret):
+    secret = core.connection_secret(text)
+    if secret is None:
         raise _bad("key", "служебный ключ — 1–512 печатных знаков ASCII")
     return secret
 
@@ -356,7 +344,7 @@ def save_settings(body: SettingsIn) -> dict:
         raise _bad("cleaner", "веб только через Cleaner требует адрес и служебный ключ Cleaner")
     web = body.web if body.web is not None else bool(previous["web"] and base_url and key)
     config = {"base_url": base_url, "key": key, "forced": body.forced, "web": web}
-    blob = security.encrypt(json.dumps(config))  # прежний код читает и флажки из этого снимка
+    blob = security.encrypt(core.json_encode(config))  # прежний код читает и флажки из этого снимка
     state.DB.execute("INSERT INTO settings(key, value) VALUES (?, ?), (?, ?)"
                      " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                      (SETTINGS_KEY, blob, POLICY_KEY, _policy_value(blob, config)))

@@ -24,6 +24,7 @@ import clock
 import security
 import state
 import upstream
+from studio_native import core
 
 log = logging.getLogger("studio")
 
@@ -61,7 +62,7 @@ class Secret:
 
 def save(aid: int, secret: Secret) -> bool:
     return state.DB.execute("UPDATE owui_accounts SET secret_enc = ? WHERE id = ?",
-                            (security.encrypt(json.dumps(asdict(secret))), aid)).rowcount > 0
+                            (security.encrypt(core.json_encode(asdict(secret))), aid)).rowcount > 0
 
 
 def load(aid: int) -> Secret:
@@ -128,10 +129,10 @@ async def renew(acc, *, force: bool = False, stale: str | None = None) -> str:
         if response.status_code == 401:
             raise relogin(acc.id, "сессия отвергнута")
         body = upstream.json_body(response)
-        token, refresh = body.get("token"), body.get("refresh_token")
-        if response.status_code != 200 or not isinstance(token, str) or not isinstance(refresh, str):
+        if not core.owui_session_valid(response.status_code, body, False):
             log.warning("owui %s: обновление отвечено кодом %s", acc.id, response.status_code)
             raise Unavailable(response.status_code)
+        token, refresh = body["token"], body["refresh_token"]
         now = clock.NOW()
         if not save(acc.id, Secret(secret.session_id, refresh, None)):
             raise Relogin

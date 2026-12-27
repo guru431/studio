@@ -245,7 +245,7 @@ def _refused_turns(rows, model: "str | None", *, oversized_text=None) -> set[str
 def history_excerpt(text: str) -> str:
     """Выжимка для запросов следующих ходов (спека п. 29): длиннее HISTORY_RESULT_CHARS — первые
     HISTORY_RESULT_CHARS знаков и HISTORY_CUT, иначе текст как есть."""
-    return text if len(text) <= HISTORY_RESULT_CHARS else text[:HISTORY_RESULT_CHARS] + HISTORY_CUT
+    return core.chat_history_excerpt(text, HISTORY_RESULT_CHARS, HISTORY_CUT)
 
 
 def _tool_excerpt(text: str) -> str:
@@ -282,7 +282,7 @@ def _last_skill(chat_id: str, upto: str) -> "tuple[str, str] | None":
 
 def _summary_head(summary: str, skill: "str | None") -> str:
     """Начало запроса на месте пересказанной части: текст последнего навыка (решение 14 спеки) и SUMMARY_BLOCK."""
-    return (skill + "\n\n" if skill else "") + SUMMARY_BLOCK.format(summary)
+    return core.chat_summary_head(summary, skill, SUMMARY_BLOCK)
 
 
 def _history_head(chat_id: str, rows, upto: str) -> "tuple[str, str, int, tuple[str, str] | None] | None":

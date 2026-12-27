@@ -5,7 +5,6 @@
 Содержимое файлов проходит только по каналу."""
 
 import asyncio
-import json
 import logging
 import ntpath
 import posixpath
@@ -95,12 +94,7 @@ class CopyFolder(BaseModel):
     project: str = Field(pattern=r"^[0-9a-f]{16}$")
 
 
-def _json(value):
-    return json.dumps(value, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
-
-
-def _digest(value):
-    return core.sha256_hex(_json(value).encode("ascii"))
+_digest = core.mirror_digest
 
 
 async def _body(request, model, limit=4096):
@@ -135,18 +129,13 @@ def _at(agent, root, name, project=None):
         (agent, root, mirror_groups.name_key(name), project)).fetchone()
 
 
-def _address_key(row):
-    return tuple(row[key] for key in ("grp", "project", "root", "name_key", "location")) if row is not None else None
-
-
 def _check_address(row):
-    if _address_key(mirror_groups.get(row["id"])) != _address_key(row):
+    if not core.mirror_same_address(row, mirror_groups.get(row["id"])):
         raise code._refuse(409, "conflict", CHANGED)
 
 
 def _copy_busy(row):
-    return row["agent"] in TRANSFERS or any(row["id"] in key and job["state"] == "running"
-                                            for key, job in RESULTS.items())
+    return row["agent"] in TRANSFERS or core.mirror_running(RESULTS, row["id"], False)
 
 
 @contextmanager
@@ -184,18 +173,13 @@ def _listing(aid, pid):
     или адреса, а текущая не найдена или без адреса: `locate` может их дописать."""
     mine = mirror_groups.find(aid, pid)
     if mine is None:
-        return {"copy": None, "items": [], "exclude": [], "pending": bool(mirror_groups.unlocated(aid))}
-    result = {"copy": mine["id"], "pending": mine["root"] is None, "auto": bool(mine["auto"]),
-              "items": [_item(mine, row) for row in mirror_groups.members(mine["grp"]) if row["id"] != mine["id"]]}
-    if mine["review_after_turn"]:
-        result["review"] = True
+        return core.mirror_listing(None, [], None, bool(mirror_groups.unlocated(aid)))
+    items = [_item(mine, row) for row in mirror_groups.members(mine["grp"]) if row["id"] != mine["id"]]
     try:
-        result["exclude"], patterns = mirror_groups.exclusion_policy(mine["grp"])
-        if patterns:
-            result["patterns"] = patterns
+        policy = mirror_groups.exclusion_policy(mine["grp"])
     except InvalidToken:
-        result.update(exclude=[], exclude_reenter=True)
-    return result
+        policy = None
+    return core.mirror_listing(mine, items, policy, False)
 
 
 def _gone():
@@ -445,23 +429,18 @@ async def discover(aid: int, pid: str, request: Request, destination: int | None
 
     async def inspect(agent):
         target = agent["id"]
-        result = {"id": target, "computer": agent["name"], "items": []}
-        if target not in bridge.LINKS:
-            return {**result, "state": "offline"}
-        if not _can_discover(target):
-            return {**result, "state": "unsupported"}
+        context = groups, shared, own, mirror_groups.name_key
+        if target not in bridge.LINKS or not _can_discover(target):
+            status = "offline" if target not in bridge.LINKS else "unsupported"
+            return core.mirror_probe(agent, status, None, *context)
         async with parallel:
             try:
                 data = await code.open_without_pin(request, agent, lambda: _ask(
                     request, target, "mirror_candidates", name=name, repositories=repositories,
                     passive=True, timeout=25))
             except HTTPException as error:
-                reason = error.detail.get("code")
-                stage = ("locked" if reason in ("closed", "pin_needed", "pin_locked")
-                         else "offline" if reason == "offline" else "error")
-                return {**result, "state": stage}
-        return {**result, "state": "ready", "complete": data.get("complete") is True,
-                "items": core.copy_candidates(data, target, groups, shared, own, mirror_groups.name_key)}
+                return core.mirror_probe(agent, error.detail, None, *context)
+        return core.mirror_probe(agent, None, data, *context)
 
     devices = await asyncio.gather(*(inspect(agent) for agent in agents))
     _owner(request, aid, pid)
@@ -548,10 +527,7 @@ def _batches(updates):
 def _states(comparison, updates, remove, reported):
     """Оба состояния пары после отправки. Пути плана, не применённые в копии (оставленные, пропущенные), сохраняют
     прежнее состояние источника: иначе обратная отправка молча заменила бы правку источника."""
-    state_y = _next_baseline(comparison.entries, comparison.current, comparison.pair.state_y, updates, remove)
-    pending, confirmed = core.mirror_confirmed(comparison.result["changes"], updates, remove, state_y,
-                                               comparison.revisions, reported)
-    return _source_state(comparison.raw, comparison.pair.state_x, pending), state_y, confirmed
+    return core.mirror_states(comparison, updates, remove, reported)
 
 
 async def _record(x, y, state_x, state_y, synced, *, first=False, revisions=None, addresses=()):
@@ -729,10 +705,11 @@ async def create(aid: int, pid: str, request: Request):
     metadata_only = _can_discover(body.destination)
     flags = {"metadata_only": True} if metadata_only else {}
     target = await _listed(request, body.destination, "mirror_destination", root=body.root, name=body.name, **flags)
-    folder, project = target.get("folder"), _pid(target)
-    if not isinstance(folder, str) or not 1 <= len(folder) <= 4096:
-        raise code._refuse(502, "bridge", BAD_DESTINATION)
-    exists = target.get("exists") is True if metadata_only else target.get("entries") is not None
+    project = _pid(target)
+    try:
+        folder, exists = core.mirror_destination(target, metadata_only)
+    except ValueError:
+        raise code._refuse(502, "bridge", BAD_DESTINATION) from None
     if body.existing and not exists:
         raise code._refuse(404, "not_found", "найденная папка больше недоступна — обновите поиск")
     _private_destination(body.destination, project)
@@ -878,14 +855,7 @@ async def sync(aid: int, pid: str, cid: int, request: Request):
 
 def _started(mine, other, **extra):
     """Ход новой передачи в `RESULTS`; полон — уходит один законченный."""
-    progress = {"state": "running", **extra}
-    if len(RESULTS) >= 128:
-        for key, value in RESULTS.copy().items():
-            if value["state"] != "running":
-                del RESULTS[key]
-                break
-    RESULTS[(mine["id"], other["id"])] = progress
-    return progress
+    return core.mirror_started(RESULTS, mine["id"], other["id"], 128, extra)
 
 
 @router.delete("/{cid}", status_code=204)
@@ -925,10 +895,9 @@ def after_turn(request: Request, aid: int, pid: str, place: str, *, expired=Fals
         return
     live = code._session_open(request.state.digest, True)
     background = Request({**request.scope, "headers": [*request.scope["headers"], (b"x-studio-passive", b"1")]})
-    for other in mirror_groups.members(mine["grp"]):
+    rows = mirror_groups.members(mine["grp"])
+    for other in core.mirror_targets(mine, rows, TRANSFERS, 4, live and not expired):
         destination = other["agent"]
-        if other["id"] == mine["id"] or destination in TRANSFERS or len(TRANSFERS) >= 4:
-            continue
         progress = _started(mine, other, auto=True)
         if expired or not live:
             progress.update(state="failed", error={"code": "closed", "message":
@@ -972,17 +941,12 @@ async def _auto_compare(request, mine, other, progress, place):
         progress.update(state="failed", error={"code": "mirror", "message": "Не удалось синхронизировать зеркало"})
         return
     plan = comparison.result
-    source_copy = mirror_groups.get(mine["id"])
-    if source_copy is None or not (source_copy["auto"] or source_copy["review_after_turn"]):
-        progress.update(state="done")
+    action = core.mirror_auto_action(mine, mirror_groups.get(mine["id"]), comparison)
+    if action in ("done", "reviewed"):
+        progress.update(state=action)
         return
-    review = bool(mine["review_after_turn"] or source_copy["review_after_turn"])
-    differs = comparison.updates or comparison.remove or not plan["exists"]
-    if review and not differs:
-        progress.update(state="reviewed")
-        return
-    if review or plan["conflicts"] or plan["deletions"] or not plan["exists"]:
-        progress.update(state="differs")
+    if action == "differs":
+        progress.update(state=action)
         log.info("зеркало %d→%d: после хода есть различия", mine["id"], other["id"])
         push.notify_later(request.state.user.id,
                           {lang: words.format(place, agent["name"]) for lang, words in DIFFERS.items()},
@@ -1181,7 +1145,7 @@ async def set_auto(cid: int, request: Request):
     """«Синхронизировать после хода» копии: после успешного хода в её проекте — в остальные копии группы."""
     body = await _body(request, Auto)
     row = _own_copy(request, cid)
-    if any(key[0] == cid and job["state"] == "running" for key, job in RESULTS.items()):
+    if core.mirror_running(RESULTS, cid, True):
         raise code._refuse(409, "busy", BUSY)
     if body.auto and body.review:
         raise code._refuse(422, "mirror", "выберите отправку или сверку после хода")

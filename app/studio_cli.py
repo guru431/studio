@@ -1,6 +1,5 @@
 """Studio CLI. Администратор задаёт профиль, право на запросы модели живёт только на время хода."""
 import json
-import re
 import secrets
 
 import httpx
@@ -41,9 +40,6 @@ class Config(BaseModel):
     disable_telemetry: bool = True
     disable_cost_warnings: bool = True
 
-    def profile(self):
-        return core.cli_profile(self.model_dump(exclude={"api_url"}), MODELS)
-
 
 class AdminConfig(Config):
     # null — выключено, "main" — основная модель, иначе отдельная модель того же шлюза.
@@ -59,13 +55,13 @@ def settings():
     row = state.DB.execute("SELECT enabled, settings, token_enc FROM studio_cli").fetchone()
     if row is None:
         return {**AdminConfig().model_dump(), "token_set": False}
-    diagnostics = {"token_set": bool(row["token_enc"]), "vision_model": vision()}
-    if diagnostics["token_set"]:
+    has_token, reenter = bool(row["token_enc"]), False
+    if has_token:
         try:
             security.decrypt(row["token_enc"])
         except InvalidToken:
-            diagnostics.update(token_set=False, reenter=True)
-    return {**json.loads(row["settings"]), "enabled": bool(row["enabled"]), **diagnostics}
+            reenter = True
+    return core.cli_settings(row["settings"], bool(row["enabled"]), has_token, reenter, vision())
 
 
 def _bad(message):
@@ -83,8 +79,7 @@ async def save(request: Request):
         target = httpx.URL(url)
     except (ValueError, httpx.InvalidURL):
         _bad("Проверьте параметры Studio CLI")
-    if url and (target.scheme not in ("http", "https") or not target.host or target.userinfo or "@" in url
-                or target.path != "/" or "?" in url or "#" in url or not re.fullmatch(r"[!-~]+", url)):
+    if not core.cli_valid_endpoint(url, target):
         _bad("Укажите адрес шлюза без пути, логина и параметров")
     if config.enabled and not gateway(url):
         _bad("Проверьте адрес шлюза, список разрешённых адресов и правила Cleaner")
@@ -143,14 +138,10 @@ def configure(uid, aid, op, args, *, android=False):
     config = Config(**data)
     if not gateway(config.api_url):
         raise HTTPException(409, {"code": "studio_cli", "message": "Шлюз Studio CLI недоступен по правилам сервера"})
-    if args.get("model") not in (None, config.model) or args.get("effort") not in (None, *EFFORTS):
+    try:
+        core.cli_bind_profile(args, config.model_dump(exclude={"api_url"}), MODELS, EFFORTS, android, vision_model)
+    except ValueError:
         _bad("Модель Studio CLI задаёт администратор")
-    args["model"] = config.model
-    if android:
-        args["android_profile"] = core.cli_android_profile(config.model_dump(exclude={"api_url"}),
-                                                           args.get("effort"), vision_model)
-    else:
-        args["studio_settings"] = config.profile()
     if op == "turn":
         turn = args["studio_turn"] = secrets.token_hex(16)
         now = clock.NOW()

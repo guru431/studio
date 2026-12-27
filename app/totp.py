@@ -20,10 +20,9 @@ import base64
 import hmac
 import json
 import logging
-import re
 import secrets
 import struct
-from urllib.parse import quote, urlencode, urlsplit
+from urllib.parse import urlsplit
 
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Request
@@ -38,6 +37,7 @@ import push
 import security
 import security_log
 import state
+from studio_native import core
 
 log = logging.getLogger("studio")
 router = APIRouter()
@@ -54,9 +54,6 @@ FAIL_SEC = 900
 ISSUER = "Studio"
 #: резервный код — 10 знаков без похожих (0/o, 1/l/i), показывается «xxxxx-xxxxx»
 BACKUP_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz"
-BACKUP_RE = re.compile(f"[{BACKUP_ALPHABET}]{{10}}")
-#: только ASCII-цифры: `\d` пропускает цифры Unicode, а `hmac.compare_digest` на не-ASCII строке падает
-CODE_RE = re.compile(f"[0-9]{{{DIGITS}}}")
 #: неверный код после верного пароля — push владельцу (не чаще раза за FAIL_SEC, `_fail_notice`); письмо — FAIL_MAIL
 FAIL_PUSH = {"ru": "Верный пароль, но неверный код приложения-аутентификатора",
              "en": "Correct password but a wrong authenticator app code"}
@@ -136,17 +133,17 @@ def _backup_digest(uid: int, code: str) -> str:
 
 
 def _accept(uid: int, code: str, ip: str | None) -> bool:
-    code = re.sub(r"[\s-]", "", code).lower()
+    code, numeric = core.authenticator_input(code, DIGITS, BACKUP_ALPHABET)
     secret = _secret(uid)
     if secret is None:
         return False
-    if CODE_RE.fullmatch(code):
+    if numeric:
         last = state.DB.execute("SELECT totp_step FROM users WHERE id = ?", (uid,)).fetchone()[0]
         step = matching_step(secret, code, clock.NOW(), last)
         # условие в UPDATE: параллельный вход тем же кодом второй раз не пройдёт
         return step is not None and state.DB.execute(
             "UPDATE users SET totp_step = ? WHERE id = ? AND totp_step < ?", (step, uid, step)).rowcount == 1
-    if BACKUP_RE.fullmatch(code) and state.DB.execute(
+    if code and state.DB.execute(
             "DELETE FROM totp_backup WHERE user_id = ? AND digest = ?", (uid, _backup_digest(uid, code))).rowcount:
         security_log.record(uid, "totp_backup_used", ip=ip)
         return True
@@ -253,9 +250,7 @@ async def use_passkey(request: Request):
 
 def _uri(secret_b32: str, login: str) -> str:
     host = urlsplit(state.CFG.origin).hostname or ""
-    label = quote(f"{ISSUER}:{login}@{host}" if host else f"{ISSUER}:{login}", safe="@:")
-    return f"otpauth://totp/{label}?" + urlencode({"secret": secret_b32, "issuer": ISSUER, "algorithm": "SHA1",
-                                                    "digits": DIGITS, "period": STEP})
+    return core.authenticator_uri(secret_b32, login, host, ISSUER, DIGITS, STEP)
 
 
 def _clear(uid: int) -> None:
@@ -271,9 +266,9 @@ async def setup(body: SetupIn, request: Request):
     if status(uid) == "on":
         raise HTTPException(409, {"code": "totp_on", "message": "Приложение уже подключено. Сначала отключите его."})
     secret_b32 = base64.b32encode(secrets.token_bytes(SECRET_BYTES)).decode("ascii")
-    ticket = security.encrypt(json.dumps(["totp-setup", request.state.digest, secret_b32, clock.NOW()])).decode("ascii")
+    ticket = security.encrypt(core.json_encode(["totp-setup", request.state.digest, secret_b32, clock.NOW()])).decode("ascii")
     login = state.DB.execute("SELECT login FROM users WHERE id = ?", (uid,)).fetchone()[0]
-    return Response(json.dumps({"secret": secret_b32, "uri": _uri(secret_b32, login), "ticket": ticket}),
+    return Response(core.json_encode({"secret": secret_b32, "uri": _uri(secret_b32, login), "ticket": ticket}),
                     media_type="application/json", headers={"Cache-Control": "no-store"})
 
 
@@ -287,8 +282,8 @@ async def enable(body: EnableIn, request: Request):
         secret = base64.b32decode(secret_b32)
     except (InvalidToken, TypeError, ValueError, UnicodeError):
         raise HTTPException(400, {"code": "expired", "message": "Настройка устарела. Начните заново."}) from None
-    code = re.sub(r"[\s-]", "", body.code)
-    step = matching_step(secret, code, clock.NOW()) if CODE_RE.fullmatch(code) else None
+    code, numeric = core.authenticator_input(body.code, DIGITS, BACKUP_ALPHABET)
+    step = matching_step(secret, code, clock.NOW()) if numeric else None
     if step is None:
         raise HTTPException(400, {"code": "wrong_code", "message": "Неверный код"})
     codes = ["".join(secrets.choice(BACKUP_ALPHABET) for _ in range(10)) for _ in range(BACKUP_COUNT)]
@@ -309,7 +304,7 @@ async def enable(body: EnableIn, request: Request):
         raise
     security_log.record(uid, "totp_on", digest=request.state.digest, ip=auth.client_ip(request))
     log.info("пользователь %d: приложение-аутентификатор подключено", uid)
-    return Response(json.dumps({"status": "on", "codes": [f"{c[:5]}-{c[5:]}" for c in codes]}),
+    return Response(core.json_encode({"status": "on", "codes": core.backup_labels(codes)}),
                     media_type="application/json", headers={"Cache-Control": "no-store"})
 
 

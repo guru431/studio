@@ -60,6 +60,8 @@ MODEL_NAMES = {"lustify": "Lustify", "flux": "FLUX", "snofs": "SNOFS Krea 2", "b
 TEXT_TITLES = {"description": "Описание фото", "translation": "Перевод промпта"}
 STATES = {"done": "done", "error": "error", "failed": "error", "cancelled": "cancelled"}
 TERMINAL = tuple(STATES)
+HISTORY_TABLES = {"photo": "images", "video": "videos", "transcribe": "transcripts",
+                  "translate": "translations", "ocr": "scans", "speech": "speeches"}
 RUNNING = {"images": ("working", "cancelling", "queued"), "videos": ("queued", "in_progress"),
            "transcripts": ("working", "queued", "cancelling"), "scans": ocr.RUNNING,
            "translations": translate.RUNNING, "speeches": ("working", "queued", "cancelling")}
@@ -80,15 +82,8 @@ def _workbench_jobs(uid=None):
 
 def active_users(now: float) -> set[int]:
     """Only account IDs, with the same state predicates as the job list. No bridge or upstream calls."""
-    queries = [f"SELECT 1 FROM {table} WHERE user_id = u.id AND deleted IS NULL"
-               f" AND state IN ({', '.join('?' for _ in statuses)})" for table, statuses in RUNNING.items()]
-    queries.extend(("SELECT 1 FROM messages m JOIN chats c ON c.id = m.chat_id WHERE c.user_id = u.id"
-                    " AND c.deleted IS NULL AND m.status = 'streaming' AND (m.via = 'server' OR m.alive_at > ?)",
-                    "SELECT 1 FROM mcp_section_jobs WHERE user_id = u.id AND status IN ("
-                    + ', '.join('?' for _ in mcp_sections.GALLERY_ACTIVE) + ')'))
-    args = (*(status for statuses in RUNNING.values() for status in statuses), now - chat.ALIVE_SEC,
-            *sorted(mcp_sections.GALLERY_ACTIVE))
-    users = state.DB.execute("SELECT u.id FROM users u WHERE EXISTS (" + " UNION ALL ".join(queries) + ")", args)
+    sql, args = core.active_accounts(RUNNING, mcp_sections.GALLERY_ACTIVE, now - chat.ALIVE_SEC)
+    users = state.DB.execute(sql, args)
     return core.activity_users(users, images.JOBS.values(), images.TEXT_KINDS, owui_link.LINKS.values(),
                                bridge.INITIATORS, bridge.LINKS, _workbench_jobs(), media_spool.ACTIVE)
 
@@ -114,14 +109,9 @@ def _rows(table: str, uid: int, running: tuple, after: float, columns: str = "*"
     """Идущие и готовые после `after` строки таблицы истории пользователя; `hidden` — подзапрос id, которых
     не показывать, и его аргументы (`lock_policy.hidden_scans`). Записи корзины (`deleted`) — мимо."""
     sub, sub_args = hidden
-    skip = " AND deleted IS NULL" + (f" AND id NOT IN ({sub})" if sub else "")
-    marks = ", ".join("?" * len(running))
-    going = state.DB.execute(f"SELECT {columns} FROM {table} WHERE user_id = ? AND state IN ({marks}){skip}"
-                             " ORDER BY created DESC", (uid, *running, *sub_args)).fetchall()
-    ends = ", ".join("?" * len(TERMINAL))
-    done = state.DB.execute(f"SELECT {columns} FROM {table} WHERE user_id = ? AND state IN ({ends}) AND finished >= ?"
-                            f"{skip} ORDER BY finished DESC LIMIT ?",
-                            (uid, *TERMINAL, after, *sub_args, FINISHED_MAX)).fetchall()
+    active_sql, done_sql = core.job_queries(table, columns, len(running), len(TERMINAL), sub)
+    going = state.DB.execute(active_sql, (uid, *running, *sub_args)).fetchall()
+    done = state.DB.execute(done_sql, (uid, *TERMINAL, after, *sub_args, FINISHED_MAX)).fetchall()
     return going, done
 
 
@@ -260,27 +250,11 @@ class HistoryQuery(BaseModel):
 async def history(uid, hidden, limit, offset=0, ident="", queues=None):
     """Read only task metadata. Finished rows are not restricted to the notification window."""
     by_section, media_items = {}, []
-    sections = {"images": "photo", "videos": "video", "transcripts": "transcribe",
-                "translations": "translate", "scans": "ocr", "speeches": "speech"}
-    for table, section in sections.items():
-        if section in hidden:
-            continue
-        where, values = "user_id=? AND deleted IS NULL", [uid]
-        if ident:
-            where += " AND id=?"
-            values.append(ident)
-        if table in ("scans", "translations"):
-            omit, args = (lock_policy.hidden_scans if table == "scans" else lock_policy.hidden_translations)(uid, hidden)
-            if omit:
-                where += f" AND id NOT IN ({omit})"
-                values.extend(args)
+    for section, counts, items, values in core.history_queries(uid, hidden, ident, HISTORY_TABLES):
         if queues is not None:
-            totals = state.DB.execute(f"SELECT count(*), coalesce(sum(state='queued'),0) FROM {table} WHERE {where}"
-                                      " AND finished IS NULL", values).fetchone()
-            queues[section] = {"queued": totals[1], "running": totals[0]-totals[1]}
-        rows = state.DB.execute(f"SELECT id, created, finished, state FROM {table} WHERE {where}"
-                                " ORDER BY finished IS NULL DESC, created DESC, id LIMIT ?", (*values, offset+limit))
-        by_section[section] = rows.fetchall()
+            total, queued = state.DB.execute(counts, values).fetchone()
+            queues[section] = {"queued": queued, "running": total - queued}
+        by_section[section] = state.DB.execute(items, (*values, offset + limit)).fetchall()
     if "media" not in hidden:
         def workbench():
             states = (info["state"] for _, _, info in _workbench_jobs(uid))
@@ -292,8 +266,7 @@ async def history(uid, hidden, limit, offset=0, ident="", queues=None):
 def _history_result(uid, item):
     """Provide the version shown now. Downloads are by immutable media ID or the full text in this response."""
     section, ident = item["section"], item["id"]
-    table = {"photo": "images", "video": "videos", "speech": "speeches", "ocr": "scans",
-             "translate": "translations", "transcribe": "transcripts"}.get(section)
+    table = HISTORY_TABLES.get(section)
     if not table or item["state"] != "done":
         return
     row = state.DB.execute(f"SELECT * FROM {table} WHERE id=? AND user_id=? AND state='done' AND deleted IS NULL",
@@ -311,13 +284,13 @@ def _history_result(uid, item):
         text = ocr._text(ident)
     elif section == "translate":
         text = translate.joined(ident)
-    if text:
-        item["result_text"] = text
+    files = []
     for mid in filter(None, mids):
         info = state.DB.execute("SELECT download_name FROM media WHERE user_id=? AND id=?", (uid, mid)).fetchone()
         if info and not protected_policy.media_is_protected(uid, mid):
             lock_policy.require_media(uid, mid)
-            item.setdefault("results", []).append({"name": info[0] or section, "id": mid})
+            files.append((mid, info[0]))
+    core.job_results(item, text, files)
 
 
 @router.post("/history")
@@ -358,7 +331,7 @@ async def list_jobs(request: Request, since: "float | None" = None, visible: "bo
     if "media" not in hidden:
         items.extend(await asyncio.to_thread(lambda: list(_workbench_items(uid, after))))
         hidden = lock_policy.hidden(request.state.digest)
-    items = [i for i in items if i["section"] not in hidden]
+    items = core.visible_jobs(items, hidden)
     running, finished = core.job_lists(items, [] if "chat" in hidden else _chat(uid), FINISHED_MAX)
     subscribed = state.DB.execute("SELECT 1 FROM push_subs WHERE digest = ? UNION ALL"
                                   " SELECT 1 FROM ntfy_devices WHERE user_id = ? AND digest = ? AND enabled = 1",

@@ -30,7 +30,6 @@
 """
 import json
 import logging
-import re
 from dataclasses import dataclass, field, replace
 
 import httpx
@@ -54,7 +53,6 @@ KINDS = {"openai": {"chat", "photo", "transcribe", "translate", "speech", "dicta
 NATIVE_SECTIONS = {"chat", "translate", "transcribe", "ocr", "dictation"}
 NAME_MAX = 64
 URL_MAX = 2048
-TOKEN_RE = r"[\x20-\x7e]{1,512}"
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}   # их браузер считает безопасными и без https
 PROXIED_PATHS = {"srvllm": {"/"}, "openai": {"/", "/v1"}}   # httpx.URL: пустой путь — «/»
 
@@ -287,7 +285,7 @@ def passport_at(snap: tuple) -> dict | None:
 def save_passport(snap: tuple, passport: dict) -> bool:
     """Записать паспорт только той же строке, что в снимке; False — подключение изменили или удалили."""
     return state.DB.execute(f"UPDATE connections SET passport = ? WHERE {_SAME}",
-                            (json.dumps(passport, ensure_ascii=False), *snap)).rowcount == 1
+                            (core.json_encode(passport, ensure_ascii=False), *snap)).rowcount == 1
 
 
 def out(conn: Connection, passport: bool = True) -> dict:
@@ -343,8 +341,8 @@ def check_name(text: str) -> str:
 
 
 def check_token(text: str) -> str:
-    secret = text.strip()
-    if not re.fullmatch(TOKEN_RE, secret):
+    secret = core.connection_secret(text)
+    if secret is None:
         raise _bad("token", "токен — 1–512 печатных знаков ASCII")
     return secret
 
@@ -352,24 +350,12 @@ def check_token(text: str) -> str:
 def check_base_url(kind: str, text: str) -> str:
     """Адрес без хвостового `/`; отказ 422, если подключение такого вида туда нельзя."""
     raw = text.strip().rstrip("/")
-    try:
-        url = httpx.URL(raw)
-        url.host                     # имя IDNA httpx разбирает лениво: IDNAError — это UnicodeError
-    except (httpx.InvalidURL, UnicodeError, ValueError):
-        url = None
-    if (url is None or url.scheme not in upstream.DEFAULT_PORTS or not url.host or url.userinfo
-            or "?" in raw or "#" in raw):
-        raise _bad("url", "адрес — http(s)://хост[:порт][/путь], без логина, ? и #")
-    if upstream.is_allowed(raw):
-        # ключ через сервер уходит только на известные пути, а не на любой префикс внутреннего хоста;
-        # имя в списке — публичный хост целиком, путь у него любой
-        if not upstream.named(url) and url.path not in PROXIED_PATHS.get(kind, {"/"}):
-            raise _bad("path", "адрес через сервер — без пути" + (" или с /v1" if kind == "openai" else ""))
-        return raw
-    if kind == "srvllm":
-        raise _bad("srvllm", "подключение srvllm — только к адресу из списка администратора")
-    if not _direct_ok(raw):
-        raise _bad("https", "адрес без https браузер не откроет; внутренний адрес должен быть в списке администратора")
+    url = upstream._parse(raw)
+    if issue := core.endpoint_problem(raw, url, upstream.DEFAULT_PORTS, False):
+        raise _bad(*issue)
+    listed = upstream.is_allowed(raw)
+    if issue := core.provider_problem(kind, url, listed, listed and upstream.named(url), PROXIED_PATHS, LOCAL_HOSTS):
+        raise _bad(*issue)
     return raw
 
 
@@ -428,33 +414,23 @@ def _address(base_url: str) -> tuple:
 def _check_cleaner(kind: str, base_url: str, wanted: list[str]) -> None:
     import sections
 
-    if kind != "openai" or set(wanted) - set(sections.CLEANER):
-        raise _bad("cleaner", "Cleaner поддерживает чат и перевод")
-    if not upstream.is_allowed(base_url):
-        raise _bad("cleaner", "адрес Cleaner должен быть в списке администратора; запросы идут только через сервер")
-    if httpx.URL(base_url).path != "/":
-        raise _bad("path", "адрес Cleaner — без пути /api/v1")
+    if issue := core.gateway_problem(kind, True, False, upstream.is_allowed(base_url), httpx.URL(base_url).path,
+                                     bool(set(wanted) - set(sections.CLEANER))):
+        raise _bad(*issue)
 
 
 def _check_via_cleaner(kind: str, base_url: str, cleaner: bool, s06: bool, wanted: list[str]) -> None:
     """Переключатель «Через Cleaner»: только внешнее подключение вида openai и только чат и перевод."""
     import sections
 
-    probe = Connection(0, None, "", kind, base_url, frozenset(), False, cleaner=cleaner, s06=s06)
-    if kind != "openai" or cleaner or s06 or not cleaner_route.is_external(probe):
-        raise _bad("via_cleaner", "«Через Cleaner» — только для внешних подключений вида openai;"
-                                  " внутренним (srvllm, s06, Cleaner, частный адрес из списка) он не нужен")
-    if set(wanted) - set(sections.CLEANER):
-        raise _bad("via_cleaner", "через Cleaner работают чат и перевод — уберите подключение из прочих разделов")
+    external = kind == "openai" and not cleaner and not s06 and cleaner_route.is_external_url(base_url)
+    if issue := core.via_problem(kind, cleaner, s06, external, bool(set(wanted) - set(sections.CLEANER))):
+        raise _bad(*issue)
 
 
 def _check_s06(kind: str, base_url: str, cleaner: bool) -> None:
-    if kind != "openai" or cleaner:
-        raise _bad("s06", "шлюз s06 — отдельный вид OpenAI-совместимого подключения")
-    if not upstream.is_allowed(base_url):
-        raise _bad("s06", "адрес шлюза s06 должен быть в списке администратора")
-    if httpx.URL(base_url).path != "/":
-        raise _bad("path", "адрес шлюза s06 — без пути /v1")
+    if issue := core.gateway_problem(kind, cleaner, True, upstream.is_allowed(base_url), httpx.URL(base_url).path, False):
+        raise _bad(*issue)
 
 
 def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
@@ -470,28 +446,25 @@ def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
     wanted = body.sections if "sections" in sent and body.sections is not None else list(conn.sections)
     s06 = body.s06 if body.s06 is not None else conn.s06
     chosen = check_sections(kind, wanted, s06)                      # разделы — против вида всегда
-    cleaner = body.cleaner if body.cleaner is not None else conn.cleaner
     # Прежний адрес могли убрать из списка. Это не мешает сменить имя подключения.
     kept = kind == conn.kind and base_url.strip().rstrip("/") == conn.base_url
     changes["base_url"] = conn.base_url if kept else check_base_url(kind, base_url)
-    if s06 and (not conn.s06 or cleaner != conn.cleaner or not kept):
+    cleaner, via, check_s06, check_cleaner, check_via = core.connection_flags(conn, body, kind, base_url, chosen, kept)
+    if check_s06:
         _check_s06(kind, changes["base_url"], cleaner)
     changes["s06"] = int(s06)
     if body.local_models is not None:
         if body.local_models != conn.local_models and not admin_controls(user_id):
             raise _bad("local_models", "только администратор может объявить подключение локальным", status=403)
         changes["local_models"] = int(body.local_models)
-    if cleaner and (not (kind == conn.kind and base_url == conn.base_url and set(chosen) <= conn.sections)
-                    or not conn.cleaner):
+    if check_cleaner:
         _check_cleaner(kind, changes["base_url"], chosen)
     changes["cleaner"] = int(cleaner)
-    via = body.via_cleaner if body.via_cleaner is not None else conn.via_cleaner
     if body.via_cleaner is not None and cleaner_route.forced() and cleaner_route.is_external(conn):
         raise _bad("via_cleaner", "администратор требует Cleaner для внешних моделей: переключатель заблокирован")
     changes["kind"] = kind
     proxied = upstream.is_allowed(changes["base_url"])
-    if via and (not conn.via_cleaner or not kept or cleaner != conn.cleaner or s06 != conn.s06
-                or not set(chosen) <= conn.sections):     # прежнее включённое не перепроверяется: адрес мог стать внутренним
+    if check_via:     # прежнее включённое не перепроверяется: адрес мог стать внутренним
         _check_via_cleaner(kind, changes["base_url"], cleaner, s06, chosen)
     changes["via_cleaner"] = int(via)
     if not kept or cleaner or body.token is not None:
@@ -502,29 +475,29 @@ def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
     if not reachable and (set(chosen) - (conn.sections if kept else set())) & sections.SERVER_ONLY:
         raise _bad("server", "адрес вне списка разрешённых — уберите подключение из разделов, кроме чата,"
                              " или попросите администратора внести адрес")
-    moved = (kind != conn.kind or cleaner != conn.cleaner or s06 != conn.s06
-             or proxied != upstream.is_allowed(conn.base_url)      # список, а не `conn.proxied`: переключатель ключ не меняет
-             or _address(changes["base_url"]) != _address(conn.base_url))
-    if "token" in sent and body.token is not None:
+    # Сравниваем именно список, а не conn.proxied: переключатель Cleaner ключ не меняет.
+    has_token = "token" in sent and body.token is not None
+    moved, same_protocol, reset_passport, reset_facts = core.connection_effects(
+        conn, after, upstream.is_allowed(conn.base_url), _address(after.base_url) == _address(conn.base_url),
+        kept, has_token)
+    if has_token:
         changes["token_enc"] = security.encrypt(check_token(body.token))
         changes["server_only"] = int(proxied)    # снимается только токеном, введённым для прямого
     elif moved:                                  # прежний ключ — только прежнему адресу
         raise _bad("token", "новый адрес — введите токен заново")
     if moved:
-        same_protocol = (kind, cleaner, s06) == (conn.kind, conn.cleaner, conn.s06)
         options = core.moved_options(conn.model_options) if same_protocol else {}
-        changes["model_options"] = json.dumps(options)
+        changes["model_options"] = core.json_encode(options)
         local_models = conn.local_models if same_protocol and body.local_models is None else body.local_models
         changes["local_models"] = int(bool(local_models) and admin_controls(user_id))
-    if ("token_enc" in changes or kind != conn.kind or cleaner != conn.cleaner or s06 != conn.s06
-            or via != conn.via_cleaner or changes["base_url"] != conn.base_url):
+    if reset_passport:
         changes["passport"] = None               # проверяли другой адрес, вид или ключ
     cols = ", ".join(f"{k} = ?" for k in changes)                    # имена — из кода выше, не из запроса
     with state.transaction():
         state.DB.execute(f"UPDATE connections SET {cols} WHERE id = ? AND user_id IS ?",
                          (*changes.values(), conn_id, user_id))
         sections.set_sections(user_id, conn_id, chosen)
-        if not kept or cleaner != conn.cleaner or s06 != conn.s06 or via != conn.via_cleaner:
+        if reset_facts:
             state.DB.execute("DELETE FROM model_facts WHERE connection_id = ?", (conn_id,))
     log.info("владелец %s: подключение %d изменено", user_id, conn_id)
     return out(get(user_id, conn_id))

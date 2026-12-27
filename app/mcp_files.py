@@ -123,9 +123,9 @@ def consent_state(uid: int, row) -> dict:
 
 def media_of(chat_id: str) -> list[dict]:
     """Звук и видео диалога для страницы (без id файла учётки); корзина — мимо."""
-    return [{"id": r["id"], "name": r["name"], "mime": r["mime"], "size": r["size"], "created": r["created"]}
-            for r in state.DB.execute("SELECT id, name, mime, size, created FROM chat_media WHERE chat_id = ?"
-                                      " AND deleted IS NULL ORDER BY created, rowid", (chat_id,))]
+    rows = state.DB.execute("SELECT id, name, mime, size, created FROM chat_media WHERE chat_id = ?"
+                            " AND deleted IS NULL ORDER BY created, rowid", (chat_id,))
+    return core.mcp_chat_media(rows)
 
 
 def _candidates(task) -> list[dict]:
@@ -478,7 +478,7 @@ async def set_consent(chat_id: str, body: ConsentIn, request: Request):
     stamp = mcp_sources.stamp(item["secret_enc"])
     data = _consent(row)
     data[str(body.server_id)] = stamp if body.allow else REFUSED + stamp
-    state.DB.execute("UPDATE chats SET mcp_file_consent = ? WHERE id = ?", (json.dumps(data, sort_keys=True), chat_id))
+    state.DB.execute("UPDATE chats SET mcp_file_consent = ? WHERE id = ?", (core.json_encode(data, sort_keys=True), chat_id))
     log.info("чат %s: MCP %d — файлы диалога %s", chat_id[:8], body.server_id, "разрешены" if body.allow else "нет")
     return {"mcp_file_consent": consent_state(uid, chat._chat_row(uid, chat_id))}
 

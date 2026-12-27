@@ -63,7 +63,7 @@ async def run(files, opts):
     ident = "studio-file-" + uuid.uuid4().hex
     try:
         argv = command(os.getenv("STUDIO_PYTHON_IMAGE", ""), ident, timeout)
-        payload = json.dumps({"code": code.decode("utf-8-sig"), "files": inputs}).encode()
+        payload = core.json_encode({"code": code.decode("utf-8-sig"), "files": inputs}).encode()
         proc = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                                                      stderr=asyncio.subprocess.DEVNULL,
                                                      env={k: os.environ[k] for k in ("PATH", "HOME", "XDG_RUNTIME_DIR")

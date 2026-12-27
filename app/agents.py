@@ -21,9 +21,7 @@
 import asyncio
 import json
 import logging
-import re
 import shlex
-import unicodedata
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -104,20 +102,14 @@ async def enroll(request: Request):
         data = json.loads(body)
     except ValueError:
         data = None
-    fields = [data.get(k, "") for k in ("login", "password", "name")] if isinstance(data, dict) else None
-    if fields is None or not all(isinstance(v, str) for v in fields):
-        raise _refuse(ip, 422, "invalid", "неверные данные запроса")
-    name, password, agent_name = auth.identity_name(fields[0].strip().lower()), fields[1], fields[2].strip()
-    code = data.get("code", "")
-    if not isinstance(code, str) or len(code) > 32:
-        raise _refuse(ip, 422, "invalid", "неверный код входа")
-    if not 1 <= len(agent_name) <= NAME_MAX or any(unicodedata.category(c).startswith("C") for c in agent_name):
-        raise _refuse(ip, 422, "name", "имя компьютера — от 1 до 64 знаков без управляющих")
-    next_hash = data.get("rotate_to")
+    rotate = request.url.path == "/api/agent/rotate"
+    try:
+        login, password, agent_name, code, next_hash = core.enrollment_fields(data, NAME_MAX, rotate)
+    except ValueError as exc:
+        raise _refuse(ip, 422, *exc.args) from None
+    name = auth.identity_name(login)
     device = None
-    if request.url.path == "/api/agent/rotate":
-        if not isinstance(next_hash, str) or not re.fullmatch(r"[0-9a-f]{64}", next_hash):
-            raise _refuse(ip, 422, "invalid", "неверный отпечаток ключа")
+    if rotate:
         device = _device(request)
         if device is None or device["platform"] not in (None, "linux") or device["key_hash"] == next_hash:
             raise _refuse(ip, 401, "key", "ключ компьютера не принят", "замена ключа")
@@ -225,7 +217,7 @@ def _installer_file(package: Path) -> FileResponse:
 @router.post("/api/agents/linux-install")
 async def linux_install_command(request: Request):
     issued = clock.NOW()
-    ticket = security.encrypt(json.dumps(["linux-install", request.state.digest, issued])).decode("ascii")
+    ticket = security.encrypt(core.json_encode(["linux-install", request.state.digest, issued])).decode("ascii")
     url = shlex.quote(state.CFG.origin.rstrip("/") + LINUX_INSTALL_PATH)
     command = ('(f=$(mktemp) && trap \'rm -f -- "$f"\' EXIT && '
                f'printf \'%s\\n\' \'Authorization: Bearer {ticket}\' | curl -fsS -H @- -o "$f" {url} && sh "$f")')
@@ -267,43 +259,23 @@ async def list_agents(request: Request, refresh: bool = False):
                             " JOIN agents a ON a.id = m.agent_id JOIN users u ON u.id = a.user_id"
                             " WHERE m.user_id = ? AND u.disabled = 0) ORDER BY created, id",
                             (request.state.user.id, request.state.user.id)))
+    uid = request.state.user.id
+    engines = ("codex", "deepseek", *bridge.ACP_CATALOGS)
     if refresh:
         from claude_code import _session_open
 
-        await asyncio.gather(*(_refresh_catalog(request, link, engine) for row in rows
-            if row["user_id"] == request.state.user.id and (link := bridge.LINKS.get(row["id"])) is not None
-            for engine in ("claude", "codex", "deepseek", *bridge.ACP_CATALOGS) if link.hello.get(engine + "_models")))
+        targets = core.refresh_targets(rows, bridge.LINKS, uid, ("claude", *engines))
+        await asyncio.gather(*(_refresh_catalog(request, link, engine) for link, engine in targets))
         if not _session_open(request.state.digest):
             raise HTTPException(409, {"code": "closed", "message": "Сеанс Студии закрыт"})
-    items = []
-    studio = studio_cli.catalog() if studio_cli.allowed(request.state.user.id) else None
-    for r in rows:
-        if r["platform"] == "android" and r["user_id"] != request.state.user.id:
-            continue
-        link = bridge.LINKS.get(r["id"])
-        hello = link.hello if link is not None else {}
-        items.append(core.machine_card(r, hello, link is not None, r["user_id"] == request.state.user.id,
-                                       release["version"] if release else None, bridge.turn_limits(hello),
-                                       ("codex", "deepseek", *bridge.ACP_CATALOGS)))
-        if studio and hello.get("studio") is True and studio_cli.allowed(r["user_id"]):
-            items[-1]["studio"] = studio
-        if r["platform"] == "android":
-            items[-1].update(latest_version=apk["version"] if apk else None,
-                             desktop_touch=hello.get("desktop_touch", False), studio_runtime="android",
-                             android_system=hello.get("android_system", False))
-        elif studio and "studio_install" in hello and r["user_id"] == request.state.user.id:
-            items[-1]["studio_install"] = hello["studio_install"]
-            if link.studio_warning:
-                items[-1]["studio_warning"] = link.studio_warning
-            elif link.studio_verified:
-                items[-1]["studio_verified"] = link.studio_verified
-        if r["user_id"] != request.state.user.id:
-            items[-1].update(shared=True, projects_root="", has_pin=False, agent_update=False, agent_update_cancel=False,
-                             computer_info=False, software_versions=False, self_check=False, agent_log=False, desktop=False, terminal=False, subscription_usage=False, usage_reset=False, claude_usage_reset=False, opencode_usage=False, deepseek_usage=False, worktrees=False, project_create=False, chat_manage=False)
-            items[-1].pop("antigravity_usage", None)
-            if isinstance(items[-1].get("deepseek"), dict):  # сводка наложения — настройки компьютера владельца
-                items[-1]["deepseek"] = {k: v for k, v in items[-1]["deepseek"].items() if k != "settings"}
-    return {"items": items, **({"studio": studio} if studio else {}), **({"android_release": apk} if apk else {})}
+    studio = studio_cli.catalog() if studio_cli.allowed(uid) else None
+    allowed = set()
+    if studio:
+        owners = {r["user_id"] for r in rows if (link := bridge.LINKS.get(r["id"])) is not None
+                  and link.hello.get("studio") is True}
+        allowed = {owner for owner in owners if studio_cli.allowed(owner)}
+    return core.agent_devices(rows, bridge.LINKS, uid, allowed, studio, release, apk,
+                              bridge.LEGACY_LIMITS, bridge.LIMITS_MAX, engines)
 
 
 async def _refresh_catalog(request: Request, link: bridge.Link, engine: str) -> None:
@@ -312,26 +284,10 @@ async def _refresh_catalog(request: Request, link: bridge.Link, engine: str) -> 
 
     try:
         data = await ask(request, link.agent_id, "models", engine=engine, quiet=True, passive=True)
-        if engine == "claude":  # мост ≥ 0.47.0 (`claude_models`): набор и усилия — те же поля, что в `hello`
-            found = data.get("claude")
-            parsed = bridge.parse_hello({**link.hello, "t": "hello", "v": 1, "models": found.get("models"),
-                                         "efforts": found.get("efforts")} if isinstance(found, dict) else None)
-            catalog = {"models": parsed["models"], "efforts": parsed["efforts"]}
-            if catalog["models"] and "claude_installed" in parsed:
-                catalog["claude_installed"] = True
-        elif engine == "antigravity" and engine in data and data[engine] is None:
-            catalog = None
-        else:
-            catalog = bridge.parse_hello({**link.hello, "t": "hello", "v": 1, engine: data.get(engine)}).get(engine)
+        if bridge.LINKS.get(link.agent_id) is link:
+            core.refresh_catalog(link.hello, engine, data, bridge.parse_hello)
     except (HTTPException, bridge.ProtocolError):
         return  # закрытый/старый мост или сбой: прежний каталог остаётся доступен
-    if bridge.LINKS.get(link.agent_id) is link:
-        if engine == "claude":
-            link.hello.update(catalog)
-        elif catalog is None:
-            link.hello.pop(engine, None)
-        else:
-            link.hello[engine] = catalog
 
 
 @router.get("/api/agent/package")
@@ -360,18 +316,14 @@ async def update_package(request: Request):
 async def list_events(request: Request, before: int | None = None, kinds: str | None = None):
     """`kinds` — виды через запятую («Важное» страницы — всё, кроме `online`/`offline`): страницы фильтра идут
     по тем же `next`, что и полная история."""
-    where, args = ("", ()) if before is None else (" AND id < ?", (before,))
-    if kinds is not None:
-        wanted = kinds.split(",")
-        if not 0 < len(wanted) <= EVENT_KINDS_MAX or not all(re.fullmatch(r"[a-z_]{1,32}", k) for k in wanted):
-            raise HTTPException(422, {"code": "kinds", "message": "неверный список видов событий"})
-        where += f" AND kind IN ({','.join('?' * len(wanted))})"
-        args += tuple(wanted)
+    try:
+        where, args = core.device_event_filter(before, kinds, EVENT_KINDS_MAX)
+    except ValueError:
+        raise HTTPException(422, {"code": "kinds", "message": "неверный список видов событий"}) from None
     rows = state.DB.execute("SELECT id, created, kind, agent_id, agent_name, device, ip FROM agent_events"
                             f" WHERE user_id = ?{where} ORDER BY id DESC LIMIT ?",
                             (request.state.user.id, *args, EVENTS_PAGE)).fetchall()
-    items = [dict(r) for r in rows]
-    return {"items": items, "next": items[-1]["id"] if len(items) == EVENTS_PAGE else None}
+    return core.device_events(rows, EVENTS_PAGE)
 
 
 @router.delete("/api/agents/{aid}")

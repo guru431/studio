@@ -27,8 +27,7 @@ def run(kind, files, *args):
             with tempfile.TemporaryDirectory(prefix="studio-document-") as work:
                 result = subprocess.run([sys.executable, str(Path(__file__).resolve())], input=payload, timeout=35,
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, cwd=work,
-                                        env={"PATH": os.defpath, "HOME": work, "TMPDIR": work, "STUDIO_DOCUMENT_CHILD": "1",
-                                             **{key: os.environ[key] for key in ("SYSTEMROOT", "TEMP", "TMP") if key in os.environ}},
+                                        env=core.document_environment(os.defpath, work, os.environ),
                                         check=True)
             mode, value, data = core.document_reply(result.stdout)
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -55,6 +54,8 @@ def main():
         resource.setrlimit(resource.RLIMIT_CPU, (25, 30))
     import documents
     from starlette.responses import Response
+
+    from studio_native import core
 
     kind, args, lengths = json.loads(sys.stdin.buffer.readline())
     files = [(name, sys.stdin.buffer.read(size)) for name, size in lengths]
@@ -88,7 +89,7 @@ def main():
         if not hasattr(error, "status"):
             raise
         mode, result = "error", [str(error), error.status]
-    sys.stdout.buffer.write(json.dumps([mode, result]).encode() + b"\n")
+    sys.stdout.buffer.write(core.json_encode([mode, result]).encode() + b"\n")
     sys.stdout.buffer.write(data)
 
 

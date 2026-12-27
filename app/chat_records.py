@@ -7,7 +7,6 @@ import chat_projects
 import cleaner_route
 import clock
 import connections
-import json
 import mcp_client
 import mcp_sections
 import mcp_sources
@@ -38,7 +37,7 @@ def _transcript_consent(chat_id: str, endpoint: tuple, model: str, *, confirmed:
         (chat_id,)).fetchone()
     if last is None:
         return False, None
-    recipient = core.sha256_hex(json.dumps(endpoint).encode())
+    recipient = core.sha256_hex(core.json_encode(endpoint).encode())
     approved = confirmed or state.DB.execute(
         "SELECT 1 FROM messages WHERE chat_id = ? AND role = 'assistant' AND model = ? AND transcript_consent = ?"
         " AND (created, rowid) > (?, ?) LIMIT 1",
@@ -52,11 +51,10 @@ def _mcp_chat_endpoint(item) -> tuple:
 
 def _check_mcp_history(tool, history):
     # compose() forwards user uploads. Assistant documents are download links to generated results.
-    if not mcp_sections.chat_attachments(tool) and any(
-        a["message_role"] == "user" for group in history.values() for a in group
-    ):
+    refusal = core.turn_history_policy(history, mcp_sections.chat_attachments(tool))
+    if refusal == "attachments":
         raise mcp_client.refused("Этот инструмент MCP не принимает вложения диалога")
-    if any(a["cleaner_used"] for group in history.values() for a in group):
+    if refusal == "cleaner":
         raise mcp_client.refused("Вложения, защищённые Cleaner, нельзя передавать через MCP", "cleaner_forced")
 
 
@@ -112,16 +110,10 @@ async def _chat_view(user_id: int, row) -> dict:
         row = _chat_row(user_id, row["id"])
         if item is not None and row["mcp_model_sid"] != item["id"]:
             item = model_tool = None
-    out, conn = _chat_out(row), _chat_connection(user_id, row["connection_id"])
-    out["closed_connection_id"] = row["connection_id"] if conn is None else None
-    if conn is None:                                 # удалено или закрыто группами — страница просит выбрать модель
-        out["connection_id"] = None
+    conn = _chat_connection(user_id, row["connection_id"])
     model = row["model"] or ""
-    out["local"] = conn is not None and sections.is_local(conn, model)
-    out["dropped"] = conn is not None and connections.dropped(conn)
-    out["cleaner"] = conn is not None and conn.cleaner
-    out["routed"] = conn is not None and conn.routed          # ход идёт через шлюз Cleaner (cleaner_route)
-    out["transcript_consent_free"] = conn is not None and _consent_free(conn, model)
+    out = core.dialog_source_flags(_chat_out(row), row, conn, conn is not None and sections.is_local(conn, model),
+                                   conn is not None and connections.dropped(conn), conn is not None and _consent_free(conn, model))
     endpoint = connections.chat_recipient(conn, model) if conn is not None else None
     if row["mcp_model_sid"] is not None:
         out["mcp_attachments"] = mcp_sections.chat_attachments(model_tool)
@@ -131,8 +123,6 @@ async def _chat_view(user_id: int, row) -> dict:
             endpoint = None
     out["external"] = (endpoint is not None and not out["transcript_consent_free"]
                        and _transcript_consent(row["id"], endpoint, model)[0])
-    out["web"] = bool(row["web"])
-    out["proxied"] = conn is not None and conn.proxied
     controls = mcp_sections.chat_controls(model_tool)
     mcp_ok = controls["mcp_ok"]
     out["model_protected"] = item is not None and bool(item["protected"])
@@ -255,7 +245,7 @@ def _finish(message_id: str, chat_id: str, content: str, status: str, reasoning:
     done = state.DB.execute("UPDATE messages SET content = ?, status = ?, reasoning = ?, reasoning_sec = ?, error = ?,"
                             " usage = ?, gen_ms = ?, total_ms = ?, applied_parameters = ? WHERE id = ? AND status = 'streaming'",
                             (content, status, reasoning, reasoning_sec, error,
-                             json.dumps(usage) if usage else None, gen_ms, total_ms, json.dumps(applied_parameters) if applied_parameters else None,
+                             core.json_encode(usage) if usage else None, gen_ms, total_ms, core.json_encode(applied_parameters) if applied_parameters else None,
                              message_id)).rowcount == 1
     if done:
         state.DB.execute("UPDATE chats SET updated = ? WHERE id = ?", (clock.NOW(), chat_id))

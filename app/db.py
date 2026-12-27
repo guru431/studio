@@ -52,19 +52,10 @@ def page(conn: sqlite3.Connection, table: str, user_id: int, before: "float | No
     пропадают. after — (created, id) записи: limit ближайших более новых, в том же порядке ленты
     (просмотр листает от записи вне загруженной ленты). table, columns и extra (« AND …» с extra_args) —
     из кода, не из запроса."""
-    if after is not None:
-        return conn.execute(f"SELECT * FROM (SELECT {columns} FROM {table} WHERE user_id = ?{extra}"
-                            " AND (created > ? OR (created = ? AND id > ?)) ORDER BY created, id LIMIT ?)"
-                            " ORDER BY created DESC, id DESC",
-                            (user_id, *extra_args, after[0], after[0], after[1], limit))
-    if before is None:
-        where, args = "", ()
-    elif before_id is None:
-        where, args = " AND created < ?", (before,)
-    else:
-        where, args = " AND (created < ? OR (created = ? AND id < ?))", (before, before, before_id)
-    return conn.execute(f"SELECT {columns} FROM {table} WHERE user_id = ?{extra}{where}"
-                        " ORDER BY created DESC, id DESC LIMIT ?", (user_id, *extra_args, *args, limit))
+    from studio_native import core
+
+    sql, args = core.history_cursor((table, columns, extra), user_id, extra_args, before, before_id, after, limit)
+    return conn.execute(sql, args)
 
 
 #: наибольший id удалённой учётки (settings): `users.id` без AUTOINCREMENT, а SQLite выдал бы max(id) + 1 — и новой

@@ -20,14 +20,15 @@ async def session_activity(request: Request, aid: int, data: dict, *, passive: b
     (участнику — завершения в выданных проектах после выдачи)."""
     agent = project_access.agent(request.state.user.id, aid, shared=True)
     allowed = None if agent["user_id"] == request.state.user.id else project_access.projects(request.state.user.id, aid)
-    since = None if allowed is None else {r[0]: r[1] for r in state.DB.execute(
+    since = None if allowed is None else core.activity_grants(state.DB.execute(
         "SELECT project, created FROM project_members WHERE agent_id = ? AND user_id = ?",
-        (aid, request.state.user.id)) if r[0] in allowed}
+        (aid, request.state.user.id)).fetchall(), allowed)
     hidden = set() if studio_cli.available(request.state.user.id, agent["user_id"]) else {r[0] for r in state.DB.execute(
         "SELECT session_id FROM code_chats WHERE agent_id=? AND engine='studio'", (aid,))}
-    unread = [row for row in code_attention.unread(aid, request.state.user.id, since) if row["chat"] not in hidden]
+    unread = code_attention.unread(aid, request.state.user.id, since)
     link = bridge.LINKS.get(aid)
-    items = core.agent_activity(data, link.hello if link else {}, bridge.DEEPSEEK_MODEL_ID, bridge.OPENCODE_MODEL_ID, unread)
+    items, projects = core.activity_sessions(data, link.hello if link else {}, bridge.DEEPSEEK_MODEL_ID,
+                                              bridge.OPENCODE_MODEL_ID, unread, hidden)
     limit = asyncio.Semaphore(4)
 
     async def titles(project):
@@ -42,13 +43,13 @@ async def session_activity(request: Request, aid: int, data: dict, *, passive: b
 
     try:
         async with asyncio.timeout(2):
-            await asyncio.gather(*(titles(project) for project in {i["project"] for i in items.values()}))
+            await asyncio.gather(*(titles(project) for project in projects))
     except TimeoutError:
         pass
     if allowed is not None:
         project_access.agent(request.state.user.id, aid, shared=True)
         allowed = project_access.projects(request.state.user.id, aid)
-    return [i for i in items.values() if allowed is None or i["project"] in allowed]
+    return core.activity_visible(items, allowed)
 
 
 @router.get("/activity")
@@ -57,11 +58,11 @@ async def all_activity(request: Request):
     открывается со строкой `open` в истории подключений). Значок опрашивает её из любого раздела — все просьбы
     фоновые и срок PIN компьютера не продлевают."""
     project_access.expire()
-    agents = [dict(row) for row in state.DB.execute("SELECT id, name, user_id, has_pin FROM agents WHERE user_id = ? OR id IN"
+    rows = state.DB.execute("SELECT id, name, user_id, has_pin FROM agents WHERE user_id = ? OR id IN"
         " (SELECT m.agent_id FROM project_members m JOIN agents a ON a.id = m.agent_id"
         " JOIN users u ON u.id = a.user_id WHERE m.user_id = ? AND u.disabled = 0) ORDER BY id",
-        (request.state.user.id, request.state.user.id))
-              if (link := bridge.LINKS.get(row["id"])) is not None and link.hello.get("project_activity")]
+        (request.state.user.id, request.state.user.id)).fetchall()
+    agents = core.activity_devices(rows, bridge.LINKS)
 
     async def read(agent):
         aid = agent["id"]

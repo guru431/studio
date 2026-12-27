@@ -67,7 +67,7 @@ async def _apply(payload):
     try:
         async with asyncio.timeout(40):
             reader, writer = await asyncio.open_unix_connection(HOST_DIR / "apply.sock", limit=4096)
-            writer.write(json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode() + b"\n")
+            writer.write(core.json_encode(payload, separators=(",", ":"), ensure_ascii=False).encode() + b"\n")
             await writer.drain()
             return json.loads(await reader.readline())
     except (OSError, ValueError, TimeoutError, NotImplementedError):

@@ -34,7 +34,6 @@ import asyncio
 import hmac
 import html
 import logging
-import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -96,10 +95,10 @@ def _static_version(root: Path) -> str:
 
 #: версия статики при старте — `?v=` в ссылках страниц (`{{v}}`) и VERSION служебного работника
 STATIC_VERSION = _static_version(STATIC)
-MODULE_IMPORTS = json.dumps({"imports": {"/static/js/": f"/static/v/{STATIC_VERSION}/js/",
+MODULE_IMPORTS = core.json_encode({"imports": {"/static/js/": f"/static/v/{STATIC_VERSION}/js/",
                                        "/static/vendor/": f"/static/v/{STATIC_VERSION}/vendor/"}}, separators=(",", ":"))
 MODULE_IMPORTS_HASH = core.import_hash(MODULE_IMPORTS)
-MODULE_PRELOADS = html.escape(json.dumps(static_assets.module_preloads(STATIC), separators=(",", ":")))
+MODULE_PRELOADS = html.escape(core.json_encode(static_assets.module_preloads(STATIC), separators=(",", ":")))
 _PAGES = {name: (STATIC / name).read_text(encoding='utf-8')
           for name in ('index.html', 'login.html', 'offline.html', 'share.html', 'account.html', 'file.html')}
 
@@ -157,12 +156,6 @@ def mark_activity(user_id: int, now: float) -> None:
                      " AND (last_activity IS NULL OR last_activity < ?)", (now, user_id, now))
 
 
-def screen_locked(enabled: int, mobile: int, seen: float | None, now: float,
-                  timeout: int = lock_policy.DEFAULT_TIMEOUT) -> bool:
-    """Таймер приложения действует на всех устройствах; lock_policy.HEARTBEAT_GRACE — допуск доставки отметки."""
-    return bool(enabled) and (seen is None or now - seen > timeout + lock_policy.HEARTBEAT_GRACE)
-
-
 def _live(value: str | None, renew: bool = True) -> tuple[User, str, bool, bool] | None:
     """(пользователь, csrf, продлена ли сейчас, заперта ли) живой сессии или None. renew=False — для
     ответов, которые cookie заново не ставят (страницы): продлит следующий запрос /api/* вместе с cookie."""
@@ -171,24 +164,20 @@ def _live(value: str | None, renew: bool = True) -> tuple[User, str, bool, bool]
     key = security.digest(value)
     row = state.DB.execute(
         "SELECT u.id, u.login, u.name, u.is_admin, u.theme, u.default_connection_id, u.default_model,"
-        " u.disabled, u.screen_lock, u.screen_lock_timeout, s.csrf, s.expires, s.renewed, s.mobile, s.seen"
+        " u.disabled, u.screen_lock, u.screen_lock_timeout, s.csrf, s.expires, s.renewed, s.seen"
         " FROM sessions s JOIN users u ON u.id = s.user_id"
         " WHERE s.digest = ?", (key,)).fetchone()
     if row is None:
         return None
     now = clock.NOW()
-    if row["disabled"] or row["expires"] <= now:
+    session = core.session_view(row, now, renew, RENEW_SEC, lock_policy.HEARTBEAT_GRACE, User)
+    if session is None:
         state.DB.execute("DELETE FROM sessions WHERE digest = ?", (key,))
         return None
-    renewed = renew and now - row["renewed"] > RENEW_SEC
-    if renewed:
+    if session[2]:
         state.DB.execute("UPDATE sessions SET expires = ?, renewed = ? WHERE digest = ?",
                          (now + SESSION_SEC, now, key))
-    user = User(id=row["id"], login=row["login"], name=row["name"], is_admin=bool(row["is_admin"]),
-                theme=row["theme"], default_connection_id=row["default_connection_id"],
-                default_model=row["default_model"])
-    return user, row["csrf"], renewed, screen_locked(row["screen_lock"], row["mobile"], row["seen"], now,
-                                                  row["screen_lock_timeout"])
+    return session
 
 
 def session_user(value: str | None, renew: bool = True) -> tuple[User, str] | None:
@@ -308,10 +297,7 @@ async def recheck_after_body(request: HTTPConnection) -> None:
 # ---- пауза после неудач ----------------------------------------------------
 
 def _keys(login: str, ip: str) -> list[tuple]:
-    keys = [("pair", login, ip)]
-    if ip != state.CFG.hairpin_ip:   # петля из дома: весь дом — один адрес, его целиком не запираем
-        keys.append(("ip", ip))
-    return keys
+    return core.login_buckets(login, ip, state.CFG.hairpin_ip)
 
 
 def locked(login: str, ip: str) -> bool:
@@ -324,7 +310,7 @@ def locked_key(key: tuple) -> bool:
 
 
 def _bucket(key):
-    return security.digest(json.dumps(key, separators=(",", ":")))
+    return security.digest(core.json_encode(key, separators=(",", ":")))
 
 
 def _reserve(key):
@@ -333,10 +319,8 @@ def _reserve(key):
 
 
 def validate_new_password(password: str) -> None:
-    if len(password) > security.PASSWORD_MAX:
-        raise HTTPException(422, {"code": "long", "message": f"пароль длиннее {security.PASSWORD_MAX} символов"})
-    if len(password) < security.PASSWORD_MIN:
-        raise HTTPException(422, {"code": "short", "message": f"пароль короче {security.PASSWORD_MIN} символов"})
+    if issue := core.password_length(len(password), security.PASSWORD_MIN, security.PASSWORD_MAX):
+        raise HTTPException(422, {"code": issue[0], "message": issue[1]})
 
 
 def still_valid(uid: int, pw_hash: str) -> bool:
@@ -573,8 +557,8 @@ async def check_password(name: str, password: str, ip: str, source: str = "login
     if row is not None and not ok:    # верный пароль, сменённый за время scrypt (`still_valid`), — не неудача
         security_log.record(row["id"], "login_fail", detail=source, ip=ip)
     fails = _login_fails(name)
-    if fails > LOCK_FAILS:
-        await clock.SLEEP(min(2 ** (fails - LOCK_FAILS), DELAY_MAX))
+    if delay := core.login_delay(fails, LOCK_FAILS, DELAY_MAX):
+        await clock.SLEEP(delay)
     return None
 
 

@@ -32,7 +32,7 @@ def clear(root):
 
 
 def _stage(path, sources):
-    if not 0 < len(sources) <= PARTS_MAX or sum(p.stat().st_size for p in sources) > media_spool.OUTPUT_MAX:
+    if not core.audio_sources(len(sources), (p.stat().st_size for p in sources), PARTS_MAX, media_spool.OUTPUT_MAX):
         raise audio.AudioError()
     remaining = media_spool.OUTPUT_MAX
     for index, source in enumerate(sources):
@@ -57,7 +57,7 @@ async def request(root, operation, sources, destination, options):
                 await audio.file_io(_stage, path, sources)
                 reader, writer = await asyncio.open_unix_connection(str(root / SOCKET), limit=RESULT_MAX + 1)
                 try:
-                    writer.write(json.dumps([path.name, operation, len(sources), options]).encode("ascii") + b"\n")
+                    writer.write(core.json_encode([path.name, operation, len(sources), options]).encode("ascii") + b"\n")
                     submitted = True
                     await writer.drain()
                     if await reader.readexactly(1) != b"+":

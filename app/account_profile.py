@@ -4,9 +4,7 @@ sections.py), тема и вид ленты разделов (общие для 
 всей своей истории (спека, раздел 7.9; ответ — число файлов в очереди удаления, media.py), объём
 своих файлов и очередь удаления (`GET /api/me/storage`)."""
 import asyncio
-import json
 import logging
-import re
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -154,14 +152,14 @@ async def patch_me(body: MePatch, request: Request):
 def _save_profile(uid: int, body: MePatch, changes: dict, views: dict | None, choices: dict | None) -> None:
     if views is not None:
         stored = state.DB.execute("SELECT views FROM users WHERE id = ?", (uid,)).fetchone()["views"]
-        changes["views"] = json.dumps(core.profile_views(stored, views, body.model_source_order))
+        changes["views"] = core.json_encode(core.profile_views(stored, views, body.model_source_order))
     if choices is not None:
         stored = state.DB.execute("SELECT code_defaults FROM users WHERE id = ?", (uid,)).fetchone()[0]
         engines = ("claude", "codex", "opencode", "deepseek", "antigravity", "pi", "studio")
         merged = core.profile_defaults(stored, choices, engines)
         if merged is None:
             raise HTTPException(422, {"code": "priority", "message": "укажите разные приоритеты агентов по порядку"})
-        changes["code_defaults"] = json.dumps(merged)
+        changes["code_defaults"] = core.json_encode(merged)
     if changes:
         cols = ", ".join(f"{k} = ?" for k in changes)        # имена — из кода выше, не из запроса
         state.DB.execute(f"UPDATE users SET {cols} WHERE id = ?", (*changes.values(), uid))
@@ -200,12 +198,10 @@ async def change_password(body: PasswordChange, request: Request):
 async def put_exa_key(body: ExaKey, request: Request):
     """Ключ Exa — шифром; запросом к Exa не проверяется (тратил бы баланс): неверный скажет первый поиск."""
     uid = request.state.user.id
-    key = body.key.strip()
-    if not 1 <= len(key) <= EXA_KEY_MAX:
-        raise HTTPException(422, {"code": "exa_key", "message": f"ключ Exa — от 1 до {EXA_KEY_MAX} знаков"})
-    if not re.fullmatch(r"[\x20-\x7e]+", key):     # заголовок x-api-key — только ASCII: иначе каждый поиск — сбой
-        raise HTTPException(422, {"code": "exa_key", "message": "ключ Exa — только латиница, цифры и знаки ASCII: "
-                                                                "проверьте, не попали ли кириллица или особый пробел"})
+    try:
+        key = core.profile_exa_key(body.key, EXA_KEY_MAX)
+    except ValueError as exc:
+        raise HTTPException(422, {"code": "exa_key", "message": str(exc)}) from None
     state.DB.execute("UPDATE users SET exa_key = ? WHERE id = ?", (security.encrypt(key), uid))
     log.info("пользователь %d: ключ Exa сохранён", uid)
     return Response(status_code=204)

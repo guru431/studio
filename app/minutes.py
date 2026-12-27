@@ -17,34 +17,17 @@ MARKS = {"none": "", "internal": "Для внутреннего пользова
          "sample": "Образец", "draft": "Черновик"}
 
 
-def outline(text, kind):
-    return core.minutes_outline(text, kind)
+outline = core.minutes_outline
 
 
 def build(text, kind="meeting", mark="none"):
     from docx import Document
     from docx.oxml import parse_xml
-    from xml.sax.saxutils import quoteattr
 
-    if not text.strip() or kind not in FORMS or mark not in MARKS:
+    report = core.minutes_document(text, kind, mark, FORMS, MARKS, Document, parse_xml)
+    if report is None:
         raise documents.DocumentError("Проверьте текст и форму протокола")
-    title, *sections = FORMS[kind]
-    doc = Document()
-    doc.add_heading(title, 0)
-    intro, groups, md = core.minutes_plan(title, sections, outline(text, kind))
-    doc.add_paragraph(intro)
-    if label := MARKS[mark]:
-        shape = ('<w:pict xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
-                 'xmlns:v="urn:schemas-microsoft-com:vml"><v:shape type="#_x0000_t136" '
-                 'style="position:absolute;width:420pt;height:64pt;rotation:315;z-index:-1;'
-                 'mso-position-horizontal:center;mso-position-vertical:center" fillcolor="#dddddd" stroked="f">'
-                 '<v:path textpathok="t"/><v:textpath on="t" style="font-family:Arial" string=' +
-                 quoteattr(label) + '/></v:shape></w:pict>')
-        doc.sections[0].header.paragraphs[0].add_run()._r.append(parse_xml(shape))
-    for section, quotes in groups:
-        doc.add_heading(section, 1)
-        for line in quotes:
-            doc.add_paragraph(line, style="List Bullet")
+    doc, md = report
     output = BytesIO()
     doc.save(output)
-    return [("minutes.md", md.encode()), ("minutes.docx", output.getvalue())]
+    return [("minutes.md", md), ("minutes.docx", output.getvalue())]

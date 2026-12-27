@@ -30,7 +30,6 @@ import secrets
 from collections.abc import Callable
 
 from fastapi import APIRouter, Request, WebSocket
-from pydantic_core import from_json
 from starlette.websockets import WebSocketDisconnect
 
 import auth
@@ -93,7 +92,6 @@ ENGINE_FEATURES = {
 DEEPSEEK_MODEL_ID = re.compile(r'\["[^"\\\x00-\x1f]{1,150}","[^"\\\x00-\x1f]{1,150}"\]')
 #: почему мост не перенёс строку настроек DSH человека в наложение (`deepseek_settings` моста)
 DEEPSEEK_SKIPPED = ("unknown", "acp_own", "env_key", "unreadable")
-REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")  # id карточки в досылке (`turns.REQUEST_ID` моста)
 #: вложения хода у моста без `hello.limits` (до 0.48.0): изображений и всего
 LEGACY_LIMITS = {"images": 4, "attachments": 8}
 #: больше этих чисел студия не пропускает и от нового моста (`limits.IMAGE_COUNT`, `ATTACHMENT_COUNT` моста 0.48.0)
@@ -150,7 +148,7 @@ class SocketLink(Link):
 
     async def send(self, frame: dict) -> None:
         async with self.lock:
-            await self.ws.send_text(json.dumps(frame, ensure_ascii=False))
+            await self.ws.send_text(core.bridge_socket_text(frame, json.dumps))
 
     async def close(self, code: int) -> None:
         async with self.lock:
@@ -318,14 +316,9 @@ async def attach(link: Link) -> None:
     try:
         # `completions` — студия принимает кадр досланных завершений (протокол §18), `pending_asks` — и открытых
         # карточек в нём, `open_asks` — и всех открытых карточек ходов (`known`); старый мост поля не читает.
-        mobile = {}
-        if hello.get("android_v1"):
-            mobile = {"android_v1": True, "android_release": await asyncio.to_thread(agent_release.android)}
-        await link.send({"t": "welcome", "agent_id": link.agent_id, "name": link.name, "login": row["login"],
-                         **mobile,
-                         "studio_version": release.VERSION, "completions": True, "pending_asks": True,
-                         "open_asks": True, "completion_turn": True,
-                         **({"studio_info": studio_cli.info(link.user_id)} if "studio_install" in hello else {})})
+        apk = await asyncio.to_thread(agent_release.android) if hello.get("android_v1") else None
+        info = studio_cli.info(link.user_id) if "studio_install" in hello else None
+        await link.send(core.agent_welcome(link.agent_id, link.name, row["login"], hello, apk, release.VERSION, info))
     except Exception:
         pass                             # канал уже рвётся: его конец сделает detach
     if old is None and LINKS.get(link.agent_id) is link:
@@ -335,10 +328,8 @@ async def attach(link: Link) -> None:
 
 def _online(agent_id: int) -> None:
     """Наблюдателям чатов компьютера — канал снова есть: ждущий поток `live` кончится, страница откроет новый."""
-    for (aid, _chat), queues in WATCHERS.items():
-        if aid == agent_id:
-            for q in queues:
-                q.put_nowait(("online", None))
+    for q in core.bridge_watchers(WATCHERS, agent_id):
+        q.put_nowait(("online", None))
 
 
 def _fail_pending(link: Link) -> None:
@@ -351,10 +342,8 @@ def _fail_pending(link: Link) -> None:
 
 def _offline(agent_id: int) -> None:
     """Наблюдателям чатов компьютера — вестей по этому каналу больше не будет."""
-    for (aid, _chat), queues in WATCHERS.items():
-        if aid == agent_id:
-            for q in queues:
-                q.put_nowait(("offline", None))
+    for q in core.bridge_watchers(WATCHERS, agent_id):
+        q.put_nowait(("offline", None))
 
 
 async def detach(link: Link) -> None:
@@ -370,20 +359,20 @@ async def detach(link: Link) -> None:
     log.info("агент %d: связь потеряна", link.agent_id)
 
 
-def _event_ok(frame: dict) -> bool:
-    return core.bridge_event(frame, EVENT_KINDS)
-
-
 def deliver(link: Link, frame: dict) -> None:
     """Кадр моста после знакомства: ответ — его просьбе, событие — наблюдателям чата."""
-    t = frame.get("t")
+    try:
+        t = core.bridge_frame_kind(frame, link.hello)
+    except ValueError:
+        raise ProtocolError("t") from None
     if t == "res":
         rid = frame.get("id")
         fut = link.pending.get(rid) if isinstance(rid, str) else None
         if fut is not None and not fut.done():
             fut.set_result(frame)
-    elif t == "studio_check" and "studio_install" in link.hello:
-        if LINKS.get(link.agent_id) is link and isinstance(rid := frame.get("id"), str) and REQUEST_ID.fullmatch(rid):
+    elif t == "studio_check":
+        if LINKS.get(link.agent_id) is link:
+            rid = frame["id"]
             if link.studio_checks >= 4:
                 raise ProtocolError("studio_check")
             link.studio_checks += 1
@@ -391,12 +380,9 @@ def deliver(link: Link, frame: dict) -> None:
             def finished(_):
                 link.studio_checks -= 1
             task.add_done_callback(finished)
-    elif t == "studio_status" and "studio_install" in link.hello and not link.hello.get("android_v1"):
-        if frame.get("state") in ("installing", "ready", "error"):
-            link.hello["studio_install"] = frame["state"]
-            link.hello["studio"] = frame["state"] == "ready"
-            link.studio_verified = link.studio_warning = None
-    elif t == "studio_api" and link.hello.get("studio") is True:
+    elif t == "studio_status":
+        link.studio_verified = link.studio_warning = None
+    elif t == "studio_api":
         if LINKS.get(link.agent_id) is link:
             try:
                 link.studio_api.receive(frame)
@@ -405,37 +391,29 @@ def deliver(link: Link, frame: dict) -> None:
     elif t == "ev":
         if LINKS.get(link.agent_id) is not link:
             return                       # канал заменён или снят (отзыв): между detach и close сокет ещё читается
-        if not _event_ok(frame):
+        done = core.bridge_event_done(frame, EVENT_KINDS)
+        if done is None:
             log.warning("агент %d: неверное событие", link.agent_id)
             return
-        if link.hello.get("android_v1") and not _phone_turn(link, frame, frame["e"].get("k") == "done"
-                                                           and frame["e"].get("status") in DONE_WORDS):
+        if link.hello.get("android_v1") and not _phone_turn(link, frame, done):
             return
-        if frame["e"]["k"] == "done" and frame["e"].get("status") in ("done", "stopped", "error"):
-            frame = {**frame, "e": {**frame["e"], "attention": code_attention.completed(
-                link.agent_id, frame["project"], frame["chat"])}}
-        for q in list(WATCHERS.get((link.agent_id, frame["chat"]), ())):
-            if q.project in (None, frame["project"]):
-                _put_event(link.agent_id, frame["chat"], q, frame["e"])
+        attention = code_attention.completed(link.agent_id, frame["project"], frame["chat"]) if done else None
+        frame, targets = core.bridge_event_targets(WATCHERS, link.agent_id, frame, attention)
+        for q in targets:
+            _put_event(link.agent_id, frame["chat"], q, frame["e"])
         _push(link, frame)
-        if frame["e"]["k"] == "done" and frame["e"].get("status") in ("done", "stopped", "error"):
+        if done:
             _after_turn(link, frame)
-    elif t == "completions" and link.hello.get("completions"):
+    elif t == "completions":
         _completions(link, frame)
-    else:
-        raise ProtocolError("t")
 
 
 async def _studio_check(link, rid, probe):
     try:
         if LINKS.get(link.agent_id) is link:
             info = studio_cli.info(link.user_id)
-            if not info:
-                link.studio_warning = link.studio_verified = None
-            if (probe and info and link.hello.get("studio") and not link.studio_checking
-                    and clock.NOW() - link.last_studio_probe >= 30):
-                link.studio_checking = True
-                link.last_studio_probe = clock.NOW()
+            check, info = core.cli_check_plan(link, info, probe, clock.NOW())
+            if check:
                 try:
                     async with asyncio.timeout(35):
                         info = await studio_cli_api.probe(link.user_id)
@@ -443,14 +421,10 @@ async def _studio_check(link, rid, probe):
                     info = {"warning": "network"}
                 finally:
                     link.studio_checking = False
-                link.studio_warning = (info or {}).get("warning")
-                link.studio_verified = info if info and "model" in info else None
-            elif probe and info:
-                info = link.studio_verified or ({"warning": link.studio_warning} if link.studio_warning else info)
-            mobile = {}
+            reply = core.cli_check_reply(link, rid, info, check)
             if link.hello.get("android_v1"):
-                mobile["android_release"] = await asyncio.to_thread(agent_release.android)
-            await link.send({"t": "studio_info", "id": rid, "info": info, **mobile})
+                reply["android_release"] = await asyncio.to_thread(agent_release.android)
+            await link.send(reply)
     except Exception:
         pass  # Канал уже закрылся.
 
@@ -503,9 +477,8 @@ def _completions(link: Link, frame: dict) -> None:
         code_attention.completed(link.agent_id, item["project"], item["chat"], finished)
         _push(link, card)
         _after_turn(link, {**item, "e": {"status": item["status"]}}, recovered=True)
-    if link.hello.get("open_asks") is True and len(items) < COMPLETIONS_MAX:   # полный кадр мог урезать карточки
-        for key in [key for key, card in CARDS.items() if key[0] == link.agent_id and "check" in card]:
-            del CARDS[key]                       # мост её не прислал: закрыта, пока канала не было
+    # Полный кадр мог урезать карточки. Только короткий подтверждает, какие из них уже закрыты.
+    core.bridge_prune_cards(CARDS, link.agent_id, link.hello, len(items), COMPLETIONS_MAX)
     log.info("агент %d: досланных завершений %d", link.agent_id, len(items))
 
 
@@ -533,16 +506,11 @@ def initiated(agent_id: int, chat: str, user_id: int | None, project: str) -> Ca
     как у `owner_turn` (адресата хода, принятого тем временем из другого запроса, отказ не подменяет). Только
     память: перезапуск службы возвращает push владельцу."""
     key = (agent_id, project, chat)
-    previous = INITIATORS.pop(key, None)
-    mine = INITIATORS[key] = _Started(user_id)
-    while len(INITIATORS) > INITIATORS_MAX:
-        del INITIATORS[next(iter(INITIATORS))]
+    mine = _Started(user_id)
+    previous = core.reserve_turn(INITIATORS, key, mine, INITIATORS_MAX)
 
     def back() -> None:
-        if INITIATORS.get(key) is mine:
-            del INITIATORS[key]
-            if previous is not None:
-                INITIATORS[key] = previous
+        core.restore_turn(INITIATORS, key, mine, previous)
 
     return back
 
@@ -565,17 +533,11 @@ def owner_turn(agent_id: int, chat: str, project: str, request: Request | None):
     возвращает возврат для хода, которого мост не принял: прежняя запись — только пока место за этим ходом (запись
     хода, принятого тем временем из другого запроса, отказ не снимает и не подменяет)."""
     key = (agent_id, project, chat)
-    previous = TURN_REQUESTS.pop(key, None)
     mine = _MirrorTurn(request, project) if request is not None else _MemberTurn()
-    TURN_REQUESTS[key] = mine
-    while len(TURN_REQUESTS) > TURN_REQUESTS_MAX:
-        del TURN_REQUESTS[next(iter(TURN_REQUESTS))]
+    previous = core.reserve_turn(TURN_REQUESTS, key, mine, TURN_REQUESTS_MAX)
 
     def back() -> None:
-        if TURN_REQUESTS.get(key) is mine:
-            del TURN_REQUESTS[key]
-            if previous is not None:
-                TURN_REQUESTS[key] = previous
+        core.restore_turn(TURN_REQUESTS, key, mine, previous)
 
     def accepted(turn):
         if isinstance(mine, _MirrorTurn) and isinstance(turn, str):
@@ -586,20 +548,11 @@ def owner_turn(agent_id: int, chat: str, project: str, request: Request | None):
 
 def _after_turn(link: Link, frame: dict, *, recovered=False) -> None:
     studio_cli.finish(link.agent_id, frame.get("turn"), completed=(frame["project"], frame["chat"]))
-    key = (link.agent_id, frame["project"], frame["chat"])
-    intent = TURN_REQUESTS.get(key)
-    if not isinstance(intent, _MirrorTurn) or intent.project != frame["project"]:
-        return
-    turn = frame.get("turn")
-    if recovered and (not turn or intent.turn != turn):
-        return
-    if not recovered and turn and intent.turn and intent.turn != turn:
-        return
-    del TURN_REQUESTS[key]
-    if frame["e"].get("status") != "done":
+    request = core.sync_intent(TURN_REQUESTS, _MirrorTurn, link.agent_id, frame, recovered)
+    if request is None:
         return
     import project_mirrors               # он импортирует этот модуль: на загрузке — кольцо
-    project_mirrors.after_turn(intent.request, link.agent_id, frame["project"], _place(link, frame),
+    project_mirrors.after_turn(request, link.agent_id, frame["project"], _place(link, frame),
                                expired=recovered and frame["ago"] >= MIRROR_RECONNECT_SEC)
 
 
@@ -622,14 +575,13 @@ def _push(link: Link, frame: dict, *, notify: bool = True) -> None:
     """Карточка или конец хода, которых начавший ход не смотрит, — push ему (спека 6.8); карточка ещё и ждёт
     напоминаний (`CARDS`, `remind`). `notify=False` — только напоминания: о карточке push уже был."""
     e = frame["e"]
-    text = core.event_words(e, ASK_WORDS, DONE_WORDS)
+    body = core.bridge_push_body(frame, link.name, bool(link.hello.get("android_v1")), ASK_WORDS, DONE_WORDS)
     kind = "done" if e["k"] == "done" else "ask"
-    user_id = _addressee(link, frame) if text is not None else None
+    user_id = _addressee(link, frame) if body is not None else None
     if e["k"] == "done":
         INITIATORS.pop((link.agent_id, frame["project"], frame["chat"]), None)   # ход кончился: следующий — со своей записью
-    body = {lang: f"{_place(link, frame)}: {words}" for lang, words in text.items()} if text else None
     _card(link, frame, body)
-    if not notify or text is None or user_id is None or watching(link.agent_id, frame["chat"], user_id, frame["project"]):
+    if not notify or body is None or user_id is None or watching(link.agent_id, frame["chat"], user_id, frame["project"]):
         return
     push.notify_later(user_id, body, f"code/{link.agent_id}/{frame['project']}/{frame['chat']}",
                       f"code-{frame['chat']}", kind=kind)
@@ -655,15 +607,8 @@ def remind() -> None:
     (заменяет прежнее) через интервал устройства (`push.reminders`) от карточки, прошлого повтора или последнего
     взгляда на чат; не больше `REMIND_TIMES` на устройство. Тихие часы откладывают повтор, а не съедают его."""
     now = clock.NOW()
-    for key, card in list(CARDS.items()):
+    for key, card, link in core.bridge_reminders(CARDS, LINKS, now, REMIND_TICK_SEC):
         agent_id, project, chat = key
-        link = LINKS.get(agent_id)
-        if link is None:
-            continue                     # без связи ответить нельзя; вернётся — карточка та же
-        if "check" in card:              # новый канал её не подтвердил (`_check_cards`)
-            if now - card["check"] >= REMIND_TICK_SEC:
-                del CARDS[key]
-            continue
         user_id = _addressee(link, {"chat": chat, "project": card["project"]})
         if user_id is None:
             del CARDS[key]
@@ -776,16 +721,9 @@ def forget(user_id: int, digest: str, *, close_computers: bool = True) -> None:
     session = tag(digest)
     for hook in FORGET_HOOKS:
         hook(user_id, session)
-    for (aid, chat), queues in list(WATCHERS.items()):
-        for q in list(queues):
-            if q.session == session:
-                unwatch(aid, chat, q)
-                q.put_nowait(("closed", None))
-    for link in [x for x in LINKS.values() if x.user_id == user_id]:
-        frame = ({"t": "close", "session": session} if close_computers else
-                 {"t": "desktop_close", "session": session} if link.hello.get("desktop") else None)
-        if frame is None:
-            continue
+    for q in core.bridge_unsubscribe(WATCHERS, session):
+        q.put_nowait(("closed", None))
+    for link, frame in core.bridge_close_targets(LINKS, user_id, session, close_computers):
         async def send(link=link, frame=frame):
             try:
                 await link.send(frame)
@@ -843,22 +781,10 @@ def _frame(message: dict, link: Link) -> "dict | None":
         if fut is None or fut.done():
             log.warning("агент %d: большой ответ без просьбы — пропущен", link.agent_id)
             return None
-    if not core.frame_within_budget(text, VALUES_MAX):
-        raise ProtocolError("frame")
     try:
-        if len(text) >= 65536:
-            try:
-                frame = from_json(text, cache_strings=False)
-            except ValueError:
-                # Прежние мосты вправе прислать одиночный суррогат в имени файла Windows.
-                frame = json.loads(text)
-        else:
-            frame = json.loads(text)
-    except (ValueError, RecursionError):          # RecursionError — вложенность глубже стека разбора
-        raise ProtocolError("json") from None
-    if not isinstance(frame, dict):
-        raise ProtocolError("json")
-    return frame
+        return core.bridge_frame_json(text, VALUES_MAX)
+    except ValueError as exc:
+        raise ProtocolError(str(exc)) from None
 
 
 @router.websocket("/api/agent/link")

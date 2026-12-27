@@ -1,11 +1,11 @@
 """Версия приложения Studio; меняется при каждом выпуске сервера и интерфейса."""
 
-import hashlib
 import os
-import re
 from pathlib import Path
 
-VERSION = "0.156.0"
+from studio_native import core
+
+VERSION = "0.157.0"
 
 
 def _revision():
@@ -15,11 +15,11 @@ def _revision():
             value = Path(__file__).with_name(".revision").read_text(encoding="ascii").strip()
         except FileNotFoundError:
             pass
-    return value if re.fullmatch(r"[a-f0-9]{40}", value) else "development"
+    return core.studio_revision(value)
 
 
 REVISION = _revision()
 
 
 def instance(origin):
-    return hashlib.sha256(origin.rstrip("/").lower().encode()).hexdigest()[:16]
+    return core.studio_instance(origin)

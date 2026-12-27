@@ -97,13 +97,12 @@ def forget_sessions(user_id, digests):
     import bridge
     import owui
     import screenlock
+    from studio_native import core
 
     for digest in digests:
         bridge.forget(user_id, digest, close_computers=True)
         owui.forget_session(user_id, digest)
-    removed = set(digests)
-    for key in [key for key in screenlock.CHALLENGES if key[0] in removed]:
-        del screenlock.CHALLENGES[key]
+    core.challenges_forget(screenlock.CHALLENGES, set(digests))
 
 
 def lock_screen(uid, digest):

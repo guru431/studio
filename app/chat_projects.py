@@ -5,13 +5,13 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-import chat_skills
 import clock
 import memory
 import operations
 from project_access import TERMS
 import security_log
 import state
+from studio_native import core
 
 router = APIRouter(prefix="/api/chat-projects")
 PREVIEW_PAGE = 100
@@ -92,15 +92,14 @@ def scope(uid: int, chat_id: str) -> str | None:
 
 
 def _out(uid: int, row) -> dict:
-    return {key: row[key] for key in ("id", "name", "description", "context", "created")} | {
-        "inbox": bool(row["inbox"]), "memory_on": memory.enabled(uid, None if row["inbox"] else row["id"])}
+    return core.chat_project_card(row, bool(row["inbox"]) and memory.enabled(uid))
 
 
-def _name(body: ProjectIn) -> str:
-    name = body.name.strip()
-    if not name or name.casefold() == "без проекта":
+def _fields(body: ProjectIn, inbox_name=None):
+    fields = core.chat_project_fields(body, inbox_name)
+    if fields is None:
         raise HTTPException(422, {"code": "invalid", "message": "выберите другое название проекта"})
-    return name
+    return fields
 
 
 @router.get("")
@@ -112,9 +111,7 @@ async def list_projects(request: Request):
                             " AS members, EXISTS (SELECT 1 FROM chat_project_pins"
                             " WHERE user_id = :uid AND project_id = p.id) AS pinned" + PROJECTS + " WHERE " + VISIBLE +
                             " ORDER BY p.inbox DESC, pinned DESC, p.created DESC, p.id", {"uid": uid, "now": now})
-    return {"items": [(_out(uid, row) | {"member_count": row["members"]} if uid == row["user_id"] else
-                       {key: row[key] for key in ("id", "name", "description", "created", "role")} | {"inbox": False})
-                      | {"pinned": bool(row["pinned"])} for row in rows]}
+    return core.chat_project_list(rows, uid, memory.enabled(uid))
 
 
 @router.put("/{pid}/pin")
@@ -138,7 +135,7 @@ async def create_project(body: ProjectIn, request: Request):
     pid = uuid.uuid4().hex
     state.DB.execute("INSERT INTO chat_projects(id, user_id, name, description, context, memory_on, created)"
                      " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                     (pid, uid, _name(body), body.description.strip(), body.context.strip(), body.memory_on, clock.NOW()))
+                     (pid, uid, *_fields(body), clock.NOW()))
     return _out(uid, require(uid, pid))
 
 
@@ -147,10 +144,10 @@ async def save_project(pid: str, body: ProjectIn, request: Request):
     uid = request.state.user.id
     operations.check(uid)
     row = require(uid, pid)
-    name = row["name"] if row["inbox"] else _name(body)
+    fields = _fields(body, row["name"] if row["inbox"] else None)
     state.DB.execute("UPDATE chat_projects SET name = ?, description = ?, context = ?, memory_on = ?"
                      " WHERE id = ? AND user_id = ?",
-                     (name, body.description.strip(), body.context.strip(), body.memory_on, pid, uid))
+                     (*fields, pid, uid))
     if row["inbox"]:
         state.DB.execute("UPDATE users SET memory_on = ? WHERE id = ?", (body.memory_on, uid))
     return _out(uid, require(uid, pid))
@@ -224,9 +221,7 @@ async def member_preview(pid: str, body: MemberPreview, request: Request):
         params)
     import chat_project_files
     files = chat_project_files.member_preview(request.state.user.id, pid)
-    return {"dialogs": [dict(row) for row in dialogs], "files": files[body.offset:body.offset + PREVIEW_PAGE],
-            "dialog_count": total, "file_count": len(files), "page_size": PREVIEW_PAGE,
-            "write": body.role == "editor"}
+    return core.chat_member_preview(dialogs, files, total, body.offset, PREVIEW_PAGE, body.role)
 
 
 def revoke_all(uid):
@@ -275,14 +270,7 @@ async def read_dialog(pid: str, chat_id: str, request: Request):
         raise HTTPException(404, {"code": "gone", "message": "такого диалога нет"})
     messages = state.DB.execute("SELECT role, content, skill FROM messages WHERE chat_id = ? AND unchosen = 0"
                                 " AND (role = 'user' OR status IN ('done', 'stopped')) ORDER BY created, rowid", (chat_id,))
-    visible = []
-    for message in messages:
-        item = {"role": message["role"], "content": message["content"]}
-        if message["skill"]:
-            item["skill"] = chat_skills.title(message["skill"])
-            item["content"] = chat_skills.human(message) if item["skill"] else ""
-        visible.append(item)
-    return {"title": row["title"], "messages": visible}
+    return core.shared_dialog(row["title"], messages)
 
 
 @router.get("/{pid}/memory")

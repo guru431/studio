@@ -116,7 +116,7 @@ def test_removed_sample_goes_to_trash_and_comes_back(studio, fake_audio, monkeyp
     import takeout
     rows = takeout._media_rows(uid, ("voices",))
     assert mid not in {r["id"] for r in rows}
-    exported = takeout._voices(uid, [voices._row(uid, vid)], {r["id"]: takeout._file_name(r) for r in rows})
+    exported = takeout._voices(uid, [voices._row(uid, vid)], takeout._file_names(rows))
     assert {s["id"] for s in exported[0]["samples"]} == {vid, third}
 
     # сохранение редактора без образца — тоже в корзину, файл на месте
@@ -170,7 +170,7 @@ def test_samples_are_private_bounded_and_exported(studio, fake_audio, monkeypatc
     assert add(studio, vid).status_code == 422
     import takeout
     rows = takeout._media_rows(owner, ("voices",))
-    exported = takeout._voices(owner, [voices._row(owner, vid)], {r["id"]: takeout._file_name(r) for r in rows})
+    exported = takeout._voices(owner, [voices._row(owner, vid)], takeout._file_names(rows))
     assert len(exported[0]["samples"]) == voices.SAMPLES_MAX
     assert all(s["file"] for s in exported[0]["samples"])
     assert erase_history(studio).status_code == 200

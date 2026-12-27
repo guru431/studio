@@ -64,9 +64,8 @@ def writing(root, uid):
             yield folder, entries
             spool.write(folder / "index.json", entries)
         except BaseException:
-            for key, row in entries.items():
-                if key not in previous and row["size"] is not None:
-                    file_path(root, uid, key).unlink(missing_ok=True)
+            for key in core.library_unpublished(entries, previous):
+                file_path(root, uid, key).unlink(missing_ok=True)
             raise
         with contextlib.suppress(OSError):
             intent.unlink(missing_ok=True)
@@ -79,10 +78,7 @@ def usage(entries):
 
 
 def entry(entries, ident, *, folder=False):
-    item = entries[ident]
-    if folder != (item["size"] is None):
-        raise KeyError(ident)
-    return item
+    return core.library_item(entries, ident, folder)
 
 
 def asset(root, uid, ident):
@@ -119,11 +115,8 @@ def publish(path, job, names, *, snapshots=None, downloads=None):
     uid = job["owner"]
     legacy = snapshots is not None
     changes = spool.read(path / "changes.json", []) if legacy else []
-    destination = job.get("destination", "").strip()
-    if legacy and (destination.startswith(".") or "\\" in destination):
-        destination = ""
+    destination, history = core.library_destination(job, legacy)
     created = job["created"]
-    history = (uid, job["kind"], destination) if legacy else None
     output = spool.work(path) / "output"
     folder = directory(spool.storage(path.parent), uid)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -149,7 +142,7 @@ def publish(path, job, names, *, snapshots=None, downloads=None):
             if (path / "purge").exists():
                 return False
             existing = spool.read(path / "assets.json", [])
-            if existing and all(key in entries for key in existing):
+            if core.library_committed(existing, entries):
                 return True
             stats = {index: (source.stat().st_size, modified) for index, (source, modified) in prepared.items()}
             previous = snapshots.get(history, {}) if legacy else {}
@@ -161,12 +154,12 @@ def publish(path, job, names, *, snapshots=None, downloads=None):
                 if str(exc) == "quota":
                     raise Full() from None
                 raise Conflict() from None
-            links = [(prepared[i][0], folder / ids[i]) for i in copies]
+            links, targets = core.library_transfers(prepared, folder, ids, copies)
             if downloads:
                 # Resume checks these IDs against the committed index before skipping a download.
                 spool.write(path / "downloaded.json", core.library_downloaded(names, ids, downloads))
             spool.write(path / "assets.json", ids)
-            spool.write(directory(path.parent, uid) / ".publishing.json", [target.name for _, target in links])
+            spool.write(directory(path.parent, uid) / ".publishing.json", targets)
             for source, target in links:
                 os.replace(source, target)
     if legacy:

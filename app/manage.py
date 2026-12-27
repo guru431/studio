@@ -117,13 +117,7 @@ _BACKUP_NAMES = tuple(name for name, _, _ in ENCRYPTED_BACKUP_FIELDS)
 
 
 def read_pairs(text: str) -> dict[str, str]:
-    pairs = {}
-    for line in text.splitlines():
-        if not line.strip() or line.lstrip().startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        pairs[key.strip()] = value
-    return pairs
+    return core.management_pairs(text)
 
 
 def create_admin(values: dict[str, str]) -> int:
@@ -372,16 +366,13 @@ def _publish_backup(local: Path, target: Path) -> None:
 
 
 def _rotate_backups(folder: Path, published: Path) -> None:
-    daily = sorted(p for p in folder.iterdir() if re.fullmatch(r"studio-\d{8}\.db", p.name))
+    daily = [p for p in folder.iterdir() if re.fullmatch(r"studio-\d{8}\.db", p.name)]
     try:
         migration_paths = list((folder / "migrations").iterdir())
     except FileNotFoundError:  # Предмиграционных снимков может ещё не быть.
         migration_paths = []
-    migrations = sorted((match[1], p == published, p) for p in migration_paths
-                        if (match := MIGRATION_NAME.fullmatch(p.name)))
-    daily_keep = 1 if migrations else 2
-    migration_keep = 1 if daily else 2
-    for stale in daily[:-daily_keep] + [path for _, _, path in migrations[:-migration_keep]]:
+    migrations = [(match[1], p) for p in migration_paths if (match := MIGRATION_NAME.fullmatch(p.name))]
+    for stale in core.backup_retired(daily, migrations, published):
         stale.unlink()
 
 
@@ -463,41 +454,30 @@ def _check_copy(conn: sqlite3.Connection, cfg: config.Config, out: dict, *, chec
         verdict = [row[0] for row in conn.execute("PRAGMA integrity_check")]
     except sqlite3.DatabaseError:
         verdict = []
-    out["integrity"] = "ok" if verdict == ["ok"] else "broken"
-    if verdict != ["ok"]:
-        problems.append("копия повреждена или это не база SQLite")
+    if not core.backup_integrity(out, verdict):
         return
-    out["schema_from"] = conn.execute("PRAGMA user_version").fetchone()[0]
-    if out["schema_from"] < 1:                  # migrate налил бы в неё свежую схему и «прошёл»
-        problems.append("копия пуста: схемы студии в ней нет")
-        return
-    if out["schema_from"] > db.VERSION:          # после отката на прежний код — штатно: пропуск, не провал
-        out["skipped"] = True
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if not core.backup_schema(out, version, db.VERSION):
         return
     try:
         db.migrate(conn)
     except sqlite3.Error:
         problems.append("шаги схемы к копии не применились")
         return
-    out["schema_to"] = conn.execute("PRAGMA user_version").fetchone()[0]
-    out["foreign_key_violations"] = sum(1 for _ in conn.execute("PRAGMA foreign_key_check"))
-    if out["foreign_key_violations"]:
-        problems.append(f"Нарушены связи в базе: {out['foreign_key_violations']}")
-    out["users"] = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-    if not out["users"]:
-        problems.append("в копии нет ни одной учётки")
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
+    core.backup_relations(out, version, conn.execute("PRAGMA foreign_key_check"), users)
     key = Fernet(cfg.data_key)
+
+    def readable(blob):
+        try:
+            key.decrypt(blob.encode("utf-8") if isinstance(blob, str) else blob).decode("utf-8")
+        except (InvalidToken, TypeError, UnicodeError):
+            return False
+        return True
+
     for name, words, sql in ENCRYPTED_BACKUP_FIELDS:
-        count = out[name]
-        for (blob,) in conn.execute(sql):
-            try:
-                key.decrypt(blob.encode("utf-8") if isinstance(blob, str) else blob).decode("utf-8")
-                count["ok"] += 1
-            except (InvalidToken, TypeError, UnicodeError):
-                count["failed"] += 1
-        if count["failed"]:
-            problems.append(f"{words} не расшифрованы: {count['failed']} из "
-                            f"{count['ok'] + count['failed']} — проверьте данные копии и STUDIO_DATA_KEY")
+        core.backup_secrets(out, name, words, (readable(blob) for (blob,) in conn.execute(sql)))
     if not check_media:
         return
     files = out["files"]
@@ -516,17 +496,13 @@ def _check_copy(conn: sqlite3.Connection, cfg: config.Config, out: dict, *, chec
             return
         try:
             info = (cfg.media_dir / rel).stat()
-            if stat.S_ISREG(info.st_mode) and info.st_size == expected_size:
-                files["present"] += 1
-            else:
-                files["mismatched"] += 1
+            core.backup_file(files, expected_size, info.st_size, stat.S_ISREG(info.st_mode))
         except FileNotFoundError:
-            files["missing"] += 1
+            core.backup_file(files, expected_size, None, False)
         except OSError:
             files["state"] = "down"
             problems.append("шара перестала отвечать: файлы проверены не все")
             return
-        files["checked"] += 1
     files["state"] = "ok"
 
 
@@ -657,8 +633,7 @@ def verify_backup(path: "str | Path | None" = None) -> dict:
     out.update(backup=source.name, at=info.st_mtime, size=info.st_size)
     cfg.tmp_dir.mkdir(parents=True, exist_ok=True)
     # tmp_dir — на диске рабочей базы: копия, забившая его до ENOSPC, уронила бы запись студии до уборки
-    if shutil.disk_usage(cfg.tmp_dir).free < info.st_size + max(VERIFY_RESERVE, info.st_size // 10):
-        out["problems"].append("мало места на диске базы: копию проверить негде")
+    if not core.backup_space(out, info.st_size, shutil.disk_usage(cfg.tmp_dir).free, VERIFY_RESERVE):
         out["took"] = round(clock.NOW() - start, 1)
         return out
     tmp = cfg.tmp_dir / f"verify-{secrets.token_hex(8)}.db"
@@ -692,7 +667,7 @@ def record_check(conn: sqlite3.Connection, out: dict, *, notified: bool = False)
 
 def _record_result(conn: sqlite3.Connection, key: str, result: dict) -> None:
     conn.execute("INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                 (key, json.dumps(result)))
+                 (key, core.json_encode(result)))
 
 
 def last_check(conn: sqlite3.Connection) -> "dict | None":
@@ -715,7 +690,7 @@ def verify_command(argv: list[str]) -> int:
         print(e, file=sys.stderr)
         return 2
     out = verify_backup(argv[0] if argv else None)
-    print(json.dumps(out, ensure_ascii=False, indent=1))
+    print(core.json_encode(out, ensure_ascii=False, indent=1))
     if not argv and state.CFG.db_path.is_file():     # sqlite3.connect завёл бы пустую базу
         try:
             conn = db.connect(state.CFG.db_path)
@@ -853,7 +828,7 @@ def rehearsal(source: Path, record: Path | None = None) -> int:
         if record is not None:
             with closing(db.connect(record)) as conn:
                 _record_result(conn, "restore_rehearsal", {"ok": meta["ok"], "at": clock.NOW()})
-        print(json.dumps(meta))
+        print(core.json_encode(meta))
 
 
 def main(argv: list[str]) -> int:
@@ -907,7 +882,7 @@ def main(argv: list[str]) -> int:
         except (OSError, sqlite3.Error, ValueError, TypeError):
             print("сверка медиа не выполнена: копия или хранилище недоступны либо повреждены", file=sys.stderr)
             return 1
-        print(json.dumps(report, ensure_ascii=False))
+        print(core.json_encode(report, ensure_ascii=False))
         return 0
     print(USAGE, file=sys.stderr)
     return 2

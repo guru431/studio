@@ -99,6 +99,6 @@ async def mcp(request: Request):
             raise
         result = {"isError": True, "content": [{"type": "text", "text": "Studio could not process these files."}]}
     else:
-        result = {"content": [{"type": "text", "text": json.dumps(value, ensure_ascii=False)}]}
+        result = {"content": [{"type": "text", "text": core.json_encode(value, ensure_ascii=False)}]}
     auth.recheck(request)
     return {"jsonrpc": "2.0", "id": ident, "result": result}
