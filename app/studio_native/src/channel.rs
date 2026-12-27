@@ -57,7 +57,11 @@ pub fn bridge_runtime<'py>(
             }
         }
         result.set_item("studio_runtime", "android")?;
-    } else if frame.contains("studio_runtime")? || flag("android_v1") || flag("desktop_touch") {
+    } else if frame.contains("studio_runtime")?
+        || flag("android_v1")
+        || flag("desktop_touch")
+        || flag("android_system")
+    {
         return Err(invalid());
     }
     Ok(result.clone())

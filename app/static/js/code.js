@@ -181,6 +181,7 @@ function projectName(p) {
       p.readonly = project?.readonly === true;    // наблюдатель совместного проекта: только просмотр
       p.virtual = project?.virtual === true;
       p.upload = project?.upload === true;
+      p.edit = project?.edit === true;
       p.memberCount = project?.member_count ?? 0;
       p.dir = typeof project?.dir === 'string' ? project.dir : null;   // ссылки на файлы в ответах (мост ≥ 0.41.0)
       return project?.name || null;
@@ -887,7 +888,8 @@ async function files(mine, p, path, status) {
   }
   if (!p.files) p.files = filesView(p.filesBox, { aid: p.aid, pid: p.pid, name: name || '', failed: refuse, path,
     workspaceKey: `agent/${me.id}/${p.aid}/${p.pid}`,
-    git: p.repo, operations: agent?.file_operations === true && !p.readonly, readonly: !!p.readonly || p.phone,
+    git: p.repo, operations: agent?.file_operations === true && !p.readonly, readonly: !!p.readonly || (p.phone && !p.edit),
+    phone: p.phone,
     upload: agent?.file_upload === true && !p.readonly && (!p.phone || p.upload), search: agent?.file_search === true });
   else if (path !== null) p.files.open(path);
 }

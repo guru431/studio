@@ -31,7 +31,9 @@ internal fun ProfileScreen(data: JsonObject, running: Boolean, busy: Boolean, tr
             HorizontalDivider()
             Heading("Studio Agent " + release.str("version"))
             Hint("SHA-256 " + release.str("sha256"))
-            Action(tr("Проверить и установить обновление", "Verify and install update"), Glyph.Check, enabled = !busy) {
+            if (BuildConfig.DEBUG) Hint(tr("Выпуск для основной версии. Установка поверх отладочной сборки недоступна.",
+                "Production release. It cannot replace this debug build."))
+            else Action(tr("Проверить и установить обновление", "Verify and install update"), Glyph.Check, enabled = !busy && running) {
                 install(release)
             }
         }

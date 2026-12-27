@@ -300,7 +300,8 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     ...models.map((m) => el('option', { value: String(m.id) }, String(m.label || m.id))));
   const effort = el('select', { id: 'code-effort', class: 'chip' }, el('option', { value: '' }, DEFAULT));
   const phone = agent?.platform === 'android';
-  const rights = phone ? [['confirm', tr("С подтверждением")], ['observe', tr("Наблюдение")], ['auto', tr("Автоматически")]]
+  const rights = phone ? [['confirm', tr("С подтверждением")], ['observe', tr("Наблюдение")], ['auto', tr("Автоматически")],
+    ...(agent.android_system ? [['system', tr("Системный")]] : [])]
     : accessChoices(engine, engineHas(agent, engine, 'rights'), !!agent?.shared);
   const access = el('select', { id: 'code-access', class: 'chip', 'aria-label': tr("Права доступа") },
     el('option', { value: '' }, phone ? tr("С подтверждением") : DEFAULT), ...rights.map(([value, label]) =>

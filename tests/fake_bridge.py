@@ -197,8 +197,9 @@ class FakeMachine:
         if self.platform == "android":
             from pathlib import Path
             data = json.loads((Path(__file__).parent / "android" / "hello.json").read_text("utf-8"))
-            if self.desktop:
-                data.update(desktop=True, desktop_touch=True)
+            if not self.desktop:
+                data.pop("desktop")
+                data.pop("desktop_touch")
             return data
         return {"t": "hello", "v": 1, "cc_version": "2.3.1", "projects_root": "C:\\work\\projects",
                 **({"studio_install": self.studio_install} if getattr(self, "studio_install", None) else {}),
@@ -369,7 +370,8 @@ class FakeMachine:
         with io.BytesIO() as buf:
             Image.new('RGB', (160, 90), '#366e93').save(buf, 'JPEG')
             image = base64.b64encode(buf.getvalue()).decode('ascii')
-        return {'image': image, 'width': 160, 'height': 90, 'screen_width': 160, 'screen_height': 90, 'monitor': 0}
+        mobile = {'frame_id': uuid.uuid4().hex, 'orientation': 90} if self.platform == 'android' else {}
+        return {'image': image, 'width': 160, 'height': 90, 'screen_width': 160, 'screen_height': 90, 'monitor': 0, **mobile}
 
     def _op_desktop_input(self, req, events):
         self._desktop_check(req)
@@ -414,7 +416,9 @@ class FakeMachine:
 
     def _op_projects(self, req, events):
         if self.platform == "android":
-            return {"items": [{"pid": pid(name), "name": name, "virtual": name == "alpha"} for name in self.projects]}
+            return {"items": [{"pid": pid(name), "name": name, "virtual": name == "alpha",
+                               **{k: row[k] for k in ("upload", "edit") if k in row}}
+                              for name, row in self.projects.items()]}
         return {"items": [{"pid": pid(name), "name": name, "dir": p.get("dir", "C:\\work\\projects\\" + name),
                            **{key: p[key] for key in ("last_code_bytes", "code_size_version") if key in p}}
                           for name, p in sorted(self.projects.items())]}

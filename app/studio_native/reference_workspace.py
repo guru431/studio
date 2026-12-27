@@ -23,6 +23,8 @@ def agent_projects(items, owner, android, mirrors, shared, grants, path_max):
                           if i["pid"] in grants else {}),
                        **({"virtual": i.get("virtual") is True, "available": i.get("available") is not False,
                            "upload": i.get("upload") is True} if android else {}),
+                       **({"edit": True} if android and i.get("edit") is True and i.get("upload") is True
+                          and i.get("virtual") is not True else {}),
                        **({"dir": folder} if owner and not android and isinstance(folder := i.get("dir"), str)
                           and 0 < len(folder) <= path_max and not re.search(r"[\x00-\x1f\x7f]", folder) else {}),
                        **({"last_code_bytes": size} if (size := _code_size(i, "last_code_bytes")) is not None else {})}

@@ -17,7 +17,7 @@ class ContractTest {
         try { action(); fail("Expected refusal") } catch (e: Denied) { assertEquals(code, e.code) }
     }
     @Test fun v1() {
-        assertEquals(fixture("hello"), hello("0.1.0"))
+        assertEquals(fixture("hello"), hello("0.3.0"))
         val reply = fixture("welcome")
         assertTrue(welcome(reply, 1))
         assertTrue(runCatching { welcome(reply, 2) }.isFailure)
@@ -31,6 +31,68 @@ class ContractTest {
         assertNull(retry(4401, 0))
         assertNull(retry(4409, 0))
         assertEquals(60000L, retry(4400, 0))
+    }
+
+    @Test fun controllerNeedsFreshOwnerFrameAndLocalAccess() {
+        var clock = 0L
+        val c = ScreenControl(session) { clock }
+        fun event(type: String) = req("desktop_input").plusFields("control" to c.token, "orientation" to 90,
+            "frame_id" to c.publish("window", 90), "events" to listOf(obj("type" to type)))
+        val take = event("takeover")
+        blocked("permission_revoked") { c.consume(take, "window", false) }
+        blocked("owned") { c.consume(take.plusFields("session" to "z"), "window", true) }
+        blocked("conflict") { c.consume(take, "second", true) }
+        blocked("conflict") { c.consume(take.plusFields("orientation" to 0), "window", true) }
+        c.consume(take, "window", true)
+        assertTrue(c.manual)
+        blocked("conflict") { c.consume(take, "window", true) }
+        val drag = obj("type" to "swipe", "x" to 0.1, "x2" to 0.5, "y" to 0.2, "y2" to 1, "duration_ms" to 450)
+        val data = event("swipe")
+        for (invalid in listOf(drag.plusFields("duration_ms" to -1), drag.plusFields("x" to "0.1"),
+            drag.plusFields("x" to 2), drag.plusFields("extra" to true), obj("type" to "text", "text" to "123456")))
+            blocked("invalid") { c.consume(data.plusFields("events" to listOf(invalid)), "window", true) }
+        c.consume(data.plusFields("events" to listOf(drag)), "window", true)
+        c.consume(event("release"), "window", false)
+        blocked("permission_revoked") { c.consume(event("back"), "window", true) }
+        val late = event("takeover")
+        clock += 10000
+        blocked("owned") { c.consume(late, "window", true) }
+    }
+
+    @Test fun archivesValidateAllPathsAndExpandedSizeBeforeWriting() {
+        fun archive(vararg names: String): ByteArray {
+            val out = java.io.ByteArrayOutputStream()
+            java.util.zip.ZipOutputStream(out).use { zip ->
+                names.forEach {
+                    zip.putNextEntry(java.util.zip.ZipEntry(it).apply { time = 0 })
+                    if (it == "large") repeat(11) { zip.write(ByteArray(MIB)) }
+                    else zip.write(1)
+                    zip.closeEntry()
+                }
+            }
+            return out.toByteArray()
+        }
+        val bytes = "пример".toByteArray()
+        assertArrayEquals(bytes, unpack(pack("а.txt", bytes))["а.txt"])
+        assertEquals(setOf("a/b", "a/c"), unpack(archive("a/b", "a/c")).keys)
+        blocked("outside") { unpack(archive("ok", "../escape")) }
+        for (bad in listOf(archive("large"), archive("a", "a/b"), archive("a/b", "A/B"), archive("a./b")))
+            blocked("invalid") { unpack(bad) }
+    }
+
+    @Test fun replacementUsesTheOriginalVersionOnlyOnce() {
+        var now = 0L
+        val tickets = Replacements { now }
+        fun offer() = tickets.offer(session, pid, "notes", "new", "old")
+        offer()
+        blocked("conflict") { tickets.take("other", pid, "notes", "new") }
+        blocked("conflict") { tickets.take(session, pid, "notes", "other") }
+        offer()
+        assertEquals("old", tickets.take(session, pid, "notes", "new"))
+        blocked("conflict") { tickets.take(session, pid, "notes", "new") }
+        offer()
+        now = 300000L
+        blocked("conflict") { tickets.take(session, pid, "notes", "new") }
     }
 
     @Test fun updateRequiresANewerCompatiblePackage() {
@@ -166,6 +228,10 @@ class ContractTest {
         val start = request("turn").plusFields("studio_turn" to turn, "turn_receipt" to "0".repeat(64),
             "android_profile" to obj("model" to "test", "effort" to "medium", "compact" to 8000, "context" to 10000, "output" to 100,
                 "timeout_ms" to 5000), "text" to "check")
+        runner.request(start.plusFields("android_mode" to "system"))
+        assertEquals("permission_revoked", frames.single().str("code"))
+        assertTrue(inputs.isEmpty() && store.values.isEmpty())
+        frames.clear()
         runner.request(start)
         yield()
         assertTrue(frames.first().flag("ok"))

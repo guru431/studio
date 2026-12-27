@@ -92,6 +92,68 @@ class StudioUiTest {
     }
 
     @Test
+    fun toolsRespectProjectAndIndependentLocalPermissions() {
+        val app = host.get().application as Agent
+        val root = "a".repeat(16)
+        val pid = "b".repeat(16)
+        val rows = mutableMapOf("device" to obj("pid" to root), "permission/cli" to obj("allowed" to true))
+        val store = object : Store {
+            override fun get(key: String) = rows[key]
+            override fun put(key: String, data: kotlinx.serialization.json.JsonObject) { rows[key] = data }
+            override fun rows(prefix: String) = rows.filterKeys { it.startsWith(prefix) }.values.toList()
+            override fun remove(prefix: String) { rows.keys.removeAll { it.startsWith(prefix) } }
+            override fun transaction(block: () -> Unit) = block()
+        }
+        val adapter = AndroidPhone(app, store)
+        fun tools(project: String) = adapter.tools(project).map { it.need("name") }
+        assertTrue(tools(root).isEmpty())
+        val folder = obj("uri" to "content://example.org/tree/test", "upload" to true)
+        store.put("folder/$pid", folder)
+        store.put("permission/apps", obj("allowed" to true))
+        store.put("permission/window", obj("allowed" to true))
+        store.put("permission/notifications", obj("allowed" to true))
+        assertTrue("app_launch" in tools(root))
+        assertFalse("ui_tree" in tools(root) || "notifications" in tools(root))
+        assertTrue(tools(pid).isEmpty())
+        store.put("permission/files", obj("allowed" to true))
+        assertTrue("media_info" in tools(pid))
+        assertFalse("file_delete" in tools(pid))
+        store.put("folder/$pid", folder.plusFields("edit" to true))
+        assertTrue("file_delete" in tools(pid))
+        assertFalse("file_delete" in tools(root) || "app_launch" in tools(pid))
+        assertFalse(adapter.systemReady(root))
+        store.remove("permission/files")
+        assertTrue(tools(pid).isEmpty())
+    }
+
+    @Test
+    fun releaseNoticeAndLocalAccessRemainSeparate() {
+        val app = host.get().application as Agent
+        val manager = app.getSystemService(android.app.NotificationManager::class.java)
+        val published = obj("package" to "studio.agent.android", "version_code" to BuildConfig.VERSION_CODE + 1,
+            "min_api" to 30, "size" to 1234, "sha256" to "a".repeat(64), "certificate_sha256" to "b".repeat(64),
+            "version" to "1.0.0")
+        app.checkRelease(published)
+        assertEquals(published, app.update.value)
+        assertEquals(2, manager.activeNotifications.single().id)
+        manager.cancel(2)
+        app.checkRelease(published)
+        assertTrue(manager.activeNotifications.isEmpty())
+        screen {
+            Page {
+                ProfileScreen(binding, true, false, 0, app.update.collectAsState().value, { fail("Debug install") }, {}, {}, {})
+                DeviceAccess(app, setOf("apps", "window"), false, { _, _ -> }, {}, {})
+            }
+        }
+        ui.onNodeWithText("Studio Agent 1.0.0").assertExists()
+        ui.onNodeWithText("Проверить и установить обновление").assertDoesNotExist()
+        ui.onNodeWithText("Начать трансляцию").performScrollTo().assertIsNotEnabled()
+        ui.onNodeWithText("Запросить root").performScrollTo().assertIsNotEnabled()
+        app.checkRelease(null)
+        assertNull(app.update.value)
+    }
+
+    @Test
     fun profileRequiresDisconnectAndExplicitConfirmation() {
         var running by mutableStateOf(true)
         var removed = false

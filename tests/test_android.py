@@ -110,6 +110,10 @@ def test_profile_receipt_and_completion(studio):
     assert "studio_settings" not in request and CONFIG["api_key"] not in str(request)
     assert not state.DB.execute("SELECT * FROM studio_cli_turns").fetchall()
     assert c.post(url + "/state", json={"access": "bypassPermissions"}).status_code == 422
+    assert c.post(url + "/state", json={"android_mode": "system"}).status_code == 200
+    assert link.machine.requests[-1]["android_mode"] == "system"
+    link.hello.pop("android_system")
+    assert c.post(url + "/state", json={"android_mode": "system"}).status_code == 409
     assert c.post(url + "/turn", json={"text": "test"}).status_code == 422
     body = {"text": "test", "android_mode": "observe", "request_id": "a" * 32}
     link.machine.script = [{"k": "text", "text": "OK"}, {"k": "done", "status": "done"}]
@@ -191,6 +195,8 @@ def test_android_screen_rejects_mixed_and_unversioned_gestures(studio):
     link.machine.desktop_enabled = True
     root = base + "/desktop"
     control = c.post(root + "/start", json={}).json()["control"]
+    picture = c.post(root + "/frame", json={"control": control, "monitor": 0}).json()
+    assert len(picture["frame_id"]) == 32 and picture["orientation"] == 90
     gesture = {"type": "tap", "x": 0.4, "y": 1.0}
     frame = {"control": control, "frame_id": "a" * 32, "orientation": 90, "events": [gesture]}
     for bad in ({"frame_id": None}, {"orientation": 45}, {"events": [gesture, gesture]},
@@ -220,7 +226,11 @@ def test_android_package_needs_matching_manifest_and_device(studio, monkeypatch,
     assert c.get(url).content == apk.read_bytes()
     assert c.get(update).status_code == 401
     assert c.get(update, headers={"Authorization": "Bearer " + key}).content == apk.read_bytes()
+    studio.c.portal.call(bridge._studio_check, link, "refresh", False)
+    assert link.sent[-1]["id"] == "refresh" and link.sent[-1]["android_release"] == manifest
     apk.write_bytes(b"corrupt")
+    studio.c.portal.call(bridge._studio_check, link, "withdrawn", False)
+    assert link.sent[-1]["id"] == "withdrawn" and link.sent[-1]["android_release"] is None
     assert c.get(url).status_code == 404
 
 

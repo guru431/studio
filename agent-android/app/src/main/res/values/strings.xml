@@ -1,0 +1,3 @@
+<resources>
+    <string name="access_description">Read the selected app window, take screenshots and perform actions only during a visible Studio session. Turn off access in Studio Agent at any time.</string>
+</resources>

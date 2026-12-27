@@ -40,6 +40,7 @@ import release
 import security
 import state
 import code_attention
+import agent_release
 import studio_cli
 import studio_cli_api
 from studio_native import core
@@ -249,7 +250,7 @@ HELLO_FLAGS = (
     "file_search", "software_installations", "deepseek_models", "antigravity_models", "pi_models",
     "deepseek_usage", "antigravity_usage", "self_check", "agent_log", "open_asks", "answer_takeover",
     "chat_manage", "file_upload_parts", "file_read_parts", "codex_prompt_revert", "claude_models",
-    "claude_installed", "chat_search_all", "skills", "android_v1", "desktop_touch",
+    "claude_installed", "chat_search_all", "skills", "android_v1", "desktop_touch", "android_system",
 )
 # Предел каталога, формат ID, уровни рассуждения, длина значения по умолчанию.
 HELLO_CATALOGS = {
@@ -319,7 +320,6 @@ async def attach(link: Link) -> None:
         # карточек в нём, `open_asks` — и всех открытых карточек ходов (`known`); старый мост поля не читает.
         mobile = {}
         if hello.get("android_v1"):
-            import agent_release
             mobile = {"android_v1": True, "android_release": await asyncio.to_thread(agent_release.android)}
         await link.send({"t": "welcome", "agent_id": link.agent_id, "name": link.name, "login": row["login"],
                          **mobile,
@@ -447,7 +447,10 @@ async def _studio_check(link, rid, probe):
                 link.studio_verified = info if info and "model" in info else None
             elif probe and info:
                 info = link.studio_verified or ({"warning": link.studio_warning} if link.studio_warning else info)
-            await link.send({"t": "studio_info", "id": rid, "info": info})
+            mobile = {}
+            if link.hello.get("android_v1"):
+                mobile["android_release"] = await asyncio.to_thread(agent_release.android)
+            await link.send({"t": "studio_info", "id": rid, "info": info, **mobile})
     except Exception:
         pass  # Канал уже закрылся.
 

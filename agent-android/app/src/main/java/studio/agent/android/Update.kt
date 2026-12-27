@@ -1,5 +1,9 @@
 package studio.agent.android
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -8,6 +12,35 @@ import java.io.File
 import java.security.MessageDigest
 import kotlinx.serialization.json.JsonObject
 import okhttp3.Request
+
+@Suppress("DEPRECATION")
+fun Agent.checkRelease(release: JsonObject?) {
+    val manager = getSystemService(NotificationManager::class.java)
+    val available = release?.takeIf {
+        compatible(it, packageName.removeSuffix(".debug"), BuildConfig.VERSION_CODE, Build.VERSION.SDK_INT) &&
+            (BuildConfig.DEBUG || packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+                .signingInfo?.apkContentsSigners?.singleOrNull()?.toByteArray()?.hash() == it.str("certificate_sha256"))
+    }
+    update.value = available
+    if (available == null) {
+        manager.cancel(2)
+        return
+    }
+    manager.createNotificationChannel(NotificationChannel("updates", tr("Обновления моста", "Bridge updates"),
+        NotificationManager.IMPORTANCE_DEFAULT))
+    val prefs = getSharedPreferences("updates", android.content.Context.MODE_PRIVATE)
+    val code = available.num("version_code")!!
+    if (prefs.getLong("shown", 0) == code || !manager.areNotificationsEnabled() ||
+        manager.getNotificationChannel("updates").importance == NotificationManager.IMPORTANCE_NONE) return
+    val open = PendingIntent.getActivity(this, 2, Intent(this, MainActivity::class.java)
+        .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP), PendingIntent.FLAG_IMMUTABLE)
+    manager.notify(2, Notification.Builder(this, "updates").setSmallIcon(R.drawable.ic_agent)
+        .setContentTitle(tr("Доступно обновление", "Update available") + " · Studio Agent " + available.need("version"))
+        .setContentText(if (BuildConfig.DEBUG) tr("Выпуск для основной версии", "Release for the production app")
+            else tr("Откройте «Профиль» для установки", "Open Profile to install"))
+        .setAutoCancel(true).setContentIntent(open).build())
+    prefs.edit().putLong("shown", code).apply()
+}
 
 @Suppress("DEPRECATION")
 fun Agent.prepareUpdate(binding: JsonObject, manifest: JsonObject): Intent {

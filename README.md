@@ -61,7 +61,7 @@ Use **Claude Code, Codex, OpenCode, DeepSeek Harness, Antigravity CLI** and **Pi
 
 **[Studio CLI](agent/README.md#studio-cli)** is a separate option. The computer owner chooses whether to install its private Claude Code and Python runtime. Administrators select the Anthropic Messages endpoint, model, key and context limits in Studio. They can grant access to one group in addition to administrators. The profile and history are separate from personal Claude Code sessions.
 
-The optional [Android bridge](agent-android/README.md) is a test release for Android 11 and later. Its built-in Studio CLI can inspect the phone and work with explicitly granted folders. To use Studio on a phone as a client, open the PWA.
+The optional [Android bridge](agent-android/README.md) is a test release for Android 11 and later. Its built-in Studio CLI works with selected apps, folders and media. Screen control, personal data and system mode require separate permissions on the phone. To use Studio on a phone as a client, open the PWA.
 
 ### Recognition and translation
 

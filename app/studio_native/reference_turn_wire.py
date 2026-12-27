@@ -40,10 +40,10 @@ def turn_limits(hello, legacy, maximums):
 
 def turn_settings(android, engine, body):
     if android:
-        if (engine != "studio" or body.access not in (None, "default") or body.agent_mode or body.additional_directories
-                or body.android_mode == "system"):
+        if engine != "studio" or body.access not in (None, "default") or body.agent_mode or body.additional_directories:
             raise ValueError("Выберите режим управления телефоном")
-        return ({"android_mode": body.android_mode} if body.android_mode else {}), None
+        required = "android_system" if body.android_mode == "system" else None
+        return ({"android_mode": body.android_mode} if body.android_mode else {}), required
     if body.android_mode:
         raise ValueError("Режим телефона доступен только на Android")
     extra = body.model_dump(include={'agent_mode', 'additional_directories'}, exclude_none=True)

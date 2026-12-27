@@ -77,7 +77,7 @@ class Bridge(
                 "open" -> { reply(obj()); return }
                 "projects" -> { reply(obj("items" to phone.projects())); return }
                 "android_status", "android_apps", "android_app_action", "android_action_status",
-                "files", "read", "raw", "read_part", "file_search", "file_upload", "desktop_status", "desktop_start",
+                "files", "read", "raw", "read_part", "file_search", "file_upload", "save", "desktop_status", "desktop_start",
                 "desktop_input", "desktop_frame", "desktop_stop" -> { reply(phone.manual(req)); return }
             }
             if (op !in listOf("chats", "history", "watch", "state", "turn", "stop", "answer",
@@ -112,7 +112,9 @@ class Bridge(
                         unsupported()
                     val profile = req.getValue("android_profile").jsonObject
                     val mode = req.str("android_mode") ?: store.get("mode/$key")?.str("android_mode") ?: "confirm"
-                    if (mode !in MODES || mode == "system") unsupported()
+                    if (mode !in MODES) unsupported()
+                    if (mode == "system" && (op == "turn" || "android_mode" in req) && !phone.systemReady(pid))
+                        refuse("permission_revoked", tr("Включите Shizuku или root на телефоне для этого задания", "Enable Shizuku or root on your phone for this task"))
                     if (op == "state") {
                         if (current != null && current.mode != mode) refuse("busy", tr("Дождитесь окончания хода", "Wait for the turn to finish"))
                         val data = settings(profile, mode)
@@ -182,6 +184,7 @@ class Bridge(
             } catch (_: Exception) {
                 reason = tr("Ответ прерван. Проверьте историю", "Response interrupted. Check the history")
             } finally {
+                phone.finished(task)
                 synchronized(turnLock) {
                     val done = record.plusFields("status" to status, "message" to reason)
                     try {

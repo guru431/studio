@@ -2494,7 +2494,10 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 /* «Скачать мост» (ui.js agentDownload): здесь — пустой раздел без компьютеров, в «Настройках» — блок «Компьютеры» */
 .agent-download { display: grid; gap: var(--space-5); min-width: 0; }
 .phone-details, #code-phone { min-width: 0; overflow-wrap: anywhere; }
-.phone-details { display: grid; gap: var(--space-3); }
+.phone-details { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+.phone-tabs { flex-wrap: wrap; }
+.phone-display { max-width: 100%; max-height: 52dvh; justify-self: center; touch-action: none; user-select: none; }
+.phone-display.controlled { cursor: crosshair; outline: 2px solid var(--accent); }
 .phone-details .btn { margin: var(--space-2) var(--space-2) 0 0; }
 #code-phone [aria-pressed="true"] { border-color: var(--accent); }
 .agent-download p { margin: 0; overflow-wrap: anywhere; }

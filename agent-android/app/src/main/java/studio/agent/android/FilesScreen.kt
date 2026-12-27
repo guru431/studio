@@ -18,9 +18,9 @@ internal fun FilesScreen(folders: List<JsonObject>, selected: String, photo: Jso
         Heading(tr("Папки проектов", "Project folders"))
         Hint(tr("Вы сможете читать файлы в браузере. Папка для PDF используется в проекте «Управление телефоном».",
             "You can read files in the browser. The PDF folder applies to the Phone control project."))
-        Option(tr("Добавление файлов", "Add files"), addFiles, !busy,
-            detail = tr("Владелец сможет добавлять файлы без замены существующих",
-                "The owner can add files without replacing existing ones"), change = setAddFiles)
+        Option(tr("Запись в папку", "Write to folder"), addFiles, !busy,
+            detail = tr("Владелец сможет добавлять, править и заменять файлы из Студии. Для помощника нужны отдельный доступ и подтверждение",
+                "The owner can add, edit and replace files from Studio. Assistant changes need separate access and approval"), change = setAddFiles)
         Action(tr("Подключить папку", "Connect folder"), Glyph.Plus, enabled = !busy, click = pickFolder)
     }
     Panel {
@@ -42,6 +42,7 @@ internal fun FilesScreen(folders: List<JsonObject>, selected: String, photo: Jso
                 Box(Modifier.weight(1f)) {
                     Summary(Glyph.Folder, name, when {
                         row.str("uri") == null -> tr("Доступ отозван", "Access revoked")
+                        row.flag("edit") -> tr("Чтение и запись", "Read and write")
                         row.flag("upload") -> tr("Чтение и добавление", "Read and add")
                         else -> tr("Только чтение", "Read only")
                     })

@@ -2,6 +2,7 @@
 import { api } from './api.js';
 import { el, openDialog, words } from './ui.js';
 import { tr } from './i18n.js';
+import { phoneScreen } from './code-phone-screen.js';
 
 export function phoneView(host, { locked }) {
   let dialog;
@@ -12,8 +13,10 @@ export function phoneView(host, { locked }) {
     const status = el('p', { role: 'status', class: 'small' });
     const system = el('button', { type: 'button', class: 'btn' }, tr('Система'));
     const apps = el('button', { type: 'button', class: 'btn' }, tr('Приложения'));
+    const screen = el('button', { type: 'button', class: 'btn' }, tr('Экран'));
     const own = dialog = openDialog(host, { id: 'code-phone', title: agent.name, lockSection: 'code',
-      cancelText: tr('Закрыть'), body: [el('div', { class: 'row' }, system, apps), status, content] });
+      cancelText: tr('Закрыть'), body: [el('div', { class: 'row phone-tabs' }, system, apps, agent.desktop ? screen : null), status, content] });
+    let stopScreen;
     let generation = 0;
     let timer;
     function error(err) {
@@ -22,9 +25,11 @@ export function phoneView(host, { locked }) {
       else status.textContent = words(err);
     }
     function select(tab) {
+      stopScreen?.();
+      stopScreen = null;
       clearTimeout(timer);
       timer = null;
-      for (const button of [system, apps]) button.setAttribute('aria-pressed', String(button === tab));
+      for (const button of [system, apps, screen]) button.setAttribute('aria-pressed', String(button === tab));
       content.replaceChildren();
       status.textContent = tr('Загрузка…');
       return ++generation;
@@ -42,7 +47,8 @@ export function phoneView(host, { locked }) {
             fmt(d.memory_free_mb, ' MB'), d.network || '—')),
           el('p', {}, tr('Права системы · {0}', d.privileges)),
           el('p', {}, d.permissions?.device ? '' : tr('Включите диагностику в Studio Agent на телефоне.')),
-          el('p', {}, d.screen ? '' : tr('Экран недоступен в этой версии моста.')));
+          el('p', {}, !agent.desktop ? tr('Экран недоступен в этой версии моста.')
+            : d.screen ? tr('Трансляция включена') : tr('Включите трансляцию на телефоне на вкладке «Доступ».')));
       } catch (err) { if (mine === generation) error(err); }
     }
     async function action(item, op) {
@@ -101,7 +107,15 @@ export function phoneView(host, { locked }) {
     system.addEventListener('click', readSystem);
     apps.disabled = !agent.online;
     apps.addEventListener('click', readApps);
+    screen.addEventListener('click', () => {
+      select(screen);
+      stopScreen = phoneScreen(agent, content, status, error);
+    });
     const refresh = () => {
+      if (stopScreen && document.visibilityState !== 'visible') {
+        stopScreen();
+        stopScreen = null;
+      }
       if (document.visibilityState === 'visible' && !timer) {
         if (apps.getAttribute('aria-pressed') === 'true') readApps();
         else readSystem();
@@ -109,6 +123,7 @@ export function phoneView(host, { locked }) {
     };
     document.addEventListener('visibilitychange', refresh);
     own.addEventListener('close', () => {
+      stopScreen?.();
       generation++;
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', refresh);

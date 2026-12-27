@@ -63,7 +63,8 @@ fun hello(version: String) = obj(
     "studio_runtime" to "android", "android_v1" to true, "pin_timeout" to true, "passive_requests" to true,
     "account_disabled" to true, "chat_state" to true, "completions" to true,
     "open_asks" to true, "project_sharing" to false, "file_search" to true,
-    "file_read_parts" to true, "file_upload" to true
+    "file_read_parts" to true, "file_upload" to true,
+    "desktop" to true, "desktop_touch" to true, "android_system" to true
 )
 
 fun welcome(data: JsonObject, aid: Long): Boolean {

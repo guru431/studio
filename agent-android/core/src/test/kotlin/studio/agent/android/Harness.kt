@@ -29,7 +29,7 @@ fun main() = runBlocking {
                 val write: (JsonObject) -> Boolean = { webSocket.send(it.toString()) }
                 api = Gateway(write) { webSocket.queueSize() }
                 bridge = Bridge(ContractTest.Memory(), session, phone, this@runBlocking, api, write, { 0 }, { 0 }, {})
-                write(hello("0.1.0"))
+                write(hello("0.3.0"))
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
                 val frame = text.obj()

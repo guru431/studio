@@ -2,6 +2,8 @@ package studio.agent.android
 
 import android.Manifest
 import android.content.Intent
+import android.media.projection.MediaProjectionConfig
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -133,7 +135,7 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
             val id = old?.need("pid") ?: generateSequence { fresh(8) }
                 .first { it != store.get("device")?.str("pid") && store.get("folder/$it") == null }
             store.put("folder/$id", obj("pid" to id, "name" to (old?.str("name") ?: title), "uri" to uri.toString(),
-                "upload" to addFiles))
+                "upload" to addFiles, "edit" to addFiles))
             tr("Папка доступна владельцу в Студии", "The owner can access this folder in Studio")
         }
     }
@@ -152,6 +154,25 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
         return
     }
     val store = app.vault.device(data)
+    fun permission(id: String, yes: Boolean) {
+        if (!yes) app.link?.stopTask()
+        reload { store.put("permission/$id", obj("name" to id, "allowed" to yes)); "" }
+    }
+    val grants = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        val group = when {
+            Manifest.permission.READ_CONTACTS in result -> "contacts"
+            Manifest.permission.READ_CALENDAR in result -> "calendar"
+            else -> null
+        }
+        if (group != null && result.entries.any { it.key.contains("READ_") && it.value }) permission(group, true)
+        else notice = tr("Проверьте разрешения Android", "Check Android permissions")
+    }
+    val projection = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == android.app.Activity.RESULT_OK && result.data != null && online &&
+            "window" in permitted && !app.locked()) {
+            activity.startForegroundService(Intent(activity, ProjectionService::class.java).putExtra("grant", result.data))
+        }
+    }
     Dashboard(online, running, busy, notice, { notice = "" }, decision ?: pending ?: preview) { section, open ->
         when (section) {
             Section.Bridge -> {
@@ -177,15 +198,33 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
                 }
                 Shortcuts(permitted, online, allowed, folders.count { it.str("uri") != null }, update, open)
             }
-            Section.Access -> AccessScreen(permitted, apps, busy,
-                permission = { id, yes ->
+            Section.Access -> {
+                AccessScreen(permitted, apps, busy, ::permission) { id, yes ->
                     if (!yes) app.link?.stopTask()
-                    reload { store.put("permission/$id", obj("name" to id, "allowed" to yes)); "" }
-                },
-                allow = { id, yes -> reload {
-                    if (yes) store.put("allow/$id/", obj("package" to id)) else store.remove("allow/$id/")
-                    ""
-                } })
+                    reload {
+                        if (yes) store.put("allow/$id/", obj("package" to id)) else store.remove("allow/$id/")
+                        ""
+                    }
+                }
+                DeviceAccess(app, permitted, busy, permission = { id, yes ->
+                    when {
+                        yes && id == "contacts" -> grants.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS))
+                        yes && id == "calendar" -> grants.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
+                        else -> permission(id, yes)
+                    }
+                }, settings = { action ->
+                    runCatching { activity.startActivity(Intent(action)) }
+                        .onFailure { notice = tr("Откройте настройки Android вручную", "Open Android settings manually") }
+                }, share = {
+                    if (app.windows == null) notice = tr("Включите службу в специальных возможностях", "Enable the accessibility service")
+                    else {
+                        val manager = app.getSystemService(MediaProjectionManager::class.java)
+                        projection.launch(if (Build.VERSION.SDK_INT >= 34)
+                            manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                            else manager.createScreenCaptureIntent())
+                    }
+                })
+            }
             Section.Files -> FilesScreen(folders, selected, photo, busy, addFiles, { addFiles = it },
                 pickFolder = { picker.launch(null) },
                 pickPhoto = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },

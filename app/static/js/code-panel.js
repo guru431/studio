@@ -874,7 +874,9 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
           el('span', { role: 'status' }, (update.message && serverMessage(update.message))
             || (update.state === 'current' ? currentMessage
               : update.state === 'waiting' ? waitingWords(update.holds) : UPDATE_WORDS[update.state]) || ''),
-          cancel ? ' ' : null, cancel) : null;
+          cancel ? ' ' : null, cancel) : phone && available && apk
+          ? el('span', { class: 'code-agent-update-status', role: 'status' },
+            tr("Доступна новая версия Studio Agent · {0}", agent.latest_version)) : null;
       const remote = el('button', { type: 'button', class: 'btn code-agent-desktop',
         title: tr("Подключиться к рабочему столу"), 'aria-label': tr("Подключиться к рабочему столу · {0}", agent.name),
         'aria-haspopup': 'dialog' });
@@ -899,7 +901,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       return el('li', { 'data-id': agent.id, class: 'code-agent-row' }, row,
         ...(ordering ? [moveButton(agent, index, -1), moveButton(agent, index, 1)]
           : agent.shared ? [el('span', { class: 'muted small' }, tr("Совместные"))] :
-          [phone && !apk ? null : button, info, terminal, (!phone && agent.platform !== 'linux') || agent.desktop ? remote : null, install]), seen, note);
+          [phone && !apk ? null : button, info, terminal, !phone && (agent.platform !== 'linux' || agent.desktop) ? remote : null, install]), seen, note);
     }));
   }
 

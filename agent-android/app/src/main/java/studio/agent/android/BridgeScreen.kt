@@ -109,7 +109,7 @@ private fun Approval(title: String, details: String, approve: String, enabled: B
 internal fun Requests(decision: Decision?, pending: JsonObject?, preview: android.graphics.Bitmap?, busy: Boolean,
                       respond: (Decision, Boolean) -> Unit, resolve: (JsonObject, Boolean) -> Unit, close: () -> Unit) {
     decision?.let { item ->
-        Approval(item.title, item.details, tr("Открыть черновик", "Open draft"), !busy) { respond(item, it) }
+        Approval(item.title, item.details, tr("Разрешить один раз", "Allow once"), !busy) { respond(item, it) }
     }
     pending?.let { ticket ->
         val title = if (ticket.need("action") == "launch") tr("Открыть приложение?", "Open app?")

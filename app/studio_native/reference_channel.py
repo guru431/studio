@@ -13,7 +13,8 @@ def bridge_runtime(frame, result, engines):
                 or result.get("desktop_touch") and not result.get("desktop")):
             raise ValueError("hello")
         result["studio_runtime"] = "android"
-    elif "studio_runtime" in frame or result.get("android_v1") or result.get("desktop_touch"):
+    elif ("studio_runtime" in frame or result.get("android_v1") or result.get("desktop_touch")
+          or result.get("android_system")):
         raise ValueError("hello")
     return result
 

@@ -1,0 +1,3 @@
+<resources>
+    <string name="access_description">Чтение окна выбранного приложения, снимки и действия только при включённой связи со Studio. Доступ можно отозвать в Studio Agent в любой момент.</string>
+</resources>

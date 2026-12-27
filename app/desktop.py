@@ -124,7 +124,10 @@ async def start(aid: int, body: Empty, request: Request):
     data = await call(request, aid, "start")
     if data.get("waiting") is True and own_agent(request, aid)["platform"] == "android":
         return _BridgeJSON({"waiting": True}, status_code=202)
-    return checked(core.desktop_start, data)
+    result = checked(core.desktop_start, data)
+    if "touch" in data and own_agent(request, aid)["platform"] == "android":
+        result["touch"] = data["touch"] is True
+    return result
 
 
 @router.post("/frame")

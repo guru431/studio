@@ -306,7 +306,8 @@ session/new и session/resume. Наложение настроек DeepSeek Harn
 | 0.25.0 | `hello.opencode_usage` — окна Go; `usage.model` выбирает провайдера текущей модели | §9 |
 | 0.26.0 | `hello.opencode_features` — режим основного агента, дополнительные каталоги, ветки и история подагентов OpenCode | §20 |
 | 0.28.0 | `hello.mcp` — `mcp_get`, `mcp_save`: MCP агентов по проекту и движку (выше) | — |
-| Android 0.1.0 | `hello.platform` = `android`, `hello.android_v1`, `hello.studio_runtime` = `android` и встроенный Studio CLI. [Протокол и ограничения](../../agent-android/README.md) | `hello.desktop_touch` зарезервирован для управления по версии кадра, APK его не объявляет |
+| Android 0.1.0 | `hello.platform` = `android`, `hello.android_v1`, `hello.studio_runtime` = `android` и встроенный Studio CLI. [Протокол и ограничения](../../agent-android/README.md) | Телефон доступен только владельцу |
+| Android 0.3.0 | `hello.desktop`, `hello.desktop_touch`, `hello.android_system` | Ручной пульт с проверкой версии кадра и системный режим чата. Разрешения выдаются отдельно на телефоне |
 | 0.29.0 | `hello.platform` — `win32`, `darwin` или `linux`; сервер помнит последнюю ОС ([agent-macos](agent-macos.md)) | — |
 | 0.31.0 | `hello.usage_reset` — подтверждённый сброс лимитов Codex с ключом идемпотентности | §9 |
 | 0.33.3 | `hello.opencode_models` (`models`, `engine: opencode`) — обновление каталога OpenCode без смены канала | §22 |

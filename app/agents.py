@@ -289,7 +289,8 @@ async def list_agents(request: Request, refresh: bool = False):
             items[-1]["studio"] = studio
         if r["platform"] == "android":
             items[-1].update(latest_version=apk["version"] if apk else None,
-                             desktop_touch=hello.get("desktop_touch", False), studio_runtime="android")
+                             desktop_touch=hello.get("desktop_touch", False), studio_runtime="android",
+                             android_system=hello.get("android_system", False))
         elif studio and "studio_install" in hello and r["user_id"] == request.state.user.id:
             items[-1]["studio_install"] = hello["studio_install"]
             if link.studio_warning:

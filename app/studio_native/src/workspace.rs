@@ -68,6 +68,9 @@ pub fn agent_projects<'py>(
                 ),
             )?;
             item.set_item("upload", flag(&row, "upload"))?;
+            if flag(&row, "upload") && flag(&row, "edit") && !flag(&row, "virtual") {
+                item.set_item("edit", true)?;
+            }
         } else if owner {
             if let Some(dir) = text(&row, "dir").filter(|s| {
                 !s.is_empty()

@@ -105,7 +105,7 @@ const edits = new Map();
 onSectionClear('code', () => edits.clear());
 
 export function filesView(host, { aid, pid, name, failed, path: start = null, git, operations = false, readonly = false,
-  upload = false, search = false, studio = null, workspaceKey }) {
+  upload = false, search = false, studio = null, workspaceKey, phone = false }) {
   const url = `/api/code/agents/${aid}/projects/${pid}`;
   let alive = true;
   let dir = '';
@@ -745,7 +745,8 @@ export function filesView(host, { aid, pid, name, failed, path: start = null, gi
   function confirmReplace(target, chosen) {
     const yes = button(tr("Заменить"), { id: 'code-upload-replace', class: 'btn btn-danger' });
     const dialog = openDialog(host, { id: 'code-upload-exists', title: tr("Файл уже есть"), actions: [yes],
-      body: [el('p', {}, tr("В папке уже есть «{0}». Заменить его? Прежний файл не сохранится.", chosen.name))] });
+      body: [el('p', {}, phone ? tr("Заменить «{0}»? Копия прежнего файла останется в папке телефона.", chosen.name)
+        : tr("В папке уже есть «{0}». Заменить его? Прежний файл не сохранится.", chosen.name))] });
     yes.addEventListener('click', () => {
       dialog.close();
       sendUpload(target, chosen, true);

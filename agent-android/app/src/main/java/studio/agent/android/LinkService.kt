@@ -30,6 +30,10 @@ class Agent : Application() {
     val decision = MutableStateFlow<Decision?>(null)
     val preview = MutableStateFlow<android.graphics.Bitmap?>(null)
     val update = MutableStateFlow<JsonObject?>(null)
+    val screen = PhoneScreen(this)
+    val privileges = Privileges(this)
+    @Volatile var windows: WindowService? = null
+    @Volatile var alerts: Alerts? = null
     @Volatile var link: LinkService? = null
 
     fun enroll(url: String, login: String, password: String, name: String, code: String, pin: String) {
@@ -79,7 +83,7 @@ class Agent : Application() {
             vault.remove("binding")
         }
         pending.value = null
-        update.value = null
+        checkRelease(null)
         return code == 204
     }
 }
@@ -95,6 +99,8 @@ class LinkService : Service() {
             if (intent.action != Intent.ACTION_SCREEN_OFF) return
             app.pending.value = null
             app.preview.value = null
+            app.screen.close()
+            app.privileges.revoke()
             app.decision.value?.let { runCatching { it.respond(false) } }
             if (busy()) pause(true)
         }
@@ -110,7 +116,8 @@ class LinkService : Service() {
                 PendingIntent.FLAG_IMMUTABLE)).build()
         return Notification.Builder(this, "link")
             .setContentTitle("Studio Agent").setSmallIcon(R.drawable.ic_agent)
-            .setContentText(app.status.value).setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setContentText(listOfNotNull(app.status.value, app.privileges.source.value).joinToString(" · "))
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
                 PendingIntent.FLAG_IMMUTABLE))
             .setOnlyAlertOnce(true).setOngoing(true)
@@ -121,6 +128,8 @@ class LinkService : Service() {
         app.status.value = text
         if (app.running.value) getSystemService(NotificationManager::class.java).notify(1, notification())
     }
+
+    fun refreshNotification() { if (app.running.value) status(app.status.value) }
 
     override fun onBind(intent: Intent?) = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -162,9 +171,15 @@ class LinkService : Service() {
         bridge?.pause(value)
         app.task.value = if (value) tr("Пауза", "Pause") else tr("Продолжение", "Resuming")
     }
-    fun stopTask() { bridge?.stop(); app.pending.value = null; app.preview.value = null }
+    fun stopTask() {
+        bridge?.stop()
+        app.pending.value = null
+        app.preview.value = null
+        app.privileges.revoke()
+        app.screen.close()
+    }
     fun disconnect() { stopTask(); socket?.cancel(); worker?.cancel(); stopSelf() }
-    fun busy() = bridge?.busy() == true || app.pending.value != null
+    fun busy() = bridge?.busy() == true || app.pending.value != null || app.screen.sharing.value
     override fun onDestroy() {
         unregisterReceiver(screenOff)
         socket?.cancel()
@@ -172,6 +187,8 @@ class LinkService : Service() {
         io.cancel()
         app.online.value = false
         app.running.value = false
+        app.screen.close()
+        app.privileges.revoke()
         app.link = null
         app.preview.value = null
         app.pending.value = null
@@ -205,6 +222,8 @@ class LinkService : Service() {
                 ws.cancel()
                 app.online.value = false
                 app.pending.value = null
+                app.screen.close()
+                app.privileges.revoke()
             }
             engine.disconnected(code in listOf(4403, 4401, 4409))
             if (channel.connected) attempt = 0
@@ -246,8 +265,12 @@ class LinkService : Service() {
                 val frame = text.obj()
                 if (!connected) {
                     app.allowed.value = welcome(frame, aid)
-                    app.update.value = (frame["android_release"] as? JsonObject)?.takeIf {
-                        !BuildConfig.DEBUG && compatible(it, app.packageName, BuildConfig.VERSION_CODE, android.os.Build.VERSION.SDK_INT)
+                    runCatching { app.checkRelease(frame["android_release"] as? JsonObject) }
+                    requests.launch {
+                        while (isActive) {
+                            delay(30 * 60_000L)
+                            webSocket.send(obj("t" to "studio_check", "id" to fresh(), "probe" to false).toString())
+                        }
                     }
                     connected = true
                     ready.complete(Unit)
@@ -271,11 +294,16 @@ class LinkService : Service() {
                     }
                     "close" -> {
                         sessions.close(frame.need("session"))
+                        app.screen.close(frame.need("session"))
                         if (app.pending.value?.str("session") == frame.str("session")) app.pending.value = null
                     }
                     "completion_ack" -> engine.acknowledge(frame.need("turn"))
                     "studio_api" -> api.receive(frame)
-                    "studio_info" -> app.allowed.value = (frame["info"] as? JsonObject)?.flag("allowed") == true
+                    "desktop_close" -> app.screen.close(frame.need("session"))
+                    "studio_info" -> {
+                        app.allowed.value = (frame["info"] as? JsonObject)?.flag("allowed") == true
+                        if ("android_release" in frame) runCatching { app.checkRelease(frame["android_release"] as? JsonObject) }
+                    }
                     else -> end(4400)
                 }
             } catch (_: Exception) { end(4400) }

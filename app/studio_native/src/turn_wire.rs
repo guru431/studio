@@ -114,14 +114,13 @@ pub fn turn_settings<'py>(
             || !(access.is_none() || access.eq("default")?)
             || agent.is_truthy()?
             || dirs.is_truthy()?
-            || mode.eq("system")?
         {
             return Err(PyValueError::new_err("Выберите режим управления телефоном"));
         }
         if mode.is_truthy()? {
-            settings.set_item("android_mode", mode)?;
+            settings.set_item("android_mode", &mode)?;
         }
-        return Ok((settings, None));
+        return Ok((settings, mode.eq("system")?.then_some("android_system")));
     }
     if mode.is_truthy()? {
         return Err(PyValueError::new_err(

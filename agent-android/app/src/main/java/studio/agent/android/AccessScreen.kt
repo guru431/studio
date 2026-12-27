@@ -25,7 +25,7 @@ internal fun AccessScreen(permitted: Set<String>, apps: List<String>, busy: Bool
         }
         HorizontalDivider()
         Option(tr("Приложения", "Apps"), "apps" in permitted, !busy, Glyph.Apps,
-            tr("Только выбранные, только для владельца", "Selected apps, owner only")) {
+            tr("Только выбранные. Для помощника нужен Studio CLI и подтверждение", "Selected only. Assistant needs Studio CLI and approval")) {
             permission("apps", it)
         }
         HorizontalDivider()
@@ -38,8 +38,69 @@ internal fun AccessScreen(permitted: Set<String>, apps: List<String>, busy: Bool
             tr("Отправка изображения модели только с вашего согласия", "Share an image with the model only with your approval")) {
             permission("pdf", it)
         }
+        HorizontalDivider()
+        Option(tr("Файлы для помощника", "Assistant file access"), "files" in permitted, !busy, Glyph.Folder,
+            tr("В проекте папки. Правки, удаление и установка APK требуют подтверждения здесь",
+                "Folder projects only. Edits, deletion and APK installation need approval here")) {
+            permission("files", it)
+        }
     }
     if ("apps" in permitted) AppPicker(apps, busy, allow)
+}
+
+@Composable
+internal fun DeviceAccess(app: Agent, permitted: Set<String>, busy: Boolean,
+                          permission: (String, Boolean) -> Unit, settings: (String) -> Unit, share: () -> Unit) {
+    val online by app.online.collectAsState()
+    val sharing by app.screen.sharing.collectAsState()
+    val owner by app.screen.owner.collectAsState()
+    val source by app.privileges.source.collectAsState()
+    val state by app.privileges.status.collectAsState()
+    Panel {
+        Heading(tr("Экран", "Screen"))
+        Hint(tr("Выберите обычное приложение выше. Включите службу и разрешите чтение окна. Для просмотра в Студии начните трансляцию и откройте выбранное приложение.",
+            "Select a user app above. Enable accessibility and window access. To watch in Studio, start sharing and switch to the selected app."))
+        Option(tr("Чтение окна", "Read window"), "window" in permitted, !busy) { permission("window", it) }
+        if ("window" in permitted) {
+            Action(tr("Специальные возможности", "Accessibility settings"), Glyph.Shield, style = Style.Outline) {
+                settings(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
+            }
+            Option(tr("Снимок для модели", "Screenshot for model"), "capture" in permitted, !busy,
+                detail = tr("Каждый раз с подтверждением", "Approval required each time")) { permission("capture", it) }
+            Option(tr("Жесты и ввод", "Gestures and input"), "input" in permitted, !busy,
+                detail = tr("Помощник или владелец после перехвата", "Assistant or owner after takeover")) { permission("input", it) }
+            if (!sharing) Action(tr("Начать трансляцию", "Start sharing"), Glyph.Play, enabled = online && "apps" in permitted, click = share)
+        }
+        if (sharing) {
+            Hint(if (owner) tr("Управляет владелец", "Owner has control") else tr("Идёт трансляция", "Sharing screen"))
+            Action(tr("Завершить трансляцию", "End sharing"), Glyph.Stop, style = Style.Stop) { app.screen.close() }
+        }
+    }
+    Panel {
+        Heading(tr("Личные данные", "Personal data"))
+        Hint(tr("Передача модели требует согласия. Изменения подтверждайте на телефоне.", "Sharing with a model requires approval. Confirm changes on the phone."))
+        Option(tr("Уведомления и ответы", "Notifications and replies"), "notifications" in permitted, !busy,
+            detail = tr("Только выбранные приложения", "Selected apps only")) { permission("notifications", it) }
+        if ("notifications" in permitted)
+            Action(tr("Доступ к уведомлениям", "Notification access"), Glyph.Shield, style = Style.Outline) {
+                settings(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+            }
+        Option(tr("Контакты", "Contacts"), "contacts" in permitted, !busy) { permission("contacts", it) }
+        Option(tr("Календарь", "Calendar"), "calendar" in permitted, !busy) { permission("calendar", it) }
+    }
+    Panel {
+        Heading(tr("Системный режим", "System mode"))
+        Hint(tr("Для одного задания при включённой связи. После блокировки доступ нужно выдать заново.",
+            "One task while online. Grant access again after locking."))
+        Text(listOfNotNull(source, state).joinToString(" · "))
+        if (source == null) {
+            Action("Shizuku", Glyph.Shield, enabled = online && !busy, style = Style.Outline) { app.privileges.enable(false) }
+            Action(tr("Запросить root", "Request root"), Glyph.Shield, enabled = online && !busy, style = Style.Outline) { app.privileges.enable(true) }
+        }
+        if (online) Action(tr("Отозвать системный доступ", "Revoke system access"), Glyph.Stop, style = Style.Danger) {
+            if (source != null) app.link?.stopTask() else app.privileges.revoke()
+        }
+    }
 }
 
 @Composable
