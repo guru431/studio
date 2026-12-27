@@ -4,3 +4,5 @@ pytest
 pytest-asyncio>=1.4
 pytest-timeout
 pywin32; sys_platform == "win32"
+# Сравнение резервного декодера DeepSeek с compression.zstd в полном наборе.
+zstandard==0.25.0; python_version >= "3.14"

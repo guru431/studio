@@ -177,11 +177,11 @@ async def test_local_messages_relay_is_bound_to_one_turn_and_streams(home, probe
 
 
 @pytest.mark.integration
+@pytest.mark.skipif(not os.environ.get("STUDIO_TEST_PRIVATE_CLI"),
+                    reason="нужен распакованный тестовый Studio CLI")
 async def test_real_private_cli_against_local_stub(agent, root, home, monkeypatch):
     """Фиктивный API через локальный вход. Установленный у человека CLI не используется."""
-    exe = os.environ.get("STUDIO_TEST_PRIVATE_CLI")
-    if not exe:
-        pytest.skip("нужен распакованный тестовый Studio CLI")
+    exe = os.environ["STUDIO_TEST_PRIVATE_CLI"]
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / "personal"))
     (home / "studio-cli").mkdir()
     runner = local_runner(agent, home, Path(exe))

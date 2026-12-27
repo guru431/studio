@@ -22,6 +22,7 @@ DELIBERATE_SKIPS = (
     "Нужна собранная папка desktop",       # отдельная приёмка автономного установщика Windows
     "could not import 'winreg'",         # модуль только Windows
     "DSH_LIVE_BASE_URL, DSH_LIVE_MODEL и DSH_LIVE_API_KEY не заданы",  # живая проба DSH без провайдера
+    "Нет npm-установки DeepSeek Harness для проверки js-yaml",
 )
 
 

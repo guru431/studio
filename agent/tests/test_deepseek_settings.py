@@ -5,13 +5,12 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from studio_agent import deepseek_settings as ds
+from studio_agent import deepseek_rpc, deepseek_settings as ds
 from studio_agent.deepseek_rpc import Install
 
 FIXTURES = Path(__file__).parent / "fixtures" / "deepseek"
@@ -237,11 +236,16 @@ def test_dsh_files_are_not_modified(tmp_path):
 
 @pytest.mark.integration
 def test_real_dsh_helper_reads_yaml_and_presets(tmp_path):
-    """Настоящий js-yaml установки: `DSH_TEST_PACKAGE` — каталог пакета `@deepseek-ai/dsh` (npm)."""
+    """Настоящий js-yaml установленного DSH или пакета из `DSH_TEST_PACKAGE`."""
     package = os.environ.get("DSH_TEST_PACKAGE")
-    if not package or not shutil.which("node"):
-        pytest.skip("DSH_TEST_PACKAGE не задан")
-    install = Install("npm", (shutil.which("node"), str(Path(package) / "lib/bin.js")), {}, "web", Path(package))
+    if package:
+        install = deepseek_rpc._npm(Path(package), os.environ)
+        assert install is not None, "DSH_TEST_PACKAGE не указывает на npm-установку DSH"
+    else:
+        install = next((item for item in deepseek_rpc.find_installs() if item.kind == "npm"), None)
+        if install is None:
+            pytest.skip("Нет npm-установки DeepSeek Harness для проверки js-yaml")
+    assert install.reason is None, "Для установленного DSH нужна совместимая версия Node.js"
     home = dsh(tmp_path, WEB_TEXT + "- id: hmr\n  disabled: !!js \"process.platform === 'x'\"\n")
     path, summary = ds.build(home, dict(os.environ), tmp_path / "bridge", install)
     assert summary["skipped"] == [{"name": "locale", "reason": "unknown"}, {"name": "hmr", "reason": "unknown"}]
