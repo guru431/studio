@@ -2,7 +2,7 @@
 именами и временем, srt — субтитры не длиннее SRT_MAX_SEC и SRT_MAX_CHARS (спека
 2026-10-21-studio-transcript-edit-chat-design, раздел 7), docx — то же в Word.
 
-Для DOCX ядро составляет XML текста и нумерации, сервер упаковывает его со стилями и связями в ZIP.
+Для DOCX ядро составляет XML текста, нумерации, стилей и связей и собирает пакет ZIP.
 Заголовок — имя записи, на реплику — строка «Собеседник N · мм:сс» жирным и абзац текста.
 Текст экранируется: в расшифровке бывают `<`, `>` и `&`.
 Управляющих знаков в SRT и DOCX нет: пустая строка внутри субтитра для плеера — его
@@ -20,8 +20,6 @@
 (`ENGLISH`, `word`) и сохранённые в базе слова сервера — причина нераспознанной страницы, ошибка ответа и шага чата,
 имя шага моста (`server_word`, как страница — `i18n_words.message`); имена собеседников, заданные пользователем,
 тексты и имена файлов остаются как есть."""
-import io
-import zipfile
 from typing import Literal
 
 import i18n_words
@@ -33,35 +31,6 @@ DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.docu
 TYPES = {"txt": "text/plain; charset=utf-8", "srt": "application/x-subrip; charset=utf-8", "docx": DOCX_MIME,
          "md": "text/markdown; charset=utf-8", "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
          "csv": "text/csv; charset=utf-8", "zip": "application/zip"}
-
-CONTENT_TYPES = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-                 '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
-                 '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
-                 '<Default Extension="xml" ContentType="application/xml"/>'
-                 '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.'
-                 'wordprocessingml.document.main+xml"/>'
-                 '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.'
-                 'wordprocessingml.styles+xml"/>'
-                 '<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.'
-                 'wordprocessingml.numbering+xml"/></Types>')
-_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
-RELS = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-        f'<Relationship Id="rId1" Type="{_REL}officeDocument" Target="word/document.xml"/></Relationships>')
-DOCUMENT_RELS = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-                 '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-                 f'<Relationship Id="rId1" Type="{_REL}styles" Target="styles.xml"/>'
-                 f'<Relationship Id="rId2" Type="{_REL}numbering" Target="numbering.xml"/></Relationships>')
-_W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
-#: стили абзацев: Normal и встроенные «heading 1…6» (Word узнаёт их по имени: навигация, оглавление)
-STYLES = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
-          f'<w:styles {_W}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>'
-          '</w:style>' + "".join(
-              f'<w:style w:type="paragraph" w:styleId="Heading{n}"><w:name w:val="heading {n}"/>'
-              '<w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:qFormat/><w:pPr><w:keepNext/>'
-              f'<w:spacing w:before="240" w:after="80"/><w:outlineLvl w:val="{n - 1}"/></w:pPr>'
-              f'<w:rPr><w:b/><w:sz w:val="{size}"/></w:rPr></w:style>'
-              for n, size in enumerate((32, 28, 26, 24, 22, 22), 1)) + '</w:styles>')
 
 Lang = Literal["ru", "en"]
 #: слова скачиваемых файлов (расшифровка, сканы, перевод, чат) по-английски; где страница пишет то же самое
@@ -125,7 +94,7 @@ def srt(segments: list[dict], raw: "list[dict] | None" = None, lang: Lang = "ru"
 
 
 def docx(segments: list[dict], title: str, lang: Lang = "ru") -> bytes:
-    return _package(*core.transcript_word(segments, title, lang, ENGLISH, server_word))
+    return core.transcript_docx(segments, title, lang, ENGLISH, server_word)
 
 
 # ---- распознавание (спека 2026-10-27-studio-ocr-design, 6.4): страница — {"n", "state", "text", "detail"} ----
@@ -161,27 +130,23 @@ def blocks(md: str, *, with_captions=False) -> list[tuple]:
 
 def tables(pages: list[dict]) -> list[list[list[tuple]]]:
     """Таблицы распознанных страниц по порядку — сетками (`_grid`)."""
-    return [grid for grid, _, _ in table_catalog(pages)]
+    return core.scan_tables(pages)
 
 
 def table_catalog(pages: list[dict]) -> list[tuple[list, int, str]]:
     return core.table_catalog(pages)
 
 
-def _page_sections(pages, lang):
-    return core.scan_sections(pages, lang, ENGLISH, server_word)
-
-
 def pages_txt(pages: list[dict], lang: Lang = "ru") -> str:
-    return core.page_text(_page_sections(pages, lang), False)
+    return core.scan_pages_text(pages, lang, ENGLISH, server_word, False)
 
 
 def pages_md(pages: list[dict], lang: Lang = "ru") -> str:
-    return core.page_text(_page_sections(pages, lang), True)
+    return core.scan_pages_text(pages, lang, ENGLISH, server_word, True)
 
 
 def pages_docx(pages: list[dict], title: str, lang: Lang = "ru") -> bytes:
-    return _package(*core.word_pages(title, _page_sections(pages, lang)))
+    return core.scan_docx(pages, title, lang, ENGLISH, server_word)
 
 
 def text_docx(text: str, title: str, markdown: bool = True, rtl: bool = False) -> bytes:
@@ -189,26 +154,14 @@ def text_docx(text: str, title: str, markdown: bool = True, rtl: bool = False) -
     страниц. Markdown распознавания (`markdown`) — блоками (заголовки, списки, таблицы); простой текст —
     абзац на строку как есть: `List<int>` и обратные кавычки остаются. `rtl` — перевод на язык письма справа
     налево (`translate_text.RTL`): абзацы и таблицы текста — справа налево."""
-    return _package(*core.word_text(title, text, markdown, rtl))
+    return core.text_docx(text, title, markdown, rtl)
 
 
 def pairs_docx(pairs: list[tuple[str, str]], title: str, heads: tuple[str, str], markdown: bool = True,
                rtl: tuple[bool, bool] = (False, False)) -> bytes:
     """Двуязычный перевод (аудит 05:I5): заголовок и таблица в два столбца — кусок исходника и его перевод строкой,
     шапка (`heads`) повторяется на каждой странице; `rtl` — письмо справа налево у исходника и у перевода."""
-    return _package(*core.word_pairs(title, heads, pairs, markdown, rtl))
-
-
-def _package(document: str, numbering: str) -> bytes:
-    out = io.BytesIO()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        z.writestr("[Content_Types].xml", CONTENT_TYPES)
-        z.writestr("_rels/.rels", RELS)
-        z.writestr("word/_rels/document.xml.rels", DOCUMENT_RELS)
-        z.writestr("word/document.xml", document)
-        z.writestr("word/styles.xml", STYLES)
-        z.writestr("word/numbering.xml", numbering)
-    return out.getvalue()
+    return core.pairs_docx(pairs, title, heads, markdown, rtl)
 
 
 # ---- таблицы распознанного документа — книга .xlsx (лист на таблицу) и .csv (аудит 05:I4) ----
@@ -219,24 +172,10 @@ def _sheet(grid: list[list[tuple]]) -> str:
 
 def xlsx(grids: list[list[list[tuple]]], lang: Lang = "ru", *, index=None) -> bytes:
     """Книга без новых зависимостей: лист «Таблица N» на таблицу (`tables`), объединённые ячейки — `mergeCells`."""
-    out = io.BytesIO()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        core.write_workbook(grids, word("Таблица {}", lang, "{}"), index, lang == "en", z.writestr)
-    return out.getvalue()
-
-
-def _csv(grid: list[list[tuple]]) -> bytes:
-    """Таблица CSV (RFC 4180, CRLF), UTF-8 с BOM — Excel иначе читает кириллицу в кодировке системы;
-    объединённые ячейки — текст в левой верхней, остальные места пустые (как txt)."""
-    return core.grid_csv(grid)
+    return core.scan_workbook(grids, word("Таблица {}", lang, "{}"), index, lang == "en")
 
 
 def tables_csv(grids: list[list[list[tuple]]], stem: str, *, index=None, lang: Lang = "ru") -> tuple[bytes, str]:
     """Таблицы CSV: одна — файл «<имя>.csv», несколько — ZIP «<имя>.csv.zip» с «<имя>-N.csv» (в CSV листов нет,
     а книга с листами — уже xlsx). Итог — (содержимое, имя файла)."""
-    if len(grids) == 1:
-        return _csv(grids[0]), f"{stem}.csv"
-    out = io.BytesIO()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
-        core.write_csv_tables(grids, stem, index, lang == "en", z.writestr)
-    return out.getvalue(), f"{stem}.csv.zip"
+    return core.scan_csv(grids, stem, index, lang == "en")

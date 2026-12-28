@@ -4,8 +4,7 @@ from email import policy
 from email.parser import BytesParser
 from io import BytesIO
 import tarfile
-import textwrap
-from zipfile import ZipFile, ZIP_DEFLATED
+from zipfile import ZipFile
 
 from defusedxml.ElementTree import fromstring
 
@@ -28,10 +27,8 @@ class Package(ZipFile):
 
 def workbook_data(data):
     # openpyxl reopens XML streams. Give it only members already read within the budget.
-    output = BytesIO()
-    with package(data) as source, ZipFile(output, "w", ZIP_DEFLATED) as target:
-        core.office_copy(source, target)
-    return output.getvalue()
+    with package(data) as source:
+        return core.office_zip_copy(source)
 
 
 def package(data):
@@ -54,10 +51,7 @@ def fb2_book(data):
 
 
 def packed(files, *, limit=MAX_FILES):
-    stream = BytesIO()
-    with ZipFile(stream, "w", ZIP_DEFLATED) as archive:
-        core.office_pack(archive, files, limit, MAX_EXPANDED, documents.DocumentError)
-    return stream.getvalue()
+    return core.office_zip(files, limit, MAX_EXPANDED, documents.DocumentError)
 
 
 def unpack(name, data):
@@ -87,24 +81,12 @@ def sheet_rows(data, sheet="", *, all_sheets=False, check_formulas=False, format
 
 
 def table(data, sheet="", *, formatted=False):
-    rows = [r for _, _, r in sheet_rows(data, sheet, check_formulas=True, formatted=formatted)]
-    try:
-        return core.table_entries(rows, MAX_CELLS)
-    except ValueError as exc:
-        raise documents.DocumentError(str(exc)) from None
+    rows = sheet_rows(data, sheet, check_formulas=True, formatted=formatted)
+    return core.office_table_entries(rows, MAX_CELLS, documents.DocumentError)
 
 
 def spreadsheet(rows, *, chart=False, first_value=2, title="", settings=None):
-    from openpyxl import Workbook
-    book = Workbook()
-    try:
-        rows, widths = core.sheet_plan(rows, title, MAX_CELLS)
-    except ValueError as exc:
-        raise documents.DocumentError(str(exc)) from None
-    core.office_sheet(book, rows, widths, chart, first_value, title, settings)
-    out = BytesIO()
-    book.save(out)
-    return out.getvalue()
+    return core.office_workbook(rows, chart, first_value, title, settings, MAX_CELLS, documents.DocumentError)
 
 
 def text_rows(text, delimiter=""):
@@ -117,7 +99,6 @@ def text_rows(text, delimiter=""):
 
 
 def slides(text, heading="", images=()):
-    from pptx import Presentation
     from PIL import Image
 
     def picture(data):
@@ -128,34 +109,11 @@ def slides(text, heading="", images=()):
                 raise documents.DocumentError("уменьшите иллюстрацию до 20 мегапикселей")
             return output, size
 
-    deck = Presentation()
-    available = dict(images)
-    if len(available) != len(images):
-        raise documents.DocumentError("укажите разные имена иллюстраций")
-    try:
-        plan = core.slide_plan(text, heading, available, textwrap.wrap)
-    except ValueError as exc:
-        raise documents.DocumentError(str(exc)) from None
-    core.office_slides(deck, plan, available, picture, MAX_EXPANDED, documents.DocumentError)
-    out = BytesIO()
-    deck.save(out)
-    return out.getvalue()
+    return core.office_presentation(text, heading, images, picture, MAX_EXPANDED, documents.DocumentError)
 
 
 def redline(before, after):
-    from docx import Document
-    from docx.oxml import parse_xml
-    try:
-        body, count, pairs = core.revision_xml(before, after)
-    except ValueError as exc:
-        if str(exc) == "недопустимый знак XML":
-            raise
-        raise documents.DocumentError(str(exc)) from None
-    doc = Document()
-    doc._element.body[:0] = list(parse_xml(body))
-    out = BytesIO()
-    doc.save(out)
-    return out.getvalue(), count, pairs
+    return core.office_revisions(before, after, documents.DocumentError)
 
 
 def mail(name, data):
@@ -172,10 +130,10 @@ def extract(suffix, data):
         return core.sheet_text(sheet_rows(data, all_sheets=True), None)
     if suffix in (".eml", ".msg"):
         text, files = mail(suffix, data)
-        return "\n".join([text, *(n for n, _ in files)])
+        return core.office_mail_text(text, files)
     if suffix == ".fb2":
         return core.fb2_text(fromstring(data))
     with package(data) as archive:
         if suffix == ".pptx":
-            return "\n\n".join(core.slide_sections(archive.namelist(), lambda p: fromstring(archive.read(p)), False))
+            return "\n\n".join(core.office_slide_text(archive, False, fromstring))
         return core.office_epub(archive, fromstring, False, documents.DocumentError)

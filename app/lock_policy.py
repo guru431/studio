@@ -54,15 +54,7 @@ def hidden(digest: str) -> set[str]:
 def scan_sections(uid: int, sid: str) -> set[str]:
     """Разделы документа «Сканов»: сам «Сканы» и тот, кто его завёл, — вложение чата (`origin = 'chat'`) и
     перевод (`translations.scan_id`). Защита любого из них закрывает текст, страницы и файлы скана."""
-    row = state.DB.execute("SELECT origin FROM scans WHERE id = ? AND user_id = ?", (sid, uid)).fetchone()
-    if row is None:
-        return set()
-    found = {"ocr"}
-    if row["origin"] == "chat":
-        found.add("chat")
-    if state.DB.execute("SELECT 1 FROM translations WHERE user_id = ? AND scan_id = ? LIMIT 1", (uid, sid)).fetchone():
-        found.add("translate")
-    return found
+    return core.scan_origins(state.DB.execute(*core.scope_scans(uid, sid, None)))
 
 
 def hidden_scans(uid: int, closed) -> tuple[str, tuple]:
@@ -94,18 +86,12 @@ def media_sections(uid: int, media_id: str) -> set[str]:
     Файл скана (исходный PDF, PNG страниц) — разделов его документа (`scan_sections`); файл снимка
     «Поделиться» — раздела снимка: «Чат», «Агенты» или раздел записи."""
     found = {row[0] for row in state.DB.execute(*core.media_scope_query(uid, media_id, MEDIA_SOURCES))}
-    for row in state.DB.execute("SELECT id FROM scans WHERE user_id = ? AND source_media_id = ?"
-                                " UNION SELECT scan_id FROM scan_pages WHERE user_id = ? AND media_id = ?",
-                                (uid, media_id, uid, media_id)).fetchall():
-        found |= scan_sections(uid, row[0])
     shares = state.DB.execute("SELECT s.chat_id, s.item_kind, s.item_id FROM chat_share_files f"
                               " JOIN chat_shares s ON s.id = f.share_id WHERE s.user_id = ? AND f.media_id = ?",
                               (uid, media_id)).fetchall()
     related, scans = core.shared_media_scope(shares, MEDIA_SOURCES)
-    found.update(related)
-    for scan in scans:
-        found |= scan_sections(uid, scan)
-    return found
+    origins = core.scan_origins(state.DB.execute(*core.scope_scans(uid, media_id, scans)))
+    return found | related | origins
 
 
 def restricted_media(assets) -> set[tuple[int, str]]:
@@ -113,14 +99,8 @@ def restricted_media(assets) -> set[tuple[int, str]]:
     closed = RESTRICTED.get()
     viewer = RESTRICTED_UID.get()
     # auth.guard устанавливает viewer вместе с closed. Без контекста проверяем всех владельцев.
-    if closed and viewer is not None:
-        assets = [(uid, mid) for uid, mid in assets if uid == viewer]
-    if not closed or not assets:
-        return set()
-    item_kinds = core.locked_item_kinds(closed, MEDIA_SOURCES)
-    return {tuple(row) for row in state.DB.execute(
-        core.restricted_query(closed, MEDIA_SOURCES),
-        {"assets": core.json_encode(list(assets)), "closed": core.json_encode(list(closed)), "item_kinds": core.json_encode(list(item_kinds))})}
+    query = core.restricted_assets(assets, closed, viewer, MEDIA_SOURCES)
+    return {tuple(row) for row in state.DB.execute(*query)} if query else set()
 
 
 def stream_live(digest, uid, sections=None, *, chat_id=None):

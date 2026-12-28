@@ -46,7 +46,6 @@ PROBING: set = set()
 #: условие на образец `s` (`voice_samples`): не в корзине (отметка `voice_sample_trash`, шаг схемы 61, trash.py).
 #: Образец из корзины не виден в карточке, счёте и выгрузке, не выбирается для озвучки; файл держит до `purge_sample`
 LIVE = "NOT EXISTS (SELECT 1 FROM voice_sample_trash t WHERE t.id = s.id)"
-_COUNT = f"(SELECT count(*) FROM voice_samples s WHERE s.voice_id = v.id AND {LIVE}) AS sample_count"
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/voices")
@@ -58,9 +57,7 @@ def _bad(code: str, message: str) -> HTTPException:
 
 def _row(user_id: int, voice_id: str):
     """Свой голос не из корзины (`deleted`, trash.py), иначе 404: и озвучка голосом из корзины — «голос удалён»."""
-    row = state.DB.execute(f"SELECT v.*, {_COUNT}"
-                           " FROM voices v WHERE v.id = ? AND v.user_id = ? AND v.deleted IS NULL",
-                           (voice_id, user_id)).fetchone()
+    row = state.DB.execute(*core.voice_query(user_id, voice_id, LIVE, False)).fetchone()
     if row is None:
         raise HTTPException(404, {"code": "gone", "message": "такого голоса нет"})
     return row
@@ -84,7 +81,7 @@ async def _form(request: Request):
         fields, data, mime, _name = await asyncio.to_thread(
             forms.audio_form, raw, request.headers.get("content-type", ""), max_bytes=AUDIO_MAX)
     except UploadError as e:
-        raise HTTPException(e.status, {"code": "format" if e.status == 415 else "audio", "message": str(e)}) from None
+        raise HTTPException(*core.audio_input_error(e)) from None
     return fields, data, mime
 
 
@@ -155,17 +152,14 @@ async def create(request: Request):
         media_id = await media.save_async(uid, wav, "audio/wav", f"voice-{vid[:8]}.wav")
     except media.StorageError as e:
         raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
-    state.DB.execute("INSERT INTO voices(id, user_id, name, ref_text, media_id, duration, created) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                     (vid, uid, title, text, media_id, duration, clock.NOW()))
+    state.DB.execute(*core.voice_insert(vid, uid, title, text, media_id, duration, clock.NOW()))
     log.info("пользователь %d: голос %s добавлен", uid, vid[:8])
     return _out(_row(uid, vid))
 
 
 @router.get("")
 async def list_voices(request: Request):
-    rows = state.DB.execute(f"SELECT v.*, {_COUNT}"
-                           " FROM voices v WHERE user_id = ? AND deleted IS NULL ORDER BY created, id",
-                           (request.state.user.id,))
+    rows = state.DB.execute(*core.voice_query(request.state.user.id, None, LIVE, True))
     # SQLite NOCASE only folds ASCII. Keep Cyrillic names and Ё in alphabetical order too.
     return core.voice_catalog(rows)
 
@@ -180,8 +174,7 @@ async def get_voice(voice_id: str, request: Request):
 
 def _samples(uid, voice_id):
     """Живые образцы голоса (не из корзины) по порядку."""
-    return state.DB.execute(f"SELECT * FROM voice_samples s WHERE voice_id = ? AND user_id = ? AND {LIVE}"
-                            " ORDER BY created, id", (voice_id, uid)).fetchall()
+    return state.DB.execute(*core.voice_sample_query(uid, voice_id, None, LIVE, True)).fetchall()
 
 
 def _revision(voice, samples) -> str:
@@ -213,8 +206,7 @@ def _text(text: str) -> str:
 
 def _sample_row(uid: int, voice_id: str, sample_id: str):
     _row(uid, voice_id)
-    sample = state.DB.execute(f"SELECT * FROM voice_samples s WHERE id = ? AND voice_id = ? AND user_id = ? AND {LIVE}",
-                              (sample_id, voice_id, uid)).fetchone()
+    sample = state.DB.execute(*core.voice_sample_query(uid, voice_id, sample_id, LIVE, False)).fetchone()
     if sample is None:
         raise HTTPException(404, {"code": "gone", "message": "такого образца нет"})
     return sample
@@ -222,8 +214,7 @@ def _sample_row(uid: int, voice_id: str, sample_id: str):
 
 def _select(uid: int, voice_id: str, sample_id: str):
     sample = _sample_row(uid, voice_id, sample_id)
-    state.DB.execute("UPDATE voices SET media_id = ?, ref_text = ?, duration = ? WHERE id = ? AND user_id = ?",
-                     (sample["media_id"], sample["ref_text"], sample["duration"], voice_id, uid))
+    state.DB.execute(*core.voice_activate(uid, voice_id, sample))
 
 
 @contextmanager
@@ -269,7 +260,7 @@ async def prepare_sample(request: Request):
 async def _draft_of(uid: int, wav: bytes, duration: float) -> str:
     """WAV образца — в media без ссылки; токен на DRAFT_SEC для batch. media.StorageError — как есть."""
     mid = await media.save_async(uid, wav, "audio/wav", "voice-sample.wav")
-    return security.encrypt(core.json_encode(["voice-draft", uid, mid, duration, clock.NOW() + DRAFT_SEC])).decode("ascii")
+    return security.encrypt(core.voice_draft_payload(uid, mid, duration, clock.NOW(), DRAFT_SEC)).decode("ascii")
 
 
 def _draft(uid: int, token: str):
@@ -280,21 +271,17 @@ def _draft(uid: int, token: str):
         draft = core.voice_draft_info(record, uid, clock.NOW())
     except (InvalidToken, TypeError, ValueError):
         return None
-    if draft and media.alive(uid, draft[0]) and not media.referenced(uid, draft[0]):
-        return draft
-    return None
+    return core.voice_live_draft(draft, uid, media.alive, media.referenced)
 
 
 def _retire_samples(uid: int, media_ids) -> None:
     """Снять строки невостребованных образцов и передать удаление файлов очереди media."""
-    rows = []
-    for mid in media_ids:
-        if not media.referenced(uid, mid):
-            row = state.DB.execute("SELECT id, rel_path FROM media WHERE id = ? AND user_id = ?", (mid, uid)).fetchone()
-            if row is not None:
-                rows.append(tuple(row))
+    def lookup(mid, owner):
+        return state.DB.execute("SELECT id, rel_path FROM media WHERE id = ? AND user_id = ?", (mid, owner)).fetchone()
+
+    rows, keys = core.voice_retirement(uid, media_ids, media.referenced, lookup)
     media.queue(uid, rows)
-    state.DB.executemany("DELETE FROM media WHERE id = ?", [(mid,) for mid, _ in rows])
+    state.DB.executemany("DELETE FROM media WHERE id = ?", keys)
 
 
 def _archive_recording(sample, now: float) -> None:
@@ -333,7 +320,7 @@ async def save_batch(body: BatchIn, request: Request, voice_id: str = Path(patte
         samples = [] if creating else _samples(uid, voice_id)
         if not creating and body.revision != _revision(_row(uid, voice_id), samples):
             raise changed
-        old = {s["id"]: s for s in samples}
+        old = core.voice_samples_index(samples)
         plan = _batch_plan(uid, body, old, voice_id if creating else None)
         create, updates, retired = core.voice_batch_queries(uid, voice_id, name, plan, old, body.selected, creating)
         if create is not None and not state.DB.execute(*create).rowcount:
@@ -343,9 +330,7 @@ async def save_batch(body: BatchIn, request: Request, voice_id: str = Path(patte
                 _archive_recording(archive, clock.NOW())
             state.DB.execute(sql, args)
         if not creating:                             # убранные из списка — в корзину, их файлы остаются
-            now = clock.NOW()
-            state.DB.executemany("INSERT INTO voice_sample_trash(id, deleted) VALUES (?, ?)",
-                                 [(sid, now) for sid in retired])
+            state.DB.executemany(*core.voice_retired(retired, clock.NOW()))
     log.info("пользователь %d: голос %s сохранён", uid, voice_id[:8])
     return _out(_row(uid, voice_id))
 
@@ -390,19 +375,19 @@ async def _save_sample(voice_id: str, request: Request, sample_id: str | None = 
             current = _row(uid, voice_id)
             if previous is not None:
                 sample = _sample_row(uid, voice_id, sample_id)
-                if sample["media_id"] != previous["media_id"]:
+                change = core.voice_replace(current, previous, sample, mid, text, duration)
+                if change is None:
                     raise HTTPException(409, {"code": "changed", "message": "образец изменён — откройте голос ещё раз"})
                 _archive_recording(sample, clock.NOW())
-                state.DB.execute("UPDATE voice_samples SET media_id = ?, ref_text = ?, duration = ? WHERE id = ?",
-                                 (mid, text, duration, sample_id))
-                if current["media_id"] == previous["media_id"]:
+                sql, args, active = change
+                state.DB.execute(sql, args)
+                if active:
                     _select(uid, voice_id, sample_id)
             else:
                 if current["sample_count"] >= SAMPLES_MAX:
                     raise _bad("samples", f"у голоса не больше {SAMPLES_MAX} образцов")
                 sample_id = uuid.uuid4().hex
-                state.DB.execute("INSERT INTO voice_samples(id,voice_id,user_id,ref_text,media_id,duration,created) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                                 (sample_id, voice_id, uid, text, mid, duration, clock.NOW()))
+                state.DB.execute(*core.voice_add(uid, voice_id, sample_id, text, mid, duration, clock.NOW()))
     except BaseException:
         await media.delete_async(uid, mid)
         raise
@@ -429,11 +414,13 @@ async def delete_sample(voice_id: str, sample_id: str, request: Request):
     uid = request.state.user.id
     sample = _sample_row(uid, voice_id, sample_id)
     voice = _row(uid, voice_id)
-    if voice["sample_count"] <= 1:
-        raise _bad("samples", "нужен хотя бы один образец голоса")
     with _transaction():
-        state.DB.execute("INSERT INTO voice_sample_trash(id, deleted) VALUES (?, ?)", (sample_id, clock.NOW()))
-        if voice["media_id"] == sample["media_id"]:
+        change = core.voice_drop(voice, sample, clock.NOW)
+        if change is None:
+            raise _bad("samples", "нужен хотя бы один образец голоса")
+        sql, args, active = change
+        state.DB.execute(sql, args)
+        if active:
             _select(uid, voice_id, _samples(uid, voice_id)[0]["id"])
     log.info("пользователь %d: образец голоса %s в корзине", uid, voice_id[:8])
     return Response(status_code=204)
@@ -442,18 +429,18 @@ async def delete_sample(voice_id: str, sample_id: str, request: Request):
 def sample_title(row) -> str:
     """Название образца в корзине (строка с `id` и `voice_id`): «имя голоса · номер образца» — по порядку всех его
     образцов, и из корзины тоже."""
-    voice = state.DB.execute("SELECT name FROM voices WHERE id = ?", (row["voice_id"],)).fetchone()
-    n = state.DB.execute("SELECT count(*) FROM voice_samples o, voice_samples s WHERE s.id = ? AND o.voice_id = s.voice_id"
-                         " AND (o.created, o.id) <= (s.created, s.id)", (row["id"],)).fetchone()[0]
+    title, position = core.voice_order(row)
+    voice = state.DB.execute(*title).fetchone()
+    n = state.DB.execute(*position).fetchone()[0]
     return core.voice_sample_title(voice, n)
 
 
 def restoring(user_id: int, ids: "list[str]") -> None:
     """Перед «Вернуть» образца (trash.py): у голоса стало бы больше SAMPLES_MAX живых — 409 `samples`."""
-    for voice_id, count in state.DB.execute(*core.voice_restore_counts(user_id, ids)).fetchall():
-        if _row(user_id, voice_id)["sample_count"] + count > SAMPLES_MAX:
-            raise HTTPException(409, {"code": "samples", "message": (
-                f"у голоса уже {SAMPLES_MAX} образцов — удалите лишний, чтобы вернуть этот")})
+    counts = state.DB.execute(*core.voice_restore_counts(user_id, ids)).fetchall()
+    if not core.voice_restore_allowed(user_id, counts, _row, SAMPLES_MAX):
+        raise HTTPException(409, {"code": "samples", "message": (
+            f"у голоса уже {SAMPLES_MAX} образцов — удалите лишний, чтобы вернуть этот")})
 
 
 async def purge_sample(user_id: int, item_id: str) -> None:
@@ -497,10 +484,8 @@ async def probe(voice_id: str, body: ProbeIn, request: Request):
     if text is None:
         raise _bad("text", f"фраза пробы — от 1 до {PROBE_MAX} знаков")
     conn, model = _probe_model(uid, body)
-    if conn.kind != "srvllm":
-        raise HTTPException(409, {"code": "voice", "message": "голос по образцу — у озвучки шлюза srvllm"})
-    if uid in PROBING:
-        raise HTTPException(409, {"code": "busy", "message": "проба уже идёт — дождитесь её"})
+    if error := core.voice_probe_error(conn, PROBING, uid):
+        raise HTTPException(409, error)
 
     async def run(reference_):
         if model_options.get(conn, "speech", model).get("release_photo"):

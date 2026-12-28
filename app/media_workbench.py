@@ -95,19 +95,9 @@ def _policy(token):
         raise ValueError("inactive job")
     job = _job_metadata(path)
     if job.get("kind") == "download":
-        mode = core.broker_route(job, status)
-        if mode == "configured":
-            proxy = media_proxy.server()
-            if proxy is None:
-                raise ValueError("proxy settings")
-            return None, proxy, {}
-        if mode in {"custom", "personal"}:
-            sealed = media_proxy.personal_sealed(job["owner"]) if mode == "personal" else job.get("proxy_sealed", "").encode("ascii")
-            proxy = media_proxy.unseal(sealed) if sealed else None
-            if not proxy:
-                raise ValueError("proxy settings")
-            return None, media_broker.Proxy(proxy), {}
-        return None, "", {}
+        proxy = core.media_download_proxy(job, status, media_proxy.server, media_proxy.personal_sealed,
+                                          media_proxy.unseal, media_broker.Proxy)
+        return None, proxy, {}
     return core.broker_service_policy(job, config())
 
 
@@ -129,7 +119,7 @@ async def start_broker():
 def root():
     path = spool.root()
     worker = spool.read(path / "worker.json", {}) if path else {}
-    if not worker or time.time() - worker["seen"] > 20 or not worker.get("ready"):
+    if not core.media_ready(worker, time.time()):
         fail(503, "media_worker", "Обработчик медиа на сервере недоступен")
     return path, worker
 
@@ -139,7 +129,7 @@ def owned(request, ident):
     if root is not None and spool.IDENT.fullmatch(ident):
         path = root / ident
         job = spool.read(path / "job.json", {})
-        if job.get("owner") == _job_metadata(path).get("owner") == request.state.user.id and not (path / "purge").exists():
+        if core.media_owned(job, _job_metadata(path), request.state.user.id) and not (path / "purge").exists():
             return path, job
     fail(404, "not_found", "Задание не найдено")
 
@@ -243,7 +233,7 @@ async def save_youtube_cookies(request: Request):
 
 @router.delete("/youtube-cookies", status_code=204)
 async def delete_youtube_cookies(request: Request):
-    state.DB.execute("DELETE FROM settings WHERE key=?", (f"youtube_cookies:{request.state.user.id}",))
+    state.DB.execute(*core.media_cookie_query(request.state.user.id, "remove"))
 
 
 @router.put("/proxy")
@@ -322,12 +312,9 @@ async def download_selection(request: Request, item: list[str] = Query(min_lengt
     root, uid = library_root(), request.state.user.id
     try:
         entries = await asyncio.to_thread(library.read, root, uid)
-        batch = library.selected(entries, item)
-        parent = entries[item[0]]["path"].rpartition("/")[0]
-    except (KeyError, library.Conflict):
+        files = core.library_zip(entries, item, root, uid, library.file_path)
+    except (KeyError, ValueError):
         fail(404, "not_found", "Файл не найден")
-    files = [(name, library.file_path(root, uid, key) if key is not None else None, created)
-             for name, key, created in core.library_archive(batch, parent)]
     return StreamingResponse(_archive(request, files), media_type="application/zip",
                              headers={"Cache-Control": "private, no-store",
                                       "Content-Disposition": media.disposition("media.zip")})
@@ -347,13 +334,10 @@ async def download_asset(ident: str, request: Request, preview: bool = False):
 
 @router.get("/jobs")
 async def list_jobs(request: Request):
-    items = []
     path = spool.root()
-    if path is not None:
-        for folder in spool.jobs(path):
-            job = spool.read(folder / "job.json", {})
-            if job.get("owner") == request.state.user.id and not (folder / "purge").exists():
-                items.append(describe(folder, job))
+    folders = spool.jobs(path) if path is not None else ()
+    items = core.media_job_list(folders, request.state.user.id, spool.read,
+                                lambda folder: (folder / "purge").exists(), describe)
     return core.media_job_page(items)
 
 
@@ -391,18 +375,13 @@ async def check_library(request, path, sources=()):
 
 def check_queue(path, uid, inputs=0):
     # Staging and start run on this event loop. An in-flight upload owns its reservation.
-    for folder in spool.jobs(path):
-        status_file = folder / "status.json"
-        if folder in STAGED or spool.status(folder).get("state") != "uploading":
-            continue
-        try:
-            if time.time() - status_file.stat().st_mtime > spool.UPLOAD_IDLE:
-                (folder / "cancel").touch()
-                spool.write(status_file, {"state": "cancelled"})
-        except FileNotFoundError:
-            continue
-    active = [(folder, phase) for folder in spool.jobs(path)
-              if (phase := spool.status(folder).get("state")) in spool.ACTIVE]
+    def cancel(folder, status_file):
+        (folder / "cancel").touch()
+        spool.write(status_file, {"state": "cancelled"})
+
+    core.media_idle_uploads(spool.jobs(path), STAGED, spool.status, lambda file: time.time() - file.stat().st_mtime,
+                            spool.UPLOAD_IDLE, cancel)
+    active = core.media_active(spool.jobs(path), spool.status, spool.ACTIVE)
     owners = (spool.read(folder / "job.json", {}).get("owner") for folder, _ in active)
     if core.media_admission(active, owners, uid):
         fail(409, "media_queue", "Очередь медиа заполнена")
@@ -454,15 +433,14 @@ async def new_job(body: NewJob, request: Request):
     if body.kind in {"download", "edit"}:
         await check_library(request, path, body.sources)
     check_queue(path, uid, core.media_job_inputs(body, spool.UPLOAD_MAX))
-    job = {**body.model_dump(mode="json"), "owner": uid, "created": time.time()}
-    if download := job["download"]:
-        limits(download, request.headers.get("x-studio-confirmed") == "1")
-        try:
-            proxy_url = core.media_proxy_mode(download, uid, media_proxy.personal_sealed, media_proxy.server)
-        except ValueError:
-            fail(409, "media_proxy", "Прокси не настроен на сервере")
-        if proxy_url:
-            job["proxy_sealed"] = security.encrypt(proxy_url).decode("ascii")
+    job = body.model_dump(mode="json")
+    try:
+        proxy_url = core.media_stage_job(job, uid, time.time(), request.headers.get("x-studio-confirmed") == "1",
+                                         os.environ, media_proxy.personal_sealed, media_proxy.server)
+    except ValueError as exc:
+        fail(*exc.args)
+    if proxy_url:
+        job["proxy_sealed"] = security.encrypt(proxy_url).decode("ascii")
     return stage(path / uuid.uuid4().hex, job)
 
 
@@ -486,14 +464,13 @@ async def resume(ident: str, body: ResumeDownload, request: Request):
             fail(409, "media_state", "Продолжение загрузки уже готовится")
         return await asyncio.to_thread(describe, folder, next_job, details=True)
     limits(original["download"], request.headers.get("x-studio-confirmed") == "1")
-    options = core.resume_options(original, body.cookies, body.direct)
-    if error := core.media_resume_error(options, worker, media_proxy.server):
+    options, error = core.media_retry_plan(original, body, worker, media_proxy.server)
+    if error:
         fail(*error)
     check_queue(parent, uid)
-    completed = core.completed_downloads(original.get("completed", []), spool.read(path / "downloaded.json", []),
-                                         entries)
-    job = core.resume_job(original, uid, path.name, options, completed, time.time())
-    return stage(folder, job, phase="uploading" if options["cookies"] else "queued")
+    records = spool.read(path / "downloaded.json", [])
+    job, phase = core.media_retry_manifest(original, uid, path.name, options, records, entries, time.time())
+    return stage(folder, job, phase=phase)
 
 
 def uploading(path):
@@ -563,11 +540,10 @@ async def start(ident: str, request: Request):
     uploading(path)
     if (path / "cancel").exists():
         fail(409, "media_state", "Задание остановлено")
-    required = core.media_required_input(job)
-    if required == "files" and not any(spool.files(spool.work(path) / "inputs")):
-        fail(422, "media_input", "Загрузите исходные файлы")
-    if required == "cookies" and not (path / "cookies.txt").is_file():
-        fail(422, "media_input", "Загрузите файл cookies")
+    error = core.media_start_error(job, lambda: any(spool.files(spool.work(path) / "inputs")),
+                                   (path / "cookies.txt").is_file)
+    if error:
+        fail(*error)
     spool.write(path / "status.json", {"state": "queued"})
     return describe(path, job)
 
@@ -599,7 +575,6 @@ async def result(ident: str, request: Request, file: int | None = None, changed:
     if info.get("state") not in {"done", "failed", "cancelled"}:
         fail(409, "media_state", "Задание ещё выполняется")
     names = spool.read(path / "files.json", [])
-    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
     if file is None and names:
         changes = spool.read(path / "changes.json", []) if changed else []
         assets = spool.read(path / "assets.json")
@@ -609,17 +584,16 @@ async def result(ident: str, request: Request, file: int | None = None, changed:
             fail(404, "empty", "Нет новых файлов")
         if not selected:
             fail(404, "empty", "Файл не найден")
-        entries = [(name, _output_file(path, name) if assets is None else library.file_path(path.parent, job["owner"], key),
-                    job["created"]) for name, key in selected]
+        entries = core.media_result_paths(selected, job, path, _output_file, library.file_path, assets is not None)
         if not await asyncio.to_thread(lambda: all(asset.is_file() for _, asset, _ in entries)):
             fail(409, "missing", "Файл результата уже недоступен")
         return StreamingResponse(_archive(request, entries),
                                  media_type="application/zip",
-                                 headers={**headers, "Content-Disposition": media.disposition("media.zip")})
+                                 headers=core.media_result_headers("media.zip", True))
     target, filename = await asyncio.to_thread(result_asset, path, names, file)
     with spool.open_regular(target) as stream:
         size = os.fstat(stream.fileno()).st_size
-    headers.update({"Accept-Ranges": "bytes", "Content-Disposition": media.disposition(filename)})
+    headers = core.media_result_headers(filename, False)
     return media.ranged_file(target, size, "application/octet-stream", request, headers,
                              lambda: lock_policy.stream_live(request.state.digest, job["owner"], {"media"}),
                              opener=spool.open_regular)

@@ -28,9 +28,8 @@ async def _estimated(uid: int, row, body: "chat_core.EstimateIn") -> dict:
     model = row["model"] or ""
     # уже отправленное или удалённое вложение (поле ещё не перерисовано) не считается, а не 404: оценка — подсказка;
     # скан, что ещё распознаётся, ходу пока не даст текста
-    atts = [a for att_id in dict.fromkeys(body.attachment_ids) for a in state.DB.execute(
-        "SELECT * FROM attachments WHERE id = ? AND user_id = ? AND message_id IS NULL", (att_id, uid))
-        if a["kind"] != "document" or a["text"] is not None]
+    query = core.draft_query(uid, body.attachment_ids, True)
+    atts = state.DB.execute(*query).fetchall() if query else []
     limit = await chat_context.model_window(conn, model) if conn is not None else None
     if row["mcp_model_sid"] is not None:
         limit = await mcp_sections.chat_model_window(uid, row["mcp_model_sid"], model)

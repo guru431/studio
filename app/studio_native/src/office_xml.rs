@@ -43,6 +43,14 @@ pub fn word_notes<'py>(
     read_tree: &Value<'py>,
     w: &str,
 ) -> PyResult<Bound<'py, PyDict>> {
+    word_annotations(names, |path| read_tree.call1((path,)), w)
+}
+
+pub(crate) fn word_annotations<'py>(
+    names: &Value<'py>,
+    read_tree: impl Fn(&str) -> PyResult<Value<'py>>,
+    w: &str,
+) -> PyResult<Bound<'py, PyDict>> {
     let notes = PyDict::new(names.py());
     let id = format!("{w}id");
     let text = format!("{w}t");
@@ -51,7 +59,7 @@ pub fn word_notes<'py>(
         if !names.contains(&path)? {
             continue;
         }
-        for part in read_tree.call1((path,))?.try_iter()? {
+        for part in read_tree(&path)?.try_iter()? {
             let part = part?;
             let key = part.call_method1("get", (&id,))?;
             let nodes = part.call_method1("iter", (&text,))?;
@@ -138,11 +146,22 @@ pub fn slide_sections(
     read_tree: &Value<'_>,
     detailed: bool,
 ) -> PyResult<Vec<String>> {
-    let py = read_tree.py();
+    slide_parts(
+        read_tree.py(),
+        names,
+        |path| read_tree.call1((path,)),
+        detailed,
+    )
+}
+
+pub(crate) fn slide_parts<'py>(
+    py: Python<'py>,
+    names: Vec<String>,
+    read_tree: impl Fn(&str) -> PyResult<Value<'py>>,
+    detailed: bool,
+) -> PyResult<Vec<String>> {
     let parts = |path: &str| -> PyResult<String> {
-        let nodes = read_tree
-            .call1((path,))?
-            .call_method1("findall", (".//{*}t",))?;
+        let nodes = read_tree(path)?.call_method1("findall", (".//{*}t",))?;
         joined(&nodes, "\n")
     };
     let mut pages = slide_paths(py, names.clone())?;
@@ -153,7 +172,7 @@ pub fn slide_sections(
     let rels = "ppt/_rels/presentation.xml.rels";
     if names.contains(rels)? {
         let mut links = Vec::new();
-        for r in read_tree.call1((rels,))?.try_iter()? {
+        for r in read_tree(rels)?.try_iter()? {
             let r = r?;
             links.push((
                 r.call_method1("get", ("Id",))?.extract()?,
@@ -162,7 +181,7 @@ pub fn slide_sections(
         }
         let mut ids = Vec::new();
         let id = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id";
-        let document = read_tree.call1(("ppt/presentation.xml",))?;
+        let document = read_tree("ppt/presentation.xml")?;
         for slide in document
             .call_method1("findall", (".//{*}sldId",))?
             .try_iter()?
@@ -178,7 +197,7 @@ pub fn slide_sections(
         let rels = format!("ppt/slides/_rels/{leaf}.rels");
         if names.contains(&rels)? {
             let mut links = Vec::new();
-            for link in read_tree.call1((rels,))?.try_iter()? {
+            for link in read_tree(&rels)?.try_iter()? {
                 let link = link?;
                 links.push((
                     link.call_method1("get", ("Type", ""))?.extract()?,

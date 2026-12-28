@@ -66,71 +66,13 @@ def doc(user_id: int) -> dict:
     return core.workspace_doc(place, rows, allowed)
 
 
-def _table(uid: int, aid: int) -> str:
-    owner = state.DB.execute("SELECT user_id FROM agents WHERE id = ?", (aid,)).fetchone()
-    return "code_tabs" if owner and owner[0] == uid else "code_member_tabs"
-
-
-def _change_tabs(uid: int, aid: int, pid: str, chat: str, op: str, index: int = 0) -> None:
-    table = _table(uid, aid)
-    scope = uid, aid, pid
-    row = state.DB.execute(f"SELECT tabs, active FROM {table} WHERE user_id = ? AND agent_id = ? AND project = ?",
-                           scope).fetchone()
-    change = core.workspace_tabs(table, scope, row, op, chat, index, clock.NOW() if op == "open" else None)
-    if change is not None:
-        state.DB.execute(*change)
-
-
-def _open(uid: int, aid: int, pid: str, chat: str) -> None:
-    """Вкладка — в конец ряда, если её нет, и активна; проект — открытый (вид «Чат»)."""
-    _change_tabs(uid, aid, pid, chat, "open", TABS_MAX)
-    extra = state.DB.execute(
-        "SELECT 0 AS member, rowid AS pos, touched FROM code_tabs WHERE user_id = ?"
-        " UNION ALL SELECT 1, rowid, touched FROM code_member_tabs WHERE user_id = ?"
-        " ORDER BY touched DESC, pos DESC LIMIT -1 OFFSET ?", (uid, uid, PROJECTS_MAX)).fetchall()
-    for query in core.workspace_stale(extra, uid):
-        state.DB.execute(*query)
-    _place(uid, aid, pid, "chat")
-
-
-def _close(uid: int, aid: int, pid: str, chat: str) -> None:
-    """Вкладка уходит; активная — соседняя справа, иначе слева; последняя — проект без вкладок. Чужая — ничего."""
-    _change_tabs(uid, aid, pid, chat, "close")
-
-
 def drop_chat(aid: int, pid: str, chat: str) -> None:
-    """Удалённая сессия уходит из вкладок владельца и участников проекта (`_close` каждому)."""
-    for table in ("code_tabs", "code_member_tabs"):
-        for row in state.DB.execute(f"SELECT user_id FROM {table} WHERE agent_id = ? AND project = ?",
-                                    (aid, pid)).fetchall():
-            _close(row["user_id"], aid, pid, chat)
-
-
-def _move(uid: int, aid: int, pid: str, chat: str, index: int) -> None:
-    """Вкладка — на место index (дальше конца — в конец); активная и `touched` прежние. Чужая — ничего."""
-    _change_tabs(uid, aid, pid, chat, "move", index)
-
-
-def _place(uid: int, aid: int, pid: str, view: str) -> None:
-    state.DB.execute("INSERT INTO code_place(user_id, agent_id, project, view) VALUES (?, ?, ?, ?)"
-                     " ON CONFLICT(user_id) DO UPDATE SET agent_id = excluded.agent_id, project = excluded.project,"
-                     " view = excluded.view", (uid, aid, pid, view))
-    state.DB.execute(f"UPDATE {_table(uid, aid)} SET touched = ? WHERE user_id = ? AND agent_id = ? AND project = ?",
-                     (clock.NOW(), uid, aid, pid))
-
-
-def _panel(uid: int, aid: int) -> None:
-    state.DB.execute("INSERT INTO code_place(user_id, panel_id) VALUES (?, ?)"
-                     " ON CONFLICT(user_id) DO UPDATE SET panel_id = excluded.panel_id", (uid, aid))
-
-
-def _pin(uid: int, aid: int, pid: str, pinned: bool) -> None:
-    """Закрепление проекта независимо от открытых вкладок этого проекта."""
-    row = state.DB.execute("SELECT pinned_projects FROM code_place WHERE user_id = ?", (uid,)).fetchone()
-    pins = core.workspace_pin_data(row, aid, pid, pinned, PROJECTS_MAX)
-    state.DB.execute("INSERT INTO code_place(user_id, pinned_projects) VALUES (?, ?)"
-                     " ON CONFLICT(user_id) DO UPDATE SET pinned_projects = excluded.pinned_projects",
-                     (uid, pins))
+    """Закрыть удалённую сессию во вкладках владельца и участников проекта."""
+    rows = state.DB.execute("SELECT user_id, tabs, active, 0 AS member FROM code_tabs WHERE agent_id=?1 AND project=?2"
+                            " UNION ALL SELECT user_id, tabs, active, 1 FROM code_member_tabs WHERE agent_id=?1 AND project=?2",
+                            (aid, pid))
+    for query in core.workspace_drop(aid, pid, chat, rows):
+        state.DB.execute(*query)
 
 
 @router.get("/workspace")
@@ -142,25 +84,22 @@ async def get_workspace(request: Request):
 async def patch_workspace(body: Action, request: Request):
     uid = request.state.user.id
     operations.check(uid)
-    claude_code.own_agent(request, body.aid, shared=body.op == "panel", pid=body.pid)
+    agent = claude_code.own_agent(request, body.aid, shared=body.op == "panel", pid=body.pid)
+    member = agent["user_id"] != uid
     if body.pid is not None:
         claude_code.check_pid(body.pid)
     if body.chat is not None:
         claude_code.check_chat(body.chat)
     state.DB.execute("BEGIN IMMEDIATE")
     try:
-        if body.op == "open":
-            _open(uid, body.aid, body.pid, body.chat)
-        elif body.op == "close":
-            _close(uid, body.aid, body.pid, body.chat)
-        elif body.op == "place":
-            _place(uid, body.aid, body.pid, body.view)
-        elif body.op == "move":
-            _move(uid, body.aid, body.pid, body.chat, body.index)
-        elif body.op == "pin":
-            _pin(uid, body.aid, body.pid, body.pinned)
-        else:
-            _panel(uid, body.aid)
+        read = core.workspace_read(uid, body, member)
+        row = state.DB.execute(*read).fetchone() if read else None
+        writes, prune = core.workspace_writes(uid, body, member, row, clock.NOW(), TABS_MAX, PROJECTS_MAX)
+        for query in writes:
+            state.DB.execute(*query)
+        if prune:
+            for query in core.workspace_stale(state.DB.execute(*prune), uid):
+                state.DB.execute(*query)
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")

@@ -79,23 +79,9 @@ def record(user_id: int, kind: str, *, detail: "str | None" = None, digest: "str
     if digest is not None and device is None:
         device = session_device(digest)
     now = clock.NOW()
-    detail = detail[:DETAIL_MAX] if detail else None
     session = handle(digest) if digest else None
-    if kind in NOISY:
-        prev = state.DB.execute(
-            "SELECT id, count, COALESCE(first, created) AS first FROM security_events WHERE user_id = ? AND kind = ?"
-            " AND detail IS ? AND session IS ? AND ip IS ? AND created >= ? ORDER BY id DESC LIMIT 1",
-            (user_id, kind, detail, session, ip, now - COLLAPSE_SEC)).fetchone()
-        if prev is not None:      # на месте: id прежний — страница журнала по id (account.py) повтор не теряет
-            state.DB.execute("UPDATE security_events SET count = count + 1, first = COALESCE(first, created),"
-                             " created = ? WHERE id = ?", (now, prev["id"]))
-            return
-    # учётку могли удалить, пока шла проверка (scrypt в потоке): тогда записывать некому
-    state.DB.execute("INSERT INTO security_events(user_id, created, kind, detail, device, session, ip, count, first)"
-                     " SELECT ?, ?, ?, ?, ?, ?, ?, 1, NULL WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)",
-                     (user_id, now, kind, detail, device, session, ip, user_id))
-    if kind in NOISY:
-        state.DB.execute(*core.event_prune(user_id, NOISY, NOISY_MAX))
-    state.DB.execute("DELETE FROM security_events WHERE user_id = ? AND (created < ? OR id <= (SELECT id FROM"
-                     " security_events WHERE user_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?))",
-                     (user_id, now - KEEP_SEC, user_id, KEEP_MAX))
+    detail, match = core.event_match(user_id, kind, detail, session, ip, now, (DETAIL_MAX, COLLAPSE_SEC), NOISY)
+    previous = state.DB.execute(*match).fetchone() if match else None
+    for query in core.event_writes(user_id, kind, (detail, device, session, ip), now, previous, NOISY,
+                                   (NOISY_MAX, KEEP_SEC, KEEP_MAX)):
+        state.DB.execute(*query)

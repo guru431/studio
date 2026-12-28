@@ -265,8 +265,7 @@ async def fork_chat(aid: int, pid: str, chat: str, body: ForkPoint, request: Req
         check_chat(child)
         operations.check(request.state.user.id)
         operations.check(agent["user_id"])
-        state.DB.execute("INSERT INTO code_chats(user_id, agent_id, project, session_id, state, created, updated, engine, origin)"
-                         " VALUES (?, ?, ?, ?, 'open', ?, ?, ?, 'studio')", (agent["user_id"], aid, pid, child, now, now, engine))
+        state.DB.execute(*core.agent_chat_insert(agent["user_id"], aid, pid, child, now, engine, False))
     except BaseException:
         # Резерв занят до await для параллельных просьб; неудачная попытка его возвращает.
         if now in recent:
@@ -285,15 +284,13 @@ async def chats(aid: int, pid: str, request: Request):
     check_pid(pid)
     refresh = request.query_params.get("refresh") == "true" or request.headers.get('x-studio-refresh') == 'true'
     data = await code_transport.ask(request, aid, "chats", project=pid, refresh=refresh)
-    marks = {r["session_id"]: r for r in state.DB.execute(
+    rows = state.DB.execute(
         "SELECT project, session_id, state, created, updated, engine, origin, new_draft FROM code_chats"
-        " WHERE agent_id = ? AND user_id = ? AND project = ?",
-        (aid, agent["user_id"], pid))}
+        " WHERE agent_id = ? AND user_id = ? AND project = ?", (aid, agent["user_id"], pid))
     include_studio = studio_cli.available(request.state.user.id, agent["user_id"])
-    result, drafts = core.agent_chats(data, marks, pid, include_studio, ACCESS)
-    if drafts:
-        state.DB.execute("UPDATE code_chats SET new_draft = 0 WHERE agent_id = ? AND project = ?"
-                         " AND session_id IN (SELECT value FROM json_each(?))", (aid, pid, core.json_encode(drafts)))
+    result, update = core.agent_chat_listing(data, rows, (aid, pid), include_studio, ACCESS)
+    if update:
+        state.DB.execute(*update)
     return result
 
 
@@ -316,9 +313,7 @@ async def new_chat(aid: int, pid: str, request: Request):
     recent = NEW_CHATS.setdefault(aid, deque())
     if not core.chat_quota(recent, now, NEW_CHATS_PER_MIN):
         raise _refuse(429, "too_many", TOO_MANY)
-    state.DB.execute("INSERT INTO code_chats(user_id, agent_id, project, session_id, state, created, updated, engine,"
-                     " origin, new_draft) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, 'studio', 1)",
-                     (agent["user_id"], aid, pid, chat, now, now, engine))
+    state.DB.execute(*core.agent_chat_insert(agent["user_id"], aid, pid, chat, now, engine, True))
     recent.append(now)  # Между проверкой лимита и INSERT нет await; отказ БД не расходует лимит.
     _event(request, agent, "session_start")
     return JSONResponse({"chat": chat, "engine": engine}, status_code=201)
@@ -337,15 +332,11 @@ async def set_chat_state(aid: int, pid: str, chat: str, body: ChatState, request
     operations.check(request.state.user.id)
     operations.check(uid)
     engine = chat_engine(request, aid, chat)
-    if state.DB.execute("UPDATE code_chats SET state = ?, updated = ? WHERE user_id = ? AND agent_id = ?"
-                        " AND session_id = ? AND project = ?", (body.state, clock.NOW(), uid, aid, chat, pid)).rowcount == 0:
+    scope = uid, aid, pid, chat
+    if not state.DB.execute(*core.agent_chat_state(scope, body.state, engine, clock.NOW(), False)).rowcount:
         await code_transport.ask(request, aid, "history", project=pid, chat=chat, before=None, limit=1)
         operations.check(uid)
-        now = clock.NOW()
-        if not state.DB.execute("INSERT INTO code_chats(user_id, agent_id, project, session_id, state, created, updated, engine)"
-                                " VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(agent_id, session_id)"
-                                " DO UPDATE SET state=excluded.state, updated=excluded.updated WHERE project=excluded.project",
-                                (uid, aid, pid, chat, body.state, now, now, engine)).rowcount:
+        if not state.DB.execute(*core.agent_chat_state(scope, body.state, engine, clock.NOW(), True)).rowcount:
             raise _refuse(404, "not_found", "чат не найден")
     return {"state": body.state}
 

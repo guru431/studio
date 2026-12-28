@@ -78,9 +78,9 @@ def links(user_id: int | None, section: str, *, gate: bool = True) -> list[Link]
 
 
 def sections_of(user_id: int | None, conn_id: int) -> list[str]:
-    linked = {r["section"] for r in state.DB.execute(
-        "SELECT section FROM section_links WHERE user_id IS ? AND connection_id = ?", (user_id, conn_id))}
-    return [s for s in SECTIONS if s in linked]
+    rows = state.DB.execute("SELECT section FROM section_links WHERE user_id IS ? AND connection_id = ?",
+                            (user_id, conn_id))
+    return core.linked_sections(rows, SECTIONS)
 
 
 def _default_row(user_id: int | None, section: str):
@@ -282,16 +282,11 @@ def adopt(section: str, source: str) -> None:
         users = [r[0] for r in state.DB.execute(
             "SELECT DISTINCT user_id FROM section_links WHERE section = ? AND user_id IS NOT NULL", (source,)).fetchall()]
         for user_id in users:
-            by_id = {c.id: c for c in connections.list_for(user_id)}
-            for row in state.DB.execute("SELECT connection_id, models, created FROM section_links"
-                                        " WHERE user_id = ? AND section = ? ORDER BY created, rowid",
-                                        (user_id, source)).fetchall():
-                conn = by_id.get(row["connection_id"])
-                if conn is None or not conn.proxied or section not in connections.KINDS[conn.kind]:
-                    continue
-                moved += state.DB.execute(
-                    "INSERT OR IGNORE INTO section_links(user_id, section, connection_id, models, created)"
-                    " VALUES (?, ?, ?, ?, ?)", (user_id, section, conn.id, row["models"], row["created"])).rowcount
+            available = connections.list_for(user_id)
+            rows = state.DB.execute("SELECT connection_id, models, created FROM section_links"
+                                    " WHERE user_id = ? AND section = ? ORDER BY created, rowid", (user_id, source))
+            for query in core.adopt_links(user_id, section, available, rows, connections.KINDS):
+                moved += state.DB.execute(*query).rowcount
             chosen = _default_row(user_id, source)
             if chosen is not None and _link_row(user_id, section, chosen["connection_id"]) is not None:
                 state.DB.execute("INSERT INTO section_defaults(user_id, section, connection_id, model) VALUES (?, ?, ?, ?)"
@@ -317,9 +312,10 @@ def _settle(user_id: int | None, section: str) -> None:
 def _sync_legacy(user_id: int | None) -> None:
     if user_id is None:
         return
-    for row in state.DB.execute("SELECT id FROM connections WHERE user_id = ?", (user_id,)).fetchall():
-        linked = [s for s in sections_of(user_id, row["id"]) if s in LEGACY]
-        state.DB.execute("UPDATE connections SET sections = ? WHERE id = ?", (core.json_encode(sorted(linked)), row["id"]))
+    rows = state.DB.execute("SELECT c.id, l.section FROM connections c LEFT JOIN section_links l"
+                            " ON l.connection_id=c.id AND l.user_id=c.user_id WHERE c.user_id=? ORDER BY c.id",
+                            (user_id,))
+    state.DB.executemany("UPDATE connections SET sections = ? WHERE id = ?", core.legacy_links(rows, LEGACY))
     chat = _default_row(user_id, "chat")
     if chat and _link_row(user_id, "chat", chat["connection_id"]) is None:
         chat = None  # The previous version only resolves personal connections.
@@ -350,27 +346,12 @@ def set_model_options(user_id: int | None, section: str, conn_id: int, body: Mod
     if conn.cleaner or conn.routed:
         raise _bad("kind", "параметры моделей задаются в Cleaner")
     model, = _clean([body.model])
-    all_options = dict(conn.model_options)
-    section_options = dict(model_options.for_section(conn, section))
-    previous = section_options.get(model, {})
-    option = body.options.model_dump(exclude_defaults=True) if body.options is not None else {}
-    if option.get("route") and (section != "speech" or conn.kind != "srvllm" or not option["route"].startswith("/speech/")):
-        raise _bad("model", "путь озвучки должен начинаться с /speech/")
-    if not connections.admin_controls(user_id) and (
-        option.get("local") != previous.get("local") or option.get("transcript") != previous.get("transcript")
-        or (section in ("chat", "translate") and is_local(conn, model, section)
-            and option.get("api_id") != previous.get("api_id"))
-    ):
-        raise _bad("model", "только администратор может менять доверенные параметры модели", 403)
-    if body.options is None:
-        section_options.pop(model, None)
-    else:
-        if model not in section_options and len(section_options) >= MODELS_MAX:
-            raise _bad("model", f"настроено больше {MODELS_MAX} моделей")
-        if option.get("transcript") and (not conn.proxied or cleaner_route.is_external(conn)):
-            raise _bad("model", "передача расшифровки доступна только внутреннему подключению через сервер")
-        section_options[model] = option
-    all_options[section] = section_options
+    fields = body.options.model_dump(exclude_defaults=True) if body.options is not None else None
+    try:
+        all_options = core.edit_model(conn, section, model, fields, MODELS_MAX,
+                                      connections.admin_controls(user_id), cleaner_route.is_external)
+    except ValueError as exc:
+        raise _bad("model", *exc.args) from None
     state.DB.execute("UPDATE connections SET model_options = ? WHERE id = ?",
                      (core.json_encode(all_options, ensure_ascii=False), conn_id))
 

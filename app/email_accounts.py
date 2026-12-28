@@ -100,17 +100,12 @@ def throttle(scope: str, value: str, maximum: int, seconds: int, cost: int = 1) 
     """Попытка резервируется до await; паузы переживают перезапуск службы."""
     global LIMITS_PRUNED_AT
     now = clock.NOW()
-    if not 0 <= now - LIMITS_PRUNED_AT < 3600:
-        state.DB.execute("DELETE FROM email_limits WHERE started < ?", (now - 86400,))
-        LIMITS_PRUNED_AT = now
     key = security.digest(scope + ":" + value)
-    cutoff = now - seconds
-    if not state.DB.execute(
-        "INSERT INTO email_limits(key,started,count) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET"
-        " started = CASE WHEN started <= ? THEN excluded.started ELSE started END,"
-        " count = CASE WHEN started <= ? THEN excluded.count ELSE count + excluded.count END"
-        " WHERE started <= ? OR count + excluded.count <= ?", (key, now, cost, cutoff, cutoff, cutoff, maximum)
-    ).rowcount:
+    prune, reserve = core.mail_limit(now, LIMITS_PRUNED_AT, key, cost, seconds, maximum)
+    if prune:
+        state.DB.execute(*prune)
+        LIMITS_PRUNED_AT = now
+    if not state.DB.execute(*reserve).rowcount:
         raise HTTPException(429, {"code": "locked", "message": "Слишком много запросов. Попробуйте позже."})
 
 
@@ -155,10 +150,7 @@ def token_row(token: str, kind: str):
     row = state.DB.execute("SELECT t.*, u.pw_hash, u.ldap_guid, u.email AS current_email FROM email_tokens t"
                            " JOIN users u ON u.id=t.user_id WHERE t.digest=? AND t.kind=? AND u.disabled=0",
                            (security.digest(token), kind)).fetchone()
-    if (row is None or row["expires"] <= clock.NOW() or row["attempts"] >= CODE_ATTEMPTS
-            or (kind == "reset" and row["ldap_guid"] is not None)
-            or row["password_stamp"] != security.digest(row["pw_hash"])
-            or (kind in ("login", "bridge", "reset") and row["email"] != row["current_email"])):
+    if not core.mail_token_valid(row, kind, clock.NOW, CODE_ATTEMPTS, security.digest):
         raise invalid_token()
     import totp
     if kind in ("login", "bridge") and totp.enabled(row["user_id"]):   # приложение включили, пока шло письмо
@@ -245,8 +237,7 @@ def bridge_code(uid: int, code: str, *, ip: str | None = None) -> None:
     row = state.DB.execute("SELECT t.*,u.pw_hash,u.email AS current_email FROM email_tokens t JOIN users u ON u.id=t.user_id"
                            " WHERE t.user_id=? AND t.kind='bridge' AND u.disabled=0 ORDER BY t.created DESC,t.rowid DESC LIMIT 1",
                            (uid,)).fetchone()
-    if (row is None or row["expires"] <= clock.NOW() or row["attempts"] >= CODE_ATTEMPTS
-            or row["password_stamp"] != security.digest(row["pw_hash"]) or row["email"] != row["current_email"]):
+    if not core.mail_token_valid(row, "bridge", clock.NOW, CODE_ATTEMPTS, security.digest):
         raise invalid_token()
     left = reserve_code_attempt(row["digest"])
     supplied = hmac.digest(security.derivation_seed().encode(), (row["digest"] + ":" + code).encode(), "sha256").hex()
@@ -640,13 +631,8 @@ def notice_due(uid: int, device: str | None, browser: str | None, ip: str) -> bo
     row = state.DB.execute("SELECT login_notice, email FROM users WHERE id=?", (uid,)).fetchone()
     if row is None or not row["login_notice"] or not row["email"] or not account_mail.configured(account_mail.settings()):
         return False
-    since = clock.NOW() - LOGIN_NOTICE_SEC
-    if state.DB.execute("SELECT 1 FROM security_events WHERE user_id=? AND kind='login' AND created>=? LIMIT 1",
-                        (uid, since)).fetchone() is None:
-        return False
-    return state.DB.execute("SELECT 1 FROM security_events WHERE user_id=? AND kind='login' AND created>=?"
-                            " AND device IS ? AND ip IS ? AND (detail IS NULL OR detail IS ?) LIMIT 1",
-                            (uid, since, device, ip, browser)).fetchone() is None
+    query = core.login_notice_query(uid, device, browser, ip, clock.NOW() - LOGIN_NOTICE_SEC)
+    return bool(state.DB.execute(*query).fetchone()[0])
 
 
 async def login_notice(uid: int, when: float, device: str | None, browser: str | None, system: str | None,

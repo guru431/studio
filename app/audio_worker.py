@@ -16,10 +16,7 @@ DIRECTORY = "audio-tmp"
 SLOTS = 2
 RESULT_MAX = 1 << 20
 PARTS_MAX = 1024
-TYPES = {"probe": None, "compress": "mp3", "cut": "mp3", "wav": "wav", "join": "mp3", "concat": "mp3"}
-TYPES.update({"speech-" + ext: ext for ext in audio.EXPORTS})
-TYPES.update(last_frame="png", concat_video="mp4", dub="mp4", video_check=None,
-             original_voice="mp3", vot_voice="wav")
+TYPES = core.audio_operations(audio.EXPORTS)
 _slots = asyncio.Semaphore(SLOTS)
 
 
@@ -56,7 +53,7 @@ async def request(root, operation, sources, destination, options):
                 await audio.file_io(_stage, path, sources)
                 reader, writer = await asyncio.open_unix_connection(str(root / SOCKET), limit=RESULT_MAX + 1)
                 try:
-                    writer.write(core.json_bytes([path.name, operation, len(sources), options]) + b"\n")
+                    writer.write(core.audio_packet(path.name, operation, len(sources), options))
                     submitted = True
                     await writer.drain()
                     if await reader.readexactly(1) != b"+":
@@ -81,15 +78,13 @@ async def request(root, operation, sources, destination, options):
 
 
 def _job(root, message):
-    name, operation, count, options = core.json_decode(message)
-    names, output = core.audio_job_files(name, operation, count, options, TYPES, PARTS_MAX)
-    folder = root / DIRECTORY / name
+    plan = core.audio_job_plan(root / DIRECTORY, message, TYPES, PARTS_MAX)
+    folder, _, sources, _, _ = plan
     if folder != folder.resolve() or not folder.is_dir():
         raise ValueError("audio directory")
-    sources = [folder / part for part in names]
     if any(source.is_symlink() or not source.is_file() for source in sources):
         raise ValueError("audio input")
-    return folder, operation, sources, folder / output if output else None, options
+    return plan
 
 
 async def _serve_job(root, binary, reader):
@@ -97,7 +92,7 @@ async def _serve_job(root, binary, reader):
     sandbox = Path(__file__).with_name("media_sandbox.py")
 
     async def run(argv):
-        return await audio._run([sys.executable, str(sandbox), str(folder), "--audio", binary, *argv[1:]])
+        return await audio._run(core.audio_sandbox(sys.executable, sandbox, folder, binary, argv))
 
     work = asyncio.create_task(audio.transcode(operation, sources, destination, runner=run, **options))
     disconnected = asyncio.create_task(reader.read(1))

@@ -67,7 +67,7 @@ fn utf8_tree(value: &Value<'_>, depth: usize) -> Option<bool> {
 }
 
 #[pyfunction]
-fn bridge_arguments(args: &Value<'_>) -> PyResult<bool> {
+pub(super) fn bridge_arguments(args: &Value<'_>) -> PyResult<bool> {
     if let Some(ok) = utf8_tree(args, 0) {
         return Ok(ok);
     }
@@ -79,7 +79,7 @@ fn bridge_arguments(args: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn bridge_window<'py>(window: &Value<'py>) -> Option<Value<'py>> {
+pub(super) fn bridge_window<'py>(window: &Value<'py>) -> Option<Value<'py>> {
     hex_id(window, 32).then(|| window.clone())
 }
 
@@ -117,7 +117,7 @@ fn bridge_options(
 }
 
 #[pyfunction]
-fn bridge_visible<'py>(
+pub(super) fn bridge_visible<'py>(
     data: &Dict<'py>,
     op: &str,
     hide_studio: bool,

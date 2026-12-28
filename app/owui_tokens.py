@@ -13,7 +13,7 @@
 import asyncio
 import logging
 import uuid
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from weakref import WeakValueDictionary
 
 import httpx
@@ -61,7 +61,7 @@ class Secret:
 
 def save(aid: int, secret: Secret) -> bool:
     return state.DB.execute("UPDATE owui_accounts SET secret_enc = ? WHERE id = ?",
-                            (security.encrypt(core.json_encode(asdict(secret))), aid)).rowcount > 0
+                            (security.encrypt(core.owui_secret(secret)), aid)).rowcount > 0
 
 
 def load(aid: int) -> Secret:
@@ -113,13 +113,13 @@ async def renew(acc, *, force: bool = False, stale: str | None = None) -> str:
             secret = load(acc.id)
         except KeyError:
             raise Relogin from None
-        if secret.pending_request_id is None:
-            secret.pending_request_id = uuid.uuid4().hex
+        fresh, payload = core.owui_refresh(secret, uuid.uuid4)
+        if fresh:
             save(acc.id, secret)                       # до запроса: обрыв после ответа восстановим тем же request_id
         try:
             response = await upstream.request(
                 acc, "POST", f"{acc.base_url}/api/v1/auths/sessions/refresh", keyless=True, timeout=REQUEST_SEC,
-                json={"refresh_token": secret.refresh_token, "request_id": secret.pending_request_id})
+                json=payload)
         except httpx.HTTPError:
             raise Unavailable(None) from None
         if response.status_code == 401:
@@ -128,10 +128,8 @@ async def renew(acc, *, force: bool = False, stale: str | None = None) -> str:
         if not core.owui_session_valid(response.status_code, body, False):
             log.warning("owui %s: обновление отвечено кодом %s", acc.id, response.status_code)
             raise Unavailable(response.status_code)
-        token, refresh = body["token"], body["refresh_token"]
         now = clock.NOW()
-        if not save(acc.id, Secret(secret.session_id, refresh, None)):
+        if not save(acc.id, Secret(secret.session_id, body["refresh_token"], None)):
             raise Relogin
         state.DB.execute("UPDATE owui_accounts SET used = ? WHERE id = ?", (now, acc.id))
-        TOKENS[acc.id] = (token, now + TOKEN_SEC)
-        return token
+        return core.owui_token_put(TOKENS, acc.id, body, now, TOKEN_SEC)

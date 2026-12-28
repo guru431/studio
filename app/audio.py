@@ -143,8 +143,7 @@ def mp3_format(path: Path) -> "tuple | None":
     """Версия MPEG, слой, индекс частоты и «моно» первого кадра mp3 (после тега ID3v2); не mp3 или не читается — None."""
     try:
         with open(path, "rb") as f:
-            f.seek(core.mp3_offset(f.read(10)))
-            return core.mp3_header(f.read(4096))
+            return core.audio_mp3_format(f)
     except OSError:
         return None
 

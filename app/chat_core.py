@@ -97,7 +97,7 @@ class TurnIn(BaseModel):
     @model_validator(mode="after")
     def _skill_pair(self):
         """`skill_id` вместе с `skill_keep` или `regenerate`, `skill_keep` без правки — 422 `invalid`."""
-        if (self.skill_id is not None and (self.skill_keep or self.regenerate)) or (self.skill_keep and self.edit is None):
+        if not core.dialog_skill_valid(self):
             raise ValueError("skill")
         return self
 
@@ -160,14 +160,12 @@ def _attachments(chat_id: str, page=None) -> dict[str, list]:
 def _messages(chat_id: str, variants: bool = False):
     """Сообщения диалога по порядку; без `variants` — только выбранные варианты ответов (`messages.unchosen` = 0):
     их видят модель, ссылка «Поделиться», экспорт и проверки хода."""
-    return state.DB.execute("SELECT * FROM messages WHERE chat_id = ?" + ("" if variants else " AND unchosen = 0") +
-                            " ORDER BY created, rowid", (chat_id,)).fetchall()
+    return state.DB.execute(*core.dialog_history_query(chat_id, variants)).fetchall()
 
 
 def _alive(row) -> bool:
     """Ответ из браузера, который вкладка ещё читает (признак жизни свежее ALIVE_SEC)."""
-    return (row["via"] == "browser" and row["status"] == "streaming" and row["alive_at"] is not None
-            and clock.NOW() - row["alive_at"] < ALIVE_SEC)
+    return core.chat_browser_alive(row, clock.NOW, ALIVE_SEC)
 
 
 def _content(text: str, atts: list, excerpts: "dict | None" = None):
@@ -255,14 +253,9 @@ def _stored_summary(chat_id: str, rows) -> "tuple[str, int] | None":
 def _last_skill(chat_id: str, upto: str) -> "tuple[str, str] | None":
     """Последнее до `upto` включительно выбранное сообщение с навыком (`messages.skill`): (id, текст навыка — начало
     сообщения длиной `chars`); `upto` нет в диалоге — по всему диалогу."""
-    where, args = "", (chat_id,)
     target = state.DB.execute("SELECT created, rowid FROM messages WHERE id = ? AND chat_id = ?",
                               (upto, chat_id)).fetchone()
-    if target is not None:
-        where, args = " AND (created, rowid) <= (?, ?)", (chat_id, target["created"], target["rowid"])
-    row = state.DB.execute("SELECT id, content, skill FROM messages WHERE chat_id = ? AND unchosen = 0"
-                           " AND skill IS NOT NULL" + where + " ORDER BY created DESC, rowid DESC LIMIT 1",
-                           args).fetchone()
+    row = state.DB.execute(*core.dialog_skill_query(chat_id, target)).fetchone()
     return core.skill_prefix(row)
 
 
@@ -343,7 +336,7 @@ def _read_photos(paths: dict) -> dict:
             data = path.read_bytes() if path is not None else None
         except FileNotFoundError:
             data = None
-        urls[media_id] = None if data is None else f"data:{mime};base64," + core.base64_text(data)
+        urls[media_id] = None if data is None else core.chat_photo_url(data, mime)
     return urls
 
 
@@ -404,7 +397,7 @@ def _for_model(step: dict) -> str:
 
 
 def _chat_streams(chat_id: str) -> list["StreamTask"]:
-    return [st for st in STREAMS.values() if st.chat_id == chat_id]
+    return core.dialog_streams(STREAMS, chat_id, None, None, False)
 
 
 class CalculationIn(BaseModel):
@@ -427,12 +420,12 @@ def _busy(chat_id: str) -> None:
     фото) — или ответ из браузера, который вкладка ещё читает. Идёт «Сжать сейчас» (COMPACTING) — тоже."""
     if chat_id in COMPACTING:
         raise HTTPException(409, {"code": "busy", "message": COMPACTING_BUSY})
-    if _chat_streams(chat_id) or state.DB.execute(
-            "SELECT 1 FROM messages WHERE chat_id = ? AND status = 'streaming' AND via = 'server' LIMIT 1",
-            (chat_id,)).fetchone():
+    busy = "server" if _chat_streams(chat_id) else core.chat_answer_busy(state.DB.execute(
+        "SELECT via, status, alive_at FROM messages WHERE chat_id = ? AND status = 'streaming'",
+        (chat_id,)), clock.NOW, ALIVE_SEC)
+    if busy == "server":
         raise HTTPException(409, {"code": "busy", "message": "ответ ещё идёт — дождитесь или остановите"})
-    if any(_alive(r) for r in state.DB.execute(
-            "SELECT via, status, alive_at FROM messages WHERE chat_id = ? AND status = 'streaming'", (chat_id,))):
+    if busy == "browser":
         raise HTTPException(409, {"code": "busy", "message": "ответ ещё идёт в другой вкладке — дождитесь его"})
 
 

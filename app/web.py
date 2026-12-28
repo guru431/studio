@@ -111,11 +111,7 @@ def exa_key(user_id: int) -> "str | None":
 def _exa_error(r: httpx.Response) -> str:
     """Слова для неудачного ответа Exa — по `tag` тела, затем по коду (exa.ai/docs/reference/error-codes).
     Не JSON — HTML Cloudflare: Exa закрыт для выхода сервера студии."""
-    try:
-        data = core.json_decode(r.content)
-    except ValueError:
-        return "Exa недоступен с сервера студии"
-    return core.exa_error(data, r.status_code, BAD_KEY)
+    return core.exa_response(r.content, r.status_code, BAD_KEY)[0]
 
 
 async def _exa(key: str, path: str, body: dict) -> dict:
@@ -129,14 +125,9 @@ async def _exa(key: str, path: str, body: dict) -> dict:
         raise ToolError(f"Exa не ответил за {EXA_TIMEOUT_SEC} с") from None
     except httpx.HTTPError as e:
         raise ToolError(f"Exa недоступен: {type(e).__name__}") from None
-    if r.status_code != 200:
-        raise ToolError(_exa_error(r))
-    try:
-        data = core.json_decode(r.content)
-    except ValueError:
-        data = None
-    if not isinstance(data, dict):
-        raise ToolError("Exa недоступен с сервера студии")
+    failure, data = core.exa_response(r.content, r.status_code, BAD_KEY)
+    if failure:
+        raise ToolError(failure)
     return data
 
 
@@ -221,13 +212,7 @@ async def playlist(url):
         code, raw, err = await _yt(command)
     if code:
         raise ToolError(_yt_words(err))
-    try:
-        data = await asyncio.to_thread(core.json_decode, raw)
-    except (ValueError, RecursionError):
-        data = None
-    if not isinstance(data, dict):
-        raise ToolError("список роликов не получен")
-    return core.playlist_view(data)
+    return core.playlist_view(await asyncio.to_thread(core.youtube_metadata, raw, True, ToolError))
 
 
 async def youtube(url: str, *, info_only=False, timed=False, language="", fallback=False) -> dict:
@@ -241,12 +226,8 @@ async def youtube(url: str, *, info_only=False, timed=False, language="", fallba
             code, out, err = await _yt([*base, "-J", canon])
             if code != 0:
                 raise ToolError(_yt_words(err))
-            try:                                 # -J — мегабайты (форматы, дорожки всех языков)
-                info = await asyncio.to_thread(core.json_decode, out)
-            except ValueError:
-                info = None
-            if not isinstance(info, dict):
-                raise ToolError("субтитры не получены")
+            # -J — мегабайты форматов и дорожек всех языков
+            info = await asyncio.to_thread(core.youtube_metadata, out, False, ToolError)
             if info_only:
                 return core.video_overview(info, canon)
             try:
@@ -370,13 +351,11 @@ async def _public_page(url: str) -> dict:
 
 async def _cached(url, key, cache):
     # The cache belongs to one turn. Recheck URL provenance and the Internet switch before every use.
-    if cache is not None and url in cache:
-        return cache[url].copy()
+    if (saved := core.web_cached_page(url, cache, None, SEARCH_RESULTS)) is not None:
+        return saved
     token = key() if callable(key) else key
     result = await (page(token, url) if token else _public_page(url))
-    if cache is not None and len(cache) < SEARCH_RESULTS:
-        cache[url] = result.copy()
-    return result
+    return core.web_cached_page(url, cache, result, SEARCH_RESULTS)
 
 
 async def _research(step, count, cache, web_on):
@@ -424,24 +403,19 @@ async def call(name: str, arguments: str, key: "str | Callable[[], str | None] |
                     pass
             if web_on is not None and not web_on():
                 raise ToolError("Интернет выключен")
-            count = core.read_limit(args, True, kinds is None or "page" in kinds, PAGE_MAX)
-            if count is None:
-                raise ToolError("Можно прочитать от одной до пяти страниц при включённом чтении")
+            count = core.web_limits(args, True, kinds, PAGE_MAX, ToolError)
             if preferred is None:
                 key = key() if callable(key) else key
                 if key is None:
-                    return {"kind": kind, "provider": "ddgs", param: value,
-                            "error": "DDGS недоступен или ничего не нашёл — для резерва задайте ключ Exa"}
+                    return core.web_failure(kind, param, value, None)
                 preferred = await search(key, value)
             return await _research(preferred, count, page_cache, web_on) if count else preferred
-        size = core.read_limit(args, False, True, PAGE_MAX)
-        if size is None:
-            raise ToolError("Проверьте предел символов")
+        size = core.web_limits(args, False, kinds, PAGE_MAX, ToolError)
         result = await _cached(value, key, page_cache)
         if "max_chars" in args:
             result["text"] = result["text"][:size]
         return result
     except ToolError as e:
-        return {"kind": kind, param: value, "error": e.args[0]}
+        return core.web_failure(kind, param, value, e.args[0])
     except Exception as e:                       # noqa: BLE001 — сбой инструмента не рвёт ответ
-        return {"kind": kind, param: value, "error": f"сбой инструмента: {type(e).__name__}"}
+        return core.web_failure(kind, param, value, f"сбой инструмента: {type(e).__name__}")

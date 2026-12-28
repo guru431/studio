@@ -1013,11 +1013,6 @@ def _path_api(aid):
     return ntpath if link is not None and link.hello.get("platform") == "win32" else posixpath
 
 
-def _copy_state(row, place, inventory):
-    """Статус адреса, а не только pid: старый pid может указывать на папку в другом корне."""
-    return core.copy_state(row["project"], place, inventory, _path_api(row["agent"]))
-
-
 def _choices(row, place, items):
     """Свободные проекты того же компьютера. Совпадение имени — подсказка, адрес выбирает владелец."""
     aid = row["agent"]
@@ -1028,18 +1023,15 @@ def _choices(row, place, items):
 
 
 def _status(row, place, inventories):
-    inventory = inventories.get(row["agent"], "unknown")
-    folder_state = _copy_state(row, place, inventory)
-    suggested = folder_state == "missing" and any(item["match"] == "name" for item in
-                                                   _choices(row, place, inventory[0]))
-    return folder_state, suggested
+    return core.mirror_status(row, place, inventories, _path_api(row["agent"]), _choices)
 
 
 async def _peer_repositories(request, row):
     """Хеши remotes одной доступной копии группы. PIN другого компьютера не запрашивается."""
-    for peer in mirror_groups.members(row["grp"]):
+    peers = core.mirror_peers(mirror_groups.members(row["grp"]), row["agent"])
+    for peer in peers:
         aid = peer["agent"]
-        if aid == row["agent"] or peer["project"] is None or not _can_discover(aid):
+        if not _can_discover(aid):
             continue
         try:
             data = await code.open_without_pin(request, _agent(aid), lambda: _ask(
@@ -1066,13 +1058,11 @@ async def all_mirrors(request: Request):
     rows = state.DB.execute(
         f"SELECT {mirror_groups.COPY_COLUMNS}, a.name AS computer FROM mirror_copies c JOIN agents a ON a.id=c.agent"
         " JOIN mirror_groups g ON g.id=c.grp WHERE a.user_id=? AND g.user_id=? ORDER BY a.id, c.id", (uid, uid)).fetchall()
-    places = {row["id"]: _place_of(row) for row in rows}
-    states = {row["id"]: _status(row, places[row["id"]], inventories) for row in rows}
-    times = {(a, b): synced for a, b, synced in state.DB.execute(
+    pairs = state.DB.execute(
         "SELECT p.a,p.b,p.synced FROM mirror_pairs p JOIN mirror_copies c ON c.id=p.a"
         " JOIN mirror_copies d ON d.id=p.b AND d.grp=c.grp JOIN mirror_groups g ON g.id=c.grp"
-        " WHERE g.user_id=?", (uid,))}
-    return core.mirror_overview(rows, places, states, bridge.LINKS, times, RESULTS)
+        " WHERE g.user_id=?", (uid,))
+    return core.mirror_map(rows, inventories, _place_of, _status, bridge.LINKS, pairs, RESULTS)
 
 
 @all_router.get("/{cid}/folder")

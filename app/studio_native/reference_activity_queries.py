@@ -48,7 +48,9 @@ def job_results(item, text, files):
 
 def trash_query(kind, alone, locked):
     cols = ", ".join(dict.fromkeys(("id", "deleted", *([kind.group] if kind.group else []), kind.column)))
-    return (f"SELECT {cols} FROM {kind.table} WHERE user_id = ? AND deleted IS NOT NULL"
+    sized = (f"(SELECT COALESCE(SUM(size), 0) FROM media WHERE user_id = t.user_id"
+             f" AND id IN ({kind.files.replace(':id', 't.id')}))")
+    return (f"SELECT {cols}, {sized} AS bytes FROM {kind.table} t WHERE user_id = ? AND deleted IS NOT NULL"
             f"{kind.live}{alone}{locked} ORDER BY created, id")
 
 

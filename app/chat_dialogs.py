@@ -1,6 +1,7 @@
 """HTTP-маршруты списка, создания, изменения и удаления диалогов."""
 import asyncio
 import auth
+import card
 import chat_projects
 import chat_tables
 import cleaner_client as cleaner
@@ -26,9 +27,9 @@ from chat_core import (
     CalculationIn, ChatIn, ChatPatch, ChatsMoveIn, ModelParametersIn, _attachments, _busy, _chat_row,
     _alive, _chat_streams, _messages,
 )
-from chat_limits import NO_EFFORT, NO_THINKING, PROTECTED_OUT, PROTECTED_WEB, SUGGESTIONS_MAX, log
+from chat_limits import ALIVE_SEC, NO_EFFORT, NO_THINKING, PROTECTED_OUT, PROTECTED_WEB, SCAN_FAILED, STREAMS, SUGGESTIONS_MAX, log
 from chat_records import (
-    _chat_connection, _chat_pair, _chat_view, _message_out, _thinking_mode,
+    _chat_connection, _chat_pair, _chat_view, _thinking_mode,
 )
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -98,8 +99,7 @@ async def create_chat(body: ChatIn, request: Request):
 async def _mcp_prompts(uid: int, ids: list[int]) -> list[dict]:
     """Подсказки (`prompts`) серверов набора `ids` по порядку — из кэша каталогов (`mcp_sources.catalog`), холодный
     ждёт `mcp_sources.DEFAULT_WAIT_SEC`; не ответивший сервер пропускается."""
-    enabled = {item["id"]: item for item in mcp_client.servers(uid, enabled_only=True)}
-    items = [enabled[sid] for sid in ids if sid in enabled]
+    items = core.mcp_enabled_sources(mcp_client.servers(uid, enabled_only=True), ids, None, None)
 
     async def one(item):
         session = mcp_client.Session(item, uid=uid)
@@ -166,17 +166,8 @@ SOURCE_FIELDS = {"search": ("query",), "page": ("url", "title"), "youtube": ("ur
 def _prior(chat_id, start):
     """Сводка ранних ходов для счётчиков, источников, ожидания сканов и согласия на передачу файлов."""
     import ocr
-    args = (chat_id, start["created"], start["rowid"])
-    messages = state.DB.execute(
-            "SELECT unchosen, role, usage, tools, status FROM messages WHERE chat_id = ?"
-            " AND (created, rowid) < (?, ?) ORDER BY created, rowid", args)
-    attachments = state.DB.execute(
-            "SELECT a.name, s.id, s.state FROM attachments a JOIN messages m ON m.id = a.message_id"
-            " LEFT JOIN scans s ON s.attachment_id = a.id AND s.user_id = a.user_id AND s.deleted IS NULL"
-            " AND a.kind = 'document' AND a.text IS NULL"
-            " WHERE m.chat_id = ? AND (m.created, m.rowid) < (?, ?) AND m.unchosen = 0"
-            " ORDER BY m.created, m.rowid, a.created, a.rowid", args)
-    return core.prior_dialog(messages, attachments, SOURCE_FIELDS, ocr.RUNNING)
+    messages, attachments = core.dialog_prior_queries(chat_id, start)
+    return core.prior_dialog(state.DB.execute(*messages), state.DB.execute(*attachments), SOURCE_FIELDS, ocr.RUNNING)
 
 
 @router.get("/chats/{chat_id}", response_model=dict[str, Any])
@@ -222,18 +213,17 @@ async def get_chat(chat_id: str, request: Request, limit: Annotated[int | None, 
     def file_step(step):
         return mcp_files.chat_result(uid, row, step, servers=servers, with_previews=True)
 
-    page["messages"] = _with_variants(rows, [_message_out(
-        m, atts.get(m["id"], []), views, pending, file_step=file_step) for m in rows])
+    page["messages"] = _with_variants(rows, atts, views, pending, file_step)
     if before is not None:
         return page
     return core.dialog_page_view(page, row, view, mcp_files.media_of(chat_id),
                                  len(chat_info.file_items(uid, row, servers=servers)), knowledge.chat_kbs(uid, chat_id))
 
 
-def _with_variants(rows, out: list[dict]) -> list[dict]:
-    """Выбранные сообщения для страницы; у ответа с вариантами (ответы ассистента после одного сообщения пользователя,
-    невыбранные — `messages.unchosen`) — `variants`: все варианты по порядку, выбранный среди них."""
-    return core.with_variants(rows, out)
+def _with_variants(rows, atts, views, pending, file_step) -> list[dict]:
+    """Шаги, файлы и актуальный текст ответа с вариантами в порядке диалога."""
+    return core.dialog_message_batch(rows, atts, views, pending, file_step, STREAMS,
+                                     (clock.NOW, ALIVE_SEC, SCAN_FAILED, card.info))
 
 
 def _patch_mcp(uid: int, row, body: ChatPatch, changes: dict) -> None:
@@ -286,10 +276,10 @@ async def patch_chat(chat_id: str, body: ChatPatch, request: Request, cancel_pen
             raise mcp_client.refused(PROTECTED_OUT, "protected")
         _busy(chat_id)
         changes.update(connection_id=None, model=body.model, mcp_model_sid=body.mcp_model_sid)
-    elif ("connection_id" in sent and body.connection_id is not None) or ("model" in sent and (body.model or "").strip()):
+    elif target := core.dialog_profile_target(body):
         row = _chat_row(uid, chat_id)
-        conn_id = body.connection_id if body.connection_id is not None else row["connection_id"]
-        conn, model = _chat_pair(uid, conn_id, body.model if (body.model or "").strip() else row["model"])
+        conn_id, model = target
+        conn, model = _chat_pair(uid, row["connection_id"] if conn_id is None else conn_id, model or row["model"])
         if row["protected_used"] and not protected_policy.api_model_trusted(conn):
             raise mcp_client.refused(PROTECTED_OUT, "protected")
         changes["connection_id"], changes["model"], changes["mcp_model_sid"] = conn.id, model, None
@@ -306,26 +296,21 @@ async def patch_chat(chat_id: str, body: ChatPatch, request: Request, cancel_pen
         item = model_tool = None
     controls = mcp_sections.chat_controls(model_tool)
     _patch_mcp(uid, row, body, changes)
-    if body.web is not None:
-        if body.web and conn is not None and conn.cleaner:
-            raise cleaner.refused("Интернет недоступен в подключении Cleaner: поисковые запросы уходят отдельно")
-        if body.web and (row["protected_used"] or (item is not None and item["protected"])):
-            raise HTTPException(409, {"code": "protected", "message": PROTECTED_WEB})
-        if body.web and not cleaner_route.web_allowed(conn):   # флажок администратора: веб — только через Cleaner
-            raise HTTPException(409, {"code": "cleaner_web", "message": cleaner_route.WEB_ONLY})
-        if body.web and sid is not None and not controls["mcp_ok"]:
-            raise mcp_client.refused("Модель MCP не объявляет поддержку инструментов")
-    if body.thinking is not None:
-        # по паре, какой она станет; смена пары кнопку не сбрасывает — у модели без поддержки она хранится
-        model = destination["model"]
-        if not (_thinking_mode(conn, model) if conn is not None else controls["thinking_ok"]):
-            raise HTTPException(409, {"code": "no_thinking", "message": NO_THINKING})
-    if "effort" in sent:
-        # по подключению, каким оно станет; null — сброс. Смена подключения или модели уровень не сбрасывает:
-        # непринимающему подключению он не уходит (profiles.effort_params)
-        effort_ok = profiles.effort_ok(conn) if conn is not None else body.effort in controls["effort_levels"]
-        if body.effort is not None and not effort_ok:
-            raise HTTPException(409, {"code": "no_effort", "message": NO_EFFORT})
+    # Проверки по будущей паре. Сама смена пары сохранённые параметры не сбрасывает.
+    issue = core.dialog_profile_issue(body, row, destination, conn, item, controls,
+                                      (cleaner_route.web_allowed, _thinking_mode, profiles.effort_ok))
+    if issue == "cleaner":
+        raise cleaner.refused("Интернет недоступен в подключении Cleaner: поисковые запросы уходят отдельно")
+    if issue == "protected":
+        raise HTTPException(409, {"code": "protected", "message": PROTECTED_WEB})
+    if issue == "cleaner_web":
+        raise HTTPException(409, {"code": "cleaner_web", "message": cleaner_route.WEB_ONLY})
+    if issue == "tools":
+        raise mcp_client.refused("Модель MCP не объявляет поддержку инструментов")
+    if issue == "thinking":
+        raise HTTPException(409, {"code": "no_thinking", "message": NO_THINKING})
+    if issue == "effort":
+        raise HTTPException(409, {"code": "no_effort", "message": NO_EFFORT})
     if "role_id" in sent and body.role_id is not None and roles.get(uid, body.role_id) is None:
         raise HTTPException(404, roles.GONE)
     changes.update(core.dialog_profile_fields(body))
@@ -334,7 +319,7 @@ async def patch_chat(chat_id: str, body: ChatPatch, request: Request, cancel_pen
         ids = body.mcp_ids if body.mcp_ids is not None else mcp_client.present(uid, row["mcp_ids"])
         cid = changes.get("connection_id", row["connection_id"])
         conn = _chat_connection(uid, cid)
-        if ids and not changes.get("mcp_model_sid", row["mcp_model_sid"]) and (conn is None or not conn.proxied or conn.cleaner):
+        if not core.dialog_tool_support(ids, changes, row, conn):
             raise mcp_client.refused("MCP доступен для моделей через сервер, кроме Cleaner")
     if "project_id" in body.model_fields_set:
         operations.check(uid)
@@ -345,8 +330,7 @@ async def patch_chat(chat_id: str, body: ChatPatch, request: Request, cancel_pen
                 raise HTTPException(409, {"code": "busy", "message": "сначала ответьте на вопрос или снимите паузу диалога"})
             changes["project_id"] = pid
     if changes:
-        cols = ", ".join(f"{k} = ?" for k in changes)        # имена — из кода выше, не из запроса
-        state.DB.execute(f"UPDATE chats SET {cols} WHERE id = ?", (*changes.values(), chat_id))
+        state.DB.execute(*core.dialog_patch_query(chat_id, changes))
     return await _chat_view(uid, _chat_row(uid, chat_id))
 
 
@@ -359,15 +343,12 @@ async def move_chats(body: ChatsMoveIn, request: Request):
     conn, model = _chat_pair(uid, body.connection_id, body.model)
     rows = state.DB.execute("SELECT id, mcp_ids, protected_used FROM chats WHERE user_id = ? AND deleted IS NULL"
                             " AND mcp_model_sid IS NULL AND connection_id IS ?", (uid, body.from_connection_id)).fetchall()
-    mcp_ok = conn.proxied and not conn.cleaner
-    trusted = protected_policy.api_model_trusted(conn)
-    ids = [r["id"] for r in rows if (trusted or not r["protected_used"])
-           and (mcp_ok or not mcp_client.present(uid, r["mcp_ids"]))]
-    if ids:
-        state.DB.execute(f"UPDATE chats SET connection_id = ?, model = ? WHERE user_id = ? AND id IN ({','.join('?' * len(ids))})",
-                         (conn.id, model, uid, *ids))
-    log.info("владелец %s: диалогов переведено %d, оставлено %d", uid, len(ids), len(rows) - len(ids))
-    return {"moved": len(ids), "kept": len(rows) - len(ids)}
+    result, query = core.dialog_move_query(uid, conn, model, rows, protected_policy.api_model_trusted(conn),
+                                          mcp_client.present)
+    if query:
+        state.DB.execute(*query)
+    log.info("владелец %s: диалогов переведено %d, оставлено %d", uid, result["moved"], result["kept"])
+    return result
 
 
 @router.delete("/chats/{chat_id}", status_code=204)

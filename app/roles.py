@@ -147,15 +147,6 @@ def _rows(uid: int) -> list:
                             (uid,)).fetchall()
 
 
-def _count(uid: int) -> int:
-    return state.DB.execute("SELECT COUNT(*) FROM chat_roles WHERE user_id = ?", (uid,)).fetchone()[0]
-
-
-def _next(uid: int) -> int:
-    return state.DB.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM chat_roles WHERE user_id = ?",
-                            (uid,)).fetchone()[0]
-
-
 # ---- умолчания -------------------------------------------------------------------
 
 def seed_defaults() -> None:
@@ -171,8 +162,7 @@ def seed_defaults() -> None:
 
 
 def defaults(lang: "str | None" = None) -> list[dict]:
-    rows = state.DB.execute("SELECT * FROM role_defaults WHERE ? IS NULL OR lang = ? ORDER BY lang, position, id",
-                            (lang, lang)).fetchall()
+    rows = state.DB.execute(*core.library_defaults_query(lang, False)).fetchall()
     return core.role_rows(rows, True)
 
 
@@ -185,21 +175,18 @@ def _default(did: int):
 
 def create_default(lang: str, name: str, text: str) -> dict:
     with sections.transaction():
-        count, position = state.DB.execute("SELECT COUNT(*), COALESCE(MAX(position), -1) + 1 FROM role_defaults"
-                                           " WHERE lang = ?", (lang,)).fetchone()
+        count, position = state.DB.execute(*core.library_position(lang, False, True)).fetchone()
         if count >= MAX_ROLES:
             raise HTTPException(422, FULL)
         now = clock.NOW()
-        did = state.DB.execute("INSERT INTO role_defaults(lang, name, text, position, created, updated)"
-                               " VALUES (?, ?, ?, ?, ?, ?)", (lang, name, text, position, now, now)).lastrowid
+        did = state.DB.execute(*core.library_role_create(None, lang, name, text, position, now)).lastrowid
     log.info("умолчание роли %d создано", did)
     return core.role_rows([_default(did)], True)[0]
 
 
 def update_default(did: int, name: "str | None", text: "str | None") -> dict:
     row = _default(did)
-    state.DB.execute("UPDATE role_defaults SET name = ?, text = ?, updated = ? WHERE id = ?",
-                     (name or row["name"], text or row["text"], clock.NOW(), did))
+    state.DB.execute(*core.library_role_update(row, name, text, clock.NOW(), did, True))
     log.info("умолчание роли %d изменено", did)
     return core.role_rows([_default(did)], True)[0]
 
@@ -214,7 +201,8 @@ def delete_default(did: int) -> None:
 
 def _copy(uid: int, lang: str, skip: set) -> int:
     """Умолчания языка, которых нет в `skip` (по id умолчания), — в конец библиотеки до `MAX_ROLES`."""
-    room, position, now = MAX_ROLES - _count(uid), _next(uid), clock.NOW()
+    count, position = state.DB.execute(*core.library_position(uid, False, False)).fetchone()
+    room, now = MAX_ROLES - count, clock.NOW()
     rows = state.DB.execute("SELECT id, name, text FROM role_defaults WHERE lang = ? ORDER BY position, id", (lang,))
     copies = core.role_copies(rows, skip, room)
     values = core.role_bindings(copies, [uuid.uuid4().hex for _ in copies], uid, position, now)
@@ -241,11 +229,11 @@ def get(uid: int, role_id: str) -> "dict | None":
 
 def create(uid: int, name: str, text: str) -> dict:
     # без await от проверки до записи: предел не гоняется с другой вкладкой
-    if _count(uid) >= MAX_ROLES:
+    count, position = state.DB.execute(*core.library_position(uid, False, False)).fetchone()
+    if count >= MAX_ROLES:
         raise HTTPException(422, FULL)
     role_id, now = uuid.uuid4().hex, clock.NOW()
-    state.DB.execute("INSERT INTO chat_roles(id, user_id, name, text, position, created, updated)"
-                     " VALUES (?, ?, ?, ?, ?, ?, ?)", (role_id, uid, name, text, _next(uid), now, now))
+    state.DB.execute(*core.library_role_create(uid, role_id, name, text, position, now))
     log.info("роль %s создана", role_id[:8])
     return get(uid, role_id)
 
@@ -254,8 +242,7 @@ def update(uid: int, role_id: str, name: "str | None", text: "str | None") -> di
     role = get(uid, role_id)
     if role is None:
         raise HTTPException(404, GONE)
-    state.DB.execute("UPDATE chat_roles SET name = ?, text = ?, updated = ? WHERE id = ?",
-                     (name or role["name"], text or role["text"], clock.NOW(), role_id))
+    state.DB.execute(*core.library_role_update(role, name, text, clock.NOW(), role_id, False))
     log.info("роль %s изменена", role_id[:8])
     return get(uid, role_id)
 

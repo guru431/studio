@@ -84,11 +84,10 @@ async def create(body: Link, request: Request):
     state.DB.execute("DELETE FROM project_links WHERE expires<=?", (now,))
     if state.DB.execute("SELECT count(*) FROM project_links WHERE user_id=? AND coalesce(remaining,1)>0", (uid,)).fetchone()[0] >= my_files.LINKS_MAX:
         raise HTTPException(409, {"code": "links", "message": "слишком много ссылок"})
-    token, lid, expires = secrets.token_urlsafe(32), uuid.uuid4().hex, now + 3600 * body.hours
-    state.DB.execute("INSERT INTO project_links(id,token_hash,token_enc,user_id,item_id,audience,recipients,password_hash,"
-                     " remaining,created,expires) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                     (lid, security.digest(token), security.encrypt(token), uid, body.item, body.audience,
-                      core.json_encode(recipients(names)), password, body.limit, now, expires))
+    token, lid = secrets.token_urlsafe(32), uuid.uuid4().hex
+    ids = lid, security.digest(token), security.encrypt(token), uid
+    expires, write = core.folder_link_write(ids, body, recipients(names), password, now)
+    state.DB.execute(*write)
     security_log.record(uid, "file_link_create", digest=request.state.digest, ip=auth.client_ip(request))
     return {"id": lid, "url": url(request, token), "expires": expires}
 
@@ -106,8 +105,8 @@ def links(request):
 
 
 def live(request, *, token=None, lid=None, streaming=False):
-    row = state.DB.execute(SELECT + ("" if streaming else AVAILABLE) + (" AND l.token_hash=?" if token is not None else " AND l.id=?"),
-                           (clock.NOW(), security.digest(token) if token is not None else lid)).fetchone()
+    digest = security.digest(token) if token is not None else None
+    row = state.DB.execute(*core.folder_link_query(SELECT, AVAILABLE, clock.NOW(), digest, lid, streaming)).fetchone()
     if not row:
         raise my_files._gone()
     try:
@@ -116,9 +115,7 @@ def live(request, *, token=None, lid=None, streaming=False):
         raise my_files._gone() from None
     if row["audience"] != "public":
         session = auth._live(request.cookies.get(auth.COOKIE), renew=False)
-        if not session or session[3] or not email_accounts.has_email(session[0].id):
-            raise my_files._gone()
-        if row["audience"] == "selected" and session[0].id not in core.json_decode(row["recipients"]):
+        if not core.folder_link_audience(row, session, email_accounts.has_email):
             raise my_files._gone()
     return row
 

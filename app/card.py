@@ -47,14 +47,6 @@ class Entry:
     since: float
 
 
-def _gpu(conn) -> "tuple | None":
-    """Карта подключения: шлюз студии (srvllm, s06) — хост и порт; облако и прочее — None (не карта)."""
-    if conn is None or not (conn.kind == "srvllm" or getattr(conn, "s06", False)):
-        return None
-    url = httpx.URL(conn.base_url)
-    return url.host, url.port
-
-
 def _entries() -> list[Entry]:
     import chat
     import connections
@@ -64,12 +56,7 @@ def _entries() -> list[Entry]:
     import speeches
     import transcripts
     import translate
-    out: list[Entry] = []
-
-    def add(section, job_id, conn, kind, model, phase, since, role=None):
-        gpu = _gpu(conn)
-        if gpu is not None and (role is None or sections.is_local(conn, role)):     # role — модель чата или перевода
-            out.append(Entry((section, job_id), gpu, kind, model, phase, since))
+    add = core.CardEntries(Entry, httpx.URL, sections.is_local)
 
     def videos():
         for row in state.DB.execute("SELECT id, user_id, connection_id, model, state, created FROM videos"
@@ -83,20 +70,16 @@ def _entries() -> list[Entry]:
     core.card_jobs(images.JOBS, videos(), (transcripts.JOBS, speeches.JOBS, ocr.JOBS, translate.JOBS),
                    chat.STREAMS, (images.TEXT_KINDS, ocr.QUEUED, translate.QUEUED, translate.SCANNING),
                    clock.NOW, add)
-    return out
+    return add.rows
+
+
+def _recent(table, column, model):
+    return state.DB.execute(*core.activity_typical(table, column, model, RECENT)).fetchall()
 
 
 def typical(kind: str, model: "str | None") -> "float | None":
     """Медиана длительности RECENT недавних готовых вида (и модели, где она в истории); нет истории — None."""
-    if kind not in HISTORY:
-        return None
-    now = clock.NOW()
-    if (kept := TYPICAL.get((kind, model))) is not None and now - kept[0] < TYPICAL_SEC:
-        return kept[1]
-    table, column = HISTORY[kind]
-    rows = state.DB.execute(*core.activity_typical(table, column, model, RECENT)).fetchall()
-    TYPICAL[(kind, model)] = (now, core.typical_seconds(rows))
-    return TYPICAL[(kind, model)][1]
+    return core.card_median(kind, model, HISTORY, TYPICAL, clock.NOW, TYPICAL_SEC, _recent)
 
 
 def _minutes(entry: Entry) -> "int | None":
@@ -117,12 +100,11 @@ def info(section: str, job_id: str) -> "dict | None":
         task = asyncio.current_task()
     except RuntimeError:                         # вне цикла событий — без снимка
         task = None
-    if task is None:
-        return status().get((section, job_id))
-    if _TICK is None or _TICK[0] is not task:
-        _TICK = (task, status())
+    tick, entry = core.card_tick(_TICK, task, status, section, job_id)
+    if tick is not None:
+        _TICK = tick
         asyncio.get_running_loop().call_soon(_forget, _TICK)
-    return _TICK[1].get((section, job_id))
+    return entry
 
 
 def _forget(tick: tuple) -> None:
@@ -133,6 +115,4 @@ def _forget(tick: tuple) -> None:
 
 def mark(item: dict, section: str, row) -> dict:
     """Идущей записи раздела, что ждёт карту, — поле `card` (`info`); прочим — как есть."""
-    if row["finished"] is None and (queue := info(section, row["id"])) is not None:
-        item["card"] = queue
-    return item
+    return core.card_mark(item, section, row, info)

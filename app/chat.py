@@ -113,12 +113,9 @@ def _new_variant(chat_id: str) -> str:
     user = _last_user(chat_id)
     if user is None:
         raise HTTPException(409, {"code": "nothing", "message": "нечего переспрашивать"})
-    after = (chat_id, user["created"], user["rowid"])
-    _touch_summary(*after)
-    state.DB.execute("DELETE FROM messages WHERE chat_id = ? AND role = 'assistant' AND content = ''"
-                     " AND (created, rowid) > (?, ?)", after)
-    state.DB.execute("UPDATE messages SET unchosen = 1 WHERE chat_id = ? AND role = 'assistant'"
-                     " AND (created, rowid) > (?, ?)", after)
+    _touch_summary(chat_id, user["created"], user["rowid"])
+    for query in core.dialog_variant_writes(chat_id, user):
+        state.DB.execute(*query)
     return user["id"]
 
 
@@ -137,8 +134,7 @@ def _edit_target(chat_id: str, body: TurnIn):
         raise HTTPException(422, {"code": "invalid", "message": "нельзя одновременно изменить ход и повторить ответ"})
     target = _user_turn(chat_id, body.edit.id)
     # последнее, что видит страница, — выбранный вариант ответа (_with_variants)
-    last = state.DB.execute("SELECT id FROM messages WHERE chat_id = ? AND unchosen = 0"
-                            " ORDER BY created DESC, rowid DESC LIMIT 1", (chat_id,)).fetchone()
+    last = state.DB.execute(*core.dialog_last_query(chat_id, False)).fetchone()
     if last["id"] != body.edit.last_id:
         raise HTTPException(409, {"code": "edit_stale", "message": "диалог изменился — откройте сообщение заново"})
     return target
@@ -151,13 +147,19 @@ def _edit_files(edit: EditTurnIn, history: dict) -> list:
     return kept
 
 
-def _trim_edit(chat_id: str, target, edit: EditTurnIn) -> None:
-    """Только внутри транзакции хода. Отказ оставляет исходные вложения и ответы на месте."""
-    _touch_summary(chat_id, target["created"], target["rowid"])
-    state.DB.execute("DELETE FROM messages WHERE chat_id = ? AND (created, rowid) > (?, ?)",
-                     (chat_id, target["created"], target["rowid"]))
-    state.DB.executemany("DELETE FROM attachments WHERE message_id = ? AND id = ?",
-                         [(edit.id, aid) for aid in edit.remove_attachment_ids])
+def _write_user(chat_id, body, edit, content, mark, via, model, now, atts):
+    """Новый или изменённый ход API и MCP. Откат включает удаление хвоста, правку и привязку файлов."""
+    mid = edit["id"] if edit is not None else uuid.uuid4().hex
+    target = None
+    if edit is not None:
+        _touch_summary(chat_id, edit["created"], edit["rowid"])
+        target = edit, body.edit.remove_attachment_ids
+    for query in core.dialog_user_writes(chat_id, mid, content, mark, (via, model), now, target):
+        state.DB.execute(*query)
+    if atts and state.DB.executemany("UPDATE attachments SET message_id = ? WHERE id = ? AND message_id IS NULL",
+                                     ((mid, a["id"]) for a in atts)).rowcount != len(atts):
+        raise _gone("вложения нет или оно уже отправлено")
+    return mid
 
 
 @router.delete("/chats/{chat_id}/turns/{user_message_id}", status_code=204)
@@ -173,12 +175,7 @@ async def delete_turn(chat_id: str, user_message_id: str, request: Request):
     state.DB.execute("BEGIN")
     try:
         _touch_summary(chat_id, *start)
-        if next_turn is None:
-            state.DB.execute("DELETE FROM messages WHERE chat_id = ? AND (created, rowid) >= (?, ?)",
-                             (chat_id, *start))
-        else:
-            state.DB.execute("DELETE FROM messages WHERE chat_id = ? AND (created, rowid) >= (?, ?)"
-                             " AND (created, rowid) < (?, ?)", (chat_id, *start, *next_turn))
+        state.DB.execute(*core.dialog_delete_query(chat_id, start, next_turn))
         state.DB.execute("UPDATE chats SET updated = ? WHERE id = ?", (clock.NOW(), chat_id))
         state.DB.execute("COMMIT")
     except BaseException:
@@ -191,11 +188,9 @@ def _cleaner_messages(uid, chat_id, body, atts, model, conn):
     edit = _edit_target(chat_id, body)
     if _pending_scans(uid, chat_id, atts, edit, body.edit):
         raise HTTPException(409, {"code": "not_ready", "message": NOT_READY})
-    if any(a["kind"] == "document" and a["text"] is None for a in atts):
+    if core.cleaner_documents(atts) is None:
         raise cleaner.refused("Документ ещё не распознан")
-    last = state.DB.execute("SELECT id FROM messages WHERE chat_id = ? AND unchosen = 0" +
-                            (" AND role = 'user'" if body.regenerate else "") +
-                            " ORDER BY created DESC, rowid DESC LIMIT 1", (chat_id,)).fetchone()
+    last = state.DB.execute(*core.dialog_last_query(chat_id, body.regenerate)).fetchone()
     if body.regenerate and last is None:
         raise cleaner.refused("Нечего переспрашивать")
     limit = profiles.max_images(conn)
@@ -247,10 +242,10 @@ async def cleaner_copy(chat_id: str, body: CleanerCopyIn, request: Request):
                                (body.message_id, chat_id)).fetchone()
     if message is None:
         raise _gone()
-    atts = _attachments(chat_id).get(body.message_id, [])
-    if any(a["kind"] == "document" and a["text"] is None for a in atts):
+    documents = core.cleaner_documents(_attachments(chat_id).get(body.message_id, []))
+    if documents is None:
         raise cleaner.refused("Документ ещё не распознан")
-    text = _content(message["content"], [a for a in atts if a["kind"] == "document"])
+    text = _content(message["content"], documents)
     result = await cleaner.redact(conn, "chat", chat_id, text)
     operations.check(uid)
     unprotected(_chat_row(uid, chat_id))
@@ -293,14 +288,12 @@ def _validate_turn(body, atts, saved):
         raise HTTPException(422, {"code": "attachments", "message": ATTACHMENTS})
 
 
-def _record_turn(row, body, mark, user_mid, answer_id, now, protected):
+def _record_turn(row, body, mark, user_mid, answer_id, now, protected, via, model, consent):
     title = core.dialog_title(row["title"], body, mark, TITLE_CHARS)
-    state.DB.execute("UPDATE chats SET title = ?, updated = ?, protected_used = max(protected_used, ?),"
-                     " web = CASE WHEN protected_used OR ? THEN 0 ELSE web END WHERE id = ?",
-                     (title, now, protected, protected, row["id"]))
-    if body.request_id is not None:
-        state.DB.execute("INSERT INTO chat_turn_requests(chat_id,request_id,fingerprint,user_message_id,assistant_message_id) VALUES (?, ?, ?, ?, ?)",
-                         (row["id"], body.request_id, _turn_fingerprint(body), user_mid, answer_id))
+    receipt = (body.request_id, _turn_fingerprint(body)) if body.request_id is not None else None
+    for query in core.dialog_answer_writes(row["id"], (user_mid, answer_id), (via, model), now, consent,
+                                           (title, protected), receipt):
+        state.DB.execute(*query)
 
 
 def _start_stream(task, user_mid, request):
@@ -409,21 +402,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
                          " AND status = 'streaming'", (chat_id,))
         # Новый ход оставляет выбранный вариант. Правка удаляет хвост и переиспользует сообщение.
         if not body.regenerate:
-            if edit is None:
-                state.DB.execute("DELETE FROM messages WHERE chat_id = ? AND unchosen = 1", (chat_id,))
-                user_mid = uuid.uuid4().hex
-                state.DB.execute("INSERT INTO messages(id, chat_id, role, content, skill, status, via, model, created)"
-                                 " VALUES (?, ?, 'user', ?, ?, 'done', ?, ?, ?)",
-                                 (user_mid, chat_id, content, mark, via, model, now))
-            else:
-                user_mid = edit["id"]
-                _trim_edit(chat_id, edit, body.edit)
-                state.DB.execute("UPDATE messages SET content = ?, skill = ?, via = ?, model = ? WHERE id = ?",
-                                 (content, mark, via, model, user_mid))
-            for a in atts:
-                if state.DB.execute("UPDATE attachments SET message_id = ? WHERE id = ? AND message_id IS NULL",
-                                    (user_mid, a["id"])).rowcount != 1:
-                    raise _gone("вложения нет или оно уже отправлено")
+            user_mid = _write_user(chat_id, body, edit, content, mark, via, model, now, atts)
         # При повторе прежний ответ ещё на месте. Новый наследует согласие для того же получателя.
         ask, consent = ((False, None) if free else _transcript_consent(
             chat_id, connections.chat_recipient(conn, model), model, confirmed=body.external_ok))
@@ -464,10 +443,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
             raise HTTPException(429, {"code": "streams", "message": (
                 f"Сразу идёт не больше {USER_STREAMS} ответов в разных диалогах — дождитесь одного из них"
                 " или остановите")})
-        state.DB.execute("INSERT INTO messages(id, chat_id, role, content, status, via, model, created, alive_at,"
-                         " transcript_consent) VALUES (?, ?, 'assistant', '', 'streaming', ?, ?, ?, ?, ?)",
-                         (answer_id, chat_id, via, model, now, now, consent))
-        _record_turn(fresh, body, mark, user_mid, answer_id, now, fresh["protected_used"])
+        _record_turn(fresh, body, mark, user_mid, answer_id, now, fresh["protected_used"], via, model, consent)
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")
@@ -555,14 +531,10 @@ async def choose_variant(chat_id: str, message_id: str, request: Request):
     последнего ответа (прежние ответы новый ход зафиксировал) — 409 `state`."""
     _chat_row(request.state.user.id, chat_id)
     _busy(chat_id)
-    user = _last_user(chat_id)
-    after = (chat_id, user["created"], user["rowid"]) if user is not None else None
-    if after is None or state.DB.execute(
-            "SELECT 1 FROM messages WHERE id = ? AND chat_id = ? AND role = 'assistant' AND (created, rowid) > (?, ?)",
-            (message_id, *after)).fetchone() is None:
+    queries = core.dialog_variant_choice(chat_id, message_id, _last_user(chat_id))
+    if queries is None or state.DB.execute(*queries[0]).fetchone() is None:
         raise HTTPException(409, {"code": "state", "message": "этот ответ уже не выбрать"})
-    state.DB.execute("UPDATE messages SET unchosen = (id != ?) WHERE chat_id = ? AND role = 'assistant'"
-                     " AND (created, rowid) > (?, ?)", (message_id, *after))
+    state.DB.execute(*queries[1])
     return Response(status_code=204)
 
 
@@ -597,11 +569,9 @@ async def stop_waiting(chat_id: str, request: Request):
     """«Не ждать»: ответ, который ждёт карту (503 шлюза), кончается ошибкой GAVE_UP; уже не ждёт — 409 `state`
     (проверка и отмена — без await между ними: начавший читать модель ответ не оборвать)."""
     _chat_row(request.state.user.id, chat_id)
-    waiting = [st for st in _chat_streams(chat_id) if st.card_wait is not None]
+    waiting = core.dialog_streams(STREAMS, chat_id, None, None, True)
     if not waiting:
         raise HTTPException(409, {"code": "state", "message": "ответ уже не ждёт карту"})
-    for st in waiting:
-        st.gave_up = True
     await _cancel(waiting)
     return Response(status_code=204)
 
@@ -610,7 +580,7 @@ async def stop_waiting(chat_id: str, request: Request):
 async def stop_turn(chat_id: str, request: Request, message_id: str | None = None):
     _chat_row(request.state.user.id, chat_id, write=False)
     _stop_unstarted({chat_id}, message_id)
-    await _cancel([st for st in _chat_streams(chat_id) if message_id is None or st.message_id == message_id])
+    await _cancel(core.dialog_streams(STREAMS, chat_id, None, message_id, False))
     return Response(status_code=204)
 
 

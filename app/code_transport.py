@@ -2,6 +2,7 @@
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 import asyncio
+from functools import partial
 import auth
 import bridge
 import clock
@@ -103,20 +104,9 @@ def _expire_receipts() -> None:
     core.expire_receipts(RECEIPTS, clock.NOW(), RECEIPT_SEC, RECEIPTS_MAX)
 
 
-def _accepted(error: BaseException | None) -> dict | None:
-    """Ответ моста, если отказ `ask` пришёл, когда мост просьбу уже принял (сеанс Студии заперт или закрыт, выдачу
-    сняли): ход идёт — квитанцию, адресата push и запись синхронизации не откатывают; иначе None."""
-    return getattr(error, "accepted", None)
-
-
-def _refused(t: asyncio.Future) -> bool:
-    """Просьба под квитанцией кончилась отказом моста (или отменой), а не принятым ходом."""
-    return t.cancelled() or t.exception() is not None and _accepted(t.exception()) is None
-
-
 async def _prior(key: tuple | None) -> tuple[str, dict] | None:
     """Принятая раньше просьба с той же квитанцией — (op, ответ моста), и когда ответ запросу закрыл отказ сеанса
-    (`_accepted`); идёт — ждёт её исхода; не было или отказ моста — None."""
+    (поле `accepted` ошибки). Идёт — ждёт её исхода. Не было или отказ моста — None."""
     while key is not None:
         _expire_receipts()
         held = RECEIPTS.get(key)
@@ -125,10 +115,8 @@ async def _prior(key: tuple | None) -> tuple[str, dict] | None:
         try:
             return held.op, await asyncio.shield(held.task)
         except Exception as error:                  # отказ первой: квитанция снята, повтор просит мост сам
-            if (data := _accepted(error)) is not None:
-                return held.op, data
-            if RECEIPTS.get(key) is held:
-                del RECEIPTS[key]
+            if reply := core.receipt_retry(RECEIPTS, key, held, error):
+                return reply
     return None
 
 
@@ -138,12 +126,7 @@ def _first(key: tuple | None, op: str, call):
         return call
     task = asyncio.ensure_future(call)
     held = RECEIPTS[key] = _Receipt(op, task)
-
-    def failed(t: asyncio.Future) -> None:
-        if _refused(t) and RECEIPTS.get(key) is held:
-            del RECEIPTS[key]
-
-    task.add_done_callback(failed)
+    task.add_done_callback(partial(core.receipt_finished, RECEIPTS, key, held))
     return asyncio.shield(task)
 
 
@@ -151,22 +134,11 @@ def _turn_back(key: tuple | None, undo, error: BaseException | None = None) -> N
     """Ход не получил ответа (`error` — что прервало запрос): `undo()` возвращает поставленное до просьбы — прежнего
     адресата push (`bridge.initiated`) и запись синхронизации после хода (`bridge.owner_turn`). Возвращает лишь
     отказ моста: просьба под квитанцией, оборванная только обрывом запроса, идёт дальше, а ход, принятый мостом до
-    отказа сеанса (`_accepted`), идёт — иначе push хода участника ушёл бы владельцу, а принятый ход владельца
+    отказа сеанса (поле `accepted`), идёт — иначе push хода участника ушёл бы владельцу, а принятый ход владельца
     остался бы без синхронизации."""
-    held = RECEIPTS.get(key) if key is not None else None
-    if held is None:                               # без квитанции или отказ уже снял её
-        if _accepted(error) is None:
-            undo()
-        return
-
-    def back(t: asyncio.Future) -> None:
-        if _refused(t):
-            undo()
-
-    if held.task.done():
-        back(held.task)
-    else:
-        held.task.add_done_callback(back)
+    task = core.receipt_rollback(RECEIPTS, key, error, undo)
+    if task is not None:
+        task.add_done_callback(partial(core.receipt_rollback_done, undo))
 
 
 def _repeated(request: Request, aid: int, op: str, data: dict) -> Response:
@@ -225,18 +197,8 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
             if str(exc) == "project":
                 raise _refuse(404, "not_found", "нет такого компьютера", computer=True) from None
             raise _refuse(403, "readonly", project_access.READONLY) from None
-    if "chat" in args:
-        window = request.headers.get("x-studio-window")
-        if window is not None:
-            if not core.bridge_window(window):
-                raise _refuse(422, "invalid", "неверный идентификатор окна")
-            args["window"] = window
-        selected = chat_engine(request, aid, args["chat"])
-        if selected != "claude":
-            require_engine(aid, selected)
-            args["engine"] = selected
-    if not core.bridge_arguments(args):
-        raise _refuse(422, "invalid", BAD_BODY)
+    if issue := core.agent_request_args(args, request, aid, chat_engine, require_engine, BAD_BODY):
+        raise _refuse(422, "invalid", issue)
     try:
         link = bridge.LINKS.get(aid)
         if link is None:
@@ -254,12 +216,9 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
             studio_cli.require(request.state.user.id, agent["user_id"])
             if op in ("state", "turn"):
                 studio_cli.configure(request.state.user.id, aid, op, args, android=link.hello.get("android_v1", False))
-        if catalog_read and link.hello.get("studio") and studio_cli.available(request.state.user.id, agent["user_id"]):
-            args["include_studio"] = True
-        if metadata_read and link.metadata_reads >= 4:
+        reads = catalog_read, metadata_read
+        if not core.agent_request_start(link, args, reads, request.state.user.id, agent["user_id"], studio_cli.available):
             raise _refuse(429, "busy", "Дождитесь завершения чтения настроек")
-        if metadata_read:
-            link.metadata_reads += 1
         try:
             data = await bridge.call(aid, op, bridge.tag(request.state.digest),
                                      **({"timeout": reply_timeout} if reply_timeout is not None else {}), **args)
@@ -286,13 +245,10 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
             if args.get("engine") == "studio":
                 studio_cli.require(request.state.user.id, agent["user_id"])
         except HTTPException as error:
-            error.accepted = data          # мост просьбу уже принял: отказ — только про ответ запросу (`_accepted`)
+            error.accepted = data          # мост просьбу уже принял, отказ касается только выдачи ответа
             raise
-        hide_studio = (catalog_read and isinstance(data.get("items"), list)
-                       and not studio_cli.available(request.state.user.id, agent["user_id"]))
-        if scope is not None and op in ("projects", "activity"):
-            scope = project_access.projects(request.state.user.id, aid)
-        return core.bridge_visible(data, op, hide_studio, scope)
+        identity = request.state.user.id, agent["user_id"], aid
+        return core.agent_request_result(data, op, catalog_read, scope, identity, studio_cli.available, project_access.projects)
     except bridge.Offline:
         error = _refuse(409, "offline", "компьютер не на связи")
     except TimeoutError:
@@ -395,9 +351,7 @@ def _session_open(digest: str, while_locked: bool = False) -> bool:
     сессия и отключённая учётка — обрывают."""
     row = state.DB.execute("SELECT u.disabled, s.expires FROM sessions s"
                            " JOIN users u ON u.id = s.user_id WHERE s.digest = ?", (digest,)).fetchone()
-    now = clock.NOW()
-    return (row is not None and not row["disabled"] and row["expires"] > now
-            and (while_locked or not lock_policy.locked(digest, "code")))
+    return core.agent_session_valid(row, clock.NOW(), while_locked, lock_policy.locked, digest)
 
 
 def _stream_open(digest: str, access: tuple[int, str] | None, *, studio=False) -> bool:

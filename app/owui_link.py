@@ -135,11 +135,7 @@ class Link:
     # ---- наблюдатели ----
 
     def publish(self, event: dict) -> None:
-        for q in list(self.watchers):
-            try:
-                q.put_nowait(event)
-            except asyncio.QueueFull:
-                pass
+        core.owui_publish(self.watchers, event, asyncio.QueueFull)
 
     def _set(self, value: str) -> None:
         self.state = value
@@ -193,11 +189,7 @@ class Link:
                 await self._pause(pause)
                 pause = min(pause * 2, RECONNECT_MAX_SEC)
         finally:
-            if self.state != "relogin":
-                self.state = "closed"
-            if LINKS.get(self.acc.id) is self:
-                del LINKS[self.acc.id]
-            self.settled.set()
+            core.owui_link_closed(LINKS, self)
 
     async def _pause(self, seconds: float) -> None:
         if self.wake.is_set():
@@ -335,30 +327,19 @@ WAITING: dict[tuple[int, str], tuple[int, float]] = {}
 
 
 def _link(acc) -> Link:
-    link = LINKS.get(acc.id)
-    if link is None or link.task.done():
-        link = LINKS[acc.id] = Link(acc)
-    else:
-        link.acc = acc
-    return link
+    return core.owui_link_for(LINKS, acc, Link)
 
 
 async def watch(acc) -> asyncio.Queue:
     """Очередь событий учётки для SSE; соединение поднимается и держится, пока очередь не снята `unwatch`."""
     link = _link(acc)
     q: asyncio.Queue = asyncio.Queue(WATCH_MAX)
-    link.watchers.append(q)
-    if link.shown:
-        q.put_nowait({"type": "link", "state": link.shown})
-    link.hurry()
+    core.owui_listen(link, q)
     return q
 
 
 def unwatch(aid: int, q: asyncio.Queue) -> None:
-    link = LINKS.get(aid)
-    if link is not None and q in link.watchers:
-        link.watchers.remove(q)
-        link._released()
+    core.owui_unlisten(LINKS, aid, q)
 
 
 async def ensure(acc) -> str:
@@ -383,9 +364,7 @@ async def ensure(acc) -> str:
 
 def track(acc, chat_id: str, message_id: str) -> None:
     """Ответ на сообщение из Студии идёт: держать соединение до его итога, ошибки или паузы."""
-    link = _link(acc)
-    link.turns[message_id] = chat_id
-    link.started[message_id] = clock.NOW()
+    core.owui_track(_link(acc), chat_id, message_id, clock.NOW())
 
 
 def rekey(aid: int, message_id: str, chat_id: str) -> None:
@@ -398,19 +377,11 @@ def rekey(aid: int, message_id: str, chat_id: str) -> None:
 
 def untrack(aid: int, message_id: str) -> None:
     """Ответа не будет (отправку отвергли, сообщение в очереди, решение не принято) — он не держит соединение."""
-    link = LINKS.get(aid)
-    if link is not None and link.turns.pop(message_id, None) is not None:
-        link.started.pop(message_id, None)
-        link._released()
+    core.owui_untrack(LINKS.get(aid), message_id)
 
 
 def forget_chat(aid, chat_id):
-    WAITING.pop((aid, chat_id), None)
-    link = LINKS.get(aid)
-    if link:
-        link.inactive.pop(chat_id, None)
-        for mid in core.owui_pending_ids(link.turns, chat_id):
-            untrack(aid, mid)
+    core.owui_forget_chat(LINKS, WAITING, aid, chat_id)
 
 
 async def drop_account(aid: int) -> None:

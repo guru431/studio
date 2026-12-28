@@ -12,7 +12,7 @@ type Packet<'py> = (String, u16, bool, Option<Value<'py>>, u64, bool, Vec<u8>);
 type Socks = (Vec<u8>, Option<Vec<u8>>, Option<Vec<u8>>);
 
 #[pyfunction]
-fn worker_credential(header: &[u8]) -> Option<&[u8]> {
+pub(super) fn worker_credential(header: &[u8]) -> Option<&[u8]> {
     let white = |b: &u8| b.is_ascii_whitespace() || *b == 11;
     let mut start = 0;
     let mut lines = memchr::memmem::find_iter(header, b"\r\n")
@@ -127,7 +127,7 @@ fn service_packet<'py>(
 }
 
 #[pyfunction]
-fn proxy_packet<'py>(
+pub(super) fn proxy_packet<'py>(
     method: &str,
     destination: &str,
     http: &str,
@@ -209,7 +209,7 @@ fn proxy_connect(parts: &Value<'_>, host: &str, port: u16) -> PyResult<Vec<u8>> 
 }
 
 #[pyfunction]
-fn socks_packets(proxy: &Value<'_>, host: &str, port: u16) -> PyResult<Socks> {
+pub(super) fn socks_packets(proxy: &Value<'_>, host: &str, port: u16) -> PyResult<Socks> {
     let ip = host.parse::<IpAddr>().map_err(|_| {
         PyValueError::new_err(format!(
             "'{host}' does not appear to be an IPv4 or IPv6 address"

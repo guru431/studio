@@ -80,7 +80,11 @@ fn oidc_request(
 
 #[pyfunction]
 fn oidc_grant(form: Params, client: &str, redirect: &str) -> Option<&'static str> {
-    let get = |key: &str| single(&form, key);
+    grant_issue(&form, client, redirect)
+}
+
+pub(super) fn grant_issue(form: &Params, client: &str, redirect: &str) -> Option<&'static str> {
+    let get = |key: &str| single(form, key);
     if get("grant_type") != Some("authorization_code") {
         return Some("unsupported_grant_type");
     }
@@ -106,7 +110,7 @@ fn oidc_bearer(headers: Vec<String>) -> Option<String> {
 }
 
 #[pyfunction]
-fn oidc_ticket(payload: &Bound<'_, PyAny>, prefix: &str) -> Option<String> {
+pub(super) fn oidc_ticket(payload: &Bound<'_, PyAny>, prefix: &str) -> Option<String> {
     at(payload, &["token"])
         .and_then(string)
         .filter(|s| s.strip_prefix(prefix).is_some_and(token))

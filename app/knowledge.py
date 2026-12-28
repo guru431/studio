@@ -165,8 +165,7 @@ def _source_conn(*, internal=False) -> "tuple[dict, object] | None":
     if src is None:
         return None
     conn = _shared(src["connection_id"])
-    if (conn is None or not conn.proxied or _source_blocked(conn)
-            or internal and not protected_policy.api_model_trusted(conn)):
+    if not core.knowledge_source_ready(conn, internal, _source_blocked, protected_policy.api_model_trusted):
         return None
     return src, conn
 
@@ -180,10 +179,7 @@ def source_off() -> bool:
 
 def vectors_for(conn, *, protected=False) -> bool:
     """Запросы, куски и вложения защищённого диалога обрабатывает только внутренний источник векторов."""
-    if not (protected or (conn is not None and conn.routed)):
-        return True
-    found = _source_conn()
-    return found is None or protected_policy.api_model_trusted(found[1])
+    return core.knowledge_vector_access(conn, protected, _source_conn, protected_policy.api_model_trusted)
 
 
 def _private_attachment(doc_id: str) -> bool:
@@ -191,9 +187,7 @@ def _private_attachment(doc_id: str) -> bool:
                            " LEFT JOIN attachments a ON a.id = d.attachment_id"
                            " LEFT JOIN messages m ON m.id = a.message_id LEFT JOIN chats c ON c.id = m.chat_id"
                            " WHERE d.id = ?", (doc_id,)).fetchone()
-    return bool(row and row["attachment_id"] and
-                (row["protected_used"] or cleaner_route.attachment_routed(row["attachment_id"])
-                 or protected_policy.media_is_protected(row["user_id"], row["media_id"])))
+    return core.knowledge_private(row, cleaner_route.attachment_routed, protected_policy.media_is_protected)
 
 
 def _pack(values) -> bytes:
@@ -406,9 +400,10 @@ def chat_kbs(uid: int, chat_id: str) -> list[str]:
 def big_attachments(chat_id: str) -> dict[str, str]:
     """Большие вложения диалога, которые модель получает выдержками (документ знаний есть): id вложения → id
     документа."""
-    return {r["attachment_id"]: r["id"] for r in state.DB.execute(
+    rows = state.DB.execute(
         "SELECT d.id, d.attachment_id FROM kb_documents d JOIN attachments a ON a.id = d.attachment_id"
-        " WHERE d.deleted IS NULL AND a.message_id IN (SELECT id FROM messages WHERE chat_id = ?)", (chat_id,))}
+        " WHERE d.deleted IS NULL AND a.message_id IN (SELECT id FROM messages WHERE chat_id = ?)", (chat_id,))
+    return core.knowledge_linked(rows)
 
 
 def offered(uid: int, chat_id: str) -> bool:
@@ -467,12 +462,11 @@ async def _search(uid: int, query: str, docs: dict, k: int, cache: dict, vectors
     bm25, vector_queries = core.knowledge_search_queries(_match(query), docs, CANDIDATES)
     words = [r[0] for r in state.DB.execute(*bm25)] if bm25 else []
     similar = await _vector(query, vector_queries, cache, internal=internal) if vectors else []
-    best = dict(core.fuse([words, similar], RRF_K, CANDIDATES))
-    if not best:
+    ranked = core.knowledge_ranked_query(words, similar, RRF_K, CANDIDATES)
+    if ranked is None:
         return []
-    rows = state.DB.execute(
-        "SELECT id, doc_id, n, text FROM kb_chunks WHERE id IN (SELECT value FROM json_each(?))", (core.json_encode(list(best)),))
-    found = core.knowledge_candidates(best, rows)
+    best, lookup = ranked
+    found = core.knowledge_candidates(best, state.DB.execute(*lookup))
     scores = None
     src = _source_conn(internal=internal) if vectors else None
     if (texts := core.knowledge_rerank(found, src, cache)) is not None:
@@ -525,14 +519,10 @@ def chunk(uid: int, chat_id: str, doc_id: str, n: int) -> "dict | None":
         return _attachment_chunk(uid, chat_id, doc_id.removeprefix("attachment:"), n)
     doc = state.DB.execute("SELECT id, kb_id, attachment_id, user_id, name FROM kb_documents"
                            " WHERE id = ? AND deleted IS NULL", (doc_id,)).fetchone()
-    if doc is None:
+    query = core.knowledge_chunk_query(uid, chat_id, doc, n, visible_ids)
+    if query is None:
         return None
-    if doc["kb_id"] is not None:
-        if not visible_ids(uid, [doc["kb_id"]]):
-            return None
-    elif doc["user_id"] != uid or doc["attachment_id"] not in big_attachments(chat_id):
-        return None
-    row = state.DB.execute("SELECT text FROM kb_chunks WHERE doc_id = ? AND n = ?", (doc_id, n)).fetchone()
+    row = state.DB.execute(*query).fetchone()
     return None if row is None else {"doc": doc["name"], "n": n, "text": row["text"]}
 
 
@@ -608,8 +598,8 @@ def adopt(uid: int, att_id: str, name: str, text: str, vectors: bool = True) -> 
         return row["id"]
     doc_id = uuid.uuid4().hex
     with sections.transaction():
-        state.DB.execute("INSERT INTO kb_documents(id, attachment_id, user_id, name, chars, state, created)"
-                         " VALUES (?, ?, ?, ?, ?, 'queued', ?)", (doc_id, att_id, uid, name, len(text), clock.NOW()))
+        for query in core.knowledge_document_writes(doc_id, att_id, uid, name, text, clock.NOW(), None):
+            state.DB.execute(*query)
         queued = index(doc_id, text, vectors)
     if queued:
         kick()
@@ -706,21 +696,15 @@ async def add_document(owner: "int | None", kb_id: str, request: Request) -> dic
     _base(owner, kb_id)                              # базу удалили, пока читался файл
     if owner is not None:
         operations.check(owner)
-        count, chars = state.DB.execute(
-            "SELECT count(*), coalesce(sum(chars), 0) FROM kb_documents WHERE user_id = ? AND kb_id IS NOT NULL",
-            (owner,)).fetchone()
-        size = state.DB.execute("SELECT coalesce(sum(length(o.original) + coalesce(length(o.secrets),0)),0)"
-                                " FROM kb_originals o JOIN kb_documents d"
-                                " ON o.doc_id=d.id WHERE d.user_id=?", (owner,)).fetchone()[0]
+        count, chars, size = state.DB.execute(*core.knowledge_quota_query(owner)).fetchone()
         limits = PERSONAL_DOCS_MAX, PERSONAL_CHARS_MAX, PERSONAL_ORIGINALS_MAX
         if core.knowledge_quota((count, chars, size), limits, text, original, secrets):
             raise HTTPException(409, QUOTA)
     doc_id = uuid.uuid4().hex
     with sections.transaction():
-        state.DB.execute("INSERT INTO kb_documents(id, kb_id, user_id, name, chars, state, created)"
-                         " VALUES (?, ?, ?, ?, ?, 'queued', ?)", (doc_id, kb_id, owner, name, len(text), clock.NOW()))
-        state.DB.execute("INSERT INTO kb_originals(doc_id,original,secrets,size) VALUES (?,?,?,?)",
-                         (doc_id, original, secrets, len(data)))
+        source = original, secrets, len(data)
+        for query in core.knowledge_document_writes(doc_id, kb_id, owner, name, text, clock.NOW(), source):
+            state.DB.execute(*query)
         queued = index(doc_id, text)
     if queued:
         kick()

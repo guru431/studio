@@ -2,13 +2,11 @@
 
 import asyncio
 import io
-from pathlib import PurePosixPath
 from typing import Literal
-from zipfile import ZipFile
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pypdf import PdfReader, PdfWriter
-from PIL import Image, ImageOps
+from PIL import Image
 
 import ocr_pdf
 
@@ -45,58 +43,18 @@ class _Output(io.BytesIO):
         return super().write(data)
 
 
-def _read(data: bytes) -> PdfReader:
-    if b"%PDF-" not in data[:1024]:
-        raise PdfToolError("Выберите файл PDF", 415)
-    reader = PdfReader(io.BytesIO(data))
-    if reader.is_encrypted:
-        raise PdfToolError(ocr_render.PASSWORD)
-    if not len(reader.pages):
-        raise PdfToolError(documents.BROKEN)
-    return reader
-
-
 def _write(writer: PdfWriter) -> bytes:
     with _Output() as out:
         writer.write(out)
         return out.getvalue()
 
 
-def _copy(reader: PdfReader, pages: list[int] | None = None) -> PdfWriter:
-    writer = PdfWriter()
-    writer.append(reader, pages=pages)
-    return writer
-
-
-def _info(data: bytes) -> dict:
-    return core.pdf_info(ocr_render.pdf_layer_pages(data), len(data))
-
-
-def _split(reader: PdfReader, parts, stem: str) -> tuple[bytes, str]:
-    def render(indices):
-        return _write(_copy(reader, indices))
-
-    if len(parts) == 1:
-        return render([n for _, n in parts[0][1]]), parts[0][0]
-    with _Output() as out:
-        with ZipFile(out, "w") as archive:
-            core.pdf_archive(archive, parts, render, False)
-        return out.getvalue(), f"{stem}-parts.zip"
-
-
 def _halves(reader, right_first, cuts):
-    # Crop the pixels and extract each half independently. A PDF crop box alone
-    # retains the other half's text and embedded resources.
     for i, source in enumerate(reader.pages):
         if i not in cuts:
             yield ocr_pdf.Page(index=i)
             continue
-        upright = PdfWriter()
-        page = upright.add_page(source)
-        if page.rotation:
-            page.transfer_rotation_to_content()
-        data = _write(upright)
-        size, boxes = core.spread_boxes(tuple(map(float, page.cropbox)))
+        data, size, boxes = core.pdf_upright(source, _write)
         with ocr_render.PDFIUM:
             pdf = ocr_render._open(data)
             try:
@@ -105,39 +63,22 @@ def _halves(reader, right_first, cuts):
             finally:
                 pdf.close()
         with Image.open(io.BytesIO(ocr_render.render_page(data, 0))) as bitmap:
-            for index in ((1, 0) if right_first else (0, 1)):
-                part = bitmap.crop(core.spread_crop(bitmap.size, bool(index)))
-                yield ocr_pdf.Page(image=ocr_render._png(part), size=size, lines=ocr_pdf.flow(texts[index]))
+            for image, text in core.pdf_halves(bitmap, texts, right_first):
+                yield ocr_pdf.Page(image=image, size=size, lines=ocr_pdf.flow(text))
 
 
 def _merge_input(data):
     if not data.startswith((b"\x89PNG", b"\xff\xd8")):
         return data
     with Image.open(io.BytesIO(data), formats=("PNG", "JPEG")) as img:
-        if img.width * img.height > 20_000_000:
-            raise PdfToolError("Уменьшите картинку до 20 мегапикселей")
-        image = ImageOps.exif_transpose(img).convert("RGBA")
-        canvas = Image.new("RGB", image.size, "white")
-        canvas.paste(image, mask=image.getchannel("A"))
-        out = _Output()
-        canvas.save(out, "PDF", resolution=150)
-        return out.getvalue()
+        return core.pdf_photo(img, _Output(), PdfToolError)
 
 
 def _tables(reader, picks):
     import office_tools
     from table_analysis import number
 
-    pages = ((i + 1, reader.pages[i].extract_text(extraction_mode="layout", layout_mode_space_vertically=False))
-             for i in picks)
-    try:
-        rows = core.pdf_tables(pages, office_tools.MAX_CELLS, number)
-    except ValueError as exc:
-        if str(exc) != "cells":
-            raise
-        raise PdfToolError("Слишком большая таблица, выберите меньше страниц") from None
-    if not rows:
-        raise PdfToolError("В текстовом слое нет строк с разделёнными столбцами")
+    rows = core.pdf_table_rows(reader, picks, office_tools.MAX_CELLS, number, PdfToolError)
     return office_tools.spreadsheet(rows)
 
 
@@ -145,51 +86,24 @@ def _preview(operation, files, plan, right_first, angle):
     def thumbnail(ref, side=None):
         i, n = ref
         with Image.open(io.BytesIO(ocr_render.render_page(files[i][1], n))) as image:
-            if side is not None:
-                image = image.crop(core.spread_crop(image.size, side))
-            image.thumbnail((180, 180))
-            return core.base64_text(ocr_render._png(image))
+            return core.pdf_thumbnail(image, side)
 
     return core.pdf_preview(operation, plan, right_first, angle, thumbnail)
 
 
 def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angle: int,
           right_first: bool, preview=False, dpi=300, details=False, quality="lossless", max_chars=0, single_png=False) -> dict | tuple[bytes, str]:
-    if issue := core.pdf_inputs(operation, len(files)):
-        raise PdfToolError(issue)
-    if operation == "merge":
-        files = core.pdf_combine(files, _merge_input, OUTPUT_MAX)
-        if files is None:
-            raise PdfToolError("Слишком много данных для объединения", 413)
-    readers = [_read(data) for _, data in files]
-    counts = [len(reader.pages) for reader in readers]
-    stem = PurePosixPath(files[0][0]).stem.rstrip(". ") or "document"
-
-    def dimensions(index):
-        page = readers[0].pages[index]
-        return page.cropbox.width, page.cropbox.height, page.rotation
-
-    try:
-        plan = core.pdf_plan(operation, counts, pages, stem, PAGES_MAX, dimensions)
-    except ValueError as exc:
-        raise PdfToolError({"pages": BAD_PAGES, "many": TOO_MANY}.get(str(exc), str(exc))) from None
+    files, readers, total, stem, plan = core.pdf_batch(
+        operation, files, pages, (PAGES_MAX, OUTPUT_MAX), _merge_input, PdfToolError,
+        (ocr_render.PASSWORD, documents.BROKEN, BAD_PAGES, TOO_MANY))
     if preview:
         return _preview(operation, files, plan, right_first, angle)
     picks = plan["picks"]
     output_name = plan["parts"][0][0]
-    if operation == "merge":
-        writer = PdfWriter()
-        core.pdf_merge(writer, readers)
-        return _write(writer), output_name
-
     _, data = files[0]
     reader = readers[0]
     if operation == "info":
-        result = _info(data)
-        if details:
-            box = reader.pages[0].cropbox
-            result.update(core.pdf_details(float(box.width), float(box.height), reader.metadata))
-        return result
+        return core.pdf_describe(reader, ocr_render.pdf_layer_pages(data), len(data), details)
     if operation == "tables":
         return _tables(reader, picks), output_name
     if operation == "text":
@@ -199,34 +113,16 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
         except ValueError as exc:
             raise PdfToolError(str(exc)) from None
     if operation == "split":
-        return _split(reader, plan["parts"], stem)
+        return core.pdf_split_result(reader, plan["parts"], stem, _write, _Output)
     if operation == "png":
-        names = core.pdf_png_names(stem, picks)
-        if single_png and len(names) == 1:
-            index, name = names[0]
-            return ocr_render.render_page(data, index, dpi), name
-        with _Output() as out:
-            with ZipFile(out, "w") as archive:
-                core.pdf_archive(archive, names, lambda i: ocr_render.render_page(data, i, dpi), True)
-            return out.getvalue(), output_name
+        return core.pdf_png_result(data, stem, picks, output_name, (dpi, single_png), ocr_render.render_page, _Output)
     if operation == "spread":
         with _Output() as output:
-            data = ocr_pdf.build(data if len(picks) < counts[0] else None, _halves(reader, right_first, picks), output=output)
+            data = ocr_pdf.build(data if len(picks) < total else None, _halves(reader, right_first, picks), output=output)
         if len(data) > OUTPUT_MAX:
             raise PdfToolError("Результат PDF превышает 60 МиБ. Обработайте меньше страниц.", 413)
         return data, output_name
-    if operation == "delete":
-        return _write(_copy(reader, picks)), output_name
-    if operation == "rotate":
-        writer = PdfWriter(clone_from=reader)
-        core.pdf_rotation(writer, plan["rotated"], angle)
-        return _write(writer), output_name
-
-    writer = PdfWriter(clone_from=reader)
-    core.pdf_compress(writer.pages, quality, Image.Resampling.LANCZOS)
-    writer.compress_identical_objects()
-    packed = _write(writer)
-    return min(data, packed, key=len), output_name
+    return core.pdf_edit(operation, readers, plan, angle, quality, data, _write), output_name
 
 
 async def _process(operation: Operation, files: list[tuple[str, bytes]], *args):
@@ -269,7 +165,5 @@ async def execute_pdf(operation, request, files, pages, angle, right_first, prev
     if isinstance(result, dict):
         return result
     data, name = result
-    types = {".zip": "application/zip", ".pdf": "application/pdf", ".txt": "text/plain", ".png": "image/png",
-             ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}
-    return Response(data, media_type=types[PurePosixPath(name).suffix],
+    return Response(data, media_type=core.pdf_result_type(name),
                     headers={"Content-Disposition": media.disposition(name), "Cache-Control": "no-store"})

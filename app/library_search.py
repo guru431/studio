@@ -4,10 +4,7 @@ from collections import OrderedDict
 import os
 import secrets
 from types import SimpleNamespace
-from urllib.parse import urljoin
 
-from defusedxml.ElementTree import fromstring
-from lxml import html
 import httpx
 
 import clock
@@ -36,12 +33,11 @@ def file_route(source, link):
 
 async def request(source, route, *, params=None, form=None, limit=4 << 20, cookie="", download=False, redirects=3):
     key = os.environ["STUDIO_JACKETT_KEY"] if source == "jackett" else None
-    headers = core.catalogue_headers(source, route, cookie, download, key)
+    method, options = core.catalogue_channel(source, route, cookie, download, key, form, params)
     url = file_route(source, route) if download else origin(source) + route
-    async with reference_routes.stream(source, "POST" if form else "GET", url, conn=CATALOG,
-                                       headers=headers, data=form, params=params, timeout=20) as res:
-        if download and res.is_redirect and redirects > 0 and res.headers.get("location"):
-            return await request(source, urljoin(url, res.headers["location"]), download=True, limit=limit, redirects=redirects-1)
+    async with reference_routes.stream(source, method, url, conn=CATALOG, **options) as res:
+        if (next_url := core.catalogue_redirect(url, res, download, redirects)) is not None:
+            return await request(source, next_url, download=True, limit=limit, redirects=redirects-1)
         res.raise_for_status()
         result = core.BoundedBody(limit)
         async for part in res.aiter_bytes():
@@ -56,17 +52,10 @@ async def books(source, query, fmt, uid):
     if source == "zlib":
         options["cookie"] = zlib_user(uid)
     raw = await request(source, route, **options)
-    if source == "libgen":
-        data = html.document_fromstring(raw, parser=html.HTMLParser(no_network=True, encoding="utf-8"))
-    elif source == "flibusta":
-        data = fromstring(raw)
-    else:
-        data = core.json_decode(raw)
-    items = core.catalogue_items(source, data)
+    items, user = core.catalogue_payload(source, raw)
     quota = None
     cookie = options.get("cookie")
     if source == "zlib":
-        user = data.get("user") or {}
         if cookie and "downloads_limit" not in user:
             try:
                 profile = core.json_decode(await request(source, "/eapi/user/profile", cookie=cookie))
@@ -79,10 +68,6 @@ async def books(source, query, fmt, uid):
 
 def allowed_categories():
     return core.catalogue_categories(os.getenv("STUDIO_TORRENT_CATEGORIES"))
-
-
-def trackers(query):
-    return core.catalogue_trackers(query, os.getenv("STUDIO_JACKETT_TRACKERS", ""))
 
 
 async def torrents(name, query, category):
@@ -104,12 +89,7 @@ async def lookup(uid, q, torrent):
         rows = recall(uid, q.search_id, torrent)
         code, missing, quota = q.search_id, [], None
     else:
-        query = core.catalogue_query(q.query)
-        if not query:
-            raise ValueError()
-        sources = trackers(q.trackers) if torrent else BOOKS
-        if not sources:
-            raise ValueError()
+        query, sources = core.catalogue_targets(q, torrent, BOOKS, os.getenv("STUDIO_JACKETT_TRACKERS", ""))
         tasks = [torrents(s, query, q.category) if torrent else books(s, query, q.book_format, uid) for s in sources]
         found = await asyncio.gather(*tasks, return_exceptions=True)
         rows, missing, quota = core.catalogue_merge(sources, found, q.limit)
@@ -132,23 +112,11 @@ async def torrent(uid, code, number):
 
 async def download(uid, code, number):
     source, key, fmt = core.catalogue_selection(recall(uid, code), number, FORMATS, origin)
-    if source == "archive":
-        meta = core.json_decode(await request(source, "/metadata/" + key))
-        key = core.archive_book_path(meta["files"], fmt, key)
-    elif source == "libgen":
-        page = await request(source, "/ads.php", params={"md5": key})
-        tree = html.document_fromstring(page, parser=html.HTMLParser(no_network=True, encoding="utf-8"))
-        key = file_route(source, core.catalogue_href(tree.xpath(".//a/@href"), key))
-    elif source == "zlib":
-        cookie = zlib_user(uid)
-        if not cookie:
-            raise ValueError()
-        result = core.json_decode(await request(source, "/eapi" + key + "/file", cookie=cookie))
-        if result.get("success") != 1:
-            raise ValueError()
-        key = file_route(source, result["file"]["downloadLink"])
-    elif source != "flibusta":
-        raise ValueError()
+    lookup = core.catalogue_download_request(source, key, zlib_user(uid) if source == "zlib" else None)
+    if lookup is not None:
+        path, options = lookup
+        raw = await request(source, path, **options)
+        key = core.catalogue_download_link(source, key, fmt, raw, file_route)
     raw = await request(source, key, limit=documents.DOC_MAX, download=True)
     if raw.startswith(b"PK") and fmt not in ("epub", "docx"):
         import office_tools

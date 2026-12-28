@@ -283,19 +283,17 @@ async def create(request: Request, dialog: NewDialog | None = None):
         base_url = access["base_url"]
         encrypted = access["token_enc"]
         connection_id = -access["id"]
-    state.DB.execute("INSERT INTO cleaner_contexts(id, user_id, resource, item_id, connection_id, remote_id,"
-                     " base_url, token_enc, created) VALUES (?, ?, 'manual', ?, ?, ?, ?, ?, ?)",
-                     (identifier, uid, identifier, connection_id, identifier, base_url, encrypted, created))
+    key = "manual", identifier, connection_id
+    writes = core.cleaner_context_writes(key, identifier, uid, identifier, (base_url, encrypted), created, (False, False))
+    state.DB.execute(*writes[0])
     try:
         await _call(uid, base_url, token, "PUT", "/chats", json=body)
         operations.check(uid)
         _context(uid, identifier)
     except BaseException:
-        state.DB.execute("DELETE FROM cleaner_contexts WHERE id = ?", (identifier,))
-        # Deletion may have reached Cleaner before the create. Queue it again in case the PUT went through.
-        state.DB.execute("INSERT OR IGNORE INTO cleaner_deletions(id, user_id, remote_id, base_url, token_enc, queued)"
-                         " VALUES (?, ?, ?, ?, ?, ?)",
-                         (identifier, uid, identifier, base_url, encrypted, created))
+        # Повторно поставить удаление в очередь, если запрос создания успел дойти до Cleaner.
+        for query in core.cleaner_manual_rollback(identifier, uid, base_url, encrypted, created):
+            state.DB.execute(*query)
         raise
     return {"id": identifier}
 

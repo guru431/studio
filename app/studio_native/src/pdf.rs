@@ -18,7 +18,20 @@ pub fn pdf_plan<'py>(
     limit: usize,
     wide: &Value<'py>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let py = wide.py();
+    plan_pages(wide.py(), operation, counts, spec, stem, limit, |index| {
+        wide.call1((index,))?.extract()
+    })
+}
+
+pub(crate) fn plan_pages<'py>(
+    py: Python<'py>,
+    operation: &str,
+    counts: Vec<usize>,
+    spec: &str,
+    stem: &str,
+    limit: usize,
+    wide: impl Fn(usize) -> PyResult<(f64, f64, i64)>,
+) -> PyResult<Bound<'py, PyDict>> {
     let count = *counts
         .first()
         .ok_or_else(|| PyValueError::new_err("pages"))?;
@@ -78,8 +91,7 @@ pub fn pdf_plan<'py>(
                 "spread" => {
                     let mut cuts = Vec::new();
                     for i in selected {
-                        let (mut w, mut h, rotation) =
-                            wide.call1((i,))?.extract::<(f64, f64, i64)>()?;
+                        let (mut w, mut h, rotation) = wide(i)?;
                         if rotation % 180 != 0 {
                             std::mem::swap(&mut w, &mut h);
                         }

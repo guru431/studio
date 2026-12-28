@@ -113,13 +113,17 @@ async def read_uploads(request, max_files: int) -> list[tuple[str, bytes]]:
 def pdf_page_texts(data: bytes) -> list[str]:
     """Текст слоя pypdf каждой страницы (пустой — "") до предела TEXT_MAX_CHARS на все страницы:
     гигабайты текста по многим страницам в память не идут."""
-    return pdf_pages(data, lambda page, text: text)
+    return pdf_pages(data)
 
 
-def pdf_pages(data: bytes, probe) -> list:
-    """`probe(страница pypdf, её текст)` каждой страницы по порядку — с пределом и отказами pdf_page_texts."""
+def pdf_pages(data: bytes, probe=None, *, threshold=None, scans=False) -> list:
+    """Текст, слои скана или `probe(страница pypdf, её текст)` в пределах pdf_page_texts."""
     try:
-        pages = core.pdf_content(PdfReader(io.BytesIO(data)).pages, probe, TEXT_MAX_CHARS)
+        source = PdfReader(io.BytesIO(data)).pages
+        if probe is None:
+            pages = core.pdf_page_layers(source, TEXT_MAX_CHARS, threshold, scans)
+        else:
+            pages = core.pdf_content(source, probe, TEXT_MAX_CHARS)
     except Exception:                                 # noqa: BLE001 — pypdf падает на битом файле по-разному
         raise DocumentError(BROKEN) from None
     if pages is None:
@@ -127,22 +131,8 @@ def pdf_pages(data: bytes, probe) -> list:
     return pages
 
 
-def _pdf(data: bytes) -> str:
-    text = core.document_pdf_text(pdf_page_texts(data))
-    if not text:
-        raise DocumentError(SCAN)
-    return text
-
-
 def zip_read_limited(archive, member, limit):
-    info = core.document_zip_entry(archive, member, limit)
-    if info is None:
-        raise DocumentError(BROKEN)
-    with archive.open(info) as source:
-        result = core.zip_content(source, info.file_size, limit)
-    if result is None:
-        raise DocumentError(BROKEN)
-    return result
+    return core.document_member(archive, member, limit, DocumentError, BROKEN)
 
 
 def _docx(data: bytes) -> str:
@@ -177,13 +167,11 @@ def extract(name: str, data: bytes) -> str:
     if reader == "office":
         import office_tools
         try:
-            text = nfc(office_tools.extract(suffix, data))
+            value = office_tools.extract(suffix, data)
         except DocumentError:
             raise
         except Exception:
             raise DocumentError(BROKEN) from None
     else:
-        text = _pdf(data) if reader == "pdf" else nfc(_docx(data) if reader == "docx" else _plain(data))
-    if len(text) > TEXT_MAX_CHARS:
-        raise DocumentError(TOO_LONG)
-    return text
+        value = pdf_page_texts(data) if reader == "pdf" else _docx(data) if reader == "docx" else _plain(data)
+    return core.document_text(reader, value, TEXT_MAX_CHARS, DocumentError, SCAN, TOO_LONG)

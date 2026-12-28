@@ -24,12 +24,13 @@ RESTORATION = {"codeformer": "codeformer-v0.1.0.pth", "gfpgan": "GFPGANv1.4.pth"
 
 
 def service(kind, request):
-    prefix = "STUDIO_SAMPLE_TTS" if kind == "speech" else "STUDIO_REACTOR"
-    base = os.getenv(prefix + "_URL", "").rstrip("/")
-    token = os.getenv(prefix + "_TOKEN", "").strip()
+    try:
+        base, options = core.sample_service(kind, os.environ)
+    except ValueError:
+        raise HTTPException(403, {"code": "internal", "message": "Нужен разрешённый внутренний адрес HTTPS"}) from None
     if not base:
         raise documents.DocumentError("Внутренний сервис не настроен")
-    if (not base.startswith("https://") or "?" in base or "#" in base or cleaner_route.is_external_url(base)):
+    if cleaner_route.is_external_url(base):
         raise HTTPException(403, {"code": "internal", "message": "Нужен разрешённый внутренний адрес HTTPS"})
 
     async def send(route, *, method="GET", limit=1 << 20, raw=False, **kwargs):
@@ -37,8 +38,7 @@ def service(kind, request):
         if cleaner_route.is_external_url(base):
             raise HTTPException(403, {"code": "internal", "message": "Нужен разрешённый внутренний адрес HTTPS"})
         data = core.BoundedBody(limit)
-        async with upstream.stream(SimpleNamespace(id="sample"), method, base + route, keyless=not token,
-                                   auth="Bearer " + token if token else None, timeout=120, **kwargs) as result:
+        async with upstream.stream(SimpleNamespace(id="sample"), method, base + route, **options, **kwargs) as result:
             result.raise_for_status()
             async for chunk in result.aiter_bytes():
                 if not data.append(chunk):
@@ -63,11 +63,9 @@ async def voice(send, files, opts):
     except ValueError as exc:
         raise documents.DocumentError(str(exc)) from None
     sample = await asyncio.to_thread(wav_bytes, sample, sample=True)
-    item["ref_audio"] = core.base64_text(sample)
     result = await send("/v1/audio/speech/clone", method="POST", limit=24 << 20,
-                        json={"items": [item], "mode": "xvec", "score": False})
-    answer, = result["items"]
-    audio = core.base64_data(answer["audio"])
+                        json=core.sample_voice_payload(item, sample))
+    audio = core.sample_voice_response(result)
     return "speech.wav", await asyncio.to_thread(wav_bytes, audio, sample=False)
 
 
@@ -81,7 +79,7 @@ def graph(source, target, opts, prefix):
 def changed(picture, original):
     raw = image_upload.normalize_image(picture, fit=False)
     with Image.open(BytesIO(raw)) as out, Image.open(BytesIO(original)) as target:
-        if not out.getbbox() or out.size != target.size or not ImageChops.difference(out, target).getbbox():
+        if not core.sample_image_changed(out, target, ImageChops.difference):
             raise documents.DocumentError("Изменённое изображение не получено")
     return raw
 
@@ -93,9 +91,8 @@ async def face(send, files, opts):
     workflow = graph(source, target, opts, ident)
     pictures = [await asyncio.to_thread(image_upload.normalize_image, data) for data in (src, dst)]
     for name, data in zip((source, target), pictures):
-        saved = await send("/upload/image", method="POST", data={"overwrite": "false"},
-                           files={"image": (name, data, "image/png")})
-        if saved.get("name") != name or saved.get("subfolder"):
+        saved = await send("/upload/image", **core.sample_face_request(name, data))
+        if not core.sample_face_saved(saved, name):
             raise ValueError()
     job = await send("/prompt", method="POST", json={"prompt": workflow})
     key = core.face_job(job)
@@ -111,9 +108,9 @@ async def face(send, files, opts):
 
 
 async def run(request, action, files, opts):
-    if opts.get("confirmed") is not True:
+    kind = core.sample_target(action, opts)
+    if kind is None:
         raise documents.DocumentError("Подтвердите передачу файлов внутреннему сервису")
-    kind = "speech" if action == "voice-sample" else "photo"
     try:
         send = service(kind, request)
         async with asyncio.timeout(150):

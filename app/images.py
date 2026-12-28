@@ -275,8 +275,7 @@ def ensure_idle(user_id: int) -> None:
 
 
 def _photo_gateways(user_id: int):
-    return (link.connection for link in sections.links(user_id, "photo")
-            if link.connection.kind == "srvllm" and link.connection.proxied)
+    return iter(core.photo_gateways(sections.links(user_id, "photo")))
 
 
 def _photo_operation(user_id: int, format_: str, capability: str = "") -> tuple[Connection, str]:
@@ -300,29 +299,20 @@ def _upscale_mode(conn: Connection, model: str) -> str | None:
 
 def _store(job: Job) -> None:
     """Состояние задания — в его строку истории (описаний и переводов в истории нет)."""
-    if job.kind in TEXT_KINDS:
+    record = core.photo_history(job, TEXT_KINDS, RESTARTING)
+    if record is None:
         return
-    changed = state.DB.execute("UPDATE images SET state = ?, detail = ?, seed = ?, media_id = ?, finished = ?"
-                               " WHERE id = ? AND finished IS NULL",
-                               (job.state, job.detail, job.seed, job.media_id, job.finished_at, job.id)).rowcount
-    if changed and job.finished_at is not None and job.detail != RESTARTING:   # повтор впереди — не итог
+    sql, args, notify = record
+    if state.DB.execute(sql, args).rowcount and notify:   # повтор впереди — не итог
         push.job_finished("images", job.id)
 
 
 def _row(user_id: int, image_id: str):
     """Своя картинка не из корзины (`deleted`, trash.py), иначе 404."""
-    row = state.DB.execute("SELECT * FROM images WHERE id = ? AND user_id = ? AND deleted IS NULL",
-                           (image_id, user_id)).fetchone()
+    row = state.DB.execute(*core.gallery_row(user_id, image_id, False)).fetchone()
     if row is None:
         raise HTTPException(404, {"code": "gone", "message": "такой картинки нет"})
     return row
-
-
-def started(row) -> float:
-    """Начало работы строки: у строки серии — переход из очереди в работу (Job.started в памяти),
-    а не создание серии; задания в памяти нет — время создания."""
-    job = JOBS.get(row["id"])
-    return job.started if job is not None else row["created"]
 
 
 def _out(row, with_chain=True) -> dict:
@@ -330,7 +320,7 @@ def _out(row, with_chain=True) -> dict:
     иначе длинные цепочки раздули бы страницу и добавили запросов к базе на каждый шаг."""
     end = row["finished"] if row["finished"] is not None else clock.NOW()
     chain = chains.of_image(row["user_id"], row)
-    out = core.image_view(row, chain, started(row), end)
+    out = core.photo_list_entry(row, chain, JOBS, end)
     if with_chain:
         out["chain"] = chains.annotate(row["user_id"], chain)
     return card.mark(out, "photo", row)
@@ -352,8 +342,8 @@ def recover() -> None:
 
 
 def _route(conn, model):
-    return core.json_encode([*connections.model_endpoint(conn), model_options.api_id(conn, "photo", model),
-                       _upscale_mode(conn, model)])
+    return core.photo_route(connections.model_endpoint(conn), model_options.api_id(conn, "photo", model),
+                            _upscale_mode(conn, model))
 
 
 def resume() -> None:
@@ -364,27 +354,16 @@ def resume() -> None:
                             " ORDER BY user_id, created DESC, id", (RESUMED,)).fetchall()
     queues: dict[int, list[Job]] = {}
     for row in rows:
-        upscale_scale = None
-        model = row["model"]
-        conn = None
         try:
-            if row["route"]:
-                saved_id = core.json_decode(row["route"])[0]
-                step = chains.of_image(row["user_id"], row)[-1]
-                if step["kind"] == "upscale":
-                    conn = next((c for c in _photo_gateways(row["user_id"])
-                                 if c.id == saved_id and _upscale_mode(c, model)), None)
-                    upscale_scale = step.get("scale", 2)
-                else:
-                    conn, model = sections.resolve(row["user_id"], "photo", saved_id, model)
+            target = core.photo_restart_target(row, chains.of_image, _photo_gateways, _upscale_mode, sections.resolve)
         except (HTTPException, ValueError, IndexError, TypeError):
-            conn = None
-        if (conn is None or _route(conn, model) != row["route"]
-                or (row["mask_media_id"] is not None and not _mask_allowed(conn, model))):
+            target = None
+        fields = core.photo_restart_job(row, target, _route, _mask_allowed, RESUMED)
+        if fields is None:
             state.DB.execute("UPDATE images SET state = 'error', detail = ?, finished = ? WHERE id = ?",
                              (ROUTE_CHANGED, clock.NOW(), row["id"]))
             continue
-        job = Job(**core.photo_recovered(row, conn, model, RESUMED, upscale_scale))
+        job = Job(**fields)
         JOBS[job.id] = job
         queues.setdefault(job.user_id, []).append(job)
     for uid, jobs in queues.items():
@@ -429,10 +408,7 @@ async def stop() -> None:
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
-    for job in JOBS.values():
-        if job.state == "queued":
-            core.photo_end_queued(job, "error", INTERRUPTED if job.resumed else RESTARTING, clock.NOW())
-            _store(job)
+    core.photo_shutdown(JOBS.values(), INTERRUPTED, RESTARTING, clock.NOW, _store)
 
 
 # ---- ввод: форма, фото, маска --------------------------------------------------
@@ -494,16 +470,12 @@ async def create_job(request: Request):
         if error := core.photo_validation(body, mask is not None, series_limit()):
             raise _series_refused(error)
         image = await forms.photo(uid, upload, body.source_media_id, VIDEO_PIXELS)
-        if image is None and (mask is not None or body.mask_media_id is not None):
-            raise UploadError(forms.BRUSH_SOURCE, 422)
+        if error := core.photo_input_error(body, image, mask, forms.BRUSH_SOURCE):
+            raise UploadError(*error)
         if body.mask_media_id is not None:
-            if mask is not None:
-                raise UploadError("нужна одна маска: файл или маска прежней правки")
             mask = await forms.history_file(uid, body.mask_media_id)
         if mask is not None:
             mask = await asyncio.to_thread(prepare_brush_mask, mask, image)
-        if body.size == "original" and image is None:
-            raise HTTPException(422, {"code": "image", "message": "для исходного размера нужно фото"})
     except UploadError as e:
         raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
     except (ValidationError, json.JSONDecodeError):
@@ -543,15 +515,13 @@ async def create_job(request: Request):
         raise
     now = clock.NOW()
     before = chains.of_source(uid, source_id)
-    jobs = []
     # В ленте первая строка серии сверху, на миллисекунду новее следующей.
     ids = [uuid.uuid4().hex for _ in range(count)]
-    variants = core.photo_variations(ids, seeds, strengths, now, body.strength, image is not None)
-    for i, variant in enumerate(variants):
-        job = Job(**variant, user_id=uid, conn=conn, model=model, prompt=body.prompt, size=size, image=image,
-                  mask=mask, source_media_id=source_id, mask_media_id=mask_id)
-        _insert(job, before, strengths[i], option.get("label"), _seed_allowed(conn, model))
-        jobs.append(job)
+    jobs = core.photo_batch(Job, ids, seeds, strengths, now, body,
+                            dict(user_id=uid, conn=conn, model=model, size=size, image=image,
+                                 mask=mask, source_media_id=source_id, mask_media_id=mask_id))
+    for job, strength in zip(jobs, strengths):
+        _insert(job, before, strength, option.get("label"), _seed_allowed(conn, model))
     task = asyncio.create_task(run_series(jobs) if count > 1 else run_job(jobs[0]))
     core.photo_bind_series(jobs, task)
     log.info("задание %s: %s, строк — %d", jobs[0].id[:8], size, count)
@@ -618,19 +588,7 @@ async def create_upscale(request: Request):
 MCP_PHOTO_RESULT = ("f.media_id IS NOT json_extract(j.result, '$.photo.source_media_id')"
                     " AND f.media_id IS NOT json_extract(j.result, '$.photo.mask_media_id')")
 MCP_PHOTO_TOOLS = ('image_generate', 'image_edit', 'generate_image', 'edit_image', 'upscale_image')
-MCP_PHOTOS = f"""
-SELECT COALESCE(m.id, j.id) AS id, j.user_id, j.id AS mcp_job_id, j.server AS mcp_server,
-       j.tool, j.status, j.error, j.model, j.prompt, j.created, j.finished, m.id AS media_id, j.server_id,
-       json_extract(j.result, '$.photo') AS photo,
-       substr(json_extract(j.result, '$.text'), 1, 100) AS report
-FROM mcp_section_jobs j
-LEFT JOIN mcp_section_files f ON f.job_id = j.id AND f.user_id = j.user_id AND {MCP_PHOTO_RESULT}
-  AND EXISTS (SELECT 1 FROM media mf WHERE mf.id = f.media_id AND mf.user_id = j.user_id AND mf.mime LIKE 'image/%')
-LEFT JOIN media m ON m.id = f.media_id AND m.user_id = j.user_id
-WHERE j.section = 'photo' AND j.tool IN {MCP_PHOTO_TOOLS}
-  AND (m.id IS NOT NULL OR (f.media_id IS NULL AND j.status <> 'completed'))
-  AND NOT EXISTS (SELECT 1 FROM mcp_gallery_trash g WHERE g.id = COALESCE(m.id, j.id) AND g.user_id = j.user_id)
-"""
+MCP_PHOTOS = core.gallery_feed_sql(MCP_PHOTO_TOOLS, MCP_PHOTO_RESULT)
 
 
 def _mcp_photo_out(row):
@@ -670,8 +628,7 @@ async def list_images(request: Request, before: "float | None" = None,
     native = db.page(state.DB, "images", uid, *cursors, extra=extra, extra_args=args, after=newer)
     remote = db.page(state.DB, "(" + MCP_PHOTOS + ")", uid, *cursors,
                      extra=remote_extra, extra_args=args, after=newer)
-    rows = core.gallery_page([*native, *remote], limit, newer is not None)
-    return {"items": [_mcp_photo_out(r) if "mcp_job_id" in r.keys() else _out(r, with_chain=False) for r in rows]}
+    return core.photo_feed(native, remote, limit, newer is not None, _out)
 
 
 @router.post("/descriptions", status_code=202)
@@ -704,13 +661,11 @@ def _text_status(job_id: str, request: Request, kind: str):
     подтвердит получение (_text_received) или не пройдёт TEXT_KEEP_SEC от первой выдачи."""
     _prune()
     job = JOBS.get(job_id)
-    if job is None or job.user_id != request.state.user.id or job.kind != kind:
-        raise HTTPException(404, {"code": "gone", "message": "задание забыто или не существовало"})
-    if job.state != "done":
-        return _status(job)
-    result = core.photo_deliver(job, clock.NOW)
+    available, result = core.photo_text_view(job, request.state.user.id, kind, clock.NOW, TEXT_WORDS)
+    if not available:
+        raise HTTPException(404, result)
     if result is None:
-        raise HTTPException(404, {"code": "gone", "message": TEXT_WORDS[kind][1]})
+        return _status(job)
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
@@ -837,10 +792,7 @@ async def variants(image_id: str, request: Request):
     def made_from(media_id: "str | None") -> list[dict]:
         if media_id is None:
             return []
-        rows = state.DB.execute("SELECT * FROM images WHERE user_id = ? AND source_media_id = ? AND id != ?"
-                                " AND state = 'done' AND media_id IS NOT NULL AND deleted IS NULL"
-                                " ORDER BY created DESC, id DESC LIMIT ?",
-                                (uid, media_id, image_id, VARIANTS_MAX))
+        rows = state.DB.execute(*core.photo_variants(uid, media_id, image_id, VARIANTS_MAX))
         return [_out(r, with_chain=False) for r in rows]
 
     return {"siblings": [] if remote else made_from(row["source_media_id"]), "children": made_from(row["media_id"])}
@@ -893,7 +845,7 @@ async def purge(user_id: int, item_id: str) -> None:
         return
     state.DB.execute("DELETE FROM images WHERE id = ?", (item_id,))
     JOBS.pop(item_id, None)
-    for media_id in {row["media_id"], row["source_media_id"], row["mask_media_id"]} - {None}:
+    for media_id in core.gallery_purge_ids(row, True):
         if not media.referenced(user_id, media_id):
             await media.delete_async(user_id, media_id)
     log.info("картинка %s: удалена", item_id[:8])
@@ -1076,15 +1028,12 @@ async def release_after_cancel(job: Job, *, cancelled=True, wait=CANCEL_RELEASE_
     """Release модели отменённого задания сразу после конца его запроса. 409 — slot-gate ещё
     считает запрос (свой или чужой): повтор с паузой до `wait` секунд."""
     deadline = clock.NOW() + wait
-    prefix = "отменено" if cancelled else TEXT_WORDS[job.kind][0]
-    if job.conn.kind != "srvllm":                 # у внешнего сервиса карты студии нет
-        return prefix
-    slot = job.options.get("release_id")
-    if job.kind not in TEXT_KINDS and not slot:
+    prefix, slot, text = core.photo_release_plan(job, cancelled, TEXT_WORDS, TEXT_KINDS)
+    if not text and not slot:
         return prefix
     while True:
         try:
-            r = await release_description(job.conn, job.model) if job.kind in TEXT_KINDS else await release(job.conn, slot)
+            r = await release_description(job.conn, job.model) if text else await release(job.conn, slot)
         except httpx.HTTPError as e:
             log.warning("задание %s: release не прошёл (%s)", job.id[:8], type(e).__name__)
             return f"{prefix}; карту освободить не удалось — шлюз недоступен: {type(e).__name__}"
@@ -1147,7 +1096,7 @@ async def run_job(job: Job) -> None:
                 await describe(job)
                 outcome = ("done", TEXT_WORDS[job.kind][0], None, None)
             else:
-                if job.resumed and (job.source_media_id or job.mask_media_id) and job.image is None:
+                if core.photo_need_input(job):
                     await _reload(job)
                 data, seed, mime = await generate(job)
                 outcome = ("done", "готово", (data, mime), seed)
@@ -1176,17 +1125,14 @@ async def run_job(job: Job) -> None:
                 state_, detail = "error", f"сбой службы: {type(e).__name__}"
                 log.warning("задание %s: картинка не сохранена — сбой %s", job.id[:8], type(e).__name__)
         if job.state == "cancelling":                 # и отмена во время записи картинки
-            job.description = None
-            if job.media_id is not None:
-                # ссылка снимается до await: остановка службы посреди удаления не оставит строку
-                # images, указывающую на файл, которого уже нет
-                mid, job.media_id = job.media_id, None
+            # Снять ссылку до await, чтобы остановка посреди удаления не оставила строку без файла.
+            if (mid := core.photo_cancelled_media(job)) is not None:
                 await media.delete_async(job.user_id, mid)
             # запрос кончился (картинкой или ошибкой) — картинку не выдаём, карту освобождаем
             job.detail = "запрос завершён — освобождаю карту"
             _store(job)
             if job.kind in TEXT_KINDS:
-                job.state, job.detail = "cancelled", (description_cleanup or "отменено").replace(TEXT_WORDS[job.kind][0], "отменено")
+                core.photo_done_cancelled(job, description_cleanup, TEXT_WORDS)
             else:
                 job.state, job.detail = "cancelled", await release_after_cancel(job)
             return

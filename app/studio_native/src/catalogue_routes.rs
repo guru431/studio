@@ -100,7 +100,7 @@ fn catalogue_file_route(
 }
 
 #[pyfunction]
-fn catalogue_headers<'py>(
+pub(crate) fn catalogue_headers<'py>(
     source: &str,
     route: &str,
     cookie: &Value<'py>,

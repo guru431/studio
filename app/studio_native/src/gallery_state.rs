@@ -73,7 +73,12 @@ fn photo_bind_series(jobs: &List<'_>, task: &Value<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn photo_end_queued(job: &Value<'_>, state: &str, detail: &str, now: f64) -> PyResult<()> {
+pub(super) fn photo_end_queued(
+    job: &Value<'_>,
+    state: &str,
+    detail: &str,
+    now: f64,
+) -> PyResult<()> {
     job.setattr("state", state)?;
     job.setattr("detail", detail)?;
     job.setattr("finished_at", now)?;
@@ -149,7 +154,10 @@ fn photo_accept_text(
 }
 
 #[pyfunction]
-fn photo_deliver<'py>(job: &Value<'py>, now: &Value<'py>) -> PyResult<Option<Dict<'py>>> {
+pub(super) fn photo_deliver<'py>(
+    job: &Value<'py>,
+    now: &Value<'py>,
+) -> PyResult<Option<Dict<'py>>> {
     let text = job.getattr("description")?;
     if text.is_none() {
         return Ok(None);

@@ -57,20 +57,14 @@ def expire() -> None:
 
 def projects(uid: int, aid: int) -> list[str]:
     expire()
-    return [r[0] for r in state.DB.execute(
-        "SELECT m.project FROM project_members m JOIN agents a ON a.id = m.agent_id"
-        " JOIN users u ON u.id = a.user_id WHERE m.user_id = ? AND m.agent_id = ? AND u.disabled = 0 AND " + LIVE,
-        (uid, aid, clock.NOW()))]
+    return [r[0] for r in state.DB.execute(*core.grant_query(uid, aid, None, LIVE, clock.NOW()))]
 
 
 def role(uid: int, aid: int, pid: str | None) -> str | None:
     """Роль действующей выдачи участника (`editor`, `viewer`); владелец компьютера и чужой — None."""
     if pid is None:
         return None
-    row = state.DB.execute(
-        "SELECT m.role FROM project_members m JOIN agents a ON a.id = m.agent_id JOIN users u ON u.id = a.user_id"
-        " WHERE m.user_id = ? AND m.agent_id = ? AND m.project = ? AND u.disabled = 0 AND " + LIVE,
-        (uid, aid, pid, clock.NOW())).fetchone()
+    row = state.DB.execute(*core.grant_query(uid, aid, pid, LIVE, clock.NOW())).fetchone()
     return row[0] if row else None
 
 
@@ -82,8 +76,7 @@ def editable(request: Request, aid: int, pid: str | None) -> None:
 
 def agent(uid: int, aid: int, pid: str | None = None, *, shared: bool = False):
     row = state.DB.execute("SELECT id, user_id, name, has_pin, platform FROM agents WHERE id = ?", (aid,)).fetchone()
-    if row is not None and (row["user_id"] == uid or row["platform"] != "android" and
-            (pid in projects(uid, aid) if pid is not None else shared and bool(projects(uid, aid)))):
+    if core.grant_visible(row, uid, aid, pid, shared, projects):
         return row
     raise HTTPException(404, {"code": "not_found", "message": "нет такого компьютера", "computer": True})
 
@@ -135,30 +128,16 @@ def _journal(request: Request, row, kind: str) -> None:
 def drop(grants) -> None:
     """В транзакции зовущего: выдачи `(agent_id, project, user_id)` — прочь вместе с личными вкладками и местом
     участника и его ссылками «Поделиться» на этот проект (их создавал прежний код). После COMMIT — `wake(grants)`."""
-    for aid, pid, uid in grants:
-        for table in ("project_members", "code_member_tabs", "chat_shares"):     # имена — из кода
-            state.DB.execute(f"DELETE FROM {table} WHERE agent_id = ? AND project = ? AND user_id = ?", (aid, pid, uid))
-        state.DB.execute("UPDATE code_place SET agent_id = NULL, project = NULL WHERE user_id = ?"
-                         " AND agent_id = ? AND project = ?", (uid, aid, pid))
+    for query in core.revoke_grants(grants):
+        state.DB.execute(*query)
 
 
 def wake(grants) -> None:
     """После отзыва: память службы участника о проекте — прочь, потоки компьютера — разбудить."""
     import claude_code
-    for aid, pid, uid in grants:
-        pdf = claude_code.PDFS.get(uid)
-        if pdf and pdf[0][:2] == (aid, pid):
-            del claude_code.PDFS[uid]
-        view = claude_code.code_visualizations.VIEWS.get(uid)
-        if view and view[2:4] == (aid, pid):
-            del claude_code.code_visualizations.VIEWS[uid]
-    # Генератор SSE проверяет разрешение до выдачи каждого события; будим и тихие потоки.
-    computers = {aid for aid, _, _ in grants}
-    for (agent_id, _), queues in list(bridge.WATCHERS.items()):
-        if agent_id in computers:
-            for q in list(queues):
-                if not q.full():
-                    q.put_nowait(("ping", None))
+    # Генератор SSE проверяет разрешение до выдачи каждого события. Будим и тихие потоки.
+    for q in core.revoke_previews(grants, claude_code.PDFS, claude_code.code_visualizations.VIEWS, bridge.WATCHERS):
+        q.put_nowait(("ping", None))
 
 
 def granted(owner_id: int) -> list[tuple[int, str, int]]:
@@ -237,10 +216,7 @@ async def add_member(aid: int, pid: str, body: Member, request: Request):
         raise HTTPException(422, {"code": "member", "message": "укажите логин или email другого активного пользователя Студии"})
     now = clock.NOW()
     expire()
-    if state.DB.execute("INSERT INTO project_members(agent_id, project, user_id, created, role, expires)"
-                        " VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING",
-                        (aid, pid, user["id"], now, body.role,
-                         None if body.term is None else now + TERMS[body.term])).rowcount:
+    if state.DB.execute(*core.grant_create(aid, pid, user["id"], now, body, TERMS)).rowcount:
         _journal(request, owner(request, aid), "add")
         log.info("пользователь %d: выдан доступ участнику %d к проекту компьютера %d",
                  request.state.user.id, user["id"], aid)
@@ -261,12 +237,11 @@ async def set_role(aid: int, pid: str, uid: int, body: Role, request: Request):
                                (aid, pid, uid)).fetchone()
     if current is None:
         raise HTTPException(404, {"code": "not_found", "message": "нет такого участника"})
-    if body.role == "editor" and current[0] != "editor":
+    confirm, update = core.grant_update(aid, pid, uid, body.role, current)
+    if confirm:
         await _check(request, aid, pid)
         expire()
-    if not state.DB.execute("UPDATE project_members SET role = ? WHERE agent_id = ? AND project = ? AND user_id = ?"
-                            " AND role = ? AND created = ? AND expires IS ?",
-                            (body.role, aid, pid, uid, *current)).rowcount:
+    if not state.DB.execute(*update).rowcount:
         raise HTTPException(404, {"code": "not_found", "message": "нет такого участника"})
     _journal(request, row, "add")
     log.info("пользователь %d: роль участника %d проекта компьютера %d изменена", request.state.user.id, uid, aid)

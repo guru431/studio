@@ -10,15 +10,12 @@ W = documents.W
 
 def word(data, detailed):
     with office.package(data) as archive:
-        root = fromstring(archive.read("word/document.xml"))
-        annotations = (core.word_notes(archive.namelist(), lambda path: fromstring(archive.read(path)), W)
-                       if detailed else {})
-    return core.word_content(root, annotations, detailed, W)
+        return core.office_word(archive, detailed, W, fromstring)
 
 
 def slides(data):
     with office.package(data) as z:
-        yield from core.slide_sections(z.namelist(), lambda path: fromstring(z.read(path)), True)
+        yield from core.office_slide_text(z, True, fromstring)
 
 
 def book_metadata(suffix, data):

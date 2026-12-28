@@ -259,12 +259,12 @@ def open_new_chat(mobile=False):
              " && !document.querySelector('.project-conversation').hidden && !document.querySelector('#messages .msg')")]
 
 
-def add_cloud(cloud, name="Облако"):
-    """Облако в разделе «Чат» с отмеченной моделью cloud-chat (у openai при подключении не отмечено ничего)."""
+def add_cloud(cloud, name="Облако", *, model="cloud-chat"):
+    """Облако в разделе «Чат» с одной отмеченной моделью."""
     return ("eval", "cloud", f"""(async () => {{ const m = {API};
       const c = await m.api('POST', '/api/connections', {{ name: {name!r}, kind: 'openai',
         base_url: {cloud.base_url!r}, token: {cloud.TOKEN!r}, sections: ['chat'] }});
-      await m.api('PUT', '/api/sections/chat/links/' + c.id, {{ models: ['cloud-chat'] }});
+      await m.api('PUT', '/api/sections/chat/links/' + c.id, {{ models: [{model!r}] }});
       await m.loadMe(); return c.id; }})()""")
 
 

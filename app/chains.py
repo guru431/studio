@@ -66,9 +66,6 @@ def annotate(user_id: int, chain: list[dict]) -> list[dict]:
         if kind == "mcp":
             import images
             return images._mcp_photo_row(user_id, ident) is not None
-        sql = {"image": "SELECT 1 FROM images WHERE id = ? AND user_id = ? AND deleted IS NULL",
-               "video": "SELECT 1 FROM videos WHERE id = ? AND user_id = ? AND deleted IS NULL",
-               "media": "SELECT 1 FROM media WHERE id = ? AND user_id = ?"}
-        return state.DB.execute(sql[kind], (ident, user_id)).fetchone() is not None
+        return state.DB.execute(*core.gallery_chain_query(kind, ident, user_id)).fetchone() is not None
 
     return core.visible_chain(chain, live)

@@ -118,7 +118,7 @@ fn document_reader(suffix: &str, supported: &Value<'_>) -> PyResult<Option<&'sta
 }
 
 #[pyfunction]
-fn document_pdf_text(pages: &Value<'_>) -> PyResult<String> {
+pub(crate) fn document_pdf_text(pages: &Value<'_>) -> PyResult<String> {
     let mut text = String::new();
     for page in pages.try_iter()? {
         let page = page?;
@@ -133,7 +133,7 @@ fn document_pdf_text(pages: &Value<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn document_zip_entry<'py>(
+pub(crate) fn document_zip_entry<'py>(
     archive: &Value<'py>,
     member: &Value<'py>,
     limit: usize,

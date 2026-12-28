@@ -53,7 +53,7 @@ fn mirror_rules<'py>(
     )))
 }
 
-fn sides<'py>(pair: &Value<'py>, cid: i64) -> PyResult<(Value<'py>, Value<'py>)> {
+pub(super) fn sides<'py>(pair: &Value<'py>, cid: i64) -> PyResult<(Value<'py>, Value<'py>)> {
     let a = pair.get_item("state_a")?;
     let b = pair.get_item("state_b")?;
     Ok(if pair.get_item("a")?.eq(cid)? {

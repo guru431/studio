@@ -43,6 +43,7 @@ def main():
         media_sandbox.restrict(Path.cwd(), media_tools=False, office=False, document_code=Path(__file__).parent)
         resource.setrlimit(resource.RLIMIT_AS, (768 << 20, 768 << 20))
         resource.setrlimit(resource.RLIMIT_CPU, (25, 30))
+    from importlib import import_module
     import documents
     from starlette.responses import Response
 
@@ -51,25 +52,9 @@ def main():
     stream = sys.stdin.buffer
     kind, args = core.document_job_input(stream.readline(), stream.read)
     try:
-        if kind == "text":
-            result = documents.extract(*args)
-        elif kind == "kb_pdf":
-            result = documents.pdf_page_texts(*args)
-        elif kind == "fb2":
-            import office_tools
-            result = office_tools.fb2_book(*args)
-        elif kind in ("pdf_scan_pages", "pdf_layer_pages"):
-            import ocr_render
-            reader = ocr_render.pdf_scan_pages if kind == "pdf_scan_pages" else ocr_render.pdf_layer_pages
-            result = reader(*args)
-        elif kind == "files":
-            import file_tools
-            result = file_tools.operation(*args)
-        elif kind == "pdf":
-            import pdf_tools
-            result = pdf_tools.apply(*args)
-        else:
-            raise ValueError()
+        module, handler = core.document_handler(kind)
+        provider = documents if module == "documents" else import_module(module)
+        result = getattr(provider, handler)(*args)
         header, data = core.document_job_output(kind, result, Response)
     except Exception as error:
         if not hasattr(error, "status"):

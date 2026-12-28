@@ -223,7 +223,7 @@ fn personal_link_range<'py>(
 }
 
 #[pyfunction]
-fn snapshot_evictions<'py>(
+pub(super) fn snapshot_evictions<'py>(
     cache: &Dict<'py>,
     incoming: u64,
     max_entries: usize,

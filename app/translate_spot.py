@@ -29,10 +29,9 @@ class Line:
 
 def parse(content: str) -> list[Line]:
     """Строки ответа по порядку; без координат — мимо."""
-    return [Line(*row) for row in core.spot_lines(content, SCALE)]
+    return core.scan_spot_lines(content, SCALE, Line)
 
 
 def group(lines: list[Line]) -> list[dict]:
     """Блоки `{"source", "box": [x1, y1, x2, y2]}` в порядке первых строк."""
-    rows = [(line.text, line.box) for line in lines]
-    return [{"source": text, "box": list(box)} for text, box in core.spot_blocks(rows, GAP, HEIGHTS)]
+    return core.scan_spot_groups(lines, GAP, HEIGHTS)

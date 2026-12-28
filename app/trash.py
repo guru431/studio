@@ -126,7 +126,7 @@ class Kind:
                                                   # корзину частью записи другого вида (скан перевода): её нет в
                                                   # списке, её не возвращают и не удаляют саму, уборка и очистка
                                                   # корзины её пропускают — удаляет `purge` той записи
-                                                  # (`_alone`)
+                                                  # (`recycle_exclusions`)
 
 
 HEAD = 80                                         # знаков текста записи в названии строки корзины
@@ -213,49 +213,20 @@ def _kind(name: str) -> Kind:
     return KINDS[name]
 
 
-def _bytes(kind: Kind, user_id: int, item_id: str) -> int:
-    return state.DB.execute(f"SELECT COALESCE(SUM(size), 0) FROM media WHERE user_id = :uid AND id IN ({kind.files})",
-                            {"uid": user_id, "id": item_id}).fetchone()[0]
-
-
-def _alone(kind: Kind, column: str = "id") -> str:
-    """Условие (`AND …`) по id строки (`column`): строка в корзине сама по себе, а не частью записи другого вида
-    (`Kind.part`)."""
-    return f" AND {column} NOT IN (SELECT id FROM {kind.table} WHERE {kind.part})" if kind.part else ""
-
-
 def _members(kind: Kind, uid: int, item_id: str, live: str = "") -> list[str]:
     """id строк записи корзины `item_id`: она сама, а у вида с `group` — все строки её группы (тот же столбец группы
     и та же отметка `deleted`). Чужая, не в корзине или часть записи другого вида (`Kind.part`) — []."""
-    row = state.DB.execute(f"SELECT deleted{', ' + kind.group if kind.group else ''} FROM {kind.table}"
-                           f" WHERE id = ? AND user_id = ? AND deleted IS NOT NULL{live}{_alone(kind)}",
-                           (item_id, uid)).fetchone()
-    if row is None or not kind.group or row[kind.group] is None:
-        return [] if row is None else [item_id]
-    return [r["id"] for r in state.DB.execute(f"SELECT id FROM {kind.table} WHERE user_id = ? AND deleted = ?"
-                                              f" AND {kind.group} IS ?", (uid, row["deleted"], row[kind.group]))]
-
-
-def _locked(kind: Kind, uid: int, hidden) -> "tuple[str, tuple]":
-    """Условие (`AND …`) и аргументы: строки вида, закрытые блокировкой сверх своего раздела, — сканы запертых
-    «Чата» и «Перевода» (`lock_policy.hidden_scans`, как лента и поиск «Сканов»: имя документа — содержимое)."""
-    if kind.table == "translations":
-        sub, args = lock_policy.hidden_translations(uid, hidden)
-    elif kind.table == "scans":
-        sub, args = lock_policy.hidden_scans(uid, hidden)
-    else:
-        return "", ()
-    return (f" AND id NOT IN ({sub})", args) if sub else ("", ())
+    return [row["id"] for row in state.DB.execute(*core.recycle_group(kind, uid, item_id, live))]
 
 
 def _trash_rows(uid: int, hidden):
     for name, kind in KINDS.items():
         if kind.section in hidden:
             continue
-        locked, args = _locked(kind, uid, hidden)
-        sql = core.trash_query(kind, _alone(kind), locked)
-        for row in state.DB.execute(sql, (uid, *args)).fetchall():
-            yield _entry(name, kind, row), row[kind.group or "id"], row["deleted"], _bytes(kind, uid, row["id"])
+        locked, args = core.recycle_locked(kind, uid, hidden)
+        sql = core.trash_query(kind, core.recycle_exclusions(kind, "id"), locked)
+        for row in state.DB.execute(sql, (uid, *args)):
+            yield _entry(name, kind, row), row[kind.group or "id"], row["deleted"], row["bytes"]
 
 
 @router.get("")
@@ -280,8 +251,7 @@ async def restore(kind: str, item_id: str, request: Request):
             chat_projects.access(uid, project_id, write=True)
     if found.restoring is not None:
         found.restoring(uid, ids)
-    state.DB.execute(f"UPDATE {found.table} SET deleted = NULL WHERE user_id = ?"
-                     " AND id IN (SELECT value FROM json_each(?))", (uid, core.json_encode(ids)))
+    state.DB.execute(*core.recycle_restore(found, uid, ids))
     if found.search is not None:
         for one in ids:
             search.reindex_item(found.search, one)
@@ -323,9 +293,7 @@ async def empty(body: Confirm, request: Request):
     operations.check(uid)
     done, left = set(), set()
     for name, kind in KINDS.items():
-        group = f", {kind.group}" if kind.group else ""
-        for row in state.DB.execute(f"SELECT id, deleted{group} FROM {kind.table} WHERE user_id = ? AND deleted IS NOT NULL"
-                                    f"{_alone(kind)}", (uid,)).fetchall():
+        for row in state.DB.execute(*core.recycle_candidates(kind, uid)).fetchall():
             # перед каждой — заново: окончательное удаление прежней могло унести и эту (медиа диалога, скан перевода)
             if state.DB.execute(f"SELECT 1 FROM {kind.table} WHERE id = ? AND deleted IS NOT NULL",
                                 (row["id"],)).fetchone() is None:
@@ -370,27 +338,18 @@ def storage(user_id: int, hidden: "set[str] | frozenset[str]") -> dict:
     heaviest, trashed, failed = [], [], []
     for name, kind in KINDS.items():
         visible = not kind.live and kind.section not in hidden
-        locked, args = _locked(kind, user_id, hidden) if visible else ("", ())
-        top, total = core.storage_queries(kind, _alone(kind, "t.id"), locked)
+        locked, args = core.recycle_locked(kind, user_id, hidden) if visible else ("", ())
+        top, total = core.storage_queries(kind, core.recycle_exclusions(kind, "t.id"), locked)
         if visible:
             heaviest.extend((_entry(name, kind, row), row["bytes"])
                             for row in state.DB.execute(top, (user_id, *args, HEAVIEST)))
         count, size = state.DB.execute(total, (user_id,)).fetchone()
         trashed.append((kind.section, count, size))
-    for table, where in FAILED.items():
-        count = state.DB.execute(f"SELECT COUNT(*) FROM {table} WHERE user_id = ? AND deleted IS NULL AND {where}",
-                                 (user_id,)).fetchone()[0]
-        failed.append((KINDS[table].section, count))
-    for name, section, query, source_keys in (
-            ("mcp_photo", "photo", images.MCP_PHOTOS,
-             "json_extract(t.photo, '$.source_media_id'), json_extract(t.photo, '$.mask_media_id')"),
-            ("mcp_video", "video", videos.MCP_VIDEOS, "t.source_media_id")):
-        if section in hidden:
-            continue
-        for row in state.DB.execute(f"SELECT t.id, t.prompt, SUM(m.size) AS bytes FROM ({query}) t JOIN media m"
-                                    f" ON m.user_id = t.user_id AND m.id IN (t.media_id, {source_keys})"
-                                    " WHERE t.user_id = ? AND t.media_id IS NOT NULL"
-                                    " GROUP BY t.id ORDER BY bytes DESC LIMIT ?", (user_id, HEAVIEST)):
+    counts = state.DB.execute(*core.failed_counts(FAILED, user_id))
+    for table, row in zip(FAILED, counts, strict=True):
+        failed.append((KINDS[table].section, row[0]))
+    for name, query, args in core.gallery_space(images.MCP_PHOTOS, videos.MCP_VIDEOS, hidden, user_id, HEAVIEST):
+        for row in state.DB.execute(query, args):
             heaviest.append((_entry(name, KINDS[name + "_trash"], row), row["bytes"]))
     return core.recycle_storage(heaviest, trashed, failed, HEAD, HEAVIEST)
 
@@ -398,11 +357,8 @@ def storage(user_id: int, hidden: "set[str] | frozenset[str]") -> dict:
 def move_failed(user_id: int, sections: list[str]) -> int:
     """Неудачные и отменённые записи разделов без содержимого (FAILED) — в корзину (кончившиеся: идущих среди них
     нет). Итог — сколько."""
-    moved, now = 0, clock.NOW()
-    for section in dict.fromkeys(sections):
-        table = FAILED_SECTIONS[section]
-        moved += state.DB.execute(f"UPDATE {table} SET deleted = ? WHERE user_id = ? AND deleted IS NULL"
-                                  f" AND {FAILED[table]}", (now, user_id)).rowcount
+    writes = core.failed_writes(sections, FAILED_SECTIONS, FAILED, user_id, clock.NOW())
+    moved = sum(state.DB.execute(*query).rowcount for query in writes)
     log.info("пользователь %d: неудачные в корзину — %d", user_id, moved)
     return moved
 
@@ -424,11 +380,9 @@ async def purge_expired() -> int:
     вернуть, пока шла предыдущая. Сбой одной записи не останавливает прочие. Итог — число удалённых."""
     edge, done = clock.NOW() - TRASH_SEC, 0
     for name, kind in KINDS.items():
-        rows = state.DB.execute(f"SELECT id, user_id FROM {kind.table} WHERE deleted IS NOT NULL AND deleted < ?"
-                                f"{_alone(kind)}", (edge,)).fetchall()
-        for row in rows:
-            if state.DB.execute(f"SELECT 1 FROM {kind.table} WHERE id = ? AND deleted IS NOT NULL AND deleted < ?"
-                                f"{_alone(kind)}", (row["id"], edge)).fetchone() is None:
+        listing, recheck = core.recycle_expired(kind, edge)
+        for row in state.DB.execute(*listing).fetchall():
+            if state.DB.execute(recheck, (row["id"], edge)).fetchone() is None:
                 continue
             try:
                 if name == "translations":

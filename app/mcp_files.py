@@ -136,26 +136,14 @@ def _candidates(task) -> list[dict]:
     """Файлы диалога для серверов: PER_TURN новейших вложений (кроме ходов, отклонённых моделью хода) и PER_TURN
     новейших медиа диалога; строки без файла учётки пропускаются."""
     refused = chat._refused_turns(chat._messages(task.chat_id), task.model) - {task.user_message_id}
-    attachments = state.DB.execute(
-            "SELECT a.id, a.name, a.media_id, a.message_id, m.mime, m.size FROM attachments a"
-            " JOIN messages g ON g.id = a.message_id JOIN media m ON m.id = a.media_id AND m.user_id = a.user_id"
-            " WHERE g.chat_id = ? AND a.user_id = ? AND a.cleaner_used = 0"
-            " AND g.role = 'user'"           # картинки результатов MCP (вложения ответа) серверам не уходят
-            " ORDER BY a.created DESC, a.rowid DESC",
-            (task.chat_id, task.user_id))
-    media_rows = state.DB.execute(
-            "SELECT c.id, c.name, c.media_id, c.mime, c.size FROM chat_media c JOIN media m ON m.id = c.media_id"
-            " AND m.user_id = c.user_id WHERE c.chat_id = ? AND c.user_id = ? AND c.deleted IS NULL"
-            " ORDER BY c.created DESC, c.rowid DESC"
-            " LIMIT ?", (task.chat_id, task.user_id, PER_TURN))
-    return core.mcp_candidates(attachments, media_rows, refused, PER_TURN)
+    attachments, media_rows = core.mcp_transfer_candidates(task.chat_id, task.user_id, PER_TURN)
+    return core.mcp_candidates(state.DB.execute(*attachments), state.DB.execute(*media_rows), refused, PER_TURN)
 
 
 def _fresh(f: dict, sid: int, stamp: str):
     """Живая загрузка файла `f` на сервер `sid` с тем же stamp (моложе UPLOAD_TTL_SEC) или None."""
-    return state.DB.execute(  # имена таблицы и столбца — из _candidates, не из запроса
-        f"SELECT artifact_id, path FROM {f['table']} WHERE {f['key']} = ? AND server_id = ? AND stamp = ?"
-        " AND created > ?", (f["id"], sid, stamp, clock.NOW() - UPLOAD_TTL_SEC)).fetchone()
+    query = core.mcp_transfer_query(f, sid, stamp, clock.NOW() - UPLOAD_TTL_SEC, None)
+    return state.DB.execute(*query).fetchone()
 
 
 def _blocked(item, tool, row) -> "str | None":
@@ -196,8 +184,8 @@ def _allowed(task, sid: int, stamp: str, *tools, file=None) -> bool:
         return False
     off, _ = mcp_sources.tool_state(row["mcp_tools_off"])
     return (sid in mcp_sources.dialog_servers(task.user_id, row, task.conn) and _consent(row).get(str(sid)) == stamp
-            and all(access.tool_allowed(task.user_id, sid, tool["name"]) and tool["name"] not in off.get(sid, ())
-                    and _blocked(item, tool, row) is None for tool in tools))
+            and core.mcp_transfer_tools(task.user_id, sid, tools, off, access.tool_allowed,
+                                        lambda tool: _blocked(item, tool, row)))
 
 
 def _line(name: str, path: str, aid: str) -> str:
@@ -229,7 +217,8 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
         if not access.tool_allowed(task.user_id, sid, upload["name"]):
             continue
         trusted = protected_policy.mcp_model_trusted(item)
-        eligible = [f for f in files if trusted or not (row["protected_used"] or protected_policy.media_is_protected(task.user_id, f["media_id"]))]
+        eligible = core.mcp_transfer_files(files, trusted, row["protected_used"], task.user_id,
+                                           protected_policy.media_is_protected)
         if not eligible:
             continue
         transfer = mcp_sections.artifact_transfer(found.tools)
@@ -276,9 +265,7 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
                 steps.append(report.failed(f, exc.detail["message"]))
                 continue
             sent += len(data)
-            state.DB.execute(f"INSERT OR REPLACE INTO {f['table']}({f['key']}, server_id, artifact_id, path, stamp,"
-                             " created) VALUES (?, ?, ?, ?, ?, ?)",
-                             (f["id"], sid, done["id"], done["path"], stamp, clock.NOW()))
+            state.DB.execute(*core.mcp_transfer_query(f, sid, stamp, clock.NOW(), done))
             report.given_file(f, done["path"], done["id"])
         notes.append(report.finish())
         log.info("чат %s: MCP %d — файлов %d", task.chat_id[:8], sid, report.given)
@@ -452,9 +439,8 @@ async def set_consent(chat_id: str, body: ConsentIn, request: Request):
     if body.allow and not access.tool_allowed(uid, body.server_id, UPLOAD):
         raise mcp_client.refused("Нет доступа к инструменту MCP")
     stamp = mcp_sources.stamp(item["secret_enc"])
-    data = _consent(row)
-    data[str(body.server_id)] = stamp if body.allow else REFUSED + stamp
-    state.DB.execute("UPDATE chats SET mcp_file_consent = ? WHERE id = ?", (core.json_encode(data, sort_keys=True), chat_id))
+    data = core.mcp_attachment_consent(_consent(row), body.server_id, stamp, body.allow, REFUSED)
+    state.DB.execute("UPDATE chats SET mcp_file_consent = ? WHERE id = ?", (data, chat_id))
     log.info("чат %s: MCP %d — файлы диалога %s", chat_id[:8], body.server_id, "разрешены" if body.allow else "нет")
     return {"mcp_file_consent": consent_state(uid, chat._chat_row(uid, chat_id))}
 
@@ -578,18 +564,18 @@ async def result_file(chat_id: str, message_id: str, step: int, n: int, request:
     if not access.tool_allowed(uid, server["id"], item.get("tool", "")):
         raise HTTPException(404, {"code": "gone", "message": GONE})
     local = entry.get("local_media")
-    if local and state.DB.execute("SELECT 1 FROM media WHERE id=? AND user_id=?", (local, uid)).fetchone():
-        if preview and not (row["protected_used"] or server["protected"]):
-            from my_files import local_preview, stored_preview_kind
+    current = bool(local and state.DB.execute("SELECT 1 FROM media WHERE id=? AND user_id=?", (local, uid)).fetchone())
+    mode = core.mcp_file_delivery(current, bool(row["protected_used"] or server["protected"]), preview,
+                                  entry.get("mime"), mcp_sections.INLINE_MIME)
+    if mode == "preview":
+        from my_files import local_preview, stored_preview_kind
 
-            lock_policy.require_media(uid, local)
-            name = entry.get("name", "")
-            kind = stored_preview_kind(name, entry.get("mime", ""))
-            return await local_preview(uid, local, name, kind=kind)
-        if preview:
-            raise HTTPException(404, {"code": "gone", "message": GONE})
-        return await media.serve(uid, local, request, cache="no-store",
-                                 download="" if entry.get("mime") in mcp_sections.INLINE_MIME else "1")
-    if preview:
+        lock_policy.require_media(uid, local)
+        name = entry.get("name", "")
+        kind = stored_preview_kind(name, entry.get("mime", ""))
+        return await local_preview(uid, local, name, kind=kind)
+    if mode in ("inline", "download"):
+        return await media.serve(uid, local, request, cache="no-store", download="" if mode == "inline" else "1")
+    if mode == "gone":
         raise HTTPException(404, {"code": "gone", "message": GONE})
     return await _result_response(uid, server, item.get("tool"), entry, request)

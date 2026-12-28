@@ -55,12 +55,6 @@ log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/connections")
 
 
-def _plain(text: str) -> str:
-    if "\x00" in text or any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
-        raise ValueError("недопустимые знаки")
-    return text
-
-
 class Params(SamplingParams):
     """null (или нет поля) — параметр не слать."""
     model_config = ConfigDict(strict=False)
@@ -76,7 +70,7 @@ class Suggestion(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     title: str = Field(min_length=1, max_length=TITLE_MAX)
     text: str = Field(min_length=1, max_length=SUGGESTION_TEXT_MAX)
-    _check = field_validator("title", "text")(classmethod(lambda cls, v: _plain(v)))
+    _check = field_validator("title", "text")(classmethod(lambda cls, v: core.profile_text(v)))
 
 
 class ProfileIn(BaseModel):
@@ -85,7 +79,7 @@ class ProfileIn(BaseModel):
     params: Params = Field(default_factory=Params)
     suggestions: list[Suggestion] = Field(default_factory=list, max_length=SUGGESTIONS_MAX)
     model_params: dict[str, Params] = Field(default_factory=dict)
-    _check = field_validator("system_text")(classmethod(lambda cls, v: _plain(v)))
+    _check = field_validator("system_text")(classmethod(lambda cls, v: core.profile_text(v)))
 
     @field_validator("model_params")
     @classmethod
@@ -118,16 +112,7 @@ def put(owner_id: int | None, conn_id: int, body: ProfileIn) -> dict:
     """Профиль целиком; пустой — строка удаляется (`profile_set` снова ложь)."""
     conn = connections.get(owner_id, conn_id, own=True)
     _no_cleaner(conn)
-    values = core.profile_values(body.model_dump(exclude_none=True))
-    if values is None:
-        state.DB.execute("DELETE FROM connection_profiles WHERE connection_id = ?", (conn.id,))
-    else:
-        state.DB.execute(
-            "INSERT INTO connection_profiles(connection_id, system_text, params, suggestions, model_params, updated)"
-            " VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(connection_id) DO UPDATE SET system_text = excluded.system_text,"
-            " params = excluded.params, suggestions = excluded.suggestions, model_params = excluded.model_params,"
-            " updated = excluded.updated",
-            (conn.id, *values, clock.NOW()))
+    state.DB.execute(*core.profile_write(conn.id, body.model_dump(exclude_none=True), clock.NOW))
     log.info("подключение %d: профиль сохранён", conn.id)
     return _view(conn)
 

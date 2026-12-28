@@ -206,7 +206,7 @@ fn catalogue_search<'py>(
 }
 
 #[pyfunction]
-fn catalogue_items<'py>(source: &str, data: &Value<'py>) -> PyResult<Value<'py>> {
+pub(crate) fn catalogue_items<'py>(source: &str, data: &Value<'py>) -> PyResult<Value<'py>> {
     match source {
         "libgen" => {
             let tables = data.call_method1("xpath", ("//table[@id=\"tablelibgen\"]",))?;

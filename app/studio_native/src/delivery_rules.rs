@@ -32,7 +32,7 @@ fn ntfy_targets<'py>(rows: &List<'py>, skip: &Value<'py>) -> PyResult<List<'py>>
 }
 
 #[pyfunction]
-fn ntfy_previous<'py>(old: &Value<'py>, server: &str) -> PyResult<Option<Value<'py>>> {
+pub(super) fn ntfy_previous<'py>(old: &Value<'py>, server: &str) -> PyResult<Option<Value<'py>>> {
     if old.is_truthy()? && old.get_item("server")?.eq(server)? {
         return Ok(Some(old.get_item("token_enc")?));
     }

@@ -132,7 +132,7 @@ pub(super) fn history_fit(fmt: Option<&str>, size: (u32, u32), maximum: u64, his
 }
 
 #[pyfunction]
-fn photo_fields<'py>(
+pub(super) fn photo_fields<'py>(
     fields: &Bound<'py, PyDict>,
     source: Option<&[u8]>,
 ) -> PyResult<Bound<'py, PyDict>> {

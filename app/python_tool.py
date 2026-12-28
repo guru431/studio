@@ -46,17 +46,13 @@ def decode(raw):
 
 async def run(files, opts):
     error = documents.DocumentError("Проверьте подтверждение, лимиты и настройку изолированного Python")
-    if opts.get("confirmed") is not True or not files:
-        raise error
     try:
-        code, inputs = core.python_inputs(files, documents.clean_name)
-    except ValueError:
+        timeout, payload = core.isolated_python_packet(files, opts, documents.clean_name)
+    except (ValueError, TypeError, RecursionError):
         raise error from None
-    timeout = opts.get("timeout", 60)
     ident = "studio-file-" + uuid.uuid4().hex
     try:
         argv = command(os.getenv("STUDIO_PYTHON_IMAGE", ""), ident, timeout)
-        payload = core.json_bytes({"code": code.decode("utf-8-sig"), "files": inputs})
         proc = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
                                                      stderr=asyncio.subprocess.DEVNULL,
                                                      env=core.isolated_python_env(os.environ))

@@ -21,7 +21,7 @@ fn management_pairs<'py>(py: Python<'py>, text: &str) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn backup_retired<'py>(
+pub(super) fn backup_retired<'py>(
     daily: &List<'py>,
     migrations: &List<'py>,
     published: &Value<'py>,

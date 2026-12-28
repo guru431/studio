@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import media_spool as spool
+from studio_native import core
 
 READ_FILE = 1 << 2
 READ = (1 << 0) | READ_FILE | (1 << 3)  # execute, read file, read directory
@@ -66,24 +67,8 @@ def restrict_sockets(office):
 
 
 def allowed_paths(work, *, media_tools=True, office=True, document_code=None):
-    permissions = {Path("/usr"): READ, Path("/etc/fonts"): READ, Path("/etc/ld.so.cache"): READ_FILE,
-                   Path("/dev/null"): READ_FILE | WRITE, Path("/dev/urandom"): READ_FILE}
-    if media_tools:
-        data = spool.work(work)
-        permissions.update({work / "run": WORK_FILES, data / "output": WORK_FILES, data / "home": WORK_FILES,
-                            data / "inputs": READ, work / "config.ini": READ_FILE, work / "yt-dlp": READ_FILE | 1})
-        permissions.update({Path("/opt/studio/video-tools"): READ, Path("/opt/studio/vot"): READ,
-                            Path("/etc/ssl"): READ,
-                            Path("/dev/dri"): READ | WRITE})
-    else:
-        permissions[work] = WORK_FILES | ((1 << 9) if office else 0)
-        if document_code is not None:
-            permissions[document_code] = READ
-            permissions[Path(sys.prefix)] = READ
-    if not media_tools and office:
-        # Debian links share/registry/main.xcd from /usr to this system registry file.
-        permissions[Path("/etc/libreoffice/registry/main.xcd")] = READ_FILE
-    return permissions
+    data = spool.work(work) if media_tools else None
+    return core.media_sandbox_rules(work, data, office, document_code, sys.prefix, (READ_FILE, READ, WRITE, WORK_FILES))
 
 
 def restrict(work, *, media_tools=True, office=True, document_code=None):
@@ -109,21 +94,15 @@ def restrict(work, *, media_tools=True, office=True, document_code=None):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 3:
+    launch = core.media_sandbox_command(sys.argv, spool.LIBRARY_MAX, spool.OUTPUT_MAX)
+    if launch is None:
         sys.exit(125)
-    work, *command = sys.argv[1:]
-    media_tools = command[0] not in {"--document", "--audio"}
-    office = command[0] == "--document"
-    if not media_tools:
-        command = command[1:]
-    if not command:
-        sys.exit(125)
+    work, command, media_tools, office, limit = launch
 
     import resource
 
     try:
         restrict(Path(work), media_tools=media_tools, office=office)
-        limit = spool.LIBRARY_MAX if media_tools else spool.OUTPUT_MAX
         resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
         os.execv(command[0], command)
     except OSError:

@@ -79,16 +79,13 @@ async def _rounds(task) -> "tuple[str | None, str]":
             task.tools = []
         specs = _specs(task) if rounds < chat_tools.PART_ROUNDS else []
         task.spec_size = chat.spec_tokens(specs, task.ratio)
-        thinking = (task.thinking if task.conn is not None and task.thinking is not None
-                    and sections.is_local(task.conn, task.model) else None)
-        payload = core.round_payload(task.params, model_options.api_id(task.conn, "chat", task.model),
-                                     task._request(bool(specs)), specs, thinking, None)
+        payload = core.round_request(task, specs, model_options.api_id(task.conn, "chat", task.model),
+                                     sections.is_local, False, None)
         error, ending, calls, text = await task._round(payload, False, part=True)
         if error is not None:
             return error, text
         if ending is chat.BUSY:                        # 503: тот же круг заново, как у хода
-            if task.conn is not None and not task.freed and task.conn.kind == "srvllm" and sections.is_local(task.conn, task.model):
-                task.freed = True
+            if core.round_free_images(task, sections.is_local):
                 await task._free_images()
                 continue
             if (error := await task._wait_card()) is not None:

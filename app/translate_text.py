@@ -124,6 +124,7 @@ TERM_CHARS = 200                 # знаков термина и его пер�
 TERM_STEM = 4                    # термин от стольких букв совпадает и с окончанием («договор» — «договора»)
 #: тон перевода учётки: пусто — как в исходнике, без слов в указании
 TONES = {"formal": "Use a formal, official register.", "plain": "Use a plain, simple, everyday register."}
+PROMPT_RULES = (BLOCKS, TONES, GLOSSARY, CONTEXT, TERM_STEM)
 
 
 class TranslateError(Exception):
@@ -256,8 +257,12 @@ async def detect(conn, model: str, text: str, remote: "str | None" = None) -> "s
 
 
 def subtitle_instructions(lang):
-    return "\n".join(filter(None, (prompt_catalog.render("subs_translate"),
-                                  prompt_catalog.render("subs_ru_hint") if lang == "ru" else None)))
+    return core.translation_subtitle_hint(lang, prompt_catalog.render)
+
+
+def chunk_prompt(text, source, target, glossary, context, tone, blocks, subtitle, override):
+    return core.translation_system(text, (source, target), glossary, context, (tone, blocks, subtitle, override),
+                                   (LANGS, PROMPT, PROMPT_RULES), prompt_catalog.render)
 
 
 async def chunk(conn, model: str, text: str, source: str, target: str, on_delta, *, blocks: bool = False,
@@ -268,9 +273,7 @@ async def chunk(conn, model: str, text: str, source: str, target: str, on_delta,
     `[DONE]` без иного; `length` — `Cut`, прочий (`content_filter`, `error`) и поток без конца (обрыв) — ошибка, а
     не готовый перевод. `remote` — контекст Cleaner записи: кусок идёт в шлюз Cleaner (подключение через Cleaner).
     `glossary` — все пары учётки: в указание — только встретившиеся в куске (`terms`); `tone` — ключ TONES."""
-    system = system_override or system_prompt(source, target, blocks, context, terms(glossary, text), tone)
-    if subtitle and (hint := subtitle_instructions(target)):
-        system += "\n" + hint
+    system = chunk_prompt(text, source, target, glossary, context, tone, blocks, subtitle, system_override)
     body = _body(conn, model, system, text, 0.2, MAX_TOKENS) | {"stream": True}
     stream = core.TranslationStream()
     routed = remote is not None

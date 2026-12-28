@@ -235,12 +235,9 @@ async def _stream(session, route, extra, request, name, missing, *, inline=None)
     песочница CSP). Сервер ответил 404 — `missing()`."""
     async with AsyncExitStack() as stack:
         stack.push_async_callback(session.close)
-        headers = {**session.headers(rpc=False), **extra, "Accept-Encoding": "identity"}
-        value = request.headers.get("range", "")
-        if value:
-            if len(value) > 64 or not media.RANGE_RE.fullmatch(value):
-                return Response(status_code=416)
-            headers["Range"] = value
+        headers = core.file_request_headers(session.headers(rpc=False), extra, request.headers.get("range", ""))
+        if headers is None:
+            return Response(status_code=416)
         try:
             response = await stack.enter_async_context(upstream.stream(
                 SimpleNamespace(id=session.sid), "GET", mcp_sections.endpoint(session, route), keyless=True,
@@ -691,11 +688,9 @@ async def create_link(sid: int, body: PathIn, request: Request):
     if active >= LINKS_MAX:
         raise mcp.refused("Слишком много действующих ссылок — отзовите ненужные", "links", 409)
     token, lid, now = secrets.token_urlsafe(32), uuid.uuid4().hex, clock.NOW()
-    state.DB.execute("INSERT INTO file_links(id, token_hash, user_id, server_id, stamp, path_enc, name_enc, size,"
-                     " mtime, created, expires, content_digest) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-                     (lid, security.digest(token), uid, sid, stamp, security.encrypt(path).decode(),
-                      security.encrypt(entry["name"]).decode(), size, entry["mtime"], now, now + LINK_SEC,
-                      security.encrypt(digest).decode()))
+    fields = security.encrypt(path), security.encrypt(entry["name"]), security.encrypt(digest)
+    state.DB.execute(*core.file_link_write((lid, security.digest(token), uid, sid), stamp, fields,
+                                          size, entry["mtime"], now, LINK_SEC))
     security_log.record(uid, "file_link_create", digest=request.state.digest, ip=auth.client_ip(request))
     log.info("пользователь %d: ссылка на файл %s, mcp %d", uid, lid[:8], sid)
     origin = auth.request_origin(request) or state.CFG.origin.rstrip("/")
@@ -710,9 +705,7 @@ async def links(request: Request):
                             " WHERE l.user_id = ? AND l.revoked IS NULL ORDER BY l.created DESC",
                             (request.state.user.id,)).fetchall()
     import project_links
-    result = [core.personal_link_card(row["id"], row["server_id"], row["server"], _plain(row["name_enc"]),
-                                      row["size"], row["created"], row["expires"]) for row in rows]
-    return sorted([*result, *project_links.links(request)], key=lambda r: r["created"], reverse=True)
+    return core.file_link_cards(rows, _plain, project_links.links(request))
 
 
 @router.delete("/links/{lid}", status_code=204)
@@ -776,17 +769,15 @@ def _resolve(row):
 
 def _require_live_link(lid, session):
     item = _link_source(_live("l.id", lid))
-    if item["secret_enc"] != session.stamp or item["url"] != session.url:
+    if not core.file_source_valid(item, session.stamp, session.url):
         raise _gone()
 
 
 @asynccontextmanager
 async def _link_slot(lid, ip):
-    if lid in LINK_OPEN_IDS or ip in LINK_OPEN_IPS or len(LINK_OPEN_IDS) >= LINK_OPENS_MAX:
+    if not core.file_link_slot(LINK_OPEN_IDS, LINK_OPEN_IPS, lid, ip, LINK_OPENS_MAX):
         raise HTTPException(429, {"code": "file_busy", "message": "Подождите, пока завершится скачивание"},
                             headers=chat_shares.PUBLIC_HEADERS | {"Retry-After": "2"})
-    LINK_OPEN_IDS.add(lid)
-    LINK_OPEN_IPS.add(ip)
     try:
         yield
     finally:
@@ -819,7 +810,7 @@ async def _link_metadata(session, row, path):
     try:
         async with asyncio.timeout(LINK_METADATA_SEC):
             entry = await _entry(session, path, timeout=LINK_METADATA_SEC)
-        if entry["size"] not in (None, row["size"]) or entry["mtime"] != row["mtime"]:
+        if not core.file_link_matches(entry, row):
             raise _gone()
     except (HTTPException, TimeoutError):
         raise _gone() from None
@@ -863,9 +854,11 @@ async def _link_snapshot(session, row, path, key, expires):
         verified = True
         yield snapshot
     finally:
-        ttl = expires - clock.NOW()
-        if verified and ttl > 0 and size <= LINK_CACHE_BYTES:
-            for old in core.snapshot_evictions(LINK_SNAPSHOTS, size, LINK_CACHE_MAX, LINK_CACHE_BYTES):
+        keep = core.file_link_snapshot(LINK_SNAPSHOTS, verified, expires, clock.NOW(), size,
+                                      LINK_CACHE_MAX, LINK_CACHE_BYTES)
+        if keep:
+            ttl, stale = keep
+            for old in stale:
                 _drop_snapshot(old)
             timer = asyncio.get_running_loop().call_later(ttl, _drop_snapshot, key)
             LINK_SNAPSHOTS[key] = (snapshot, size, timer)
@@ -910,12 +903,11 @@ async def check(body: TokenIn, request: Request):
 @public.post("/f/open", status_code=204)
 async def open_link(body: TokenIn, request: Request):
     row, _, entries = await _verified(body, request)
-    ticket = [COOKIE, row["id"], clock.NOW()]
-    if isinstance(entries, dict):
-        if body.item not in entries:
-            raise _gone()
-        ticket.extend((body.item, security.digest(request.cookies[auth.COOKIE]) if row["audience"] != "public" else None))
-    opened = security.encrypt(core.json_encode(ticket)).decode("ascii")
+    ticket = core.file_link_open(COOKIE, row, clock.NOW(), entries, body.item,
+                                 lambda: security.digest(request.cookies[auth.COOKIE]))
+    if ticket is None:
+        raise _gone()
+    opened = security.encrypt(ticket).decode("ascii")
     log.info("ссылка на файл %s открыта", row["id"][:8])
     response = Response(status_code=204, headers=chat_shares.PUBLIC_HEADERS)
     response.set_cookie(COOKIE, opened, max_age=OPEN_SEC, path="/f/file", secure=True, httponly=True,

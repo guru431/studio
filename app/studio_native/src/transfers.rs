@@ -11,11 +11,11 @@ type Event<'py> = (bool, bool, Option<(Bound<'py, PyAny>, Option<String>)>);
 pub struct TransferProgress {
     status: Py<PyDict>,
     #[pyo3(get)]
-    rows: Py<PyList>,
+    pub(super) rows: Py<PyList>,
     #[pyo3(get)]
-    current: Option<Py<PyDict>>,
+    pub(super) current: Option<Py<PyDict>>,
     #[pyo3(get)]
-    duration: f64,
+    pub(super) duration: f64,
 }
 
 fn rounded(value: f64) -> f64 {
@@ -80,7 +80,7 @@ impl TransferProgress {
 #[pymethods]
 impl TransferProgress {
     #[new]
-    fn new(status: &Dict<'_>) -> PyResult<Self> {
+    pub(super) fn new(status: &Dict<'_>) -> PyResult<Self> {
         let rows = status
             .call_method1("setdefault", ("transfers", PyList::empty(status.py())))?
             .cast_into::<PyList>()?;
@@ -92,7 +92,7 @@ impl TransferProgress {
         })
     }
 
-    fn begin(
+    pub(super) fn begin(
         &mut self,
         py: Python<'_>,
         name: &Bound<'_, PyString>,
@@ -111,7 +111,7 @@ impl TransferProgress {
         self.clear_retry(py)
     }
 
-    fn accept<'py>(
+    pub(super) fn accept<'py>(
         &mut self,
         py: Python<'py>,
         line: &str,
@@ -209,7 +209,13 @@ impl TransferProgress {
         }
     }
 
-    fn merging(&self, py: Python<'_>, data: &[u8], index: usize, total: usize) -> PyResult<()> {
+    pub(super) fn merging(
+        &self,
+        py: Python<'_>,
+        data: &[u8],
+        index: usize,
+        total: usize,
+    ) -> PyResult<()> {
         if let Some(value) = merge_percent(data, self.duration) {
             self.update(py, "merge", value, index, total)?;
         }

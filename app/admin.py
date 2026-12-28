@@ -8,7 +8,6 @@
 """
 import asyncio
 import concurrent.futures
-import fnmatch
 import logging
 import os
 import shutil
@@ -379,16 +378,18 @@ async def _apply_user_patch(uid: int, body: UserPatch, admin: auth.User, changes
     state.DB.execute("BEGIN")
     try:
         was = state.DB.execute("SELECT is_admin, ldap_guid FROM users WHERE id = ?", (uid,)).fetchone()
-        if body.password is not None and was is not None and was["ldap_guid"] is not None:
-            raise HTTPException(409, {"code": "ldap_password", "message": "Пароль этой учётной записи меняется в Active Directory"})
-        if body.disabled or body.is_admin is False:
+        try:
+            revoke, end, event = core.admin_effects(was, body)
+        except ValueError:
+            raise HTTPException(409, {"code": "ldap_password", "message": "Пароль этой учётной записи меняется в Active Directory"}) from None
+        if revoke:
             account.keep_active_admin(uid)
         if changes:
             state.DB.execute(*core.section_update("users", changes, uid, None))
-        if was is not None and body.is_admin is not None and bool(was["is_admin"]) != body.is_admin:
-            security_log.record(uid, "admin_grant" if body.is_admin else "admin_revoke")   # без адреса администратора
-        digests = auth.end_sessions(uid) if body.disabled or body.password is not None else []
-        if body.disabled or body.is_admin is False:
+        if event:
+            security_log.record(uid, event)   # без адреса администратора
+        digests = auth.end_sessions(uid) if end else []
+        if revoke:
             email_accounts.revoke_invited_by(uid)
         state.DB.execute("COMMIT")
     except sqlite3.IntegrityError:
@@ -431,15 +432,15 @@ def _probe(media_dir: Path) -> tuple[int, int, int | None, float | None]:
     смонтирована) — OSError наружу; каталога копий нет — копий нет; список не прочитался — неизвестно."""
     disk = shutil.disk_usage(media_dir)
     try:
-        names = sorted(e.name for e in os.scandir(media_dir / "backup")
-                       if fnmatch.fnmatchcase(e.name, manage.BACKUP_GLOB))
-        newest = (media_dir / "backup" / names[-1]).stat().st_mtime if names else None
+        with os.scandir(media_dir / "backup") as entries:
+            count, name = core.backup_listing(entries, manage.BACKUP_GLOB)
+        newest = (media_dir / "backup" / name).stat().st_mtime if name else None
     except FileNotFoundError:
-        names, newest = [], None
+        count, newest = 0, None
     except OSError as e:
         log.warning("хранилище: список копий базы не прочитан (%s)", type(e).__name__)
         return disk.free, disk.total, None, None
-    return disk.free, disk.total, len(names), newest
+    return disk.free, disk.total, count, newest
 
 
 def _daemon(name: str, fn, *args) -> concurrent.futures.Future:
@@ -524,19 +525,9 @@ async def service_status():
     now = clock.NOW()
     storage = await get_storage()
     worker = await media_workbench.capabilities()
-    cleaner = state.DB.execute("SELECT count(*) AS total, MIN(queued) AS oldest FROM cleaner_deletions").fetchone()
-    expiring = state.DB.execute(
-        "SELECT (SELECT count(*) FROM project_members WHERE expires > ? AND expires <= ?) +"
-        " (SELECT count(*) FROM chat_project_members WHERE expires > ? AND expires <= ?)",
-        (now, now + 86400, now, now + 86400)).fetchone()[0]
-    failures = state.DB.execute(
-        "SELECT COALESCE(SUM(CASE WHEN kind = 'login_fail' THEN count ELSE 0 END), 0) AS login,"
-        " COALESCE(SUM(CASE WHEN kind = 'unlock_fail' AND detail = 'pin' THEN count ELSE 0 END), 0) AS pin,"
-        " COALESCE(SUM(CASE WHEN kind = 'login_fail' AND u.ldap_guid IS NOT NULL THEN count ELSE 0 END), 0) AS ldap"
-        " FROM security_events e JOIN users u ON u.id = e.user_id"
-        " WHERE e.created >= ? AND kind IN ('login_fail', 'unlock_fail')", (now - 3600,)).fetchone()
+    counters = state.DB.execute(*core.service_counters(now)).fetchone()
     cli = studio_cli_api.buffered, studio_cli_api.refusals
-    return core.service_summary(storage, worker, cli, cleaner, expiring, failures, manage.last_rehearsal(state.DB))
+    return core.service_dashboard(storage, worker, cli, counters, manage.last_rehearsal(state.DB))
 
 
 def _record_panel_check(done: concurrent.futures.Future) -> None:

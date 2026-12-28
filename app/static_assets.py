@@ -1,6 +1,5 @@
 """Неизменяемый снимок версии: обмен каталогов при выкладке не меняет старые ответы."""
 import mimetypes
-from functools import cache
 from pathlib import Path
 
 from starlette.exceptions import HTTPException
@@ -9,36 +8,20 @@ from starlette.staticfiles import StaticFiles
 from studio_native import core
 
 
-def module_preloads(directory: Path) -> dict[str, list[str]]:
-    """Static dependencies only; lazy tools stay lazy. Paths use the versioned import-map base."""
-    root = directory.resolve()
-
-    @cache
-    def dependencies(path):
-        path = path.resolve()
-        if not path.is_relative_to(root) or not path.is_file():
-            raise ValueError('Invalid local module dependency')
-        targets = core.static_targets(path.read_text(encoding='utf-8'))
-        children = [(root if absolute else path.parent) / target for absolute, target in targets]
-        return path.relative_to(root).as_posix(), children
-
+def module_preloads(assets: dict) -> dict[str, list[str]]:
+    """Only static dependencies from this snapshot. Lazy tools stay lazy."""
     sections = ('chat', 'photo', 'video', 'speech', 'transcribe', 'ocr', 'translate', 'cleaner', 'owui',
                 'code', 'code-chat', 'search', 'settings', 'admin')
-    result = core.module_graph(root / 'js', dependencies, sections)
-    result['markdown'] = ['vendor/marked.min.js', 'vendor/purify.min.js', 'vendor/highlight.min.js']
-    return result
+    return core.snapshot_preloads(assets, sections)
 
 
 class Snapshot(StaticFiles):
     def __init__(self, directory: Path):
         super().__init__(directory=directory)
-        self.assets = {}
         root = directory.resolve()
-        for path in directory.rglob('*'):
-            if path.is_file() and path.resolve().is_relative_to(root):
-                raw = path.read_bytes()
-                mime = 'text/javascript' if path.suffix in ('.js', '.mjs') else mimetypes.guess_type(path)[0]
-                self.assets[path.relative_to(directory).as_posix()] = core.static_entry(raw, mime)
+        entries = ((path.relative_to(directory).as_posix(), path.read_bytes())
+                   for path in sorted(directory.rglob('*')) if path.is_file() and path.resolve().is_relative_to(root))
+        self.version, self.assets = core.static_snapshot(entries, mimetypes.guess_type)
 
     async def check_config(self):
         # Каталог уже прочитан при создании; после обмена директорий нужны прежние байты снимка.

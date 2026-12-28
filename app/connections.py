@@ -187,11 +187,9 @@ def token(conn: Connection, *, route: bool = True) -> str:
     начатая до флажка, дальше не идёт. `route=False` — только подсказка ключа карточки (`out`), запроса нет."""
     row = state.DB.execute("SELECT user_id, kind, base_url, token_enc, cleaner, s06, via_cleaner FROM connections WHERE id = ?",
                            (conn.id,)).fetchone()
-    if row is None or row["user_id"] != conn.owner_id:
-        raise upstream.ConnectionChanged(conn, deleted=True)
-    if (row["kind"] != conn.kind or bool(row["cleaner"]) != conn.cleaner or bool(row["s06"]) != conn.s06
-            or bool(row["via_cleaner"]) != conn.via_cleaner or _address(row["base_url"]) != _address(conn.base_url)):
-        raise upstream.ConnectionChanged(conn, deleted=False)
+    changed = core.connection_key_change(conn, row, _address)
+    if changed:
+        raise upstream.ConnectionChanged(conn, deleted=changed == "deleted")
     # маршрут — по свежим флажку администратора и списку: снимок задания, взятый до включения флажка, ключ провайдеру
     # мимо Cleaner не понесёт, а взятый до выключения — в Cleaner (работа, идущая при смене, отказывает словами)
     if route and (cleaner_route.routes(conn) != conn.routed
@@ -436,7 +434,7 @@ def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
     after = Connection(conn.id, conn.user_id, conn.name, kind, changes["base_url"], frozenset(chosen), proxied,
                        cleaner=cleaner, s06=s06, shared=conn.shared, via_cleaner=via)
     reachable = proxied or cleaner_route.routes(after)          # через Cleaner — серверные разделы чата и перевода открыты
-    if not reachable and (set(chosen) - (conn.sections if kept else set())) & sections.SERVER_ONLY:
+    if not core.connection_reachable(reachable, chosen, conn.sections, kept, sections.SERVER_ONLY):
         raise _bad("server", "адрес вне списка разрешённых — уберите подключение из разделов, кроме чата,"
                              " или попросите администратора внести адрес")
     # Сравниваем именно список, а не conn.proxied: переключатель Cleaner ключ не меняет.

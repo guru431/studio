@@ -7,14 +7,22 @@ type Value<'py> = Bound<'py, PyAny>;
 
 #[pyfunction]
 pub fn zip_sums(blocks: &Value<'_>, sha: bool) -> PyResult<(u32, u64, Option<String>)> {
+    zip_blocks(blocks.py(), blocks.try_iter()?, sha)
+}
+
+pub(super) fn zip_blocks<'py>(
+    py: Python<'py>,
+    blocks: impl Iterator<Item = PyResult<Value<'py>>>,
+    sha: bool,
+) -> PyResult<(u32, u64, Option<String>)> {
     let mut digest = sha.then(Sha256::new);
     let mut crc = crc32fast::Hasher::new();
     let mut size = 0;
-    for block in blocks.try_iter()? {
+    for block in blocks {
         let block = block?;
         let data = block.extract::<&[u8]>()?;
         size += data.len() as u64;
-        blocks.py().detach(|| {
+        py.detach(|| {
             crc.update(data);
             if let Some(h) = &mut digest {
                 h.update(data);
@@ -30,11 +38,18 @@ pub fn zip_sums(blocks: &Value<'_>, sha: bool) -> PyResult<(u32, u64, Option<Str
 
 #[pyfunction]
 pub fn file_sha256(blocks: &Value<'_>) -> PyResult<String> {
+    sha_blocks(blocks.py(), blocks.try_iter()?)
+}
+
+pub(super) fn sha_blocks<'py>(
+    py: Python<'py>,
+    blocks: impl Iterator<Item = PyResult<Value<'py>>>,
+) -> PyResult<String> {
     let mut digest = Sha256::new();
-    for block in blocks.try_iter()? {
+    for block in blocks {
         let block = block?;
         let data = block.extract::<&[u8]>()?;
-        blocks.py().detach(|| digest.update(data));
+        py.detach(|| digest.update(data));
     }
     Ok(hex(digest.finalize().into()))
 }

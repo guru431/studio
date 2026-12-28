@@ -22,7 +22,7 @@ MAX_SECONDS = 600
 
 
 def plan(uid, mode, mix, volume, *, submitting=False):
-    if submitting and lock_policy.RESTRICTED.get().intersection({"translate", "transcribe", "speech", "media"}):
+    if submitting and core.dub_locked(lock_policy.RESTRICTED.get(), True):
         raise HTTPException(423, {"code": "screen_locked", "message": "студия заперта"})
     if not core.dub_settings(mode, mix, volume):
         raise HTTPException(422, {"code": "dub", "message": "Проверьте параметры озвучки видео"})
@@ -40,7 +40,7 @@ def connection(job, kind):
     operations.check(job.user_id)
     cid, name, url = job.dubbing["sources"][kind]
     conn, model = sections.resolve(job.user_id, kind, cid, name)
-    if not protected_policy.api_model_trusted(conn) or not conn.proxied or (conn.id, model, conn.base_url) != (cid, name, url):
+    if not protected_policy.api_model_trusted(conn) or not core.dub_target_matches(conn, model, (cid, name, url)):
         raise HTTPException(409, {"code": "dub", "message": "Проверьте параметры озвучки видео"})
     return conn, model
 

@@ -244,9 +244,10 @@ def muted(user_id: int, kind: str) -> frozenset[str]:
 
 def reminders(user_id: int) -> dict[str, int]:
     """Живые сессии учётки → интервал напоминания о ждущей карточке, с (0 — не напоминать; нет строки — умолчание)."""
-    return {row[0]: row[1] * 60 for row in state.DB.execute(
+    rows = state.DB.execute(
         "SELECT s.digest, COALESCE(n.remind, ?) FROM sessions s LEFT JOIN notify_prefs n ON n.digest = s.digest"
-        " WHERE s.user_id = ? AND s.expires > ?", (REMIND_DEFAULT, user_id, clock.NOW()))}
+        " WHERE s.user_id = ? AND s.expires > ?", (REMIND_DEFAULT, user_id, clock.NOW()))
+    return core.reminder_intervals(rows)
 
 
 def notify_later(user_id: int, body: str | dict[str, str], href: str, tag: str, *,
@@ -272,35 +273,18 @@ def unread_scans(scan_ids) -> set:
     """Из документов «Сканов» — те, где не прочитана ни одна страница (есть `failed`, нет `done`/`layer`, как пусто у
     `ocr._readable`): push, ntfy и «Готово за час» (`jobs._ocr`) называют такой «готовый» документ неудачей, а не
     готовностью. Один запрос на любое число документов — «В работе» опрашивается часто."""
-    ids = list(scan_ids)
-    if not ids:
-        return set()
-    rows = state.DB.execute(
-        f"SELECT scan_id FROM scan_pages WHERE scan_id IN ({', '.join('?' * len(ids))}) GROUP BY scan_id"
-        " HAVING SUM(state = 'failed') > 0 AND SUM(state IN ('done', 'layer')) = 0", ids).fetchall()
-    return {row[0] for row in rows}
+    query = core.unread_scans_query(scan_ids)
+    return {row[0] for row in state.DB.execute(*query)} if query else set()
 
 
 def job_finished(table: str, item_id: str, *, tag: str | None = None, failed: bool = False) -> None:
     """После первого сохранения итога: только готовое/ошибка, только подписки владельца, без содержимого. `tag` —
     метка уведомления (нет — id записи), `failed` — «не получилось» и при готовой записи (чат озвучки, где не
     получилась другая часть)."""
-    section, done, error = JOB_NOTICES[table]  # имя таблицы — только из кода
-    if table == "scans" and state.DB.execute("SELECT 1 FROM scans WHERE id = ? AND origin = 'chat'",
-                                             (item_id,)).fetchone():
-        return                                 # скан вложения: о нём скажет ответ чата (`chat_answered`)
-    row = state.DB.execute(f"SELECT j.user_id, j.state FROM {table} j WHERE j.id = ? AND j.deleted IS NULL"
-                            " AND j.finished IS NOT NULL AND j.state IN ('done', 'error', 'failed')"
-                            " AND EXISTS (SELECT 1 FROM users u WHERE u.id = j.user_id AND u.disabled = 0)"
-                            " AND (EXISTS (SELECT 1 FROM push_subs p JOIN sessions s ON s.digest = p.digest"
-                            " WHERE p.user_id = j.user_id AND s.expires > ?)"
-                            " OR EXISTS (SELECT 1 FROM ntfy_devices n JOIN sessions s ON s.digest = n.digest"
-                            " WHERE n.user_id = j.user_id AND n.enabled = 1 AND s.expires > ?))",
-                            (item_id, clock.NOW(), clock.NOW())).fetchone()
-    if row is not None:
-        ok = row["state"] == "done" and not failed and not (table == "scans" and unread_scans([item_id]))
-        notify_later(row["user_id"], done if ok else error,
-                     f"{section}?id={item_id}", tag or item_id, title=STUDIO, quiet=True, kind="jobs")
+    row = state.DB.execute(*core.job_notice_query(table, item_id, clock.NOW(), JOB_NOTICES)).fetchone()
+    notice = core.job_notice(row, table, item_id, tag, failed, JOB_NOTICES, unread_scans)
+    if notice is not None:
+        notify_later(*notice, title=STUDIO, quiet=True, kind="jobs")
 
 
 def chat_answered(user_id: int, chat_id: str, message_id: str, ok: bool) -> None:
@@ -367,12 +351,9 @@ async def subscribe(body: Subscription, request: Request):
     vapid_key()                          # ключ — до строки: замена ключа стёрла бы и эту подписку
     lang = body.lang or ntfy.session_lang(request.state.digest)     # до удаления прежней подписки сессии
     # у сессии (браузера) подписка одна: новая заменяет прежнюю, а не копится рядом мёртвым адресом
-    state.DB.execute("DELETE FROM push_subs WHERE digest = ? AND endpoint != ?", (request.state.digest, body.endpoint))
-    state.DB.execute(
-        "INSERT INTO push_subs(endpoint, user_id, digest, p256dh, auth, created, lang) VALUES (?, ?, ?, ?, ?, ?, ?)"
-        " ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, digest = excluded.digest,"
-        " p256dh = excluded.p256dh, auth = excluded.auth, created = excluded.created, lang = excluded.lang",
-        (body.endpoint, uid, request.state.digest, b64u(keys[0]), b64u(keys[1]), clock.NOW(), lang))
+    encoded = b64u(keys[0]), b64u(keys[1])
+    for query in core.push_subscription(uid, request.state.digest, body.endpoint, encoded, clock.NOW(), lang):
+        state.DB.execute(*query)
     log.info("пользователь %d: подписка push", uid)
     return Response(status_code=204)
 

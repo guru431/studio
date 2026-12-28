@@ -154,9 +154,7 @@ async def filtered(task, args, scope, internal):
     uid = task.user_id
     docs = knowledge._scope(uid, scope.get("kb_ids", ()), scope.get("attachment_ids", ()))
     zone = media.user_zone(uid)
-    rows = state.DB.execute("SELECT id,created,(SELECT substr(text,1,500) FROM kb_chunks c"
-                            " WHERE c.doc_id=d.id AND n=1) AS intro FROM kb_documents d"
-                            " WHERE id IN (SELECT value FROM json_each(?))", (core.json_encode(list(docs)),))
+    rows = state.DB.execute(*core.knowledge_intro_query(docs))
     dates = core.knowledge_dates(rows, docs, opts, lambda created: datetime.fromtimestamp(created, zone).date())
     query = args["query"].strip()
     subset, limit, recent = core.knowledge_filter(opts, docs, dates, knowledge.CANDIDATES)
@@ -203,8 +201,7 @@ async def lookup(body: Lookup, request: Request):
         if body.export and body.mode in {"meetings", "deadlines"}:
             result = await _export(uid, body, result["items"])
     auth.recheck(request)
-    ids = [base["id"] for base in bases]
-    if ids != knowledge.visible_ids(uid, ids):
+    if not core.knowledge_verify_bases(uid, bases, knowledge.visible_ids):
         raise HTTPException(409, {"code": "changed", "message": "Доступ к базе знаний изменился"})
     return core.lookup_finish(result, body.mode, request.state.user.is_admin, _DEADLINES, 1024)
 
@@ -257,7 +254,8 @@ async def mark(doc_id: str, body: Mark, request: Request):
 
         def verify():
             with reader() as conn:
-                return any(row["key"] == body.key for row in records(doc, contents(doc_id, conn), Lookup(mode="deadlines")))
+                rows = records(doc, contents(doc_id, conn), Lookup(mode="deadlines"))
+                return core.knowledge_deadline(rows, body.key)
 
         async with SEARCH_SLOTS:
             from async_file import file_io

@@ -17,7 +17,6 @@ import io
 from dataclasses import dataclass, field
 
 from PIL import Image
-from pypdf import PdfReader, PdfWriter
 from studio_native import core
 
 SCALE = 1000                     # доли страницы по каждой оси — как translate_spot.SCALE
@@ -44,19 +43,9 @@ def flow(text: str) -> list:
 
 def _raster(image: bytes, flate: bool) -> tuple[bytes, int, int]:
     with Image.open(io.BytesIO(image)) as img:
-        if flate:
-            return img.convert("RGB").tobytes(), img.width, img.height
-        rgb = core.scan_rgb(img, None)
-    out = io.BytesIO()
-    rgb.save(out, format="JPEG", quality=JPEG_QUALITY)
-    return out.getvalue(), rgb.width, rgb.height
+        return core.scan_raster(img, flate, JPEG_QUALITY)
 
 
 def build(source: "bytes | None", pages: list, *, output=None) -> bytes:
     """PDF со слоем: `source` — PDF-исходник документа (у документа из фото — None), `pages` — Page по порядку."""
-    writer = PdfWriter()
-    reader = PdfReader(io.BytesIO(source)) if source is not None else None
-    core.pdf_overlay(writer, reader, pages, output, _raster, (PHOTO_SIDE, SCALE, BASELINE, GLYPH))
-    result = io.BytesIO() if output is None else output
-    writer.write(result)
-    return result.getvalue()
+    return core.pdf_document(source, pages, output, _raster, (PHOTO_SIDE, SCALE, BASELINE, GLYPH))

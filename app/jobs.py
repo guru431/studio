@@ -108,11 +108,8 @@ def _rows(table: str, uid: int, running: tuple, after: float, columns: str = "*"
           hidden: tuple[str, tuple] = ("", ())) -> tuple[list, list]:
     """Идущие и готовые после `after` строки таблицы истории пользователя; `hidden` — подзапрос id, которых
     не показывать, и его аргументы (`lock_policy.hidden_scans`). Записи корзины (`deleted`) — мимо."""
-    sub, sub_args = hidden
-    active_sql, done_sql = core.job_queries(table, columns, len(running), len(TERMINAL), sub)
-    going = state.DB.execute(active_sql, (uid, *running, *sub_args)).fetchall()
-    done = state.DB.execute(done_sql, (uid, *TERMINAL, after, *sub_args, FINISHED_MAX)).fetchall()
-    return going, done
+    active, done = core.job_selection(table, columns, uid, running, TERMINAL, hidden, (after, FINISHED_MAX))
+    return state.DB.execute(*active).fetchall(), state.DB.execute(*done).fetchall()
 
 
 def _panels(section, rows, jobs, unread=()):
@@ -129,12 +126,8 @@ def _photo_text(uid: int, after: float) -> list:
     """Описания и переводы промпта — из памяти `images.JOBS` (в истории их нет, текст сюда не идёт): идущие — с
     «Отменить», кончившиеся после `after` — пока задание помнится. «Открыть» — раздел: он сам покажет окно задания
     (`images.current_text`)."""
-    mine = (job for job in images.JOBS.values() if job.user_id == uid and job.kind in images.TEXT_KINDS)
-    out = core.photo_text_jobs(mine, after, TEXT_TITLES, STATES, CANCEL["photo"])
-    for item in out:
-        if item["finished"] is None:
-            _card(item, "photo", item["id"])
-    return out
+    return core.job_descriptions(uid, images.JOBS.values(), images.TEXT_KINDS, after,
+                                 TEXT_TITLES, STATES, CANCEL["photo"], _card)
 
 
 def _video(uid: int, after: float) -> list:
@@ -158,10 +151,8 @@ def _transcribe(uid: int, after: float) -> list:
 def _ocr(uid: int, after: float, hidden: set) -> list:
     # сканы закрытых чата и перевода — одним подзапросом, как у ленты «Сканов» и поиска (опрос частый); сканы перевода
     # и отправленного хода (`ocr.SERVED`) — тоже: строка у них одна — перевода или ответа
-    closed, args = lock_policy.hidden_scans(uid, hidden)
-    served = f"SELECT id FROM scans WHERE user_id = ? AND {ocr.SERVED}"
-    going, done = _rows("scans", uid, RUNNING["scans"], after,
-                        hidden=(f"{closed} UNION {served}" if closed else served, (*args, uid)))
+    skip = core.job_scans(lock_policy.hidden_scans(uid, hidden), uid, ocr.SERVED)
+    going, done = _rows("scans", uid, RUNNING["scans"], after, hidden=skip)
     unread = push.unread_scans(row["id"] for row in done if row["state"] == "done")
     return _panels("ocr", going + done, ocr.JOBS, unread)
 
@@ -179,32 +170,10 @@ def _speech(uid: int, after: float) -> list:
     последней кончившейся; запись чата, не получившаяся за JOBS_RECENT_SEC, делает готовый чат ошибкой (как push)."""
     columns = f"id, user_id, chat_id, created, queued, state, detail, finished, substr(text, 1, {SPEECH_TITLE + 1}) AS text"
     going, done = _rows("speeches", uid, RUNNING["speeches"], after, columns)
-    running, finished = core.speech_jobs(going, done)
-    out = []
-
-    def head(row) -> str:
-        first = row if row["chat_id"] is None else state.DB.execute(
-            f"SELECT substr(text, 1, {SPEECH_TITLE + 1}) AS text FROM speeches WHERE user_id = ? AND chat_id = ? AND deleted IS NULL ORDER BY created, rowid LIMIT 1",
-            (uid, row["chat_id"])).fetchone()
-        text = (first if first is not None else row)["text"]
-        return core.activity_title(text, SPEECH_TITLE)
-
-    for key, row, started in running:
-        job = speeches.JOBS.get(row["id"])
-        detail = job.stage if job is not None else speeches.waiting(row) if row["state"] == "queued" else row["detail"]
-        item = _item("speech", row, detail, head(row))
-        # повторная озвучка — с новой постановки, не с создания
-        core.activity_speech(item, key, started, None)
-        out.append(item)
-    for key, row, started in finished:
-        item = _item("speech", row, row["detail"], head(row))
-        failed = row["chat_id"] is not None and row["state"] == "done" and state.DB.execute(
-            "SELECT detail FROM speeches WHERE user_id = ? AND chat_id = ? AND state = 'error' AND finished >= ?"
-            " AND deleted IS NULL ORDER BY finished DESC LIMIT 1",
-            (uid, row["chat_id"], clock.NOW() - JOBS_RECENT_SEC)).fetchone()
-        core.activity_speech(item, key, started, failed)
-        out.append(item)
-    return out
+    groups = core.speech_jobs(going, done)
+    query = core.speech_headers(uid, groups, SPEECH_TITLE, clock.NOW() - JOBS_RECENT_SEC)
+    headers = state.DB.execute(*query) if query else ()
+    return core.speech_panels(groups, headers, speeches.JOBS, speeches.waiting, _item, SPEECH_TITLE)
 
 
 def _chat_done(uid: int, after: float) -> list:
@@ -345,13 +314,6 @@ def _waiting(uid, hidden, now):
                 " AND p.resolved IS NULL AND p.created>=? AND NOT m.unchosen GROUP BY c.id",
             (uid, now - chat_pending.PENDING_TTL_SEC))
 
-    def cards():
-        if "code" in hidden:
-            return
-        for (aid, pid, cid), card in bridge.CARDS.items():
-            link = bridge.LINKS.get(aid)
-            if link and (link.user_id == uid or project_access.role(uid, aid, pid) == "editor"):
-                yield aid, pid, cid, link.name, card["at"]
-
-    return core.activity_waiting(uid, chats, cards(), owui_link.WAITING, "owui" in hidden,
+    cards = core.job_cards(uid, hidden, bridge.CARDS, bridge.LINKS, project_access.role)
+    return core.activity_waiting(uid, chats, cards, owui_link.WAITING, "owui" in hidden,
                                  now, chat_pending.PENDING_TTL_SEC)

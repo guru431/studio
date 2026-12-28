@@ -9,6 +9,7 @@ import media
 import media_workbench
 import operations
 import state
+from studio_native import core
 
 log = logging.getLogger("studio")
 
@@ -44,32 +45,14 @@ async def _delete_all(user_id: int, *, authorize=None) -> int:
     state.DB.execute("BEGIN")
     try:
         media.queue(user_id, state.DB.execute("SELECT id, rel_path FROM media WHERE user_id = ?", (user_id,)))
-        state.DB.execute("DELETE FROM attachments WHERE user_id = ?", (user_id,))
-        state.DB.execute("DELETE FROM chats WHERE user_id = ?", (user_id,))      # сообщения — каскадом
-        state.DB.execute("DELETE FROM chat_daily_usage WHERE user_id = ?", (user_id,))
-        state.DB.execute("DELETE FROM cleaner_contexts WHERE resource = 'manual' AND user_id = ?", (user_id,))
+        before, after = core.history_deletions(user_id)
+        for query in before:
+            state.DB.execute(*query)
         chat_project_files.preserve_member_files(user_id)
-        state.DB.execute("DELETE FROM chat_project_files WHERE user_id = ?", (user_id,))
-        state.DB.execute("DELETE FROM project_file_trash WHERE user_id = ?", (user_id,))
-        state.DB.execute("DELETE FROM chat_projects WHERE user_id = ? AND inbox = 0", (user_id,))
-        state.DB.execute("UPDATE chat_projects SET description = '', context = '' WHERE user_id = ? AND inbox = 1", (user_id,))
-        # scan_pages и translation_parts — каскадом; code_chats — отметки студии, сессии остаются на машинах;
-        # code_tabs и code_place — рабочее место раздела: номера сессий — тоже история (спека code-workspace 6.8);
-        # agents, agent_events и push_subs — не история (спека claude-code 6.1); security_events — тоже:
-        # след входов в учётку: стирание (с 0.41.0 — паролем) не уносит следы чужого входа (security_log.py); личная память «Чата»
-        # (user_memory, memory.py) — история: стирается, выключатель users.memory_on остаётся; личные ссылки на
-        # файлы MCP (file_links, my_files.py) — как ссылки «Поделиться»: сами файлы остаются на сервере MCP;
-        # личные базы знаний и документы (knowledge.py) — живые и из корзины, куски и FTS — каскадом и триггером;
-        # общие базы (user_id NULL) не трогает
-        for table in ("chat_shares", "images", "videos", "transcripts", "voices", "speeches", "scans", "translations", "code_chats",
-                      "code_tabs", "code_member_tabs", "code_place", "media", "user_memory", "file_links",
-                      "kb_documents", "knowledge_bases", "kb_completed", "project_links", "mcp_section_jobs"):
-            state.DB.execute(f"DELETE FROM {table} WHERE user_id = ?", (user_id,))
-        # отметки «завершено, не прочитано» — тоже номера сессий (своего user_id нет — по компьютерам учётки);
-        # и ссылки «Поделиться» на чаты её компьютеров, кем бы ни созданы (участник проекта — прежним кодом)
-        for table in ("code_attention", "chat_shares"):
-            state.DB.execute(f"DELETE FROM {table} WHERE agent_id IN (SELECT id FROM agents WHERE user_id = ?)",
-                             (user_id,))
+        # Вся личная история, включая корзину, рабочее место, память и ссылки. Компьютеры, подписки,
+        # журнал безопасности и общие базы знаний сохраняются.
+        for query in after:
+            state.DB.execute(*query)
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")

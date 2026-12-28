@@ -120,6 +120,16 @@ fn job_results(item: &Dict<'_>, text: &Value<'_>, files: &List<'_>) -> PyResult<
     Ok(())
 }
 
+fn media_bytes(kind: &Value<'_>) -> PyResult<String> {
+    let files = kind
+        .getattr("files")?
+        .extract::<&str>()?
+        .replace(":id", "t.id");
+    Ok(format!(
+        "(SELECT COALESCE(SUM(size), 0) FROM media WHERE user_id = t.user_id AND id IN ({files}))"
+    ))
+}
+
 #[pyfunction]
 fn trash_query(kind: &Value<'_>, alone: &str, locked: &str) -> PyResult<String> {
     let mut fields = vec!["id".to_string(), "deleted".to_string()];
@@ -132,8 +142,9 @@ fn trash_query(kind: &Value<'_>, alone: &str, locked: &str) -> PyResult<String> 
     let table = kind.getattr("table")?;
     let live = kind.getattr("live")?;
     Ok(format!(
-        "SELECT {} FROM {table} WHERE user_id = ? AND deleted IS NOT NULL{live}{alone}{locked} ORDER BY created, id",
-        fields.join(", ")
+        "SELECT {}, {} AS bytes FROM {table} t WHERE user_id = ? AND deleted IS NOT NULL{live}{alone}{locked} ORDER BY created, id",
+        fields.join(", "),
+        media_bytes(kind)?
     ))
 }
 
@@ -148,13 +159,7 @@ fn storage_queries(kind: &Value<'_>, alone: &str, locked: &str) -> PyResult<(Str
     } else {
         "t.id".to_owned()
     };
-    let files = kind
-        .getattr("files")?
-        .extract::<&str>()?
-        .replace(":id", "t.id");
-    let sized = format!(
-        "(SELECT COALESCE(SUM(size), 0) FROM media WHERE user_id = t.user_id AND id IN ({files}))"
-    );
+    let sized = media_bytes(kind)?;
     let top = format!(
         "SELECT * FROM (SELECT t.id, t.{column}, {sized} AS bytes FROM {table} t WHERE t.user_id = ? AND t.deleted IS NULL{locked}) WHERE bytes > 0 ORDER BY bytes DESC LIMIT ?"
     );

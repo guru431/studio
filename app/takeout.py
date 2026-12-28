@@ -171,8 +171,8 @@ def _media_rows(user_id: int, sections: tuple[str, ...]) -> list:
     return state.DB.execute(sql, (user_id,) * count).fetchall()
 
 
-def _file_names(rows, mapping=dict):
-    return core.takeout_filenames(rows, media.EXT, mapping())
+def _file_names(rows):
+    return core.takeout_filenames(rows, media.EXT, {})
 
 
 def _settings(user_id: int) -> dict | None:
@@ -333,16 +333,10 @@ TABLES = {"photo": ("images", _images), "video": ("videos", _videos), "transcrib
 
 
 def export_summary(user_id: int, selected: tuple[str, ...]) -> dict:
-    counts = {"chat": state.DB.execute("SELECT count(*) FROM chats WHERE user_id = ? AND deleted IS NULL",
-                                       (user_id,)).fetchone()[0]}
-    for section, (table, _) in TABLES.items():
-        live = (LIVE if table in trash.TABLES else "") + _LIVE_MCP_RECORDS.get(table, "")
-        counts[section] = state.DB.execute(f"SELECT count(*) FROM {table} WHERE user_id = ?{live}", (user_id,)).fetchone()[0]
-    for section, (_, gallery, _, _) in MCP_GALLERIES.items():
-        counts[section] += state.DB.execute(f"SELECT count(*) FROM ({gallery}) WHERE user_id = ?", (user_id,)).fetchone()[0]
+    query = core.export_counts(TABLES, trash.TABLES, _LIVE_MCP_RECORDS, MCP_GALLERIES)
+    *sizes, protected = state.DB.execute(query, (user_id,)).fetchone()
+    counts = dict(zip(("chat", *TABLES), sizes, strict=True))
     trashed = sum(value["count"] for value in trash.storage(user_id, set(SECTIONS))["trash"].values())
-    protected = state.DB.execute("SELECT count(*) FROM chats WHERE user_id = ? AND deleted IS NULL AND protected_used = 1",
-                                 (user_id,)).fetchone()[0]
     files = {r[0]: True for r in state.DB.execute(
         "SELECT media_id FROM chat_project_files WHERE user_id=? AND media_id IS NOT NULL", (user_id,))}
     tree = core.takeout_tree(_chat_projects(user_id, files))
@@ -373,20 +367,8 @@ class _Revoked(Exception):
 
 async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: object, *, session_digest: str | None = None):
     out, now = media.ZipWriter(media.user_zone(user_id)), clock.NOW()
-    watched = set()
-    missing = set()
-
-    class ExportFiles(dict):
-        def get(self, key, default=None):
-            if key is not None and not chat_project_files.protected_media(user_id, key):
-                watched.add(key)
-                if key not in self:
-                    missing.add(key)
-                return super().get(key, default)
-            return default
-
-    files = _file_names(rows, ExportFiles)
-    entries, counts = [], {}
+    paths = _file_names(rows)
+    files = core.ArchiveIndex(user_id, paths, chat_project_files.protected_media)
 
     def check_session():
         if session_digest is None:
@@ -403,7 +385,8 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
         """Заголовок записи и её данные — разными кусками: склейка — ещё одна копия страницы."""
         def check():
             check_session()
-            check_media(watched)
+            if not files.readable():
+                raise _Revoked()
             if source_ids:
                 if state.DB.execute(*core.archive_sources(source_ids)).fetchone()[0] != len(source_ids):
                     raise _Revoked()
@@ -418,10 +401,10 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
         data, crc, digest = await asyncio.to_thread(_pack, value)
         check()
         if listed:
-            entries.append({"path": name, "sha256": digest})
+            files.entry(name, digest)
         yield out.entry(name, now, crc, len(data))
         check()
-        watched.clear()
+        files.released()
         yield data
 
     try:
@@ -439,37 +422,32 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
             for project in _chat_projects(user_id, files):
                 async for piece in record(f"projects/{project['id']}.json", project):
                     yield piece
-            ids = [r["id"] for r in state.DB.execute("SELECT id FROM chats WHERE user_id = ? AND deleted IS NULL"
-                                                     " ORDER BY created, id", (user_id,))]
-            counts["chats"] = 0
-            for chat_id in ids:
+            ids = state.DB.execute("SELECT id FROM chats WHERE user_id = ? AND deleted IS NULL"
+                                   " ORDER BY created, id", (user_id,))
+            for chat_id in files.chats(ids):
                 chat = _chat(user_id, chat_id, files)
                 if chat is not None:
-                    counts["chats"] += 1
-                    async for piece in record(f"chats/{chat_id}.json", chat, chat_id=chat_id):
+                    async for piece in record(files.chat(chat_id), chat, chat_id=chat_id):
                         yield piece
         for section, (name, collect) in TABLES.items():
             if section in sections:
-                counts[name] = 0
+                files.start(name)
                 for n, page in enumerate(_pages(name, user_id), 1):
                     items = collect(user_id, page, files)
-                    counts[name] += len(items)
                     section_table = name if name in _LIVE_MCP_RECORDS else None
-                    async for piece in record(f"{name}/{n:04d}.json", items, section_table=section_table):
+                    async for piece in record(files.page(name, n, len(items)), items, section_table=section_table):
                         yield piece
         for section, (name, query, collect, columns) in MCP_GALLERIES.items():
             if section not in sections:
                 continue
-            counts[name] = 0
+            files.start(name)
             for n, page in enumerate(_mcp_pages(user_id, query), 1):
                 items, sources = core.takeout_gallery(page, files, collect, columns)
-                counts[name] += len(items)
-                async for piece in record(f"{name}/{n:04d}.json", items, source_ids=sources):
+                async for piece in record(files.page(name, n, len(items)), items, source_ids=sources):
                     yield piece
         if "code" in sections:
             async for piece in record("code_chats/workspace.json", workspace.doc(user_id)):
                 yield piece
-        listed = []
         try:
             for row in rows:
                 if chat_project_files.protected_media(user_id, row["id"]):
@@ -477,7 +455,7 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
                 alive = state.DB.execute("SELECT rel_path FROM media WHERE id = ? AND user_id = ?",
                                          (row["id"], user_id)).fetchone()
                 if alive is None:                              # строка ушла во время выгрузки
-                    missing.add(row["id"])
+                    files.absent(row["id"])
                     continue
                 try:
                     f, crc, size, digest = await async_file.file_io(
@@ -485,16 +463,16 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
                 except FileNotFoundError:
                     # каталога шары нет (отмонтировали) — OSError и обрыв, а не «missing» у всех остальных
                     await asyncio.to_thread(state.CFG.media_dir.stat)
-                    missing.add(row["id"])
+                    files.absent(row["id"])
                     continue
                 try:
                     check_session()
                     if chat_project_files.protected_media(user_id, row["id"]):
                         continue
                     if size != row["size"]:
-                        missing.add(row["id"])
+                        files.absent(row["id"])
                         continue
-                    yield out.entry(files[row["id"]], row["created"], crc, size)
+                    yield out.entry(paths[row["id"]], row["created"], crc, size)
                     left = size
                     while left > 0:
                         check_session()
@@ -507,13 +485,11 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
                         yield block
                 finally:
                     await async_file.file_io(f.close)
-                listed.append(core.takeout_media_entry(row, files[row["id"]], size, digest))
+                files.file(row, size, digest)
         except OSError:
             log.warning("export: хранилище оборвало чтение")
             raise media.StorageError("хранилище оборвало чтение") from None
-        visible = (mid for mid in missing if not chat_project_files.protected_media(user_id, mid))
-        manifest = core.takeout_manifest(db.VERSION, now, user, sections, counts, listed, entries, visible)
-        watched.update(item["media_id"] for item in listed)
+        manifest = files.manifest(db.VERSION, now, user, sections)
         async for piece in record("manifest.json", manifest, listed=False):
             yield piece
         check_session()
@@ -548,21 +524,21 @@ async def create_export(body: ExportIn, request: Request):
     token = secrets.token_urlsafe(18)
     EXPORTS[token] = (uid, chosen, now)
     core.export_limits(EXPORTS, uid, now, EXPORT_TTL_SEC, EXPORT_KEEP)
-    return {"id": token, "files": len(rows), "bytes": sum(r["size"] for r in rows), "summary": export_summary(uid, chosen)}
+    return core.export_info(token, rows, export_summary(uid, chosen))
 
 
 async def _export_ready(uid: int, token: str) -> tuple:
     """Проверки загрузки по токену: свой и живой (404), шара (503), нет другой выгрузки (409, последней —
     без await после неё: возврат из сопрограммы цикл не уступает). Ответ — (разделы, строки файлов)."""
-    held = EXPORTS.get(token)
-    if held is None or held[0] != uid or clock.NOW() - held[2] > EXPORT_TTL_SEC:
+    selected = core.export_ticket(EXPORTS.get(token), uid, clock.NOW, EXPORT_TTL_SEC)
+    if selected is None:
         raise HTTPException(404, media.GONE)
-    rows = _media_rows(uid, held[1])
+    rows = _media_rows(uid, selected)
     if rows:
         await _share_ready()
     if uid in RUNNING:
         raise HTTPException(409, BUSY)
-    return held[1], rows
+    return selected, rows
 
 
 @router.get("/me/export/{token}/check", status_code=204)

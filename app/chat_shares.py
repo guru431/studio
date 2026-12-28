@@ -290,24 +290,12 @@ async def _store(request: Request, body: RefreshIn, snapshot: dict, expected, fi
     token, share_id, now = security.new_token(), uuid.uuid4().hex, clock.NOW()
     state.DB.execute("BEGIN")
     try:
-        if refresh:
-            share_id = current["id"]
-            state.DB.execute("UPDATE chat_shares SET sealed = ?, snapshot = ?, label = ? WHERE id = ?",
-                             (sealed, PLACEHOLDER_RAW, label, share_id))
-            state.DB.execute("DELETE FROM chat_share_files WHERE share_id = ?", (share_id,))
-        else:
-            if current:
-                state.DB.execute("DELETE FROM chat_shares WHERE id = ?", (current["id"],))
-            state.DB.execute(
-                "INSERT INTO chat_shares(id,user_id,chat_id,agent_id,project,session_id,engine,token_hash,token_enc,"
-                "pin_hash,snapshot,sealed,created,expires,label,item_kind,item_id)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (share_id, request.state.user.id, source.get("chat_id"), source.get("agent_id"),
-                 source.get("project"), source.get("session_id"), source.get("engine"), security.digest(token),
-                 security.encrypt(token), pin_hash, PLACEHOLDER_RAW, sealed, now,
-                 None if body.days is None else now + body.days * 86400, label, kind, source.get("item_id")))
-        state.DB.executemany("INSERT INTO chat_share_files(share_id,media_id) VALUES(?,?)",
-                             [(share_id, mid) for mid in set(files)])
+        new = None if refresh else (security.digest(token), security.encrypt(token), pin_hash, now, body.days)
+        share_id, writes, bindings = core.share_writes(request.state.user.id, share_id, source, current,
+                                                        (sealed, PLACEHOLDER_RAW, label), new, files)
+        for query in writes:
+            state.DB.execute(*query)
+        state.DB.executemany("INSERT INTO chat_share_files(share_id,media_id) VALUES(?,?)", bindings)
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")
@@ -332,21 +320,13 @@ def regular_snapshot(user_id: int, chat_id: str, reasoning: bool = True) -> tupl
     защищённый источник, — 409 `protected` (`chat.unprotected`): ни ссылки, ни экспорта, ни архива."""
     row = chat.unprotected(chat._chat_row(user_id, chat_id))
     atts = chat._attachments(chat_id)
-    files, messages = [], []
-    for message in chat._messages(chat_id):
-        # what the chat page shows (chat._message_out): «Интернет»/MCP steps without text for the model, the words
-        # of an answer that failed, the text of an answer still being written
-        shown = chat._message_out(message, [])
-        attachments = []
-        for a in atts.get(message["id"], []):
-            protected_policy.require_media(user_id, False, a["media_id"])
-            # Missing/deleted source files are never turned into broader media access.
-            if state.DB.execute("SELECT 1 FROM media WHERE id = ? AND user_id = ?",
-                                (a["media_id"], user_id)).fetchone():
-                files.append(a["media_id"])
-                attachments.append(a)
-        messages.append(core.shared_message(message, shown, attachments, reasoning))
-    snapshot = {"title": row["title"] or "", "messages": messages}
+
+    def permitted(mid):
+        protected_policy.require_media(user_id, False, mid)
+        return state.DB.execute("SELECT 1 FROM media WHERE id = ? AND user_id = ?", (mid, user_id)).fetchone() is not None
+
+    snapshot, files = core.dialog_snapshot(row["title"], chat._messages(chat_id), atts, reasoning,
+                                           chat._message_out, permitted)
     _encode(snapshot)
     return snapshot, files
 
@@ -513,12 +493,10 @@ async def item_snapshot(uid: int, kind: str, item_id: str, source: bool = False)
     вне `speeches.TERMINAL` — 409 `running`). `source` — ещё исходный файл записи (запись разговора, документ) для
     скачивания. `messages` — заглушка `PLACEHOLDER`: её покажет прежний код (откат), новый смотрит `item`."""
     row = _shareable_row(kind, uid, item_id)
-    item, title, attach = {"kind": kind}, "", None
+    content = None
     if kind == "transcripts":
         row = transcripts._done(uid, item_id)
-        segments = transcripts.view(row, await transcripts.result_of(uid, row))
-        item |= {"duration": row["duration"], "segments": core.shared_segments(segments)}
-        title, attach = row["name"], row["listen_media_id"] or row["source_media_id"]
+        content = transcripts.view(row, await transcripts.result_of(uid, row))
     elif kind == "translations":
         text = translate.joined(item_id) if row["state"] in translate.TERMINAL else ""
         if not text:
@@ -528,30 +506,20 @@ async def item_snapshot(uid: int, kind: str, item_id: str, source: bool = False)
             parts = state.DB.execute("SELECT source, sep FROM translation_parts WHERE translation_id = ?"
                                      " ORDER BY n", (item_id,))
             original = core.original_translation(parts)
-        item |= core.shared_translation(row, original, text)
-        title, attach = row["name"], row["source_media_id"]
+        content = original, text
     elif kind == "scans":
         row = ocr._readable(uid, item_id)
-        item["pages"] = core.shared_pages(ocr._page_list(item_id))
-        title, attach = row["name"], row["source_media_id"]
-    elif kind in ("speeches", "speech_chats"):
-        speech_rows = [row] if kind == "speeches" else row
-        records = core.shared_speech(speech_rows, speeches.TERMINAL, uid, _media)
-        if records is None:
-            raise _not_ready("дождитесь озвучки или отмените её")
-        if not records:
-            raise _not_ready("озвучка ещё не готова" if kind == "speeches" else "в чате ещё нет готовых озвучек")
-        item["records"] = records
-        title = records[0]["text"][:80]
-    else:
-        if row["state"] != "done" or not row["media_id"]:
-            raise _not_ready("картинка ещё не готова" if kind == "images" else "ролик ещё не готов")
-        shown = _media(uid, row["media_id"])
-        if shown is None:
-            raise HTTPException(404, media.GONE)
-        item |= {"prompt": row["prompt"], "model": row["model"], "file": shown}
-        item |= {"size": row["size"]} if kind == "images" else {"seconds": row["seconds"]}
-    snapshot, files = core.shared_item(item, title, PLACEHOLDER, _media(uid, attach) if source else None)
+        content = ocr._page_list(item_id)
+    issue, result = core.dialog_shared_record(kind, row, content, uid, source, _media, (speeches.TERMINAL, PLACEHOLDER))
+    if issue == "running":
+        raise _not_ready("дождитесь озвучки или отмените её")
+    if issue == "empty":
+        raise _not_ready("озвучка ещё не готова" if kind == "speeches" else "в чате ещё нет готовых озвучек")
+    if issue == "waiting":
+        raise _not_ready("картинка ещё не готова" if kind == "images" else "ролик ещё не готов")
+    if issue == "gone":
+        raise HTTPException(404, media.GONE)
+    snapshot, files = result
     _encode(snapshot)
     return snapshot, files
 
@@ -607,21 +575,7 @@ def _same_origin(request):
 #: ссылка записи раздела (`ITEMS`) — так же, пока запись в корзине; чата «Озвучки» — пока у него нет живых записей;
 #: переписки Open WebUI — пока учётка Open WebUI подключена. Вид, которого здесь нет, недоступен — так прежний код
 #: (откат) не открывает ссылки новых видов
-_ALIVE = {**{t: (f"s.item_id IN (SELECT id FROM {t} WHERE deleted IS NULL AND user_id = s.user_id"
-                 f" AND NOT {protected_policy.record_sql(t)})")
-             for t in ("transcripts", "scans", "translations", "speeches")},
-          **{t: (f"(s.item_id IN (SELECT id FROM {t} WHERE deleted IS NULL AND user_id = s.user_id)"
-                 f" OR EXISTS (SELECT 1 FROM ({feed}) v WHERE v.user_id = s.user_id AND v.media_id = s.item_id"
-                 " AND EXISTS (SELECT 1 FROM mcp_servers p WHERE p.id = v.server_id AND p.protected = 0)))")
-             for t, feed in GALLERY_FEEDS.items()},
-          "speech_chats": ("s.item_id IN (SELECT chat_id FROM speeches WHERE deleted IS NULL AND user_id = s.user_id)"
-                           " AND NOT EXISTS (SELECT 1 FROM speeches WHERE chat_id = s.item_id AND user_id = s.user_id"
-                           f" AND {protected_policy.record_sql('speeches')})"),
-          OWUI: "CAST(substr(s.item_id, 1, instr(s.item_id, ':') - 1) AS INTEGER) IN"
-                " (SELECT id FROM owui_accounts WHERE user_id = s.user_id)"}
-LIVE = (" AND (s.chat_id IS NULL OR s.chat_id IN (SELECT id FROM chats WHERE deleted IS NULL"
-        " AND protected_used = 0)) AND (s.item_kind IS NULL OR "
-        + " OR ".join(f"(s.item_kind = '{kind}' AND {alive})" for kind, alive in _ALIVE.items()) + ")")
+_ALIVE, LIVE = core.share_live_filter(GALLERY_FEEDS, protected_policy.record_sql)
 
 
 def _public_share(token_hash):
@@ -704,26 +658,17 @@ async def unlock(body: UnlockIn, request: Request):
                      " WHERE id = ?", (now, row["id"]))
     state.DB.execute("UPDATE chat_share_attempts SET attempts = MAX(0, attempts - 1) WHERE ip_hash = ?", (ip_hash,))
     access = security.new_token()
-    # Bound successful visitor sessions, retaining the newest 100 per link.
-    state.DB.execute("DELETE FROM chat_share_visitors WHERE digest IN (SELECT digest FROM chat_share_visitors"
-                     " WHERE share_id = ? ORDER BY expires DESC LIMIT -1 OFFSET 99)", (row["id"],))
-    state.DB.execute("INSERT INTO chat_share_visitors(digest,share_id,expires) VALUES(?,?,?)",
-                     (security.digest(access), row["id"], now + VIEW_SEC))
+    for query in core.share_view_writes(row["id"], security.digest(access), now, VIEW_SEC):
+        state.DB.execute(*query)
     return JSONResponse({"access": access, **snapshot}, headers=PUBLIC_HEADERS)
 
 
 def _visitor(access):
-    row = state.DB.execute(
-        "SELECT s.id, s.user_id FROM chat_share_visitors v JOIN chat_shares s ON s.id = v.share_id"
-        " JOIN users u ON u.id = s.user_id WHERE v.digest = ? AND v.expires > ? AND u.disabled = 0"
-        " AND (s.expires IS NULL OR s.expires > ?)" + LIVE,
-        (security.digest(access), clock.NOW(), clock.NOW())).fetchone()
+    digest = security.digest(access)
+    row = state.DB.execute(*core.share_visitor_query(LIVE, digest, clock.NOW, False)).fetchone()
     if row is None:
         # VIEW_SEC прошли, а ссылка жива: хватит снова ввести PIN — не «ссылка недоступна»
-        if state.DB.execute(
-                "SELECT 1 FROM chat_share_visitors v JOIN chat_shares s ON s.id = v.share_id JOIN users u ON u.id = s.user_id"
-                " WHERE v.digest = ? AND u.disabled = 0 AND (s.expires IS NULL OR s.expires > ?)" + LIVE,
-                (security.digest(access), clock.NOW())).fetchone():
+        if state.DB.execute(*core.share_visitor_query(LIVE, digest, clock.NOW, True)).fetchone():
             raise _refuse(404, "share_view_expired", "время просмотра истекло — введите PIN снова")
         raise _refuse()
     return row

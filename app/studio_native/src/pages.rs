@@ -40,18 +40,28 @@ pub fn pdf_tables<'py>(
     limit: usize,
     number: &Bound<'py, PyAny>,
 ) -> PyResult<Bound<'py, PyList>> {
+    let layers = pages
+        .try_iter()?
+        .map(|page| page?.extract::<(usize, Bound<'py, PyString>)>());
+    pdf_rows(layers, limit, number)
+}
+
+pub(crate) fn pdf_rows<'py>(
+    layers: impl Iterator<Item = PyResult<(usize, Bound<'py, PyString>)>>,
+    limit: usize,
+    number: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyList>> {
     static SEP: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?:[\s\x1c-\x1f]{2,}|\t|[\s\x1c-\x1f]*\|[\s\x1c-\x1f]*)").unwrap()
     });
     static NUM: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"^[+-]?(?:0|[1-9]\d{0,13})(?:[,.]\d+)?$").unwrap());
-    let py = pages.py();
+    let py = number.py();
     let rows = PyList::empty(py);
     let mut width = 0;
-    for page in pages.try_iter()? {
-        let page = page?;
-        let (index, text) = page.extract::<(usize, &str)>()?;
-        for line in lines(text) {
+    for page in layers {
+        let (index, text) = page?;
+        for line in lines(text.to_str()?) {
             let mut parts = SEP.split(trim(trim(line).trim_matches('|'))).peekable();
             let first = parts.next().unwrap_or_default();
             if parts.peek().is_none() {

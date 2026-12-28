@@ -9,7 +9,6 @@ import pytest
 
 import capabilities
 import mcp_client
-import profiles
 from fakes import PNG_REAL
 from test_chat_web import call
 from test_knowledge import big_text
@@ -284,13 +283,13 @@ def test_thinking_toggle_reaches_the_provider_persists_and_uses_mobile_icons(bro
     mobile = width == 320
     live.add_user(login)
     monkeypatch.setitem(capabilities.PROFILES, httpx.URL(live.cloud.base_url).host, "openai")
-    mode = profiles.thinking_mode
-    monkeypatch.setattr(profiles, "thinking_mode", lambda conn, model, **kw:
-                       "effort" if model == "cloud-chat" and capabilities.profile(conn) == "openai" else mode(conn, model, **kw))
+    # И каталог раздела, и отправка хода должны сами распознать поддержку reasoning_effort.
+    model = "gpt-5.2"
+    monkeypatch.setattr(live.cloud, "models", [{"id": model}])
     init = EN if lang == "en" else None
-    r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_cloud(live.cloud), *go("settings"),
+    r = browser.drive(live.url + "/", [*signin(login), ("wait", READY), add_cloud(live.cloud, model=model), *go("settings"),
         ("wait", "document.querySelector('.settings-nav')"), *open_new_chat(mobile),
-        ("wait", "document.querySelector('#model-chip').textContent.includes('cloud-chat')"
+        ("wait", f"document.querySelector('#model-chip').textContent.includes({model!r})"
                  " && document.querySelector('#think-toggle:not([disabled])')"),
         ("eval", "fresh", THINKING),
         ("eval", "labels", "['web-toggle','think-toggle','send','stop'].map(id => { const b=document.getElementById(id);"
@@ -301,6 +300,7 @@ def test_thinking_toggle_reaches_the_provider_persists_and_uses_mobile_icons(bro
         ("eval", "fits", NO_OVERFLOW)], width=width, mobile=mobile, init=init)
     assert not r.get("failed"), r
     cid = r["values"]["cid"]
+    assert live.cloud.chat_requests[-1]["model"] == model
     assert live.cloud.chat_requests[-1]["reasoning_effort"] == "none"
     r2 = browser.drive(live.url + "/", [("wait", READY), ("eval", "go", f"location.hash = '#/chat/{cid}'"),
         ("wait", f"{ANSWERED} && !document.querySelector('#think-toggle').hidden"),

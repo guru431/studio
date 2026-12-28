@@ -92,7 +92,7 @@ fn media_transcribe_type<'py>(
 }
 
 #[pyfunction]
-fn media_confirm(
+pub(super) fn media_confirm(
     download: &Value<'_>,
     confirmed: bool,
     environment: &Value<'_>,
@@ -129,7 +129,7 @@ fn media_confirm(
 }
 
 #[pyfunction]
-fn media_resume_error(
+pub(super) fn media_resume_error(
     options: &Dict<'_>,
     worker: &Value<'_>,
     server: &Value<'_>,
@@ -156,7 +156,7 @@ fn media_resume_error(
 }
 
 #[pyfunction]
-fn media_required_input(job: &Value<'_>) -> PyResult<Option<&'static str>> {
+pub(super) fn media_required_input(job: &Value<'_>) -> PyResult<Option<&'static str>> {
     let kind = job.get_item("kind")?;
     if kind.eq("edit")? && !job.call_method1("get", ("sources",))?.is_truthy()? {
         return Ok(Some("files"));

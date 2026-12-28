@@ -167,16 +167,9 @@ def open_views(chat_id: str) -> dict:
     """Открытые паузы диалога для выдачи сообщений: id сообщения → `{id, kind, server, tool, arguments, question,
     options, allow_text}` — из столбца `view`, payload не расшифровывается. Старше PENDING_TTL_SEC — снимается
     (`_expire`); не расшифровалась — нет."""
-    out = {}
-    for row in state.DB.execute("SELECT id, message_id, kind, view, created FROM chat_pending"
-                                " WHERE chat_id = ? AND resolved IS NULL", (chat_id,)).fetchall():
-        if clock.NOW() - row["created"] > PENDING_TTL_SEC:
-            _expire(row)
-            continue
-        view = _payload(row, "view")
-        if view is not None:
-            out[row["message_id"]] = core.paused_view(row, view, VIEW)
-    return out
+    rows = state.DB.execute("SELECT id, message_id, kind, view, created FROM chat_pending"
+                            " WHERE chat_id = ? AND resolved IS NULL", (chat_id,)).fetchall()
+    return core.pending_cards(rows, clock.NOW, PENDING_TTL_SEC, _expire, _payload, VIEW)
 
 
 def supersede(chat_id: str) -> None:
@@ -204,14 +197,12 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
     if (receipt := _receipt(chat_id, pending_id, body)) is not None:
         return receipt
     pending = state.DB.execute("SELECT * FROM chat_pending WHERE id = ? AND chat_id = ?", (pending_id, chat_id)).fetchone()
-    if pending is None or pending["kind"] not in ACTIONS:
-        raise _gone()
-    if body.action not in ACTIONS[pending["kind"]]:
+    status = core.pending_status(pending, body.action, ACTIONS, clock.NOW, PENDING_TTL_SEC)
+    if status == "invalid":
         raise HTTPException(422, {"code": "invalid", "message": "такой ответ этой карточке не подходит"})
-    if pending["resolved"] is not None:
-        raise _gone()
-    if clock.NOW() - pending["created"] > PENDING_TTL_SEC:
-        _expire(pending)
+    if status != "open":
+        if status == "expired":
+            _expire(pending)
         raise _gone()
     payload = _payload(pending)
     if payload is None:
@@ -225,7 +216,7 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
     conn = chat_records._chat_connection(uid, row["connection_id"])
     model = row["model"]
     sid = row["mcp_model_sid"]
-    if model != payload["model"] or sid != payload.get("mcp_model_sid"):
+    if not core.dialog_pending_model(payload, model, sid, conn):
         raise _changed()
     if sid is not None:
         item, model_tool = await mcp_sections.check_chat_model(uid, sid, model)
@@ -234,8 +225,6 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
             raise _changed()
         limit = await mcp_sections.chat_model_window(uid, sid, model)
     else:
-        if conn is None or conn.id != payload["conn_id"] or not conn.proxied or conn.cleaner:
-            raise _changed()
         cleaner_route.refuse_forced(conn, "chat", model)
         if conn.shared:
             chat_records._chat_pair(uid, conn.id, model)
@@ -339,28 +328,21 @@ def remind() -> None:
     Пауза невыбранного варианта ответа (`messages.unchosen`: карточки не видно) не напоминает. Счёт — в памяти
     (SENT): перезапуск службы начинает его заново, отсчёт — не раньше STARTED."""
     now = clock.NOW()
+    expired, active = core.pending_queries(now, PENDING_TTL_SEC)
     with sections.transaction():
-        for stale in state.DB.execute("SELECT id,message_id FROM chat_pending WHERE resolved IS NULL AND created<?",
-                                      (now - PENDING_TTL_SEC,)).fetchall():
+        for stale in state.DB.execute(*expired).fetchall():
             _expire(stale)
-    rows = state.DB.execute(
-        "SELECT p.id, p.chat_id, p.created, c.user_id, c.seen FROM chat_pending p JOIN chats c ON c.id = p.chat_id"
-        " JOIN messages m ON m.id = p.message_id AND m.unchosen = 0"
-        " JOIN users u ON u.id = c.user_id WHERE p.resolved IS NULL AND p.created >= ? AND c.deleted IS NULL"
-        " AND u.disabled = 0", (now - PENDING_TTL_SEC,)).fetchall()
-    for pid in set(SENT) - {row["id"] for row in rows}:
-        del SENT[pid]
+    rows = state.DB.execute(*active).fetchall()
+    core.pending_prune(SENT, rows)
     screen = push.on_screen()
     for row in rows:
         uid = row["user_id"]
-        intervals, muted, sent = push.reminders(uid), push.muted(uid, "ask"), SENT.get(row["id"], {})
-        times = now, max(row["created"], STARTED), row["seen"] or 0
-        due, updates = core.reminder_plan(intervals, muted, screen, sent, times, REMIND_TIMES)
-        if updates:
-            SENT.setdefault(row["id"], {}).update(updates)
-        if due:
-            push.notify_later(uid, push.DECISION_NOTICE, f"chat/{row['chat_id']}", f"chat-ask-{row['chat_id']}",
-                              title=push.STUDIO, quiet=True, kind="ask", skip=frozenset(intervals) - due)
+        targets = core.pending_targets(SENT, row, push.reminders(uid), push.muted(uid, "ask"), screen,
+                                       (now, STARTED, REMIND_TIMES))
+        if targets:
+            path, tag, skip = targets
+            push.notify_later(uid, push.DECISION_NOTICE, path, tag,
+                              title=push.STUDIO, quiet=True, kind="ask", skip=skip)
 
 
 async def _reminders() -> None:

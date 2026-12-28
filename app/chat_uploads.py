@@ -46,7 +46,7 @@ def _layer_text(layer: list[tuple[str, bool]], reader) -> str:
 
 def _is_photo(data: bytes) -> bool:
     """PNG, JPEG или WebP по первым байтам: `.jfif`, фото без расширения или с чужим (не документа)."""
-    return data.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff")) or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")
+    return core.chat_photo_header(data)
 
 
 @router.post("/attachments", status_code=201)
@@ -202,14 +202,12 @@ def start_sweeper() -> asyncio.Task:
 
 
 def _free_attachments(user_id: int, ids: list[str], *, protected=False, through_cleaner=False) -> list:
-    rows = []
-    for att_id in dict.fromkeys(ids):
-        row = state.DB.execute("SELECT * FROM attachments WHERE id = ? AND user_id = ? AND message_id IS NULL",
-                               (att_id, user_id)).fetchone()
-        if row is None:
+    query = core.draft_query(user_id, ids, False)
+    rows = state.DB.execute(*query).fetchall() if query else []
+    for row in rows:
+        if row["id"] is None:
             raise _gone("вложения нет или оно уже отправлено")
         protected_policy.require_media(user_id, protected, row["media_id"])
         if row["cleaner_used"] and not through_cleaner:
             raise mcp_client.refused("Вложения, защищённые Cleaner, требуют подключения через Cleaner", "cleaner_forced")
-        rows.append(row)
     return rows

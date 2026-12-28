@@ -194,7 +194,7 @@ async def say(conn, model: str, text: str, voice, language: "str | None" = None)
     except ValueError as exc:
         raise SpeechError(str(exc)) from None
     r = await _post(conn, url, timeout, **request)
-    if not r.content or r.headers.get("content-type", "").startswith("application/json"):
+    if not core.speech_audio_valid(r.content, r.headers):
         raise SpeechError("служба озвучки не вернула звук")
     return r.content, mime
 

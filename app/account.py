@@ -196,9 +196,8 @@ async def emergency(body: Emergency, request: Request):
         chat_projects.revoke_all(uid)
         # и почтовые ссылки и коды (смена почты, восстановление, код входа): чужой, знающий пароль, мог их запросить;
         # и ссылки на файлы «Моих файлов» — уже открытый по ним файл закрывает проверка строки на каждом запросе
-        for table in ("chat_shares", "file_links", "project_links", "push_subs", "ntfy_devices", "ntfy_settings",
-                      "email_tokens", "studio_cli_turns"):
-            state.DB.execute(f"DELETE FROM {table} WHERE user_id = ?", (uid,))   # имена — из кода
+        for query in core.emergency_deletions(uid):
+            state.DB.execute(*query)
         digests = auth.end_sessions(uid)
         state.DB.execute("DELETE FROM chat_shares WHERE agent_id IN (SELECT id FROM agents WHERE user_id = ?)", (uid,))
         state.DB.execute("UPDATE users SET password_reset = NULL WHERE id = ?", (uid,))  # совет сброса исполнен
@@ -361,13 +360,8 @@ async def revoke_access(request: Request):
         state.DB.execute("ROLLBACK")
         raise
     project_access.notify_revoked(request, grants)
-    if chat_grants:
-        security_log.record(uid, "project_member_remove", digest=request.state.digest, ip=auth.client_ip(request))
-    if shares:
-        security_log.record(uid, "share_revoke", detail="all", digest=request.state.digest, ip=auth.client_ip(request))
-    if files:
-        security_log.record(uid, "file_link_revoke", detail="all", digest=request.state.digest,
-                            ip=auth.client_ip(request))
+    for event, detail in core.revoked_notices(chat_grants, shares, files):
+        security_log.record(uid, event, detail=detail, digest=request.state.digest, ip=auth.client_ip(request))
     log.info("пользователь %d: отозваны все ссылки «Поделиться» — %d, ссылки на файлы — %d", uid, shares, files)
     return {"members": len(grants) + chat_grants, "shares": shares, "file_links": files}
 

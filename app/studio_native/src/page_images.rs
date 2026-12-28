@@ -11,8 +11,23 @@ fn inspect_images(
     if resources.is_none() {
         return Ok(false);
     }
-    for obj in objects.call1((resources,))?.try_iter()? {
-        let obj = obj?;
+    let entries = if objects.is_none() {
+        let refs = resources
+            .call_method0("get_object")?
+            .call_method1("get", ("/XObject",))?;
+        if refs.is_none() {
+            return Ok(false);
+        }
+        refs.call_method0("get_object")?.call_method0("values")?
+    } else {
+        objects.call1((resources,))?
+    };
+    for obj in entries.try_iter()? {
+        let obj = if objects.is_none() {
+            obj?.call_method0("get_object")?
+        } else {
+            obj?
+        };
         let subtype = obj.call_method1("get", ("/Subtype",))?;
         if subtype.eq("/Image")? {
             return Ok(true);

@@ -336,24 +336,8 @@ async def read(request: Request, model: type[BaseModel]):
         raise HTTPException(422, INPUT) from None
 
 
-def _fields(body: SkillIn) -> tuple:
-    return body.name, body.description, body.text, body.scope, int(body.quick), int(body.parts)
-
-
 def _rows(uid: int, scope: "str | None" = None) -> list:
-    shown = SCOPES.get(scope, ("chat", "agents", "both"))
-    marks = ", ".join("?" * len(shown))
-    return state.DB.execute(f"SELECT * FROM skills WHERE user_id = ? AND scope IN ({marks}) ORDER BY position, id",
-                            (uid, *shown)).fetchall()
-
-
-def _count(uid: int) -> int:
-    return state.DB.execute("SELECT COUNT(*) FROM skills WHERE user_id = ?", (uid,)).fetchone()[0]
-
-
-def _next(uid: int) -> int:
-    return state.DB.execute("SELECT COALESCE(MAX(position), -1) + 1 FROM skills WHERE user_id = ?",
-                            (uid,)).fetchone()[0]
+    return state.DB.execute(*core.library_skills_query(uid, scope, SCOPES)).fetchall()
 
 
 def _seeded(uid: int) -> bool:
@@ -364,7 +348,8 @@ def _seeded(uid: int) -> bool:
 # ---- умолчания -------------------------------------------------------------------
 
 def _new_buttons(lang, rows, keys):
-    return _from_defaults(lang, {row[0] for row in rows}, names={row[1] for row in rows}, only=keys)
+    origins, names = core.library_prior_buttons(rows)
+    return _from_defaults(lang, origins, names=names, only=keys)
 
 
 def _extend_buttons(version: str) -> None:
@@ -403,8 +388,7 @@ def seed_defaults() -> None:
 
 
 def defaults(lang: "str | None" = None) -> list[dict]:
-    rows = state.DB.execute("SELECT * FROM skill_defaults WHERE ? IS NULL OR lang = ? ORDER BY lang, position, id",
-                            (lang, lang)).fetchall()
+    rows = state.DB.execute(*core.library_defaults_query(lang, True)).fetchall()
     return core.skill_rows(rows, True, True)
 
 
@@ -417,20 +401,17 @@ def _default(did: int):
 
 def create_default(body: DefaultIn) -> dict:
     with sections.transaction():
-        count, position = state.DB.execute("SELECT COUNT(*), COALESCE(MAX(position), -1) + 1 FROM skill_defaults"
-                                           " WHERE lang = ?", (body.lang,)).fetchone()
+        count, position = state.DB.execute(*core.library_position(body.lang, True, True)).fetchone()
         if count >= MAX_SKILLS:
             raise HTTPException(422, FULL)
-        did = state.DB.execute("INSERT INTO skill_defaults(lang, name, description, text, scope, quick, parts, position)"
-                               " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (body.lang, *_fields(body), position)).lastrowid
+        did = state.DB.execute(*core.library_skill_write(body, None, None, position, None)).lastrowid
     log.info("умолчание навыка %d создано", did)
     return core.skill_rows([_default(did)], True, True)[0]
 
 
 def update_default(did: int, body: SkillIn) -> dict:
     _default(did)
-    state.DB.execute("UPDATE skill_defaults SET name = ?, description = ?, text = ?, scope = ?, quick = ?, parts = ?"
-                     " WHERE id = ?", (*_fields(body), did))
+    state.DB.execute(*core.library_skill_write(body, did, None, None, None))
     log.info("умолчание навыка %d изменено", did)
     return core.skill_rows([_default(did)], True, True)[0]
 
@@ -445,8 +426,9 @@ def delete_default(did: int) -> None:
 
 def _insert(uid: int, rows: list[tuple]) -> int:
     """Строки (origin, name, description, text, scope, quick, parts) — в конец библиотеки до `MAX_SKILLS`."""
-    rows = rows[:max(0, MAX_SKILLS - _count(uid))]
-    position, now = _next(uid), clock.NOW()
+    count, position = state.DB.execute(*core.library_position(uid, True, False)).fetchone()
+    rows = rows[:max(0, MAX_SKILLS - count)]
+    now = clock.NOW()
     values = core.skill_bindings(rows, [uuid.uuid4().hex for _ in rows], uid, position, now)
     state.DB.executemany("INSERT INTO skills(id, user_id, origin, name, description, text, scope, quick, parts,"
                          " position, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", values)
@@ -497,19 +479,18 @@ def _ensure_seeded(uid: int, lang: str) -> None:
 def create(uid: int, body: SkillIn, lang: str = "ru") -> dict:
     with sections.transaction(immediate=True):
         _ensure_seeded(uid, lang)
-        if _count(uid) >= MAX_SKILLS:
+        count, position = state.DB.execute(*core.library_position(uid, True, False)).fetchone()
+        if count >= MAX_SKILLS:
             raise HTTPException(422, FULL)
         skill_id = uuid.uuid4().hex
-        state.DB.execute("INSERT INTO skills(id, user_id, name, description, text, scope, quick, parts, position, updated)"
-                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", (skill_id, uid, *_fields(body), _next(uid), clock.NOW()))
+        state.DB.execute(*core.library_skill_write(body, skill_id, uid, position, clock.NOW()))
     log.info("навык %s создан", skill_id[:8])
     return get(uid, skill_id)
 
 
 def replace(uid: int, skill_id: str, body: SkillIn) -> dict:
     get(uid, skill_id)
-    state.DB.execute("UPDATE skills SET name = ?, description = ?, text = ?, scope = ?, quick = ?, parts = ?,"
-                     " updated = ? WHERE id = ? AND user_id = ?", (*_fields(body), clock.NOW(), skill_id, uid))
+    state.DB.execute(*core.library_skill_write(body, skill_id, uid, None, clock.NOW()))
     log.info("навык %s изменён", skill_id[:8])
     return get(uid, skill_id)
 

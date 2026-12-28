@@ -104,7 +104,6 @@ import speeches
 import state
 from http_json import JSONResponse
 from studio_native import core
-import static_assets
 import takeout
 import totp
 import transcripts
@@ -127,7 +126,7 @@ STATIC_VERSION = auth.STATIC_VERSION
 # реестр Windows отдаёт .js как text/plain, и браузер модуль не исполнит
 mimetypes.add_type("text/javascript", ".js")
 mimetypes.add_type("application/manifest+json", ".webmanifest")
-SW_BODY = f'const VERSION = "{STATIC_VERSION}";\n' + (auth.STATIC / "sw.js").read_text(encoding="utf-8")
+SW_BODY = f'const VERSION = "{STATIC_VERSION}";\n' + core.snapshot_text(auth.SNAPSHOT.assets, "sw.js")
 ROBOTS = "User-agent: *\nDisallow: /\n"
 PAGE = ["GET", "HEAD"]
 
@@ -222,7 +221,7 @@ app = FastAPI(title="studio", version=release.VERSION, lifespan=lifespan, docs_u
               dependencies=[Depends(auth.recheck_after_body)])
 app.middleware("http")(auth.guard)
 app.middleware("http")(headers)
-app.mount(f"/static/v/{STATIC_VERSION}", static_assets.Snapshot(auth.STATIC), name="static-versioned")
+app.mount(f"/static/v/{STATIC_VERSION}", auth.SNAPSHOT, name="static-versioned")
 app.mount("/static", StaticFiles(directory=auth.STATIC), name="static")
 # Для маршрутов со схемой оставляем прямую выдачу байтов Pydantic.
 # Для моста определён свой формат с ASCII-экранированием.

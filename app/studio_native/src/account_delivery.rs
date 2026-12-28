@@ -93,7 +93,7 @@ fn account_share<'py>(
 }
 
 #[pyfunction]
-fn service_summary<'py>(
+pub(super) fn service_summary<'py>(
     storage: &Value<'py>,
     worker: &Value<'py>,
     cli: (Value<'py>, Value<'py>),

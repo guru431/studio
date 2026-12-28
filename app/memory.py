@@ -41,27 +41,12 @@ INVALID = {"code": "invalid", "message": f"запись памяти — от 1 
 
 def list_for(uid: int, project_id: str | None = None) -> list[dict]:
     """Записи учётки, новые первыми: `{id, text, created}`; не расшифровавшаяся (сменили ключ) — UNREADABLE."""
-    out = []
-    table, column, scope = _scope(uid, project_id)
-    for row in state.DB.execute(f"SELECT id, text_enc, created FROM {table} WHERE {column} = ?"
-                                " ORDER BY created DESC, rowid DESC", (scope,)):
-        try:
-            text = security.decrypt(row["text_enc"])
-        except (InvalidToken, TypeError, ValueError):
-            text = UNREADABLE
-        out.append({"id": row["id"], "text": text, "created": row["created"]})
-    return out
-
-
-def _scope(uid: int, project_id: str | None) -> tuple:
-    if project_id is None:
-        return "user_memory", "user_id", uid
-    return "chat_project_memory", "project_id", project_id
+    rows = state.DB.execute(*core.chat_memory_query(uid, project_id, "list"))
+    return core.chat_memory_items(rows, security.decrypt, (InvalidToken, TypeError, ValueError), UNREADABLE)
 
 
 def entry_ids(uid: int, project_id: str | None = None) -> list[str]:
-    table, column, scope = _scope(uid, project_id)
-    return [row[0] for row in state.DB.execute(f"SELECT id FROM {table} WHERE {column} = ?", (scope,))]
+    return [row[0] for row in state.DB.execute(*core.chat_memory_query(uid, project_id, "ids"))]
 
 
 def save(uid: int, text: str, project_id: str | None = None) -> str:
@@ -70,21 +55,18 @@ def save(uid: int, text: str, project_id: str | None = None) -> str:
     text = core.memory_entry(text, ITEM_MAX)
     if text is None:
         raise HTTPException(422, INVALID)
-    table, column, scope = _scope(uid, project_id)
-    if state.DB.execute(f"SELECT COUNT(*) FROM {table} WHERE {column} = ?", (scope,)).fetchone()[0] >= MAX_ITEMS:
+    if state.DB.execute(*core.chat_memory_query(uid, project_id, "count")).fetchone()[0] >= MAX_ITEMS:
         raise HTTPException(409, {"code": "memory_full",
                                   "message": f"в памяти уже {MAX_ITEMS} записей — удалите ненужные"})
     item_id = uuid.uuid4().hex
-    state.DB.execute(f"INSERT INTO {table}(id, {column}, text_enc, created) VALUES (?, ?, ?, ?)",
-                     (item_id, scope, security.encrypt(text), clock.NOW()))
+    state.DB.execute(*core.chat_memory_write(uid, project_id, item_id, (security.encrypt(text), clock.NOW())))
     log.info("пользователь %d: память — запись добавлена", uid)
     return item_id
 
 
 def forget(uid: int, item_id: str, project_id: str | None = None) -> bool:
     """Удалить свою запись; чужой или нет — False."""
-    table, column, scope = _scope(uid, project_id)
-    gone = state.DB.execute(f"DELETE FROM {table} WHERE id = ? AND {column} = ?", (item_id, scope)).rowcount == 1
+    gone = state.DB.execute(*core.chat_memory_write(uid, project_id, item_id, None)).rowcount == 1
     if gone:
         log.info("пользователь %d: память — запись удалена", uid)
     return gone
@@ -98,9 +80,7 @@ def clear(uid: int) -> int:
 
 
 def enabled(uid: int, project_id: str | None = None) -> bool:
-    row = (state.DB.execute("SELECT memory_on FROM users WHERE id = ?", (uid,)).fetchone() if project_id is None else
-           state.DB.execute("SELECT memory_on FROM chat_projects WHERE user_id = ? AND id = ?",
-                            (uid, project_id)).fetchone())
+    row = state.DB.execute(*core.chat_memory_query(uid, project_id, "enabled")).fetchone()
     return row is not None and bool(row[0])
 
 

@@ -146,7 +146,7 @@ async def visualization(aid: int, pid: str, body: VisualizationBody, request: Re
         image = _image_payload(data, inline=True)
         raw, mime = await asyncio.to_thread(_image_bytes, image, max_bytes=code_transport.IMAGE_MAX)
         # _image_bytes проверил и base64 (включая алфавит), и изображение; повторное кодирование не нужно.
-        text = '<img alt="Визуализация" style="max-width:100%;height:auto" src="data:' + mime + ';base64,' + image['data'] + '">'
+        text = core.preview_raster(mime, image)
         own_agent(request, aid)
         if not code_transport._session_open(request.state.digest):
             raise _refuse(409, 'closed', 'Сеанс Студии закрыт')
@@ -176,27 +176,24 @@ async def visualization_frame(aid: int, pid: str, token: str, request: Request):
         if not code_transport._session_open(request.state.digest) or code_visualizations.VIEWS.get(request.state.user.id) is not kept:
             raise _refuse(404, "not_found", "Визуализация закрыта — откройте её заново")
         return web_preview(fragment)
-    images = []
+    images = core.PreviewImages(code_visualizations.MAX_IMAGE_BYTES, code_transport.IMAGE_MAX)
     if source:
         project_dir = core.visualization_directory(projects, pid)
         fragment, references = await asyncio.to_thread(code_visualizations.relative_images, fragment, source,
                                                        project_dir, PATH_MAX)
-        remaining = code_visualizations.MAX_IMAGE_BYTES
         for path, urls in references.items():
             try:
                 data = await code_transport.ask(request, aid, 'raw', project=pid, path=check_path(path), quiet=True, passive=True)
-                raw, mime = await asyncio.to_thread(_image_bytes, data, max_bytes=min(code_transport.IMAGE_MAX, remaining))
+                raw, mime = await asyncio.to_thread(_image_bytes, data, max_bytes=images.limit)
             except HTTPException as error:
                 if error.detail['code'] not in ('not_found', 'outside', 'invalid', 'path', 'too_large', 'not_image'):
                     raise
                 continue
-            remaining -= len(raw)
-            images.append((urls, f'data:{mime};base64,{data["data"]}'))
-            if not remaining:
+            if not images.append(urls, data, mime, len(raw)):
                 break
-        if images:
+        if images.items:
             await code_transport.ask(request, aid, 'projects', passive=True)
-    document = await asyncio.to_thread(code_visualizations.document, fragment, images)
+    document = await asyncio.to_thread(code_visualizations.document, fragment, images.items)
     own_agent(request, aid)
     if not code_transport._session_open(request.state.digest):
         raise _refuse(409, 'closed', 'Сеанс Студии закрыт')
@@ -214,14 +211,15 @@ async def project_web_preview(aid: int, pid: str, body: PathBody, request: Reque
     own_agent(request, aid)
     check_pid(pid)
     path = check_path(body.path)
-    if not path.lower().endswith((".html", ".htm", ".svg")):
+    kind = core.preview_web_kind(path)
+    if kind is None:
         raise _refuse(422, "invalid", "Не удалось открыть предпросмотр файла")
     result = await code_transport.ask(request, aid, "read", project=pid, path=path)
     text = _preview_text(result, media.WEB_PREVIEW_MAX, TOO_LARGE)
     own_agent(request, aid)
     if not code_transport._session_open(request.state.digest):
         raise _refuse(409, "closed", "Сеанс Студии закрыт")
-    document = web_document("svg" if path.lower().endswith(".svg") else "html", text)
+    document = web_document(kind, text)
     token = code_visualizations.keep(request.state.user.id, bridge.tag(request.state.digest), aid, pid, document, source=None)
     return {"token": token, "text": text, "version": result.get("version")}
 

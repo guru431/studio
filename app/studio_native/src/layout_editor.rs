@@ -36,7 +36,7 @@ fn apply(nodes: &List<'_>, edits: Vec<(usize, usize, String)>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn fill_nodes(
+pub(crate) fn fill_nodes(
     nodes: &List<'_>,
     text: &str,
     fields: &Bound<'_, PyDict>,
@@ -47,7 +47,7 @@ fn fill_nodes(
 }
 
 #[pyfunction]
-fn filled_document<'py>(
+pub(crate) fn filled_document<'py>(
     found: &Bound<'py, PySet>,
     fields: &Bound<'py, PyDict>,
     preview: bool,
@@ -76,7 +76,7 @@ fn filled_document<'py>(
 }
 
 #[pyclass]
-struct LayoutEditor {
+pub(crate) struct LayoutEditor {
     suffix: String,
     blocks: Py<PyList>,
     pending: Py<PyAny>,
@@ -85,7 +85,7 @@ struct LayoutEditor {
 #[pymethods]
 impl LayoutEditor {
     #[new]
-    fn new(suffix: String, translations: &Value<'_>) -> PyResult<Self> {
+    pub(crate) fn new(suffix: String, translations: &Value<'_>) -> PyResult<Self> {
         let py = translations.py();
         let pending = if translations.is_none() {
             py.None()
@@ -113,7 +113,12 @@ impl LayoutEditor {
         Ok(())
     }
 
-    fn subtitles(&self, text: &str, bilingual: bool, unescape: &Value<'_>) -> PyResult<Vec<u8>> {
+    pub(crate) fn subtitles(
+        &self,
+        text: &str,
+        bilingual: bool,
+        unescape: &Value<'_>,
+    ) -> PyResult<Vec<u8>> {
         let py = unescape.py();
         layout_srt(
             text,
@@ -154,7 +159,7 @@ impl LayoutEditor {
         Ok(())
     }
 
-    fn finish<'py>(&self, result: &Value<'py>) -> PyResult<Value<'py>> {
+    pub(crate) fn finish<'py>(&self, result: &Value<'py>) -> PyResult<Value<'py>> {
         let py = result.py();
         if self.pending.is_none(py) {
             let blocks = self.blocks.bind(py);
@@ -189,7 +194,7 @@ fn translation_layer(layer: Vec<(String, bool)>) -> (usize, String) {
 }
 
 #[pyfunction]
-fn translation_sources(blocks: &Value<'_>) -> PyResult<String> {
+pub(crate) fn translation_sources(blocks: &Value<'_>) -> PyResult<String> {
     let mut out = String::new();
     for (i, b) in blocks.try_iter()?.enumerate() {
         if i != 0 {
@@ -201,7 +206,7 @@ fn translation_sources(blocks: &Value<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn translation_batch(
+pub(crate) fn translation_batch(
     batch: &List<'_>,
     parts: usize,
 ) -> PyResult<(usize, usize, String, Vec<String>)> {

@@ -108,8 +108,8 @@ async def via_proxy(proxy, host, port):
 
 
 async def socks_proxy(reader, writer, proxy, host, port):
-    first, auth, connect = core.socks_packets(proxy, host, port)
-    for packet, size, expected, error in core.broker_proxy_steps(first, auth, connect):
+    steps, connect = core.broker_socks(proxy, host, port)
+    for packet, size, expected, error in steps:
         writer.write(packet)
         await writer.drain()
         if not (await reader.readexactly(size)).startswith(expected):
@@ -147,12 +147,10 @@ async def service_request(raw, service, reader, writer):
             await writer.drain()
 
         async def send_body():
-            remaining = length
-            while remaining:
-                data = await reader.readexactly(min(remaining, 65536))
+            for size in core.BrokerBody(length):
+                data = await reader.readexactly(size)
                 upstream.write(data)
                 await upstream.drain()
-                remaining -= len(data)
 
         upload = asyncio.create_task(send_body())
         download = asyncio.create_task(relay(remote, writer))
@@ -198,29 +196,26 @@ class Broker:
             task.cancel()
 
     async def accept(self, reader, writer):
-        if len(self.clients) >= 52:  # Ещё четыре места для коротких запросов A и C.
+        task = asyncio.current_task()
+        if not core.broker_client(self.clients, task):
             writer.close()
             return
-        task = asyncio.current_task()
-        self.clients.add(task)
         upstream_writer = None
         try:
             async with asyncio.timeout(30) as admission:
                 identity = await reader.readexactly(33)
-                token, response, tunnel = core.broker_admission(identity, self.job_allowed, self.policy, len(self.tunnels))
+                token, response, tunnel = core.broker_open(identity, self.job_allowed, self.policy, task, self.tunnels)
                 if response is not None:
                     writer.write(response)
                     await writer.drain()
                     return
                 mode, allowed, proxy, service = tunnel
-                self.tunnels[task] = token
-                raw = (await reader.readuntil(b"\r\n\r\n")).split(b"\r\n")
-                method, destination, http = core.broker_request(raw)
+                frame = core.broker_forward(await reader.readuntil(b"\r\n\r\n"), mode, allowed, DOWNLOAD_PORTS)
                 if mode == "S":
                     admission.reschedule(asyncio.get_running_loop().time() + 1800)
-                    await service_request(raw, service, reader, writer)
+                    await service_request(frame, service, reader, writer)
                     return
-                host, port, packet = core.proxy_packet(method, destination, http, raw, allowed, DOWNLOAD_PORTS)
+                host, port, packet = frame
                 self.policy(token)
                 if proxy:
                     # A hostname here would allow the proxy to resolve a different destination.
@@ -245,5 +240,4 @@ class Broker:
             if upstream_writer is not None:
                 upstream_writer.close()
             writer.close()
-            self.clients.discard(task)
-            self.tunnels.pop(task, None)
+            core.broker_finish(self.clients, self.tunnels, task)

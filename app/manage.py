@@ -41,7 +41,7 @@ from contextlib import closing, contextmanager, suppress
 from functools import wraps
 from dataclasses import replace
 from datetime import datetime, timezone
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 import httpx
@@ -103,15 +103,7 @@ _ENCRYPTED_COLUMNS = (
 )
 
 
-def _encrypted_where(column, condition=None):
-    return condition or f"{column} IS NOT NULL"
-
-
-ENCRYPTED_BACKUP_FIELDS = tuple(
-    (name, label, " UNION ALL ".join(f"SELECT {column} FROM {table} WHERE {_encrypted_where(column, *condition)}"
-                                      for table, column, *condition in columns))
-    for name, label, columns in _ENCRYPTED_COLUMNS
-)
+ENCRYPTED_BACKUP_FIELDS, _ROTATION_UPDATES = core.backup_catalog(_ENCRYPTED_COLUMNS)
 _BACKUP_NAMES = tuple(name for name, _, _ in ENCRYPTED_BACKUP_FIELDS)
 
 
@@ -356,8 +348,8 @@ def _publish_backup(local: Path, target: Path) -> None:
             staged.chmod(0o600)
         with local.open("rb") as original, staged.open("r+b") as published:
             os.fsync(published.fileno())
-            expected = core.file_sha256(iter(lambda: original.read(256 << 10), b""))
-            if expected != core.file_sha256(iter(lambda: published.read(256 << 10), b"")):
+            expected = core.stream_sha256(original, 256 << 10)
+            if expected != core.stream_sha256(published, 256 << 10):
                 raise OSError("backup differs from the verified local snapshot")
         os.replace(staged, target)
     finally:
@@ -365,13 +357,12 @@ def _publish_backup(local: Path, target: Path) -> None:
 
 
 def _rotate_backups(folder: Path, published: Path) -> None:
-    daily = [p for p in folder.iterdir() if re.fullmatch(r"studio-\d{8}\.db", p.name)]
+    daily = list(folder.iterdir())
     try:
         migration_paths = list((folder / "migrations").iterdir())
     except FileNotFoundError:  # Предмиграционных снимков может ещё не быть.
         migration_paths = []
-    migrations = [(match[1], p) for p in migration_paths if (match := MIGRATION_NAME.fullmatch(p.name))]
-    for stale in core.backup_retired(daily, migrations, published):
+    for stale in core.backup_selection(daily, migration_paths, published, MIGRATION_NAME):
         stale.unlink()
 
 
@@ -533,10 +524,8 @@ def _rotated_copy(conn: sqlite3.Connection, cfg: config.Config, new_key: str) ->
         pattern = mcp_sources.STAMP_ALIAS_PREFIX + "*"
         aliases = dict(conn.execute("SELECT key, value FROM settings WHERE key GLOB ?", (pattern,)).fetchall())
         conn.execute("DELETE FROM settings WHERE key GLOB ?", (pattern,))
-        for _, _, columns in _ENCRYPTED_COLUMNS:
-            for table, column, *condition in columns:
-                where = _encrypted_where(column, *condition)
-                conn.execute(f"UPDATE {table} SET {column} = rotate_fernet({column}) WHERE {where}")
+        for statement in _ROTATION_UPDATES:
+            conn.execute(statement)
         after_mcp = dict(conn.execute("SELECT id, secret_enc FROM mcp_servers").fetchall())
         for sid, old_secret in stored:
             old_stamp = mcp_sources.cipher_stamp(old_secret)
@@ -648,8 +637,7 @@ def verify_backup(path: "str | Path | None" = None) -> dict:
     finally:
         for extra in ("", "-journal", "-wal", "-shm"):
             Path(f"{tmp}{extra}").unlink(missing_ok=True)
-    out["ok"] = not out["problems"] and not out["skipped"]
-    out["took"] = round(clock.NOW() - start, 1)
+    core.backup_complete(out, clock.NOW() - start)
     return out
 
 
@@ -699,22 +687,13 @@ def verify_command(argv: list[str]) -> int:
                 conn.close()
         except sqlite3.Error as e:
             print(f"итог проверки не записан в базу ({type(e).__name__})", file=sys.stderr)
-    return 0 if out["ok"] or out["skipped"] else 2 if out["backup"] is None else 1
+    return core.backup_status(out)
 
 
 def reconcile_media(source: Path, folder: Path, *, list_paths=False) -> dict:
     """Compare a standalone SQLite backup with regular files in the user directories."""
-    import media
-
-    expected = set()
     with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
-        for uid, mid, relative, thumb in conn.execute("SELECT user_id, id, rel_path, has_thumb FROM media"):
-            path = PurePosixPath(relative)
-            if not path.parts or path.parts[0] != f"u{uid}" or ".." in path.parts or not media.HEX.fullmatch(mid):
-                raise ValueError("invalid media path")
-            expected.add(path.as_posix())
-            if thumb:
-                expected.add(media._thumb_of(path, mid).as_posix())
+        expected = core.backup_media(conn.execute("SELECT user_id, id, rel_path, has_thumb FROM media"))
 
     def unreadable(error):
         raise error

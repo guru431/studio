@@ -140,7 +140,7 @@ fn scan_box_rows<'py>(lines: &Value<'py>) -> PyResult<List<'py>> {
 }
 
 #[pyfunction]
-fn scan_page_ref(page: &Value<'_>, has_source: bool) -> PyResult<(Option<i64>, bool)> {
+pub(crate) fn scan_page_ref(page: &Value<'_>, has_source: bool) -> PyResult<(Option<i64>, bool)> {
     if has_source {
         return Ok((Some(page.get_item("n")?.extract::<i64>()? - 1), false));
     }
@@ -183,7 +183,7 @@ pub(crate) fn scan_attempt(
 }
 
 #[pyfunction]
-fn scan_mcp_result<'a>(text: &'a str, maximum: usize, empty: &str) -> PyResult<&'a str> {
+pub(crate) fn scan_mcp_result<'a>(text: &'a str, maximum: usize, empty: &str) -> PyResult<&'a str> {
     if text.is_empty() {
         return Err(PyValueError::new_err(empty.to_owned()));
     }

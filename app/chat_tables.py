@@ -35,14 +35,6 @@ SPEC = {
 }
 
 
-SELECTION = (
-    " FROM attachments a JOIN messages m ON m.id=a.message_id JOIN chats c ON c.id=m.chat_id "
-    "WHERE c.id=? AND c.user_id=? AND c.protected_used=0 AND a.user_id=c.user_id AND m.role='user' AND m.unchosen=0 "
-    "AND m.status IN ('done','stopped') AND a.kind='document' AND a.source_transcript_id IS NULL AND a.cleaner_used=0 "
-    "AND (lower(a.name) LIKE '%.csv' OR lower(a.name) LIKE '%.tsv') AND length(a.text) BETWEEN 1 AND ?"
-)
-
-
 def _restricted(task):
     conn = getattr(task, "conn", None)
     return (
@@ -57,13 +49,7 @@ def offered(task):
     if _restricted(task):
         return False
     if getattr(task, "estimating", False):
-        return (
-            task.pending_table
-            or state.DB.execute(
-                "SELECT 1" + SELECTION + " LIMIT 1", (task.chat_id, task.user_id, MAX_CHARS)
-            ).fetchone()
-            is not None
-        )
+        return task.pending_table or state.DB.execute(*core.chat_table_query(task, MAX_CHARS, True)).fetchone() is not None
     return bool(sources(task))
 
 
@@ -73,7 +59,7 @@ def sources(task):
     visible = core.table_documents(getattr(task, "messages", ()))
     if not visible:
         return {}
-    rows = state.DB.execute("SELECT a.name, a.text" + SELECTION, (task.chat_id, task.user_id, MAX_CHARS))
+    rows = state.DB.execute(*core.chat_table_query(task, MAX_CHARS, False))
     return core.visible_tables(visible, rows)
 
 
@@ -89,19 +75,10 @@ def call(task, args):
             "kind": "table",
             "error": "Для этого вызова нужна одна видимая исходная таблица с указанным именем.",
         }
-    groups = core.group_columns(args.get("group_by", []))
     try:
-        result = subtotal(
-            text,
-            "\t" if name.lower().endswith(".tsv") else ",",
-            args.get("column"),
-            groups,
-            args.get("where", {}),
-            args.get("subtract"),
-        )
+        return core.chat_table_result(text, name, args, csv.field_size_limit())
     except (ValueError, csv.Error) as exc:
         return {"kind": "table", "error": str(exc)}
-    return {"kind": "table", "text": core.json_encode(result, ensure_ascii=False)}
 
 
 class InputError(ValueError):

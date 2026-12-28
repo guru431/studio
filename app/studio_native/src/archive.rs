@@ -118,6 +118,7 @@ pub struct ZipDirectory {
     central: Vec<u8>,
     offset: u64,
     file_attributes: bool,
+    streaming: bool,
     #[pyo3(get)]
     count: u64,
 }
@@ -133,52 +134,44 @@ impl ZipDirectory {
             ..Self::new(u32::MAX)
         }
     }
-}
 
-#[pymethods]
-impl ZipDirectory {
-    #[new]
-    fn new(threshold: u32) -> Self {
+    pub(super) fn streaming(threshold: u32) -> Self {
         Self {
+            streaming: true,
             threshold: threshold.into(),
-            central: vec![],
-            offset: 0,
-            file_attributes: false,
-            count: 0,
+            ..Self::for_files()
         }
     }
 
-    pub(super) fn entry<'py>(
-        &mut self,
-        py: Python<'py>,
+    fn flags(&self, name: &str) -> u16 {
+        (if self.streaming { 8 } else { 0 }) | if name.is_ascii() { 0 } else { 0x800 }
+    }
+
+    pub(super) fn header(
+        &self,
         name: &str,
         dos: (u16, u16),
         crc: u32,
         size: u64,
-    ) -> PyResult<Bound<'py, PyBytes>> {
+    ) -> PyResult<Vec<u8>> {
         let len = u16::try_from(name.len()).map_err(|_| PyValueError::new_err("ZIP name"))?;
-        let flags = if name.is_ascii() { 0u16 } else { 0x800 };
-        let big = size >= self.threshold;
-        let far = self.offset >= self.threshold;
+        // Если размер ещё неизвестен, сразу резервируем ZIP64, CRC и длины придут в дескрипторе.
+        let big = if self.streaming {
+            !name.ends_with('/')
+        } else {
+            size >= self.threshold
+        };
+        let far = !self.streaming && self.offset >= self.threshold;
         let version = if big || far { 45u16 } else { 20 };
         let field = if big { u32::MAX } else { size as u32 };
-        let here = if far { u32::MAX } else { self.offset as u32 };
         let (time, date) = dos;
-        // Выделенные файлы сохраняют атрибуты прежнего zipfile.writestr.
-        let attrs = match (self.file_attributes, name.ends_with('/')) {
-            (true, true) => 0o40775u32 << 16 | 0x10,
-            (true, false) => 0o600u32 << 16,
-            (false, true) => 0o40755u32 << 16 | 0x10,
-            (false, false) => 0o100644u32 << 16,
-        };
-        // CRC и размер сразу в локальном заголовке, без необязательного дескриптора данных.
         let mut local = Vec::with_capacity(name.len() + 50);
         let extra = if big { 20u16 } else { 0 };
         fields!(
             local,
             0x04034b50u32,
             version,
-            flags,
+            self.flags(name),
             0u16,
             time,
             date,
@@ -192,9 +185,70 @@ impl ZipDirectory {
         if big {
             fields!(local, 1u16, 16u16, size, size);
         }
+        Ok(local)
+    }
+}
+
+#[pymethods]
+impl ZipDirectory {
+    #[new]
+    fn new(threshold: u32) -> Self {
+        Self {
+            threshold: threshold.into(),
+            central: vec![],
+            offset: 0,
+            file_attributes: false,
+            streaming: false,
+            count: 0,
+        }
+    }
+
+    pub(super) fn entry<'py>(
+        &mut self,
+        py: Python<'py>,
+        name: &str,
+        dos: (u16, u16),
+        crc: u32,
+        size: u64,
+    ) -> PyResult<Bound<'py, PyBytes>> {
+        let local = self.header(name, dos, crc, size)?;
+        self.commit(name, dos, crc, size, local.len())?;
+        Ok(PyBytes::new(py, &local))
+    }
+
+    pub(super) fn end<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        self.directory(py)
+    }
+}
+
+impl ZipDirectory {
+    pub(super) fn commit(
+        &mut self,
+        name: &str,
+        dos: (u16, u16),
+        crc: u32,
+        size: u64,
+        overhead: usize,
+    ) -> PyResult<()> {
+        let len = u16::try_from(name.len()).map_err(|_| PyValueError::new_err("ZIP name"))?;
+        let flags = self.flags(name);
+        let big = size >= self.threshold;
+        let far = self.offset >= self.threshold;
+        let streamed = self.streaming && !name.ends_with('/');
+        let version = if big || far || streamed { 45u16 } else { 20 };
+        let field = if big { u32::MAX } else { size as u32 };
+        let here = if far { u32::MAX } else { self.offset as u32 };
+        let (time, date) = dos;
+        // Выделенные файлы сохраняют атрибуты прежнего zipfile.writestr.
+        let attrs = match (self.file_attributes, name.ends_with('/')) {
+            (true, true) => 0o40775u32 << 16 | 0x10,
+            (true, false) => 0o600u32 << 16,
+            (false, true) => 0o40755u32 << 16 | 0x10,
+            (false, false) => 0o100644u32 << 16,
+        };
         let next = self
             .offset
-            .checked_add(local.len() as u64)
+            .checked_add(overhead as u64)
             .and_then(|n| n.checked_add(size))
             .ok_or_else(overflow)?;
 
@@ -238,19 +292,22 @@ impl ZipDirectory {
         }
         self.count += 1;
         self.offset = next;
-        Ok(PyBytes::new(py, &local))
+        Ok(())
     }
 
-    pub(super) fn end<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+    fn directory<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let (count, start, size) = (self.count, self.offset, self.central.len() as u64);
         let mut end = Vec::with_capacity(98);
-        if count >= u16::MAX as u64 || start >= self.threshold || size >= self.threshold {
+        if count >= u16::MAX as u64 + u64::from(self.streaming)
+            || start >= self.threshold
+            || size >= self.threshold
+        {
             let offset = start.checked_add(size).ok_or_else(overflow)?;
             fields!(
                 end,
                 0x06064b50u32,
                 44u64,
-                0x032du16,
+                (if self.streaming { 45u16 } else { 0x032du16 }),
                 45u16,
                 0u32,
                 0u32,
@@ -287,6 +344,26 @@ impl ZipDirectory {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streaming_file_and_next_directory_can_cross_the_zip64_boundary() {
+        let mut zip = ZipDirectory::streaming(1 << 31);
+        let dos = (0, 33);
+        let local = zip.header("movie", dos, 0, 0).unwrap();
+        assert_eq!(&local[6..8], &8u16.to_le_bytes());
+        assert_eq!(&local[18..26], &[255; 8]);
+        let size = 1u64 << 31;
+        zip.commit("movie", dos, 7, size, local.len() + 24).unwrap();
+        assert_eq!(&zip.central[20..28], &[255; 8]);
+        assert_eq!(&zip.central[55..63], &size.to_le_bytes());
+        let offset = size + local.len() as u64 + 24;
+        let start = zip.central.len();
+        let folder = zip.header("dir/", dos, 0, 0).unwrap();
+        zip.commit("dir/", dos, 0, 0, folder.len() + 16).unwrap();
+        let record = &zip.central[start..];
+        assert_eq!(&record[42..46], &[255; 4]);
+        assert_eq!(&record[54..62], &offset.to_le_bytes());
+    }
 
     #[test]
     fn occupied_suffixes_and_case_collisions() {

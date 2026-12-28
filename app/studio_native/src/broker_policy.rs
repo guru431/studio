@@ -89,10 +89,10 @@ fn broker_proxy_config<'py>(
     proxy.call1((url, true, relay)).map(Some)
 }
 
-type Handshake<'py> = (Value<'py>, Option<Bound<'py, PyBytes>>, Option<Value<'py>>);
+pub(super) type Handshake<'py> = (Value<'py>, Option<Bound<'py, PyBytes>>, Option<Value<'py>>);
 
 #[pyfunction]
-fn broker_admission<'py>(
+pub(super) fn broker_admission<'py>(
     identity: &Bound<'py, PyBytes>,
     allowed: &Value<'py>,
     policy: &Value<'py>,
@@ -137,7 +137,7 @@ fn broker_admission<'py>(
 }
 
 #[pyfunction]
-fn broker_worker_packet<'py>(
+pub(super) fn broker_worker_packet<'py>(
     mode: &[u8],
     name: &Value<'py>,
     data: &[u8],
@@ -155,7 +155,7 @@ fn broker_worker_packet<'py>(
 }
 
 #[pyfunction]
-fn broker_proxy_steps<'py>(
+pub(super) fn broker_proxy_steps<'py>(
     first: &Bound<'py, PyBytes>,
     auth: &Value<'py>,
     connect: &Value<'py>,

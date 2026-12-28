@@ -54,7 +54,7 @@ fn worker_download_commands<'py>(
 }
 
 #[pyfunction]
-fn worker_reuse(original: &Dict<'_>, job: &Value<'_>) -> PyResult<bool> {
+pub(super) fn worker_reuse(original: &Dict<'_>, job: &Value<'_>) -> PyResult<bool> {
     let owner = original.call_method1("get", ("owner",))?;
     Ok(owner.eq(job.get_item("owner")?)?
         && download_profile(original)?.eq(download_profile(job)?)?)
@@ -129,7 +129,7 @@ fn worker_begin<'py>(
 }
 
 #[pyfunction]
-fn worker_event<'py>(
+pub(super) fn worker_event<'py>(
     job: &Value<'py>,
     line: &str,
     paths: Vec<String>,
@@ -215,7 +215,7 @@ fn media_source_status(
 }
 
 #[pyfunction]
-fn media_proxy_mode<'py>(
+pub(super) fn media_proxy_mode<'py>(
     download: &Dict<'py>,
     uid: &Value<'py>,
     personal: &Value<'py>,

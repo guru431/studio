@@ -5,7 +5,7 @@ from pathlib import Path
 
 from studio_native import core
 
-VERSION = "0.158.0"
+VERSION = "0.159.0"
 
 
 def _revision():

@@ -56,23 +56,14 @@ async def model_window(conn: Connection, model: str, *, sending: bool = False) -
                                  sending=sending)
     if not connections.current_model_endpoint(conn):
         return manual if manual is not None else fallback
-    if listed is not None:
+    known = None
+    if listed is not None or not read and not conn.s06:
         known = state.DB.execute("SELECT window FROM model_facts WHERE connection_id = ? AND model = ?",
                                  (conn.id, model)).fetchone()
-        if known is None or known[0] != listed:      # окно — только своим столбцом: отношение — другого писателя
-            state.DB.execute("INSERT INTO model_facts(connection_id, model, window, updated) VALUES (?, ?, ?, ?)"
-                             " ON CONFLICT(connection_id, model) DO UPDATE SET window = excluded.window,"
-                             " updated = excluded.updated", (conn.id, model, listed, clock.NOW()))
-        return min(manual, listed) if manual is not None else listed
-    if conn.s06:
-        # A remembered window can belong to a larger deployment behind the same alias.
-        return manual if manual is not None else fallback
-    if not read:
-        known = state.DB.execute("SELECT window FROM model_facts WHERE connection_id = ? AND model = ?",
-                                 (conn.id, model)).fetchone()
-        if known is not None and known[0] is not None:
-            return known[0]
-    return fallback
+    window, changed = core.chat_window_result(manual, fallback, listed, read, conn.s06, known)
+    if changed:
+        state.DB.execute(*core.chat_fact_write(conn.id, model, clock.NOW(), listed, None))
+    return window
 
 
 async def _listed(conn: Connection, model: str, *, retry_cache: bool = False, sending: bool = False) -> "tuple[bool, int | None]":
@@ -87,11 +78,7 @@ async def _listed(conn: Connection, model: str, *, retry_cache: bool = False, se
     if cached is not None:
         return cached
     lengths = await _list_windows(conn)
-    if lengths is not None or retry_cache:
-        while len(LIMITS) >= CONTEXT_KEEP:
-            del LIMITS[next(iter(LIMITS))]
-        LIMITS[key] = (clock.NOW(), lengths)
-    return (False, None) if lengths is None else (True, lengths.get(model))
+    return core.chat_window_store(LIMITS, key, model, lengths, retry_cache, CONTEXT_KEEP, clock.NOW)
 
 
 async def _list_windows(conn: Connection) -> "dict[str, int] | None":
@@ -143,7 +130,7 @@ def _text_calls(text: str) -> "tuple[str, list[ToolCall]]":
     JSON. Тело не JSON, но имя в нём есть — вызов с телом вместо аргументов: инструмент откажет словами модели
     (неверные аргументы — шаг-ошибка, не ошибка хода). Имени нет — блок остаётся текстом."""
     rest, calls = core.text_calls(text)
-    return rest, [ToolCall("", name, args) for name, args in calls]
+    return rest, core.dialog_tool_batch(calls, ToolCall)
 
 
 def _answered(st: "StreamTask", status: str) -> None:
@@ -191,7 +178,7 @@ async def stop_user(user_id: int) -> None:
     chats = {r["id"] for r in state.DB.execute("SELECT id FROM chats WHERE user_id = ? AND deleted IS NULL",
                                                (user_id,))}
     _stop_unstarted(chats)
-    await _cancel([st for st in STREAMS.values() if st.user_id == user_id])
+    await _cancel(core.dialog_streams(STREAMS, None, user_id, None, False))
 
 
 async def stop_all() -> None:
@@ -346,11 +333,7 @@ def note_usage(conn: Connection, model: str, chars: int, usage: dict) -> None:
         return
     row = state.DB.execute("SELECT ratio FROM model_facts WHERE connection_id = ? AND model = ?",
                            (conn.id, model)).fetchone()
-    if row is not None and row[0] is not None:
-        ratio = row[0] + RATIO_BLEND * (ratio - row[0])
-    state.DB.execute("INSERT INTO model_facts(connection_id, model, ratio, updated) VALUES (?, ?, ?, ?)"
-                     " ON CONFLICT(connection_id, model) DO UPDATE SET ratio = excluded.ratio,"
-                     " updated = excluded.updated", (conn.id, model, ratio, clock.NOW()))
+    state.DB.execute(*core.chat_fact_write(conn.id, model, clock.NOW(), ratio, (row, RATIO_BLEND)))
 
 
 async def _turn_specs(uid: int, row, conn: Connection, model: str, user_text: str = "", attachments=()) -> list[dict]:

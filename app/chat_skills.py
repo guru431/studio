@@ -26,17 +26,11 @@ def apply(uid: int, body, edit) -> tuple[str, "str | None"]:
     """Текст сообщения хода `body` (`chat.TurnIn`) и JSON для `messages.skill`. `skill_id` — навык учётки (чужой или
     несуществующий — 404 `gone`, только «Агенты» — 422 `skill`); `skill_keep` — прежний текст навыка сообщения `edit`
     (без навыка — 422 `invalid`); иначе — `(body.text, None)`. Сочетания полей проверяет `chat.TurnIn`."""
-    if body.skill_id is not None:
-        found = skills.get(uid, body.skill_id)
-        if found["scope"] not in skills.SCOPES["chat"]:
-            raise HTTPException(422, AGENTS_ONLY)
-        return core.skill_message(body.text, found, None)
-    if body.skill_keep:
-        result = core.skill_message(body.text, None, edit)
-        if result is None:
-            raise HTTPException(422, NO_SKILL)
-        return result
-    return body.text, None
+    found = skills.get(uid, body.skill_id) if body.skill_id is not None else None
+    issue, result = core.chat_skill_choice(body, found, edit, skills.SCOPES["chat"])
+    if issue is not None:
+        raise HTTPException(422, AGENTS_ONLY if issue == "agents" else NO_SKILL)
+    return result
 
 
 def view(row) -> "dict | None":

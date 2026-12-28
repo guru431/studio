@@ -3,7 +3,6 @@ from io import BytesIO
 from pathlib import Path
 import textwrap
 import html
-from zipfile import ZipFile, ZIP_DEFLATED
 
 import documents
 import office_tools
@@ -48,21 +47,15 @@ def subtitles(text, width=42, *, vtt=False, reflow=False):
 
 def office(data, suffix, edit, *, rich=False):
     """Edit only text nodes. Preserve the rest of the package, including charts, styles and formulas."""
-    out = BytesIO()
-    with office_tools.package(data) as archive, ZipFile(out, "w", ZIP_DEFLATED) as result:
-        core.office_archive(archive, result, suffix, rich, edit, documents.W)
-    return out.getvalue()
+    with office_tools.package(data) as archive:
+        return core.office_zip_edit(archive, suffix, rich, edit, documents.W)
 
 
 def fill(data, fields, *, preview=False):
-    found = set()
-
-    def edit(nodes, text):
-        core.fill_nodes(nodes, text, fields, found, preview)
-
-    body = office(data, ".docx", edit)
+    writer = core.TemplateWriter(fields, preview)
+    body = office(data, ".docx", writer)
     try:
-        return core.filled_document(found, fields, preview, body)
+        return writer.finish(body)
     except ValueError as exc:
         raise documents.DocumentError(str(exc)) from None
 
@@ -92,20 +85,5 @@ def pdf(data, translate, editor):
 
 def layout(suffix, data, translations=None, *, bilingual=False, rich=True):
     """Read or replay identical units. Fail closed on missing, reordered or incomplete translations."""
-    editor = core.LayoutEditor(suffix, translations)
-    try:
-        if suffix == ".srt":
-            result = editor.subtitles(documents._plain(data), bilingual, html.unescape)
-        elif suffix == ".pdf":
-            result = pdf(data, translations is not None, editor)
-        elif suffix in {".docx", ".xlsx", ".xlsm", ".pptx"}:
-            result = office(data, suffix, editor, rich=rich)
-        else:
-            raise ValueError()
-        return editor.finish(result)
-    except (ValueError, StopIteration) as exc:
-        if rich and translations is not None and suffix == ".docx":
-            return layout(suffix, data, translations, rich=False)
-        if isinstance(exc, ValueError) and str(exc) and not isinstance(exc, documents.DocumentError):
-            raise documents.DocumentError(str(exc)) from None
-        raise
+    return core.document_layout(suffix, data, translations, bilingual, rich,
+                                (documents._plain, pdf, office), documents.DocumentError)

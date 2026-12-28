@@ -44,7 +44,7 @@ async def read_url(request: Request):
 
 
 def youtube_cookies(uid):
-    row = state.DB.execute("SELECT value FROM settings WHERE key=?", (f"youtube_cookies:{uid}",)).fetchone()
+    row = state.DB.execute(*core.media_cookie_query(uid, "read")).fetchone()
     return unseal(row[0]) if row else ""
 
 
@@ -52,8 +52,7 @@ def save_youtube_cookies(uid, data):
     value = core.download_cookies(data)
     if not value:
         raise HTTPException(422, {"code": "cookies", "message": "Нужны cookies YouTube в формате Netscape"})
-    state.DB.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                     (f"youtube_cookies:{uid}", security.encrypt(value)))
+    state.DB.execute(*core.media_cookie_query(uid, "save", security.encrypt(value)))
 
 
 def save_server(url):

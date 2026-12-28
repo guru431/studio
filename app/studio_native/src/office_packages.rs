@@ -14,7 +14,7 @@ type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 type SheetRow = (String, usize, Vec<String>);
 
-fn checked<T>(result: PyResult<T>, error: &Value<'_>) -> PyResult<T> {
+pub(crate) fn checked<T>(result: PyResult<T>, error: &Value<'_>) -> PyResult<T> {
     match result {
         Err(e) if e.is_instance_of::<PyValueError>(error.py()) => {
             let reason = e.value(error.py()).str()?;
@@ -119,7 +119,7 @@ impl WorkbookRows {
 }
 
 #[pyfunction]
-fn office_sheet(
+pub(crate) fn office_sheet(
     book: &Value<'_>,
     rows: &Value<'_>,
     widths: Vec<usize>,
@@ -157,7 +157,7 @@ fn office_sheet(
 }
 
 #[pyfunction]
-fn office_archive(
+pub(crate) fn office_archive(
     archive: &Value<'_>,
     result: &Value<'_>,
     suffix: &str,
@@ -186,7 +186,7 @@ fn office_archive(
 }
 
 #[pyfunction]
-fn office_copy(source: &Value<'_>, target: &Value<'_>) -> PyResult<()> {
+pub(crate) fn office_copy(source: &Value<'_>, target: &Value<'_>) -> PyResult<()> {
     for member in source.call_method0("infolist")?.try_iter()? {
         let member = member?;
         if !member.call_method0("is_dir")?.is_truthy()? {
@@ -199,21 +199,34 @@ fn office_copy(source: &Value<'_>, target: &Value<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn office_pack(
+pub(crate) fn office_pack(
     archive: &Value<'_>,
     files: &Value<'_>,
     limit: usize,
     expanded: usize,
     error: &Value<'_>,
 ) -> PyResult<()> {
-    let py = archive.py();
+    office_entries(files, limit, expanded, error, |path, body| {
+        archive.call_method1("writestr", (path, body))?;
+        Ok(())
+    })
+}
+
+pub(crate) fn office_entries(
+    files: &Value<'_>,
+    limit: usize,
+    expanded: usize,
+    error: &Value<'_>,
+    mut visit: impl FnMut(String, Value<'_>) -> PyResult<()>,
+) -> PyResult<()> {
+    let py = files.py();
     let mut names = PackageNames::new(limit, expanded);
     for item in files.try_iter()? {
         let item = item?;
         let name = item.get_item(0)?;
         let body = item.get_item(1)?;
         let path = checked(names.add(py, name.extract()?, body.len()?), error)?;
-        archive.call_method1("writestr", (path, body))?;
+        visit(path, body)?;
     }
     if names.count() == 0 {
         return Err(PyErr::from_value(error.call1(("в архиве нет файлов",))?));
@@ -267,7 +280,7 @@ fn office_epub(
 }
 
 #[pyfunction]
-fn office_slides(
+pub(crate) fn office_slides(
     deck: &Value<'_>,
     plan: &Value<'_>,
     available: &Dict<'_>,
@@ -326,7 +339,7 @@ fn office_slide_image<'py>(img: &Value<'py>, buffer: &Value<'py>) -> PyResult<Op
 }
 
 #[pyclass(module = "studio_native._core")]
-struct OfficeCommands {
+pub(crate) struct OfficeCommands {
     commands: VecDeque<Vec<String>>,
     restart: i32,
     restarted: bool,
@@ -335,7 +348,7 @@ struct OfficeCommands {
 #[pymethods]
 impl OfficeCommands {
     #[new]
-    fn new(commands: Vec<Vec<String>>, prefix: Vec<String>, restart: i32) -> Self {
+    pub(crate) fn new(commands: Vec<Vec<String>>, prefix: Vec<String>, restart: i32) -> Self {
         let commands = commands
             .into_iter()
             .map(|v| prefix.iter().cloned().chain(v).collect())

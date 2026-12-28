@@ -3,7 +3,16 @@ from .reference_documents import _num
 from .reference_scans import dark_scan
 
 
+def _xobjects(resources):
+    xobjects = resources.get_object().get("/XObject")
+    if xobjects is not None:
+        for ref in xobjects.get_object().values():
+            yield ref.get_object()
+
+
 def pdf_has_image(resources, depth, objects):
+    if objects is None:
+        objects = _xobjects
     if resources is None:
         return False
     try:

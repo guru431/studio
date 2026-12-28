@@ -1,9 +1,7 @@
 """Read a public HTML or plain-text source without a provider key."""
 import asyncio
-from urllib.parse import urljoin
 
 import httpx
-from lxml import html
 from lxml.etree import ParserError
 
 from media_broker import addresses
@@ -28,8 +26,9 @@ async def _fetch(url: str, *, torrent=False) -> tuple[bytes, str, str | None]:
                 try:
                     async with client.stream("GET", original.copy_with(host=ip), headers=headers,
                                              extensions=extensions) as reply:
-                        if reply.status_code in REDIRECTS and (location := reply.headers.get("location")):
-                            url = urljoin(url, location).split("#", 1)[0]
+                        redirect = core.web_redirect(url, reply.status_code, reply.headers, REDIRECTS)
+                        if redirect is not None:
+                            url = redirect
                             break
                         reply.raise_for_status()
                         kind = core.page_content_type(reply.headers.get("content-type", ""),
@@ -53,10 +52,7 @@ def _extract(raw: bytes, kind: str, encoding: str | None) -> tuple[str, str]:
             return "", documents.extract("source.pdf", raw)
         except documents.DocumentError:
             raise ValueError("pdf") from None
-    if kind == "text/plain":
-        return "", raw.decode(encoding or "utf-8", errors="replace")
-    tree = html.document_fromstring(raw, parser=html.HTMLParser(encoding=encoding, no_network=True))
-    return core.html_source(tree, IGNORED)
+    return core.web_content(raw, kind, encoding, IGNORED)
 
 
 async def read(url: str) -> tuple[str, str]:

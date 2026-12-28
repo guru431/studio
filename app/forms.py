@@ -49,26 +49,7 @@ def decode(raw: bytes, content_type: str, *, with_mask: bool = False,
            max_upload: int = MAX_UPLOAD) -> tuple[dict, "bytes | None", "bytes | None"]:
     """(поля, фото, маска) формы. Фото — файл `image` или поле `source_media_id` (фото истории):
     форме без файла decode_form отказывает, и тогда она разбирается ещё раз этим полем вместо файла."""
-    extra = {} if with_mask else None
-    try:
-        fields, image = decode_form(raw, content_type, extra_files=extra, max_upload=max_upload)
-    except UploadError as e:
-        if str(e) != NO_FILE:
-            raise
-        extra = {} if with_mask else None
-        try:
-            fields, source = decode_form(raw, content_type, extra_files=extra, file_fields=("source_media_id",))
-        except UploadError:
-            if extra and "mask" in extra:
-                raise UploadError(BRUSH_SOURCE, 422) from None
-            raise e from None                   # ни файла, ни фото истории
-        image = None
-    else:
-        source = None
-    try:
-        return core.photo_fields(fields, source), image, (extra or {}).get("mask")
-    except ValueError as exc:
-        raise UploadError(str(exc)) from None
+    return core.photo_form(raw, content_type, with_mask, max_upload, decode_form, UploadError, NO_FILE, BRUSH_SOURCE)
 
 
 def _load(file: Path, limit: int) -> bytes:

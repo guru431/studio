@@ -131,8 +131,7 @@ class _Printed(HTMLParser):
 
 def _printable(document: str) -> None:
     """Refuse chat.md unless md2pdf's second pass (raw HTML on) keeps it as the one block Studio wrote."""
-    tokens = MD2PDF.parse(document)
-    if len(tokens) != 1 or tokens[0].type != "html_block" or tokens[0].content != document:
+    if not core.dialog_printable(MD2PDF.parse(document), document):
         raise ValueError("pdf")
     checker = _Printed(convert_charrefs=True)
     checker.feed(document)
@@ -356,17 +355,10 @@ def _plan(uid: int, chat_id: str, lang: str) -> tuple[str, bytes, list, list]:
     with _export_size():
         snapshot, _ = chat_shares.regular_snapshot(uid, chat_id)
     text = markdown(snapshot, lang).encode("utf-8")
-    protected_policy.require_media(uid, False, *(r[0] for r in state.DB.execute(
-        "SELECT a.media_id FROM attachments a JOIN messages m ON m.id=a.message_id WHERE m.chat_id=? AND a.user_id=?"
-        " UNION SELECT media_id FROM chat_media WHERE chat_id=? AND user_id=? AND deleted IS NULL", (chat_id, uid, chat_id, uid))))
-    local = [tuple(row) for row in state.DB.execute(
-        "SELECT a.name, m.rel_path, m.size, a.created FROM attachments a JOIN messages g ON g.id = a.message_id"
-        " LEFT JOIN media m ON m.id = a.media_id AND m.user_id = a.user_id"
-        " WHERE g.chat_id = ? AND a.user_id = ? ORDER BY a.created, a.rowid", (chat_id, uid))]
-    local += [tuple(row) for row in state.DB.execute(
-        "SELECT c.name, m.rel_path, m.size, c.created FROM chat_media c"
-        " LEFT JOIN media m ON m.id = c.media_id AND m.user_id = c.user_id"
-        " WHERE c.chat_id = ? AND c.user_id = ? AND c.deleted IS NULL ORDER BY c.created, c.rowid", (chat_id, uid))]
+    media_ids, attachments, chat_media, history = core.dialog_archive_queries(chat_id, uid)
+    protected_policy.require_media(uid, False, *(r[0] for r in state.DB.execute(*media_ids)))
+    local = list(map(tuple, state.DB.execute(*attachments)))
+    local.extend(map(tuple, state.DB.execute(*chat_media)))
 
     def resolve(mid):
         row = state.DB.execute("SELECT download_name,rel_path,size,created FROM media WHERE id=? AND user_id=?",
@@ -375,9 +367,7 @@ def _plan(uid: int, chat_id: str, lang: str) -> tuple[str, bytes, list, list]:
             protected_policy.require_media(uid, False, mid)
             return tuple(row)
 
-    messages = state.DB.execute("SELECT tools FROM messages WHERE chat_id = ? AND unchosen = 0 ORDER BY created, rowid",
-                                (chat_id,))
-    copies, results = core.chat_archive_results(messages, resolve)
+    copies, results = core.chat_archive_results(state.DB.execute(*history), resolve)
     local.extend(copies)
     if core.chat_archive_size(text, local) > ARCHIVE_MAX:
         raise HTTPException(413, ARCHIVE_BIG)
@@ -398,17 +388,15 @@ async def _result(uid: int, sid, stamp, aid, mime, room: int, live):
         return None
     mime = mime if mime in mcp_sections.TICKET_MIME else "application/octet-stream"
     spool = tempfile.TemporaryFile(dir=state.CFG.tmp_dir)
-    crc = size = 0
+    transfer = core.ArchiveTransfer(room)
     try:
         response = await mcp_sections.relay(mcp_client.Session(server, uid=uid), aid, mime, _NO_RANGE)
         if not isinstance(response, mcp_sections.ArtifactStream):
             raise ConnectionError("unexpected answer")
         try:
             async for chunk in response.body_iterator:
-                size += len(chunk)
-                if size > room or not live():
+                if not transfer.append(chunk, live):
                     raise ConnectionError("archive transfer stopped")
-                crc = core.chat_archive_crc(chunk, crc)
                 spool.write(chunk)
         finally:
             await response.stack.aclose()
@@ -419,7 +407,7 @@ async def _result(uid: int, sid, stamp, aid, mime, room: int, live):
         spool.close()
         raise
     spool.seek(0)
-    return spool, crc, size
+    return spool, transfer.crc, transfer.size
 
 
 async def _archive(uid: int, chat_id: str, text: bytes, local: list, results: list, mark: object, digest: str):
@@ -486,7 +474,7 @@ async def _archive(uid: int, chat_id: str, text: bytes, local: list, results: li
         if not live():
             return
         if missing:
-            listed = ("\n".join(missing) + "\n").encode("utf-8")
+            listed = core.dialog_archive_missing(missing)
             yield out.entry("missing.txt", now, core.chat_archive_crc(listed, 0), len(listed))
             if not live():
                 return
@@ -506,7 +494,7 @@ async def _archive(uid: int, chat_id: str, text: bytes, local: list, results: li
 async def create_archive(chat_id: str, body: ArchiveIn, request: Request):
     uid, now = request.state.user.id, clock.NOW()
     _, _, local, _ = _plan(uid, chat_id, body.lang)
-    if any(item[1] for item in local):
+    if core.dialog_archive_ready(local):
         await takeout._share_ready()
     token = secrets.token_urlsafe(18)
     core.chat_archive_create(ARCHIVES, token, uid, chat_id, body.lang, now, (ARCHIVE_TTL_SEC, takeout.EXPORT_KEEP))
@@ -520,7 +508,7 @@ async def get_archive(token: str, request: Request):
     if held is None:
         raise HTTPException(404, media.GONE)
     title, text, local, results = _plan(uid, held[1], held[2])
-    if any(item[1] for item in local):
+    if core.dialog_archive_ready(local):
         await takeout._share_ready()
     # check and mark without an await between them: two downloads at once do not both pass
     if uid in takeout.RUNNING:

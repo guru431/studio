@@ -100,8 +100,8 @@ fn voice_draft_ids<'py>(uploads: &Value<'py>, resolve: &Value<'py>) -> PyResult<
     Ok(ids)
 }
 
-const INSERT: &str = "INSERT INTO voice_samples(id,voice_id,user_id,ref_text,media_id,duration,created) VALUES (?, ?, ?, ?, ?, ?, ?)";
-const TRASH: &str = "INSERT INTO voice_sample_trash(id, deleted) VALUES (?, ?)";
+pub(super) const INSERT: &str = "INSERT INTO voice_samples(id,voice_id,user_id,ref_text,media_id,duration,created) VALUES (?, ?, ?, ?, ?, ?, ?)";
+pub(super) const TRASH: &str = "INSERT INTO voice_sample_trash(id, deleted) VALUES (?, ?)";
 
 #[pyfunction]
 fn voice_archive<'py>(

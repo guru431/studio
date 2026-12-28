@@ -47,7 +47,7 @@ fn media_scope_query<'py>(
 }
 
 #[pyfunction]
-fn restricted_query(closed: &Value<'_>, sources: &Dict<'_>) -> PyResult<String> {
+pub(super) fn restricted_query(closed: &Value<'_>, sources: &Dict<'_>) -> PyResult<String> {
     let mut sql = String::from(
         "WITH wanted(uid, mid) AS (SELECT value ->> 0, value ->> 1 FROM json_each(:assets)), closed(section) AS \
         (SELECT value FROM json_each(:closed)), locked_scans AS ( SELECT s.id, s.user_id, s.source_media_id FROM \
@@ -211,7 +211,7 @@ fn event_page<'py>(
 }
 
 #[pyfunction]
-fn event_prune<'py>(
+pub(super) fn event_prune<'py>(
     owner: &Value<'py>,
     noisy: &Value<'py>,
     maximum: &Value<'py>,

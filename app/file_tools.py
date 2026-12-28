@@ -1,6 +1,5 @@
 """Short, stateless operations for the Studio file tools dialog."""
 import asyncio
-from io import BytesIO
 from pathlib import PurePosixPath
 
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -30,12 +29,8 @@ def download(name, body):
 
 
 def collection(files, text=""):
-    # Validate all paths and limits before offering files to the project uploader.
-    office.packed(files)
-    try:
-        return core.file_collection(files, text, documents.DOC_MAX)
-    except ValueError as exc:
-        raise documents.DocumentError(str(exc)) from None
+    limits = office.MAX_FILES, office.MAX_EXPANDED, documents.DOC_MAX
+    return core.office_checked_collection(files, text, limits, documents.DocumentError)
 
 
 def merge(template, source, sheet, pattern=""):
@@ -48,17 +43,14 @@ def merge(template, source, sheet, pattern=""):
             raise documents.DocumentError(str(exc)) from None
     else:
         _, rows = office.table(data, sheet, formatted=True)
-    if len(rows) > 1000 or len(rows) * len(template) > office.MAX_EXPANDED:
-        raise documents.DocumentError("разделите таблицу на части")
-
-    return office.packed(((core.merge_name(i, row, pattern or ""), document_layout.fill(template, row))
-                          for i, row in enumerate(rows, 1)), limit=1000)
+    items = core.TemplateMerge(template, rows, pattern or "", document_layout.fill,
+                               office.MAX_EXPANDED, documents.DocumentError)
+    return office.packed(items, limit=1000)
 
 
 def operation(action, files, opts):
     (name, data), *other = files
-    sheet = str(opts.get("sheet", ""))
-    suffix = PurePosixPath(name.lower()).suffix
+    action, suffix, sheet = core.file_workflow(action, name, opts, office_preview.PAIRS)
     if action == "djvu_layer":
         return download("document.pdf", office_read.djvu_pdf(data, other[0][1]))
     if action == "pack":
@@ -70,18 +62,13 @@ def operation(action, files, opts):
             raise documents.DocumentError(str(exc)) from None
         return download("text.txt", body)
     if action == "searchable":
-        if suffix != ".pdf":
-            raise documents.DocumentError("выберите PDF")
         import ocr_render
-        if not 1 <= ocr_render.pdf_page_count(data) <= ocr_render.PAGES_MAX:
-            raise documents.DocumentError("выберите до 50 страниц PDF")
+        core.file_searchable(suffix, data, ocr_render.pdf_page_count, ocr_render.PAGES_MAX, documents.DocumentError)
         return None
     if action == "document":
         import chat_documents
         text = documents._plain(data)
-        if not text.strip() or len(text) > chat_documents.MAX_MARKDOWN:
-            raise documents.DocumentError("введите текст до 80 000 знаков")
-        if opts.get("format") == "pdf":
+        if core.file_markdown(text, opts, chat_documents.MAX_MARKDOWN, documents.DocumentError):
             return {"markdown": text}
         return download("document.docx", chat_documents.docx_bytes(text, opts.get("title", "")))
     if action == "unpack":
@@ -90,15 +77,7 @@ def operation(action, files, opts):
         text, attachments = office.mail(name, data)
         return collection(attachments, text) if attachments else {"text": text}
     if action == "sheets":
-        if suffix in (".csv", ".tsv"):
-            return {"sheets": [suffix[1:].upper()]}
-        from openpyxl import load_workbook
-        data = office.workbook_data(data)
-        book = load_workbook(BytesIO(data), read_only=True, keep_links=False)
-        try:
-            return {"sheets": [tab.title for tab in book.worksheets]}
-        finally:
-            book.close()
+        return core.office_tab_names(suffix, data, office.workbook_data)
     if action in ("report", "inspect"):
         report = table_analysis.analyze(data, suffix, opts, inspect=action == "inspect")
         return report if isinstance(report, dict) else download("report.xlsx", report)
@@ -106,26 +85,12 @@ def operation(action, files, opts):
         return download("documents.zip", merge(data, other[0], sheet, opts.get("pattern")))
     if action == "fill":
         text = documents.extract(*other[0]) if other else ""
-        required = document_layout.fill(data, {}, preview=True)
-        preview = bool(opts.get("preview"))
-        try:
-            fields = core.template_values(text, required, preview)
-        except ValueError as exc:
-            raise documents.DocumentError(str(exc)) from None
-        if preview:
-            return fields
-        return download("minutes.docx", document_layout.fill(data, fields))
+        result = core.file_template(data, text, opts, document_layout.fill, documents.DocumentError)
+        return result if isinstance(result, dict) else download("minutes.docx", result)
     if action == "subtitles":
-        source = documents._plain(data)
-        if source.lstrip().startswith("WEBVTT") or suffix == ".vtt":
-            source = document_layout.from_vtt(source)
-        result = document_layout.subtitles(source, int(opts.get("width", 42)), reflow=True)
-        if opts.get("summary"):
-            return {**collection([("subtitles.srt", result.encode())]),
-                    "before": document_layout.readability(source), "after": document_layout.readability(result)}
-        return download("subtitles.srt", result.encode())
-    target = opts.get("target")
-    if action == "convert" and (suffix, "." + target) in office_preview.PAIRS:
+        result = core.file_subtitles(documents._plain(data), suffix, opts, collection, documents.DocumentError)
+        return result if isinstance(result, dict) else download("subtitles.srt", result)
+    if action == "converter":
         return None
     if action == "extract":
         return {"text": office_read.read(name, data, opts)}
@@ -133,20 +98,18 @@ def operation(action, files, opts):
     if action == "minutes":
         return collection(minutes.build(text, opts.get("minutes_kind", "meeting"), opts.get("mark", "none")))
     if action == "compare":
-        body, count, pairs = office.redline(text, documents.extract(*other[0]))
-        if opts.get("summary"):
-            return {**collection([("changes.docx", body)]), "changes": count, "pairs": pairs}
-        return download("changes.docx", body)
-    if action == "slides" or (action == "convert" and target == "pptx"):
+        result = core.file_comparison(text, documents.extract(*other[0]), opts, office.redline, collection)
+        return result if isinstance(result, dict) else download("changes.docx", result)
+    if action == "slides":
         return download("presentation.pptx", office.slides(text, opts.get("title", ""), other))
-    if action == "table" or (action == "convert" and target == "xlsx"):
+    if action == "table":
         rows = table_analysis.input_rows(text, opts.get("delimiter"))
         if opts.get("preview"):
             return core.file_table_preview(rows)
         return download("table.xlsx", office.spreadsheet(rows, title=sheet))
-    if action == "convert" and target == "docx":
+    if action == "convert_docx":
         return download("document.docx", exports.text_docx(text, "", markdown=False))
-    if action == "convert" and target == "txt":
+    if action == "convert_txt":
         return download("document.txt", text.encode())
     raise documents.DocumentError("эта пара форматов недоступна")
 
@@ -155,7 +118,7 @@ def operation(action, files, opts):
 async def process(action: str, request: Request):
     try:
         # Last multipart part is the settings object. Keep user text and filenames out of URLs.
-        data = await documents.read_uploads(request, 52 if action == "python" else 51 if action in ("pack", "slides") else 3)
+        data = await documents.read_uploads(request, core.file_upload_count(action))
         opts = core.json_decode(data.pop()[1])
     except documents.DocumentError as e:
         raise HTTPException(e.status, {"code": "document", "message": str(e)}) from None
@@ -166,7 +129,7 @@ async def process(action: str, request: Request):
 
 async def execute_files(action, request, data, opts):
     try:
-        if not data or not isinstance(opts, dict) or action == "djvu_layer":
+        if not core.file_action_valid(action, data, opts):
             raise ValueError()
         async with SLOTS:
             auth.recheck(request)

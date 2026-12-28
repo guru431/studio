@@ -137,10 +137,7 @@ async def enroll(request: Request):
         aid = device["id"]
         if aid in bridge.LINKS:
             raise _refuse(ip, 409, "device_online", "Остановите мост перед заменой ключа", "замена ключа")
-        row = state.DB.execute("UPDATE agents SET key_hash = ? WHERE id = ? AND key_hash = ? AND user_id = ?"
-                               " AND EXISTS (SELECT 1 FROM users WHERE id = ? AND NOT disabled)"
-                               " AND NOT EXISTS (SELECT 1 FROM agents WHERE key_hash = ?) RETURNING id",
-                               (next_hash, aid, device["key_hash"], uid, uid, next_hash)).fetchone()
+        row = state.DB.execute(*core.agent_key_write(uid, device, next_hash)).fetchone()
         if row is None:
             raise _refuse(ip, 409, "changed", "ключ изменился. Проверьте привязку и повторите", "замена ключа")
         security_log.record(uid, "agent_key_rotate", device="мост", ip=ip)
@@ -227,14 +224,9 @@ async def linux_install_command(request: Request):
 @router.get(LINUX_INSTALL_PATH)
 async def linux_install_download(request: Request):
     """Пропуск привязан к выдавшей сессии. В заголовке запроса нет cookie или ключа устройства."""
-    scheme, _, token = request.headers.get("authorization", "").partition(" ")
     now = clock.NOW()
     try:
-        if scheme.lower() != "bearer" or not token or len(token) > 512:
-            raise ValueError
-        purpose, digest, issued = core.json_decode(security.decrypt(token.encode()))
-        if purpose != "linux-install" or not 0 <= now - issued < INSTALL_TTL:
-            raise ValueError
+        digest = core.agent_installer(request.headers.get("authorization", ""), now, INSTALL_TTL, security.decrypt)
         row = state.DB.execute("SELECT s.user_id FROM sessions s JOIN users u ON u.id=s.user_id"
                                " WHERE s.digest=? AND s.expires>? AND u.disabled=0", (digest, now)).fetchone()
         if row is None or not email_accounts.has_email(row["user_id"]) or lock_policy.locked(digest, "code"):
@@ -269,11 +261,7 @@ async def list_agents(request: Request, refresh: bool = False):
         if not _session_open(request.state.digest):
             raise HTTPException(409, {"code": "closed", "message": "Сеанс Студии закрыт"})
     studio = studio_cli.catalog() if studio_cli.allowed(uid) else None
-    allowed = set()
-    if studio:
-        owners = {r["user_id"] for r in rows if (link := bridge.LINKS.get(r["id"])) is not None
-                  and link.hello.get("studio") is True}
-        allowed = {owner for owner in owners if studio_cli.allowed(owner)}
+    allowed = core.cli_device_owners(rows, bridge.LINKS, studio, studio_cli.allowed)
     return core.agent_devices(rows, bridge.LINKS, uid, allowed, studio, release, apk,
                               bridge.LEGACY_LIMITS, bridge.LIMITS_MAX, engines)
 
@@ -345,7 +333,7 @@ REPLACE_ROW = "SELECT id, name, key_hash, has_pin, projects_root, cc_version, la
               " WHERE id = ? AND user_id = ?"
 
 
-def _own_pair(uid: int, aid: int, new_id: int) -> None:
+def _own_pair(uid: int, aid: int, new_id: int):
     if new_id == aid:
         raise HTTPException(422, {"code": "same", "message": "выберите новый компьютер"})
     rows = [state.DB.execute(REPLACE_ROW, (i, uid)).fetchone() for i in (aid, new_id)]
@@ -353,6 +341,7 @@ def _own_pair(uid: int, aid: int, new_id: int) -> None:
         raise HTTPException(404, {"code": "not_found", "message": "нет такого компьютера"})
     if any(row["platform"] == "android" for row in rows):
         raise HTTPException(409, {"code": "unsupported", "message": "Привязку телефона нельзя переносить"})
+    return rows
 
 
 @router.get("/api/agents/{aid}/replace")
@@ -360,16 +349,7 @@ async def replace_losses(request: Request, aid: int, new_id: int):
     """Что уйдёт каскадом со строкой нового компьютера при `replace` — для окна подтверждения: действующие выдачи
     участникам, его копии в группах зеркал и действующие ссылки «Поделиться» на его чаты."""
     _own_pair(request.state.user.id, aid, new_id)
-    now = clock.NOW()
-    count = lambda sql, *args: state.DB.execute(sql, args).fetchone()[0]    # noqa: E731
-    tabs = sum(count(f"SELECT coalesce(sum(json_array_length(tabs)),0) FROM {table} WHERE agent_id=? AND json_valid(tabs)", new_id)
-               for table in ("code_tabs", "code_member_tabs"))
-    return {"tabs": tabs, "marks": count("SELECT count(*) FROM code_chats WHERE agent_id=?", new_id),
-            "members": count("SELECT COUNT(*) FROM project_members WHERE agent_id = ?"
-                             " AND (expires IS NULL OR expires > ?)", new_id, now),
-            "mirrors": count("SELECT COUNT(*) FROM mirror_copies WHERE agent = ?", new_id),
-            "shares": count("SELECT COUNT(*) FROM chat_shares WHERE agent_id = ?"
-                            " AND (expires IS NULL OR expires > ?)", new_id, now)}
+    return dict(state.DB.execute(*core.agent_replacement_query(new_id, clock.NOW())).fetchone())
 
 
 @router.post("/api/agents/{aid}/replace")
@@ -386,23 +366,9 @@ async def replace(request: Request, aid: int, body: Replace):
     await auth.confirm_password(uid, body.password, "замена компьютера", digest=request.state.digest)
     state.DB.execute("BEGIN IMMEDIATE")      # после await — строки заново: их могли отозвать
     try:
-        _own_pair(uid, aid, body.new_id)
-        old, new = (state.DB.execute(REPLACE_ROW, (i, uid)).fetchone() for i in (aid, body.new_id))
-        if old is None or new is None:
-            raise HTTPException(404, {"code": "not_found", "message": "нет такого компьютера"})
-        for column in ("panel_id", "agent_id"):                                   # имена — из кода
-            state.DB.execute(f"UPDATE code_place SET {column} = ? WHERE {column} = ?", (aid, new["id"]))
-        state.DB.execute("DELETE FROM agents WHERE id = ?", (new["id"],))        # key_hash UNIQUE — сперва прочь
-        state.DB.execute("UPDATE agents SET key_hash = ?, has_pin = ?, projects_root = ?, cc_version = ?,"
-                         " last_seen = ?, platform = COALESCE(?, platform) WHERE id = ?",
-                         (new["key_hash"], new["has_pin"], new["projects_root"], new["cc_version"],
-                          new["last_seen"], new["platform"], aid))
-        # копии зеркал `aid` описывают файлы прежней машины: без «после хода», накопленного и состояний пар первая
-        # сверка с новой машиной видит каждое различие как конфликт, а не обновление (как после смены ключа)
-        copies = "SELECT id FROM mirror_copies WHERE agent = ?"
-        state.DB.execute(f"UPDATE mirror_pairs SET state_a = NULL, state_b = NULL, synced = NULL"
-                         f" WHERE a IN ({copies}) OR b IN ({copies})", (aid, aid))
-        state.DB.execute("UPDATE mirror_copies SET auto = 0, held = NULL, file_revisions = NULL WHERE agent = ?", (aid,))
+        old, new = _own_pair(uid, aid, body.new_id)
+        for query in core.agent_replacement_writes(aid, new):
+            state.DB.execute(*query)
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")

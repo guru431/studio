@@ -154,8 +154,8 @@ def tool_state(raw) -> tuple[dict, dict]:
 
 def policy(sid) -> dict:
     """Политика администратора для инструментов общего сервера: {имя: строка `mcp_tool_policy`}."""
-    return {r["tool"]: r for r in state.DB.execute(
-        "SELECT tool, open_world, confirm FROM mcp_tool_policy WHERE server_id = ?", (sid,))}
+    rows = state.DB.execute("SELECT tool, open_world, confirm FROM mcp_tool_policy WHERE server_id = ?", (sid,))
+    return core.mcp_policy_rows(rows)
 
 
 def effective(tool, rule=None) -> dict:

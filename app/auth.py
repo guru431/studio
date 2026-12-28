@@ -37,7 +37,6 @@ import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import parse_qs
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -88,19 +87,14 @@ STATIC = Path(__file__).resolve().parent / "static"
 log = logging.getLogger("studio")
 
 
-def _static_version(root: Path) -> str:
-    """Первые 12 hex sha256 всех файлов каталога (путь и содержимое): новая выкладка — новые ссылки."""
-    return core.static_version((p.relative_to(root).as_posix(), p.read_bytes())
-                               for p in sorted(root.rglob("*")) if p.is_file())
-
-
 #: версия статики при старте — `?v=` в ссылках страниц (`{{v}}`) и VERSION служебного работника
-STATIC_VERSION = _static_version(STATIC)
+SNAPSHOT = static_assets.Snapshot(STATIC)
+STATIC_VERSION = SNAPSHOT.version
 MODULE_IMPORTS = core.json_encode({"imports": {"/static/js/": f"/static/v/{STATIC_VERSION}/js/",
                                        "/static/vendor/": f"/static/v/{STATIC_VERSION}/vendor/"}}, separators=(",", ":"))
 MODULE_IMPORTS_HASH = core.import_hash(MODULE_IMPORTS)
-MODULE_PRELOADS = html.escape(core.json_encode(static_assets.module_preloads(STATIC), separators=(",", ":")))
-_PAGES = {name: (STATIC / name).read_text(encoding='utf-8')
+MODULE_PRELOADS = html.escape(core.json_encode(static_assets.module_preloads(SNAPSHOT.assets), separators=(",", ":")))
+_PAGES = {name: core.snapshot_text(SNAPSHOT.assets, name)
           for name in ('index.html', 'login.html', 'offline.html', 'share.html', 'account.html', 'file.html')}
 
 #: ("pair", логин, адрес), ("ip", адрес) и ("pw", uid, digest сессии) → моменты неудач за последние LOCK_SEC.
@@ -143,11 +137,8 @@ def create_session(user_id: int, device: str | None = None) -> tuple[str, str]:
     """(значение cookie, csrf). Токены — token_urlsafe, без `=`: Starlette не берёт их в кавычки."""
     now = clock.NOW()
     value, csrf = security.new_token(), security.new_token()
-    state.DB.execute("DELETE FROM sessions WHERE expires <= ?", (now,))      # заодно забыть истёкшие
-    # seen = now: только что вошедший паролем не заперт
-    state.DB.execute("INSERT INTO sessions(digest, user_id, csrf, expires, renewed, seen, created, device, active)"
-                     " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                     (security.digest(value), user_id, csrf, now + SESSION_SEC, now, now, now, device, now))
+    for query in core.session_create(user_id, security.digest(value), csrf, now, SESSION_SEC, device):
+        state.DB.execute(*query)
     mark_activity(user_id, now)
     return value, csrf
 
@@ -172,12 +163,8 @@ def _live(value: str | None, renew: bool = True) -> tuple[User, str, bool, bool]
         return None
     now = clock.NOW()
     session = core.session_view(row, now, renew, RENEW_SEC, lock_policy.HEARTBEAT_GRACE, User)
-    if session is None:
-        state.DB.execute("DELETE FROM sessions WHERE digest = ?", (key,))
-        return None
-    if session[2]:
-        state.DB.execute("UPDATE sessions SET expires = ?, renewed = ? WHERE digest = ?",
-                         (now + SESSION_SEC, now, key))
+    if change := core.session_change(session, key, now, SESSION_SEC):
+        state.DB.execute(*change)
     return session
 
 
@@ -188,11 +175,7 @@ def session_user(value: str | None, renew: bool = True) -> tuple[User, str] | No
 
 def end_sessions(user_id: int, keep_digest: str | None = None) -> list[str]:
     """Удалённые сессии. Вызвать forget_sessions после успешного коммита."""
-    if keep_digest is None:
-        rows = state.DB.execute("DELETE FROM sessions WHERE user_id = ? RETURNING digest", (user_id,))
-    else:
-        rows = state.DB.execute("DELETE FROM sessions WHERE user_id = ? AND digest != ? RETURNING digest",
-                                (user_id, keep_digest))
+    rows = state.DB.execute(*core.session_drop(user_id, keep_digest))
     return [row["digest"] for row in rows]
 
 
@@ -398,8 +381,7 @@ def login_target(value: str) -> str:
 def _login_page(error: str = "", status: int = 200, login: str = "", *, sso: bool = False) -> HTMLResponse:
     """`login` — набранное в поле логина: после отказа его не набирать заново (пароль — заново)."""
     import cleaner_oidc
-    body = core.page_field(page("login.html", error), "{{login}}", login[:254])
-    body = body.replace("{{next}}", cleaner_oidc.LOGIN_NEXT if sso else "")
+    body = core.login_html(page("login.html", error), login, cleaner_oidc.LOGIN_NEXT if sso else "")
     return HTMLResponse(body, status_code=status, headers={"Cache-Control": "no-store"})
 
 
@@ -449,14 +431,11 @@ async def login(request: Request):
     if body is None:
         log.warning("вход с %s: тело длиннее %d байт", ip, LOGIN_BODY_MAX)
         return _login_page("Слишком длинный запрос", 413)
-    form = parse_qs(body.decode("utf-8", "replace"))
-    next_ = (form.get("next") or [""])[0]
+    typed, password, next_ = core.login_fields(body)
     sso = next_ == cleaner_oidc.LOGIN_NEXT and cleaner_oidc.pending(request) is not None
     if next_ == cleaner_oidc.LOGIN_NEXT and not sso:
         next_ = ""
-    typed = (form.get("login") or [""])[0].strip()
     name = identity_name(typed.lower())
-    password = (form.get("password") or [""])[0]
     if locked(name, ip):
         log.warning("вход с %s: пауза", ip)
         return _login_page("Слишком много попыток — подождите 15 минут", 429, typed, sso=sso)

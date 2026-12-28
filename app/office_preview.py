@@ -90,14 +90,12 @@ async def render(data, suffix, binary, target=".pdf"):
         directory = Path(temp)
         input_path, profile = await asyncio.to_thread(_stage, directory, data, suffix)
         sandbox = str(Path(__file__).with_name("media_sandbox.py"))
-        prefix = (sys.executable, sandbox, temp, "--document", "/usr/bin/prlimit", f"--fsize={LIMIT}", "--")
-        dest = "source" + target
-        rename, target, commands = core.office_commands(
-            suffix, target, BOOKS, OCR_LANGS, (str(binary), profile.as_uri(), str(input_path), temp))
+        rename, target, dest, steps = core.office_execution(
+            suffix, target, BOOKS, OCR_LANGS, (str(binary), profile.as_uri(), str(input_path), temp),
+            (sys.executable, sandbox, LIMIT, RESTART))
         if rename:
             input_path.rename(directory / rename)
         env = core.office_environment(os.defpath, temp)
-        steps = core.OfficeCommands(commands, prefix, RESTART)
         while command := steps.current():
             process = await asyncio.create_subprocess_exec(
                 *command, env=env, cwd=temp, stdin=asyncio.subprocess.DEVNULL,

@@ -70,14 +70,7 @@ def _pdf_title(data: bytes, title: str) -> bytes:
 
 def docx_bytes(markdown: str, title: str) -> bytes:
     document = Document()
-    document.core_properties.title = title
-    section = document.sections[0]
-    section.page_width, section.page_height = Mm(210), Mm(297)
-    section.left_margin = section.right_margin = Mm(20)
-    section.top_margin = section.bottom_margin = Mm(20)
-    normal = document.styles["Normal"]
-    normal.font.name, normal.font.size = "Calibri", Pt(11)
-    normal.paragraph_format.space_after = Pt(6)
+    core.dialog_word_setup(document, title, Mm, Pt)
     core.reply_word_body(document, SyntaxTreeNode(PARSER.parse(markdown)).children)
     target = io.BytesIO()
     document.save(target)

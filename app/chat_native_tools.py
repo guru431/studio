@@ -7,7 +7,6 @@ from fastapi import HTTPException
 
 import chat_documents
 import chat_project_files as files
-import chat_projects
 import chat_tables
 import documents
 import knowledge_records
@@ -54,20 +53,16 @@ def commands(task):
 
 
 def project(task):
-    row = state.DB.execute("SELECT project_id FROM chats WHERE user_id=? AND id=? AND deleted IS NULL AND protected_used=0",
-                           (task.user_id, task.chat_id)).fetchone()
-    if not row or not chat_projects.owned(task.user_id, row[0]) or state.DB.execute(
-            "SELECT 1 FROM chat_project_members WHERE project_id=?", (row[0],)).fetchone():
+    row = state.DB.execute(*core.personal_project_query(task.user_id, task.chat_id)).fetchone()
+    if row is None:
         raise ValueError()
     return row[0]
 
 
 def entries(uid, pid, parent=None, prefix=""):
-    for path, row, mid in core.project_tool_children(uid, files._children(pid, parent), prefix):
-        if not mid:
-            yield from entries(uid, pid, row["id"], path)
-        elif files._visible(uid, mid) and not files.protected_media(uid, mid):
-            yield path, row
+    def children(folder, base):
+        return core.project_tool_children(uid, files._children(pid, folder), base)
+    return core.ProjectWalk(uid, parent, prefix, children, files._visible, files.protected_media)
 
 
 def selected(task, pid, paths):

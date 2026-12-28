@@ -136,9 +136,7 @@ def _insert(uid, pid, parent, name, mid=None, section=None, *, mtime=None):
 
 
 def _add(item_id, uid, pid, parent, name, now, mid=None, section=None, mtime=None):
-    state.DB.execute("INSERT INTO chat_project_files(id, project_id, user_id, parent_id, name, name_key, created,"
-                     " media_id, source_section, mtime) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                     (item_id, pid, uid, parent, name, name.casefold(), now, mid, section, now if mid is None else mtime))
+    state.DB.execute(*core.project_file_write(item_id, uid, pid, parent, name, now, (mid, section, mtime)))
     _touch_folder(pid, parent, now)
     if mid is not None:
         index_project_files(pid)
@@ -293,36 +291,18 @@ def _readable(uid, author, mid):
 
 def member_preview(uid, pid):
     rows = state.DB.execute(*core.project_member_files_query(pid, clock.NOW(), PROTECTED_MEDIA)).fetchall()
-    assets = {(row["user_id"], row["media_id"]) for row in rows if row["media_id"] is not None}
     chat_files = _chat_files(uid, pid, limit=-1, public_only=True)
-    assets.update((row["user_id"], row["id"]) for row in chat_files)
-    hidden = lock_policy.restricted_media(assets)
-
-    visible = (r for r in rows if r["media_id"] is None or (r["user_id"], r["media_id"]) not in hidden)
-    names = (_source_name(r["download_name"]) for r in chat_files if (r["user_id"], r["id"]) not in hidden)
-    return core.project_preview(visible, names)
+    return core.project_member_preview(rows, chat_files, lock_policy.restricted_media, _source_name)
 
 
 def _folder_totals(uid, pid, parent, children):
-    folders = [row["id"] for row in children if row["media_id"] is None]
-    if not folders:
+    folders, query = core.project_folder_query(pid, parent, children, clock.NOW)
+    if query is None:
         return {}
-    rows = state.DB.execute(
-        "WITH RECURSIVE tree(folder, id, user_id, media_id) AS ("
-        " SELECT id, id, user_id, media_id FROM chat_project_files"
-        " WHERE project_id = :pid AND parent_id IS :parent AND media_id IS NULL"
-        " UNION ALL SELECT tree.folder, f.id, f.user_id, f.media_id FROM tree JOIN chat_project_files f"
-        " ON f.parent_id = tree.id AND f.project_id = :pid WHERE tree.media_id IS NULL"
-        " AND (f.expires_at IS NULL OR f.expires_at > :now))"
-        " SELECT tree.folder, tree.user_id, tree.media_id, m.size FROM tree"
-        " LEFT JOIN media m ON m.id = tree.media_id AND m.user_id = tree.user_id WHERE tree.id != tree.folder",
-        {"pid": pid, "parent": parent, "now": clock.NOW()}).fetchall()
-    hidden = lock_policy.restricted_media({(r["user_id"], r["media_id"]) for r in rows if r["media_id"]})
-    if any(r["media_id"] and r["user_id"] != uid for r in rows):
-        hidden.update((r["user_id"], r["media_id"]) for r in state.DB.execute(
-            "SELECT DISTINCT user_id, media_id FROM (" + PROTECTED_MEDIA + ")"
-            " WHERE (user_id, media_id) IN (SELECT user_id, media_id FROM chat_project_files WHERE project_id = ? AND user_id <> ?)",
-            (pid, uid)))
+    rows = state.DB.execute(*query).fetchall()
+    hidden, shared = core.project_folder_hidden(uid, pid, rows, lock_policy.restricted_media, PROTECTED_MEDIA)
+    if shared:
+        hidden.update(map(tuple, state.DB.execute(*shared)))
     return core.project_totals(folders, rows, hidden)
 
 
@@ -349,23 +329,8 @@ async def locate(pid: str, mid: str, request: Request):
     raise _error(404, "gone", "файл или папка не найдены")
 
 
-PENDING_INDEX = (
-    "SELECT f.seq, f.id, f.name, f.media_id, f.user_id FROM chat_project_files f"
-    " JOIN chat_projects p ON p.id = f.project_id"
-    " JOIN media m ON m.id = f.media_id AND m.user_id = f.user_id"
-    " LEFT JOIN project_file_fts idx ON idx.rowid = f.seq"
-    " JOIN users author ON author.id = f.user_id AND author.disabled = 0"
-    " JOIN users owner ON owner.id = p.user_id AND owner.disabled = 0"
-    " WHERE p.file_search = 1 AND idx.rowid IS NULL AND m.size BETWEEN 1 AND ?"
-    " AND NOT EXISTS (SELECT 1 FROM project_index_failures bad WHERE bad.file_id=f.id AND bad.media_id=f.media_id)"
-)
-
-
 def _pending_index(pid=None, *, after=0):
-    if pid is None:
-        return state.DB.execute(PENDING_INDEX + " AND f.seq > ? ORDER BY f.seq LIMIT 1",
-                                (documents.DOC_MAX, after)).fetchone()
-    return state.DB.execute(PENDING_INDEX + " AND p.id = ? LIMIT 1", (documents.DOC_MAX, pid)).fetchone()
+    return state.DB.execute(*core.project_pending_query(documents.DOC_MAX, pid, after, None)).fetchone()
 
 
 def _read_index_input(path):
@@ -418,8 +383,7 @@ async def _index_pass() -> bool:
         except Exception as exc:
             log.warning("поиск проекта: ошибка индексирования (%s)", type(exc).__name__)
             text = None
-        current = state.DB.execute(PENDING_INDEX + " AND f.id = ? AND f.media_id = ? LIMIT 1",
-                                   (documents.DOC_MAX, row["id"], row["media_id"])).fetchone()
+        current = state.DB.execute(*core.project_pending_query(documents.DOC_MAX, None, None, row)).fetchone()
         if current is not None:
             if text is None:
                 state.DB.execute("INSERT OR REPLACE INTO project_index_failures(file_id,media_id,tried_at) VALUES (?,?,?)",
@@ -463,12 +427,8 @@ async def set_file_index(pid: str, body: FileSearchIn, request: Request):
     chat_projects.require(uid, pid)
     state.DB.execute("BEGIN")
     try:
-        state.DB.execute("UPDATE chat_projects SET file_search = ? WHERE id = ?", (body.enabled, pid))
-        if not body.enabled:
-            state.DB.execute("DELETE FROM project_index_failures WHERE file_id IN ("
-                             "SELECT id FROM chat_project_files WHERE project_id = ?)", (pid,))
-            state.DB.execute("DELETE FROM project_file_fts WHERE rowid IN ("
-                             "SELECT seq FROM chat_project_files WHERE project_id = ?)", (pid,))
+        for query in core.project_index_writes(pid, body.enabled):
+            state.DB.execute(*query)
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")
@@ -485,25 +445,18 @@ async def search(pid: str, body: SearchIn, request: Request):
     query = unicodedata.normalize("NFC", body.query.strip()).casefold()
     if not query:
         return {"items": [], "more": False, "complete": True}
-    items, matches = [], {}
+    matches = {}
     if project["file_search"] and (match := knowledge._match(query)):
-        for row in state.DB.execute(
-                "SELECT f.*, snippet(project_file_fts, 0, '', '', ' … ', 28) AS excerpt"
-                " FROM project_file_fts JOIN chat_project_files f ON f.seq = project_file_fts.rowid"
-                " WHERE f.project_id = ? AND project_file_fts MATCH ? AND (f.expires_at IS NULL OR f.expires_at>?)"
-                " ORDER BY rank, f.id", (pid, match, clock.NOW())):
-            if _visible(row["user_id"], row["media_id"]) and not protected_media(row["user_id"], row["media_id"]):
-                matches[row["id"]] = row
-            if len(matches) > PAGE:
-                break
-    items.extend(_tree_path(pid, row) | {"text": row["excerpt"]} for row in matches.values())
-    for row in state.DB.execute("SELECT * FROM chat_project_files WHERE project_id = ? AND media_id IS NOT NULL"
-                                " AND instr(name_key, ?) > 0 AND (expires_at IS NULL OR expires_at>?)"
-                                " ORDER BY name_key, id", (pid, query, clock.NOW())):
-        if row["id"] not in matches and _readable(uid, row["user_id"], row["media_id"]):
-            items.append(_tree_path(pid, row))
-        if len(items) > PAGE:
-            break
+        rows = state.DB.execute(
+            "SELECT f.*, snippet(project_file_fts, 0, '', '', ' … ', 28) AS excerpt"
+            " FROM project_file_fts JOIN chat_project_files f ON f.seq = project_file_fts.rowid"
+            " WHERE f.project_id = ? AND project_file_fts MATCH ? AND (f.expires_at IS NULL OR f.expires_at>?)"
+            " ORDER BY rank, f.id", (pid, match, clock.NOW()))
+        matches = core.project_text_matches(rows, _visible, protected_media, PAGE)
+    rows = state.DB.execute("SELECT * FROM chat_project_files WHERE project_id = ? AND media_id IS NOT NULL"
+                            " AND instr(name_key, ?) > 0 AND (expires_at IS NULL OR expires_at>?)"
+                            " ORDER BY name_key, id", (pid, query, clock.NOW()))
+    items = core.project_file_matches(pid, uid, matches, rows, _tree_path, _readable, PAGE)
     if len(items) <= PAGE:
         rows = _chat_files(uid, pid, limit=-1, sort="name", direction="asc")
         core.project_chat_matches(items, rows, query, _visible, CHAT_FILES, PAGE)
@@ -531,16 +484,16 @@ async def list_files(pid: str, request: Request, parent: str | None = None, afte
     expire_files(pid)
     if parent == CHAT_FILES:
         rows = _chat_files(uid, pid, after=after, limit=PAGE + 1, sort=sort, direction=direction)
-        visible = (r for r in rows[:PAGE] if _visible(r["user_id"], r["id"]))
+        visible, cursor = core.project_chat_rows(rows, _visible, PAGE)
         entries = core.project_entries(pid, visible, {}, None, True, _preview_kind)
-        return {"entries": entries, "next": rows[PAGE - 1]["id"] if len(rows) > PAGE else None}
+        return {"entries": entries, "next": cursor}
     _folder(pid, parent)
     children = _children(pid, parent)
     totals = _folder_totals(uid, pid, parent, children)
-    visible = (r for r in children if r["media_id"] is None or _readable(uid, r["user_id"], r["media_id"]))
+    visible = core.project_visible_files(children, uid, _readable)
     entries = core.project_entries(pid, visible, totals, _results_folder_id(pid), False, _preview_kind)
     if parent is None:
-        chat_files = (row for row in _chat_files(uid, pid, limit=-1) if _visible(row["user_id"], row["id"]))
+        chat_files, _ = core.project_chat_rows(_chat_files(uid, pid, limit=-1), _visible, None)
         core.project_chat_folder(entries, chat_files, CHAT_FILES)
     return {"entries": entries, "next": None}
 
@@ -635,13 +588,9 @@ async def receive_block(uid, pid, parent, name, request):
         auth.recheck(request)
         if PARTIAL.get(uid) is not item:
             raise _error(409, "upload", "Повторите загрузку файла")
-        item["hashes"].append(block_hash)
-        item["offset"] = end+1
-    if item["offset"] == size:
-        if core.sha256_hex(b"".join(item["hashes"])) != root:
-            discard_partial(uid, item)
-            raise _error(409, "upload", "Проверьте диапазон и контрольную сумму файла")
-        item["busy"] = True
+    if not core.project_block_finish(item, block_hash, end, size, root):
+        discard_partial(uid, item)
+        raise _error(409, "upload", "Проверьте диапазон и контрольную сумму файла")
     return item
 
 
@@ -755,8 +704,8 @@ async def retention(pid: str, item_id: str, body: Retention, request: Request):
             state.DB.execute("INSERT INTO chat_project_mcp_sources(file_id,server_id)"
                              " SELECT ?,server_id FROM chat_project_mcp_sources WHERE file_id=?", (copy_id, item_id))
         return {"id": copy_id}
-    until = clock.NOW() + body.days*86400 if body.days else None
-    state.DB.execute("UPDATE chat_project_files SET ttl_days=?, expires_at=? WHERE id=?", (body.days or None, until, item_id))
+    until, query = core.project_ttl_query(item_id, body.days, clock.NOW())
+    state.DB.execute(*query)
     return {"id": item_id, "expires_at": until}
 
 
@@ -798,13 +747,9 @@ def _deleted(uid, pid, root=None):
     import trash
     project = chat_projects.access(uid, pid, write=True)
     expire_files(pid)
-    rows = state.DB.execute(
-        "SELECT t.*, m.size FROM project_file_trash t LEFT JOIN media m ON m.id=t.media_id"
-        " WHERE t.project_id=? AND (t.actor=? OR ?) AND t.deleted>=?"
-        " AND (? IS NULL OR t.root_id=?) ORDER BY t.deleted DESC, t.rowid",
-        (pid, uid, project["user_id"] == uid, clock.NOW() - trash.TRASH_SEC, root, root))
-    for group in core.project_trash_groups(rows):
-        if all(not r["media_id"] or _readable(uid, r["user_id"], r["media_id"]) for r in group):
+    query = core.project_deleted_query(pid, uid, project["user_id"], clock.NOW() - trash.TRASH_SEC, root)
+    for group in core.project_trash_groups(state.DB.execute(*query)):
+        if core.project_trash_visible(uid, group, _readable):
             yield group
 
 
@@ -830,18 +775,15 @@ async def restore(pid: str, root: str, request: Request):
     state.DB.execute("BEGIN")
     try:
         for row in group:
-            is_root = row["id"] == root
-            dest = parent if is_root else restored.get(row["parent_id"])
             item_id = uuid.uuid4().hex
-            restored[row["id"]] = item_id
-            title = name if is_root else _available_name(pid, dest, row["name"])
+            dest, sources = core.project_restore_entry(row, root, parent, restored, item_id)
+            title = name if row["id"] == root else _available_name(pid, dest, row["name"])
             _add(item_id, row["user_id"], pid, dest, title, row["created"],
                  row["media_id"], row["source_section"], row["mtime"])
             if days := row["ttl_days"]:
-                state.DB.execute("UPDATE chat_project_files SET ttl_days=?, expires_at=? WHERE id=?",
-                                 (days, clock.NOW() + days*86400, item_id))
-            state.DB.executemany("INSERT OR IGNORE INTO chat_project_mcp_sources(file_id,server_id) VALUES (?,?)",
-                                 ((item_id, sid) for sid in core.json_decode(row["sources"])))
+                _, query = core.project_ttl_query(item_id, days, clock.NOW())
+                state.DB.execute(*query)
+            state.DB.executemany("INSERT OR IGNORE INTO chat_project_mcp_sources(file_id,server_id) VALUES (?,?)", sources)
         _touch_folder(pid, parent, clock.NOW())
         state.DB.execute("DELETE FROM project_file_trash WHERE project_id=? AND root_id=?", (pid, root))
         state.DB.execute("COMMIT")

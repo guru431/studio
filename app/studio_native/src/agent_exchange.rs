@@ -106,7 +106,10 @@ fn agent_reply_data<'py>(frame: &Dict<'py>) -> PyResult<Option<Dict<'py>>> {
 }
 
 #[pyfunction]
-fn agent_pending<'py>(pending: &Dict<'py>, rid: &Value<'py>) -> PyResult<Option<Value<'py>>> {
+pub(super) fn agent_pending<'py>(
+    pending: &Dict<'py>,
+    rid: &Value<'py>,
+) -> PyResult<Option<Value<'py>>> {
     if rid.is_instance_of::<PyString>() {
         if let Some(future) = pending.get_item(rid)? {
             if !future.is_none() && !future.call_method0("done")?.is_truthy()? {
@@ -244,7 +247,7 @@ fn agent_shared_args(
 }
 
 #[pyfunction]
-fn agent_notice(aid: i64, project: &str, chat: &str) -> (String, String) {
+pub(super) fn agent_notice(aid: i64, project: &str, chat: &str) -> (String, String) {
     (
         format!("code/{aid}/{project}/{chat}"),
         format!("code-{chat}"),

@@ -2,7 +2,6 @@
 import asyncio
 import hmac
 import secrets
-import configparser
 import contextlib
 import os
 import shutil
@@ -33,9 +32,9 @@ BASE_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONDO
 
 def version(tool, *args):
     try:
-        return subprocess.check_output([tool, *args], env=BASE_ENV, timeout=4, stderr=subprocess.DEVNULL
-                                       ).decode("utf-8", "replace").splitlines()[0][:160]
-    except (OSError, IndexError, subprocess.SubprocessError):
+        output = subprocess.check_output([tool, *args], env=BASE_ENV, timeout=4, stderr=subprocess.DEVNULL)
+        return core.worker_version(output)
+    except (OSError, subprocess.SubprocessError):
         return ""
 
 
@@ -58,10 +57,7 @@ def environment(root):
 
 
 def ini(path, sections):
-    config = configparser.ConfigParser(interpolation=None)
-    config.read_dict(sections)
-    with path.open("w", encoding="utf-8") as stream:
-        config.write(stream)
+    path.write_text(core.worker_ini(sections), encoding="utf-8")
 
 
 def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="/usr/local/bin/yt-dlp"):
@@ -98,10 +94,8 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
 def partial_files(source, dest, control, limit):
     """Retain only resumable pieces until the original job expires, never as library entries."""
     for file in spool.files(source):
-        if not file.name.endswith((".part", ".ytdl")):
-            continue
-        target = dest / spool.relative_name(file.relative_to(source).as_posix())
-        if target.exists():
+        target = core.worker_partial_target(source, dest, file)
+        if target is None or target.exists():
             continue
         try:
             with spool.open_regular(file) as src:
@@ -110,30 +104,19 @@ def partial_files(source, dest, control, limit):
                     continue
                 target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 with target.open("xb") as out:
-                    while chunk := src.read(1 << 20):
-                        if (control / "purge").exists():
-                            raise OSError()
-                        out.write(chunk)
+                    if core.worker_copy_stream(src.read, out.write, (control / "purge").exists, None, 0):
+                        raise OSError()
                 limit -= size
         except OSError:
             target.unlink(missing_ok=True)
 
 
 def download_archives(path, job, entries):
-    completed = list(job.get("completed", []))
-    previous = job.get("previous")
-    reuse = (job.get("download") or {}).get("reuse")
-    if previous or reuse:
-        for folder in spool.jobs(path.parent):
-            if folder == path or (folder / "purge").exists() or (not reuse and folder.name != previous):
-                continue
-            original = spool.read(folder / "job.json", {})
-            if not core.worker_reuse(original, job):
-                continue
-            if reuse and spool.status(folder).get("state") in {"failed", "cancelled", "done"}:
-                completed.extend(spool.read(folder / "downloaded.json", []))
-            if folder.name == previous:
-                partial_files(spool.work(folder) / "partial", spool.work(path) / "output", path, spool.OUTPUT_MAX)
+    def partial(folder):
+        partial_files(spool.work(folder) / "partial", spool.work(path) / "output", path, spool.OUTPUT_MAX)
+
+    completed = core.worker_history(path, job, spool.jobs(path.parent), spool.read, spool.status,
+                                    lambda folder: (folder / "purge").exists(), partial)
     contents = core.worker_download_records(
         completed, entries, lambda asset: library.file_path(path.parent, job["owner"], asset).is_file())
     archives = {}
@@ -145,8 +128,7 @@ def download_archives(path, job, entries):
 
 
 def archive_limits():
-    return (core.archive_limit(os.getenv("STUDIO_ARCHIVE_FILES", ""), 20000),
-            core.archive_limit(os.getenv("STUDIO_ARCHIVE_BYTES", ""), 20 << 30))
+    return core.worker_archive_limits(os.environ)
 
 
 def track_plan(path, opts, ffmpeg):
@@ -205,12 +187,11 @@ async def proxy_socket(path):
         other = None
         try:
             header = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 15)
-            credential = core.worker_credential(header)
-            service = credential is not None
-            if service and not hmac.compare_digest(credential, b"Bearer " + service_key.encode("ascii")):
+            packet = core.broker_outbound(header, path.name, service_key, hmac.compare_digest)
+            if packet is None:
                 return
             remote, other = await asyncio.open_unix_connection(path.parent / "egress.sock")
-            other.write(core.broker_worker_packet(b"S" if service else b"P", path.name, header))
+            other.write(packet)
             await other.drain()
             await exchange(reader, writer, remote, other)
         except (OSError, EOFError, TimeoutError, asyncio.LimitOverrunError):
@@ -263,28 +244,23 @@ def output_paths(path):
 
 
 def prepare_sources(path, job):
-    ids = job.get("sources")
-    if not ids:
+    if not job.get("sources"):
         return
     root, uid = path.parent, job["owner"]
-    edit = job.get("edit") or {}
     entries = library.read(root, uid)
-    names = [library.entry(entries, key)["path"] for key in ids]
-    targets = core.media_targets(names, edit, bool(job.get("library_audio")))
     inputs = spool.work(path) / "inputs"
-    for key, name in zip(ids, targets):
+    for key, target in core.worker_source_paths(job, entries, inputs):
         source = library.file_path(root, uid, key)
-        target = inputs / name
         if not target.resolve().is_relative_to(inputs.resolve()):
             raise ValueError("Invalid editor input path")
         target.parent.mkdir(parents=True, exist_ok=True)
         with source.open("rb") as src, target.open("xb") as dest:
-            while chunk := src.read(4 << 20):
-                if (path / "cancel").exists():
-                    return
-                if shutil.disk_usage(target.parent).free < spool.DISK_FLOOR + len(chunk):
-                    raise library.Full()
-                dest.write(chunk)
+            result = core.worker_copy_stream(src.read, dest.write, (path / "cancel").exists,
+                                             lambda: shutil.disk_usage(target.parent).free, spool.DISK_FLOOR)
+            if result == "cancelled":
+                return
+            if result == "space":
+                raise library.Full()
 
 
 class Job:
@@ -312,12 +288,7 @@ class Job:
         spool.write(self.path / "status.json", self.status)
 
     def output(self, line, stream, index, total):
-        line = core.worker_line(line)
-        try:
-            event = self.tracker.accept(line, index, total)
-        except (ValueError, TypeError):
-            event = False  # Truncated or incomplete progress output must not abort the download.
-        space, data = core.worker_event(self, line, (str(self.path), str(self.data)), bool(event))
+        space, data = core.worker_line_event(self, line, index, total)
         if space:
             self.status["disk_free"] = shutil.disk_usage(self.data).free
         if data is not None:
@@ -356,17 +327,14 @@ class Job:
                 reason, inspect = schedule.poll(time.monotonic(), (self.path / "cancel").exists())
                 if inspect:
                     try:
-                        files, size = await asyncio.to_thread(spool.usage, self.data / "output")
-                        work_files, work_size = await asyncio.to_thread(spool.usage, self.data / "home", self.path / "run")
+                        output = await asyncio.to_thread(spool.usage, self.data / "output")
+                        working = await asyncio.to_thread(spool.usage, self.data / "home", self.path / "run")
                     except FileNotFoundError:
                         continue
                     # During muxing FFmpeg writes a copy before removing the source streams.
-                    max_files = archive_limits()[0] + 1 if self.tracker.track and self.tracker.track.get("operation") == "unpack" else MAX_RESULTS
-                    reason = core.worker_limit(files, size, work_files, work_size, max_files,
-                                               spool.WORK_RESERVE, self.available)
-                    if not reason and (free := shutil.disk_usage(self.data).free) < spool.DISK_FLOOR:
-                        self.status["disk_free"] = free
-                        reason = "space"
+                    limits = MAX_RESULTS, spool.WORK_RESERVE, spool.DISK_FLOOR
+                    reason = core.worker_budget(self, output, working, limits, archive_limits,
+                                                lambda: shutil.disk_usage(self.data).free)
                 if reason:
                     break
         finally:
@@ -391,8 +359,7 @@ class Job:
             await self._process(data)
         except Exception as error:  # contain a broken job without stopping the worker's other services
             print("Media job failed:", type(error).__name__, flush=True)
-            space = isinstance(error, OSError) and error.errno in spool.SPACE_ERRORS
-            self.status.update(state="failed", finished=time.time(), reason="space" if space else "worker")
+            core.worker_failure(self.status, error, spool.SPACE_ERRORS, time.time())
             try:
                 spool.write(self.path / "status.json", self.status)
             except OSError as write_error:
@@ -432,10 +399,7 @@ class Job:
                 services = await job_services(path, proxy, broker.service_key) if needs_service else {}
                 self.secrets = core.worker_secrets(services)
                 commands, extra = edit_plan(path, opts, services)
-                if opts and opts.get("operation"):
-                    self.tracker.begin(min(spool.files(self.data / "inputs")).name)
-                    if opts["operation"] != "probe":
-                        self.tracker.track = opts
+                core.worker_track(self.tracker, opts, lambda: min(spool.files(self.data / "inputs")).name)
             else:
                 commands, extra = [["/bin/bash", str(TOOLS / "yt-dlp" / YTDLP), "--doctor"]], {}
             (path / "run").mkdir(mode=0o700, exist_ok=True)
@@ -588,8 +552,7 @@ async def main():
                             env["selected_ytdlp"] = binary
                             env["versions"]["yt-dlp"] = await asyncio.to_thread(version, binary, "--version")
                 if env["ready"]:
-                    queued = [path for path in spool.jobs(root) if spool.status(path).get("state") == "queued"
-                              and not (path / "cancel").exists()]
+                    queued = core.worker_waiting(spool.jobs(root), spool.status, lambda path: (path / "cancel").exists())
                     try:
                         selected = core.worker_candidate((path, (path / "status.json").stat().st_mtime) for path in queued)
                     except FileNotFoundError:

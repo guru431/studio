@@ -59,21 +59,8 @@ async def create_mcp_turn(uid, row, body, request):
         chat_pending.supersede(chat_id)
         if body.regenerate:
             user_mid = core._new_variant(chat_id)
-        elif edit is not None:
-            user_mid = edit["id"]
-            core._trim_edit(chat_id, edit, body.edit)
-            state.DB.execute("UPDATE messages SET content = ?, skill = ?, via = 'server', model = ? WHERE id = ?",
-                             (content, mark, model, user_mid))
         else:
-            user_mid = uuid.uuid4().hex
-            state.DB.execute("DELETE FROM messages WHERE chat_id = ? AND unchosen = 1", (chat_id,))
-            state.DB.execute("INSERT INTO messages(id, chat_id, role, content, skill, status, via, model, created)"
-                             " VALUES (?, ?, 'user', ?, ?, 'done', 'server', ?, ?)",
-                             (user_mid, chat_id, content, mark, model, now))
-        for a in atts:
-            if state.DB.execute("UPDATE attachments SET message_id = ? WHERE id = ? AND message_id IS NULL",
-                                (user_mid, a["id"])).rowcount != 1:
-                raise core._gone("вложения нет или оно уже отправлено")
+            user_mid = core._write_user(chat_id, body, edit, content, mark, "server", model, now, atts)
         consent = None
         if atts or history:
             ask, consent = core._transcript_consent(chat_id, endpoint, model, confirmed=body.external_ok)
@@ -94,10 +81,7 @@ async def create_mcp_turn(uid, row, body, request):
                 raise core._too_big(tokens, limit)
             search = bool(cut) or kbs
             messages = [] if search else wrapped
-        state.DB.execute("INSERT INTO messages(id, chat_id, role, content, status, via, model, created, alive_at,"
-                         " transcript_consent) VALUES (?, ?, 'assistant', '', 'streaming', 'server', ?, ?, ?, ?)",
-                         (answer_id, chat_id, model, now, now, consent))
-        core._record_turn(row, body, mark, user_mid, answer_id, now, protected)
+        core._record_turn(row, body, mark, user_mid, answer_id, now, protected, "server", model, consent)
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")

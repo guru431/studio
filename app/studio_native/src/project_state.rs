@@ -13,7 +13,7 @@ type Change<'py> = (String, Scope<'py>);
 type Comparison<'py> = (Dict<'py>, Dict<'py>, List<'py>);
 
 #[pyfunction]
-fn workspace_tabs<'py>(
+pub(super) fn workspace_tabs<'py>(
     table: &str,
     scope: &Scope<'py>,
     row: &Value<'py>,
@@ -80,7 +80,7 @@ fn workspace_tabs<'py>(
 }
 
 #[pyfunction]
-fn workspace_pin_data<'py>(
+pub(super) fn workspace_pin_data<'py>(
     row: &Value<'py>,
     aid: i64,
     pid: &str,

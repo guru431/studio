@@ -229,11 +229,13 @@
   `jobs.js` не показывает локальное уведомление. Переключатель — «Push на этом устройстве»; схема базы прежняя.
   Рабочее место (спека 2026-10-29-studio-code-workspace, шаг схемы 20 `db_migrations.CODE_20`) — `workspace`:
   `GET /api/code/workspace` — документ `{panel, place {aid, pid, view}, projects [{aid, pid, tabs, active}]}`
-  (проекты по убыванию `touched`), `PATCH` — одно действие `{op: open|close|place|panel|move, aid, pid?, chat?, view?,
-  index?}` (`move` — `workspace.Action`, `workspace._move`: `index` 0…`TABS_MAX`−1, дальше конца — в конец; активная,
-  вид, `touched` и порядок проектов не меняются; вкладки нет — ничего; `code-workspace.js::apply` повторяет то же)
-  одной транзакцией к тому, что в базе (не документ целиком: устаревшее устройство не затирает чужие вкладки и не
-  возвращает стёртое), ответ — новый документ; таблицы `code_tabs` (вкладки проекта JSON-списком UUID, активная,
+  (проекты по убыванию `touched`). `PATCH` принимает одно действие `workspace.Action` с полями
+  `{op: open|close|place|panel|move|pin, aid, pid?, chat?, view?, index?, pinned?}`.
+  [Ядро](../../app/studio_native/src/workspace_actions.rs) формирует изменения по свежему состоянию внутри
+  транзакции. При `move` индекс от 0 до `TABS_MAX`−1 за концом ряда ставит вкладку в конец. Активная вкладка,
+  вид, `touched` и порядок проектов не меняются. Отсутствующую вкладку пропускают. Те же правила действуют
+  в `code-workspace.js::apply`. Сервер возвращает новый документ. Таблицы включают `code_tabs`,
+  `code_member_tabs` (вкладки проекта JSON-списком UUID, активная,
   `touched`; каскад от `agents`) и `code_place` (компьютер панели, открытый проект и вид; отзыв компьютера — `NULL`,
   `place` — `null`); пределы `TABS_MAX` (20: лишняя — самая левая) и `PROJECTS_MAX` (100: лишний — открытый раньше
   всех); только id, к мосту не ходит, журнала нет; чужой компьютер — 404, `pid`/`chat` не того вида — 422.

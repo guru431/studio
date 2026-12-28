@@ -1,0 +1,308 @@
+//! Запись и удаление контекстов Cleaner. Открытые ключи остаются только в памяти прохода.
+use crate::agent_json::default_json;
+use crate::digests::sha256_hex;
+use pyo3::exceptions::PyKeyError;
+use pyo3::prelude::*;
+use pyo3::types::PyString;
+use pyo3::types::{PyDict, PyList, PySet};
+type Value<'py> = Bound<'py, PyAny>;
+type Dict<'py> = Bound<'py, PyDict>;
+type List<'py> = Bound<'py, PyList>;
+
+#[pyfunction]
+fn cleaner_context_writes<'py>(
+    key: (Value<'py>, Value<'py>, Value<'py>),
+    identifier: &Value<'py>,
+    owner: &Value<'py>,
+    remote: &Value<'py>,
+    encrypted: (Value<'py>, Value<'py>),
+    now: &Value<'py>,
+    flags: (bool, bool),
+) -> PyResult<List<'py>> {
+    let (resource, item, connection) = key;
+    let (address, token) = encrypted;
+    let (route, changed) = flags;
+    let writes = PyList::empty(owner.py());
+    if changed {
+        writes.append(("INSERT INTO cleaner_deletions(id, user_id, remote_id, base_url, token_enc, queued, route) \
+            VALUES (?, ?, ?, ?, ?, ?, ?)",(identifier,owner,remote,address,token,now,u8::from(route))))?;
+    } else {
+        writes.append(("INSERT INTO cleaner_contexts(id, user_id, resource, item_id, connection_id, remote_id, \
+            base_url, token_enc, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (identifier,owner,resource,item,connection,remote,address,token,now)))?;
+        if route {
+            writes.append((
+                "INSERT INTO cleaner_route_contexts(id) VALUES (?)",
+                (identifier,),
+            ))?;
+        }
+    }
+    Ok(writes)
+}
+
+#[pyfunction]
+fn cleaner_manual_rollback<'py>(
+    identifier: &Value<'py>,
+    uid: &Value<'py>,
+    address: &Value<'py>,
+    encrypted: &Value<'py>,
+    created: &Value<'py>,
+) -> PyResult<List<'py>> {
+    let writes = PyList::empty(uid.py());
+    writes.append(("DELETE FROM cleaner_contexts WHERE id = ?", (identifier,)))?;
+    writes.append(("INSERT OR IGNORE INTO cleaner_deletions(id, user_id, remote_id, base_url, token_enc, queued) \
+                    VALUES (?, ?, ?, ?, ?, ?)",(identifier,uid,identifier,address,encrypted,created)))?;
+    Ok(writes)
+}
+
+#[pyfunction]
+fn cleaner_parent<'py>(
+    resource: &str,
+    item: &Value<'py>,
+    uid: &Value<'py>,
+    route: bool,
+) -> PyResult<Option<Value<'py>>> {
+    let table = match resource {
+        "chat" => "chats",
+        "translate" => "translations",
+        "probe" if route => "connections",
+        _ if route => return Err(PyKeyError::new_err(resource.to_owned())),
+        _ => return Ok(None),
+    };
+    let py = item.py();
+    if route {
+        Ok(Some(
+            (format!("SELECT user_id FROM {table} WHERE id = ?"), (item,))
+                .into_pyobject(py)?
+                .into_any(),
+        ))
+    } else {
+        Ok(Some(
+            (
+                format!("SELECT 1 FROM {table} WHERE id = ? AND user_id = ?"),
+                (item, uid),
+            )
+                .into_pyobject(py)?
+                .into_any(),
+        ))
+    }
+}
+
+#[pyfunction]
+fn cleaner_route_lock<'py>(
+    locks: &Dict<'py>,
+    key: &Value<'py>,
+    factory: &Value<'py>,
+) -> PyResult<Value<'py>> {
+    let (lock, users) = if let Some(entry) = locks.get_item(key)? {
+        entry.extract::<(Value<'py>, usize)>()?
+    } else {
+        (factory.call0()?, 0)
+    };
+    locks.set_item(key, (&lock, users + 1))?;
+    Ok(lock)
+}
+
+#[pyfunction]
+fn cleaner_route_unlock(locks: &Dict<'_>, key: &Value<'_>) -> PyResult<()> {
+    let (lock, users) = locks
+        .as_any()
+        .get_item(key)?
+        .extract::<(Value<'_>, usize)>()?;
+    if users <= 1 {
+        locks.del_item(key)
+    } else {
+        locks.set_item(key, (lock, users - 1))
+    }
+}
+
+#[pyfunction]
+fn cleaner_policy_value<'py>(blob: &Value<'py>, config: &Value<'py>) -> PyResult<Value<'py>> {
+    let policy = obj!(blob.py(),"digest"=>sha256_hex(blob)?,"forced"=>config.get_item("forced")?,"web"=>config.get_item("web")?);
+    default_json(&policy)
+}
+
+#[pyfunction]
+fn cleaner_should_route(
+    conn: &Value<'_>,
+    external: &Value<'_>,
+    forced: &Value<'_>,
+) -> PyResult<bool> {
+    Ok(conn.getattr("kind")?.eq("openai")?
+        && !conn.getattr("cleaner")?.is_truthy()?
+        && !conn.getattr("s06")?.is_truthy()?
+        && external.call1((conn,))?.is_truthy()?
+        && (conn.getattr("via_cleaner")?.is_truthy()? || forced.call0()?.is_truthy()?))
+}
+
+#[pyfunction]
+fn cleaner_redaction<'py>(
+    result: &Dict<'py>,
+    job: &Value<'py>,
+    deadline: f64,
+    now: &Value<'py>,
+) -> PyResult<(&'static str, Option<Value<'py>>)> {
+    let status = result.call_method1("get", ("status",))?;
+    if status.eq("queued")? || status.eq("running")? {
+        if !job.is_instance_of::<PyString>() || !job.call_method0("isalnum")?.is_truthy()? {
+            return Ok(("invalid", None));
+        }
+        return Ok((
+            if now.call0()?.ge(deadline)? {
+                "timeout"
+            } else {
+                "wait"
+            },
+            None,
+        ));
+    }
+    if result.call_method1("get", ("deliverable",))?.is_truthy()? {
+        if let Some(text) = result
+            .get_item("sanitized")?
+            .filter(|t| t.is_instance_of::<PyString>())
+        {
+            return Ok(("done", Some(text)));
+        }
+    }
+    Ok(("blocked", None))
+}
+
+#[pyfunction]
+fn cleaner_stalls<'py>(rows: &Value<'py>) -> PyResult<List<'py>> {
+    let out = PyList::empty(rows.py());
+    for row in rows.try_iter()? {
+        let row = row?;
+        out.append(
+            obj!(rows.py(),"base_url"=>row.get_item("base_url")?,"count"=>row.get_item("n")?),
+        )?;
+    }
+    Ok(out)
+}
+
+#[pyclass(module = "studio_native._core")]
+struct CleanerPurge {
+    budget: usize,
+    minimum: f64,
+    maximum: f64,
+    rejected: f64,
+    again: bool,
+    postponed: Py<PySet>,
+    refused: Py<PySet>,
+}
+
+type Credential<'py> = (Value<'py>, Value<'py>, Value<'py>);
+
+fn credential<'py>(row: &Value<'py>, token: &Value<'py>) -> PyResult<Credential<'py>> {
+    Ok((
+        row.get_item("base_url")?,
+        row.get_item("route")?,
+        token.clone(),
+    ))
+}
+
+#[pymethods]
+impl CleanerPurge {
+    #[new]
+    fn new(
+        py: Python<'_>,
+        budget: usize,
+        minimum: f64,
+        maximum: f64,
+        rejected: f64,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            budget,
+            minimum,
+            maximum,
+            rejected,
+            again: true,
+            postponed: PySet::empty(py)?.unbind(),
+            refused: PySet::empty(py)?.unbind(),
+        })
+    }
+
+    fn batch<'py>(&mut self, now: &Value<'py>, count: &Value<'py>) -> PyResult<Option<Value<'py>>> {
+        if !self.again || self.budget == 0 {
+            return Ok(None);
+        }
+        self.again = false;
+        Ok(Some(
+            (
+                "SELECT * FROM cleaner_deletions WHERE retry_at <= ? ORDER BY queued LIMIT ?",
+                (now.call0()?, count),
+            )
+                .into_pyobject(now.py())?
+                .into_any(),
+        ))
+    }
+
+    fn visit(&self, row: &Value<'_>) -> PyResult<bool> {
+        Ok(self.budget > 0
+            && !self
+                .postponed
+                .bind(row.py())
+                .contains(row.get_item("base_url")?)?)
+    }
+
+    fn begin(&mut self, row: &Value<'_>, token: &Value<'_>) -> PyResult<bool> {
+        if self
+            .refused
+            .bind(row.py())
+            .contains(credential(row, token)?)?
+            || !self.visit(row)?
+        {
+            return Ok(false);
+        }
+        self.budget -= 1;
+        Ok(true)
+    }
+
+    fn refuse<'py>(&mut self, row: &Value<'py>, token: &Value<'py>) -> PyResult<Credential<'py>> {
+        let key = credential(row, token)?;
+        self.refused.bind(row.py()).add(&key)?;
+        self.again = true;
+        Ok(key)
+    }
+
+    fn later<'py>(&self, row: &Value<'py>, reason: &str, now: &Value<'py>) -> PyResult<Value<'py>> {
+        let py = row.py();
+        let seconds = match reason {
+            "address" | "token" => self.rejected,
+            "throttle" => 3600.0,
+            _ => (now.call0()?.extract::<f64>()? - row.get_item("queued")?.extract::<f64>()?)
+                .max(self.minimum)
+                .min(self.maximum),
+        };
+        let retry = now.call0()?.extract::<f64>()? + seconds;
+        if matches!(reason, "address" | "network" | "throttle") {
+            let base = row.get_item("base_url")?;
+            self.postponed.bind(py).add(&base)?;
+            return Ok((
+                "UPDATE cleaner_deletions SET retry_at = ? WHERE base_url = ? AND retry_at <= ?",
+                (retry, base, now.call0()?),
+            )
+                .into_pyobject(py)?
+                .into_any());
+        }
+        Ok((
+            "UPDATE cleaner_deletions SET retry_at = ? WHERE id = ?",
+            (retry, row.get_item("id")?),
+        )
+            .into_pyobject(py)?
+            .into_any())
+    }
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<CleanerPurge>()?;
+    m.add_function(wrap_pyfunction!(cleaner_context_writes, m)?)?;
+    m.add_function(wrap_pyfunction!(cleaner_manual_rollback, m)?)?;
+    m.add_function(wrap_pyfunction!(cleaner_parent, m)?)?;
+    m.add_function(wrap_pyfunction!(cleaner_route_lock, m)?)?;
+    m.add_function(wrap_pyfunction!(cleaner_route_unlock, m)?)?;
+    m.add_function(wrap_pyfunction!(cleaner_policy_value, m)?)?;
+    m.add_function(wrap_pyfunction!(cleaner_should_route, m)?)?;
+    m.add_function(wrap_pyfunction!(cleaner_redaction, m)?)?;
+    m.add_function(wrap_pyfunction!(cleaner_stalls, m)?)?;
+    Ok(())
+}

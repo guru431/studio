@@ -87,7 +87,7 @@ pub(crate) fn gutenberg_download(number: &str) -> Option<String> {
 }
 
 #[pyfunction]
-fn mts_directory<'py>(
+pub(crate) fn mts_directory<'py>(
     action: &str,
     query: &Bound<'py, PyString>,
     codes: &Value<'py>,

@@ -197,7 +197,7 @@ fn library_unpublished<'py>(
 }
 
 #[pyfunction]
-fn library_item<'py>(
+pub(super) fn library_item<'py>(
     entries: &Dict<'py>,
     ident: &Value<'py>,
     folder: bool,

@@ -63,7 +63,7 @@ fn agent_welcome<'py>(
 }
 
 #[pyfunction]
-fn bridge_frame_json<'py>(text: &Value<'py>, maximum: usize) -> PyResult<Dict<'py>> {
+pub(super) fn bridge_frame_json<'py>(text: &Value<'py>, maximum: usize) -> PyResult<Dict<'py>> {
     let py = text.py();
     let bad = || PyValueError::new_err("json");
     if !frame_within_budget(text.extract::<&str>()?, maximum) {
@@ -95,7 +95,10 @@ fn bridge_frame_json<'py>(text: &Value<'py>, maximum: usize) -> PyResult<Dict<'p
 }
 
 #[pyfunction]
-fn bridge_frame_kind(frame: &Dict<'_>, hello: &Dict<'_>) -> PyResult<Option<&'static str>> {
+pub(super) fn bridge_frame_kind(
+    frame: &Dict<'_>,
+    hello: &Dict<'_>,
+) -> PyResult<Option<&'static str>> {
     let kind = frame.get_item("t")?;
     let installed = hello.contains("studio_install")?;
     Ok(match kind.as_ref().and_then(|v| v.extract::<&str>().ok()) {
@@ -232,7 +235,7 @@ fn bridge_close_targets<'py>(
 }
 
 #[pyfunction]
-fn bridge_push_body<'py>(
+pub(super) fn bridge_push_body<'py>(
     frame: &Value<'py>,
     name: &str,
     android: bool,

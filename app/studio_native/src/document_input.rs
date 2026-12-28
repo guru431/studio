@@ -35,6 +35,18 @@ pub fn pdf_content<'py>(
 ) -> PyResult<Option<Bound<'py, PyList>>> {
     let py = pages.py();
     let result = PyList::empty(py);
+    let complete = visit_pdf_pages(pages, limit, |page, text| {
+        result.append(probe.call1((page, text))?)
+    })?;
+    Ok(complete.then_some(result))
+}
+
+pub(crate) fn visit_pdf_pages<'py>(
+    pages: &Value<'py>,
+    limit: usize,
+    mut probe: impl FnMut(&Value<'py>, &Bound<'py, PyString>) -> PyResult<()>,
+) -> PyResult<bool> {
+    let py = pages.py();
     let normalize = py.import("unicodedata")?.getattr("normalize")?;
     let mut left = limit;
     for page in pages.try_iter()? {
@@ -48,13 +60,13 @@ pub fn pdf_content<'py>(
         } else {
             PyString::new(py, "")
         };
-        result.append(probe.call1((page, &text))?)?;
+        probe(&page, &text)?;
         let Some(remaining) = left.checked_sub(text.len()?) else {
-            return Ok(None);
+            return Ok(false);
         };
         left = remaining;
     }
-    Ok(Some(result))
+    Ok(true)
 }
 
 #[pyfunction]

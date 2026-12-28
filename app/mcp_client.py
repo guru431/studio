@@ -92,9 +92,7 @@ def _gate(uid):
 
 
 def row(uid, sid, *, own=False):
-    scope = "user_id IS ?" if own else "(user_id IS ? OR user_id IS NULL)"
-    clause, args = ("", ()) if own else _gate(uid)
-    found = state.DB.execute(f"SELECT * FROM mcp_servers WHERE id=? AND {scope}{clause}", (sid, uid, *args)).fetchone()
+    found = state.DB.execute(*core.mcp_row_query(uid, sid, None if own else _gate(uid))).fetchone()
     if found is None:
         raise refused("Подключение MCP не найдено", "not_found", 404)
     return found
@@ -116,10 +114,7 @@ def public(item, uid=None):
 
 
 def servers(uid, *, enabled_only=False):
-    enabled = " AND enabled=1" if enabled_only else ""
-    clause, args = _gate(uid)
-    return state.DB.execute(f"SELECT * FROM mcp_servers WHERE (user_id IS ? OR user_id IS NULL){enabled}{clause}"
-                            " ORDER BY user_id IS NULL, id", (uid, *args)).fetchall()
+    return state.DB.execute(*core.mcp_rows_query(uid, _gate(uid), enabled_only, None)).fetchall()
 
 
 def selected(uid, ids):
@@ -134,11 +129,8 @@ def present(uid, raw):
     ids = core.json_decode(raw)
     if not ids:
         return []
-    clause, args = _gate(uid)
-    found = {r[0] for r in state.DB.execute(
-        f"SELECT id FROM mcp_servers WHERE (user_id IS ? OR user_id IS NULL){clause}"
-        f" AND id IN ({','.join('?' * len(ids))})", (uid, *args, *ids))}
-    return [sid for sid in ids if sid in found]
+    rows = state.DB.execute(*core.mcp_rows_query(uid, _gate(uid), False, ids))
+    return core.mcp_present_ids(ids, rows)
 
 
 def _address(url):
@@ -235,7 +227,7 @@ async def check_for(uid, sid, *, actor=None):
     mcp_sources.forget(sid)
     try:
         tools = await session.tools()
-        return {"tools": [t.get("name", "") for t in tools if isinstance(t, dict)]}
+        return core.mcp_check_tools(tools)
     finally:
         await session.close()
 
@@ -300,8 +292,7 @@ async def catalog_for(uid, refresh=False):
             found = await mcp_sources.catalog(session, mcp_sources.LIST_SEC, refresh=refresh)
             rules = mcp_sources.policy(item["id"]) if item["user_id"] is None else {}
             mode, approved, _ = mcp_catalog_policy.rule(item["id"])
-            visible = [tool for tool in found.tools if core.mcp_tool_valid(tool, False)
-                       and access.tool_allowed(uid, item["id"], tool["name"])]
+            visible = core.mcp_visible_tools(found.tools, uid, item["id"], access.tool_allowed)
             tools = core.mcp_catalog_tools(visible, rules, (mode, approved), _hint_settings())
             import mcp_contracts              # здесь, не при загрузке: модуль сам импортирует mcp_client
             import mcp_files                  # здесь, не при загрузке: mcp_files тянет разделы и chat
@@ -377,8 +368,7 @@ class Session:
 
     def headers(self, *, rpc=True):
         item = row(self.owner_id, self.sid, own=True)
-        if ((not item["enabled"] and not self.disabled_ok) or item["url"] != self.url
-                or item["secret_enc"] != self.stamp):
+        if not core.mcp_session_current(self, item):
             raise refused("Подключение MCP изменено или выключено — запустите ответ заново")
         values = secret(item)
         user = access.studio_user(self.uid, self.sid) if self.owner_id is None and self.uid is not None else None
@@ -427,10 +417,10 @@ class Session:
             raise refused("MCP недоступен или вернул неверный ответ") from None
 
     def _result(self, result):
-        self.error = result.get("error")     # ответ-ошибка JSON-RPC: Tools.call узнаёт по нему «нет инструмента»
-        if "error" in result or not isinstance(result.get("result"), dict):
+        value = core.mcp_session_result(self, result)
+        if value is None:
             raise refused("MCP отклонил запрос")
-        return result["result"]
+        return value
 
     async def initialize(self):
         result = await self.rpc("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
@@ -452,19 +442,15 @@ class Session:
 
     async def _pages(self, kind, maximum, invalid_list, invalid_page):
         await self.ensure()
-        found, cursor, seen = [], None, set()
         limits = PROMPT_TITLE_MAX, PROMPT_DESCRIPTION_MAX, PROMPT_ARGUMENTS_MAX, RESOURCE_URI_MAX
+        pages = core.McpPages(kind, maximum, limits)
         while True:
-            result = await self.rpc(f"{kind}/list", {"cursor": cursor} if cursor else {})
-            error, page, cursor, trimmed = core.mcp_page(result, kind, seen, maximum - len(found), limits)
-            if error == "list":
-                raise refused(invalid_list)
+            result = await self.rpc(*pages.request())
+            error, ready = pages.accept(result)
             if error:
-                raise refused(invalid_page)
-            found.extend(page)
-            if cursor is None:
-                return found, trimmed
-            seen.add(cursor)
+                raise refused(invalid_list if error == "list" else invalid_page)
+            if ready is not None:
+                return ready
 
     async def tools(self):
         """Каталог инструментов до MAX_TOOLS с пометкой урезанного списка."""
@@ -683,7 +669,7 @@ class Tools:
             return exc.detail["message"]
         except TimeoutError:
             return "MCP не ответил вовремя"
-        if any(not core.mcp_tool_valid(tool, True) for tool in found.tools):
+        if not core.mcp_valid_catalog(found.tools):
             return "MCP вернул неверное описание инструмента"
         return found
 
@@ -699,9 +685,10 @@ class Tools:
     def reached_protected(self):
         """Ход послал вызов защищённому серверу — с любым итогом: ответ-ошибка тоже несёт его данные; отказ студии
         до запроса (доступ, «Интернет», выключение, неверные аргументы) — нет."""
-        return bool(self.reached & self.protected) or any(
-            state.DB.execute("SELECT 1 FROM mcp_servers WHERE id = ? AND protected = 1", (sid,)).fetchone()
-            for sid in self.reached)
+        if self.reached & self.protected:
+            return True
+        query = core.mcp_reached_query(self.reached)
+        return query is not None and state.DB.execute(*query).fetchone() is not None
 
     def lock(self):
         """Защищённый источник сработал: веб-инструменты MCP больше не предлагаются модели в этом ходе (вызов и так
@@ -752,22 +739,17 @@ class Tools:
         if web is None:
             web = bool(chat["web"]) and not chat["protected_used"]   # после защищённого источника — без веб-инструментов
         web = web and cleaner_route.web_allowed(self.conn)          # флажок «Веб только через Cleaner»
-        enabled = {item["id"]: item for item in servers(self.uid, enabled_only=True)}
-        items = [enabled[sid] for sid in self.ids if sid in enabled and self._allowed_source(enabled[sid], chat)]
+        items = core.mcp_enabled_sources(servers(self.uid, enabled_only=True), self.ids, self._allowed_source, chat)
         self.sessions = [Session(item, uid=self.uid) for item in items]
         found = await asyncio.gather(*(self._list(session, DISCOVER_SEC if item["id"] in self.explicit
                                                   else mcp_sources.DEFAULT_WAIT_SEC)
                                        for item, session in zip(items, self.sessions)))
         for item, session, catalog in zip(items, self.sessions, found):
-            if isinstance(catalog, str):
-                self.failed.append((item["name"], catalog))
+            if not core.mcp_discovered(self, item, session, catalog):
                 continue
-            self.found.append((item, session, catalog))
-            if item["user_id"] is None and item["protected"]:
-                self.protected.add(item["id"])
             rules = mcp_sources.policy(item["id"]) if item["user_id"] is None else {}
             mode, approved, _ = mcp_catalog_policy.rule(item["id"])
-            visible = [tool for tool in catalog.tools if access.tool_allowed(self.uid, item["id"], tool["name"])]
+            visible = core.mcp_visible_tools(catalog.tools, self.uid, item["id"], access.tool_allowed)
             selection = off.get(item["id"], ()), on.get(item["id"], ()), UPLOAD
             candidates = core.mcp_chat_tools(visible, rules, (mode, approved), _hint_settings(), selection,
                                              bool(web), item["user_id"] is None and not item["protected"])
@@ -792,7 +774,7 @@ class Tools:
                                       and cleaner_route.web_allowed(self.conn))
         if refusal is not None:
             raise refused(refusal)
-        if unified_search and (not hint["open_world"] or hint["confirm"] is not None or item["protected"]):
+        if not core.mcp_search_allowed(unified_search, hint, item["protected"]):
             raise refused("MCP недоступен для автоматического поиска")
         return item, chat
 
@@ -807,8 +789,8 @@ class Tools:
         step = {"kind": "mcp", "server": server, "tool": tool}
         try:
             self._check_call(session, tool, spec, unified_search)
-            args = core.json_decode(arguments) if arguments.strip() else {}   # инструмент без параметров: модели шлют ""
-            if not isinstance(args, dict):
+            args = core.mcp_call_arguments(arguments)
+            if args is None:
                 raise refused("Неверные аргументы инструмента MCP")
             await session.ensure()
             item, chat = self._check_call(session, tool, spec, unified_search)
@@ -845,10 +827,7 @@ class Tools:
             files = [] if result.get("isError") else mcp_files.result_files(result)
             if not files and not result.get("isError"):
                 from mcp_contracts import features
-                catalog = next((found for _, srv, found in self.found if srv is session), None)
-                entry = mcp_files.document_result(tool, text)
-                if entry is not None and catalog is not None and features(catalog).files:
-                    files = [entry]
+                files = core.mcp_call_files(self.found, session, step, text, mcp_files, features)
             if files:                         # файлы под ответом: маршрут скачивания сверит сервер и отпечаток
                 step |= {"stamp": mcp_sources.stamp(session.stamp), "files": files}
             if images:                        # base64 — не в шаг: ход снимет ключ до записи (_result_images)

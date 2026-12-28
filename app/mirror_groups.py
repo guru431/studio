@@ -206,12 +206,7 @@ def save_file_revisions(cid: int, confirmed: dict | None) -> None:
 
 
 def pair(x: int, y: int) -> Pair:
-    row = _row(x, y)
-    if row is None:
-        return Pair(None, None, None, None)
-    mine, theirs = _sides(row, x)
-    return Pair(_state(mine), _state(theirs), row["synced"],
-                core.sha256_hex(theirs) if theirs is not None else None)
+    return core.mirror_pair_view(_row(x, y), x, _state, Pair)
 
 
 def synced(x: int, y: int) -> float | None:
@@ -259,16 +254,7 @@ def held(x: int) -> dict[str, set[tuple]]:
 def _put(x, y, blob_x, blob_y, when, *, only_new=False) -> bool:
     """Пара из блобов; копии `x` или `y` нет — ничего. `only_new` — только если у `y` в паре ещё нет состояния.
     Записано ли."""
-    a, b, state_a, state_b = (x, y, blob_x, blob_y) if x < y else (y, x, blob_y, blob_x)
-    if only_new:
-        column = "state_b" if y == b else "state_a"
-        update = f"state_a=excluded.state_a, state_b=excluded.state_b WHERE mirror_pairs.{column} IS NULL"
-    else:
-        update = "state_a=excluded.state_a, state_b=excluded.state_b, synced=excluded.synced"
-    return state.DB.execute(
-        "INSERT INTO mirror_pairs(a, b, state_a, state_b, synced) SELECT ?,?,?,?,?"
-        " WHERE (SELECT count(*) FROM mirror_copies WHERE id IN (?, ?)) = 2"
-        f" ON CONFLICT(a, b) DO UPDATE SET {update}", (a, b, state_a, state_b, when, a, b)).rowcount > 0
+    return state.DB.execute(*core.mirror_pair_write(x, y, blob_x, blob_y, when, only_new)).rowcount > 0
 
 
 def _seal(value):
@@ -278,14 +264,7 @@ def _seal(value):
 def snapshot(x: int, y: int) -> tuple:
     """Сырые блобы перед записью синхронизации X → Y (на цикле событий): прежние состояния X и Y в паре и их
     накопленное."""
-    row = _row(x, y)
-    old_x, old_y = _sides(row, x) if row is not None else (None, None)
-    return old_x, old_y, _held_blob(x), _held_blob(y)
-
-
-def _grown(blob, previous, current):
-    kept = core.grown_versions(_state(blob) or {}, _state(previous) or {}, current, HELD_MAX)
-    return _seal(kept) if kept else None
+    return tuple(state.DB.execute(*core.mirror_snapshot_query(x, y)).fetchone())
 
 
 def compute(snap: tuple, state_x: dict, state_y: dict) -> tuple:
@@ -293,8 +272,7 @@ def compute(snap: tuple, state_x: dict, state_y: dict) -> tuple:
     копий. В накопленное копии идут её прежнее состояние в паре (его она держала на прошлой синхронизации этой пары —
     у перенесённого зеркала это прежняя база) и новое; путей, которых в новом состоянии копии нет, накопленное больше
     не держит (только добавляет конфликты — осторожная сторона — и не даёт блобу расти мёртвыми путями)."""
-    old_x, old_y, held_x, held_y = snap
-    return _seal(state_x), _seal(state_y), _grown(held_x, old_x, state_x), _grown(held_y, old_y, state_y)
+    return core.mirror_seal_states(snap, state_x, state_y, _state, _seal, HELD_MAX)
 
 
 def commit(x: int, y: int, snap: tuple, blobs: tuple, synced: float | None, *, only_new=False) -> bool | None:
@@ -349,16 +327,8 @@ def _merge_copies(keep, drop):
         if replacement is not None:
             _put(k, *replacement)
     _store(k, kept)
-    state.DB.execute("DELETE FROM mirror_copies WHERE id=?", (d,))
-    if keep["project"] is None and drop["project"] is not None:
-        state.DB.execute("UPDATE mirror_copies SET project=? WHERE id=?", (drop["project"], k))
-    if keep["root"] is None and drop["root"] is not None:
-        state.DB.execute("UPDATE mirror_copies SET root=?, name_key=?, location=? WHERE id=?",
-                         (drop["root"], drop["name_key"], drop["location"], k))
-    if keep["review_after_turn"] or drop["review_after_turn"]:
-        state.DB.execute("UPDATE mirror_copies SET auto=0, review_after_turn=1 WHERE id=?", (k,))
-    elif drop["auto"]:
-        state.DB.execute("UPDATE mirror_copies SET auto=1 WHERE id=?", (k,))
+    for query in core.merge_copy_writes(keep, drop):
+        state.DB.execute(*query)
 
 
 def place(cid: int, *, project: str | None = None, root: str | None = None, name: str | None = None,
@@ -417,10 +387,8 @@ def _adopt_row(row) -> None:
     else:
         merge(grp, target["grp"])
         did = target["id"]
-    a, b = sorted((sid, did))
-    state.DB.execute("INSERT OR IGNORE INTO mirror_pairs(a, b, state_a, state_b, synced) VALUES(?,?,?,?,?)",
-                     (a, b, *((None, row["baseline"]) if a == sid else (row["baseline"], None)), row["synced"]))
-    state.DB.execute("INSERT INTO mirror_legacy(id) VALUES(?)", (row["id"],))
+    for query in core.mirror_legacy_pair(sid, did, row):
+        state.DB.execute(*query)
 
 
 def adopt() -> int:

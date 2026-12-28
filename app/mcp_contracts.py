@@ -113,7 +113,7 @@ def _item(spec, reply):
 
 
 async def _declared(session, key):
-    spec = next((item for item in (await server_features(session)).user_files if item["key"] == key), None)
+    spec = core.mcp_entry((await server_features(session)).user_files, "key", key, False)
     if spec is None:
         raise mcp.refused("Такого файла у сервера MCP нет", "not_found", 404)
     return spec

@@ -100,6 +100,14 @@ pub fn scan_contrast(hist: Vec<u64>, low: i32, high: i32) -> Option<bool> {
 
 #[pyfunction]
 pub fn blank_scan(hist: Vec<u64>, threshold: f64, reduced: &Bound<'_, PyAny>) -> PyResult<bool> {
+    blank_histogram(hist, threshold, || reduced.call0()?.extract())
+}
+
+pub(crate) fn blank_histogram(
+    hist: Vec<u64>,
+    threshold: f64,
+    reduced: impl FnOnce() -> PyResult<Vec<u64>>,
+) -> PyResult<bool> {
     let (mut n, mut sum, mut squares) = (0., 0., 0.);
     for (value, &count) in hist.iter().enumerate() {
         n += count as f64;
@@ -110,7 +118,7 @@ pub fn blank_scan(hist: Vec<u64>, threshold: f64, reduced: &Bound<'_, PyAny>) ->
         return Ok(false);
     }
     let mid = median(&hist);
-    let contrast = reduced.call0()?.extract::<Vec<u64>>()?;
+    let contrast = reduced()?;
     Ok(contrast
         .iter()
         .enumerate()

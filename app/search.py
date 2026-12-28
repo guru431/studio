@@ -131,11 +131,8 @@ def reindex(conn) -> None:
     'delete' в триггере ещё попадает в прежний индекс, который затем стирается целиком."""
     conn.execute("BEGIN")
     try:
-        for section, (table, _) in TITLES.items():
-            conn.execute(f"DELETE FROM search_docs WHERE section = ? AND item IN"
-                         f" (SELECT id FROM {table} WHERE deleted IS NOT NULL)", (section,))
-        conn.execute("INSERT INTO search(search) VALUES ('delete-all')")
-        conn.execute(f"INSERT INTO search(rowid, body) SELECT id, {db.YO.format('body')} FROM search_docs")
+        for query in core.search_index_writes(TITLES, db.YO.format('body')):
+            conn.execute(*query)
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
@@ -146,14 +143,13 @@ def reindex_item(section: str, item_id: str) -> None:
     """Строки индекса одной записи заново (её «Вернуть» из корзины): прежние — прочь (правка в корзине могла их
     вставить), новые — теми же выражениями, что у триггеров (ITEM_DOCS), одной транзакцией; FTS держат триггеры
     search_docs с заменой «ё» (db.YO). Запись в корзине или без раздела в индексе — ничего не вставляется."""
-    table = TITLES[section][0]
+    delete, live, writes = core.index_document(section, item_id, TITLES, ITEM_DOCS)
     state.DB.execute("BEGIN")
     try:
-        state.DB.execute("DELETE FROM search_docs WHERE section = ? AND item = ?", (section, item_id))
-        if state.DB.execute(f"SELECT 1 FROM {table} WHERE id = ? AND deleted IS NULL", (item_id,)).fetchone():
-            for select in ITEM_DOCS[section]:
-                state.DB.execute(f"INSERT INTO search_docs(section, item, part, user_id, model, created, body) {select}",
-                                 (item_id,))
+        state.DB.execute(*delete)
+        if state.DB.execute(*live).fetchone():
+            for query in writes:
+                state.DB.execute(*query)
         state.DB.execute("COMMIT")
     except BaseException:
         state.DB.execute("ROLLBACK")
@@ -188,15 +184,6 @@ def compose_once(conn) -> int:
     return len(stale)
 
 
-def _details(rows, uid):
-    """Только отобранная страница. Один запрос на раздел, с проверками владельцев файлов."""
-    details = {}
-    for section, ids in core.search_groups(rows, "doc").items():
-        sql = core.search_detail_query(section, len(ids), TITLES, THUMBNAILS)
-        details.update((r["doc"], dict(r)) for r in state.DB.execute(sql, (uid, *ids)))
-    return details
-
-
 @router.post("", response_model=dict[str, Any])
 async def find(body: SearchIn, request: Request):
     uid = request.state.user.id
@@ -228,14 +215,11 @@ async def find(body: SearchIn, request: Request):
         page, more = core.search_page(found, shown, body.limit)
     finally:
         found.close()
-    details = _details(page, uid)
+    queries = core.search_metadata_queries(page, uid, TITLES, THUMBNAILS)
+    details = core.search_metadata((state.DB.execute(*query) for query in queries), uid, hidden, lock_policy.media_sections)
     snippets = {}
     if match and page:
         snippets = dict(state.DB.execute(*core.search_snippets(page, MARK, SNIPPET_TOKENS, match)))
-    if hidden:
-        for meta in details.values():
-            if (thumbnail := meta.get("thumbnail")) and lock_policy.media_sections(uid, thumbnail).intersection(hidden):
-                del meta["thumbnail"]
     items = core.search_items(page, details, snippets, TITLE_MAX)
     log.info("search: %d", len(items))
     return {"items": items, "more": more}

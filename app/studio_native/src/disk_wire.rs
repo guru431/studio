@@ -1,0 +1,235 @@
+//! ZIP_STORED для WebDAV. Длина и CRC поступают после данных.
+//! Первый блок содержит заголовок, остальные выдаются без копирования.
+use crate::archive::ZipDirectory;
+use crc32fast::Hasher;
+use pyo3::IntoPyObjectExt;
+use pyo3::exceptions::{PyUnicodeEncodeError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PySet};
+
+type Value<'py> = Bound<'py, PyAny>;
+type Bytes<'py> = Bound<'py, PyBytes>;
+
+const FILE_TIME: (u16, u16) = (0, 33);
+const DESCRIPTOR: [u8; 4] = 0x08074b50u32.to_le_bytes();
+
+struct File {
+    name: String,
+    header: Vec<u8>,
+    overhead: usize,
+    size: u64,
+    crc: Hasher,
+}
+
+#[pyclass]
+struct DiskZip {
+    directory: ZipDirectory,
+    left: u64,
+    file: Option<File>,
+}
+
+fn invalid_entry() -> PyErr {
+    PyValueError::new_err("ZIP entry")
+}
+
+#[pymethods]
+impl DiskZip {
+    #[new]
+    fn new(maximum: u64) -> Self {
+        Self {
+            directory: ZipDirectory::streaming(1 << 31),
+            left: maximum,
+            file: None,
+        }
+    }
+
+    fn folder<'py>(
+        &mut self,
+        py: Python<'py>,
+        name: &str,
+        dos: (u16, u16),
+    ) -> PyResult<Bytes<'py>> {
+        if self.file.is_some() || !name.ends_with('/') {
+            return Err(invalid_entry());
+        }
+        let mut local = self.directory.header(name, dos, 0, 0)?;
+        local.extend_from_slice(&DESCRIPTOR);
+        local.extend_from_slice(&[0; 12]);
+        self.directory.commit(name, dos, 0, 0, local.len())?;
+        Ok(PyBytes::new(py, &local))
+    }
+
+    fn begin(&mut self, name: &str) -> PyResult<()> {
+        if self.file.is_some() || name.ends_with('/') {
+            return Err(invalid_entry());
+        }
+        let header = self.directory.header(name, FILE_TIME, 0, 0)?;
+        self.file = Some(File {
+            name: name.to_owned(),
+            overhead: header.len() + 24,
+            header,
+            size: 0,
+            crc: Hasher::new(),
+        });
+        Ok(())
+    }
+
+    fn push<'py>(&mut self, data: Bytes<'py>) -> PyResult<Option<Bytes<'py>>> {
+        let file = self.file.as_mut().ok_or_else(invalid_entry)?;
+        let bytes = data.as_bytes();
+        let size = bytes.len() as u64;
+        if size > self.left {
+            return Ok(None);
+        }
+        self.left -= size;
+        file.size += size;
+        data.py().detach(|| file.crc.update(bytes));
+        if file.header.is_empty() {
+            return Ok(Some(data));
+        }
+        let header = std::mem::take(&mut file.header);
+        PyBytes::new_with(data.py(), header.len() + bytes.len(), |out| {
+            let (prefix, body) = out.split_at_mut(header.len());
+            prefix.copy_from_slice(&header);
+            body.copy_from_slice(bytes);
+            Ok(())
+        })
+        .map(Some)
+    }
+
+    fn finish<'py>(&mut self, py: Python<'py>) -> PyResult<Bytes<'py>> {
+        let file = self.file.take().ok_or_else(invalid_entry)?;
+        let crc = file.crc.finalize();
+        let mut tail = file.header;
+        tail.extend_from_slice(&DESCRIPTOR);
+        tail.extend_from_slice(&crc.to_le_bytes());
+        tail.extend_from_slice(&file.size.to_le_bytes());
+        tail.extend_from_slice(&file.size.to_le_bytes());
+        self.directory
+            .commit(&file.name, FILE_TIME, crc, file.size, file.overhead)?;
+        Ok(PyBytes::new(py, &tail))
+    }
+
+    fn close<'py>(&mut self, py: Python<'py>) -> PyResult<Bytes<'py>> {
+        if self.file.is_some() {
+            return Ok(PyBytes::new(py, b""));
+        }
+        self.directory.end(py)
+    }
+}
+
+#[pyfunction]
+fn disk_connection_query<'py>(
+    uid: i64,
+    account: &Value<'py>,
+) -> PyResult<(&'static str, Value<'py>)> {
+    if account.is_none() {
+        Ok((
+            "SELECT id, secret_enc FROM yandex_disk_connections WHERE user_id = ? ORDER BY id",
+            (uid,).into_bound_py_any(account.py())?,
+        ))
+    } else {
+        Ok((
+            "SELECT id, secret_enc FROM yandex_disk_connections WHERE user_id = ? AND id = ?",
+            (uid, account).into_bound_py_any(account.py())?,
+        ))
+    }
+}
+
+#[pyfunction]
+fn disk_account_write<'py>(
+    uid: i64,
+    previous: &Value<'py>,
+    encrypted: &Value<'py>,
+) -> PyResult<(&'static str, Value<'py>)> {
+    if previous.is_none() {
+        Ok((
+            "INSERT INTO yandex_disk_connections(user_id, secret_enc) VALUES (?, ?)",
+            (uid, encrypted).into_bound_py_any(previous.py())?,
+        ))
+    } else {
+        Ok((
+            "UPDATE yandex_disk_connections SET secret_enc = ? WHERE user_id = ? AND id = ?",
+            (encrypted, uid, previous.get_item("id")?).into_bound_py_any(previous.py())?,
+        ))
+    }
+}
+
+#[pyfunction]
+fn disk_archive_error(
+    error: &Value<'_>,
+    selecting: bool,
+) -> PyResult<(u16, &'static str, &'static str)> {
+    let code = error.str()?.into_any();
+    Ok(
+        if error.is_instance_of::<PyUnicodeEncodeError>() || code.eq("path")? {
+            (
+                422,
+                "yandex_disk_path",
+                "Недопустимое имя или путь на Яндекс Диске",
+            )
+        } else if selecting {
+            (422, "yandex_disk_input", "Проверьте данные Яндекс Диска")
+        } else if code.eq("size")? {
+            (
+                413,
+                "yandex_disk_size",
+                "Общий размер файлов архива превышает 2 ГиБ",
+            )
+        } else {
+            (
+                413,
+                "yandex_disk_size",
+                "Слишком много файлов или уровней папок для архива",
+            )
+        },
+    )
+}
+
+#[pyfunction]
+fn disk_download_error(held: &Value<'_>, detail: &Value<'_>, cancelled: bool) -> PyResult<()> {
+    held.setattr("status", "error")?;
+    if cancelled {
+        held.setattr("error", "Скачивание прервано")
+    } else if detail.is_none() {
+        held.setattr("error", "Яндекс Диск не выполнил запрос")
+    } else {
+        held.setattr("error", detail.get_item("message")?)
+    }
+}
+
+#[pyfunction]
+fn disk_upload_slot(uploads: &Bound<'_, PySet>, uid: i64) -> PyResult<bool> {
+    if uploads.len() >= 8 || uploads.contains(uid)? {
+        return Ok(false);
+    }
+    uploads.add(uid)?;
+    Ok(true)
+}
+
+#[pyfunction]
+fn disk_archive_listing(items: &Value<'_>) -> PyResult<bool> {
+    for item in items.try_iter()? {
+        if !item?.get_item(1)?.is_truthy()? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[pyfunction]
+fn disk_archive_needed(items: &Value<'_>) -> PyResult<bool> {
+    Ok(items.len()? > 1 || items.get_item(0)?.get_item(1)?.is_truthy()?)
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(disk_connection_query, m)?)?;
+    m.add_function(wrap_pyfunction!(disk_account_write, m)?)?;
+    m.add_function(wrap_pyfunction!(disk_archive_error, m)?)?;
+    m.add_function(wrap_pyfunction!(disk_download_error, m)?)?;
+    m.add_function(wrap_pyfunction!(disk_upload_slot, m)?)?;
+    m.add_function(wrap_pyfunction!(disk_archive_listing, m)?)?;
+    m.add_function(wrap_pyfunction!(disk_archive_needed, m)?)?;
+    m.add_class::<DiskZip>()?;
+    Ok(())
+}

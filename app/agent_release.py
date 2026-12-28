@@ -19,11 +19,11 @@ def _android(path, apk_stamp, manifest_stamp, size):
     manifest = path.with_suffix(".json")
     if not 0 < size <= 128 << 20 or manifest.stat().st_size > 2048:
         return None
-    data = core.json_decode(manifest.read_text("utf-8"))
-    if not core.android_manifest(data, size):
+    data = core.package_manifest(manifest.read_text("utf-8"), size)
+    if data is None:
         return None
     with path.open("rb") as source:
-        if core.file_sha256(iter(lambda: source.read(256 << 10), b"")) != data["sha256"]:
+        if core.stream_sha256(source, 256 << 10) != data["sha256"]:
             return None
     return data
 
@@ -47,14 +47,10 @@ def android():
 @functools.lru_cache(maxsize=2)
 def _read(path: Path, stamp: int, size: int) -> dict:
     with path.open('rb') as source:
-        digest = core.file_sha256(iter(lambda: source.read(256 << 10), b""))
+        digest = core.stream_sha256(source, 256 << 10)
         source.seek(0)
         with zipfile.ZipFile(source) as archive:
-            prefix = 'studio-agent/' if 'studio-agent/studio_agent/__init__.py' in archive.namelist() else ''
-            info = archive.getinfo(prefix + 'studio_agent/__init__.py')
-            if info.file_size > 4096:
-                raise ValueError('version')
-            return core.agent_zip_release(archive.read(info), digest, size)
+            return core.package_info(archive, digest, size)
 
 
 def release(path: Path) -> dict | None:

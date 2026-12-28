@@ -100,14 +100,8 @@ def save(user_id: int, digest: str, body: Settings) -> dict:
     if old is None:
         old = state.DB.execute("SELECT server, token_enc FROM ntfy_settings WHERE user_id = ?", (user_id,)).fetchone()
     # Прежний токен можно сохранить только для прежнего сервера. Пустая строка явно удаляет его.
-    token = core.ntfy_previous(old, server)
-    if body.token is not None:
-        token = security.encrypt(body.token) if body.token else None
-    state.DB.execute("INSERT INTO ntfy_devices(digest, user_id, server, topic, enabled, token_enc, lang)"
-                     " VALUES (?, ?, ?, ?, ?, ?, ?)"
-                     " ON CONFLICT(digest) DO UPDATE SET server=excluded.server, topic=excluded.topic,"
-                     " enabled=excluded.enabled, token_enc=excluded.token_enc, lang=excluded.lang",
-                     (digest, user_id, server, body.topic, int(body.enabled), token, body.lang or session_lang(digest)))
+    encrypted = security.encrypt(body.token) if body.token else None
+    state.DB.execute(*core.ntfy_write(user_id, digest, server, body, old, encrypted, session_lang))
     log.info("пользователь %d: настройки ntfy сохранены", user_id)
     return settings(user_id, digest)
 
@@ -138,15 +132,7 @@ async def notify(user_id: int, body: str | dict[str, str], href: str, *, title: 
                  digest: str | None = None, skip: frozenset[str] = frozenset()) -> None:
     """`body` и `title` — строка или {язык: текст}: каждому устройству — на его `lang`. `skip` — сессии, которым не
     слать (страница на экране, `push.on_screen`)."""
-    sql = ("SELECT n.* FROM ntfy_devices n JOIN sessions s ON s.digest = n.digest AND s.user_id = n.user_id"
-           " JOIN users u ON u.id = n.user_id WHERE n.user_id = ? AND u.disabled = 0 AND s.expires > ?")
-    params = [user_id, clock.NOW()]
-    if test:
-        sql += " AND n.digest = ?"
-        params.append(digest)  # только текущая сессия, в том числе при выключенной автоматической доставке
-    else:
-        sql += " AND n.enabled = 1"
-    rows = state.DB.execute(sql, params).fetchall()
+    rows = state.DB.execute(*core.ntfy_recipients(user_id, clock.NOW(), test, digest)).fetchall()
     if test and not rows:
         raise HTTPException(409, {"code": "ntfy_settings", "message": "сначала сохраните настройки ntfy на этом устройстве"})
     targets = core.ntfy_targets(rows, skip)

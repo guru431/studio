@@ -62,7 +62,7 @@ fn document_environment<'py>(path: &str, work: &str, env: &Value<'py>) -> PyResu
 }
 
 #[pyfunction]
-fn pdf_inputs(operation: &str, count: usize) -> Option<&'static str> {
+pub(crate) fn pdf_inputs(operation: &str, count: usize) -> Option<&'static str> {
     match (operation, count) {
         ("merge", 0 | 1) => Some("Для объединения выберите два или больше PDF"),
         ("merge", _) | (_, 1) => None,
@@ -71,7 +71,7 @@ fn pdf_inputs(operation: &str, count: usize) -> Option<&'static str> {
 }
 
 #[pyfunction]
-fn pdf_merge(writer: &Value<'_>, readers: &Bound<'_, PyList>) -> PyResult<()> {
+pub(crate) fn pdf_merge(writer: &Value<'_>, readers: &Bound<'_, PyList>) -> PyResult<()> {
     for (i, reader) in readers.iter().enumerate() {
         if reader.call_method0("get_fields")?.is_truthy()? {
             reader.call_method1("add_form_topname", (format!("document{}", i + 1),))?;
@@ -82,7 +82,7 @@ fn pdf_merge(writer: &Value<'_>, readers: &Bound<'_, PyList>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn pdf_png_names(stem: &str, picks: Vec<usize>) -> Vec<(usize, String)> {
+pub(crate) fn pdf_png_names(stem: &str, picks: Vec<usize>) -> Vec<(usize, String)> {
     picks
         .into_iter()
         .map(|n| (n, format!("{stem}-{:02}.png", n + 1)))

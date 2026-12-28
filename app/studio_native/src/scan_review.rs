@@ -50,7 +50,7 @@ fn ink(pixels: &[u8], w: usize, h: usize) -> Vec<u8> {
 }
 
 #[pyfunction]
-fn scan_ink(
+pub(crate) fn scan_ink(
     py: Python<'_>,
     pixels: &[u8],
     size: (usize, usize),
@@ -65,7 +65,7 @@ fn scan_ink(
 }
 
 #[pyfunction]
-fn scan_levels<'py>(gray: &Value<'py>) -> PyResult<Option<Value<'py>>> {
+pub(crate) fn scan_levels<'py>(gray: &Value<'py>) -> PyResult<Option<Value<'py>>> {
     let (lo, hi) = gray.call_method0("getextrema")?.extract::<(i32, i32)>()?;
     let Some(invert) = scan_contrast(gray.call_method0("histogram")?.extract()?, lo, hi) else {
         return Ok(None);
@@ -86,7 +86,7 @@ fn scan_levels<'py>(gray: &Value<'py>) -> PyResult<Option<Value<'py>>> {
 }
 
 #[pyfunction]
-fn scan_rgb<'py>(image: &Value<'py>, maximum: Option<usize>) -> PyResult<Value<'py>> {
+pub(crate) fn scan_rgb<'py>(image: &Value<'py>, maximum: Option<usize>) -> PyResult<Value<'py>> {
     let py = image.py();
     if let Some(side) = maximum {
         if image.getattr("format")?.eq("JPEG")? {
@@ -112,7 +112,7 @@ fn scan_rgb<'py>(image: &Value<'py>, maximum: Option<usize>) -> PyResult<Value<'
 }
 
 #[pyfunction]
-fn scan_wait(
+pub(crate) fn scan_wait(
     waited: Option<(f64, f64)>,
     now: f64,
     holding: bool,

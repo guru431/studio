@@ -37,11 +37,8 @@ def _transcript_consent(chat_id: str, endpoint: tuple, model: str, *, confirmed:
         (chat_id,)).fetchone()
     if last is None:
         return False, None
-    recipient = core.sha256_hex(core.json_bytes(endpoint))
-    approved = confirmed or state.DB.execute(
-        "SELECT 1 FROM messages WHERE chat_id = ? AND role = 'assistant' AND model = ? AND transcript_consent = ?"
-        " AND (created, rowid) > (?, ?) LIMIT 1",
-        (chat_id, model, recipient, last[0], last[1])).fetchone() is not None
+    recipient, query = core.dialog_consent_query(chat_id, endpoint, model, last)
+    approved = confirmed or state.DB.execute(*query).fetchone() is not None
     return not approved, recipient if approved else None
 
 
@@ -124,22 +121,13 @@ async def _chat_view(user_id: int, row) -> dict:
     out["external"] = (endpoint is not None and not out["transcript_consent_free"]
                        and _transcript_consent(row["id"], endpoint, model)[0])
     controls = mcp_sections.chat_controls(model_tool)
-    mcp_ok = controls["mcp_ok"]
-    out["model_protected"] = item is not None and bool(item["protected"])
-    out["web_tools"] = [] if out["cleaner"] or out["model_protected"] else web.tools_for(conn, mcp_model=mcp_ok)
-    out["external_web"] = out["web"] and "search" in out["web_tools"] and _needs_web_consent(
-        row["id"], row["web_consent"])
+    core.dialog_web_controls(out, controls, item, conn, web.tools_for)
     thinking = _thinking_mode(conn, model) if conn is not None else controls["thinking_ok"]
     levels = list(profiles.EFFORTS) if conn is not None and profiles.effort_ok(conn) else controls["effort_levels"]
     ids = mcp_sources.dialog_servers(user_id, row, conn)
-    out.update(core.dialog_settings(row, thinking, levels, ids, mcp_sources.ON))
-    out["mcp_ok"] = mcp_ok or (out["proxied"] and not out["cleaner"])
-    out["mcp_file_consent"] = mcp_files.consent_state(user_id, row)   # {sid: "allowed" | "refused"}
-    if out["mcp_ids"] and out["mcp_ok"] and _needs_web_consent(row["id"], row["web_consent"]):
-        out["external_web"] = True
-    role = _role(user_id, row["role_id"])
-    out["role"] = {"id": role["id"], "name": role["name"]} if role else None
-    return out
+    settings = core.dialog_settings(row, thinking, levels, ids, mcp_sources.ON)
+    consent = mcp_files.consent_state(user_id, row)
+    return core.dialog_controls(out, row, controls, settings, consent, _role(user_id, row["role_id"]), _needs_web_consent)
 
 
 def _thinking_mode(conn, model):
@@ -242,11 +230,9 @@ def _finish(message_id: str, chat_id: str, content: str, status: str, reasoning:
             gen_ms: "int | None" = None, total_ms: "int | None" = None, applied_parameters=None) -> bool:
     """Итог идущего ответа (`error` — причина отказа словами; `usage`, `gen_ms`, `total_ms` — токены и время ответа,
     `StreamTask.metrics`); False — он уже сохранён (или удалён)."""
-    done = state.DB.execute("UPDATE messages SET content = ?, status = ?, reasoning = ?, reasoning_sec = ?, error = ?,"
-                            " usage = ?, gen_ms = ?, total_ms = ?, applied_parameters = ? WHERE id = ? AND status = 'streaming'",
-                            (content, status, reasoning, reasoning_sec, error,
-                             core.json_encode(usage) if usage else None, gen_ms, total_ms, core.json_encode(applied_parameters) if applied_parameters else None,
-                             message_id)).rowcount == 1
+    query = core.dialog_finish_query(message_id, content, status, (reasoning, reasoning_sec), error,
+                                     (usage, gen_ms, total_ms, applied_parameters))
+    done = state.DB.execute(*query).rowcount == 1
     if done:
         state.DB.execute("UPDATE chats SET updated = ? WHERE id = ?", (clock.NOW(), chat_id))
     return done

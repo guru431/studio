@@ -30,7 +30,7 @@ import logging
 import ssl
 import uuid
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from typing import Annotated, Any, Literal
 from urllib.parse import unquote
 from weakref import WeakValueDictionary
@@ -288,9 +288,8 @@ def _listed(base: str) -> None:
 
 
 def _duplicate(uid: int, base: str, owui_user_id: str, skip: int | None = None) -> bool:
-    return any(row["id"] != skip and _who(row).get("owui_user_id") == owui_user_id
-               for row in state.DB.execute("SELECT id, who_enc FROM owui_accounts WHERE user_id = ? AND base_url = ?",
-                                           (uid, base)))
+    rows = state.DB.execute("SELECT id, who_enc FROM owui_accounts WHERE user_id = ? AND base_url = ?", (uid, base))
+    return core.owui_duplicate(rows, owui_user_id, skip, _who)
 
 
 # ---- отказы и сертификат -------------------------------------------------------------------------------------------
@@ -458,8 +457,7 @@ def _attempt(uid: int):
             log.info("пользователь %d: вход в Open WebUI отклонён", uid)
         raise
     finally:
-        if not failed and now in FAILS.get(uid, ()):
-            FAILS[uid].remove(now)
+        core.owui_attempt_finished(FAILS, uid, now, failed)
 
 
 async def _revoke(acc) -> None:
@@ -735,7 +733,7 @@ async def file_content(aid: int, fid: str, request: Request):
                 current = state.DB.execute("SELECT base_url,cert_pem,state FROM owui_accounts WHERE id=? AND user_id=?",
                                            (aid, acc.user_id)).fetchone()
                 if (not lock_policy.stream_live(request.state.digest, acc.user_id, {"owui"})
-                        or current is None or tuple(current) != (acc.base_url, acc.cert_pem, acc.state)):
+                        or not core.owui_file_current(current, acc)):
                     raise ConnectionError("Open WebUI file transfer interrupted")
                 yield chunk
         return _Relay(stack.pop_all(), chunks(), media_type=mime, headers=headers)
@@ -882,7 +880,7 @@ async def _resolve_answers(acc, chat: str, message_id: str, call_id: str,
     response = await call(acc, "GET", f"/api/v1/chats/{chat}")
     _cut_status(acc, response, NO_CHAT)
     questions = _view(acc, lambda raw: owui_view.call_questions(raw, message_id, call_id), _ok(acc, response, dict))
-    answers = core.owui_answers(questions, {key: answer.model_dump() for key, answer in submitted.items()})
+    answers = core.owui_answers(questions, core.owui_submitted(submitted))
     if answers is None:
         raise HTTPException(422, ANSWERS)
     return answers
@@ -895,10 +893,10 @@ async def resolve(aid: int, chat: str, body: ResolveIn, request: Request):
     Open WebUI сам продолжает ответ — Студия снова держит соединение до его итога. Уже решено — 409 `resolved`."""
     acc = load(request.state.user.id, aid)
     chat, message_id = _owui_id(chat, NO_CHAT), _owui_id(body.message_id, NO_CHAT)
-    if (body.action == "answer") != (body.answers is not None):
+    payload = core.owui_resolve_body(body)
+    if payload is None:
         raise HTTPException(422, ANSWERS)
     require_delivery()
-    payload: dict = {"call_id": body.call_id, "action": body.action}
     if body.answers is not None:
         payload["answers"] = await _resolve_answers(acc, chat, message_id, body.call_id, body.answers)
     await owui_link.ensure(acc)                                        # события продолжения — через сокет Студии
@@ -1023,19 +1021,16 @@ CLOSED_EVENT = "event: closed\ndata: {}\n\n"
 
 def _watching(digest: str, uid: int, aid: int) -> bool:
     """Сессия Студии жива, не заперта для раздела, учётка не отключена и учётка Open WebUI ещё есть."""
-    row = state.DB.execute("SELECT u.disabled, s.expires FROM sessions s JOIN users u ON u.id = s.user_id"
-                           " WHERE s.digest = ? AND s.user_id = ?", (digest, uid)).fetchone()
+    row = state.DB.execute(*core.owui_watch_query(digest, uid, aid)).fetchone()
     return (row is not None and not row["disabled"] and row["expires"] > clock.NOW()
-            and not lock_policy.locked(digest, "owui")
-            and state.DB.execute("SELECT 1 FROM owui_accounts WHERE id = ? AND user_id = ?", (aid, uid)).fetchone()
-            is not None)
+            and not lock_policy.locked(digest, "owui"))
 
 
 async def _events(q: asyncio.Queue, digest: str, uid: int, aid: int):
     """События учётки строками SSE; без событий `PING_SEC` — `: ping`. Сессию поток сверяет на каждом пинге и на
     событиях не чаще `CHECK_SEC`; сессия кончилась, заперта или учётку удалили — `closed` и конец. После
     `link relogin` поток кончается: соединения больше нет, после входа заново страница откроет новый."""
-    checked = clock.NOW()
+    feed = core.OwuiFeed(clock.NOW(), CHECK_SEC)
     while True:
         try:
             event = await asyncio.wait_for(q.get(), PING_SEC)
@@ -1045,16 +1040,11 @@ async def _events(q: asyncio.Queue, digest: str, uid: int, aid: int):
         if event is _CLOSED_WATCH:
             yield CLOSED_EVENT
             return
-        if event is None or now - checked >= CHECK_SEC:
-            checked = now
-            if not _watching(digest, uid, aid):
-                yield CLOSED_EVENT
-                return
-        if event is None:
-            yield ": ping\n\n"
-            continue
+        if feed.due(event, now) and not _watching(digest, uid, aid):
+            yield CLOSED_EVENT
+            return
         try:
-            frame, final = core.owui_event_stream(event)
+            frame, final = feed.frame(event)
             yield frame
         except (ValueError, RecursionError):                            # NaN в событии — не JSON
             continue
@@ -1087,11 +1077,7 @@ class _Watch(StreamingResponse):
             await super().__call__(scope, receive, send)
         finally:
             owui_link.unwatch(self.aid, self.q)
-            watches = _WATCHES.get(self.session)
-            if watches is not None:
-                watches.discard(self)
-                if not watches:
-                    del _WATCHES[self.session]
+            core.owui_detach(_WATCHES, self)
             await self.body_iterator.aclose()
 
 
@@ -1135,12 +1121,10 @@ async def connect(body: ConnectIn, request: Request):
     who = core.owui_identity(found)
     secret = owui_tokens.Secret(issue["session_id"], issue["refresh_token"], None)
     now = clock.NOW()
-    aid = state.DB.execute(
-        "INSERT INTO owui_accounts(user_id, label, base_url, who_enc, secret_enc, cert_pem, state, version, created, used)"
-        " VALUES (?, ?, ?, ?, ?, ?, 'ok', ?, ?, ?)",
-        (uid, label, base, security.encrypt(core.json_encode(who)), security.encrypt(core.json_encode(asdict(secret))),
-         target.cert_pem, target.version, now, now)).lastrowid
-    owui_tokens.TOKENS[aid] = (issue["token"], now + owui_tokens.TOKEN_SEC)
+    query = core.owui_registration(target, security.encrypt(core.json_encode(who)),
+                                   security.encrypt(core.owui_secret(secret)), now)
+    aid = state.DB.execute(*query).lastrowid
+    core.owui_token_put(owui_tokens.TOKENS, aid, issue, now, owui_tokens.TOKEN_SEC)
     log.info("owui %d: подключена учётке Студии %d", aid, uid)
     return _out(_row(uid, aid))
 
@@ -1192,7 +1176,7 @@ async def relogin(aid: int, body: LoginIn, request: Request):
                                  (security.encrypt(core.json_encode(fresh)), aid))
             state.DB.execute("UPDATE owui_accounts SET state = 'ok', version = ?, used = ? WHERE id = ?",
                              (acc.version, now, aid))
-            owui_tokens.TOKENS[aid] = (issue["token"], now + owui_tokens.TOKEN_SEC)
+            core.owui_token_put(owui_tokens.TOKENS, aid, issue, now, owui_tokens.TOKEN_SEC)
     except HTTPException:
         await _revoke_issued(acc, issue["session_id"], found["token"])
         raise

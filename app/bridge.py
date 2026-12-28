@@ -186,7 +186,7 @@ INITIATORS_MAX = 10_000
 TURN_REQUESTS: dict[tuple[int, str, str], "_MirrorTurn | _MemberTurn"] = {}
 TURN_REQUESTS_MAX = 256
 MIRROR_RECONNECT_SEC = 300
-#: (agent_id, project, chat) → ждущая карточка для напоминаний (`_card`, `remind`): проект, `request_id`, текст push, время
+#: (agent_id, project, chat) → ждущая карточка для напоминаний (`_push`, `remind`): проект, `request_id`, текст push, время
 #: карточки и последнего взгляда на чат, по сессиям — (повторов, время последнего). Только память: после перезапуска
 #: службы карточки, возникшие без канала, снова заводит досылка моста (`welcome.pending_asks`), прочие — забыты
 CARDS: dict[tuple[int, str, str], dict] = {}
@@ -333,10 +333,7 @@ def _online(agent_id: int) -> None:
 
 def _fail_pending(link: Link) -> None:
     link.studio_api.close()
-    for fut in link.pending.values():
-        if not fut.done():
-            fut.set_exception(Offline())
-    link.pending.clear()
+    core.stop_pending(link.pending, Offline)
 
 
 def _offline(agent_id: int) -> None:
@@ -361,34 +358,22 @@ async def detach(link: Link) -> None:
 def deliver(link: Link, frame: dict) -> None:
     """Кадр моста после знакомства: ответ — его просьбе, событие — наблюдателям чата."""
     try:
-        t = core.bridge_frame_kind(frame, link.hello)
-    except ValueError:
-        raise ProtocolError("t") from None
-    if t == "res":
-        fut = core.agent_pending(link.pending, frame.get("id"))
-        if fut is not None:
-            fut.set_result(frame)
-    elif t == "studio_check":
-        if LINKS.get(link.agent_id) is link:
-            rid = frame["id"]
-            if link.studio_checks >= 4:
-                raise ProtocolError("studio_check")
-            link.studio_checks += 1
-            task = _background(_studio_check(link, rid, frame.get("probe") is True))
-            def finished(_):
-                link.studio_checks -= 1
-            task.add_done_callback(finished)
-    elif t == "studio_status":
-        link.studio_verified = link.studio_warning = None
+        t = core.dispatch_frame(link, frame, LINKS)
+    except ValueError as exc:
+        raise ProtocolError(str(exc)) from None
+    if t == "studio_check":
+        task = _background(_studio_check(link, frame["id"], frame.get("probe") is True))
+
+        def finished(_):
+            link.studio_checks -= 1
+
+        task.add_done_callback(finished)
     elif t == "studio_api":
-        if LINKS.get(link.agent_id) is link:
-            try:
-                link.studio_api.receive(frame)
-            except ValueError:
-                raise ProtocolError("studio_api") from None
+        try:
+            link.studio_api.receive(frame)
+        except ValueError:
+            raise ProtocolError("studio_api") from None
     elif t == "ev":
-        if LINKS.get(link.agent_id) is not link:
-            return                       # канал заменён или снят (отзыв): между detach и close сокет ещё читается
         done = core.bridge_event_done(frame, EVENT_KINDS)
         if done is None:
             log.warning("агент %d: неверное событие", link.agent_id)
@@ -462,19 +447,15 @@ def _completions(link: Link, frame: dict) -> None:
         log.warning("агент %d: неверные досланные завершения", link.agent_id)
         return
     for item in items:
-        if link.hello.get("android_v1") and not _phone_turn(link, item, item["status"] in DONE_WORDS):
+        event = core.recovered_event(link, item, CARDS, (ASK_WORDS, DONE_WORDS), _phone_turn, clock.NOW, COMPLETION_AGE_MAX)
+        if event is None:
             continue
-        question = item["status"] in ASK_WORDS
-        held = CARDS.get((link.agent_id, item["project"], item["chat"]))
-        card, notify = core.completion_notice(item, held, question)
-        if question:
-            if card is not None:
-                _push(link, card, notify=notify)
-            continue
-        finished = clock.NOW() - min(item["ago"], COMPLETION_AGE_MAX)
-        code_attention.completed(link.agent_id, item["project"], item["chat"], finished)
-        _push(link, card)
-        _after_turn(link, {**item, "e": {"status": item["status"]}}, recovered=True)
+        card, notify, finished, turn = event
+        if finished is not None:
+            code_attention.completed(link.agent_id, item["project"], item["chat"], finished)
+        _push(link, card, notify=notify)
+        if turn is not None:
+            _after_turn(link, turn, recovered=True)
     # Полный кадр мог урезать карточки. Только короткий подтверждает, какие из них уже закрыты.
     core.bridge_prune_cards(CARDS, link.agent_id, link.hello, len(items), COMPLETIONS_MAX)
     log.info("агент %d: досланных завершений %d", link.agent_id, len(items))
@@ -569,22 +550,11 @@ def _place(link: Link, frame: dict) -> str:
 def _push(link: Link, frame: dict, *, notify: bool = True) -> None:
     """Карточка или конец хода, которых начавший ход не смотрит, — push ему (спека 6.8); карточка ещё и ждёт
     напоминаний (`CARDS`, `remind`). `notify=False` — только напоминания: о карточке push уже был."""
-    e = frame["e"]
-    body = core.bridge_push_body(frame, link.name, bool(link.hello.get("android_v1")), ASK_WORDS, DONE_WORDS)
-    kind = "done" if e["k"] == "done" else "ask"
-    user_id = _addressee(link, frame) if body is not None else None
-    if e["k"] == "done":
-        INITIATORS.pop((link.agent_id, frame["project"], frame["chat"]), None)   # ход кончился: следующий — со своей записью
-    _card(link, frame, body)
-    if not notify or body is None or user_id is None or watching(link.agent_id, frame["chat"], user_id, frame["project"]):
-        return
-    push.notify_later(user_id, body, *core.agent_notice(link.agent_id, frame["project"], frame["chat"]), kind=kind)
-
-
-def _card(link: Link, frame: dict, body: dict | None) -> None:
-    """Ждущая карточка чата для напоминаний: `ask` её заводит (одна на чат — последняя), закрывает `asked` с её
-    `request_id` (досланная мостом карточка его не знает — любой `asked`), конец хода и снимок без открытых карточек."""
-    core.event_card(CARDS, link.agent_id, frame, body, clock.NOW(), ASK_WORDS, CARDS_MAX)
+    notice = core.bridge_notification(link, frame, notify, (ASK_WORDS, DONE_WORDS),
+                                      (INITIATORS, CARDS, CARDS_MAX), _addressee, watching, clock.NOW)
+    if notice is not None:
+        uid, body, href, tag, kind = notice
+        push.notify_later(uid, body, href, tag, kind=kind)
 
 
 def _check_cards(link: Link) -> None:
@@ -604,17 +574,10 @@ def remind() -> None:
     for key, card, link in core.bridge_reminders(CARDS, LINKS, now, REMIND_TICK_SEC):
         agent_id, project, chat = key
         user_id = _addressee(link, {"chat": chat, "project": card["project"]})
-        if user_id is None:
-            del CARDS[key]
-            continue
-        if watching(agent_id, chat, user_id, project):
-            card["seen"] = now
-            continue
-        intervals, muted = push.reminders(user_id), push.muted(user_id, "ask")
-        due = core.reminder_due(card, intervals, muted, now, REMIND_TIMES)
-        if due:
-            push.notify_later(user_id, card["body"], *core.agent_notice(agent_id, card["project"], chat),
-                              kind="ask", skip=frozenset(intervals) - due)
+        target = core.reminder_targets(CARDS, key, card, user_id, watching, (push.reminders, push.muted), now, REMIND_TIMES)
+        if target is not None:
+            href, tag, skip = target
+            push.notify_later(user_id, card["body"], href, tag, kind="ask", skip=skip)
 
 
 async def _reminders() -> None:
@@ -672,16 +635,12 @@ async def call(agent_id: int, op: str, session: str, timeout: float | None = Non
 def watch(agent_id: int, chat: str, session: str | None = None, user_id: int | None = None,
           window: str | None = None, project=None) -> Watch:
     q = Watch(session, user_id, window, project)
-    WATCHERS.setdefault((agent_id, chat), set()).add(q)
+    core.watch_queue(WATCHERS, (agent_id, chat), q, True)
     return q
 
 
 def unwatch(agent_id: int, chat: str, q: Watch) -> None:
-    queues = WATCHERS.get((agent_id, chat))
-    if queues is not None:
-        queues.discard(q)
-        if not queues:
-            del WATCHERS[(agent_id, chat)]
+    core.watch_queue(WATCHERS, (agent_id, chat), q, False)
 
 
 def watching(agent_id: int, chat: str, user_id: int | None = None, project=None) -> bool:
@@ -699,12 +658,8 @@ def windows(agent_id: int, chat: str, project: str) -> list[str]:
 def _put_event(agent_id: int, chat: str, q: Watch, e: dict) -> None:
     """Событие наблюдателю; отстал на `WATCH_MAX` — вместо события `offline` (поток кончится, страница дочитает
     снимком `live`), и очередь снята: больше в неё ничего не идёт."""
-    if q.qsize() < WATCH_MAX:
-        q.put_nowait(("ev", e))
-        return
-    unwatch(agent_id, chat, q)
-    q.put_nowait(("offline", None))
-    log.warning("агент %d: наблюдатель отстал — снят", agent_id)
+    if not core.queue_event(WATCHERS, (agent_id, chat), q, e, WATCH_MAX):
+        log.warning("агент %d: наблюдатель отстал — снят", agent_id)
 
 
 # ---- закрытие ------------------------------------------------------------------
@@ -765,18 +720,13 @@ def _frame(message: dict, link: Link) -> "dict | None":
     """Кадр JSON-объектом; большой ответ на просьбу, которой уже нет (срок вышел), — None без разбора."""
     if message.get("type") == "websocket.disconnect":
         raise WebSocketDisconnect(message.get("code", 1000))
-    text = message.get("text")
     try:
-        request_id = core.response_head(text, FRAME_MAX, EVENT_FRAME_MAX)
-    except ValueError:
-        raise ProtocolError("frame") from None
-    if request_id is not None and core.agent_pending(link.pending, request_id) is None:
-        log.warning("агент %d: большой ответ без просьбы — пропущен", link.agent_id)
-        return None
-    try:
-        return core.bridge_frame_json(text, VALUES_MAX)
+        frame = core.incoming_frame(message, link.pending, FRAME_MAX, EVENT_FRAME_MAX, VALUES_MAX)
     except ValueError as exc:
         raise ProtocolError(str(exc)) from None
+    if frame is None:
+        log.warning("агент %d: большой ответ без просьбы — пропущен", link.agent_id)
+    return frame
 
 
 @router.websocket("/api/agent/link")

@@ -84,7 +84,7 @@ fn calendar_requests<'py>(
 }
 
 #[pyfunction]
-fn rates_requests<'py>(
+pub(crate) fn rates_requests<'py>(
     start: &Value<'py>,
     end: &Value<'py>,
     snapshot: &Dict<'py>,

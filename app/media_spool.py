@@ -126,30 +126,10 @@ def files(directory):
 def usage(*directories):
     from studio_native import core
 
-    def sizes():
-        for directory in directories:
-            for file in files(directory):
-                try:
-                    yield file.stat().st_size
-                except FileNotFoundError:
-                    continue
-
-    return core.worker_usage(sizes())
-
-
-def _reservations(active):
-    for path, phase in active:
-        if phase == "uploading":
-            job = read(path / "job.json", {})
-            if job.get("edit"):
-                yield "edit", usage(work(path) / "inputs")[1]
-            elif (job.get("download") or {}).get("cookies"):
-                yield "cookies", 0
-        elif phase == "running":
-            yield phase, usage(work(path) / "output", work(path) / "home")[1]
+    return core.worker_tree_usage(directories)
 
 
 def reservation(active):
     from studio_native import core
 
-    return core.media_reserve(_reservations(active), UPLOAD_MAX, COOKIE_MAX, WORK_RESERVE)
+    return core.worker_reservations(active, read, work, usage, UPLOAD_MAX, COOKIE_MAX, WORK_RESERVE)

@@ -2,7 +2,6 @@
 import hashlib
 import hmac
 from dataclasses import dataclass
-from urllib.parse import parse_qs
 
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes, serialization
@@ -86,11 +85,8 @@ def _issue_grant(session_digest: str, prefix: str, scope: str) -> tuple[CleanerO
         return None
     token = prefix + security.new_token()
     state.DB.execute("DELETE FROM cleaner_oidc_tokens WHERE expires <= ?", (now,))
-    state.DB.execute(
-        "INSERT INTO cleaner_oidc_tokens(digest,session_digest,client_binding,expires) VALUES (?, ?, ?, ?)",
-        (security.digest(token), session_digest, scope + _client_binding(cfg),
-         min(now + MANUAL_TOKEN_AGE, source["expires"])),
-    )
+    state.DB.execute(*core.oidc_token_write(security.digest(token), session_digest, scope + _client_binding(cfg),
+                                           source, now, MANUAL_TOKEN_AGE, False))
     return cfg, token
 
 
@@ -197,12 +193,8 @@ def _authorize(cfg: CleanerOidc, request: Request, flow: Flow, *, resumed: bool 
         return _continue_at(cfg, flow, target)
     now = clock.NOW()
     code = security.new_token()
-    state.DB.execute("DELETE FROM cleaner_oidc_codes WHERE expires <= ?", (now,))
-    state.DB.execute(
-        "INSERT INTO cleaner_oidc_codes(digest, session_digest, client_binding, challenge, nonce, expires)"
-        " VALUES(?, ?, ?, ?, ?, ?)",
-        (security.digest(code), session_digest, _client_binding(cfg), flow.challenge, flow.nonce, now + CODE_AGE),
-    )
+    for query in core.oidc_issue_code(security.digest(code), session_digest, _client_binding(cfg), flow, now, CODE_AGE):
+        state.DB.execute(*query)
     return _return(cfg, flow.state, resumed=resumed, code=code)
 
 
@@ -284,13 +276,10 @@ async def token(request: Request):
     body = await auth.small_body(request, 2048)
     if body is None:
         return _error("invalid_request")
-    try:
-        form = parse_qs(body.decode("ascii"), strict_parsing=True, max_num_fields=8, errors="strict")
-    except (UnicodeError, ValueError):
-        return _error("invalid_request")
-    if issue := core.oidc_grant(form, CLIENT_ID, cfg.redirect_uri):
+    issue, code, verifier = core.oidc_form(body, CLIENT_ID, cfg.redirect_uri)
+    if issue:
         return _error(issue)
-    result = _exchange(cfg, form["code"][0], form["code_verifier"][0])
+    result = _exchange(cfg, code, verifier)
     return JSONResponse(result, headers=HEADERS) if result else _error("invalid_grant")
 
 
@@ -324,19 +313,14 @@ async def workspace_token(request: Request):
         return _error("invalid_request")
     body = await auth.small_body(request, 128)
     try:
-        payload = core.json_decode(body) if body is not None else None
+        token = core.oidc_ticket_body(body, WORKSPACE_TOKEN_PREFIX)
     except (ValueError, UnicodeError):
         return _error("invalid_request")
-    token = core.oidc_ticket(payload, WORKSPACE_TOKEN_PREFIX)
     if token is None:
         return _error("invalid_token", 401)
     now = clock.NOW()
     binding = _client_binding(cfg)
-    entry = state.DB.execute(
-        "DELETE FROM cleaner_oidc_tokens WHERE digest = ? AND client_binding = ? AND expires > ?"
-        " RETURNING session_digest",
-        (security.digest(token), "workspace-grant:" + binding, now),
-    ).fetchone()
+    entry = state.DB.execute(*core.oidc_redeem(security.digest(token), "workspace-grant:" + binding, now)).fetchone()
     if entry is not None:
         digest = entry["session_digest"]
         source = state.DB.execute(_SOURCE, (digest, now + 1)).fetchone()
@@ -344,10 +328,8 @@ async def workspace_token(request: Request):
             # A fresh launch from the same Studio session can reuse the isolated Cleaner browser session.
             material = f"cleaner-workspace\0{binding}\0{digest}".encode("ascii")
             access = _b64(hmac.digest(cfg.secret.encode("ascii"), material, "sha256"))
-            state.DB.execute(
-                "INSERT INTO cleaner_oidc_tokens(digest,session_digest,client_binding,expires) VALUES (?, ?, ?, ?) ON CONFLICT(digest) DO UPDATE SET expires=excluded.expires",
-                (security.digest(access), digest, "workspace:" + binding, min(now + ACCESS_TOKEN_AGE, source["expires"])),
-            )
+            state.DB.execute(*core.oidc_token_write(security.digest(access), digest, "workspace:" + binding,
+                                                   source, now, ACCESS_TOKEN_AGE, True))
             return JSONResponse(core.oidc_profile(source, access), headers=HEADERS)
     return _error("invalid_token", 401)
 
@@ -363,18 +345,13 @@ async def manual_userinfo(request: Request):
         return _error("invalid_request")
     body = await auth.small_body(request, 128)
     try:
-        payload = core.json_decode(body) if body is not None else None
+        token = core.oidc_ticket_body(body, MANUAL_TOKEN_PREFIX)
     except (ValueError, UnicodeError):
         return _error("invalid_request")
-    token = core.oidc_ticket(payload, MANUAL_TOKEN_PREFIX)
     if token is None:
         return _error("invalid_token", 401)
     now = clock.NOW()
-    entry = state.DB.execute(
-        "DELETE FROM cleaner_oidc_tokens WHERE digest = ? AND client_binding = ? AND expires > ?"
-        " RETURNING session_digest",
-        (security.digest(token), _manual_binding(cfg), now),
-    ).fetchone()
+    entry = state.DB.execute(*core.oidc_redeem(security.digest(token), _manual_binding(cfg), now)).fetchone()
     if entry is not None:
         digest = entry["session_digest"]
         source = state.DB.execute(_SOURCE, (digest, now)).fetchone()

@@ -8,7 +8,7 @@ ADMIN = {"location", "structure-sim", "personal-status", "personal", "sim-list"}
 
 
 def directory(action, query):
-    return core.mts_directory(action, query, mts_codes)
+    return core.mts_local(action, query, mts_codes)
 
 
 def headers(action, q):

@@ -124,7 +124,7 @@ def _settings_row():
 
 
 def _policy_value(blob: bytes, config: dict) -> str:
-    return core.json_encode({"digest": core.sha256_hex(blob), "forced": config["forced"], "web": config["web"]})
+    return core.cleaner_policy_value(blob, config)
 
 
 def _saved_policy(row) -> dict:
@@ -206,9 +206,7 @@ def is_external_url(url: str) -> bool:
 
 def routes(conn: "connections.Connection") -> bool:
     """Ход подключения идёт через Cleaner: внешний `openai`, у которого включён переключатель или принудительный режим."""
-    if conn.kind != "openai" or conn.cleaner or conn.s06 or not is_external(conn):
-        return False
-    return conn.via_cleaner or forced()
+    return core.cleaner_should_route(conn, is_external, forced)
 
 
 #: принудительный режим: внешнее подключение в разделе, где Cleaner не работает (звук, картинки)
@@ -388,8 +386,6 @@ ROLE = ("Cleaner: владелец служебного ключа больше 
         " служебный ключ у администратора Cleaner")
 #: 401 служебному ключу (`/api/v1/chats` отвечает без `code`)
 KEY_REFUSED = "Cleaner не принял служебный ключ — обратитесь к администратору"
-#: таблицы записей, у которых бывает контекст: ресурс → таблица (владелец — её `user_id`)
-PARENTS = {"chat": "chats", "translate": "translations", "probe": "connections"}
 #: ожидание контекста одной записи одним подключением: два хода не создают два чата Cleaner
 LOCKS: dict[tuple, tuple[asyncio.Lock, int]] = {}
 
@@ -501,7 +497,7 @@ async def models(conn: "connections.Connection") -> list[dict]:
 
 
 def _owner(resource: str, item_id: str) -> "int | None":
-    row = state.DB.execute(f"SELECT user_id FROM {PARENTS[resource]} WHERE id = ?", (item_id,)).fetchone()
+    row = state.DB.execute(*core.cleaner_parent(resource, item_id, None, True)).fetchone()
     return row[0] if row is not None else None
 
 
@@ -543,8 +539,7 @@ async def context(conn: "connections.Connection", resource: str, item_id: str) -
     повторно — та же, пока снимок совпадает с настройками. Иначе прежняя уходит в очередь удаления (триггер, со своим
     снимком), создаётся новая. Владелец — владелец записи: у общего подключения своей учётки нет."""
     key = (resource, item_id, conn.id)
-    lock, users = LOCKS.get(key) or (asyncio.Lock(), 0)
-    LOCKS[key] = (lock, users + 1)
+    lock = core.cleaner_route_lock(LOCKS, key, asyncio.Lock)
     try:
         async with lock:
             config = _config()
@@ -562,26 +557,20 @@ async def context(conn: "connections.Connection", resource: str, item_id: str) -
             remote = await _create(config)
             identifier, now = uuid.uuid4().hex, clock.NOW()
             fresh = settings()
-            if (fresh["base_url"], fresh["key"]) != (config["base_url"], config["key"]) or _owner(resource, item_id) is None:
-                state.DB.execute("INSERT INTO cleaner_deletions(id, user_id, remote_id, base_url, token_enc, queued, route)"
-                                 " VALUES (?, ?, ?, ?, ?, ?, 1)",
-                                 (identifier, owner, remote, config["base_url"], security.encrypt(config["key"]), now))
+            changed = (fresh["base_url"], fresh["key"]) != (config["base_url"], config["key"]) or _owner(resource, item_id) is None
+            encrypted = config["base_url"], security.encrypt(config["key"])
+            writes = core.cleaner_context_writes(key, identifier, owner, remote, encrypted, now, (True, changed))
+            if changed:
+                state.DB.execute(*writes[0])
                 raise HTTPException(409, {"code": "changed", "message": CHANGED})
             import sections                   # цикл: sections → connections → cleaner_route
             with sections.transaction():      # контекст — только с отметкой: без неё очередь удаляла бы его не тем ключом
-                state.DB.execute("INSERT INTO cleaner_contexts(id, user_id, resource, item_id, connection_id, remote_id,"
-                                 " base_url, token_enc, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                                 (identifier, owner, resource, item_id, conn.id, remote, config["base_url"],
-                                  security.encrypt(config["key"]), now))
-                state.DB.execute("INSERT INTO cleaner_route_contexts(id) VALUES (?)", (identifier,))
+                for query in writes:
+                    state.DB.execute(*query)
             log.info("cleaner: контекст для %s %s создан", resource, item_id[:8])
             return remote
     finally:
-        _, users = LOCKS[key]
-        if users == 1:
-            del LOCKS[key]
-        else:
-            LOCKS[key] = (lock, users - 1)
+        core.cleaner_route_unlock(LOCKS, key)
 
 
 #: «Что получила модель»: Cleaner больше не хранит запрос (журнал удалён за давностью, контекст удалён)

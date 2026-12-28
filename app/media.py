@@ -109,12 +109,7 @@ def _plan(user_id: int, mime: str) -> tuple[str, str]:
     return core.media_storage_path(user_id, mime, uuid.uuid4().hex, clock.NOW(), EXT)
 
 
-def _thumb_of(full: Path, media_id: str) -> Path:
-    return full.with_name(f"{media_id}.thumb.webp")
-
-
-def _tmp(target: Path) -> Path:
-    return target.with_name(f".{target.name}.tmp")
+_tmp = core.media_temporary
 
 
 def _discard(*paths: Path) -> None:
@@ -196,14 +191,14 @@ def write(user_id: int, data: bytes, mime: str, download_name: str, *, thumb: bo
     media_id, rel = plan or _plan(user_id, mime)
     full = state.CFG.media_dir / rel
     small = _thumbnail(data) if thumb else None
-    parts = [(full, data)] + ([(_thumb_of(full, media_id), small)] if small is not None else [])
+    parts = core.media_parts(full, media_id, data, small)
     try:
         full.parent.mkdir(parents=True, exist_ok=True)
-        for target, body in parts:
-            _tmp(target).write_bytes(body)
-            os.replace(_tmp(target), target)
+        for tmp, target, body in parts:
+            tmp.write_bytes(body)
+            os.replace(tmp, target)
     except OSError as e:
-        _discard(*(p for target, _ in parts for p in (_tmp(target), target)))
+        _discard(*(p for tmp, target, _ in parts for p in (tmp, target)))
         raise _storage_failed(user_id, e) from None
     return Written(media_id, user_id, rel, mime, len(data), small is not None, download_name)
 
@@ -331,8 +326,7 @@ def _row(user_id: int, media_id: str):
 
 
 def _file(row, thumb: bool) -> Path:
-    full = state.CFG.media_dir / row["rel_path"]
-    return _thumb_of(full, row["id"]) if thumb and row["has_thumb"] else full
+    return core.media_file(state.CFG.media_dir, row, thumb)
 
 
 def path(user_id: int, media_id: str, thumb: bool = False) -> Path:
@@ -343,22 +337,14 @@ def path(user_id: int, media_id: str, thumb: bool = False) -> Path:
 def _remove(media_id: str, rel_path: str) -> None:
     """Файл и превью, и их временные (запись оборвалась); нет файла — не ошибка, прочая OSError —
     наружу. Без базы — для asyncio.to_thread."""
-    full = state.CFG.media_dir / rel_path
-    thumb = _thumb_of(full, media_id)
-    for p in (full, thumb, _tmp(full), _tmp(thumb)):
+    for p in core.media_cleanup_paths(state.CFG.media_dir, media_id, rel_path):
         p.unlink(missing_ok=True)
 
 
 def remove_files(rows) -> list:
     """Файлы многих строк media `(id, rel_path)` одним вызовом в asyncio.to_thread (стирание
     истории, очередь удаления); базы не касается. Возвращает строки, чьи файлы не удалились."""
-    failed = []
-    for media_id, rel_path in rows:
-        try:
-            _remove(media_id, rel_path)
-        except OSError:
-            failed.append((media_id, rel_path))
-    return failed
+    return core.media_remove_batch(rows, _remove)
 
 
 # ---- очередь удаления ------------------------------------------------------
@@ -388,8 +374,7 @@ async def _purge(rows: list) -> None:
 async def purge(user_id: int | None = None) -> None:
     """Проход очереди удаления — вся (start_purger) или одного пользователя (стирание его истории);
     пути, которые ещё пишутся (SAVING), пропускаются."""
-    where, args = ("WHERE user_id = ?", (user_id,)) if user_id is not None else ("", ())
-    pending = state.DB.execute(f"SELECT media_id, rel_path FROM purge {where}", args)
+    pending = state.DB.execute(*core.media_purge_query(user_id))
     rows = core.media_pending(pending, SAVING)
     if rows:
         await _purge(rows)
@@ -411,12 +396,7 @@ def pending(user_id: int) -> int:
 
 def usage(user_id: int) -> dict:
     """Свои файлы по видам KINDS — из строк media (размер оригинала, превью не в счёт), шару не трогает."""
-    rows = state.DB.execute(
-        "SELECT CASE WHEN mime LIKE 'image/%' THEN 'image' WHEN mime LIKE 'video/%' THEN 'video'"
-        " WHEN mime LIKE 'audio/%' THEN 'audio'"
-        " WHEN mime LIKE 'text/%' OR mime IN ('application/pdf', 'application/json', ?) THEN 'document'"
-        " ELSE 'other' END AS kind, COUNT(*) AS files, SUM(size) AS bytes FROM media WHERE user_id = ?"
-        " GROUP BY kind", (DOCX, user_id))
+    rows = state.DB.execute(*core.media_usage_query(user_id, DOCX))
     return core.media_usage(rows, KINDS)
 
 
@@ -610,12 +590,7 @@ def _read(file: Path, start: int, length: int, opener=None):
     """Кусок файла блоками CHUNK; Starlette крутит обычный генератор в пуле потоков."""
     with (opener(file) if opener else open(file, "rb")) as f:
         f.seek(start)
-        while length > 0:
-            block = f.read(min(CHUNK, length))
-            if not block:
-                return
-            length -= len(block)
-            yield block
+        yield from core.MediaBlocks(f, length, CHUNK, False)
 
 
 async def checked_chunks(reader, live):
@@ -670,7 +645,7 @@ def open_summed(file: Path, chunk: int = CHUNK, sha: bool = False, *, opener=Non
     открытый файл на Linux читается. Общий у архива выделенного (_zip) и выгрузки истории (takeout.py)."""
     with contextlib.ExitStack() as stack:
         f = stack.enter_context(opener(file) if opener else open(file, "rb"))
-        crc, size, digest = core.zip_sums(iter(lambda: f.read(chunk), b""), sha)
+        crc, size, digest = core.stream_zip_sums(f, chunk, sha)
         f.seek(0)
         stack.pop_all()                                    # сбой до этого места — файл закрыт
     return f, crc, size, digest
@@ -727,12 +702,7 @@ def _zip_chunks(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo, *
                 continue
             with f:
                 yield file, out.entry(name, created, crc, size)
-                left = size
-                while left > 0:
-                    block = f.read(min(CHUNK, left))
-                    if not block:
-                        raise OSError("файл стал короче")
-                    left -= len(block)
+                for block in core.MediaBlocks(f, size, CHUNK, True):
                     yield file, block
     except OSError:
         log.warning("archive: хранилище оборвало чтение")
@@ -800,9 +770,7 @@ async def serve(uid: int, media_id: str, request: Request, *, thumb: str = "", d
     except OSError:
         log.warning("media %s: хранилище недоступно", row["id"])
         raise HTTPException(503, {"code": "storage", "message": "хранилище недоступно"}) from None
-    mime = "image/webp" if file.name.endswith(".thumb.webp") else row["mime"]
-    if attachment:
-        mime = "application/octet-stream"
+    mime = core.media_delivery_mime(row, file.name, attachment)
     if live is None:
         viewer = request.state.user.id
         sections = lock_policy.media_sections(uid, media_id) if uid == viewer else {"chat"}

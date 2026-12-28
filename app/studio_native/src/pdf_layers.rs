@@ -139,7 +139,7 @@ impl<'py> Objects<'py> {
 }
 
 #[pyfunction]
-fn pdf_overlay(
+pub(crate) fn pdf_overlay(
     writer: &Value<'_>,
     reader: &Value<'_>,
     pages: &Value<'_>,
@@ -282,7 +282,7 @@ fn pdf_layout_pages(
 }
 
 #[pyfunction]
-fn pdf_rotation(writer: &Value<'_>, rotated: &Value<'_>, angle: i32) -> PyResult<()> {
+pub(crate) fn pdf_rotation(writer: &Value<'_>, rotated: &Value<'_>, angle: i32) -> PyResult<()> {
     let pages = writer.getattr("pages")?;
     for index in rotated.try_iter()? {
         pages.get_item(index?)?.call_method1("rotate", (angle,))?;
@@ -291,7 +291,7 @@ fn pdf_rotation(writer: &Value<'_>, rotated: &Value<'_>, angle: i32) -> PyResult
 }
 
 #[pyfunction]
-fn pdf_combine<'py>(
+pub(crate) fn pdf_combine<'py>(
     files: &Value<'py>,
     convert: &Value<'py>,
     maximum: usize,
@@ -331,7 +331,7 @@ fn pdf_archive(
 }
 
 #[pyfunction]
-fn pdf_table_parts<'py>(catalog: &Value<'py>) -> PyResult<(List<'py>, List<'py>)> {
+pub(crate) fn pdf_table_parts<'py>(catalog: &Value<'py>) -> PyResult<(List<'py>, List<'py>)> {
     let grids = PyList::empty(catalog.py());
     let index = PyList::empty(catalog.py());
     for item in catalog.try_iter()? {

@@ -4,7 +4,6 @@ import async_file
 import secrets
 import shutil
 import tempfile
-import zipfile
 from contextlib import aclosing, contextmanager
 from typing import Literal
 from xml.etree import ElementTree
@@ -114,13 +113,13 @@ def member(request):
 
 
 def account_rows(uid):
-    return state.DB.execute("SELECT id, secret_enc FROM yandex_disk_connections WHERE user_id = ? ORDER BY id",
-                            (uid,)).fetchall()
+    return state.DB.execute(*core.disk_connection_query(uid, None)).fetchall()
 
 
 def account_row(uid, account_id):
-    return state.DB.execute("SELECT id, secret_enc FROM yandex_disk_connections WHERE user_id = ? AND id = ?",
-                            (uid, account_id)).fetchone()
+    if account_id is None:
+        return None
+    return state.DB.execute(*core.disk_connection_query(uid, account_id)).fetchone()
 
 
 def credentials(blob):
@@ -200,12 +199,9 @@ async def save_account(request, account_id, *, add):
             fail(409, "yandex_disk_duplicate", "Аккаунт с таким логином уже добавлен")
         if previous is None or credentials(previous["secret_enc"]) != saved:
             encrypted = security.encrypt(saved.model_dump_json())
+            written = state.DB.execute(*core.disk_account_write(uid, previous, encrypted))
             if previous is None:
-                account_id = state.DB.execute("INSERT INTO yandex_disk_connections(user_id, secret_enc) VALUES (?, ?)",
-                                              (uid, encrypted)).lastrowid
-            else:
-                state.DB.execute("UPDATE yandex_disk_connections SET secret_enc = ? WHERE user_id = ? AND id = ?",
-                                 (encrypted, uid, account_id))
+                account_id = written.lastrowid
     return {"id": account_id, "login": saved.login, "configured": True}
 
 
@@ -401,7 +397,7 @@ async def export_list(request: Request):
 async def _archive_plan(request, row, authn, parent, items):
     """Обходим дерево до выдачи ссылки. В ZIP попадут только перечисленные здесь пути."""
     children = []
-    if any(not folder for _, folder in items):
+    if core.disk_archive_listing(items):
         children = (await listing(request, row, authn, parent))["items"]
     plan = core.DiskArchive(items, children, len(parent), ARCHIVE_ITEMS, ARCHIVE_DEPTH, ARCHIVE_BYTES, PATH_MAX)
     children = []
@@ -409,11 +405,7 @@ async def _archive_plan(request, row, authn, parent, items):
         try:
             parts = plan.next_folder(children)
         except ValueError as exc:
-            if str(exc) == "path" or isinstance(exc, UnicodeEncodeError):
-                fail(422, "yandex_disk_path", "Недопустимое имя или путь на Яндекс Диске")
-            if str(exc) == "size":
-                fail(413, "yandex_disk_size", "Общий размер файлов архива превышает 2 ГиБ")
-            fail(413, "yandex_disk_size", "Слишком много файлов или уровней папок для архива")
+            fail(*core.disk_archive_error(exc, False))
         if parts is None:
             return plan.plan
         children = (await listing(request, row, authn, parts))["items"]
@@ -427,10 +419,8 @@ async def prepare_download(request: Request):
     try:
         items = core.disk_selection(parent, body.items, PATH_MAX)
     except ValueError as exc:
-        if str(exc) == "path" or isinstance(exc, UnicodeEncodeError):
-            fail(422, "yandex_disk_path", "Недопустимое имя или путь на Яндекс Диске")
-        fail(422, "yandex_disk_input", "Проверьте данные Яндекс Диска")
-    if len(items) > 1 or items[0][1]:
+        fail(*core.disk_archive_error(exc, True))
+    if core.disk_archive_needed(items):
         try:
             async with asyncio.timeout(120):
                 items = await _archive_plan(request, row, authn, parent, items)
@@ -444,9 +434,6 @@ async def prepare_download(request: Request):
     return {"id": token}
 
 
-ZipBuffer = core.DiskZipBuffer
-
-
 async def disk_bytes(request, row, authn, parts):
     check_connection(request, row)
     async with state.HTTP.stream("GET", ORIGIN + url_path(parts), auth=authn, follow_redirects=False,
@@ -458,24 +445,24 @@ async def disk_bytes(request, row, authn, parts):
 
 
 async def disk_archive(request, row, authn, items):
-    buffer = ZipBuffer()
-    budget = core.TransferBudget(ARCHIVE_BYTES)
-    with zipfile.ZipFile(buffer, "w") as archive:
+    archive = core.DiskZip(ARCHIVE_BYTES)
+    try:
         for parts, folder, name in core.disk_archive_names(items):
             if folder:
                 check_connection(request, row)
-                archive.writestr(name, b"")
-                yield buffer.take()
-            else:
-                async with aclosing(disk_bytes(request, row, authn, parts)) as source:
-                    with archive.open(name, "w", force_zip64=True) as entry:
-                        async for chunk in source:
-                            if not budget.accept(chunk):
-                                fail(413, "yandex_disk_size", "Общий размер файлов архива превышает 2 ГиБ")
-                            entry.write(chunk)
-                            yield buffer.take()
-                yield buffer.take()
-    yield buffer.take()
+                yield archive.folder(name, core.zip_time(clock.NOW(), None))
+                continue
+            async with aclosing(disk_bytes(request, row, authn, parts)) as source:
+                archive.begin(name)
+                async for chunk in source:
+                    block = archive.push(chunk)
+                    if block is None:
+                        fail(413, "yandex_disk_size", "Общий размер файлов архива превышает 2 ГиБ")
+                    yield block
+            yield archive.finish()
+    finally:
+        directory = archive.close()
+    yield directory
 
 
 def _download(request, token, *, status=False):
@@ -505,13 +492,13 @@ async def download(token: str, request: Request):
     try:
         first = await anext(stream, b"")
     except asyncio.CancelledError:
-        held.status, held.error = "error", "Скачивание прервано"
+        core.disk_download_error(held, None, True)
         raise
     except HTTPException as exc:
-        held.status, held.error = "error", exc.detail["message"]
+        core.disk_download_error(held, exc.detail, False)
         raise
     except httpx.HTTPError:
-        held.status, held.error = "error", "Яндекс Диск не выполнил запрос"
+        core.disk_download_error(held, None, False)
         fail(502, "yandex_disk_upstream", held.error)
 
     async def content():
@@ -522,8 +509,7 @@ async def download(token: str, request: Request):
                 yield chunk
             held.status = "done"
         except (HTTPException, httpx.HTTPError) as exc:
-            held.status = "error"
-            held.error = exc.detail["message"] if isinstance(exc, HTTPException) else "Яндекс Диск не выполнил запрос"
+            core.disk_download_error(held, exc.detail if isinstance(exc, HTTPException) else None, False)
             raise media.StorageError("WebDAV download interrupted") from None
         finally:
             held.finish(clock.NOW())
@@ -606,9 +592,8 @@ async def chunks(stream, request, progress):
 
 @contextmanager
 def upload_slot(uid):
-    if uid in UPLOADS or len(UPLOADS) >= 8:
+    if not core.disk_upload_slot(UPLOADS, uid):
         fail(429, "yandex_disk_busy", "Дождитесь завершения текущей выгрузки на Яндекс Диск")
-    UPLOADS.add(uid)
     try:
         yield
     finally:

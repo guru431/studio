@@ -39,7 +39,7 @@ class CardBusy(Exception):
 
 
 async def _recognize(conn, model: str, data: bytes, mime: str, name: str, language: "str | None") -> str:
-    if conn.kind != "srvllm" or model_options.get(conn, "dictation", model).get("format") == "asr_lite":
+    if not core.asr_release(conn, model, model_options.get, True):
         return await speech.dictate(conn, model, data, mime, name, language)
     deadline = clock.NOW() + BUDGET_SEC
     while True:
@@ -60,7 +60,7 @@ async def dictate(request: Request):
         fields, data, mime, name = await asyncio.to_thread(
             forms.audio_form, raw, request.headers.get("content-type", ""), max_bytes=MAX_AUDIO)
     except UploadError as e:
-        raise HTTPException(e.status, {"code": "format" if e.status == 415 else "audio", "message": str(e)}) from None
+        raise HTTPException(*core.audio_input_error(e)) from None
     del raw
     try:
         language, dialog, chat_id = core.dictation_fields(fields, speech.LANGUAGES)
@@ -79,15 +79,13 @@ async def recognize(uid: int, data: bytes, mime: str, name: str, language: "str 
         text = await asyncio.wait_for(_recognize(conn, model, data, mime, name, language), BUDGET_SEC)
     except TimeoutError:
         log.info("пользователь %d: голосовой ввод — дольше %d с", uid, BUDGET_SEC)
-        raise HTTPException(504, {"code": "timeout", "message": f"не успел распознать за {BUDGET_SEC} с — "
-                                  "попробуйте ещё раз, запись покороче"}) from None
+        raise HTTPException(*core.dictation_error("timeout", BUDGET_SEC)) from None
     except CardBusy:
         log.info("пользователь %d: голосовой ввод — карта занята дольше %d с", uid, BUDGET_SEC)
-        raise HTTPException(504, {"code": "busy", "message": f"карта занята дольше {BUDGET_SEC} с — "
-                                  "попробуйте ещё раз позже"}) from None
+        raise HTTPException(*core.dictation_error("card", BUDGET_SEC)) from None
     except speech.Busy:
         log.info("пользователь %d: голосовой ввод — модель занята", uid)
-        raise HTTPException(503, {"code": "busy", "message": "модель голосового ввода занята — попробуйте ещё раз"}) from None
+        raise HTTPException(*core.dictation_error("busy", BUDGET_SEC)) from None
     except speech.SpeechError as e:
         log.info("пользователь %d: голосовой ввод — отказ службы", uid)
         raise HTTPException(502, {"code": "speech", "message": str(e)}) from None

@@ -75,8 +75,7 @@ def expire(now: float) -> None:
 def access(uid: int, pid: str, *, write: bool = False):
     now = clock.NOW()
     expire(now)
-    row = state.DB.execute("SELECT p.*, g.role" + PROJECTS + " WHERE p.id = :pid AND " + VISIBLE,
-                           {"uid": uid, "pid": pid, "now": now}).fetchone()
+    row = state.DB.execute(*core.chat_project_query(uid, pid, now, PROJECTS, VISIBLE, False)).fetchone()
     if row is None:
         raise _gone()
     if write and row["user_id"] != uid and row["role"] != "editor":
@@ -107,10 +106,7 @@ async def list_projects(request: Request):
     uid = request.state.user.id
     now = clock.NOW()
     expire(now)
-    rows = state.DB.execute("SELECT p.*, g.role, (SELECT count(*) FROM chat_project_members WHERE project_id = p.id)"
-                            " AS members, EXISTS (SELECT 1 FROM chat_project_pins"
-                            " WHERE user_id = :uid AND project_id = p.id) AS pinned" + PROJECTS + " WHERE " + VISIBLE +
-                            " ORDER BY p.inbox DESC, pinned DESC, p.created DESC, p.id", {"uid": uid, "now": now})
+    rows = state.DB.execute(*core.chat_project_query(uid, None, now, PROJECTS, VISIBLE, True))
     return core.chat_project_list(rows, uid, memory.enabled(uid))
 
 
@@ -120,11 +116,7 @@ async def pin_project(pid: str, body: ProjectPin, request: Request):
     operations.check(uid)
     if access(uid, pid)["inbox"]:
         raise _gone()
-    if body.pinned:
-        state.DB.execute("INSERT INTO chat_project_pins(project_id,user_id) VALUES (?,?)"
-                         " ON CONFLICT(project_id,user_id) DO NOTHING", (pid, uid))
-    else:
-        state.DB.execute("DELETE FROM chat_project_pins WHERE project_id=? AND user_id=?", (pid, uid))
+    state.DB.execute(*core.chat_project_pin(pid, uid, body.pinned))
     return {"pinned": body.pinned}
 
 
@@ -170,9 +162,9 @@ def _access_log(request: Request, kind: str) -> None:
 @router.get("/{pid}/members")
 async def members(pid: str, request: Request):
     _member_owner(request, pid)
-    return {"items": [dict(row) for row in state.DB.execute(
+    return core.project_members(state.DB.execute(
         "SELECT u.id, u.login, u.disabled, g.role, g.expires FROM chat_project_members g JOIN users u ON u.id = g.user_id"
-        " WHERE g.project_id = ? ORDER BY u.login", (pid,))]}
+        " WHERE g.project_id = ? ORDER BY u.login", (pid,)))
 
 
 @router.post("/{pid}/members", status_code=201)
@@ -220,11 +212,9 @@ async def member_preview(pid: str, body: MemberPreview, request: Request):
 
 
 def revoke_all(uid):
-    state.DB.execute("DELETE FROM chat_project_pins WHERE (project_id, user_id) IN ("
-                     " SELECT m.project_id, m.user_id FROM chat_project_members m JOIN chat_projects p"
-                     " ON p.id = m.project_id WHERE p.user_id = ?)", (uid,))
-    return state.DB.execute("DELETE FROM chat_project_members WHERE project_id IN"
-                            " (SELECT id FROM chat_projects WHERE user_id = ?)", (uid,)).rowcount
+    pins, members = core.chat_project_revoke(uid)
+    state.DB.execute(*pins)
+    return state.DB.execute(*members).rowcount
 
 
 @router.patch("/{pid}/members/{member_id}", status_code=204)

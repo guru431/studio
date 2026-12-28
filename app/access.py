@@ -74,15 +74,8 @@ def is_admin(uid: int) -> bool:
 
 
 #: правило строки открыто учётке: нет правила или учётка — участник одной из его групп
-_OPEN = ("(NOT EXISTS (SELECT 1 FROM access_rules r WHERE r.kind = ? AND r.item_id = {item} AND r.tool = {tool})"
-         " OR EXISTS (SELECT 1 FROM access_rules r JOIN access_rule_groups g ON g.rule_id = r.id"
-         " JOIN access_group_members m ON m.group_id = g.group_id"
-         " WHERE r.kind = ? AND r.item_id = {item} AND r.tool = {tool} AND m.user_id = ?))")
-
-
-def _open(uid: int, kind: str, item_id: int, tool: str = "") -> bool:
-    return bool(state.DB.execute("SELECT " + _OPEN.format(item="?", tool="?"),
-                                 (kind, item_id, tool, kind, item_id, tool, uid)).fetchone()[0])
+def _open(uid: int, kind: str, item_id: int, tool: str | None = None) -> bool:
+    return bool(state.DB.execute(*core.access_query(uid, kind, item_id, tool)).fetchone()[0])
 
 
 def allowed(uid: int | None, kind: str, item_id: int) -> bool:
@@ -94,7 +87,7 @@ def tool_allowed(uid: int | None, sid: int, tool: str) -> bool:
     """Инструмент сервера MCP: доступ к серверу и правило инструмента (без правила — как сервер)."""
     if uid is None or is_admin(uid):
         return True
-    return _open(uid, "mcp", sid) and _open(uid, "mcp", sid, tool)
+    return _open(uid, "mcp", sid, tool)
 
 
 def shared_filter(uid: int | None, kind: str, column: str) -> tuple[str, tuple]:
@@ -102,7 +95,7 @@ def shared_filter(uid: int | None, kind: str, column: str) -> tuple[str, tuple]:
     учётки. Администратор и `uid None` — без ограничений."""
     if uid is None or is_admin(uid):
         return "1", ()
-    return _OPEN.format(item=column, tool="''"), (kind, kind, uid)
+    return core.access_predicate(uid, kind, column)
 
 
 def studio_user(uid: int, sid: int) -> str:
@@ -194,14 +187,11 @@ def delete_group(gid: int) -> None:
 
 
 def set_members(gid: int, user_ids: list[int]) -> dict:
-    wanted = sorted(set(user_ids))
+    sql, wanted = core.access_ids(user_ids, True)
     with state.transaction():
         _group(gid)
-        if wanted:
-            known = {r[0] for r in state.DB.execute(
-                f"SELECT id FROM users WHERE id IN ({','.join('?' * len(wanted))})", wanted)}
-            if known != set(wanted):
-                raise _bad("user", "такой учётки нет")
+        if sql and state.DB.execute(sql, wanted).fetchone()[0] != len(wanted):
+            raise _bad("user", "такой учётки нет")
         state.DB.execute("DELETE FROM access_group_members WHERE group_id = ?", (gid,))
         state.DB.executemany("INSERT INTO access_group_members(group_id, user_id) VALUES (?, ?)",
                              [(gid, uid) for uid in wanted])
@@ -220,23 +210,17 @@ def _shared_item(kind: str, item_id: int) -> None:
 
 
 def _check_groups(wanted: list[int]) -> list[int]:
-    clean = sorted(set(wanted))
-    if clean:
-        known = {r[0] for r in state.DB.execute(
-            f"SELECT id FROM access_groups WHERE id IN ({','.join('?' * len(clean))})", clean)}
-        if known != set(clean):
-            raise _bad("group", "такой группы нет")
+    sql, clean = core.access_ids(wanted, False)
+    if sql and state.DB.execute(sql, clean).fetchone()[0] != len(clean):
+        raise _bad("group", "такой группы нет")
     return clean
 
 
 def rule(kind: str, item_id: int, tool: str = "") -> list[int] | None:
     """Группы правила; None — правила нет («все пользователи»), [] — только администраторам."""
-    row = state.DB.execute("SELECT id FROM access_rules WHERE kind = ? AND item_id = ? AND tool = ?",
-                           (kind, item_id, tool)).fetchone()
-    if row is None:
-        return None
-    return [r[0] for r in state.DB.execute(
-        "SELECT group_id FROM access_rule_groups WHERE rule_id = ? ORDER BY group_id", (row[0],))]
+    rows = state.DB.execute("SELECT g.group_id FROM access_rules r LEFT JOIN access_rule_groups g ON g.rule_id = r.id"
+                            " WHERE r.kind = ? AND r.item_id = ? AND r.tool = ? ORDER BY g.group_id", (kind, item_id, tool))
+    return core.access_rule_ids(rows)
 
 
 def _write_rule(kind: str, item_id: int, groups: list[int] | None, tool: str) -> None:

@@ -170,7 +170,7 @@ fn translation_direction(
 }
 
 #[pyfunction]
-fn translation_prompt(
+pub(crate) fn translation_prompt(
     source: &str,
     target: &str,
     langs: &Dict<'_>,
@@ -281,7 +281,7 @@ fn translation_layout(kind: &str, scanned: bool, suffix: &str, requested: bool) 
 }
 
 #[pyfunction]
-fn translation_blocks<'py>(
+pub(crate) fn translation_blocks<'py>(
     py: Python<'py>,
     content: &str,
     scale: u32,
@@ -327,7 +327,7 @@ fn translation_preview_ids<'py>(rows: &Value<'py>) -> PyResult<Vec<Value<'py>>> 
 }
 
 #[pyfunction]
-fn translation_glossary_rows(
+pub(crate) fn translation_glossary_rows(
     uid: i64,
     glossary: &Value<'_>,
 ) -> PyResult<Vec<(i64, usize, String, String)>> {

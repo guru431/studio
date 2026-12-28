@@ -95,7 +95,7 @@ def source_files(entries, ids):
 
 
 def children(entries, parent="", *, legacy_dir=None):
-    prefix = entry(entries, parent, folder=True)["path"] + "/" if parent else ""
+    prefix = core.library_prefix(entries, parent)
     if legacy_dir:
         # The first library version recorded only job creation time.
         for key, item in core.library_legacy(entries, prefix):
@@ -105,9 +105,7 @@ def children(entries, parent="", *, legacy_dir=None):
 
 
 def create(entries, name, size, created):
-    ident = uuid.uuid4().hex
-    entries[ident] = {"path": name, "size": size, "created": created}
-    return ident
+    return core.library_create(entries, uuid.uuid4().hex, name, size, created)
 
 
 def publish(path, job, names, *, snapshots=None, downloads=None):
@@ -178,12 +176,8 @@ def selected(entries, ids):
 
 def change(root, uid, action, ids=(), parent="", name=""):
     with writing(root, uid) as (_, entries):
-        prefix = entry(entries, parent, folder=True)["path"] + "/" if parent else ""
-        now = time.time()
-        batch = None if action == "mkdir" else selected(entries, ids)
-        old = "" if batch is None else entries[ids[0]]["path"].rpartition("/")[0]
         try:
-            return core.library_change(entries, batch, action, parent, prefix, old, name, now, create)
+            return core.library_edit(entries, action, ids, parent, name, time.time, create)
         except ValueError:
             if action not in ("mkdir", "move", "delete"):
                 raise

@@ -86,17 +86,15 @@ async def context(conn, resource: str, item_id: str) -> str:
             if not isinstance(remote_id, str) or not remote_id.isalnum():
                 raise refused("Cleaner вернул неверный идентификатор контекста", 502)
             identifier = uuid.uuid4().hex
-            table = {"chat": "chats", "translate": "translations"}.get(resource)
-            parent = state.DB.execute(f"SELECT 1 FROM {table} WHERE id = ? AND user_id = ?",
-                                      (item_id, conn.user_id)).fetchone() if table else None
-            if connections.snapshot(conn) != snap or parent is None:
-                state.DB.execute("INSERT INTO cleaner_deletions(id, user_id, remote_id, base_url, token_enc, queued)"
-                                 " VALUES (?, ?, ?, ?, ?, ?)",
-                                 (identifier, conn.user_id, remote_id, conn.base_url, security.encrypt(token), clock.NOW()))
+            query = core.cleaner_parent(resource, item_id, conn.user_id, False)
+            parent = state.DB.execute(*query).fetchone() if query else None
+            changed = connections.snapshot(conn) != snap or parent is None
+            encrypted = conn.base_url, security.encrypt(token)
+            writes = core.cleaner_context_writes(key, identifier, conn.user_id, remote_id, encrypted, clock.NOW(),
+                                                 (False, changed))
+            state.DB.execute(*writes[0])
+            if changed:
                 raise refused("Запись или подключение изменились: запустите заново")
-            state.DB.execute("INSERT INTO cleaner_contexts(id,user_id,resource,item_id,connection_id,remote_id,base_url,token_enc,created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                             (identifier, conn.user_id, resource, item_id, conn.id, remote_id,
-                              conn.base_url, security.encrypt(token), clock.NOW()))
             return remote_id
     finally:
         # Do not remove a lock while another caller is waiting on it.
@@ -203,16 +201,18 @@ async def redact(conn, resource, item_id, text):
     result = await call(conn, "POST", f"/chats/{remote}/texts", json={"text": text, "wait": 60})
     job = result.get("item_id")
     deadline = clock.NOW() + 180
-    while result.get("status") in ("queued", "running"):
-        if not isinstance(job, str) or not job.isalnum():
+    while True:
+        action, text = core.cleaner_redaction(result, job, deadline, clock.NOW)
+        if action == "done":
+            return text
+        if action == "invalid":
             raise refused("Cleaner вернул неверный идентификатор задания", 502)
-        if clock.NOW() >= deadline:
+        if action == "timeout":
             raise refused("Cleaner ещё обрабатывает текст: повторите позже")
+        if action == "blocked":
+            raise refused("Cleaner не разрешил выдачу текста: проверьте политики и распознавание")
         await clock.SLEEP(0.5)
         result = await call(conn, "GET", f"/chats/{remote}/items/{job}")
-    if not result.get("deliverable") or not isinstance(result.get("sanitized"), str):
-        raise refused("Cleaner не разрешил выдачу текста: проверьте политики и распознавание")
-    return result["sanitized"]
 
 
 #: Удалений за проход. Строки берутся с запасом: строки отложенного в этом проходе адреса запросов не тратят.
@@ -225,10 +225,6 @@ RETRY_MAX_SEC = 3600
 #: Адрес убран из списка администратора или копия ключа не расшифровывается (сменён `STUDIO_DATA_KEY`):
 #: сам не пройдёт — раз в сутки.
 REFUSED_SEC = 86400
-
-
-def _pause(row) -> float:
-    return min(max(clock.NOW() - row["queued"], RETRY_MIN_SEC), RETRY_MAX_SEC)
 
 
 def _reject_key(base_url: str, route: int, token: str) -> int:
@@ -251,37 +247,20 @@ async def purge():
     """Любая неудача откладывает строку (`retry_at`), так что недоступный адрес не держит голову очереди;
     сбой сети, отказ списка, 429 и 403 строки прежнего вида откладывают весь адрес. При 401 (а для шлюза и 403)
     личный ключ откладывается на сутки, служебный снимается; прочие строки идут в том же проходе."""
-    postponed, refused, calls = set(), set(), 0
-
-    def later(row, seconds, whole_address=False):
-        if whole_address:
-            postponed.add(row["base_url"])
-            state.DB.execute("UPDATE cleaner_deletions SET retry_at = ? WHERE base_url = ? AND retry_at <= ?",
-                             (clock.NOW() + seconds, row["base_url"], clock.NOW()))
-        else:
-            state.DB.execute("UPDATE cleaner_deletions SET retry_at = ? WHERE id = ?", (clock.NOW() + seconds, row["id"]))
-
-    again = True
-    while again and calls < PURGE_CALLS:
-        again = False
-        rows = state.DB.execute("SELECT * FROM cleaner_deletions WHERE retry_at <= ? ORDER BY queued LIMIT ?",
-                                (clock.NOW(), PURGE_ROWS)).fetchall()
-        for row in rows:
-            if row["base_url"] in postponed:
+    plan = core.CleanerPurge(PURGE_CALLS, RETRY_MIN_SEC, RETRY_MAX_SEC, REFUSED_SEC)
+    while query := plan.batch(clock.NOW, PURGE_ROWS):
+        for row in state.DB.execute(*query).fetchall():
+            if not plan.visit(row):
                 continue
-            if calls >= PURGE_CALLS:
-                break
             conn = connections.Connection(0, row["user_id"], "Cleaner", "openai", row["base_url"], frozenset(), True,
                                           server_only=True, cleaner=True)
             try:
                 token = security.decrypt(row["token_enc"])
             except (InvalidToken, ValueError):
-                later(row, REFUSED_SEC)
+                state.DB.execute(*plan.later(row, "token", clock.NOW))
                 continue
-            credential = row["base_url"], row["route"], token
-            if credential in refused:      # строки этого ключа уже обработаны
+            if not plan.begin(row, token):
                 continue
-            calls += 1
             # контекст шлюза Cleaner (`route`): служебный ключ — только в X-Cleaner-Key, `Authorization` там — провайдера
             target, key = core.cleaner_cleanup_request(row, token)
             try:
@@ -290,41 +269,36 @@ async def purge():
                     headers=key, timeout=httpx.Timeout(10),
                 )
             except upstream.UpstreamRefused:
-                later(row, REFUSED_SEC, whole_address=True)
+                state.DB.execute(*plan.later(row, "address", clock.NOW))
                 continue
             except httpx.HTTPError:
-                later(row, _pause(row), whole_address=True)
+                state.DB.execute(*plan.later(row, "network", clock.NOW))
                 continue
             except ValueError:
-                later(row, _pause(row))
+                state.DB.execute(*plan.later(row, "retry", clock.NOW))
                 continue
             action = core.cleaner_cleanup_status(response.status_code, bool(row["route"]))
             if action == "done":
                 state.DB.execute("DELETE FROM cleaner_deletions WHERE id = ?", (row["id"],))
             elif action == "key":
-                refused.add(credential)
-                count = _reject_key(*credential)
+                count = _reject_key(*plan.refuse(row, token))
                 if row["route"]:
                     log.warning("Cleaner: ключ удаления отвергнут (%d) — из очереди снято контекстов: %d",
                                 response.status_code, count)
                 else:
                     log.warning("Cleaner: личный ключ удаления отвергнут (%d) — отложено контекстов: %d",
                                 response.status_code, count)
-                again = True                             # строки других ключей — в этом проходе
-                break
-            elif action == "throttle":
-                # Cleaner throttles bad keys by source address. Do not lock out active Studio users
-                # by repeatedly retrying revoked cleanup credentials on the same host.
-                later(row, 3600, whole_address=True)
+                break  # строки других ключей — в этом проходе
             else:
-                later(row, _pause(row))
+                state.DB.execute(*plan.later(row, action, clock.NOW))
 
 
 def stalled(user_id: int) -> list[dict]:
     """Свои отложенные после неудачи удаления по адресам — для «Хранилища»; чужие строки не считаются."""
-    return [{"base_url": r["base_url"], "count": r["n"]} for r in state.DB.execute(
+    rows = state.DB.execute(
         "SELECT base_url, COUNT(*) AS n FROM cleaner_deletions WHERE user_id = ? AND retry_at > ?"
-        " GROUP BY base_url ORDER BY base_url", (user_id, clock.NOW()))]
+        " GROUP BY base_url ORDER BY base_url", (user_id, clock.NOW()))
+    return core.cleaner_stalls(rows)
 
 
 async def sweep():

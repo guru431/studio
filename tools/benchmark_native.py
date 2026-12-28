@@ -129,6 +129,14 @@ def documents_and_files(repeat):
 def server_tasks(repeat):
     import upload_parts
 
+    fields = b"login=%D0%90%D0%91&password=sample%2Bfield&next=chat%2F123"
+    compare("login fields 1000", repeat, lambda engine: [engine.login_fields(fields) for _ in range(1000)])
+    modules = {f"js/m{n}.js": (f"import './m{(n + 1) % 150}.js';".encode(),) for n in range(150)}
+    modules.update({"js/app.js": (b"",), "js/lock-start.js": (b"",)})
+    groups = [f"m{n}" for n in range(10)]
+    compare("imports 150 x 10", repeat, lambda engine: engine.snapshot_preloads(modules, groups))
+    media = [(n % 20, f"{n:032x}", f"u{n % 20}/images/{n:032x}.png", n % 2) for n in range(5000)]
+    compare("backup media 5000", repeat, lambda engine: engine.backup_media(media))
     binary = bytes(range(256)) * 12288
     content_type = "multipart/form-data; boundary=----Studio_123"
     upload = (b'------Studio_123\r\nContent-Disposition: form-data; name="file"; filename="input.bin"\r\n'

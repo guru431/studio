@@ -54,9 +54,8 @@ def _draft_attachments(uid: int, message_id: str, expected: list[str] | None = N
         raise HTTPException(409, {"code": "not_ready", "message": chat.NOT_READY})
     now = clock.NOW()
     draft, values = core.fork_drafts(rows, [uuid.uuid4().hex for _ in rows], uid, now, ATTACHMENT_COLUMNS)
-    state.DB.executemany(
-        f"INSERT INTO attachments(id, user_id, {', '.join(ATTACHMENT_COLUMNS)})"
-        f" VALUES (?, ?, {', '.join('?' * len(ATTACHMENT_COLUMNS))})", values)
+    _, insert = core.dialog_copy_queries(ATTACHMENT_COLUMNS, None, None)
+    state.DB.executemany(insert, values)
     return [chat._attachment_out(item) for item in draft]
 
 
@@ -132,28 +131,19 @@ async def fork(chat_id: str, body: ForkIn, request: Request):
     try:
         draft = _draft_attachments(uid, target["id"])
         new = new_dialog(uid, row)
-        rows = state.DB.execute(
-            f"SELECT id, generation_origin, {', '.join(MESSAGE_COLUMNS)} FROM messages WHERE chat_id = ? AND unchosen = 0"
-            " AND (created, rowid) < (?, ?) ORDER BY created, rowid", (chat_id, *point)).fetchall()
-        ids = {m["id"]: uuid.uuid4().hex for m in rows}
-        state.DB.executemany(
-            f"INSERT INTO messages(id, chat_id, generation_origin, {', '.join(MESSAGE_COLUMNS)})"
-            f" VALUES (?, ?, ?, {', '.join('?' * len(MESSAGE_COLUMNS))})",
-            core.fork_bindings(rows, ids, new, None, MESSAGE_COLUMNS))
+        query, insert = core.dialog_copy_queries(MESSAGE_COLUMNS, chat_id, point)
+        rows = state.DB.execute(*query).fetchall()
+        ids = core.dialog_copy_ids(rows, uuid.uuid4)
+        state.DB.executemany(insert, core.fork_bindings(rows, ids, new, None, MESSAGE_COLUMNS))
         summary_upto = ids.get(row["summary_upto"])
         if row["summary"] is not None and summary_upto is not None:
             state.DB.execute("UPDATE chats SET summary = ?, summary_upto = ?, summary_at = ? WHERE id = ?",
                              (row["summary"], summary_upto, row["summary_at"], new))
         if ids:
-            marks = ", ".join("?" * len(ids))
-            files = state.DB.execute(
-                f"SELECT id, message_id, {', '.join(ATTACHMENT_COLUMNS)} FROM attachments WHERE message_id IN ({marks})"
-                " ORDER BY created, rowid", tuple(ids)).fetchall()
-            attachments = {a["id"]: uuid.uuid4().hex for a in files}
-            state.DB.executemany(
-                f"INSERT INTO attachments(id, user_id, message_id, {', '.join(ATTACHMENT_COLUMNS)})"
-                f" VALUES (?, ?, ?, {', '.join('?' * len(ATTACHMENT_COLUMNS))})",
-                core.fork_bindings(files, attachments, uid, ids, ATTACHMENT_COLUMNS))
+            query, insert = core.dialog_copy_queries(ATTACHMENT_COLUMNS, ids, None)
+            files = state.DB.execute(*query).fetchall()
+            attachments = core.dialog_copy_ids(files, uuid.uuid4)
+            state.DB.executemany(insert, core.fork_bindings(files, attachments, uid, ids, ATTACHMENT_COLUMNS))
             updates = core.fork_references(rows, ids, attachments)
             state.DB.executemany("UPDATE messages SET tools = ? WHERE id = ?", updates)
         state.DB.execute("COMMIT")

@@ -15,7 +15,6 @@ import documents
 import media
 import file_tools
 import library_search
-import mts_codes
 import mts_tools
 import office_tools
 import office_preview
@@ -77,27 +76,15 @@ def period(q):
 
 
 def relative_period(action, q, uid):
-    if not q.when:
-        return
-    if q.start or q.end:
-        error("Выберите либо даты, либо период словами")
-    today = datetime.fromtimestamp(clock.NOW(), media.user_zone(uid)).date()
     try:
-        q.start, q.end = core.relative_dates(action, q.when, today)
+        core.reference_timespan(action, q, lambda: datetime.fromtimestamp(clock.NOW(), media.user_zone(uid)).date())
     except ValueError as exc:
         error(str(exc))
 
 
 async def xml_days(q, urls):
     calendars = await asyncio.gather(*(fetch(url) for url in urls))
-    try:
-        return core.calendar_days(q.start.year, calendars)
-    except ValueError as exc:
-        if exc.args == ("calendar_year",):
-            error("Календарь на этот год недоступен")
-        if exc.args == ("calendar_day",):
-            error("Неизвестный формат дня в календаре", 502)
-        raise
+    return core.reference_calendar(q.start.year, calendars, error)
 
 
 async def calendar(q):
@@ -111,11 +98,7 @@ async def calendar(q):
             raise
         source = "isdayoff.ru"
         raw = await fetch("https://isdayoff.ru/api/getdata", fallback, raw=True)
-        codes = raw.decode("ascii").strip()
-        try:
-            days = core.day_codes(fallback["year"], fallback["month"], codes)
-        except ValueError:
-            error("Неизвестный формат календаря", 502)
+        days = core.reference_day_codes(raw, fallback, error)
     return core.calendar_report(q.start, q.end, q.hours, days, source)
 
 
@@ -123,16 +106,13 @@ async def rates(q):
     if q.end:
         period(q)
     raw = await fetch("https://www.cbr.ru/scripts/XML_daily.asp", core.rates_params(q.start, q.end, None), raw=True)
-    problem, snapshot = core.rate_snapshot(fromstring(raw), q.query, bool(q.end))
+    problem, result, requests = core.reference_rates(fromstring(raw), q)
     if problem:
         error(problem)
-    if not q.end:
-        return snapshot
-    series = {}
-    for code, params in core.rates_requests(q.start, q.end, snapshot):
+    for code, params in requests or ():
         raw = await fetch("https://www.cbr.ru/scripts/XML_dynamic.asp", params, raw=True)
-        series[code] = core.rate_history(fromstring(raw))
-    return {"series": series}
+        result["series"][code] = core.rate_history(fromstring(raw))
+    return result
 
 
 async def library(q, torrents):
@@ -153,11 +133,9 @@ async def mts(action, q, request):
     admin_only = action in mts_tools.ADMIN
     if admin_only:
         auth.require_admin(request)
-    if action == "codes" and q.query.strip():
-        return core.mts_code(q.query, mts_codes.ERROR_CODES, mts_codes.HTTP_STATUS)
     local = mts_tools.directory(action, q.query)
     if local is not None:
-        return {"result": local}
+        return local
     try:
         numbers, requests = core.mts_requests(action, q, period)
     except ValueError as exc:
@@ -218,12 +196,13 @@ async def lookup(action: str, q: Query, request: Request):
                 return result
             if route == "book":
                 data = await fetch(arg, raw=True, limit=documents.DOC_MAX, missing="Проверьте номер книги")
-                if data.startswith(b"PK"):
+                if output := core.gutenberg_file(data, q.book_format):
                     auth.recheck(request)
-                    if q.book_format != "epub":
-                        data = await office_preview.convert(data, ".epub", "." + q.book_format)
+                    name, convert = output
+                    if convert:
+                        data = await office_preview.convert(data, ".epub", convert)
                         auth.recheck(request)
-                    return file_tools.download("book." + q.book_format, data)
+                    return file_tools.download(name, data)
             error("Проверьте запрос")
     except office_preview.PreviewError:
         error("конвертер недоступен или файл не удалось обработать")

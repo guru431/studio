@@ -86,9 +86,7 @@ def named(url: httpx.URL) -> bool:
 
 
 def is_allowed(url) -> bool:
-    parsed = _parse(url)
-    entry = _entry(parsed) if parsed is not None else None
-    return entry is not None and entry in allowlist() and (parsed.scheme == "https" or not named(parsed))
+    return core.gateway_allowed(_parse(url), DEFAULT_PORTS, allowlist)
 
 
 async def _resolve(host: str, port: int) -> list[str]:
@@ -96,7 +94,7 @@ async def _resolve(host: str, port: int) -> list[str]:
         infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError:
         raise httpx.ConnectError("имя не разрешилось") from None
-    return list(dict.fromkeys(info[4][0] for info in infos))
+    return core.gateway_addresses(infos)
 
 
 #: разрешение имени (хост, порт) → адреса; тесты подменяют
@@ -128,24 +126,20 @@ def _cleaner_only(conn, url) -> None:
         return
     import cleaner_route                       # цикл: cleaner_route → connections → upstream
     base, parsed = _parse(cleaner_route.settings()["base_url"] or None), _parse(url)
-    if base is None or parsed is None or (parsed.scheme, parsed.host, parsed.port or DEFAULT_PORTS.get(parsed.scheme)) != (
-            base.scheme, base.host, base.port or DEFAULT_PORTS.get(base.scheme)):
+    if not core.gateway_same_origin(base, parsed, DEFAULT_PORTS):
         raise UpstreamRefused(f"подключение {conn.id}: идёт только через Cleaner", "cleaner")
 
 
 async def _prepare(conn, url, kw: dict, keyless: bool = False, auth: str | None = None) -> tuple[httpx.URL, dict]:
     _cleaner_only(conn, url)
     parsed = _listed(conn, url)
-    headers = dict(kw.pop("headers", None) or {})
+    pin, kw = core.gateway_options(parsed, kw, DEFAULT_PORTS)
     if not keyless:
         import connections
-        headers["Authorization"] = auth if auth is not None else f"Bearer {connections.token(conn)}"
-    kw.pop("follow_redirects", None)
-    if named(parsed):
-        headers["Host"] = _host_header(parsed)
-        kw["extensions"] = {**(kw.get("extensions") or {}), "sni_hostname": parsed.raw_host.decode("ascii")}
+        kw["headers"]["Authorization"] = auth if auth is not None else f"Bearer {connections.token(conn)}"
+    if pin:
         parsed = await _pinned(conn, parsed)
-    return parsed, {**kw, "headers": headers, "follow_redirects": False}
+    return parsed, kw
 
 
 def _client(conn) -> httpx.AsyncClient:

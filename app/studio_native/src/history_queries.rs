@@ -54,7 +54,7 @@ pub(super) fn hidden_query(
 }
 
 #[pyfunction]
-fn hidden_records<'py>(
+pub(super) fn hidden_records<'py>(
     uid: i64,
     closed: &Value<'py>,
     translations: bool,
@@ -168,7 +168,7 @@ fn search_queries<'py>(
 }
 
 #[pyfunction]
-fn search_detail_query(
+pub(super) fn search_detail_query(
     section: &str,
     count: usize,
     titles: &Bound<'_, PyDict>,
@@ -199,7 +199,7 @@ fn search_detail_query(
 }
 
 #[pyfunction]
-fn job_queries(
+pub(super) fn job_queries(
     table: &str,
     columns: &str,
     current: usize,

@@ -63,7 +63,7 @@ fn oidc_settings(secret: &str, length: usize) -> bool {
 }
 
 #[pyfunction]
-fn service_proxy(parts: &Value<'_>) -> PyResult<bool> {
+pub(crate) fn service_proxy(parts: &Value<'_>) -> PyResult<bool> {
     Ok(matches!(
         parts.getattr("scheme")?.extract::<&str>()?,
         "http" | "https"
@@ -75,7 +75,7 @@ fn service_proxy(parts: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn lookup_route(mode: &str) -> PyResult<(bool, bool)> {
+pub(crate) fn lookup_route(mode: &str) -> PyResult<(bool, bool)> {
     match mode {
         "direct" => Ok((true, false)),
         "fallback" => Ok((true, true)),

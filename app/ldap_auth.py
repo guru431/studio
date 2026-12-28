@@ -61,15 +61,10 @@ def configuration() -> tuple[dict, bool]:
         except (InvalidToken, ValueError):
             return {}, True
         return (config, False) if isinstance(config, dict) else ({}, True)
-    config = {key: os.environ.get(f"STUDIO_LDAP_{env}", "") for key, env in
-              {"url": "URL", "base": "BASE_DN", "group": "GROUP_DN", "bind_dn": "BIND_DN",
-               "bind_password": "BIND_PASSWORD"}.items()}
-    config["enabled"] = bool(config["url"])
-    try:
-        config["ca_pem"] = core.base64_data(os.environ.get("STUDIO_LDAP_CA_PEM_B64", "")).decode("ascii").strip()
-    except ValueError:
-        return config, True
-    return config, False
+    config, reenter = core.ldap_environment(*(os.environ.get(f"STUDIO_LDAP_{key}", "") for key in
+                                              ("URL", "BASE_DN", "GROUP_DN", "BIND_DN", "CA_PEM_B64")))
+    config["bind_password"] = os.environ.get("STUDIO_LDAP_BIND_PASSWORD", "")
+    return config, reenter
 
 
 def public_settings() -> dict:
@@ -85,8 +80,7 @@ def prepare(body: SettingsIn, previous: tuple[dict, bool]) -> dict:
     config = core.ldap_fields(body.model_dump(exclude={"admin_password", "bind_password"}))
     password = body.bind_password
     if password is None:
-        same_target = all(config[key] == old.get(key, "") for key in ("url", "bind_dn", "ca_pem"))
-        password = old.get("bind_password", "") if same_target and not reenter else ""
+        password = old.get("bind_password", "") if core.ldap_reuse(config, old, reenter) else ""
     config["bind_password"] = password
     return config
 
@@ -128,7 +122,7 @@ def check(config: dict) -> None:
         for dn, selector in ((cfg.base, "(objectClass=*)"), (cfg.group, "(objectClass=group)")):
             conn.search(dn, selector, search_scope=BASE, attributes=[NO_ATTRIBUTES], size_limit=1,
                         time_limit=NETWORK_SEC, controls=[build_control(DOMAIN_SCOPE, True, None)])
-            if conn.result["result"] != 0 or len(conn.response) != 1 or conn.response[0]["type"] != "searchResEntry":
+            if not core.ldap_location_found(conn.result, conn.response):
                 raise Unavailable()
 
 

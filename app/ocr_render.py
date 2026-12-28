@@ -46,17 +46,10 @@ def has_layer(text: str) -> bool:
     return core.has_layer(text, LAYER_MIN_CHARS)
 
 
-def _xobjects(resources):
-    xobjects = resources.get_object().get("/XObject")
-    if xobjects is not None:
-        for ref in xobjects.get_object().values():
-            yield ref.get_object()
-
-
 def _has_image(resources, depth: int = 0) -> bool:
     """В ресурсах страницы есть картинка — XObject `/Image`, в том числе внутри `/Form` (до 3 уровней).
     Ресурсы не разбираются — True: тогда страница распознаётся, как по прежнему правилу."""
-    return core.pdf_has_image(resources, depth, _xobjects)
+    return core.pdf_has_image(resources, depth, None)
 
 
 def is_scan(page, text: str) -> bool:
@@ -75,8 +68,7 @@ def pdf_scan_pages(data: bytes) -> list[tuple[str, bool]]:
     import document_worker
     if document_worker.enabled():
         return [tuple(page) for page in document_worker.run("pdf_scan_pages", [("source.pdf", data)])]
-    pages = documents.pdf_pages(data, lambda page, text: (text, is_scan(page, text)))
-    return core.scan_pages(pages)
+    return documents.pdf_pages(data, threshold=LAYER_MIN_CHARS, scans=True)
 
 
 def pdf_layer_pages(data: bytes) -> list[tuple[str, bool]]:
@@ -85,7 +77,7 @@ def pdf_layer_pages(data: bytes) -> list[tuple[str, bool]]:
     import document_worker
     if document_worker.enabled():
         return [tuple(page) for page in document_worker.run("pdf_layer_pages", [("source.pdf", data)])]
-    return documents.pdf_pages(data, lambda page, text: (text, is_scan(page, text)))
+    return documents.pdf_pages(data, threshold=LAYER_MIN_CHARS)
 
 
 # ---- PDF ---------------------------------------------------------------------
@@ -118,8 +110,7 @@ def render_page(data: bytes, index: int, dpi: int = RENDER_DPI) -> bytes:
             raise ScanError(BROKEN) from None
         finally:
             pdf.close()
-    image.thumbnail((MAX_SIDE, MAX_SIDE))                 # округление масштаба не даст 2201
-    return _png(image)
+    return core.scan_thumbnail(image, MAX_SIDE)                 # округление масштаба не даст 2201
 
 
 # ---- фото --------------------------------------------------------------------
@@ -156,66 +147,41 @@ def photo_png(raw: bytes) -> bytes:
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError,
             Image.DecompressionBombWarning):
         raise ScanError(NOT_PHOTO, 415) from None
-    image.thumbnail((MAX_SIDE, MAX_SIDE))
-    return _png(image)
+    return core.scan_thumbnail(image, MAX_SIDE)
 
 
 # ---- картинка ----------------------------------------------------------------
 
-def _png(image: Image.Image) -> bytes:
-    image.info.clear()
-    out = io.BytesIO()
-    image.save(out, format="PNG")
-    return out.getvalue()
+_png = core.scan_png
 
 
 def is_blank(png: bytes) -> bool:
     """Почти однотонная страница без локального контраста (мелкий текст или печать)."""
     with Image.open(io.BytesIO(png)) as image:
         gray = image.convert("L")
-    return core.blank_scan(gray.histogram(), BLANK_STDDEV, lambda: gray.reduce(2).histogram())
-
-
-def _deskew_angle(gray: Image.Image) -> float:
-    """Искать угол, при котором штрихи собираются в горизонтальные строки."""
-    gray.thumbnail((640, 640), Image.Resampling.LANCZOS)
-    mask = core.scan_ink(gray.tobytes(), gray.size, True)
-    return 0 if mask is None else core.deskew_angle(mask, *gray.size)
-
+    return core.scan_empty(gray, BLANK_STDDEV)
 
 def deskew(png: bytes) -> bytes:
     """Выпрямить текст на растре OCR, сохраняя все края и предел размера."""
     with Image.open(io.BytesIO(png)) as image:
-        angle = _deskew_angle(image.convert("L"))
-        if not angle:
-            return png
-        level = image.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True, fillcolor="white")
-    level.thumbnail((MAX_SIDE, MAX_SIDE), Image.Resampling.LANCZOS)
-    return _png(level)
+        return core.scan_straighten(image, png, MAX_SIDE)
 
 
 def estimate_glyphs(png: bytes) -> int:
     """Приблизительное число знаков в регулярных рядах, по мотивам raster coverage из Translate."""
     with Image.open(io.BytesIO(png)) as image:
         gray = image.convert("L")
-    gray.thumbnail((1100, 1100), Image.Resampling.LANCZOS)
-    mask = core.scan_ink(gray.tobytes(), gray.size, False)
-    return 0 if mask is None else core.scan_glyphs(mask, *gray.size)
+    return core.scan_estimate(gray)
 
 
 def heading_png(png: bytes) -> bytes | None:
     """Верхняя треть скана отдельно, чтобы движок видел мелкие буквы шапки крупнее."""
     with Image.open(io.BytesIO(png)) as image:
-        top = image.crop(core.heading_crop(image.size))
-    size = core.heading_size(top.size, top.convert("L").getextrema(), MAX_SIDE)
-    if size is None:
-        return None
-    return _png(top.resize(size, Image.Resampling.LANCZOS) if size != top.size else top)
+        return core.scan_heading_image(image, MAX_SIDE)
 
 
 def contrast_variant(png: bytes) -> bytes | None:
     """Перечитать бледную страницу или негатив в прежних координатах."""
     with Image.open(io.BytesIO(png)) as image:
         gray = image.convert("L")
-    rgb = core.scan_levels(gray)
-    return None if rgb is None else _png(rgb)
+    return core.scan_variant(gray)
