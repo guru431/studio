@@ -157,7 +157,7 @@ async def test_consumed_background_notification_finishes_when_cli_reports_idle(b
     client.items.put_nowait(result(result="готово", origin={"kind": "human"}))
     if not idle_before_result:
         client.items.put_nowait(idle)
-    await asyncio.wait_for(asyncio.shield(turn.task), 0.5)
+    await turn.task
     assert CHAT not in runner.live() and client.disconnected
     assert not turn.background_notices and not turn.background_reply
     assert sent[-1]["e"]["status"] == "done"
@@ -228,7 +228,7 @@ async def test_input_absorbed_by_the_running_response_finishes_on_idle(backgroun
     client.items.put_nowait(lifecycle("session_state_changed", state="idle"))
     await drain(client)
     assert turn.finishing, ("ход висит", turn.pending, turn.background_tasks, turn.cli_state)
-    await asyncio.wait_for(asyncio.shield(turn.task), 0.5)
+    await turn.task
     assert CHAT not in runner.live() and runner.activity() == []
     assert client.disconnected and turn.pending == 0
     assert not turn.background_notices and not turn.background_reply
@@ -262,7 +262,7 @@ async def test_queue_goes_out_on_idle_after_absorbed_input(background, caplog):
     client.items.put_nowait(assistant(text("Следующий ответ")))
     client.items.put_nowait(result(result="готово"))
     client.items.put_nowait(lifecycle("session_state_changed", state="idle"))
-    await asyncio.wait_for(asyncio.shield(turn.task), 0.5)
+    await turn.task
     assert done_statuses(sent) == ["done"]
     assert any(f["e"] == {"k": "followup_sent", "id": queued["id"]} for f in sent)
 
@@ -278,7 +278,7 @@ async def test_stop_with_absorbed_input_ends_stopped_once(background):
     assert client.interrupted
     client.items.put_nowait(result("error_during_execution", is_error=True, terminal_reason="aborted_tools"))
     client.items.put_nowait(lifecycle("session_state_changed", state="idle"))
-    await asyncio.wait_for(asyncio.wait({turn.task}), 0.5)
+    await turn.task
     assert done_statuses(sent) == ["stopped"] and client.disconnected
 
 
@@ -300,7 +300,7 @@ async def test_permission_card_with_absorbed_input_finishes_once(background):
     client.items.put_nowait(assistant(text("Ответ на оба")))
     client.items.put_nowait(result(result="готово"))
     client.items.put_nowait(lifecycle("session_state_changed", state="idle"))
-    await asyncio.wait_for(asyncio.shield(turn.task), 0.5)
+    await turn.task
     assert done_statuses(sent) == ["done"]
     assert [f["e"]["k"] for f in sent if f["e"]["k"] in ("ask", "asked")] == ["ask", "asked"]
 
@@ -312,7 +312,7 @@ async def test_error_result_with_absorbed_input_ends_with_its_words(background):
     assert await client.queried.get() == "Уточнение"
     client.items.put_nowait(client.replay(1))
     client.items.put_nowait(result("error_during_execution", is_error=True, errors=["Сбой ответа"]))
-    await asyncio.wait_for(asyncio.shield(turn.task), 0.5)
+    await turn.task
     assert [(f["e"]["status"], f["e"].get("message")) for f in sent if f["e"]["k"] == "done"] == [("error", "Сбой ответа")]
 
 
@@ -334,9 +334,10 @@ async def test_first_stop_ends_a_turn_whose_cli_is_idle(background):
     await stalled_absorbed_steer(runner, client)
     assert turn.pending == 1 and turn.cli_state == "idle" and not turn.finishing
     await runner.stop(PID, CHAT)
-    await asyncio.wait_for(asyncio.wait({turn.task}), 0.5)  # отменённая задача кончается CancelledError после done
+    with pytest.raises(asyncio.CancelledError):
+        await turn.task
     assert client.interrupted and client.disconnected
-    assert [f["e"]["status"] for f in sent if f["e"]["k"] == "done"] == ["stopped"]
+    assert CHAT not in runner.live() and done_statuses(sent) == ["stopped"]
 
 
 @pytest.fixture
@@ -360,7 +361,7 @@ async def test_idle_cli_without_an_answer_ends_the_turn_after_the_limit(backgrou
     await stalled_absorbed_steer(runner, client)
     assert calls == [limits.IDLE_INPUT_SEC] and CHAT in runner.live()
     release.set()
-    await asyncio.wait_for(asyncio.shield(turn.task), 0.5)
+    await turn.task
     assert client.disconnected and CHAT not in runner.live()
     assert [(f["e"]["status"], f["e"].get("message")) for f in sent if f["e"]["k"] == "done"] == [("error", turns.STALLED)]
     line = next(r.getMessage() for r in caplog.records if "простаивает" in r.getMessage())
@@ -378,7 +379,7 @@ async def test_idle_limit_waits_only_for_explicit_input(background, stall):
     assert calls == [] and CHAT in runner.live()
     client.items.put_nowait(lifecycle("task_updated", "shell", patch={"status": "completed"}))
     client.items.put_nowait(result(result="готово"))
-    await asyncio.wait_for(asyncio.shield(turn.task), 0.5)
+    await turn.task
     assert [f["e"]["status"] for f in sent if f["e"]["k"] == "done"] == ["done"]
 
 
@@ -392,7 +393,7 @@ async def test_idle_before_the_result_still_reads_the_result(background):
     client.items.put_nowait(assistant(text("Ответ на оба")))
     client.items.put_nowait(lifecycle("session_state_changed", state="idle"))
     client.items.put_nowait(result("error_during_execution", is_error=True, errors=["Сбой ответа"]))
-    await asyncio.wait_for(asyncio.shield(turn.task), 0.5)
+    await turn.task
     assert [(f["e"]["status"], f["e"].get("message")) for f in sent if f["e"]["k"] == "done"] == [("error", "Сбой ответа")]
 
 
@@ -412,7 +413,7 @@ async def test_idle_before_the_cli_reads_new_input_keeps_the_turn(background):
     client.items.put_nowait(assistant(text("Ответ на уточнение")))
     client.items.put_nowait(result(result="готово"))
     client.items.put_nowait(lifecycle("session_state_changed", state="idle"))
-    await asyncio.wait_for(asyncio.shield(turn.task), 0.5)
+    await turn.task
     assert [f["e"]["status"] for f in sent if f["e"]["k"] == "done"] == ["done"]
     assert any(f["e"].get("text") == "Ответ на уточнение" for f in sent)
 
