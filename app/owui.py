@@ -223,7 +223,7 @@ class ResolveIn(BaseModel):
 # ---- строки --------------------------------------------------------------------------------------------------------
 
 def _row(uid: int, aid: int):
-    row = state.DB.execute("SELECT * FROM owui_accounts WHERE id = ? AND user_id = ?", (aid, uid)).fetchone()
+    row = core.owui_owned_account(state.DB, aid, uid)
     if row is None:
         raise HTTPException(404, NOT_FOUND)
     return row
@@ -250,8 +250,7 @@ def _fingerprint(der: bytes) -> str:
 
 def _out(row) -> dict:
     """Строка списка. `who_enc` не расшифровался — `reenter` и состояние `relogin`: вход заново спросит и email."""
-    cert = _fingerprint(ssl.PEM_cert_to_DER_cert(row["cert_pem"])) if row["cert_pem"] else None
-    return core.owui_account(row, _who(row), cert)
+    return core.owui_account_card(row, ssl.PEM_cert_to_DER_cert, _fingerprint, _who)
 
 
 def _label(text: str) -> str:
@@ -284,8 +283,7 @@ def _listed(base: str) -> None:
 
 
 def _duplicate(uid: int, base: str, owui_user_id: str, skip: int | None = None) -> bool:
-    rows = state.DB.execute("SELECT id, who_enc FROM owui_accounts WHERE user_id = ? AND base_url = ?", (uid, base))
-    return core.owui_duplicate(rows, owui_user_id, skip, _who)
+    return core.owui_duplicate_account(state.DB, uid, base, owui_user_id, skip, _who)
 
 
 # ---- отказы и сертификат -------------------------------------------------------------------------------------------
@@ -482,7 +480,7 @@ async def _revoke_issued(acc, session_id: str, token: str) -> None:
 async def drop_user(uid: int, *, revoke: bool = True) -> None:
     """Учётку Студии удаляют (`revoke`) или отключают: сессии Open WebUI отозвать (каждую — не дольше `REVOKE_SEC`,
     параллельно), рабочие токены забыть. Строки при удалении уносит каскад `users`."""
-    accounts = [_account(row) for row in state.DB.execute("SELECT * FROM owui_accounts WHERE user_id = ?", (uid,))]
+    accounts = core.owui_account_list(state.DB, uid, False, _account)
     for acc in accounts:
         await owui_link.drop_account(acc.id)
     if revoke:
@@ -504,14 +502,11 @@ def _owui_id(value: str, missing: dict) -> str:
 def _ok(acc, response: httpx.Response, kind: type | tuple[type, ...]):
     """Тело ответа Open WebUI нужного вида; 429 и 5xx — отказы Студии, всё прочее — `owui_shape`."""
     _refused(acc, response)
-    try:
-        body = core.json_decode(response.content)
-    except ValueError:
-        body = object()
-    if response.status_code != 200 or not isinstance(body, kind):
+    checked = core.owui_checked_body(response, kind)
+    if checked is None:
         log.warning("owui %d: ответ Open WebUI не той формы (код %d)", acc.id, response.status_code)
         raise shape_error(acc)
-    return body
+    return checked[0]
 
 
 def _view(acc, make, raw):
@@ -673,8 +668,7 @@ async def delete_chat(aid: int, chat: str, request: Request):
         if not _ok(acc, response, bool):
             raise HTTPException(422, REFUSED)
         owui_link.forget_chat(aid, chat)
-        state.DB.execute("DELETE FROM chat_shares WHERE user_id = ? AND item_kind = ? AND item_id = ?",
-                         (acc.user_id, OWUI, f"{aid}:{chat}"))
+        core.owui_forget_share(state.DB, acc.user_id, OWUI, f"{aid}:{chat}")
 
 
 class _Relay(StreamingResponse):
@@ -726,10 +720,7 @@ async def file_content(aid: int, fid: str, request: Request):
         headers = core.owui_file_headers(mime)
         async def chunks():
             async for chunk in response.aiter_bytes(chunk_size=media.CHUNK):
-                current = state.DB.execute("SELECT base_url,cert_pem,state FROM owui_accounts WHERE id=? AND user_id=?",
-                                           (aid, acc.user_id)).fetchone()
-                if (not lock_policy.stream_live(request.state.digest, acc.user_id, {"owui"})
-                        or not core.owui_file_current(current, acc)):
+                if not core.owui_file_live(state.DB, acc, request.state.digest, lock_policy.stream_live):
                     raise ConnectionError("Open WebUI file transfer interrupted")
                 yield chunk
         return _Relay(stack.pop_all(), chunks(), media_type=mime, headers=headers)
@@ -819,16 +810,10 @@ async def _send_turn(acc, body: SendIn, chat: str | None, parent: str | None,
         try:
             response = await call(acc, "POST", "/api/chat/completions", json=payload)
         finally:
-            cleanup = core.owui_draft_cleanup(acc.id, items, response.status_code if response is not None else None)
-            if cleanup is not None:
-                state.DB.execute(*cleanup)
+            core.owui_sent_files(state.DB, acc.id, items, response)
         _cut_status(acc, response, NO_CHAT)
-        queued, found = core.owui_sent(_ok(acc, response, dict), chat)
-        if queued:                                                    # в чате идёт ответ: Open WebUI взял в очередь
-            owui_link.untrack(acc.id, answer_id)
-            link = owui_link.LINKS.get(acc.id)
-            if link is not None:
-                link.publish({"type": "queued", "chat_id": chat})
+        queued, found = core.owui_delivery_state(_ok(acc, response, dict), chat, acc.id, answer_id, owui_link)
+        if queued:
             log.info("owui %d: сообщение в очереди", acc.id)
             return chat, answer_id, True
         if found is None:
@@ -952,13 +937,12 @@ async def _cleanup_upload(acc, file_id: str) -> None:
 async def discard_file(aid: int, fid: str, request: Request):
     acc = load(request.state.user.id, aid)
     fid = _owui_id(fid, NO_FILE)
-    args = (aid, fid)
     async with _file_lock(aid):
         auth.recheck(request)
-        if not state.DB.execute("SELECT 1 FROM owui_file_drafts WHERE account_id = ? AND file_id = ?", args).fetchone():
+        if not core.owui_has_draft(state.DB, aid, fid):
             raise HTTPException(404, NO_FILE)
         await _delete_remote_file(acc, fid)
-        state.DB.execute("DELETE FROM owui_file_drafts WHERE account_id = ? AND file_id = ?", args)
+        core.owui_forget_draft(state.DB, aid, fid)
     return Response(status_code=204)
 
 
@@ -1001,7 +985,7 @@ async def upload(aid: int, request: Request):
             return Response(status_code=204)
         auth.recheck(request)
         _row(acc.user_id, aid)
-        state.DB.execute("INSERT OR IGNORE INTO owui_file_drafts(account_id, file_id) VALUES (?, ?)", (aid, file_id))
+        core.owui_add_draft(state.DB, aid, file_id)
     except (HTTPException, asyncio.CancelledError):
         await _cleanup_upload(acc, file_id)
         raise
@@ -1083,8 +1067,7 @@ async def events(aid: int, request: Request):
 
 @router.get("/accounts")
 async def list_accounts(request: Request):
-    return [_out(row) for row in state.DB.execute(
-        "SELECT * FROM owui_accounts WHERE user_id = ? ORDER BY created, id", (request.state.user.id,))]
+    return core.owui_account_list(state.DB, request.state.user.id, True, _out)
 
 
 @router.post("/accounts", status_code=201)
@@ -1119,7 +1102,7 @@ async def connect(body: ConnectIn, request: Request):
 async def rename(aid: int, body: LabelIn, request: Request):
     uid = request.state.user.id
     _row(uid, aid)
-    state.DB.execute("UPDATE owui_accounts SET label = ? WHERE id = ? AND user_id = ?", (_label(body.label), aid, uid))
+    core.owui_rename_account(state.DB, _label(body.label), aid, uid)
     return _out(_row(uid, aid))
 
 
@@ -1128,8 +1111,7 @@ async def relogin(aid: int, body: LoginIn, request: Request):
     uid = request.state.user.id
     row = _row(uid, aid)
     acc, who = _account(row), _who(row)
-    known = who.get("owui_user_id")
-    email = (who.get("email") if known else None) or core.owui_label(body.email or "")
+    known, email = core.owui_login_identity(who, body.email)
     if not email:                # сохранённое не читается: email спросить, неудачей входа это не считать
         raise HTTPException(422, NEED_EMAIL)
     with _attempt(uid):
@@ -1176,7 +1158,7 @@ async def accept_certificate(aid: int, body: CertificateIn, request: Request):
     auth.recheck(request)
     operations.check(uid)
     _row(uid, aid)
-    state.DB.execute("UPDATE owui_accounts SET cert_pem = ? WHERE id = ? AND user_id = ?", (pem, aid, uid))
+    core.owui_cert_set(state.DB, pem, aid, uid)
     log.info("owui %d: принят новый сертификат", aid)
     await owui_link.restart_account(load(uid, aid))
     return _out(_row(uid, aid))
@@ -1194,7 +1176,7 @@ async def delete_account(aid: int, request: Request):
             secret = None
         token = owui_tokens._fresh(aid)
         owui_tokens.forget(aid)
-        state.DB.execute("DELETE FROM owui_accounts WHERE id = ? AND user_id = ?", (aid, uid))
+        core.owui_remove_account(state.DB, aid, uid)
     await owui_link.drop_account(aid)
     if secret is not None:
         if token is None:

@@ -18,7 +18,7 @@ router = APIRouter(prefix="/api")
 async def source(chat_id: str, message_id: str, step: int, n: int, request: Request):
     uid = request.state.user.id
     chat._chat_row(uid, chat_id)
-    found = state.DB.execute("SELECT tools FROM messages WHERE id = ? AND chat_id = ?", (message_id, chat_id)).fetchone()
+    found = core.dialog_message_sources(state.DB, message_id, chat_id)
     steps = core.json_decode(found["tools"] or "[]") if found is not None else []
     hit = core.knowledge_source(steps, step, n)
     out = knowledge.chunk(uid, chat_id, *hit) if hit is not None else None

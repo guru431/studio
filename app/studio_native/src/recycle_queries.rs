@@ -62,7 +62,7 @@ pub(super) fn recycle_locked<'py>(
 }
 
 #[pyfunction]
-fn recycle_candidates(kind: &Value<'_>, uid: i64) -> PyResult<(String, (i64,))> {
+pub(super) fn recycle_candidates(kind: &Value<'_>, uid: i64) -> PyResult<(String, (i64,))> {
     let group = kind.getattr("group")?;
     let extra = if group.is_truthy()? {
         format!(", {group}")
@@ -80,7 +80,7 @@ fn recycle_candidates(kind: &Value<'_>, uid: i64) -> PyResult<(String, (i64,))> 
 }
 
 #[pyfunction]
-fn recycle_expired(kind: &Value<'_>, edge: f64) -> PyResult<((String, (f64,)), String)> {
+pub(super) fn recycle_expired(kind: &Value<'_>, edge: f64) -> PyResult<((String, (f64,)), String)> {
     let table = kind.getattr("table")?;
     let suffix = format!(
         "deleted IS NOT NULL AND deleted < ?{}",
@@ -96,7 +96,11 @@ fn recycle_expired(kind: &Value<'_>, edge: f64) -> PyResult<((String, (f64,)), S
 }
 
 #[pyfunction]
-fn recycle_restore<'py>(kind: &Value<'py>, uid: i64, ids: &Value<'py>) -> PyResult<Query<'py>> {
+pub(super) fn recycle_restore<'py>(
+    kind: &Value<'py>,
+    uid: i64,
+    ids: &Value<'py>,
+) -> PyResult<Query<'py>> {
     Ok((
         format!(
             "UPDATE {} SET deleted = NULL WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))",

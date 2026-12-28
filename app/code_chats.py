@@ -125,14 +125,6 @@ def _turn_images(images: list[TurnImage], attachments: list[TurnAttachment]) -> 
         raise _refuse(413, "too_large", str(exc)) from None
 
 
-def _turn_counts(link, images: int, attachments: int) -> None:
-    """Число вложений хода — по пределам моста (`bridge.turn_limits`); без канала — `bridge.LIMITS_MAX`, и `ask`
-    скажет `offline`. Отказ — до моста, словами с действующим числом."""
-    counts = bridge.turn_limits(link.hello) if link is not None else bridge.LIMITS_MAX
-    if message := core.attachment_error(counts, images, attachments):
-        raise _refuse(422, "invalid", message)
-
-
 class Answer(BaseModel):
     request_id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
     decision: Literal["allow", "always", "deny"]
@@ -153,9 +145,7 @@ class Answer(BaseModel):
 
 @router.post("/agents/{aid}/projects/{pid}/search")
 async def chat_search(aid: int, pid: str, body: DiscoveryQuery, request: Request):
-    own_agent(request, aid)
-    check_pid(pid)
-    require_capability(aid, "chat_search")
+    code_transport.project_request(request, aid, pid, capability="chat_search")
     data = await code_transport.ask(request, aid, "chat_search", project=pid, query=body.query.strip())
     return {"items": _search_hits(data, single_project=True), "complete": data.get("complete") is True}
 
@@ -192,70 +182,42 @@ async def search_everywhere(body: DiscoveryQuery, request: Request):
     return {"items": found}
 
 
-def _forkable(aid: int, engine: str) -> None:
-    """Общий гейт для помощников с подзадачами и ветвлением."""
-    if engine in ("deepseek", "antigravity", "pi"):
-        raise _refuse(409, "unsupported", "Список подагентов недоступен у выбранного помощника")
-    if engine == 'opencode':
-        require_capability(aid, 'opencode_features')
+def _branch_engine(request, aid, chat, fork=None):
+    checks = require_capability, chat_engine, project_access.owner, require_engine_feature, _refuse
+    return core.device_chat_branch(request, aid, chat, bridge.ENGINE_FEATURES, fork, checks)
 
 
-def _require_subagents(request: Request, aid: int, chat: str) -> None:
-    require_capability(aid, "subagents")
-    engine = chat_engine(request, aid, chat)
-    if engine == "antigravity":
-        project_access.owner(request, aid)
-        require_engine_feature(aid, engine, "subagents")
-    else:
-        _forkable(aid, engine)
+def _starting_chat(request, aid, pid, chat=None):
+    checks = operations.check, own_agent, project_access.editable, _refuse, require_capability
+    return core.device_chat_start(request, aid, pid, chat, checks)
 
 
 @router.get("/agents/{aid}/projects/{pid}/chats/{chat}/subagents")
 async def subagents(aid: int, pid: str, chat: str, request: Request):
-    own_agent(request, aid)
-    check_pid(pid)
-    check_chat(chat)
-    _require_subagents(request, aid, chat)
+    code_transport.project_request(request, aid, pid, chat)
+    _branch_engine(request, aid, chat)
     return _relay(await code_transport.ask(request, aid, "subagents", project=pid, chat=chat))
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/subagent")
 async def subagent_history(aid: int, pid: str, chat: str, body: SubagentId, request: Request):
-    own_agent(request, aid)
-    check_pid(pid)
-    check_chat(chat)
-    _require_subagents(request, aid, chat)
+    code_transport.project_request(request, aid, pid, chat)
+    _branch_engine(request, aid, chat)
     return _relay(await code_transport.ask(request, aid, "subagent_history", project=pid, chat=chat, request_id=body.request_id))
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/fork")
 async def fork_chat(aid: int, pid: str, chat: str, body: ForkPoint, request: Request):
-    operations.check(request.state.user.id)
-    agent = own_agent(request, aid)
-    operations.check(agent["user_id"])
-    check_pid(pid)
-    check_chat(chat)
-    project_access.editable(request, aid, pid)
-    require_capability(aid, "chat_fork")
-    engine = chat_engine(request, aid, chat)
-    if engine in bridge.ENGINE_FEATURES:
-        require_engine_feature(aid, engine, "fork_point" if body.message_id else "fork")
-    else:
-        _forkable(aid, engine)
+    agent = _starting_chat(request, aid, pid, chat)
+    engine = _branch_engine(request, aid, chat, body)
     now = clock.NOW()
     recent = NEW_CHATS.setdefault(aid, deque())
-    if not core.chat_quota(recent, now, NEW_CHATS_PER_MIN):
+    if not core.device_fork_slot(recent, now, NEW_CHATS_PER_MIN):
         raise _refuse(429, "too_many", TOO_MANY)
-    recent.append(now)
     try:
         data = await code_transport.ask(request, aid, "chat_fork", project=pid, chat=chat, message_id=body.message_id)
-        child = data.get("chat")
-        if not isinstance(child, str) or child == chat:
-            raise _refuse(502, "bridge", "Мост не создал независимый чат")
-        check_chat(child)
-        operations.check(request.state.user.id)
-        operations.check(agent["user_id"])
-        state.DB.execute(*core.agent_chat_insert(agent["user_id"], aid, pid, child, now, engine, False))
+        scope = agent["user_id"], aid, pid, chat, engine
+        child = core.workspace_fork_chat(state.DB, scope, data, now, request.state.user.id, operations.check, _refuse)
     except BaseException:
         # Резерв занят до await для параллельных просьб; неудачная попытка его возвращает.
         if now in recent:
@@ -270,8 +232,7 @@ async def chats(aid: int, pid: str, request: Request):
     """Сессии машины с отметками студии; открытые строки `code_chats` проекта без сессии на машине (новый чат
     без хода) — тоже, с `empty: true`, закрытые — нет: сессию, что Claude Code вычистил по сроку, список не
     воскрешает «Новым чатом». Открытые, затем закрытые, внутри — новые сверху."""
-    agent = own_agent(request, aid)
-    check_pid(pid)
+    agent = code_transport.project_request(request, aid, pid)
     refresh = request.query_params.get("refresh") == "true" or request.headers.get('x-studio-refresh') == 'true'
     data = await code_transport.ask(request, aid, "chats", project=pid, refresh=refresh)
     include_studio = studio_cli.available(request.state.user.id, agent["user_id"])
@@ -283,16 +244,8 @@ async def new_chat(aid: int, pid: str, request: Request):
     """Номер сессии заводит студия (SDK примет заданный `session_id`); мост не зовётся — строка без хода
     безвредна, даже если компьютер уже закрыт. Поэтому открытость их и не сдерживает: строк и событий
     `session_start` (история подключений неудаляема) — не больше NEW_CHATS_PER_MIN на компьютер в минуту."""
-    operations.check(request.state.user.id)
-    agent = own_agent(request, aid)
-    operations.check(agent["user_id"])
-    check_pid(pid)
-    project_access.editable(request, aid, pid)
-    engine = chat_engine(request, aid)
-    if engine != "claude":
-        require_engine(aid, engine)
-    elif (link := bridge.LINKS.get(aid)) is not None and link.hello.get("claude_installed") is False:
-        raise _refuse(409, "unsupported", "Установите Claude Code на компьютере")
+    agent = _starting_chat(request, aid, pid)
+    engine = core.device_new_engine(request, aid, bridge.LINKS, (chat_engine, require_engine, _refuse))
     chat, now = str(uuid.uuid4()), clock.NOW()
     recent = NEW_CHATS.setdefault(aid, deque())
     scope = agent["user_id"], aid, pid, chat, engine
@@ -307,19 +260,16 @@ async def set_chat_state(aid: int, pid: str, chat: str, body: ChatState, request
     """Своя строка есть — только она, без моста. Нет — строка заводится, лишь если сессия есть на машине
     (`history` с `limit` 1: нет — 404 `not_found`, закрыт компьютер — `closed`): иначе любая сессия без PIN
     писала бы отметки без предела, а закрытая чужая сессия, вычищенная на машине, стала бы «призраком»."""
-    agent = own_agent(request, aid)
-    check_pid(pid)
-    check_chat(chat)
-    project_access.editable(request, aid, pid)
+    agent = code_transport.project_request(request, aid, pid, chat, edit=True)
     uid = agent["user_id"]
     operations.check(request.state.user.id)
     operations.check(uid)
     engine = chat_engine(request, aid, chat)
     scope = uid, aid, pid, chat
-    if not state.DB.execute(*core.agent_chat_state(scope, body.state, engine, clock.NOW(), False)).rowcount:
+    if not core.workspace_chat_update(state.DB, scope, body.state, engine, clock.NOW(), False):
         await code_transport.ask(request, aid, "history", project=pid, chat=chat, before=None, limit=1)
         operations.check(uid)
-        if not state.DB.execute(*core.agent_chat_state(scope, body.state, engine, clock.NOW(), True)).rowcount:
+        if not core.workspace_chat_update(state.DB, scope, body.state, engine, clock.NOW(), True):
             raise _refuse(404, "not_found", "чат не найден")
     return {"state": body.state}
 
@@ -328,9 +278,7 @@ async def set_chat_state(aid: int, pid: str, chat: str, body: ChatState, request
 async def rename_chat(aid: int, pid: str, chat: str, body: ChatTitle, request: Request):
     """Своё название сессии — просьба `chat_rename` мосту с `hello.chat_manage`: название хранит помощник
     (`custom-title` Claude Code, имя thread Codex), студия его не помнит. Только владельцу компьютера."""
-    project_access.owner(request, aid)
-    check_pid(pid)
-    check_chat(chat)
+    code_transport.project_request(request, aid, pid, chat, owner=True)
     title = body.title.strip()
     if not title:
         raise _refuse(422, "title", "нужно название")
@@ -346,14 +294,11 @@ async def delete_chat(aid: int, pid: str, chat: str, request: Request):
     компьютера: мост удаляет её штатным способом помощника (`chat_delete`); сессии на машине нет («Новый чат» без
     хода) — тоже удаление. Затем — строка `code_chats`, ссылки «Поделиться» на сессию (и прежние ссылки участников:
     снимок живёт до удаления исходного чата), вкладки владельца и участников, отметка «непрочитано»."""
-    project_access.owner(request, aid)
-    check_pid(pid)
-    check_chat(chat)
+    code_transport.project_request(request, aid, pid, chat, owner=True)
     uid = request.state.user.id
-    row = state.DB.execute("SELECT origin FROM code_chats WHERE user_id = ? AND agent_id = ? AND project = ?"
-                           " AND session_id = ?", (uid, aid, pid, chat)).fetchone()
+    known = core.workspace_chat_known(state.DB, uid, aid, pid, chat, True)
     require_capability(aid, "chat_manage")
-    if row is None or row["origin"] != "studio":
+    if not known:
         # Как «студия» в списке: и метка моста (сессии, начатые до `code_chats.origin` или другой Студией).
         listed = (await code_transport.ask(request, aid, "chats", project=pid)).get("items")
         if not core.studio_session(listed, chat):
@@ -371,17 +316,14 @@ async def delete_chat(aid: int, pid: str, chat: str, request: Request):
 
 def _new_chat(request: Request, aid: int, pid: str, chat: str, e: HTTPException) -> bool:
     """Мост не знает чата, а студия его завела («Новый чат», хода ещё не было — сессии на машине нет)."""
-    return e.detail["code"] == "not_found" and state.DB.execute(
-        "SELECT 1 FROM code_chats WHERE user_id = ? AND agent_id = ? AND project = ? AND session_id = ?",
-        (own_agent(request, aid)["user_id"], aid, pid, chat)).fetchone() is not None
+    return e.detail["code"] == "not_found" and core.workspace_chat_known(
+        state.DB, own_agent(request, aid)["user_id"], aid, pid, chat, False)
 
 
 @router.get("/agents/{aid}/projects/{pid}/chats/{chat}")
 async def history(aid: int, pid: str, chat: str, request: Request, before: int | None = None):
     """Страница истории от моста; новый чат студии без хода — пустая страница, а не 404."""
-    own_agent(request, aid)
-    check_pid(pid)
-    check_chat(chat)
+    code_transport.project_request(request, aid, pid, chat)
     attention = code_attention.revision(aid, pid, chat) if before is None else None
     try:
         data = await code_transport.ask(request, aid, "history", quiet=True, project=pid, chat=chat, before=before,
@@ -395,13 +337,8 @@ async def history(aid: int, pid: str, chat: str, request: Request, before: int |
 
 
 def _editable_prompt(request, aid, pid, chat):
-    project_access.owner(request, aid)
-    if state.DB.execute("SELECT 1 FROM project_members m WHERE agent_id = ? AND project = ? AND "
-                        + project_access.LIVE + " LIMIT 1", (aid, pid, clock.NOW())).fetchone():
-        raise _refuse(409, "unsupported", "Изменение истории доступно в личных проектах")
-    if chat_engine(request, aid, chat) != "codex":
-        raise _refuse(409, "unsupported", "Этот помощник не поддерживает замену отправленного сообщения")
-    require_capability(aid, "codex_prompt_revert")
+    core.workspace_edit_prompt(state.DB, request, aid, pid, chat, project_access,
+                               (clock.NOW, chat_engine, require_capability, _refuse))
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/message/delete", status_code=204)
@@ -415,9 +352,7 @@ async def delete_message(aid: int, pid: str, chat: str, body: MessagePoint, requ
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/seen", status_code=204)
 async def chat_seen(aid: int, pid: str, chat: str, body: ChatSeen, request: Request):
-    own_agent(request, aid)
-    check_pid(pid)
-    check_chat(chat)
+    code_transport.project_request(request, aid, pid, chat)
     await agent_access(aid, request)
     code_attention.seen(aid, pid, chat, body.attention, request.state.user.id)
     return Response(status_code=204)
@@ -426,8 +361,7 @@ async def chat_seen(aid: int, pid: str, chat: str, body: ChatSeen, request: Requ
 @router.post("/agents/{aid}/projects/{pid}/seen", status_code=204)
 async def project_seen(aid: int, pid: str, body: ProjectSeen, request: Request):
     """Как `chat_seen`, пачкой для одного проекта: свой компьютер или выданный проект, открытый PIN, CSRF (guard)."""
-    own_agent(request, aid)
-    check_pid(pid)
+    code_transport.project_request(request, aid, pid)
     await agent_access(aid, request)
     core.agent_mark_read(state.DB, aid, pid, request.state.user.id,
                          ((item.chat, item.attention) for item in body.items))
@@ -436,40 +370,22 @@ async def project_seen(aid: int, pid: str, body: ProjectSeen, request: Request):
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/state")
 async def chat_state(aid: int, pid: str, chat: str, body: ChatSettings, request: Request):
-    own_agent(request, aid)
-    check_pid(pid)
-    check_chat(chat)
+    code_transport.project_request(request, aid, pid, chat)
     if body.additional_directories:                 # в `ask` наблюдателю — 403; раньше возможностей моста
         project_access.editable(request, aid, pid)
     if body.access == "danger-full-access":
         project_access.owner(request, aid)
     engine = chat_engine(request, aid, chat)
-    _check_rights(aid, engine, body.access)
-    link = bridge.LINKS.get(aid)
-    if link is not None and not link.hello.get("chat_state"):
-        raise _refuse(409, "unsupported", "обновите мост для чтения настроек и контекста")
+    options = _agent_settings(aid, engine, body)
     # Мост проверяет помощника, открытость компьютера и значения по собственному каталогу.
     return _relay(await code_transport.ask(request, aid, "state", project=pid, chat=chat, model=body.model,
-                            effort=body.effort, access=body.access, **_agent_settings(aid, engine, body)))
+                                            effort=body.effort, access=body.access, **options))
 
 
-def _check_rights(aid, engine, access, request=None):
-    try:
-        owner_only, feature = core.agent_rights(access, engine, ACCESS, bridge.ENGINE_FEATURES)
-    except ValueError as exc:
-        raise _refuse(422, "access", str(exc)) from None
-    if owner_only and request is not None:
-        project_access.owner(request, aid)
-    if feature:
-        require_engine_feature(aid, engine, "rights")
-
-
-def _agent_settings(aid, engine, body):
-    link = bridge.LINKS.get(aid)
-    try:
-        return core.agent_extra_settings(link, aid, engine, body, require_engine_feature, require_capability)
-    except ValueError as exc:
-        raise _refuse(422, "invalid", str(exc)) from None
+def _agent_settings(aid, engine, body, request=None):
+    checks = project_access.owner, require_engine_feature, require_capability, _refuse
+    return core.device_chat_options(request, aid, engine, body, bridge.LINKS.get(aid),
+                                    (ACCESS, bridge.ENGINE_FEATURES), checks)
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/turn")
@@ -488,41 +404,16 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
     С `request_id` (страница повторяет отправку после обрыва связи) ход и уточнение принимаются один раз:
     повтор ждёт исхода первой просьбы и, если её приняли, отвечает JSON `{"repeat": "turn"|"steer", …}`
     вместо второй просьбы мосту (`RECEIPTS`); отказ первой повтор не держит."""
-    agent = own_agent(request, aid)
-    check_pid(pid)
-    check_chat(chat)
-    project_access.editable(request, aid, pid)
+    agent = code_transport.project_request(request, aid, pid, chat, edit=True)
     raw = await auth.small_body(request, TURN_BODY_MAX)
-    if raw is None:
-        raise _refuse(413, "too_large", "задание больше предела")
-    try:
-        body = Turn.model_validate(core.json_decode(raw))
-    except (ValueError, RecursionError):
-        # слова — с действующим числом моста (у 0.47 — 8); канал после разбора берётся заново ниже
-        link = bridge.LINKS.get(aid)
-        counts = bridge.turn_limits(link.hello) if link is not None else bridge.LIMITS_MAX
-        raise _refuse(422, "invalid", f"нужны текст и до {counts['attachments']} вложений") from None
-    if not core.agent_text_valid(body, TEXT_MAX):
-        raise _refuse(422, "text", NO_TEXT)
-    before_decode = bridge.LINKS.get(aid)
-    _turn_counts(before_decode, len(body.images), len(body.attachments))
+    body, before_decode = core.device_turn_body(raw, aid, bridge, Turn.model_validate, TEXT_MAX, NO_TEXT, _refuse)
     images, attachments = await asyncio.to_thread(_turn_images, body.images, body.attachments)
     link = bridge.LINKS.get(aid)
     if link is not before_decode:
-        _turn_counts(link, len(images), len(attachments))
-    if op == "steer" and link is not None and not link.hello.get("chat_control"):
-        raise _refuse(409, "unsupported", "Обновите мост для отправки уточнений во время работы")
-    if op == "steer" and body.mode == "queue":
-        require_capability(aid, "queue_edit")
-    engine = chat_engine(request, aid, chat)
-    if body.replace_message_id is not None:
-        if op != "turn":
-            raise _refuse(422, "invalid", "Во время хода заменять сообщения нельзя")
-        _editable_prompt(request, aid, pid, chat)
-    if engine != "claude":
-        require_engine(aid, engine)
-    opencode_settings = _agent_settings(aid, engine, body)
-    _check_rights(aid, engine, body.access, request)
+        core.device_turn_count(link, bridge, images, attachments, _refuse)
+    engine = core.workspace_turn_engine(request, (aid, pid, chat), op, body, link,
+                                        (chat_engine, require_capability, _editable_prompt, require_engine, _refuse))
+    opencode_settings = _agent_settings(aid, engine, body, request)
     scope = request.state.user.id, aid, pid, chat, engine
     try:
         key, args = core.agent_turn_plan(op, body, opencode_settings, link.hello if link else None,
@@ -575,9 +466,7 @@ class UnsentAck(BaseModel):
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/queue/recovered", status_code=204)
 async def unsent_ack(aid: int, pid: str, chat: str, body: UnsentAck, request: Request):
     # Мост подтверждает только возврат собственного текста отправителю, очередь проекта не меняется.
-    own_agent(request, aid)
-    check_pid(pid)
-    check_chat(chat)
+    code_transport.project_request(request, aid, pid, chat)
     try:
         options = core.agent_ack_options(bridge.LINKS.get(aid), body)
     except ValueError:
@@ -588,30 +477,19 @@ async def unsent_ack(aid: int, pid: str, chat: str, body: UnsentAck, request: Re
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/queue/pause")
 async def queue_pause(aid: int, pid: str, chat: str, body: QueuePause, request: Request):
-    own_agent(request, aid)
-    check_pid(pid)
-    check_chat(chat)
-    project_access.editable(request, aid, pid)
-    require_capability(aid, "queue_edit")
+    code_transport.project_request(request, aid, pid, chat, edit=True, capability="queue_edit")
     return _relay(await code_transport.ask(request, aid, "queue_pause", project=pid, chat=chat, paused=body.paused))
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/queue")
 async def queue_edit(aid: int, pid: str, chat: str, body: QueueEdit, request: Request):
-    own_agent(request, aid)
-    check_pid(pid)
-    check_chat(chat)
-    project_access.editable(request, aid, pid)
-    require_capability(aid, "queue_edit")
+    code_transport.project_request(request, aid, pid, chat, edit=True, capability="queue_edit")
     return _relay(await code_transport.ask(request, aid, "queue_edit", project=pid, chat=chat, **body.model_dump()))
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/claim")
 async def claim(aid: int, pid: str, chat: str, body: Claim, request: Request):
-    own_agent(request, aid)
-    check_pid(pid)
-    check_chat(chat)
-    project_access.editable(request, aid, pid)
+    code_transport.project_request(request, aid, pid, chat, edit=True)
     link = bridge.LINKS.get(aid)
     if link is not None and not link.hello.get("chat_control"):
         raise _refuse(409, "unsupported", "Обновите мост для переноса управления сессией")
@@ -625,9 +503,7 @@ async def live(aid: int, pid: str, chat: str, request: Request):
     Компьютер не на связи — поток ожидания: `offline {wait: true}`, пинги, затем `online`, как только мост
     вернулся (`bridge.attach`), — страница сразу открывает `live` снова, без опроса. Прежняя страница видит в
     `offline` обычный конец потока и опрашивает, как раньше."""
-    own_agent(request, aid)
-    check_pid(pid)
-    check_chat(chat)
+    code_transport.project_request(request, aid, pid, chat)
     try:
         studio = chat_engine(request, aid, chat) == "studio"
         q, data = await _watched(request, aid, chat, "watch", quiet=True, project=pid)
@@ -656,9 +532,7 @@ async def answer(aid: int, pid: str, chat: str, body: Answer, request: Request):
     вкладка), её нет у моста — 410 `gone`. Закрытие карточки (`asked`) мост шлёт всем наблюдателям. Мосту с
     `hello.answer_takeover` — и окна, что смотрят чат (`bridge.windows`): окно-владельца хода никто не смотрит —
     ответ из другого окна мост примет и передаст ему управление, без «Продолжить здесь»."""
-    own_agent(request, aid)
-    check_pid(pid)
-    check_chat(chat)
+    code_transport.project_request(request, aid, pid, chat)
     options = core.agent_answer_options(bridge.LINKS.get(aid), body, aid, chat, pid, bridge.windows)
     await code_transport.ask(request, aid, "answer", project=pid, chat=chat, **options)
     return Response(status_code=204)
@@ -666,8 +540,6 @@ async def answer(aid: int, pid: str, chat: str, body: Answer, request: Request):
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/stop", status_code=204)
 async def stop(aid: int, pid: str, chat: str, request: Request):
-    own_agent(request, aid)
-    check_pid(pid)
-    check_chat(chat)
+    code_transport.project_request(request, aid, pid, chat)
     await code_transport.ask(request, aid, "stop", project=pid, chat=chat)
     return Response(status_code=204)

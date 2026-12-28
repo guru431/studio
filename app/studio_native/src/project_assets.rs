@@ -58,7 +58,10 @@ fn project_selected_rows<'py>(
 }
 
 #[pyfunction]
-fn project_file_fields<'py>(row: &Value<'py>, chat: bool) -> PyResult<Option<Bound<'py, PyTuple>>> {
+pub(super) fn project_file_fields<'py>(
+    row: &Value<'py>,
+    chat: bool,
+) -> PyResult<Option<Bound<'py, PyTuple>>> {
     if row.is_none() {
         return Ok(None);
     }
@@ -107,7 +110,7 @@ fn project_visible_items<'py>(
 }
 
 #[pyfunction]
-fn project_archive_chat(
+pub(super) fn project_archive_chat(
     entries: &List<'_>,
     rows: &List<'_>,
     root: Option<bool>,

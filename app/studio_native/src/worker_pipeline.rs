@@ -264,7 +264,7 @@ pub(super) fn worker_source_paths<'py>(
 }
 
 #[pyfunction]
-fn worker_copy_stream(
+pub(super) fn worker_copy_stream(
     read: &Value<'_>,
     write: &Value<'_>,
     cancelled: &Value<'_>,

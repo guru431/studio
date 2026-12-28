@@ -23,30 +23,20 @@ from studio_native import core
 
 async def _estimated(uid: int, row, body: "chat_core.EstimateIn") -> dict:
     """Тело маршрута `estimate`: {"tokens", "limit"} для диалога `row` (его же отдаёт `compact_chat`)."""
-    chat_id = row["id"]
     conn = chat_records._chat_connection(uid, row["connection_id"])
     model = row["model"] or ""
     # уже отправленное или удалённое вложение (поле ещё не перерисовано) не считается, а не 404: оценка — подсказка;
     # скан, что ещё распознаётся, ходу пока не даст текста
-    query = core.draft_query(uid, body.attachment_ids, True)
-    atts = state.DB.execute(*query).fetchall() if query else []
+    atts = core.dialog_estimate_uploads(state.DB, uid, body.attachment_ids)
     limit = await chat_context.model_window(conn, model) if conn is not None else None
     if row["mcp_model_sid"] is not None:
         limit = await mcp_sections.chat_model_window(uid, row["mcp_model_sid"], model)
     rate = chat_core.ratio(conn, model)
     specs = await chat_context._turn_specs(uid, row, conn, model, body.text, atts) if conn is not None and conn.proxied and not conn.cleaner else []
-    spec = chat_context.spec_tokens(specs, rate)
-    cap = chat_core._max_images(conn, model) if conn is not None else profiles.DEFAULT_MAX_IMAGES
-    profiled = conn if conn is not None and (conn.proxied or not conn.shared) else None
-    system = chat_system.base(uid, profiled, chat_core._role(uid, row["role_id"]), row["project_id"])
-    excerpts_enabled = conn is None or not conn.cleaner
-    block = chat_limits.EXCERPT_GUESS if excerpts_enabled and knowledge.chat_kbs(uid, chat_id) else ""
-    text = chat_skills.preview(uid, body.text, body.skill_id)
-
-    history = chat_core._turn_history(chat_id, "", model, cap)
-    tokens = history.estimate(system, chat_context._excerpt_limits(limit, rate, spec),
-                              (block, chat_limits.EXCERPT_GUESS), (text, atts), excerpts_enabled)
-    return {"tokens": tokens, "limit": limit}
+    settings = profiles.DEFAULT_MAX_IMAGES, chat_limits.EXCERPT_GUESS
+    return core.dialog_estimate_context(
+        (uid, row, body, atts), (conn, model), (limit, rate, specs), settings,
+        (chat_core, chat_context, knowledge, chat_skills), (chat_system.base, chat_core._role, chat_core._max_images))
 
 
 NO_COMPACT = {"code": "no_compact", "message": "сжатие истории — для моделей через сервер Studio или MCP"}
@@ -132,7 +122,7 @@ async def summarize_dialog(uid: int, row, upto: str, *, keep_skill: bool = False
     if plan is None:
         raise chat_context._too_big(chat_core.estimate_tokens(turns, st.ratio), st.limit)
     if st.mcp_model_sid is not None and mcp_client.row(uid, st.mcp_model_sid)["protected"]:
-        state.DB.execute("UPDATE chats SET protected_used=1, web=0 WHERE id=?", (chat_id,))
+        core.dialog_protect(state.DB, chat_id, None)
     chat_limits.COMPACTING.add(chat_id)
     try:
         summary, words = await st._summarize(*plan, seed)
@@ -156,9 +146,7 @@ async def compact_chat(chat_id: str, request: Request):
     row = chat_core._chat_row(uid, chat_id)
     chat_core._busy(chat_id)
     last = chat_core._last_user(chat_id)
-    before = last and state.DB.execute(
-        "SELECT id FROM messages WHERE chat_id = ? AND unchosen = 0 AND (created, rowid) < (?, ?)"
-        " ORDER BY created DESC, rowid DESC LIMIT 1", (chat_id, last["created"], last["rowid"])).fetchone()
+    before = last and core.dialog_before_turn(state.DB, chat_id, last["created"], last["rowid"])
     if not before or before["id"] == row["summary_upto"]:
         raise HTTPException(409, {"code": "nothing", "message": NOTHING_TO_COMPACT})
     summary = await summarize_dialog(uid, row, before["id"], request=request)

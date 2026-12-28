@@ -17,13 +17,9 @@ SUMMARY_TIMEOUT = 5
 async def session_activity(request: Request, aid: int, data: dict, *, passive: bool = False) -> list:
     """Названия — из каталога моста; непрочитанные отметки живут до просмотра этой учёткой, без часового лимита
     (участнику — завершения в выданных проектах после выдачи)."""
-    agent = project_access.agent(request.state.user.id, aid, shared=True)
-    allowed = None if agent["user_id"] == request.state.user.id else project_access.projects(request.state.user.id, aid)
-    unread, hidden = core.agent_activity_scope(state.DB, aid, request.state.user.id, allowed,
-                                               studio_cli.available(request.state.user.id, agent["user_id"]))
-    link = bridge.LINKS.get(aid)
-    items, projects = core.activity_sessions(data, link.hello if link else {}, bridge.DEEPSEEK_MODEL_ID,
-                                              bridge.OPENCODE_MODEL_ID, unread, hidden)
+    uid = request.state.user.id
+    shared, items, projects = core.device_activity_read(
+        state.DB, uid, aid, data, bridge, project_access, studio_cli.available)
     limit = asyncio.Semaphore(4)
 
     async def titles(project):
@@ -41,10 +37,7 @@ async def session_activity(request: Request, aid: int, data: dict, *, passive: b
             await asyncio.gather(*(titles(project) for project in projects))
     except TimeoutError:
         pass
-    if allowed is not None:
-        project_access.agent(request.state.user.id, aid, shared=True)
-        allowed = project_access.projects(request.state.user.id, aid)
-    return core.activity_visible(items, allowed)
+    return core.device_activity_finish(items, uid, aid, shared, project_access)
 
 
 @router.get("/activity")
@@ -52,9 +45,7 @@ async def all_activity(request: Request):
     """Сводка для значка раздела: только свои доступные компьютеры, PIN не открываем (компьютер без PIN
     открывается со строкой `open` в истории подключений). Значок опрашивает её из любого раздела — все просьбы
     фоновые и срок PIN компьютера не продлевают."""
-    project_access.expire()
-    rows = core.agent_inventory(state.DB, request.state.user.id, False)
-    agents = core.activity_devices(rows, bridge.LINKS)
+    agents = core.device_activity_sources(state.DB, request.state.user.id, bridge.LINKS, project_access.expire)
 
     async def read(agent):
         aid = agent["id"]

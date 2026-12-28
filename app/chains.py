@@ -21,7 +21,7 @@ video_step = core.video_step
 
 
 def _image_row(user_id: int, media_id: str):
-    return state.DB.execute("SELECT * FROM images WHERE user_id = ? AND media_id = ?", (user_id, media_id)).fetchone()
+    return core.chain_source_image(state.DB, user_id, media_id)
 
 
 def of_source(user_id: int, media_id: "str | None") -> list[dict]:
@@ -33,8 +33,7 @@ def of_source(user_id: int, media_id: "str | None") -> list[dict]:
     def external(mid):
         import images
         remote = images._mcp_photo_row(user_id, mid)
-        if remote and state.DB.execute("SELECT 1 FROM mcp_servers WHERE id = ? AND protected = 0",
-                                       (remote["server_id"],)).fetchone():
+        if remote and core.chain_visible_server(state.DB, remote["server_id"]):
             return images._mcp_photo_out(remote)
         return None
 
@@ -61,6 +60,6 @@ def annotate(user_id: int, chain: list[dict]) -> list[dict]:
         if kind == "mcp":
             import images
             return images._mcp_photo_row(user_id, ident) is not None
-        return state.DB.execute(*core.gallery_chain_query(kind, ident, user_id)).fetchone() is not None
+        return core.gallery_chain_live(state.DB, kind, ident, user_id)
 
     return core.visible_chain(chain, live)

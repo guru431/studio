@@ -204,7 +204,7 @@ fn pending_status(
 }
 
 #[pyfunction]
-fn pending_cards<'py>(
+pub(crate) fn pending_cards<'py>(
     rows: &Value<'py>,
     now: &Value<'py>,
     ttl: f64,
@@ -232,7 +232,7 @@ fn pending_cards<'py>(
 
 type SinceQuery = (&'static str, (f64,));
 #[pyfunction]
-fn pending_queries(now: f64, ttl: f64) -> (SinceQuery, SinceQuery) {
+pub(crate) fn pending_queries(now: f64, ttl: f64) -> (SinceQuery, SinceQuery) {
     (
         (
             "SELECT id,message_id FROM chat_pending WHERE resolved IS NULL AND created<?",

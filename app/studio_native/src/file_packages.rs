@@ -49,7 +49,7 @@ fn office_zip<'py>(
 }
 
 #[pyfunction]
-fn office_zip_copy<'py>(source: &Value<'py>) -> PyResult<Bound<'py, PyBytes>> {
+pub(super) fn office_zip_copy<'py>(source: &Value<'py>) -> PyResult<Bound<'py, PyBytes>> {
     pack_zip(source.py(), |target| office_copy(source, target))
 }
 
@@ -144,7 +144,7 @@ pub(super) fn file_comparison<'py>(
 }
 
 #[pyfunction]
-fn file_searchable(
+pub(super) fn file_searchable(
     suffix: &str,
     data: &Value<'_>,
     page_count: &Value<'_>,

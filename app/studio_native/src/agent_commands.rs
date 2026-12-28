@@ -182,7 +182,7 @@ fn agent_turn_files<'py>(
 }
 
 #[pyfunction]
-fn agent_extra_settings<'py>(
+pub(super) fn agent_extra_settings<'py>(
     link: &Obj<'py>,
     aid: i64,
     engine: &str,

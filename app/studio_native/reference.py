@@ -12,6 +12,329 @@ import re
 from statistics import median
 import unicodedata
 
+from .reference_spool_io import (
+    spool_write, spool_open, spool_read, spool_log, media_discard, media_save_parts, media_file_row,
+)
+from .reference_bridge_connections import (
+    bridge_session_device, bridge_record_event, bridge_connect, bridge_user_links, bridge_email_codes,
+    bridge_rotate_key, bridge_enroll_device, bridge_revoke_device, bridge_replacement_losses,
+    bridge_install_command, bridge_validate_install, cli_vision_setting, cli_authorize_request,
+    cli_prepare_turn,
+)
+from .reference_project_sharing import (
+    dialog_project_owner, dialog_project_scope, dialog_project_create, dialog_project_members,
+    dialog_project_recipient, dialog_project_grant, dialog_project_role, dialog_project_revoke,
+    dialog_folder_touch, dialog_results_project, dialog_results_count, dialog_project_media,
+    dialog_folder_match, dialog_has_children,
+)
+from .reference_snapshot_files import (
+    publish_snapshot, retire_snapshots, publish_rotation, remove_verification, rehearsal_records,
+    rehearsal_launch,
+)
+from .reference_account_actions import (
+    account_label, account_dismiss_reset, account_disable, account_delete, account_last_admin,
+    account_active_login, account_share_token, account_remove_share, account_link_count, account_exa_key,
+    account_queued_deletions, account_directory_guid, admin_cli_result, admin_save_allowlist,
+    admin_replace_policy, admin_cli_checks, admin_directory_row, directory_enabled_accounts,
+)
+from .reference_device_updates import (
+    screen_session, notify_disconnect, notify_live_session, notify_unsubscribe, notify_clear_subscriptions,
+    notify_expire_endpoint, notify_endpoint, notify_live_chat, account_timezone, screen_seen,
+    screen_clear_presence, screen_reset_failures, screen_mobile, screen_delete_pin, screen_set_pin,
+    screen_upgrade_pin,
+)
+from .reference_dialog_messages import (
+    dialog_user_message, dialog_message, dialog_expire_browser, dialog_answer_sources, dialog_answer_status,
+    dialog_browser_status, dialog_open_cards, dialog_expire_card, dialog_request_text, dialog_cleaner_request,
+    dialog_browser_heartbeat, dialog_pending_card, dialog_visible, dialog_document_titles,
+    dialog_message_sources, dialog_recent_skill, dialog_update_todo, dialog_has_answer, dialog_latest_choice,
+    dialog_new_transcript, dialog_route_attachments, dialog_recover_streams, dialog_before_turn,
+)
+from .reference_dialog_state import (
+    dialog_current, dialog_summary_prefix, dialog_ratio, dialog_busy, dialog_round_limit, dialog_active_ids,
+    dialog_create, dialog_last_user, dialog_set_round_limit, dialog_return_to_inbox, dialog_remove_empty,
+    dialog_mark_deleted, dialog_owned, dialog_token_budget, dialog_seen, dialog_timezone,
+)
+from .reference_history_sources import (
+    chain_source_image, chain_visible_server, board_active_chats, provider_presets, provider_remove_preset,
+    linked_section_rows, linked_model_options, linked_default, linked_models, archive_project_rows,
+    archive_dialog_ids, archive_media_location, recycle_daily_usage, recycle_record_purge,
+    recycle_dialog_project,
+)
+from .reference_identity_records import (
+    login_failure_count, login_mail_setting, mail_refund, mail_invitation_rows, mail_cancel_invitations,
+    mail_set_notice, mail_recipient, mail_consume, mail_consume_bridge, mail_registered, mail_display_link,
+    mail_active_invitation, mail_recovery_account, mail_current_address, mail_notice_account,
+    authenticator_record, authenticator_redeem, authenticator_remaining, authenticator_login,
+    authenticator_challenge,
+)
+from .reference_service_records import (
+    service_put_setting, service_init_setting, operator_account, operator_create, service_setting,
+    snapshot_media, operator_account_id, snapshot_schema,
+)
+from .reference_worker_files import (
+    worker_metadata, worker_authorized, worker_stage, worker_save, worker_clean_files, worker_resume_file,
+    worker_input_file, library_link, library_publish_batch,
+)
+from .reference_dialog_uploads import (
+    dialog_add_upload, dialog_rescan, dialog_sweep_uploads, dialog_unread_uploads, dialog_flag_upload,
+    dialog_drop_upload, dialog_find_upload, dialog_sweep_empty, dialog_preview_guard, dialog_preview_file,
+    dialog_export_file,
+)
+from .reference_workspace_requests import (
+    workspace_project, workspace_response_ready, workspace_request_scope, workspace_delivery,
+    workspace_stream_user, workspace_grants_expired, workspace_change_role, workspace_completed,
+    workspace_clear_attention, workspace_revision, workspace_chat_known, workspace_chat_update,
+    workspace_fork_chat, workspace_edit_prompt, workspace_turn_engine,
+)
+from .reference_access_listing import (
+    access_forward, access_admin, access_open, access_group_list, access_memberships, access_system_member,
+    access_group_rule, access_server_rules,
+)
+from .reference_device_settings import (
+    notify_preferences, notify_save_preferences, mail_code_setting, session_end, session_device_kind,
+    login_identity,
+)
+from .reference_dialog_streaming import (
+    dialog_update_summary, dialog_store_request, dialog_can_search, dialog_protect, dialog_result_image,
+    dialog_session_open, dialog_image_count, dialog_scan_state,
+)
+from .reference_scan_sources import (
+    document_source, document_saved_source, document_visible, scan_page_access, document_queue_check,
+    scan_pending_ids, scan_counts, scan_slot, scan_lines_source, scan_launch_layer, scan_repeat_job,
+    translation_scan_route, translation_scan_ready, translation_enqueue_file,
+)
+from .reference_cleaner_login import (
+    cleaner_authorize, cleaner_grant, cleaner_exchange,
+)
+from .reference_knowledge_index import (
+    knowledge_setting, knowledge_attachment_private, knowledge_shared_catalog, knowledge_attachment_index,
+    knowledge_document_start, knowledge_attachment_heads, knowledge_over_quota, knowledge_index_state,
+    knowledge_has_queue, knowledge_attachment_doc, knowledge_release_docs, knowledge_owned_base,
+    knowledge_live_doc, knowledge_retry_index, knowledge_purge_base, knowledge_purge_doc,
+    knowledge_recycle_base, knowledge_recycle_doc, knowledge_active_chat,
+)
+from .reference_knowledge_material import (
+    knowledge_prepare, knowledge_visible_document, knowledge_read_text, knowledge_read_full,
+    knowledge_decode_file, knowledge_secret, knowledge_exact_part, knowledge_original, knowledge_masked_fields,
+    knowledge_page_marker, knowledge_is_shared,
+)
+from .reference_personal_delivery import (
+    personal_preview_file, personal_inventory, personal_issue_ticket, personal_redeem_ticket,
+    personal_stream_live, personal_upload_reply, personal_archive_reply, personal_link_issue,
+    personal_link_source, personal_link_target, personal_open_cookie, personal_take_snapshot,
+    personal_return_snapshot, folder_issue, folder_links, folder_live, folder_download_check,
+)
+from .reference_gallery_inputs import (
+    photo_upload, photo_upload_mask, photo_merge_mask, photo_fit_mask, photo_upscale_size, photo_decode_reply,
+    photo_result_mime, photo_preview_webp, scan_photo_header, scan_photo_png, scan_png_blank, scan_png_glyphs,
+    scan_png_contrast, scan_png_heading, scan_png_deskew, gallery_owned, gallery_remote, gallery_variants,
+    gallery_text_status,
+)
+from .reference_mcp_activity import (
+    mcp_dialog_media, mcp_media_size, mcp_add_media, mcp_trash_media, mcp_remove_media, mcp_end_history,
+    mcp_retry_budget, mcp_trash_gallery, mcp_file_reference, mcp_file_permission, mcp_saved_job,
+    mcp_claim_speech_part, mcp_wait_speech_part, mcp_cancel_pending, mcp_active_owner, mcp_history_exists,
+    mcp_legacy_transcript, mcp_deleted_result,
+)
+from .reference_mcp_catalog_state import (
+    mcp_model_selection, mcp_catalog_choices, mcp_choose_models, mcp_read_policy, mcp_rotated_stamp, mcp_catalog_offers,
+    mcp_observe_catalog, mcp_approve_catalog, mcp_delete_server,
+)
+from .reference_mirror_operations import (
+    mirror_new_group, mirror_set_policy, mirror_save_revisions, mirror_read_pair, mirror_last_sync,
+    mirror_decode_versions, mirror_read_snapshot, mirror_write_snapshot, mirror_display_name,
+    mirror_project_list, mirror_pair_access, mirror_owned_copy, mirror_is_busy, mirror_transfer_policy,
+    mirror_validate_policy, mirror_target_id, mirror_private, mirror_compare_scope, mirror_update_folder,
+    mirror_agent_record, mirror_after_work,
+)
+from .reference_session_checks import (
+    session_gate, login_device, passkey_assert, passkey_register,
+)
+from .reference_mcp_permissions import (
+    mcp_confirm_contract, mcp_confirmation_hint, mcp_reached_private, mcp_adopt_search, mcp_media_source_check,
+    mcp_pin_source, mcp_repeat_target, mcp_create_ticket, mcp_read_ticket,
+)
+from .reference_speech_sources import (
+    audio_owned, speech_text_input, speech_voice_name, speech_from_mcp, speech_from_model, speech_enqueue,
+    speech_chat_rows, speech_read_voice, speech_default, speech_restriction, transcript_card,
+    transcript_finish, voice_saved_draft, dub_request, dub_connection,
+)
+from .reference_owui_accounts import (
+    owui_account_card, owui_account_list, owui_duplicate_account, owui_file_live, owui_login_identity,
+    owui_store_secret, owui_load_secret, owui_require_login, owui_checked_body, owui_owned_account,
+    owui_forget_share, owui_has_draft, owui_forget_draft, owui_add_draft, owui_rename_account, owui_cert_set,
+    owui_remove_account, owui_account_version,
+)
+from .reference_provider_cards import (
+    provider_admin, provider_key, provider_passport, provider_snapshot, provider_passport_at,
+    provider_set_passport, provider_card,
+)
+from .reference_disk_requests import (
+    disk_member, disk_account_rows, disk_account_row, disk_remove_account, disk_credentials, disk_account_auth,
+    disk_validate_payload, disk_account_start, disk_account_finish, disk_path, disk_validate_connection,
+    disk_check_status, disk_multistatus, disk_listing, disk_assert_item, disk_export_selection,
+    disk_public_link,
+)
+from .reference_provider_changes import (
+    provider_new, provider_patch,
+)
+from .reference_cleaner_records import (
+    cleaner_recover_keys, cleaner_recover_policy, cleaner_private_upload, cleaner_public_endpoint,
+    cleaner_speech_blocked, cleaner_stalled_by_owner, cleaner_manual_info, cleaner_begin_manual,
+    cleaner_cancel_manual, cleaner_configuration, cleaner_chat_connection, cleaner_forget_route,
+    cleaner_manual_active, cleaner_manual_context, cleaner_manual_delete,
+)
+from .reference_board_sources import (
+    board_accounts, board_history_rows, board_speech, board_gallery, board_answers, board_workbench_job,
+    board_media,
+)
+from .reference_dialog_links import (
+    dialog_expire_links, dialog_disown_links, dialog_owned_link, dialog_published, dialog_link_card,
+    dialog_shared_media, dialog_shared_translation, dialog_public_link, dialog_snapshot_has_file,
+    dialog_revoke_chat_link, dialog_revoke_link, dialog_revoke_item_link, dialog_visitor_file,
+)
+from .reference_directory_search import (
+    web_available, web_exa_configured, web_exa_credential, web_exa_result, web_cache_request,
+    web_research_source, web_search_choice, web_video_request, web_video_playlist, web_video_track,
+    web_video_subtitles, catalogue_connection, catalogue_book_request, catalogue_book_rows, catalogue_profile,
+    catalogue_torrent_rows, catalogue_results, catalogue_book_selection, reference_transport,
+    reference_rate_series, reference_phone_requests,
+)
+from .reference_document_formats import (
+    document_pdf_pages, document_docx, document_extract, office_package, office_book_data,
+    office_workbook_data, office_mail, office_source_text, office_book_metadata, office_word_text,
+    office_slide_picture, office_djvu_pdf, office_preview_stage, office_preview_result, pdf_crop_text,
+    pdf_spread_images, pdf_merge_source, pdf_thumbnail_data, file_merge_source, file_operation,
+    sample_checked_service, sample_checked_image,
+)
+from .reference_library_templates import (
+    library_default_list, library_account_roles, library_account_skills, library_account_role,
+    library_account_skill, library_edit_role, library_edit_skill, library_memory_items, library_memory_ids,
+    library_memory_enabled, library_memory_forget, library_default_role, library_remove_role_default,
+    library_remove_role, library_default_skill, library_remove_skill_default, library_remove_skill,
+    library_memory_clear,
+)
+from .reference_recycle_batch import (
+    recycle_reactivate, recycle_reinstate, RecycleBatch,
+)
+from .reference_admin_reports import (
+    admin_record, admin_directory, admin_dashboard, admin_backup_notices, account_event_list,
+)
+from .reference_bridge_tasks import (
+    BridgeInitiator, BridgeMemberTurn, BridgeMirrorTurn, BridgeReceipt, CliIncoming, bridge_turn_reservation,
+    bridge_receipt_start, bridge_receipt_abort, bridge_open_call, bridge_result, bridge_check_finished,
+    bridge_dispatch, bridge_phone_delivery, cli_busy_reply, cli_prepare_request,
+)
+from .reference_turn_preparation import (
+    turn_context_plan, turn_resume_options, turn_prepare_call,
+)
+from .reference_database_handles import (
+    database_seal_copy,
+    database_connect, DatabaseReader, database_history, database_integrity, database_snapshot,
+    operator_update_admin,
+)
+from .reference_dialog_file_io import (
+    dialog_file_read, dialog_archive_check, dialog_pdf_result,
+)
+from .reference_worker_runtime import (
+    audio_source_copy, audio_worker_result, spool_workspace, spool_prepare, spool_remove_job, worker_new_state,
+    worker_open_job, worker_path_env, worker_quota, worker_step, worker_edit_commands, worker_command_env,
+    worker_repeat_command, worker_finish_job, worker_expire_audio, worker_restore_library,
+    worker_cancel_staged,
+)
+from .reference_snapshot_index import (
+    snapshot_directory, snapshot_parts,
+)
+from .reference_device_requests import (
+    device_catalog_view, device_activity_sources, device_activity_read, device_activity_finish,
+    device_usage_request, device_reset_usage, device_desktop_request, device_desktop_input,
+    device_software_request, device_cli_install, device_chat_start, device_new_engine, device_chat_branch,
+    device_fork_slot, device_turn_count, device_turn_body, device_chat_options,
+)
+from .reference_dialog_toolbox import (
+    dialog_tool_restricted, dialog_table_sources, dialog_tables_offered, dialog_table_call, dialog_table_audit,
+    dialog_tool_specs,
+)
+from .reference_provider_sections import (
+    provider_section_rows, provider_choice, provider_overview_rows, provider_link_card,
+)
+from .reference_workbench_upload import (
+    media_job_policy, media_check_worker, media_owner_job, media_signal_stop, media_retry_folder,
+    media_retry_stage, media_upload_chunk, media_finish_upload, media_close_upload, media_start_job,
+    media_selection_paths, media_verify_outputs, media_output_path, media_result_asset,
+)
+from .reference_audio_updates import (
+    speech_move_chat, speech_move_to_trash, transcript_rename, transcript_apply_edits, transcript_restore_text,
+    transcript_move_to_trash, transcript_interrupted, transcript_discard_edits, transcript_duration,
+    transcript_legacy_result, voice_update_name, voice_move_to_trash, voice_medium_location,
+)
+from .reference_gallery_updates import (
+    photo_move_to_trash, media_owned_record, video_move_to_trash, video_drop_unbound, video_has_reservation,
+)
+from .reference_scan_updates import (
+    scan_job_detail, scan_update_name, scan_move_to_trash, scan_remove_record, scan_chat_attachment,
+    scan_attach_page, scan_save_coordinates, scan_page_records, scan_recognized_pages, scan_waiting_pages,
+    scan_job_record, scan_cancel_state, scan_purge_record, scan_layer_pages, scan_first_page,
+    scan_fail_publication,
+)
+from .reference_translation_updates import (
+    translation_job_detail, translation_set_origin, translation_target_language, translation_page_states,
+    translation_job_record, translation_waiting_parts, translation_first_box, translation_export_parts,
+    translation_scan_progress, translation_source_boxes, translation_export_pairs, translation_repeat_source,
+)
+from .reference_document_dispatch import (
+    scan_apply_revisions,
+    document_next_job, document_start_job, scan_has_running, scan_write_attachment, scan_complete_page,
+    scan_line_pages, translation_photo_heads,
+)
+from .reference_owner_lists import (
+    account_history_preview, export_media_rows, card_samples, scan_source_sections, search_model_list,
+    completed_job_notice, ntfy_devices, provider_list, provider_get, cleaner_renew_workspace,
+)
+from .reference_project_documents import (
+    project_access_read, project_access_list, project_pin_save, project_save_card, project_members_guard,
+    project_grant_member, project_tree_read, project_tree_insert, project_chat_results, project_ready_count,
+    project_publish_files, project_dialog_files, project_member_documents, project_index_pending,
+    project_index_complete, project_index_enabled, project_index_change, project_document_search,
+    project_folder_page, project_save_ttl, project_deleted_groups,
+)
+from .reference_audio_execution import (
+    audio_waiting_label, audio_queue_full, audio_store_stage, audio_take_next, audio_resume_queues,
+    audio_finish_unstarted, audio_cancel_tasks, speech_batch_rows, speech_chat_page, speech_commit_edit,
+    speech_finish_notice, transcript_file_records, transcript_next_text, transcript_after_upload,
+    transcript_new_job, transcript_repeat_job, transcript_suggestions, transcript_chat_file, voice_add_record,
+    voice_listing, voice_samples_list, voice_sample_access, voice_choose_sample, voice_retire_unused,
+)
+from .reference_dialog_queries_live import (
+    dialog_message_files, dialog_messages_in_order, dialog_turn_snapshot, dialog_pending_scans,
+    dialog_visible_list, dialog_apply_patch, dialog_personal_project, dialog_expire_pending,
+    dialog_dispatch_reminders, dialog_checkpoint, dialog_estimate_uploads, dialog_estimate_context,
+)
+from .reference_gallery_dispatch import (
+    gallery_start_photo, gallery_start_video, gallery_active_videos, gallery_release_video, gallery_bind_video,
+    gallery_video_results, gallery_update_video, gallery_video_detail, gallery_chain_live, media_space_by_type,
+    media_has_links, media_forget_cookies,
+)
+from .reference_knowledge_search import (
+    knowledge_worker_next, knowledge_queue_missing, knowledge_visible_ids, knowledge_owner_bases,
+    knowledge_available, knowledge_document_views, knowledge_vector_key, knowledge_vector_matches,
+    knowledge_rank_candidates, knowledge_record_page, knowledge_mark_deadline,
+)
+from .reference_project_transfers import (
+    project_locate_media, project_resolve_asset, project_new_folder, project_upload_start,
+    project_discard_upload, project_receive_block, project_write_block, project_release_block,
+    project_accept_block, project_read_block, project_upload_commit, project_section_file,
+    project_archive_source, project_zip_selection, project_zip_entries, project_zip_live,
+)
+from .reference_owner_dashboard import (
+    owner_dashboard, login_start, session_handle, account_record_event,
+)
+from .reference_source_exchange import (
+    mcp_get_server, mcp_list_servers, mcp_server_card, mcp_current_headers, mcp_invocation_ready,
+    mcp_finish_call, mcp_upload_issue, mcp_upload_target, mcp_reuse_upload, mcp_save_upload,
+    mcp_history_record, cleaner_route_owner, cleaner_resolve_route, owui_sent_files, owui_delivery_state,
+)
 from .reference_content_delivery import (
     reading_voice, reading_origin, delivery_item, delivery_pin_failure, delivery_password_failure,
 )

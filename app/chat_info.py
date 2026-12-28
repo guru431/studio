@@ -44,7 +44,7 @@ class TokenBudget(BaseModel):
 async def set_budget(body: TokenBudget, request: Request):
     uid = request.state.user.id
     operations.check(uid)
-    state.DB.execute("UPDATE users SET chat_token_budget = ? WHERE id = ?", (body.tokens, uid))
+    core.dialog_token_budget(state.DB, body.tokens, uid)
     return {"tokens": body.tokens}
 
 

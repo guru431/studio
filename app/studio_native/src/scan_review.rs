@@ -237,7 +237,7 @@ impl ScanReview {
 }
 
 #[pyfunction]
-fn scan_external(
+pub(super) fn scan_external(
     external: &Bound<'_, PyDict>,
     releasing: &Bound<'_, PyDict>,
     uid: i64,
@@ -252,7 +252,7 @@ fn scan_external(
 }
 
 #[pyfunction]
-fn scan_repeat_files<'py>(
+pub(super) fn scan_repeat_files<'py>(
     source: &Value<'py>,
     pages: &Value<'py>,
 ) -> PyResult<(Vec<Value<'py>>, Vec<Value<'py>>)> {

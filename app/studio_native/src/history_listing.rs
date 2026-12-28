@@ -114,7 +114,7 @@ fn project_history_preview<'py>(
 }
 
 #[pyfunction]
-fn project_history_save<'py>(
+pub(super) fn project_history_save<'py>(
     db: &Obj<'py>,
     uid: i64,
     pid: &Obj<'py>,
@@ -148,7 +148,7 @@ fn project_history_revoke<'py>(db: &Obj<'py>, uid: Obj<'py>) -> PyResult<i64> {
 }
 
 #[pyfunction]
-fn project_history_expire(db: &Obj<'_>, now: f64) -> PyResult<()> {
+pub(super) fn project_history_expire(db: &Obj<'_>, now: f64) -> PyResult<()> {
     if !db.getattr("in_transaction")?.is_truthy()?
         && db
             .one(

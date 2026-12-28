@@ -13,7 +13,7 @@ use crate::photo::photo_text_jobs;
 type Query<'py> = (String, Tuple<'py>);
 
 #[pyfunction]
-fn job_selection<'py>(
+pub(super) fn job_selection<'py>(
     table: &str,
     columns: &str,
     uid: &Value<'py>,
@@ -116,7 +116,7 @@ pub(super) fn job_cards<'py>(
 }
 
 #[pyfunction]
-fn speech_headers<'py>(
+pub(super) fn speech_headers<'py>(
     uid: i64,
     groups: &Tuple<'py>,
     length: usize,
@@ -145,7 +145,7 @@ fn speech_headers<'py>(
 }
 
 #[pyfunction]
-fn speech_panels<'py>(
+pub(super) fn speech_panels<'py>(
     groups: &Tuple<'py>,
     headers: &Value<'py>,
     jobs: &Dict<'py>,

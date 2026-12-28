@@ -155,7 +155,7 @@ fn mirror_source_info<'py>(source: &Dict<'py>) -> PyResult<(Value<'py>, Value<'p
 }
 
 #[pyfunction]
-fn mirror_policy<'py>(
+pub(super) fn mirror_policy<'py>(
     exclude: &Value<'py>,
     patterns: &Value<'py>,
     limit: usize,
@@ -245,7 +245,7 @@ pub(super) fn mirror_compare<'py>(
 }
 
 #[pyfunction]
-fn mirror_pair_ok(mine: &Value<'_>, other: &Value<'_>) -> PyResult<bool> {
+pub(super) fn mirror_pair_ok(mine: &Value<'_>, other: &Value<'_>) -> PyResult<bool> {
     Ok(!mine.is_none()
         && !other.is_none()
         && other.get_item("grp")?.eq(mine.get_item("grp")?)?

@@ -21,7 +21,7 @@ pub(super) fn delivery_languages(rows: &Value<'_>) -> PyResult<Vec<String>> {
 }
 
 #[pyfunction]
-fn ntfy_targets<'py>(rows: &List<'py>, skip: &Value<'py>) -> PyResult<List<'py>> {
+pub(super) fn ntfy_targets<'py>(rows: &List<'py>, skip: &Value<'py>) -> PyResult<List<'py>> {
     let targets = PyDict::new(rows.py());
     for row in rows {
         if !skip.contains(row.get_item("digest")?)? {

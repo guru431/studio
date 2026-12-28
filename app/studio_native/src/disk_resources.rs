@@ -11,7 +11,7 @@ type List<'py> = Bound<'py, PyList>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyclass]
-struct TransferBudget {
+pub(super) struct TransferBudget {
     limit: i128,
     reserve: i128,
     #[pyo3(get)]
@@ -32,7 +32,7 @@ impl TransferBudget {
         }
     }
 
-    fn accept(&mut self, chunk: &Value<'_>) -> PyResult<bool> {
+    pub(super) fn accept(&mut self, chunk: &Value<'_>) -> PyResult<bool> {
         let len = chunk.len()? as i128;
         let Some(next) = self.size.checked_add(len).filter(|s| *s <= self.limit) else {
             return Ok(false);
@@ -42,7 +42,7 @@ impl TransferBudget {
         Ok(true)
     }
 
-    fn fits(&self, free: i128) -> bool {
+    pub(super) fn fits(&self, free: i128) -> bool {
         self.reserve
             .checked_add(self.last)
             .is_some_and(|required| free >= required)
@@ -133,7 +133,10 @@ fn kind(entries: &Dict<'_>, parts: &Value<'_>) -> PyResult<Option<&'static str>>
 }
 
 #[pyfunction]
-fn disk_folder<'py>(tree: &Value<'py>, parent: &Value<'py>) -> PyResult<Option<Dict<'py>>> {
+pub(super) fn disk_folder<'py>(
+    tree: &Value<'py>,
+    parent: &Value<'py>,
+) -> PyResult<Option<Dict<'py>>> {
     let entries = properties(tree)?;
     if kind(&entries, parent)? == Some("folder") {
         dav_listing(&entries, parent.extract()?).map(Some)
@@ -143,12 +146,12 @@ fn disk_folder<'py>(tree: &Value<'py>, parent: &Value<'py>) -> PyResult<Option<D
 }
 
 #[pyfunction]
-fn disk_matches(tree: &Value<'_>, parts: &Value<'_>, folder: bool) -> PyResult<bool> {
+pub(super) fn disk_matches(tree: &Value<'_>, parts: &Value<'_>, folder: bool) -> PyResult<bool> {
     Ok(kind(&properties(tree)?, parts)? == Some(if folder { "folder" } else { "file" }))
 }
 
 #[pyfunction]
-fn disk_public(
+pub(super) fn disk_public(
     tree: &Value<'_>,
     parts: &Value<'_>,
     name: &str,

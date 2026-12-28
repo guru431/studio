@@ -75,9 +75,7 @@ def cipher_stamp(secret_enc) -> str:
 
 def stamp(secret_enc) -> str:
     """Отпечаток настроек MCP. Перешифровка базы сохраняет ссылки и согласия, изменения сервера их сбрасывают."""
-    digest = cipher_stamp(secret_enc)
-    row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (STAMP_ALIAS_PREFIX + digest,)).fetchone()
-    return row[0] if row is not None else digest
+    return core.mcp_rotated_stamp(state.DB, STAMP_ALIAS_PREFIX, cipher_stamp(secret_enc))
 
 
 async def catalog(session, timeout, *, refresh=False) -> Catalog:
@@ -150,8 +148,7 @@ def tool_state(raw) -> tuple[dict, dict]:
 
 def policy(sid) -> dict:
     """Политика администратора для инструментов общего сервера: {имя: строка `mcp_tool_policy`}."""
-    rows = state.DB.execute("SELECT tool, open_world, confirm FROM mcp_tool_policy WHERE server_id = ?", (sid,))
-    return core.mcp_policy_rows(rows)
+    return core.mcp_read_policy(state.DB, sid)
 
 
 def effective(tool, rule=None) -> dict:

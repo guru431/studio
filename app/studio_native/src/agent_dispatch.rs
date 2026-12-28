@@ -225,7 +225,7 @@ fn engine_error(hello: &Value<'_>, engine: &str) -> PyResult<Option<String>> {
 }
 
 #[pyfunction]
-fn usage_options<'py>(
+pub(super) fn usage_options<'py>(
     hello: &Value<'py>,
     engine: &str,
     model: &Value<'py>,
@@ -274,7 +274,7 @@ fn usage_options<'py>(
 }
 
 #[pyfunction]
-fn software_options<'py>(
+pub(super) fn software_options<'py>(
     tool: &str,
     installation: &Value<'py>,
     programs: &Value<'py>,

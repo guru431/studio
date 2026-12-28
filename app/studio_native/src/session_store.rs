@@ -8,7 +8,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySet};
 
 #[pyfunction]
-fn session_start<'py>(
+pub(super) fn session_start<'py>(
     db: &Obj<'py>,
     uid: i64,
     digest: &Obj<'py>,
@@ -107,7 +107,7 @@ fn session_remember<'py>(
 }
 
 #[pyfunction]
-fn session_event<'py>(
+pub(super) fn session_event<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     kind: &Obj<'py>,

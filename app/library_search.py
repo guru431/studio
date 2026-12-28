@@ -32,9 +32,8 @@ def file_route(source, link):
 
 
 async def request(source, route, *, params=None, form=None, limit=4 << 20, cookie="", download=False, redirects=3):
-    key = os.environ["STUDIO_JACKETT_KEY"] if source == "jackett" else None
-    method, options = core.catalogue_channel(source, route, cookie, download, key, form, params)
-    url = file_route(source, route) if download else origin(source) + route
+    method, url, options = core.catalogue_connection(source, route, cookie, download, (form, params),
+                                                       (os.environ, origin, file_route))
     async with reference_routes.stream(source, method, url, conn=CATALOG, **options) as res:
         if (next_url := core.catalogue_redirect(url, res, download, redirects)) is not None:
             return await request(source, next_url, download=True, limit=limit, redirects=redirects-1)
@@ -47,23 +46,15 @@ async def request(source, route, *, params=None, form=None, limit=4 << 20, cooki
 
 
 async def books(source, query, fmt, uid):
-    base = origin(source)
-    route, options = core.catalogue_search(source, query, fmt)
-    if source == "zlib":
-        options["cookie"] = zlib_user(uid)
+    base, route, options = core.catalogue_book_request(source, query, fmt, uid, origin, zlib_user)
     raw = await request(source, route, **options)
-    items, user = core.catalogue_payload(source, raw)
-    quota = None
-    cookie = options.get("cookie")
-    if source == "zlib":
-        if cookie and "downloads_limit" not in user:
-            try:
-                profile = core.json_decode(await request(source, "/eapi/user/profile", cookie=cookie))
-                user = profile.get("user") or {}
-            except (ValueError, KeyError, AttributeError, upstream.UpstreamRefused, httpx.HTTPError):
-                user = {}
-        quota = core.catalogue_quota(user)
-    return core.catalogue_books(source, fmt, base, items, bool(cookie)), quota
+    rows, user, profile = core.catalogue_book_rows(source, fmt, base, raw, options.get("cookie"))
+    if profile:
+        try:
+            user = core.catalogue_profile(await request(source, "/eapi/user/profile", cookie=options["cookie"]))
+        except (ValueError, KeyError, AttributeError, upstream.UpstreamRefused, httpx.HTTPError):
+            user = {}
+    return rows, core.catalogue_quota(user) if source == "zlib" else None
 
 
 def allowed_categories():
@@ -73,7 +64,7 @@ def allowed_categories():
 async def torrents(name, query, category):
     route = f"/api/v2.0/indexers/{name}/results"
     raw = await request("jackett", route, params={"Query": query})
-    return core.catalogue_torrents(name, category, allowed_categories(), core.json_decode(raw)["Results"]), None
+    return core.catalogue_torrent_rows(name, category, allowed_categories(), raw), None
 
 
 def remember(uid, rows):
@@ -87,14 +78,11 @@ def recall(uid, code, torrent=None):
 async def lookup(uid, q, torrent):
     if q.search_id:
         rows = recall(uid, q.search_id, torrent)
-        code, missing, quota = q.search_id, [], None
-    else:
-        query, sources = core.catalogue_targets(q, torrent, BOOKS, os.getenv("STUDIO_JACKETT_TRACKERS", ""))
-        tasks = [torrents(s, query, q.category) if torrent else books(s, query, q.book_format, uid) for s in sources]
-        found = await asyncio.gather(*tasks, return_exceptions=True)
-        rows, missing, quota = core.catalogue_merge(sources, found, q.limit)
-        code = remember(uid, rows)
-    return core.catalogue_response(rows, code, missing, quota)
+        return core.catalogue_response(rows, q.search_id, [], None)
+    query, sources = core.catalogue_targets(q, torrent, BOOKS, os.getenv("STUDIO_JACKETT_TRACKERS", ""))
+    tasks = [torrents(s, query, q.category) if torrent else books(s, query, q.book_format, uid) for s in sources]
+    found = await asyncio.gather(*tasks, return_exceptions=True)
+    return core.catalogue_results(uid, sources, found, q.limit, remember)
 
 
 async def torrent(uid, code, number):
@@ -111,8 +99,7 @@ async def torrent(uid, code, number):
 
 
 async def download(uid, code, number):
-    source, key, fmt = core.catalogue_selection(recall(uid, code), number, FORMATS, origin)
-    lookup = core.catalogue_download_request(source, key, zlib_user(uid) if source == "zlib" else None)
+    source, key, fmt, lookup = core.catalogue_book_selection(uid, recall(uid, code), number, FORMATS, origin, zlib_user)
     if lookup is not None:
         path, options = lookup
         raw = await request(source, path, **options)

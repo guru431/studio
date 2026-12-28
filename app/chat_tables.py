@@ -35,32 +35,12 @@ SPEC = {
 }
 
 
-def _restricted(task):
-    conn = getattr(task, "conn", None)
-    return (
-        getattr(task, "protected", False)
-        or getattr(task, "part", None) is not None
-        or getattr(conn, "cleaner", False)
-        or getattr(conn, "routed", False)
-    )
-
-
 def offered(task):
-    if _restricted(task):
-        return False
-    if getattr(task, "estimating", False):
-        return task.pending_table or state.DB.execute(*core.chat_table_query(task, MAX_CHARS, True)).fetchone() is not None
-    return bool(sources(task))
+    return core.dialog_tables_offered(state.DB, task, MAX_CHARS)
 
 
 def sources(task):
-    if _restricted(task):
-        return {}
-    visible = core.table_documents(getattr(task, "messages", ()))
-    if not visible:
-        return {}
-    rows = state.DB.execute(*core.chat_table_query(task, MAX_CHARS, False))
-    return core.visible_tables(visible, rows)
+    return core.dialog_table_sources(state.DB, task, MAX_CHARS)
 
 
 def subtotal(text, delimiter, column, groups, where, subtract=None):
@@ -68,17 +48,13 @@ def subtotal(text, delimiter, column, groups, where, subtract=None):
 
 
 def call(task, args):
-    name = args.get("filename")
-    text = sources(task).get(name) if isinstance(name, str) else None
-    if text is None:
-        return {
-            "kind": "table",
-            "error": "Для этого вызова нужна одна видимая исходная таблица с указанным именем.",
-        }
     try:
-        return core.chat_table_result(text, name, args, csv.field_size_limit())
+        result = core.dialog_table_call(state.DB, task, args, MAX_CHARS, csv.field_size_limit())
     except (ValueError, csv.Error) as exc:
         return {"kind": "table", "error": str(exc)}
+    if result is None:
+        return {"kind": "table", "error": "Для этого вызова нужна одна видимая исходная таблица с указанным именем."}
+    return result
 
 
 class InputError(ValueError):
@@ -102,14 +78,10 @@ def _json(text, field, line=1):
     return json.loads(text, parse_float=str, object_pairs_hook=unique)
 
 
-def _records(text, field):
-    return core.review_records(text, field, _json, csv.field_size_limit())
-
-
 def audit(source, corrections, key, column, group, where, model):
     """Apply an explicit patch to copies of unique rows and check decimal totals."""
-    rows, updates = _records(source, "Исходные строки"), _records(corrections, "Поправки")
-    result = core.review_table(rows, updates, key, column, group, where, model, _json)
+    result = core.dialog_table_audit((source, corrections), (key, column, group), where, model, _json,
+                                     csv.field_size_limit())
     if result is None:
         raise InputError("В ответе модели нужны группы и их числовые суммы.")
     return result

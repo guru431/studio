@@ -108,7 +108,7 @@ fn bridge_forget_session<'py>(
 }
 
 #[pyfunction]
-fn bridge_live_event<'py>(
+pub(super) fn bridge_live_event<'py>(
     link: &Obj<'py>,
     frame: &Dict<'py>,
     kinds: &Obj<'py>,
@@ -147,7 +147,7 @@ fn bridge_live_event<'py>(
 }
 
 #[pyfunction]
-fn bridge_phone_turn<'py>(
+pub(super) fn bridge_phone_turn<'py>(
     db: &Obj<'py>,
     aid: &Obj<'py>,
     item: &Dict<'py>,

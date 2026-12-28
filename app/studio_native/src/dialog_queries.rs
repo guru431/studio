@@ -9,7 +9,7 @@ type List<'py> = Bound<'py, PyList>;
 type Query<'py> = (String, List<'py>);
 
 #[pyfunction]
-fn dialog_list_query<'py>(
+pub(crate) fn dialog_list_query<'py>(
     projects: &Value<'py>,
     uid: &Value<'py>,
     now: f64,
@@ -57,7 +57,7 @@ pub(crate) fn dialog_page_query<'py>(
 }
 
 #[pyfunction]
-fn dialog_attachments_query<'py>(
+pub(crate) fn dialog_attachments_query<'py>(
     chat_id: &Value<'py>,
     page: &Value<'py>,
 ) -> PyResult<Option<Query<'py>>> {
@@ -90,7 +90,10 @@ fn dialog_attachments_query<'py>(
 }
 
 #[pyfunction]
-fn dialog_scans_query<'py>(chat_id: &Value<'py>, target: &Value<'py>) -> PyResult<Query<'py>> {
+pub(crate) fn dialog_scans_query<'py>(
+    chat_id: &Value<'py>,
+    target: &Value<'py>,
+) -> PyResult<Query<'py>> {
     let args = PyList::new(chat_id.py(), [chat_id])?;
     let mut sql = "SELECT a.id FROM attachments a JOIN messages m ON m.id = a.message_id \
         WHERE m.chat_id = ? AND a.kind = 'document'"
@@ -205,7 +208,7 @@ pub(super) fn studio_files_query<'py>(
 }
 
 #[pyfunction]
-fn project_dialog_files_query<'py>(
+pub(super) fn project_dialog_files_query<'py>(
     sources: (String, String),
     order: (String, String, String),
     uid: &Value<'py>,
@@ -234,7 +237,7 @@ fn project_dialog_files_query<'py>(
 }
 
 #[pyfunction]
-fn project_member_files_query<'py>(
+pub(super) fn project_member_files_query<'py>(
     pid: &Value<'py>,
     now: f64,
     protected: &str,

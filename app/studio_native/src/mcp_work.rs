@@ -150,7 +150,7 @@ pub(crate) fn mcp_history_start<'py>(
 }
 
 #[pyfunction]
-fn mcp_history_item_query<'py>(
+pub(crate) fn mcp_history_item_query<'py>(
     uid: &Value<'py>,
     section: &Value<'py>,
     rid: &Value<'py>,
@@ -374,7 +374,7 @@ pub(crate) fn mcp_transfer_candidates<'py>(
 }
 
 #[pyfunction]
-fn mcp_transfer_query<'py>(
+pub(crate) fn mcp_transfer_query<'py>(
     file: &Value<'py>,
     sid: &Value<'py>,
     stamp: &Value<'py>,
@@ -415,7 +415,7 @@ fn mcp_transfer_query<'py>(
 }
 
 #[pyfunction]
-fn mcp_transfer_files<'py>(
+pub(crate) fn mcp_transfer_files<'py>(
     files: &List<'py>,
     trusted: bool,
     protected: &Value<'py>,

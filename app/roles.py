@@ -142,11 +142,6 @@ async def read(request: Request, model: type[BaseModel]):
         raise HTTPException(422, INPUT) from None
 
 
-def _rows(uid: int) -> list:
-    return state.DB.execute("SELECT * FROM chat_roles WHERE user_id = ? ORDER BY position, created, id",
-                            (uid,)).fetchall()
-
-
 # ---- умолчания -------------------------------------------------------------------
 
 def seed_defaults() -> None:
@@ -158,12 +153,11 @@ def seed_defaults() -> None:
 
 
 def defaults(lang: "str | None" = None) -> list[dict]:
-    rows = state.DB.execute(*core.library_defaults_query(lang, False)).fetchall()
-    return core.role_rows(rows, True)
+    return core.library_default_list(state.DB, lang, False)
 
 
 def _default(did: int):
-    row = state.DB.execute("SELECT * FROM role_defaults WHERE id = ?", (did,)).fetchone()
+    row = core.library_default_role(state.DB, did)
     if row is None:
         raise HTTPException(404, GONE)
     return row
@@ -180,13 +174,13 @@ def create_default(lang: str, name: str, text: str) -> dict:
 
 def update_default(did: int, name: "str | None", text: "str | None") -> dict:
     row = _default(did)
-    state.DB.execute(*core.library_role_update(row, name, text, clock.NOW(), did, True))
+    core.library_edit_role(state.DB, row, name, text, clock.NOW(), did, True)
     log.info("умолчание роли %d изменено", did)
     return core.role_rows([_default(did)], True)[0]
 
 
 def delete_default(did: int) -> None:
-    if not state.DB.execute("DELETE FROM role_defaults WHERE id = ?", (did,)).rowcount:
+    if not core.library_remove_role_default(state.DB, did):
         raise HTTPException(404, GONE)
     log.info("умолчание роли %d удалено", did)
 
@@ -202,12 +196,11 @@ def list_for(uid: int, lang: str) -> list[dict]:
     """Библиотека учётки; первое чтение засевает её умолчаниями языка `lang` — один раз."""
     if (added := _install(uid, lang, refill=False)) is not None:
         log.info("роли учётки %d: засеяно %d", uid, added)
-    return core.role_rows(_rows(uid), False)
+    return core.library_account_roles(state.DB, uid)
 
 
 def get(uid: int, role_id: str) -> "dict | None":
-    row = state.DB.execute("SELECT * FROM chat_roles WHERE id = ? AND user_id = ?", (role_id, uid)).fetchone()
-    return core.role_rows([row], False)[0] if row is not None else None
+    return core.library_account_role(state.DB, uid, role_id)
 
 
 def create(uid: int, name: str, text: str) -> dict:
@@ -223,14 +216,14 @@ def update(uid: int, role_id: str, name: "str | None", text: "str | None") -> di
     role = get(uid, role_id)
     if role is None:
         raise HTTPException(404, GONE)
-    state.DB.execute(*core.library_role_update(role, name, text, clock.NOW(), role_id, False))
+    core.library_edit_role(state.DB, role, name, text, clock.NOW(), role_id, False)
     log.info("роль %s изменена", role_id[:8])
     return get(uid, role_id)
 
 
 def delete(uid: int, role_id: str) -> None:
     """Диалоги с этой ролью остаются без роли (триггер `chat_roles_delete`)."""
-    if not state.DB.execute("DELETE FROM chat_roles WHERE id = ? AND user_id = ?", (role_id, uid)).rowcount:
+    if not core.library_remove_role(state.DB, role_id, uid):
         raise HTTPException(404, GONE)
     log.info("роль %s удалена", role_id[:8])
 
@@ -239,7 +232,7 @@ def add_defaults(uid: int, lang: str) -> list[dict]:
     """Недостающие умолчания языка — по `origin`: удалённые из библиотеки возвращаются, правленые не дублируются."""
     added = _install(uid, lang, refill=True)
     log.info("роли учётки %d: добавлено умолчаний %d", uid, added)
-    return core.role_rows(_rows(uid), False)
+    return core.library_account_roles(state.DB, uid)
 
 
 # ---- API учётки ------------------------------------------------------------------

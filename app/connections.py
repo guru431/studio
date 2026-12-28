@@ -121,9 +121,7 @@ def _gone() -> HTTPException:
 
 
 def admin_controls(user_id: int | None) -> bool:
-    return user_id is None or state.DB.execute(
-        "SELECT 1 FROM users WHERE id = ? AND is_admin = 1 AND disabled = 0", (user_id,)
-    ).fetchone() is not None
+    return user_id is None or core.provider_admin(state.DB, user_id)
 
 
 def _from_row(row, user_id: int | None) -> Connection:
@@ -148,16 +146,14 @@ def _gate(user_id: int | None, gate: bool) -> tuple[str, tuple]:
 
 
 def list_for(user_id: int | None, *, gate: bool = True) -> list[Connection]:
-    rows = state.DB.execute(*core.connection_rows(_COLS, user_id, False, None, False, *_gate(user_id, gate)))
-    return [_from_row(r, user_id) for r in rows]
+    return core.provider_list(state.DB, _COLS, user_id, _gate(user_id, gate), _from_row)
 
 
 def get(user_id: int | None, conn_id: int, *, own: bool = False, gate: bool = True) -> Connection:
-    query = core.connection_rows(_COLS, user_id, True, conn_id, own, *_gate(user_id, gate))
-    row = state.DB.execute(*query).fetchone()
-    if row is None:
+    conn = core.provider_get(state.DB, _COLS, user_id, conn_id, own, _gate(user_id, gate), _from_row)
+    if conn is None:
         raise _gone()
-    return _from_row(row, user_id)
+    return conn
 
 
 def model_endpoint(conn: Connection) -> tuple:
@@ -185,18 +181,13 @@ def token(conn: Connection, *, route: bool = True) -> str:
     Cleaner (`cleaner_route.routes`) сейчас не тот, что в снимке (`routed`), или флажок администратора включён, а
     подключение внешнее и не через Cleaner (внешний шлюз s06 или srvllm), — ConnectionChanged(route): работа,
     начатая до флажка, дальше не идёт. `route=False` — только подсказка ключа карточки (`out`), запроса нет."""
-    row = state.DB.execute("SELECT user_id, kind, base_url, token_enc, cleaner, s06, via_cleaner FROM connections WHERE id = ?",
-                           (conn.id,)).fetchone()
-    changed = core.connection_key_change(conn, row, _address)
+    changed, encrypted = core.provider_key(
+        state.DB, conn, _address, route, cleaner_route.routes, cleaner_route.forced, cleaner_route.is_external,
+    )
     if changed:
-        raise upstream.ConnectionChanged(conn, deleted=changed == "deleted")
-    # маршрут — по свежим флажку администратора и списку: снимок задания, взятый до включения флажка, ключ провайдеру
-    # мимо Cleaner не понесёт, а взятый до выключения — в Cleaner (работа, идущая при смене, отказывает словами)
-    if route and (cleaner_route.routes(conn) != conn.routed
-                  or (not conn.routed and cleaner_route.forced() and cleaner_route.is_external(conn))):
-        raise upstream.ConnectionChanged(conn, deleted=False, route=True)
+        raise upstream.ConnectionChanged(conn, deleted=changed == "deleted", route=changed == "route")
     try:
-        return security.decrypt(row["token_enc"])
+        return security.decrypt(encrypted)
     except InvalidToken:
         raise upstream.UpstreamRefused(f"подключение {conn.id}: токен не расшифрован", "token") from None
 
@@ -239,58 +230,36 @@ def dropped(conn: Connection) -> bool:
 
 
 def passport_of(conn: Connection) -> dict | None:
-    row = state.DB.execute("SELECT passport FROM connections WHERE id = ? AND user_id IS ?",
-                           (conn.id, conn.owner_id)).fetchone()
-    return core.json_decode(row["passport"]) if row is not None and row["passport"] else None
-
-
-#: строка подключения, какой её видела проверка: id, владелец, вид, адрес и ключ (шифром)
-_SAME = "id = ? AND user_id IS ? AND kind = ? AND base_url = ? AND token_enc IS ? AND cleaner = ? AND s06 = ? AND via_cleaner = ?"
+    return core.provider_passport(state.DB, conn.id, conn.owner_id)
 
 
 def snapshot(conn: Connection) -> tuple:
     """Снимок для паспорта: проверка ждёт ответа до десятков секунд, а за это время токен могли сменить
     (паспорт обнулён), подключение — удалить, а его id — отдать новому подключению другого пользователя."""
-    row = state.DB.execute("SELECT token_enc FROM connections WHERE id = ? AND user_id IS ?",
-                           (conn.id, conn.owner_id)).fetchone()
-    return core.connection_snapshot(conn, row)
+    return core.provider_snapshot(state.DB, conn)
 
 
 def passport_at(snap: tuple) -> dict | None:
     """Паспорт строки, если она всё ещё та, что в снимке; иначе None."""
-    row = state.DB.execute(f"SELECT passport FROM connections WHERE {_SAME}", snap).fetchone()
-    return core.json_decode(row["passport"]) if row is not None and row["passport"] else None
+    return core.provider_passport_at(state.DB, snap)
 
 
 def save_passport(snap: tuple, passport: dict) -> bool:
     """Записать паспорт только той же строке, что в снимке; False — подключение изменили или удалили."""
-    return state.DB.execute(f"UPDATE connections SET passport = ? WHERE {_SAME}",
-                            (core.json_encode(passport, ensure_ascii=False), *snap)).rowcount == 1
+    return core.provider_set_passport(state.DB, snap, passport)
 
 
 def out(conn: Connection, passport: bool = True) -> dict:
     """passport=False — зеркала панели администратора: паспорт чужого подключения туда не идёт."""
     import sections
 
-    inherited = conn.shared and conn.user_id is not None
-    hint = ""
-    if not inherited:
-        try:
-            secret = token(conn, route=False)
-            hint = core.token_hint(secret)
-        except upstream.UpstreamRefused as e:
-            if e.reason != "token":
-                raise
-            hint = "нужно ввести заново"
-    item = core.connection_view(conn, "" if inherited else conn.base_url, sections.SECTIONS,
-                                sections.accepts(conn), dropped(conn), hint)
     import profiles
-    controls = None if inherited else (profiles.is_set(conn), admin_controls(conn.user_id))
-    core.connection_display(item, conn, cleaner_route.is_external(conn), (cleaner_route.forced, cleaner_route.configured),
-                            profiles.suggestions_of(conn), profiles.effort_ok(conn), controls)
-    if passport and not inherited:
-        item["passport"] = passport_of(conn)
-    return item
+
+    return core.provider_card(
+        conn, passport, (sections.SECTIONS, sections.accepts, dropped, token, upstream.UpstreamRefused),
+        (profiles.is_set, admin_controls, profiles.suggestions_of, profiles.effort_ok, passport_of),
+        (cleaner_route.is_external, cleaner_route.forced, cleaner_route.configured),
+    )
 
 
 # ---- проверка при сохранении ---------------------------------------------------
@@ -344,21 +313,18 @@ def _check_shared(user_id: int | None, base_url: str, cleaner: bool) -> None:
         raise _bad("server", "общий API моделей — через сервер по адресу из списка разрешённых, кроме Cleaner")
 
 
+def _checks():
+    return check_name, check_token, check_sections, check_base_url, admin_controls, _bad
+
+
+def _routes():
+    return _check_shared, _check_s06, _check_cleaner, _check_via_cleaner
+
+
 def create(user_id: int | None, body: ConnIn) -> dict:
     import sections
 
-    name, secret = check_name(body.name), check_token(body.token)
-    if body.local_models and not admin_controls(user_id):
-        raise _bad("local_models", "только администратор может объявить подключение локальным", status=403)
-    wanted = check_sections(body.kind, body.sections, body.s06)
-    base_url = check_base_url(body.kind, body.base_url)
-    _check_shared(user_id, base_url, body.cleaner)
-    if body.s06:
-        _check_s06(body.kind, base_url, body.cleaner)
-    if body.cleaner:
-        _check_cleaner(body.kind, base_url, wanted)
-    if body.via_cleaner:
-        _check_via_cleaner(body.kind, base_url, body.cleaner, body.s06, wanted)
+    name, secret, base_url, wanted = core.provider_new(user_id, body, _checks(), _routes())
     with state.transaction():               # подключение — вместе со связями или никак
         fields = name, base_url, security.encrypt(secret), upstream.is_allowed(base_url)
         cid = core.provider_insert(state.DB, user_id, body, fields, clock.NOW(), wanted, sections.set_sections)
@@ -398,46 +364,10 @@ def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
     import sections
 
     conn = get(user_id, conn_id, own=True)
-    sent = body.model_fields_set
-    changes = {}
-    if "name" in sent and body.name is not None:
-        changes["name"] = check_name(body.name)
-    kind, base_url, wanted, s06, kept = core.connection_patch_values(conn, body)
-    chosen = check_sections(kind, wanted, s06)                      # разделы — против вида всегда
-    # Прежний адрес могли убрать из списка. Это не мешает сменить имя подключения.
-    changes["base_url"] = conn.base_url if kept else check_base_url(kind, base_url)
-    cleaner, via, check_s06, check_cleaner, check_via = core.connection_flags(conn, body, kind, base_url, chosen, kept)
-    if check_s06:
-        _check_s06(kind, changes["base_url"], cleaner)
-    changes["s06"] = int(s06)
-    if body.local_models is not None:
-        if body.local_models != conn.local_models and not admin_controls(user_id):
-            raise _bad("local_models", "только администратор может объявить подключение локальным", status=403)
-        changes["local_models"] = int(body.local_models)
-    if check_cleaner:
-        _check_cleaner(kind, changes["base_url"], chosen)
-    changes["cleaner"] = int(cleaner)
-    if body.via_cleaner is not None and cleaner_route.forced() and cleaner_route.is_external(conn):
-        raise _bad("via_cleaner", "администратор требует Cleaner для внешних моделей: переключатель заблокирован")
-    changes["kind"] = kind
-    proxied = upstream.is_allowed(changes["base_url"])
-    if check_via:     # прежнее включённое не перепроверяется: адрес мог стать внутренним
-        _check_via_cleaner(kind, changes["base_url"], cleaner, s06, chosen)
-    changes["via_cleaner"] = int(via)
-    if not kept or cleaner or body.token is not None:
-        _check_shared(user_id, changes["base_url"], cleaner)
-    after = Connection(conn.id, conn.user_id, conn.name, kind, changes["base_url"], frozenset(chosen), proxied,
-                       cleaner=cleaner, s06=s06, shared=conn.shared, via_cleaner=via)
-    reachable = proxied or cleaner_route.routes(after)          # через Cleaner — серверные разделы чата и перевода открыты
-    if not core.connection_reachable(reachable, chosen, conn.sections, kept, sections.SERVER_ONLY):
-        raise _bad("server", "адрес вне списка разрешённых — уберите подключение из разделов, кроме чата,"
-                             " или попросите администратора внести адрес")
-    # Сравниваем именно список, а не conn.proxied: переключатель Cleaner ключ не меняет.
-    address = upstream.is_allowed(conn.base_url), _address(after.base_url) == _address(conn.base_url), kept
-    reset_facts = core.provider_credentials(conn, after, body, changes, address,
-                                            lambda token: security.encrypt(check_token(token)), admin_controls)
-    if reset_facts is None:
-        raise _bad("token", "новый адрес — введите токен заново")
+    changes, chosen, reset_facts = core.provider_patch(
+        conn, body, _checks(), _routes(), sections.SERVER_ONLY, Connection,
+        (upstream.is_allowed, cleaner_route, _address, lambda token: security.encrypt(check_token(token))),
+    )
     with state.transaction():
         core.provider_update(state.DB, user_id, conn_id, changes, chosen, reset_facts, sections.set_sections)
     log.info("владелец %s: подключение %d изменено", user_id, conn_id)

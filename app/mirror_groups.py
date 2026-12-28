@@ -79,7 +79,7 @@ def location(row) -> dict | None:
 
 
 def create_group(user_id: int) -> int:
-    return state.DB.execute("INSERT INTO mirror_groups(user_id) VALUES(?)", (user_id,)).lastrowid
+    return core.mirror_new_group(state.DB, user_id)
 
 
 def add(grp: int, agent: int, project: str | None, root: str | None, name: str | None, folder: str | None) -> int:
@@ -97,12 +97,7 @@ def exclusions(grp: int) -> list[str]:
 
 
 def set_exclusions(grp: int, paths: list[str], patterns: list[str] | None = None) -> None:
-    if patterns is None:
-        try:
-            patterns = exclusion_policy(grp)[1]
-        except InvalidToken:
-            patterns = []
-    core.mirror_write_policy(state.DB, grp, paths, patterns, PATTERN_POLICY, _seal)
+    core.mirror_set_policy(state.DB, grp, paths, patterns, (PATTERN_POLICY, _unseal, _seal, InvalidToken))
 
 
 def clashes(g1: int, g2: int) -> list[str]:
@@ -127,11 +122,6 @@ def remove(cid: int, *, prune: bool = True) -> None:
     core.mirror_remove_copy(state.DB, cid, prune)
 
 
-def _row(x, y):
-    a, b = sorted((x, y))
-    return state.DB.execute("SELECT * FROM mirror_pairs WHERE a=? AND b=?", (a, b)).fetchone()
-
-
 def _state(blob):
     if blob is None:
         return None
@@ -146,16 +136,15 @@ def file_revisions(cid: int) -> dict:
 
 
 def save_file_revisions(cid: int, confirmed: dict | None) -> None:
-    state.DB.execute("UPDATE mirror_copies SET file_revisions=? WHERE id=?", (_seal(confirmed or None), cid))
+    core.mirror_save_revisions(state.DB, cid, confirmed, _seal)
 
 
 def pair(x: int, y: int) -> Pair:
-    return core.mirror_pair_view(_row(x, y), x, _state, Pair)
+    return core.mirror_read_pair(state.DB, x, y, _state, Pair)
 
 
 def synced(x: int, y: int) -> float | None:
-    row = _row(x, y)
-    return row["synced"] if row is not None else None
+    return core.mirror_last_sync(state.DB, x, y)
 
 
 def _kept(cid) -> dict[str, list]:
@@ -170,7 +159,7 @@ def held_blobs(x: int) -> list[bytes | None]:
 
 def held_from(blobs: list[bytes | None]) -> dict[str, set[tuple]]:
     """Разбор `held_blobs` (без базы — можно вне цикла событий)."""
-    return core.held_versions(_state(blobs[0]) or {}, (_state(blob) or {} for blob in blobs[1:]))
+    return core.mirror_decode_versions(blobs, _state)
 
 
 def held(x: int) -> dict[str, set[tuple]]:
@@ -186,7 +175,7 @@ def _seal(value):
 def snapshot(x: int, y: int) -> tuple:
     """Сырые блобы перед записью синхронизации X → Y (на цикле событий): прежние состояния X и Y в паре и их
     накопленное."""
-    return tuple(state.DB.execute(*core.mirror_snapshot_query(x, y)).fetchone())
+    return core.mirror_read_snapshot(state.DB, x, y)
 
 
 def compute(snap: tuple, state_x: dict, state_y: dict) -> tuple:
@@ -205,14 +194,12 @@ def commit(x: int, y: int, snap: tuple, blobs: tuple, synced: float | None, *, o
 
 def save(x: int, y: int, state_x: dict, state_y: dict, synced: float | None) -> None:
     """Синхронизация X → Y: оба состояния — в пару и в накопленное своей копии (см. `compute`)."""
-    snap = snapshot(x, y)
-    commit(x, y, snap, compute(snap, state_x, state_y), synced)
+    core.mirror_write_snapshot(state.DB, (x, y), (state_x, state_y), synced, False, (_state, _seal, HELD_MAX))
 
 
 def seal(x: int, y: int, state_x: dict, state_y: dict) -> None:
     """Первая сверка совпадающих копий: записать, только если состояния `y` в паре ещё нет."""
-    snap = snapshot(x, y)
-    commit(x, y, snap, compute(snap, state_x, state_y), None, only_new=True)
+    core.mirror_write_snapshot(state.DB, (x, y), (state_x, state_y), None, True, (_state, _seal, HELD_MAX))
 
 
 def _merge_copies(keep, drop):

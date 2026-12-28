@@ -82,9 +82,7 @@ class DeleteAccount(BaseModel):
 
 
 def keep_active_admin(uid: int) -> None:
-    if state.DB.execute("SELECT 1 FROM users WHERE id = ? AND is_admin=1 AND disabled=0 AND ldap_guid IS NULL"
-                        " AND NOT EXISTS (SELECT 1 FROM users WHERE is_admin=1 AND disabled=0 AND ldap_guid IS NULL AND id != ?)",
-                        (uid, uid)).fetchone():
+    if core.account_last_admin(state.DB, uid):
         raise HTTPException(409, {"code": "last_admin", "message": "Нужен хотя бы один активный администратор."})
 
 
@@ -97,7 +95,7 @@ async def delete_user_data(uid: int, *, allow_disabled: bool = False) -> int:
     operations.check(uid, allow_disabled=allow_disabled)
     keep_active_admin(uid)
     with operations.barrier(uid):
-        state.DB.execute("UPDATE users SET disabled = 1 WHERE id = ?", (uid,))
+        core.account_disable(state.DB, uid)
         auth.forget_sessions(uid, auth.end_sessions(uid))
         email_accounts.revoke_invited_by(uid)
         await lifecycle.disconnect(uid)
@@ -108,9 +106,7 @@ async def delete_user_data(uid: int, *, allow_disabled: bool = False) -> int:
         if not await images.settle_user(uid):
             log.warning("пользователь %d: задания картинок не кончились — карту освободит срок аренды", uid)
         pending = media.pending(uid)
-        state.DB.execute("DELETE FROM settings WHERE key=?", (f"youtube_cookies:{uid}",))
-        db.retire_user_id(state.DB, uid)
-        state.DB.execute("DELETE FROM users WHERE id = ?", (uid,))
+        core.account_delete(state.DB, uid, db.USER_SEQ)
     return pending
 
 
@@ -118,7 +114,7 @@ async def delete_user_data(uid: int, *, allow_disabled: bool = False) -> int:
 async def delete_own_account(body: DeleteAccount, request: Request):
     uid = request.state.user.id
     await auth.confirm_password(uid, body.password, "удаление учётки", digest=request.state.digest)
-    row = state.DB.execute("SELECT login FROM users WHERE id = ? AND disabled = 0", (uid,)).fetchone()
+    row = core.account_active_login(state.DB, uid)
     if row is None or body.login != row["login"]:
         raise HTTPException(409, {"code": "login", "message": "Введите точный логин учётки."})
     pending = await delete_user_data(uid)
@@ -147,7 +143,7 @@ async def list_sessions(request: Request):
 async def rename_session(sid: str, body: SessionLabel, request: Request):
     uid = request.state.user.id
     digest = _session_digest(uid, sid)
-    state.DB.execute("UPDATE sessions SET label = ? WHERE digest = ? AND user_id = ?", (body.label or None, digest, uid))
+    core.account_label(state.DB, body.label or None, digest, uid)
     return Response(status_code=204)
 
 
@@ -233,9 +229,7 @@ def _label(blob) -> "str | None":
 
 def _file_links(uid) -> int:
     """Действующие ссылки на файлы «Моих файлов» учётки (my_files.py: список — там же, «Мои ссылки»)."""
-    return state.DB.execute("SELECT (SELECT COUNT(*) FROM file_links WHERE user_id = ? AND revoked IS NULL AND expires > ?)"
-                            " + (SELECT COUNT(*) FROM project_links WHERE user_id=? AND expires>? AND coalesce(remaining,1)>0)",
-                            (uid, clock.NOW(), uid, clock.NOW())).fetchone()[0]
+    return core.account_link_count(state.DB, uid, clock.NOW(), clock.NOW())
 
 
 @router.get("/access")
@@ -273,8 +267,7 @@ async def leave_shared(aid: int, request: Request):
 async def share_link(share_id: str, request: Request):
     """«Копировать ссылку» из общего списка: адрес расшифровывается только владельцу живой ссылки; ответ — `no-store`,
     в журнал — ничего. Сменили `STUDIO_DATA_KEY` — адреса не восстановить (409 `share_key`), создать новую."""
-    row = state.DB.execute("SELECT token_enc FROM chat_shares WHERE id = ? AND user_id = ?"
-                           " AND (expires IS NULL OR expires > ?)", (share_id, request.state.user.id, clock.NOW())).fetchone()
+    row = core.account_share_token(state.DB, share_id, request.state.user.id, clock.NOW())
     if row is None:
         raise HTTPException(404, {"code": "not_found", "message": "такой ссылки нет — она отключена или истекла"})
     try:
@@ -291,8 +284,7 @@ async def revoke_share(share_id: str, request: Request):
     """Отключить свою ссылку «Поделиться» из общего списка: и ту, чей чат или компьютер сейчас не открыть."""
     uid = request.state.user.id
     import chat_shares
-    row = state.DB.execute("DELETE FROM chat_shares WHERE id = ? AND user_id = ? RETURNING agent_id, item_kind",
-                           (share_id, uid)).fetchone()
+    row = core.account_remove_share(state.DB, share_id, uid)
     if row is not None:
         security_log.record(uid, "share_revoke", detail=chat_shares._detail(row["agent_id"], row["item_kind"]),
                             digest=request.state.digest, ip=auth.client_ip(request))
@@ -319,12 +311,11 @@ async def revoke_access(request: Request):
 @router.delete("/password-reset", status_code=204)
 async def dismiss_password_reset(request: Request):
     """«Понятно» у совета после сброса пароля администратором: флаг снят, совет больше не показывается."""
-    state.DB.execute("UPDATE users SET password_reset = NULL WHERE id = ?", (request.state.user.id,))
+    core.account_dismiss_reset(state.DB, request.state.user.id)
     return Response(status_code=204)
 
 
 @router.get("/security-events")
 async def security_events(request: Request, before: int | None = None):
     uid, current = request.state.user.id, security_log.handle(request.state.digest)
-    rows = state.DB.execute(*core.event_page(uid, EVENTS_PAGE, before, None)).fetchall()
-    return core.account_events(rows, current, EVENTS_PAGE)
+    return core.account_event_list(state.DB, uid, current, before, EVENTS_PAGE)

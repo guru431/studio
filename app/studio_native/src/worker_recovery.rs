@@ -20,7 +20,11 @@ fn modified(path: &Value<'_>) -> PyResult<f64> {
 }
 
 #[pyfunction]
-fn worker_expired<'py>(folders: &Value<'py>, now: f64, lifetime: f64) -> PyResult<Vec<Value<'py>>> {
+pub(super) fn worker_expired<'py>(
+    folders: &Value<'py>,
+    now: f64,
+    lifetime: f64,
+) -> PyResult<Vec<Value<'py>>> {
     let mut result = Vec::new();
     for folder in folders.try_iter()? {
         let folder = folder?;
@@ -132,7 +136,7 @@ fn worker_recover(
 }
 
 #[pyfunction]
-fn worker_stop_jobs(
+pub(super) fn worker_stop_jobs(
     folders: &Value<'_>,
     uid: &Value<'_>,
     purge: bool,

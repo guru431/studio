@@ -226,7 +226,7 @@ class Link:
         async with owui._errors(acc):
             version = await owui._config(acc)
             if version != acc.version:
-                state.DB.execute("UPDATE owui_accounts SET version = ? WHERE id = ?", (version, acc.id))
+                core.owui_account_version(state.DB, version, acc.id)
                 self.acc = acc = replace(acc, version=version)
             check = await owui.call(acc, "GET", owui.CHECK_PATH)
             if check.status_code == 401:               # отвергнут и только что выданный токен: новых ротаций не тратить

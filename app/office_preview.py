@@ -69,20 +69,11 @@ async def convert(data: bytes, suffix: str, target=".pdf") -> bytes:
 
 
 def _stage(directory, data, suffix):
-    input_path = directory / ("source" + suffix)
-    profile = directory / "profile"
-    (profile / "user").mkdir(parents=True)
-    (profile / "user" / "registrymodifications.xcu").write_text(PROFILE, encoding="utf-8")
-    input_path.write_bytes(data)
-    return input_path, profile
+    return core.office_preview_stage(directory, data, suffix, PROFILE)
 
 
 def _read_result(directory, suffix):
-    with media_spool.open_regular(directory / ("source" + suffix)) as output:
-        data = output.read(LIMIT + 1)
-    if not core.office_result(data, suffix, LIMIT):
-        raise PreviewError()
-    return data
+    return core.office_preview_result(directory, suffix, media_spool.open_regular, LIMIT, PreviewError)
 
 
 async def render(data, suffix, binary, target=".pdf"):

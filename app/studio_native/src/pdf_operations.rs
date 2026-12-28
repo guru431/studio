@@ -150,7 +150,7 @@ fn side<'py>(image: &Value<'py>, right: bool) -> PyResult<Value<'py>> {
 }
 
 #[pyfunction]
-fn pdf_thumbnail(image: &Value<'_>, right: Option<bool>) -> PyResult<String> {
+pub(super) fn pdf_thumbnail(image: &Value<'_>, right: Option<bool>) -> PyResult<String> {
     let image = match right {
         Some(right) => side(image, right)?,
         None => image.clone(),
@@ -161,7 +161,7 @@ fn pdf_thumbnail(image: &Value<'_>, right: Option<bool>) -> PyResult<String> {
 
 // В итоговый PDF попадают только пиксели и строки этой стороны, без ресурсов соседней.
 #[pyfunction]
-fn pdf_halves<'py>(
+pub(super) fn pdf_halves<'py>(
     image: &Value<'py>,
     texts: &Value<'py>,
     right_first: bool,
@@ -176,7 +176,11 @@ fn pdf_halves<'py>(
 }
 
 #[pyfunction]
-fn pdf_photo<'py>(img: &Value<'py>, out: &Value<'py>, error: &Value<'py>) -> PyResult<Value<'py>> {
+pub(super) fn pdf_photo<'py>(
+    img: &Value<'py>,
+    out: &Value<'py>,
+    error: &Value<'py>,
+) -> PyResult<Value<'py>> {
     let py = img.py();
     let (width, height) = img.getattr("size")?.extract::<(u64, u64)>()?;
     if width.saturating_mul(height) > 20_000_000 {

@@ -125,7 +125,7 @@ pub(crate) fn cleaner_retry_queries<'py>(
 }
 
 #[pyfunction]
-fn cleaner_cleanup_status(status: u16, route: bool) -> &'static str {
+pub(crate) fn cleaner_cleanup_status(status: u16, route: bool) -> &'static str {
     match status {
         204 | 404 => "done",
         401 => "key",
@@ -136,7 +136,7 @@ fn cleaner_cleanup_status(status: u16, route: bool) -> &'static str {
 }
 
 #[pyfunction]
-fn cleaner_cleanup_request<'py>(
+pub(crate) fn cleaner_cleanup_request<'py>(
     row: &Value<'py>,
     token: &Value<'py>,
 ) -> PyResult<(String, Dict<'py>)> {
@@ -160,7 +160,7 @@ fn valid(s: &str, maximum: usize) -> bool {
 }
 
 #[pyfunction]
-fn cleaner_identifier(value: &Value<'_>, maximum: usize) -> bool {
+pub(crate) fn cleaner_identifier(value: &Value<'_>, maximum: usize) -> bool {
     value.extract::<&str>().is_ok_and(|s| valid(s, maximum))
 }
 

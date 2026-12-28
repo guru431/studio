@@ -9,7 +9,7 @@ type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyclass(frozen)]
-struct AudioDispatch {
+pub(super) struct AudioDispatch {
     table: &'static str,
     columns: String,
     speech_key: Option<String>,
@@ -41,7 +41,7 @@ impl AudioDispatch {
         )
     }
 
-    fn eligible(&self) -> String {
+    pub(super) fn eligible(&self) -> String {
         format!(
             "SELECT id,user_id FROM {} WHERE state='queued' AND deleted IS NULL \
          AND user_id IN (SELECT id FROM users WHERE disabled=0)",
@@ -49,7 +49,11 @@ impl AudioDispatch {
         )
     }
 
-    fn count<'py>(&self, uid: i64, chat: &Value<'py>) -> PyResult<(&'static str, Value<'py>)> {
+    pub(super) fn count<'py>(
+        &self,
+        uid: i64,
+        chat: &Value<'py>,
+    ) -> PyResult<(&'static str, Value<'py>)> {
         if self.speech_key.is_some() {
             Ok((
                 "SELECT COUNT(DISTINCT chat_id) FROM speeches WHERE user_id = ? AND state IN ('queued', 'working') AND chat_id IS NOT ?",
@@ -63,7 +67,7 @@ impl AudioDispatch {
         }
     }
 
-    fn pending(&self, uid: i64, first: bool) -> (String, (i64,)) {
+    pub(super) fn pending(&self, uid: i64, first: bool) -> (String, (i64,)) {
         let columns = if first { self.columns.as_str() } else { "id" };
         let sort = self.speech_key.as_deref().unwrap_or("created");
         let limit = if first { " LIMIT 1" } else { "" };
@@ -76,7 +80,7 @@ impl AudioDispatch {
         )
     }
 
-    fn claim<'py>(
+    pub(super) fn claim<'py>(
         &self,
         row: &Value<'py>,
         epochs: &Dict<'py>,
@@ -101,7 +105,7 @@ impl AudioDispatch {
     }
 
     #[pyo3(signature=(job,label=None,now=None))]
-    fn stage<'py>(
+    pub(super) fn stage<'py>(
         &self,
         job: &Value<'py>,
         label: Option<&Value<'py>>,
@@ -124,7 +128,7 @@ impl AudioDispatch {
 }
 
 #[pyfunction]
-fn audio_source<'py>(
+pub(super) fn audio_source<'py>(
     row: &Value<'py>,
     uid: i64,
     get: &Value<'py>,
@@ -228,7 +232,7 @@ fn speech_blocked(rows: &Value<'_>, terminal: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn speech_edit_error<'py>(
+pub(super) fn speech_edit_error<'py>(
     row: &Value<'py>,
     chat_id: &Value<'py>,
     terminal: &Value<'py>,
@@ -322,7 +326,7 @@ fn transcript_prepare<'py>(
 }
 
 #[pyfunction]
-fn transcript_display<'py>(
+pub(super) fn transcript_display<'py>(
     row: &Value<'py>,
     jobs: &Dict<'py>,
     detail: &Value<'py>,
@@ -342,7 +346,7 @@ fn transcript_display<'py>(
 }
 
 #[pyfunction]
-fn transcript_retry_selection<'py>(
+pub(super) fn transcript_retry_selection<'py>(
     row: &Value<'py>,
     fields: &Value<'py>,
 ) -> PyResult<(bool, Option<Value<'py>>)> {
@@ -395,7 +399,10 @@ pub(super) fn transcript_file_query<'py>(
 }
 
 #[pyfunction]
-fn transcript_text_query<'py>(columns: &str, last: Value<'py>) -> (String, (Value<'py>,)) {
+pub(super) fn transcript_text_query<'py>(
+    columns: &str,
+    last: Value<'py>,
+) -> (String, (Value<'py>,)) {
     (
         format!(
             "SELECT {columns} FROM transcripts WHERE state = 'done' AND result_media_id IS NOT NULL \
@@ -406,7 +413,7 @@ fn transcript_text_query<'py>(columns: &str, last: Value<'py>) -> (String, (Valu
 }
 
 #[pyfunction]
-fn transcript_attachment_query<'py>(
+pub(super) fn transcript_attachment_query<'py>(
     att_id: &Value<'py>,
     uid: i64,
     name: &Value<'py>,

@@ -56,7 +56,7 @@ def decrypt(blob: bytes) -> str:
 
 def derivation_seed() -> str:
     """Keep durable identifiers and HMACs independent of later encryption-key rotations."""
-    row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (DERIVATION_SEED_KEY,)).fetchone()
+    row = core.service_setting(state.DB, DERIVATION_SEED_KEY)
     return decrypt(row[0]) if row is not None else state.CFG.data_key
 
 

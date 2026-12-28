@@ -3,7 +3,6 @@
 Новая база получает SCHEMA сразу последней версии; прежняя — шаги STEPS от своей версии.
 Шаг только добавляет: код предыдущей выкладки (откат install.sh) с новой базой работает."""
 import sqlite3
-from contextlib import closing, nullcontext
 from pathlib import Path
 
 import db_migrations
@@ -22,26 +21,12 @@ def __getattr__(name):
 
 def reader(conn):
     """Фабрика отдельного соединения чтения; временная база в памяти имеет одно соединение."""
-    location = conn.execute("PRAGMA database_list").fetchone()[2]
-    if not location:
-        return lambda: nullcontext(conn)
-    uri = Path(location).as_uri() + "?mode=ro"
-    def open_reader():
-        db = sqlite3.connect(uri, uri=True)
-        db.row_factory = sqlite3.Row
-        db.create_function("casefold", 1, str.casefold, deterministic=True)
-        return closing(db)
-    return open_reader
+    return core.DatabaseReader(conn)
 
 
 def connect(path: Path | str, *, cached_statements: int = 128) -> sqlite3.Connection:
     """Автокоммит (isolation_level=None): транзакции — явным BEGIN."""
-    conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None, cached_statements=cached_statements)
-    conn.row_factory = sqlite3.Row
-    conn.create_function("casefold", 1, str.casefold, deterministic=True)
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA foreign_keys=ON")
-    return conn
+    return core.database_connect(path, cached_statements)
 
 
 def page(conn: sqlite3.Connection, table: str, user_id: int, before: "float | None", before_id: "str | None",
@@ -53,8 +38,7 @@ def page(conn: sqlite3.Connection, table: str, user_id: int, before: "float | No
     пропадают. after — (created, id) записи: limit ближайших более новых, в том же порядке ленты
     (просмотр листает от записи вне загруженной ленты). table, columns и extra (« AND …» с extra_args) —
     из кода, не из запроса."""
-    sql, args = core.history_cursor((table, columns, extra), user_id, extra_args, before, before_id, after, limit)
-    return conn.execute(sql, args)
+    return core.database_history(conn, (table, columns, extra), user_id, extra_args, (before, before_id, after), limit)
 
 
 #: наибольший id удалённой учётки (settings): `users.id` без AUTOINCREMENT, а SQLite выдал бы max(id) + 1 — и новой

@@ -353,7 +353,7 @@ pub(crate) fn mcp_search_allowed(
 }
 
 #[pyfunction]
-fn mcp_section_gate<'py>(
+pub(crate) fn mcp_section_gate<'py>(
     selected: &Value<'py>,
     uid: &Value<'py>,
     sid: &Value<'py>,

@@ -241,10 +241,22 @@ pub fn project_index<'py>(
     maximum: u64,
     extensions: HashSet<String>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    count_index(rows, maximum, extensions, |_| Ok(true))
+}
+
+pub(super) fn count_index<'py>(
+    rows: &Value<'py>,
+    maximum: u64,
+    extensions: HashSet<String>,
+    include: impl Fn(&Value<'py>) -> PyResult<bool>,
+) -> PyResult<Bound<'py, PyDict>> {
     let py = rows.py();
     let (mut pending, mut failed, mut unsupported, mut empty) = (0usize, 0usize, 0usize, 0usize);
     for row in rows.try_iter()? {
         let row = row?;
+        if !include(&row)? {
+            continue;
+        }
         let size = row.get_item(3)?.extract::<u64>()?;
         let name = row.get_item(1)?.extract::<String>()?.to_lowercase();
         let suffix = name.rfind('.').filter(|&i| i > 0).map(|i| &name[i..]);

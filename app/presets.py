@@ -45,8 +45,7 @@ class PresetIn(BaseModel):
 
 
 def items(uid, section):
-    rows = state.DB.execute("SELECT * FROM presets WHERE user_id = ? AND section = ? ORDER BY created DESC, id DESC",
-                            (uid, section))
+    rows = core.provider_presets(state.DB, uid, section)
     return core.preset_items(rows.fetchall())
 
 
@@ -62,8 +61,7 @@ def save(uid, section, name, values):
 
 
 def remove(uid, section, preset_id):
-    count = state.DB.execute("DELETE FROM presets WHERE id = ? AND user_id = ? AND section = ?",
-                             (preset_id, uid, section)).rowcount
+    count = core.provider_remove_preset(state.DB, preset_id, uid, section)
     if not count:
         raise HTTPException(404, {"code": "gone", "message": "такого пресета нет"})
     return Response(status_code=204)

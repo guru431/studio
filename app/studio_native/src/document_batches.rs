@@ -75,7 +75,7 @@ fn scan_revision_rows<'py>(
 }
 
 #[pyfunction]
-fn scan_coordinates_query<'py>(
+pub(super) fn scan_coordinates_query<'py>(
     sid: &Value<'py>,
     wanted: &str,
     probe: bool,
@@ -177,7 +177,9 @@ pub(super) fn translation_set_glossary(uid: i64, body: &Value<'_>) -> PyResult<G
 
 type PreviewQuery<'py> = (&'static str, (Value<'py>,));
 #[pyfunction]
-fn translation_previews_query<'py>(ids: &Value<'py>) -> PyResult<Option<PreviewQuery<'py>>> {
+pub(super) fn translation_previews_query<'py>(
+    ids: &Value<'py>,
+) -> PyResult<Option<PreviewQuery<'py>>> {
     if !ids.is_truthy()? {
         return Ok(None);
     }
@@ -222,7 +224,7 @@ pub(super) fn translation_expired_scan<'py>(
 }
 
 #[pyfunction]
-fn document_visible_query<'py>(
+pub(super) fn document_visible_query<'py>(
     uid: i64,
     id: &Value<'py>,
     columns: &str,

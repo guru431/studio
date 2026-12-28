@@ -22,27 +22,14 @@ MAX_SECONDS = 600
 
 
 def plan(uid, mode, mix, volume, *, submitting=False):
-    if submitting and core.dub_locked(lock_policy.RESTRICTED.get(), True):
-        raise HTTPException(423, {"code": "screen_locked", "message": "студия заперта"})
-    if not core.dub_settings(mode, mix, volume):
-        raise HTTPException(422, {"code": "dub", "message": "Проверьте параметры озвучки видео"})
-    operations.check(uid)
     choices = ((kind, sections.resolve(uid, kind, None, None)) for kind in ("transcribe", "translate", "speech"))
-    try:
-        sources, conn, model = core.dub_sources(mode, choices, protected_policy.api_model_trusted)
-    except ValueError as exc:
-        raise HTTPException(409, {"code": "dub", "message": str(exc)}) from None
-    voice, _ = speeches._read_voice(uid, conn, model)
-    return dict(sources=sources, mode=mode, mix=mix, volume=volume, voice=voice)
+    return core.dub_request(uid, (mode, mix, volume), lock_policy.RESTRICTED.get() if submitting else None, choices,
+                            (operations.check, protected_policy.api_model_trusted, speeches._read_voice), HTTPException)
 
 
 def connection(job, kind):
-    operations.check(job.user_id)
-    cid, name, url = job.dubbing["sources"][kind]
-    conn, model = sections.resolve(job.user_id, kind, cid, name)
-    if not protected_policy.api_model_trusted(conn) or not core.dub_target_matches(conn, model, (cid, name, url)):
-        raise HTTPException(409, {"code": "dub", "message": "Проверьте параметры озвучки видео"})
-    return conn, model
+    return core.dub_connection(job, kind, operations.check, sections.resolve, protected_policy.api_model_trusted,
+                               HTTPException)
 
 
 def timed_cues(segments, duration):

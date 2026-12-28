@@ -118,8 +118,7 @@ def _new_variant(chat_id: str) -> str:
 
 
 def _user_turn(chat_id: str, message_id: str):
-    row = state.DB.execute("SELECT rowid, * FROM messages WHERE chat_id = ? AND id = ? AND role = 'user'",
-                           (chat_id, message_id)).fetchone()
+    row = core.dialog_user_message(state.DB, chat_id, message_id)
     if row is None:
         raise _gone("такого сообщения нет")
     return row
@@ -207,8 +206,7 @@ async def cleaner_copy(chat_id: str, body: CleanerCopyIn, request: Request):
     conn = _chat_connection(uid, row["connection_id"])
     if conn is None or not conn.cleaner:
         raise cleaner.refused("Выберите подключение Cleaner")
-    message = state.DB.execute("SELECT * FROM messages WHERE id = ? AND chat_id = ?",
-                               (body.message_id, chat_id)).fetchone()
+    message = core.dialog_message(state.DB, body.message_id, chat_id)
     if message is None:
         raise _gone()
     documents = core.cleaner_documents(_attachments(chat_id).get(body.message_id, []))
@@ -359,8 +357,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
         mcp_explicit = mcp_client.present(uid, fresh["mcp_ids"])
         # ответ прямого подключения, который так и не сохранили (вкладку закрыли), — не вечная загрузка;
         # живой ответ сюда не доходит: его ждёт _busy
-        state.DB.execute("UPDATE messages SET status = 'error' WHERE chat_id = ? AND via = 'browser'"
-                         " AND status = 'streaming'", (chat_id,))
+        core.dialog_expire_browser(state.DB, chat_id)
         # Новый ход оставляет выбранный вариант. Правка удаляет хвост и переиспользует сообщение.
         if not body.regenerate:
             user_mid = _write_user(chat_id, body, edit, content, mark, via, model, now, atts)
@@ -377,25 +374,14 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
         # знания (выдержки больших документов, блок баз) ищутся после записи хода — в StreamTask, когда поток уже
         # идёт с пингами (прямому подключению — до ответа JSON); здесь — решение и проверка с оценкой выдержек.
         # Cleaner сверяет запрос с предпросмотром — без знаний
-        kbs = not conn.cleaner and bool(knowledge.chat_kbs(uid, chat_id))
-        cut, search = set(), False
-        if scans:                                    # контекст и предел — после распознавания (_await_scans)
-            messages, known = [], {}
-        else:
-            if conn.cleaner:
-                messages = compose(chat_id, user_mid, model, profiles.max_images(conn))
-                knowledge.release(knowledge.big_attachments(chat_id))
-            else:
-                cut, messages = _excerpt_plan(uid, chat_id, user_mid, model, _max_images(conn, model), system,
-                                              limit, kbs, vectors=knowledge.vectors_for(
-                                                  conn, protected=bool(fresh["protected_used"])), ratio=rate, extra=spec)
-            search = bool(cut) or kbs
-            known = _known_links(chat_id) if kinds else {}
-            budget = limit, rate, spec, RESERVE_TOKENS
-            _, tokens = core.turn_budget_check(system, messages, conn, budget, False, _can_summarize)
-            if tokens is not None:
-                log.info("чат %s: ход не помещается в контекст (~%d токенов)", chat_id[:8], tokens)
-                raise _too_big(tokens, limit)
+        budget = limit, rate, spec, RESERVE_TOKENS
+        context = knowledge, _max_images, _excerpt_plan, _can_summarize
+        cut, search, messages, known, tokens = core.turn_context_plan(
+            (uid, chat_id, user_mid), (conn, model, fresh["protected_used"]), (system, scans, kinds), budget,
+            context, (compose, profiles.max_images, _known_links))
+        if tokens is not None:
+            log.info("чат %s: ход не помещается в контекст (~%d токенов)", chat_id[:8], tokens)
+            raise _too_big(tokens, limit)
         # идущие ответы через сервер — по строкам `streaming` (и те, чей поток ещё не запущен)
         if via == "server" and core.dialog_stream_limit(state.DB, uid, USER_STREAMS):
             log.info("чат %s: ход отклонён — у пользователя идёт предел ответов", chat_id[:8])
@@ -411,8 +397,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
                                            ratio=rate, extra=spec, found=found)
             auto = _knowledge_step(found)
             if auto is not None:                     # источники под ответом — шагом идущего ответа
-                state.DB.execute("UPDATE messages SET tools = ? WHERE id = ? AND status = 'streaming'",
-                                 (core.json_encode([auto], ensure_ascii=False), answer_id))
+                core.dialog_answer_sources(state.DB, core.json_encode([auto], ensure_ascii=False), answer_id)
         elif not scans and not search:
             photos = await fill_photos(chat_id, uid, messages, refs)   # файлы — после COMMIT и в потоке
             operations.check(uid)
@@ -428,8 +413,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
             raise HTTPException(503, {"code": "storage", "message": STORAGE}) from None
         raise
     # пока читались фото, ответ могли остановить, а диалог — удалить или убрать в корзину (и стиранием истории)
-    answer = state.DB.execute("SELECT m.status FROM messages m JOIN chats c ON c.id = m.chat_id"
-                              " WHERE m.id = ? AND c.deleted IS NULL", (answer_id,)).fetchone()
+    answer = core.dialog_answer_status(state.DB, answer_id)
     if answer is None:
         raise _gone()
     if answer["status"] != "streaming":
@@ -457,11 +441,9 @@ async def put_answer(chat_id: str, message_id: str, body: AnswerIn, request: Req
     `error` — слова ошибки страницы («Сервис ответил ошибкой (401)…»): хранятся у ответа со статусом `error`;
     `usage`, `gen_ms`, `total_ms` — токены и время, что страница прочитала сама (повтор итога их не переписывает)."""
     _chat_row(request.state.user.id, chat_id)
-    row = state.DB.execute("SELECT role, status, via, content FROM messages WHERE id = ? AND chat_id = ?",
-                           (message_id, chat_id)).fetchone()
-    if row is None:
+    action = core.dialog_browser_status(state.DB, chat_id, message_id, body)
+    if action is None:
         raise _gone("такого сообщения нет")
-    action = core.browser_answer(row, body)
     if action == "saved":
         return {"id": message_id, "status": body.status}
     if action != "new":
@@ -470,9 +452,7 @@ async def put_answer(chat_id: str, message_id: str, body: AnswerIn, request: Req
                                     guard=lambda: auth.recheck(request), **core.browser_answer_fields(body))
     if not finished:
         # A concurrent retry may have committed the same answer while the files were being written.
-        saved = state.DB.execute("SELECT role, status, via, content FROM messages WHERE id = ? AND chat_id = ?",
-                                 (message_id, chat_id)).fetchone()
-        if saved is not None and core.browser_answer(saved, body) == "saved":
+        if core.dialog_browser_status(state.DB, chat_id, message_id, body) == "saved":
             return {"id": message_id, "status": body.status}
         raise HTTPException(409, {"code": "state", "message": "этот ответ уже сохранён"})
     log.info("чат %s: ответ %s от браузера — %s", chat_id[:8], message_id[:8], body.status)
@@ -499,8 +479,7 @@ async def cleaner_sent(chat_id: str, message_id: str, request: Request):
     общего подключения учётке без прав администратора — без системной части: в ней профиль администратора."""
     user = request.state.user
     _chat_row(user.id, chat_id)
-    row = state.DB.execute("SELECT cleaner_request FROM messages WHERE id = ? AND chat_id = ? AND role = 'assistant'",
-                           (message_id, chat_id)).fetchone()
+    row = core.dialog_cleaner_request(state.DB, message_id, chat_id)
     if row is None or not row["cleaner_request"]:
         raise _gone("такого сообщения нет")
     return await cleaner_route.sent(row["cleaner_request"], admin=bool(user.is_admin))
@@ -510,9 +489,7 @@ async def cleaner_sent(chat_id: str, message_id: str, request: Request):
 async def answer_alive(chat_id: str, message_id: str, request: Request):
     """Признак жизни ответа, который читает браузер; ответ уже не идёт — 409, его вкладка перестаёт слать."""
     _chat_row(request.state.user.id, chat_id)
-    if state.DB.execute("UPDATE messages SET alive_at = ? WHERE id = ? AND chat_id = ? AND role = 'assistant'"
-                        " AND via = 'browser' AND status = 'streaming'",
-                        (clock.NOW(), message_id, chat_id)).rowcount != 1:
+    if core.dialog_browser_heartbeat(state.DB, clock.NOW(), message_id, chat_id) != 1:
         raise HTTPException(409, {"code": "state", "message": "этот ответ уже не идёт"})
     return Response(status_code=204)
 

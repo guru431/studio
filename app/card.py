@@ -66,7 +66,7 @@ def _entries() -> list[Entry]:
 
 
 def _recent(table, column, model):
-    return state.DB.execute(*core.activity_typical(table, column, model, RECENT)).fetchall()
+    return core.card_samples(state.DB, table, column, model, RECENT)
 
 
 def typical(kind: str, model: "str | None") -> "float | None":

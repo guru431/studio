@@ -34,7 +34,7 @@ fn checked<T>(result: PyResult<T>, error: &Value<'_>) -> PyResult<T> {
 }
 
 #[pyfunction]
-fn document_pages<'py>(
+pub(super) fn document_pages<'py>(
     data: &Value<'py>,
     reader: &Value<'py>,
     probe: &Value<'py>,
@@ -52,7 +52,7 @@ fn document_pages<'py>(
 }
 
 #[pyfunction]
-fn document_parse<'py>(
+pub(super) fn document_parse<'py>(
     reader: &str,
     data: &Value<'py>,
     suffix: &str,
@@ -201,7 +201,7 @@ fn file_result<'py>(name: &str, value: Value<'py>) -> PyResult<Value<'py>> {
 }
 
 #[pyfunction]
-fn file_dispatch<'py>(
+pub(super) fn file_dispatch<'py>(
     workflow: (&str, &str, Value<'py>),
     files: &List<'py>,
     opts: &Dict<'py>,

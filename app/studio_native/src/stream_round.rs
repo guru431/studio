@@ -322,7 +322,11 @@ fn held_tools<'py>(
 }
 
 #[pyfunction]
-fn compacted_dialog<'py>(messages: &List<'py>, boundary: usize, head: &str) -> PyResult<List<'py>> {
+pub(crate) fn compacted_dialog<'py>(
+    messages: &List<'py>,
+    boundary: usize,
+    head: &str,
+) -> PyResult<List<'py>> {
     let row = messages.get_item(boundary)?.cast_into::<PyDict>()?.copy()?;
     let content = edit_content(
         messages.py(),

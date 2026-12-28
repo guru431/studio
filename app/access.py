@@ -58,9 +58,8 @@ log = logging.getLogger("studio")
 
 def forward() -> None:
     """При старте службы: работает новый код — значит, мы снова впереди отката; `FORWARD_56`, если есть что вернуть."""
-    count = state.DB.execute("SELECT count(*) FROM access_rollback").fetchone()[0]
+    count = core.access_forward(state.DB, FORWARD_56)
     if count:
-        state.DB.executescript(FORWARD_56)
         log.info("доступ: после отката возвращено строк %d", count)
 
 
@@ -69,13 +68,12 @@ def _bad(code: str, message: str, status: int = 422) -> HTTPException:
 
 
 def is_admin(uid: int) -> bool:
-    row = state.DB.execute("SELECT is_admin FROM users WHERE id = ?", (uid,)).fetchone()
-    return row is not None and bool(row["is_admin"])
+    return core.access_admin(state.DB, uid)
 
 
 #: правило строки открыто учётке: нет правила или учётка — участник одной из его групп
 def _open(uid: int, kind: str, item_id: int, tool: str | None = None) -> bool:
-    return bool(state.DB.execute(*core.access_query(uid, kind, item_id, tool)).fetchone()[0])
+    return core.access_open(state.DB, uid, kind, item_id, tool)
 
 
 def allowed(uid: int | None, kind: str, item_id: int) -> bool:
@@ -115,20 +113,15 @@ def _group_name(name: str) -> str:
 
 
 def groups() -> list[dict]:
-    rows = state.DB.execute(
-        "SELECT g.id, g.name, g.system_key, m.user_id FROM access_groups g"
-        " LEFT JOIN access_group_members m ON m.group_id=g.id ORDER BY g.name COLLATE NOCASE, g.id, m.user_id")
-    return core.access_groups(rows)
+    return core.access_group_list(state.DB)
 
 
 def user_groups(uid: int) -> list[int]:
-    return [r[0] for r in state.DB.execute(
-        "SELECT group_id FROM access_group_members WHERE user_id = ? ORDER BY group_id", (uid,))]
+    return core.access_memberships(state.DB, uid)
 
 
 def in_system_group(uid: int, key: str) -> bool:
-    return state.DB.execute("SELECT 1 FROM access_group_members m JOIN access_groups g ON g.id = m.group_id"
-                            " WHERE m.user_id = ? AND g.system_key = ?", (uid, key)).fetchone() is not None
+    return core.access_system_member(state.DB, uid, key)
 
 
 def create_group(name: str) -> dict:
@@ -165,9 +158,7 @@ def set_members(gid: int, user_ids: list[int]) -> dict:
 
 def rule(kind: str, item_id: int, tool: str = "") -> list[int] | None:
     """Группы правила; None — правила нет («все пользователи»), [] — только администраторам."""
-    rows = state.DB.execute("SELECT g.group_id FROM access_rules r LEFT JOIN access_rule_groups g ON g.rule_id = r.id"
-                            " WHERE r.kind = ? AND r.item_id = ? AND r.tool = ? ORDER BY g.group_id", (kind, item_id, tool))
-    return core.access_rule_ids(rows)
+    return core.access_group_rule(state.DB, kind, item_id, tool)
 
 
 def set_rule(kind: str, item_id: int, groups: list[int] | None, tool: str = "") -> None:
@@ -181,10 +172,7 @@ def set_rule(kind: str, item_id: int, groups: list[int] | None, tool: str = "") 
 
 
 def tool_rules(sid: int) -> dict[str, list[int]]:
-    rows = state.DB.execute(
-        "SELECT r.tool, g.group_id FROM access_rules r LEFT JOIN access_rule_groups g ON r.id=g.rule_id"
-        " WHERE r.kind='mcp' AND r.item_id=? AND r.tool!='' ORDER BY r.tool, g.group_id", (sid,))
-    return core.access_tools(rows)
+    return core.access_server_rules(state.DB, sid)
 
 
 def set_tool_rules(sid: int, rules: dict[str, list[int]]) -> None:

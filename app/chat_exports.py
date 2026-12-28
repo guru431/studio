@@ -220,12 +220,7 @@ def render_pdf(text: str, *, selection: bool = False) -> bytes:
             result = _run_converter([sys.executable, str(tool), str(source), str(target)],
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     env=env, timeout=PDF_SECONDS + 30)
-            if result.returncode or not target.is_file() or not 1024 <= target.stat().st_size <= PDF_MAX_BYTES:
-                raise ValueError("pdf")
-            raw = target.read_bytes()
-            if not raw.startswith(b"%PDF-"):
-                raise ValueError("pdf")
-            return raw
+            return core.dialog_pdf_result(target, result.returncode, PDF_MAX_BYTES)
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             # md2pdf spends its whole budget (MD2PDF_TIMEOUT) on a chat too long to print: a retry gets the same.
             if isinstance(exc, subprocess.TimeoutExpired) or clock.NOW() - started >= PDF_SECONDS:
@@ -357,8 +352,7 @@ def _plan(uid: int, chat_id: str, lang: str) -> tuple[str, bytes, list, list]:
     text = markdown(snapshot, lang).encode("utf-8")
 
     def resolve(mid):
-        row = state.DB.execute("SELECT download_name,rel_path,size,created FROM media WHERE id=? AND user_id=?",
-                               (mid, uid)).fetchone()
+        row = core.dialog_export_file(state.DB, mid, uid)
         if row is not None:
             protected_policy.require_media(uid, False, mid)
             return tuple(row)

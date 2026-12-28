@@ -70,27 +70,15 @@ def config():
 
 
 def _job_metadata(path, job=None):
-    if job is None:
-        if path in JOB_POLICIES:
-            return JOB_POLICIES[path]
-        job = spool.read(path / "job.json", {})
-    return core.media_cache_policy(JOB_POLICIES, path, job)
+    return core.worker_metadata(JOB_POLICIES, path, job, spool.read)
 
 
 def _job_allowed(token):
-    if not spool.IDENT.fullmatch(token):
-        return False
-    path = spool.root() / token
-    job = _job_metadata(path)
-    return not (path / "cancel").exists() and state.DB.execute(
-        "SELECT 1 FROM users WHERE id = ? AND disabled = 0", (job.get("owner"),)).fetchone() is not None
+    return core.worker_authorized(token, spool, _job_metadata, state.DB)
 
 
 def _policy(token):
-    if not _job_allowed(token):
-        raise ValueError("inactive owner")
-    path = spool.root() / token
-    return core.media_proxy_policy(path, spool.status(path), _job_metadata, media_proxy, media_broker.Proxy, config)
+    return core.media_job_policy(token, _job_allowed, spool, _job_metadata, media_proxy, media_broker.Proxy, config)
 
 
 async def start_broker():
@@ -109,27 +97,15 @@ async def start_broker():
 
 
 def root():
-    path = spool.root()
-    worker = spool.read(path / "worker.json", {}) if path else {}
-    if not core.media_ready(worker, time.time()):
-        fail(503, "media_worker", "Обработчик медиа на сервере недоступен")
-    return path, worker
+    return core.media_check_worker(spool, time.time, HTTPException)
 
 
 def owned(request, ident):
-    result = core.media_verify_job(spool.root(), ident, request.state.user.id, spool, _job_metadata)
-    if result is None:
-        fail(404, "not_found", "Задание не найдено")
-    return result
+    return core.media_owner_job(spool, ident, request.state.user.id, _job_metadata, HTTPException)
 
 
 def stop_user(uid, *, purge=False):
-    path = spool.root()
-    if path is None:
-        return
-    core.worker_stop_jobs(spool.jobs(path), uid, purge, spool, BROKER)
-    if purge:
-        library.purge(path, uid)
+    core.media_signal_stop(uid, purge, spool, BROKER, library.purge)
 
 
 def relative(name):
@@ -148,12 +124,7 @@ def describe(path, job, *, details=False, offset=0):
 
 
 def _read_log(path):
-    try:
-        with spool.open_regular(path / "log.txt") as stream:
-            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 32768))
-            return stream.read(32768)
-    except OSError:
-        return b""
+    return core.spool_log(path / "log.txt", spool.open_regular, 32768)
 
 
 @router.get("/presets")
@@ -201,7 +172,7 @@ async def save_youtube_cookies(request: Request):
 
 @router.delete("/youtube-cookies", status_code=204)
 async def delete_youtube_cookies(request: Request):
-    state.DB.execute(*core.media_cookie_query(request.state.user.id, "remove"))
+    core.media_forget_cookies(state.DB, request.state.user.id)
 
 
 @router.put("/proxy")
@@ -355,19 +326,7 @@ def check_queue(path, uid, inputs=0):
 
 
 def stage(folder, job, *, phase="uploading"):
-    try:
-        folder.mkdir(mode=0o700)
-    except FileExistsError:
-        fail(409, "media_state", "Задание уже готовится")
-    try:
-        if not core.media_stage_records(folder, job, phase, spool, media_proxy.youtube_cookies):
-            fail(422, "cookies", "Сначала сохраните личные cookies YouTube")
-    except BaseException as error:
-        spool.remove_job(folder)
-        if isinstance(error, OSError) and error.errno in spool.SPACE_ERRORS:
-            fail(507, "media_space", "Недостаточно места для обработки медиа")
-        raise
-    _job_metadata(folder, job)
+    core.worker_stage(folder, job, phase, spool, media_proxy.youtube_cookies, fail, _job_metadata)
     return describe(folder, job)
 
 
@@ -412,20 +371,12 @@ async def resume(ident: str, body: ResumeDownload, request: Request):
     # Recheck ownership after the yield and give repeated requests the same continuation.
     path, original = owned(request, ident)
     folder = continuation(path)
-    if folder.exists():
-        if not (folder / "status.json").exists():
-            fail(409, "media_state", "Продолжение загрузки уже готовится")
-        _, next_job = owned(request, folder.name)
-        if spool.status(folder).get("state") == "uploading":
-            fail(409, "media_state", "Продолжение загрузки уже готовится")
+    next_job = core.media_retry_folder(folder, request, spool, owned, HTTPException)
+    if next_job is not None:
         return await asyncio.to_thread(describe, folder, next_job, details=True)
     limits(original["download"], request.headers.get("x-studio-confirmed") == "1")
-    options, error = core.media_retry_plan(original, body, worker, media_proxy.server)
-    if error:
-        fail(*error)
-    check_queue(parent, uid)
-    records = spool.read(path / "downloaded.json", [])
-    job, phase = core.media_retry_manifest(original, uid, path.name, options, records, entries, time.time())
+    job, phase = core.media_retry_stage(path, uid, original, body, worker, entries, media_proxy.server,
+                                        (check_queue, spool.read, time.time), HTTPException)
     return stage(folder, job, phase=phase)
 
 
@@ -449,12 +400,7 @@ async def upload(ident: str, request: Request):
         budget = core.TransferBudget(limit, reserve)
         with temp.open("xb") as stream:
             async for chunk in request.stream():
-                if not budget.accept(chunk):
-                    fail(413, "media_size", "Превышен предел размера исходных файлов")
-                if (path / "cancel").exists():
-                    fail(409, "media_state", "Задание остановлено")
-                if not budget.fits(shutil.disk_usage(temp.parent).free):
-                    fail(507, "media_space", "Недостаточно места для обработки медиа")
+                core.media_upload_chunk(budget, chunk, path, temp, shutil.disk_usage, HTTPException)
                 if chunk:
                     await asyncio.to_thread(stream.write, chunk)
                     os.utime(path / "status.json", None)
@@ -462,20 +408,13 @@ async def upload(ident: str, request: Request):
             fail(422, "media_input", "Пустой файл")
         auth.recheck(request)
         operations.check(uid)
-        if (path / "cancel").exists():
-            fail(409, "media_state", "Задание остановлено")
-        target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        temp.replace(target)
-        os.utime(path / "status.json", None)
+        core.media_finish_upload(path, temp, target, os.utime, HTTPException)
     except OSError as error:
         if error.errno in spool.SPACE_ERRORS:
             fail(507, "media_space", "Недостаточно места для обработки медиа")
         raise HTTPException(503, forms.STORAGE) from None
     finally:
-        temp.unlink(missing_ok=True)
-        STAGED.discard(path)
-        if (path / "cancel").exists():
-            spool.write(path / "status.json", {"state": "cancelled"})
+        core.media_close_upload(path, temp, STAGED, spool.write)
     return Response(status_code=204)
 
 
@@ -483,16 +422,8 @@ async def upload(ident: str, request: Request):
 async def start(ident: str, request: Request):
     operations.check(request.state.user.id)
     path, job = owned(request, ident)
-    if spool.status(path).get("state") in {"queued", "running", "done"}:
-        return describe(path, job)
-    uploading(path)
-    if (path / "cancel").exists():
-        fail(409, "media_state", "Задание остановлено")
-    error = core.media_start_error(job, lambda: any(spool.files(spool.work(path) / "inputs")),
-                                   (path / "cookies.txt").is_file)
-    if error:
-        fail(*error)
-    spool.write(path / "status.json", {"state": "queued"})
+    core.media_start_job(path, job, spool, uploading, lambda: any(spool.files(spool.work(path) / "inputs")),
+                         HTTPException)
     return describe(path, job)
 
 
@@ -520,13 +451,9 @@ async def result(ident: str, request: Request, file: int | None = None, changed:
         changes = spool.read(path / "changes.json", []) if changed else []
         assets = spool.read(path / "assets.json")
         indexed = await asyncio.to_thread(library.read, path.parent, job["owner"]) if assets is not None else None
-        selected = core.result_archive(names, changes, assets, indexed)
-        if selected is None:
-            fail(404, "empty", "Нет новых файлов")
-        if not selected:
-            fail(404, "empty", "Файл не найден")
-        entries = core.media_result_paths(selected, job, path, _output_file, library.file_path, assets is not None)
-        if not await asyncio.to_thread(lambda: all(asset.is_file() for _, asset, _ in entries)):
+        entries = core.media_selection_paths(names, changes, assets, indexed, job, path,
+                                             (_output_file, library.file_path, HTTPException))
+        if not await asyncio.to_thread(core.media_verify_outputs, entries):
             fail(409, "missing", "Файл результата уже недоступен")
         return StreamingResponse(_archive(request, entries),
                                  media_type="application/zip",
@@ -541,20 +468,11 @@ async def result(ident: str, request: Request, file: int | None = None, changed:
 
 
 def result_asset(path, names, file):
-    result = core.media_result_file(path, names, file, spool.read, library.asset, _output_file)
-    if result is None:
-        fail(404, "not_found", "Файл не найден")
-    return result
+    return core.media_result_asset(path, names, file, spool.read, library.asset, _output_file, HTTPException)
 
 
 def _output_file(path, name):
-    try:
-        output = spool.work(path).resolve() / "output"
-        target = output / spool.relative_name(name)
-        with spool.open_regular(target):
-            return target
-    except (OSError, ValueError):
-        fail(404, "not_found", "Файл не найден")
+    return core.media_output_path(path, name, spool, HTTPException)
 
 
 def transcribe_type(filename):

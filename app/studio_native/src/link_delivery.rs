@@ -43,7 +43,7 @@ fn file_source_valid(item: &Value<'_>, stamp: &Value<'_>, url: &Value<'_>) -> Py
 }
 
 #[pyfunction]
-fn file_link_write<'py>(
+pub(super) fn file_link_write<'py>(
     ids: &Tuple<'py>,
     stamp: &Value<'py>,
     fields: &Tuple<'py>,
@@ -125,7 +125,7 @@ fn file_link_matches(entry: &Value<'_>, row: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn file_link_snapshot<'py>(
+pub(super) fn file_link_snapshot<'py>(
     cache: &Dict<'py>,
     verified: bool,
     expires: f64,
@@ -170,7 +170,7 @@ fn file_link_open<'py>(
 }
 
 #[pyfunction]
-fn folder_link_write<'py>(
+pub(super) fn folder_link_write<'py>(
     ids: &Tuple<'py>,
     body: &Value<'py>,
     recipients: &Value<'py>,
@@ -200,7 +200,7 @@ fn folder_link_write<'py>(
 }
 
 #[pyfunction]
-fn folder_link_query<'py>(
+pub(super) fn folder_link_query<'py>(
     select: &str,
     available: &str,
     now: f64,
@@ -221,7 +221,7 @@ fn folder_link_query<'py>(
 }
 
 #[pyfunction]
-fn folder_link_audience(
+pub(super) fn folder_link_audience(
     row: &Value<'_>,
     session: &Value<'_>,
     confirmed: &Value<'_>,

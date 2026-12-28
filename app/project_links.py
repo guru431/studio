@@ -21,11 +21,6 @@ import state
 from studio_native import core
 
 router = APIRouter(prefix="/api/my-files")
-SELECT = ("SELECT l.*, f.name, f.project_id, f.media_id FROM project_links l JOIN users u ON u.id=l.user_id"
-          " JOIN chat_project_files f ON f.id=l.item_id JOIN chat_projects p ON p.id=f.project_id"
-           " WHERE p.user_id=u.id AND f.user_id=u.id AND u.disabled=0 AND l.expires>?"
-           " AND (f.expires_at IS NULL OR f.expires_at>?1)")
-AVAILABLE = " AND coalesce(l.remaining,1)>0"
 
 
 class Link(BaseModel):
@@ -72,39 +67,31 @@ async def create(body: Link, request: Request):
         email_accounts.limit_recipients(request, max(1, len(names)))
     password = await asyncio.to_thread(security.hash_password, body.password) if body.password else None
     auth.recheck(request)
-    limit = core.project_link_limit(state.DB, uid, body.item, entries, clock.NOW, my_files.LINKS_MAX)
-    if limit is None:
+    try:
+        issued = core.folder_issue(state.DB, uid, body, names, password,
+                                   (entries, clock.NOW, my_files.LINKS_MAX, recipients),
+                                   (security.digest, security.encrypt, secrets.token_urlsafe, uuid.uuid4))
+    except ValueError as exc:
+        if str(exc) != "links":
+            raise
+        raise HTTPException(409, {"code": "links", "message": "слишком много ссылок"}) from None
+    if issued is None:
         raise my_files._gone()
-    now, full = limit
-    if full:
-        raise HTTPException(409, {"code": "links", "message": "слишком много ссылок"})
-    token, lid = secrets.token_urlsafe(32), uuid.uuid4().hex
-    ids = lid, security.digest(token), security.encrypt(token), uid
-    expires, write = core.folder_link_write(ids, body, recipients(names), password, now)
-    state.DB.execute(*write)
+    token, lid, expires = issued
     security_log.record(uid, "file_link_create", digest=request.state.digest, ip=auth.client_ip(request))
     return {"id": lid, "url": url(request, token), "expires": expires}
 
 
 def links(request):
-    rows = state.DB.execute(SELECT + AVAILABLE + " AND l.user_id=? ORDER BY l.created DESC",
-                            (clock.NOW(), request.state.user.id))
-    return core.project_link_cards(rows, request, url, security.decrypt, InvalidToken)
+    return core.folder_links(state.DB, request, clock.NOW(), url, security.decrypt, InvalidToken)
 
 
 def live(request, *, token=None, lid=None, streaming=False):
     digest = security.digest(token) if token is not None else None
-    row = state.DB.execute(*core.folder_link_query(SELECT, AVAILABLE, clock.NOW(), digest, lid, streaming)).fetchone()
-    if not row:
+    row = core.folder_live(state.DB, request, clock.NOW(), digest, lid, streaming,
+                           (security.decrypt, InvalidToken, auth, email_accounts.has_email))
+    if row is None:
         raise my_files._gone()
-    try:
-        security.decrypt(row["token_enc"])
-    except InvalidToken:
-        raise my_files._gone() from None
-    if row["audience"] != "public":
-        session = auth._live(request.cookies.get(auth.COOKIE), renew=False)
-        if not core.folder_link_audience(row, session, email_accounts.has_email):
-            raise my_files._gone()
     return row
 
 
@@ -148,17 +135,13 @@ async def download(request, lid, item, session_digest=None):
     name, mid = choice
     def still_available():
         try:
-            current = live(request, lid=lid, streaming=True)
-            return _choice(current, item) == choice
+            return core.folder_download_check(state.DB, request, lid, item, choice, None, (live, _choice))
         except HTTPException:
             return False
 
     response = await media.serve(row["user_id"], mid, request, filename=name.split("/")[-1], cache="no-store",
                                  live=still_available, attachment=True)
-    row = live(request, lid=lid)
-    if _choice(row, item) != choice:
-        raise my_files._gone()
-    if not core.project_link_charge(state.DB, lid, response.status_code, row["remaining"]):
+    if not core.folder_download_check(state.DB, request, lid, item, choice, response.status_code, (live, _choice)):
         raise my_files._gone()
     response.headers.update(chat_shares.PUBLIC_HEADERS)
     response.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"

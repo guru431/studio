@@ -227,40 +227,30 @@ async def purge():
     сбой сети, отказ списка, 429 и 403 строки прежнего вида откладывают весь адрес. При 401 (а для шлюза и 403)
     личный ключ откладывается на сутки, служебный снимается; прочие строки идут в том же проходе."""
     plan = core.CleanerPurge(PURGE_CALLS, RETRY_MIN_SEC, RETRY_MAX_SEC, REFUSED_SEC)
-    while query := plan.batch(clock.NOW, PURGE_ROWS):
-        for row in state.DB.execute(*query).fetchall():
-            if not plan.visit(row):
+    while rows := plan.pending(state.DB, clock.NOW, PURGE_ROWS):
+        for row in rows:
+            prepared = plan.prepare(state.DB, row, security.decrypt, (InvalidToken, ValueError), clock.NOW)
+            if prepared is None:
                 continue
+            token, target, key = prepared
             conn = connections.Connection(0, row["user_id"], "Cleaner", "openai", row["base_url"], frozenset(), True,
                                           server_only=True, cleaner=True)
-            try:
-                token = security.decrypt(row["token_enc"])
-            except (InvalidToken, ValueError):
-                state.DB.execute(*plan.later(row, "token", clock.NOW))
-                continue
-            if not plan.begin(row, token):
-                continue
-            # контекст шлюза Cleaner (`route`): служебный ключ — только в X-Cleaner-Key, `Authorization` там — провайдера
-            target, key = core.cleaner_cleanup_request(row, token)
             try:
                 response = await upstream.request(
                     conn, "DELETE", target, keyless=True,
                     headers=key, timeout=httpx.Timeout(10),
                 )
             except upstream.UpstreamRefused:
-                state.DB.execute(*plan.later(row, "address", clock.NOW))
+                plan.defer(state.DB, row, "address", clock.NOW)
                 continue
             except httpx.HTTPError:
-                state.DB.execute(*plan.later(row, "network", clock.NOW))
+                plan.defer(state.DB, row, "network", clock.NOW)
                 continue
             except ValueError:
-                state.DB.execute(*plan.later(row, "retry", clock.NOW))
+                plan.defer(state.DB, row, "retry", clock.NOW)
                 continue
-            action = core.cleaner_cleanup_status(response.status_code, bool(row["route"]))
-            if action == "done":
-                state.DB.execute("DELETE FROM cleaner_deletions WHERE id = ?", (row["id"],))
-            elif action == "key":
-                count = _reject_key(*plan.refuse(row, token))
+            count = plan.complete(state.DB, row, token, response.status_code, clock.NOW, _reject_key)
+            if count is not None:
                 if row["route"]:
                     log.warning("Cleaner: ключ удаления отвергнут (%d) — из очереди снято контекстов: %d",
                                 response.status_code, count)
@@ -268,16 +258,11 @@ async def purge():
                     log.warning("Cleaner: личный ключ удаления отвергнут (%d) — отложено контекстов: %d",
                                 response.status_code, count)
                 break  # строки других ключей — в этом проходе
-            else:
-                state.DB.execute(*plan.later(row, action, clock.NOW))
 
 
 def stalled(user_id: int) -> list[dict]:
     """Свои отложенные после неудачи удаления по адресам — для «Хранилища»; чужие строки не считаются."""
-    rows = state.DB.execute(
-        "SELECT base_url, COUNT(*) AS n FROM cleaner_deletions WHERE user_id = ? AND retry_at > ?"
-        " GROUP BY base_url ORDER BY base_url", (user_id, clock.NOW()))
-    return core.cleaner_stalls(rows)
+    return core.cleaner_stalled_by_owner(state.DB, user_id, clock.NOW())
 
 
 async def sweep():

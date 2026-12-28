@@ -46,8 +46,7 @@ class AdminConfig(Config):
 
 
 def vision():
-    row = state.DB.execute("SELECT vision_model FROM studio_android WHERE id=1").fetchone()
-    return row[0] if row else None
+    return core.cli_vision_setting(state.DB)
 
 
 def settings():
@@ -106,18 +105,11 @@ def info(uid):
 
 def configure(uid, aid, op, args, *, android=False):
     require(uid)
-    data = settings()
-    vision_model = data.pop("vision_model")
-    data.pop("token_set")
-    if data.pop("reenter", False):
-        raise HTTPException(409, {"code": "studio_cli", "message": "Введите ключ Studio CLI заново"})
-    config = Config(**data)
-    if not gateway(config.api_url):
-        raise HTTPException(409, {"code": "studio_cli", "message": "Шлюз Studio CLI недоступен по правилам сервера"})
     creation = (uid, aid, secrets.token_hex, clock.NOW) if op == "turn" else None
+    data = settings()
     try:
-        core.cli_configure_turn(state.DB, args, config.model_dump(exclude={"api_url"}), (MODELS, EFFORTS),
-                                android, vision_model, creation)
+        core.cli_prepare_turn(state.DB, args, data, (MODELS, EFFORTS), android, creation,
+                              (Config, gateway, HTTPException))
     except ValueError:
         _bad("Модель Studio CLI задаёт администратор")
 

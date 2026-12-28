@@ -148,7 +148,7 @@ fn catalogue_recall<'py>(
 }
 
 #[pyfunction]
-fn catalogue_response<'py>(
+pub(super) fn catalogue_response<'py>(
     rows: &Bound<'py, PyList>,
     code: &Value<'py>,
     missing: &Value<'py>,
@@ -160,7 +160,7 @@ fn catalogue_response<'py>(
 }
 
 #[pyfunction]
-fn catalogue_selection(
+pub(super) fn catalogue_selection(
     rows: &Bound<'_, PyList>,
     number: i64,
     formats: &Value<'_>,

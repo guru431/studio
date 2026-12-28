@@ -10,7 +10,7 @@ type List<'py> = Bound<'py, PyList>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn voice_query<'py>(
+pub(super) fn voice_query<'py>(
     uid: i64,
     voice: &Value<'py>,
     live: &str,
@@ -37,7 +37,7 @@ fn voice_query<'py>(
 }
 
 #[pyfunction]
-fn voice_sample_query<'py>(
+pub(super) fn voice_sample_query<'py>(
     uid: i64,
     voice: &Value<'py>,
     sample: &Value<'py>,
@@ -62,7 +62,7 @@ fn voice_sample_query<'py>(
 }
 
 #[pyfunction]
-fn voice_activate<'py>(
+pub(super) fn voice_activate<'py>(
     uid: i64,
     voice: &Value<'py>,
     sample: &Value<'py>,
@@ -81,7 +81,7 @@ fn voice_activate<'py>(
 }
 
 #[pyfunction]
-fn voice_insert<'py>(
+pub(super) fn voice_insert<'py>(
     voice: &Value<'py>,
     uid: i64,
     name: &Value<'py>,
@@ -110,7 +110,7 @@ fn voice_draft_payload<'py>(
 }
 
 #[pyfunction]
-fn voice_live_draft<'py>(
+pub(super) fn voice_live_draft<'py>(
     draft: Value<'py>,
     uid: i64,
     alive: &Value<'py>,
@@ -134,12 +134,21 @@ fn voice_retirement<'py>(
     referenced: &Value<'py>,
     lookup: &Value<'py>,
 ) -> PyResult<(List<'py>, List<'py>)> {
+    retirement(uid, media_ids, referenced, |mid| lookup.call1((mid, uid)))
+}
+
+pub(super) fn retirement<'py>(
+    uid: i64,
+    media_ids: &Value<'py>,
+    referenced: &Value<'py>,
+    lookup: impl Fn(&Value<'py>) -> PyResult<Value<'py>>,
+) -> PyResult<(List<'py>, List<'py>)> {
     let rows = PyList::empty(media_ids.py());
     let keys = PyList::empty(media_ids.py());
     for media in media_ids.try_iter()? {
         let media = media?;
         if !referenced.call1((uid, &media))?.is_truthy()? {
-            let row = lookup.call1((media, uid))?;
+            let row = lookup(&media)?;
             if !row.is_none() {
                 let key = row.get_item(0)?;
                 rows.append((&key, row.get_item(1)?))?;

@@ -28,17 +28,11 @@ def clear(root):
 
 
 def _stage(path, sources):
-    def copy(source, destination, remaining):
-        with source.open("rb") as original, destination.open("wb") as target:
-            return core.audio_copy(original.read, target.write, remaining)
-
-    core.audio_stage_files(path, sources, PARTS_MAX, media_spool.OUTPUT_MAX, copy, audio.AudioError)
+    core.audio_stage_files(path, sources, PARTS_MAX, media_spool.OUTPUT_MAX, core.audio_source_copy, audio.AudioError)
 
 
 def _copy_result(path, destination):
-    with media_spool.open_regular(path) as source, destination.open("wb") as target:
-        if core.audio_copy(source.read, target.write, media_spool.OUTPUT_MAX) is None:
-            raise audio.AudioError()
+    core.audio_worker_result(path, destination, media_spool.open_regular, media_spool.OUTPUT_MAX, audio.AudioError)
 
 
 async def request(root, operation, sources, destination, options):

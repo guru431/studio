@@ -58,15 +58,12 @@ NOISY_MAX = 200
 
 def handle(digest: str) -> str:
     """Признак сессии для списка сессий и журнала: из него не получить ни дайджест, ни токен."""
-    return core.sha256_hex(("studio-session\0" + digest).encode())[:16]
+    return core.session_handle(digest)
 
 
 def session_device(digest: str) -> "str | None":
     """Вид устройства сессии: записанный при входе, у прежних сессий — по отметке касания (`mobile`)."""
-    row = state.DB.execute("SELECT device, mobile FROM sessions WHERE digest = ?", (digest,)).fetchone()
-    if row is None:
-        return None
-    return row["device"] or ("phone" if row["mobile"] else None)
+    return core.session_device_kind(state.DB, digest)
 
 
 def record(user_id: int, kind: str, *, detail: "str | None" = None, digest: "str | None" = None,
@@ -74,11 +71,5 @@ def record(user_id: int, kind: str, *, detail: "str | None" = None, digest: "str
     """Строка журнала учётки `user_id`. `digest` — сессия, от которой событие (её признак и вид устройства);
     `device` — вид устройства, когда сессии ещё нет (вход); `ip` — адрес клиента (auth.client_ip). Вид — из
     `KINDS`, иначе ValueError: опечатка в вызывающем коде не должна тихо копить мусор."""
-    if kind not in KINDS:
-        raise ValueError(kind)
-    if digest is not None and device is None:
-        device = session_device(digest)
-    now = clock.NOW()
-    session = handle(digest) if digest else None
-    core.session_event(state.DB, user_id, kind, (detail, device, session, ip), now, NOISY,
-                       (DETAIL_MAX, COLLAPSE_SEC, NOISY_MAX, KEEP_SEC, KEEP_MAX))
+    core.account_record_event(state.DB, user_id, kind, (detail, digest, device, ip), clock.NOW,
+                              (KINDS, NOISY), (DETAIL_MAX, COLLAPSE_SEC, NOISY_MAX, KEEP_SEC, KEEP_MAX))

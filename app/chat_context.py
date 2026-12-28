@@ -97,13 +97,11 @@ def _too_big(tokens: int, limit: int) -> HTTPException:
 
 def tool_rounds() -> int:
     """Кругов с инструментами на ответ: настройка администратора (`settings.chat_tool_rounds`), иначе TOOL_ROUNDS."""
-    row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (ROUNDS_KEY,)).fetchone()
-    return core.chat_tool_rounds(row, TOOL_ROUNDS, ROUNDS_MIN, ROUNDS_MAX)
+    return core.dialog_round_limit(state.DB, ROUNDS_KEY, TOOL_ROUNDS, ROUNDS_MIN, ROUNDS_MAX)
 
 
 def set_tool_rounds(value: int) -> None:
-    state.DB.execute("INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                     (ROUNDS_KEY, str(value)))
+    core.dialog_set_round_limit(state.DB, ROUNDS_KEY, str(value))
 
 
 @dataclass
@@ -161,8 +159,7 @@ async def stop_user(user_id: int) -> None:
     модель не держит карту ради ответа, который уже некуда сохранить. Потоки — по user_id, а не по
     диалогам: поток диалога, который уже удалён, тоже его."""
     cleaner.forget(user_id)
-    chats = {r["id"] for r in state.DB.execute("SELECT id FROM chats WHERE user_id = ? AND deleted IS NULL",
-                                               (user_id,))}
+    chats = core.dialog_active_ids(state.DB, user_id)
     _stop_unstarted(chats)
     await _cancel(core.dialog_streams(STREAMS, None, user_id, None, False))
 
@@ -195,8 +192,7 @@ def _pending_scans(user_id: int, chat_id: str, atts: list, target=None, edit: Ed
     отменяется): модели вложение уходит только готовым."""
     import ocr
     removed = edit.remove_attachment_ids if edit else ()
-    history = state.DB.execute(*core.dialog_scans_query(chat_id, target))
-    return ocr.pending(user_id, core.pending_scans(atts, history, removed))
+    return core.dialog_pending_scans(state.DB, user_id, chat_id, atts, target, removed, ocr.pending)
 
 
 def _excerpt_limits(limit, ratio, extra):

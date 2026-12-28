@@ -31,7 +31,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn agent_devices<'py>(
+pub(super) fn agent_devices<'py>(
     rows: &List<'py>,
     links: &Dict<'py>,
     uid: i64,
@@ -149,7 +149,7 @@ pub(super) fn device_events<'py>(rows: &List<'py>, limit: usize) -> PyResult<Dic
 }
 
 #[pyfunction]
-fn activity_devices<'py>(rows: &List<'py>, links: &Dict<'py>) -> PyResult<List<'py>> {
+pub(super) fn activity_devices<'py>(rows: &List<'py>, links: &Dict<'py>) -> PyResult<List<'py>> {
     let agents = PyList::empty(rows.py());
     for row in rows {
         if let Some(link) = links
@@ -180,7 +180,7 @@ pub(super) fn activity_grants<'py>(rows: &List<'py>, allowed: Vec<String>) -> Py
 }
 
 #[pyfunction]
-fn activity_sessions<'py>(
+pub(super) fn activity_sessions<'py>(
     data: &Value<'py>,
     hello: &Value<'py>,
     deepseek: &Value<'py>,
@@ -203,7 +203,10 @@ fn activity_sessions<'py>(
 }
 
 #[pyfunction]
-fn activity_visible<'py>(items: &Dict<'py>, allowed: Option<Vec<String>>) -> PyResult<List<'py>> {
+pub(super) fn activity_visible<'py>(
+    items: &Dict<'py>,
+    allowed: Option<Vec<String>>,
+) -> PyResult<List<'py>> {
     let Some(allowed) = allowed else {
         return Ok(items.values());
     };

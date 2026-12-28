@@ -152,7 +152,7 @@ fn pending_reopen<'py>(
 }
 
 #[pyfunction]
-fn pending_reminders<'py>(
+pub(crate) fn pending_reminders<'py>(
     sent: &Dict<'py>,
     rows: &Obj<'py>,
     timing: (f64, f64, usize),

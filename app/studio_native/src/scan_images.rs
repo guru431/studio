@@ -16,13 +16,13 @@ pub(crate) fn scan_png<'py>(image: &Value<'py>) -> PyResult<Value<'py>> {
 }
 
 #[pyfunction]
-fn scan_thumbnail<'py>(image: &Value<'py>, side: usize) -> PyResult<Value<'py>> {
+pub(super) fn scan_thumbnail<'py>(image: &Value<'py>, side: usize) -> PyResult<Value<'py>> {
     image.call_method1("thumbnail", ((side, side),))?;
     scan_png(image)
 }
 
 #[pyfunction]
-fn scan_empty(gray: &Value<'_>, threshold: f64) -> PyResult<bool> {
+pub(super) fn scan_empty(gray: &Value<'_>, threshold: f64) -> PyResult<bool> {
     crate::scans::blank_histogram(
         gray.call_method0("histogram")?.extract()?,
         threshold,
@@ -49,7 +49,7 @@ fn mask(gray: &Value<'_>, deskew: bool) -> PyResult<(Option<Vec<u8>>, usize, usi
 }
 
 #[pyfunction]
-fn scan_estimate(gray: &Value<'_>) -> PyResult<usize> {
+pub(super) fn scan_estimate(gray: &Value<'_>) -> PyResult<usize> {
     let (data, w, h) = mask(gray, false)?;
     match data {
         Some(ink) => scan_glyphs(gray.py(), &ink, w, h),
@@ -58,7 +58,7 @@ fn scan_estimate(gray: &Value<'_>) -> PyResult<usize> {
 }
 
 #[pyfunction]
-fn scan_straighten<'py>(
+pub(super) fn scan_straighten<'py>(
     image: &Value<'py>,
     original: &Value<'py>,
     side: usize,
@@ -79,7 +79,10 @@ fn scan_straighten<'py>(
 }
 
 #[pyfunction]
-fn scan_heading_image<'py>(image: &Value<'py>, maximum: f64) -> PyResult<Option<Value<'py>>> {
+pub(super) fn scan_heading_image<'py>(
+    image: &Value<'py>,
+    maximum: f64,
+) -> PyResult<Option<Value<'py>>> {
     let top = image.call_method1("crop", (heading_crop(image.getattr("size")?.extract()?),))?;
     let current = top.getattr("size")?.extract()?;
     let extrema = top
@@ -98,7 +101,7 @@ fn scan_heading_image<'py>(image: &Value<'py>, maximum: f64) -> PyResult<Option<
 }
 
 #[pyfunction]
-fn scan_variant<'py>(gray: &Value<'py>) -> PyResult<Option<Value<'py>>> {
+pub(super) fn scan_variant<'py>(gray: &Value<'py>) -> PyResult<Option<Value<'py>>> {
     scan_levels(gray)?.as_ref().map(scan_png).transpose()
 }
 

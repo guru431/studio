@@ -8,7 +8,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn owui_duplicate(
+pub(crate) fn owui_duplicate(
     rows: &Value<'_>,
     account: &Value<'_>,
     skip: &Value<'_>,
@@ -105,7 +105,7 @@ pub(crate) fn owui_registration<'py>(
 }
 
 #[pyfunction]
-fn owui_file_current(row: &Value<'_>, acc: &Value<'_>) -> PyResult<bool> {
+pub(crate) fn owui_file_current(row: &Value<'_>, acc: &Value<'_>) -> PyResult<bool> {
     if row.is_none() || row.len()? != 3 {
         return Ok(false);
     }

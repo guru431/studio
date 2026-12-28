@@ -139,7 +139,7 @@ fn cleaner_manual_list<'py>(
 }
 
 #[pyfunction]
-fn cleaner_context_existing<'py>(
+pub(crate) fn cleaner_context_existing<'py>(
     db: &Obj<'py>,
     key: Triple<'py>,
     address: &Obj<'py>,

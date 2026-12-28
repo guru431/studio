@@ -73,9 +73,23 @@ def test_source_runs_on_the_supported_python(directory, minor):
                                     and part.value.id in {"list", "tuple", "dict", "set", "frozenset", "type"}), path.name
 
 
+def test_reference_api_has_no_shadowed_imports():
+    # Keep the no-extension build unambiguous too. dir() cannot detect duplicate imports.
+    tree = ast.parse((APP / "studio_native" / "reference.py").read_bytes())
+    owners = {}
+    for node in tree.body:
+        if isinstance(node, ast.ImportFrom) and node.level:
+            for alias in node.names:
+                name = alias.asname or alias.name
+                assert name not in owners, (name, owners.get(name), node.module)
+                owners[name] = node.module
+
+
 def test_live_sql_inserts_name_the_columns():
     positional = re.compile(r"\bINSERT(?: OR \w+)? INTO \w+\s+(?:VALUES|SELECT)\b", re.I)
-    for path in APP.glob("*.py"):
+    native = APP / "studio_native"
+    sources = [*APP.glob("*.py"), *native.glob("reference*.py"), *(native / "src").rglob("*.rs")]
+    for path in sources:
         if path.name != "db_migrations.py":
             assert not positional.search(path.read_text(encoding="utf-8")), path.name
 

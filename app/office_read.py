@@ -9,8 +9,7 @@ W = documents.W
 
 
 def word(data, detailed):
-    with office.package(data) as archive:
-        return core.office_word(archive, detailed, W, fromstring)
+    return core.office_word_text(data, detailed, W, fromstring, office.package)
 
 
 def slides(data):
@@ -19,26 +18,14 @@ def slides(data):
 
 
 def book_metadata(suffix, data):
-    if suffix == ".fb2":
-        root = fromstring(data)
-        return core.book_metadata(root, True)
-    with office.package(data) as archive:
-        return core.office_epub(archive, fromstring, True, documents.DocumentError)
+    return core.office_book_metadata(suffix, data, office.package, fromstring, documents.DocumentError)
 
 
 def djvu_pdf(data, layer):
-    from io import BytesIO
     import ocr_pdf
     import pdf_tools
 
-    text = layer.decode("utf-8")
-    reader = pdf_tools.PdfReader(BytesIO(data))
-    try:
-        flow = ocr_pdf.SCALE, ocr_pdf.FLOW_TOP, ocr_pdf.FLOW_STEP, ocr_pdf.FLOW_CHAR
-        source = core.office_djvu(text, len(reader.pages), ocr_pdf.Page, flow)
-    except ValueError as exc:
-        raise documents.DocumentError(str(exc)) from None
-    return ocr_pdf.build(data, source, output=pdf_tools._Output())
+    return core.office_djvu_pdf(data, layer, ocr_pdf, pdf_tools, documents.DocumentError)
 
 
 def read(name, data, opts):

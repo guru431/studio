@@ -43,11 +43,10 @@ def normalize_image(raw, max_pixels=MAX_PIXELS, *, fit=True):
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(io.BytesIO(raw)) as image:
-                normalized = core.picture_normalize(image, max_pixels, fit, MAX_PIXELS, ImageOps.exif_transpose)
-                if normalized is None:
-                    raise UploadError(f"нужен PNG, JPEG или WebP не больше {limit}")
-                return core.picture_encoded(normalized, "PNG", {})
+            normalized = core.photo_upload(raw, max_pixels, fit, MAX_PIXELS, ImageOps.exif_transpose)
+            if normalized is None:
+                raise UploadError(f"нужен PNG, JPEG или WebP не больше {limit}")
+            return normalized
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError,
             Image.DecompressionBombWarning):
         raise UploadError(f"не удалось прочитать фото: нужен PNG, JPEG или WebP до {limit}") from None
@@ -63,11 +62,7 @@ def prepare_mask(raw, source):
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
-            with Image.open(io.BytesIO(raw)) as image:
-                mask, reason = core.picture_mask(image, source, image_size)
-                if reason:
-                    raise UploadError(reason)
-                return core.picture_encoded(mask, "PNG", {})
+            return core.photo_upload_mask(raw, source, image_size, UploadError)
     except (OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
         if isinstance(error, UploadError):
             raise
@@ -76,10 +71,7 @@ def prepare_mask(raw, source):
 
 def restrict_edit(source, edited, mask):
     """Preserve decoded source pixels wherever the selection is black."""
-    with Image.open(io.BytesIO(source)) as original, Image.open(io.BytesIO(edited)) as result, \
-            Image.open(io.BytesIO(mask)) as selection:
-        merged = core.picture_merge(original, result, selection, Image.Resampling.LANCZOS, Image.composite)
-        return core.picture_encoded(merged, "PNG", {})
+    return core.photo_merge_mask(source, edited, mask)
 
 
 async def read_image_form(request, *, extra_files=None, file_fields=IMAGE_FIELDS, max_upload=MAX_UPLOAD,

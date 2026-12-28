@@ -16,7 +16,7 @@ type Three<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Attachment = ((i64, i64, Option<i64>), bool, i64, i64);
 
 #[pyfunction]
-fn mirror_list_copies<'py>(
+pub(super) fn mirror_list_copies<'py>(
     db: &Obj<'py>,
     aid: i64,
     mine: &Obj<'py>,
@@ -311,7 +311,7 @@ fn mirror_checkpoint(
 }
 
 #[pyfunction]
-fn mirror_check_policy<'py>(
+pub(super) fn mirror_check_policy<'py>(
     agents: &Obj<'py>,
     transfers: Option<&Dict<'py>>,
     values: (Obj<'py>, Obj<'py>),

@@ -239,7 +239,7 @@ fn translation_body_kind<'py>(
 }
 
 #[pyfunction]
-fn translation_routes<'py>(
+pub(super) fn translation_routes<'py>(
     source: &Value<'py>,
     reader: &Value<'py>,
     kind: &str,

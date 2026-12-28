@@ -237,8 +237,7 @@ class StreamTask:
 
     def _save(self) -> None:
         """Идущий ответ — в базу не чаще SAVE_SEC: текст, рассуждение и его секунды."""
-        if query := core.turn_checkpoint(self, clock.NOW(), chat_limits.SAVE_SEC):
-            state.DB.execute(*query)
+        core.dialog_checkpoint(state.DB, self, clock.NOW(), chat_limits.SAVE_SEC)
 
     def _delta(self, text: str) -> None:
         core.stream_delta(state.DB, self, text, clock.NOW, chat_limits.SAVE_SEC)
@@ -432,11 +431,8 @@ class StreamTask:
             self._recovery(None)
             return plan.failure(words, self.limit, chat_context._too_big, chat_limits.TOO_LONG_WORDS)
         summary = self._retain_summary(summary, seed, turns)
-        self.messages = core.compacted_dialog(self.messages, boundary, chat_core._summary_head(summary, kept))
-        self.history_end -= boundary - 1
-        upto = ids[boundary - 2][-1]
-        state.DB.execute("UPDATE chats SET summary = ?, summary_upto = ?, summary_at = ? WHERE id = ?",
-                         (summary, upto, clock.NOW(), self.chat_id))
+        upto = core.dialog_update_summary(state.DB, self, boundary, ids, summary,
+                                          chat_core._summary_head(summary, kept), clock.NOW)
         chat_limits.log.info("чат %s: ответ %s — пересказ сохранён до %s", self.chat_id[:8], self.message_id[:8], upto[:8])
         self._recovery(None)
         return None
@@ -476,9 +472,7 @@ class StreamTask:
     def _cleaner_request(self, response: httpx.Response) -> None:
         """id запроса Cleaner этого круга — у ответа «<чат Cleaner>/<запрос>»; последний круг перезаписывает прежний."""
         found = response.headers.get(cleaner_route.REQUEST_HEADER, "")
-        if self.cleaner_chat and core.cleaner_identifier(found, 64):
-            state.DB.execute("UPDATE messages SET cleaner_request = ? WHERE id = ?",
-                             (cleaner_route.request_value(self.cleaner_chat, found, self.conn), self.message_id))
+        core.dialog_store_request(state.DB, self, found, cleaner_route.request_value)
 
     def _cut_time(self) -> str:
         """Срок ответа (STREAM_TOTAL_SEC, у ответа по частям — PARTS_TOTAL_SEC) вышел: пометка в текст, слова ошибки."""
@@ -488,16 +482,13 @@ class StreamTask:
     def _web_on(self) -> bool:
         """«Интернет» диалога ещё включён (кнопку могли нажать посреди ответа, диалог — удалить), защищённый
         источник в нём не срабатывал и флажок «Веб только через Cleaner» ход пускает (`cleaner_route.web_allowed`)."""
-        row = state.DB.execute("SELECT web, protected_used FROM chats WHERE id = ?", (self.chat_id,)).fetchone()
-        return row is not None and bool(row[0]) and not row[1] and cleaner_route.web_allowed(self.conn)
+        return core.dialog_can_search(state.DB, self.chat_id, self.conn, cleaner_route.web_allowed)
 
     def _protect(self) -> None:
         """Вызов дошёл до защищённого источника (`mcp_client.Tools.reached_protected`, итог любой): «Интернет»
         диалога выключен и больше не включается (`chats.protected_used`), веб-инструменты не предлагаются и в этом
         ходе, личная память не пишется (chat_tools.MEMORY_PROTECTED)."""
-        state.DB.execute("UPDATE chats SET protected_used = 1, web = 0 WHERE id = ?", (self.chat_id,))
-        self.protected, self.tools = True, []
-        self.mcp.lock()
+        core.dialog_protect(state.DB, self.chat_id, self)
         chat_limits.log.info("чат %s: ответ %s — защищённый источник, «Интернет» выключен", self.chat_id[:8], self.message_id[:8])
 
     async def _tools(self, calls: "list[chat_context.ToolCall]", text: str) -> "str | object | None":
@@ -529,11 +520,9 @@ class StreamTask:
                 return chat_parts.TIME
             if clock.NOW() > self.deadline:
                 return self._cut_time()
-            self.rest, self.index = calls[i + 1:], n
-            kind = web.NAMES.get(c.name, "unknown")
-            key = self._seen_key(c)
-            blocked = core.turn_call_guard(self, c, key, kind, (web.args_of, mcp_client.has_url), chat_tools.KIND_OF,
-                                           (chat_pending.GONE, mcp_client.URL_REFUSED, chat_parts.NEEDS_CONFIRM))
+            labels = chat_pending.GONE, mcp_client.URL_REFUSED, chat_parts.NEEDS_CONFIRM
+            kind, key, blocked = core.turn_prepare_call(self, calls, i, n, (web.NAMES, chat_tools.KIND_OF),
+                                                       (web.args_of, mcp_client.has_url), labels)
             if blocked is not None:
                 step = blocked
             elif self.mcp and c.name in self.mcp.calls:
@@ -595,8 +584,7 @@ class StreamTask:
         saved = []
         stem = core.turn_image_name(step)
         sees = chat_core._sees_images(self.conn, self.model) and "error" not in step
-        have = state.DB.execute("SELECT count(*) FROM attachments WHERE message_id = ? AND kind = 'image'",
-                                (self.message_id,)).fetchone()[0]
+        have = core.dialog_image_count(state.DB, self.message_id)[0]
         for data, _ in images:
             if have >= chat_limits.RESULT_IMAGES_MAX:
                 break
@@ -610,13 +598,8 @@ class StreamTask:
             except (OSError, media.StorageError) as e:
                 chat_limits.log.warning("чат %s: картинка результата не сохранена (%s)", self.chat_id[:8], type(e).__name__)
                 break
-            state.DB.execute("INSERT INTO attachments(id, user_id, message_id, kind, name, media_id, chars, created)"
-                             " VALUES (?, ?, ?, 'image', ?, ?, 0, ?)",
-                             (uuid.uuid4().hex, self.user_id, self.message_id, name, media_id, clock.NOW()))
-            saved.append((name, media_id))
+            core.dialog_result_image(state.DB, self, uuid.uuid4().hex, (name, media_id), clock.NOW(), saved, sees)
             have += 1
-            if sees:
-                self.round_images.append(media_id)
         if saved and not self.protected:
             from chat_project_files import save_chat_results
 
@@ -882,7 +865,7 @@ class StreamTask:
             # ocr.stop
             if not self.shutdown:
                 for scan_id in self.scans:
-                    row = state.DB.execute("SELECT state FROM scans WHERE id = ?", (scan_id,)).fetchone()
+                    row = core.dialog_scan_state(state.DB, scan_id)
                     if row is not None and row["state"] == "queued":
                         await ocr.request_cancel(self.user_id, scan_id)
             raise
@@ -963,10 +946,7 @@ def _sse(event: str, data: dict) -> str:
 
 def _session_open(digest: str) -> bool:
     """Сессия студии жива, учётка включена и «Чат» не заперт — как их видит `auth.guard` (без продления)."""
-    row = state.DB.execute("SELECT u.disabled, s.expires FROM sessions s"
-                           " JOIN users u ON u.id = s.user_id WHERE s.digest = ?", (digest,)).fetchone()
-    return (row is not None and not row["disabled"] and row["expires"] > clock.NOW()
-            and not lock_policy.locked(digest, "chat"))
+    return core.dialog_session_open(state.DB, digest, clock.NOW, lock_policy.locked)
 
 
 async def _events(st: StreamTask, user_message_id: str, digest: "str | None" = None):

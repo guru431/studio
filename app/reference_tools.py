@@ -57,10 +57,7 @@ def error(message, status=422):
 
 async def fetch(url, params=None, *, body=None, auth=None, raw=False, limit=4 << 20, missing=None, headers=None):
     data = core.BoundedBody(limit)
-    host = httpx.URL(url).host if auth is None else ""
-    service, method, options = core.reference_http(host, auth is not None, params, body, headers)
-    if auth is not None:
-        options.update(conn=SimpleNamespace(id="mts"), auth=auth)
+    service, method, options = core.reference_transport(url, auth, (params, body, headers), httpx.URL, SimpleNamespace)
     async with reference_routes.stream(service, method, url, **options) as response:
         if issue := core.reference_refusal(response.status_code, missing):
             error(*issue)
@@ -106,10 +103,8 @@ async def rates(q):
     if q.end:
         period(q)
     raw = await fetch("https://www.cbr.ru/scripts/XML_daily.asp", core.rates_params(q.start, q.end, None), raw=True)
-    problem, result, requests = core.reference_rates(fromstring(raw), q)
-    if problem:
-        error(problem)
-    for code, params in requests or ():
+    result, requests = core.reference_rate_series(raw, q, fromstring, error)
+    for code, params in requests:
         raw = await fetch("https://www.cbr.ru/scripts/XML_dynamic.asp", params, raw=True)
         result["series"][code] = core.rate_history(fromstring(raw))
     return result
@@ -136,20 +131,12 @@ async def mts(action, q, request):
     local = mts_tools.directory(action, q.query)
     if local is not None:
         return local
-    try:
-        numbers, requests = core.mts_requests(action, q, period)
-    except ValueError as exc:
-        error(str(exc))
-    if not upstream.is_allowed(MTS + requests[0][0]):
-        error("Администратору нужно разрешить api.mts.ru", 403)
-    token = core.mts_credential(q.token.get_secret_value() if q.token else "")
-    if token is None:
-        error("Нужен токен МТС Бизнес API")
+    numbers, requests, credential = core.reference_phone_requests(action, q, MTS, (period, upstream.is_allowed, error))
     try:
         results = core.MtsBatch(action, numbers, admin_only, q.excel)
         for route, params, body in requests:
             auth.recheck(request)
-            value = await fetch(MTS + route, params, body=body, auth="Bearer " + token, headers=mts_tools.headers(action, q))
+            value = await fetch(MTS + route, params, body=body, auth=credential, headers=mts_tools.headers(action, q))
             results.append(value)
         result = results.result()
     except upstream.UpstreamRefused:

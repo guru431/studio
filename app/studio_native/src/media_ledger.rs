@@ -189,7 +189,12 @@ fn expire_links(db: &Obj<'_>, now: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn file_link_quota(db: &Obj<'_>, uid: &Obj<'_>, now: &Obj<'_>, maximum: usize) -> PyResult<bool> {
+pub(super) fn file_link_quota(
+    db: &Obj<'_>,
+    uid: &Obj<'_>,
+    now: &Obj<'_>,
+    maximum: usize,
+) -> PyResult<bool> {
     expire_links(db, now)?;
     db.one(
         "SELECT COUNT(*) FROM file_links WHERE user_id = ? AND revoked IS NULL",

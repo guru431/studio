@@ -63,7 +63,7 @@ def parse_entry(text: str) -> str:
 
 
 def allowlist() -> list[str]:
-    return core.json_decode(state.DB.execute("SELECT value FROM settings WHERE key = 'allowlist'").fetchone()["value"])
+    return core.json_decode(core.service_setting(state.DB, "allowlist")["value"])
 
 
 def _entry(url: httpx.URL) -> str | None:

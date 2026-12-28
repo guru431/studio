@@ -220,7 +220,7 @@ fn agent_unread<'py>(
 }
 
 #[pyfunction]
-fn agent_activity_scope<'py>(
+pub(super) fn agent_activity_scope<'py>(
     db: &Obj<'py>,
     aid: i64,
     uid: i64,
@@ -252,7 +252,7 @@ fn agent_activity_scope<'py>(
 }
 
 #[pyfunction]
-fn agent_inventory<'py>(db: &Obj<'py>, uid: i64, details: bool) -> PyResult<Obj<'py>> {
+pub(super) fn agent_inventory<'py>(db: &Obj<'py>, uid: i64, details: bool) -> PyResult<Obj<'py>> {
     let (columns, order) = if details {
         (
             "id, user_id, name, has_pin, cc_version, projects_root, created, last_seen, platform",

@@ -44,7 +44,7 @@ pub(super) fn mirror_pair_write<'py>(
 }
 
 #[pyfunction]
-fn mirror_pair_view<'py>(
+pub(super) fn mirror_pair_view<'py>(
     row: &Value<'py>,
     cid: i64,
     decode: &Value<'py>,
@@ -83,7 +83,7 @@ pub(super) fn mirror_snapshot_query(x: i64, y: i64) -> (String, (i64, i64, i64, 
 }
 
 #[pyfunction]
-fn mirror_seal_states<'py>(
+pub(super) fn mirror_seal_states<'py>(
     snap: &Tuple<'py>,
     x: &Dict<'py>,
     y: &Dict<'py>,

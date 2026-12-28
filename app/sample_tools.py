@@ -1,6 +1,5 @@
 """Opt-in local APIs with fixed operations. No image graph, network address or file path is supplied by the browser."""
 import asyncio
-from io import BytesIO
 import os
 from types import SimpleNamespace
 import uuid
@@ -8,7 +7,7 @@ import wave
 
 from fastapi import HTTPException
 import httpx
-from PIL import Image, ImageChops
+from PIL import ImageChops
 
 import auth
 import cleaner_route
@@ -24,14 +23,8 @@ RESTORATION = {"codeformer": "codeformer-v0.1.0.pth", "gfpgan": "GFPGANv1.4.pth"
 
 
 def service(kind, request):
-    try:
-        base, options = core.sample_service(kind, os.environ)
-    except ValueError:
-        raise HTTPException(403, {"code": "internal", "message": "Нужен разрешённый внутренний адрес HTTPS"}) from None
-    if not base:
-        raise documents.DocumentError("Внутренний сервис не настроен")
-    if cleaner_route.is_external_url(base):
-        raise HTTPException(403, {"code": "internal", "message": "Нужен разрешённый внутренний адрес HTTPS"})
+    base, options = core.sample_checked_service(kind, os.environ, cleaner_route.is_external_url, HTTPException,
+                                                documents.DocumentError)
 
     async def send(route, *, method="GET", limit=1 << 20, raw=False, **kwargs):
         auth.recheck(request)
@@ -74,11 +67,8 @@ def graph(source, target, opts, prefix):
 
 
 def changed(picture, original):
-    raw = image_upload.normalize_image(picture, fit=False)
-    with Image.open(BytesIO(raw)) as out, Image.open(BytesIO(original)) as target:
-        if not core.sample_image_changed(out, target, ImageChops.difference):
-            raise documents.DocumentError("Изменённое изображение не получено")
-    return raw
+    return core.sample_checked_image(picture, original, image_upload.normalize_image, ImageChops.difference,
+                                     documents.DocumentError)
 
 
 async def face(send, files, opts):

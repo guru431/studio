@@ -12,7 +12,7 @@ type List<'py> = Bound<'py, PyList>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn media_cache_policy<'py>(
+pub(super) fn media_cache_policy<'py>(
     cache: &Dict<'py>,
     path: &Value<'py>,
     job: &Value<'py>,

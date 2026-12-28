@@ -146,18 +146,14 @@ def _payload(row, column: str = "payload") -> "dict | None":
 
 def _expire(row) -> None:
     """Пауза старше PENDING_TTL_SEC: исход `expired`, payload стёрт, шаг — без ответа (`_unanswer`)."""
-    if state.DB.execute(f"UPDATE chat_pending SET {RESOLVE}, outcome = 'expired' WHERE id = ? AND resolved IS NULL",
-                        (clock.NOW(), row["id"])).rowcount == 1:
-        _unanswer(row["message_id"])
+    core.dialog_expire_card(state.DB, row, clock.NOW(), RESOLVE, _unanswer)
 
 
 def open_views(chat_id: str) -> dict:
     """Открытые паузы диалога для выдачи сообщений: id сообщения → `{id, kind, server, tool, arguments, question,
     options, allow_text}` — из столбца `view`, payload не расшифровывается. Старше PENDING_TTL_SEC — снимается
     (`_expire`); не расшифровалась — нет."""
-    rows = state.DB.execute("SELECT id, message_id, kind, view, created FROM chat_pending"
-                            " WHERE chat_id = ? AND resolved IS NULL", (chat_id,)).fetchall()
-    return core.pending_cards(rows, clock.NOW, PENDING_TTL_SEC, _expire, _payload, VIEW)
+    return core.dialog_open_cards(state.DB, chat_id, clock.NOW, PENDING_TTL_SEC, _expire, _payload, VIEW)
 
 
 def supersede(chat_id: str) -> None:
@@ -180,7 +176,7 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
     row = chat_core._chat_row(uid, chat_id)
     if (receipt := _receipt(chat_id, pending_id, body)) is not None:
         return receipt
-    pending = state.DB.execute("SELECT * FROM chat_pending WHERE id = ? AND chat_id = ?", (pending_id, chat_id)).fetchone()
+    pending = core.dialog_pending_card(state.DB, pending_id, chat_id)
     status = core.pending_status(pending, body.action, ACTIONS, clock.NOW, PENDING_TTL_SEC)
     if status == "invalid":
         raise HTTPException(422, {"code": "invalid", "message": "такой ответ этой карточке не подходит"})
@@ -248,21 +244,16 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
                  if fresh["web"] and not fresh["protected_used"] else [])
         mcp_ids = mcp_sources.dialog_servers(uid, fresh, conn)
     log.info("чат %s: ответ %s — продолжение после паузы %s (%s)", chat_id[:8], mid[:8], pending_id[:8], body.action)
-    thinking, reasoning = chat_records.reasoning_options(conn, model, fresh, model_tool)
-    profile = profiles.request_params(conn, model) if conn is not None else {}
-    sampling, params = core.turn_parameters(profile, fresh["sampling"], reasoning, False)
     # Токены и время продолжения прибавляются к исходному ходу без ожидания человека.
-    resumed = core.pending_resume_fields(message, payload, pending["kind"], body.action, answer)
-    resumed["answer"] = core.TurnText(resumed.pop("content"))
-    resumed["reasoning"] = core.TurnText(resumed["reasoning"])
+    resumed = core.turn_resume_options(message, payload, (pending["kind"], body.action, answer), fresh,
+                                       (conn, model, model_tool), (chat_records.reasoning_options, profiles.request_params))
     st = chat_stream.StreamTask(user_id=uid, chat_id=chat_id, message_id=mid, conn=conn, model=model,
                          tools=kinds,
                          mcp_model_sid=sid, mcp_model_target=target, mcp_model_tool=model_tool, limit=limit,
                          ratio=chat_core.ratio(conn, model) if conn is not None else chat_limits.DEFAULT_RATIO,
                          known=chat_context._known_links(chat_id) if kinds else {},
                          mcp_ids=mcp_ids,
-                         mcp_explicit=mcp_client.present(uid, fresh["mcp_ids"]), sampling=sampling,
-                         params=params, thinking=thinking, user_message_id=user_mid, **resumed)
+                         mcp_explicit=mcp_client.present(uid, fresh["mcp_ids"]), user_message_id=user_mid, **resumed)
     chat_limits.STREAMS[mid] = st
     st.task = asyncio.create_task(st.run())
     return chat_stream._EventStream(st, st.user_message_id or "", getattr(request.state, "digest", None))
@@ -280,7 +271,7 @@ def resume_step(kind: str, action: str, answer: "str | None", view: dict) -> dic
 def notify(user_id: int, chat_id: str) -> None:
     """Ход встал на паузу: push вида `ask` без содержимого (ни вопроса, ни инструмента) в диалог — сессиям, чья
     страница не на экране, и устройствам, где вид не снят и не идут тихие часы. Диалог в корзине — молча."""
-    if state.DB.execute("SELECT 1 FROM chats WHERE id = ? AND deleted IS NULL", (chat_id,)).fetchone() is None:
+    if core.dialog_visible(state.DB, chat_id) is None:
         return
     push.notify_later(user_id, push.DECISION_NOTICE, f"chat/{chat_id}", f"chat-ask-{chat_id}", title=push.STUDIO,
                       quiet=True, kind="ask")
@@ -295,12 +286,9 @@ def remind() -> None:
     Пауза невыбранного варианта ответа (`messages.unchosen`: карточки не видно) не напоминает. Счёт — в памяти
     (SENT): перезапуск службы начинает его заново, отсчёт — не раньше STARTED."""
     now = clock.NOW()
-    expired, active = core.pending_queries(now, PENDING_TTL_SEC)
     with sections.transaction():
-        for stale in state.DB.execute(*expired).fetchall():
-            _expire(stale)
-    rows = state.DB.execute(*active).fetchall()
-    core.pending_reminders(SENT, rows, (now, STARTED, REMIND_TIMES), push)
+        core.dialog_expire_pending(state.DB, now, PENDING_TTL_SEC, _expire)
+    core.dialog_dispatch_reminders(state.DB, SENT, (now, STARTED, REMIND_TIMES), PENDING_TTL_SEC, push)
 
 
 async def _reminders() -> None:

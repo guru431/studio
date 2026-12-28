@@ -12,7 +12,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PySet, PyTuple};
 
 #[pyfunction]
-fn audio_settle<'py>(
+pub(super) fn audio_settle<'py>(
     db: &Obj<'py>,
     ident: &Obj<'py>,
     status: &str,
@@ -72,7 +72,7 @@ fn speech_interrupted(db: &Obj<'_>, message: &str, now: &Obj<'_>, note: &str) ->
 }
 
 #[pyfunction]
-fn speech_notification<'py>(
+pub(super) fn speech_notification<'py>(
     db: &Obj<'py>,
     sid: &Obj<'py>,
     state: &str,

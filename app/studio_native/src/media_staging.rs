@@ -122,7 +122,7 @@ pub(super) fn media_download_proxy<'py>(
 }
 
 #[pyfunction]
-fn media_ready(worker: &Dict<'_>, now: f64) -> PyResult<bool> {
+pub(super) fn media_ready(worker: &Dict<'_>, now: f64) -> PyResult<bool> {
     Ok(!worker.is_empty()
         && now - worker.as_any().get_item("seen")?.extract::<f64>()? <= 20.
         && worker.call_method1("get", ("ready",))?.is_truthy()?)
@@ -177,7 +177,7 @@ fn media_job_list<'py>(
 }
 
 #[pyfunction]
-fn media_start_error(
+pub(super) fn media_start_error(
     job: &Value<'_>,
     have_files: &Value<'_>,
     have_cookies: &Value<'_>,
@@ -194,7 +194,7 @@ fn media_start_error(
 }
 
 #[pyfunction]
-fn media_result_paths<'py>(
+pub(super) fn media_result_paths<'py>(
     selected: &List<'py>,
     job: &Value<'py>,
     path: &Value<'py>,

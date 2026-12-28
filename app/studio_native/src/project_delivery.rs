@@ -192,7 +192,7 @@ fn project_recipient_ids<'py>(db: &Obj<'py>, names: &Obj<'py>) -> PyResult<Optio
 }
 
 #[pyfunction]
-fn project_link_limit<'py>(
+pub(super) fn project_link_limit<'py>(
     db: &Obj<'py>,
     uid: i64,
     item: &Obj<'py>,
@@ -219,7 +219,7 @@ fn project_link_limit<'py>(
 }
 
 #[pyfunction]
-fn project_link_cards<'py>(
+pub(super) fn project_link_cards<'py>(
     rows: &Obj<'py>,
     request: &Obj<'py>,
     url: &Obj<'py>,
@@ -288,7 +288,7 @@ fn project_link_choice<'py>(
 }
 
 #[pyfunction]
-fn project_link_charge(
+pub(super) fn project_link_charge(
     db: &Obj<'_>,
     lid: &Obj<'_>,
     status: u16,

@@ -51,10 +51,7 @@ def _needs_web_consent(chat_id: str, consent: "float | None") -> bool:
     """В истории диалога есть вложение из расшифровки новее подтверждения «расшифровка и Exa»
     (`chats.web_consent`; NULL — не было): запросы модели к Exa составлены из всей истории. Согласие модели
     хранится отдельно (`_transcript_consent`). Новая расшифровка требует нового подтверждения для Exa."""
-    return state.DB.execute(
-        "SELECT 1 FROM messages m JOIN attachments a ON a.message_id = m.id WHERE m.chat_id = ?"
-        " AND a.source_transcript_id IS NOT NULL AND (? IS NULL OR m.created > ?) LIMIT 1",
-        (chat_id, consent, consent)).fetchone() is not None
+    return core.dialog_new_transcript(state.DB, chat_id, consent) is not None
 
 
 def _web_consent(chat_id, row, confirmed, now, kinds, mcp_ids):
@@ -159,8 +156,7 @@ def _mark_routed(conn: Connection, chat_id: str) -> None:
     """История диалога уходит через шлюз Cleaner (`conn.routed`: ход и «Сжать сейчас»): вложения его сообщений
     отмечаются `attachments.cleaner_used` — прежний код при откате не отдаст их внешнему источнику (шаг 79)."""
     if conn.routed:
-        state.DB.execute("UPDATE attachments SET cleaner_used = 1 WHERE cleaner_used = 0 AND message_id IN"
-                         " (SELECT id FROM messages WHERE chat_id = ?)", (chat_id,))
+        core.dialog_route_attachments(state.DB, chat_id)
 
 
 def _external(conn: Connection) -> HTTPException:
@@ -255,8 +251,7 @@ async def _finish_answer(uid, message_id, chat_id, content, status, *thought, gu
 
 def recover() -> None:
     """После перезапуска потоков сервера нет: их ответы — ошибка с пометкой (ответы браузера идут дальше)."""
-    count = state.DB.execute("UPDATE messages SET status = 'error', content = content || ?"
-                             " WHERE status = 'streaming' AND via = 'server'", (INTERRUPTED,)).rowcount
+    count = core.dialog_recover_streams(state.DB, INTERRUPTED)
     if count:
         log.warning("чат: %d ответов прервано перезапуском", count)
 

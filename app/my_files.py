@@ -139,9 +139,6 @@ def _b64(path):
     return core.url64(path.encode())
 
 
-_size = core.storage_size
-
-
 async def _features(item, uid):
     """(Session, контракт `studio/files`) включённого сервера учётки; без контракта — 404."""
     if not item["enabled"]:
@@ -210,21 +207,14 @@ def preview_kind(path):
 
 
 def _ticket(session, kind, value):
-    raw = core.json_encode([session.uid, session.sid, mcp_sources.stamp(session.stamp), kind, clock.NOW(), value],
-                     ensure_ascii=False)
-    return f"/api/my-files/{session.sid}/download/{security.encrypt(raw).decode()}"
+    return core.personal_issue_ticket(session, kind, value, mcp_sources.stamp, clock.NOW, security.encrypt)
 
 
 def _redeem(request, sid, encoded):
     uid = request.state.user.id
     try:
-        if len(encoded) > TICKET_MAX:
-            raise ValueError
-        fields = core.json_decode(security.decrypt(encoded.encode()))
-        stamp, kind, value = core.personal_ticket(fields, uid, sid, clock.NOW(), TICKET_SEC)
-        item = mcp.row(uid, sid)
-        if not item["enabled"] or stamp != mcp_sources.stamp(item["secret_enc"]):
-            raise ValueError
+        item, kind, value = core.personal_redeem_ticket(
+            uid, sid, encoded, (TICKET_MAX, TICKET_SEC), (security.decrypt, clock.NOW, mcp.row, mcp_sources.stamp))
     except (InvalidToken, TypeError, ValueError, HTTPException):
         raise _not_found() from None
     return mcp.Session(item, uid=uid), kind, value
@@ -257,11 +247,7 @@ async def _stream(session, route, extra, request, name, missing, *, inline=None)
         async def chunks():
             try:
                 async for chunk in response.aiter_bytes(chunk_size=media.CHUNK):
-                    digest = getattr(getattr(request, "state", None), "digest", None)
-                    if digest and not lock_policy.stream_live(digest, session.uid):
-                        return
-                    item = mcp.row(session.uid, session.sid)
-                    if not item["enabled"] or item["secret_enc"] != session.stamp:
+                    if not core.personal_stream_live(request, session, lock_policy.stream_live, mcp.row):
                         return
                     yield chunk
             except httpx.HTTPError:
@@ -383,14 +369,9 @@ async def servers(request: Request, sections: bool = False):
     """[{sid, name, max_upload, chunk, protected}] серверов учётки с «Моими файлами»; кусок — не больше CHUNK;
     `protected` — защищённый источник: ссылки на файл нет (`create_link` — 409 `protected`)."""
     uid = request.state.user.id
-    rows = [(item["id"], item["name"], item["protected"], files) for item, files in await _declared(uid)]
-    local = bool(studio_files(uid, limit=1))
-    found = None
-    if local and sections:
-        found = {row[0] for row in state.DB.execute(STUDIO_FILE_SOURCES +
-                 " SELECT DISTINCT f.section FROM section_files f JOIN media m ON m.id = f.id WHERE m.user_id = :uid",
-                 {"uid": uid})}
-    return core.personal_servers(rows, CHUNK, local, STUDIO_SECTIONS, found)
+    declared = await _declared(uid)
+    return core.personal_inventory(state.DB, uid, declared, bool(studio_files(uid, limit=1)), sections,
+                                   (STUDIO_FILE_SOURCES, STUDIO_SECTIONS, CHUNK))
 
 
 async def storage(uid) -> list:
@@ -485,18 +466,13 @@ async def studio_preview(mid: str, request: Request):
 
 async def _preview_bytes(uid: int, mid: str, limit: int):
     path = media.path(uid, mid)
-
-    def read():
-        with path.open("rb") as file:
-            return file.read(limit + 1)
-
     try:
-        content = await asyncio.to_thread(read)
+        content = await asyncio.to_thread(core.personal_preview_file, path, limit)
     except FileNotFoundError:
         raise _not_found() from None
     except OSError:
         raise mcp.refused("хранилище недоступно", "storage", 503) from None
-    if len(content) > limit:
+    if content is None:
         raise mcp.refused("Файл слишком велик для предпросмотра", "too_large", 413)
     return content
 
@@ -582,12 +558,7 @@ async def upload(sid: int, request: Request):
         code, reply = await mcp_contracts.call(
             session, "PUT", "/files/upload", content=data, headers=headers,
             timeout=mcp.TIMEOUT + math.ceil(len(data) / (512 << 10)))
-    if code == 409 and isinstance(reply, dict) and type(reply.get("size")) is int:
-        raise HTTPException(409, {"code": "gap", "message": "Продолжите загрузку с принятого места",
-                                  "size": _size(reply["size"])})
-    if code != 200:
-        raise mcp_contracts._failed(code, reply)
-    return core.personal_upload(reply)
+    return core.personal_upload_reply(code, reply, HTTPException, mcp_contracts._failed)
 
 
 @router.post("/{sid}/mkdir")
@@ -639,10 +610,10 @@ async def zip_files(sid: int, body: ZipIn, request: Request):
         except ValueError:
             raise mcp.refused("Неверное имя файла", "invalid", 422) from None
         reply = await _post(session, "zip", data, timeout=ZIP_SEC)
-        zid = reply.get("id")
-        if not isinstance(zid, str) or not ID_RE.fullmatch(zid):
+        result = core.personal_archive_reply(session, reply, name, _ticket)
+        if result is None:
             raise mcp.refused("MCP не вернул архив")
-        return {"url": _ticket(session, "zip", [zid, name]), "size": _size(reply.get("size"))}
+        return result
 
 
 # ---- личные ссылки -------------------------------------------------------------------------------------------
@@ -672,19 +643,13 @@ async def create_link(sid: int, body: PathIn, request: Request):
                 raise mcp.refused("Файл MCP недоступен") from None
         stamp = mcp_sources.stamp(session.stamp)
     auth.recheck(request)
-    item = mcp.row(uid, sid)
-    if not item["enabled"] or item["protected"] or mcp_sources.stamp(item["secret_enc"]) != stamp:
-        raise mcp.refused("Файл MCP недоступен")
-    if not core.file_link_quota(state.DB, uid, clock.NOW(), LINKS_MAX):
-        raise mcp.refused("Слишком много действующих ссылок — отзовите ненужные", "links", 409)
-    token, lid, now = secrets.token_urlsafe(32), uuid.uuid4().hex, clock.NOW()
-    fields = security.encrypt(path), security.encrypt(entry["name"]), security.encrypt(digest)
-    state.DB.execute(*core.file_link_write((lid, security.digest(token), uid, sid), stamp, fields,
-                                          size, entry["mtime"], now, LINK_SEC))
+    token, lid, expires = core.personal_link_issue(
+        state.DB, (uid, sid, stamp), (path, entry, digest, size), (LINKS_MAX, LINK_SEC),
+        (security, clock.NOW, secrets.token_urlsafe, uuid.uuid4), (mcp.row, mcp_sources.stamp, mcp.refused))
     security_log.record(uid, "file_link_create", digest=request.state.digest, ip=auth.client_ip(request))
     log.info("пользователь %d: ссылка на файл %s, mcp %d", uid, lid[:8], sid)
     origin = auth.request_origin(request) or state.CFG.origin.rstrip("/")
-    return {"id": lid, "url": f"{origin}/f#{token}", "expires": now + LINK_SEC}
+    return {"id": lid, "url": f"{origin}/f#{token}", "expires": expires}
 
 
 @router.get("/links")
@@ -726,13 +691,8 @@ def _attempt(request):
 
 def _link_source(row):
     """Источнику действующей ссылки всё ещё разрешена выдача с теми же настройками."""
-    if row is None:
-        raise _gone()
-    try:
-        item = mcp.row(row["user_id"], row["server_id"])
-    except HTTPException:
-        raise _gone() from None
-    if not item["enabled"] or item["protected"]:
+    item = core.personal_link_source(row, mcp.row, HTTPException)
+    if item is None:
         raise _gone()
     return item
 
@@ -740,10 +700,10 @@ def _link_source(row):
 def _resolve(row):
     """(Session владельца, путь, имя) действующей ссылки."""
     item = _link_source(row)
-    path, name = _plain(row["path_enc"]), _plain(row["name_enc"])
-    if mcp_sources.stamp(item["secret_enc"]) != row["stamp"] or not path or not name:
+    target = core.personal_link_target(row, item, _plain, mcp_sources.stamp)
+    if target is None:
         raise _gone()
-    return mcp.Session(item, uid=row["user_id"]), path, name
+    return mcp.Session(item, uid=row["user_id"]), *target
 
 
 def _require_live_link(lid, session):
@@ -797,10 +757,7 @@ async def _link_metadata(session, row, path):
 
 
 def _drop_snapshot(key):
-    if saved := LINK_SNAPSHOTS.pop(key, None):
-        snapshot, _, timer = saved
-        timer.cancel()
-        snapshot.close()
+    core.personal_take_snapshot(LINK_SNAPSHOTS, key, True)
 
 
 def close_link_snapshots():
@@ -811,11 +768,9 @@ def close_link_snapshots():
 @asynccontextmanager
 async def _link_snapshot(session, row, path, key, expires):
     lid, size = row["id"], row["size"]
-    cached = LINK_SNAPSHOTS.pop(key, None)
-    if cached:
-        snapshot, _, timer = cached
-        timer.cancel()
-    else:
+    snapshot = core.personal_take_snapshot(LINK_SNAPSHOTS, key, False)
+    cached = snapshot is not None
+    if not cached:
         try:
             snapshot = tempfile.TemporaryFile(dir=state.CFG.tmp_dir)
         except OSError:
@@ -833,16 +788,8 @@ async def _link_snapshot(session, row, path, key, expires):
         verified = True
         yield snapshot
     finally:
-        keep = core.file_link_snapshot(LINK_SNAPSHOTS, verified, expires, clock.NOW(), size,
-                                      LINK_CACHE_MAX, LINK_CACHE_BYTES)
-        if keep:
-            ttl, stale = keep
-            for old in stale:
-                _drop_snapshot(old)
-            timer = asyncio.get_running_loop().call_later(ttl, _drop_snapshot, key)
-            LINK_SNAPSHOTS[key] = (snapshot, size, timer)
-        else:
-            snapshot.close()
+        core.personal_return_snapshot(LINK_SNAPSHOTS, key, snapshot, verified, (expires, clock.NOW()),
+                                      (size, LINK_CACHE_MAX, LINK_CACHE_BYTES), (asyncio.get_running_loop, _drop_snapshot))
 
 
 async def _verified(body, request):
@@ -898,10 +845,7 @@ async def open_link(body: TokenIn, request: Request):
 async def link_file(request: Request):
     opened = request.cookies.get(COOKIE, "")
     try:
-        if not opened or len(opened) > 512:
-            raise ValueError
-        fields = core.json_decode(security.decrypt(opened.encode("ascii")))
-        lid, issued, selection = core.personal_cookie(fields, COOKIE, clock.NOW(), OPEN_SEC)
+        lid, issued, selection = core.personal_open_cookie(opened, COOKIE, clock.NOW, OPEN_SEC, security.decrypt)
     except (InvalidToken, TypeError, ValueError):
         raise _gone() from None
     if selection:

@@ -123,21 +123,13 @@ def consent_state(uid: int, row) -> dict:
 
 def media_of(chat_id: str) -> list[dict]:
     """Звук и видео диалога для страницы (без id файла учётки); корзина — мимо."""
-    rows = state.DB.execute("SELECT id, name, mime, size, created FROM chat_media WHERE chat_id = ?"
-                            " AND deleted IS NULL ORDER BY created, rowid", (chat_id,))
-    return core.mcp_chat_media(rows)
+    return core.mcp_dialog_media(state.DB, chat_id)
 
 
 def _candidates(task) -> list[dict]:
     """Файлы диалога для серверов: PER_TURN новейших вложений (кроме ходов, отклонённых моделью хода) и PER_TURN
     новейших медиа диалога; строки без файла учётки пропускаются."""
     return core.mcp_file_candidates(state.DB, task, PER_TURN, chat._messages, chat._refused_turns)
-
-
-def _fresh(f: dict, sid: int, stamp: str):
-    """Живая загрузка файла `f` на сервер `sid` с тем же stamp (моложе UPLOAD_TTL_SEC) или None."""
-    query = core.mcp_transfer_query(f, sid, stamp, clock.NOW() - UPLOAD_TTL_SEC, None)
-    return state.DB.execute(*query).fetchone()
 
 
 def _blocked(item, tool, row) -> "str | None":
@@ -147,12 +139,8 @@ def _blocked(item, tool, row) -> "str | None":
     «Запустить»: «с подтверждением» — только явно включённая в диалоге (`mcp_tools_on`), иначе `CONFIRM`. Байты
     идут на сервер мимо Cleaner, поэтому при флажке «Веб только через Cleaner» (`cleaner_route.web_only`) веб-загрузка
     закрыта в любом диалоге, и через Cleaner тоже — `CLEANER`."""
-    rules = mcp_sources.policy(item["id"]) if item["user_id"] is None else {}
-    _, on = mcp_sources.tool_state(row["mcp_tools_off"])
-    web_only = cleaner_route.web_only()
-    offer = mcp_client.Tools._offered(item, tool, rules, bool(row["web"]) and not web_only)
-    return core.mcp_upload_refusal(item, tool, on, offer, (bool(row["web"]), web_only),
-                                   (mcp_client.WEB_OFF, CLEANER, CONFIRM))
+    handlers = mcp_sources, cleaner_route.web_only, mcp_client.Tools._offered
+    return core.mcp_upload_issue(item, tool, row, handlers, (mcp_client.WEB_OFF, CLEANER, CONFIRM))
 
 
 def _allowed(task, sid: int, stamp: str, *tools, file=None) -> bool:
@@ -172,10 +160,6 @@ def _line(name: str, path: str, aid: str) -> str:
     return core.mcp_file_line(name, path, aid, chat_system.clean)
 
 
-def _read(path) -> bytes:
-    return path.read_bytes()
-
-
 async def sync(task, servers) -> tuple[list[str], list[dict]]:
     """Файлы диалога на серверы хода `task` (`chat.StreamTask`); `servers` — (строка, сессия, каталог) ответивших
     серверов (`mcp_client.Tools.found`). Итог — строки для модели (кусок 5, `chat_system.mcp_block`) и шаги ленты
@@ -183,40 +167,24 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
     targets = core.mcp_file_targets(servers, limit_of)
     if not targets:
         return [], []
-    row = state.DB.execute("SELECT * FROM chats WHERE id = ? AND user_id = ? AND deleted IS NULL",
-                           (task.chat_id, task.user_id)).fetchone()
+    row = core.dialog_current(state.DB, task.chat_id, task.user_id)
     files = _candidates(task) if row is not None and not cleaner_route.dialog_routed(task.user_id, row["connection_id"]) else []
     if not files:
         return [], []
     consent, notes, steps = _consent(row), [], []
     started, sent = clock.NOW(), 0
+    inputs, output = (files, row, consent), (notes, steps, _UPLOAD_LABELS)
+    checks = mcp_sources.stamp, upload_tool, access.tool_allowed, protected_policy
+    handlers = mcp_sections.artifact_transfer, _blocked, chat_system.clean, mcp_sections.accepts_name
     for item, session, found, limit in targets:
-        sid, server, stamp = item["id"], item["name"], mcp_sources.stamp(item["secret_enc"])
-        upload = upload_tool(found)
-        if not access.tool_allowed(task.user_id, sid, upload["name"]):
+        sid = item["id"]
+        target = core.mcp_upload_target(task.user_id, item, found, inputs, output, checks, handlers)
+        if target is None:
             continue
-        trusted = protected_policy.mcp_model_trusted(item)
-        eligible = core.mcp_transfer_files(files, trusted, row["protected_used"], task.user_id,
-                                           protected_policy.media_is_protected)
-        if not eligible:
-            continue
-        transfer = mcp_sections.artifact_transfer(found.tools)
-        blocked = _blocked(item, upload, row)
-        note, step = core.mcp_file_consent(item, eligible, blocked, consent, stamp, chat_system.clean, _UPLOAD_LABELS)
-        if note is not None:
-            notes.append(note)
-            if step is not None:
-                steps.append(step)
-            continue
-        # имя файла — только серверу, чья схема `artifact_upload` его принимает
-        named = mcp_sections.accepts_name([upload])
-        report = core.McpFileNotes(server, limit, chat_system.clean, _UPLOAD_LABELS)
+        stamp, upload, eligible, transfer, named = target
+        report = core.McpFileNotes(item["name"], limit, chat_system.clean, _UPLOAD_LABELS)
         for f in eligible:
-            if not report.size_ok(f):
-                continue
-            kept = _fresh(f, sid, stamp)
-            if kept is not None:
-                report.given_file(f, kept["path"], kept["artifact_id"])
+            if core.mcp_reuse_upload(state.DB, report, f, sid, stamp, (clock.NOW, UPLOAD_TTL_SEC)):
                 continue
             if not report.can_send(f, sent, started, clock.NOW, SYNC_BYTES, SYNC_SEC):
                 continue
@@ -224,7 +192,7 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
                 report.skip(f, "changed")
                 continue
             try:
-                data = await asyncio.to_thread(_read, media.path(task.user_id, f["media_id"]))
+                data = await asyncio.to_thread(core.dialog_file_read, media.path(task.user_id, f["media_id"]), None)
             except (HTTPException, FileNotFoundError):
                 report.skip(f, "missing")
                 continue
@@ -244,8 +212,7 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
                 steps.append(report.failed(f, exc.detail["message"]))
                 continue
             sent += len(data)
-            state.DB.execute(*core.mcp_transfer_query(f, sid, stamp, clock.NOW(), done))
-            report.given_file(f, done["path"], done["id"])
+            core.mcp_save_upload(state.DB, report, f, sid, stamp, clock.NOW(), done)
         notes.append(report.finish())
         log.info("чат %s: MCP %d — файлов %d", task.chat_id[:8], sid, report.given)
     return notes, steps
@@ -330,7 +297,7 @@ async def _keep_one(task, server, step, entry):
             raise ConnectionError("MCP access changed")
         with state.transaction(nested=False):
             save_chat_results(task.user_id, task.chat_id, [(name, saved)], server_id=step["sid"])
-            state.DB.execute("INSERT OR IGNORE INTO chat_result_media(chat_id,media_id) VALUES(?,?)", (task.chat_id, saved))
+            core.mcp_file_reference(state.DB, task.chat_id, saved)
     except BaseException:
         if saved is not None:
             await media.delete_async(task.user_id, saved)
@@ -392,7 +359,7 @@ async def set_consent(chat_id: str, body: ConsentIn, request: Request):
         raise mcp_client.refused("Нет доступа к инструменту MCP")
     stamp = mcp_sources.stamp(item["secret_enc"])
     data = core.mcp_attachment_consent(_consent(row), body.server_id, stamp, body.allow, REFUSED)
-    state.DB.execute("UPDATE chats SET mcp_file_consent = ? WHERE id = ?", (data, chat_id))
+    core.mcp_file_permission(state.DB, data, chat_id)
     log.info("чат %s: MCP %d — файлы диалога %s", chat_id[:8], body.server_id, "разрешены" if body.allow else "нет")
     return {"mcp_file_consent": consent_state(uid, chat._chat_row(uid, chat_id))}
 
@@ -451,15 +418,12 @@ async def upload_media(chat_id: str, request: Request):
         auth.recheck(request)                        # сессию закрыли, пока шла загрузка
         operations.check(uid)
         chat._chat_row(uid, chat_id)                 # диалог удалили, пока шла загрузка
-        size = state.DB.execute("SELECT size FROM media WHERE id = ?", (media_id,)).fetchone()[0]
-        item_id, now = uuid.uuid4().hex, clock.NOW()
-        state.DB.execute("INSERT INTO chat_media(id, chat_id, user_id, name, mime, size, media_id, created)"
-                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (item_id, chat_id, uid, name, mime, size, media_id, now))
+        item = core.mcp_add_media(state.DB, uid, chat_id, (name, mime, media_id), uuid.uuid4, clock.NOW)
     except Exception:
         await media.delete_async(uid, media_id)
         raise
-    log.info("чат %s: медиа диалога %s, %d байт", chat_id[:8], item_id[:8], size)
-    return {"id": item_id, "name": name, "mime": mime, "size": size, "created": now}
+    log.info("чат %s: медиа диалога %s, %d байт", chat_id[:8], item["id"][:8], item["size"])
+    return item
 
 
 @router.delete("/chats/{chat_id}/media/{item_id}", status_code=204)
@@ -467,23 +431,17 @@ async def delete_media(chat_id: str, item_id: str, request: Request):
     """Медиа диалога — в корзину (`deleted`, trash.py); строка и файл — до `purge_media`."""
     uid = request.state.user.id
     chat._chat_row(uid, chat_id)
-    item = state.DB.execute("SELECT 1 FROM chat_media WHERE id = ? AND chat_id = ? AND user_id = ? AND deleted IS NULL",
-                            (item_id, chat_id, uid)).fetchone()
-    if item is None:
+    if not core.mcp_trash_media(state.DB, uid, chat_id, item_id, chat._busy, clock.NOW):
         raise chat._gone("такого вложения нет")
-    chat._busy(chat_id)
-    state.DB.execute("UPDATE chat_media SET deleted = ? WHERE id = ?", (clock.NOW(), item_id))
     log.info("чат %s: медиа диалога %s в корзине", chat_id[:8], item_id[:8])
 
 
 async def purge_media(user_id: int, item_id: str) -> None:
     """Окончательно: строка медиа диалога (загрузки на MCP — каскадом) и файл, если на него никто не ссылается.
     Строки уже нет — ничего."""
-    item = state.DB.execute("SELECT chat_id, media_id FROM chat_media WHERE id = ? AND user_id = ?",
-                            (item_id, user_id)).fetchone()
+    item = core.mcp_remove_media(state.DB, user_id, item_id)
     if item is None:
         return
-    state.DB.execute("DELETE FROM chat_media WHERE id = ?", (item_id,))
     if not media.referenced(user_id, item["media_id"]):
         await media.delete_async(user_id, item["media_id"])
     log.info("чат %s: медиа диалога %s удалено", item["chat_id"][:8], item_id[:8])

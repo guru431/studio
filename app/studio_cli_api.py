@@ -1,7 +1,6 @@
 """Anthropic Messages через существующий WebSocket моста. Внешний ключ остаётся на сервере."""
 import asyncio
 import contextlib
-from dataclasses import dataclass
 from types import SimpleNamespace
 
 import httpx
@@ -30,15 +29,7 @@ buffered = 0
 refusals = 0
 
 
-@dataclass
-class Incoming:
-    turn: str
-    queue: asyncio.Queue
-    task: asyncio.Task
-    purpose: str | None = None
-    size: int = 0
-    parts: int = 0
-    complete: bool = False
+Incoming = core.CliIncoming
 
 
 def _probe_body(kind, model):
@@ -77,16 +68,7 @@ async def probe(uid, kind=None):
 
 def authorize(link, turn, purpose=None):
     import project_access
-    row = core.cli_active_turn(state.DB, link, turn, clock.NOW(), studio_cli.available)
-    uid, pid = row["user_id"], row["project"]
-    project_access.agent(uid, link.agent_id, pid)
-    if project_access.role(uid, link.agent_id, pid) == "viewer":
-        raise PermissionError
-    config = studio_cli.Config.model_validate_json(row["settings"])
-    if not studio_cli.gateway(config.api_url):
-        raise PermissionError
-    config.model = core.cli_resolve_model(config.model, link, uid, purpose, studio_cli.vision)
-    return config, row["token_enc"]
+    return core.cli_authorize_request(state.DB, link, turn, purpose, clock.NOW(), studio_cli, project_access)
 
 
 def _payload(chunks, purpose=None):
@@ -126,13 +108,8 @@ class Relay:
         limits = PART_CHARS, PARTS_MAX, PENDING_MAX, PER_TURN
         buffered, rejected = core.cli_relay_receive(self, frame, buffered, (LINK_BUDGET, PROCESS_BUDGET), limits)
         if rejected is not None:
-            rid, action = rejected
             refusals += 1
-            if action != "busy":
-                raise ValueError
-            reply = self.background(self._busy(rid))
-            self.replies.add(reply)
-            reply.add_done_callback(self.replies.discard)
+            core.cli_busy_reply(self, rejected)
 
     async def _request(self, rid, first, queue):
         async def send(**fields):
@@ -152,10 +129,8 @@ class Relay:
             async with DECODE_SLOTS:
                 body = await async_file.file_io(_payload, chunks, purpose)
             del chunks, chunk
-            config, token = authorize(self.link, turn, purpose)
-            headers = core.cli_request(body, path, beta, purpose, initial, config)
-            url = config.api_url + path
-            timeout = config.timeout_ms / 1000
+            current = authorize(self.link, turn, purpose)
+            url, headers, token, timeout = core.cli_prepare_request(body, path, beta, purpose, initial, current)
             status = 502
             async with upstream.stream(SimpleNamespace(id="studio_cli"), "POST", url, headers=headers,
                                        auth="Bearer " + security.decrypt(token), json=body, timeout=timeout) as response:

@@ -104,9 +104,7 @@ async def fork(chat_id: str, body: ForkIn, request: Request):
     if _through_cleaner(uid, row["connection_id"]):
         raise cleaner_client.refused(CLEANER)
     point = (target["created"], target["rowid"])
-    unread = [r["id"] for r in state.DB.execute(
-        "SELECT a.id FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.chat_id = ? AND m.unchosen = 0"
-        " AND (m.created, m.rowid) < (?, ?) AND a.kind = 'document' AND a.text IS NULL", (chat_id, *point))]
+    unread = core.dialog_unread_uploads(state.DB, chat_id, target)
     if ocr.pending(uid, unread):
         raise HTTPException(409, {"code": "not_ready", "message": chat.NOT_READY})
     operations.check(uid)

@@ -128,6 +128,28 @@ def documents_and_files(repeat):
     compare("image base64 2 MiB", repeat, lambda engine: engine.turn_images(images, 10485760, 31457280))
 
 
+def speech_history(conn, repeat):
+    conn.executescript("""
+        CREATE TABLE speeches(id, user_id, chat_id, chat_created, created, queued, state, deleted, detail);
+        CREATE INDEX speeches_user_chat ON speeches(user_id, chat_id, created, id);
+        CREATE INDEX speeches_user_chat_created ON speeches(user_id, chat_created, chat_id);
+    """)
+    conn.executemany("INSERT INTO speeches VALUES (?, 1, ?, ?, ?, NULL, 'done', NULL, '')",
+                     ((str(i), str(i // 5), i // 5, i) for i in range(500)))
+
+    def render(row, position):
+        return dict(id=row["id"], text=row["id"], voice_name="v", media_id=None, state=row["state"],
+                    detail=position, parts=[], finished=None)
+
+    def page(engine):
+        queue = engine.AudioDispatch("*", "COALESCE(queued, created)")
+        return engine.speech_chat_page(conn, queue, 1, (None, None, 60), render, {"done"})
+
+    compare("speech chats 60 x 5", repeat, page)
+    conn.execute("UPDATE speeches SET state='queued', queued=created WHERE chat_created >= 95")
+    compare("speech chats 5 queued", repeat, page)
+
+
 def server_tasks(repeat):
     import upload_parts
 
@@ -144,6 +166,7 @@ def server_tasks(repeat):
         conn.execute("CREATE INDEX sample_cursor ON sample(user_id, created, id)")
         conn.executemany("INSERT INTO sample VALUES (?, ?, ?)", ((str(i), 1, i // 10) for i in range(5000)))
         compare("archive 10 x 500", repeat, lambda engine: list(engine.ArchivePages(conn, 1, "sample", "", 500)))
+        speech_history(conn, repeat)
     output = BytesIO()
     with wave.open(output, "wb") as stream:
         stream.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
@@ -157,6 +180,12 @@ def server_tasks(repeat):
         for name in expected:
             (root / name).touch()
         compare("media tree 1000", repeat, lambda engine: engine.backup_inventory(root, expected, True))
+        copies = root / "backup"
+        copies.mkdir()
+        for index in range(1000):
+            (copies / f"studio-{index:08d}.db").touch()
+        compare("backup listing 1000", repeat,
+                lambda engine: engine.snapshot_directory(copies, "studio-????????.db", False))
     binary = bytes(range(256)) * 12288
     content_type = "multipart/form-data; boundary=----Studio_123"
     upload = (b'------Studio_123\r\nContent-Disposition: form-data; name="file"; filename="input.bin"\r\n'

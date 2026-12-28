@@ -19,7 +19,7 @@ fn json_ids<'py>(ids: &Value<'py>) -> PyResult<Value<'py>> {
 }
 
 #[pyfunction]
-fn knowledge_bases_query<'py>(
+pub(crate) fn knowledge_bases_query<'py>(
     uid: i64,
     admin: bool,
     mode: &str,
@@ -110,7 +110,7 @@ pub(crate) fn knowledge_search_queries<'py>(
 }
 
 #[pyfunction]
-fn knowledge_quota(
+pub(crate) fn knowledge_quota(
     usage: (u64, u64, u64),
     limits: (u64, u64, u64),
     text: &Value<'_>,
@@ -217,7 +217,10 @@ pub(super) fn knowledge_filter<'py>(
 }
 
 #[pyfunction]
-fn knowledge_reveal<'py>(values: &Value<'py>, number: &Value<'py>) -> PyResult<Option<Dict<'py>>> {
+pub(crate) fn knowledge_reveal<'py>(
+    values: &Value<'py>,
+    number: &Value<'py>,
+) -> PyResult<Option<Dict<'py>>> {
     let (Ok(values), Ok(n)) = (values.cast::<PyList>(), number.extract::<usize>()) else {
         return Ok(None);
     };
@@ -231,7 +234,7 @@ fn knowledge_reveal<'py>(values: &Value<'py>, number: &Value<'py>) -> PyResult<O
 }
 
 #[pyfunction]
-fn knowledge_full<'py>(
+pub(crate) fn knowledge_full<'py>(
     name: &Value<'py>,
     text: &Value<'py>,
     row: &Value<'py>,
@@ -269,7 +272,7 @@ pub(crate) fn knowledge_hit_ids(hits: &Value<'_>) -> PyResult<Vec<String>> {
 }
 
 #[pyfunction]
-fn deadline_query<'py>(
+pub(crate) fn deadline_query<'py>(
     py: Python<'py>,
     uid: i64,
     doc_id: &str,
@@ -298,7 +301,7 @@ fn deadline_query<'py>(
 }
 
 #[pyfunction]
-fn deadline_lookup<'py>(
+pub(crate) fn deadline_lookup<'py>(
     py: Python<'py>,
     uid: i64,
     mode: &str,

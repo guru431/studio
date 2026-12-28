@@ -28,7 +28,7 @@ fn provider_insert<'py>(
 }
 
 #[pyfunction]
-fn provider_credentials<'py>(
+pub(super) fn provider_credentials<'py>(
     conn: &Obj<'py>,
     after: &Obj<'py>,
     body: &Obj<'py>,

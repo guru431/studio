@@ -232,7 +232,7 @@ pub(super) fn project_image_mime(
 }
 
 #[pyfunction]
-fn desktop_operation(op: &str, values: &Dict<'_>, android: bool) -> PyResult<String> {
+pub(super) fn desktop_operation(op: &str, values: &Dict<'_>, android: bool) -> PyResult<String> {
     if android
         && (op == "clipboard"
             || values

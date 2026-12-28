@@ -120,25 +120,23 @@ async def enroll(request: Request):
                                       "message": "Введите код приложения-аутентификатора и повторите пароль"})
         if not totp.verify(uid, code, "bridge", ip):
             raise _refuse(ip, 400, "wrong_code", "Неверный код приложения-аутентификатора")
-    elif state.DB.execute("SELECT email_codes FROM users WHERE id=?", (uid,)).fetchone()[0]:
+    elif core.bridge_email_codes(state.DB, uid):
         if not code:
             await email_accounts.login_code(uid, request, "", "bridge")
             raise HTTPException(428, {"code": "email_code", "message": "Введите код из письма и повторите пароль"})
         email_accounts.bridge_code(uid, code, ip=ip)
     if device is not None:
         aid = device["id"]
-        if aid in bridge.LINKS:
+        outcome = core.bridge_rotate_key(state.DB, uid, device, next_hash, bridge.LINKS)
+        if outcome == "device_online":
             raise _refuse(ip, 409, "device_online", "Остановите мост перед заменой ключа", "замена ключа")
-        row = state.DB.execute(*core.agent_key_write(uid, device, next_hash)).fetchone()
-        if row is None:
+        if outcome == "changed":
             raise _refuse(ip, 409, "changed", "ключ изменился. Проверьте привязку и повторите", "замена ключа")
         security_log.record(uid, "agent_key_rotate", device="мост", ip=ip)
         log.info("компьютер %d: ключ заменён", aid)
         return JSONResponse({"agent_id": aid}, headers={"Cache-Control": "no-store"})
     # без await после сверки учётки: ключ получает проверенная живая учётка
-    key = security.new_token()
-    agent_id = state.DB.execute("INSERT INTO agents(user_id, name, key_hash, created) VALUES (?, ?, ?, ?)",
-                                (uid, agent_name, security.digest(key), clock.NOW())).lastrowid
+    agent_id, key = core.bridge_enroll_device(state.DB, uid, agent_name, security, clock.NOW)
     bridge.record(uid, agent_id, agent_name, "enroll", ip=ip)
     log.info("пользователь %d: компьютер %d привязан", uid, agent_id)
     return JSONResponse({"agent_id": agent_id, "device_key": key, "login": name}, status_code=201,
@@ -201,11 +199,8 @@ def _installer_file(package: Path) -> FileResponse:
 
 @router.post("/api/agents/linux-install")
 async def linux_install_command(request: Request):
-    issued = clock.NOW()
-    ticket = security.encrypt(core.json_encode(["linux-install", request.state.digest, issued])).decode("ascii")
-    url = shlex.quote(state.CFG.origin.rstrip("/") + LINUX_INSTALL_PATH)
-    command = ('(f=$(mktemp) && trap \'rm -f -- "$f"\' EXIT && '
-               f'printf \'%s\\n\' \'Authorization: Bearer {ticket}\' | curl -fsS -H @- -o "$f" {url} && sh "$f")')
+    command = core.bridge_install_command(request.state.digest, clock.NOW(), state.CFG.origin,
+                                          LINUX_INSTALL_PATH, security.encrypt, shlex.quote)
     return {"command": command}
 
 
@@ -214,11 +209,8 @@ async def linux_install_download(request: Request):
     """Пропуск привязан к выдавшей сессии. В заголовке запроса нет cookie или ключа устройства."""
     now = clock.NOW()
     try:
-        digest = core.agent_installer(request.headers.get("authorization", ""), now, INSTALL_TTL, security.decrypt)
-        row = state.DB.execute("SELECT s.user_id FROM sessions s JOIN users u ON u.id=s.user_id"
-                               " WHERE s.digest=? AND s.expires>? AND u.disabled=0", (digest, now)).fetchone()
-        if row is None or not email_accounts.has_email(row["user_id"]) or lock_policy.locked(digest, "code"):
-            raise ValueError
+        core.bridge_validate_install(state.DB, request.headers.get("authorization", ""), now, INSTALL_TTL,
+                                     security.decrypt, email_accounts.has_email, lock_policy.locked)
     except (InvalidToken, TypeError, ValueError):
         raise HTTPException(401, {"code": "install_ticket", "message": "получите новую команду установки в Студии"},
                             headers={"Cache-Control": "no-store"}) from None
@@ -244,10 +236,8 @@ async def list_agents(request: Request, refresh: bool = False):
         await asyncio.gather(*(_refresh_catalog(request, link, engine) for link, engine in targets))
         if not _session_open(request.state.digest):
             raise HTTPException(409, {"code": "closed", "message": "Сеанс Студии закрыт"})
-    studio = studio_cli.catalog() if studio_cli.allowed(uid) else None
-    allowed = core.cli_device_owners(rows, bridge.LINKS, studio, studio_cli.allowed)
-    return core.agent_devices(rows, bridge.LINKS, uid, allowed, studio, release, apk,
-                              bridge.LEGACY_LIMITS, bridge.LIMITS_MAX, engines)
+    return core.device_catalog_view(rows, uid, bridge.LINKS, studio_cli, (release, apk),
+                                    (bridge.LEGACY_LIMITS, bridge.LIMITS_MAX), engines)
 
 
 async def _refresh_catalog(request: Request, link: bridge.Link, engine: str) -> None:
@@ -297,7 +287,7 @@ async def list_events(request: Request, before: int | None = None, kinds: str | 
 @router.delete("/api/agents/{aid}")
 async def revoke(request: Request, aid: int):
     uid = request.state.user.id
-    row = state.DB.execute("DELETE FROM agents WHERE id = ? AND user_id = ? RETURNING name", (aid, uid)).fetchone()
+    row = core.bridge_revoke_device(state.DB, uid, aid)
     if row is None:
         raise HTTPException(404, {"code": "not_found", "message": "нет такого компьютера"})
     bridge.record(uid, aid, row["name"], "revoke", device=bridge.device(request), ip=auth.client_ip(request))
@@ -324,7 +314,7 @@ async def replace_losses(request: Request, aid: int, new_id: int):
     """Что уйдёт каскадом со строкой нового компьютера при `replace` — для окна подтверждения: действующие выдачи
     участникам, его копии в группах зеркал и действующие ссылки «Поделиться» на его чаты."""
     _own_pair(request.state.user.id, aid, new_id)
-    return dict(state.DB.execute(*core.agent_replacement_query(new_id, clock.NOW())).fetchone())
+    return core.bridge_replacement_losses(state.DB, new_id, clock.NOW())
 
 
 @router.post("/api/agents/{aid}/replace")

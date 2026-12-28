@@ -87,7 +87,7 @@ impl McpReply {
 }
 
 #[pyfunction]
-fn mcp_headers<'py>(
+pub(crate) fn mcp_headers<'py>(
     secrets: &Dict<'py>,
     forbidden: &Value<'py>,
     user: &Value<'py>,

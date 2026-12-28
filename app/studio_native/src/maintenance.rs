@@ -48,7 +48,7 @@ fn backup_catalog<'py>(registry: &Value<'py>) -> PyResult<(Tuple<'py>, Tuple<'py
 }
 
 #[pyfunction]
-fn backup_selection<'py>(
+pub(super) fn backup_selection<'py>(
     files: &Value<'py>,
     snapshots: &Value<'py>,
     published: &Value<'py>,
@@ -154,7 +154,7 @@ pub(super) fn backup_media<'py>(rows: &Value<'py>) -> PyResult<Bound<'py, PySet>
 }
 
 #[pyfunction]
-fn service_counters(now: f64) -> (&'static str, (f64, f64, f64)) {
+pub(super) fn service_counters(now: f64) -> (&'static str, (f64, f64, f64)) {
     (
         "SELECT (SELECT count(*) FROM cleaner_deletions) AS total, (SELECT min(queued) FROM cleaner_deletions) AS oldest, \
         (SELECT count(*) FROM project_members WHERE expires > ?1 AND expires <= ?2) + \
@@ -169,7 +169,7 @@ fn service_counters(now: f64) -> (&'static str, (f64, f64, f64)) {
 }
 
 #[pyfunction]
-fn service_dashboard<'py>(
+pub(super) fn service_dashboard<'py>(
     storage: &Value<'py>,
     worker: &Value<'py>,
     cli: (Value<'py>, Value<'py>),

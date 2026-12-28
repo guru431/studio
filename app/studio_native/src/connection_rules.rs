@@ -137,7 +137,7 @@ fn via_problem(kind: &str, cleaner: bool, s06: bool, external: bool, unsupported
 }
 
 #[pyfunction]
-fn connection_flags(
+pub(super) fn connection_flags(
     conn: &Value<'_>,
     body: &Value<'_>,
     kind: &str,

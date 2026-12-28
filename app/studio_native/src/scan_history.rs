@@ -94,7 +94,7 @@ fn scan_requeue(
 }
 
 #[pyfunction]
-fn scan_repeat_input<'py>(
+pub(super) fn scan_repeat_input<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     sid: &Obj<'py>,

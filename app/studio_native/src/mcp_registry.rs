@@ -135,7 +135,7 @@ fn mcp_change_server<'py>(
 }
 
 #[pyfunction]
-fn mcp_catalog_rule<'py>(db: &Obj<'py>, sid: &Obj<'py>) -> PyResult<Rule<'py>> {
+pub(crate) fn mcp_catalog_rule<'py>(db: &Obj<'py>, sid: &Obj<'py>) -> PyResult<Rule<'py>> {
     let row = db.one(
         "SELECT s.default_new_tool_policy, r.approved, r.observed FROM mcp_servers s \
                     LEFT JOIN mcp_catalog_reviews r ON r.server_id = s.id \

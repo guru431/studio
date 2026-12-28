@@ -30,7 +30,7 @@ fn valid_time(
 }
 
 #[pyfunction]
-fn personal_ticket<'py>(
+pub(super) fn personal_ticket<'py>(
     fields: &Value<'py>,
     uid: &Value<'py>,
     sid: &Value<'py>,
@@ -53,7 +53,7 @@ fn personal_ticket<'py>(
 }
 
 #[pyfunction]
-fn section_ticket<'py>(
+pub(crate) fn section_ticket<'py>(
     fields: &Value<'py>,
     uid: &Value<'py>,
     section: &Value<'py>,
@@ -85,7 +85,7 @@ fn identifier(text: &str) -> bool {
 }
 
 #[pyfunction]
-fn personal_cookie<'py>(
+pub(super) fn personal_cookie<'py>(
     fields: &Value<'py>,
     scope: &Value<'py>,
     now: &Value<'py>,

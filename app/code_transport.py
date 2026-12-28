@@ -2,7 +2,6 @@
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 import asyncio
-from functools import partial
 import auth
 import bridge
 import clock
@@ -86,11 +85,7 @@ class DiscoveryQuery(BaseModel):
     query: str = Field(max_length=200, pattern=r"^[^\x00-\x1f]*$")
 
 
-class _Receipt:
-    """Просьба `turn`/`steer` с `request_id`: задача `ask` (её не обрывает обрыв запроса) и время."""
-
-    def __init__(self, op: str, task: asyncio.Future):
-        self.op, self.task, self.at = op, task, clock.NOW()
+_Receipt = core.BridgeReceipt
 
 
 #: (учётка, компьютер, проект, чат, движок, request_id) → _Receipt — память процесса: повтор отправки после обрыва связи
@@ -122,12 +117,7 @@ async def _prior(key: tuple | None) -> tuple[str, dict] | None:
 
 def _first(key: tuple | None, op: str, call):
     """Просьба мосту под квитанцией: отдельной задачей — обрыв первого запроса её не отменяет, повтор ждёт её же."""
-    if key is None:
-        return call
-    task = asyncio.ensure_future(call)
-    held = RECEIPTS[key] = _Receipt(op, task)
-    task.add_done_callback(partial(core.receipt_finished, RECEIPTS, key, held))
-    return asyncio.shield(task)
+    return core.bridge_receipt_start(RECEIPTS, key, op, call, asyncio, clock.NOW)
 
 
 def _turn_back(key: tuple | None, undo, error: BaseException | None = None) -> None:
@@ -136,9 +126,7 @@ def _turn_back(key: tuple | None, undo, error: BaseException | None = None) -> N
     отказ моста: просьба под квитанцией, оборванная только обрывом запроса, идёт дальше, а ход, принятый мостом до
     отказа сеанса (поле `accepted`), идёт — иначе push хода участника ушёл бы владельцу, а принятый ход владельца
     остался бы без синхронизации."""
-    task = core.receipt_rollback(RECEIPTS, key, error, undo)
-    if task is not None:
-        task.add_done_callback(partial(core.receipt_rollback_done, undo))
+    core.bridge_receipt_abort(RECEIPTS, key, error, undo)
 
 
 def _repeated(request: Request, aid: int, op: str, data: dict) -> Response:
@@ -157,6 +145,15 @@ def own_agent(request: Request, aid: int, *, shared: bool = False, pid: str | No
     _expire_pdfs()
     code_visualizations.expire()
     return project_access.agent(request.state.user.id, aid, pid or request.path_params.get("pid"), shared=shared)
+
+
+def project_request(request, aid, pid, chat=None, *, edit=False, owner=False, capability=None):
+    checks = project_access.owner if owner else own_agent, project_access.editable, require_capability, _refuse
+    return core.workspace_project(request, aid, pid, chat, edit, capability, checks)
+
+
+def response_ready(request, aid):
+    core.workspace_response_ready(request, aid, (own_agent, _session_open, _refuse))
 
 
 def check_pid(pid: str) -> str:
@@ -184,19 +181,8 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
     Фоновая просьба (`passive` или заголовок страницы `X-Studio-Passive: 1` у опросов по таймеру) мосту с
     `hello.passive_requests` идёт с `passive: true`: он проверяет срок PIN компьютера, не продлевая его.
     Заголовок может только ужесточить доступ, поэтому ему можно верить. `while_locked` — см. `_session_open`."""
-    passive = passive or request.headers.get("x-studio-passive") == "1"
-    pid = args.get("project") or request.path_params.get("pid")
-    agent = project_access.agent(request.state.user.id, aid, pid, shared=op in ("projects", "activity"))
-    try:
-        scope = core.member_request_scope(args, agent, request.state.user.id, pid, op, project_access)
-    except ValueError as exc:
-        if str(exc) == "project":
-            raise _refuse(404, "not_found", "нет такого компьютера", computer=True) from None
-        if str(exc) == "viewer":
-            raise _refuse(403, "readonly", project_access.READONLY) from None
-        raise
-    if issue := core.agent_request_args(args, request, aid, chat_engine, require_engine, BAD_BODY):
-        raise _refuse(422, "invalid", issue)
+    passive, pid, agent, scope = core.workspace_request_scope(
+        request, aid, op, args, passive, project_access, (chat_engine, require_engine, _refuse, BAD_BODY))
     try:
         link = bridge.LINKS.get(aid)
         if link is None:
@@ -220,16 +206,8 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
         # The computer may finish its work after logout, expiry, disable or a screen lock.
         # Keeping that result on the computer does not authorize delivery to this request.
         try:
-            if not _session_open(request.state.digest, while_locked):
-                raise _refuse(409, "closed", "Сеанс Студии закрыт")
-            if agent["platform"] == "android":
-                project_access.owner(request, aid)
-                if bridge.LINKS.get(aid) is not link:
-                    raise _refuse(409, "offline", "Телефон переподключился")
-            if scope is not None:
-                project_access.agent(request.state.user.id, aid, pid, shared=pid is None)
-            if args.get("engine") == "studio":
-                studio_cli.require(request.state.user.id, agent["user_id"])
+            core.workspace_delivery(request, aid, pid, scope is not None, while_locked, (agent, link, args),
+                                    (_session_open, project_access, studio_cli.require, _refuse, bridge.LINKS))
         except HTTPException as error:
             error.accepted = data          # мост просьбу уже принял, отказ касается только выдачи ответа
             raise
@@ -241,10 +219,8 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
         error = _refuse(504, "timeout", "компьютер не ответил")
     except bridge.BridgeError as e:
         error = core.bridge_refusal_http(STATUS, aid, e, _refuse)
-    if not _session_open(request.state.digest, while_locked):
-        raise _refuse(409, "closed", "Сеанс Студии закрыт")
-    if scope is not None:
-        project_access.agent(request.state.user.id, aid, pid, shared=pid is None)
+    core.workspace_delivery(request, aid, pid, scope is not None, while_locked, None,
+                            (_session_open, project_access, studio_cli.require, _refuse, bridge.LINKS))
     if not quiet:
         _warn(request, aid, op, error)
     raise error
@@ -324,12 +300,9 @@ def _session_open(digest: str, while_locked: bool = False) -> bool:
 
 
 def _stream_open(digest: str, access: tuple[int, str] | None, *, studio=False) -> bool:
-    uid = core.bridge_session_user(state.DB, digest, clock.NOW, False, lock_policy.locked)
-    if uid is None:
-        return False
     try:
-        owner = project_access.agent(uid, *access)["user_id"] if access is not None else uid
-        return not studio or studio_cli.available(uid, owner)
+        return core.workspace_stream_user(state.DB, digest, access, studio, clock.NOW,
+                                          (lock_policy.locked, project_access.agent, studio_cli.available))
     except HTTPException:
         return False
 

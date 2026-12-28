@@ -140,9 +140,7 @@ def encrypt(payload: bytes, p256dh: bytes, auth: bytes, *, salt: bytes | None = 
 def _new_key() -> ec.EllipticCurvePrivateKey:
     key = ec.generate_private_key(ec.SECP256R1())
     raw = key.private_numbers().private_value.to_bytes(32, "big")
-    state.DB.execute("INSERT INTO settings(key, value) VALUES ('vapid', ?)"
-                     " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                     (security.encrypt(b64u(raw)).decode("ascii"),))
+    core.service_put_setting(state.DB, "vapid", security.encrypt(b64u(raw)).decode("ascii"))
     return key
 
 
@@ -151,7 +149,7 @@ def vapid_key() -> ec.EllipticCurvePrivateKey:
     global KEY
     if KEY is not None:
         return KEY
-    row = state.DB.execute("SELECT value FROM settings WHERE key = 'vapid'").fetchone()
+    row = core.service_setting(state.DB, "vapid")
     if row is None:
         KEY = _new_key()
         return KEY
@@ -160,7 +158,7 @@ def vapid_key() -> ec.EllipticCurvePrivateKey:
         KEY = ec.derive_private_key(int.from_bytes(raw, "big"), ec.SECP256R1())
     except (InvalidToken, ValueError):
         KEY = _new_key()
-        state.DB.execute("DELETE FROM push_subs")
+        core.notify_clear_subscriptions(state.DB)
         log.warning("push: ключ VAPID заменён, подписки сброшены")
     return KEY
 
@@ -213,7 +211,7 @@ async def notify(user_id: int, body: str | dict[str, str], href: str, tag: str, 
             log.warning("push: сбой сети")
             continue
         if r.status_code in (404, 410):
-            state.DB.execute("DELETE FROM push_subs WHERE endpoint = ?", (endpoint,))
+            core.notify_expire_endpoint(state.DB, endpoint)
             log.info("пользователь %d: подписка push снята службой (%d)", user_id, r.status_code)
         elif not 200 <= r.status_code < 300:
             log.warning("push: ответ %d", r.status_code)
@@ -264,8 +262,7 @@ def job_finished(table: str, item_id: str, *, tag: str | None = None, failed: bo
     """После первого сохранения итога: только готовое/ошибка, только подписки владельца, без содержимого. `tag` —
     метка уведомления (нет — id записи), `failed` — «не получилось» и при готовой записи (чат озвучки, где не
     получилась другая часть)."""
-    row = state.DB.execute(*core.job_notice_query(table, item_id, clock.NOW(), JOB_NOTICES)).fetchone()
-    notice = core.job_notice(row, table, item_id, tag, failed, JOB_NOTICES, unread_scans)
+    notice = core.completed_job_notice(state.DB, table, item_id, clock.NOW(), (tag, failed), JOB_NOTICES, unread_scans)
     if notice is not None:
         notify_later(*notice, title=STUDIO, quiet=True, kind="jobs")
 
@@ -273,7 +270,7 @@ def job_finished(table: str, item_id: str, *, tag: str | None = None, failed: bo
 def chat_answered(user_id: int, chat_id: str, message_id: str, ok: bool) -> None:
     """Ответ чата через сервер кончился (готов или ошибка): как задание раздела — без содержимого, в диалог.
     Диалог в корзине — молча."""
-    if state.DB.execute("SELECT 1 FROM chats WHERE id = ? AND deleted IS NULL", (chat_id,)).fetchone() is None:
+    if core.notify_live_chat(state.DB, chat_id) is None:
         return
     notify_later(user_id, CHAT_NOTICES[0 if ok else 1], f"chat/{chat_id}", message_id, title=STUDIO, quiet=True,
                  kind="done")
@@ -318,7 +315,7 @@ def endpoint_mark(endpoint: str) -> str:
 async def get_push(request: Request):
     """`endpoint` — признак адреса подписки этой сессии (или null): страница сверяет его с подпиской браузера и после
     отпирания отправляет новую, если служебный работник не смог (pushsubscriptionchange под блокировкой)."""
-    row = state.DB.execute("SELECT endpoint FROM push_subs WHERE digest = ?", (request.state.digest,)).fetchone()
+    row = core.notify_endpoint(state.DB, request.state.digest)
     return {"key": public_key(), "subscribed": row is not None,
             "endpoint": endpoint_mark(row["endpoint"]) if row else None}
 
@@ -342,7 +339,7 @@ async def subscribe(body: Subscription, request: Request):
 
 @router.delete("/me/push", status_code=204)
 async def unsubscribe(request: Request):
-    n = state.DB.execute("DELETE FROM push_subs WHERE digest = ?", (request.state.digest,)).rowcount
+    n = core.notify_unsubscribe(state.DB, request.state.digest)
     log.info("пользователь %d: подписка push снята (%d)", request.state.user.id, n)
     return Response(status_code=204)
 
@@ -364,10 +361,7 @@ class Prefs(BaseModel):
 
 
 def prefs(user_id: int, digest: str) -> dict:
-    row = state.DB.execute("SELECT off, quiet_from, quiet_to, remind FROM notify_prefs WHERE digest = ?",
-                           (digest,)).fetchone()
-    zone = state.DB.execute("SELECT timezone FROM users WHERE id = ?", (user_id,)).fetchone()[0]
-    return core.notice_prefs(row, zone, KINDS, REMIND_DEFAULT)
+    return core.notify_preferences(state.DB, user_id, digest, KINDS, REMIND_DEFAULT)
 
 
 @router.get("/me/notify")
@@ -378,10 +372,6 @@ async def get_prefs(request: Request):
 @router.put("/me/notify")
 async def put_prefs(body: Prefs, request: Request):
     uid = request.state.user.id
-    state.DB.execute(
-        "INSERT INTO notify_prefs(digest, user_id, off, quiet_from, quiet_to, remind) VALUES (?, ?, ?, ?, ?, ?)"
-        " ON CONFLICT(digest) DO UPDATE SET off = excluded.off, quiet_from = excluded.quiet_from,"
-        " quiet_to = excluded.quiet_to, remind = excluded.remind",
-        (request.state.digest, uid, *core.notice_values(body)))
+    core.notify_save_preferences(state.DB, request.state.digest, uid, body)
     log.info("пользователь %d: настройка уведомлений устройства сохранена", uid)
     return prefs(uid, request.state.digest)

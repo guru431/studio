@@ -13,7 +13,7 @@ type ProjectFields<'py> = (Value<'py>, Value<'py>, Value<'py>, Value<'py>);
 type BlockAction<'py> = (&'static str, Option<Bound<'py, PyBytes>>);
 
 #[pyfunction]
-fn chat_project_fields<'py>(
+pub(super) fn chat_project_fields<'py>(
     body: &Value<'py>,
     inbox_name: &Value<'py>,
 ) -> PyResult<Option<ProjectFields<'py>>> {
@@ -35,7 +35,10 @@ fn chat_project_fields<'py>(
 }
 
 #[pyfunction]
-fn chat_project_card<'py>(row: &Value<'py>, personal_memory: bool) -> PyResult<Dict<'py>> {
+pub(super) fn chat_project_card<'py>(
+    row: &Value<'py>,
+    personal_memory: bool,
+) -> PyResult<Dict<'py>> {
     let card = PyDict::new(row.py());
     for key in ["id", "name", "description", "context", "created"] {
         card.set_item(key, row.get_item(key)?)?;
@@ -54,7 +57,7 @@ fn chat_project_card<'py>(row: &Value<'py>, personal_memory: bool) -> PyResult<D
 }
 
 #[pyfunction]
-fn chat_project_list<'py>(
+pub(super) fn chat_project_list<'py>(
     rows: &Value<'py>,
     uid: &Value<'py>,
     personal_memory: bool,
@@ -273,7 +276,7 @@ pub(crate) fn project_trash_bindings<'py>(
 }
 
 #[pyfunction]
-fn project_upload_mode(
+pub(super) fn project_upload_mode(
     partial: &Dict<'_>,
     uid: &Value<'_>,
     key: &Value<'_>,
@@ -307,7 +310,7 @@ fn project_upload_mode(
 }
 
 #[pyfunction]
-fn project_block_action<'py>(
+pub(super) fn project_block_action<'py>(
     item: &Value<'py>,
     raw: &Value<'py>,
     start: usize,
@@ -329,7 +332,7 @@ fn project_block_action<'py>(
 }
 
 #[pyfunction]
-fn project_chat_selection<'py>(
+pub(super) fn project_chat_selection<'py>(
     items: &Value<'py>,
     selection: &Value<'py>,
 ) -> PyResult<Option<List<'py>>> {

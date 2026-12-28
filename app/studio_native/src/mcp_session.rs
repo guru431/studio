@@ -112,7 +112,7 @@ fn mcp_session_valid(session: &Value<'_>) -> bool {
 
 // Сортировка и экранирование JSON определяют уже сохранённые подписи контрактов.
 #[pyfunction]
-fn mcp_signature(tool: &Dict<'_>) -> PyResult<String> {
+pub(crate) fn mcp_signature(tool: &Dict<'_>) -> PyResult<String> {
     let py = tool.py();
     let declaration = PyDict::new(py);
     for key in [
@@ -140,7 +140,11 @@ fn approved_signature(tool: &Dict<'_>, approved: &Dict<'_>, digest: &str) -> PyR
 }
 
 #[pyfunction]
-fn mcp_review<'a>(tool: &Dict<'_>, mode: &'a str, approved: &Dict<'_>) -> PyResult<&'a str> {
+pub(crate) fn mcp_review<'a>(
+    tool: &Dict<'_>,
+    mode: &'a str,
+    approved: &Dict<'_>,
+) -> PyResult<&'a str> {
     if mode == "inherit" || approved_signature(tool, approved, &mcp_signature(tool)?)? {
         return Ok("inherit");
     }
@@ -256,7 +260,7 @@ pub(crate) fn mcp_chat_tools<'py>(
 }
 
 #[pyfunction]
-fn mcp_without_specs<'py>(specs: &List<'py>, names: &Value<'py>) -> PyResult<List<'py>> {
+pub(crate) fn mcp_without_specs<'py>(specs: &List<'py>, names: &Value<'py>) -> PyResult<List<'py>> {
     let kept = PyList::empty(specs.py());
     for spec in specs {
         if !names.contains(spec.get_item("function")?.get_item("name")?)? {
@@ -267,7 +271,7 @@ fn mcp_without_specs<'py>(specs: &List<'py>, names: &Value<'py>) -> PyResult<Lis
 }
 
 #[pyfunction]
-fn mcp_section_tools<'py>(
+pub(crate) fn mcp_section_tools<'py>(
     tools: &Value<'py>,
     allowed: &Value<'py>,
 ) -> PyResult<(List<'py>, bool, bool)> {
@@ -325,7 +329,7 @@ fn mcp_cache_forget(cache: &Dict<'_>, sid: &Value<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn mcp_chat_media<'py>(rows: &Value<'py>) -> PyResult<List<'py>> {
+pub(crate) fn mcp_chat_media<'py>(rows: &Value<'py>) -> PyResult<List<'py>> {
     let out = PyList::empty(rows.py());
     for row in rows.try_iter()? {
         let row = row?;

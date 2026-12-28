@@ -86,14 +86,18 @@ def test_waiting_badge_remains_after_reading_and_clears_after_answer(studio):
 
 
 def test_every_chat_insert_names_the_seen_column():
-    """Ревью 14, п. 7: каждый `INSERT INTO chats` в app/ (кроме пересборок схемы db.py) пишет `seen` — иначе такой
-    диалог никогда не станет «не прочитано» (`seen` NULL — строка прежнего кода)."""
+    """В ядре и эталоне каждый новый диалог получает `seen`. Без него диалог никогда
+    не станет непрочитанным. Значение NULL сохраняется только у старых записей."""
     found = []
-    for path in sorted(pathlib.Path(chat.__file__).parent.glob("*.py")):
-        if path.name == "db.py":
+    app = pathlib.Path(chat.__file__).parent
+    native = app / "studio_native"
+    sources = [*app.glob("*.py"), *native.glob("reference*.py"), *(native / "src").rglob("*.rs")]
+    for path in sorted(sources):
+        if path.name == "db_migrations.py":
             continue
         text = path.read_text(encoding="utf-8")
-        for match in re.finditer(r"INSERT\s+(?:OR\s+\w+\s+)?INTO\s+chats\b(\s*\(([^)]*)\))?", text):
+        for match in re.finditer(r"INSERT\s+(?:OR\s+\w+\s+)?INTO\s+chats\b(\s*\(([^)]*)\))?", text, re.I):
             columns = re.split(r"[\s,\"']+", match.group(2) or "")
             found.append((path.name, "seen" in columns))
-    assert found and all(ok for _, ok in found), found
+    assert {pathlib.Path(name).suffix for name, _ in found} == {".rs", ".py"}, found
+    assert all(ok for _, ok in found), found

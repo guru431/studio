@@ -188,7 +188,7 @@ fn turn_source_tools<'py>(
 }
 
 #[pyfunction]
-fn turn_budget_check<'py>(
+pub(crate) fn turn_budget_check<'py>(
     system: &str,
     messages: &List<'py>,
     conn: &Obj<'py>,

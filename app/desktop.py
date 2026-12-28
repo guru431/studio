@@ -98,10 +98,8 @@ class Clipboard(Control):
 
 
 async def call(request, aid, op, **values):
-    agent = own_agent(request, aid)
-    require_capability(aid, "desktop")
     try:
-        command = core.desktop_operation(op, values, agent["platform"] == "android")
+        command = core.device_desktop_request(request, aid, op, values, (own_agent, require_capability))
     except ValueError:
         raise _refuse(409, "unsupported", "Недоступно на телефоне") from None
     return await ask(request, aid, command, **values)
@@ -138,13 +136,7 @@ async def frame(aid: int, body: Frame, request: Request):
 
 @router.post("/input", status_code=204)
 async def input_events(aid: int, body: Input, request: Request):
-    android = own_agent(request, aid)["platform"] == "android"
-    if android:
-        require_capability(aid, "desktop_touch")
-    data = body.model_dump(exclude_none=True)
-    if not core.desktop_input(data, android):
-        message = "Нужны один жест и версия кадра" if android else "Жесты доступны только на телефоне"
-        raise _refuse(422, "invalid", message)
+    data = core.device_desktop_input(request, aid, body, (own_agent, require_capability, _refuse))
     await call(request, aid, "input", **data)
     return Response(status_code=204)
 

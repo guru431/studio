@@ -93,7 +93,7 @@ pub(super) fn photo_history<'py>(
 }
 
 #[pyfunction]
-fn photo_variants<'py>(
+pub(super) fn photo_variants<'py>(
     uid: i64,
     source: &Value<'py>,
     image_id: &Value<'py>,
@@ -154,7 +154,7 @@ fn photo_release_plan<'py>(
 }
 
 #[pyfunction]
-fn gallery_chain_query<'py>(
+pub(super) fn gallery_chain_query<'py>(
     kind: &str,
     ident: Value<'py>,
     uid: i64,
@@ -237,7 +237,7 @@ fn video_repeat_limit(remote: &Value<'_>, maximum: u64) -> PyResult<u64> {
 }
 
 #[pyfunction]
-fn video_bind<'py>(
+pub(super) fn video_bind<'py>(
     video_id: &Value<'py>,
     gateway_id: &Value<'py>,
     answer: &Dict<'py>,
@@ -266,7 +266,7 @@ fn video_bind<'py>(
 }
 
 #[pyfunction]
-fn video_progress<'py>(
+pub(super) fn video_progress<'py>(
     row: &Value<'py>,
     body: &Dict<'py>,
     active: &Value<'py>,

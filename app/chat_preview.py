@@ -62,8 +62,7 @@ async def preview(token: str, request: Request):
     kept = core.preview_owner(VIEWS, uid, token, request.state.digest)
     if kept is None:
         raise _closed()
-    fresh = state.DB.execute("SELECT protected_used FROM chats WHERE id = ? AND user_id = ? AND deleted IS NULL",
-                             (kept[2], uid)).fetchone()
+    fresh = core.dialog_preview_guard(state.DB, kept[2], uid)
     if not core.preview_check(VIEWS, uid, kept, fresh, clock.NOW()):
         raise _closed()
     return my_files.web_preview(kept[3])
@@ -73,10 +72,7 @@ async def preview(token: str, request: Request):
 async def preview_attachment(chat_id: str, attachment_id: str, request: Request):
     uid = request.state.user.id
     chat_row = chat._chat_row(uid, chat_id)
-    row = state.DB.execute(
-        "SELECT a.name, a.media_id, media.mime FROM attachments a JOIN messages msg ON msg.id = a.message_id"
-        " JOIN media ON media.id = a.media_id AND media.user_id = a.user_id"
-        " WHERE msg.chat_id = ? AND a.id = ? AND a.user_id = ?", (chat_id, attachment_id, uid)).fetchone()
+    row = core.dialog_preview_file(state.DB, chat_id, attachment_id, uid)
     if row is None:
         raise HTTPException(404, media.GONE)
     lock_policy.require_media(uid, row["media_id"])

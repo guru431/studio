@@ -2,7 +2,6 @@
 import asyncio
 import logging
 from pathlib import PurePosixPath
-import re
 import sqlite3
 import tempfile
 import unicodedata
@@ -41,7 +40,6 @@ RESULTS_FOLDER = "Результаты чата"
 INDEXER: asyncio.Task | None = None
 INDEX_DIRTY = False
 log = logging.getLogger("studio")
-_ID = re.compile(r"[0-9a-f]{32}")
 
 
 class FolderIn(BaseModel):
@@ -97,7 +95,7 @@ def _source_name(raw: str) -> str:
 
 
 def _entry(pid: str, item_id: str):
-    row = state.DB.execute(*core.project_tree_query(pid, item_id, clock.NOW(), False)).fetchone()
+    row = core.project_tree_read(state.DB, pid, item_id, clock.NOW(), False)
     if row is None:
         raise _error(404, "gone", "файл или папка не найдены")
     return row
@@ -114,8 +112,7 @@ def _folder(pid: str, parent: str | None, *, mkdir=False) -> int:
 
 def _touch_folder(pid, parent, when):
     if parent is not None:
-        state.DB.execute("UPDATE chat_project_files SET mtime = ? WHERE id = ? AND project_id = ? AND media_id IS NULL",
-                         (when, parent, pid))
+        core.dialog_folder_touch(state.DB, when, parent, pid)
 
 
 def _insert(uid, pid, parent, name, mid=None, section=None, *, mtime=None):
@@ -132,10 +129,7 @@ def _insert(uid, pid, parent, name, mid=None, section=None, *, mtime=None):
 
 
 def _add(item_id, uid, pid, parent, name, now, mid=None, section=None, mtime=None):
-    state.DB.execute(*core.project_file_write(item_id, uid, pid, parent, name, now, (mid, section, mtime)))
-    _touch_folder(pid, parent, now)
-    if mid is not None:
-        index_project_files(pid)
+    core.project_tree_insert(state.DB, (item_id, uid, pid, parent), name, now, (mid, section, mtime), index_project_files)
 
 
 def _available_name(pid, parent, raw):
@@ -153,30 +147,13 @@ def _results_folder_id(pid: str) -> str:
 
 def save_chat_results(uid, chat_id, files, *, server_id=None):
     """Keep local chat results in a project folder and return their stored names in input order."""
-    row = state.DB.execute("SELECT project_id, protected_used FROM chats"
-                           " WHERE id=? AND user_id=? AND deleted IS NULL", (chat_id, uid)).fetchone()
-    if row is None or row["project_id"] is None:
-        raise _error(404, "gone", "проект диалога не найден")
-    if row["protected_used"]:
-        raise _error(409, "protected", my_files.PROTECTED)
-    pid = row["project_id"]
-    chat_projects.access(uid, pid, write=True)
-    folder = (pid, _results_folder_id(pid), RESULTS_FOLDER)
-    return core.project_results(state.DB, uid, folder, files, server_id, clock.NOW(),
-                                (_available_name, lambda: uuid.uuid4().hex, _add))
+    options = chat_projects.access, _results_folder_id, RESULTS_FOLDER, clock.NOW, _error, my_files.PROTECTED
+    return core.project_chat_results(state.DB, uid, chat_id, files, server_id, options,
+                                     (_available_name, lambda: uuid.uuid4().hex, _add))
 
 
 def ready_attachment_count(uid, chat_id, message_id):
-    operations.check(uid)
-    row = state.DB.execute(
-        "SELECT c.protected_used, (SELECT count(*) FROM attachments WHERE message_id = msg.id AND kind = 'document')"
-        " FROM chats c JOIN messages msg ON msg.chat_id = c.id WHERE c.id = ? AND c.user_id = ? AND c.deleted IS NULL"
-        " AND msg.id = ? AND msg.status = 'streaming' AND msg.role = 'assistant'", (chat_id, uid, message_id)).fetchone()
-    if row is None:
-        raise _error(409, "state", "ответ уже завершён")
-    if row[0]:
-        raise _error(409, "protected", my_files.PROTECTED)
-    return row[1]
+    return core.project_ready_count(state.DB, uid, chat_id, message_id, (operations.check, _error, my_files.PROTECTED))
 
 
 async def store_attachments(uid, chat_id, message_id, rendered, *, limit, finalize=None):
@@ -188,10 +165,8 @@ async def store_attachments(uid, chat_id, message_id, rendered, *, limit, finali
         if ready_attachment_count(uid, chat_id, message_id) + len(saved) > limit:
             raise _error(409, "limit", "Достигнут предел файлов для одного ответа.")
         with state.transaction(nested=False):
-            names = save_chat_results(uid, chat_id, saved)
-            core.project_bind_attachments(state.DB, uid, message_id, saved, names, uuid.uuid4, clock.NOW)
-            if finalize is not None and not finalize():
-                raise _error(409, "state", "ответ уже завершён")
+            names = core.project_publish_files(state.DB, uid, chat_id, message_id, saved, finalize,
+                                               (save_chat_results, uuid.uuid4, clock.NOW, _error))
     except BaseException:
         for _, mid in saved:
             await media.delete_async(uid, mid)
@@ -200,7 +175,7 @@ async def store_attachments(uid, chat_id, message_id, rendered, *, limit, finali
 
 
 def _children(pid, parent):
-    return state.DB.execute(*core.project_tree_query(pid, parent, clock.NOW(), True)).fetchall()
+    return core.project_tree_read(state.DB, pid, parent, clock.NOW(), True)
 
 
 ATTACHED_MEDIA = protected_policy.ATTACHED_MEDIA
@@ -210,9 +185,8 @@ PROTECTED_MEDIA = protected_policy.PROTECTED_MEDIA
 def _chat_files(uid, pid, *, after="", mid="", limit=PAGE, sort: my_files.FileSort = "created",
                 direction: my_files.SortDirection = "desc", public_only=False):
     order = my_files.media_file_order(sort, direction)
-    query = core.project_dialog_files_query((ATTACHED_MEDIA, PROTECTED_MEDIA), order, uid, pid,
-                                            (after, mid), limit, public_only)
-    return state.DB.execute(*query).fetchall()
+    return core.project_dialog_files(state.DB, uid, pid, (ATTACHED_MEDIA, PROTECTED_MEDIA), order,
+                                     (after, mid), (limit, public_only))
 
 
 def _visible(uid, mid):
@@ -228,9 +202,8 @@ def _readable(uid, author, mid):
 
 
 def member_preview(uid, pid):
-    rows = state.DB.execute(*core.project_member_files_query(pid, clock.NOW(), PROTECTED_MEDIA)).fetchall()
-    chat_files = _chat_files(uid, pid, limit=-1, public_only=True)
-    return core.project_member_preview(rows, chat_files, lock_policy.restricted_media, _source_name)
+    return core.project_member_documents(state.DB, uid, pid, clock.NOW(), PROTECTED_MEDIA,
+                                         (_chat_files, lock_policy.restricted_media, _source_name))
 
 
 def _folder_totals(uid, pid, parent, children):
@@ -250,24 +223,15 @@ def _tree_path(pid, row):
 async def locate(pid: str, mid: str, request: Request):
     uid = request.state.user.id
     chat_projects.access(uid, pid)
-    for row in state.DB.execute("SELECT id, name, parent_id, user_id FROM chat_project_files"
-                                " WHERE project_id = ? AND media_id = ? AND (expires_at IS NULL OR expires_at>?)"
-                                " ORDER BY created, id", (pid, mid, clock.NOW())):
-        if _readable(uid, row["user_id"], mid):
-            return _tree_path(pid, row)
-    rows = _chat_files(uid, pid, mid=mid, limit=1) if _ID.fullmatch(mid) else []
-    if rows and _visible(rows[0]["user_id"], mid):
-        return {"path": f"{CHAT_FILES}/chat-{mid}", "label": rows[0]["download_name"]}
-    raise _error(404, "gone", "файл или папка не найдены")
+    result = core.project_locate_media(state.DB, uid, pid, mid, clock.NOW(), CHAT_FILES,
+                                       (_readable, _tree_path, _chat_files, _visible))
+    if result is None:
+        raise _error(404, "gone", "файл или папка не найдены")
+    return result
 
 
 def _pending_index(pid=None, *, after=0):
-    return state.DB.execute(*core.project_pending_query(documents.DOC_MAX, pid, after, None)).fetchone()
-
-
-def _read_index_input(path):
-    with path.open("rb") as stream:
-        return stream.read(documents.DOC_MAX + 1)
+    return core.project_index_pending(state.DB, documents.DOC_MAX, pid, after)
 
 
 async def _index_file(row):
@@ -276,7 +240,8 @@ async def _index_file(row):
     if suffix not in (*documents.SUFFIXES, *office_preview.EXTENSIONS) or protected_media(row["user_id"], row["media_id"]):
         return ""
     try:
-        data = await asyncio.to_thread(_read_index_input, media.path(row["user_id"], row["media_id"]))
+        data = await asyncio.to_thread(core.dialog_file_read, media.path(row["user_id"], row["media_id"]),
+                                       documents.DOC_MAX + 1)
         if not data or len(data) > documents.DOC_MAX:
             return ""
         if suffix not in documents.SUFFIXES:
@@ -315,11 +280,8 @@ async def _index_pass() -> bool:
         except Exception as exc:
             log.warning("поиск проекта: ошибка индексирования (%s)", type(exc).__name__)
             text = None
-        current = state.DB.execute(*core.project_pending_query(documents.DOC_MAX, None, None, row)).fetchone()
-        if query := core.project_index_write(current, text, protected_media, clock.NOW):
-            state.DB.execute(*query)
-            if text is None:
-                continue
+        if core.project_index_complete(state.DB, documents.DOC_MAX, row, text, protected_media, clock.NOW):
+            continue
         await asyncio.sleep(0)
     return False
 
@@ -329,8 +291,7 @@ def index_project_files(pid=None):
     if INDEXER is not None and not INDEXER.done():
         INDEX_DIRTY = True
         return
-    project = (" AND id = ?", (pid,)) if pid is not None else ("", ())
-    if state.DB.execute("SELECT 1 FROM chat_projects WHERE file_search" + project[0] + " LIMIT 1", project[1]).fetchone():
+    if core.project_index_enabled(state.DB, pid):
         INDEXER = asyncio.create_task(_run_indexer())
 
 
@@ -354,8 +315,7 @@ async def set_file_index(pid: str, body: FileSearchIn, request: Request):
     operations.check(uid)
     chat_projects.require(uid, pid)
     with state.transaction(nested=False):
-        for query in core.project_index_writes(pid, body.enabled):
-            state.DB.execute(*query)
+        core.project_index_change(state.DB, pid, body.enabled)
     if body.enabled:
         index_project_files(pid)
     return {"enabled": body.enabled}
@@ -366,26 +326,12 @@ async def search(pid: str, body: SearchIn, request: Request):
     uid = request.state.user.id
     project = chat_projects.access(uid, pid)
     query = unicodedata.normalize("NFC", body.query.strip()).casefold()
-    if not query:
-        return {"items": [], "more": False, "complete": True}
-    indexed = bool(project["file_search"])
-    match = knowledge._match(query) if indexed else None
-    text, names, status = core.project_search_queries(pid, query, match, clock.NOW(), indexed)
-    matches = core.project_text_matches(state.DB.execute(*text), _visible, protected_media, PAGE) if text else {}
-    rows = state.DB.execute(*names)
-    items = core.project_file_matches(pid, uid, matches, rows, _tree_path, _readable, PAGE)
-    if len(items) <= PAGE:
-        rows = _chat_files(uid, pid, limit=-1, sort="name", direction="asc")
-        core.project_chat_matches(items, rows, query, _visible, CHAT_FILES, PAGE)
-    counters = dict(pending=0, failed=0, unsupported=0, empty=0)
-    if status:
-        rows = state.DB.execute(*status)
-        visible = (r for r in rows if _readable(uid, r["user_id"], r["media_id"])
-                   and not protected_media(r["user_id"], r["media_id"]))
-        counters = core.project_index(visible, documents.DOC_MAX, {*documents.SUFFIXES, *office_preview.EXTENSIONS})
-    if counters["pending"]:
+    config = PAGE, CHAT_FILES, documents.DOC_MAX, {*documents.SUFFIXES, *office_preview.EXTENSIONS}
+    checks = knowledge._match, clock.NOW, _visible, protected_media, _tree_path, _readable, _chat_files
+    result = core.project_document_search(state.DB, uid, pid, query, bool(project["file_search"]), config, checks)
+    if result.get("index", {}).get("pending"):
         index_project_files(pid)
-    return core.project_search_page(items, PAGE, counters)
+    return result
 
 
 @router.get("", response_model=dict[str, Any])
@@ -394,35 +340,14 @@ async def list_files(pid: str, request: Request, parent: str | None = None, afte
     uid = request.state.user.id
     chat_projects.access(uid, pid)
     expire_files(pid)
-    if parent == CHAT_FILES:
-        rows = _chat_files(uid, pid, after=after, limit=PAGE + 1, sort=sort, direction=direction)
-        visible, cursor = core.project_chat_rows(rows, _visible, PAGE)
-        entries = core.project_entries(pid, visible, {}, None, True, _preview_kind)
-        return {"entries": entries, "next": cursor}
-    _folder(pid, parent)
-    children = _children(pid, parent)
-    totals = _folder_totals(uid, pid, parent, children)
-    visible = core.project_visible_files(children, uid, _readable)
-    entries = core.project_entries(pid, visible, totals, _results_folder_id(pid), False, _preview_kind)
-    if parent is None:
-        chat_files, _ = core.project_chat_rows(_chat_files(uid, pid, limit=-1), _visible, None)
-        core.project_chat_folder(entries, chat_files, CHAT_FILES)
-    return {"entries": entries, "next": None}
+    helpers = _chat_files, _visible, _preview_kind, _folder, clock.NOW, _folder_totals, _readable, _results_folder_id
+    return core.project_folder_page(state.DB, uid, pid, parent, (after, sort, direction), (PAGE, CHAT_FILES), helpers)
 
 
 @router.post("/folders", status_code=201)
 async def mkdir(pid: str, body: FolderIn, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    chat_projects.access(uid, pid, write=True)
-    _folder(pid, body.parent, mkdir=True)
-    name = _name(body.name)
-    if body.reuse:
-        row = state.DB.execute("SELECT id FROM chat_project_files WHERE project_id = ? AND parent_id IS ?"
-                               " AND name_key = ? AND media_id IS NULL", (pid, body.parent, name.casefold())).fetchone()
-        if row is not None:
-            return {"id": row["id"]}
-    return _insert(uid, pid, body.parent, name)
+    checks = operations.check, chat_projects.access, _folder, _name, _insert
+    return core.project_new_folder(state.DB, request.state.user.id, pid, body, checks)
 
 
 @router.post("/import-preview")
@@ -441,11 +366,7 @@ PARTIAL = {}
 
 
 def discard_partial(uid, item):
-    if PARTIAL.get(uid) is item:
-        del PARTIAL[uid]
-        item["timer"].cancel()
-        if not item["busy"]:
-            item["file"].close()
+    core.project_discard_upload(PARTIAL, uid, item)
 
 
 def stop_uploads(uid):
@@ -460,49 +381,18 @@ async def receive_block(uid, pid, parent, name, request):
         raise _error(422, "upload", "Проверьте диапазон и контрольную сумму файла")
     start, end, size = bounds
     raw = await forms.read_body(request, BLOCK)
-    if len(raw) != end-start+1:
-        raise _error(422, "upload", "Проверьте диапазон и контрольную сумму файла")
-    operations.check(uid)
-    chat_projects.access(uid, pid, write=True)
-    _folder(pid, parent)
     key = pid, parent, name, size, root
-    item = PARTIAL.get(uid)
-    mode = core.project_upload_mode(PARTIAL, uid, key, start, UPLOAD_MAX)
-    if mode == "busy":
-        raise _error(409, "upload", "Дождитесь окончания записи файла")
-    if mode == "reject":
-        raise _error(409, "upload", "Повторите загрузку файла")
-    if mode == "new":
-        stop_uploads(uid)
-        item = PARTIAL[uid] = {"key": key, "file": tempfile.TemporaryFile(dir=state.CFG.tmp_dir), "offset": 0,
-                               "busy": False, "hashes": [], "timer": None}
-    if item["timer"]:
-        item["timer"].cancel()
-    item["timer"] = asyncio.get_running_loop().call_later(1800, discard_partial, uid, item)
-    action, block_hash = core.project_block_action(item, raw, start, BLOCK)
-    if action == "retry":
-        raise _error(409, "upload", "Повторите загрузку файла")
-    if action == "mismatch":
-        raise _error(409, "upload", "Проверьте диапазон и контрольную сумму файла")
-    if action == "append":
-        def write():
-            item["file"].seek(start)
-            if item["file"].write(raw) != len(raw):
-                raise OSError()
-        item["busy"] = True
+    checks = operations.check, chat_projects.access, _folder, _error
+    callbacks = tempfile.TemporaryFile, state.CFG.tmp_dir, asyncio.get_running_loop, discard_partial
+    item, block_hash = core.project_receive_block(PARTIAL, uid, key, raw, (start, end, UPLOAD_MAX, BLOCK), checks, callbacks)
+    if block_hash is not None:
         try:
             from async_file import file_io
-            await file_io(write)
+            await file_io(core.project_write_block, item["file"], start, raw)
         finally:
-            item["busy"] = False
-            if PARTIAL.get(uid) is not item:
-                item["file"].close()
+            core.project_release_block(PARTIAL, uid, item, False)
         auth.recheck(request)
-        if PARTIAL.get(uid) is not item:
-            raise _error(409, "upload", "Повторите загрузку файла")
-    if not core.project_block_finish(item, block_hash, end, size, root):
-        discard_partial(uid, item)
-        raise _error(409, "upload", "Проверьте диапазон и контрольную сумму файла")
+    core.project_accept_block(PARTIAL, uid, item, block_hash, (end, size, root), _error)
     return item
 
 
@@ -511,29 +401,15 @@ async def staged_blocks(item):
     stream = item["file"]
     await file_io(stream.seek, 0)
     for digest in item["hashes"]:
-        block = await file_io(stream.read, BLOCK)
-        if core.sha256_bytes(block) != digest:
-            raise _error(409, "upload", "Проверьте диапазон и контрольную сумму файла")
-        yield block
+        yield await file_io(core.project_read_block, stream, BLOCK, digest, _error)
 
 
 @router.post("/upload", status_code=201)
 async def upload(pid: str, request: Request):
     uid = request.state.user.id
-    operations.check(uid)
-    chat_projects.access(uid, pid, write=True)
-    parent = request.headers.get("x-studio-folder") or None
-    _folder(pid, parent)
-    try:
-        name = _name(unquote(request.headers.get("x-studio-name", ""), errors="strict"))
-    except UnicodeError:
-        raise _error(422, "invalid", "недопустимое имя файла") from None
-    headers = core.project_upload_headers(name, request.headers.get("content-length", ""),
-                                          request.headers.get("x-studio-mtime", ""), UPLOAD_MAX,
-                                          my_files.PREVIEW_MEDIA, my_files.PREVIEW_TEXT)
-    if headers is None:
-        raise _error(413, "too_large", "файл больше 1 ГиБ")
-    mime, mtime = headers
+    checks = operations.check, chat_projects.access, _folder, _name, unquote, _error
+    parent, name, mime, mtime = core.project_upload_start(
+        uid, pid, request.headers, UPLOAD_MAX, (my_files.PREVIEW_MEDIA, my_files.PREVIEW_TEXT), checks)
     staged = None
     try:
         if "content-range" in request.headers or "x-studio-upload-checksum" in request.headers:
@@ -547,16 +423,11 @@ async def upload(pid: str, request: Request):
         raise HTTPException(503, forms.STORAGE) from None
     finally:
         if staged and staged["busy"]:
-            staged["busy"] = False
-            discard_partial(uid, staged)
-            staged["file"].close()
+            core.project_release_block(PARTIAL, uid, staged, True)
     try:
         auth.recheck(request)
-        operations.check(uid)
-        chat_projects.access(uid, pid, write=True)
-        _folder(pid, parent)
-        result = _insert(uid, pid, parent, name, mid, mtime=mtime)
-        return {**result, "done": True, "size": staged["offset"]} if staged else result
+        return core.project_upload_commit(uid, pid, (parent, name, mid, mtime), staged,
+                                          (operations.check, chat_projects.access, _folder, _insert))
     except BaseException:
         await media.delete_async(uid, mid)
         raise
@@ -564,20 +435,9 @@ async def upload(pid: str, request: Request):
 
 @router.post("/from-section", status_code=201)
 async def add_from_section(pid: str, body: SourceIn, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    chat_projects.access(uid, pid, write=True)
-    _folder(pid, body.parent)
-    if body.section not in my_files.STUDIO_SECTIONS:
-        raise _error(422, "invalid", "неизвестный раздел")
-    lock_policy.require_media(uid, body.media_id)
-    rows = my_files.studio_files(uid, section=body.section, mid=body.media_id, limit=1)
-    if not rows:
-        raise _error(404, "gone", "файл не найден")
-    if rows[0]["protected"] or protected_media(uid, body.media_id):
-        raise _error(409, "protected", my_files.PROTECTED)
-    return _insert(uid, pid, body.parent, _source_name(rows[0]["download_name"]), body.media_id, body.section,
-                   mtime=rows[0]["created"])
+    checks = (operations.check, chat_projects.access, _folder, lock_policy.require_media, protected_media,
+              _source_name, _insert)
+    return core.project_section_file(request.state.user.id, pid, body, my_files, checks, _error)
 
 
 def _require_deletable(uid, row):
@@ -614,9 +474,7 @@ async def retention(pid: str, item_id: str, body: Retention, request: Request):
         with state.transaction():
             core.content_preserve(state.DB, row, uid, pid, item_id, title, (copy_id, clock.NOW, _add))
         return {"id": copy_id}
-    until, query = core.project_ttl_query(item_id, body.days, clock.NOW())
-    state.DB.execute(*query)
-    return {"id": item_id, "expires_at": until}
+    return core.project_save_ttl(state.DB, item_id, body.days, clock.NOW())
 
 
 def expire_files(pid=None):
@@ -630,12 +488,8 @@ def _trash(uid, pid, selected):
 
 def _deleted(uid, pid, root=None):
     import trash
-    project = chat_projects.access(uid, pid, write=True)
-    expire_files(pid)
-    query = core.project_deleted_query(pid, uid, project["user_id"], clock.NOW() - trash.TRASH_SEC, root)
-    for group in core.project_trash_groups(state.DB.execute(*query)):
-        if core.project_trash_visible(uid, group, _readable):
-            yield group
+    return iter(core.project_deleted_groups(state.DB, uid, pid, root, trash.TRASH_SEC,
+                                            (chat_projects.access, expire_files, clock.NOW, _readable)))
 
 
 @router.get("/trash")
@@ -677,27 +531,17 @@ async def remove(pid: str, item_id: str, request: Request):
     row = _entry(pid, item_id)
     _require_deletable(uid, row)
     mid = row["media_id"]
-    if mid is None and state.DB.execute("SELECT 1 FROM chat_project_files WHERE parent_id = ? LIMIT 1",
-                                        (item_id,)).fetchone():
+    if mid is None and core.dialog_has_children(state.DB, item_id):
         raise _error(409, "not_empty", "сначала удалите содержимое папки")
     _trash(uid, pid, [row])
 
 
 def _asset(uid: int, pid: str, item_id: str):
-    chat_projects.access(uid, pid)
-    if item_id.startswith("chat-"):
-        mid = item_id.removeprefix("chat-")
-        rows = _chat_files(uid, pid, mid=mid, limit=1) if _ID.fullmatch(mid) else []
-        fields = core.project_file_fields(rows[0] if rows else None, True)
-    else:
-        fields = core.project_file_fields(_entry(pid, item_id), False)
+    checks = chat_projects.access, _chat_files, _entry, lock_policy.require_media, _readable
+    fields = core.project_resolve_asset(uid, pid, item_id, checks)
     if fields is None:
         raise _error(404, "gone", "файл не найден")
-    author, mid, name, mime = fields
-    lock_policy.require_media(author, mid)
-    if not _readable(uid, author, mid):
-        raise _error(404, "gone", "файл не найден")
-    return author, mid, name, mime
+    return fields
 
 
 @router.get("/preview/{item_id}")
@@ -725,11 +569,8 @@ async def translation_source(pid: str, body: ProjectPath, request: Request):
     if protected_media(uid, mid):
         raise _error(409, "protected", my_files.PROTECTED)
     path = media.path(uid, mid)
-    def read():
-        with path.open("rb") as stream:
-            return stream.read(documents.DOC_MAX+1)
     try:
-        data = await asyncio.to_thread(read)
+        data = await asyncio.to_thread(core.dialog_file_read, path, documents.DOC_MAX + 1)
     except OSError:
         raise HTTPException(503, forms.STORAGE) from None
     auth.recheck(request)
@@ -750,14 +591,7 @@ async def content(pid: str, item_id: str, request: Request):
 
 
 def _archive_asset(assets, row, mid):
-    author = row["user_id"]
-    if protected_media(author, mid):
-        raise _error(409, "protected", "в архиве есть файлы с защищённым источником")
-    if row["rel_path"] is None:
-        raise _error(409, "missing", "выбранный файл недоступен в хранилище")
-    file = state.CFG.media_dir / row["rel_path"]
-    assets[file] = (author, mid)
-    return file
+    return core.project_archive_source(assets, row, mid, state.CFG.media_dir, protected_media, _error)
 
 
 def _archive_rows(uid, pid, assets, rows, *, selected=False):
@@ -773,16 +607,8 @@ def _archive_rows(uid, pid, assets, rows, *, selected=False):
 
 
 def _archive_entries(uid, pid, parent, assets):
-    entries = []
-    if parent != CHAT_FILES:
-        _folder(pid, parent)
-        entries = _archive_rows(uid, pid, assets, _children(pid, parent))
-    if parent is None or parent == CHAT_FILES:
-        rows = _chat_files(uid, pid, limit=-1)
-        if not core.project_archive_chat(entries, rows, parent is None, NAME_MAX, assets,
-                                         lock_policy.require_media, _archive_asset):
-            raise _error(409, "protected", "в архиве есть файлы диалогов с защищённым источником")
-    return entries
+    checks = _folder, _children, _archive_rows, _chat_files, lock_policy.require_media, _archive_asset, _error
+    return core.project_zip_entries(uid, pid, parent, assets, (CHAT_FILES, NAME_MAX), checks)
 
 
 @router.get("/zip")
@@ -792,16 +618,9 @@ async def download_zip(pid: str, request: Request, parent: str | None = None,
     project = chat_projects.access(uid, pid)
     assets = {}
     if item:
-        entries = []
         if parent == CHAT_FILES:
-            selection = core.project_selection(item, SELECTION_MAX, True)
-            if selection is None:
-                raise _error(422, "invalid", "неверный список файлов проекта")
-            chosen = core.project_chat_selection(_chat_files(uid, pid, limit=-1), selection)
-            if chosen is None:
-                raise _error(404, "gone", "файл или папка не найдены")
-            if not core.project_archive_chat(entries, chosen, None, NAME_MAX, assets, lock_policy.require_media, _archive_asset):
-                raise _error(404, "gone", "файл или папка не найдены")
+            checks = _chat_files, lock_policy.require_media, _archive_asset, _error
+            entries = core.project_zip_selection(uid, pid, item, assets, (SELECTION_MAX, NAME_MAX), checks)
         else:
             entries = _archive_rows(uid, pid, assets, _selection(pid, item), selected=True)
         title = project["name"]
@@ -809,14 +628,8 @@ async def download_zip(pid: str, request: Request, parent: str | None = None,
         entries = _archive_entries(uid, pid, parent, assets)
         title = _entry(pid, parent)["name"] if parent and parent != CHAT_FILES else project["name"]
     if assets:
-        def check_files():
-            for file in assets:
-                if not file.is_file():
-                    raise FileNotFoundError
-                with file.open("rb") as stream:
-                    stream.read(1)
         try:
-            await asyncio.to_thread(check_files)
+            await asyncio.to_thread(core.dialog_archive_check, list(assets))
         except OSError:
             raise _error(409, "missing", "выбранный файл недоступен в хранилище") from None
     if check:
@@ -827,11 +640,8 @@ async def download_zip(pid: str, request: Request, parent: str | None = None,
         chunks = media._zip_chunks(entries, media.user_zone(uid), strict=True)
         try:
             async for file, block in iterate_in_threadpool(chunks):
-                if not lock_policy.stream_live(request.state.digest, uid, {"chat"}):
-                    raise media.StorageError("доступ к файлу архива изменился")
-                chat_projects.access(uid, pid)
-                if file is not None and (protected_media(*assets[file]) or
-                        lock_policy.media_sections(*assets[file]) & lock_policy.hidden(request.state.digest)):
+                if not core.project_zip_live(uid, pid, request.state.digest, assets, file, lock_policy,
+                                             (chat_projects.access, protected_media)):
                     raise media.StorageError("доступ к файлу архива изменился")
                 yield block
         finally:

@@ -194,7 +194,11 @@ fn knowledge_commit_batch<'py>(
 // По одному запросу на документы и на правила для всех видимых баз.
 // Порядок баз задаёт исходная выборка, порядок документов — дата и rowid.
 #[pyfunction]
-fn knowledge_catalog<'py>(db: &Obj<'py>, bases: &Obj<'py>, groups: bool) -> PyResult<List<'py>> {
+pub(crate) fn knowledge_catalog<'py>(
+    db: &Obj<'py>,
+    bases: &Obj<'py>,
+    groups: bool,
+) -> PyResult<List<'py>> {
     let py = db.py();
     let result = PyList::empty(py);
     let docs = PyDict::new(py);
@@ -316,7 +320,7 @@ fn knowledge_search_words<'py>(
 }
 
 #[pyfunction]
-fn knowledge_load_ranked<'py>(
+pub(crate) fn knowledge_load_ranked<'py>(
     db: &Obj<'py>,
     words: Vec<i64>,
     similar: Vec<i64>,

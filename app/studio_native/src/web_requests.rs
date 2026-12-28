@@ -179,7 +179,7 @@ fn catalogue_setting(source: &str, books: &Value<'_>, env: &Value<'_>) -> PyResu
 }
 
 #[pyfunction]
-fn catalogue_search<'py>(
+pub(super) fn catalogue_search<'py>(
     py: Python<'py>,
     source: &str,
     query: &str,

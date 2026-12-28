@@ -60,17 +60,13 @@ class Secret:
 
 
 def save(aid: int, secret: Secret) -> bool:
-    return state.DB.execute("UPDATE owui_accounts SET secret_enc = ? WHERE id = ?",
-                            (security.encrypt(core.owui_secret(secret)), aid)).rowcount > 0
+    return core.owui_store_secret(state.DB, aid, secret, security.encrypt)
 
 
 def load(aid: int) -> Secret:
     """Долгий токен учётки; не расшифровался (сменили `STUDIO_DATA_KEY`) — учётка в `relogin`, а не 500."""
-    row = state.DB.execute("SELECT secret_enc FROM owui_accounts WHERE id = ?", (aid,)).fetchone()
-    if row is None:
-        raise KeyError(aid)
     try:
-        return Secret(**core.json_decode(security.decrypt(row["secret_enc"])))
+        return core.owui_load_secret(state.DB, aid, security.decrypt, Secret)
     except (InvalidToken, TypeError, ValueError):
         raise relogin(aid, "сессия не расшифровалась") from None
 
@@ -92,8 +88,7 @@ async def access(acc) -> str:
 
 def relogin(aid: int, why: str) -> Relogin:
     """Учётку — в `relogin` (нужен пароль заново), рабочий токен забыть; `why` — слова кода для журнала."""
-    state.DB.execute("UPDATE owui_accounts SET state = 'relogin' WHERE id = ?", (aid,))
-    forget(aid)
+    core.owui_require_login(state.DB, aid, TOKENS)
     log.warning("owui %s: %s, нужен вход заново", aid, why)
     return Relogin()
 

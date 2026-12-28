@@ -9,7 +9,6 @@
 import asyncio
 import concurrent.futures
 import logging
-import os
 import shutil
 import sqlite3
 import threading
@@ -74,8 +73,7 @@ async def save_studio_cli(request: Request):
 
 @router.get("/studio-cli/checks")
 async def studio_cli_checks():
-    return {row["kind"]: {"ok": bool(row["ok"]), "checked": row["checked"]} for row in
-            state.DB.execute("SELECT kind, checked, ok FROM studio_android_checks")}
+    return core.admin_cli_checks(state.DB)
 
 
 @router.post("/studio-cli/checks/{kind}")
@@ -91,8 +89,7 @@ async def check_studio_cli(request: Request, kind: Literal["text", "tools", "vis
     studio_cli.require(uid)
     if not result or result.get("warning") == "changed":
         raise HTTPException(409, {"code": "conflict", "message": "Настройки изменились"})
-    state.DB.execute("INSERT OR REPLACE INTO studio_android_checks(kind,checked,ok) VALUES(?,?,?)",
-                     (kind, clock.NOW(), int("model" in result)))
+    core.admin_cli_result(state.DB, kind, clock.NOW(), int("model" in result))
     return await studio_cli_checks()
 
 
@@ -168,7 +165,7 @@ async def apply_https(request: Request):
 
 def require_local_admin(request: Request) -> auth.User:
     user = auth.require_admin(request)
-    row = state.DB.execute("SELECT ldap_guid FROM users WHERE id=?", (user.id,)).fetchone()
+    row = core.admin_directory_row(state.DB, user.id)
     if row is None or row[0] is not None:
         raise HTTPException(403, {"code": "ldap_local_admin", "message": "Подключение LDAP настраивает локальный администратор"})
     return user
@@ -240,10 +237,10 @@ USERS_SQL = ("SELECT u.id, u.login, u.name, u.is_admin, u.disabled, u.created, u
 
 
 def _user_out(uid: int) -> dict:
-    row = state.DB.execute(USERS_SQL + ' WHERE u.id = ?', (uid,)).fetchone()
-    if row is None:
+    item = core.admin_record(state.DB, USERS_SQL, uid)
+    if item is None:
         raise HTTPException(404, {"code": "gone", "message": "такого пользователя нет"})
-    return core.admin_user(row)
+    return item
 
 
 def _taken() -> HTTPException:
@@ -259,10 +256,8 @@ def _self(admin: auth.User, uid: int) -> None:
 async def list_users():
     now = clock.NOW()
     busy = jobs.active_users(now)
-    present = {row[0] for row in state.DB.execute("SELECT DISTINCT user_id FROM sessions WHERE expires > ? AND present > ?",
-                                                  (now, now - PRESENT_SEC))}
-    rows = state.DB.execute(USERS_SQL + ' ORDER BY u.id')
-    items = core.admin_users(rows, busy, present, now, RECENT_SEC, state.CFG.cleaner_oidc is not None)
+    items = core.admin_directory(state.DB, USERS_SQL, busy, now, PRESENT_SEC, RECENT_SEC,
+                                 state.CFG.cleaner_oidc is not None)
     return {"items": items, "ldap_configured": ldap_auth.configured()}
 
 
@@ -288,7 +283,7 @@ async def send_password_link(uid: int, request: Request):
         await email_accounts.recovery_mail(token, user["email"], auth.request_origin(request), admin=True)
         auth.recheck(request)
     except HTTPException:
-        state.DB.execute("DELETE FROM email_tokens WHERE digest=?", (security.digest(token),))
+        core.mail_consume(state.DB, security.digest(token))
         email_accounts.refund("forgot-user", str(uid))
         raise
     log.info("пользователь %d: отправлена ссылка для нового пароля", uid)
@@ -351,7 +346,7 @@ async def patch_user(uid: int, body: UserPatch, admin: auth.User, *, request: Re
         # владелец после входа увидит совет проверить сессии и сделать аварийный выход (account.py)
         changes["password_reset"] = clock.NOW()
     if body.disabled is False and user["disabled"] and user["ldap"]:
-        guid = state.DB.execute("SELECT ldap_guid FROM users WHERE id=?", (uid,)).fetchone()[0]
+        guid = core.account_directory_guid(state.DB, uid)
         try:
             allowed = await ldap_auth.query(ldap_auth.eligible, [guid])
         except ldap_auth.Unavailable:
@@ -410,8 +405,7 @@ def _probe(media_dir: Path) -> tuple[int, int, int | None, float | None]:
     смонтирована) — OSError наружу; каталога копий нет — копий нет; список не прочитался — неизвестно."""
     disk = shutil.disk_usage(media_dir)
     try:
-        with os.scandir(media_dir / "backup") as entries:
-            count, name = core.backup_listing(entries, manage.BACKUP_GLOB)
+        count, name = core.snapshot_directory(media_dir / "backup", manage.BACKUP_GLOB, False)
         newest = (media_dir / "backup" / name).stat().st_mtime if name else None
     except FileNotFoundError:
         count, newest = 0, None
@@ -503,9 +497,8 @@ async def service_status():
     now = clock.NOW()
     storage = await get_storage()
     worker = await media_workbench.capabilities()
-    counters = state.DB.execute(*core.service_counters(now)).fetchone()
     cli = studio_cli_api.buffered, studio_cli_api.refusals
-    return core.service_dashboard(storage, worker, cli, counters, manage.last_rehearsal(state.DB))
+    return core.admin_dashboard(state.DB, now, storage, worker, cli, manage.last_rehearsal)
 
 
 def _record_panel_check(done: concurrent.futures.Future) -> None:
@@ -535,33 +528,16 @@ def notify_failed_check() -> int:
     """Провальный итог, о котором ещё не сообщали, — push и ntfy активным администраторам, один раз:
     отметка `notified` ставится сравнением с прочитанным значением, новый итог между чтением и отметкой
     достанется следующему проходу. Возвращает число уведомлённых."""
-    notified = set()
-    for key, tag in ((manage.COPY_KEY, "backup-copy"), (manage.CHECK_KEY, "backup-check")):
-        alert = core.notify_backup(state.DB, key, clock.NOW, None)
-        if alert is None:
-            continue
-        admins, problems = alert
-        notice = COPY_NOTICE if key == manage.COPY_KEY else {
-            lang: text.format(problems) for lang, text in CHECK_NOTICE.items()}
-        for uid in admins:
-            push.notify_later(uid, notice, "admin", tag, title=push.STUDIO)
-        notified.update(admins)
-        log.warning("%s: уведомлены администраторы (%d)", tag, len(admins))
-    return len(notified)
+    checks = [(manage.COPY_KEY, "backup-copy", COPY_NOTICE), (manage.CHECK_KEY, "backup-check", CHECK_NOTICE)]
+    return core.admin_backup_notices(state.DB, checks, clock.NOW, None, push.notify_later, push.STUDIO, log.warning)
 
 
 def notify_stale_copy() -> int:
     """Копия не запускалась (таймер выключен, юнит упал до manage.py, блокировка не взята): итог копирования
     старше COPY_STALE_SEC — push и ntfy активным администраторам один раз, отметкой `stale` в той же записи;
     новый итог manage.py её сбрасывает. До первой попытки отсчёт ведётся от первого запуска службы."""
-    alert = core.notify_backup(state.DB, manage.COPY_KEY, clock.NOW, COPY_STALE_SEC)
-    if alert is None:
-        return 0
-    admins, _ = alert
-    for uid in admins:
-        push.notify_later(uid, STALE_NOTICE, "admin", "backup-stale", title=push.STUDIO)
-    log.warning("backup-stale: уведомлены администраторы (%d)", len(admins))
-    return len(admins)
+    checks = [(manage.COPY_KEY, "backup-stale", STALE_NOTICE)]
+    return core.admin_backup_notices(state.DB, checks, clock.NOW, COPY_STALE_SEC, push.notify_later, push.STUDIO, log.warning)
 
 
 async def _watch_checks() -> None:
@@ -659,7 +635,7 @@ async def delete_shared_document(kb_id: str, doc_id: str):
 
 
 def _allowlist_comments() -> dict[str, str]:
-    row = state.DB.execute("SELECT value FROM settings WHERE key = 'allowlist_comments'").fetchone()
+    row = core.service_setting(state.DB, "allowlist_comments")
     return core.json_decode(row["value"]) if row else {}
 
 
@@ -684,9 +660,8 @@ async def put_allowlist(body: Allowlist, admin: auth.User = Depends(auth.require
                                                                   " (имя — только для https)"}) from None
         parsed.append((text, entry))
     result = core.admin_allowlist(parsed, supplied)
-    state.DB.execute("INSERT INTO settings(key, value) VALUES ('allowlist', ?), ('allowlist_comments', ?)"
-                     " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                     (core.json_encode(result["entries"]), core.json_encode(result["comments"])))
+    core.admin_save_allowlist(state.DB, core.json_encode(result["entries"]),
+                              core.json_encode(result["comments"]))
     log.info("администратор %d: список разрешённых адресов — %d записей", admin.id, len(result["entries"]))
     return result
 
@@ -1050,10 +1025,7 @@ async def put_mcp_policy(sid: int, body: McpPolicyIn):
     mcp_client.row(None, sid, own=True)
     if any(not mcp_client.NAME.fullmatch(tool) for tool in body.tools):
         raise HTTPException(422, {"code": "tool", "message": "неверное имя инструмента MCP"})
-    rows = core.admin_policy_rows(sid, body.tools)
     with sections.transaction():
-        state.DB.execute("DELETE FROM mcp_tool_policy WHERE server_id = ?", (sid,))
-        state.DB.executemany("INSERT INTO mcp_tool_policy(server_id, tool, open_world, confirm) VALUES (?, ?, ?, ?)",
-                             rows)
-    log.info("mcp %d: политика инструментов, правил %d", sid, len(rows))
+        count = core.admin_replace_policy(state.DB, sid, body.tools)
+    log.info("mcp %d: политика инструментов, правил %d", sid, count)
     return _mcp_policy(sid)

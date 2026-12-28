@@ -140,10 +140,7 @@ def _profile(conn: Connection, body: VideoIn) -> None:
 
 def _row(user_id: int, video_id: str):
     """Свой ролик не из корзины (`deleted`, trash.py), иначе 404."""
-    row = state.DB.execute(*core.gallery_row(user_id, video_id, True)).fetchone()
-    if row is None:
-        raise HTTPException(404, {"code": "gone", "message": "такого ролика нет"})
-    return row
+    return core.gallery_owned(state.DB, user_id, video_id, True, HTTPException)
 
 
 def _out(row, with_chain=True, steps=None) -> dict:
@@ -154,8 +151,7 @@ def _out(row, with_chain=True, steps=None) -> dict:
 
 
 def _mcp_video(uid, video_id, *, job=False):
-    query, args = core.gallery_mcp_query(uid, video_id, True, job)
-    return state.DB.execute(MCP_VIDEOS + query, args).fetchone()
+    return core.gallery_remote(state.DB, uid, video_id, True, job, MCP_VIDEOS)
 
 
 def _mcp_video_out(row, *, with_chain=True):
@@ -238,7 +234,7 @@ async def cancel_user(user_id: int) -> None:
     (SENDING, без id шлюза) отменяется сразу: живой запрос снимет принятое сам (`_attach` не встанет), а у
     оборванного остановкой службы (как в `start_pass`) принятое ищется в списке шлюза по seed студии (`_pick`,
     как в `_resume`) — иначе строка отключённой учётки вечно ждала бы наблюдателя, а он — её учётку."""
-    rows = state.DB.execute(f"SELECT * FROM videos WHERE user_id = ? AND {WHERE_ACTIVE}", (user_id,)).fetchall()
+    rows = core.gallery_active_videos(state.DB, user_id, WHERE_ACTIVE)
     for row in rows:
         conn, gateway_id = _connection(row), row["gateway_id"]
         if gateway_id is None:
@@ -278,7 +274,7 @@ async def _adopt(conn: Connection, form: dict, since: float) -> "dict | None":
 
 def _pick(data: list, form: dict, since: float) -> "dict | None":
     def claimed(ident):
-        return state.DB.execute("SELECT 1 FROM videos WHERE gateway_id = ?", (ident,)).fetchone()
+        return core.video_has_reservation(state.DB, ident)
 
     return core.video_pick(data, form, since, ADOPT_SKEW_SEC, claimed)
 
@@ -354,8 +350,8 @@ async def _send(uid: int, conn: Connection, image: bytes, source_id: str, body: 
     video_id, started = uuid.uuid4().hex, clock.NOW()
 
     def insert(gateway_id: "str | None", answer: dict) -> None:
-        state.DB.execute(*core.video_record(answer, ACTIVE, seed, chains.of_source(uid, source_id), video_id,
-                                            uid, conn.id, gateway_id, source_id, prompt, body, started))
+        core.gallery_start_video(state.DB, answer, ACTIVE, seed, chains.of_source(uid, source_id),
+                                 (video_id, uid, conn.id, gateway_id, source_id), (prompt, body, started))
 
     if chosen:
         insert(None, {"detail": SENDING})
@@ -365,19 +361,19 @@ async def _send(uid: int, conn: Connection, image: bytes, source_id: str, body: 
         if owned:
             await media.delete_async(uid, source_id, video_attempt=video_id)
         else:
-            state.DB.execute(f"DELETE FROM videos WHERE id = ? AND gateway_id IS NULL AND {WHERE_ACTIVE}", (video_id,))
+            core.gallery_release_video(state.DB, video_id, WHERE_ACTIVE)
         raise failure
     try:
         operations.check(uid)
     except HTTPException:
         await _drop_quietly(conn, answer["id"], video_id)
-        state.DB.execute("DELETE FROM videos WHERE id = ? AND gateway_id IS NULL", (video_id,))
+        core.video_drop_unbound(state.DB, video_id)
         if owned:
             await media.delete_async(uid, source_id, video_attempt=video_id)
         raise
     if not media.alive(uid, source_id):           # фото удалили, пока шлюз принимал ролик
         await _drop_quietly(conn, answer["id"], video_id)
-        state.DB.execute(f"DELETE FROM videos WHERE id = ? AND gateway_id IS NULL AND {WHERE_ACTIVE}", (video_id,))
+        core.gallery_release_video(state.DB, video_id, WHERE_ACTIVE)
         raise HTTPException(404, media.GONE)
     if not chosen:
         insert(answer["id"], answer)
@@ -419,7 +415,7 @@ async def _submit(uid, conn, form, image, started, chosen):
 
 def _attach(video_id: str, gateway_id: str, answer: dict) -> bool:
     """Строке, ушедшей шлюзу (SENDING), — id его задания и ход; False — её уже отменили или удалили."""
-    return state.DB.execute(*core.video_bind(video_id, gateway_id, answer, ACTIVE, WHERE_ACTIVE)).rowcount == 1
+    return core.gallery_bind_video(state.DB, video_id, gateway_id, answer, ACTIVE, WHERE_ACTIVE)
 
 
 class RepeatIn(BaseModel):
@@ -485,8 +481,7 @@ async def _repeat_mcp(uid, row, repeat):
         job_id, source_id = core.video_repeat_source(reply)
         if source_id:
             body.files["artifact_id"] = mcp_sections.FileIn(media_id=source_id)
-        entries = state.DB.execute(MCP_VIDEOS + " AND j.user_id = ? AND j.id = ? ORDER BY f.media_id", (uid, job_id))
-        items.extend(_mcp_video_out(entry, with_chain=False) for entry in entries)
+        items.extend(core.gallery_video_results(state.DB, MCP_VIDEOS, uid, job_id, _mcp_video_out))
     return {"items": items, "message": message}
 
 
@@ -553,7 +548,7 @@ async def delete_video(video_id: str, request: Request):
         if words is not None:
             raise HTTPException(502, {"code": "gateway", "message": words})
     _row(uid, video_id)                           # пока снимали, ролик могли убрать в корзину
-    state.DB.execute("UPDATE videos SET deleted = ? WHERE id = ?", (clock.NOW(), video_id))
+    core.video_move_to_trash(state.DB, clock.NOW(), video_id)
     _settle(video_id, "cancelled", "отменено")    # кончившийся (и положенный наблюдателем) — как есть
     log.info("ролик %s: в корзине", video_id[:8])
     return Response(status_code=204)
@@ -597,9 +592,7 @@ async def _fail(row, detail: str, conn: "Connection | None" = None) -> None:
 
 def _update(row, body: dict) -> "tuple[bool, int | None]":
     """Ход ролика по ответу шлюза; итог — строка ещё активна и её seed."""
-    sql, values = core.video_progress(row, body, ACTIVE, WHERE_ACTIVE)
-    changed = state.DB.execute(sql, values).rowcount == 1
-    return changed, values[-2]
+    return core.gallery_update_video(state.DB, row, body, ACTIVE, WHERE_ACTIVE)
 
 
 _failure_words = core.video_error
@@ -647,7 +640,7 @@ async def _fetch(row, conn: Connection, seed: "int | None") -> None:
     except (media.StorageError, EmptyContent) as e:
         detail = EMPTY_RETRYING if isinstance(e, EmptyContent) else RETRYING
         log.warning("ролик %s: %s", row["id"][:8], detail)
-        state.DB.execute(f"UPDATE videos SET detail = ? WHERE id = ? AND {WHERE_ACTIVE}", (detail, row["id"]))
+        core.gallery_video_detail(state.DB, row["id"], detail, WHERE_ACTIVE)
         return
     except httpx.HTTPError as e:
         log.info("ролик %s: mp4 не скачан (%s) — следующий проход", row["id"][:8], type(e).__name__)
@@ -751,7 +744,7 @@ async def _resume(row, conn: Connection) -> None:
         await _fail(row, f"{INTERRUPTED} — {LOST_UNFOUND}")
     elif _attach(row["id"], found["id"], found):
         log.warning("ролик %s: отправка оборвалась — задание найдено в списке шлюза", row["id"][:8])
-    elif not state.DB.execute("SELECT 1 FROM videos WHERE gateway_id=?", (found["id"],)).fetchone():
+    elif not core.video_has_reservation(state.DB, found["id"]):
         await _drop_quietly(conn, found["id"], row["id"])
 
 

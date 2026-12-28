@@ -34,37 +34,16 @@ def collection(files, text=""):
 
 
 def merge(template, source, sheet, pattern=""):
-    name, data = source
-    if name.lower().endswith((".csv", ".tsv")):
-        values = office.text_rows(documents._plain(data))
-        try:
-            rows = core.merge_rows(values)
-        except ValueError as exc:
-            raise documents.DocumentError(str(exc)) from None
-    else:
-        _, rows = office.table(data, sheet, formatted=True)
+    rows = core.file_merge_source(source, sheet, documents._plain, office, documents.DocumentError)
     items = core.TemplateMerge(template, rows, pattern or "", document_layout.fill,
                                office.MAX_EXPANDED, documents.DocumentError)
     return office.packed(items, limit=1000)
 
 
 def operation(action, files, opts):
-    name, data = files[0]
-    action, suffix, sheet = core.file_workflow(action, name, opts, office_preview.PAIRS)
-    if action == "searchable":
-        import ocr_render
-        core.file_searchable(suffix, data, ocr_render.pdf_page_count, ocr_render.PAGES_MAX, documents.DocumentError)
-        return None
-    if action == "document":
-        import chat_documents
-        text = documents._plain(data)
-        if core.file_markdown(text, opts, chat_documents.MAX_MARKDOWN, documents.DocumentError):
-            return {"markdown": text}
-        return download("document.docx", chat_documents.docx_bytes(text, opts.get("title", "")))
     readers = documents, office, office_read, table_analysis
     writers = merge, document_layout.fill, minutes.build, exports.text_docx
-    result = core.file_dispatch((action, suffix, sheet), files, opts, readers, writers, collection)
-    return download(*result) if isinstance(result, tuple) else result
+    return core.file_operation(action, files, opts, office_preview.PAIRS, readers, writers, collection, download)
 
 
 @router.post("/files/{action}")

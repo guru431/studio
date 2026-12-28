@@ -9,7 +9,7 @@ type Pair<'py> = (Value<'py>, Value<'py>);
 type Three<'py> = (Value<'py>, Value<'py>, Value<'py>);
 
 #[pyfunction]
-fn project_tree_query<'py>(
+pub(super) fn project_tree_query<'py>(
     pid: &Value<'py>,
     target: &Value<'py>,
     now: &Value<'py>,
@@ -85,7 +85,7 @@ fn project_preserve_members<'py>(
 }
 
 #[pyfunction]
-fn project_results<'py>(
+pub(super) fn project_results<'py>(
     db: &Value<'py>,
     uid: i64,
     folder: Three<'py>,
@@ -231,7 +231,7 @@ type Search<'py> = (
 );
 
 #[pyfunction]
-fn project_search_queries<'py>(
+pub(super) fn project_search_queries<'py>(
     pid: Value<'py>,
     query: Value<'py>,
     pattern: Value<'py>,
@@ -257,7 +257,7 @@ fn project_search_queries<'py>(
 }
 
 #[pyfunction]
-fn project_index_write<'py>(
+pub(super) fn project_index_write<'py>(
     current: &Value<'py>,
     text: &Value<'py>,
     is_protected: &Value<'py>,

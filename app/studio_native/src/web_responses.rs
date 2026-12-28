@@ -13,7 +13,7 @@ type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn exa_response<'py>(
+pub(super) fn exa_response<'py>(
     raw: &Value<'py>,
     status: u16,
     bad_key: &str,
@@ -30,7 +30,7 @@ fn exa_response<'py>(
 }
 
 #[pyfunction]
-fn youtube_metadata<'py>(
+pub(super) fn youtube_metadata<'py>(
     raw: &Value<'py>,
     playlist: bool,
     error: &Value<'py>,
@@ -111,7 +111,7 @@ fn web_redirect(
 }
 
 #[pyfunction]
-fn web_limits(
+pub(super) fn web_limits(
     args: &Dict<'_>,
     search: bool,
     kinds: &Value<'_>,
@@ -154,7 +154,7 @@ fn web_failure<'py>(
 }
 
 #[pyfunction]
-fn web_cached_page<'py>(
+pub(super) fn web_cached_page<'py>(
     url: &Value<'py>,
     cache: &Value<'py>,
     result: &Value<'py>,
@@ -173,7 +173,10 @@ fn web_cached_page<'py>(
 }
 
 #[pyfunction]
-fn catalogue_payload<'py>(source: &str, raw: &Value<'py>) -> PyResult<(Value<'py>, Value<'py>)> {
+pub(super) fn catalogue_payload<'py>(
+    source: &str,
+    raw: &Value<'py>,
+) -> PyResult<(Value<'py>, Value<'py>)> {
     let py = raw.py();
     let data = match source {
         "libgen" => html_tree(raw, Some("utf-8"))?,
@@ -197,7 +200,7 @@ fn catalogue_payload<'py>(source: &str, raw: &Value<'py>) -> PyResult<(Value<'py
 }
 
 #[pyfunction]
-fn catalogue_download_request<'py>(
+pub(super) fn catalogue_download_request<'py>(
     source: &str,
     key: &str,
     cookie: &Value<'py>,

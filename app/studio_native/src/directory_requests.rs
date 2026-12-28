@@ -12,7 +12,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Series<'py> = Vec<(Value<'py>, Option<Dict<'py>>)>;
 
 #[pyfunction]
-fn reference_http<'py>(
+pub(super) fn reference_http<'py>(
     host: &str,
     mts: bool,
     params: &Value<'py>,

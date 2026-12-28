@@ -157,7 +157,7 @@ def _owner_open(request: Request, section: str) -> None:
 
 def _expire() -> None:
     """Истёкшие ссылки — прочь вместе со снимком, читателями и списком файлов (каскад)."""
-    state.DB.execute("DELETE FROM chat_shares WHERE expires IS NOT NULL AND expires <= ?", (clock.NOW(),))
+    core.dialog_expire_links(state.DB, clock.NOW())
 
 
 def seal() -> int:
@@ -174,8 +174,7 @@ def disown() -> int:
     """При старте: ссылки на агентские чаты, созданные не владельцем компьютера (участник проекта прежним кодом
     или до отката), — прочь. Владелец их не видел и не мог отключить, а уникальный индекс `chat_shares_agent`
     не давал ему поделиться тем же чатом."""
-    gone = state.DB.execute("DELETE FROM chat_shares WHERE agent_id IS NOT NULL AND user_id IS NOT"
-                            " (SELECT user_id FROM agents WHERE id = chat_shares.agent_id)").rowcount
+    gone = core.dialog_disown_links(state.DB)
     if gone:
         log.info("ссылки «Поделиться»: удалено ссылок участников на чужие компьютеры — %d", gone)
     return gone
@@ -190,11 +189,8 @@ def _own_computer(request: Request, aid: int) -> None:
 
 def _owned(request: Request, *, chat_id=None, agent_id=None, project=None, session_id=None, engine=None,
            item_kind=None, item_id=None):
-    _expire()
-    return state.DB.execute(
-        "SELECT * FROM chat_shares WHERE user_id = ? AND chat_id IS ? AND agent_id IS ?"
-        " AND project IS ? AND session_id IS ? AND engine IS ? AND item_kind IS ? AND item_id IS ?",
-        (request.state.user.id, chat_id, agent_id, project, session_id, engine, item_kind, item_id)).fetchone()
+    source = chat_id, agent_id, project, session_id, engine, item_kind, item_id
+    return core.dialog_owned_link(state.DB, request.state.user.id, source, clock.NOW())
 
 
 def _detail(agent_id, item_kind) -> str:
@@ -208,7 +204,7 @@ _inventory = core.share_inventory
 
 
 def _published(row):
-    return core.json_decode(row["snapshot"] if row["sealed"] is None else security.decrypt(row["sealed"]))
+    return core.dialog_published(row, security.decrypt)
 
 
 def share_url(request: Request, token: str) -> str:
@@ -219,14 +215,7 @@ def share_url(request: Request, token: str) -> str:
 
 
 def _out(row, request: Request) -> dict:
-    if row is None:
-        return {"enabled": False}
-    try:
-        url = share_url(request, security.decrypt(row["token_enc"]))
-        published = _inventory(_published(row))
-    except InvalidToken:          # сменили STUDIO_DATA_KEY: ссылку не показать и не открыть — создать новую
-        url = published = None
-    return core.share_card(row, url, published)
+    return core.dialog_link_card(row, request, security.decrypt, InvalidToken, share_url, _inventory)
 
 
 def _encode(snapshot: dict) -> str:
@@ -305,7 +294,7 @@ def regular_snapshot(user_id: int, chat_id: str, reasoning: bool = True) -> tupl
 
     def permitted(mid):
         protected_policy.require_media(user_id, False, mid)
-        return state.DB.execute("SELECT 1 FROM media WHERE id = ? AND user_id = ?", (mid, user_id)).fetchone() is not None
+        return core.dialog_snapshot_has_file(state.DB, mid, user_id) is not None
 
     snapshot, files = core.dialog_snapshot(row["title"], chat._messages(chat_id), atts, reasoning,
                                            chat._message_out, permitted)
@@ -330,8 +319,7 @@ async def refresh_chat_share(chat_id: str, body: RefreshIn, request: Request):
 @router.delete("/api/chats/{chat_id}/share", status_code=204)
 async def revoke_chat_share(chat_id: str, request: Request):
     chat._chat_row(request.state.user.id, chat_id)
-    if state.DB.execute("DELETE FROM chat_shares WHERE chat_id = ? AND user_id = ?",
-                        (chat_id, request.state.user.id)).rowcount:
+    if core.dialog_revoke_chat_link(state.DB, chat_id, request.state.user.id):
         _journal(request, "share_revoke", {})
 
 
@@ -437,15 +425,13 @@ async def revoke_agent_share(aid: int, pid: str, session_id: str, request: Reque
     _own_computer(request, aid)
     row = _owned(request, **source)
     if row:
-        state.DB.execute("DELETE FROM chat_shares WHERE id = ?", (row["id"],))
+        core.dialog_revoke_link(state.DB, row["id"])
         _journal(request, "share_revoke", source)
 
 
 def _media(uid: int, media_id) -> "dict | None":
     """Файл записи для снимка — `{file, name, mime}` (получатель берёт его `/share/file` по read-токену); нет — None."""
-    row = state.DB.execute("SELECT id, mime, download_name FROM media WHERE id = ? AND user_id = ?",
-                           (media_id, uid)).fetchone() if media_id else None
-    return None if row is None else {"file": row["id"], "name": row["download_name"], "mime": row["mime"]}
+    return core.dialog_shared_media(state.DB, uid, media_id)
 
 
 def _not_ready(message: str) -> HTTPException:
@@ -474,12 +460,7 @@ async def item_snapshot(uid: int, kind: str, item_id: str, source: bool = False)
         text = translate.joined(item_id) if row["state"] in translate.TERMINAL else ""
         if not text:
             raise _not_ready("перевода ещё нет")
-        original = state.DB.execute("SELECT source FROM translations WHERE id = ?", (item_id,)).fetchone()[0]
-        if original is None:          # снимок: исходник — блоки надписей
-            parts = state.DB.execute("SELECT source, sep FROM translation_parts WHERE translation_id = ?"
-                                     " ORDER BY n", (item_id,))
-            original = core.original_translation(parts)
-        content = original, text
+        content = core.dialog_shared_translation(state.DB, item_id), text
     elif kind == "scans":
         row = ocr._readable(uid, item_id)
         content = ocr._page_list(item_id)
@@ -519,8 +500,7 @@ def _item_routes(kind: str) -> None:
 
     async def revoke_share(item_id: str, request: Request):
         _ROWS[kind](request.state.user.id, item_id)
-        if state.DB.execute("DELETE FROM chat_shares WHERE item_kind = ? AND item_id = ? AND user_id = ?",
-                            (kind, item_id, request.state.user.id)).rowcount:
+        if core.dialog_revoke_item_link(state.DB, kind, item_id, request.state.user.id):
             _journal(request, "share_revoke", {"item_kind": kind})
 
     router.add_api_route(path, get_share, methods=["GET"], name=f"{kind}_share")
@@ -552,9 +532,7 @@ _ALIVE, LIVE = core.share_live_filter(GALLERY_FEEDS, protected_policy.record_sql
 
 
 def _public_share(token_hash):
-    row = state.DB.execute("SELECT s.* FROM chat_shares s JOIN users u ON u.id = s.user_id"
-                            " WHERE s.token_hash = ? AND u.disabled = 0 AND (s.expires IS NULL OR s.expires > ?)"
-                            + LIVE, (token_hash, clock.NOW())).fetchone()
+    row = core.dialog_public_link(state.DB, LIVE, token_hash, clock.NOW())
     if row is None:
         raise _refuse()
     return row
@@ -566,8 +544,7 @@ def _open(row, pin: str) -> "dict | None":
     if not security.verify_password(pin, row["pin_hash"]):
         return None
     try:
-        raw = row["snapshot"] if row["sealed"] is None else security.decrypt(row["sealed"])
-        return core.json_decode(raw)
+        return _published(row)
     except (InvalidToken, ValueError):
         raise _refuse(404, "share_gone", "ссылка недоступна — попросите владельца создать новую") from None
 
@@ -633,10 +610,7 @@ async def check_access(body: ReadIn, request: Request):
 async def shared_file(body: FileIn, request: Request):
     _same_origin(request)
     visitor = _visitor(body.access)
-    row = state.DB.execute(
-        "SELECT m.* FROM chat_share_files f JOIN media m ON m.id = f.media_id"
-        " WHERE f.share_id = ? AND m.id = ? AND m.user_id = ?",
-        (visitor["id"], body.file, visitor["user_id"])).fetchone()
+    row = core.dialog_visitor_file(state.DB, visitor["id"], body.file, visitor["user_id"])
     if row is None:
         raise _refuse()
     path = media._file(row, False)

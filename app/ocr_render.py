@@ -9,12 +9,10 @@
   документах — вызовы идут под одним замком; документ открывается и закрывается внутри вызова.
 - Отказы — ScanError со словами для человека; ни байты, ни текст в журнал не идут.
 """
-import io
 import threading
 
 import pypdfium2
 import pypdfium2.raw as pdfium_c
-from PIL import Image, UnidentifiedImageError
 
 import documents
 import image_upload
@@ -122,17 +120,7 @@ def check_photo(raw: bytes) -> str:
     Без warnings.catch_warnings: фильтр предупреждений общий на процесс, а здесь поток — перекрывшиеся
     вызовы оставили бы «ошибку» на весь процесс. Предел — проверка пикселей по заголовку ниже; предупреждение
     Pillow (больше MAX_IMAGE_PIXELS) ловится, если фильтр «ошибка» всё же стоит (копия image_upload)."""
-    try:
-        with Image.open(io.BytesIO(raw)) as image:
-            fmt, size = image.format, image.size
-    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
-        raise ScanError(PHOTO_TOO_BIG, 413) from None
-    except (UnidentifiedImageError, OSError, ValueError):
-        raise ScanError(NOT_PHOTO, 415) from None
-    status = core.scan_photo_status(fmt, size, PHOTO_FORMATS, image_upload.VIDEO_PIXELS)
-    if status:
-        raise ScanError(NOT_PHOTO if status == 415 else PHOTO_TOO_BIG, status)
-    return fmt
+    return core.scan_photo_header(raw, PHOTO_FORMATS, image_upload.VIDEO_PIXELS, ScanError, NOT_PHOTO, PHOTO_TOO_BIG)
 
 
 def photo_png(raw: bytes) -> bytes:
@@ -141,13 +129,7 @@ def photo_png(raw: bytes) -> bytes:
     Декодирование — как image_upload.normalize_image, но с пределом MAX_SIDE: тот ужимает до
     ~2 Мп для шлюза картинок, а распознаванию нужна страница в 2200 точек (спека, 6.2)."""
     check_photo(raw)                     # не больше VIDEO_PIXELS — предупреждения Pillow здесь не бывает
-    try:
-        with Image.open(io.BytesIO(raw)) as image:
-            image = core.scan_rgb(image, MAX_SIDE)
-    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError,
-            Image.DecompressionBombWarning):
-        raise ScanError(NOT_PHOTO, 415) from None
-    return core.scan_thumbnail(image, MAX_SIDE)
+    return core.scan_photo_png(raw, MAX_SIDE, ScanError, NOT_PHOTO)
 
 
 # ---- картинка ----------------------------------------------------------------
@@ -157,31 +139,24 @@ _png = core.scan_png
 
 def is_blank(png: bytes) -> bool:
     """Почти однотонная страница без локального контраста (мелкий текст или печать)."""
-    with Image.open(io.BytesIO(png)) as image:
-        gray = image.convert("L")
-    return core.scan_empty(gray, BLANK_STDDEV)
+    return core.scan_png_blank(png, BLANK_STDDEV)
+
 
 def deskew(png: bytes) -> bytes:
     """Выпрямить текст на растре OCR, сохраняя все края и предел размера."""
-    with Image.open(io.BytesIO(png)) as image:
-        return core.scan_straighten(image, png, MAX_SIDE)
+    return core.scan_png_deskew(png, MAX_SIDE)
 
 
 def estimate_glyphs(png: bytes) -> int:
     """Приблизительное число знаков в регулярных рядах, по мотивам raster coverage из Translate."""
-    with Image.open(io.BytesIO(png)) as image:
-        gray = image.convert("L")
-    return core.scan_estimate(gray)
+    return core.scan_png_glyphs(png)
 
 
 def heading_png(png: bytes) -> bytes | None:
     """Верхняя треть скана отдельно, чтобы движок видел мелкие буквы шапки крупнее."""
-    with Image.open(io.BytesIO(png)) as image:
-        return core.scan_heading_image(image, MAX_SIDE)
+    return core.scan_png_heading(png, MAX_SIDE)
 
 
 def contrast_variant(png: bytes) -> bytes | None:
     """Перечитать бледную страницу или негатив в прежних координатах."""
-    with Image.open(io.BytesIO(png)) as image:
-        gray = image.convert("L")
-    return core.scan_variant(gray)
+    return core.scan_png_contrast(png)

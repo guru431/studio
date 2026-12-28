@@ -44,13 +44,11 @@ async def continue_chat(chat_id: str, request: Request):
         chat._busy(chat_id)
     except HTTPException as exc:
         raise _reworded(exc) from None
-    if state.DB.execute("SELECT 1 FROM messages WHERE chat_id = ? AND role = 'assistant' AND unchosen = 0"
-                        " AND status IN ('done', 'stopped') AND content <> '' LIMIT 1", (chat_id,)).fetchone() is None:
+    if core.dialog_has_answer(state.DB, chat_id) is None:
         raise HTTPException(409, {"code": "nothing", "message": NOTHING})
     if chat_fork._through_cleaner(uid, row["connection_id"]):
         raise cleaner_client.refused(CLEANER)
-    last = state.DB.execute("SELECT id FROM messages WHERE chat_id = ? AND unchosen = 0"
-                            " ORDER BY created DESC, rowid DESC LIMIT 1", (chat_id,)).fetchone()
+    last = core.dialog_latest_choice(state.DB, chat_id)
     try:
         text = await chat.summarize_dialog(uid, row, last["id"], keep_skill=True, request=request)
     except HTTPException as exc:

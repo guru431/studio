@@ -42,13 +42,13 @@ pub(super) fn web_destination<'py>(
 }
 
 #[pyfunction]
-fn research_page(url: &str, limit: usize) -> Option<&str> {
+pub(super) fn research_page(url: &str, limit: usize) -> Option<&str> {
     ((url.starts_with("https://") || url.starts_with("http://")) && url.chars().count() <= limit)
         .then(|| bare(url))
 }
 
 #[pyfunction]
-fn youtube_command(program: &str, vid: &str) -> (Vec<String>, String) {
+pub(super) fn youtube_command(program: &str, vid: &str) -> (Vec<String>, String) {
     (
         [
             program,
@@ -116,7 +116,7 @@ fn mts_headers<'py>(py: Python<'py>, action: &str, number: &str) -> PyResult<Dic
 }
 
 #[pyfunction]
-fn mts_requests<'py>(
+pub(super) fn mts_requests<'py>(
     action: &str,
     q: &Value<'py>,
     period: &Value<'py>,
@@ -139,7 +139,7 @@ fn mts_requests<'py>(
 }
 
 #[pyfunction]
-fn mts_credential(value: &str) -> Option<&str> {
+pub(super) fn mts_credential(value: &str) -> Option<&str> {
     let s = trim(value);
     (!s.is_empty() && s.bytes().all(|c| c.is_ascii_graphic())).then_some(s)
 }
@@ -166,7 +166,7 @@ pub(crate) fn rates_params<'py>(
 
 /// Та же выборка, что в автономном media_metadata. Адреса дорожек в ответ не попадают.
 #[pyfunction]
-fn video_overview<'py>(data: &Value<'py>, url: &str) -> PyResult<Dict<'py>> {
+pub(super) fn video_overview<'py>(data: &Value<'py>, url: &str) -> PyResult<Dict<'py>> {
     use crate::schema::{at, items};
     use pyo3::types::{PyInt, PySet};
     let py = data.py();

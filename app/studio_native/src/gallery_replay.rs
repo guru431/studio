@@ -53,7 +53,11 @@ WHERE j.section = 'video' AND j.tool IN {tools}
 }
 
 #[pyfunction]
-fn gallery_row<'py>(uid: i64, ident: Value<'py>, video: bool) -> (String, (Value<'py>, i64)) {
+pub(super) fn gallery_row<'py>(
+    uid: i64,
+    ident: Value<'py>,
+    video: bool,
+) -> (String, (Value<'py>, i64)) {
     let table = if video { "videos" } else { "images" };
     (
         format!("SELECT * FROM {table} WHERE id = ? AND user_id = ? AND deleted IS NULL"),
@@ -165,7 +169,7 @@ fn photo_shutdown(
 }
 
 #[pyfunction]
-fn photo_text_view<'py>(
+pub(super) fn photo_text_view<'py>(
     job: &Value<'py>,
     uid: &Value<'py>,
     kind: &Value<'py>,

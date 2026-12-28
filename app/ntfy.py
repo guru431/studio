@@ -78,8 +78,7 @@ def settings(user_id: int, digest: str) -> dict:
 
 
 def save(user_id: int, digest: str, body: Settings) -> dict:
-    if state.DB.execute("SELECT 1 FROM sessions WHERE digest = ? AND user_id = ? AND expires > ?",
-                        (digest, user_id, clock.NOW())).fetchone() is None:
+    if core.notify_live_session(state.DB, digest, user_id, clock.NOW()) is None:
         raise HTTPException(401, {"code": "login", "message": "сессия завершена"})
     server = check_server(body.server)
     # Прежний токен сохраняется только для прежнего сервера.
@@ -114,10 +113,9 @@ async def notify(user_id: int, body: str | dict[str, str], href: str, *, title: 
                  digest: str | None = None, skip: frozenset[str] = frozenset()) -> None:
     """`body` и `title` — строка или {язык: текст}: каждому устройству — на его `lang`. `skip` — сессии, которым не
     слать (страница на экране, `push.on_screen`)."""
-    rows = state.DB.execute(*core.ntfy_recipients(user_id, clock.NOW(), test, digest)).fetchall()
-    if test and not rows:
+    targets = core.ntfy_devices(state.DB, user_id, clock.NOW(), test, digest, skip)
+    if targets is None:
         raise HTTPException(409, {"code": "ntfy_settings", "message": "сначала сохраните настройки ntfy на этом устройстве"})
-    targets = core.ntfy_targets(rows, skip)
     results = await asyncio.gather(*(_send(row, body, href, title) for row in targets), return_exceptions=True)
     for result in results:
         if isinstance(result, Exception):
@@ -138,7 +136,7 @@ async def put_settings(body: Settings, request: Request):
 
 @router.delete("", status_code=204)
 async def delete_settings(request: Request):
-    state.DB.execute("DELETE FROM ntfy_devices WHERE user_id = ? AND digest = ?", (request.state.user.id, request.state.digest))
+    core.notify_disconnect(state.DB, request.state.user.id, request.state.digest)
     return Response(status_code=204)
 
 

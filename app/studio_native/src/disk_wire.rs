@@ -119,7 +119,7 @@ impl DiskZip {
 }
 
 #[pyfunction]
-fn disk_connection_query<'py>(
+pub(super) fn disk_connection_query<'py>(
     uid: i64,
     account: &Value<'py>,
 ) -> PyResult<(&'static str, Value<'py>)> {

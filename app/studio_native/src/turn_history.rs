@@ -15,10 +15,10 @@ type Set<'py> = Bound<'py, PySet>;
 type Draft<'py> = (String, List<'py>);
 type Notes<'py> = (String, Bound<'py, PyString>);
 type Budget = (Option<i64>, f64, i64, i64);
-type Checks = (Vec<String>, String, String, usize, String);
+pub(crate) type Checks = (Vec<String>, String, String, usize, String);
 
 #[pyclass(frozen)]
-struct TurnHistory {
+pub(crate) struct TurnHistory {
     rows: Py<PyList>,
     attachments: Py<PyDict>,
     upto: String,
@@ -74,7 +74,7 @@ impl TurnHistory {
 #[pymethods]
 impl TurnHistory {
     #[new]
-    fn new<'py>(
+    pub(crate) fn new<'py>(
         rows: List<'py>,
         atts: Dict<'py>,
         upto: String,

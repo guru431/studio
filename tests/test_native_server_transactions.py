@@ -26,6 +26,53 @@ def database(schema_db):
         yield conn
 
 
+def test_isolated_reader_escapes_paths_and_keeps_casefold(engine, database, tmp_path):
+    with engine.DatabaseReader(database)() as shared:
+        assert shared is database
+    path = tmp_path / "копия #1%2F.db"
+    with closing(engine.database_connect(path, 4)) as writer:
+        assert writer.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        writer.execute("CREATE TABLE t(value TEXT)")
+        writer.execute("INSERT INTO t VALUES ('Straße')")
+        reader = engine.DatabaseReader(writer)
+        with reader() as conn:
+            assert conn is not writer
+            assert conn.execute("SELECT casefold(value) AS x FROM t").fetchone()["x"] == "strasse"
+            with pytest.raises(sqlite3.OperationalError):
+                conn.execute("DELETE FROM t")
+        with pytest.raises(sqlite3.ProgrammingError):
+            conn.execute("SELECT 1")
+        with reader() as fresh:
+            assert fresh.execute("SELECT count(*) FROM t").fetchone()[0] == 1
+
+
+def test_recycle_batch_rechecks_restoration_and_ownership_between_purges(engine, database):
+    kind = SimpleNamespace(table="sample", group="thread", part="")
+    database.execute("CREATE TABLE sample(id TEXT, user_id INTEGER, deleted REAL, thread TEXT)")
+    database.executemany("INSERT INTO sample VALUES (?, 7, 5, 'group')", [("a",), ("b",), ("c",)])
+    rows = engine.RecycleBatch(database, kind, "speeches", 7)
+    uid, first, key = next(rows)
+    assert (uid, key) == (7, ("speeches", "group", 5))
+    rest = sorted({"a", "b", "c"} - {first})
+    database.execute("UPDATE sample SET deleted=NULL WHERE id=?", (rest[0],))
+    database.execute("UPDATE sample SET user_id=8 WHERE id=?", (rest[1],))
+    assert list(rows) == []
+    expiry = engine.RecycleBatch(database, kind, "speeches", None, edge=10)
+    database.execute("UPDATE sample SET deleted=11 WHERE id=?", (first,))
+    assert list(expiry) == [(8, rest[1], None)]
+
+
+def test_board_filters_one_item_without_recounting_or_losing_queue_totals(engine, tmp_path):
+    job = {"owner": 7, "kind": "edit", "created": 10}
+    rows = ((tmp_path / str(i), job, {"state": state, "finished": when})
+            for i, (state, when) in enumerate([("queued", None), ("running", None), ("queued", None), ("done", 15)]))
+    counts = {}
+    items = engine.board_media(rows, 0, ("done",), {"done": "done"}, 60, "3", counts)
+    assert counts == {"media": {"queued": 2, "running": 1}}
+    assert [item["id"] for item in items] == ["3"]
+    assert items[0]["expires"] == 75
+
+
 def test_transaction_requiring_own_commit_rejects_an_outer_writer(engine, database):
     transaction = engine.WriteTransaction(database, True)
     with transaction:
@@ -98,6 +145,38 @@ def test_link_and_legacy_default_rollback_together(engine, database):
     assert database.execute("SELECT default_model FROM users WHERE id=7").fetchone()[0] is None
 
 
+def test_section_snapshot_groups_links_without_widening_access(engine, database):
+    from sections import Link
+
+    database.executescript("""
+        CREATE TEMP TABLE section_links(section, connection_id, models, created, user_id);
+        CREATE TEMP TABLE section_defaults(section, connection_id, model, user_id);
+        INSERT INTO section_links VALUES
+            ('chat',1,'["private"]',5,7), ('chat',2,'["shared"]',1,NULL),
+            ('chat',3,'["blocked"]',2,NULL), ('chat',4,'["other"]',0,8),
+            ('chat',5,'["dropped"]',0,NULL), ('chat',6,'["revoked"]',6,NULL),
+            ('photo',1,'["a","b"]',7,7), ('video',3,'["blocked"]',8,NULL);
+        INSERT INTO section_defaults VALUES ('chat',5,'dropped',7), ('photo',1,'b',7);
+    """)
+    pool = [SimpleNamespace(id=n, shared=n not in (1, 4)) for n in range(1, 6)]
+    reads, lists = [], []
+
+    def connections(uid):
+        lists.append(uid)
+        return pool
+
+    database.set_trace_callback(reads.append)
+    try:
+        sections = engine.provider_overview_rows(database, 7, ("photo", "chat", "video"),
+                                            ("connection_id != ?", (3,)), connections, Link, lambda c: c.id == 5)
+    finally:
+        database.set_trace_callback(None)
+    assert [(s, [link.connection.id for link in links], chosen) for s, links, chosen in sections] == [
+        ("photo", [1], (pool[0], "b")), ("chat", [1, 5, 2], (pool[0], "private")), ("video", [], None)]
+    if engine is not reference:
+        assert len(reads) == 2 and lists == [7]
+
+
 def test_failed_signing_does_not_consume_code_or_leave_a_token(engine, database):
     engine.session_start(database, 7, "session", "csrf", 10, 90, None)
     flow = SimpleNamespace(challenge="expected", nonce="nonce")
@@ -116,6 +195,39 @@ def test_failed_signing_does_not_consume_code_or_leave_a_token(engine, database)
     assert not database.execute("SELECT 1 FROM cleaner_oidc_tokens").fetchall()
     assert owner()[0]["nonce"] == "nonce"
     assert owner() is None
+
+
+def test_exchange_retries_after_signing_failure_and_enforces_session_expiry(engine, database):
+    from base64 import urlsafe_b64encode
+    from hashlib import sha256
+
+    engine.session_start(database, 7, "session", "csrf", 10, 90, None)
+    challenge = urlsafe_b64encode(sha256(b"verifier").digest()).decode().rstrip("=")
+    flow = SimpleNamespace(challenge=challenge, nonce="nonce")
+    engine.oidc_store_code(database, "code", "session", "binding", flow, 11, 30)
+    calls = []
+
+    def sign(cfg, source, nonce, access, when):
+        calls.append((source["login"], nonce, access, when))
+        if len(calls) == 1:
+            raise ValueError("signing")
+        return "signed"
+
+    def exchange(verifier, locked=False):
+        callbacks = (str, lambda cfg: "binding", compare_digest, lambda *_: locked, lambda: "access", sign)
+        return engine.cleaner_exchange(database, "code", verifier, 12, 3600, None, callbacks)
+
+    assert exchange("wrong") is None
+    assert exchange("verifier", True) is None
+    assert not calls and not database.in_transaction
+    with pytest.raises(ValueError, match="signing"):
+        exchange("verifier")
+    assert not database.in_transaction
+    assert not database.execute("SELECT 1 FROM cleaner_oidc_tokens").fetchall()
+    assert exchange("verifier") == {"token_type": "Bearer", "access_token": "access",
+                                    "expires_in": 88, "id_token": "signed"}
+    assert calls == [("owner", "nonce", "access", 12)] * 2
+    assert exchange("verifier") is None and not database.in_transaction
 
 
 def test_push_and_stream_recheck_revocation(engine, database):

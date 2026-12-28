@@ -17,6 +17,14 @@ fn speech_batch<'py>(
     order: &Value<'py>,
     render: &Value<'py>,
 ) -> PyResult<List<'py>> {
+    render_batch(source, |owner| order.call1((owner,)), render)
+}
+
+pub(super) fn render_batch<'py>(
+    source: &Value<'py>,
+    order: impl FnOnce(Value<'py>) -> PyResult<Value<'py>>,
+    render: &Value<'py>,
+) -> PyResult<List<'py>> {
     let py = source.py();
     let mut rows = Vec::new();
     let mut owner = None;
@@ -29,7 +37,7 @@ fn speech_batch<'py>(
     }
     let positions = PyDict::new(py);
     if let Some(owner) = owner {
-        for (i, key) in order.call1((owner,))?.try_iter()?.enumerate() {
+        for (i, key) in order(owner)?.try_iter()?.enumerate() {
             positions.set_item(key?.get_item(0)?, i + 1)?;
         }
     }
@@ -266,7 +274,7 @@ fn transcript_attachment(
 }
 
 #[pyfunction]
-fn transcript_attachment_view<'py>(
+pub(super) fn transcript_attachment_view<'py>(
     ident: &Value<'py>,
     name: &Value<'py>,
     mid: &Value<'py>,

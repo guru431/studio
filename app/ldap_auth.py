@@ -54,7 +54,7 @@ class SettingsIn(BaseModel):
 
 
 def configuration() -> tuple[dict, bool]:
-    row = state.DB.execute("SELECT value FROM settings WHERE key='ldap'").fetchone() if state.DB is not None else None
+    row = core.service_setting(state.DB, "ldap") if state.DB is not None else None
     if row is not None:
         try:
             config = core.json_decode(security.decrypt(row[0]))
@@ -200,7 +200,7 @@ def eligible(cfg: Settings, guids: list[str]) -> set[str]:
 
 
 def linked_active():
-    return state.DB.execute("SELECT id, ldap_guid FROM users WHERE ldap_guid IS NOT NULL AND disabled=0").fetchall()
+    return core.directory_enabled_accounts(state.DB)
 
 async def _apply_revocation(rows, saved: bytes | None = None) -> None:
     from account import stop_disabled_user

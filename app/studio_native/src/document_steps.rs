@@ -38,7 +38,7 @@ fn office_size(header: &[u8], maximum: usize) -> Option<usize> {
 }
 
 #[pyfunction]
-fn office_result(data: &[u8], suffix: &str, maximum: usize) -> bool {
+pub(super) fn office_result(data: &[u8], suffix: &str, maximum: usize) -> bool {
     (1..=maximum).contains(&data.len()) && (suffix != ".pdf" || data.starts_with(b"%PDF-"))
 }
 
@@ -90,7 +90,7 @@ pub(crate) fn pdf_png_names(stem: &str, picks: Vec<usize>) -> Vec<(usize, String
 }
 
 #[pyfunction]
-fn pdf_crops<'py>(
+pub(super) fn pdf_crops<'py>(
     layer: &Value<'py>,
     boxes: Vec<(f64, f64, f64, f64)>,
 ) -> PyResult<Vec<Value<'py>>> {

@@ -16,11 +16,26 @@ pub fn section_default<'py>(
     eligible: &Value<'py>,
     row: &Value<'py>,
 ) -> PyResult<Option<Pair<'py>>> {
+    select_default(eligible, row, None)
+}
+
+pub(super) fn select_default<'py>(
+    eligible: &Value<'py>,
+    row: &Value<'py>,
+    dropped: Option<&Value<'py>>,
+) -> PyResult<Option<Pair<'py>>> {
     let mut first = None;
     for link in eligible.try_iter()? {
         let link = link?;
         let conn = link.getattr("connection")?;
         let models = link.getattr("models")?;
+        if let Some(check) = dropped {
+            if !models.is_truthy()?
+                || (conn.getattr("shared")?.is_truthy()? && check.call1((&conn,))?.is_truthy()?)
+            {
+                continue;
+            }
+        }
         if !row.is_none()
             && conn.getattr("id")?.eq(row.get_item("connection_id")?)?
             && models.contains(row.get_item("model")?)?

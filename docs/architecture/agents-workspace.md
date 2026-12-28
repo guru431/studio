@@ -669,7 +669,7 @@ Chrome для Codex — `studio_chrome` (Chrome DevTools MCP, открытый �
 `Turn.images` — `{mime, data}` (base64), PNG/JPEG/WebP/GIF, 10 МиБ на файл / 30 МиБ всего с
 `hello.large_attachments` (без capability — прежние 5/8 МиБ). Число — по пределам моста: `hello.limits`
 (мост 0.48.0) → `bridge.turn_limits` → `/api/agents.limits` `{images, attachments}`, не больше
-`bridge.LIMITS_MAX` (12 и 12); мост без поля — `bridge.LEGACY_LIMITS` (4 и 8). Сервер (`code_chats._turn_counts`)
+`bridge.LIMITS_MAX` (12 и 12). Для моста без этого поля действуют `bridge.LEGACY_LIMITS` (4 и 8). Сервер через [проверку числа вложений](../../app/studio_native/src/device_requests.rs)
 и страница (`code-attach-limits.js`: `attachCounts`, `countRefusal`) отказывают до моста словами с действующим
 числом («можно прикрепить до 4 изображений»); подсказка скрепки называет число файлов компьютера. Тело хода читается через `auth.small_body`
 до 44 МиБ; кадр канала — до 48 МиБ. Base64 проверяется в потоке, на машине

@@ -31,14 +31,12 @@ import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import datetime
-from io import BytesIO
 from pathlib import Path
 from typing import AsyncIterator
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
-from PIL import Image
 from pydantic import BaseModel
 from starlette.concurrency import iterate_in_threadpool
 
@@ -113,21 +111,12 @@ _tmp = core.media_temporary
 
 
 def _discard(*paths: Path) -> None:
-    for p in paths:
-        try:
-            p.unlink(missing_ok=True)
-        except OSError:
-            pass
+    core.media_discard(paths)
 
 
 def _thumbnail(data: bytes) -> bytes | None:
     """WebP с длинной стороной ≤ THUMB_SIDE; не картинка — None (файл сохранится без превью)."""
-    try:
-        with Image.open(BytesIO(data)) as img:
-            thumb = core.picture_thumbnail(img, THUMB_SIDE)
-            return core.picture_encoded(thumb, "WEBP", {"quality": 80})
-    except (OSError, ValueError, Image.DecompressionBombError):
-        return None
+    return core.photo_preview_webp(data, THUMB_SIDE)
 
 
 def _insert(media_id: str, user_id: int, rel: str, mime: str, size: int, has_thumb: bool,
@@ -191,12 +180,8 @@ def write(user_id: int, data: bytes, mime: str, download_name: str, *, thumb: bo
     small = _thumbnail(data) if thumb else None
     parts = core.media_parts(full, media_id, data, small)
     try:
-        full.parent.mkdir(parents=True, exist_ok=True)
-        for tmp, target, body in parts:
-            tmp.write_bytes(body)
-            os.replace(tmp, target)
+        core.media_save_parts(full.parent, parts, os.replace)
     except OSError as e:
-        _discard(*(p for tmp, target, _ in parts for p in (tmp, target)))
         raise _storage_failed(user_id, e) from None
     return Written(media_id, user_id, rel, mime, len(data), small is not None, download_name)
 
@@ -315,12 +300,7 @@ async def save_stream(user_id: int, chunks: AsyncIterator[bytes], mime: str, dow
 # ---- чтение и удаление -----------------------------------------------------
 
 def _row(user_id: int, media_id: str):
-    lock_policy.require_media(user_id, media_id)
-    row = state.DB.execute("SELECT id, rel_path, mime, has_thumb, download_name FROM media"
-                           " WHERE id = ? AND user_id = ?", (media_id, user_id)).fetchone()
-    if row is None:
-        raise HTTPException(404, GONE)
-    return row
+    return core.media_file_row(state.DB, user_id, media_id, lock_policy.require_media, HTTPException, GONE)
 
 
 def _file(row, thumb: bool) -> Path:
@@ -387,8 +367,7 @@ def pending(user_id: int) -> int:
 
 def usage(user_id: int) -> dict:
     """Свои файлы по видам KINDS — из строк media (размер оригинала, превью не в счёт), шару не трогает."""
-    rows = state.DB.execute(*core.media_usage_query(user_id, DOCX))
-    return core.media_usage(rows, KINDS)
+    return core.media_space_by_type(state.DB, user_id, DOCX, KINDS)
 
 
 async def _purge_loop() -> None:
@@ -411,8 +390,7 @@ def start_purger() -> asyncio.Task:
 def alive(user_id: int, media_id: str) -> bool:
     """Строка media есть (удаление снимает её до того, как ждать шару). С цикла событий — сразу перед
     INSERT строки, которая на неё сошлётся, без await между ними."""
-    return state.DB.execute(
-        "SELECT 1 FROM media WHERE id = ? AND user_id = ?", (media_id, user_id)).fetchone() is not None
+    return core.media_owned_record(state.DB, media_id, user_id) is not None
 
 
 #: Все столбцы схемы с id файла media: запись с таким id держит файл (referenced, sweep_orphans). Новый
@@ -452,7 +430,7 @@ def referenced(user_id: int, media_id: str) -> bool:
     """На файл ссылается запись истории — картинка (итог, исходник, маска), ролик, вложение или медиа чата,
     расшифровка (запись, итог), голос, озвучка, документ распознавания (исходник) или его страница,
     перевод (исходный файл или снимок), снимок «Поделиться» (REFERENCES): удаление другой записи его не трогает."""
-    return state.DB.execute(_REFERENCED, (user_id, media_id) * len(REFERENCES)).fetchone() is not None
+    return core.media_has_links(state.DB, _REFERENCED, len(REFERENCES), user_id, media_id)
 
 
 # ---- чистка «сирот» (идея 2026-11-09) ----------------------------------------
@@ -467,7 +445,7 @@ ORPHAN_BATCH = 1000
 
 def orphans() -> dict | None:
     """Итог последнего прохода `{at, found}` (для панели; found null — пропущен) или None — прохода ещё не было."""
-    row = state.DB.execute("SELECT value FROM settings WHERE key = 'orphans'").fetchone()
+    row = core.service_setting(state.DB, "orphans")
     return core.json_decode(row["value"]) if row else None
 
 
@@ -603,7 +581,7 @@ def open_summed(file: Path, chunk: int = CHUNK, sha: bool = False, *, opener=Non
 
 def user_zone(user_id: int) -> ZoneInfo:
     """Пояс учётки (`users.timezone`): часы процесса в контейнере — UTC, а лента показывает время учётки."""
-    return ZoneInfo(state.DB.execute("SELECT timezone FROM users WHERE id = ?", (user_id,)).fetchone()[0])
+    return ZoneInfo(core.account_timezone(state.DB, user_id))
 
 
 _dos_time = core.zip_time

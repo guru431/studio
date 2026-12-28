@@ -97,7 +97,7 @@ def matching_step(secret: bytes, code: str, now: float, after: int = -1) -> int 
 
 
 def _secret(uid: int) -> bytes | None:
-    row = state.DB.execute("SELECT totp_secret FROM users WHERE id = ?", (uid,)).fetchone()
+    row = core.authenticator_record(state.DB, uid)
     if row is None or row[0] is None:
         return None
     try:
@@ -108,7 +108,7 @@ def _secret(uid: int) -> bytes | None:
 
 def status(uid: int) -> str:
     """'on' | 'off' | 'reenter' (секрет есть, но ключ сервера сменился)."""
-    row = state.DB.execute("SELECT totp_secret FROM users WHERE id = ?", (uid,)).fetchone()
+    row = core.authenticator_record(state.DB, uid)
     if row is None or row[0] is None:
         return "off"
     return "on" if _secret(uid) is not None else "reenter"
@@ -124,7 +124,7 @@ def enabled(uid: int) -> bool:
 
 
 def backup_left(uid: int) -> int:
-    return state.DB.execute("SELECT count(*) FROM totp_backup WHERE user_id = ?", (uid,)).fetchone()[0]
+    return core.authenticator_remaining(state.DB, uid)
 
 
 def _backup_digest(uid: int, code: str) -> str:
@@ -139,8 +139,7 @@ def _accept(uid: int, code: str, ip: str | None) -> bool:
         return False
     if numeric:
         return core.authenticator_advance(state.DB, uid, secret, code, clock.NOW, matching_step)
-    if code and state.DB.execute(
-            "DELETE FROM totp_backup WHERE user_id = ? AND digest = ?", (uid, _backup_digest(uid, code))).rowcount:
+    if code and core.authenticator_redeem(state.DB, uid, _backup_digest(uid, code)):
         security_log.record(uid, "totp_backup_used", ip=ip)
         return True
     return False
@@ -168,7 +167,7 @@ def _fail_notice(uid: int) -> None:
     except HTTPException:
         return
     push.notify_later(uid, FAIL_PUSH, "settings/security", "totp-fail", title=push.STUDIO)
-    email = state.DB.execute("SELECT email FROM users WHERE id = ?", (uid,)).fetchone()["email"]
+    email = core.mail_recipient(state.DB, uid)["email"]
     if not email or not account_mail.configured(account_mail.settings()):
         return
 
@@ -186,13 +185,12 @@ def challenge(uid: int, request: Request, next_: str) -> str:
     """Вызов входа после верного пароля: токен для cookie браузера, без письма."""
     email_accounts.throttle("code-user", str(uid), 5, 900)
     email_accounts.throttle("code-ip", auth.client_ip(request), 20, 900)
-    row = state.DB.execute("SELECT email FROM users WHERE id = ?", (uid,)).fetchone()
+    row = core.mail_recipient(state.DB, uid)
     return email_accounts.new_token(uid, "totp", row["email"] or "", email_accounts.CODE_SEC, next_=next_)
 
 
 def is_challenge(token: str) -> bool:
-    return bool(token) and state.DB.execute("SELECT 1 FROM email_tokens WHERE digest = ? AND kind = 'totp'",
-                                            (security.digest(token),)).fetchone() is not None
+    return bool(token) and core.authenticator_challenge(state.DB, security.digest(token)) is not None
 
 
 def check_challenge(token: str, code: str, ip: str):
@@ -261,7 +259,7 @@ async def setup(body: SetupIn, request: Request):
         raise HTTPException(409, {"code": "totp_on", "message": "Приложение уже подключено. Сначала отключите его."})
     secret_b32 = base64.b32encode(secrets.token_bytes(SECRET_BYTES)).decode("ascii")
     ticket = security.encrypt(core.json_encode(["totp-setup", request.state.digest, secret_b32, clock.NOW()])).decode("ascii")
-    login = state.DB.execute("SELECT login FROM users WHERE id = ?", (uid,)).fetchone()[0]
+    login = core.authenticator_login(state.DB, uid)
     return Response(core.json_encode({"secret": secret_b32, "uri": _uri(secret_b32, login), "ticket": ticket}),
                     media_type="application/json", headers={"Cache-Control": "no-store"})
 

@@ -92,7 +92,7 @@ def _gate(uid):
 
 
 def row(uid, sid, *, own=False):
-    found = state.DB.execute(*core.mcp_row_query(uid, sid, None if own else _gate(uid))).fetchone()
+    found = core.mcp_get_server(state.DB, uid, sid, own, _gate)
     if found is None:
         raise refused("Подключение MCP не найдено", "not_found", 404)
     return found
@@ -106,15 +106,11 @@ def secret(item):
 
 
 def public(item, uid=None):
-    out = core.mcp_card(item, uid is None)
-    if item["user_id"] is None and uid is None:
-        mode, approved, observed = mcp_catalog_policy.rule(item["id"])
-        out.update(default_new_tool_policy=mode, catalog_changed=approved != observed)
-    return out
+    return core.mcp_server_card(state.DB, item, uid)
 
 
 def servers(uid, *, enabled_only=False):
-    return state.DB.execute(*core.mcp_rows_query(uid, _gate(uid), enabled_only, None)).fetchall()
+    return core.mcp_list_servers(state.DB, uid, enabled_only, _gate)
 
 
 def selected(uid, ids):
@@ -182,7 +178,7 @@ def update_for(uid, sid, body):
 
 def delete_for(uid, sid):
     row(uid, sid, own=True)
-    state.DB.execute("DELETE FROM mcp_servers WHERE id=? AND user_id IS ?", (sid, uid))
+    core.mcp_delete_server(state.DB, sid, uid)
     mcp_sources.forget(sid)
 
 
@@ -331,11 +327,11 @@ class Session:
 
     def headers(self, *, rpc=True):
         item = row(self.owner_id, self.sid, own=True)
-        if not core.mcp_session_current(self, item):
+        handlers = secret, access.studio_user, httpx.Headers
+        headers = core.mcp_current_headers(self, item, rpc, FORBIDDEN, handlers)
+        if headers is None:
             raise refused("Подключение MCP изменено или выключено — запустите ответ заново")
-        values = secret(item)
-        user = access.studio_user(self.uid, self.sid) if self.owner_id is None and self.uid is not None else None
-        return core.mcp_headers(values, FORBIDDEN, user, self, rpc, httpx.Headers)
+        return headers
 
     async def rpc(self, method, params=None, *, notification=False, max_bytes=MAX_BYTES, timeout=TIMEOUT,
                   offered_tool=None, confirmed_contract=None, on_call=None):
@@ -589,10 +585,7 @@ class Tools:
 
     def adopt_search(self, kinds):
         """DDGS входит в общий web_search, сохраняя доступ через тот же MCP-вызов."""
-        if self.web_search_name is None:
-            return kinds
-        self.specs = core.mcp_without_specs(self.specs, (self.web_search_name,))
-        return kinds if "search" in kinds else ["search", *kinds]
+        return core.mcp_adopt_search(self, kinds)
 
     async def search(self, query):
         if self.web_search_name is None:
@@ -603,8 +596,7 @@ class Tools:
         return step.get("structured")
 
     def _chat(self):
-        return state.DB.execute("SELECT * FROM chats WHERE id=? AND user_id=? AND deleted IS NULL",
-                                (self.chat_id, self.uid)).fetchone()
+        return core.dialog_current(state.DB, self.chat_id, self.uid)
 
     def _allowed_source(self, item, chat):
         checks = protected_policy.mcp_model_trusted, protected_policy.api_model_trusted, row, HTTPException
@@ -635,10 +627,7 @@ class Tools:
     def reached_protected(self):
         """Ход послал вызов защищённому серверу — с любым итогом: ответ-ошибка тоже несёт его данные; отказ студии
         до запроса (доступ, «Интернет», выключение, неверные аргументы) — нет."""
-        if self.reached & self.protected:
-            return True
-        query = core.mcp_reached_query(self.reached)
-        return query is not None and state.DB.execute(*query).fetchone() is not None
+        return core.mcp_reached_private(state.DB, self.reached, self.protected)
 
     def lock(self):
         """Защищённый источник сработал: веб-инструменты MCP больше не предлагаются модели в этом ходе (вызов и так
@@ -648,23 +637,11 @@ class Tools:
     def confirm_hint(self, name):
         """Пометки инструмента хода `name` с политикой администратора, прочитанной заново (`mcp_sources.effective`);
         для `mcp_sources.confirm_needed`. Не инструмент MCP хода — None."""
-        if name not in self.calls:
-            return None
-        session, tool, _, spec = self.calls[name]
-        rules = mcp_sources.policy(session.sid) if session.owner_id is None else {}
-        hint = mcp_sources.effective(spec, rules.get(tool))
-        if self.catalog_confirmation(name):
-            hint["confirm"] = {"message": "Каталог инструментов MCP изменился. Запустить этот вызов?", "when": []}
-        return hint
+        words = "Каталог инструментов MCP изменился. Запустить этот вызов?"
+        return core.mcp_confirmation_hint(self, name, mcp_sources, words)
 
     def catalog_confirmation(self, name):
-        if name not in self.calls:
-            return None
-        session, _, _, spec = self.calls[name]
-        mode, approved, _ = mcp_catalog_policy.rule(session.sid)
-        if mcp_catalog_policy.state_for(spec, mode, approved) == "confirm":
-            return mcp_catalog_policy.signature(spec)
-        return None
+        return core.mcp_confirm_contract(state.DB, self.calls, name)
 
     async def discover(self, *, web=None, chat=None):
         """Каталоги серверов набора — из кэша (`mcp_sources.catalog`), без знакомства с сервером: его делает первый
@@ -729,20 +706,13 @@ class Tools:
             if args is None:
                 raise refused("Неверные аргументы инструмента MCP")
             await session.ensure()
-            item, chat = self._check_call(session, tool, spec, unified_search)
-            if chat["protected_used"] and has_url(args):
+            request = session, tool, spec, unified_search
+            if not core.mcp_invocation_ready(self, request, args, has_url, None):
                 raise refused(URL_REFUSED, "protected")
-            if item["protected"]:
-                self.protected.add(session.sid)
 
             def reached():
-                item, chat = self._check_call(session, tool, spec, unified_search)
-                if chat["protected_used"] and has_url(args):
+                if not core.mcp_invocation_ready(self, request, args, has_url, step):
                     raise refused(URL_REFUSED, "protected")
-                if item["protected"]:
-                    self.protected.add(session.sid)
-                self.reached.add(session.sid)   # дальше — ответ сервера, и ошибка тоже (`reached_protected`)
-                step["sid"] = session.sid
 
             try:
                 result = await session.rpc("tools/call", {"name": tool, "arguments": args}, max_bytes=CALL_MAX_BYTES,
@@ -753,21 +723,12 @@ class Tools:
                 raise
             if unified_search and not result.get("isError"):
                 return step | {"structured": result.get("structuredContent")}
-            unknown, text, images = core.mcp_output(
-                result, RESULT_IMAGE_TYPES, (RESULT_TEXT_MAX, RESULT_IMAGE_CHARS, RESULT_IMAGES),
-                ONLY_IMAGES, "Инструмент MCP вернул результат без текста", _json_head)
-            if unknown:
-                mcp_sources.forget(session.sid)
-            step["error" if result.get("isError") else "text"] = text[:RESULT_TEXT_MAX]
             import mcp_files                  # здесь, не при загрузке: mcp_files тянет разделы и chat
-            files = [] if result.get("isError") else mcp_files.result_files(result)
-            if not files and not result.get("isError"):
-                from mcp_contracts import features
-                files = core.mcp_call_files(self.found, session, step, text, mcp_files, features)
-            if files:                         # файлы под ответом: маршрут скачивания сверит сервер и отпечаток
-                step |= {"stamp": mcp_sources.stamp(session.stamp), "files": files}
-            if images:                        # base64 — не в шаг: ход снимет ключ до записи (_result_images)
-                step["images"] = images
+            from mcp_contracts import features
+            limits = RESULT_TEXT_MAX, RESULT_IMAGE_CHARS, RESULT_IMAGES
+            words = ONLY_IMAGES, "Инструмент MCP вернул результат без текста"
+            core.mcp_finish_call(result, step, (session, self.found), RESULT_IMAGE_TYPES, limits, words,
+                                 (_json_head, mcp_sources, mcp_files, features))
         except HTTPException as exc:
             step["error"] = exc.detail["message"]
         except (ValueError, TypeError, RecursionError):

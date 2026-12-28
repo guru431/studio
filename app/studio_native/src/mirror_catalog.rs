@@ -29,7 +29,7 @@ pub(super) fn mirror_get_copy<'py>(db: &Obj<'py>, cid: i64, computer: bool) -> P
 }
 
 #[pyfunction]
-fn mirror_find_copy<'py>(
+pub(super) fn mirror_find_copy<'py>(
     db: &Obj<'py>,
     aid: i64,
     project: &Obj<'py>,
@@ -49,7 +49,7 @@ fn mirror_find_copy<'py>(
 }
 
 #[pyfunction]
-fn mirror_group_members<'py>(db: &Obj<'py>, grp: i64) -> PyResult<Obj<'py>> {
+pub(super) fn mirror_group_members<'py>(db: &Obj<'py>, grp: i64) -> PyResult<Obj<'py>> {
     db.all(&format!("SELECT {COLUMNS}, a.name AS computer FROM mirror_copies c JOIN agents a ON a.id=c.agent \
         WHERE c.grp=? ORDER BY c.id"), (grp,))
 }
@@ -220,7 +220,7 @@ fn mirror_transfer_config<'py>(
 }
 
 #[pyfunction]
-fn mirror_reassign<'py>(
+pub(super) fn mirror_reassign<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     project: &Obj<'py>,
@@ -243,7 +243,7 @@ fn mirror_reassign<'py>(
 }
 
 #[pyfunction]
-fn mirror_after_turn<'py>(
+pub(super) fn mirror_after_turn<'py>(
     mine: &Obj<'py>,
     rows: &List<'py>,
     transfers: &Dict<'py>,

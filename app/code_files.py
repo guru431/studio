@@ -14,7 +14,7 @@ import project_access
 from PIL import Image, UnidentifiedImageError
 from code_transport import (
     BAD_BODY, DiscoveryQuery, ODD, PATH_MAX, PDFS, PDF_RENDERS, _forget_pdf, _refuse, _relay,
-    _warn, check_chat, check_pid, own_agent, require_capability,
+    _warn, own_agent, require_capability,
 )
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
@@ -39,9 +39,7 @@ class HistoryImage(BaseModel):
 
 @router.post("/agents/{aid}/projects/{pid}/files/suggest")
 async def file_suggestions(aid: int, pid: str, body: DiscoveryQuery, request: Request):
-    own_agent(request, aid)
-    check_pid(pid)
-    require_capability(aid, "file_suggestions")
+    code_transport.project_request(request, aid, pid, capability="file_suggestions")
     data = await code_transport.ask(request, aid, "file_suggestions", project=pid, query=body.query.strip())
     try:
         return core.path_suggestions(data, PATH_MAX)
@@ -57,8 +55,7 @@ class FileSearch(DiscoveryQuery):
 async def file_search(aid: int, pid: str, body: FileSearch, request: Request):
     """Строки файлов папки с `query` (мост 0.47.0, `hello.file_search`): запрос и папка — телом POST; найденные
     строки сервер передаёт странице и не хранит, в журнал — только код отказа (`_warn`)."""
-    own_agent(request, aid)
-    check_pid(pid)
+    code_transport.project_request(request, aid, pid)
     path = check_path(body.path)
     require_capability(aid, "file_search")
     data = await code_transport.ask(request, aid, "file_search", project=pid, path=path, query=body.query.strip())
@@ -77,9 +74,7 @@ SKILL_DESCRIPTION_MAX = 200
 async def project_skills(aid: int, pid: str, request: Request):
     """Навыки папки проекта без текста (мост 0.48.0, `hello.skills`): имя, описание, папка. Старому мосту просьба
     не уходит — 409 `unsupported`; участнику и наблюдателю — как чтение проекта. В журнал — только код отказа."""
-    own_agent(request, aid)
-    check_pid(pid)
-    require_capability(aid, "skills")
+    code_transport.project_request(request, aid, pid, capability="skills")
     data = await code_transport.ask(request, aid, "skills", project=pid)
     return core.folder_skills(data, SKILL_FOLDERS, SKILLS_MAX, SKILL_DESCRIPTION_MAX)
 
@@ -93,9 +88,7 @@ class ProjectSkill(BaseModel):
 async def project_skill_text(aid: int, pid: str, body: ProjectSkill, request: Request):
     """Текст навыка проекта без заголовка: имя — телом POST (строку запроса пишет журнал Apache); текст больше
     `SKILL_TEXT_MAX` байт UTF-8 (предел файла моста) — 502 `bridge`. Текст сервер передаёт странице и не хранит."""
-    own_agent(request, aid)
-    check_pid(pid)
-    require_capability(aid, "skills")
+    code_transport.project_request(request, aid, pid, capability="skills")
     data = await code_transport.ask(request, aid, "skill", project=pid, name=body.name, folder=body.folder)
     try:
         return {"text": core.project_preview_text(data, SKILL_TEXT_MAX, True)}
@@ -131,9 +124,7 @@ class VisualizationBody(BaseModel):
 
 @router.post("/agents/{aid}/projects/{pid}/visualization")
 async def visualization(aid: int, pid: str, body: VisualizationBody, request: Request):
-    agent = own_agent(request, aid)
-    check_pid(pid)
-    require_capability(aid, "visualizations")
+    agent = code_transport.project_request(request, aid, pid, capability="visualizations")
     raster, absolute = core.visualization_source(body.source, code_visualizations.IMAGE_SUFFIXES)
     if raster:
         require_capability(aid, 'visualization_images')
@@ -159,8 +150,7 @@ async def visualization(aid: int, pid: str, body: VisualizationBody, request: Re
 
 @router.get("/agents/{aid}/projects/{pid}/visualization/{token}")
 async def visualization_frame(aid: int, pid: str, token: str, request: Request):
-    own_agent(request, aid)
-    check_pid(pid)
+    code_transport.project_request(request, aid, pid)
     scope = token, bridge.tag(request.state.digest), aid, pid
     kept = core.preview_lookup(code_visualizations.VIEWS, request.state.user.id, scope, clock.NOW())
     if kept is None:
@@ -193,9 +183,7 @@ async def visualization_frame(aid: int, pid: str, token: str, request: Request):
         if images.items:
             await code_transport.ask(request, aid, 'projects', passive=True)
     document = await asyncio.to_thread(code_visualizations.document, fragment, images.items)
-    own_agent(request, aid)
-    if not code_transport._session_open(request.state.digest):
-        raise _refuse(409, 'closed', 'Сеанс Студии закрыт')
+    code_transport.response_ready(request, aid)
     if code_visualizations.VIEWS.get(request.state.user.id) is not kept:
         raise _refuse(404, 'not_found', 'Визуализация закрыта — откройте её заново')
     return Response(document, media_type="text/html", headers={
@@ -207,17 +195,14 @@ async def visualization_frame(aid: int, pid: str, token: str, request: Request):
 async def project_web_preview(aid: int, pid: str, body: PathBody, request: Request):
     from my_files import web_document
 
-    own_agent(request, aid)
-    check_pid(pid)
+    code_transport.project_request(request, aid, pid)
     path = check_path(body.path)
     kind = core.preview_web_kind(path)
     if kind is None:
         raise _refuse(422, "invalid", "Не удалось открыть предпросмотр файла")
     result = await code_transport.ask(request, aid, "read", project=pid, path=path)
     text = _preview_text(result, media.WEB_PREVIEW_MAX, TOO_LARGE)
-    own_agent(request, aid)
-    if not code_transport._session_open(request.state.digest):
-        raise _refuse(409, "closed", "Сеанс Студии закрыт")
+    code_transport.response_ready(request, aid)
     document = web_document(kind, text)
     token = code_visualizations.keep(request.state.user.id, bridge.tag(request.state.digest), aid, pid, document, source=None)
     return {"token": token, "text": text, "version": result.get("version")}
@@ -264,15 +249,13 @@ def _strings(data: dict, *names: str) -> dict:
 
 @router.post("/agents/{aid}/projects/{pid}/files")
 async def files(aid: int, pid: str, body: PathBody, request: Request):
-    own_agent(request, aid)
-    check_pid(pid)
+    code_transport.project_request(request, aid, pid)
     return _relay(await code_transport.ask(request, aid, "files", project=pid, path=check_path(body.path)))
 
 
 @router.post("/agents/{aid}/projects/{pid}/files/stats")
 async def file_stats(aid: int, pid: str, body: PathBody, request: Request):
-    own_agent(request, aid)
-    check_pid(pid)
+    code_transport.project_request(request, aid, pid)
     path = check_path(body.path)
     link = bridge.LINKS.get(aid)
     if link is not None and not link.hello.get("file_stats"):
@@ -286,8 +269,7 @@ async def file_stats(aid: int, pid: str, body: PathBody, request: Request):
 
 @router.post("/agents/{aid}/projects/{pid}/files/operate", status_code=204)
 async def file_operation(aid: int, pid: str, body: FileOperation, request: Request):
-    own_agent(request, aid)
-    check_pid(pid)
+    code_transport.project_request(request, aid, pid)
     try:
         args = core.project_file_operation(body.operation, body.path, body.destination, PATH_MAX)
     except ValueError as exc:
@@ -307,9 +289,7 @@ async def file_upload(aid: int, pid: str, request: Request):
     """Файл с устройства в папку проекта (мост 0.47.0, `hello.file_upload`): тело — сами байты до RAW_MAX, путь от
     корня проекта — заголовком `X-Studio-Name` (encodeURIComponent; строку запроса пишет журнал Apache). Занятое имя —
     409 `exists`; `X-Studio-Replace: 1` — замена существующего файла после подтверждения на странице."""
-    own_agent(request, aid)
-    check_pid(pid)
-    project_access.editable(request, aid, pid)      # наблюдателю — 403 `readonly` до чтения тела
+    code_transport.project_request(request, aid, pid, edit=True)
     try:
         path = core.project_upload_name(request.headers.get("x-studio-name", ""), PATH_MAX)
     except ValueError:
@@ -335,15 +315,12 @@ async def file_upload(aid: int, pid: str, request: Request):
 async def file_download(aid: int, pid: str, body: PathBody, request: Request):
     """Файл проекта до RAW_MAX вложением (просьба `raw`): путь — телом POST, имя — только в `Content-Disposition`
     (`media.disposition`); байты в памяти сервера не остаются."""
-    own_agent(request, aid)
-    check_pid(pid)
+    code_transport.project_request(request, aid, pid)
     path = check_path(body.path)
     if not path:
         raise _refuse(422, "path", BAD_PATH)
     raw = await asyncio.to_thread(_raw_bytes, await code_transport.ask(request, aid, "raw", project=pid, path=path))
-    own_agent(request, aid)
-    if not code_transport._session_open(request.state.digest):
-        raise _refuse(409, "closed", "Сеанс Студии закрыт")
+    code_transport.response_ready(request, aid)
     return Response(raw, media_type="application/octet-stream", headers={
         "Content-Disposition": media.disposition(path.rsplit("/", 1)[-1]), "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff"})
@@ -354,9 +331,7 @@ async def export_pdf(aid: int, pid: str, request: Request):
     """Текущий текст редактора. Мост проверяет доступ к проекту, сам текст ему не передаётся."""
     import chat_exports
 
-    own_agent(request, aid)
-    check_pid(pid)
-    project_access.editable(request, aid, pid)
+    code_transport.project_request(request, aid, pid, edit=True)
     mime = request.headers.get("content-type", "").partition(";")[0].strip().lower()
     if mime not in ("text/plain", "text/markdown"):
         raise _refuse(415, "invalid", BAD_BODY)
@@ -410,8 +385,7 @@ async def _selected_zip(request, aid, pid, plan):
 
 @router.post("/agents/{aid}/projects/{pid}/files/archive")
 async def file_archive(aid: int, pid: str, body: FileSelection, request: Request):
-    own_agent(request, aid)
-    check_pid(pid)
+    code_transport.project_request(request, aid, pid)
     try:
         plan = core.FolderArchive(body.paths, body.directories, PATH_MAX, 1000)
     except ValueError:
@@ -423,9 +397,7 @@ async def file_archive(aid: int, pid: str, body: FileSelection, request: Request
         raise _refuse(413, "too_large", "Архив выбранных файлов больше 64 МиБ") from None
     except TimeoutError:
         raise _refuse(504, "timeout", "Подготовка архива заняла слишком много времени") from None
-    own_agent(request, aid)
-    if not code_transport._session_open(request.state.digest):
-        raise _refuse(409, "closed", "Сеанс Студии закрыт")
+    code_transport.response_ready(request, aid)
     return Response(output, media_type="application/zip", headers={
         "Content-Disposition": media.disposition("files.zip"), "Cache-Control": "no-store"})
 
@@ -433,8 +405,7 @@ async def file_archive(aid: int, pid: str, body: FileSelection, request: Request
 @router.post("/agents/{aid}/projects/{pid}/read")
 async def read(aid: int, pid: str, body: TextReadBody, request: Request):
     """Чтение — POST: путь только в теле (строку запроса пишет журнал Apache)."""
-    own_agent(request, aid)
-    check_pid(pid)
+    code_transport.project_request(request, aid, pid)
     path = check_path(body.path)
     link = bridge.LINKS.get(aid)
     preview = body.preview and link is not None and link.hello.get("file_read_parts")
@@ -484,9 +455,7 @@ async def _text_preview(request: Request, aid: int, pid: str, path: str) -> Resp
 async def save(aid: int, pid: str, request: Request):
     """Правка: тело читается с пределом FILE_BODY_MAX, текст — до FILE_MAX байтов UTF-8; мост пишет, только если
     `version` совпал с нынешним (иначе 409 `conflict` с нынешним `version`)."""
-    own_agent(request, aid)
-    check_pid(pid)
-    project_access.editable(request, aid, pid)
+    code_transport.project_request(request, aid, pid, edit=True)
     raw = await auth.small_body(request, FILE_BODY_MAX)
     if raw is None:
         raise _refuse(413, "too_large", TOO_LARGE)
@@ -544,31 +513,23 @@ def _image_bytes(data: dict, *, max_bytes: int | None = None) -> tuple[bytes, st
 @router.post('/agents/{aid}/projects/{pid}/image')
 async def file_image(aid: int, pid: str, body: PathBody, request: Request):
     """A project image, memory only; paths stay in the POST body behind the normal PIN/session guards."""
-    own_agent(request, aid)
-    check_pid(pid)
+    code_transport.project_request(request, aid, pid)
     data = await code_transport.ask(request, aid, 'raw', project=pid, path=check_path(body.path))
     raw, mime = await asyncio.to_thread(_image_bytes, data)
-    own_agent(request, aid)
-    if not code_transport._session_open(request.state.digest):
-        raise _refuse(409, 'closed', 'Сеанс Студии закрыт')
+    code_transport.response_ready(request, aid)
     return Response(raw, media_type=mime)
 
 
 @router.post('/agents/{aid}/projects/{pid}/chats/{chat}/image')
 async def history_image(aid: int, pid: str, chat: str, body: HistoryImage, request: Request):
     """Байты изображения принадлежащего чату сообщения; история и пути на сервере не сохраняются."""
-    own_agent(request, aid)
-    check_pid(pid)
-    check_chat(chat)
-    require_capability(aid, 'history_images')
+    code_transport.project_request(request, aid, pid, chat, capability="history_images")
     data = await code_transport.ask(request, aid, 'history_image', project=pid, chat=chat,
                      message_id=body.message_id, index=body.index, passive=True)
     raw, mime = await asyncio.to_thread(_image_bytes, _image_payload(data))
     if len(raw) > code_transport.IMAGE_MAX:
         raise _refuse(413, 'too_large', 'Изображение больше 10 МиБ')
-    own_agent(request, aid)
-    if not code_transport._session_open(request.state.digest):
-        raise _refuse(409, 'closed', 'Сеанс Студии закрыт')
+    code_transport.response_ready(request, aid)
     return Response(raw, media_type=mime, headers={'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
 
 
@@ -595,8 +556,7 @@ async def pdf(aid: int, pid: str, body: PdfPage, request: Request):
     из PDFS: память одна на пользователя и привязана к сессии — другая сессия без PIN памятью не пройдёт мимо
     `closed` моста. И из памяти страница — только после дешёвой просьбы `projects`: открыт ли компьютер этой
     сессии (заперлась и отперлась, новый канал, мост перезапущен, не на связи), решает мост, а не память."""
-    own_agent(request, aid)
-    check_pid(pid)
+    code_transport.project_request(request, aid, pid)
     path = check_path(body.path)
     uid, now = request.state.user.id, clock.NOW()
     key = (aid, pid, path, bridge.tag(request.state.digest))
@@ -620,9 +580,7 @@ async def pdf(aid: int, pid: str, body: PdfPage, request: Request):
     if body.page > pages:
         raise _refuse(404, "page", NO_PAGE)
     png = await _pdfium(ocr_render.render_page, data, body.page - 1)
-    own_agent(request, aid)
-    if not code_transport._session_open(request.state.digest):
-        raise _refuse(409, "closed", "Сеанс Студии закрыт")
+    code_transport.response_ready(request, aid)
     if kept is None or kept[0] != key:
         PDFS[uid] = (key, data, pages, now)
     return Response(png, media_type="image/png", headers={"X-Studio-Pages": str(pages)})

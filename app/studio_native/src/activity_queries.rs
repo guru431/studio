@@ -8,7 +8,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn active_accounts<'py>(
+pub(super) fn active_accounts<'py>(
     running: &Dict<'py>,
     gallery: &Value<'py>,
     alive: &Value<'py>,
@@ -184,7 +184,7 @@ fn expand(parts: &mut Vec<String>, entry: &Value<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn takeout_media_query(
+pub(super) fn takeout_media_query(
     sections: Vec<String>,
     refs: &Dict<'_>,
     extra_refs: &Dict<'_>,

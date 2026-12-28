@@ -151,24 +151,16 @@ def specs(task) -> list[dict]:
     """Встроенные инструменты хода `task` (`chat.StreamTask`): вопрос и план — всегда, при включённой памяти
     доступно сохранение, а при наличии записей — и удаление. Поиск по знаниям — когда есть базы или большие
     вложения (`knowledge.offered`), `run_part` — последним, пока последний навык диалога «по частям» (`parts_offered`)."""
-    scope = chat_projects.scope(task.user_id, task.chat_id)
-    enabled = chat_native_tools.commands(task)
-    table = chat_tables.offered(task)
-    document = not getattr(task, "protected", False) and chat_documents.requested_formats(task)
-    save = memory.enabled(task.user_id, scope)
-    forget = save and memory.entry_ids(task.user_id, scope)
-    return core.builtin_specs((ASK_USER, TODO_WRITE), chat_native_tools.SPECS, enabled, (
-        chat_tables.SPEC if table else None, chat_documents.SPEC if document else None,
-        MEMORY_SAVE if save else None, MEMORY_FORGET if forget else None,
-        _knowledge_spec(task) if knowledge.offered(task.user_id, task.chat_id) else None,
-        RUN_PART if parts_offered(task.chat_id) else None))
+    modules = chat_native_tools, chat_tables, chat_documents
+    handlers = chat_projects.scope, knowledge.offered, _knowledge_spec, parts_offered
+    return core.dialog_tool_specs(task, (ASK_USER, TODO_WRITE), modules, memory, handlers,
+                                  (MEMORY_SAVE, MEMORY_FORGET, RUN_PART))
 
 
 def parts_offered(chat_id: str) -> bool:
     """`run_part` предлагается (решение 14): последнее по порядку выбранное сообщение диалога с навыком
     (`messages.skill`) несёт отметку «по частям»."""
-    row = state.DB.execute("SELECT skill FROM messages WHERE chat_id = ? AND unchosen = 0 AND skill IS NOT NULL"
-                           " ORDER BY created DESC, rowid DESC LIMIT 1", (chat_id,)).fetchone()
+    row = core.dialog_recent_skill(state.DB, chat_id)
     return row is not None and core.skill_parts(row[0])
 
 
@@ -191,8 +183,7 @@ def _todo(task, call) -> dict:
     items = todo_items(call.arguments)
     if items is None:
         return {"kind": "todo", "error": TODO_BAD}
-    state.DB.execute("UPDATE messages SET todo = ? WHERE id = ? AND status = 'streaming'",
-                     (core.json_encode(items, ensure_ascii=False), task.message_id))
+    core.dialog_update_todo(state.DB, core.json_encode(items, ensure_ascii=False), task.message_id)
     task.fresh = True
     task.put("todo", {"items": items})
     return {"kind": "todo", "text": TODO_SAVED.format(len(items))}

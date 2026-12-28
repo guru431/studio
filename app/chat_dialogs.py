@@ -41,10 +41,7 @@ router = APIRouter()
 async def list_chats(request: Request):
     import chat_pending
     uid = request.state.user.id
-    now = clock.NOW()
-    chat_projects.expire(now)
-    rows = state.DB.execute(*core.dialog_list_query(chat_projects, uid, now, chat_pending.PENDING_TTL_SEC))
-    return core.dialog_list(rows, uid, chat_projects.inbox, _alive)
+    return core.dialog_visible_list(state.DB, uid, chat_projects, clock.NOW(), chat_pending.PENDING_TTL_SEC, _alive)
 
 
 @router.post("/chats/check-table")
@@ -85,13 +82,9 @@ async def create_chat(body: ChatIn, request: Request):
     else:
         conn, model = _chat_pair(user.id, body.connection_id, body.model)
         cid = conn.id
-    thinking = body.thinking is not False
     pid = chat_projects.access(user.id, body.project_id, write=True)["id"] if body.project_id else chat_projects.inbox(user.id)
     chat_id, now = uuid.uuid4().hex, clock.NOW()
-    sampling = body.sampling.model_dump_json(exclude_none=True) if body.sampling else None
-    state.DB.execute("INSERT INTO chats(id, user_id, title, connection_id, model, created, updated, mcp_model_sid, seen,"
-                     " project_id, sampling, thinking) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                     (chat_id, user.id, cid, model, now, now, body.mcp_model_sid, now, pid, sampling, thinking))
+    core.dialog_create(state.DB, user.id, chat_id, pid, (cid, model), body, now)
     log.info("чат %s: создан", chat_id[:8])
     return await _chat_view(user.id, _chat_row(user.id, chat_id))
 
@@ -241,8 +234,7 @@ async def patch_chat(chat_id: str, body: ChatPatch, request: Request, cancel_pen
                         raise HTTPException(409, {"code": "busy", "can_cancel_pending": True,
                                                   "message": "сначала ответьте на вопрос или снимите паузу диалога"})
                     chat_pending.supersede(chat_id)
-                state.DB.execute("UPDATE chats SET project_id=? WHERE id=? AND user_id=?",
-                                 (chat_projects.inbox(uid), chat_id, uid))
+                core.dialog_return_to_inbox(state.DB, chat_projects.inbox(uid), chat_id, uid)
         return await _chat_view(uid, _chat_row(uid, chat_id))
     _chat_row(uid, chat_id)
     sent, changes = body.model_fields_set, core.dialog_patch_fields(body)
@@ -313,9 +305,7 @@ async def patch_chat(chat_id: str, body: ChatPatch, request: Request, cancel_pen
             if chat_pending.open_views(chat_id):
                 raise HTTPException(409, {"code": "busy", "message": "сначала ответьте на вопрос или снимите паузу диалога"})
             changes["project_id"] = pid
-    if changes:
-        state.DB.execute(*core.dialog_patch_query(chat_id, changes))
-    return await _chat_view(uid, _chat_row(uid, chat_id))
+    return await _chat_view(uid, core.dialog_apply_patch(state.DB, uid, chat_id, changes, _chat_row))
 
 
 @router.post("/chats/move")
@@ -339,15 +329,13 @@ async def delete_chat(chat_id: str, request: Request, empty: str = ""):
     uid = request.state.user.id
     _chat_row(uid, chat_id)
     if empty == "1":                                 # проверка и удаление — без await между ними: ход не вклинится
-        if state.DB.execute("DELETE FROM chats WHERE id = ? AND NOT EXISTS (SELECT 1 FROM messages WHERE chat_id = ?)",
-                            (chat_id, chat_id)).rowcount != 1:
+        if core.dialog_remove_empty(state.DB, chat_id) != 1:
             raise HTTPException(409, {"code": "not_empty", "message": "в диалоге уже есть сообщения"})
         cleaner.forget(uid, chat_id)
         log.info("чат %s: удалён пустым", chat_id[:8])
         return Response(status_code=204)
     # сначала метка: новый ход, push и «В работе» диалог уже не видят; потом остановка идущих
-    state.DB.execute("UPDATE chats SET deleted = ? WHERE id = ? AND user_id = ? AND deleted IS NULL",
-                     (clock.NOW(), chat_id, uid))
+    core.dialog_mark_deleted(state.DB, clock.NOW(), chat_id, uid)
     cleaner.forget(uid, chat_id)
     _stop_unstarted({chat_id})                       # ход, дочитав фото, модель уже не зовёт
     await _cancel(_chat_streams(chat_id))
@@ -358,7 +346,7 @@ async def delete_chat(chat_id: str, request: Request, empty: str = ""):
 async def purge(user_id: int, item_id: str) -> None:
     """Окончательно: диалог, его сообщения и вложения, медиа диалога (каскадом); файл, на который ссылается другая
     запись истории, остаётся. Диалога уже нет — ничего."""
-    if state.DB.execute("SELECT 1 FROM chats WHERE id = ? AND user_id = ?", (item_id, user_id)).fetchone() is None:
+    if core.dialog_owned(state.DB, item_id, user_id) is None:
         return
     cleaner.forget(user_id, item_id)
     _stop_unstarted({item_id})

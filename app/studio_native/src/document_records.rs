@@ -82,7 +82,7 @@ pub(super) fn scan_insert<'py>(
 }
 
 #[pyfunction]
-fn scan_layer_start<'py>(row: &Value<'py>, queued: &str) -> PyResult<Query<'py>> {
+pub(super) fn scan_layer_start<'py>(row: &Value<'py>, queued: &str) -> PyResult<Query<'py>> {
     let py = row.py();
     let prior = obj!(py, "state"=>row.get_item("state")?, "detail"=>row.get_item("detail")?, "finished"=>row.get_item("finished")?);
     let data = json_encode(&prior, false, true, false, None, None)?;
@@ -118,7 +118,7 @@ pub(super) fn scan_layer_finish<'py>(
 }
 
 #[pyfunction]
-fn scan_store_page<'py>(
+pub(super) fn scan_store_page<'py>(
     sid: &Value<'py>,
     n: i64,
     state: &str,
@@ -163,7 +163,7 @@ pub(super) fn scan_attachment_update<'py>(
 }
 
 #[pyfunction]
-fn scan_queue_query(uid: i64, count: bool) -> (&'static str, (i64,)) {
+pub(super) fn scan_queue_query(uid: i64, count: bool) -> (&'static str, (i64,)) {
     let sql = if count {
         "SELECT count(*) FROM scans WHERE user_id = ? AND state = 'queued'"
     } else {
@@ -203,7 +203,7 @@ pub(super) fn document_restart(translations: bool) -> (&'static str, &'static st
 }
 
 #[pyfunction]
-fn document_begin<'py>(job: &Value<'py>, translations: bool) -> PyResult<Query<'py>> {
+pub(super) fn document_begin<'py>(job: &Value<'py>, translations: bool) -> PyResult<Query<'py>> {
     let py = job.py();
     let id = job.getattr("id")?;
     let stage = job.getattr("stage")?;

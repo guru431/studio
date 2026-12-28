@@ -55,7 +55,7 @@ fn mcp_section_models(tools: &List<'_>, limit: usize, maximum: usize) -> PyResul
 }
 
 #[pyfunction]
-fn mcp_model_settings<'py>(
+pub(crate) fn mcp_model_settings<'py>(
     tools: &Dict<'py>,
     sections: &Dict<'py>,
     saved: &Dict<'py>,
@@ -74,7 +74,7 @@ fn mcp_model_settings<'py>(
 }
 
 #[pyfunction]
-fn mcp_selected_models(
+pub(crate) fn mcp_selected_models(
     models: &List<'_>,
     section: &str,
     limit: usize,

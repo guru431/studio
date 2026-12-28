@@ -102,7 +102,7 @@ pub(crate) fn mcp_same_server(body: &Value<'_>, old: &Value<'_>) -> PyResult<boo
 }
 
 #[pyfunction]
-fn mcp_upload_refusal<'py>(
+pub(crate) fn mcp_upload_refusal<'py>(
     item: &Value<'py>,
     tool: &Value<'py>,
     on: &Dict<'py>,
@@ -141,7 +141,11 @@ pub(crate) fn mcp_copy_allowed(
 }
 
 #[pyfunction]
-fn mcp_source_current(item: &Value<'_>, source: &Dict<'_>, stamp: &Value<'_>) -> PyResult<bool> {
+pub(crate) fn mcp_source_current(
+    item: &Value<'_>,
+    source: &Dict<'_>,
+    stamp: &Value<'_>,
+) -> PyResult<bool> {
     if let Some(expected) = source.get_item("stamp")? {
         if !expected.eq(stamp.call1((item.get_item("secret_enc")?,))?)? {
             return Ok(false);

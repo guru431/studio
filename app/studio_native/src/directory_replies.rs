@@ -71,7 +71,7 @@ fn reference_day_codes<'py>(
 }
 
 #[pyfunction]
-fn reference_rates<'py>(root: &Value<'py>, q: &Value<'py>) -> PyResult<Rates<'py>> {
+pub(super) fn reference_rates<'py>(root: &Value<'py>, q: &Value<'py>) -> PyResult<Rates<'py>> {
     let end = q.getattr("end")?;
     let period = end.is_truthy()?;
     let (problem, snapshot) = rate_snapshot(root, q.getattr("query")?.cast::<PyString>()?, period)?;
@@ -146,7 +146,7 @@ fn reference_route(
 }
 
 #[pyfunction]
-fn catalogue_channel<'py>(
+pub(super) fn catalogue_channel<'py>(
     source: &str,
     route: &str,
     cookie: &Value<'py>,

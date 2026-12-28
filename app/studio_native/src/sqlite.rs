@@ -151,7 +151,7 @@ fn next_account_id<'py>(db: &Obj<'py>, sequence: &str) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn retire_account_id(db: &Obj<'_>, sequence: &str, uid: i64) -> PyResult<()> {
+pub(super) fn retire_account_id(db: &Obj<'_>, sequence: &str, uid: i64) -> PyResult<()> {
     db.run(
         "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) \
             DO UPDATE SET value = max(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))",

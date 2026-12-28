@@ -128,7 +128,7 @@ fn scan_retry_engine(body: &Value<'_>, error: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn document_mcp_model<'py>(source: &Value<'py>) -> PyResult<Value<'py>> {
+pub(super) fn document_mcp_model<'py>(source: &Value<'py>) -> PyResult<Value<'py>> {
     let requested = source
         .get_item("arguments")?
         .call_method1("get", ("model",))?;

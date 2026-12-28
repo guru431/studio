@@ -18,7 +18,7 @@ fn open_rule(item: &str, tool: &str) -> String {
 }
 
 #[pyfunction]
-fn access_query<'py>(
+pub(super) fn access_query<'py>(
     uid: &Value<'py>,
     kind: &Value<'py>,
     item: &Value<'py>,
@@ -62,7 +62,7 @@ pub(super) fn access_ids(ids: Vec<i64>, members: bool) -> (Option<String>, Vec<i
 }
 
 #[pyfunction]
-fn access_rule_ids(rows: &Value<'_>) -> PyResult<Option<Vec<i64>>> {
+pub(super) fn access_rule_ids(rows: &Value<'_>) -> PyResult<Option<Vec<i64>>> {
     let mut ids = None;
     for row in rows.try_iter()? {
         let id = row?.get_item(0)?;

@@ -106,29 +106,19 @@ def fail(status, code, message):
 
 
 def member(request):
-    uid = request.state.user.id
-    if not access.in_system_group(uid, "yandex_disk"):
-        fail(403, "yandex_disk_group", "Выгрузка доступна участникам группы «Яндекс диск»")
-    return uid
+    return core.disk_member(request, access.in_system_group, HTTPException)
 
 
 def account_rows(uid):
-    return state.DB.execute(*core.disk_connection_query(uid, None)).fetchall()
+    return core.disk_account_rows(state.DB, uid)
 
 
 def account_row(uid, account_id):
-    if account_id is None:
-        return None
-    return state.DB.execute(*core.disk_connection_query(uid, account_id)).fetchone()
+    return core.disk_account_row(state.DB, uid, account_id, None)
 
 
 def credentials(blob):
-    if blob:
-        try:
-            return Credentials.model_validate_json(security.decrypt(blob))
-        except (InvalidToken, ValueError):
-            pass
-    return None
+    return core.disk_credentials(blob, security.decrypt, Credentials.model_validate_json, InvalidToken)
 
 
 def accounts(uid, *, media=False):
@@ -140,11 +130,8 @@ async def read_model(request, model, limit=8192):
     raw = await forms.read_body(request, limit)
     auth.recheck(request)
     member(request)
-    try:
-        return model.model_validate_json(raw)
-    except ValidationError:
-        # Neither the password nor a path can appear in a validation response.
-        fail(422, "yandex_disk_input", "Проверьте данные Яндекс Диска")
+    # Neither the password nor a path can appear in a validation response.
+    return core.disk_validate_payload(model, raw, ValidationError, HTTPException)
 
 
 @router.get(SETTINGS)
@@ -168,36 +155,18 @@ async def update_settings(account_id: int, request: Request):
 
 
 def require_account(uid, account_id):
-    row = account_row(uid, account_id)
-    if row is None:
-        fail(404, "yandex_disk_account_missing", "Аккаунт Яндекс Диска не найден")
-    return row
+    return core.disk_account_row(state.DB, uid, account_id, HTTPException)
 
 
 async def save_account(request, account_id, *, add):
     saved = await read_model(request, Credentials)
-    login = core.disk_login(saved.login, saved.password)
-    if login is None:
-        fail(422, "yandex_disk_input", "Проверьте логин и пароль приложения Яндекс Диска")
-    saved.login = login
-    uid = member(request)
-    if account_id is not None:
-        previous = require_account(uid, account_id)
-    else:
-        previous = None if add else next(iter(account_rows(uid)), None)
+    uid, previous = core.disk_account_start(
+        request, saved, account_id, add, (member, require_account, account_rows), HTTPException)
     await verify_root(httpx.BasicAuth(saved.login, saved.password))
     with sections.transaction(immediate=True):
-        if previous is not None:
-            check_connection(request, previous)
-        else:
-            auth.recheck(request)
-            member(request)
-            if not add and account_rows(uid):
-                connection_changed()
-        result = core.disk_commit(state.DB, uid, previous, saved, accounts(uid), credentials, security.encrypt)
-        if result is None:
-            fail(409, "yandex_disk_duplicate", "Аккаунт с таким логином уже добавлен")
-    return result
+        return core.disk_account_finish(
+            state.DB, uid, request, previous, saved, add, (check_connection, auth.recheck, member),
+            (account_rows, connection_changed), (accounts, credentials, security.encrypt), HTTPException)
 
 
 @router.delete(SETTINGS, status_code=204)
@@ -214,10 +183,7 @@ async def remove_settings_account(account_id: int, request: Request):
 
 
 def remove_account(uid, account_id):
-    deleted = state.DB.execute("DELETE FROM yandex_disk_connections WHERE user_id = ? AND id = ?",
-                               (uid, account_id))
-    if not deleted.rowcount:
-        fail(404, "yandex_disk_account_missing", "Аккаунт Яндекс Диска не найден")
+    core.disk_remove_account(state.DB, uid, account_id, HTTPException)
 
 
 @router.post(SETTINGS + "/{account_id}/check", status_code=204)
@@ -233,23 +199,11 @@ async def media_config(request: Request):
 
 
 def path_parts(path, *, empty=True):
-    try:
-        parts = core.disk_parts(path, empty, PATH_MAX)
-    except UnicodeEncodeError:
-        parts = None
-    if parts is None:
-        fail(422, "yandex_disk_path", "Недопустимое имя или путь на Яндекс Диске")
-    return parts
+    return core.disk_path(None, path, empty, PATH_MAX, HTTPException)
 
 
 def child_path(parent, name):
-    try:
-        parts = core.disk_child(parent, name, PATH_MAX)
-    except UnicodeEncodeError:
-        parts = None
-    if parts is None:
-        fail(422, "yandex_disk_path", "Недопустимое имя или путь на Яндекс Диске")
-    return parts
+    return core.disk_path(parent, name, False, PATH_MAX, HTTPException)
 
 
 def url_path(parts, *, folder=False):
@@ -265,10 +219,7 @@ def connection_changed():
 
 
 def account_auth(row):
-    saved = credentials(row["secret_enc"])
-    if saved is None:
-        fail(409, "yandex_disk_settings", "Укажите логин и пароль приложения в настройках учётки")
-    return httpx.BasicAuth(saved.login, saved.password)
+    return core.disk_account_auth(row, credentials, httpx.BasicAuth, HTTPException)
 
 
 def selected_connection(request):
@@ -277,17 +228,12 @@ def selected_connection(request):
 
 
 def check_connection(request, row):
-    auth.recheck(request)
-    if request.method == "GET" and not lock_policy.stream_live(request.state.digest, request.state.user.id, {"media"}):
-        connection_changed()
-    if account_row(member(request), row["id"]) != row:
-        connection_changed()
+    core.disk_validate_connection(request, row, auth.recheck, lock_policy.stream_live, member, account_row,
+                                  connection_changed)
 
 
 def check_status(status, expected):
-    if status in expected:
-        return
-    fail(*core.disk_failure(status))
+    core.disk_check_status(status, expected, HTTPException)
 
 
 async def dav(authn, method, path, *, wait=45, xml=False, headers=None, **kwargs):
@@ -300,13 +246,7 @@ async def dav(authn, method, path, *, wait=45, xml=False, headers=None, **kwargs
                 async for chunk in response.aiter_bytes():
                     if not data.append(chunk):
                         fail(502, "yandex_disk_listing", "Список папок на Яндекс Диске слишком большой")
-                try:
-                    tree = ElementTree.fromstring(data.take(), parser=ElementTree.XMLParser(target=DAVTree()))
-                    if tree.tag == "{DAV:}multistatus":
-                        return response.status_code, tree
-                except (ElementTree.ParseError, ValueError):
-                    pass
-                fail(502, "yandex_disk_upstream", "Яндекс Диск не выполнил запрос")
+                return response.status_code, core.disk_multistatus(data.take(), ElementTree, DAVTree, HTTPException)
             return response.status_code, None
     except (TimeoutError, httpx.TimeoutException):
         fail(504, "yandex_disk_timeout", "Яндекс Диск не ответил вовремя")
@@ -340,11 +280,7 @@ async def list_folders(request: Request):
 async def listing(request, row, authn, parent):
     status, tree = await properties(authn, parent, depth=1, folder=True)
     check_connection(request, row)
-    check_status(status, (207,))
-    data = core.disk_folder(tree, parent)
-    if data is None:
-        fail(404, "yandex_disk_missing", "Папка на Яндекс Диске не найдена")
-    return data
+    return core.disk_listing(status, tree, parent, HTTPException)
 
 
 @router.post(MEDIA + "/operation", status_code=204)
@@ -354,9 +290,7 @@ async def item_action(request: Request):
     row, authn = selected_connection(request)
     headers = core.disk_transfer_headers(body, parts, path_parts, child_path, fail)
     status, tree = await properties(authn, parts, folder=body.folder)
-    check_status(status, (207,))
-    if not core.disk_matches(tree, parts, body.folder):
-        fail(409, "yandex_disk_conflict", "Содержимое папки изменилось. Обновите список")
+    core.disk_assert_item(status, tree, parts, body.folder, HTTPException)
     check_connection(request, row)
     status, _ = await dav(authn, body.action.upper(), url_path(parts, folder=body.folder), headers=headers)
     check_status(status, (200, 201, 204))
@@ -370,11 +304,7 @@ async def export_list(request: Request):
     if root is None:
         fail(503, "media_worker", "Обработчик медиа на сервере недоступен")
     entries = await asyncio.to_thread(media_library.read, root, member(request))
-    try:
-        batch = media_library.selected(entries, body.ids)
-    except (KeyError, media_library.Conflict):
-        fail(404, "not_found", "Файл не найден")
-    items = core.disk_export(batch, entries[body.ids[0]]["path"])
+    items = core.disk_export_selection(entries, body.ids, media_library, HTTPException)
     check_connection(request, row)
     return {"items": items}
 
@@ -507,12 +437,7 @@ async def public_link(request: Request):
     status, tree = await dav(authn, "PROPPATCH", url_path(parts, folder=body.folder), xml=True,
                              content=PUBLISH, headers={"Content-Type": "application/xml"})
     check_connection(request, row)
-    check_status(status, (207,))
-    status, link = core.disk_public(tree, parts, PUBLIC_URL, PUBLIC_HOSTS)
-    check_status(status, (200,))
-    if link is None:
-        fail(502, "yandex_disk_public_link", "Яндекс Диск не вернул публичную ссылку")
-    return {"url": link}
+    return core.disk_public_link(status, tree, parts, PUBLIC_URL, PUBLIC_HOSTS, HTTPException)
 
 
 @router.post(MEDIA + "/folders")

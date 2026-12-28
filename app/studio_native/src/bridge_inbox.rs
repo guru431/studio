@@ -31,7 +31,7 @@ fn incoming_frame<'py>(
 }
 
 #[pyfunction]
-fn dispatch_frame(
+pub(super) fn dispatch_frame(
     link: &Value<'_>,
     frame: &Dict<'_>,
     links: &Dict<'_>,

@@ -15,7 +15,7 @@ fn asset<'py>(row: &Value<'py>, key: &str) -> PyResult<Asset<'py>> {
 }
 
 #[pyfunction]
-fn project_member_preview<'py>(
+pub(super) fn project_member_preview<'py>(
     rows: &List<'py>,
     chat_files: &List<'py>,
     restricted: &Value<'py>,
@@ -109,7 +109,7 @@ pub(crate) fn project_folder_hidden<'py>(
 }
 
 #[pyfunction]
-fn project_pending_query<'py>(
+pub(super) fn project_pending_query<'py>(
     limit: &Value<'py>,
     pid: &Value<'py>,
     after: &Value<'py>,
@@ -141,7 +141,7 @@ fn project_pending_query<'py>(
 }
 
 #[pyfunction]
-fn project_index_writes<'py>(pid: &Value<'py>, enabled: bool) -> PyResult<List<'py>> {
+pub(super) fn project_index_writes<'py>(pid: &Value<'py>, enabled: bool) -> PyResult<List<'py>> {
     let queries = PyList::empty(pid.py());
     queries.append((
         "UPDATE chat_projects SET file_search = ? WHERE id = ?",
@@ -155,7 +155,7 @@ fn project_index_writes<'py>(pid: &Value<'py>, enabled: bool) -> PyResult<List<'
 }
 
 #[pyfunction]
-fn project_text_matches<'py>(
+pub(super) fn project_text_matches<'py>(
     rows: &Value<'py>,
     visible: &Value<'py>,
     protected: &Value<'py>,
@@ -176,7 +176,7 @@ fn project_text_matches<'py>(
 }
 
 #[pyfunction]
-fn project_file_matches<'py>(
+pub(super) fn project_file_matches<'py>(
     pid: &Value<'py>,
     uid: &Value<'py>,
     matches: &Dict<'py>,
@@ -208,7 +208,7 @@ fn project_file_matches<'py>(
 }
 
 #[pyfunction]
-fn project_visible_files<'py>(
+pub(super) fn project_visible_files<'py>(
     rows: &Value<'py>,
     uid: &Value<'py>,
     readable: &Value<'py>,
@@ -229,7 +229,7 @@ fn project_visible_files<'py>(
 }
 
 #[pyfunction]
-fn project_chat_rows<'py>(
+pub(super) fn project_chat_rows<'py>(
     rows: &List<'py>,
     visible: &Value<'py>,
     page: Option<usize>,
@@ -249,7 +249,7 @@ fn project_chat_rows<'py>(
 }
 
 #[pyfunction]
-fn project_deleted_query<'py>(
+pub(super) fn project_deleted_query<'py>(
     pid: &Value<'py>,
     uid: &Value<'py>,
     owner: &Value<'py>,
@@ -267,7 +267,7 @@ fn project_deleted_query<'py>(
 }
 
 #[pyfunction]
-fn project_trash_visible(
+pub(super) fn project_trash_visible(
     uid: &Value<'_>,
     group: &Value<'_>,
     readable: &Value<'_>,
@@ -331,7 +331,7 @@ pub(crate) fn project_ttl_query<'py>(
 }
 
 #[pyfunction]
-fn chat_project_query<'py>(
+pub(super) fn chat_project_query<'py>(
     uid: &Value<'py>,
     pid: &Value<'py>,
     now: &Value<'py>,
@@ -354,7 +354,7 @@ fn chat_project_query<'py>(
 }
 
 #[pyfunction]
-fn chat_project_pin<'py>(
+pub(super) fn chat_project_pin<'py>(
     pid: Value<'py>,
     uid: Value<'py>,
     pinned: bool,

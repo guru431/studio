@@ -16,6 +16,7 @@ import access
 import auth
 import cleaner_client
 import cleaner_route
+import connections
 import db
 import history
 import images
@@ -104,22 +105,13 @@ class PasswordChange(BaseModel):
 def _me(request: Request) -> dict:
     """Из базы, а не из request.state: после PATCH там прежние значения. Умолчание чата — из раздела."""
     uid = request.state.user.id
-    profile = core.owner_profile(state.DB, uid, ACCENTS, state.CFG.managed_https)
-    chat = sections.default(uid, "chat")
-    return {**profile,
-            "yandex_disk": access.in_system_group(uid, "yandex_disk"),
-            # приложение-аутентификатор: on | off | reenter (ключ сервера сменился), резервных кодов осталось
-            "totp": totp.status(uid), "totp_backup_left": totp.backup_left(uid),
-            "studio_version": release.VERSION,
-            "default_connection_id": chat[0].id if chat else None,
-            "default_model": chat[1] if chat else None, "csrf": request.state.csrf,
-            "photo_series_max": images.series_limit(), **prompt_catalog.public(),
-            "capabilities": sections.capabilities(uid),
-            # флажок администратора «Веб и внешние MCP — только через Cleaner»: «Интернет» вне Cleaner выключен,
-            # «Open WebUI» показывает предупреждение
-            "cleaner_web": cleaner_route.web_only(), "cleaner_forced": cleaner_route.forced(),
-            # языки push и ntfy этой сессии: страница сверяет их с языком интерфейса устройства
-            "notify_langs": ntfy.session_langs(request.state.digest)}
+    return core.owner_dashboard(
+        state.DB, uid, ACCENTS, state.CFG.managed_https,
+        (request.state.csrf, request.state.digest, release.VERSION),
+        (sections._snapshot, sections.SERVER_ONLY, connections.dropped),
+        (access.in_system_group, totp.status, images.series_limit, prompt_catalog.public,
+         cleaner_route.web_only, cleaner_route.forced),
+    )
 
 
 @router.get("/me")
@@ -152,7 +144,7 @@ def _save_profile(uid: int, body: MePatch, changes: dict, views: dict | None, ch
 @router.post("/me/password", status_code=204)
 async def change_password(body: PasswordChange, request: Request):
     uid = request.state.user.id
-    if state.DB.execute("SELECT ldap_guid FROM users WHERE id=?", (uid,)).fetchone()[0] is not None:
+    if core.account_directory_guid(state.DB, uid) is not None:
         raise HTTPException(409, {"code": "ldap_password", "message": "Пароль этой учётной записи меняется в Active Directory"})
     confirmed = await auth.confirm_password(uid, body.current, "смена пароля", "текущий пароль неверен",
                                             digest=request.state.digest)
@@ -180,7 +172,7 @@ async def put_exa_key(body: ExaKey, request: Request):
         key = core.profile_exa_key(body.key, EXA_KEY_MAX)
     except ValueError as exc:
         raise HTTPException(422, {"code": "exa_key", "message": str(exc)}) from None
-    state.DB.execute("UPDATE users SET exa_key = ? WHERE id = ?", (security.encrypt(key), uid))
+    core.account_exa_key(state.DB, security.encrypt(key), uid)
     log.info("пользователь %d: ключ Exa сохранён", uid)
     return Response(status_code=204)
 
@@ -189,7 +181,7 @@ async def put_exa_key(body: ExaKey, request: Request):
 async def delete_exa_key(request: Request):
     """Remove the optional Exa provider without changing the chat's Internet switch."""
     uid = request.state.user.id
-    state.DB.execute("UPDATE users SET exa_key = NULL WHERE id = ?", (uid,))
+    core.account_exa_key(state.DB, None, uid)
     log.info("пользователь %d: ключ Exa убран", uid)
     return Response(status_code=204)
 
@@ -201,7 +193,7 @@ async def get_storage(request: Request):
     uid = request.state.user.id
     files, since = media.waiting(uid)
     result = {**media.usage(uid), "pending": {"files": files, "since": since}}
-    pending = state.DB.execute("SELECT COUNT(*) FROM cleaner_deletions WHERE user_id = ?", (uid,)).fetchone()[0]
+    pending = core.account_queued_deletions(state.DB, uid)
     if pending:
         result["cleaner_pending"] = pending
         result["cleaner_stalled"] = cleaner_client.stalled(uid)
@@ -228,10 +220,7 @@ async def history_preview(request: Request, export_sections: str | None = None):
     uid = request.state.user.id
     jobs = await media_workbench.list_jobs(request)
     selected = core.account_export_selection(takeout.SECTIONS, export_sections)
-    result = dict(state.DB.execute(*core.account_history_counts(uid, len(jobs["items"]))).fetchone())
-    if selected is not None:
-        result["export"] = takeout.export_summary(uid, selected)
-    return result
+    return core.account_history_preview(state.DB, uid, jobs["items"], selected, takeout.export_summary)
 
 
 @router.delete("/history")
@@ -241,8 +230,7 @@ async def delete_history(body: trash.Confirm, request: Request):
     так и скажет. Clear-Site-Data: "cache" — картинки и ролики не остаются в HTTP-кэше этого браузера до суток."""
     await auth.confirm_password(request.state.user.id, body.password, "удаление истории", digest=request.state.digest)
     result = {"pending_files": await history.delete_all(request.state.user.id, authorize=lambda: auth.recheck(request))}
-    pending = state.DB.execute("SELECT COUNT(*) FROM cleaner_deletions WHERE user_id = ?",
-                               (request.state.user.id,)).fetchone()[0]
+    pending = core.account_queued_deletions(state.DB, request.state.user.id)
     if pending:
         result["cleaner_pending"] = pending
     return JSONResponse(result, headers={"Clear-Site-Data": auth.CLEAR_CACHE})

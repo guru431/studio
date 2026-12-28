@@ -46,7 +46,7 @@ pub(super) fn pdf_page_layers<'py>(
 }
 
 #[pyfunction]
-fn document_member<'py>(
+pub(super) fn document_member<'py>(
     archive: &Value<'py>,
     member: &Value<'py>,
     limit: usize,
@@ -93,7 +93,7 @@ pub(super) fn document_text<'py>(
 }
 
 #[pyfunction]
-fn office_word<'py>(
+pub(super) fn office_word<'py>(
     archive: &Value<'py>,
     detailed: bool,
     namespace: &str,
@@ -110,7 +110,7 @@ fn office_word<'py>(
 }
 
 #[pyfunction]
-fn office_slide_text<'py>(
+pub(super) fn office_slide_text<'py>(
     archive: &Value<'py>,
     detailed: bool,
     parse: &Value<'py>,
@@ -125,7 +125,7 @@ fn office_slide_text<'py>(
 }
 
 #[pyfunction]
-fn office_mail_text(text: &str, files: &Value<'_>) -> PyResult<String> {
+pub(super) fn office_mail_text(text: &str, files: &Value<'_>) -> PyResult<String> {
     let mut result = text.to_owned();
     for file in files.try_iter()? {
         result.push('\n');

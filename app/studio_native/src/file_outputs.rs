@@ -223,7 +223,7 @@ pub(super) fn file_subtitles<'py>(
 }
 
 #[pyfunction]
-fn file_workflow<'py>(
+pub(super) fn file_workflow<'py>(
     action: &str,
     name: &Value<'py>,
     opts: &Dict<'py>,
@@ -273,7 +273,7 @@ fn file_action_valid(action: &str, files: &Value<'_>, options: &Value<'_>) -> Py
 }
 
 #[pyfunction]
-fn file_markdown(
+pub(super) fn file_markdown(
     text: &Value<'_>,
     options: &Dict<'_>,
     maximum: usize,

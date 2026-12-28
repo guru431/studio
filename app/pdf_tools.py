@@ -6,7 +6,6 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pypdf import PdfReader, PdfWriter
-from PIL import Image
 
 import ocr_pdf
 
@@ -56,22 +55,13 @@ def _halves(reader, right_first, cuts):
             continue
         data, size, boxes = core.pdf_upright(source, _write)
         with ocr_render.PDFIUM:
-            pdf = ocr_render._open(data)
-            try:
-                layer = pdf[0].get_textpage()
-                texts = core.pdf_crops(layer, boxes)
-            finally:
-                pdf.close()
-        with Image.open(io.BytesIO(ocr_render.render_page(data, 0))) as bitmap:
-            for image, text in core.pdf_halves(bitmap, texts, right_first):
-                yield ocr_pdf.Page(image=image, size=size, lines=ocr_pdf.flow(text))
+            texts = core.pdf_crop_text(data, boxes, ocr_render._open)
+        yield from core.pdf_spread_images(ocr_render.render_page(data, 0), texts, right_first, size, ocr_pdf.Page,
+                                          ocr_pdf.flow)
 
 
 def _merge_input(data):
-    if not data.startswith((b"\x89PNG", b"\xff\xd8")):
-        return data
-    with Image.open(io.BytesIO(data), formats=("PNG", "JPEG")) as img:
-        return core.pdf_photo(img, _Output(), PdfToolError)
+    return core.pdf_merge_source(data, _Output, PdfToolError)
 
 
 def _tables(reader, picks):
@@ -85,8 +75,7 @@ def _tables(reader, picks):
 def _preview(operation, files, plan, right_first, angle):
     def thumbnail(ref, side=None):
         i, n = ref
-        with Image.open(io.BytesIO(ocr_render.render_page(files[i][1], n))) as image:
-            return core.pdf_thumbnail(image, side)
+        return core.pdf_thumbnail_data(ocr_render.render_page(files[i][1], n), side)
 
     return core.pdf_preview(operation, plan, right_first, angle, thumbnail)
 

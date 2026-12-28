@@ -172,7 +172,7 @@ pub(super) fn agent_turn_request<'py>(
 }
 
 #[pyfunction]
-fn reserve_turn<'py>(
+pub(super) fn reserve_turn<'py>(
     records: &Dict<'py>,
     key: &Value<'py>,
     mine: &Value<'py>,
@@ -192,7 +192,7 @@ fn reserve_turn<'py>(
 }
 
 #[pyfunction]
-fn restore_turn(
+pub(super) fn restore_turn(
     records: &Dict<'_>,
     key: &Value<'_>,
     mine: &Value<'_>,

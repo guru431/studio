@@ -150,7 +150,7 @@ pub(super) fn section_rows<'py>(
 }
 
 #[pyfunction]
-fn connection_rows<'py>(
+pub(super) fn connection_rows<'py>(
     cols: &str,
     owner: &Value<'py>,
     single: bool,

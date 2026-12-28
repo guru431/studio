@@ -1,6 +1,8 @@
 //! Запись и удаление контекстов Cleaner. Открытые ключи остаются только в памяти прохода.
 use crate::agent_json::default_json;
+use crate::cleaner_tickets::{cleaner_cleanup_request, cleaner_cleanup_status};
 use crate::digests::sha256_hex;
+use crate::sqlite::Db;
 use pyo3::exceptions::PyKeyError;
 use pyo3::prelude::*;
 use pyo3::types::PyString;
@@ -41,7 +43,7 @@ pub(crate) fn cleaner_context_writes<'py>(
 }
 
 #[pyfunction]
-fn cleaner_manual_rollback<'py>(
+pub(crate) fn cleaner_manual_rollback<'py>(
     identifier: &Value<'py>,
     uid: &Value<'py>,
     address: &Value<'py>,
@@ -171,7 +173,7 @@ fn cleaner_redaction<'py>(
 }
 
 #[pyfunction]
-fn cleaner_stalls<'py>(rows: &Value<'py>) -> PyResult<List<'py>> {
+pub(crate) fn cleaner_stalls<'py>(rows: &Value<'py>) -> PyResult<List<'py>> {
     let out = PyList::empty(rows.py());
     for row in rows.try_iter()? {
         let row = row?;
@@ -194,6 +196,7 @@ struct CleanerPurge {
 }
 
 type Credential<'py> = (Value<'py>, Value<'py>, Value<'py>);
+type Deletion<'py> = (Value<'py>, String, Dict<'py>);
 
 fn credential<'py>(row: &Value<'py>, token: &Value<'py>) -> PyResult<Credential<'py>> {
     Ok((
@@ -245,6 +248,79 @@ impl CleanerPurge {
                 .postponed
                 .bind(row.py())
                 .contains(row.get_item("base_url")?)?)
+    }
+
+    fn pending<'py>(
+        &mut self,
+        db: &Value<'py>,
+        now: &Value<'py>,
+        count: &Value<'py>,
+    ) -> PyResult<Option<Value<'py>>> {
+        let Some(batch) = self.batch(now, count)? else {
+            return Ok(None);
+        };
+        let (sql, args): (String, Value<'py>) = batch.extract()?;
+        db.all(&sql, args).map(Some)
+    }
+
+    fn defer<'py>(
+        &self,
+        db: &Value<'py>,
+        row: &Value<'py>,
+        reason: &str,
+        now: &Value<'py>,
+    ) -> PyResult<()> {
+        let (sql, args): (String, Value<'py>) = self.later(row, reason, now)?.extract()?;
+        db.run(&sql, args)?;
+        Ok(())
+    }
+
+    fn prepare<'py>(
+        &mut self,
+        db: &Value<'py>,
+        row: &Value<'py>,
+        decrypt: &Value<'py>,
+        invalid: &Value<'py>,
+        now: &Value<'py>,
+    ) -> PyResult<Option<Deletion<'py>>> {
+        if !self.visit(row)? {
+            return Ok(None);
+        }
+        let token = match decrypt.call1((row.get_item("token_enc")?,)) {
+            Ok(token) => token,
+            Err(err) if err.matches(db.py(), invalid)? => {
+                self.defer(db, row, "token", now)?;
+                return Ok(None);
+            }
+            Err(err) => return Err(err),
+        };
+        if !self.begin(row, &token)? {
+            return Ok(None);
+        }
+        let (target, headers) = cleaner_cleanup_request(row, &token)?;
+        Ok(Some((token, target, headers)))
+    }
+
+    fn complete<'py>(
+        &mut self,
+        db: &Value<'py>,
+        row: &Value<'py>,
+        token: &Value<'py>,
+        status: u16,
+        now: &Value<'py>,
+        reject: &Value<'py>,
+    ) -> PyResult<Option<Value<'py>>> {
+        match cleaner_cleanup_status(status, row.get_item("route")?.is_truthy()?) {
+            "done" => {
+                db.run(
+                    "DELETE FROM cleaner_deletions WHERE id = ?",
+                    (row.get_item("id")?,),
+                )?;
+            }
+            "key" => return reject.call1(self.refuse(row, token)?).map(Some),
+            other => self.defer(db, row, other, now)?,
+        }
+        Ok(None)
     }
 
     fn begin(&mut self, row: &Value<'_>, token: &Value<'_>) -> PyResult<bool> {

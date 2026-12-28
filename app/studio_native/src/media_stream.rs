@@ -148,7 +148,7 @@ pub(super) fn media_purge_query<'py>(
 }
 
 #[pyfunction]
-fn media_usage_query<'py>(
+pub(super) fn media_usage_query<'py>(
     uid: Value<'py>,
     docx: Value<'py>,
 ) -> (&'static str, (Value<'py>, Value<'py>)) {

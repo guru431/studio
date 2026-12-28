@@ -39,7 +39,7 @@ fn mirror_insert_copy<'py>(
 }
 
 #[pyfunction]
-fn mirror_exclusion_policy<'py>(
+pub(super) fn mirror_exclusion_policy<'py>(
     db: &Obj<'py>,
     grp: i64,
     unseal: &Obj<'py>,
@@ -69,7 +69,7 @@ fn mirror_exclusion_policy<'py>(
 }
 
 #[pyfunction]
-fn mirror_write_policy<'py>(
+pub(super) fn mirror_write_policy<'py>(
     db: &Obj<'py>,
     grp: i64,
     paths: &List<'py>,

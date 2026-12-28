@@ -91,6 +91,36 @@ class CleanerPurge:
     def visit(self, row):
         return self.budget > 0 and row["base_url"] not in self.postponed
 
+    def pending(self, db, now, count):
+        query = self.batch(now, count)
+        if query is not None:
+            return db.execute(*query).fetchall()
+
+    def defer(self, db, row, reason, now):
+        db.execute(*self.later(row, reason, now))
+
+    def prepare(self, db, row, decrypt, invalid, now):
+        from .reference_cleaner_tickets import cleaner_cleanup_request
+        if not self.visit(row):
+            return None
+        try:
+            token = decrypt(row["token_enc"])
+        except invalid:
+            self.defer(db, row, "token", now)
+            return None
+        if self.begin(row, token):
+            return token, *cleaner_cleanup_request(row, token)
+
+    def complete(self, db, row, token, status, now, reject):
+        from .reference_cleaner_tickets import cleaner_cleanup_status
+        action = cleaner_cleanup_status(status, bool(row["route"]))
+        if action == "done":
+            db.execute("DELETE FROM cleaner_deletions WHERE id = ?", (row["id"],))
+        elif action == "key":
+            return reject(*self.refuse(row, token))
+        else:
+            self.defer(db, row, action, now)
+
     def begin(self, row, token):
         credential = row["base_url"], row["route"], token
         if credential in self.refused or not self.visit(row):

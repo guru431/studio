@@ -86,7 +86,7 @@ fn library_folder<'py>(
 }
 
 #[pyfunction]
-fn library_publication_status(
+pub(super) fn library_publication_status(
     path: &Value<'_>,
     entries: &Dict<'_>,
     read: &Value<'_>,
@@ -104,7 +104,7 @@ fn library_publication_status(
 }
 
 #[pyfunction]
-fn library_allocate<'py>(
+pub(super) fn library_allocate<'py>(
     entries: &Dict<'py>,
     names: &List<'py>,
     prepared: &Dict<'py>,
@@ -138,7 +138,7 @@ fn library_allocate<'py>(
 }
 
 #[pyfunction]
-fn library_commit_files(
+pub(super) fn library_commit_files(
     paths: Triple<'_>,
     prepared: &Dict<'_>,
     names: &List<'_>,
@@ -186,7 +186,7 @@ fn library_clear(entries: &Dict<'_>, folders: &Value<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn media_stage_records(
+pub(super) fn media_stage_records(
     folder: &Value<'_>,
     job: &Value<'_>,
     phase: &str,

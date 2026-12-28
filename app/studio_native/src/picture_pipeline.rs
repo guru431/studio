@@ -17,7 +17,7 @@ fn size(image: &Value<'_>) -> PyResult<Size> {
 }
 
 #[pyfunction]
-fn picture_normalize<'py>(
+pub(super) fn picture_normalize<'py>(
     image: &Value<'py>,
     max_pixels: u64,
     fit: bool,
@@ -52,7 +52,7 @@ fn picture_normalize<'py>(
 }
 
 #[pyfunction]
-fn picture_mask<'py>(
+pub(super) fn picture_mask<'py>(
     image: &Value<'py>,
     source: &Value<'py>,
     image_size: &Value<'py>,
@@ -74,7 +74,7 @@ fn picture_mask<'py>(
 }
 
 #[pyfunction]
-fn picture_brush<'py>(
+pub(super) fn picture_brush<'py>(
     image: &Value<'py>,
     target: Size,
     limit: u64,
@@ -90,7 +90,7 @@ fn picture_brush<'py>(
 }
 
 #[pyfunction]
-fn picture_merge<'py>(
+pub(super) fn picture_merge<'py>(
     original: &Value<'py>,
     result: &Value<'py>,
     selection: &Value<'py>,
@@ -108,7 +108,7 @@ fn picture_merge<'py>(
 }
 
 #[pyfunction]
-fn picture_thumbnail<'py>(image: &Value<'py>, side: u32) -> PyResult<Value<'py>> {
+pub(super) fn picture_thumbnail<'py>(image: &Value<'py>, side: u32) -> PyResult<Value<'py>> {
     image.call_method1("thumbnail", ((side, side),))?;
     if matches!(image.getattr("mode")?.extract::<&str>()?, "RGB" | "RGBA") {
         return Ok(image.clone());
@@ -119,7 +119,7 @@ fn picture_thumbnail<'py>(image: &Value<'py>, side: u32) -> PyResult<Value<'py>>
 }
 
 #[pyfunction]
-fn picture_upscale(
+pub(super) fn picture_upscale(
     size: Size,
     orientation: &Value<'_>,
     scale: f64,
@@ -135,7 +135,7 @@ fn picture_upscale(
 }
 
 #[pyfunction]
-fn picture_result<'py>(
+pub(super) fn picture_result<'py>(
     image: &Value<'py>,
     types: &Bound<'py, PyDict>,
     limit: u64,

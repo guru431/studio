@@ -67,7 +67,7 @@ def today_line(now: float, zone: str = "Europe/Moscow") -> str:
 def base(user_id: int, conn, role_row: "dict | None", project_id: str | None = None) -> str:
     """Куски 1–3: дата, профиль подключения `conn` (None или Cleaner — без профиля), роль (`roles.get`)."""
     operations.check(user_id)
-    zone = state.DB.execute("SELECT timezone FROM users WHERE id = ?", (user_id,)).fetchone()[0]
+    zone = core.dialog_timezone(state.DB, user_id)[0]
     date = today_line(clock.NOW(), zone)
     profile = profiles.text_of(conn) if conn is not None else ""
     project = chat_projects.owned(user_id, project_id) if project_id else None

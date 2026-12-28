@@ -61,7 +61,7 @@ pub(super) fn worker_reuse(original: &Dict<'_>, job: &Value<'_>) -> PyResult<boo
 }
 
 #[pyfunction]
-fn worker_needs(data: &Value<'_>) -> PyResult<(String, bool, bool)> {
+pub(super) fn worker_needs(data: &Value<'_>) -> PyResult<(String, bool, bool)> {
     let kind = data.get_item("kind")?.extract::<String>()?;
     let service = kind.ends_with("edit")
         && ["asr", "remote"]
@@ -85,7 +85,7 @@ fn worker_job_services<'py>(
 }
 
 #[pyfunction]
-fn worker_secrets<'py>(services: &Dict<'py>) -> PyResult<Vec<Value<'py>>> {
+pub(super) fn worker_secrets<'py>(services: &Dict<'py>) -> PyResult<Vec<Value<'py>>> {
     let mut keys = Vec::new();
     for (key, value) in services {
         if key.extract::<&str>()?.ends_with("_key") && value.is_truthy()? {
@@ -96,7 +96,7 @@ fn worker_secrets<'py>(services: &Dict<'py>) -> PyResult<Vec<Value<'py>>> {
 }
 
 #[pyfunction]
-fn worker_command(data: &[u8], paths: Vec<String>) -> Option<String> {
+pub(super) fn worker_command(data: &[u8], paths: Vec<String>) -> Option<String> {
     let raw = String::from_utf8_lossy(data);
     let mut command = trim(&raw).to_owned();
     if command.is_empty() {
@@ -109,7 +109,7 @@ fn worker_command(data: &[u8], paths: Vec<String>) -> Option<String> {
 }
 
 #[pyfunction]
-fn worker_begin<'py>(
+pub(super) fn worker_begin<'py>(
     job: &Value<'py>,
     env: &Dict<'py>,
     extra: &Dict<'py>,

@@ -164,11 +164,7 @@ class ExportIn(BaseModel):
 
 def _media_rows(user_id: int, sections: tuple[str, ...]) -> list:
     """Свои строки media, на которые ссылаются записи выбранных разделов, — по времени."""
-    query = core.takeout_media_query(sections, REFS, MORE_REFS, chat_project_files.PROTECTED_MEDIA)
-    if query is None:
-        return []
-    sql, count = query
-    return state.DB.execute(sql, (user_id,) * count).fetchall()
+    return core.export_media_rows(state.DB, user_id, sections, REFS, MORE_REFS, chat_project_files.PROTECTED_MEDIA)
 
 
 def _file_names(rows):
@@ -184,10 +180,7 @@ def _chat(user_id: int, chat_id: str, files: dict) -> "dict | None":
 
 
 def _chat_projects(user_id: int, files: dict):
-    projects = state.DB.execute(
-        "SELECT id,name,description,context,memory_on,inbox,user_id FROM chat_projects WHERE user_id=? OR id IN"
-        " (SELECT project_id FROM chat_project_files WHERE user_id=?) ORDER BY inbox DESC, created, id",
-        (user_id, user_id)).fetchall()
+    projects = core.archive_project_rows(state.DB, user_id)
     for project in projects:
         yield core.archive_project(state.DB, user_id, project, files, chat_project_files.protected_media,
                                    memory.enabled, memory.list_for)
@@ -338,8 +331,7 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
             for project in _chat_projects(user_id, files):
                 async for piece in record(f"projects/{project['id']}.json", project):
                     yield piece
-            ids = state.DB.execute("SELECT id FROM chats WHERE user_id = ? AND deleted IS NULL"
-                                   " ORDER BY created, id", (user_id,))
+            ids = core.archive_dialog_ids(state.DB, user_id)
             for chat_id in files.chats(ids):
                 chat = _chat(user_id, chat_id, files)
                 if chat is not None:
@@ -368,8 +360,7 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
             for row in rows:
                 if chat_project_files.protected_media(user_id, row["id"]):
                     continue
-                alive = state.DB.execute("SELECT rel_path FROM media WHERE id = ? AND user_id = ?",
-                                         (row["id"], user_id)).fetchone()
+                alive = core.archive_media_location(state.DB, row["id"], user_id)
                 if alive is None:                              # строка ушла во время выгрузки
                     files.absent(row["id"])
                     continue

@@ -111,7 +111,7 @@ fn dialog_known_links<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Dict<'py>
 }
 
 #[pyfunction]
-fn dialog_last_skill<'py>(
+pub(crate) fn dialog_last_skill<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     upto: &Obj<'py>,

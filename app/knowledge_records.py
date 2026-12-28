@@ -27,28 +27,24 @@ _DEADLINES = {}
 
 
 def prepare(name, data, text):
-    text, secrets = core.knowledge_mask(text, name.lower().endswith(".xlsx"))
-    return text, security.encrypt(core.base64_text(data)), security.encrypt(core.json_encode(secrets)) if secrets else None
+    return core.knowledge_prepare(name, data, text, security.encrypt)
 
 
 def document(uid, doc_id):
-    row = state.DB.execute("SELECT id, kb_id, name FROM kb_documents WHERE id=? AND deleted IS NULL AND kb_id IS NOT NULL",
-                           (doc_id,)).fetchone()
-    if not row or not knowledge.visible_ids(uid, [row["kb_id"]]):
+    row = core.knowledge_visible_document(state.DB, uid, doc_id, knowledge.visible_ids)
+    if row is None:
         raise HTTPException(404, knowledge.DOC_GONE)
     return row
 
 
 def contents(doc_id, conn=None):
-    rows = (conn or state.DB).execute("SELECT n,text FROM kb_chunks WHERE doc_id=? ORDER BY n", (doc_id,))
-    return core.join_chunks(rows, knowledge.OVERLAP)
+    return core.knowledge_read_text(conn or state.DB, doc_id, knowledge.OVERLAP)
 
 
 @router.get("/documents/{doc_id}")
 async def whole(doc_id: str, request: Request):
     doc = document(request.state.user.id, doc_id)
-    row = state.DB.execute("SELECT secrets IS NULL FROM kb_originals WHERE doc_id=?", (doc_id,)).fetchone()
-    return core.knowledge_full(doc["name"], contents(doc_id), row)
+    return core.knowledge_read_full(state.DB, doc_id, doc["name"], knowledge.OVERLAP)
 
 
 @router.get("/documents/{doc_id}/original")
@@ -62,11 +58,11 @@ async def original(doc_id: str, request: Request):
 
 async def read_original(uid, doc_id):
     doc = document(uid, doc_id)
-    row = state.DB.execute("SELECT original FROM kb_originals WHERE doc_id=? AND secrets IS NULL", (doc_id,)).fetchone()
+    row = core.knowledge_original(state.DB, doc_id)
     if not row:
         raise HTTPException(404, knowledge.DOC_GONE)
     try:
-        body = await asyncio.to_thread(lambda: core.base64_data(security.decrypt(row[0])))
+        body = await asyncio.to_thread(core.knowledge_decode_file, row, security.decrypt)
     except (InvalidToken, ValueError):
         raise HTTPException(404, knowledge.DOC_GONE) from None
     document(uid, doc_id)
@@ -76,14 +72,12 @@ async def read_original(uid, doc_id):
 @router.post("/documents/{doc_id}/show/{number}")
 async def reveal(doc_id: str, number: int, request: Request):
     document(request.state.user.id, doc_id)
-    row = state.DB.execute("SELECT secrets FROM kb_originals WHERE doc_id=?", (doc_id,)).fetchone()
-    if row and row[0] and number > 0:
-        try:
-            values = core.json_decode(security.decrypt(row[0]))
-            if (value := core.knowledge_reveal(values, number)) is not None:
-                return value
-        except (InvalidToken, ValueError, RecursionError):
-            pass
+    row = core.knowledge_masked_fields(state.DB, doc_id)
+    try:
+        if (value := core.knowledge_secret(row, number, security.decrypt)) is not None:
+            return value
+    except (InvalidToken, ValueError, RecursionError):
+        pass
     raise HTTPException(404, knowledge.DOC_GONE)
 
 
@@ -158,8 +152,7 @@ async def filtered(task, args, scope, internal):
         state.DB, docs, opts, lambda created: datetime.fromtimestamp(created, zone).date(), knowledge.CANDIDATES)
     query = args["query"].strip()
     if ident := opts.document_id:
-        row = state.DB.execute("SELECT text FROM kb_chunks WHERE doc_id=? AND n=?", (ident, opts.part)).fetchone()
-        hits = [knowledge.Hit(subset[ident], opts.part, row[0], 1, ident)] if row else []
+        hits = core.knowledge_exact_part(state.DB, ident, opts.part, subset, knowledge.Hit)
     else:
         hits = await knowledge._search(uid, query, subset, limit, task.knowledge_cache, internal=internal)
     current = knowledge._scope(uid, scope.get("kb_ids", ()), scope.get("attachment_ids", ()))
@@ -167,8 +160,7 @@ async def filtered(task, args, scope, internal):
     view = knowledge.hits_view(hits)
 
     def marked_page(doc_id, n):
-        return state.DB.execute("SELECT text FROM kb_chunks WHERE doc_id=? AND n<=? AND instr(text,'[стр. ')"
-                                " ORDER BY n DESC LIMIT 1", (doc_id, n)).fetchone()
+        return core.knowledge_page_marker(state.DB, doc_id, n)
 
     return core.knowledge_result(query, hits, view, dates, marked_page, knowledge.NOTHING)
 
@@ -223,16 +215,13 @@ async def _export(uid, body, items):
 
 
 def _lookup(conn, uid, bases, body, today):
-    query = core.deadline_lookup(uid, body.mode, body.shared)
-    done = set(map(tuple, conn.execute(*query))) if query else set()
-
     def read_text(doc_id, state):
         if state in ("ready", "done") or knowledge.complete_text(doc_id, conn):
             return contents(doc_id, conn)
         return None
 
     try:
-        return core.record_page(bases, body, today, done, read_text, MAX_MATCHES)
+        return core.knowledge_record_page(conn, uid, bases, body, today, read_text, MAX_MATCHES)
     except OverflowError as exc:
         raise HTTPException(413, {"code": "too_large", "message": str(exc)}) from None
 
@@ -266,7 +255,7 @@ async def mark(doc_id: str, body: Mark, request: Request):
         core.deadline_keys(_DEADLINES, [(doc_id, body.key)], 1024)
     if body.shared:
         auth.require_admin(request)
-        if not state.DB.execute("SELECT 1 FROM knowledge_bases WHERE id=? AND user_id IS NULL", (doc["kb_id"],)).fetchone():
-            raise HTTPException(404, knowledge.DOC_GONE)
-    state.DB.execute(*core.deadline_query(uid, doc_id, body.key, body.shared, body.done))
-    return {"done": body.done}
+    result = core.knowledge_mark_deadline(state.DB, uid, doc_id, doc["kb_id"], body)
+    if result is None:
+        raise HTTPException(404, knowledge.DOC_GONE)
+    return result

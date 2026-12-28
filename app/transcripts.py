@@ -134,16 +134,12 @@ def detail(job: Job) -> str:
 
 def waiting(row) -> str:
     """Слова ждущей записи: место в очереди пользователя (п. 7)."""
-    ahead = state.DB.execute(*core.audio_queue_ahead(row, None)).fetchone()[0]
-    return f"{QUEUED} · {ahead + 1}"
+    return core.audio_waiting_label(state.DB, row, None, QUEUED)
 
 
 def _row(user_id: int, tid: str):
     """Своя расшифровка не из корзины (`deleted`, trash.py), иначе 404."""
-    row = state.DB.execute(*DISPATCH.row(user_id, tid)).fetchone()
-    if row is None:
-        raise HTTPException(404, {"code": "gone", "message": "такой расшифровки нет"})
-    return row
+    return core.audio_owned(state.DB, DISPATCH.row(user_id, tid), "такой расшифровки нет", HTTPException)
 
 
 def edits_of(row) -> dict:
@@ -168,32 +164,22 @@ def text_of(row, result: dict) -> str:
 
 
 def _out(row, segments: "list | None" = None) -> dict:
-    edits = edits_of(row)
-    stage = core.transcript_display(row, JOBS, detail, waiting)
-    out = core.transcript_view(row, stage, edits, speech.LABEL)
-    if row["mcp_source"]:
-        out["mcp"] = mcp_sections.public_media_source(row["mcp_source"])
-    if segments is not None:
-        files = state.DB.execute(*core.transcript_file_query(row, False)).fetchall()
-        core.transcript_response(out, segments, files)
+    out = core.transcript_card(state.DB, row, segments, JOBS, speech.LABEL, (edits_of, detail, waiting),
+                               mcp_sections.public_media_source)
     return card.mark(out, "transcribe", row)
 
 
 def _store(job: Job, label=None) -> None:
-    state.DB.execute(*DISPATCH.stage(job, label, clock.NOW() if label is not None else None))
+    core.audio_store_stage(state.DB, DISPATCH, job, label, clock.NOW)
 
 
 def _finish(tid: str, state_: str, detail_: str, **extra) -> None:
-    changed, _ = core.audio_settle(state.DB, tid, state_, detail_, clock.NOW(), extra, None)
-    EPOCHS.pop(tid, None)
-    MINUTES.pop(tid, None)
-    DUBBING.pop(tid, None)
-    if changed:
-        push.job_finished("transcripts", tid)
+    core.transcript_finish(state.DB, tid, state_, detail_, clock.NOW(), extra, (EPOCHS, MINUTES, DUBBING),
+                           push.job_finished)
 
 
 def _full_queue(user_id: int) -> bool:
-    return state.DB.execute(*DISPATCH.count(user_id, None)).fetchone()[0] >= QUEUE_MAX
+    return core.audio_queue_full(state.DB, DISPATCH, user_id, None, QUEUE_MAX)
 
 
 def _busy() -> HTTPException:
@@ -215,17 +201,11 @@ async def _runner(user_id: int) -> None:
     берёт и новые записи."""
     lock_policy.RESTRICTED.set(frozenset())          # закрытые разделы запроса, создавшего раннер, ему чужие
     while True:
-        row = state.DB.execute(*DISPATCH.pending(user_id, True)).fetchone()
-        if row is None:
+        claimed = core.audio_take_next(state.DB, DISPATCH, user_id, (EPOCHS, JOBS), (connections.get, HTTPException, Job),
+                                       (clock.NOW, MINUTES, DUBBING), operations.snapshot)
+        if claimed is None:
             return
-        epoch, sql, args = DISPATCH.claim(row, EPOCHS, user_id, operations.snapshot)
-        now = clock.NOW()
-        if not state.DB.execute(sql, args).rowcount:
-            continue
-        # Задание принято до смены прав на общее подключение.
-        conn, source = core.audio_source(row, user_id, connections.get, HTTPException)
-        job = Job(**core.audio_initial(row, user_id, conn, source, now, MINUTES, DUBBING))
-        JOBS[job.id] = job
+        epoch, job = claimed
         with operations.restore(epoch):
             job.task = asyncio.create_task(run(job))
         job.task.add_done_callback(lambda _, item=job: _finish_unstarted(item))
@@ -233,9 +213,7 @@ async def _runner(user_id: int) -> None:
 
 
 def _finish_unstarted(job: Job) -> None:
-    if outcome := core.audio_unstarted(JOBS, job, INTERRUPTED):
-        _finish(job.id, *outcome)
-        JOBS.pop(job.id)
+    core.audio_finish_unstarted(JOBS, job, INTERRUPTED, _finish)
 
 
 async def _recognize(job: Job, path) -> list:
@@ -343,7 +321,7 @@ async def run(job: Job) -> None:
             except HTTPException:
                 raise JobError("запись удалена") from None
             duration = await audio.probe(source)
-            state.DB.execute("UPDATE transcripts SET duration = ? WHERE id = ?", (duration, job.id))
+            core.transcript_duration(state.DB, duration, job.id)
             if job.dubbing:
                 import video_dub
                 if duration > video_dub.MAX_SECONDS:
@@ -380,8 +358,7 @@ async def run(job: Job) -> None:
                     job.files.append(await media.save_async(job.user_id, body, mime, filename))
             payload = core.transcript_payload(segments, raw)
             result = await media.save_async(job.user_id, payload, "application/json", "transcript.json")
-            files, outcome = core.transcript_completed(job, result, new_copy, speakers, text)
-            state.DB.executemany("INSERT INTO transcript_files(transcript_id, user_id, media_id) VALUES (?, ?, ?)", files)
+            outcome = core.transcript_file_records(state.DB, job, result, new_copy, speakers, text)
             log.info("расшифровка %s: готова", job.id[:8])
         except (JobError, audio.AudioError, speech.SpeechError, media.StorageError) as e:
             outcome = core.audio_failure(e, "expected")
@@ -416,9 +393,7 @@ async def run(job: Job) -> None:
 def recover() -> None:
     """После перезапуска идущих заданий нет: их строки — ошибка «прервано перезапуском»; ждущие остаются
     в очереди — их продолжит `resume`."""
-    count = state.DB.execute("UPDATE transcripts SET state = 'error', detail = ?, finished = ?"
-                             " WHERE state NOT IN ('done', 'error', 'cancelled', 'queued')",
-                             (INTERRUPTED, clock.NOW())).rowcount
+    count = core.transcript_interrupted(state.DB, INTERRUPTED, clock.NOW())
     if count:
         log.warning("расшифровки: %d прервано перезапуском", count)
     import_mcp_history()
@@ -436,15 +411,11 @@ def import_mcp_history(rid: "str | None" = None) -> None:
 def resume() -> None:
     """Старт службы (после recover и state.HTTP): очереди с ждущими записями — снова в работу, каждая — с
     эпохой старта (очистка истории после него их сохранение запрещает, как у принятых запросом)."""
-    rows = state.DB.execute(DISPATCH.eligible()).fetchall()
-    for uid in core.audio_resume(rows, EPOCHS, operations.snapshot):
-        kick(uid)
+    core.audio_resume_queues(state.DB, DISPATCH, EPOCHS, operations.snapshot, kick)
 
 
 async def _cancel(jobs: list[Job]) -> None:
-    cancel, wait = core.audio_stop_plan(jobs, True)
-    for task in cancel:
-        task.cancel()
+    wait = core.audio_cancel_tasks(jobs, None)
     await asyncio.gather(*(asyncio.shield(task) for task in wait), return_exceptions=True)
 
 
@@ -463,10 +434,7 @@ async def stop() -> None:
     """Остановка службы: задания записывают «прервано» и кончаются до закрытия базы; ждущие остаются."""
     runners = list(RUNNERS.values())
     jobs = core.audio_active_jobs(JOBS, None, None)
-    cancel, wait = core.audio_stop_plan(jobs, False)
-    for task in (*runners, *cancel):
-        task.cancel()
-    await asyncio.gather(*runners, *wait, return_exceptions=True)
+    await asyncio.gather(*core.audio_cancel_tasks(jobs, runners), return_exceptions=True)
     EPOCHS.clear()                                   # ждущие остаются в базе; эпоху им даст `resume`
 
 
@@ -477,12 +445,12 @@ async def backfill_text() -> int:
     конец, остальное дождётся следующего старта. Итог — сколько текстов записано (верный не переписывается)."""
     filled, last = 0, ""
     while True:
-        row = state.DB.execute(*core.transcript_text_query(COLUMNS, last)).fetchone()
-        if row is None:
+        next_item = core.transcript_next_text(state.DB, COLUMNS, last)
+        if next_item is None:
             break
-        last = row["id"]
+        last, uid, result_id = next_item
         try:
-            data = await asyncio.to_thread(media.path(row["user_id"], row["result_media_id"]).read_bytes)
+            data = await asyncio.to_thread(media.path(uid, result_id).read_bytes)
             result = core.json_decode(data)
         except (HTTPException, FileNotFoundError, ValueError):
             continue
@@ -515,12 +483,8 @@ def _language(value) -> "str | None":
 
 
 def _source(uid, selection, connection_id=None, model=None):
-    if selection is None:
-        conn, model = sections.resolve(uid, "transcribe", connection_id, model)
-        return conn, model, None
-    source = mcp_sections.pin_media_source(uid, "transcribe", selection)
-    model = mcp_sections.clean_text(source["arguments"].get("model"), 200) or source["tool"]
-    return None, model, source
+    return core.document_source(uid, "transcribe", selection, connection_id, model, sections.resolve,
+                                mcp_sections.pin_media_source)
 
 
 def _mcp_language(value):
@@ -578,16 +542,8 @@ async def enqueue_stream(request, stream, name, mime, conn, model, language, *, 
         raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
     try:
         auth.recheck(request)                                 # сессию закрыли, пока шла загрузка
-        if core.dub_locked(lock_policy.RESTRICTED.get(), bool(dub)):
-            raise HTTPException(423, {"code": "screen_locked", "message": "студия заперта"})
-    except HTTPException:
-        await media.delete_async(uid, source)
-        raise
-    if _full_queue(uid) or not media.alive(uid, source):    # пока шла загрузка
-        await media.delete_async(uid, source)
-        raise _busy()
-    try:
-        operations.check(uid)        # историю стёрли, пока шла загрузка: строки нет, файл — в уборку (как speeches)
+        core.transcript_after_upload(uid, source, lock_policy.RESTRICTED.get(), bool(dub),
+                                     (_full_queue, media.alive, operations.check), _busy, HTTPException)
     except HTTPException:
         await media.delete_async(uid, source)
         raise
@@ -599,10 +555,8 @@ async def enqueue_stream(request, stream, name, mime, conn, model, language, *, 
 
 def _enqueue(uid: int, conn, model: str, name: str, source: str, language: "str | None", *, listen=None,
              mcp_source=None) -> dict:
-    tid, now = uuid.uuid4().hex, clock.NOW()
-    state.DB.execute(*core.transcript_insert(tid, uid, conn, model, name, source, QUEUED, now,
-                                             language, listen, mcp_source))
-    return _start_queued(uid, tid)
+    return core.transcript_new_job(state.DB, uid, (conn, model, mcp_source), (name, source, listen), language,
+                                   QUEUED, (uuid.uuid4, clock.NOW, _start_queued))
 
 
 def _start_queued(uid: int, tid: str) -> dict:
@@ -623,30 +577,9 @@ class RetryIn(BaseModel):
 async def retry(tid: str, body: RetryIn, request: Request):
     uid = request.state.user.id
     row = _row(uid, tid)
-    if row["state"] not in TERMINAL:
-        raise HTTPException(409, {"code": "running", "message": "дождитесь завершения расшифровки или отмените её"})
-    source, listen = row["source_media_id"], row["listen_media_id"]
-    if not source:
-        raise HTTPException(404, media.GONE)
-    reuse, mcp_source = core.transcript_retry_selection(row, body.model_fields_set)
-    if reuse:
-        mcp_sections.media_source_item(uid, "transcribe", mcp_source)
-        conn, model = None, row["model"]
-    else:
-        conn, model, mcp_source = _source(uid, body.mcp, body.connection_id, body.model)
-    language = (_mcp_language(body.language if "language" in body.model_fields_set else row["language"])
-                if mcp_source else _language(body.language))
-    mcp_sections.require_repeat_target(uid, "transcripts", tid, mcp_source, source, listen)
-    if _full_queue(uid):
-        raise _busy()
-    if not media.alive(uid, listen or source):
-        raise HTTPException(404, media.GONE)
-    operations.check(uid)
-    if row["state"] in ("error", "cancelled"):
-        state.DB.execute(*core.transcript_retry(tid, uid, conn, model, language, mcp_source, QUEUED, clock.NOW()))
-        return _start_queued(uid, tid)
-    # Готовый результат остаётся доступен, пока другая попытка с тем же источником выполняется независимо.
-    return _enqueue(uid, conn, model, row["name"], source, language, listen=listen, mcp_source=mcp_source)
+    return core.transcript_repeat_job(
+        state.DB, uid, tid, row, body, (TERMINAL, QUEUED, media), (mcp_sections, _source, operations.check),
+        (_mcp_language, _language), (_full_queue, _busy, media.alive), (clock.NOW, _start_queued, _enqueue), HTTPException)
 
 
 @router.get("/limits")
@@ -672,8 +605,7 @@ async def result_of(user_id: int, row) -> dict:
     """Файл итога готовой расшифровки — с шары: `segments` и у новых `raw`; файла нет — 404, шара
     недоступна — 503."""
     if row["legacy"]:
-        data = state.DB.execute("SELECT legacy_result FROM transcripts WHERE id = ? AND user_id = ?",
-                                (row["id"], user_id)).fetchone()
+        data = core.transcript_legacy_result(state.DB, row["id"], user_id)
         if data is None:
             raise HTTPException(404, media.GONE)
         return core.json_decode(data["legacy_result"])
@@ -706,10 +638,7 @@ async def _full(user_id: int, row) -> dict:
 @router.get("/speaker-names")
 async def speaker_names(request: Request):
     uid = request.state.user.id
-    rows = state.DB.execute("SELECT edits FROM transcripts WHERE user_id = ? AND deleted IS NULL AND edits IS NOT NULL"
-                            f" AND NOT {protected_policy.record_sql('transcripts')} ORDER BY created DESC LIMIT 100",
-                            (uid,))
-    return {"items": core.speaker_names(rows, 100)}
+    return core.transcript_suggestions(state.DB, uid, protected_policy.record_sql("transcripts"))
 
 
 @router.get("/{tid}")
@@ -747,7 +676,7 @@ def _rename(uid: int, tid: str, raw: str) -> None:
         name = documents.rename(raw, _row(uid, tid)["name"], NAME_MAX)
     except ValueError as e:
         raise _bad(str(e)) from None
-    state.DB.execute("UPDATE transcripts SET name = ? WHERE id = ?", (name, tid))
+    core.transcript_rename(state.DB, name, tid)
     log.info("расшифровка %s: переименована", tid[:8])
 
 
@@ -765,8 +694,7 @@ async def patch_transcript(tid: str, body: EditIn, request: Request):
     if body.name is not None:
         _rename(uid, tid, body.name)
     segments, stored, text = core.transcript_patch(row, result["segments"], checked, MARKER_PREFIX, MARKER_SUFFIX)
-    state.DB.execute("UPDATE transcripts SET edits = ?, text = ? WHERE id = ?",
-                     (stored, text, tid))
+    core.transcript_apply_edits(state.DB, stored, text, tid)
     log.info("расшифровка %s: правка", tid[:8])
     return _out(_row(uid, tid), segments)
 
@@ -778,12 +706,11 @@ async def reset_edits(tid: str, request: Request):
     uid = request.state.user.id
     row = _row(uid, tid)
     if not _ready(row):
-        state.DB.execute("UPDATE transcripts SET edits = NULL WHERE id = ?", (tid,))
+        core.transcript_discard_edits(state.DB, tid)
         return _out(_row(uid, tid))
     result = await result_of(uid, row)
     _row(uid, tid)                                   # после чтения файла: запись ещё есть, без await до UPDATE
-    state.DB.execute("UPDATE transcripts SET edits = NULL, text = ? WHERE id = ?",
-                     (text_of({"edits": None}, result), tid))
+    core.transcript_restore_text(state.DB, text_of({"edits": None}, result), tid)
     log.info("расшифровка %s: правки сброшены", tid[:8])
     row = _row(uid, tid)
     return _out(row, view(row, result))
@@ -807,7 +734,7 @@ async def delete(tid: str, request: Request):
     row = _row(uid, tid)
     if row["state"] not in TERMINAL:
         raise HTTPException(409, {"code": "running", "message": "сначала отмените"})
-    state.DB.execute("UPDATE transcripts SET deleted = ? WHERE id = ?", (clock.NOW(), tid))
+    core.transcript_move_to_trash(state.DB, clock.NOW(), tid)
     log.info("расшифровка %s: в корзине", tid[:8])
     return Response(status_code=204)
 
@@ -870,9 +797,10 @@ async def to_chat(tid: str, request: Request):
     except media.StorageError as e:
         raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
     att_id = uuid.uuid4().hex
-    state.DB.execute(*core.transcript_attachment_query(att_id, uid, name, media_id, text, clock.NOW(), tid))
+    item = core.transcript_chat_file(state.DB, uid, tid, att_id, (name, media_id, text), clock.NOW(),
+                                     chat.estimate_tokens)
     log.info("вложение %s: из расшифровки %s, %d знаков", att_id[:8], tid[:8], len(text))
-    return core.transcript_attachment_view(att_id, name, media_id, text, chat.estimate_tokens)
+    return item
 
 
 @router.get("/{tid}/export")

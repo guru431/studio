@@ -9,7 +9,7 @@ type List<'py> = Bound<'py, PyList>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn audio_queue_ahead<'py>(
+pub(super) fn audio_queue_ahead<'py>(
     row: &Value<'py>,
     speech_key: Option<&str>,
 ) -> PyResult<(String, Value<'py>)> {
@@ -64,7 +64,7 @@ pub(super) fn audio_queue_drop<'py>(
 }
 
 #[pyfunction]
-fn audio_resume<'py>(
+pub(super) fn audio_resume<'py>(
     rows: &Value<'py>,
     epochs: &Dict<'py>,
     snapshot: &Value<'py>,
@@ -111,7 +111,10 @@ fn audio_active_jobs<'py>(
 
 // Повторная отмена ждёт окончания уборки, не прерывая её второй раз.
 #[pyfunction]
-fn audio_stop_plan<'py>(jobs: &Value<'py>, requested: bool) -> PyResult<(List<'py>, List<'py>)> {
+pub(super) fn audio_stop_plan<'py>(
+    jobs: &Value<'py>,
+    requested: bool,
+) -> PyResult<(List<'py>, List<'py>)> {
     let cancel = PyList::empty(jobs.py());
     let wait = PyList::empty(jobs.py());
     for job in jobs.try_iter()? {
@@ -129,7 +132,7 @@ fn audio_stop_plan<'py>(jobs: &Value<'py>, requested: bool) -> PyResult<(List<'p
 }
 
 #[pyfunction]
-fn audio_unstarted(
+pub(super) fn audio_unstarted(
     jobs: &Dict<'_>,
     job: &Value<'_>,
     interrupted: &str,
@@ -166,7 +169,7 @@ fn audio_wait(
 }
 
 #[pyfunction]
-fn audio_initial<'py>(
+pub(super) fn audio_initial<'py>(
     row: &Value<'py>,
     uid: &Value<'py>,
     conn: &Value<'py>,
@@ -249,7 +252,7 @@ pub(super) fn source_fields<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn speech_insert<'py>(
+pub(super) fn speech_insert<'py>(
     plan: &List<'py>,
     uid: &Value<'py>,
     conn: &Value<'py>,
@@ -294,7 +297,7 @@ fn speech_insert<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn transcript_insert<'py>(
+pub(super) fn transcript_insert<'py>(
     tid: &Value<'py>,
     uid: &Value<'py>,
     conn: &Value<'py>,
@@ -321,7 +324,7 @@ fn transcript_insert<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn transcript_retry<'py>(
+pub(super) fn transcript_retry<'py>(
     tid: &Value<'py>,
     uid: &Value<'py>,
     conn: &Value<'py>,
@@ -342,7 +345,7 @@ fn transcript_retry<'py>(
 }
 
 #[pyfunction]
-fn transcript_completed<'py>(
+pub(super) fn transcript_completed<'py>(
     job: &Value<'py>,
     result: &Value<'py>,
     new_copy: &Value<'py>,

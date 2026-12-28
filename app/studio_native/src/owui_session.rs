@@ -10,7 +10,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn owui_label(text: &str) -> String {
+pub(crate) fn owui_label(text: &str) -> String {
     text.split(space)
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()

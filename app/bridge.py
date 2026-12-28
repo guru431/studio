@@ -221,15 +221,13 @@ def tag(digest: str) -> str:
 
 def device(request: Request) -> str:
     """С какого устройства действие: «телефон» или «браузер» по сессии запроса и начало её признака."""
-    row = state.DB.execute("SELECT mobile FROM sessions WHERE digest = ?", (request.state.digest,)).fetchone()
-    return core.agent_device_name(row, request.state.digest)
+    return core.bridge_session_device(state.DB, request.state.digest)
 
 
 def record(user_id: int, agent_id: int, agent_name: str, kind: str, *,
            device: str | None = None, ip: str | None = None) -> None:
     """Строка истории подключений."""
-    state.DB.execute("INSERT INTO agent_events(user_id, agent_id, agent_name, created, kind, device, ip)"
-                     " VALUES (?, ?, ?, ?, ?, ?, ?)", (user_id, agent_id, agent_name, clock.NOW(), kind, device, ip))
+    core.bridge_record_event(state.DB, user_id, agent_id, agent_name, clock.NOW(), kind, (device, ip))
 
 
 # ---- знакомство и учёт канала ----------------------------------------------------
@@ -293,10 +291,7 @@ async def attach(link: Link) -> None:
         log.warning("агент %d: %s до знакомства", link.agent_id, "учётка отключена" if disabled else "отозван")
         await link.close(disabled_code(link) if disabled else CLOSE_AUTH)
         return
-    link.name = row["name"]
-    old = LINKS.get(link.agent_id)
-    LINKS[link.agent_id] = link
-    record(link.user_id, link.agent_id, link.name, "online", ip=link.ip)
+    old = core.bridge_connect(LINKS, link, row, record)
     log.info("агент %d: на связи", link.agent_id)
     if old is not None and old is not link:
         log.info("агент %d: прежний канал заменён", link.agent_id)
@@ -344,28 +339,10 @@ async def detach(link: Link) -> None:
 
 def deliver(link: Link, frame: dict) -> None:
     """Кадр моста после знакомства: ответ — его просьбе, событие — наблюдателям чата."""
-    try:
-        t = core.dispatch_frame(link, frame, LINKS)
-    except ValueError as exc:
-        raise ProtocolError(str(exc)) from None
-    if t == "studio_check":
-        task = _background(_studio_check(link, frame["id"], frame.get("probe") is True))
-
-        def finished(_):
-            link.studio_checks -= 1
-
-        task.add_done_callback(finished)
-    elif t == "studio_api":
-        try:
-            link.studio_api.receive(frame)
-        except ValueError:
-            raise ProtocolError("studio_api") from None
-    elif t == "ev":
-        callbacks = _phone_turn, code_attention.completed, _put_event, _push, _after_turn
-        if not core.bridge_live_event(link, frame, EVENT_KINDS, WATCHERS, callbacks):
-            log.warning("агент %d: неверное событие", link.agent_id)
-    elif t == "completions":
-        _completions(link, frame)
+    handlers = ProtocolError, _background, _studio_check, _completions
+    callbacks = _phone_turn, code_attention.completed, _put_event, _push, _after_turn
+    if not core.bridge_dispatch(link, frame, LINKS, WATCHERS, EVENT_KINDS, handlers, callbacks):
+        log.warning("агент %d: неверное событие", link.agent_id)
 
 
 async def _studio_check(link, rid, probe):
@@ -391,20 +368,14 @@ async def _studio_check(link, rid, probe):
 
 def _phone_turn(link, item, done):
     """Запоздалый кадр не попадает в новый ход. Потерянное подтверждение можно получить повторно."""
-    found = core.bridge_phone_turn(state.DB, link.agent_id, item)
-    if found is None:
-        return False
-    turn, scope, active = found
-    if done:
-        async def ack():
-            try:
-                await link.send({"t": "completion_ack", "turn": turn})
-            except Exception:
-                pass  # После обрыва телефон снова пришлёт итог.
-        _background(ack())
-    if not active and done:
-        studio_cli.finish(link.agent_id, turn, completed=scope)
-    return active
+    return core.bridge_phone_delivery(state.DB, link, item, done, (_background, _phone_ack, studio_cli.finish))
+
+
+async def _phone_ack(link, turn):
+    try:
+        await link.send({"t": "completion_ack", "turn": turn})
+    except Exception:
+        pass  # После обрыва телефон снова пришлёт итог.
 
 
 def _completions(link: Link, frame: dict) -> None:
@@ -432,13 +403,9 @@ DONE_WORDS = {"done": {"ru": "ход окончен", "en": "turn completed"},
               "stopped": {"ru": "ход прерван", "en": "turn interrupted"}, "error": {"ru": "ошибка", "en": "error"}}
 
 
-class _Started:
-    """Запись `INITIATORS` одного хода: `user_id` участника или None (ход владельца). Своя на каждый ход — возврат
-    при отказе (`initiated`) узнаёт, что место всё ещё за этим ходом."""
-    __slots__ = ("user_id",)
-
-    def __init__(self, user_id: int | None):
-        self.user_id = user_id
+_Started = core.BridgeInitiator
+_MemberTurn = core.BridgeMemberTurn
+_MirrorTurn = core.BridgeMirrorTurn
 
 
 def initiated(agent_id: int, chat: str, user_id: int | None, project: str) -> Callable[[], None]:
@@ -448,25 +415,7 @@ def initiated(agent_id: int, chat: str, user_id: int | None, project: str) -> Ca
     как у `owner_turn` (адресата хода, принятого тем временем из другого запроса, отказ не подменяет). Только
     память: перезапуск службы возвращает push владельцу."""
     key = (agent_id, project, chat)
-    mine = _Started(user_id)
-    previous = core.reserve_turn(INITIATORS, key, mine, INITIATORS_MAX)
-
-    def back() -> None:
-        core.restore_turn(INITIATORS, key, mine, previous)
-
-    return back
-
-
-class _MemberTurn:
-    """Отметка хода участника в `TURN_REQUESTS` вместо запроса владельца: синхронизации после него нет. Своя на
-    каждый ход — возврат при отказе (`owner_turn`) узнаёт, что запись всё ещё его."""
-    __slots__ = ()
-
-
-class _MirrorTurn:
-    def __init__(self, request, project):
-        self.request, self.project = request, project
-        self.turn = None
+    return core.bridge_turn_reservation(INITIATORS, key, _Started(user_id), INITIATORS_MAX)
 
 
 def owner_turn(agent_id: int, chat: str, project: str, request: Request | None):
@@ -476,16 +425,7 @@ def owner_turn(agent_id: int, chat: str, project: str, request: Request | None):
     хода, принятого тем временем из другого запроса, отказ не снимает и не подменяет)."""
     key = (agent_id, project, chat)
     mine = _MirrorTurn(request, project) if request is not None else _MemberTurn()
-    previous = core.reserve_turn(TURN_REQUESTS, key, mine, TURN_REQUESTS_MAX)
-
-    def back() -> None:
-        core.restore_turn(TURN_REQUESTS, key, mine, previous)
-
-    def accepted(turn):
-        if isinstance(mine, _MirrorTurn) and isinstance(turn, str):
-            mine.turn = turn
-
-    return back, accepted
+    return core.bridge_turn_reservation(TURN_REQUESTS, key, mine, TURN_REQUESTS_MAX), mine.accepted
 
 
 def _after_turn(link: Link, frame: dict, *, recovered=False) -> None:
@@ -563,12 +503,7 @@ def _refusal(frame: dict) -> BridgeError:
 async def call(agent_id: int, op: str, session: str, timeout: float | None = None, **args) -> dict:
     """Просьба мосту и его `data`. Нет канала или пропал — `Offline`; отказ — `BridgeError`; отправка дольше
     `SEND_SEC` или молчание после неё дольше `timeout` (по умолчанию `CALL_SEC`) — `TimeoutError`."""
-    link = LINKS.get(agent_id)
-    if link is None:
-        raise Offline()
-    rid = secrets.token_hex(8)
-    fut = asyncio.get_running_loop().create_future()
-    link.pending[rid] = fut
+    link, rid, fut = core.bridge_open_call(LINKS, agent_id, secrets.token_hex, asyncio.get_running_loop, Offline)
     try:
         # Срок ответа — от конца отправки: кадр с вложениями хода (до 40 МиБ) по медленному каналу уходит дольше
         # него, а отказ после частичной отправки не помешал бы кадру дойти и ходу начаться.
@@ -581,10 +516,7 @@ async def call(agent_id: int, op: str, session: str, timeout: float | None = Non
         frame = await asyncio.wait_for(fut, CALL_SEC if timeout is None else timeout)
     finally:
         link.pending.pop(rid, None)
-    data = core.agent_reply_data(frame)
-    if data is None:
-        raise _refusal(frame)
-    return data
+    return core.bridge_result(frame, _refusal)
 
 
 # ---- наблюдатели ---------------------------------------------------------------
@@ -651,7 +583,7 @@ def disabled_code(link: Link) -> int:
 
 async def drop_user(user_id: int, *, disabled: bool = False) -> None:
     """Каналы учётки — закрыть: удаление — 4401; отключение (`disabled`) — `disabled_code`."""
-    for link in [x for x in LINKS.values() if x.user_id == user_id]:
+    for link in core.bridge_user_links(LINKS, user_id):
         await drop(link.agent_id, disabled_code(link) if disabled else CLOSE_AUTH)
 
 

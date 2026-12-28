@@ -12,7 +12,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn owner_profile<'py>(
+pub(super) fn owner_profile<'py>(
     db: &Obj<'py>,
     uid: i64,
     accents: &Obj<'py>,

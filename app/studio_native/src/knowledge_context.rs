@@ -177,7 +177,7 @@ pub(crate) fn chat_memory_write<'py>(
 }
 
 #[pyfunction]
-fn chat_memory_items<'py>(
+pub(crate) fn chat_memory_items<'py>(
     rows: &Value<'py>,
     decrypt: &Value<'py>,
     invalid: &Value<'py>,
@@ -200,7 +200,11 @@ fn chat_memory_items<'py>(
 }
 
 #[pyfunction]
-fn knowledge_private(row: &Value<'_>, routed: &Value<'_>, protected: &Value<'_>) -> PyResult<bool> {
+pub(crate) fn knowledge_private(
+    row: &Value<'_>,
+    routed: &Value<'_>,
+    protected: &Value<'_>,
+) -> PyResult<bool> {
     Ok(row.is_truthy()?
         && row.get_item("attachment_id")?.is_truthy()?
         && (row.get_item("protected_used")?.is_truthy()?
@@ -274,7 +278,9 @@ pub(crate) fn knowledge_document_writes<'py>(
 }
 
 #[pyfunction]
-fn knowledge_quota_query<'py>(owner: Value<'py>) -> (&'static str, (Value<'py>, Value<'py>)) {
+pub(crate) fn knowledge_quota_query<'py>(
+    owner: Value<'py>,
+) -> (&'static str, (Value<'py>, Value<'py>)) {
     (
         "SELECT count(*), coalesce(sum(chars), 0), \
         (SELECT coalesce(sum(length(o.original) + coalesce(length(o.secrets),0)),0) \
@@ -285,7 +291,7 @@ fn knowledge_quota_query<'py>(owner: Value<'py>) -> (&'static str, (Value<'py>, 
 }
 
 #[pyfunction]
-fn knowledge_linked<'py>(rows: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(crate) fn knowledge_linked<'py>(rows: &Value<'py>) -> PyResult<Dict<'py>> {
     let out = PyDict::new(rows.py());
     for row in rows.try_iter()? {
         let row = row?;

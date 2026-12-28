@@ -12,7 +12,7 @@ type Declaration<'py> = (Value<'py>, Dict<'py>, Dict<'py>);
 type Sources<'py> = (Dict<'py>, Value<'py>, Value<'py>);
 
 #[pyfunction]
-fn section_offer<'py>(
+pub(crate) fn section_offer<'py>(
     section: &str,
     declaration: Declaration<'py>,
     fields: &Dict<'py>,
@@ -76,7 +76,7 @@ fn mcp_rule_block(
 }
 
 #[pyfunction]
-fn diarize_models<'py>(
+pub(super) fn diarize_models<'py>(
     conn: &Value<'py>,
     models: &Value<'py>,
     options: &Dict<'py>,
@@ -101,7 +101,7 @@ fn diarize_models<'py>(
 }
 
 #[pyfunction]
-fn dub_sources<'py>(
+pub(super) fn dub_sources<'py>(
     mode: &str,
     choices: &Value<'py>,
     trusted: &Value<'py>,

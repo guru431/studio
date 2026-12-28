@@ -74,7 +74,10 @@ fn connection_recipient<'py>(
 }
 
 #[pyfunction]
-fn connection_snapshot<'py>(conn: &Value<'py>, row: &Value<'py>) -> PyResult<Bound<'py, PyTuple>> {
+pub(super) fn connection_snapshot<'py>(
+    conn: &Value<'py>,
+    row: &Value<'py>,
+) -> PyResult<Bound<'py, PyTuple>> {
     let py = conn.py();
     let mut values = endpoint(conn)?;
     values.push(if row.is_none() {
@@ -93,7 +96,7 @@ fn connection_snapshot<'py>(conn: &Value<'py>, row: &Value<'py>) -> PyResult<Bou
 }
 
 #[pyfunction]
-fn connection_patch_values<'py>(
+pub(super) fn connection_patch_values<'py>(
     conn: &Value<'py>,
     body: &Value<'py>,
 ) -> PyResult<Bound<'py, PyTuple>> {
@@ -142,7 +145,7 @@ pub(super) fn connection_moved(
 }
 
 #[pyfunction]
-fn connection_display(
+pub(super) fn connection_display(
     item: &Dict<'_>,
     conn: &Value<'_>,
     external: bool,
@@ -202,7 +205,7 @@ fn section_resolve<'py>(
 }
 
 #[pyfunction]
-fn section_ready<'py>(
+pub(super) fn section_ready<'py>(
     pairs: &Value<'py>,
     server: &Value<'py>,
     dropped: &Value<'py>,
@@ -226,7 +229,7 @@ fn section_ready<'py>(
 }
 
 #[pyfunction]
-fn thinking_models<'py>(
+pub(super) fn thinking_models<'py>(
     conn: &Value<'py>,
     models: &Value<'py>,
     options: &Dict<'py>,
@@ -265,7 +268,7 @@ fn group_name<'py>(name: &Value<'py>) -> PyResult<Value<'py>> {
 }
 
 #[pyfunction]
-fn token_hint<'py>(secret: &Value<'py>) -> PyResult<Value<'py>> {
+pub(super) fn token_hint<'py>(secret: &Value<'py>) -> PyResult<Value<'py>> {
     let dots = "…".into_pyobject(secret.py())?;
     if secret.len()? > 8 {
         dots.add(secret.get_item(PySlice::new(secret.py(), -4, isize::MAX, 1))?)

@@ -67,7 +67,7 @@ def check_section(section: str) -> None:
 def _rows(user_id: int | None, section: str, *, include_shared: bool = True, gate: bool = True):
     clause, args = (access.shared_filter(user_id, "connection", "connection_id")
                     if user_id is not None and gate and include_shared else ("1", ()))
-    return state.DB.execute(*core.section_rows(user_id, section, include_shared, clause, args)).fetchall()
+    return core.provider_section_rows(state.DB, user_id, section, include_shared, clause, args)
 
 
 def links(user_id: int | None, section: str, *, gate: bool = True) -> list[Link]:
@@ -78,24 +78,20 @@ def links(user_id: int | None, section: str, *, gate: bool = True) -> list[Link]
 
 
 def sections_of(user_id: int | None, conn_id: int) -> list[str]:
-    rows = state.DB.execute("SELECT section FROM section_links WHERE user_id IS ? AND connection_id = ?",
-                            (user_id, conn_id))
+    rows = core.linked_section_rows(state.DB, user_id, conn_id)
     return core.linked_sections(rows, SECTIONS)
 
 
 def _default_row(user_id: int | None, section: str):
     if user_id is None:
         return None
-    return state.DB.execute("SELECT connection_id, model FROM section_defaults WHERE user_id = ? AND section = ?",
-                            (user_id, section)).fetchone()
+    return core.linked_default(state.DB, user_id, section)
 
 
 def default(user_id: int | None, section: str, available: list[Link] | None = None) -> "tuple[connections.Connection, str] | None":
     available = links(user_id, section) if available is None else available
     row = _default_row(user_id, section)
-    eligible = (link for link in available if link.models and
-                (not link.connection.shared or not connections.dropped(link.connection)))
-    return core.section_default(eligible, row)
+    return core.provider_choice(available, row, connections.dropped)
 
 
 def is_local(conn: "connections.Connection", model: str, section: str = "chat") -> bool:
@@ -110,10 +106,15 @@ def transcript_local_models(conn: "connections.Connection", models: Iterable[str
     return local if local and not cleaner_route.is_external(conn) else []
 
 
+def _snapshot(user_id):
+    gate = access.shared_filter(user_id, "connection", "connection_id")
+    return core.provider_overview_rows(state.DB, user_id, SECTIONS, gate, connections.list_for, Link, connections.dropped)
+
+
 def capabilities(user_id: int) -> dict[str, bool]:
     """Раздел готов: есть умолчание, а у раздела только через сервер — его адрес в списке; у чата — адрес не
     убран из списка (`connections.dropped`: ни сервер, ни браузер туда не пойдут)."""
-    choices = ((section, default(user_id, section)) for section in SECTIONS)
+    choices = ((section, chosen) for section, _, chosen in _snapshot(user_id))
     return core.section_ready(choices, SERVER_ONLY, connections.dropped)
 
 
@@ -145,8 +146,7 @@ def unlisted(conn: "connections.Connection") -> str:
 # ---- правка ------------------------------------------------------------------------
 
 def _link_row(user_id: int | None, section: str, conn_id: int):
-    return state.DB.execute("SELECT models FROM section_links WHERE user_id IS ? AND section = ? AND connection_id = ?",
-                            (user_id, section, conn_id)).fetchone()
+    return core.linked_models(state.DB, user_id, section, conn_id)
 
 
 def accepts(conn: "connections.Connection") -> list[str]:
@@ -283,8 +283,7 @@ def set_model_options(user_id: int | None, section: str, conn_id: int, body: Mod
                                       connections.admin_controls(user_id), cleaner_route.is_external)
     except ValueError as exc:
         raise _bad("model", *exc.args) from None
-    state.DB.execute("UPDATE connections SET model_options = ? WHERE id = ?",
-                     (core.json_encode(all_options, ensure_ascii=False), conn_id))
+    core.linked_model_options(state.DB, core.json_encode(all_options, ensure_ascii=False), conn_id)
 
 
 class DefaultIn(BaseModel):
@@ -308,27 +307,14 @@ def discovered(conn: "connections.Connection", section: str, ids: list[str]) -> 
 
 
 def _link_out(user_id: int | None, section: str, link: Link, passport: bool) -> dict:
-    conn = link.connection
-    item = connections.out(conn, passport)
-    inherited = conn.shared and user_id is not None
-    options = model_options.for_section(conn, section)
-    result = core.section_link_view(conn, section, item, link.models, None if inherited else catalog(conn, section),
-                                    inherited, options)
-    if section == "transcribe":
-        result["diarize_models"] = core.diarize_models(conn, link.models, options)
-    if section == "chat":
-        import capabilities
-        import httpx
+    import capabilities
+    import httpx
 
-        result["transcript_local_models"] = transcript_local_models(conn, link.models)
-        result["thinking_models"] = core.thinking_models(
-            conn, link.models, options, httpx.URL(conn.base_url).host, capabilities.profile(conn),
-            conn.base_url == getattr(state.CFG, "spark_chat_url", None))
-    if section == "chat" and passport:
-        # Unverified models remain absent. Never expose the passport's routes, probes or ungranted model IDs.
-        checked = connections.passport_of(conn) if inherited else item.get("passport")
-        result["capabilities"] = core.granted_capabilities(checked, link.models, options)
-    return result
+    return core.provider_link_card(
+        user_id, section, link, passport,
+        (connections.out, model_options.for_section, catalog, connections.passport_of),
+        (transcript_local_models, httpx.URL, capabilities.profile, getattr(state.CFG, "spark_chat_url", None)),
+    )
 
 
 def section_out(user_id: int | None, section: str, passport: bool = True) -> dict:
@@ -339,8 +325,9 @@ def section_out(user_id: int | None, section: str, passport: bool = True) -> dic
 
 
 def all_out(user_id: int | None, passport: bool = True) -> dict:
-    return {"sections": [section_out(user_id, s, passport) for s in SECTIONS],
-            "cleaner_sections": list(CLEANER) if cleaner_route.configured() else []}
+    items = [core.section_overview(section, NAMES, [_link_out(user_id, section, link, passport) for link in available], chosen)
+             for section, available, chosen in _snapshot(user_id)]
+    return {"sections": items, "cleaner_sections": list(CLEANER) if cleaner_route.configured() else []}
 
 
 async def found(user_id: int | None, section: str, conn_id: int) -> dict:

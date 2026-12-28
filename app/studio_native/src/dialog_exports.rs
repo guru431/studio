@@ -277,7 +277,7 @@ pub(crate) fn dialog_copy_ids<'py>(rows: &Value<'py>, uuid: &Value<'py>) -> PyRe
 }
 
 #[pyfunction]
-fn project_block_finish(
+pub(super) fn project_block_finish(
     item: &Value<'_>,
     digest: &Value<'_>,
     end: u64,
@@ -305,7 +305,7 @@ fn project_block_finish(
 type Source<'py> = (Value<'py>, Value<'py>, Value<'py>);
 
 #[pyfunction]
-fn project_file_write<'py>(
+pub(super) fn project_file_write<'py>(
     item: &Value<'py>,
     uid: &Value<'py>,
     pid: &Value<'py>,

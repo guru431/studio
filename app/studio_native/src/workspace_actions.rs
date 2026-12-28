@@ -191,7 +191,7 @@ pub(super) fn agent_chat_insert<'py>(
 }
 
 #[pyfunction]
-fn agent_chat_state<'py>(
+pub(super) fn agent_chat_state<'py>(
     scope: (i64, i64, String, String),
     state: &str,
     engine: &str,

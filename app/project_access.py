@@ -39,8 +39,7 @@ LIVE = "(m.expires IS NULL OR m.expires > ?)"
 def expire() -> None:
     """Истёкшие выдачи — прочь, как отзыв (`drop`, `wake`): при первом обращении к выдачам после срока. Внутри
     чужой транзакции не снимает — фильтр `LIVE` всё равно их не пропустит."""
-    if state.DB.in_transaction or state.DB.execute(
-            "SELECT 1 FROM project_members WHERE expires <= ? LIMIT 1", (clock.NOW(),)).fetchone() is None:
+    if not core.workspace_grants_expired(state.DB, clock.NOW):
         return
     with state.transaction(immediate=True, nested=False):
         grants = core.project_expire_grants(state.DB, clock.NOW())
@@ -204,7 +203,7 @@ async def set_role(aid: int, pid: str, uid: int, body: Role, request: Request):
     if confirm:
         await _check(request, aid, pid)
         expire()
-    if not state.DB.execute(*update).rowcount:
+    if not core.workspace_change_role(state.DB, update):
         raise HTTPException(404, {"code": "not_found", "message": "нет такого участника"})
     _journal(request, row, "add")
     log.info("пользователь %d: роль участника %d проекта компьютера %d изменена", request.state.user.id, uid, aid)

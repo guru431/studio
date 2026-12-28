@@ -3,8 +3,7 @@ import errno
 import os
 import re
 import shutil
-import stat
-import tempfile
+import uuid
 from pathlib import Path
 
 IDENT = re.compile(r"[0-9a-f]{32}")
@@ -35,22 +34,21 @@ def storage(control):
 
 def work(path):
     # Jobs staged before the upgrade retain their original location.
-    if (path / "external").is_file():
-        return storage(path.parent) / "jobs" / path.name
-    return path
+    from studio_native import core
+
+    return core.spool_workspace(path, storage)
 
 
 def prepare(path):
-    if storage(path.parent) != path.parent:
-        (path / "external").touch()
-    (work(path) / "inputs").mkdir(mode=0o700, parents=True)
+    from studio_native import core
+
+    core.spool_prepare(path, storage, work)
 
 
 def remove_job(path):
-    data = work(path)
-    if data != path and data.exists():
-        shutil.rmtree(data)
-    shutil.rmtree(path)
+    from studio_native import core
+
+    core.spool_remove_job(path, work, shutil.rmtree)
 
 
 def relative_name(name):
@@ -61,51 +59,21 @@ def relative_name(name):
 
 def open_regular(path):
     """Open each component without following links and keep the verified file descriptor."""
-    path = path.absolute()
-    if os.name == "posix":
-        directory = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
-        parent = os.open(path.anchor, directory)
-        try:
-            for part in path.parts[1:-1]:
-                child = os.open(part, directory, dir_fd=parent)
-                os.close(parent)
-                parent = child
-            fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-        finally:
-            os.close(parent)
-    else:
-        if any(node.is_symlink() or node.is_junction() for node in (path, *path.parents)):
-            raise OSError("invalid file")
-        fd = os.open(path, os.O_RDONLY | os.O_BINARY)
-    stream = os.fdopen(fd, "rb")
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
-        stream.close()
-        raise OSError("invalid file")
-    return stream
+    from studio_native import core
+
+    return core.spool_open(path)
 
 
 def read(path, default=None):
     from studio_native import core
 
-    try:
-        with open_regular(path) as stream:
-            return core.json_decode(stream.read())
-    except FileNotFoundError:
-        return default
+    return core.spool_read(path, default, open_regular)
 
 
 def write(path, value):
     from studio_native import core
 
-    temp = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, mode="wb", delete=False) as stream:
-            temp = Path(stream.name)
-            stream.write(core.json_bytes(value))
-        temp.replace(path)
-    finally:
-        if temp is not None:
-            temp.unlink(missing_ok=True)
+    core.spool_write(path, value, uuid.uuid4().hex)
 
 
 def jobs(spool):

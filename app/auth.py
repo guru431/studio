@@ -135,10 +135,7 @@ def device_class(user_agent: str | None) -> str | None:
 
 def create_session(user_id: int, device: str | None = None) -> tuple[str, str]:
     """(значение cookie, csrf). Токены — token_urlsafe, без `=`: Starlette не берёт их в кавычки."""
-    now = clock.NOW()
-    value, csrf = security.new_token(), security.new_token()
-    core.session_start(state.DB, user_id, security.digest(value), csrf, now, SESSION_SEC, device)
-    return value, csrf
+    return core.login_start(state.DB, user_id, device, clock.NOW(), SESSION_SEC, security.new_token, security.digest)
 
 
 def _live(value: str | None, renew: bool = True) -> tuple[User, str, bool, bool] | None:
@@ -167,11 +164,9 @@ def forget_sessions(user_id: int, digests: list[str]) -> None:
 
 
 def end_session(digest: str) -> int | None:
-    rows = state.DB.execute("DELETE FROM sessions WHERE digest = ? RETURNING user_id", (digest,)).fetchall()
-    if not rows:
-        return None
-    user_id = rows[0]["user_id"]
-    forget_sessions(user_id, [digest])
+    user_id = core.session_end(state.DB, digest)
+    if user_id is not None:
+        forget_sessions(user_id, [digest])
     return user_id
 
 
@@ -195,17 +190,17 @@ async def guard(request: Request, call_next):
     if live is None:
         return JSONResponse({"detail": {"code": "login", "message": "нужен вход"}}, status_code=401)
     user, csrf, renewed, screen = live
-    if request.method != "GET":
-        sent = request.headers.get(CSRF_HEADER, "")
-        # байты: compare_digest со строкой не-ASCII падает TypeError
-        if not hmac.compare_digest(sent.encode("utf-8"), csrf.encode("utf-8")):
-            return JSONResponse({"detail": {"code": "csrf", "message": "обновите страницу"}}, status_code=403)
-    digest = security.digest(request.cookies[COOKIE])
     import email_accounts
-    if not email_accounts.has_email(user.id) and path not in email_accounts.EMAIL_PATHS and path not in SCREEN_LOCK_PATHS:
+    status, digest = core.session_gate(
+        request, user.id, csrf, screen, (COOKIE, CSRF_HEADER, email_accounts.EMAIL_PATHS, SCREEN_LOCK_PATHS),
+        (hmac.compare_digest, security.digest, email_accounts.has_email, lock_policy.blocks),
+    )
+    if status == 403:
+        return JSONResponse({"detail": {"code": "csrf", "message": "обновите страницу"}}, status_code=403)
+    if status == 428:
         return JSONResponse({"detail": {"code": "email_required", "message": "Подтвердите почту учётной записи"}},
                             status_code=428, headers={"Cache-Control": "no-store"})
-    if screen and path not in SCREEN_LOCK_PATHS and lock_policy.blocks(request, user.id, digest):
+    if status == 423:
         response = JSONResponse({"detail": {"code": "screen_locked", "message": "студия заперта"}}, status_code=423,
                                 headers={"Cache-Control": "no-store"})
     else:
@@ -289,7 +284,7 @@ def still_valid(uid: int, pw_hash: str) -> bool:
 
 
 def _password_fails(uid: int) -> int:
-    return state.DB.execute("SELECT count(*) FROM auth_attempts WHERE actor=?", (_bucket(("pw", uid)),)).fetchone()[0]
+    return core.login_failure_count(state.DB, _bucket(("pw", uid)))
 
 
 async def confirm_password(uid: int, password: str, what: str, message: str = "пароль неверен", *,
@@ -329,7 +324,7 @@ async def _verify_password(row, password: str) -> bool:
 
 
 def _login_fails(login: str) -> int:
-    return state.DB.execute("SELECT count(*) FROM auth_attempts WHERE actor=?", (_bucket(("pair", login)),)).fetchone()[0]
+    return core.login_failure_count(state.DB, _bucket(("pair", login)))
 
 
 # ---- страницы --------------------------------------------------------------
@@ -412,7 +407,7 @@ async def login(request: Request):
     if uid is not None:               # сессия — без await после сверки
         import email_accounts
         import totp
-        row = state.DB.execute("SELECT email_codes FROM users WHERE id=?", (uid,)).fetchone()
+        row = core.login_mail_setting(state.DB, uid)
         try:
             if totp.enabled(uid):        # приложение — вместо письма: вход не зависит от SMTP
                 token = totp.challenge(uid, request, next_)
@@ -438,8 +433,7 @@ async def login(request: Request):
 
 def identity_name(value: str) -> str:
     """Логин и почта делят один счёт неверных паролей."""
-    row = state.DB.execute("SELECT login FROM users WHERE login=? OR email=?", (value, value)).fetchone()
-    return row[0] if row else value
+    return core.login_identity(state.DB, value)
 
 
 def finish_login(uid: int, request: Request, next_: str = "", *, as_json: bool = False) -> Response:
@@ -447,19 +441,11 @@ def finish_login(uid: int, request: Request, next_: str = "", *, as_json: bool =
     после перенаправления по стандарту Fetch приходит без фрагмента, и страница потеряла бы `#/…`."""
     import email_accounts
     ip = client_ip(request)
-    replaced = request.cookies.get(COOKIE)
-    if replaced:
-        end_session(security.digest(replaced))
-    agent = request.headers.get("user-agent")
-    device = device_class(agent)
-    value, _ = create_session(uid, device)
-    session_devices.remember(security.digest(value), agent, ip)
-    browser, system, _ = session_devices.describe(agent)
-    # браузер без версии — подробностью входа: письмо о новом входе (email_accounts.notice_due) сверяет вид
-    # устройства, браузер и адрес с прежними входами, а версия меняется с каждым обновлением браузера
-    family = core.login_family(browser)
-    notice = email_accounts.notice_due(uid, device, family, ip)
-    security_log.record(uid, "login", digest=security.digest(value), ip=ip, detail=family)
+    value, device, browser, system, notice = core.login_device(
+        uid, request.cookies.get(COOKIE), request.headers.get("user-agent"), ip,
+        (security.digest, end_session, create_session, session_devices.remember,
+         email_accounts.notice_due, security_log.record),
+    )
     log.info("вход с %s: успешно", ip)
     target = login_target(next_) if email_accounts.has_email(uid) else "/account/email"
     response = (JSONResponse({"next": target}, headers={"Cache-Control": "no-store"}) if as_json

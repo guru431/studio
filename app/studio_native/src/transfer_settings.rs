@@ -15,7 +15,7 @@ use pyo3::types::{PyDict, PyList};
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn disk_commit<'py>(
+pub(super) fn disk_commit<'py>(
     db: &Obj<'py>,
     uid: i64,
     previous: &Obj<'py>,

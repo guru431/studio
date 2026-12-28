@@ -39,7 +39,7 @@ pub(super) fn speech_latest<'py>(
 }
 
 #[pyfunction]
-fn speech_chat_query<'py>(
+pub(super) fn speech_chat_query<'py>(
     uid: &Value<'py>,
     before: &Value<'py>,
     ident: &Value<'py>,
@@ -56,7 +56,7 @@ fn speech_chat_query<'py>(
 }
 
 #[pyfunction]
-fn speech_source_refusal<'py>(
+pub(super) fn speech_source_refusal<'py>(
     servers: &Value<'py>,
     restriction: &Value<'py>,
     code: &str,
@@ -109,7 +109,7 @@ pub(super) fn speech_translation_routed(row: &Value<'_>) -> PyResult<Option<bool
 }
 
 #[pyfunction]
-fn speech_patch<'py>(
+pub(super) fn speech_patch<'py>(
     row: &Value<'py>,
     kept: &Value<'py>,
     fields: &Value<'py>,
@@ -293,7 +293,11 @@ fn transcript_patch<'py>(
 }
 
 #[pyfunction]
-fn transcript_response(row: &Dict<'_>, segments: &Value<'_>, files: &List<'_>) -> PyResult<()> {
+pub(super) fn transcript_response(
+    row: &Dict<'_>,
+    segments: &Value<'_>,
+    files: &List<'_>,
+) -> PyResult<()> {
     row.set_item("segments", segments)?;
     if !files.is_empty() {
         let listed = PyList::empty(row.py());

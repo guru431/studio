@@ -10,7 +10,7 @@ type List<'py> = Bound<'py, PyList>;
 type Words<'py> = (Value<'py>, Value<'py>, Value<'py>);
 
 #[pyfunction]
-fn turn_call_guard<'py>(
+pub(crate) fn turn_call_guard<'py>(
     task: &Value<'py>,
     call: &Value<'py>,
     key: &Value<'py>,

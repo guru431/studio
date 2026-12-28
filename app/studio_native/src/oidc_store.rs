@@ -5,7 +5,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 #[pyfunction]
-fn oidc_session<'py>(
+pub(super) fn oidc_session<'py>(
     db: &Obj<'py>,
     digest: &Obj<'py>,
     cutoff: f64,
@@ -24,7 +24,7 @@ fn oidc_session<'py>(
 }
 
 #[pyfunction]
-fn oidc_store_grant<'py>(
+pub(super) fn oidc_store_grant<'py>(
     db: &Obj<'py>,
     token: &Obj<'py>,
     session: &Obj<'py>,
@@ -58,7 +58,7 @@ fn oidc_store_code<'py>(
 type Owner<'py> = Option<(Obj<'py>, Obj<'py>)>;
 
 #[pyfunction]
-fn oidc_code_owner<'py>(
+pub(super) fn oidc_code_owner<'py>(
     db: &Obj<'py>,
     digest: &Obj<'py>,
     binding: &Obj<'py>,
@@ -89,7 +89,7 @@ fn oidc_code_owner<'py>(
 }
 
 #[pyfunction]
-fn oidc_store_access<'py>(
+pub(super) fn oidc_store_access<'py>(
     db: &Obj<'py>,
     token: &Obj<'py>,
     session: &Obj<'py>,

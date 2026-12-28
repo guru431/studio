@@ -70,7 +70,7 @@ async def revoke_chat_share(aid: int, chat: str, request: Request):
     _, source = _source(request, aid, chat)
     row = chat_shares._owned(request, **source)
     if row:
-        state.DB.execute("DELETE FROM chat_shares WHERE id = ?", (row["id"],))
+        core.dialog_revoke_link(state.DB, row["id"])
         chat_shares._journal(request, "share_revoke", source)
     return Response(status_code=204)
 

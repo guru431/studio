@@ -36,7 +36,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from contextlib import closing, contextmanager, suppress
+from contextlib import closing, contextmanager
 from functools import wraps
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -201,7 +201,7 @@ def recover_email(values: dict[str, str]) -> int:
     before, state.DB = state.DB, conn               # security_log пишет через state.DB
     try:
         db.migrate(conn)
-        row = conn.execute("SELECT id FROM users WHERE login=?", (login,)).fetchone()
+        row = core.operator_account_id(conn, login)
         if row is None:
             print("учётка не найдена", file=sys.stderr)
             return 2
@@ -220,16 +220,14 @@ def recover_email(values: dict[str, str]) -> int:
 
 
 def _ensure_admin(conn, login: str, password: str, email: str | None = None) -> int:
-    row = conn.execute("SELECT id, pw_hash, ldap_guid FROM users WHERE login = ?", (login,)).fetchone()
+    row = core.operator_account(conn, login)
     if row is None:
         if not email:
             print("для первого администратора нужен STUDIO_ADMIN_EMAIL", file=sys.stderr)
             return 2
         try:
-            conn.execute("INSERT INTO users(id, login, name, pw_hash, is_admin, created, email, theme)"
-                         " VALUES (?, ?, ?, ?, 1, ?, ?, ?)", (db.next_user_id(conn), login, login,
-                                                           security.hash_password(password), clock.NOW(), email,
-                                                           db.DEFAULT_THEME))
+            core.operator_create(conn, db.next_user_id(conn), login, security.hash_password(password),
+                                 clock.NOW(), email, db.DEFAULT_THEME)
         except sqlite3.IntegrityError:
             print("логин или почта уже используются", file=sys.stderr)
             return 2
@@ -239,16 +237,9 @@ def _ensure_admin(conn, login: str, password: str, email: str | None = None) -> 
         print("выберите отдельный логин локального администратора: эта учётка связана с LDAP", file=sys.stderr)
         return 2
     changed = not security.verify_password(password, row["pw_hash"])
-    conn.execute("BEGIN")
-    try:
-        reset = (lambda: security.hash_password(password)) if changed else None
-        if not core.operator_promote(conn, row["id"], reset):
-            conn.execute("ROLLBACK")
-            return 2
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
+    reset = (lambda: security.hash_password(password)) if changed else None
+    if not core.operator_update_admin(conn, row["id"], reset):
+        return 2
     print(f"администратор {login}: " + ("пароль сменён, сессии закрыты" if changed else "уже есть, пароль прежний"))
     return 0
 
@@ -292,8 +283,8 @@ def backup() -> int:
 def _backup_lock(cfg: config.Config):
     # Отдельный файл на локальном диске: блокировка не мешает писать рабочую базу.
     lock_path = cfg.db_path.with_name(f".{cfg.db_path.name}.backup-lock")
-    with closing(sqlite3.connect(lock_path, timeout=1800)) as lock:
-        lock.execute("BEGIN IMMEDIATE")
+    with (closing(sqlite3.connect(lock_path, timeout=1800)) as lock,
+          core.WriteTransaction(lock, True, nested=False)):
         yield
 
 
@@ -309,34 +300,12 @@ def _backup_folder(cfg: config.Config) -> Path:
 
 def _publish_backup(local: Path, target: Path) -> None:
     with closing(sqlite3.connect(local.as_uri() + "?mode=ro", uri=True)) as copy:
-        if copy.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-            raise sqlite3.DatabaseError("backup integrity check failed")
-    target.parent.mkdir(mode=0o700, exist_ok=True)
-    with suppress(OSError):
-        target.parent.chmod(0o700)
-    staged = target.with_name(f".{target.name}.part")
-    try:
-        shutil.copyfile(local, staged)
-        with suppress(OSError):
-            staged.chmod(0o600)
-        with local.open("rb") as original, staged.open("r+b") as published:
-            os.fsync(published.fileno())
-            expected = core.stream_sha256(original, 256 << 10)
-            if expected != core.stream_sha256(published, 256 << 10):
-                raise OSError("backup differs from the verified local snapshot")
-        os.replace(staged, target)
-    finally:
-        staged.unlink(missing_ok=True)
+        core.database_integrity(copy)
+    core.publish_snapshot(local, target, shutil.copyfile, os.replace)
 
 
 def _rotate_backups(folder: Path, published: Path) -> None:
-    daily = list(folder.iterdir())
-    try:
-        migration_paths = list((folder / "migrations").iterdir())
-    except FileNotFoundError:  # Предмиграционных снимков может ещё не быть.
-        migration_paths = []
-    for stale in core.backup_selection(daily, migration_paths, published, MIGRATION_NAME):
-        stale.unlink()
+    core.retire_snapshots(folder, published, MIGRATION_NAME)
 
 
 def _copy_backup(cfg: config.Config) -> int:
@@ -346,12 +315,9 @@ def _copy_backup(cfg: config.Config) -> int:
     try:
         folder = _backup_folder(cfg)
         # и снимки убитых запусков прежних суток: запуски сериализованы блокировкой, чужого живого снимка нет
-        for old in cfg.db_path.parent.glob(".studio-????????.db.part"):
-            old.unlink(missing_ok=True)
+        core.snapshot_parts(cfg.db_path.parent, True, None)
         with closing(sqlite3.connect(cfg.db_path)) as src, closing(sqlite3.connect(local)) as dst:
-            src.backup(dst)
-            # копия — один файл без -wal/-shm: открывать её с шары и переносить проще
-            dst.execute("PRAGMA journal_mode=DELETE")
+            core.database_snapshot(src, dst, None)
         _publish_backup(local, folder / name)
     except (OSError, sqlite3.Error) as e:
         print(f"копия базы не сделана ({type(e).__name__})", file=sys.stderr)
@@ -364,8 +330,7 @@ def _copy_backup(cfg: config.Config) -> int:
     print(f"копия базы: {name}")
     try:
         _rotate_backups(folder, folder / name)
-        for old in folder.glob(".studio-????????.db.part"):
-            old.unlink()
+        core.snapshot_parts(folder, False, None)
     except OSError as e:
         print(f"старые копии не убраны ({type(e).__name__})", file=sys.stderr)
         return 1
@@ -378,7 +343,7 @@ def migration_backup(cfg: config.Config) -> int:
     if not cfg.db_path.exists():
         return 0
     with _backup_lock(cfg), closing(sqlite3.connect(cfg.db_path.as_uri() + "?mode=ro", uri=True)) as src:
-        previous = src.execute("PRAGMA user_version").fetchone()[0]
+        previous = core.snapshot_schema(src)
         if previous == db.VERSION:
             return 0
         if previous > db.VERSION:
@@ -389,25 +354,20 @@ def migration_backup(cfg: config.Config) -> int:
         with tempfile.TemporaryDirectory(prefix=".studio-migration-", dir=cfg.db_path.parent) as temp:
             local = Path(temp) / "snapshot.db"
             with closing(sqlite3.connect(local)) as dst:
-                src.backup(dst)
-                dst.execute("PRAGMA journal_mode=DELETE")
-                if dst.execute("PRAGMA user_version").fetchone()[0] != previous:
-                    raise sqlite3.DatabaseError("schema changed during backup")
+                core.database_snapshot(src, dst, previous)
             now = datetime.fromtimestamp(clock.NOW(), timezone.utc)
             name = f"schema-{previous}-{now:%Y%m%dT%H%M%SZ}-{secrets.token_hex(6)}.db"
             target = folder / "migrations" / name
             _publish_backup(local, target)
         _rotate_backups(folder, target)
-        for stale in (folder / "migrations").glob(".schema-*.db.part"):
-            if MIGRATION_NAME.fullmatch(stale.name[1:-5]):
-                stale.unlink()
+        core.snapshot_parts(folder / "migrations", False, MIGRATION_NAME)
     print(f"migration backup: {name}")
     return 0
 
 
 def _newest_backup(folder: Path) -> "Path | None":
-    names = sorted(p.name for p in folder.glob(BACKUP_GLOB))
-    return folder / names[-1] if names else None
+    _, name = core.snapshot_directory(folder, BACKUP_GLOB, True)
+    return folder / name if name else None
 
 
 def _check_copy(conn: sqlite3.Connection, cfg: config.Config, out: dict, *, check_media=True) -> None:
@@ -431,8 +391,7 @@ def _check_copy(conn: sqlite3.Connection, cfg: config.Config, out: dict, *, chec
 def _rotation_snapshot(source: Path, target: Path) -> None:
     with (closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as old,
           closing(sqlite3.connect(target)) as new):
-        old.backup(new)
-        new.execute("PRAGMA journal_mode=DELETE")
+        core.database_snapshot(old, new, None)
 
 
 def _rotated_copy(conn: sqlite3.Connection, cfg: config.Config, new_key: str) -> None:
@@ -451,17 +410,15 @@ def _rotated_copy(conn: sqlite3.Connection, cfg: config.Config, new_key: str) ->
     with core.WriteTransaction(conn, True, nested=False):
         core.backup_rotate_fields(conn, db.VERSION, mcp_sources.STAMP_ALIAS_PREFIX,
                                   _ROTATION_UPDATES, mcp_sources.cipher_stamp)
-        conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)",
-                     (security.DERIVATION_SEED_KEY, after.encrypt(cfg.data_key.encode("ascii"))))
-        cleaner = conn.execute("SELECT value FROM settings WHERE key = ?", (cleaner_route.SETTINGS_KEY,)).fetchone()
+        core.service_init_setting(conn, security.DERIVATION_SEED_KEY, after.encrypt(cfg.data_key.encode("ascii")))
+        cleaner = core.service_setting(conn, cleaner_route.SETTINGS_KEY)
         if cleaner is not None:
             blob = cleaner[0].encode("ascii") if isinstance(cleaner[0], str) else cleaner[0]
             settings = core.json_decode(after.decrypt(blob))
             if not isinstance(settings, dict):
                 raise ValueError("invalid Cleaner settings")
             policy = cleaner_route._policy_value(blob, {"forced": settings.get("forced", False), "web": settings.get("web", False)})
-            conn.execute("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                         (cleaner_route.POLICY_KEY, policy))
+            core.service_put_setting(conn, cleaner_route.POLICY_KEY, policy)
 
 
 def rotate_data_key(target: Path, values: dict[str, str]) -> int:
@@ -496,15 +453,8 @@ def rotate_data_key(target: Path, values: dict[str, str]) -> int:
                 _rotated_copy(conn, cfg, new_key)
                 report = core.backup_report(_BACKUP_NAMES, False)
                 _check_copy(conn, replace(cfg, data_key=new_key), report, check_media=False)
-                if report["problems"]:
-                    raise ValueError("verification failed")
-                conn.execute("PRAGMA journal_mode=DELETE")
-            for database in (original, candidate):
-                database.chmod(0o600)
-                with database.open("rb+") as stream:
-                    os.fsync(stream.fileno())
-            os.link(original, backup)
-            os.link(candidate, target)
+                core.database_seal_copy(conn, report)
+            core.publish_rotation(original, candidate, backup, target)
     except (OSError, sqlite3.Error, ValueError, TypeError, InvalidToken):
         print("Ротация не выполнена. Проверьте схему, ключ, целостность базы и свободное место", file=sys.stderr)
         return 1
@@ -550,8 +500,7 @@ def verify_backup(path: "str | Path | None" = None) -> dict:
     except (OSError, sqlite3.Error) as e:
         out["problems"].append(f"копию не удалось прочитать ({type(e).__name__})")
     finally:
-        for extra in ("", "-journal", "-wal", "-shm"):
-            Path(f"{tmp}{extra}").unlink(missing_ok=True)
+        core.remove_verification(tmp)
     core.backup_complete(out, clock.NOW() - start)
     return out
 
@@ -568,17 +517,16 @@ def record_check(conn: sqlite3.Connection, out: dict, *, notified: bool = False)
 
 
 def _record_result(conn: sqlite3.Connection, key: str, result: dict) -> None:
-    conn.execute("INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                 (key, core.json_encode(result)))
+    core.service_put_setting(conn, key, core.json_encode(result))
 
 
 def last_check(conn: sqlite3.Connection) -> "dict | None":
-    row = conn.execute("SELECT value FROM settings WHERE key = ?", (CHECK_KEY,)).fetchone()
+    row = core.service_setting(conn, CHECK_KEY)
     return core.json_decode(row[0]) if row else None
 
 
 def last_copy(conn: sqlite3.Connection) -> "dict | None":
-    row = conn.execute("SELECT value FROM settings WHERE key = ?", (COPY_KEY,)).fetchone()
+    row = core.service_setting(conn, COPY_KEY)
     return core.json_decode(row[0]) if row else None
 
 
@@ -608,7 +556,7 @@ def verify_command(argv: list[str]) -> int:
 def reconcile_media(source: Path, folder: Path, *, list_paths=False) -> dict:
     """Compare a standalone SQLite backup with regular files in the user directories."""
     with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
-        expected = core.backup_media(conn.execute("SELECT user_id, id, rel_path, has_thumb FROM media"))
+        expected = core.backup_media(core.snapshot_media(conn))
 
     return core.backup_inventory(folder, expected, list_paths)
 
@@ -626,7 +574,7 @@ class _RehearsalTransport(httpx.HTTPTransport):
 
 
 def last_rehearsal(conn: sqlite3.Connection) -> dict | None:
-    row = conn.execute("SELECT value FROM settings WHERE key = 'restore_rehearsal'").fetchone()
+    row = core.service_setting(conn, "restore_rehearsal")
     return core.json_decode(row[0]) if row else None
 
 
@@ -657,20 +605,10 @@ def rehearsal(source: Path, record: Path | None = None) -> int:
                 if issue := core.rehearsal_issue(report, _BACKUP_NAMES):
                     meta["stage"] = issue
                     return 1
-                uid = db.next_user_id(conn)
-                conn.execute("INSERT INTO users(id, login, name, pw_hash, created, email) VALUES (?, ?, ?, ?, ?, ?)",
-                             (uid, login, "Rehearsal", security.hash_password(password), clock.NOW(),
-                              f"{login}@example.com"))
-                payload = b"Studio rehearsal\n"
-                (media_dir / "rehearsal.txt").write_bytes(payload)
-                conn.execute("INSERT INTO media(id, user_id, rel_path, mime, size, has_thumb, download_name, created)"
-                             " VALUES (?, ?, 'rehearsal.txt', 'text/plain', ?, 0, 'rehearsal.txt', ?)",
-                             (file_id, uid, len(payload), clock.NOW()))
-            env = {name: value for name, value in os.environ.items() if not name.startswith("STUDIO_")}
-            env.update(STUDIO_DATA_KEY=key, STUDIO_DB=str(copy), STUDIO_MEDIA_DIR=str(media_dir), STUDIO_ORIGIN=origin,
-                       STUDIO_REHEARSAL_CHILD="1")
-            args = [sys.executable, "-m", "uvicorn", "main:app", "--app-dir", str(Path(__file__).parent),
-                    "--uds", str(sock), "--no-access-log"]
+                payload = core.rehearsal_records(conn, db.next_user_id(conn), login, security.hash_password(password),
+                                                 clock.NOW, file_id, media_dir / "rehearsal.txt")
+            env, args = core.rehearsal_launch(os.environ, key, copy, media_dir, origin, sys.executable,
+                                              Path(__file__).parent, sock)
             meta["stage"] = "startup"
             with subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as web:
                 try:

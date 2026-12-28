@@ -72,20 +72,17 @@ def _workbench_jobs(uid=None):
     if root is None or not root.is_dir():
         return
     for folder in media_spool.jobs(root):
-        job = media_spool.read(folder / "job.json", {})
-        if "owner" not in job or (uid is not None and job["owner"] != uid) or (folder / "purge").exists():
-            continue
-        status = media_spool.status(folder)
-        if status.get("state") in ("queued", "running", "done", "cancelled", "failed"):
-            yield folder, job, status
+        if entry := core.board_workbench_job(folder, uid, media_spool.read, media_spool.status):
+            yield entry
 
 
 def active_users(now: float) -> set[int]:
     """Only account IDs, with the same state predicates as the job list. No bridge or upstream calls."""
-    sql, args = core.active_accounts(RUNNING, mcp_sections.GALLERY_ACTIVE, now - chat.ALIVE_SEC)
-    users = state.DB.execute(sql, args)
-    return core.activity_users(users, images.JOBS.values(), images.TEXT_KINDS, owui_link.LINKS.values(),
-                               bridge.INITIATORS, bridge.LINKS, _workbench_jobs(), media_spool.ACTIVE)
+    return core.board_accounts(
+        state.DB, RUNNING, mcp_sections.GALLERY_ACTIVE, now - chat.ALIVE_SEC,
+        (images.JOBS.values(), images.TEXT_KINDS, owui_link.LINKS.values(), bridge.INITIATORS, bridge.LINKS),
+        _workbench_jobs(), media_spool.ACTIVE,
+    )
 
 
 #: «Отменить» идущей и ждущей строки — обычный адрес отмены раздела (защита раздела — та же: 423)
@@ -108,8 +105,7 @@ def _rows(table: str, uid: int, running: tuple, after: float, columns: str = "*"
           hidden: tuple[str, tuple] = ("", ())) -> tuple[list, list]:
     """Идущие и готовые после `after` строки таблицы истории пользователя; `hidden` — подзапрос id, которых
     не показывать, и его аргументы (`lock_policy.hidden_scans`). Записи корзины (`deleted`) — мимо."""
-    active, done = core.job_selection(table, columns, uid, running, TERMINAL, hidden, (after, FINISHED_MAX))
-    return state.DB.execute(*active).fetchall(), state.DB.execute(*done).fetchall()
+    return core.board_history_rows(state.DB, (table, columns), uid, running, TERMINAL, hidden, (after, FINISHED_MAX))
 
 
 def _panels(section, rows, jobs, unread=()):
@@ -136,11 +132,7 @@ def _video(uid: int, after: float) -> list:
 
 
 def _mcp_gallery(uid: int, after: float) -> list:
-    items = []
-    for section, query, title in (("photo", images.MCP_PHOTOS, "Картинка"), ("video", videos.MCP_VIDEOS, "Ролик")):
-        rows = state.DB.execute(core.activity_gallery(query), (uid, after))
-        items.extend(core.gallery_jobs(rows, section, title, mcp_sections.ACTIVE, CANCEL[section]))
-    return items
+    return core.board_gallery(state.DB, uid, after, images.MCP_PHOTOS, videos.MCP_VIDEOS, mcp_sections.ACTIVE, CANCEL)
 
 
 def _transcribe(uid: int, after: float) -> list:
@@ -170,41 +162,23 @@ def _speech(uid: int, after: float) -> list:
     последней кончившейся; запись чата, не получившаяся за JOBS_RECENT_SEC, делает готовый чат ошибкой (как push)."""
     columns = f"id, user_id, chat_id, created, queued, state, detail, finished, substr(text, 1, {SPEECH_TITLE + 1}) AS text"
     going, done = _rows("speeches", uid, RUNNING["speeches"], after, columns)
-    groups = core.speech_jobs(going, done)
-    query = core.speech_headers(uid, groups, SPEECH_TITLE, clock.NOW() - JOBS_RECENT_SEC)
-    headers = state.DB.execute(*query) if query else ()
-    return core.speech_panels(groups, headers, speeches.JOBS, speeches.waiting, _item, SPEECH_TITLE)
+    return core.board_speech(state.DB, uid, going, done, SPEECH_TITLE, clock.NOW() - JOBS_RECENT_SEC,
+                             (speeches.JOBS, speeches.waiting, _item))
 
 
 def _chat_done(uid: int, after: float) -> list:
     """Кончившиеся после `after` ответы через сервер (`chat.ANSWERED`), чьи диалог и сообщение ещё есть."""
-    mine = core.activity_answers(chat.ANSWERED, uid, after)
-    if not mine:
-        return []
-    rows = state.DB.execute(*core.activity_replies(uid, mine)).fetchall()
-    return core.chat_panels(rows, chat.STREAMS, mine, _card)
+    return core.board_answers(state.DB, uid, after, chat.ANSWERED, chat.STREAMS, _card)
 
 
 def _chat(uid: int) -> list:
     """Идущие ответы через сервер своих диалогов (частичный индекс `messages_streaming`)."""
-    rows = state.DB.execute("SELECT m.id, m.chat_id, m.created, c.title FROM messages m JOIN chats c ON c.id = m.chat_id"
-                            " WHERE c.user_id = ? AND c.deleted IS NULL AND m.status = 'streaming' AND m.via = 'server'"
-                            " ORDER BY m.created DESC", (uid,)).fetchall()
+    rows = core.board_active_chats(state.DB, uid)
     return core.chat_panels(rows, chat.STREAMS, None, _card)
 
 
-def _workbench_items(uid, after):
-    for folder, job, info in _workbench_jobs(uid):
-        finished_at = info.get("finished")
-        if info.get("state") in TERMINAL:
-            if finished_at is None:
-                try:
-                    finished_at = (folder / "status.json").stat().st_mtime
-                except FileNotFoundError:
-                    continue
-            if finished_at < after:
-                continue
-        yield core.media_job(folder.name, job, info, finished_at, STATES, media_spool.TTL)
+def _workbench_items(uid, after, ident="", queues=None):
+    return core.board_media(_workbench_jobs(uid), after, TERMINAL, STATES, media_spool.TTL, ident, queues)
 
 
 class HistoryQuery(BaseModel):
@@ -217,10 +191,7 @@ async def history(uid, hidden, limit, offset=0, ident="", queues=None):
     by_section = core.board_queues(state.DB, uid, hidden, ident, HISTORY_TABLES, queues, offset + limit)
     media_items = []
     if "media" not in hidden:
-        def workbench():
-            states = (info["state"] for _, _, info in _workbench_jobs(uid))
-            return core.activity_media(_workbench_items(uid, 0), ident, queues, states)
-        media_items = await asyncio.to_thread(workbench)
+        media_items = await asyncio.to_thread(_workbench_items, uid, 0, ident, queues)
     return core.job_history(by_section, media_items, offset, limit)
 
 
@@ -267,7 +238,7 @@ async def list_jobs(request: Request, since: "float | None" = None, visible: "bo
              + _transcribe(uid, after) + _ocr(uid, after, hidden)
              + _translate(uid, after, hidden) + _speech(uid, after) + ([] if "chat" in hidden else _chat_done(uid, after)))
     if "media" not in hidden:
-        items.extend(await asyncio.to_thread(lambda: list(_workbench_items(uid, after))))
+        items.extend(await asyncio.to_thread(_workbench_items, uid, after))
         hidden = lock_policy.hidden(request.state.digest)
     running, finished, subscribed = core.board_overview(state.DB, uid, request.state.digest, items,
                                                         hidden, _chat, FINISHED_MAX)

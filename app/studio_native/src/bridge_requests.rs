@@ -35,7 +35,7 @@ fn release(records: &Dict<'_>, key: &Value<'_>, held: &Value<'_>) -> PyResult<()
 }
 
 #[pyfunction]
-fn receipt_finished(
+pub(super) fn receipt_finished(
     records: &Dict<'_>,
     key: &Value<'_>,
     held: &Value<'_>,
@@ -62,7 +62,7 @@ fn receipt_retry<'py>(
 }
 
 #[pyfunction]
-fn receipt_rollback<'py>(
+pub(super) fn receipt_rollback<'py>(
     records: &Dict<'py>,
     key: &Value<'py>,
     error: &Value<'py>,
@@ -84,7 +84,7 @@ fn receipt_rollback<'py>(
 }
 
 #[pyfunction]
-fn receipt_rollback_done(undo: &Value<'_>, task: &Value<'_>) -> PyResult<()> {
+pub(super) fn receipt_rollback_done(undo: &Value<'_>, task: &Value<'_>) -> PyResult<()> {
     if rejected(task)? {
         undo.call0()?;
     }
@@ -92,7 +92,7 @@ fn receipt_rollback_done(undo: &Value<'_>, task: &Value<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn agent_request_args(
+pub(super) fn agent_request_args(
     args: &Dict<'_>,
     request: &Value<'_>,
     aid: i64,

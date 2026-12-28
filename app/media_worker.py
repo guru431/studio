@@ -64,15 +64,7 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
 def partial_files(source, dest, control, limit):
     """Retain only resumable pieces until the original job expires, never as library entries."""
     def copy(file, target, remaining):
-        with spool.open_regular(file) as src:
-            size = os.fstat(src.fileno()).st_size
-            if size > remaining or shutil.disk_usage(dest.parent).free < size + spool.DISK_FLOOR:
-                return 0
-            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with target.open("xb") as out:
-                if core.worker_copy_stream(src.read, out.write, (control / "purge").exists, None, 0):
-                    raise OSError()
-            return size
+        return core.worker_resume_file(file, target, remaining, dest.parent, control, spool, shutil.disk_usage)
 
     core.worker_copy_parts(source, dest, spool.files(source), limit, copy)
 
@@ -182,37 +174,17 @@ def prepare_sources(path, job):
     inputs = spool.work(path) / "inputs"
 
     def copy(source, target):
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with source.open("rb") as src, target.open("xb") as dest:
-            return core.worker_copy_stream(src.read, dest.write, (path / "cancel").exists,
-                                           lambda: shutil.disk_usage(target.parent).free, spool.DISK_FLOOR)
+        return core.worker_input_file(source, target, path / "cancel", shutil.disk_usage, spool.DISK_FLOOR)
 
     core.worker_copy_sources(job, entries, inputs, root, library, copy)
 
 
 class Job:
     def __init__(self, path):
-        self.path = path
-        self.data = spool.work(path)
-        self.status = {"state": "running", "progress": 0}
-        self.tracker = media_progress.Tracker(path / "run", self.status)
-        self.available = spool.LIBRARY_MAX
-        self.start = time.monotonic()
-        self.last_save = 0
-        self.secrets = []
-        self.log_bytes = 0
-        self.youtube_login = False
-        self.download_error = ""
+        core.worker_new_state(self, path, spool, media_progress.Tracker, time.monotonic)
 
     def save(self):
-        try:
-            with spool.open_regular(self.path / "run" / ".ffmpeg-command") as stream:
-                line = core.worker_command(stream.read(3000), (str(self.path), str(self.data)))
-            if line is not None:
-                self.status["command"] = line
-        except OSError:
-            pass
-        spool.write(self.path / "status.json", self.status)
+        core.worker_save(self, spool)
 
     def output(self, line, stream, index, total):
         core.worker_process_line(self, line, stream, index, total, shutil.disk_usage, time.monotonic)
@@ -236,13 +208,7 @@ class Job:
         try:
             while process.returncode is None:
                 await asyncio.sleep(0.3)
-                if reader.done():
-                    reader.result()
-                self.tracker.merging(index, count)
-                if time.monotonic() - self.last_save >= 0.5:
-                    self.save()
-                    self.last_save = time.monotonic()
-                reason, inspect = schedule.poll(time.monotonic(), (self.path / "cancel").exists())
+                reason, inspect = core.worker_step(self, reader, index, count, time.monotonic, schedule)
                 if inspect:
                     try:
                         output = await asyncio.to_thread(spool.usage, self.data / "output")
@@ -291,22 +257,15 @@ class Job:
         failed = False
         archives = {}
         try:
-            kind, needs_service, needs_broker = core.worker_needs(data)
-            (self.data / "output").mkdir(mode=0o700)
-            home = self.data / "home"
-            home.mkdir(mode=0o700)
+            kind, needs_service, needs_broker, home = core.worker_open_job(self.data, data)
             proxy = ""
             if needs_broker:
                 broker = await proxy_socket(path)
                 proxy = "http://127.0.0.1:" + str(broker.sockets[0].getsockname()[1])
-            env = core.worker_environment(BASE_ENV, str(home), str(home / "deno"), proxy,
-                                          str(spool.storage(path.parent)) if self.data != path else "")
+            env = core.worker_path_env(self, BASE_ENV, home, proxy, spool.storage)
             if kind in {"edit", "download"}:
                 entries = await asyncio.to_thread(library.read, path.parent, data["owner"])
-                self.available = library.usage(entries)["free"]
-                if not self.available:
-                    self.status["reason"] = "quota"
-                    raise library.Full()
+                core.worker_quota(self, entries, library)
             await asyncio.to_thread(prepare_sources, path, data)
             if kind == "download":
                 binary = await asyncio.to_thread(ytdlp_versions.active, "/usr/local/bin/yt-dlp")
@@ -315,21 +274,17 @@ class Job:
             elif kind.endswith("edit"):
                 opts = data["edit"]
                 services = await job_services(path, proxy, broker.service_key) if needs_service else {}
-                self.secrets = core.worker_secrets(services)
-                commands, extra = edit_plan(path, opts, services)
-                core.worker_track(self.tracker, opts, lambda: min(spool.files(self.data / "inputs")).name)
+                commands, extra = core.worker_edit_commands(
+                    self, opts, services, edit_plan, lambda: min(spool.files(self.data / "inputs")).name)
             else:
                 commands, extra = [["/bin/bash", str(TOOLS / "yt-dlp" / YTDLP), "--doctor"]], {}
             (path / "run").mkdir(mode=0o700, exist_ok=True)
             with (path / "log.txt").open("xb") as stream:
                 for index, command in enumerate(commands):
-                    self.status["item"] = index
-                    if (path / "cancel").exists():
+                    command_env = core.worker_command_env(self, data, kind, env, extra, archives, index)
+                    if command_env is None:
                         reason = "cancelled"
                         break
-                    command_env = core.worker_begin(self, env, extra, archives, index)
-                    if kind == "download" and data["download"].get("fallback_routes"):
-                        self.save()
                     code, reason = await self.run(command, command_env, stream, index, len(commands))
                     attempts = core.DownloadAttempts(data["download"]) if kind == "download" else None
                     while attempts is not None and not (path / "cancel").exists():
@@ -339,12 +294,9 @@ class Job:
                         updated = None
                         if action == "refresh":
                             updated = await asyncio.to_thread(ytdlp_versions.active, "/usr/local/bin/yt-dlp", refresh=True)
-                        retry, binary = core.worker_retry(self, action, command_env, extra, binary, updated,
-                                                          str(path / "run" / "cookies.txt"))
+                        retry, binary = core.worker_repeat_command(self, action, command_env, extra, binary, updated)
                         if not retry:
                             continue
-                        if action not in ("refresh", "cookies"):
-                            self.save()
                         code, reason = await self.run(command, command_env, stream, index, len(commands))
                     failed, advance = core.worker_progress(self.status, failed, code, reason, kind, index, len(commands))
                     if not advance:
@@ -383,38 +335,22 @@ class Job:
                 files, reason = [], "quota"
             except library.Conflict:
                 files, reason = [], "conflict"
-        if not files:
-            shutil.rmtree(self.data / "output", ignore_errors=True)
-        spool.write(path / "files.json", files)
-        core.finish_media(self.status, self.tracker.rows, files, failed, reason, time.time())
-        self.save()
+        core.worker_finish_job(self, files, failed, reason, spool, shutil.rmtree, time.time)
 
 
 def cleanup(path, data, *, restart=False):
-    files, directories = core.worker_cleanup_paths(path, data, restart)
-    for file in files:
-        file.unlink(missing_ok=True)
-    for directory in directories:
-        shutil.rmtree(directory, ignore_errors=True)
+    core.worker_clean_files(path, data, restart, shutil.rmtree)
 
 
 def reap(root, *, startup=False):
     now = time.time()
-    folders = (root / audio_worker.DIRECTORY).glob("job-*")
-    for folder in core.worker_expired(folders, now, audio.TIMEOUT_SEC + 60):
-        shutil.rmtree(folder, ignore_errors=True)
+    core.worker_expire_audio(root / audio_worker.DIRECTORY, now, audio.TIMEOUT_SEC + 60, shutil.rmtree)
 
     def publish(path, job, status, snapshots):
-        try:
-            names = spool.read(path / "files.json", status.get("files", []))
-            library.publish(path, job, names, snapshots=snapshots)
-            return True
-        except (OSError, library.Conflict):
-            return False
+        return core.worker_restore_library(path, job, status, snapshots, spool.read, library)
 
     def cancel(path):
-        (path / "cookies.txt").unlink(missing_ok=True)
-        shutil.rmtree(spool.work(path) / "inputs", ignore_errors=True)
+        core.worker_cancel_staged(path, spool.work, shutil.rmtree)
 
     core.worker_recover(spool.jobs(root), startup, now, spool, publish, cleanup, cancel)
 

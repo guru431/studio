@@ -66,17 +66,12 @@ async def create_mcp_turn(uid, row, body, request):
                                           "message": f"Расшифровка уйдёт в MCP «{item['name']}» — подтвердите"})
         system = chat_system.base(uid, None, core._role(uid, row["role_id"]), row["project_id"])
         core._web_consent(chat_id, row, body.web_ok, now, kinds, mcp_ids)
-        cut, search, messages = set(), False, []
-        if not scans:
-            kbs = bool(knowledge.chat_kbs(uid, chat_id))
-            cut, context = core._excerpt_plan(uid, chat_id, user_mid, model, core._max_images(None, model), system, limit,
-                                              kbs, vectors=knowledge.vectors_for(None, protected=protected))
-            budget = limit, core.DEFAULT_RATIO, 0, core.RESERVE_TOKENS
-            wrapped, tokens = native.turn_budget_check(system, context, None, budget, True, core._can_summarize)
-            if tokens is not None:
-                raise core._too_big(tokens, limit)
-            search = bool(cut) or kbs
-            messages = [] if search else wrapped
+        context = knowledge, core._max_images, core._excerpt_plan, core._can_summarize
+        budget = limit, core.DEFAULT_RATIO, 0, core.RESERVE_TOKENS
+        cut, search, messages, _, tokens = native.turn_context_plan(
+            (uid, chat_id, user_mid), (None, model, protected), (system, scans, kinds), budget, context, None)
+        if tokens is not None:
+            raise core._too_big(tokens, limit)
         core._record_turn(row, body, mark, user_mid, answer_id, now, protected, "server", model, consent)
     thinking, reasoning = core.reasoning_options(None, model, row, model_tool)
     sampling, params = native.turn_parameters({}, row["sampling"], reasoning, False)

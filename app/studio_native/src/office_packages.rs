@@ -251,7 +251,7 @@ fn office_unpack<'py>(
 }
 
 #[pyfunction]
-fn office_epub(
+pub(super) fn office_epub(
     archive: &Value<'_>,
     parse: &Value<'_>,
     metadata: bool,
@@ -324,7 +324,10 @@ pub(crate) fn office_slides(
 }
 
 #[pyfunction]
-fn office_slide_image<'py>(img: &Value<'py>, buffer: &Value<'py>) -> PyResult<Option<Value<'py>>> {
+pub(super) fn office_slide_image<'py>(
+    img: &Value<'py>,
+    buffer: &Value<'py>,
+) -> PyResult<Option<Value<'py>>> {
     let py = img.py();
     let (w, h) = img.getattr("size")?.extract::<(u64, u64)>()?;
     if w.saturating_mul(h) > 20_000_000 {

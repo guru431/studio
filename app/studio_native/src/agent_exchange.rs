@@ -68,7 +68,7 @@ fn agent_session_tag(digest: &str) -> String {
 }
 
 #[pyfunction]
-fn agent_device_name(row: &Value<'_>, digest: &str) -> PyResult<String> {
+pub(super) fn agent_device_name(row: &Value<'_>, digest: &str) -> PyResult<String> {
     let kind = if !row.is_none() && row.get_item("mobile")?.is_truthy()? {
         "телефон"
     } else {
@@ -90,7 +90,7 @@ fn agent_request_frame<'py>(
 }
 
 #[pyfunction]
-fn agent_reply_data<'py>(frame: &Dict<'py>) -> PyResult<Option<Dict<'py>>> {
+pub(super) fn agent_reply_data<'py>(frame: &Dict<'py>) -> PyResult<Option<Dict<'py>>> {
     if !frame
         .get_item("ok")?
         .is_some_and(|v| v.is(PyBool::new(frame.py(), true)))
@@ -137,7 +137,7 @@ pub(super) fn phone_scope<'py>(
 }
 
 #[pyfunction]
-fn agent_text_valid(body: &Value<'_>, limit: usize) -> PyResult<bool> {
+pub(super) fn agent_text_valid(body: &Value<'_>, limit: usize) -> PyResult<bool> {
     let text = body.getattr("text")?;
     Ok(text.len()? <= limit
         && (text.call_method0("strip")?.is_truthy()?
@@ -146,7 +146,7 @@ fn agent_text_valid(body: &Value<'_>, limit: usize) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn agent_rights(
+pub(super) fn agent_rights(
     access: &Value<'_>,
     engine: &Value<'_>,
     allowed: &Value<'_>,

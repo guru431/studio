@@ -11,7 +11,7 @@ use pyo3::exceptions::PyKeyError;
 type Query<'py> = (&'static str, Tuple<'py>);
 
 #[pyfunction]
-fn job_notice_query<'py>(
+pub(super) fn job_notice_query<'py>(
     table: &str,
     item_id: &Value<'py>,
     now: f64,
@@ -40,7 +40,7 @@ fn job_notice_query<'py>(
 }
 
 #[pyfunction]
-fn job_notice<'py>(
+pub(super) fn job_notice<'py>(
     row: &Value<'py>,
     table: &str,
     item: &Value<'py>,
@@ -112,7 +112,7 @@ pub(super) fn push_subscription<'py>(
 }
 
 #[pyfunction]
-fn ntfy_recipients<'py>(
+pub(super) fn ntfy_recipients<'py>(
     uid: i64,
     now: f64,
     test: bool,

@@ -99,7 +99,10 @@ fn audio_mp3_format(stream: &Value<'_>) -> PyResult<Option<(u8, u8, u8, bool)>> 
 }
 
 #[pyfunction]
-fn sample_service<'py>(kind: &str, env: &Value<'py>) -> PyResult<(Value<'py>, Dict<'py>)> {
+pub(super) fn sample_service<'py>(
+    kind: &str,
+    env: &Value<'py>,
+) -> PyResult<(Value<'py>, Dict<'py>)> {
     let prefix = if kind == "speech" {
         "STUDIO_SAMPLE_TTS"
     } else {
@@ -162,7 +165,7 @@ fn sample_face_saved(saved: &Dict<'_>, name: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn sample_image_changed(
+pub(super) fn sample_image_changed(
     out: &Value<'_>,
     target: &Value<'_>,
     difference: &Value<'_>,
@@ -197,7 +200,7 @@ fn speech_audio_valid(content: &Value<'_>, headers: &Value<'_>) -> PyResult<bool
 }
 
 #[pyfunction]
-fn dub_locked(restricted: &Value<'_>, dubbing: bool) -> PyResult<bool> {
+pub(super) fn dub_locked(restricted: &Value<'_>, dubbing: bool) -> PyResult<bool> {
     Ok(restricted.contains("transcribe")?
         || (dubbing
             && (restricted.contains("media")?
@@ -206,7 +209,11 @@ fn dub_locked(restricted: &Value<'_>, dubbing: bool) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn dub_target_matches(conn: &Value<'_>, model: &Value<'_>, target: &Value<'_>) -> PyResult<bool> {
+pub(super) fn dub_target_matches(
+    conn: &Value<'_>,
+    model: &Value<'_>,
+    target: &Value<'_>,
+) -> PyResult<bool> {
     Ok(conn.getattr("proxied")?.is_truthy()?
         && target.eq((conn.getattr("id")?, model, conn.getattr("base_url")?))?)
 }

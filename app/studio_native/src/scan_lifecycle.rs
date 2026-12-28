@@ -163,7 +163,7 @@ fn scan_render_page<'py>(
 }
 
 #[pyfunction]
-fn document_queue_limit(
+pub(super) fn document_queue_limit(
     waiting: usize,
     limit: usize,
     translation: bool,
@@ -203,7 +203,7 @@ pub(super) fn scan_terminal(
 }
 
 #[pyfunction]
-fn scan_editable(page: &Value<'_>, error: &Value<'_>) -> PyResult<()> {
+pub(super) fn scan_editable(page: &Value<'_>, error: &Value<'_>) -> PyResult<()> {
     let (status, code, message) = if page.is_none() {
         (404, "gone", "такой страницы нет")
     } else if !matches!(page.get_item("state")?.extract::<&str>()?, "done" | "layer") {
@@ -269,7 +269,11 @@ fn document_pending_tasks<'py>(
 }
 
 #[pyfunction]
-fn scan_runners_idle(runners: &Dict<'_>, uid: i64, settling: &Value<'_>) -> PyResult<bool> {
+pub(super) fn scan_runners_idle(
+    runners: &Dict<'_>,
+    uid: i64,
+    settling: &Value<'_>,
+) -> PyResult<bool> {
     if let Some(task) = runners.get_item(uid)? {
         if !task.is_none() && !task.call_method0("done")?.is_truthy()? {
             return Ok(false);

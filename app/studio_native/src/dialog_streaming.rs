@@ -1,0 +1,152 @@
+//! Сеанс SSE, защита диалога, сохранение пересказа, запросов Cleaner и картинок результата.
+use crate::cleaner_tickets::cleaner_identifier;
+use crate::sqlite::{Db, Obj};
+use crate::stream_round::compacted_dialog;
+use pyo3::prelude::*;
+use pyo3::types::PyList;
+
+#[pyfunction]
+fn dialog_update_summary<'py>(
+    db: &Obj<'py>,
+    task: &Obj<'py>,
+    boundary: usize,
+    ids: &Obj<'py>,
+    summary: &Obj<'py>,
+    head: &str,
+    now: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
+    let messages = task.getattr("messages")?;
+    task.setattr(
+        "messages",
+        compacted_dialog(messages.cast()?, boundary, head)?,
+    )?;
+    task.setattr(
+        "history_end",
+        task.getattr("history_end")?.extract::<i64>()? - boundary as i64 + 1,
+    )?;
+    let upto = ids.get_item(boundary as isize - 2)?.get_item(-1)?;
+    db.run(
+        "UPDATE chats SET summary = ?, summary_upto = ?, summary_at = ? WHERE id = ?",
+        (summary, &upto, now.call0()?, task.getattr("chat_id")?),
+    )?;
+    Ok(upto)
+}
+
+#[pyfunction]
+fn dialog_store_request<'py>(
+    db: &Obj<'py>,
+    task: &Obj<'py>,
+    found: &Obj<'py>,
+    value: &Obj<'py>,
+) -> PyResult<()> {
+    let remote = task.getattr("cleaner_chat")?;
+    if remote.is_truthy()? && cleaner_identifier(found, 64) {
+        let request = value.call1((remote, found, task.getattr("conn")?))?;
+        db.run(
+            "UPDATE messages SET cleaner_request = ? WHERE id = ?",
+            (request, task.getattr("message_id")?),
+        )?;
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn dialog_can_search<'py>(
+    db: &Obj<'py>,
+    chat: &Obj<'py>,
+    conn: &Obj<'py>,
+    allowed: &Obj<'py>,
+) -> PyResult<bool> {
+    let row = db.one(
+        "SELECT web, protected_used FROM chats WHERE id = ?",
+        (chat,),
+    )?;
+    Ok(!row.is_none()
+        && row.get_item(0)?.is_truthy()?
+        && !row.get_item(1)?.is_truthy()?
+        && allowed.call1((conn,))?.is_truthy()?)
+}
+
+#[pyfunction]
+fn dialog_protect<'py>(db: &Obj<'py>, chat: &Obj<'py>, task: &Obj<'py>) -> PyResult<()> {
+    db.run(
+        "UPDATE chats SET protected_used = 1, web = 0 WHERE id = ?",
+        (chat,),
+    )?;
+    if !task.is_none() {
+        task.setattr("protected", true)?;
+        task.setattr("tools", PyList::empty(db.py()))?;
+        task.getattr("mcp")?.call_method0("lock")?;
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn dialog_result_image<'py>(
+    db: &Obj<'py>,
+    task: &Obj<'py>,
+    id: &Obj<'py>,
+    pair: (Obj<'py>, Obj<'py>),
+    now: &Obj<'py>,
+    saved: &Bound<'py, PyList>,
+    sees: bool,
+) -> PyResult<()> {
+    let (name, media) = pair;
+    db.run(
+        "INSERT INTO attachments(id, user_id, message_id, kind, name, media_id, chars, created) \
+        VALUES (?, ?, ?, 'image', ?, ?, 0, ?)",
+        (
+            id,
+            task.getattr("user_id")?,
+            task.getattr("message_id")?,
+            &name,
+            &media,
+            now,
+        ),
+    )?;
+    saved.append((name, &media))?;
+    if sees {
+        task.getattr("round_images")?
+            .call_method1("append", (media,))?;
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn dialog_session_open<'py>(
+    db: &Obj<'py>,
+    digest: &Obj<'py>,
+    now: &Obj<'py>,
+    locked: &Obj<'py>,
+) -> PyResult<bool> {
+    let row=db.one("SELECT u.disabled, s.expires FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.digest = ?",(digest,))?;
+    Ok(!row.is_none()
+        && !row.get_item("disabled")?.is_truthy()?
+        && row.get_item("expires")?.gt(now.call0()?)?
+        && !locked.call1((digest, "chat"))?.is_truthy()?)
+}
+
+#[pyfunction]
+fn dialog_image_count<'py>(db: &Obj<'py>, message: &Obj<'py>) -> PyResult<Obj<'py>> {
+    db.one(
+        "SELECT count(*) FROM attachments WHERE message_id = ? AND kind = 'image'",
+        (message,),
+    )
+}
+
+#[pyfunction]
+fn dialog_scan_state<'py>(db: &Obj<'py>, scan: &Obj<'py>) -> PyResult<Obj<'py>> {
+    db.one("SELECT state FROM scans WHERE id = ?", (scan,))
+}
+
+pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(dialog_update_summary, m)?)?;
+    m.add_function(wrap_pyfunction!(dialog_store_request, m)?)?;
+    m.add_function(wrap_pyfunction!(dialog_can_search, m)?)?;
+    m.add_function(wrap_pyfunction!(dialog_protect, m)?)?;
+    m.add_function(wrap_pyfunction!(dialog_result_image, m)?)?;
+    m.add_function(wrap_pyfunction!(dialog_session_open, m)?)?;
+    m.add_function(wrap_pyfunction!(dialog_image_count, m)?)?;
+    m.add_function(wrap_pyfunction!(dialog_scan_state, m)?)?;
+    Ok(())
+}

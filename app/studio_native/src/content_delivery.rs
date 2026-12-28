@@ -8,7 +8,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 #[pyfunction]
-fn reading_voice<'py>(
+pub(super) fn reading_voice<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     conn: &Obj<'py>,
@@ -32,7 +32,7 @@ fn reading_voice<'py>(
 }
 
 #[pyfunction]
-fn reading_origin<'py>(
+pub(super) fn reading_origin<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     origin: &Obj<'py>,

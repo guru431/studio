@@ -2,7 +2,6 @@
 from pydantic import BaseModel
 import bridge
 import code_transport
-import project_access
 from code_files import BAD_PATH, PathBody, check_path
 from studio_native import core
 from code_transport import ODD, _refuse, _relay, check_pid, own_agent, require_capability
@@ -18,24 +17,19 @@ class WorktreeName(BaseModel):
 
 @router.get("/agents/{aid}/projects/{pid}/worktrees")
 async def worktree_list(aid: int, pid: str, request: Request):
-    project_access.owner(request, aid)
-    check_pid(pid)
-    require_capability(aid, "worktrees")
+    code_transport.project_request(request, aid, pid, owner=True, capability="worktrees")
     return _relay(await code_transport.ask(request, aid, "worktrees", project=pid))
 
 
 @router.post("/agents/{aid}/projects/{pid}/worktrees")
 async def worktree_create(aid: int, pid: str, body: WorktreeName, request: Request):
-    project_access.owner(request, aid)
-    check_pid(pid)
-    require_capability(aid, "worktrees")
+    code_transport.project_request(request, aid, pid, owner=True, capability="worktrees")
     return _relay(await code_transport.ask(request, aid, "worktree_create", project=pid, query=body.name))
 
 
 @router.get("/agents/{aid}/projects/{pid}/git")
 async def git(aid: int, pid: str, request: Request):
-    agent = own_agent(request, aid)
-    check_pid(pid)
+    agent = code_transport.project_request(request, aid, pid)
     data = await code_transport.ask(request, aid, "git", project=pid)
     link = bridge.LINKS.get(aid)
     if agent["user_id"] == request.state.user.id and link is not None and link.hello.get("git_compare") is True:

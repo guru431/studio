@@ -9,7 +9,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn disk_login(login: &Value<'_>, password: &Value<'_>) -> Option<String> {
+pub(super) fn disk_login(login: &Value<'_>, password: &Value<'_>) -> Option<String> {
     let login = trim(login.extract::<&str>().ok()?);
     let password = password.extract::<&str>().ok()?;
     let bad = |c: char| c <= '\u{1f}' || c == '\u{7f}' || c == '\\';

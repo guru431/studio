@@ -11,7 +11,7 @@ use pyo3::exceptions::PyValueError;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[pyfunction]
-fn connection_key_change(
+pub(super) fn connection_key_change(
     conn: &Value<'_>,
     row: &Value<'_>,
     address: &Value<'_>,
@@ -32,7 +32,7 @@ fn connection_key_change(
 }
 
 #[pyfunction]
-fn connection_reachable(
+pub(super) fn connection_reachable(
     reachable: bool,
     chosen: &Value<'_>,
     sections: &Value<'_>,

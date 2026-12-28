@@ -41,12 +41,12 @@ INVALID = {"code": "invalid", "message": f"запись памяти — от 1 
 
 def list_for(uid: int, project_id: str | None = None) -> list[dict]:
     """Записи учётки, новые первыми: `{id, text, created}`; не расшифровавшаяся (сменили ключ) — UNREADABLE."""
-    rows = state.DB.execute(*core.chat_memory_query(uid, project_id, "list"))
-    return core.chat_memory_items(rows, security.decrypt, (InvalidToken, TypeError, ValueError), UNREADABLE)
+    return core.library_memory_items(state.DB, uid, project_id, security.decrypt,
+                                     (InvalidToken, TypeError, ValueError), UNREADABLE)
 
 
 def entry_ids(uid: int, project_id: str | None = None) -> list[str]:
-    return [row[0] for row in state.DB.execute(*core.chat_memory_query(uid, project_id, "ids"))]
+    return core.library_memory_ids(state.DB, uid, project_id)
 
 
 def save(uid: int, text: str, project_id: str | None = None) -> str:
@@ -65,7 +65,7 @@ def save(uid: int, text: str, project_id: str | None = None) -> str:
 
 def forget(uid: int, item_id: str, project_id: str | None = None) -> bool:
     """Удалить свою запись; чужой или нет — False."""
-    gone = state.DB.execute(*core.chat_memory_write(uid, project_id, item_id, None)).rowcount == 1
+    gone = core.library_memory_forget(state.DB, uid, project_id, item_id)
     if gone:
         log.info("пользователь %d: память — запись удалена", uid)
     return gone
@@ -73,14 +73,13 @@ def forget(uid: int, item_id: str, project_id: str | None = None) -> bool:
 
 def clear(uid: int) -> int:
     """Все записи учётки; итог — сколько удалено."""
-    count = state.DB.execute("DELETE FROM user_memory WHERE user_id = ?", (uid,)).rowcount
+    count = core.library_memory_clear(state.DB, uid)
     log.info("пользователь %d: память очищена (%d)", uid, count)
     return count
 
 
 def enabled(uid: int, project_id: str | None = None) -> bool:
-    row = state.DB.execute(*core.chat_memory_query(uid, project_id, "enabled")).fetchone()
-    return row is not None and bool(row[0])
+    return core.library_memory_enabled(state.DB, uid, project_id)
 
 
 @router.get("")

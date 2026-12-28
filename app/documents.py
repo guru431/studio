@@ -9,12 +9,8 @@
   журнал pypdf (он пишет начало битого файла) приглушён.
 """
 import asyncio
-import io
 import logging
 import unicodedata
-import zipfile
-from pathlib import PurePosixPath
-from xml.etree import ElementTree
 
 from pypdf import PdfReader
 
@@ -118,13 +114,8 @@ def pdf_page_texts(data: bytes) -> list[str]:
 
 def pdf_pages(data: bytes, probe=None, *, threshold=None, scans=False) -> list:
     """Текст, слои скана или `probe(страница pypdf, её текст)` в пределах pdf_page_texts."""
-    try:
-        pages = core.document_pages(data, PdfReader, probe, TEXT_MAX_CHARS, threshold, scans)
-    except Exception:                                 # noqa: BLE001 — pypdf падает на битом файле по-разному
-        raise DocumentError(BROKEN) from None
-    if pages is None:
-        raise DocumentError(TOO_LONG)
-    return pages
+    return core.document_pdf_pages(data, PdfReader, probe, TEXT_MAX_CHARS, (threshold, scans), DocumentError,
+                                   (BROKEN, TOO_LONG))
 
 
 def zip_read_limited(archive, member, limit):
@@ -132,14 +123,7 @@ def zip_read_limited(archive, member, limit):
 
 
 def _docx(data: bytes) -> str:
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as z:
-            root = ElementTree.fromstring(zip_read_limited(z, "word/document.xml", XML_MAX))
-    except (zipfile.BadZipFile, KeyError, ElementTree.ParseError, OSError, ValueError, EOFError) as e:
-        if isinstance(e, DocumentError):
-            raise
-        raise DocumentError(BROKEN) from None
-    return core.word_xml(root, W)
+    return core.document_docx(data, XML_MAX, W, DocumentError, BROKEN)
 
 
 def _plain(data: bytes) -> str:
@@ -152,18 +136,9 @@ def _plain(data: bytes) -> str:
 
 def extract(name: str, data: bytes) -> str:
     """Текст документа по расширению имени, в NFC; отказ — DocumentError."""
-    suffix = PurePosixPath(name.lower()).suffix
-    reader = core.document_reader(suffix, SUFFIXES)
-    if reader is None:
-        raise DocumentError(UNSUPPORTED)
-    if reader != "plain":
-        import document_worker
-        if document_worker.enabled():
-            return document_worker.run("text", [(name, data)])
-
     def office(ext, raw):
         import office_tools
         return office_tools.extract(ext, raw)
 
-    return core.document_parse(reader, data, suffix, (office, pdf_page_texts, _docx, _plain), TEXT_MAX_CHARS,
-                               DocumentError, (BROKEN, SCAN, TOO_LONG))
+    return core.document_extract(name, data, SUFFIXES, (office, pdf_page_texts, _docx, _plain), TEXT_MAX_CHARS,
+                                 DocumentError, (UNSUPPORTED, BROKEN, SCAN, TOO_LONG))

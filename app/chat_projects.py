@@ -50,7 +50,7 @@ def _gone():
 
 
 def owned(uid: int, pid: str):
-    return state.DB.execute("SELECT * FROM chat_projects WHERE id = ? AND user_id = ?", (pid, uid)).fetchone()
+    return core.dialog_project_owner(state.DB, pid, uid)
 
 
 def require(uid: int, pid: str):
@@ -71,72 +71,36 @@ def expire(now: float) -> None:
 
 
 def access(uid: int, pid: str, *, write: bool = False):
-    now = clock.NOW()
-    expire(now)
-    row = state.DB.execute(*core.chat_project_query(uid, pid, now, PROJECTS, VISIBLE, False)).fetchone()
-    if row is None:
-        raise _gone()
-    if write and row["user_id"] != uid and row["role"] != "editor":
-        raise HTTPException(403, {"code": "readonly", "message": "проект доступен только для чтения"})
-    return row
+    return core.project_access_read(state.DB, uid, pid, clock.NOW(), (PROJECTS, VISIBLE), write, (_gone, HTTPException))
 
 
 def scope(uid: int, chat_id: str) -> str | None:
-    row = state.DB.execute("SELECT p.id FROM chats c JOIN chat_projects p ON p.id = c.project_id"
-                           " WHERE c.id = ? AND c.user_id = ? AND c.deleted IS NULL AND p.inbox = 0",
-                           (chat_id, uid)).fetchone()
-    return row["id"] if row else None
-
-
-def _out(uid: int, row) -> dict:
-    return core.chat_project_card(row, bool(row["inbox"]) and memory.enabled(uid))
-
-
-def _fields(body: ProjectIn, inbox_name=None):
-    fields = core.chat_project_fields(body, inbox_name)
-    if fields is None:
-        raise HTTPException(422, {"code": "invalid", "message": "выберите другое название проекта"})
-    return fields
+    return core.dialog_project_scope(state.DB, chat_id, uid)
 
 
 @router.get("")
 async def list_projects(request: Request):
-    uid = request.state.user.id
-    now = clock.NOW()
-    expire(now)
-    rows = state.DB.execute(*core.chat_project_query(uid, None, now, PROJECTS, VISIBLE, True))
-    return core.chat_project_list(rows, uid, memory.enabled(uid))
+    return core.project_access_list(state.DB, request.state.user.id, clock.NOW(), (PROJECTS, VISIBLE), memory.enabled)
 
 
 @router.put("/{pid}/pin")
 async def pin_project(pid: str, body: ProjectPin, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    if access(uid, pid)["inbox"]:
-        raise _gone()
-    state.DB.execute(*core.chat_project_pin(pid, uid, body.pinned))
-    return {"pinned": body.pinned}
+    return core.project_pin_save(state.DB, request.state.user.id, pid, body.pinned, (operations.check, access, _gone))
 
 
 @router.post("", status_code=201)
 async def create_project(body: ProjectIn, request: Request):
     uid = request.state.user.id
     operations.check(uid)
-    pid = uuid.uuid4().hex
-    state.DB.execute("INSERT INTO chat_projects(id, user_id, name, description, context, memory_on, created)"
-                     " VALUES (?, ?, ?, ?, ?, ?, ?)",
-                     (pid, uid, *_fields(body), clock.NOW()))
-    return _out(uid, require(uid, pid))
+    return core.project_save_card(state.DB, uid, uuid.uuid4().hex, body, True, clock.NOW,
+                                  (memory.enabled, _gone, HTTPException))
 
 
 @router.put("/{pid}")
 async def save_project(pid: str, body: ProjectIn, request: Request):
     uid = request.state.user.id
     operations.check(uid)
-    row = require(uid, pid)
-    fields = _fields(body, row["name"] if row["inbox"] else None)
-    core.project_history_save(state.DB, uid, pid, fields, row["inbox"], body.memory_on)
-    return _out(uid, require(uid, pid))
+    return core.project_save_card(state.DB, uid, pid, body, False, clock.NOW, (memory.enabled, _gone, HTTPException))
 
 
 def _memory_scope(uid: int, pid: str) -> str | None:
@@ -144,9 +108,7 @@ def _memory_scope(uid: int, pid: str) -> str | None:
 
 
 def _member_owner(request: Request, pid: str):
-    if require(request.state.user.id, pid)["inbox"]:
-        raise _gone()
-    expire(clock.NOW())
+    core.project_members_guard(state.DB, request.state.user.id, pid, clock.NOW, _gone)
 
 
 def _access_log(request: Request, kind: str) -> None:
@@ -156,9 +118,7 @@ def _access_log(request: Request, kind: str) -> None:
 @router.get("/{pid}/members")
 async def members(pid: str, request: Request):
     _member_owner(request, pid)
-    return core.project_members(state.DB.execute(
-        "SELECT u.id, u.login, u.disabled, g.role, g.expires FROM chat_project_members g JOIN users u ON u.id = g.user_id"
-        " WHERE g.project_id = ? ORDER BY u.login", (pid,)))
+    return core.dialog_project_members(state.DB, pid)
 
 
 @router.post("/{pid}/members", status_code=201)
@@ -168,22 +128,18 @@ async def grant(pid: str, body: MemberIn, request: Request):
     operations.check(uid)
     import email_accounts
     email_accounts.limit_recipients(request)
-    member_id = _recipient(uid, body.login)
-    expires = clock.NOW() + TERMS[body.term] if body.term else None
-    if not state.DB.execute("INSERT INTO chat_project_members(project_id, user_id, role, expires) VALUES (?, ?, ?, ?)"
-                            " ON CONFLICT(project_id, user_id) DO NOTHING", (pid, member_id, body.role, expires)).rowcount:
+    member_id = core.project_grant_member(state.DB, uid, pid, body, TERMS, _recipient, clock.NOW)
+    if member_id is None:
         raise HTTPException(409, {"code": "conflict", "message": "пользователю уже открыт доступ"})
     _access_log(request, "add")
     return {"id": member_id}
 
 
 def _recipient(uid, login):
-    identity = login.strip().lower()
-    recipients = state.DB.execute("SELECT id FROM users WHERE (login = ? OR email = ?) AND disabled = 0",
-                                  (identity, identity)).fetchall()
-    if len(recipients) != 1 or recipients[0]["id"] == uid:
+    recipient = core.dialog_project_recipient(state.DB, uid, login)
+    if recipient is None:
         raise HTTPException(404, {"code": "gone", "message": "пользователь не найден"})
-    return recipients[0]["id"]
+    return recipient
 
 
 DIALOG_WRITABLE = "(c.user_id = :uid AND (p.user_id = :uid OR p.role = 'editor'))"
@@ -210,8 +166,7 @@ def revoke_all(uid):
 async def change_role(pid: str, member_id: int, body: MemberRole, request: Request):
     _member_owner(request, pid)
     operations.check(request.state.user.id)
-    if not state.DB.execute("UPDATE chat_project_members SET role = ? WHERE project_id = ? AND user_id = ?",
-                            (body.role, pid, member_id)).rowcount:
+    if not core.dialog_project_role(state.DB, body.role, pid, member_id):
         raise _gone()
     _access_log(request, "change")
 
@@ -220,8 +175,7 @@ async def change_role(pid: str, member_id: int, body: MemberRole, request: Reque
 async def revoke(pid: str, member_id: int, request: Request):
     _member_owner(request, pid)
     operations.check(request.state.user.id)
-    if state.DB.execute("DELETE FROM chat_project_members WHERE project_id = ? AND user_id = ?",
-                        (pid, member_id)).rowcount:
+    if core.dialog_project_revoke(state.DB, pid, member_id):
         _access_log(request, "remove")
 
 
@@ -231,7 +185,7 @@ async def leave(pid: str, request: Request):
     operations.check(uid)
     if access(uid, pid)["role"] is None:
         raise _gone()
-    state.DB.execute("DELETE FROM chat_project_members WHERE project_id = ? AND user_id = ?", (pid, uid))
+    core.dialog_project_revoke(state.DB, pid, uid)
     security_log.record(uid, "project_leave", digest=request.state.digest, detail="chat")
 
 

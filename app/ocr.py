@@ -253,8 +253,7 @@ def attachment_text(scan_id: str, marks: bool = True) -> str:
 
 
 def _attachment(attachment_id: "str | None", text: str) -> None:
-    if query := core.scan_attachment_update(attachment_id, text, False):
-        state.DB.execute(*query)
+    core.scan_write_attachment(state.DB, attachment_id, text)
 
 
 # ---- скан в чате (chat.py) и в переводе (translate.py) ---------------------------
@@ -270,16 +269,12 @@ def plan_pages(scanned: list[tuple[str, bool]]) -> "tuple[str | None, list[dict]
 
 def pending(user_id: int, attachment_ids: list[str]) -> list[str]:
     """Идущие и ждущие документы (RUNNING) этих вложений чата."""
-    if not attachment_ids:
-        return []
-    query = core.scan_pending_query(user_id, RUNNING, attachment_ids)
-    return [r["id"] for r in state.DB.execute(*query)]
+    return core.scan_pending_ids(state.DB, user_id, RUNNING, attachment_ids)
 
 
 def progress(scan_ids: list[str]) -> tuple[int, int]:
     """Ход документов для плашки чата: (страниц с итогом, всего) — без страниц текстового слоя."""
-    row = state.DB.execute(*core.scan_progress_query(scan_ids)).fetchone()
-    return row[1], row[0]
+    return core.scan_counts(state.DB, scan_ids)
 
 
 def idle(user_id: int) -> bool:
@@ -287,25 +282,18 @@ def idle(user_id: int) -> bool:
     карту ещё освобождают, и ход чата, позвавший модель раньше, ждал бы её под арендой слота ocr. Идут другие
     его документы — карту никто не освободит (`run`), ждать нечего. Его распознавание вне раздела (EXTERNAL) и
     release после него (RELEASING) — ждать: слот освободит его конец."""
-    if core.scan_external(EXTERNAL, RELEASING, user_id, None):
-        return False
-    if state.DB.execute(*core.scan_occupancy_query(user_id, RUNNING)).fetchone() is not None:
-        return True
-    return core.scan_runners_idle(RUNNERS, user_id, SETTLING)
+    return core.scan_slot(state.DB, user_id, RUNNING, (EXTERNAL, RELEASING), None, (RUNNERS, SETTLING))
 
 
 def holding(user_id: int, key: "str | None" = None) -> bool:
     """Карту держит своё распознавание пользователя: идёт или ждёт его документ, идёт или освобождает карту его
     распознавание вне раздела (кроме `key` — того, кто спрашивает). Пока так, ожидание карты его перевода срока
     не считает: карту освободит конец своего распознавания, а не чужое."""
-    if core.scan_external(EXTERNAL, RELEASING, user_id, key):
-        return True
-    return state.DB.execute(*core.scan_occupancy_query(user_id, RUNNING)).fetchone() is not None
+    return core.scan_slot(state.DB, user_id, RUNNING, (EXTERNAL, RELEASING), key, None)
 
 
 def _check_queue(user_id):
-    waiting = state.DB.execute(*core.scan_queue_query(user_id, True)).fetchone()[0]
-    core.document_queue_limit(waiting, QUEUE_MAX, False, HTTPException)
+    core.document_queue_check(state.DB, user_id, None, QUEUE_MAX, HTTPException)
 
 
 def create(user_id: int, conn, model: str, name: str, *, origin: str, source_media_id: "str | None",
@@ -355,44 +343,22 @@ def again(user_id: int, scan_id: str, conn, model: str, *, mcp_source=None) -> s
     исходного PDF (и уже нарисованных PNG страниц) или фото страниц; ждут все страницы, кроме страниц текстового
     слоя (их текст — без правок, `edit_page`). Номера страниц — прежние. Прежний документ остаётся — их можно сравнить. Идёт — 409 `running`, файла нет — 404 `gone`, очередь
     полна — 409 `busy`."""
-    row, pages = core.scan_repeat_input(state.DB, user_id, scan_id, TERMINAL, HTTPException)
-    source = row["source_media_id"]
-    files, media_ids = core.scan_repeat_files(source, pages)
-    mcp_sections.require_repeat_target(user_id, "scans", scan_id, mcp_source, source, *media_ids)
-    if not all(f is not None and media.alive(user_id, f) for f in files):
-        raise HTTPException(404, media.GONE)
-    if mcp_source is None:
-        cleaner_route.refuse_ocr(conn, _private_scan(scan_id))
-    elif _private_scan(scan_id):
-        item = mcp_sections.media_source_item(user_id, "ocr", mcp_source)
-        if cleaner_route.is_external_url(item["url"]):
-            raise HTTPException(409, {"code": "cleaner_ocr", "message": cleaner_route.OCR_PRIVATE})
-    return create(user_id, conn, model, row["name"], origin="section", source_media_id=source, pages=pages,
-                  mcp_source=mcp_source)
+    return core.scan_repeat_job(state.DB, user_id, scan_id, conn, model, mcp_source, TERMINAL, HTTPException,
+                                (media, mcp_sections, cleaner_route), _private_scan, create)
 
 
 def _saved_source(user_id, row, *, gate=True):
-    if row["mcp_source"]:
-        source = core.json_decode(row["mcp_source"])
-        mcp_sections.media_source_item(user_id, "ocr", source)
-        return None, source
-    try:
-        return connections.get(user_id, row["connection_id"], gate=gate), None
-    except HTTPException:
-        raise HTTPException(409, {"code": "no_connection", "message": NO_CONNECTION}) from None
+    conn, _, source = core.document_saved_source(
+        user_id, row, "ocr", gate, (connections.get, sections.resolve, mcp_sections.media_source_item),
+        HTTPException, NO_CONNECTION)
+    return conn, source
 
 
 def _lines_conn(user_id: int, row):
     """Подключение, у которого «PDF со слоем» спросит рамки строк документа: есть страницы без рамок
     (LINES_WANTED), подключение документа есть и даёт координаты. Иначе None — слой таких страниц строится без
     координат (`ocr_pdf.flow`): s06 их не даёт, удалённое или закрытое подключение больше не спросить."""
-    if state.DB.execute(*core.scan_coordinates_query(row["id"], LINES_WANTED, True)).fetchone() is None:
-        return None
-    try:
-        conn = connections.get(user_id, row["connection_id"])
-    except HTTPException:
-        return None
-    return None if conn.s06 else conn
+    return core.scan_lines_source(state.DB, user_id, row, LINES_WANTED, connections.get, HTTPException)
 
 
 def find_lines(user_id: int, scan_id: str) -> bool:
@@ -401,15 +367,10 @@ def find_lines(user_id: int, scan_id: str) -> bool:
     Итог — поставлен ли в очередь: False — спрашивать нечего, выгрузка готова сразу. Документ идёт или без текста —
     409 (`_readable`), очередь полна — 409 `busy`."""
     row = _readable(user_id, scan_id)
-    conn = _lines_conn(user_id, row)
-    if conn is None:
+    if not core.scan_launch_layer(
+            state.DB, user_id, scan_id, row, QUEUED, (_lines_conn, _private_scan, cleaner_route.refuse_ocr),
+            (operations.check, _check_queue, operations.capture), (LINES_FAILED, JOBS, Job), clock.NOW):
         return False
-    cleaner_route.refuse_ocr(conn, _private_scan(scan_id))
-    operations.check(user_id)
-    _check_queue(user_id)
-    state.DB.execute(*core.scan_layer_start(row, QUEUED))
-    LINES_FAILED.pop(scan_id, None)
-    JOBS[scan_id] = Job(id=scan_id, user_id=user_id, conn=conn, stage_at=clock.NOW(), epoch=operations.capture(user_id))
     log.info("распознавание %s: ищу строки для PDF", scan_id[:8])
     return True
 
@@ -427,7 +388,7 @@ def detail(job: Job) -> str:
 
 
 def _store(job: Job) -> None:
-    state.DB.execute("UPDATE scans SET detail = ? WHERE id = ? AND state = 'working'", (job.stage, job.id))
+    core.scan_job_detail(state.DB, job.stage, job.id)
 
 
 def _text(scan_id: str) -> str:
@@ -510,7 +471,7 @@ async def _page_png(job: Job, source: "bytes | None", stem: str, page) -> "bytes
         return None
     if source is not None and drawn is None:
         media_id = await media.save_async(job.user_id, png, "image/png", f"{stem}-{n}.png")
-        state.DB.execute("UPDATE scan_pages SET media_id = ? WHERE scan_id = ? AND n = ?", (media_id, job.id, n))
+        core.scan_attach_page(state.DB, media_id, job.id, n)
         if page["media_id"] and not media.referenced(job.user_id, page["media_id"]):   # прежний не прочитался
             await media.delete_async(job.user_id, page["media_id"])
     return png
@@ -586,22 +547,18 @@ async def _reconcile(job: Job, fresh: set[int]) -> None:
     """Подтверждённые похожие буквы поправить только на страницах этого запуска, сохранив исходный OCR."""
     if not fresh:
         return
-    pages = state.DB.execute("SELECT n, text, detail, recognized FROM scan_pages WHERE scan_id = ?"
-                             " AND state IN ('done', 'layer') AND text IS NOT NULL",
-                             (job.id,)).fetchall()
+    pages = core.scan_recognized_pages(state.DB, job.id)
     query = await asyncio.to_thread(core.scan_revision_rows, job.id, pages, fresh,
                                     ocr_quality.INCOMPLETE, ocr_quality.CHECK_TEXT)
-    _check(job)
-    state.DB.executemany(*query)
+    core.scan_apply_revisions(state.DB, job, _check, query)
 
 
 async def _recognize_pages(job: Job, row) -> str:
     """Страницы `waiting` по порядку; итог — текст документа."""
     source = await _read(job.user_id, row["source_media_id"]) if row["source_media_id"] else None
-    waiting = state.DB.execute("SELECT n, media_id FROM scan_pages WHERE scan_id = ? AND state = 'waiting' ORDER BY n",
-                               (job.id,)).fetchall()
+    waiting = core.scan_waiting_pages(state.DB, job.id)
     # n — номер страницы исходника (PDF диапазоном — не с 1): в состоянии — место страницы в документе
-    first = state.DB.execute("SELECT min(n) FROM scan_pages WHERE scan_id = ?", (job.id,)).fetchone()[0]
+    first = core.scan_first_page(state.DB, job.id)
     stem, retries = core.scan_progress(row["name"], len(waiting))
     review = core.ScanReview(retries, ocr_quality.MIN_GLYPHS, (ocr_quality.TRUNCATED, ocr_quality.SHORT))
     for page in waiting:
@@ -634,8 +591,7 @@ async def _recognize_pages(job: Job, row) -> str:
             except PageFailed as e:
                 page_state, text, why = "failed", None, str(e)
         _check(job)                                       # ответ отменённого — выбросить
-        for query in core.scan_store_page(job.id, n, page_state, text, why, original):
-            state.DB.execute(*query)
+        core.scan_complete_page(state.DB, job.id, n, page_state, text, why, original)
     await _reconcile(job, review.fresh)
     return _text(job.id)
 
@@ -646,7 +602,7 @@ async def _find_lines(job: Job, row) -> None:
     нарисовать, — `[]`: её слой будет без координат (`ocr_pdf.flow`), повторная выгрузка карту не зовёт."""
     stem = _stem(row["name"])
     source = await _read(job.user_id, row["source_media_id"]) if row["source_media_id"] else None
-    pages = state.DB.execute(*core.scan_coordinates_query(job.id, LINES_WANTED, False)).fetchall()
+    pages = core.scan_line_pages(state.DB, job.id, LINES_WANTED)
     for k, page in enumerate(pages, 1):
         _check(job)
         png = await _page_png(job, source, stem, page)
@@ -661,8 +617,7 @@ async def _find_lines(job: Job, row) -> None:
             except PageFailed:
                 pass
             _check(job)                                   # ответ отменённого — выбросить
-        state.DB.execute("UPDATE scan_pages SET boxes = ? WHERE scan_id = ? AND n = ?",
-                         (core.scan_saved_boxes(content, translate_spot.SCALE), job.id, page["n"]))
+        core.scan_save_coordinates(state.DB, core.scan_saved_boxes(content, translate_spot.SCALE), job.id, page["n"])
 
 
 async def _settle() -> None:
@@ -680,7 +635,7 @@ async def _settle() -> None:
 
 
 def _scanning() -> bool:
-    return bool(EXTERNAL) or state.DB.execute(*core.scan_occupancy_query(None, RUNNING)).fetchone() is not None
+    return bool(EXTERNAL) or core.scan_has_running(state.DB, RUNNING)
 
 
 @asynccontextmanager
@@ -753,12 +708,12 @@ async def run(job: Job) -> None:
     """Один документ. Итог — в строку последним; затем — `_settle` (release, если в студии больше нечего
     распознавать), звал этот документ шлюз или нет. Оборванный сам карту не освобождает: после stop_user —
     release фоном, после остановки службы — новый процесс после старта (`stop`, `recover`)."""
-    row = state.DB.execute("SELECT * FROM scans WHERE id = ?", (job.id,)).fetchone()
+    row = core.scan_job_record(state.DB, job.id)
     outcome = ("error", INTERRUPTED, None)
     try:
         try:
             job.stage, job.stage_at = "готовлю страницы", clock.NOW()
-            state.DB.execute(*core.document_begin(job, False))
+            core.document_start_job(state.DB, job, False)
             if row["layer_prior"] is not None:
                 await _find_lines(job, row)
                 outcome = ("done", DONE, None)
@@ -786,9 +741,7 @@ async def run(job: Job) -> None:
             _finish(job.id, *outcome)
         except Exception as error:
             log.error("распознавание %s: итог не записан (%s)", job.id[:8], type(error).__name__)
-            failed = state.DB.execute("UPDATE scans SET state='error', detail=?, finished=?"
-                                      " WHERE id=? AND finished IS NULL RETURNING attachment_id",
-                                      (SAVE_FAILED, clock.NOW(), job.id)).fetchone()
+            failed = core.scan_fail_publication(state.DB, SAVE_FAILED, clock.NOW(), job.id)
             if failed:
                 _attachment(failed["attachment_id"], attachment_marker(SAVE_FAILED))
         finally:
@@ -802,7 +755,7 @@ async def _runner(user_id: int) -> None:
     lock_policy.RESTRICTED.set(frozenset())
     try:
         while True:
-            row = state.DB.execute(*core.scan_queue_query(user_id, False)).fetchone()
+            row = core.document_next_job(state.DB, user_id, None)
             if row is None:
                 return
             job = JOBS.get(row["id"])
@@ -820,8 +773,7 @@ async def _runner(user_id: int) -> None:
 
 async def request_cancel(user_id: int, scan_id: str) -> str:
     """«Отменить»: ждущий — сразу `cancelled`; идущий — `cancelling` (раннер дождётся страницы). Итог — state."""
-    row = state.DB.execute("SELECT state FROM scans WHERE id = ? AND user_id = ? AND deleted IS NULL",
-                           (scan_id, user_id)).fetchone()
+    row = core.scan_cancel_state(state.DB, scan_id, user_id)
     if row is None:
         raise HTTPException(404, {"code": "gone", "message": "такого документа нет"})
     if row["state"] == "queued":
@@ -889,8 +841,7 @@ async def stop() -> None:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)
     if LEASED:
-        state.DB.execute("INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                         (LEASE_KEY, core.scan_leases(LEASED)))
+        core.service_put_setting(state.DB, LEASE_KEY, core.scan_leases(LEASED))
 
 
 # ---- API раздела (спека 6.4, 6.6) --------------------------------------------------
@@ -914,12 +865,7 @@ LAYER_BROKEN = "PDF со слоем из этого файла не собрат
 
 def _row(user_id: int, sid: str):
     """Свой документ не из корзины (`deleted`, trash.py), иначе 404."""
-    if lock_policy.RESTRICTED.get() and lock_policy.scan_sections(user_id, sid) & lock_policy.RESTRICTED.get():
-        raise HTTPException(423, {"code": "locked", "message": "Раздел заблокирован"})
-    row = state.DB.execute(*core.document_visible_query(user_id, sid, COLUMNS, False)).fetchone()
-    if row is None:
-        raise HTTPException(404, {"code": "gone", "message": "такого документа нет"})
-    return row
+    return core.document_visible(state.DB, user_id, sid, COLUMNS, False, lock_policy, HTTPException)
 
 
 def _out(row) -> dict:
@@ -929,9 +875,7 @@ def _out(row) -> dict:
 
 def _page_list(sid: str) -> list[dict]:
     """Страницы документа; `edited` — текст правлен (`edit_page`), распознанный хранится рядом."""
-    return core.scan_items(state.DB.execute(
-        "SELECT n, state, text, detail, media_id, recognized IS NOT NULL AS edited FROM scan_pages"
-        " WHERE scan_id = ? ORDER BY n", (sid,)))
+    return core.scan_items(core.scan_page_records(state.DB, sid))
 
 
 def _stem(name: str) -> str:
@@ -1072,7 +1016,7 @@ async def rename(sid: str, body: RenameIn, request: Request):
         name = documents.rename(body.name, _row(uid, sid)["name"], documents.NAME_MAX)
     except ValueError as e:
         raise HTTPException(422, {"code": "input", "message": str(e)}) from None
-    state.DB.execute("UPDATE scans SET name = ? WHERE id = ?", (name, sid))
+    core.scan_update_name(state.DB, name, sid)
     log.info("ocr %s: переименован", sid[:8])
     return _out(_row(uid, sid))
 
@@ -1084,9 +1028,7 @@ class PageIn(BaseModel):
 def _editable(user_id: int, sid: str, n: int):
     """Документ, чью страницу `n` правят: кончился, страница с текстом (`done`, `layer`); иначе отказ словами."""
     row = _row(user_id, sid)
-    core.scan_terminal(row, TERMINAL, HTTPException)
-    page = state.DB.execute("SELECT state FROM scan_pages WHERE scan_id = ? AND n = ?", (sid, n)).fetchone()
-    core.scan_editable(page, HTTPException)
+    core.scan_page_access(state.DB, row, sid, n, TERMINAL, HTTPException)
     return row
 
 
@@ -1138,11 +1080,8 @@ class RetryIn(BaseModel):
 
 
 def _source(uid, selection, connection_id=None, model=None):
-    if selection is None:
-        conn, model = sections.resolve(uid, "ocr", connection_id, model)
-        return conn, model, None
-    source = mcp_sections.pin_media_source(uid, "ocr", selection)
-    return None, core.document_mcp_model(source), source
+    return core.document_source(uid, "ocr", selection, connection_id, model, sections.resolve,
+                                mcp_sections.pin_media_source)
 
 
 @router.post("/{sid}/retry", status_code=202)
@@ -1171,15 +1110,14 @@ async def delete(sid: str, request: Request):
     row = _row(uid, sid)
     if row["state"] not in TERMINAL:
         raise HTTPException(409, {"code": "running", "message": "сначала отмените"})
-    state.DB.execute("UPDATE scans SET deleted = ?, trashed_with_translation = 0 WHERE id = ?", (clock.NOW(), sid))
+    core.scan_move_to_trash(state.DB, clock.NOW(), sid)
     log.info("ocr %s: в корзине", sid[:8])
     return Response(status_code=204)
 
 
 async def purge(user_id: int, item_id: str) -> None:
     """Окончательно (`remove`); строки уже нет — ничего."""
-    row = state.DB.execute("SELECT id, source_media_id FROM scans WHERE id = ? AND user_id = ?",
-                           (item_id, user_id)).fetchone()
+    row = core.scan_purge_record(state.DB, item_id, user_id)
     if row is not None:
         await remove(user_id, row)
 
@@ -1190,7 +1128,7 @@ async def remove(user_id: int, row) -> None:
     (`translate.purge`)."""
     sid = row["id"]
     files = core.scan_files(row, _page_list(sid))
-    state.DB.execute("DELETE FROM scans WHERE id = ?", (sid,))
+    core.scan_remove_record(state.DB, sid)
     for media_id in files:
         if not media.referenced(user_id, media_id):
             await media.delete_async(user_id, media_id)
@@ -1201,11 +1139,7 @@ def _readable(user_id: int, sid: str):
     """Кончившийся документ (и с ошибкой, и отменённый), где есть страница с текстом: выгрузка и «В чат» отдают
     распознанное, остальные страницы — пометкой. Идёт — 409 `running`, текста нет — 409 `empty`."""
     row = _row(user_id, sid)
-    if row["state"] not in TERMINAL:
-        raise HTTPException(409, {"code": "running", "message": "документ ещё не распознан"})
-    if state.DB.execute("SELECT 1 FROM scan_pages WHERE scan_id = ? AND state IN ('done', 'layer') LIMIT 1",
-                        (sid,)).fetchone() is None:
-        raise HTTPException(409, {"code": "empty", "message": "в документе нет распознанного текста"})
+    core.scan_page_access(state.DB, row, sid, None, TERMINAL, HTTPException)
     return row
 
 
@@ -1230,8 +1164,7 @@ async def _layer_pdf(user_id: int, row) -> bytes:
     `_layer_lines`. Рамки, которых ещё нет, выгрузка не ищет: их ищет `find_lines` до неё."""
     source = await _file(user_id, row["source_media_id"]) if row["source_media_id"] else None
     plan = []
-    for p in state.DB.execute("SELECT n, state, text, recognized, boxes, media_id FROM scan_pages WHERE scan_id = ?"
-                              " ORDER BY n", (row["id"],)).fetchall():
+    for p in core.scan_layer_pages(state.DB, row["id"]):
         params, image = await asyncio.to_thread(_layer_lines, p, source is not None)
         if image:
             params["image"] = await _file(user_id, p["media_id"])
@@ -1300,8 +1233,6 @@ async def to_chat(sid: str, request: Request):
     except media.StorageError as e:
         raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
     att_id = uuid.uuid4().hex
-    state.DB.execute("INSERT INTO attachments(id, user_id, message_id, kind, name, media_id, text, chars, created)"
-                     " VALUES (?, ?, NULL, 'document', ?, ?, ?, ?, ?)",
-                     (att_id, uid, name, media_id, text, len(text), clock.NOW()))
+    core.scan_chat_attachment(state.DB, att_id, uid, name, media_id, text, len(text), clock.NOW())
     log.info("вложение %s: из распознавания %s, %d знаков", att_id[:8], sid[:8], len(text))
     return core.scan_attachment_view(att_id, name, text, media_id, chat.estimate_tokens)

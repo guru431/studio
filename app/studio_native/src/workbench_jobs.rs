@@ -25,7 +25,7 @@ fn exists(path: &Obj<'_>, key: &str) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn media_verify_job<'py>(
+pub(super) fn media_verify_job<'py>(
     root: &Obj<'py>,
     ident: &str,
     uid: &Obj<'py>,
@@ -50,7 +50,7 @@ fn media_verify_job<'py>(
 }
 
 #[pyfunction]
-fn media_proxy_policy<'py>(
+pub(super) fn media_proxy_policy<'py>(
     path: &Obj<'py>,
     status: &Dict<'py>,
     metadata: &Obj<'py>,
@@ -297,7 +297,7 @@ fn media_stop_job(
 }
 
 #[pyfunction]
-fn media_result_file<'py>(
+pub(super) fn media_result_file<'py>(
     path: &Obj<'py>,
     names: &Obj<'py>,
     index: &Obj<'py>,

@@ -110,14 +110,8 @@ class ResetResult(BaseModel):
 
 @router.post("/agents/{aid}/usage/reset")
 async def reset_usage(aid: int, body: ResetRequest, request: Request):
-    claude_code.own_agent(request, aid)
-    if body.engine == "codex":
-        claude_code.require_engine(aid, "codex")
-    link = bridge.LINKS.get(aid)
-    capability = "claude_usage_reset" if body.engine == "claude" else "usage_reset"
-    if link is not None and not link.hello.get(capability):
-        raise claude_code._refuse(409, "unsupported", "обновите мост для сброса лимита")
-    raw = await claude_code.ask(request, aid, "usage_reset", engine=body.engine, idempotency_key=str(body.idempotency_key))
+    options = core.device_reset_usage(request, aid, body, bridge.LINKS, claude_code)
+    raw = await claude_code.ask(request, aid, "usage_reset", **options)
     try:
         return ResetResult.model_validate(raw).model_dump()
     except ValidationError:
@@ -129,11 +123,9 @@ async def usage(aid: int, request: Request, engine: str = "claude", refresh: boo
     claude_code.own_agent(request, aid)
     link = bridge.LINKS.get(aid)
     try:
-        extra = core.usage_options(link.hello if link is not None else None, engine, model, LINKS, MODELS)
+        extra = core.device_usage_request(link, aid, engine, model, (LINKS, MODELS), claude_code.require_engine)
     except ValueError as exc:
         raise claude_code._refuse(*exc.args) from None
-    if engine != "claude":
-        claude_code.require_engine(aid, engine)
     raw = await claude_code.ask(request, aid, "usage", engine=engine, refresh=refresh, **extra)
     try:
         return core.agent_usage_view(raw, Usage.model_validate, engine, bool(model and not extra), LINKS)

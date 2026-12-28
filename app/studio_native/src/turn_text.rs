@@ -15,7 +15,7 @@ pub struct TurnText {
 impl TurnText {
     #[new]
     #[pyo3(signature = (text=""))]
-    fn new(text: &str) -> Self {
+    pub(crate) fn new(text: &str) -> Self {
         Self {
             text: text.to_owned(),
             chars: text.chars().count(),

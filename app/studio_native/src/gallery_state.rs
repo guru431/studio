@@ -39,7 +39,7 @@ fn gallery_filters<'py>(
 }
 
 #[pyfunction]
-fn gallery_mcp_query<'py>(
+pub(super) fn gallery_mcp_query<'py>(
     uid: &Value<'py>,
     ident: &Value<'py>,
     video: bool,

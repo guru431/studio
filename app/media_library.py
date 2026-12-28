@@ -111,26 +111,17 @@ def publish(path, job, names, *, snapshots=None, downloads=None):
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=folder, prefix=".publish-") as temp:
         def copy(source, target):
-            try:
-                os.link(source, target)
-            except OSError as exc:
-                if exc.errno not in (errno.EXDEV, errno.EOPNOTSUPP, errno.EPERM):
-                    raise
-                if shutil.disk_usage(folder).free < source.stat().st_size + spool.DISK_FLOOR:
-                    raise OSError(errno.ENOSPC, "media storage full") from None
-                shutil.copyfile(source, target)
+            core.library_link(source, target, folder, spool.DISK_FLOOR, (os.link, shutil.disk_usage, shutil.copyfile),
+                              (errno.EXDEV, errno.EOPNOTSUPP, errno.EPERM), errno.ENOSPC)
 
         prepared = core.library_stage(names, output, Path(temp), legacy, copy)
         with writing(path.parent, uid) as (index_dir, entries):
-            status = core.library_publication_status(path, entries, spool.read)
+            paths = path, folder, index_dir / ".publishing.json"
+            status, ids = core.library_publish_batch(
+                paths, entries, names, prepared, destination, (changes, snapshots, history), created, downloads,
+                (spool.read, spool.write, os.replace), (create, Full, Conflict), spool.LIBRARY_MAX)
             if status is not None:
                 return status
-            previous = snapshots.get(history, {}) if legacy else {}
-            quota = created, None if legacy else usage(entries)["free"]
-            ids, copies = core.library_allocate(entries, names, prepared, destination, (changes, previous), quota,
-                                                 (create, Full, Conflict))
-            paths = path, folder, index_dir / ".publishing.json"
-            core.library_commit_files(paths, prepared, names, ids, copies, downloads, (spool.write, os.replace))
     if legacy:
         snapshots[history] = dict(zip(names, ids))
     shutil.rmtree(output, ignore_errors=True)

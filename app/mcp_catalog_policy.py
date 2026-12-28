@@ -26,9 +26,7 @@ def state_for(tool, mode, approved):
 
 
 def observe(sid, catalog):
-    return bool(state.DB.execute("INSERT INTO mcp_catalog_reviews(server_id, observed) VALUES (?, ?)"
-                                 " ON CONFLICT(server_id) DO UPDATE SET observed = excluded.observed"
-                                 " WHERE observed IS NOT excluded.observed", (sid, _pack(catalog))).rowcount)
+    return bool(core.mcp_observe_catalog(state.DB, sid, _pack(catalog)))
 
 
 def version(catalog, endpoint, approved):
@@ -36,7 +34,4 @@ def version(catalog, endpoint, approved):
 
 
 def approve(sid, catalog):
-    packed = _pack(catalog)
-    state.DB.execute("INSERT INTO mcp_catalog_reviews(server_id, approved, observed) VALUES (?, ?, ?)"
-                     " ON CONFLICT(server_id) DO UPDATE SET approved = excluded.approved, observed = excluded.observed",
-                     (sid, packed, packed))
+    core.mcp_approve_catalog(state.DB, sid, _pack(catalog))

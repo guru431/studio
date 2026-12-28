@@ -10,7 +10,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet, PySet};
 
 #[pyfunction]
-fn notify_backup<'py>(
+pub(super) fn notify_backup<'py>(
     db: &Obj<'py>,
     key: &str,
     clock: &Obj<'py>,
@@ -128,7 +128,7 @@ fn notify_language<'py>(
 }
 
 #[pyfunction]
-fn notify_languages<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult<Vec<String>> {
+pub(super) fn notify_languages<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult<Vec<String>> {
     let rows=db.run("SELECT lang FROM ntfy_devices WHERE digest = ? UNION SELECT lang FROM push_subs WHERE digest = ?",
                     (digest,digest))?;
     crate::delivery_rules::delivery_languages(&rows)

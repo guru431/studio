@@ -50,8 +50,6 @@
    остановки нет — срок считается от создания строки (`created`).
 """
 import asyncio
-import binascii
-import io
 import json
 import logging
 import os
@@ -63,7 +61,6 @@ from typing import Literal
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
-from PIL import Image
 from pydantic import BaseModel, Field, ValidationError
 
 import auth
@@ -304,10 +301,7 @@ def _store(job: Job) -> None:
 
 def _row(user_id: int, image_id: str):
     """Своя картинка не из корзины (`deleted`, trash.py), иначе 404."""
-    row = state.DB.execute(*core.gallery_row(user_id, image_id, False)).fetchone()
-    if row is None:
-        raise HTTPException(404, {"code": "gone", "message": "такой картинки нет"})
-    return row
+    return core.gallery_owned(state.DB, user_id, image_id, False, HTTPException)
 
 
 def _out(row, with_chain=True) -> dict:
@@ -403,17 +397,7 @@ def _fit_mask(mask: bytes, image: "bytes | None") -> bytes:
     размеру картинки ленты (до RESULT_PIXELS), а normalize_image уменьшает исходник до ≤2 Мп и ≤2048:
     PNG того же соотношения сторон (с точностью до округления сторон) уменьшается NEAREST. Прочее — как
     есть, отказ скажет prepare_mask: её пределы — пределы копии модуля переводчика, они не меняются."""
-    if image is None:
-        return mask
-    target = image_size(image)
-    try:
-        with Image.open(io.BytesIO(mask)) as picture:
-            fitted = core.picture_brush(picture, target, RESULT_PIXELS, Image.Resampling.NEAREST)
-            if fitted is None:
-                return mask
-    except (OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning):
-        return mask
-    return core.picture_encoded(fitted, "PNG", {})
+    return core.photo_fit_mask(mask, image, image_size, RESULT_PIXELS)
 
 
 def prepare_brush_mask(mask: bytes, image: bytes) -> bytes:
@@ -502,18 +486,11 @@ async def create_job(request: Request):
 
 
 def _insert(job: Job, before: list[dict], strength: float | None, label, seed_supported: bool) -> None:
-    state.DB.execute(*core.photo_record(job, before, strength, label, seed_supported, _route(job.conn, job.model)))
-    JOBS[job.id] = job
+    core.gallery_start_photo(state.DB, JOBS, job, before, (strength, label, seed_supported), _route(job.conn, job.model))
 
 
 def _upscale_source(image: bytes, body: UpscaleIn) -> tuple[str, str]:
-    mime = _picture(image)
-    with Image.open(io.BytesIO(image)) as photo:
-        size, orientation = photo.size, photo.getexif().get(274)
-    try:
-        return mime, core.picture_upscale(size, orientation, body.scale, body.mode == "fast")
-    except ValueError as exc:
-        raise UploadError(str(exc)) from None
+    return _picture(image), core.photo_upscale_size(image, body, UploadError)
 
 
 @router.post("/upscales", status_code=202)
@@ -575,8 +552,7 @@ def mcp_photo_metadata(result):
 
 def _mcp_photo_row(uid, image_id, *, status=False):
     # Карточка опрашивает ID задания, пока полученные файлы ещё не появились в ленте.
-    query, args = core.gallery_mcp_query(uid, image_id, False, status)
-    return state.DB.execute(MCP_PHOTOS + query, args).fetchone()
+    return core.gallery_remote(state.DB, uid, image_id, False, status, MCP_PHOTOS)
 
 
 def share_row(uid, image_id):
@@ -629,13 +605,8 @@ def _text_status(job_id: str, request: Request, kind: str):
     """Статус описания или перевода; готовый текст — в этом же ответе и в повторах, пока страница не
     подтвердит получение (_text_received) или не пройдёт TEXT_KEEP_SEC от первой выдачи."""
     _prune()
-    job = JOBS.get(job_id)
-    available, result = core.photo_text_view(job, request.state.user.id, kind, clock.NOW, TEXT_WORDS)
-    if not available:
-        raise HTTPException(404, result)
-    if result is None:
-        return _status(job)
-    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+    return core.gallery_text_status(JOBS.get(job_id), request.state.user.id, kind, clock.NOW, TEXT_WORDS,
+                                    (HTTPException, _status, JSONResponse))
 
 
 def _text_received(job_id: str, request: Request, kind: str) -> Response:
@@ -757,14 +728,7 @@ async def variants(image_id: str, request: Request):
     uid = request.state.user.id
     remote = _mcp_photo_row(uid, image_id)
     row = remote if remote else _row(uid, image_id)
-
-    def made_from(media_id: "str | None") -> list[dict]:
-        if media_id is None:
-            return []
-        rows = state.DB.execute(*core.photo_variants(uid, media_id, image_id, VARIANTS_MAX))
-        return [_out(r, with_chain=False) for r in rows]
-
-    return {"siblings": [] if remote else made_from(row["source_media_id"]), "children": made_from(row["media_id"])}
+    return core.gallery_variants(state.DB, uid, image_id, row, bool(remote), VARIANTS_MAX, _out)
 
 
 @router.post("/{job_id}/cancel")
@@ -799,7 +763,7 @@ async def delete_image(image_id: str, request: Request):
     row = _row(uid, image_id)
     if row["state"] not in TERMINAL:
         raise HTTPException(409, {"code": "running", "message": "сначала отмените"})
-    state.DB.execute("UPDATE images SET deleted = ? WHERE id = ?", (clock.NOW(), image_id))
+    core.photo_move_to_trash(state.DB, clock.NOW(), image_id)
     JOBS.pop(image_id, None)
     log.info("картинка %s: в корзине", image_id[:8])
     return Response(status_code=204)
@@ -861,38 +825,13 @@ def _refused(conn: Connection, e: upstream.UpstreamRefused) -> JobError:
 
 
 def _png(body: dict, *, external=False) -> "tuple[bytes, int | None]":
-    url_only, data, seed = core.photo_result(body)
-    if external and url_only:
-        raise JobError("url", "сервис вернул ссылку, а не картинку")
-    try:
-        return core.base64_data(data), seed
-    except (TypeError, binascii.Error, ValueError):
-        raise JobError("no_image", "шлюз не вернул картинку")
+    return core.photo_decode_reply(body, external, JobError)
 
 
 def _picture(data: bytes) -> str:
     """MIME картинки ответа после полного декодирования (п. 2 шапки) — для asyncio.to_thread.
     Не картинка, чужой формат, обрезанный файл или больше пределов — JobError."""
-    too_big = JobError("too_big", f"сервис вернул картинку больше предела ({RESULT_PIXELS // 1_000_000} Мп,"
-                                  f" {RESULT_MAX // (1024 * 1024)} МиБ)")
-    if len(data) > RESULT_MAX:
-        raise too_big
-    # без warnings.catch_warnings: фильтр предупреждений общий на процесс, а здесь поток — параллельные
-    # задания перепутали бы его. Бомбу отсекает предел пикселей по заголовку; больше двух
-    # MAX_IMAGE_PIXELS Pillow отказывает сам ещё в Image.open. Предупреждение — тоже предел: фильтр «ошибка»
-    # может остаться на процесс от перекрывшихся catch_warnings копии image_upload (находка 2026-11-09)
-    try:
-        with Image.open(io.BytesIO(data)) as image:
-            mime, oversized = core.picture_result(image, RESULT_TYPES, RESULT_PIXELS)
-            if oversized:
-                raise too_big
-            if mime is None:
-                raise JobError("not_image", NOT_PICTURE)
-            return mime
-    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
-        raise too_big from None
-    except (OSError, ValueError, SyntaxError, EOFError):
-        raise JobError("not_image", NOT_PICTURE) from None
+    return core.photo_result_mime(data, RESULT_TYPES, RESULT_PIXELS, RESULT_MAX, JobError, NOT_PICTURE)
 
 
 async def _release_others(job: Job) -> None:

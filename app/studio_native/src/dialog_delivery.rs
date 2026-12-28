@@ -20,7 +20,7 @@ fn chat_browser_alive(row: &Value<'_>, now: &Value<'_>, timeout: f64) -> PyResul
 }
 
 #[pyfunction]
-fn chat_answer_busy(
+pub(crate) fn chat_answer_busy(
     rows: &Value<'_>,
     now: &Value<'_>,
     timeout: f64,

@@ -78,7 +78,7 @@ pub(crate) fn knowledge_attached<'py>(
 }
 
 #[pyfunction]
-fn knowledge_head<'py>(
+pub(crate) fn knowledge_head<'py>(
     rows: &Value<'py>,
     doc_id: &str,
     name: &Value<'py>,
@@ -119,7 +119,7 @@ pub(crate) fn knowledge_vectors<'py>(rows: &List<'py>, vectors: &List<'py>) -> P
 }
 
 #[pyfunction]
-fn knowledge_rerank<'py>(
+pub(crate) fn knowledge_rerank<'py>(
     found: &List<'py>,
     src: &Value<'py>,
     cache: &Dict<'py>,

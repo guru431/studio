@@ -68,7 +68,7 @@ impl McpPages {
 type Gate<'py> = (String, Value<'py>);
 
 #[pyfunction]
-fn mcp_row_query<'py>(
+pub(crate) fn mcp_row_query<'py>(
     uid: &Value<'py>,
     sid: &Value<'py>,
     gate: Option<Gate<'py>>,
@@ -131,7 +131,7 @@ pub(crate) fn mcp_present_ids<'py>(ids: &Value<'py>, rows: &Value<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn mcp_reached_query<'py>(reached: &Value<'py>) -> PyResult<Option<Query<'py>>> {
+pub(crate) fn mcp_reached_query<'py>(reached: &Value<'py>) -> PyResult<Option<Query<'py>>> {
     if !reached.is_truthy()? {
         return Ok(None);
     }
@@ -168,7 +168,7 @@ fn mcp_enabled_sources<'py>(
 }
 
 #[pyfunction]
-fn mcp_session_current(session: &Value<'_>, item: &Value<'_>) -> PyResult<bool> {
+pub(crate) fn mcp_session_current(session: &Value<'_>, item: &Value<'_>) -> PyResult<bool> {
     Ok(
         (item.get_item("enabled")?.is_truthy()? || session.getattr("disabled_ok")?.is_truthy()?)
             && item.get_item("url")?.eq(session.getattr("url")?)?
@@ -288,7 +288,7 @@ pub(crate) fn mcp_entry<'py>(
 }
 
 #[pyfunction]
-fn mcp_saved_models<'py>(rows: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(crate) fn mcp_saved_models<'py>(rows: &Value<'py>) -> PyResult<Dict<'py>> {
     let out = PyDict::new(rows.py());
     for row in rows.try_iter()? {
         let row = row?;
@@ -311,7 +311,7 @@ pub(crate) fn mcp_policy_rows<'py>(rows: &Value<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn mcp_call_files<'py>(
+pub(crate) fn mcp_call_files<'py>(
     found: &Value<'py>,
     session: &Value<'py>,
     step: &Value<'py>,

@@ -73,7 +73,7 @@ fn voice_batch_title<'py>(
 }
 
 #[pyfunction]
-fn voice_draft_info<'py>(
+pub(super) fn voice_draft_info<'py>(
     record: &Value<'py>,
     uid: &Value<'py>,
     now: &Value<'py>,

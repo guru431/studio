@@ -64,7 +64,7 @@ fn operator_recover<'py>(
 }
 
 #[pyfunction]
-fn operator_promote<'py>(db: &Obj<'py>, uid: i64, reset: &Obj<'py>) -> PyResult<bool> {
+pub(super) fn operator_promote<'py>(db: &Obj<'py>, uid: i64, reset: &Obj<'py>) -> PyResult<bool> {
     let changed = db.run(
         "UPDATE users SET is_admin=1, disabled=0 WHERE id=? AND ldap_guid IS NULL",
         (uid,),

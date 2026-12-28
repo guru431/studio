@@ -112,8 +112,7 @@ async def project_create(aid: int, body: NewProject, request: Request):
 
 @router.get("/agents/{aid}/projects/{pid}/summary")
 async def project_summary(aid: int, pid: str, request: Request):
-    own_agent(request, aid)
-    check_pid(pid)
+    code_transport.project_request(request, aid, pid)
     link = bridge.LINKS.get(aid)
     if link is not None and not link.hello.get("project_summary"):
         raise _refuse(409, "unsupported", "обновите мост на компьютере для сведений о проектах")
@@ -133,9 +132,7 @@ class McpSettings(BaseModel):
 @router.get("/agents/{aid}/projects/{pid}/mcp")
 async def mcp_settings(aid: int, pid: str, request: Request,
                        engine: Literal["claude", "codex", "opencode", "deepseek", "antigravity", "pi"] = "claude"):
-    project_access.owner(request, aid)
-    check_pid(pid)
-    require_capability(aid, "mcp")
+    code_transport.project_request(request, aid, pid, owner=True, capability="mcp")
     if engine in bridge.ENGINE_FEATURES:
         require_engine_feature(aid, engine, "mcp")
     return _relay(await code_transport.ask(request, aid, "mcp_get", project=pid, engine=engine))
@@ -144,9 +141,7 @@ async def mcp_settings(aid: int, pid: str, request: Request,
 @router.put("/agents/{aid}/projects/{pid}/mcp")
 async def save_mcp_settings(aid: int, pid: str, body: McpSettings, request: Request,
                             engine: Literal["claude", "codex", "opencode", "deepseek", "antigravity", "pi"] = "claude"):
-    project_access.owner(request, aid)
-    check_pid(pid)
-    require_capability(aid, "mcp")
+    code_transport.project_request(request, aid, pid, owner=True, capability="mcp")
     if engine in bridge.ENGINE_FEATURES:
         require_engine_feature(aid, engine, "mcp")
     if len(core.json_encode(body.config, ensure_ascii=True)) > 65536:
@@ -234,11 +229,7 @@ async def phone_pause(aid: int, pid: str, chat: str, request: Request, body: Pho
 
 @router.post("/agents/{aid}/studio-cli/install")
 async def install_studio_cli(aid: int, request: Request):
-    if project_access.owner(request, aid)["platform"] == "android":
-        raise _refuse(409, "unsupported", "На Android Studio CLI встроен в мост")
-    studio_cli.require(request.state.user.id)
-    if (link := bridge.LINKS.get(aid)) and "studio_install" not in link.hello:
-        raise _refuse(409, "unsupported", "Обновите мост для установки Studio CLI")
+    core.device_cli_install(request, aid, bridge.LINKS, (project_access.owner, studio_cli.require, _refuse))
     data = await code_transport.ask(request, aid, "studio_install", studio_allowed=True)
     try:
         return core.agent_install_state(bridge.LINKS.get(aid), data)
@@ -284,11 +275,9 @@ async def software_update(aid: int, tool: str, request: Request, installation: s
     own_agent(request, aid)
     require_capability(aid, 'software_versions')
     try:
-        required, selector = core.software_options(tool, installation, SOFTWARE, INSTALLATION)
+        selector = core.device_software_request(aid, tool, installation, (SOFTWARE, INSTALLATION), require_capability)
     except ValueError as exc:
         raise _refuse(422, 'invalid', str(exc)) from None
-    if required:
-        require_capability(aid, required)
     return _BridgeJSON(software(await code_transport.ask(request, aid, 'software_update', software=tool, **selector), inventory=inventory),
                        headers={'Cache-Control': 'no-store'})
 

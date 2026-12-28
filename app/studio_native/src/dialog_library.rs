@@ -46,7 +46,7 @@ pub(crate) fn library_defaults_query<'py>(
 }
 
 #[pyfunction]
-fn library_skills_query<'py>(
+pub(crate) fn library_skills_query<'py>(
     uid: &Value<'py>,
     scope: &Value<'py>,
     scopes: &Dict<'py>,
@@ -86,7 +86,7 @@ pub(crate) fn library_role_create<'py>(
 }
 
 #[pyfunction]
-fn library_role_update<'py>(
+pub(crate) fn library_role_update<'py>(
     role: &Value<'py>,
     name: Value<'py>,
     text: Value<'py>,
@@ -227,7 +227,7 @@ fn chat_memory_block(
 }
 
 #[pyfunction]
-fn personal_project_query<'py>(
+pub(crate) fn personal_project_query<'py>(
     uid: Value<'py>,
     chat: Value<'py>,
 ) -> (&'static str, (Value<'py>, Value<'py>)) {
@@ -310,7 +310,7 @@ impl ProjectWalk {
 }
 
 #[pyfunction]
-fn chat_table_query<'py>(
+pub(crate) fn chat_table_query<'py>(
     task: &Value<'py>,
     maximum: &Value<'py>,
     check: bool,
@@ -333,7 +333,7 @@ fn chat_table_query<'py>(
 }
 
 #[pyfunction]
-fn chat_table_result<'py>(
+pub(crate) fn chat_table_result<'py>(
     text: &str,
     name: &str,
     args: &Dict<'py>,

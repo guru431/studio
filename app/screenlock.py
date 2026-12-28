@@ -106,8 +106,7 @@ class Answer(BaseModel):
 
 def _seen(request: Request, value: float | None) -> None:
     """seen — срок отпирания (запирание обнуляет); active — последняя активность для списка сессий."""
-    state.DB.execute("UPDATE sessions SET seen = ?, active = COALESCE(?, active) WHERE digest = ?",
-                     (value, value, request.state.digest))
+    core.screen_seen(state.DB, value, request.state.digest)
 
 
 def _unlocked(request: Request, now: float) -> None:
@@ -179,7 +178,7 @@ async def alive(body: Alive, request: Request):
     `locked` — заперт показанный раздел, `expired` — срок защиты истёк: открытый раздел страница не запирает, но
     забывает из памяти данные защищённых («В работе», «Поиск» — lock.js `studio-sections-locked`)."""
     if body.touch:
-        state.DB.execute("UPDATE sessions SET mobile = 1 WHERE digest = ?", (request.state.digest,))
+        core.screen_mobile(state.DB, request.state.digest)
     row = lock_policy.session(request.state.digest)
     if row is None:                  # сессию закрыли между guard и этим запросом
         raise HTTPException(401, {"code": "login", "message": "нужен вход"})
@@ -193,7 +192,7 @@ async def alive(body: Alive, request: Request):
 async def lock_now(request: Request):
     """Таймер страницы истёк: запереть доступ выбранной политикой, сохраняя срок PIN компьютера."""
     _seen(request, None)
-    state.DB.execute("UPDATE sessions SET present = NULL WHERE digest = ?", (request.state.digest,))
+    core.screen_clear_presence(state.DB, request.state.digest)
     _forget_code(request)
     log.info("пользователь %d: заперто", request.state.user.id)
     return Response(status_code=204)
@@ -208,7 +207,7 @@ async def open_with_password(body: Password, request: Request):
         if e.status_code == 403:
             _journal(request, "unlock_fail", "password")
         raise
-    state.DB.execute("UPDATE users SET pin_fails = 0 WHERE id = ?", (uid,))    # PIN снова работает везде
+    core.screen_reset_failures(state.DB, uid)    # PIN снова работает везде
     _unlocked(request, clock.NOW())
     _forget_code(request)
     _journal(request, "unlock", "password")
@@ -233,8 +232,7 @@ async def open_with_pin(body: Pin, request: Request):
     right = bool(PIN_RE.fullmatch(body.pin)) and await asyncio.to_thread(security.verify_password, body.pin, stored)
     if right:
         updated = await asyncio.to_thread(security.hash_password, body.pin) if security.needs_rehash(stored) else stored
-    if right and state.DB.execute("UPDATE users SET pin_fails=0, pin_hash=? WHERE id=? AND pin_hash=? AND disabled=0",
-                                  (updated, uid, stored)).rowcount == 1:
+    if right and core.screen_upgrade_pin(state.DB, updated, uid, stored) == 1:
         _unlocked(request, clock.NOW())
         _forget_code(request)
         _journal(request, "unlock", "pin")
@@ -280,8 +278,7 @@ async def set_pin(body: NewPin, request: Request):
     confirmed = await auth.confirm_password(uid, body.password or "", "PIN", digest=request.state.digest)
     pin_hash = await asyncio.to_thread(security.hash_password, body.pin)
     auth.recheck(request)
-    if not state.DB.execute("UPDATE users SET pin_hash=? WHERE id=? AND pw_hash=? AND disabled=0",
-                            (pin_hash, uid, confirmed)).rowcount:
+    if not core.screen_set_pin(state.DB, pin_hash, uid, confirmed):
         raise HTTPException(403, {"code": "password", "message": "пароль неверен"})
     _journal(request, "pin_set")
     log.info("пользователь %d: PIN задан", uid)
@@ -292,7 +289,7 @@ async def set_pin(body: NewPin, request: Request):
 async def delete_pin(request: Request):
     """Без пароля: доступа удаление не даёт, отпирать тогда — паролем или passkey."""
     uid = request.state.user.id
-    if state.DB.execute("UPDATE users SET pin_hash = NULL WHERE id = ? AND pin_hash IS NOT NULL", (uid,)).rowcount:
+    if core.screen_delete_pin(state.DB, uid):
         _journal(request, "pin_delete")
     log.info("пользователь %d: PIN убран", uid)
     return Response(status_code=204)
@@ -336,14 +333,9 @@ async def add_passkey(body: NewKey, request: Request):
         log.warning("пользователь %d: ключ не добавлен (%s)", uid, type(e).__name__)
         raise HTTPException(400, REFUSED_KEY) from None
     key_id = bytes_to_base64url(verified.credential_id)
-    sent = body.credential["response"].get("transports")
-    transports = [t for t in sent if isinstance(t, str) and t in TRANSPORTS] if isinstance(sent, list) else []
     now = clock.NOW()
     try:
-        state.DB.execute("INSERT INTO passkeys(id, user_id, public_key, sign_count, transports, name, created, login_rp_id)"
-                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (key_id, uid, verified.credential_public_key,
-                                                            verified.sign_count, core.json_encode(transports), body.name, now,
-                                                            rp_id if body.sign_in else None))
+        core.passkey_register(state.DB, uid, key_id, verified, body, TRANSPORTS, (now, rp_id))
     except sqlite3.IntegrityError:
         raise HTTPException(409, {"code": "exists", "message": "этот ключ уже добавлен"}) from None
     _journal(request, "passkey_add")
@@ -389,19 +381,8 @@ def _assertion_options(rp_id: str, challenge: bytes, allowed: list[PublicKeyCred
 
 def _verify_assertion(uid: int, credential: dict, challenge: bytes | None, rp_id: str, origin: str,
                       *, sign_in: bool = False) -> None:
-    sent_id = credential.get("id")
-    row = None
-    if isinstance(sent_id, str):
-        row = state.DB.execute("SELECT id, public_key, sign_count FROM passkeys WHERE id = ? AND user_id = ?"
-                               " AND (? = 0 OR login_rp_id = ?)", (sent_id, uid, sign_in, rp_id)).fetchone()
-    if challenge is None or row is None:
-        raise ValueError("нет вызова или ключа")
-    verified = webauthn.verify_authentication_response(
-        credential=credential, expected_challenge=challenge, expected_rp_id=rp_id, expected_origin=origin,
-        credential_public_key=row["public_key"], credential_current_sign_count=row["sign_count"],
-        require_user_verification=True)
-    state.DB.execute("UPDATE passkeys SET sign_count = ?, used = ? WHERE id = ?",
-                     (verified.new_sign_count, clock.NOW(), row["id"]))
+    core.passkey_assert(state.DB, uid, credential, challenge, (rp_id, origin, sign_in),
+                        webauthn.verify_authentication_response, clock.NOW)
 
 
 def sign_in_options(request: Request, user_id: int, digest: str) -> dict | None:

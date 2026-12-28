@@ -84,7 +84,7 @@ class EditIn(TextIn, CopyIn):
 
 
 def _active(uid: int):
-    return state.DB.execute("SELECT * FROM cleaner_manual_access WHERE user_id = ? AND active = 1", (uid,)).fetchone()
+    return core.cleaner_manual_active(state.DB, uid)
 
 
 def _automatic_address() -> str:
@@ -110,15 +110,11 @@ def _studio_token(request: Request, address: str) -> str:
 
 
 def _access_status(uid: int) -> dict:
-    legacy = _active(uid)
-    address = _automatic_address()
-    return core.cleaner_manual_status(address, bool(address) and upstream.is_allowed(address),
-                                      legacy["base_url"] if legacy else None)
+    return core.cleaner_manual_info(_active(uid), _automatic_address(), upstream.is_allowed)
 
 
 def _reference(uid: int, chat_id: str):
-    return state.DB.execute("SELECT * FROM cleaner_contexts WHERE resource = 'manual' AND user_id = ? AND id = ?",
-                            (uid, chat_id)).fetchone()
+    return core.cleaner_manual_context(state.DB, uid, chat_id)
 
 
 def _context(uid: int, chat_id: str):
@@ -273,17 +269,14 @@ async def create(request: Request, dialog: NewDialog | None = None):
         base_url = access["base_url"]
         encrypted = access["token_enc"]
         connection_id = -access["id"]
-    key = "manual", identifier, connection_id
-    writes = core.cleaner_context_writes(key, identifier, uid, identifier, (base_url, encrypted), created, (False, False))
-    state.DB.execute(*writes[0])
+    core.cleaner_begin_manual(state.DB, identifier, uid, connection_id, (base_url, encrypted), created)
     try:
         await _call(uid, base_url, token, "PUT", "/chats", json=body)
         operations.check(uid)
         _context(uid, identifier)
     except BaseException:
         # Повторно поставить удаление в очередь, если запрос создания успел дойти до Cleaner.
-        for query in core.cleaner_manual_rollback(identifier, uid, base_url, encrypted, created):
-            state.DB.execute(*query)
+        core.cleaner_cancel_manual(state.DB, identifier, uid, base_url, encrypted, created)
         raise
     return {"id": identifier}
 
@@ -300,7 +293,7 @@ async def delete(chat_id: _PathID, request: Request, unified: bool = False):
         await _chat(request, chat_id, "DELETE")
     else:
         _context(uid, chat_id)
-    state.DB.execute("DELETE FROM cleaner_contexts WHERE resource = 'manual' AND id = ? AND user_id = ?", (chat_id, uid))
+    core.cleaner_manual_delete(state.DB, chat_id, uid)
     return Response(status_code=204)
 
 

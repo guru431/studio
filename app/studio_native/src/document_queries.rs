@@ -15,7 +15,7 @@ fn add_list(args: &List<'_>, values: &Value<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn scan_pending_query<'py>(
+pub(super) fn scan_pending_query<'py>(
     uid: i64,
     running: &Value<'py>,
     attachments: &Value<'py>,
@@ -32,7 +32,7 @@ fn scan_pending_query<'py>(
 }
 
 #[pyfunction]
-fn scan_progress_query<'py>(ids: &Value<'py>) -> PyResult<Query<'py>> {
+pub(super) fn scan_progress_query<'py>(ids: &Value<'py>) -> PyResult<Query<'py>> {
     let args = PyList::empty(ids.py());
     let seq = add_list(&args, ids)?;
     Ok((
@@ -44,7 +44,10 @@ fn scan_progress_query<'py>(ids: &Value<'py>) -> PyResult<Query<'py>> {
 }
 
 #[pyfunction]
-fn scan_occupancy_query<'py>(uid: Option<i64>, running: &Value<'py>) -> PyResult<Query<'py>> {
+pub(super) fn scan_occupancy_query<'py>(
+    uid: Option<i64>,
+    running: &Value<'py>,
+) -> PyResult<Query<'py>> {
     let args = PyList::empty(running.py());
     let owner = if let Some(id) = uid {
         args.append(id)?;
@@ -102,7 +105,11 @@ pub(super) fn scan_retry_updates<'py>(
 }
 
 #[pyfunction]
-fn translation_queue_query<'py>(uid: i64, kinds: &Value<'py>, count: bool) -> PyResult<Query<'py>> {
+pub(super) fn translation_queue_query<'py>(
+    uid: i64,
+    kinds: &Value<'py>,
+    count: bool,
+) -> PyResult<Query<'py>> {
     let args = PyList::new(kinds.py(), [uid])?;
     let seq = add_list(&args, kinds)?;
     let (what, order) = if count {
@@ -155,7 +162,7 @@ pub(super) fn translation_parts_query<'py>(
 }
 
 #[pyfunction]
-fn knowledge_index_queries(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+pub(crate) fn knowledge_index_queries(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let eligible = concat!(
         "kb_documents.deleted IS NULL AND (kb_id IS NULL OR EXISTS (SELECT 1 FROM knowledge_bases b",
         " WHERE b.id=kb_documents.kb_id AND b.deleted IS NULL)) AND (kb_documents.user_id IS NULL OR EXISTS",
@@ -171,7 +178,10 @@ fn knowledge_index_queries(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
 }
 
 #[pyfunction]
-fn knowledge_document_query<'py>(ident: &Value<'py>, by_base: bool) -> PyResult<Query<'py>> {
+pub(crate) fn knowledge_document_query<'py>(
+    ident: &Value<'py>,
+    by_base: bool,
+) -> PyResult<Query<'py>> {
     let key = if by_base { "kb_id" } else { "id" };
     Ok((
         format!(

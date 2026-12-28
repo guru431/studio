@@ -105,7 +105,10 @@ fn document_job_value<'py>(
 }
 
 #[pyfunction]
-fn document_reader(suffix: &str, supported: &Value<'_>) -> PyResult<Option<&'static str>> {
+pub(super) fn document_reader(
+    suffix: &str,
+    supported: &Value<'_>,
+) -> PyResult<Option<&'static str>> {
     if !supported.contains(suffix)? {
         return Ok(None);
     }
@@ -152,7 +155,7 @@ pub(crate) fn document_zip_entry<'py>(
 }
 
 #[pyfunction]
-fn office_djvu<'py>(
+pub(super) fn office_djvu<'py>(
     text: &str,
     count: usize,
     page: &Value<'py>,

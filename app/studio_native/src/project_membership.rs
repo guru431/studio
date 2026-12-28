@@ -157,7 +157,7 @@ fn member_notify_revoked<'py>(
 }
 
 #[pyfunction]
-fn member_request_scope<'py>(
+pub(super) fn member_request_scope<'py>(
     args: &Dict<'py>,
     agent: &Obj<'py>,
     uid: i64,

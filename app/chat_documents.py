@@ -27,12 +27,7 @@ FORMAT_REQUIRED = "Word и PDF создаются, когда пользоват
 
 
 def _request_text(task):
-    text = getattr(task, "user_text", "")
-    if user_mid := getattr(task, "user_message_id", None):
-        row = state.DB.execute("SELECT content FROM messages WHERE id = ? AND chat_id = ? AND role = 'user'",
-                               (user_mid, task.chat_id)).fetchone()
-        text = row[0] if row else ""
-    return text
+    return core.dialog_request_text(state.DB, task)
 
 
 def requested_formats(task) -> set[str]:
@@ -95,8 +90,7 @@ async def create(task, arguments: str) -> dict:
         if not formats:
             return step | {"error": FORMAT_REQUIRED}
         if missing:
-            existing = state.DB.execute("SELECT name FROM attachments WHERE user_id=? AND message_id=? AND kind='document'",
-                                        (task.user_id, task.message_id))
+            existing = core.dialog_document_titles(state.DB, task.user_id, task.message_id)
             missing = core.reply_remaining_formats(missing, existing)
         if ready_attachment_count(task.user_id, task.chat_id, task.message_id) + len(formats) > MAX_FILES:
             return step | {"error": "Достигнут предел файлов для одного ответа."}

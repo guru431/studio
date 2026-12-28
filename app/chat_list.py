@@ -27,5 +27,5 @@ def marks(row) -> dict:
 async def seen(chat_id: str, request: Request):
     uid = request.state.user.id
     chat._chat_row(uid, chat_id)
-    state.DB.execute("UPDATE chats SET seen = ? WHERE id = ? AND user_id = ?", (clock.NOW(), chat_id, uid))
+    core.dialog_seen(state.DB, clock.NOW(), chat_id, uid)
     return Response(status_code=204)

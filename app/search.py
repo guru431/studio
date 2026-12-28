@@ -172,7 +172,7 @@ async def find(body: SearchIn, request: Request):
         raise HTTPException(422, {"code": "invalid", "message": "Конечная дата должна быть не раньше начальной."})
     start = end = None
     if body.since or body.until:
-        zone = ZoneInfo(state.DB.execute('SELECT timezone FROM users WHERE id = ?', (uid,)).fetchone()[0])
+        zone = ZoneInfo(core.account_timezone(state.DB, uid))
         if body.since:
             start = _day(body.since).replace(tzinfo=zone).timestamp()
         if body.until:
@@ -187,6 +187,4 @@ async def find(body: SearchIn, request: Request):
 @router.get("/models")
 async def models(request: Request):
     hidden = lock_policy.hidden(request.state.digest)
-    rows = state.DB.execute(*core.search_models(request.state.user.id, TRASHED, UNCHOSEN))
-    visible = (row for row in rows if row["section"] in TITLES and row["section"] not in hidden)
-    return {"models": core.search_groups(visible, "model")}
+    return {"models": core.search_model_list(state.DB, request.state.user.id, TRASHED, UNCHOSEN, TITLES, hidden)}

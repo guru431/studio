@@ -85,7 +85,11 @@ pub(super) fn worker_waiting<'py>(
 }
 
 #[pyfunction]
-fn worker_track(tracker: &Value<'_>, options: &Value<'_>, first: &Value<'_>) -> PyResult<()> {
+pub(super) fn worker_track(
+    tracker: &Value<'_>,
+    options: &Value<'_>,
+    first: &Value<'_>,
+) -> PyResult<()> {
     if options.is_truthy()? {
         let mode = options.call_method1("get", ("operation",))?;
         if mode.is_truthy()? {
@@ -162,7 +166,7 @@ fn media_stage_job<'py>(
 }
 
 #[pyfunction]
-fn media_retry_plan<'py>(
+pub(super) fn media_retry_plan<'py>(
     original: &Value<'py>,
     body: &Value<'py>,
     worker: &Value<'py>,
@@ -178,7 +182,7 @@ fn media_retry_plan<'py>(
 }
 
 #[pyfunction]
-fn media_retry_manifest<'py>(
+pub(super) fn media_retry_manifest<'py>(
     original: &Dict<'py>,
     uid: &Value<'py>,
     previous: &str,

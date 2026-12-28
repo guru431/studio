@@ -94,18 +94,15 @@ async def upload_attachment(request: Request):
         media_id = await media.save_async(uid, body, mime, download, thumb=kind == "image")
     except media.StorageError as e:
         raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
-    att_id, chars = uuid.uuid4().hex, len(text or "")
-    state.DB.execute("INSERT INTO attachments(id, user_id, message_id, kind, name, media_id, text, chars, created, cleaner_used)"
-                     " VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)",
-                     (att_id, uid, kind, name, media_id, text, chars, clock.NOW(), protected))
-    out ={"id": att_id, "kind": kind, "name": name, "chars": chars, "media_id": media_id}
+    att_id = uuid.uuid4().hex
+    out = core.dialog_add_upload(state.DB, uid, att_id, (kind, name, media_id), text, clock.NOW(), protected)
     if scan is not None:
         conn, model = reader
         try:
             if chat_id is not None and not protected:
                 protected = cleaner_route.dialog_routed(uid, cleaner_route.chat_connection(uid, chat_id))
                 if protected:
-                    state.DB.execute("UPDATE attachments SET cleaner_used = 1 WHERE id = ?", (att_id,))
+                    core.dialog_flag_upload(state.DB, att_id)
             sid = ocr.create(uid, conn, model, name, origin="chat", source_media_id=media_id, pages=scan,
                              attachment_id=att_id)
         except HTTPException:                        # скан не поставлен в очередь — вложения нет
@@ -115,7 +112,7 @@ async def upload_attachment(request: Request):
         out["ocr"] = {"id": sid, "pages": sum(p["state"] == "waiting" for p in scan)}
         log.info("вложение %s: скан, %d стр. на распознавание (%s)", att_id[:8], out["ocr"]["pages"], sid[:8])
     else:
-        log.info("вложение %s: %s, %d знаков", att_id[:8], kind, chars)
+        log.info("вложение %s: %s, %d знаков", att_id[:8], kind, out["chars"])
     return out
 
 
@@ -124,7 +121,7 @@ async def _drop_attachments(rows) -> int:
     вложение, которое за это время ушло в ход, остаётся. Итог — сколько удалено."""
     dropped = 0
     for row in rows:
-        if state.DB.execute("DELETE FROM attachments WHERE id = ? AND message_id IS NULL", (row["id"],)).rowcount != 1:
+        if core.dialog_drop_upload(state.DB, row["id"]) != 1:
             continue
         dropped += 1
         if not media.referenced(row["user_id"], row["media_id"]):
@@ -138,7 +135,7 @@ async def delete_attachment(att_id: str, request: Request):
     распознаётся (ход отклонили после загрузки), — отменяется: документ остаётся в «Распознавании»."""
     import ocr
     uid = request.state.user.id
-    row = state.DB.execute("SELECT * FROM attachments WHERE id = ? AND user_id = ?", (att_id, uid)).fetchone()
+    row = core.dialog_find_upload(state.DB, att_id, uid)
     if row is None:
         raise _gone("такого вложения нет")
     if row["message_id"] is not None:
@@ -149,23 +146,18 @@ async def delete_attachment(att_id: str, request: Request):
     return Response(status_code=204)
 
 
-def _scan_of(user_id: int, att_id: str):
-    """Последний документ распознавания вложения (или None)."""
-    return state.DB.execute("SELECT id FROM scans WHERE user_id = ? AND attachment_id = ? AND deleted IS NULL"
-                            " ORDER BY created DESC, rowid DESC LIMIT 1", (user_id, att_id)).fetchone()
-
-
 @router.post("/attachments/{att_id}/ocr", status_code=202)
 async def rescan_attachment(att_id: str, request: Request):
     """«Распознать заново» вложения, чей скан не распознан (или распознан не весь): тот же документ — снова в
     очередь (`ocr.retry`), текст вложения — его новый итог; ход с этим вложением в истории ждёт его."""
     import ocr
     uid = request.state.user.id
-    if state.DB.execute("SELECT 1 FROM attachments WHERE id = ? AND user_id = ?", (att_id, uid)).fetchone() is None:
+    scans = core.dialog_rescan(state.DB, uid, att_id)
+    if scans is None:
         raise _gone("такого вложения нет")
-    scan = _scan_of(uid, att_id)
-    if scan is None:
+    if not scans:
         raise _gone("скана этого вложения больше нет")
+    scan = scans[0]
     ocr.retry(uid, scan["id"])
     ocr.kick(uid)
     return {"ocr": {"id": scan["id"]}}
@@ -175,14 +167,10 @@ async def sweep_attachments() -> None:
     """Неотправленные вложения старше ORPHAN_SEC (вкладку закрыли с прикреплённым файлом) — прочь. Так же —
     диалоги без сообщений и без названия старше ORPHAN_SEC: первый ход не прошёл, а страница не успела убрать
     созданный под него диалог (вкладку закрыли, окно подтверждения отменили)."""
-    state.DB.execute("DELETE FROM chat_daily_usage WHERE created < ?", (clock.NOW() - 7 * 86400,))
-    rows = state.DB.execute("SELECT * FROM attachments WHERE message_id IS NULL AND created < ?",
-                            (clock.NOW() - ORPHAN_SEC,)).fetchall()
+    rows = core.dialog_sweep_uploads(state.DB, clock.NOW, ORPHAN_SEC)
     if rows and (count := await _drop_attachments(rows)):
         log.info("уборка: удалено неотправленных вложений — %d", count)
-    count = state.DB.execute("DELETE FROM chats WHERE title IS NULL AND updated < ? AND NOT EXISTS"
-                             " (SELECT 1 FROM messages m WHERE m.chat_id = chats.id)",
-                             (clock.NOW() - ORPHAN_SEC,)).rowcount
+    count = core.dialog_sweep_empty(state.DB, clock.NOW() - ORPHAN_SEC)
     if count:
         log.info("уборка: удалено пустых диалогов — %d", count)
 

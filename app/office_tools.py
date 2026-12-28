@@ -1,7 +1,5 @@
 """Document readers and exports. All archive processing is in memory."""
 import csv
-from email import policy
-from email.parser import BytesParser
 from io import BytesIO
 import tarfile
 from zipfile import ZipFile
@@ -27,27 +25,15 @@ class Package(ZipFile):
 
 def workbook_data(data):
     # openpyxl reopens XML streams. Give it only members already read within the budget.
-    with package(data) as source:
-        return core.office_zip_copy(source)
+    return core.office_workbook_data(data, package)
 
 
 def package(data):
-    archive = Package(BytesIO(data))
-    entries = archive.infolist()
-    try:
-        core.check_package(entries, MAX_EXPANDED)
-    except ValueError as exc:
-        raise documents.DocumentError(str(exc)) from None
-    return archive
+    return core.office_package(data, Package, MAX_EXPANDED, documents.DocumentError)
 
 
 def fb2_book(data):
-    with package(data) as archive:
-        try:
-            book = core.fb2_entry(archive.infolist(), documents.DOC_MAX)
-        except ValueError as exc:
-            raise documents.DocumentError(str(exc)) from None
-        return archive.read(book)
+    return core.office_book_data(data, package, documents.DOC_MAX, documents.DocumentError)
 
 
 def packed(files, *, limit=MAX_FILES):
@@ -99,15 +85,8 @@ def text_rows(text, delimiter=""):
 
 
 def slides(text, heading="", images=()):
-    from PIL import Image
-
     def picture(data):
-        with Image.open(BytesIO(data), formats=("PNG", "JPEG", "WEBP")) as img:
-            output = BytesIO()
-            size = core.office_slide_image(img, output)
-            if size is None:
-                raise documents.DocumentError("уменьшите иллюстрацию до 20 мегапикселей")
-            return output, size
+        return core.office_slide_picture(data, documents.DocumentError)
 
     return core.office_presentation(text, heading, images, picture, MAX_EXPANDED, documents.DocumentError)
 
@@ -117,23 +96,8 @@ def redline(before, after):
 
 
 def mail(name, data):
-    if name.lower().endswith(".msg"):
-        import olefile
-        with olefile.OleFileIO(BytesIO(data)) as msg:
-            return core.outlook_mail(msg, documents.clean_name)
-    msg = BytesParser(policy=policy.default).parsebytes(data)
-    return core.mime_mail(msg, documents.clean_name)
+    return core.office_mail(name, data, documents.clean_name)
 
 
 def extract(suffix, data):
-    if suffix == ".xlsx":
-        return core.sheet_text(sheet_rows(data, all_sheets=True), None)
-    if suffix in (".eml", ".msg"):
-        text, files = mail(suffix, data)
-        return core.office_mail_text(text, files)
-    if suffix == ".fb2":
-        return core.fb2_text(fromstring(data))
-    with package(data) as archive:
-        if suffix == ".pptx":
-            return "\n\n".join(core.office_slide_text(archive, False, fromstring))
-        return core.office_epub(archive, fromstring, False, documents.DocumentError)
+    return core.office_source_text(suffix, data, (sheet_rows, mail, fromstring, package), documents.DocumentError)

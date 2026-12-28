@@ -513,6 +513,14 @@ pub fn held_versions<'py>(
     kept: &Dict<'py>,
     others: &Bound<'py, PyAny>,
 ) -> PyResult<Dict<'py>> {
+    collect_versions(py, kept, others.try_iter()?)
+}
+
+pub(super) fn collect_versions<'py>(
+    py: Python<'py>,
+    kept: &Dict<'py>,
+    others: impl Iterator<Item = PyResult<Bound<'py, PyAny>>>,
+) -> PyResult<Dict<'py>> {
     use pyo3::types::PySet;
     let out = PyDict::new(py);
     let at = |path: &Bound<'py, PyAny>| -> PyResult<Bound<'py, PySet>> {
@@ -529,7 +537,7 @@ pub fn held_versions<'py>(
             set.add(entry?.cast::<PyList>()?.to_tuple())?;
         }
     }
-    for tree in others.try_iter()? {
+    for tree in others {
         for (path, entry) in tree?.cast::<PyDict>()?.iter() {
             if !entry.get_item(0)?.eq("skip")? {
                 at(&path)?.add(entry.cast::<PyList>()?.to_tuple())?;

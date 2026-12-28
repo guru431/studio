@@ -163,8 +163,7 @@ def lane_of(kind: str) -> str:
 # ---- записи ----------------------------------------------------------------------
 
 def _check_queue(user_id: int, lane: str) -> None:
-    waiting = state.DB.execute(*core.translation_queue_query(user_id, LANES[lane], True)).fetchone()[0]
-    core.document_queue_limit(waiting, QUEUE_MAX, True, HTTPException)
+    core.document_queue_check(state.DB, user_id, LANES[lane], QUEUE_MAX, HTTPException)
 
 
 def create(user_id: int, conn, model: str, *, kind: str, name: str, source_lang: str, target_lang: str,
@@ -208,7 +207,7 @@ def joined(tid: str) -> str:
 
 
 def _store(job: Job) -> None:
-    state.DB.execute("UPDATE translations SET detail = ? WHERE id = ? AND state = 'working'", (job.stage, job.id))
+    core.translation_job_detail(state.DB, job.stage, job.id)
 
 
 def _finish(tid: str, state_: str, detail_: str) -> None:
@@ -371,11 +370,11 @@ async def _languages(job: Job, row) -> tuple[str, str]:
         remote = await _remote(job)
         origin = (None if job.conn.cleaner
                   else await _abortable(job, translate_text.detect(job.conn, job.model, sample, remote)))
-        state.DB.execute("UPDATE translations SET detected_lang = ? WHERE id = ?", (origin, job.id))
+        core.translation_set_origin(state.DB, origin, job.id)
         origin = origin or translate_text.AUTO
     lang = core.translation_destination(row, origin, translate_text.AUTO)
     if row["result_lang"] is None:
-        state.DB.execute("UPDATE translations SET result_lang = ? WHERE id = ?", (lang, job.id))
+        core.translation_target_language(state.DB, lang, job.id)
     return origin, lang
 
 
@@ -394,8 +393,7 @@ async def _await_scan(job: Job, row):
         if job.cancel:                           # «Остановить» — и скан: его ждал только перевод
             await _cancel_scan(job.user_id, sid)
             raise _Cancelled
-        scan = state.DB.execute("SELECT state, detail FROM scans WHERE id = ? AND user_id = ?",
-                                (sid, job.user_id)).fetchone()
+        scan = core.translation_scan_progress(state.DB, sid, job.user_id)
         try:
             stage = core.translation_scan_stage(scan, sid, ocr.progress, SCAN_FAILED, SCANNING)
         except ValueError as exc:
@@ -431,7 +429,7 @@ def _scan_notice(row) -> "str | None":
 def _unread(sid: str) -> "str | None":
     """Готовый скан без единой страницы с текстом (распознанной или слоя) — слова (отказ первой нераспознанной
     или «текст не найден»): переводить нечего, кроме пометок. Есть текст — None."""
-    pages = state.DB.execute("SELECT state, detail FROM scan_pages WHERE scan_id = ? ORDER BY n", (sid,)).fetchall()
+    pages = core.translation_page_states(state.DB, sid)
     return core.unread_scan(pages)
 
 
@@ -449,7 +447,7 @@ async def _await_idle(job: Job):
     while not ocr.idle(job.user_id):
         _check(job)
         await clock.SLEEP(POLL_SEC)
-    return state.DB.execute("SELECT * FROM translations WHERE id = ?", (job.id,)).fetchone()
+    return core.translation_job_record(state.DB, job.id)
 
 
 async def _read_source(job: Job, media_id: str) -> bytes:
@@ -591,8 +589,7 @@ async def _translate(job: Job, row) -> "str | None":
         await images.free_models(job.conn)       # и до определения языка: оно — запрос к той же модели
     _check(job)                                  # «Остановить» до определения языка — без запроса к модели
     origin, lang = await _languages(job, row)
-    waiting = state.DB.execute("SELECT n, source, box FROM translation_parts WHERE translation_id = ? AND state = 'waiting'"
-                               " ORDER BY n", (job.id,)).fetchall()
+    waiting = core.translation_waiting_parts(state.DB, job.id)
     layout = row["kind"] != "photo" and _layout(job.id)
     work = core.translation_work(row, layout, bool(job.mcp_source), waiting)
     if work != "parts":
@@ -613,7 +610,7 @@ async def run(job: Job) -> None:
     if JOBS.get(job.id) is not job:
         return
     job.stage, job.stage_at = "готовлю", clock.NOW()
-    row = state.DB.execute(*core.document_begin(job, True)).fetchone()
+    row = core.document_start_job(state.DB, job, True)
     if row is None:
         JOBS.pop(job.id)
         return
@@ -645,7 +642,7 @@ async def _runner(user_id: int, lane: str) -> None:
     lock_policy.RESTRICTED.set(frozenset())          # закрытые разделы запроса, создавшего раннер, ему чужие
     try:
         while True:
-            row = state.DB.execute(*core.translation_queue_query(user_id, LANES[lane], False)).fetchone()
+            row = core.document_next_job(state.DB, user_id, LANES[lane])
             if row is None:
                 return
             job = JOBS.get(row["id"])
@@ -767,25 +764,16 @@ class RepeatIn(BaseModel):
 
 def _row(user_id: int, tid: str):
     """Своя запись не из корзины (`deleted`, trash.py), иначе 404."""
-    row = state.DB.execute(*core.document_visible_query(user_id, tid, COLUMNS, True)).fetchone()
-    if row is None:
-        raise HTTPException(404, {"code": "gone", "message": "такого перевода нет"})
-    if row["scan_id"] and row["source_media_id"] is None and lock_policy.RESTRICTED.get():
-        if lock_policy.scan_sections(user_id, row["scan_id"]) & lock_policy.RESTRICTED.get():
-            raise HTTPException(423, {"code": "locked", "message": "Раздел заблокирован"})
-    return row
+    return core.document_visible(state.DB, user_id, tid, COLUMNS, True, lock_policy, HTTPException)
 
 
 def _photo_previews(ids):
     """Исходник снимка — все блоки, перевод — только до первого неготового."""
-    query = core.translation_previews_query(ids)
-    if query is None:
-        return {}
-    return core.translation_previews(state.DB.execute(*query), HEAD_CHARS)
+    return core.translation_photo_heads(state.DB, ids, HEAD_CHARS)
 
 
 def _layout(tid):
-    part = state.DB.execute("SELECT box FROM translation_parts WHERE translation_id=? AND n=1", (tid,)).fetchone()
+    part = core.translation_first_box(state.DB, tid)
     return bool(part and part[0] and '"layout"' in part[0])
 
 
@@ -809,8 +797,7 @@ def mcp_metadata(args: dict, sid: int) -> "dict | None":
     """Keep the submitted source and the language choices declared by the MCP tool."""
     meta = core.translation_metadata(args, translate_text.AUTO, translate_text.LANGS,
                                      translate_text.TEXT_MAX, translate_text.normalize)
-    if meta is None or not state.DB.execute(
-            "SELECT 1 FROM mcp_servers WHERE id = ? AND protected = 0", (sid,)).fetchone():
+    if meta is None or not core.chain_visible_server(state.DB, sid):
         return None
     return meta
 
@@ -902,13 +889,8 @@ async def translate_scan(sid: str, body: RepeatIn, request: Request):
 
 
 def _require_scan_route(uid, sid, conn, mcp_source):
-    if sid and ocr._private_scan(sid):
-        if mcp_source:
-            external = cleaner_route.is_external_url(mcp_sections.media_source_item(uid, "translate", mcp_source)["url"])
-        else:
-            external = cleaner_route.is_external(conn) and not (conn.cleaner or conn.routed)
-        if external:
-            raise HTTPException(409, {"code": "cleaner_ocr", "message": cleaner_route.OCR_PRIVATE})
+    core.translation_scan_route(uid, sid, conn, mcp_source, ocr._private_scan, mcp_sections.media_source_item,
+                                cleaner_route, HTTPException)
 
 
 def _int_header(request: Request, key: str) -> "int | None":
@@ -917,24 +899,14 @@ def _int_header(request: Request, key: str) -> "int | None":
 
 def _source(uid, request, connection_id=None, model=None):
     selection = mcp_sections.media_source_header(request)
-    if selection is None:
-        conn, model = sections.resolve(uid, "translate", connection_id, model)
-        return conn, model, None
-    source = mcp_sections.pin_media_source(uid, "translate", selection)
-    return None, core.document_mcp_model(source), source
+    return core.document_source(uid, "translate", selection, connection_id, model, sections.resolve,
+                                mcp_sections.pin_media_source)
 
 
 def _saved_source(uid, row, *, gate=True):
-    if row["mcp_source"]:
-        source = core.json_decode(row["mcp_source"])
-        mcp_sections.media_source_item(uid, "translate", source)
-        return None, row["model"], source
-    try:
-        connections.get(uid, row["connection_id"], gate=gate)
-    except HTTPException:
-        raise HTTPException(409, {"code": "no_connection", "message": NO_CONNECTION}) from None
-    conn, model = sections.resolve(uid, "translate", row["connection_id"], row["model"], gate=gate)
-    return conn, model, None
+    return core.document_saved_source(
+        uid, row, "translate", gate, (connections.get, sections.resolve, mcp_sections.media_source_item),
+        HTTPException, NO_CONNECTION)
 
 
 def _stem(name: str) -> str:
@@ -1006,14 +978,9 @@ def _start_file(user_id: int, conn, model: str, *, name: str, source_lang: str, 
     """Запись-файл или снимок (`kind`, исходник распознает задание) в полосу `file`; скан — сначала документ
     «Сканов» с тем же файлом. Без await: между проверкой очереди и записью она не изменится, отказ (409 busy любой
     из двух очередей) не оставит половины."""
-    scan_id = None
-    if pages is not None:
-        _check_queue(user_id, "file")
-        scan_id = ocr.create(user_id, reader[0], reader[1], name, origin="section", source_media_id=media_id,
-                             pages=pages)
-    tid = create(user_id, conn, model, kind=kind, name=name, source_lang=source_lang, target_lang=target_lang,
-                 source=text, source_media_id=media_id, scan_id=scan_id, blocks=blocks,
-                 **core.translation_routes(mcp_source, reader, kind))
+    tid, scan_id = core.translation_enqueue_file(
+        user_id, (conn, model, mcp_source), (kind, name, media_id), (source_lang, target_lang),
+        (text, pages, blocks), reader, (_check_queue, ocr.create, create))
     if scan_id is not None:
         ocr.kick(user_id)
         log.info("перевод %s: скан %s, %d стр. на распознавание", tid[:8], scan_id[:8],
@@ -1168,10 +1135,8 @@ async def repeat(tid: str, body: RepeatIn, request: Request):
             if len(source) > translate_text.TEXT_MAX:
                 raise HTTPException(422, {"code": "too_long", "message": TOO_LONG})
         else:
-            source = state.DB.execute("SELECT source FROM translations WHERE id = ?", (tid,)).fetchone()[0]
-            blocks = core.translation_parts(state.DB.execute(
-                "SELECT source, box FROM translation_parts WHERE translation_id = ? AND box IS NOT NULL ORDER BY n",
-                (tid,)), True)
+            source = core.translation_repeat_source(state.DB, tid)
+            blocks = core.translation_parts(core.translation_source_boxes(state.DB, tid), True)
         new = create(uid, conn, model, **core.translation_repeat_params(row, body, mcp_source, source, blocks))
         kick(uid, lane_of(row["kind"]))
     else:
@@ -1204,11 +1169,7 @@ async def repeat(tid: str, body: RepeatIn, request: Request):
 
 def _scan_done(user_id: int, sid: "str | None") -> bool:
     """Скан записи готов и есть что переводить (`_unread`) — повтор берёт его текст, не распознавая заново."""
-    if sid is None:
-        return False
-    scan = state.DB.execute("SELECT state FROM scans WHERE id = ? AND user_id = ? AND deleted IS NULL",
-                            (sid, user_id)).fetchone()
-    return scan is not None and scan["state"] == "done" and _unread(sid) is None
+    return core.translation_scan_ready(state.DB, user_id, sid, _unread)
 
 
 @router.get("/{tid}/export")
@@ -1234,8 +1195,7 @@ async def export(tid: str, request: Request,
     if format in ("layout", "bilingual_srt"):
         bilingual = format == "bilingual_srt"
         data = await _read_media(request.state.user.id, row["source_media_id"])
-        pairs = state.DB.execute("SELECT source, text FROM translation_parts WHERE translation_id=? ORDER BY n",
-                                 (tid,)).fetchall()
+        pairs = core.translation_export_pairs(state.DB, tid)
         try:
             body = await asyncio.to_thread(document_layout.layout, suffix, data, pairs, bilingual=bilingual)
         except Exception:
@@ -1244,8 +1204,7 @@ async def export(tid: str, request: Request,
         return Response(body, media_type=_layout_mime(suffix),
                         headers={"Content-Disposition": media.disposition(name), "Cache-Control": "no-store"})
     if format == "bilingual":
-        pairs = core.translation_pairs(state.DB.execute(
-            "SELECT state, source, text FROM translation_parts WHERE translation_id = ? ORDER BY n", (tid,)))
+        pairs = core.translation_pairs(core.translation_export_parts(state.DB, tid))
         body = await asyncio.to_thread(exports.pairs_docx, pairs, stem, (exports.word("Исходник", lang), exports.word("Перевод", lang)),
                                        markdown=markdown, rtl=rtl)
         format = "docx"

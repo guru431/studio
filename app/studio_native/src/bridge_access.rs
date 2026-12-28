@@ -148,7 +148,7 @@ fn bridge_chat_engine<'py>(
 }
 
 #[pyfunction]
-fn bridge_session_user<'py>(
+pub(super) fn bridge_session_user<'py>(
     db: &Obj<'py>,
     digest: &Obj<'py>,
     now: &Obj<'py>,

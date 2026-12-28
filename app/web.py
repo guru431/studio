@@ -82,9 +82,7 @@ class ToolError(Exception):
 
 def tools_for(conn: "Connection | None", *, mcp_model: bool = False) -> list[str]:
     """Инструменты только через сервер или модель MCP, с соблюдением ограничения Cleaner."""
-    if not (mcp_model or (conn is not None and conn.proxied)) or not cleaner_route.web_allowed(conn):
-        return []
-    return list(KINDS)
+    return core.web_available(conn, mcp_model, cleaner_route.web_allowed, KINDS)
 
 
 def specs(kinds: list[str]) -> list[dict]:
@@ -93,17 +91,13 @@ def specs(kinds: list[str]) -> list[dict]:
 
 
 def has_exa_key(user_id: int) -> bool:
-    row = state.DB.execute("SELECT exa_key IS NOT NULL FROM users WHERE id = ?", (user_id,)).fetchone()
-    return bool(row and row[0])
+    return core.web_exa_configured(state.DB, user_id)
 
 
 def exa_key(user_id: int) -> "str | None":
     """Ключ Exa учётки; нет — None. Не расшифровался (сменили STUDIO_DATA_KEY) — ToolError."""
-    row = state.DB.execute("SELECT exa_key FROM users WHERE id = ?", (user_id,)).fetchone()
-    if row is None or row[0] is None:
-        return None
     try:
-        return security.decrypt(row[0])
+        return core.web_exa_credential(state.DB, user_id, security.decrypt)
     except InvalidToken:
         raise ToolError(NO_KEY) from None
 
@@ -125,10 +119,7 @@ async def _exa(key: str, path: str, body: dict) -> dict:
         raise ToolError(f"Exa не ответил за {EXA_TIMEOUT_SEC} с") from None
     except httpx.HTTPError as e:
         raise ToolError(f"Exa недоступен: {type(e).__name__}") from None
-    failure, data = core.exa_response(r.content, r.status_code, BAD_KEY)
-    if failure:
-        raise ToolError(failure)
-    return data
+    return core.web_exa_result(r, BAD_KEY, ToolError)
 
 
 async def search(key: str, query: str) -> dict:
@@ -212,14 +203,11 @@ async def playlist(url):
         code, raw, err = await _yt(command)
     if code:
         raise ToolError(_yt_words(err))
-    return core.playlist_view(await asyncio.to_thread(core.youtube_metadata, raw, True, ToolError))
+    return await asyncio.to_thread(core.web_video_playlist, raw, ToolError)
 
 
 async def youtube(url: str, *, info_only=False, timed=False, language="", fallback=False) -> dict:
-    vid = youtube_id(url)
-    if vid is None:
-        raise ToolError("это не адрес ролика YouTube")
-    base, canon = core.youtube_command(YTDLP, vid)
+    vid, base, canon = core.web_video_request(url, YOUTUBE_HOSTS, YTDLP, ToolError)
     folder, name = state.CFG.tmp_dir, uuid.uuid4().hex
     async with YT_SLOTS:
         try:
@@ -227,31 +215,24 @@ async def youtube(url: str, *, info_only=False, timed=False, language="", fallba
             if code != 0:
                 raise ToolError(_yt_words(err))
             # -J — мегабайты форматов и дорожек всех языков
-            info = await asyncio.to_thread(core.youtube_metadata, out, False, ToolError)
-            if info_only:
-                return core.video_overview(info, canon)
-            try:
-                track = core.subtitle_request(info, language, fallback, timed, base, f"{folder}/{name}", canon)
-            except ValueError as exc:
-                raise ToolError(str(exc)) from None
-            if track is None:
-                return {"missing_track": True}
-            key, auto, command = track
+            result, track = await asyncio.to_thread(core.web_video_track, out, ToolError,
+                                                    (info_only, timed, fallback), language, base, f"{folder}/{name}", canon)
+            if result is not None:
+                return result
+            info, key, auto, command = track
             code, _out, err = await _yt(command)
             path = Path(f"{folder}/{name}.{key}.vtt")
             if code != 0 or not path.is_file():
                 raise ToolError(_yt_words(err))
+            formatter = None
             if timed:
                 import document_layout
-                if path.stat().st_size > 8 << 20:
-                    raise ToolError("слишком большая дорожка субтитров")
-                vtt = await asyncio.to_thread(path.read_text, encoding="utf-8", errors="replace")
-                return core.timed_track(info, key, auto, vtt_text(vtt), document_layout.subtitles(vtt, vtt=True))
-            body = await asyncio.to_thread(lambda: vtt_text(path.read_text(encoding="utf-8", errors="replace")))
+                formatter = document_layout.subtitles
+            return await asyncio.to_thread(core.web_video_subtitles, path, info, (vid, canon, key), auto,
+                                           formatter, (PARAGRAPH_SEC, SUBS_MAX), ToolError)
         finally:
             for f in folder.glob(f"{name}.*"):
                 f.unlink(missing_ok=True)
-    return core.youtube_result(info, vid, canon, key, body, SUBS_MAX)
 
 
 # ---- вызов инструмента моделью -----------------------------------------------------------
@@ -351,18 +332,16 @@ async def _public_page(url: str) -> dict:
 
 async def _cached(url, key, cache):
     # The cache belongs to one turn. Recheck URL provenance and the Internet switch before every use.
-    if (saved := core.web_cached_page(url, cache, None, SEARCH_RESULTS)) is not None:
+    saved, token = core.web_cache_request(url, key, cache, SEARCH_RESULTS)
+    if saved is not None:
         return saved
-    token = key() if callable(key) else key
     result = await (page(token, url) if token else _public_page(url))
     return core.web_cached_page(url, cache, result, SEARCH_RESULTS)
 
 
 async def _research(step, count, cache, web_on):
     async def source(row):
-        if web_on is not None and not web_on():
-            raise ToolError("Интернет выключен")
-        url = core.research_page(row["url"], URL_MAX)
+        url = core.web_research_source(row, URL_MAX, web_on, ToolError)
         if url is not None:
             try:
                 result = await _cached(url, None, cache)
@@ -401,11 +380,8 @@ async def call(name: str, arguments: str, key: "str | Callable[[], str | None] |
                     preferred = _ddgs_step(value, await primary_search(value))
                 except TimeoutError:
                     pass
-            if web_on is not None and not web_on():
-                raise ToolError("Интернет выключен")
-            count = core.web_limits(args, True, kinds, PAGE_MAX, ToolError)
+            count, key = core.web_search_choice(args, kinds, PAGE_MAX, preferred, key, web_on, ToolError)
             if preferred is None:
-                key = key() if callable(key) else key
                 if key is None:
                     return core.web_failure(kind, param, value, None)
                 preferred = await search(key, value)

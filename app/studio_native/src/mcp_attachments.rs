@@ -20,7 +20,7 @@ fn mcp_file_targets<'py>(servers: &Value<'py>, limit_of: &Value<'py>) -> PyResul
 }
 
 #[pyfunction]
-fn mcp_file_consent<'py>(
+pub(crate) fn mcp_file_consent<'py>(
     item: &Value<'py>,
     files: &Value<'py>,
     blocked: &Value<'py>,

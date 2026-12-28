@@ -156,7 +156,11 @@ pub(super) fn search_snippets<'py>(
 }
 
 #[pyfunction]
-fn search_models<'py>(owner: &Value<'py>, trashed: &str, unchosen: &str) -> PyResult<Query<'py>> {
+pub(super) fn search_models<'py>(
+    owner: &Value<'py>,
+    trashed: &str,
+    unchosen: &str,
+) -> PyResult<Query<'py>> {
     let args = PyTuple::new(
         owner.py(),
         std::iter::repeat_n(owner, 1 + trashed.matches('?').count()),
@@ -171,7 +175,10 @@ fn search_models<'py>(owner: &Value<'py>, trashed: &str, unchosen: &str) -> PyRe
 }
 
 #[pyfunction]
-fn activity_replies<'py>(owner: &Value<'py>, answers: &Value<'py>) -> PyResult<Query<'py>> {
+pub(super) fn activity_replies<'py>(
+    owner: &Value<'py>,
+    answers: &Value<'py>,
+) -> PyResult<Query<'py>> {
     let mut args = vec![owner.clone()];
     for id in answers.try_iter()? {
         args.push(id?)
@@ -188,7 +195,7 @@ fn activity_replies<'py>(owner: &Value<'py>, answers: &Value<'py>) -> PyResult<Q
 }
 
 #[pyfunction]
-fn activity_gallery(query: &str) -> String {
+pub(super) fn activity_gallery(query: &str) -> String {
     format!(
         "SELECT * FROM ({query}) WHERE user_id = ? AND (finished >= ? OR (finished IS NULL \
         AND status IN ('queued', 'running', 'waiting_gpu', 'saving'))) GROUP BY mcp_job_id ORDER BY created DESC"
@@ -196,7 +203,7 @@ fn activity_gallery(query: &str) -> String {
 }
 
 #[pyfunction]
-fn activity_typical<'py>(
+pub(super) fn activity_typical<'py>(
     table: &str,
     column: Option<&str>,
     model: &Value<'py>,

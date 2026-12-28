@@ -336,10 +336,6 @@ async def read(request: Request, model: type[BaseModel]):
         raise HTTPException(422, INPUT) from None
 
 
-def _rows(uid: int, scope: "str | None" = None) -> list:
-    return state.DB.execute(*core.library_skills_query(uid, scope, SCOPES)).fetchall()
-
-
 # ---- умолчания -------------------------------------------------------------------
 
 def seed_defaults() -> None:
@@ -352,12 +348,11 @@ def seed_defaults() -> None:
 
 
 def defaults(lang: "str | None" = None) -> list[dict]:
-    rows = state.DB.execute(*core.library_defaults_query(lang, True)).fetchall()
-    return core.skill_rows(rows, True, True)
+    return core.library_default_list(state.DB, lang, True)
 
 
 def _default(did: int):
-    row = state.DB.execute("SELECT * FROM skill_defaults WHERE id = ?", (did,)).fetchone()
+    row = core.library_default_skill(state.DB, did)
     if row is None:
         raise HTTPException(404, GONE)
     return row
@@ -374,13 +369,13 @@ def create_default(body: DefaultIn) -> dict:
 
 def update_default(did: int, body: SkillIn) -> dict:
     _default(did)
-    state.DB.execute(*core.library_skill_write(body, did, None, None, None))
+    core.library_edit_skill(state.DB, body, did, None, None)
     log.info("умолчание навыка %d изменено", did)
     return core.skill_rows([_default(did)], True, True)[0]
 
 
 def delete_default(did: int) -> None:
-    if not state.DB.execute("DELETE FROM skill_defaults WHERE id = ?", (did,)).rowcount:
+    if not core.library_remove_skill_default(state.DB, did):
         raise HTTPException(404, GONE)
     log.info("умолчание навыка %d удалено", did)
 
@@ -404,14 +399,14 @@ def _ensure_seeded(uid: int, lang: str, *, refill=False) -> None:
 def list_for(uid: int, lang: str, scope: "str | None" = None) -> list[dict]:
     """Библиотека учётки без текстов; первое чтение засевает её умолчаниями языка `lang` — один раз."""
     _ensure_seeded(uid, lang)
-    return core.skill_rows(_rows(uid, scope), False, False)
+    return core.library_account_skills(state.DB, uid, scope, SCOPES)
 
 
 def get(uid: int, skill_id: str) -> dict:
-    row = state.DB.execute("SELECT * FROM skills WHERE id = ? AND user_id = ?", (skill_id, uid)).fetchone()
-    if row is None:
+    item = core.library_account_skill(state.DB, uid, skill_id)
+    if item is None:
         raise HTTPException(404, GONE)
-    return core.skill_rows([row], False, True)[0]
+    return item
 
 
 def create(uid: int, body: SkillIn, lang: str = "ru") -> dict:
@@ -426,7 +421,7 @@ def create(uid: int, body: SkillIn, lang: str = "ru") -> dict:
 
 def replace(uid: int, skill_id: str, body: SkillIn) -> dict:
     get(uid, skill_id)
-    state.DB.execute(*core.library_skill_write(body, skill_id, uid, None, clock.NOW()))
+    core.library_edit_skill(state.DB, body, skill_id, uid, clock.NOW())
     log.info("навык %s изменён", skill_id[:8])
     return get(uid, skill_id)
 
@@ -438,11 +433,11 @@ def reorder(uid: int, ids: list[str], lang: str = "ru") -> list[dict]:
         if not core.library_apply_order(state.DB, uid, ids):
             raise HTTPException(409, ORDER)
     log.info("навыки учётки %d: порядок изменён, %d", uid, len(ids))
-    return core.skill_rows(_rows(uid), False, False)
+    return core.library_account_skills(state.DB, uid, None, SCOPES)
 
 
 def delete(uid: int, skill_id: str) -> None:
-    if not state.DB.execute("DELETE FROM skills WHERE id = ? AND user_id = ?", (skill_id, uid)).rowcount:
+    if not core.library_remove_skill(state.DB, skill_id, uid):
         raise HTTPException(404, GONE)
     log.info("навык %s удалён", skill_id[:8])
 
@@ -451,7 +446,7 @@ def add_defaults(uid: int, lang: str) -> list[dict]:
     """Недостающие умолчания языка (и быстрые) — по `origin`: удалённые возвращаются, правленые не дублируются.
     Незасеянная библиотека засевается, как при первом чтении."""
     _ensure_seeded(uid, lang, refill=True)
-    return core.skill_rows(_rows(uid), False, False)
+    return core.library_account_skills(state.DB, uid, None, SCOPES)
 
 
 # ---- API учётки ------------------------------------------------------------------

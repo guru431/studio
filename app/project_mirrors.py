@@ -129,7 +129,7 @@ def _check_address(row):
 
 
 def _copy_busy(row):
-    return row["agent"] in TRANSFERS or core.mirror_running(RESULTS, row["id"], False)
+    return core.mirror_is_busy(row, TRANSFERS, RESULTS)
 
 
 @contextmanager
@@ -144,11 +144,7 @@ def _transaction():
 def _named(row):
     """`{"name": имя папки копии}` для отказа — какому проекту она назначена (только имя, без пути машины; в журнал
     не идёт). Адрес неизвестен или не расшифровать — пусто."""
-    try:
-        location = mirror_groups.location(row)
-    except InvalidToken:
-        return {}
-    return {"name": location["name"]} if location is not None and isinstance(location.get("name"), str) else {}
+    return core.mirror_display_name(row, mirror_groups.location, InvalidToken)
 
 
 def _item(mine, row):
@@ -162,12 +158,8 @@ def _item(mine, row):
 def _listing(aid, pid):
     """Список без обращений к мостам (его берёт и цифра на кнопке). `pending` — у компьютера есть копии без `pid`
     или адреса, а текущая не найдена или без адреса: `locate` может их дописать."""
-    mine = mirror_groups.find(aid, pid)
-    try:
-        policy = mirror_groups.exclusion_policy(mine["grp"]) if mine is not None else None
-    except InvalidToken:
-        policy = None
-    return core.mirror_list_copies(state.DB, aid, mine, bridge.LINKS, RESULTS, _place_of, policy)
+    return core.mirror_project_list(state.DB, aid, pid, bridge.LINKS, RESULTS,
+                                    (_place_of, mirror_groups.exclusion_policy, InvalidToken))
 
 
 def _gone():
@@ -179,11 +171,10 @@ def _gone():
 def _pair(request, aid, pid, cid):
     """(текущая копия, другая копия `cid` той же группы); иначе 404."""
     _owner(request, aid, pid)
-    mine, other = mirror_groups.find(aid, pid), _copy(cid)
-    if not core.mirror_pair_ok(mine, other):
+    pair = core.mirror_pair_access(state.DB, request, aid, pid, cid, project_access.owner)
+    if pair is None:
         raise _gone()
-    project_access.owner(request, other["agent"])
-    return mine, other
+    return pair
 
 
 def _where(row):
@@ -205,11 +196,10 @@ def _exclude(grp, agents):
     except LookupError:
         raise _gone() from None
     try:
-        policy = core.mirror_policy(exclude, patterns, EXCLUDE_MAX)
+        return core.mirror_transfer_policy(agents, exclude, patterns, EXCLUDE_MAX, (EXCLUDE_CAP, PATTERNS_CAP),
+                                           code.require_capability)
     except ValueError as exc:
         raise code._refuse(409, "patterns", str(exc)) from None
-    core.mirror_check_policy(agents, None, (exclude, patterns), (EXCLUDE_CAP, PATTERNS_CAP), code.require_capability)
-    return policy
 
 
 def _groups(aid):
@@ -236,8 +226,8 @@ def _identity(data):
 
 
 def _pid(target):
-    project = target.get("pid")
-    if not isinstance(project, str) or not code.PID_RE.fullmatch(project):
+    project = core.mirror_target_id(target)
+    if project is None:
         raise code._refuse(502, "bridge", BAD_DESTINATION)
     return project
 
@@ -262,7 +252,7 @@ async def _listed(request, aid, op, **args):
     except HTTPException as error:
         if error.detail.get("code") != "busy" or error.detail.get("message") != OLD_SQLITE or _groups(aid):
             raise
-        name = state.DB.execute("SELECT name FROM agents WHERE id=?", (aid,)).fetchone()[0]
+        name = core.mirror_agent_record(state.DB, aid, True)[0]
         raise code._refuse(409, "unsupported",
                            f"Обновите мост на компьютере «{name}», чтобы он пропускал открытые базы SQLite") from None
 
@@ -319,8 +309,7 @@ def _next_baseline(source, current, previous, updates, remove):
 
 
 def _private_destination(aid, project):
-    if state.DB.execute("SELECT 1 FROM project_members WHERE agent_id=? AND project=? LIMIT 1",
-                        (aid, project)).fetchone() is not None:
+    if not core.mirror_private(state.DB, aid, project):
         raise code._refuse(409, "conflict", "папка назначения открыта другим пользователям Студии")
 
 
@@ -441,15 +430,13 @@ async def _compare(request, mine, other, background=False, *, automatic=False):
     source, target = await asyncio.gather(
         _listed(request, aid, "mirror_scan", background=background, **scan),
         _listed(request, destination, "mirror_destination", background=background, **destination_args))
-    project = _pid(target)
-    _private_destination(destination, project)
-    link, from_link = bridge.LINKS.get(destination), bridge.LINKS.get(aid)
-    if link is None or from_link is None:
-        raise code._refuse(409, "offline", "компьютер не на связи")
-    platform = link.hello.get("platform")
-    source_platform = from_link.hello.get("platform")
-
-    scope = mine["id"], aid, pid, other["id"], to, project
+    try:
+        project, scope, platform, source_platform = core.mirror_compare_scope(
+            mine, other, target, to, bridge.LINKS, (_pid, _private_destination))
+    except ValueError as exc:
+        if str(exc) != "offline":
+            raise
+        raise code._refuse(409, "offline", "компьютер не на связи") from None
     plan = await asyncio.to_thread(core.mirror_tree_plan, scope, (source, target), pair, (platform, source_platform),
                                    history, (_entries, _portable, mirror_groups.held_from))
     result, raw, entries, current, updates, remove, revisions = plan
@@ -658,9 +645,8 @@ async def set_exclude(aid: int, pid: str, request: Request, preview: bool = Fals
         if _listing(aid, pid).get("exclude_reenter"):
             raise code._refuse(409, "reenter", REENTER)
         return await _preview_group(request, mine, (exclude, patterns or []))
-    agents = (row["agent"] for row in mirror_groups.members(mine["grp"]))
-    if not core.mirror_check_policy(agents, TRANSFERS, (exclude, patterns), (EXCLUDE_CAP, PATTERNS_CAP),
-                                    code.require_capability):
+    if not core.mirror_validate_policy(state.DB, mine["grp"], TRANSFERS, (exclude, patterns),
+                                       (EXCLUDE_CAP, PATTERNS_CAP), code.require_capability):
         raise code._refuse(409, "busy", BUSY)
     with _transaction():
         if (mine := mirror_groups.find(aid, pid)) is not None:
@@ -759,17 +745,12 @@ def after_turn(request: Request, aid: int, pid: str, place: str, *, expired=Fals
     изменений копии относительно последней синхронизации пары, без удалений и не в отсутствующую копию;
     иначе — ход `differs` и push вида `service`. Копия,
     в которую уже идёт передача, пропускается."""
-    mine = mirror_groups.find(aid, pid)
-    if mine is None or not (mine["auto"] or mine["review_after_turn"]):
+    plan = core.mirror_after_work(state.DB, request, aid, pid, (TRANSFERS, RESULTS),
+                                  (TRANSFERS_MAX, RESULTS_MAX, expired), (project_access.owner, HTTPException, code._session_open))
+    if plan is None:
         return
-    try:
-        project_access.owner(request, aid)
-    except HTTPException:
-        return
-    live = code._session_open(request.state.digest, True)
+    mine, pending = plan
     background = Request({**request.scope, "headers": [*request.scope["headers"], (b"x-studio-passive", b"1")]})
-    rows = mirror_groups.members(mine["grp"])
-    pending = core.mirror_after_turn(mine, rows, TRANSFERS, RESULTS, (TRANSFERS_MAX, RESULTS_MAX), live, expired)
     for other, progress in pending:
         TRANSFERS[other["agent"]] = asyncio.get_running_loop().create_task(
             _auto(background, mine, other, progress, place))
@@ -824,13 +805,9 @@ async def _auto_compare(request, mine, other, progress, place):
 
 def _own_copy(request, cid):
     """Копия своего компьютера; чужая или исчезнувшая — 404 `gone`."""
-    row = _copy(cid)
+    row = core.mirror_owned_copy(state.DB, request, cid, project_access.owner, HTTPException)
     if row is None:
         raise _gone()
-    try:
-        project_access.owner(request, row["agent"])
-    except HTTPException:
-        raise _gone() from None
     return row
 
 
@@ -840,7 +817,7 @@ def _place_of(row):
 
 
 def _agent(aid):
-    row = state.DB.execute("SELECT id, name, user_id, has_pin FROM agents WHERE id=?", (aid,)).fetchone()
+    row = core.mirror_agent_record(state.DB, aid, False)
     if row is None:
         raise HTTPException(404, {"code": "not_found", "message": "компьютер не найден"})
     return row
@@ -961,12 +938,17 @@ async def set_copy_folder(cid: int, request: Request):
         raise code._refuse(404, "not_found", "найденная папка больше недоступна — обновите поиск") from None
     _own_copy(request, cid)
     with _transaction():
-        _check_address(row)
-        if _copy_busy(row):
-            raise code._refuse(409, "busy", BUSY)
-        _private_destination(aid, body.project)
-        if not core.mirror_reassign(state.DB, row, body.project, found, mirror_groups.name_key, mirror_groups.place):
-            raise code._refuse(409, "exists", "эта папка уже назначена зеркалом")
+        try:
+            core.mirror_update_folder(state.DB, row, body.project, found, (TRANSFERS, RESULTS),
+                                      (_private_destination, mirror_groups.name_key, mirror_groups.place))
+        except ValueError as exc:
+            if str(exc) == "changed":
+                raise code._refuse(409, "conflict", CHANGED) from None
+            if str(exc) == "busy":
+                raise code._refuse(409, "busy", BUSY) from None
+            if str(exc) != "exists":
+                raise
+            raise code._refuse(409, "exists", "эта папка уже назначена зеркалом") from None
     core.mirror_forget_results(state.DB, RESULTS, cid)
     log.info("зеркало: изменён адрес копии %d", cid)
     return {"id": cid, "project": body.project, "name": found["name"], "folder": folder}

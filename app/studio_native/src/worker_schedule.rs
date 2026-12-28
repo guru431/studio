@@ -37,7 +37,7 @@ impl WorkerPipe {
 }
 
 #[pyclass]
-struct WorkerSchedule {
+pub(super) struct WorkerSchedule {
     start: f64,
     lifetime: f64,
     next: f64,
@@ -54,7 +54,7 @@ impl WorkerSchedule {
         }
     }
 
-    fn poll(&mut self, now: f64, cancelled: bool) -> (&'static str, bool) {
+    pub(super) fn poll(&mut self, now: f64, cancelled: bool) -> (&'static str, bool) {
         if cancelled {
             return ("cancelled", false);
         }
@@ -90,7 +90,7 @@ fn worker_download_records<'py>(
 }
 
 #[pyfunction]
-fn worker_retry<'py>(
+pub(super) fn worker_retry<'py>(
     job: &Value<'py>,
     action: &str,
     env: &Dict<'py>,
@@ -168,7 +168,7 @@ fn worker_publication<'py>(
 }
 
 #[pyfunction]
-fn worker_cleanup_paths<'py>(
+pub(super) fn worker_cleanup_paths<'py>(
     path: &Value<'py>,
     data: &Value<'py>,
     restart: bool,

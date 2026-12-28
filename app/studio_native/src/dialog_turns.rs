@@ -57,7 +57,7 @@ fn browser_turn<'py>(
 }
 
 #[pyfunction]
-fn browser_answer(row: &Value<'_>, body: &Value<'_>) -> PyResult<&'static str> {
+pub(crate) fn browser_answer(row: &Value<'_>, body: &Value<'_>) -> PyResult<&'static str> {
     if !row.get_item("role")?.eq("assistant")? || !row.get_item("via")?.eq("browser")? {
         return Ok("conflict");
     }
@@ -274,7 +274,7 @@ pub(crate) fn pending_signature(pending_id: &Value<'_>, body: &Value<'_>) -> PyR
 }
 
 #[pyfunction]
-fn pending_resume_fields<'py>(
+pub(crate) fn pending_resume_fields<'py>(
     message: &Value<'py>,
     payload: &Dict<'py>,
     kind: &Value<'py>,
@@ -325,7 +325,12 @@ fn chat_prompt_date(
 }
 
 #[pyfunction]
-fn chat_tool_rounds(row: &Value<'_>, default: i64, minimum: i64, maximum: i64) -> PyResult<i64> {
+pub(crate) fn chat_tool_rounds(
+    row: &Value<'_>,
+    default: i64,
+    minimum: i64,
+    maximum: i64,
+) -> PyResult<i64> {
     let py = row.py();
     let value = if row.is_none() {
         default.into_pyobject(py)?.into_any()
@@ -363,7 +368,7 @@ fn chat_history_excerpt<'py>(
 }
 
 #[pyfunction]
-fn chat_summary_head<'py>(
+pub(crate) fn chat_summary_head<'py>(
     summary: &Value<'py>,
     skill: &Value<'py>,
     template: &Value<'py>,

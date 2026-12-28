@@ -78,7 +78,7 @@ pub(crate) fn dialog_last_query<'py>(chat: &Value<'py>, user: bool) -> PyResult<
 }
 
 #[pyfunction]
-fn dialog_history_query<'py>(chat: &Value<'py>, variants: bool) -> PyResult<Query<'py>> {
+pub(crate) fn dialog_history_query<'py>(chat: &Value<'py>, variants: bool) -> PyResult<Query<'py>> {
     let condition = if variants { "" } else { " AND unchosen = 0" };
     Ok((
         format!("SELECT * FROM messages WHERE chat_id = ?{condition} ORDER BY created, rowid"),
@@ -285,7 +285,10 @@ pub(crate) fn dialog_finish_query<'py>(
 }
 
 #[pyfunction]
-fn dialog_patch_query<'py>(chat: &Value<'py>, fields: &Dict<'py>) -> PyResult<Query<'py>> {
+pub(crate) fn dialog_patch_query<'py>(
+    chat: &Value<'py>,
+    fields: &Dict<'py>,
+) -> PyResult<Query<'py>> {
     let args = PyList::empty(chat.py());
     let mut assignments = Vec::new();
     for (field, val) in fields {

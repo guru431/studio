@@ -134,8 +134,7 @@ def _gone(what: str = "такого диалога нет") -> HTTPException:
 def _chat_row(user_id: int, chat_id: str, *, write=True):
     """Свой диалог не из корзины (`deleted`), иначе 404."""
     chat_projects.expire(clock.NOW())
-    row = state.DB.execute("SELECT * FROM chats WHERE id = ? AND user_id = ? AND deleted IS NULL",
-                           (chat_id, user_id)).fetchone()
+    row = core.dialog_current(state.DB, chat_id, user_id)
     if row is None:
         raise _gone()
     if row["project_id"]:
@@ -153,14 +152,13 @@ def unprotected(row):
 
 def _attachments(chat_id: str, page=None) -> dict[str, list]:
     """Вложения сообщений диалога: id сообщения → строки по порядку загрузки."""
-    query = core.dialog_attachments_query(chat_id, page)
-    return core.attachment_groups(state.DB.execute(*query)) if query else {}
+    return core.dialog_message_files(state.DB, chat_id, page)
 
 
 def _messages(chat_id: str, variants: bool = False):
     """Сообщения диалога по порядку; без `variants` — только выбранные варианты ответов (`messages.unchosen` = 0):
     их видят модель, ссылка «Поделиться», экспорт и проверки хода."""
-    return state.DB.execute(*core.dialog_history_query(chat_id, variants)).fetchall()
+    return core.dialog_messages_in_order(state.DB, chat_id, variants)
 
 
 def _alive(row) -> bool:
@@ -243,13 +241,6 @@ def _for_history(step: dict) -> str:
     return history_excerpt(_for_model(step))
 
 
-def _stored_summary(chat_id: str, rows) -> "tuple[str, int] | None":
-    """Хранимый пересказ диалога (`chats.summary`) и номер строки `summary_upto` среди `rows` (`_messages`); нет
-    пересказа или его строки среди выбранных — None."""
-    row = state.DB.execute("SELECT summary, summary_upto FROM chats WHERE id = ?", (chat_id,)).fetchone()
-    return core.saved_summary(row, rows)
-
-
 def _last_skill(chat_id: str, upto: str) -> "tuple[str, str] | None":
     """Последнее до `upto` включительно выбранное сообщение с навыком (`messages.skill`): (id, текст навыка — начало
     сообщения длиной `chars`); `upto` нет в диалоге — по всему диалогу."""
@@ -266,12 +257,7 @@ def _history_head(chat_id: str, rows, upto: str) -> "tuple[str, str, int, tuple[
     нет — раньше конца). Итог — (шапка `_summary_head`, пересказ, номер строки summary_upto, навык шапки (id, текст)
     или None) или None. Навык шапки — свойство пересказа: последний навык не позже `summary_upto` (его текст сжатие
     не пересказало); навык, вызванный после границы, шапку не меняет (начало запроса неизменно, п. 34)."""
-    stored = _stored_summary(chat_id, rows)
-    boundary = core.active_summary_id(stored, rows, upto)
-    if boundary is None:
-        return None
-    skill = _last_skill(chat_id, boundary)
-    return _summary_head(stored[0], skill[1] if skill else None), stored[0], stored[1], skill
+    return core.dialog_summary_prefix(state.DB, chat_id, rows, upto, SUMMARY_BLOCK)
 
 
 def _for_summary(chat_id: str, upto: str, turns: list[dict], ids: list, *,
@@ -312,13 +298,9 @@ def compose(chat_id: str, upto: str, model: "str | None" = None,
 
 def _turn_history(chat_id, upto, model, limit):
     """Снимок в пределах синхронного расчёта. После ожидания берём актуальную историю заново."""
-    atts = _attachments(chat_id)
-    rows = _messages(chat_id)
-    head = _history_head(chat_id, rows, upto)
     dropped = CLEANER_DROPPED if limit == NO_IMAGES else DROPPED.format(limit)
     checks = ((*UNSENT, upstream.DEPLOYMENT_DOWN), CONTEXT_WORDS, REFUSED, max(limit, 0), dropped)
-    return core.TurnHistory(rows, atts, upto, model, checks, (head[0], head[2]) if head else None,
-                            (_document, _for_history))
+    return core.dialog_turn_snapshot(state.DB, chat_id, upto, model, checks, SUMMARY_BLOCK, (_document, _for_history))
 
 
 def _read_photos(paths: dict) -> dict:
@@ -358,11 +340,7 @@ def _role(user_id: int, role_id: "str | None") -> "dict | None":
 def ratio(conn: "Connection | None", model: str) -> float:
     """Знаков на токен пары «подключение, модель» по наблюдениям (`model_facts.ratio`, `note_usage`); нет
     наблюдений или подключения — DEFAULT_RATIO."""
-    if conn is None:
-        return DEFAULT_RATIO
-    row = state.DB.execute("SELECT ratio FROM model_facts WHERE connection_id = ? AND model = ?",
-                           (conn.id, model)).fetchone()
-    return row[0] if row is not None and row[0] is not None else DEFAULT_RATIO
+    return core.dialog_ratio(state.DB, conn, model, DEFAULT_RATIO)
 
 
 def estimate_tokens(messages: list[dict], ratio: float = DEFAULT_RATIO) -> int:
@@ -399,11 +377,9 @@ class ModelParametersIn(BaseModel):
 def _busy(chat_id: str) -> None:
     """Идёт ответ через сервер — его поток или строка `streaming` (поток ещё не запущен: ход читает
     фото) — или ответ из браузера, который вкладка ещё читает. Идёт «Сжать сейчас» (COMPACTING) — тоже."""
-    if chat_id in COMPACTING:
+    busy = core.dialog_busy(state.DB, chat_id, COMPACTING, _chat_streams, clock.NOW, ALIVE_SEC)
+    if busy == "compacting":
         raise HTTPException(409, {"code": "busy", "message": COMPACTING_BUSY})
-    busy = "server" if _chat_streams(chat_id) else core.chat_answer_busy(state.DB.execute(
-        "SELECT via, status, alive_at FROM messages WHERE chat_id = ? AND status = 'streaming'",
-        (chat_id,)), clock.NOW, ALIVE_SEC)
     if busy == "server":
         raise HTTPException(409, {"code": "busy", "message": "ответ ещё идёт — дождитесь или остановите"})
     if busy == "browser":
@@ -412,8 +388,7 @@ def _busy(chat_id: str) -> None:
 
 def _last_user(chat_id: str):
     """Последнее сообщение пользователя: ответы после него — варианты последнего ответа."""
-    return state.DB.execute("SELECT id, created, rowid, content FROM messages WHERE chat_id = ? AND role = 'user'"
-                            " ORDER BY created DESC, rowid DESC LIMIT 1", (chat_id,)).fetchone()
+    return core.dialog_last_user(state.DB, chat_id)
 
 
 class EstimateIn(BaseModel):

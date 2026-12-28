@@ -107,7 +107,7 @@ fn cli_access(db: &Obj<'_>, uid: i64, owner: i64, group_key: &Obj<'_>) -> PyResu
 }
 
 #[pyfunction]
-fn cli_configure_turn<'py>(
+pub(super) fn cli_configure_turn<'py>(
     db: &Obj<'py>,
     args: &Dict<'py>,
     data: &Obj<'py>,
@@ -137,7 +137,7 @@ fn cli_close_turn<'py>(
 }
 
 #[pyfunction]
-fn cli_active_turn<'py>(
+pub(super) fn cli_active_turn<'py>(
     db: &Obj<'py>,
     link: &Obj<'py>,
     turn: &Obj<'py>,
@@ -160,7 +160,7 @@ fn cli_active_turn<'py>(
 }
 
 #[pyfunction]
-fn cli_resolve_model<'py>(
+pub(super) fn cli_resolve_model<'py>(
     model: &Obj<'py>,
     link: &Obj<'py>,
     uid: i64,

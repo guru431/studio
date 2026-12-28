@@ -12,7 +12,7 @@ use pyo3::types::{PyBool, PyBytes, PySet};
 type Query<'py> = (&'static str, Tuple<'py>);
 
 #[pyfunction]
-fn agent_replacement_query(aid: i64, now: f64) -> (&'static str, (i64, f64)) {
+pub(super) fn agent_replacement_query(aid: i64, now: f64) -> (&'static str, (i64, f64)) {
     (
         "SELECT (SELECT coalesce(sum(json_array_length(tabs)),0) FROM code_tabs WHERE agent_id=?1 AND json_valid(tabs)) \
         + (SELECT coalesce(sum(json_array_length(tabs)),0) FROM code_member_tabs WHERE agent_id=?1 AND json_valid(tabs)) AS tabs, \
@@ -59,7 +59,7 @@ pub(super) fn agent_replacement_writes<'py>(aid: i64, new: &Value<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn agent_key_write<'py>(
+pub(super) fn agent_key_write<'py>(
     uid: i64,
     device: &Value<'py>,
     next_hash: &Value<'py>,
@@ -81,7 +81,7 @@ fn agent_key_write<'py>(
 }
 
 #[pyfunction]
-fn cli_device_owners<'py>(
+pub(super) fn cli_device_owners<'py>(
     rows: &Value<'py>,
     links: &Dict<'py>,
     studio: &Value<'py>,
@@ -115,7 +115,7 @@ fn cli_device_owners<'py>(
 }
 
 #[pyfunction]
-fn agent_installer<'py>(
+pub(super) fn agent_installer<'py>(
     header: &str,
     now: f64,
     lifetime: f64,
@@ -139,7 +139,7 @@ fn agent_installer<'py>(
 }
 
 #[pyfunction]
-fn account_history_counts(uid: i64, jobs: usize) -> (&'static str, (i64, usize)) {
+pub(super) fn account_history_counts(uid: i64, jobs: usize) -> (&'static str, (i64, usize)) {
     (
         "SELECT (SELECT count(*) FROM chat_projects WHERE inbox=0 AND user_id=?1) AS projects, \
         (SELECT count(*) FROM chat_project_members m JOIN chat_projects p ON p.id=m.project_id WHERE p.user_id=?1) AS access, \

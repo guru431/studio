@@ -179,7 +179,7 @@ fn quiet_hours(start: &Value<'_>, end: &Value<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn login_family(browser: Option<&str>) -> Option<&str> {
+pub(super) fn login_family(browser: Option<&str>) -> Option<&str> {
     browser
         .filter(|s| !s.is_empty())
         .map(|s| s.rsplit_once(' ').map_or(s, |(family, _)| family))

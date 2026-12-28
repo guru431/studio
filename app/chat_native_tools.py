@@ -7,7 +7,6 @@ from fastapi import HTTPException
 
 import chat_documents
 import chat_project_files as files
-import chat_tables
 import documents
 import knowledge_records
 import library_search
@@ -47,16 +46,13 @@ NAMES = {s["function"]["name"] for s in SPECS}
 
 
 def commands(task):
-    if chat_tables._restricted(task):
+    if core.dialog_tool_restricted(task):
         return set()
     return core.project_commands(chat_documents._request_text(task), NAMES)
 
 
 def project(task):
-    row = state.DB.execute(*core.personal_project_query(task.user_id, task.chat_id)).fetchone()
-    if row is None:
-        raise ValueError()
-    return row[0]
+    return core.dialog_personal_project(state.DB, task)
 
 
 def entries(uid, pid, parent=None, prefix=""):

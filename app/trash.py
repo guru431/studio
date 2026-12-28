@@ -90,14 +90,11 @@ router = APIRouter(prefix="/api/trash")
 
 def forward() -> None:
     """Вернуть включённые до отката защищённые MCP при запуске версии с их защитой."""
-    row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (ROLLBACK_MCP_KEY,)).fetchone()
+    row = core.service_setting(state.DB, ROLLBACK_MCP_KEY)
     if row is None:
         return
     with state.transaction(nested=False):
-        changed = state.DB.execute(
-            "UPDATE mcp_servers SET enabled = 1 WHERE protected = 1 AND enabled = 0"
-            " AND id IN (SELECT value FROM json_each(?))", (row["value"],)).rowcount
-        state.DB.execute("DELETE FROM settings WHERE key = ?", (ROLLBACK_MCP_KEY,))
+        changed = core.recycle_reactivate(state.DB, ROLLBACK_MCP_KEY, row["value"])
     log.info("корзина: после отката возвращено защищённых MCP %d", changed)
 
 
@@ -225,16 +222,10 @@ async def restore(kind: str, item_id: str, request: Request):
     if not ids:
         raise HTTPException(404, GONE)
     if kind == "chats":
-        project_id = state.DB.execute("SELECT project_id FROM chats WHERE id = ? AND user_id = ?",
-                                      (item_id, uid)).fetchone()[0]
+        project_id = core.recycle_dialog_project(state.DB, item_id, uid)
         if project_id:
             chat_projects.access(uid, project_id, write=True)
-    if found.restoring is not None:
-        found.restoring(uid, ids)
-    state.DB.execute(*core.recycle_restore(found, uid, ids))
-    if found.search is not None:
-        for one in ids:
-            search.reindex_item(found.search, one)
+    core.recycle_reinstate(state.DB, found, uid, ids, search.reindex_item)
     log.info("корзина: %s %s возвращено, строк %d", kind, item_id[:8], len(ids))
     return Response(status_code=204)
 
@@ -254,11 +245,8 @@ async def delete_forever(kind: str, item_id: str, request: Request, body: Confir
                                 digest=request.state.digest)
     operations.check(uid)
     ids = [member for member in _members(found, uid, item_id) if member in confirmed]
-    for one in ids:
-        # перед каждой строкой группы — заново: пока удалялась прежняя, группу могли вернуть
-        if state.DB.execute(f"SELECT 1 FROM {found.table} WHERE id = ? AND deleted IS NOT NULL",
-                            (one,)).fetchone() is not None:
-            await found.purge(uid, one)
+    for _, one, _ in core.RecycleBatch(state.DB, found, kind, uid, only=ids):
+        await found.purge(uid, one)
     log.info("корзина: %s %s удалено навсегда, строк %d", kind, item_id[:8], len(ids))
     return Response(status_code=204)
 
@@ -273,15 +261,10 @@ async def empty(body: Confirm, request: Request):
     operations.check(uid)
     done, left = set(), set()
     for name, kind in KINDS.items():
-        for row in state.DB.execute(*core.recycle_candidates(kind, uid)).fetchall():
-            # перед каждой — заново: окончательное удаление прежней могло унести и эту (медиа диалога, скан перевода)
-            if state.DB.execute(f"SELECT 1 FROM {kind.table} WHERE id = ? AND deleted IS NOT NULL",
-                                (row["id"],)).fetchone() is None:
-                continue
-            key = (name, row[kind.group] or row["id"], row["deleted"]) if kind.group else (name, row["id"])
+        for _, ident, key in core.RecycleBatch(state.DB, kind, name, uid):
             try:
                 operations.check(uid)
-                await kind.purge(uid, row["id"])
+                await kind.purge(uid, ident)
                 done.add(key)
             except HTTPException:
                 left.add(key)
@@ -330,7 +313,7 @@ def move_failed(user_id: int, sections: list[str]) -> int:
 # ---- уборка ---------------------------------------------------------------------
 
 def last_purge() -> "dict | None":
-    row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (PURGE_KEY,)).fetchone()
+    row = core.service_setting(state.DB, PURGE_KEY)
     return core.json_decode(row["value"]) if row else None
 
 
@@ -344,23 +327,19 @@ async def purge_expired() -> int:
     вернуть, пока шла предыдущая. Сбой одной записи не останавливает прочие. Итог — число удалённых."""
     edge, done = clock.NOW() - TRASH_SEC, 0
     for name, kind in KINDS.items():
-        listing, recheck = core.recycle_expired(kind, edge)
-        for row in state.DB.execute(*listing).fetchall():
-            if state.DB.execute(recheck, (row["id"], edge)).fetchone() is None:
-                continue
+        for owner, ident, _ in core.RecycleBatch(state.DB, kind, name, None, edge=edge):
             try:
                 if name == "translations":
-                    await translate.purge(row["user_id"], row["id"], expires_before=edge)
+                    await translate.purge(owner, ident, expires_before=edge)
                 else:
-                    await kind.purge(row["user_id"], row["id"])
+                    await kind.purge(owner, ident)
                 done += 1
             except Exception as e:                   # noqa: BLE001 — уборка не должна вставать
-                log.warning("корзина: %s %s — не удалено (%s)", name, row["id"][:8], type(e).__name__)
+                log.warning("корзина: %s %s — не удалено (%s)", name, ident[:8], type(e).__name__)
     import chat_project_files
     done += chat_project_files.purge_expired(edge)
-    state.DB.execute("DELETE FROM chat_daily_usage WHERE created < ?", (clock.NOW() - 4 * 86400,))
-    state.DB.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
-                     (PURGE_KEY, core.json_encode({"at": clock.NOW(), "purged": done})))
+    core.recycle_daily_usage(state.DB, clock.NOW() - 4 * 86400)
+    core.recycle_record_purge(state.DB, PURGE_KEY, core.json_encode({"at": clock.NOW(), "purged": done}))
     if done:
         log.info("корзина: удалено по сроку — %d", done)
     return done

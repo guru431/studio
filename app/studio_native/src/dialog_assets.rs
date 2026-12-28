@@ -247,7 +247,7 @@ fn dialog_transcript_consent<'py>(
 }
 
 #[pyfunction]
-fn project_bind_attachments<'py>(
+pub(super) fn project_bind_attachments<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     message: &Obj<'py>,

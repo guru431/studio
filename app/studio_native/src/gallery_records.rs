@@ -69,7 +69,7 @@ fn snapshot<'py>(before: &List<'py>, step: Dict<'py>) -> PyResult<Value<'py>> {
 }
 
 #[pyfunction]
-fn photo_record<'py>(
+pub(super) fn photo_record<'py>(
     job: &Value<'py>,
     before: &List<'py>,
     strength: &Value<'py>,
@@ -139,7 +139,7 @@ fn photo_forget(jobs: &Value<'_>, uid: i64, cancel: &Value<'_>) -> PyResult<()> 
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn video_record<'py>(
+pub(super) fn video_record<'py>(
     answer: &Dict<'py>,
     active: &Value<'py>,
     seed: &Value<'py>,

@@ -25,9 +25,7 @@ def require_media(uid: int, media_id: str) -> None:
 
 
 def session(digest: str):
-    return state.DB.execute(
-        "SELECT u.screen_lock, u.screen_lock_sections, u.screen_lock_timeout, u.disabled, s.seen, s.expires, s.user_id"
-        " FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.digest = ?", (digest,)).fetchone()
+    return core.screen_session(state.DB, digest)
 
 
 def expired(row, now: float | None = None) -> bool:
@@ -54,7 +52,7 @@ def hidden(digest: str) -> set[str]:
 def scan_sections(uid: int, sid: str) -> set[str]:
     """Разделы документа «Сканов»: сам «Сканы» и тот, кто его завёл, — вложение чата (`origin = 'chat'`) и
     перевод (`translations.scan_id`). Защита любого из них закрывает текст, страницы и файлы скана."""
-    return core.scan_origins(state.DB.execute(*core.scope_scans(uid, sid, None)))
+    return core.scan_source_sections(state.DB, uid, sid)
 
 
 def hidden_scans(uid: int, closed) -> tuple[str, tuple]:

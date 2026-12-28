@@ -89,16 +89,9 @@ COMMIT;
 
 def forward() -> None:
     """Восстановить ключи после отката 66 и сохранить флажки сохранившихся настроек при старте службы."""
-    count = state.DB.execute("SELECT count(*) FROM cleaner_rollback").fetchone()[0]
-    if count:
-        state.DB.executescript(FORWARD_66)
+    if count := core.cleaner_recover_keys(state.DB, FORWARD_66):
         log.info("cleaner: после отката возвращено ключей %d", count)
-    row = _settings_row()
-    if row is not None and not _saved_policy(row):
-        config = settings()
-        if not config["reenter"]:
-            state.DB.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
-                             (POLICY_KEY, _policy_value(row["value"], config)))
+    core.cleaner_recover_policy(state.DB, _settings_row(), POLICY_KEY, _saved_policy, settings, _policy_value)
 
 
 class SettingsIn(BaseModel):
@@ -115,8 +108,7 @@ _WARNED: list = []
 def _settings_row():
     if state.DB is None:
         return None
-    return state.DB.execute("SELECT value, (SELECT value FROM settings WHERE key = ?) AS policy"
-                            " FROM settings WHERE key = ?", (POLICY_KEY, SETTINGS_KEY)).fetchone()
+    return core.cleaner_configuration(state.DB, POLICY_KEY, SETTINGS_KEY)
 
 
 def _policy_value(blob: bytes, config: dict) -> str:
@@ -177,12 +169,7 @@ def is_external(conn: "connections.Connection") -> bool:
 
 def is_external_url(url: str) -> bool:
     """Адрес внутреннего сервиса — непубличный IP-литерал из списка администратора."""
-    if not upstream.is_allowed(url):
-        return True
-    try:
-        return ipaddress.ip_address(httpx.URL(url).host).is_global
-    except ValueError:                    # имя, а не IP-литерал
-        return True
+    return core.cleaner_public_endpoint(url, upstream.is_allowed, httpx.URL, ipaddress.ip_address)
 
 
 def routes(conn: "connections.Connection") -> bool:
@@ -221,8 +208,7 @@ DIALOG_SPEECH = ("диалог идёт через Cleaner, а модель ре
 
 def chat_connection(user_id: int, chat_id: str) -> "int | None":
     """Подключение сохранённого диалога берётся с сервера и только для его владельца."""
-    row = state.DB.execute("SELECT connection_id FROM chats WHERE id = ? AND user_id = ? AND deleted IS NULL",
-                           (chat_id, user_id)).fetchone()
+    row = core.cleaner_chat_connection(state.DB, chat_id, user_id)
     if row is None:
         raise HTTPException(404, {"code": "gone", "message": "такого диалога нет"})
     return row["connection_id"]
@@ -241,18 +227,14 @@ def dialog_routed(user_id: int, connection_id: "int | None") -> bool:
 
 def attachment_routed(attachment_id: str) -> bool:
     """Маршрут вложения учитывает сохранённую отметку и действующее подключение его диалога."""
-    row = state.DB.execute(
-        "SELECT a.user_id, a.cleaner_used, c.connection_id FROM attachments a LEFT JOIN messages m ON m.id = a.message_id"
-        " LEFT JOIN chats c ON c.id = m.chat_id WHERE a.id = ?", (attachment_id,)).fetchone()
-    return row is not None and (bool(row["cleaner_used"]) or dialog_routed(row["user_id"], row["connection_id"]))
+    return core.cleaner_private_upload(state.DB, attachment_id, dialog_routed)
 
 
 def refuse_dialog_speech(user_id: int, dialog_conn_id: "int | None", conn: "connections.Connection", *,
                          routed: bool = False, chat_id: "str | None" = None) -> None:
     """Запретить внешнюю речь сохранённого диалога или черновика с Cleaner, либо ответа, полученного через Cleaner."""
-    if chat_id is not None:
-        dialog_conn_id = chat_connection(user_id, chat_id)
-    if is_external(conn) and (routed or dialog_routed(user_id, dialog_conn_id)):
+    checks = chat_connection, is_external, dialog_routed
+    if core.cleaner_speech_blocked(user_id, dialog_conn_id, conn, routed, chat_id, checks):
         raise HTTPException(409, {"code": "cleaner_dialog", "message": DIALOG_SPEECH})
 
 
@@ -471,8 +453,7 @@ async def models(conn: "connections.Connection") -> list[dict]:
 
 
 def _owner(resource: str, item_id: str) -> "int | None":
-    row = state.DB.execute(*core.cleaner_parent(resource, item_id, None, True)).fetchone()
-    return row[0] if row is not None else None
+    return core.cleaner_route_owner(state.DB, resource, item_id)
 
 
 async def _create(config: dict) -> str:
@@ -510,11 +491,9 @@ async def context(conn: "connections.Connection", resource: str, item_id: str) -
     try:
         async with lock:
             config = _config()
-            owner = _owner(resource, item_id)
+            owner, remote = core.cleaner_resolve_route(state.DB, key, config, security.decrypt, InvalidToken)
             if owner is None:
                 raise HTTPException(404, {"code": "gone", "message": CHANGED})
-            remote = core.cleaner_context_existing(state.DB, key, config["base_url"], config["key"],
-                                                    security.decrypt, InvalidToken)
             if remote is not None:
                 return remote
             remote = await _create(config)
@@ -578,5 +557,4 @@ async def sent(value: str, *, admin: bool = False) -> dict:
 def forget(conn: "connections.Connection", resource: str, item_id: str) -> None:
     """Cleaner не знает контекста (404 `chat`: его удалили в Cleaner) — строка уходит в очередь удаления, следующий
     запрос создаст новый."""
-    state.DB.execute("DELETE FROM cleaner_contexts WHERE resource = ? AND item_id = ? AND connection_id = ?"
-                     " AND id IN (SELECT id FROM cleaner_route_contexts)", (resource, item_id, conn.id))
+    core.cleaner_forget_route(state.DB, resource, item_id, conn.id)

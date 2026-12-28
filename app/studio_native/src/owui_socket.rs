@@ -131,7 +131,7 @@ fn owui_cached_token<'py>(
 }
 
 #[pyfunction]
-fn owui_draft_cleanup<'py>(
+pub(crate) fn owui_draft_cleanup<'py>(
     aid: &Value<'py>,
     items: &Bound<'py, PyList>,
     status: Option<u16>,
@@ -151,7 +151,10 @@ fn owui_draft_cleanup<'py>(
 }
 
 #[pyfunction]
-fn owui_sent<'py>(result: &Dict<'py>, chat: &Value<'py>) -> PyResult<(bool, Option<Value<'py>>)> {
+pub(crate) fn owui_sent<'py>(
+    result: &Dict<'py>,
+    chat: &Value<'py>,
+) -> PyResult<(bool, Option<Value<'py>>)> {
     if result
         .get_item("queued")?
         .is_some_and(|v| v.is(PyBool::new(result.py(), true)))
