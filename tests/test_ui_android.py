@@ -79,7 +79,7 @@ def test_phone_panel_and_chat(browser, live, width, language, theme, monkeypatch
     apk = tmp_path / "studio-agent-android.apk"
     apk.write_bytes(b"android update")
     apk.with_suffix(".json").write_text(json.dumps({
-        "package": "studio.agent.android", "version": "0.4.0", "version_code": 4, "min_api": 30,
+        "package": "studio.agent.android", "version": "1.0.0", "version_code": 100, "min_api": 30,
         "size": apk.stat().st_size, "sha256": hashlib.sha256(apk.read_bytes()).hexdigest(),
         "certificate_sha256": "1" * 64, "revision": "2" * 40,
     }), encoding="utf-8")
@@ -100,7 +100,7 @@ def test_phone_panel_and_chat(browser, live, width, language, theme, monkeypatch
     try:
         result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_open(aid),
             ("wait", "document.querySelector('.code-agent-platform[aria-label=Android]')"),
-            ("wait", "document.querySelector('.code-agent-update-status')?.textContent.includes('0.4.0')"),
+            ("wait", "document.querySelector('.code-agent-update-status')?.textContent.includes('1.0.0')"),
             ("click", ".code-agent-info"), ("wait", "document.querySelector('#code-phone')?.textContent.includes('72%')"),
             ("click", "#code-phone .row button:nth-child(2)"),
             ("wait", "document.querySelector('#code-phone')?.textContent.includes('org.example.reader')"),

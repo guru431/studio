@@ -154,6 +154,30 @@ class StudioUiTest {
     }
 
     @Test
+    @Config(qualifiers = "en-w1280dp-h640dp-land-mdpi")
+    fun externalReaderCanBeClearedAndPreinstalledAppsRequireConsent() {
+        var choice by mutableStateOf<String?>("org.example.reader")
+        var preinstalled by mutableStateOf(false)
+        val app = host.get().application as Agent
+        screen {
+            Page {
+                val permitted = setOf("apps", "window", "pdf") + if (preinstalled) setOf("preinstalled") else emptySet()
+                AccessScreen(permitted, emptyList(), false, { _, _ -> }, { _, _ -> }, choice) { choice = it }
+                DeviceAccess(app, permitted, false, { id, yes ->
+                    assertEquals("preinstalled", id)
+                    preinstalled = yes
+                }, {}, {})
+            }
+        }
+        ui.onNodeWithText("Studio Agent").performScrollTo().assertIsOff().performTouchInput { click() }
+        ui.runOnIdle { assertNull(choice) }
+        val option = ui.onNodeWithText("Preinstalled apps")
+        option.performScrollTo().assertIsOff().performTouchInput { click() }
+        option.assertIsOn()
+        ui.onNodeWithText("Root directory (optional)").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
     fun profileRequiresDisconnectAndExplicitConfirmation() {
         var running by mutableStateOf(true)
         var removed = false

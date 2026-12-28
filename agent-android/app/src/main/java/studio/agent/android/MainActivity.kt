@@ -53,7 +53,8 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
     var folders by remember { mutableStateOf(emptyList<JsonObject>()) }
     var permitted by remember { mutableStateOf(emptySet<String>()) }
     var apps by remember { mutableStateOf(emptyList<String>()) }
-    var selected by remember { mutableStateOf("") }
+    var reader by remember { mutableStateOf<String?>(null) }
+    val selected by app.pdfFolder.collectAsState()
     var photo by remember { mutableStateOf<JsonObject?>(null) }
     var tries by remember { mutableLongStateOf(0L) }
     var loaded by remember { mutableStateOf(false) }
@@ -84,11 +85,11 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
                 if (data != null) {
                     val store = app.vault.device(data)
                     folders = withContext(Dispatchers.IO) { store.rows("folder/") }
-                    selected = withContext(Dispatchers.IO) { store.get("device")?.str("selected").orEmpty() }
                     photo = withContext(Dispatchers.IO) { store.get("photo") }
                     permitted = withContext(Dispatchers.IO) { store.rows("permission/").filter { it.flag("allowed") }
                         .map { it.need("name") }.toSet() }
                     apps = withContext(Dispatchers.IO) { store.rows("allow/").map { it.need("package") } }
+                    reader = withContext(Dispatchers.IO) { store.get("pdf_reader")?.str("package") }
                     tries = withContext(Dispatchers.IO) { store.get("pin")?.num("tries") ?: 0L }
                 }
             } catch (e: Denied) {
@@ -199,13 +200,19 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
                 Shortcuts(permitted, online, allowed, folders.count { it.str("uri") != null }, update, open)
             }
             Section.Access -> {
-                AccessScreen(permitted, apps, busy, ::permission) { id, yes ->
+                AccessScreen(permitted, apps, busy, ::permission, allow = { id, yes ->
                     if (!yes) app.link?.stopTask()
                     reload {
                         if (yes) store.put("allow/$id/", obj("package" to id)) else store.remove("allow/$id/")
                         ""
                     }
-                }
+                }, reader = reader, selectReader = { pkg ->
+                    app.link?.stopTask()
+                    reload {
+                        if (pkg == null) store.remove("pdf_reader") else store.put("pdf_reader", obj("package" to pkg))
+                        ""
+                    }
+                })
                 DeviceAccess(app, permitted, busy, permission = { id, yes ->
                     when {
                         yes && id == "contacts" -> grants.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS))
@@ -236,12 +243,13 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
                     store.put("folder/" + row.need("pid"), row.plusFields("name" to title))
                     ""
                 } },
-                select = { id -> reload {
-                    store.put("device", store.get("device")!!.plusFields("selected" to id))
-                    ""
-                } },
+                select = { id ->
+                    if (app.link?.busy() == true) notice = tr("Завершите задание и трансляцию", "Finish the task and screen sharing")
+                    else app.pdfFolder.value = id
+                },
                 revoke = { row ->
                     app.link?.stopTask()
+                    app.pdfFolder.compareAndSet(row.need("pid"), "")
                     reload {
                         store.put("folder/" + row.need("pid"), JsonObject(row - "uri"))
                         app.releaseFolder(row)

@@ -29,6 +29,7 @@ class Agent : Application() {
     val pending = MutableStateFlow<JsonObject?>(null)
     val decision = MutableStateFlow<Decision?>(null)
     val preview = MutableStateFlow<android.graphics.Bitmap?>(null)
+    val pdfFolder = MutableStateFlow("")
     val update = MutableStateFlow<JsonObject?>(null)
     val screen = PhoneScreen(this)
     val privileges = Privileges(this)
@@ -80,8 +81,11 @@ class Agent : Application() {
             store.remove("permission/")
             store.remove("allow/")
             store.remove("manual/")
+            store.remove("pdf_reader")
+            store.remove("system_backup/")
             vault.remove("binding")
         }
+        pdfFolder.value = ""
         pending.value = null
         checkRelease(null)
         return code == 204

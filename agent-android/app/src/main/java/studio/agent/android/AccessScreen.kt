@@ -9,7 +9,8 @@ import kotlinx.coroutines.withContext
 
 @Composable
 internal fun AccessScreen(permitted: Set<String>, apps: List<String>, busy: Boolean,
-                          permission: (String, Boolean) -> Unit, allow: (String, Boolean) -> Unit) {
+                          permission: (String, Boolean) -> Unit, allow: (String, Boolean) -> Unit,
+                          reader: String? = null, selectReader: (String?) -> Unit = {}) {
     Heading(tr("Разрешения", "Permissions"), large = true)
     Hint(tr("Изменения действуют сразу. Чтобы отозвать доступ, выключите переключатель.",
         "Changes take effect immediately. Turn a switch off to revoke access."))
@@ -45,6 +46,23 @@ internal fun AccessScreen(permitted: Set<String>, apps: List<String>, busy: Bool
             permission("files", it)
         }
     }
+    if ("pdf" in permitted && (reader != null || "apps" in permitted && apps.isNotEmpty())) {
+        val context = LocalContext.current
+        val readers by produceState<List<String>>(emptyList(), apps, permitted) {
+            value = withContext(Dispatchers.IO) {
+                if ("apps" in permitted) apps.filter { context.pdfReader(it) != null } else emptyList()
+            }
+        }
+        Panel {
+            Heading(tr("Открывать PDF в приложении", "Open PDFs with"))
+            Hint(tr("Читалка получит весь файл для чтения. Для проверки страницы включите чтение окна и службу специальных возможностей.",
+                "The reader gets the whole file for viewing. Enable window access and accessibility to verify the page."))
+            Option("Studio Agent", reader == null, !busy) { if (it) selectReader(null) }
+            for (pkg in readers) Option(pkg, reader == pkg, !busy) { selectReader(if (it) pkg else null) }
+            if (reader != null && reader !in readers)
+                Hint(tr("Проверьте доступ к читалке ", "Check access to the reader ") + reader)
+        }
+    }
     if ("apps" in permitted) AppPicker(apps, busy, allow)
 }
 
@@ -58,15 +76,19 @@ internal fun DeviceAccess(app: Agent, permitted: Set<String>, busy: Boolean,
     val state by app.privileges.status.collectAsState()
     Panel {
         Heading(tr("Экран", "Screen"))
-        Hint(tr("Выберите обычное приложение выше. Включите службу и разрешите чтение окна. Для просмотра в Студии начните трансляцию и откройте выбранное приложение.",
-            "Select a user app above. Enable accessibility and window access. To watch in Studio, start sharing and switch to the selected app."))
+        Hint(tr("Выберите приложение выше. Включите службу и разрешите чтение окна. Для просмотра в Студии начните трансляцию и откройте выбранное приложение.",
+            "Select an app above. Enable accessibility and window access. To watch in Studio, start sharing and switch to the selected app."))
         Option(tr("Чтение окна", "Read window"), "window" in permitted, !busy) { permission("window", it) }
         if ("window" in permitted) {
+            Option(tr("Предустановленные приложения", "Preinstalled apps"), "preinstalled" in permitted, !busy,
+                detail = tr("Только выбранные. Системные диалоги и настройки исключены",
+                    "Selected only. System dialogs and settings are excluded")) { permission("preinstalled", it) }
             Action(tr("Специальные возможности", "Accessibility settings"), Glyph.Shield, style = Style.Outline) {
                 settings(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)
             }
             Option(tr("Снимок для модели", "Screenshot for model"), "capture" in permitted, !busy,
-                detail = tr("Каждый раз с подтверждением", "Approval required each time")) { permission("capture", it) }
+                detail = tr("Без дерева окна сначала проверьте снимок на телефоне",
+                    "Review the snapshot on your phone if the window tree is missing")) { permission("capture", it) }
             Option(tr("Жесты и ввод", "Gestures and input"), "input" in permitted, !busy,
                 detail = tr("Помощник или владелец после перехвата", "Assistant or owner after takeover")) { permission("input", it) }
             if (!sharing) Action(tr("Начать трансляцию", "Start sharing"), Glyph.Play, enabled = online && "apps" in permitted, click = share)
@@ -94,8 +116,16 @@ internal fun DeviceAccess(app: Agent, permitted: Set<String>, busy: Boolean,
             "One task while online. Grant access again after locking."))
         Text(listOfNotNull(source, state).joinToString(" · "))
         if (source == null) {
-            Action("Shizuku", Glyph.Shield, enabled = online && !busy, style = Style.Outline) { app.privileges.enable(false) }
-            Action(tr("Запросить root", "Request root"), Glyph.Shield, enabled = online && !busy, style = Style.Outline) { app.privileges.enable(true) }
+            var directory by remember { mutableStateOf("") }
+            Entry(tr("Папка для root (необязательно)", "Root directory (optional)"), directory, Glyph.Folder, done = true) {
+                directory = it.take(512)
+            }
+            Hint(tr("Чтение в /system, /system_ext, /product, /vendor, /odm. Для правок укажите отдельную подпапку /data/local/tmp. Для Shizuku shell оставьте поле пустым.",
+                "Read within /system, /system_ext, /product, /vendor, /odm. To edit, select a subdirectory of /data/local/tmp. Leave blank for Shizuku shell."))
+            Action("Shizuku", Glyph.Shield, enabled = online && !busy, style = Style.Outline) { app.privileges.enable(false, directory) }
+            Action(tr("Запросить root", "Request root"), Glyph.Shield, enabled = online && !busy, style = Style.Outline) {
+                app.privileges.enable(true, directory)
+            }
         }
         if (online) Action(tr("Отозвать системный доступ", "Revoke system access"), Glyph.Stop, style = Style.Danger) {
             if (source != null) app.link?.stopTask() else app.privileges.revoke()
@@ -109,7 +139,8 @@ private fun AppPicker(apps: List<String>, busy: Boolean, allow: (String, Boolean
     val launcher by produceState<List<Pair<String, String>>?>(null, context) {
         value = withContext(Dispatchers.IO) {
             val pm = context.packageManager
-            pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+            val home = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+            (home + pm.queryIntentActivities(context.pdfIntent(), android.content.pm.PackageManager.MATCH_DEFAULT_ONLY))
                 .filter { it.activityInfo.packageName != context.packageName }.distinctBy { it.activityInfo.packageName }
                 .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }.sortedBy { it.second }
         }

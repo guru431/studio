@@ -13,10 +13,17 @@ fun main() = runBlocking {
     }, {})
     val phone = object : Phone {
         override fun projects() = listOf(obj("pid" to "a".repeat(16), "name" to "Phone", "virtual" to true))
-        override fun tools(pid: String) = listOf(tool("device_status", "Battery"))
+        override fun tools(pid: String) = listOf(tool("device_status", "Battery"), tool("latest_pdf", "First page"))
         override fun manual(req: JsonObject) = unsupported()
-        override suspend fun use(task: Task, name: String, params: JsonObject) =
-            outcome("ok", "72%", obj("battery_percent" to 72))
+        override suspend fun use(task: Task, name: String, params: JsonObject): JsonObject {
+            if (name == "device_status") return outcome("ok", "72%", obj("battery_percent" to 72))
+            check(name == "latest_pdf")
+            val page = config.need("counter")
+            val label = obj("resource" to "org.example.reader:id/page_counter", "label" to page)
+            val verified = firstPageVisible("test.pdf", 2, "test.pdf", listOf(label))
+            return task.pdfResult(obj("file" to "test.pdf", "page" to 1, "package" to "org.example.reader"),
+                true, verified, {}) { config.need("jpeg").bytes64() }
+        }
     }
     val client = OkHttpClient.Builder().followRedirects(false).build()
     val finish = CompletableDeferred<Unit>()
@@ -29,7 +36,7 @@ fun main() = runBlocking {
                 val write: (JsonObject) -> Boolean = { webSocket.send(it.toString()) }
                 api = Gateway(write) { webSocket.queueSize() }
                 bridge = Bridge(ContractTest.Memory(), session, phone, this@runBlocking, api, write, { 0 }, { 0 }, {})
-                write(hello("0.3.0"))
+                write(hello("0.4.0"))
             }
             override fun onMessage(webSocket: WebSocket, text: String) {
                 val frame = text.obj()

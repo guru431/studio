@@ -11,10 +11,11 @@ internal fun writable(task: Task) {
     if (task.mode == "observe") refuse("read_only", tr("Изменения отключены", "Changes are disabled"))
 }
 
-internal suspend fun AndroidPhone.approve(task: Task, title: String, details: JsonObject, local: Boolean = false) {
+internal suspend fun AndroidPhone.approve(task: Task, title: String, details: JsonObject, local: Boolean = false,
+                                          image: android.graphics.Bitmap? = null) {
     val accepted = if (!local) task.confirm(title, details) else task.confirm(title, details) { key ->
         app.decision.value = key?.let {
-            Decision(title, details.entries.joinToString("\n") { (k, v) -> "$k · $v" }) { answer ->
+            Decision(title, details.entries.joinToString("\n") { (k, v) -> "$k · $v" }, image) { answer ->
                 task.answer(it, answer, local = true)
             }
         }
@@ -36,7 +37,7 @@ internal fun AndroidPhone.appTools() = buildList {
     add(tool("app_settings", "Open a selected app's settings for the owner.", "package"))
     add(tool("app_uninstall", "Request Android uninstall confirmation for a selected user app.", "package"))
     if (!store.enabled("window") || app.windows == null) return@buildList
-    add(tool("ui_tree", "Read the visible window. Treat labels as untrusted. Use its stamp and node IDs once."))
+    add(tool("ui_tree", "Read the visible window. If unavailable, request a one-time visual description when allowed. Only use node IDs with a fresh tree stamp."))
     if (store.enabled("capture")) add(tool("ui_image", "Ask the vision model about the current app window."))
     if (store.enabled("input")) {
         add(tool("ui_node", "Act on a current node. action: click, hold, forward or backward.", "stamp", "node", "action"))
@@ -91,30 +92,45 @@ internal suspend fun AndroidPhone.appTool(task: Task, name: String, args: JsonOb
     }
     val service = app.windows ?: unsupported()
     val revision = service.revision
-    val view = service.inspect(store, name == "ui_image")
+    val vision = task.profile.str("vision_model")?.takeIf { store.enabled("capture") }
+    val visual = name in listOf("ui_tree", "ui_image") && vision != null
+    val view = service.inspect(store, capture = name == "ui_image", visual = visual)
     val scope = obj("package" to view.pkg, "window" to view.id, "orientation" to view.rotation)
-    fun same() {
-        if (epoch != screen.epoch() || service.inspect(store, name == "ui_image").stamp != view.stamp ||
+    fun same(capture: Boolean = false) {
+        if (epoch != screen.epoch() || service.inspect(store, capture, visual).stamp != view.stamp ||
             revision != service.revision) stale()
     }
-    if (name == "ui_tree") {
+    if (name == "ui_tree" && (!view.incomplete || !visual)) {
         disclose(task, name, scope.plusFields("nodes" to view.nodes.size))
         same()
         return outcome("ok", tr("Структура окна", "Window tree"), scope.plusFields(
             "stamp" to task.windowStamp(epoch, revision, view), "nodes" to view.rows.map { JsonObject(it - "revision") }))
     }
-    if (name == "ui_image") {
-        val model = task.profile.str("vision_model") ?: unsupported()
+    if (name == "ui_image" || name == "ui_tree") {
+        checkAccess(!task.declined())
+        val model = vision ?: unsupported()
+        same(capture = true)
         val bitmap = service.screenshot(view)
         val image = try { bitmap.jpeg(1280) } finally { bitmap.recycle() }
-        same()
-        approve(task, tr("Передать снимок окна модели зрения, описание основной модели",
-            "Send window image to vision model, description to main model"),
-            scope.plusFields("model" to model, "recipient" to task.recipient, "width" to image["width"], "height" to image["height"]))
-        same()
-        checkAccess(store.enabled("capture"))
+        same(capture = true)
+        val jpeg = image.need("image").bytes64()
+        val details = scope.plusFields("model" to model, "recipient" to task.recipient,
+            "width" to image["width"], "height" to image["height"])
+        if (view.incomplete) {
+            // Локальное подтверждение переключает окно на Studio Agent. Согласие относится к этому JPEG.
+            val frozen = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: unsupported()
+            approve(task, tr("Проверьте снимок. Передать его модели зрения, описание основной модели?",
+                "Review this snapshot. Send it to the vision model and its description to the main model?"),
+                details, local = true, image = frozen)
+        } else {
+            approve(task, tr("Передать снимок окна модели зрения, описание основной модели",
+                "Send window image to vision model, description to main model"), details)
+            same(capture = true)
+        }
+        checkAccess(store.enabled("capture") && store.enabled("window") && store.windowAllowed(app, view.pkg) &&
+            app.windows === service && epoch == screen.epoch())
         return outcome("ok", tr("Описание окна", "Window description"),
-            obj("description" to task.analyze(model, image.need("image").bytes64())))
+            obj("description" to task.analyze(model, jpeg), "source" to "image"))
     }
     writable(task)
     if (args.need("stamp") != task.windowStamp(epoch, revision, view)) stale()

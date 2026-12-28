@@ -16,8 +16,8 @@ internal fun FilesScreen(folders: List<JsonObject>, selected: String, photo: Jso
     Heading(tr("Папки и фото", "Folders and photos"), large = true)
     Panel {
         Heading(tr("Папки проектов", "Project folders"))
-        Hint(tr("Вы сможете читать файлы в браузере. Папка для PDF используется в проекте «Управление телефоном».",
-            "You can read files in the browser. The PDF folder applies to the Phone control project."))
+        Hint(tr("Вы сможете читать файлы в браузере. Выберите папку для PDF на одно задание в «Управлении телефоном».",
+            "You can read files in the browser. Choose a PDF folder for one task in Phone control."))
         Option(tr("Запись в папку", "Write to folder"), addFiles, !busy,
             detail = tr("Владелец сможет добавлять, править и заменять файлы из Студии. Для помощника нужны отдельный доступ и подтверждение",
                 "The owner can add, edit and replace files from Studio. Assistant changes need separate access and approval"), change = setAddFiles)

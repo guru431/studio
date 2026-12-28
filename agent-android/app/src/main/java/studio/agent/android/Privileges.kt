@@ -74,12 +74,16 @@ class Privileges(private val app: Agent) {
     val source = MutableStateFlow<String?>(null)
     val status = MutableStateFlow(tr("Не проверен", "Not checked"))
     private var generation = 0L
+    private var checking = false
     @Volatile private var worker: Worker? = null
+    @Volatile private var session = ""
+    @Volatile private var area: SystemArea? = null
+    private var requested: SystemArea? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val permission = Shizuku.OnRequestPermissionResultListener { code, granted ->
         if (code == 20 && awaiting) {
             awaiting = false
-            if (granted == PackageManager.PERMISSION_GRANTED) start(false)
+            if (granted == PackageManager.PERMISSION_GRANTED) start(false, requested)
             else status.value = tr("Отклонён", "Declined")
         }
     }
@@ -89,8 +93,12 @@ class Privileges(private val app: Agent) {
         return manager.areNotificationsEnabled() && (manager.getNotificationChannel("link")?.importance ?: 0) > 0
     }
 
-    @Synchronized fun enable(root: Boolean) {
-        if (!app.online.value || app.locked() || worker != null) return
+    @Synchronized fun enable(root: Boolean, directory: String) {
+        if (!app.online.value || app.locked() || worker != null || awaiting || checking) return
+        val selected = if (directory.isBlank()) null else runCatching { SystemArea(directory.trim()) }.getOrElse {
+            status.value = tr("Проверьте путь системной папки", "Check the system directory path")
+            return
+        }
         if (app.link?.busy() != false) {
             status.value = tr("Завершите задание и трансляцию", "Finish the task and screen sharing")
             return
@@ -106,6 +114,7 @@ class Privileges(private val app: Agent) {
             }
             if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
                 status.value = tr("Требуется разрешение Shizuku", "Shizuku permission required")
+                requested = selected
                 awaiting = true
                 Shizuku.removeRequestPermissionResultListener(permission)
                 Shizuku.addRequestPermissionResultListener(permission)
@@ -117,23 +126,29 @@ class Privileges(private val app: Agent) {
             status.value = tr("Shizuku недоступен", "Shizuku unavailable")
             return
         }
-        start(root)
+        start(root, selected)
     }
-    @Synchronized private fun start(root: Boolean) {
+    @Synchronized private fun start(root: Boolean, selected: SystemArea?) {
         if (!app.online.value || app.locked() || worker != null) return
+        checking = true
         val attempt = ++generation
         status.value = tr("Проверка прав…", "Checking permissions…")
         scope.launch {
             var next: Worker? = null
             try {
                 next = if (root) RootWorker(app) else ShizukuWorker(app) { lost(attempt) }
-                val uid = next.request(obj("op" to "uid")).num("uid")
+                val token = fresh()
+                val uid = next.request(obj("op" to "uid", "session" to token,
+                    "caller" to android.os.Process.myUid(), "directory" to selected?.root)).num("uid")
                 check(uid == 0L || !root && uid == 2000L)
                 synchronized(this@Privileges) {
                     check(attempt == generation && app.online.value && !app.locked() && visible() && app.link?.busy() == false)
-                    worker = next
+                    session = token
+                    area = selected
                     source.value = if (root) "root" else if (uid == 0L) "Shizuku · root" else "Shizuku · shell"
-                    status.value = tr("Сеанс активен", "Session active")
+                    status.value = listOfNotNull(tr("Сеанс активен", "Session active"), selected?.root).joinToString(" · ")
+                    worker = next
+                    checking = false
                     app.link?.refreshNotification()
                 }
                 while (worker === next) {
@@ -142,24 +157,33 @@ class Privileges(private val app: Agent) {
                 }
             } catch (_: Exception) {
                 if (worker !== next) runCatching { next?.close() }
-                lost(attempt)
+                lost(attempt, selected != null)
             }
         }
     }
 
-    @Synchronized private fun lost(attempt: Long) {
+    @Synchronized private fun lost(attempt: Long, directory: Boolean = false) {
         if (generation == attempt) {
+            val active = worker != null
             revoke()
-            status.value = tr("Доступ отклонён или потерян", "Access denied or lost")
+            status.value = when {
+                active -> tr("Доступ потерян", "Access lost")
+                directory -> tr("Доступ отклонён. Проверьте root и папку", "Access denied. Check root and the directory")
+                else -> tr("Доступ отклонён или отсутствует", "Access denied or unavailable")
+            }
             app.decision.value?.let { runCatching { it.respond(false) } }
         }
     }
     @Synchronized fun revoke() {
         generation++
+        checking = false
         awaiting = false
         Shizuku.removeRequestPermissionResultListener(permission)
         val old = worker
         worker = null
+        session = ""
+        area = null
+        requested = null
         source.value = null
         if (old != null) scope.launch { runCatching { old.close() } }
         status.value = tr("Отключено", "Disconnected")
@@ -167,70 +191,26 @@ class Privileges(private val app: Agent) {
     }
     fun active() = worker != null && runCatching { visible() && worker?.connected() == true }.getOrDefault(false)
 
-    fun tools() = buildList {
-        add(tool("system_file", "Read system file metadata. target: build, uptime or keyboard.", "target"))
-        add(tool("system_timeout", "Read screen timeout in milliseconds."))
-        add(tool("system_set_timeout", "Set display timeout (30000..600000 milliseconds).", "value"))
-        if (source.value?.endsWith("root") == true)
-            add(tool("system_keyboard", "Set hardware keyboard backlight via sysfs if supported.", "value"))
-        add(tool("system_package", "List processes and active services of a selected user app.", "package"))
-        add(tool("system_stop", "Stop a selected user app (target app) or one listed service (target component).", "package", "target"))
-    }
+    fun tools() = systemTools(source.value?.endsWith("root") == true, area)
 
     internal suspend fun use(phone: AndroidPhone, task: Task, name: String, args: JsonObject): JsonObject {
         val executor = worker ?: unsupported()
-        val pkg = args.str("package")
+        val token = session
+        val access = source.value ?: unsupported()
         fun valid() {
-            checkAccess(task.mode == "system" && executor === worker && task.actionable() && phone.systemReady(task.pid) &&
-                app.online.value && (pkg == null || phone.store.chosen(pkg) && isUserApp(app, pkg)))
+            checkAccess(task.mode == "system" && executor === worker && session == token && task.actionable() &&
+                phone.systemReady(task.pid) && app.online.value)
         }
-        val op = name.removePrefix("system_")
-        fun run(request: JsonObject): JsonObject {
-            valid()
-            val reply = executor.request(request)
-            valid()
-            if (reply.isEmpty()) refuse("unavailable", tr("ОС не подтвердила операцию", "Operation unconfirmed by OS"))
-            return reply
-        }
-        val change = op in listOf("stop", "keyboard", "set_timeout")
-        val read = when (op) {
-            "stop" -> obj("op" to "package", "package" to pkg)
-            "keyboard" -> obj("op" to "file", "target" to "keyboard")
-            "set_timeout" -> obj("op" to "timeout")
-            else -> args.plusFields("op" to op)
-        }
-        val details = args.plusFields("access" to source.value, "model" to task.recipient)
-        if (!change) {
-            phone.disclose(task, name, details)
-            return outcome("ok", tr("Состояние системы", "System state"), run(read))
-        }
-        writable(task)
-        val packageVersion = pkg?.let { app.packageManager.getPackageInfo(it, 0).lastUpdateTime }
-        val before = run(read)
-        val title = when (op) {
-            "stop" -> tr("Остановить приложение или службу. Возможна потеря несохранённых данных",
-                "Stop app or service. Unsaved data may be lost")
-            "keyboard" -> tr("Изменить подсветку клавиатуры", "Change keyboard backlight")
-            else -> tr("Изменить время до выключения экрана, мс", "Change screen timeout in ms")
-        }
-        val previous = before.str("value")
-        if (op == "set_timeout" && previous?.toIntOrNull() !in 30000..600000) unsupported()
-        phone.approve(task, title, details.plusFields("before" to before,
-            "restore" to (previous ?: tr("Повторно откройте приложение", "Reopen the app"))), local = true)
-        val latest = run(read)
-        if (op == "stop") {
-            if (latest["services"] != before["services"]) stale()
-        } else if (latest != before) stale()
-        if (pkg != null && app.packageManager.getPackageInfo(pkg, 0).lastUpdateTime != packageVersion) stale()
         valid()
-        val after = executor.request(args.plusFields("op" to op, "before" to previous,
-            "target" to if (op == "keyboard") "keyboard" else args["target"]))
-        valid()
-        val ok = if (op != "stop") after.str("value") == args.str("value")
-            else if (args.str("target") == "app") after["processes"]?.jsonArray?.isEmpty() == true
-            else after["services"]?.jsonArray?.none { it == args["target"] } == true
-        return if (ok) outcome("ok", tr("Изменение проверено", "Change verified"),
-            obj("restore_value" to previous), changed = true)
-        else outcome("unknown", tr("Проверьте результат на телефоне", "Check outcome on phone"), changed = null)
+        return SystemTools(phone, task, access, area) { request ->
+            valid()
+            val reply = try { executor.request(request.plusFields("session" to token)) }
+            catch (e: Exception) {
+                synchronized(this) { if (worker === executor) lost(generation) }
+                throw e
+            }
+            valid()
+            reply
+        }.use(name, args)
     }
 }

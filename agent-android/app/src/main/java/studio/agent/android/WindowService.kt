@@ -9,6 +9,7 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.InputType
 import android.view.Display
 import android.view.WindowManager
@@ -20,24 +21,42 @@ import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.*
 
 internal class Window(val pkg: String, val id: Int, val bounds: Rect, val rotation: Int,
-                      val nodes: List<AccessibilityNodeInfo>, val rows: List<JsonObject>) {
-    val stamp = "$pkg/$id/$bounds/$rotation/$rows".toByteArray().hash()
+                      val nodes: List<AccessibilityNodeInfo>, val rows: List<JsonObject>,
+                      val title: String?, val incomplete: Boolean) {
+    val stamp = "$pkg/$id/$bounds/$rotation/$title/$incomplete/$rows".toByteArray().hash()
     fun target(key: String) = nodes.getOrNull(key.toIntOrNull() ?: invalid()) ?: stale()
 }
 
-internal fun isUserApp(app: Agent, name: String): Boolean {
-    if (name == app.packageName || name.startsWith("studio.agent.android") ||
-        name == "moe.shizuku.privileged.api") return false
+private fun ordinary(info: ApplicationInfo) =
+    info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+
+internal fun protectedPackage(name: String): Boolean = name.startsWith("studio.agent.android") ||
+    name == "android" || name == "moe.shizuku.privileged.api" ||
+    name.split('.').any { it in setOf("settings", "systemui", "permissioncontroller", "packageinstaller",
+        "keychain", "securitycenter", "credentials", "magisk", "kernelsu", "supersu", "shizuku", "wallet") }
+
+internal fun isUserApp(app: Agent, name: String): Boolean =
+    !protectedPackage(name) && ordinary(app.packageManager.getApplicationInfo(name, 0))
+
+internal fun Store.windowAllowed(app: Agent, name: String): Boolean {
+    if (!chosen(name) || protectedPackage(name) || app.packageManager.checkPermission(
+        "android.permission.GRANT_RUNTIME_PERMISSIONS", name) == android.content.pm.PackageManager.PERMISSION_GRANTED) return false
     val info = app.packageManager.getApplicationInfo(name, 0)
-    return info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) == 0
+    return info.enabled && android.os.Process.isApplicationUid(info.uid) &&
+        (ordinary(info) || enabled("preinstalled"))
+}
+
+internal data class WindowSource(val id: Int, val pkg: String, val time: Long) {
+    fun matches(window: Int, now: Long) = id >= 0 && id == window && now - time in 0..10_000
 }
 
 class WindowService : AccessibilityService() {
     private val app get() = application as Agent
     @Volatile var revision = 0L
         private set
+    @Volatile private var source: WindowSource? = null
     override fun onServiceConnected() { app.windows = this }
-    override fun onInterrupt() { app.screen.close() }
+    override fun onInterrupt() { source = null; revision++; app.screen.close() }
     override fun onUnbind(intent: Intent?): Boolean {
         app.windows = null
         app.screen.close()
@@ -47,20 +66,39 @@ class WindowService : AccessibilityService() {
         if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) {
             if (app.online.value && app.decision.value == null && event.packageName?.toString() != app.packageName)
                 app.screen.touched()
-        } else revision++
+        } else {
+            if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                source = event.packageName?.toString()?.takeIf {
+                    app.online.value && !app.locked() && !event.isPassword && !protectedPackage(it) &&
+                        !sensitive(event.text.joinToString(" "))
+                }?.let { WindowSource(event.windowId, it, event.eventTime) }
+            } else if (event.windowId == source?.id &&
+                event.windowChanges and AccessibilityEvent.WINDOWS_CHANGE_REMOVED != 0) source = null
+            revision++
+        }
     }
 
-    // Не сохранять узлы между вызовами. Для неизвестных и системных окон нет запасного ввода по координатам.
-    internal fun inspect(store: Store, capture: Boolean = false): Window {
+    // Без дерева допускается только разовый снимок конкретного окна, без жестов и трансляции.
+    internal fun inspect(store: Store, capture: Boolean = false, visual: Boolean = false): Window {
         checkAccess(app.online.value && !app.locked() && app.windows === this && store.enabled("apps") && store.enabled("window"))
-        val root = rootInActiveWindow ?: unsupported()
-        val name = root.packageName?.toString() ?: unsupported()
-        checkAccess(store.chosen(name) && isUserApp(app, name))
-        val window = windows.singleOrNull { it.id == root.windowId && it.isActive && it.isFocused &&
+        val all = windows
+        val window = all.singleOrNull { it.isActive && it.isFocused &&
             it.type == AccessibilityWindowInfo.TYPE_APPLICATION && it.displayId == Display.DEFAULT_DISPLAY } ?: unsupported()
-        val bounds = Rect().also(root::getBoundsInScreen)
+        val root = rootInActiveWindow ?: window.root
+        val name = if (root != null) {
+            checkAccess(root.windowId == window.id)
+            root.packageName?.toString() ?: unsupported()
+        } else {
+            checkAccess(visual && Build.VERSION.SDK_INT >= 34 && store.enabled("capture"))
+            source?.takeIf { it.matches(window.id, SystemClock.uptimeMillis()) }?.pkg ?: unsupported()
+        }
+        checkAccess(store.windowAllowed(app, name))
+        val title = window.title?.toString()
+        checkAccess(!sensitive(title.orEmpty()))
+        val bounds = Rect().also(window::getBoundsInScreen)
+        if (root != null) checkAccess(bounds.intersect(Rect().also(root::getBoundsInScreen)))
         checkAccess(bounds.intersect(getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds))
-        for (other in windows) {
+        for (other in all) {
             if (other.layer <= window.layer || other.displayId != Display.DEFAULT_DISPLAY) continue
             val overlay = Rect().also(other::getBoundsInScreen)
             if (!Rect.intersects(overlay, bounds)) continue
@@ -76,31 +114,43 @@ class WindowService : AccessibilityService() {
         checkAccess(!bounds.isEmpty)
         val nodes = mutableListOf<AccessibilityNodeInfo>()
         val rows = mutableListOf<JsonObject>()
-        val todo = ArrayDeque(listOf(root to -1))
+        val todo = ArrayDeque<Pair<AccessibilityNodeInfo, Int>>()
+        if (root != null) todo.add(root to -1)
+        var incomplete = false
         while (todo.isNotEmpty()) {
             val (node, parent) = todo.removeFirst()
             if (!node.isVisibleToUser) continue
-            checkAccess(!node.isPassword && !(Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive))
+            if (node.isPassword || Build.VERSION.SDK_INT >= 34 && node.isAccessibilityDataSensitive) {
+                source = null
+                unsupported()
+            }
             val label = listOfNotNull(node.text, node.contentDescription, node.hintText).joinToString(" ")
             val resource = node.viewIdResourceName.orEmpty()
-            checkAccess(node.packageName?.toString() == name && label.length <= 8192 &&
-                !sensitive(resource.replace('_', ' ') + " " + label))
+            if (node.packageName?.toString() != name || label.length > 8192 ||
+                sensitive(resource.replace('_', ' ') + " " + label)) {
+                source = null
+                unsupported()
+            }
             val index = nodes.size
             if (index >= 300 || todo.size + node.childCount > 500) unsupported()
             val rect = Rect().also(node::getBoundsInScreen)
             nodes += node
             @Suppress("DEPRECATION")
             val checked = if (Build.VERSION.SDK_INT >= 36) node.checked == AccessibilityNodeInfo.CHECKED_STATE_TRUE else node.isChecked
-            rows += obj("node" to index.toString(), "parent" to parent, "role" to node.className.toString(),
+            rows += obj("node" to index.toString(), "parent" to parent, "role" to node.className?.toString().orEmpty(),
                 "resource" to resource.take(160), "label" to label.take(240), "bounds" to rect.toShortString(),
                 "click" to node.isClickable, "scroll" to node.isScrollable, "editable" to node.isEditable,
                 "focused" to node.isFocused, "enabled" to node.isEnabled, "checked" to checked,
                 "selected" to node.isSelected, "revision" to label.toByteArray().hash())
-            for (i in 0 until node.childCount) node.getChild(i)?.let { todo.add(it to index) }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i)
+                if (child == null) incomplete = true else todo.add(child to index)
+            }
         }
-        checkAccess(nodes.isNotEmpty() && !app.locked())
+        checkAccess((nodes.isNotEmpty() || visual) && !app.locked())
+        incomplete = incomplete || rows.none { it.need("label").isNotBlank() || it.flag("editable") || it.flag("click") }
         return Window(name, window.id, bounds, getSystemService(
-            android.hardware.display.DisplayManager::class.java).getDisplay(0).rotation * 90, nodes, rows)
+            android.hardware.display.DisplayManager::class.java).getDisplay(0).rotation * 90, nodes, rows, title, incomplete)
     }
 
     internal fun screenshot(view: Window): Bitmap {

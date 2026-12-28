@@ -7,9 +7,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.graphics.ImageDecoder
-import android.graphics.pdf.PdfRenderer
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -29,7 +27,7 @@ fun Context.locked() = getSystemService(KeyguardManager::class.java).isKeyguardL
     !getSystemService(android.os.PowerManager::class.java).isInteractive
 fun Store.enabled(group: String) = get("permission/$group")?.flag("allowed") == true
 fun Store.chosen(name: String) = enabled("apps") && get("allow/$name/") != null
-class Decision(val title: String, val details: String, val respond: (Boolean) -> Unit)
+class Decision(val title: String, val details: String, val image: Bitmap? = null, val respond: (Boolean) -> Unit)
 fun Context.releaseFolder(folder: JsonObject) {
     val uri = folder.str("uri")?.let(Uri::parse) ?: return
     val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or (if (folder.flag("upload")) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
@@ -42,6 +40,7 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
     private fun allowed(name: String) = store.enabled(name)
     override fun systemReady(pid: String) = pid == this.pid && app.privileges.active() && allowed("cli") && !app.locked()
     override fun finished(task: Task) {
+        if (task.pid == pid) app.pdfFolder.value = ""
         if (task.mode == "system") app.privileges.revoke()
     }
     private fun folder(row: JsonObject): DocumentFile? {
@@ -375,7 +374,7 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
                     "title", "start", "end"))
             }
             if (allowed("pdf") && store.rows("folder/").any { it.str("uri") != null && (pid == this@AndroidPhone.pid || it.str("pid") == pid) })
-                add(tool("latest_pdf", "Preview the first page of the latest PDF locally in the selected folder. Never sends the document."))
+                add(tool("latest_pdf", "Open and verify page 1 of the newest PDF in the locally selected viewer. Vision gets page 1 only with consent. Never retry an unverified launch."))
         }
     }
 
@@ -457,46 +456,9 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
             return outcome("ok", tr("Изображение проверено", "Image checked"), obj("description" to description))
         }
         if (name != "latest_pdf") unsupported()
-        val project = if (task.pid == pid) store.get("device")?.str("selected") ?: refuse("invalid",
-            tr("На телефоне выберите папку для этого задания", "Select a folder for this task on your phone")) else task.pid
-        val folder = store.get("folder/$project") ?: unsupported()
-        val file = target(project, "").listFiles().filter { it.isFile && it.type == "application/pdf" }
-            .maxByOrNull { it.lastModified() } ?: refuse("not_found", tr("В папке нет PDF", "No PDFs in this folder"))
-        val stamp = file.lastModified()
-        val title = file.name ?: unsupported()
-        val details = obj("folder" to folder["name"], "file" to title, "page" to 1, "modified" to stamp)
-        if (task.mode == "observe") refuse("read_only", tr("В режиме наблюдения открытие документа отключено", "Opening a document is disabled in observation mode"))
-        if (task.mode != "auto" && !task.confirm(tr("Показать первую страницу на телефоне", "Show the first page on the phone"), details))
-            return outcome("denied", tr("Просмотр отменён", "Preview cancelled"))
-        fun valid() = !app.locked() && allowed("cli") && allowed("pdf") &&
-            target(project, title).uri == file.uri && file.lastModified() == stamp &&
-            (task.pid != pid || store.get("device")?.str("selected") == project)
-        task.ready()
-        checkAccess(valid())
-        val bitmap = resolver.openFileDescriptor(file.uri, "r")!!.use { fd ->
-            PdfRenderer(fd).use { pdf ->
-                pdf.openPage(0).use { page ->
-                    val scale = 1280.0 / maxOf(page.width, page.height)
-                    Bitmap.createBitmap(maxOf(1, (page.width * scale).toInt()), maxOf(1, (page.height * scale).toInt()),
-                        Bitmap.Config.ARGB_8888).also {
-                        it.eraseColor(Color.WHITE)
-                        page.render(it, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                    }
-                }
-            }
+        val project = if (task.pid != pid) task.pid else app.pdfFolder.value.ifEmpty {
+            refuse("invalid", tr("На телефоне выберите папку для этого задания", "Select a folder for this task on your phone"))
         }
-        task.ready()
-        checkAccess(valid())
-        app.preview.value = bitmap
-        val vision = task.profile.str("vision_model")
-        if (vision != null && task.confirm(tr("Передать изображение первой страницы. Описание получит основная модель", "Send an image of the first page. The main model will receive the description"),
-                details.plusFields("model" to vision, "recipient" to task.recipient))) {
-            task.ready()
-            checkAccess(valid() && app.preview.value === bitmap)
-            val image = ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
-            val result = task.analyze(vision, image)
-            return outcome("ok", tr("Страница 1 отображена в Studio Agent", "Page 1 rendered in Studio Agent"), obj("description" to result))
-        }
-        return outcome("ok", tr("Страница 1 подготовлена для просмотра в Studio Agent. Изображение не передано", "Page 1 is ready to preview in Studio Agent. No image was sent"))
+        return latestPdf(task, project, task.pid == pid)
     }
 }

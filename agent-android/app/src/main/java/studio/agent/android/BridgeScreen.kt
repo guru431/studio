@@ -96,10 +96,12 @@ internal fun TaskPanel(task: String, active: Boolean, stop: () -> Unit, pause: (
 }
 
 @Composable
-private fun Approval(title: String, details: String, approve: String, enabled: Boolean, respond: (Boolean) -> Unit) {
+private fun Approval(title: String, details: String, approve: String, enabled: Boolean,
+                     image: android.graphics.Bitmap? = null, respond: (Boolean) -> Unit) {
     Panel {
         Heading(title)
         Text(details, style = MaterialTheme.typography.bodyMedium)
+        if (image != null) Image(image.asImageBitmap(), tr("Снимок окна", "Window snapshot"), Modifier.fillMaxWidth())
         Action(tr("Отклонить", "Decline"), Glyph.Close, enabled = enabled, style = Style.Outline) { respond(false) }
         Action(approve, Glyph.Check, enabled = enabled) { respond(true) }
     }
@@ -109,7 +111,7 @@ private fun Approval(title: String, details: String, approve: String, enabled: B
 internal fun Requests(decision: Decision?, pending: JsonObject?, preview: android.graphics.Bitmap?, busy: Boolean,
                       respond: (Decision, Boolean) -> Unit, resolve: (JsonObject, Boolean) -> Unit, close: () -> Unit) {
     decision?.let { item ->
-        Approval(item.title, item.details, tr("Разрешить один раз", "Allow once"), !busy) { respond(item, it) }
+        Approval(item.title, item.details, tr("Разрешить один раз", "Allow once"), !busy, item.image) { respond(item, it) }
     }
     pending?.let { ticket ->
         val title = if (ticket.need("action") == "launch") tr("Открыть приложение?", "Open app?")

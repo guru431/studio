@@ -172,8 +172,7 @@ class PhoneScreen(private val app: Agent) {
                 val image = (synchronized(this) { projection } ?: unsupported()).capture().crop(before.bounds)
                 val data = try { image.jpeg(edge) } finally { image.recycle() }
                 val after = service.inspect(store, true)
-                if (before.pkg != after.pkg || before.id != after.id || before.bounds != after.bounds ||
-                    before.rotation != after.rotation || revision != service.revision) stale()
+                if (before.stamp != after.stamp || revision != service.revision) stale()
                 synchronized(this) {
                     checkAccess(c === control && !c.expired())
                     return data.plusFields("monitor" to 0, "orientation" to after.rotation,
