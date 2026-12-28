@@ -263,6 +263,50 @@ def test_project_stop_during_send_and_reuse_attachments(engine, live, width):
         assert not any('notes for the model' in p.get('text', '') for p in parts)
 
 
+@pytest.mark.parametrize('width', [320, 1280])
+def test_fork_from_open_menu_survives_history_refresh(engine, live, width):
+    cookie = cookie_for(live, f'fork-refresh-{engine.browser_type.name}-{width}')
+    context, page = shell(engine, live, cookie, width=width, touch=width == 320, route='#/photo')
+    with context:
+        page.evaluate(add_gateway()[2])
+        page.evaluate("location.hash = '#/chat?new=1'")
+        field = page.locator('#chat-input')
+        field.fill('Продолжим отсюда')
+        # Удерживаем ответ истории до открытия меню на локальном сообщении.
+        page.evaluate("""() => {
+          const send = window.fetch;
+          window.fetch = async (url, opts) => {
+            const response = await send(url, opts);
+            if (opts?.method === 'GET' && url.startsWith('/api/chats/') && url.includes('since=')) {
+              window.fetch = send;
+              await new Promise(resolve => { window.releaseHistory = resolve; });
+            }
+            return response;
+          };
+        }""")
+        page.locator('#send').click()
+        page.wait_for_function('() => !!window.releaseHistory')
+        chat = page.url.rsplit('/', 1)[-1]
+        user = page.locator('#messages .msg.user')
+        original = user.element_handle()
+        message = original.get_attribute('data-id')
+        user.dispatch_event('contextmenu')
+        fork = page.locator('#msg-menu .msg-fork')
+        pw.expect(fork).to_have_text('Создать ветку до этого сообщения')
+        page.evaluate('window.releaseHistory()')
+        page.wait_for_function('node => !node.isConnected', arg=original)
+        pw.expect(user).to_have_attribute('data-id', message)
+        with page.expect_request(f'**/api/chats/{chat}/fork') as request:
+            if width == 320:
+                fork.tap()
+            else:
+                fork.click()
+        assert request.value.post_data_json == {'message_id': message}
+        pw.expect(field).to_have_value('Продолжим отсюда')
+        pw.expect(user).to_have_count(0)
+        assert page.url.rsplit('/', 1)[-1] != chat
+
+
 @pytest.mark.parametrize('width', [320, 393, 1280])
 def test_main_composers_share_styles_and_remain_below_scrolling_content(engine, live, width, tmp_path):
     login = f'composer-{engine.browser_type.name}-{width}'

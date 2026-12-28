@@ -2351,7 +2351,10 @@ function build(view, ctx) {
     if (!node.matches('.msg.user')) return [];
     const m = chat?.messages.find(message => message.id === node.dataset.id);
     if (!m) return [];
-    const actions = [{ label: tr("Создать ветку до этого сообщения"), onSelect: () => forkAt(m),
+    // После ответа история заменяет локальный узел. Ветка привязана к диалогу и сообщению по их id.
+    const id = chat.chat.id;
+    const valid = () => alive && chatId === id && chat?.messages.some(message => message.role === 'user' && message.id === m.id);
+    const actions = [{ label: tr("Создать ветку до этого сообщения"), valid, onSelect: () => forkAt(m),
       attrs: { class: 'msg-fork' } }];
     if (chat.chat.cleaner && (m.content || (m.attachments || []).some(a => a.kind === 'document'))) {
       actions.push({ label: tr("Очищенная копия"), onSelect: () => showCleanerCopy(m), attrs: { class: 'msg-cleaner-copy' } });

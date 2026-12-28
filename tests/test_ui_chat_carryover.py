@@ -656,6 +656,29 @@ def test_arrows_expand_all_and_fork_button(browser, live, width):
     assert not problems(r), problems(r)
 
 
+@pytest.mark.parametrize("change", ["delete", "switch"])
+def test_fork_menu_ignores_a_message_that_left_the_dialog(browser, live, change):
+    login = f"stale-fork-{change}"
+    live.add_user(login)
+    if change == "delete":
+        update = f"""(async () => {{
+          const id = document.querySelector('#messages .msg.user').dataset.id;
+          await {API}.api('DELETE', '/api/chats/' + {CHAT} + '/turns/' + id);
+          window.dispatchEvent(new Event('focus'));
+        }})()"""
+    else:
+        update = "location.hash = '#/chat?new=1'"
+    r = browser.drive(live.url + "/", [*start(login),
+        ("type", "#chat-input", "Исходное сообщение"), ("press", "Enter"), ("wait", ANSWERED), ("idle",),
+        ("eval", "fork_menu", """document.querySelector('#messages .msg.user')
+            .dispatchEvent(new MouseEvent('contextmenu', {bubbles:true, cancelable:true}))"""),
+        ("eval", "update", update), ("wait", "!document.querySelector('#messages .msg.user')"),
+        ("click", "#msg-menu .msg-fork"), ("wait", "!document.querySelector('#msg-menu:popover-open')")])
+    assert not r.get("failed"), r
+    assert not any(path.endswith("/fork") for path in r["sent"])
+    assert not problems(r), problems(r)
+
+
 @pytest.mark.parametrize("width", [320, 1280])
 def test_hidden_steps_leave_project_comments_visible_for_new_turns(browser, live, width):
     login = f"hide-steps-{width}"
@@ -728,13 +751,6 @@ def test_pasted_and_dropped_files_become_attachments(browser, live):
         # Ветка возвращает оба файла в поле. Проверяем и содержимое запроса после повторной отправки.
         ("click", "#composer .att-chip.bad .att-remove"), ("wait", "!document.querySelector('#composer .att-chip.bad')"),
         ("click", "#send"), ("wait", ANSWERED),
-        # После ответа история заменяет локальное сообщение сохранённым. Открываем меню уже на его узле.
-        ("eval", "saved_time", f"""(async () => {{
-          const history = await {API}.api('GET', '/api/chats/' + {CHAT});
-          const user = history.messages.find(m => m.role === 'user');
-          return window.savedTime = new Date(user.created * 1000).toISOString();
-        }})()"""),
-        ("wait", "document.querySelector('#messages .msg.user time')?.dateTime === window.savedTime"),
         ("eval", "sent", "[...document.querySelectorAll('#messages .msg.user .att')].map(a => a.textContent.includes('notes.txt')"
                          " || !!a.querySelector('img'))"),
         ("eval", "old", f"window.oldChat = {CHAT}"),
