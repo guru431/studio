@@ -47,7 +47,7 @@ def test_live_server_stops_with_an_open_stream(tmp_path, monkeypatch):
         live.stop()
 
 
-def test_browser_driver_names_the_devtools_command_that_never_replies():
+def _stalled_devtools(handshake_delay=None, **timeouts):
     from browser import DRIVER, find_node
     from websockets.exceptions import ConnectionClosed
     from websockets.sync.server import serve
@@ -56,6 +56,11 @@ def test_browser_driver_names_the_devtools_command_that_never_replies():
     if not node:
         pytest.skip('нет node 22+ для драйвера DevTools')
     commands = []
+    finished = Event()
+
+    def slow_handshake(connection, request):
+        # Без задержки в параметрах держим открытие до выхода драйвера.
+        finished.wait(handshake_delay)
 
     def stall(connection):
         try:
@@ -64,19 +69,34 @@ def test_browser_driver_names_the_devtools_command_that_never_replies():
         except ConnectionClosed:
             pass
 
-    with serve(stall, '127.0.0.1', 0) as server:
+    with serve(stall, '127.0.0.1', 0, process_request=slow_handshake) as server:
         worker = Thread(target=server.serve_forever, daemon=True)
         worker.start()
         try:
             job = {'port': server.socket.getsockname()[1], 'page': 'stalled',
-                   'url': 'about:blank', 'timeout': 500}
+                   'url': 'about:blank', **timeouts}
             result = subprocess.run([node, str(DRIVER)], input=json.dumps(job),
                                     capture_output=True, encoding='utf-8', timeout=10)
         finally:
+            finished.set()
             server.shutdown()
             worker.join(timeout=5)
-    assert commands == ['Page.enable']
-    assert result.returncode != 0 and 'DevTools Page.enable за 500 мс' in result.stderr, result
+    assert result.returncode != 0, result
+    return commands, result.stderr
+
+
+def test_browser_driver_reports_a_devtools_connection_timeout():
+    commands, error = _stalled_devtools(timeout=100)
+    assert commands == [], (commands, error)
+    assert 'браузер не открыл соединение DevTools за 100 мс' in error, error
+
+
+def test_browser_driver_names_the_devtools_command_that_never_replies():
+    # Открытие под нагрузкой длится дольше, чем драйвер ждёт ответа на одну команду.
+    commands, error = _stalled_devtools(handshake_delay=0.2, openTimeout=5000, timeout=100)
+    assert commands == ['Page.enable'], (commands, error)
+    assert 'нет ответа DevTools Page.enable за 100 мс' in error, error
+
 
 HUNG = '''
 import time

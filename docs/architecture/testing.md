@@ -182,6 +182,10 @@ Chrome уже подключён через расширение; дополни
 фикстура `studio` (`tests/conftest.py`): шлюз подменён `httpx.MockTransport` (`tests/fakes.py`),
 часы — `clock.NOW`, паузы — `clock.SLEEP`. Общие браузерные фикстуры — `tests/test_ui_browser.py`, сценарии — `tests/test_ui_browser_*.py`
 (живая служба `tests/live_app.py`, драйвер `tests/browser.py` + `cdp_driver.mjs`).
+В задании драйвера `openTimeout` задаёт срок открытия вкладки и подключения к DevTools в мс.
+По умолчанию действует `timeout` шага. В `tests/test_suite_timeout.py` заглушка либо удерживает
+подключение до выхода драйвера, либо открывает его с задержкой и оставляет `Page.enable` без ответа.
+Тесты сверяют полученные команды и причину отказа в stderr.
 При `net::ERR_NETWORK_CHANGED` во время первоначальной загрузки модуля с loopback драйвер один раз
 повторяет открытие страницы GET. Диагностика успешного восстановления попадает в `bootstrapRetry`.
 Фикстура `focus_browser` перед первым сценарием в Firefox открывает и закрывает пробный контекст

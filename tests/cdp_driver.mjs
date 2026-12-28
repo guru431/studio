@@ -4,7 +4,8 @@
  * Копия драйвера панели llm_routers (dashboard/tests/cdp_driver.mjs) на 2026-10-19.
  * Зависимостей нет: `fetch` и `WebSocket` встроены в node 22+.
  *
- * Задание: { port, url, width, height, mobile, touch, authenticator, init, timeout, timezone, steps, probe, writes }.
+ * Задание: { port, url, width, height, mobile, touch, authenticator, init, timeout, openTimeout, timezone, steps, probe, writes }.
+ * `openTimeout` — срок открытия вкладки и соединения DevTools в мс. По умолчанию равен `timeout` одного шага.
  * `init` — сценарий, который вкладка выполняет до скриптов каждой загруженной страницы (подмена fetch
  * с самого старта, в том числе после перезагрузки).
  * `writes` — пути, куда вкладке можно писать (запрос не GET); остальную запись
@@ -122,8 +123,8 @@ async function openTab(port, page, timeout) {
   const socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      socket.close();
       reject(new Error(`браузер не открыл соединение DevTools за ${timeout} мс`));
+      socket.close();  // может синхронно вызвать error
     }, timeout);
     socket.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
     socket.addEventListener('error', () => {
@@ -131,7 +132,7 @@ async function openTab(port, page, timeout) {
       reject(new Error('браузер не принял соединение DevTools'));
     }, { once: true });
   });
-  return { id: target.id, tab: new Tab(socket, timeout) };
+  return { id: target.id, socket };
 }
 
 async function until(check, timeout, what) {
@@ -190,7 +191,8 @@ async function press(tab, key, modifiers = '') {
 async function run(job) {
   const out = { values: {}, probe: null, log: [], sent: [], failed: null, where: null };
   const timeout = job.timeout || 30000;
-  const { id, tab } = await openTab(job.port, job.page, timeout);
+  const { id, socket } = await openTab(job.port, job.page, job.openTimeout ?? timeout);
+  const tab = new Tab(socket, timeout);
   try {
     // Запросы в полёте (id → «МЕТОД путь»). Поток событий не кончается никогда и «тишине» не мешает.
     const flying = new Map();
