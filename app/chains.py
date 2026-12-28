@@ -51,12 +51,7 @@ def of_video(user_id: int, row) -> list[dict]:
 
 def video_counts(user_id: int, rows) -> dict[str, int]:
     """Число шагов ленты без полных цепочек; предки старых роликов — одним запросом, только свои."""
-    sources = core.video_sources(rows)
-    parents = {}
-    if sources:
-        ancestors = state.DB.execute(*core.gallery_ancestors(user_id, sources, MAX_DEPTH))
-        parents = core.video_ancestors(ancestors)
-    return core.video_counts(rows, parents, lambda mid: of_source(user_id, mid), MAX_DEPTH)
+    return core.video_history_counts(state.DB, user_id, rows, MAX_DEPTH, lambda mid: of_source(user_id, mid))
 
 
 def annotate(user_id: int, chain: list[dict]) -> list[dict]:

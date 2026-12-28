@@ -213,7 +213,7 @@ fn photo_release_wait<'py>(
 }
 
 #[pyfunction]
-fn video_sources<'py>(rows: &Value<'py>) -> PyResult<List<'py>> {
+pub(super) fn video_sources<'py>(rows: &Value<'py>) -> PyResult<List<'py>> {
     let sources = PySet::empty(rows.py())?;
     for row in rows.try_iter()? {
         let row = row?;
@@ -228,7 +228,7 @@ fn video_sources<'py>(rows: &Value<'py>) -> PyResult<List<'py>> {
 }
 
 #[pyfunction]
-fn video_ancestors<'py>(rows: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn video_ancestors<'py>(rows: &Value<'py>) -> PyResult<Dict<'py>> {
     let parents = PyDict::new(rows.py());
     for row in rows.try_iter()? {
         let row = row?;
@@ -275,7 +275,7 @@ fn video_repeat_source<'py>(reply: &Value<'py>) -> PyResult<(Value<'py>, Option<
 }
 
 #[pyfunction]
-fn video_repeat_items<'py>(
+pub(super) fn video_repeat_items<'py>(
     rows: &Value<'py>,
     render: &Value<'py>,
     message: &Value<'py>,

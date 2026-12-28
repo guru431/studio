@@ -3,9 +3,9 @@ import argparse
 import difflib
 import os
 from pathlib import Path
+import secrets
 from string import Formatter
 import sys
-import tempfile
 from studio_native import core
 
 # name -> allowed and required substitutions
@@ -33,9 +33,7 @@ def directory():
 
 
 def versions(name):
-    if name not in RULES:
-        raise ValueError("unknown template")
-    return sorted(directory().glob(name + ".[0-9]" + "[0-9]"*7 + ".json"))
+    return core.prompt_version_files(name, RULES, directory)
 
 
 def _history(name):
@@ -43,23 +41,14 @@ def _history(name):
 
 
 def read(name, version=None):
-    if name not in RULES:
-        raise ValueError("invalid version")
-    revision = core.prompt_version(version)
-    path = directory() / (name + "." + revision + ".json")
-    if not path.exists() and not version:
-        return None
-    if path.is_symlink() or path.stat().st_size > 100000:
-        raise ValueError("invalid file")
-    return core.json_decode(path.read_text(encoding="utf-8"))
+    return core.prompt_read(name, version, RULES, directory)
 
 
 def render(name, **values):
     if not os.getenv("STUDIO_PROMPT_DIR"):
         return None
     try:
-        text = read(name)
-        return effective(name, text).format(**values) if text is not None else None
+        return core.prompt_render(name, values, RULES, directory, Formatter().parse)
     except (OSError, KeyError, ValueError, RecursionError):
         return None
 
@@ -67,8 +56,7 @@ def render(name, **values):
 def public():
     if not os.getenv("STUDIO_PROMPT_DIR"):
         return {}
-    prompts = {k: v for k in PUBLIC if (v := render(k, part="{part}")) is not None}
-    return {"tool_prompts": prompts} if prompts else {}
+    return core.prompt_public(PUBLIC, render)
 
 
 def save(name, value):
@@ -78,15 +66,7 @@ def save(name, value):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     _, revision = _history(name)
     content = core.json_bytes(value, ensure_ascii=False)
-    record = root / f"{name}.{revision}.json"
-    with record.open("xb") as stream:
-        stream.write(content)
-    with tempfile.NamedTemporaryFile(dir=root, delete=False) as tmp:
-        tmp.write(content)
-    try:
-        os.replace(tmp.name, root / (name + ".current.json"))
-    finally:
-        Path(tmp.name).unlink(missing_ok=True)
+    core.prompt_publish(root, name, revision, content, secrets.token_hex(8), RULES)
     return revision
 
 

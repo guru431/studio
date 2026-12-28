@@ -164,20 +164,10 @@ def seal() -> int:
     """При старте: снимки открытым текстом — шифром, на их место — заглушка. secure_delete на время записи: SQLite
     обнулит освобождённые страницы с прежним текстом, а не оставит их в файле базы и её копиях."""
     _expire()
-    rows = state.DB.execute("SELECT id, snapshot FROM chat_shares WHERE sealed IS NULL").fetchall()
-    if not rows:
-        return 0
-    before = state.DB.execute("PRAGMA secure_delete").fetchone()[0]
-    state.DB.execute("PRAGMA secure_delete = ON")
-    try:
-        for row in rows:
-            state.DB.execute("UPDATE chat_shares SET sealed = ?, snapshot = ? WHERE id = ? AND sealed IS NULL",
-                             (security.encrypt(row["snapshot"]), PLACEHOLDER_RAW, row["id"]))
-    finally:
-        state.DB.execute(f"PRAGMA secure_delete = {int(before)}")
-    state.DB.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    log.info("ссылки «Поделиться»: зашифровано снимков — %d", len(rows))
-    return len(rows)
+    count = core.share_seal_existing(state.DB, security.encrypt, PLACEHOLDER_RAW)
+    if count:
+        log.info("ссылки «Поделиться»: зашифровано снимков — %d", count)
+    return count
 
 
 def disown() -> int:
@@ -288,18 +278,10 @@ async def _store(request: Request, body: RefreshIn, snapshot: dict, expected, fi
     # название чата без своей строки в базе Студии — шифром у ссылки («Доступы и ссылки»)
     label = security.encrypt(snapshot["title"]) if source.get("agent_id") or kind == OWUI else None
     token, share_id, now = security.new_token(), uuid.uuid4().hex, clock.NOW()
-    state.DB.execute("BEGIN")
-    try:
+    with state.transaction(nested=False):
         new = None if refresh else (security.digest(token), security.encrypt(token), pin_hash, now, body.days)
-        share_id, writes, bindings = core.share_writes(request.state.user.id, share_id, source, current,
-                                                        (sealed, PLACEHOLDER_RAW, label), new, files)
-        for query in writes:
-            state.DB.execute(*query)
-        state.DB.executemany("INSERT INTO chat_share_files(share_id,media_id) VALUES(?,?)", bindings)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+        core.share_store_snapshot(state.DB, request.state.user.id, share_id, source, current,
+                                  (sealed, PLACEHOLDER_RAW, label), (new, files))
     _journal(request, "share_refresh" if refresh else "share_create", source)
     return _out(_owned(request, **source), request)
 
@@ -472,17 +454,8 @@ def _not_ready(message: str) -> HTTPException:
 
 def _shareable_row(kind, uid, item_id):
     row = _ROWS[kind](uid, item_id)
-    if kind == "translations" and row["mcp_share_blocked"]:
-        raise _refuse(409, "protected", "Перевод защищённого источника нельзя открыть по ссылке")
-    if kind in ("transcripts", "scans", "speeches"):
-        mcp_sections.require_media_share(row)
-    if kind == "speech_chats":
-        for entry in row:
-            mcp_sections.require_media_share(entry)
-    if kind in GALLERY_FEEDS and "mcp_server_id" in row.keys() and not state.DB.execute(
-        "SELECT 1 FROM mcp_servers WHERE id = ? AND protected = 0", (row["mcp_server_id"],)
-    ).fetchone():
-        raise _refuse(409, "protected", "Файл защищённого источника нельзя открыть по ссылке")
+    if issue := core.delivery_item(state.DB, kind, row, GALLERY_FEEDS, mcp_sections.require_media_share):
+        raise _refuse(409, "protected", issue)
     return row
 
 
@@ -603,19 +576,13 @@ def _wrong_pin(request: Request, row, reserved: int) -> None:
     """Неверный PIN: в журнал владельца (повторы свернёт security_log), общий счёт ссылки; FAILS_MAX — отзыв."""
     uid, ip = row["user_id"], auth.client_ip(request)
     detail = _detail(row["agent_id"], row["item_kind"])
-    fails = state.DB.execute("UPDATE chat_shares SET fails = fails + 1 WHERE id = ? RETURNING fails",
-                             (row["id"],)).fetchone()[0]
-    security_log.record(uid, "share_pin_fail", detail=detail, ip=ip)
-    if fails >= FAILS_MAX:
-        state.DB.execute("DELETE FROM chat_shares WHERE id = ?", (row["id"],))
-        security_log.record(uid, "share_locked", detail="revoked", ip=ip)
+    fails = core.delivery_pin_failure(state.DB, row, ip, detail, security_log.record, reserved, (FAILS_MAX, PIN_FAILS))
+    if fails is not None:
         push.notify_later(uid, {"ru": f"Ссылка «Поделиться» отключена: {FAILS_MAX} неверных PIN",
                                 "en": f"Shared link disabled: {FAILS_MAX} incorrect PINs"}, "settings/security",
                           "share-" + row["id"], title=push.STUDIO)
         log.info("пользователь %d: ссылка отозвана после %d неверных PIN", uid, fails)
         raise _refuse()
-    if reserved == PIN_FAILS:
-        security_log.record(uid, "share_locked", detail="pause", ip=ip)
 
 
 @router.post("/share/unlock")
@@ -623,30 +590,17 @@ async def unlock(body: UnlockIn, request: Request):
     _same_origin(request)
     now = clock.NOW()
     _expire()
-    state.DB.execute("DELETE FROM chat_share_attempts WHERE until <= ?", (now,))
-    # истёкший просмотр помнится ещё VIEW_SEC: его страница услышит «введите PIN снова» (`_visitor`)
-    state.DB.execute("DELETE FROM chat_share_visitors WHERE expires <= ?", (now - VIEW_SEC,))
     ip_hash = security.digest(auth.client_ip(request))
-    state.DB.execute("INSERT INTO chat_share_attempts(ip_hash,attempts,until) VALUES(?,1,?) ON CONFLICT(ip_hash)"
-                     " DO UPDATE SET attempts = attempts + 1", (ip_hash, now + LOCK_SEC))
-    ip = state.DB.execute("SELECT attempts FROM chat_share_attempts WHERE ip_hash = ?", (ip_hash,)).fetchone()
-    if ip[0] > IP_ATTEMPTS:
+    limits = VIEW_SEC, LOCK_SEC, IP_ATTEMPTS, PIN_FAILS
+    attempt = core.share_reserve_attempt(state.DB, now, ip_hash, limits, _public_share, body.token, security.digest)
+    if attempt is None:
         raise _refuse(429, "share_locked", "слишком много попыток — подождите 15 минут")
-    row = _public_share(security.digest(body.token))
-    if row["attempt_until"] <= now:
-        state.DB.execute("UPDATE chat_shares SET attempts = 0, attempt_until = ? WHERE id = ?",
-                         (now + LOCK_SEC, row["id"]))
-    elif row["attempts"] >= PIN_FAILS:
-        raise _refuse(429, "share_locked", "слишком много попыток — подождите 15 минут")
-    # Reserve before awaiting the hash: a concurrent batch cannot bypass the limit.
-    reserved = state.DB.execute("UPDATE chat_shares SET attempts = attempts + 1 WHERE id = ? RETURNING attempts",
-                                (row["id"],)).fetchone()[0]
+    row, reserved = attempt
     try:
         snapshot = await asyncio.to_thread(_open, row, body.pin)
     except HTTPException:
         # верный PIN, а снимок не расшифровать (`share_gone`): не неудача — резервы ссылки и адреса снять
-        state.DB.execute("UPDATE chat_shares SET attempts = MAX(0, attempts - 1) WHERE id = ?", (row["id"],))
-        state.DB.execute("UPDATE chat_share_attempts SET attempts = MAX(0, attempts - 1) WHERE ip_hash = ?", (ip_hash,))
+        core.share_release_attempt(state.DB, row["id"], ip_hash, now, VIEW_SEC, None)
         raise
     current = _public_share(row["token_hash"])
     if current["id"] != row["id"]:
@@ -654,22 +608,16 @@ async def unlock(body: UnlockIn, request: Request):
     if snapshot is None:
         _wrong_pin(request, current, reserved)
         raise _refuse(403, "share_pin", "неверный PIN")
-    state.DB.execute("UPDATE chat_shares SET attempts = MAX(0, attempts - 1), views = views + 1, viewed = ?"
-                     " WHERE id = ?", (now, row["id"]))
-    state.DB.execute("UPDATE chat_share_attempts SET attempts = MAX(0, attempts - 1) WHERE ip_hash = ?", (ip_hash,))
-    access = security.new_token()
-    for query in core.share_view_writes(row["id"], security.digest(access), now, VIEW_SEC):
-        state.DB.execute(*query)
+    access = core.share_release_attempt(state.DB, row["id"], ip_hash, now, VIEW_SEC, (security.new_token, security.digest))
     return JSONResponse({"access": access, **snapshot}, headers=PUBLIC_HEADERS)
 
 
 def _visitor(access):
     digest = security.digest(access)
-    row = state.DB.execute(*core.share_visitor_query(LIVE, digest, clock.NOW, False)).fetchone()
+    row = core.share_read_visitor(state.DB, LIVE, digest, clock.NOW)
+    if row == "expired":
+        raise _refuse(404, "share_view_expired", "время просмотра истекло — введите PIN снова")
     if row is None:
-        # VIEW_SEC прошли, а ссылка жива: хватит снова ввести PIN — не «ссылка недоступна»
-        if state.DB.execute(*core.share_visitor_query(LIVE, digest, clock.NOW, True)).fetchone():
-            raise _refuse(404, "share_view_expired", "время просмотра истекло — введите PIN снова")
         raise _refuse()
     return row
 

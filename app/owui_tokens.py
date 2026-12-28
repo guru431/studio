@@ -104,18 +104,12 @@ async def renew(acc, *, force: bool = False, stale: str | None = None) -> str:
     отверг (401): обновлять, только если в памяти всё ещё он, — иначе его уже сменил параллельный вызов, и
     берётся новый (ротация и предел сессий Open WebUI не тратятся на каждый отказ)."""
     async with LOCKS.setdefault(acc.id, asyncio.Lock()):
-        row = state.DB.execute("SELECT state FROM owui_accounts WHERE id=?", (acc.id,)).fetchone()
-        if row is None or row["state"] == "relogin":
+        prepared = core.owui_begin_refresh(state.DB, acc.id, force, stale, (_fresh, load, save, uuid.uuid4))
+        if prepared is None:
             raise Relogin
-        if token := _fresh(acc.id, force, stale):
-            return token
-        try:
-            secret = load(acc.id)
-        except KeyError:
-            raise Relogin from None
-        fresh, payload = core.owui_refresh(secret, uuid.uuid4)
-        if fresh:
-            save(acc.id, secret)                       # до запроса: обрыв после ответа восстановим тем же request_id
+        if isinstance(prepared, str):
+            return prepared
+        session_id, payload = prepared
         try:
             response = await upstream.request(
                 acc, "POST", f"{acc.base_url}/api/v1/auths/sessions/refresh", keyless=True, timeout=REQUEST_SEC,
@@ -128,8 +122,8 @@ async def renew(acc, *, force: bool = False, stale: str | None = None) -> str:
         if not core.owui_session_valid(response.status_code, body, False):
             log.warning("owui %s: обновление отвечено кодом %s", acc.id, response.status_code)
             raise Unavailable(response.status_code)
-        now = clock.NOW()
-        if not save(acc.id, Secret(secret.session_id, body["refresh_token"], None)):
+        token = core.owui_complete_refresh(state.DB, acc.id, session_id, body,
+                                           (Secret, save, clock.NOW), (TOKENS, TOKEN_SEC))
+        if token is None:
             raise Relogin
-        state.DB.execute("UPDATE owui_accounts SET used = ? WHERE id = ?", (now, acc.id))
-        return core.owui_token_put(TOKENS, acc.id, body, now, TOKEN_SEC)
+        return token

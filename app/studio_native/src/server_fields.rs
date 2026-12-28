@@ -32,7 +32,7 @@ fn studio_instance(origin: &str) -> String {
 }
 
 #[pyfunction]
-fn service_origins<'a>(alternate: &'a str, spark: &'a str) -> (&'a str, &'a str) {
+pub(super) fn service_origins<'a>(alternate: &'a str, spark: &'a str) -> (&'a str, &'a str) {
     (
         alternate.trim_end_matches('/'),
         trim(spark).trim_end_matches('/'),
@@ -40,7 +40,7 @@ fn service_origins<'a>(alternate: &'a str, spark: &'a str) -> (&'a str, &'a str)
 }
 
 #[pyfunction]
-fn oidc_endpoint(value: &str, path: &str) -> bool {
+pub(super) fn oidc_endpoint(value: &str, path: &str) -> bool {
     value.is_ascii()
         && value
             .strip_prefix("https://")
@@ -54,7 +54,7 @@ fn oidc_endpoint(value: &str, path: &str) -> bool {
 }
 
 #[pyfunction]
-fn oidc_settings(secret: &str, length: usize) -> bool {
+pub(super) fn oidc_settings(secret: &str, length: usize) -> bool {
     length <= 8192
         && (43..=128).contains(&secret.len())
         && secret

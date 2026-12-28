@@ -12,7 +12,7 @@ type Delivery<'py> = (Value<'py>, &'static str, usize);
 type Plan<'py> = (Value<'py>, Dict<'py>);
 
 #[pyfunction]
-fn cli_delivery<'py>(
+pub(super) fn cli_delivery<'py>(
     frame: &Dict<'py>,
     pending: &Dict<'py>,
     discarding: &Dict<'py>,
@@ -121,7 +121,10 @@ pub(super) fn agent_pending<'py>(
 }
 
 #[pyfunction]
-fn phone_scope<'py>(aid: &Value<'py>, item: &Dict<'py>) -> PyResult<Option<Bound<'py, PyTuple>>> {
+pub(super) fn phone_scope<'py>(
+    aid: &Value<'py>,
+    item: &Dict<'py>,
+) -> PyResult<Option<Bound<'py, PyTuple>>> {
     let Some(turn) = item.get_item("turn")?.filter(valid_id) else {
         return Ok(None);
     };
@@ -217,7 +220,7 @@ fn agent_turn_plan<'py>(
 }
 
 #[pyfunction]
-fn agent_shared_args(
+pub(super) fn agent_shared_args(
     args: &Dict<'_>,
     scope: &Value<'_>,
     project: &Value<'_>,

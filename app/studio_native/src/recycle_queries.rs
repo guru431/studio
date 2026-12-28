@@ -10,7 +10,7 @@ use std::collections::HashSet;
 type Query<'py> = (String, Tuple<'py>);
 
 #[pyfunction]
-fn recycle_exclusions(kind: &Value<'_>, column: &str) -> PyResult<String> {
+pub(super) fn recycle_exclusions(kind: &Value<'_>, column: &str) -> PyResult<String> {
     let part = kind.getattr("part")?;
     if !part.is_truthy()? {
         return Ok(String::new());
@@ -22,7 +22,7 @@ fn recycle_exclusions(kind: &Value<'_>, column: &str) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn recycle_group<'py>(
+pub(super) fn recycle_group<'py>(
     kind: &Value<'py>,
     uid: i64,
     item_id: &Value<'py>,
@@ -46,7 +46,11 @@ fn recycle_group<'py>(
 }
 
 #[pyfunction]
-fn recycle_locked<'py>(kind: &Value<'py>, uid: i64, hidden: &Value<'py>) -> PyResult<Query<'py>> {
+pub(super) fn recycle_locked<'py>(
+    kind: &Value<'py>,
+    uid: i64,
+    hidden: &Value<'py>,
+) -> PyResult<Query<'py>> {
     let table = kind.getattr("table")?;
     if matches!(table.extract::<&str>()?, "scans" | "translations") {
         let (sub, args) = hidden_records(uid, hidden, table.eq("translations")?)?;
@@ -103,7 +107,7 @@ fn recycle_restore<'py>(kind: &Value<'py>, uid: i64, ids: &Value<'py>) -> PyResu
 }
 
 #[pyfunction]
-fn failed_counts(failed: &Dict<'_>, uid: i64) -> (String, (i64,)) {
+pub(super) fn failed_counts(failed: &Dict<'_>, uid: i64) -> (String, (i64,)) {
     let queries = failed
         .iter()
         .map(|(table, filter)| {
@@ -116,7 +120,7 @@ fn failed_counts(failed: &Dict<'_>, uid: i64) -> (String, (i64,)) {
 }
 
 #[pyfunction]
-fn failed_writes(
+pub(super) fn failed_writes(
     sections: Vec<String>,
     tables: &Value<'_>,
     failed: &Value<'_>,
@@ -137,7 +141,7 @@ fn failed_writes(
 
 type GallerySpace = (&'static str, String, (i64, usize));
 #[pyfunction]
-fn gallery_space(
+pub(super) fn gallery_space(
     photos: &str,
     videos: &str,
     hidden: &Value<'_>,

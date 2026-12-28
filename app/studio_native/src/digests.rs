@@ -2,6 +2,27 @@
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use sha2::{Digest, Sha256};
+use std::fs::File;
+use std::io::Read;
+use std::path::PathBuf;
+
+pub(super) fn sized_digest(path: PathBuf, size: u64) -> std::io::Result<Option<String>> {
+    let Some(bound) = size.checked_add(1) else {
+        return Ok(None);
+    };
+    let mut source = File::open(path)?.take(bound);
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0u8; 256 << 10];
+    loop {
+        let n = source.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        digest.update(&buffer[..n]);
+    }
+    // Запрашиваем ещё один байт, чтобы заметить замену файла между stat и open.
+    Ok((source.limit() == 1).then(|| hex(digest.finalize().into())))
+}
 
 fn digest(py: Python<'_>, bytes: &[u8]) -> [u8; 32] {
     if bytes.len() >= 65536 {

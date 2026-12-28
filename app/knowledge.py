@@ -136,11 +136,7 @@ def set_source(body: SourceIn) -> "dict | None":
     except ValueError as exc:
         raise HTTPException(422, {"code": "model", "message": str(exc)}) from None
     with sections.transaction():
-        state.DB.execute("INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                         (SOURCE_KEY, core.json_encode(value) if value else ""))
-        if rebuild:
-            state.DB.execute("UPDATE kb_chunks SET vector = NULL")
-            count = state.DB.execute(INDEX_QUERIES["rebuild"]).rowcount
+        count = core.knowledge_change_source(state.DB, SOURCE_KEY, value, rebuild, INDEX_QUERIES["rebuild"])
     if rebuild:
         log.info("знания: источник сменён, документов на векторы — %d", count)
         kick()
@@ -253,11 +249,8 @@ def index(doc_id: str, text: str, vectors: bool = True) -> bool:
     """Куски документа — сразу (BM25 находит их тотчас); векторы — фоновый обработчик (`kick`): `queued` →
     `ready` / `error`. Без источника (или `vectors` False — вложение диалога через Cleaner при внешнем источнике) —
     сразу `ready`."""
-    parts = core.knowledge_rows(doc_id, text, CHUNK_CHARS, OVERLAP)
-    state.DB.executemany("INSERT INTO kb_chunks(doc_id, n, text) VALUES (?, ?, ?)", parts)
-    queued = vectors and _source_conn() is not None
-    state.DB.execute("UPDATE kb_documents SET state = ? WHERE id = ?", ("queued" if queued else "ready", doc_id))
-    log.info("знания: документ %s — кусков %d", doc_id[:8], len(parts))
+    count, queued = core.knowledge_store_index(state.DB, doc_id, text, (CHUNK_CHARS, OVERLAP), vectors, _source_conn)
+    log.info("знания: документ %s — кусков %d", doc_id[:8], count)
     return queued
 
 
@@ -299,9 +292,7 @@ async def _drain() -> None:
 
 
 def complete_text(doc_id: str, conn=None) -> bool:
-    row = (conn or state.DB).execute("SELECT d.chars, count(c.id), min(c.n), max(c.n) FROM kb_documents d"
-                           " LEFT JOIN kb_chunks c ON c.doc_id = d.id WHERE d.id = ? GROUP BY d.id", (doc_id,)).fetchone()
-    return core.knowledge_complete(row, CHUNK_CHARS, OVERLAP)
+    return core.knowledge_check_index(conn or state.DB, doc_id, CHUNK_CHARS, OVERLAP)
 
 
 async def _vectors(doc_id: str) -> None:
@@ -311,24 +302,16 @@ async def _vectors(doc_id: str) -> None:
         return
     try:
         while True:
-            if not state.DB.execute(INDEX_QUERIES["active"], (doc_id,)).fetchone():
+            batch = core.knowledge_next_batch(state.DB, doc_id, INDEX_QUERIES["active"], EMBED_BATCH, _source_conn)
+            if batch is None:
                 return
-            found = _source_conn()
-            if found is None:
+            if batch is False:
                 raise SourceError("none")
-            rows = state.DB.execute("SELECT id, text FROM kb_chunks WHERE doc_id = ? AND vector IS NULL ORDER BY n"
-                                    " LIMIT ?", (doc_id, EMBED_BATCH)).fetchall()
-            if not rows:
-                break
-            vectors = await embed([r["text"] for r in rows], internal=_private_attachment(doc_id))
-            latest = _source_conn()
-            if latest is None:
+            found, rows, texts = batch
+            vectors = await embed(texts, internal=_private_attachment(doc_id))
+            # Смена источника уже сбросила векторы. Устаревший ответ не записываем.
+            if not core.knowledge_commit_batch(state.DB, found, rows, vectors, _source_conn):
                 raise SourceError("none")
-            if latest[0] != found[0]:
-                continue                       # смена источника уже сбросила векторы, не писать поверх них старые
-            state.DB.executemany("UPDATE kb_chunks SET vector = ? WHERE id = ?",
-                                 core.knowledge_vectors(rows, vectors))
-        state.DB.execute("UPDATE kb_documents SET state = 'ready' WHERE id = ?", (doc_id,))
     except SourceError as e:
         state.DB.execute("UPDATE kb_documents SET state = ? WHERE id = ?",
                          ("ready" if e.code == "none" else "error", doc_id))
@@ -370,31 +353,24 @@ def visible_ids(uid: int, kb_ids) -> list[str]:
     return core.knowledge_visible(kb_ids, _open(uid, "visible", kb_ids))
 
 
-def _documents(ident: str, *, by_base: bool = False) -> list[dict]:
-    return core.knowledge_documents(state.DB.execute(*core.knowledge_document_query(ident, by_base)))
-
-
-def _base_out(row, groups: bool = False) -> dict:
-    docs = _documents(row["id"], by_base=True)
-    rules = state.DB.execute("SELECT group_id FROM kb_rules WHERE kb_id = ? ORDER BY group_id",
-                             (row["id"],)) if groups else None
-    return core.knowledge_base(row, docs, rules)
+def _documents(ident: str) -> list[dict]:
+    return core.knowledge_documents(state.DB.execute(*core.knowledge_document_query(ident, False)))
 
 
 def bases(uid: int) -> list[dict]:
     """Базы учётки: свои и открытые ей общие (свои — первыми)."""
-    return [_base_out(r) for r in _open(uid, "all")]
+    return core.knowledge_catalog(state.DB, _open(uid, "all"), False)
 
 
 def shared_bases() -> list[dict]:
-    return [_base_out(r, groups=True) for r in state.DB.execute(
-        "SELECT * FROM knowledge_bases WHERE user_id IS NULL AND deleted IS NULL ORDER BY created, rowid")]
+    rows = state.DB.execute(
+        "SELECT * FROM knowledge_bases WHERE user_id IS NULL AND deleted IS NULL ORDER BY created, rowid")
+    return core.knowledge_catalog(state.DB, rows, True)
 
 
 def chat_kbs(uid: int, chat_id: str) -> list[str]:
     """Базы диалога, которые учётка видит сейчас (доступ мог закрыться, база — уйти в корзину)."""
-    ids = [r[0] for r in state.DB.execute("SELECT kb_id FROM chat_kbs WHERE chat_id = ? ORDER BY rowid", (chat_id,))]
-    return visible_ids(uid, ids) if ids else []
+    return core.knowledge_linked_bases(state.DB, uid, chat_id, visible_ids)
 
 
 def big_attachments(chat_id: str) -> dict[str, str]:
@@ -415,9 +391,7 @@ def offered(uid: int, chat_id: str) -> bool:
 
 def _scope(uid: int, kb_ids, attachment_ids) -> dict[str, str]:
     """Документы поиска: живые документы видимых баз и большие вложения учётки; id → имя."""
-    kbs = visible_ids(uid, kb_ids) if kb_ids else []
-    sql, args = core.knowledge_scope_query(uid, kbs, attachment_ids)
-    return dict(state.DB.execute(sql, args)) if sql else {}
+    return core.knowledge_load_scope(state.DB, uid, kb_ids, attachment_ids, visible_ids)
 
 
 def _match(query: str) -> str:
@@ -459,14 +433,11 @@ async def _search(uid: int, query: str, docs: dict, k: int, cache: dict, vectors
     """`vectors` False — только BM25: ни вектора запроса, ни переранжирования (`vectors_for`)."""
     if not docs or not query.strip():
         return []
-    bm25, vector_queries = core.knowledge_search_queries(_match(query), docs, CANDIDATES)
-    words = [r[0] for r in state.DB.execute(*bm25)] if bm25 else []
+    words, vector_queries = core.knowledge_search_words(state.DB, _match(query), docs, CANDIDATES)
     similar = await _vector(query, vector_queries, cache, internal=internal) if vectors else []
-    ranked = core.knowledge_ranked_query(words, similar, RRF_K, CANDIDATES)
-    if ranked is None:
+    found = core.knowledge_load_ranked(state.DB, words, similar, RRF_K, CANDIDATES)
+    if found is None:
         return []
-    best, lookup = ranked
-    found = core.knowledge_candidates(best, state.DB.execute(*lookup))
     scores = None
     src = _source_conn(internal=internal) if vectors else None
     if (texts := core.knowledge_rerank(found, src, cache)) is not None:
@@ -490,40 +461,17 @@ async def search(uid: int, query: str, *, kb_ids=(), attachment_ids=(), k: int =
 def hits_view(hits: list[Hit]) -> list[dict]:
     """Источники шага «Знания» под ответом (спека 2026-11-25, п. 28): `[{doc, n, id}]` — имя документа, номер куска
     и id источника, без повторов пары (id, n). Ссылка на кусок вложения переживает снятие отметки «выдержки»."""
-    if not hits:
-        return []
-    attachments = dict(state.DB.execute(
-        "SELECT id, attachment_id FROM kb_documents WHERE attachment_id IS NOT NULL"
-        " AND id IN (SELECT value FROM json_each(?))", (core.json_encode(core.knowledge_hit_ids(hits)),)).fetchall())
-    return core.hit_references(hits, attachments, _chunk_hash)
+    return core.knowledge_citations(state.DB, hits, _chunk_hash)
 
 
 def _chunk_hash(text: str) -> str:
     return core.sha256_hex(text.encode("utf-8"))
 
 
-def _attachment_chunk(uid: int, chat_id: str, reference: str, n: int) -> "dict | None":
-    key = core.knowledge_reference(reference, n)
-    if key is None:
-        return None
-    att_id, digest = key
-    row = state.DB.execute("SELECT a.name, a.text FROM attachments a JOIN messages m ON m.id = a.message_id"
-                           " WHERE a.id = ? AND a.user_id = ? AND m.chat_id = ?", (att_id, uid, chat_id)).fetchone()
-    return core.knowledge_attached(row, n, digest, CHUNK_CHARS, OVERLAP)
-
-
 def chunk(uid: int, chat_id: str, doc_id: str, n: int) -> "dict | None":
     """Кусок `n` для источника под ответом: действующий документ видимой базы или неизменившийся кусок своего
     вложения в этом диалоге. Прежний id документа большого вложения читается, пока его индекс существует."""
-    if doc_id.startswith("attachment:"):
-        return _attachment_chunk(uid, chat_id, doc_id.removeprefix("attachment:"), n)
-    doc = state.DB.execute("SELECT id, kb_id, attachment_id, user_id, name FROM kb_documents"
-                           " WHERE id = ? AND deleted IS NULL", (doc_id,)).fetchone()
-    query = core.knowledge_chunk_query(uid, chat_id, doc, n, visible_ids)
-    if query is None:
-        return None
-    row = state.DB.execute(*query).fetchone()
-    return None if row is None else {"doc": doc["name"], "n": n, "text": row["text"]}
+    return core.knowledge_read_chunk(state.DB, uid, chat_id, doc_id, n, visible_ids, (CHUNK_CHARS, OVERLAP))
 
 
 def render(hits: list[Hit]) -> str:
@@ -598,9 +546,8 @@ def adopt(uid: int, att_id: str, name: str, text: str, vectors: bool = True) -> 
         return row["id"]
     doc_id = uuid.uuid4().hex
     with sections.transaction():
-        for query in core.knowledge_document_writes(doc_id, att_id, uid, name, text, clock.NOW(), None):
-            state.DB.execute(*query)
-        queued = index(doc_id, text, vectors)
+        fields = name, text, clock.NOW(), vectors
+        queued = core.knowledge_store_document(state.DB, doc_id, att_id, uid, fields, None, index)
     if queued:
         kick()
     log.info("знания: вложение %s — документ %s", att_id[:8], doc_id[:8])
@@ -634,14 +581,12 @@ def _name(text: str) -> str:
 
 
 def create_base(owner: "int | None", name: str) -> dict:
-    if owner is not None and state.DB.execute(
-            "SELECT count(*) FROM knowledge_bases WHERE user_id = ?", (owner,)).fetchone()[0] >= PERSONAL_BASES_MAX:
+    row = core.knowledge_create_base(state.DB, owner, name, PERSONAL_BASES_MAX, lambda: uuid.uuid4().hex,
+                                     _name, clock.NOW)
+    if row is None:
         raise HTTPException(409, QUOTA)
-    kb_id = uuid.uuid4().hex
-    state.DB.execute("INSERT INTO knowledge_bases(id, user_id, name, created) VALUES (?, ?, ?, ?)",
-                     (kb_id, owner, _name(name), clock.NOW()))
-    log.info("знания: база %s создана (%s)", kb_id[:8], "общая" if owner is None else f"учётка {owner}")
-    return _base_out(state.DB.execute("SELECT * FROM knowledge_bases WHERE id = ?", (kb_id,)).fetchone())
+    log.info("знания: база %s создана (%s)", row["id"][:8], "общая" if owner is None else f"учётка {owner}")
+    return core.knowledge_catalog(state.DB, [row], False)[0]
 
 
 def _base(owner: "int | None", kb_id: str):
@@ -703,9 +648,8 @@ async def add_document(owner: "int | None", kb_id: str, request: Request) -> dic
     doc_id = uuid.uuid4().hex
     with sections.transaction():
         source = original, secrets, len(data)
-        for query in core.knowledge_document_writes(doc_id, kb_id, owner, name, text, clock.NOW(), source):
-            state.DB.execute(*query)
-        queued = index(doc_id, text)
+        fields = name, text, clock.NOW(), True
+        queued = core.knowledge_store_document(state.DB, doc_id, kb_id, owner, fields, source, index)
     if queued:
         kick()
     return _documents(doc_id)[0]
@@ -754,17 +698,11 @@ def set_access(kb_id: str, groups: "list[int] | None") -> list[int]:
     """None — всем; список групп (не пустой) — их участникам; администратору — всегда."""
     _base(None, kb_id)
 
-    def registered(ids):
-        return state.DB.execute("SELECT id FROM access_groups WHERE id IN (SELECT value FROM json_each(?))",
-                                (core.json_encode(ids),))
-
     try:
-        clean, rules = core.knowledge_groups(kb_id, groups, registered)
+        with sections.transaction():
+            clean = core.content_groups(state.DB, kb_id, groups)
     except ValueError as exc:
         raise HTTPException(422, {"code": "group", "message": str(exc)}) from None
-    with sections.transaction():
-        state.DB.execute("DELETE FROM kb_rules WHERE kb_id = ?", (kb_id,))
-        state.DB.executemany("INSERT INTO kb_rules(kb_id, group_id) VALUES (?, ?)", rules)
     log.info("знания: доступ к базе %s — %s", kb_id[:8], "все" if groups is None else f"групп {len(groups)}")
     return clean
 
@@ -825,7 +763,6 @@ async def put_chat_kbs(chat_id: str, body: ChatKbsIn, request: Request):
     if len(visible_ids(uid, wanted)) != len(wanted):
         raise HTTPException(404, GONE)
     with sections.transaction():
-        state.DB.execute("DELETE FROM chat_kbs WHERE chat_id = ?", (chat_id,))
-        state.DB.executemany("INSERT INTO chat_kbs(chat_id, kb_id) VALUES (?, ?)", rows)
+        core.content_chat_bases(state.DB, chat_id, rows)
     log.info("чат %s: баз знаний %d", chat_id[:8], len(wanted))
     return {"kb_ids": wanted}

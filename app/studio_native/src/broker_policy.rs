@@ -50,7 +50,7 @@ fn broker_settings<'py>(environment: &Value<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn broker_service_policy<'py>(
+pub(super) fn broker_service_policy<'py>(
     job: &Dict<'py>,
     settings: &Value<'py>,
 ) -> PyResult<(Bound<'py, PySet>, &'static str, Dict<'py>)> {
@@ -66,7 +66,7 @@ fn broker_service_policy<'py>(
 }
 
 #[pyfunction]
-fn broker_proxy_config<'py>(
+pub(super) fn broker_proxy_config<'py>(
     row: &Value<'py>,
     environment: &Value<'py>,
     unseal: &Value<'py>,

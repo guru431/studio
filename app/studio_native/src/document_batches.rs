@@ -122,7 +122,7 @@ fn translation_numbered_result(
 }
 
 #[pyfunction]
-fn translation_subtitle_updates(
+pub(super) fn translation_subtitle_updates(
     waiting: &Value<'_>,
     firsts: Vec<usize>,
     completed: &Value<'_>,
@@ -137,7 +137,7 @@ fn translation_subtitle_updates(
 }
 
 #[pyfunction]
-fn translation_scan_notice<'py>(
+pub(super) fn translation_scan_notice<'py>(
     source: &str,
     scan: &Value<'py>,
     pages: &Value<'py>,
@@ -160,7 +160,7 @@ type Glossary = (
     (&'static str, (String, i64)),
 );
 #[pyfunction]
-fn translation_set_glossary(uid: i64, body: &Value<'_>) -> PyResult<Glossary> {
+pub(super) fn translation_set_glossary(uid: i64, body: &Value<'_>) -> PyResult<Glossary> {
     let pairs = translation_glossary_rows(uid, &body.getattr("glossary")?)?;
     Ok((
         ("DELETE FROM translate_glossary WHERE user_id = ?", (uid,)),
@@ -191,7 +191,7 @@ fn translation_previews_query<'py>(ids: &Value<'py>) -> PyResult<Option<PreviewQ
 }
 
 #[pyfunction]
-fn translation_restore_query<'py>(
+pub(super) fn translation_restore_query<'py>(
     uid: i64,
     ids: &Value<'py>,
     condition: &str,
@@ -205,7 +205,7 @@ fn translation_restore_query<'py>(
 }
 
 #[pyfunction]
-fn translation_expired_scan<'py>(
+pub(super) fn translation_expired_scan<'py>(
     row: &Value<'py>,
     expires: &Value<'py>,
     terminal: &Value<'py>,

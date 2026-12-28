@@ -176,48 +176,11 @@ def _file_names(rows):
 
 
 def _settings(user_id: int) -> dict | None:
-    user = state.DB.execute("SELECT login, name, theme, views, screen_lock, memory_on, translate_tone FROM users"
-                            " WHERE id = ?", (user_id,)).fetchone()
-    if user is None:
-        return None
-    data = {
-        "connections": state.DB.execute("SELECT id, name, kind, base_url FROM connections"
-                                        " WHERE user_id = ? ORDER BY id", (user_id,)),
-        "links": state.DB.execute("SELECT section, connection_id, models FROM section_links"
-                                  " WHERE user_id = ? ORDER BY section, connection_id", (user_id,)),
-        "defaults": state.DB.execute("SELECT section, connection_id, model FROM section_defaults"
-                                     " WHERE user_id = ? ORDER BY section", (user_id,)),
-        "presets": state.DB.execute("SELECT * FROM presets WHERE user_id = ? ORDER BY created, id", (user_id,)),
-        "roles": state.DB.execute("SELECT * FROM chat_roles WHERE user_id = ? ORDER BY position, created, id", (user_id,)),
-        "skills": state.DB.execute("SELECT * FROM skills WHERE user_id = ? ORDER BY position, id", (user_id,)),
-        "glossary": state.DB.execute("SELECT term, translation FROM translate_glossary WHERE user_id = ? ORDER BY n",
-                                     (user_id,)),
-    }
-    return core.takeout_settings(user, data, memory.list_for(user_id))
+    return core.archive_settings(state.DB, user_id, memory.list_for)
 
 
 def _chat(user_id: int, chat_id: str, files: dict) -> "dict | None":
-    chat = state.DB.execute("SELECT id, title, model, created, updated, protected_used, project_id FROM chats"
-                            " WHERE id = ? AND user_id = ?" + LIVE, (chat_id, user_id)).fetchone()
-    if chat is None:
-        return None                                        # удалён (или в корзину) во время выгрузки
-    if chat["protected_used"]:                             # сработал защищённый источник — только сведения диалога
-        return core.takeout_chat(chat, files, (), (), ())
-
-    def visible(rows):
-        return (r for r in rows if not chat_project_files.protected_media(user_id, r["media_id"]))
-
-    attachments = state.DB.execute(
-        "SELECT id, message_id, kind, name, chars, text, media_id FROM attachments WHERE user_id = ?"
-        " AND message_id IN (SELECT id FROM messages WHERE unchosen = 0 AND chat_id = ?) ORDER BY created, rowid",
-        (user_id, chat_id))
-    messages = state.DB.execute("SELECT id, role, content, status, model, created, tools, reasoning,"
-                                " reasoning_sec, todo, skill FROM messages"
-                                " WHERE chat_id = ? AND unchosen = 0 ORDER BY created, rowid", (chat_id,))
-    chat_media = state.DB.execute("SELECT id, name, mime, size, created, media_id FROM chat_media"
-                                  " WHERE chat_id = ? AND user_id = ? AND deleted IS NULL"
-                                  " ORDER BY created, rowid", (chat_id, user_id))
-    return core.takeout_chat(chat, files, visible(attachments), messages, visible(chat_media))
+    return core.archive_chat(state.DB, user_id, chat_id, files, chat_project_files.protected_media)
 
 
 def _chat_projects(user_id: int, files: dict):
@@ -226,32 +189,15 @@ def _chat_projects(user_id: int, files: dict):
         " (SELECT project_id FROM chat_project_files WHERE user_id=?) ORDER BY inbox DESC, created, id",
         (user_id, user_id)).fetchall()
     for project in projects:
-        pid = project["id"]
-        own = project["user_id"] == user_id
-        entries = state.DB.execute(
-            "WITH RECURSIVE tree(id) AS (SELECT id FROM chat_project_files WHERE project_id=? AND user_id=?"
-            " UNION SELECT f.parent_id FROM chat_project_files f JOIN tree ON f.id=tree.id WHERE f.parent_id IS NOT NULL)"
-            " SELECT id,parent_id,name,media_id,source_section,user_id FROM chat_project_files"
-            " WHERE project_id=? AND id IN tree ORDER BY created,id", (pid, user_id, pid))
-        scope = None if project["inbox"] else pid
-        visible = (row for row in entries if row["user_id"] != user_id or
-                   not chat_project_files.protected_media(user_id, row["media_id"]))
-        yield core.takeout_project(user_id, project, visible, files, own and memory.enabled(user_id, scope),
-                                   [] if not own or scope is None else memory.list_for(user_id, scope))
+        yield core.archive_project(state.DB, user_id, project, files, chat_project_files.protected_media,
+                                   memory.enabled, memory.list_for)
 
 
 def _pages(table: str, user_id: int):
     """Строки раздела страницами по PAGE — курсором (created, id) последней строки, без OFFSET: у записей
     бывает одно время. Пустой раздел — одна пустая страница. Корзина (`trash.TABLES`) — мимо."""
     live = (LIVE if table in trash.TABLES else "") + _LIVE_MCP_RECORDS.get(table, "")
-    last = None
-    while True:
-        rows = state.DB.execute(*core.archive_page(table, user_id, live, last, PAGE)).fetchall()
-        if rows or last is None:
-            yield rows
-        if len(rows) < PAGE:
-            return
-        last = rows[-1]
+    return core.ArchivePages(state.DB, user_id, table, live, PAGE)
 
 
 def _images(user_id: int, rows: list, files: dict) -> list:
@@ -259,10 +205,7 @@ def _images(user_id: int, rows: list, files: dict) -> list:
 
 
 def _mcp_pages(uid, query):
-    last = None
-    while rows := state.DB.execute(*core.archive_gallery_page(query, uid, last, PAGE)).fetchall():
-        yield rows
-        last = rows[-1]
+    return core.ArchivePages(state.DB, uid, query, None, PAGE)
 
 
 def _videos(user_id: int, rows: list, files: dict) -> list:
@@ -270,14 +213,12 @@ def _videos(user_id: int, rows: list, files: dict) -> list:
 
 
 def _transcripts(user_id: int, rows: list, files: dict) -> list:
-    related = state.DB.execute(*core.archive_parts("transcripts", user_id, rows, "")) if rows else ()
-    return core.takeout_transcripts(rows, files, related)
+    return core.archive_related(state.DB, "transcripts", user_id, rows, files, "")
 
 
 def _scans(user_id: int, rows: list, files: dict) -> list:
     """Документы распознавания со страницами (страницы — одним запросом на страницу выгрузки)."""
-    related = state.DB.execute(*core.archive_parts("scans", user_id, rows, "")) if rows else ()
-    return core.takeout_scans(rows, files, related)
+    return core.archive_related(state.DB, "scans", user_id, rows, files, "")
 
 
 def _speeches(user_id: int, rows: list, files: dict) -> list:
@@ -285,28 +226,18 @@ def _speeches(user_id: int, rows: list, files: dict) -> list:
 
 
 def _voices(user_id: int, rows: list, files: dict) -> list:
-    related = state.DB.execute(*core.archive_parts("voices", user_id, rows, voices.LIVE)) if rows else ()
-    return core.takeout_voices(rows, files, related)
+    return core.archive_related(state.DB, "voices", user_id, rows, files, voices.LIVE)
 
 
 def _translations(user_id: int, rows: list, files: dict) -> list:
     """Переводы с кусками (куски — одним запросом на страницу выгрузки; своего user_id у них нет — только
     записи из `rows`, а те — свои). Тексты кусков — только у снимка (блоки с рамками): у текста и файла исходник
     и перевод уже в записи, куски — номер, состояние и слова отказа."""
-    related = state.DB.execute(*core.archive_parts("translations", user_id, rows, "")) if rows else ()
-    return core.takeout_translations(rows, files, related)
+    return core.archive_related(state.DB, "translations", user_id, rows, files, "")
 
 
 def _knowledge_bases(user_id: int, rows: list, files: dict) -> list:
-    if not rows:
-        return []
-    documents = state.DB.execute(
-        "SELECT id, kb_id, name, chars, state, created FROM kb_documents"
-        " WHERE user_id = ? AND deleted IS NULL AND kb_id IN (SELECT value FROM json_each(?))"
-        " ORDER BY created, id", (user_id, core.json_encode([r["id"] for r in rows]))).fetchall()
-    chunks = state.DB.execute("SELECT doc_id, n, text FROM kb_chunks WHERE doc_id IN (SELECT value FROM json_each(?))"
-                              " ORDER BY doc_id, n", (core.json_encode([r["id"] for r in documents]),))
-    return core.takeout_knowledge(rows, documents, chunks, knowledge.OVERLAP)
+    return core.archive_knowledge(state.DB, user_id, rows, knowledge.OVERLAP)
 
 
 def _code_chats(user_id: int, rows: list, files: dict) -> list:
@@ -333,14 +264,8 @@ TABLES = {"photo": ("images", _images), "video": ("videos", _videos), "transcrib
 
 
 def export_summary(user_id: int, selected: tuple[str, ...]) -> dict:
-    query = core.export_counts(TABLES, trash.TABLES, _LIVE_MCP_RECORDS, MCP_GALLERIES)
-    *sizes, protected = state.DB.execute(query, (user_id,)).fetchone()
-    counts = dict(zip(("chat", *TABLES), sizes, strict=True))
-    trashed = sum(value["count"] for value in trash.storage(user_id, set(SECTIONS))["trash"].values())
-    files = {r[0]: True for r in state.DB.execute(
-        "SELECT media_id FROM chat_project_files WHERE user_id=? AND media_id IS NOT NULL", (user_id,))}
-    tree = core.takeout_tree(_chat_projects(user_id, files))
-    return {"counts": counts, "selected": list(selected), "trash": trashed, "protected_chats": protected, "tree": tree}
+    registry = TABLES, trash.TABLES, _LIVE_MCP_RECORDS, MCP_GALLERIES
+    return core.archive_summary(state.DB, user_id, selected, registry, trash.storage, SECTIONS, _chat_projects)
 
 
 # ---- запись: JSON и суммы — в потоке ------------------------------------------------
@@ -385,18 +310,9 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
         """Заголовок записи и её данные — разными кусками: склейка — ещё одна копия страницы."""
         def check():
             check_session()
-            if not files.readable():
+            if not core.archive_readable(state.DB, user_id, files, value, source_ids, chat_id, section_table,
+                                         protected_policy.record_sql):
                 raise _Revoked()
-            if source_ids:
-                if state.DB.execute(*core.archive_sources(source_ids)).fetchone()[0] != len(source_ids):
-                    raise _Revoked()
-            if chat_id and not value.get("protected") and state.DB.execute(
-                    "SELECT 1 FROM chats WHERE id = ? AND protected_used = 1", (chat_id,)).fetchone():
-                raise _Revoked()
-            if section_table and value:
-                policy = protected_policy.record_sql(section_table)
-                if state.DB.execute(*core.archive_protected(section_table, user_id, value, policy)).fetchone():
-                    raise _Revoked()
 
         data, crc, digest = await asyncio.to_thread(_pack, value)
         check()

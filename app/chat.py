@@ -38,6 +38,7 @@
 import asyncio
 import auth
 import chat_context
+import chat_core
 import chat_dialogs
 import chat_pending
 import chat_records
@@ -61,7 +62,7 @@ import web
 from studio_native import core
 from chat_context import (
     ToolCall, _answered, _cancel, _ended_with, _excerpt_plan, _knowledge_step, _known_links,
-    _pending_scans, _plan_excerpts, _sent_documents, _stop_unstarted, _text_calls, _too_big,
+    _pending_scans, _stop_unstarted, _text_calls, _too_big,
     _turn_context, _turn_specs, _usage_of, _usage_refused, _with_block, model_window, note_usage,
     request_chars, set_tool_rounds, spec_tokens, stop_all, stop_user, tool_rounds,
 )
@@ -110,13 +111,10 @@ def _new_variant(chat_id: str) -> str:
     """Перед «Ответить заново»: ответы на последнее сообщение пользователя остаются невыбранными вариантами
     (`messages.unchosen`), новый ответ станет выбранным; пустые (ошибка без слов, остановлен до первого слова)
     удаляются — сравнивать нечего. Итог — id последнего сообщения пользователя."""
-    user = _last_user(chat_id)
-    if user is None:
+    mid = core.dialog_start_variant(state.DB, chat_id, _last_user(chat_id))
+    if mid is None:
         raise HTTPException(409, {"code": "nothing", "message": "нечего переспрашивать"})
-    _touch_summary(chat_id, user["created"], user["rowid"])
-    for query in core.dialog_variant_writes(chat_id, user):
-        state.DB.execute(*query)
-    return user["id"]
+    return mid
 
 
 def _user_turn(chat_id: str, message_id: str):
@@ -128,14 +126,10 @@ def _user_turn(chat_id: str, message_id: str):
 
 
 def _edit_target(chat_id: str, body: TurnIn):
-    if body.edit is None:
-        return None
-    if body.regenerate:
+    target = core.turn_edit_target(state.DB, chat_id, body, _user_turn)
+    if target == "invalid":
         raise HTTPException(422, {"code": "invalid", "message": "нельзя одновременно изменить ход и повторить ответ"})
-    target = _user_turn(chat_id, body.edit.id)
-    # последнее, что видит страница, — выбранный вариант ответа (_with_variants)
-    last = state.DB.execute(*core.dialog_last_query(chat_id, False)).fetchone()
-    if last["id"] != body.edit.last_id:
+    if target == "stale":
         raise HTTPException(409, {"code": "edit_stale", "message": "диалог изменился — откройте сообщение заново"})
     return target
 
@@ -150,14 +144,8 @@ def _edit_files(edit: EditTurnIn, history: dict) -> list:
 def _write_user(chat_id, body, edit, content, mark, via, model, now, atts):
     """Новый или изменённый ход API и MCP. Откат включает удаление хвоста, правку и привязку файлов."""
     mid = edit["id"] if edit is not None else uuid.uuid4().hex
-    target = None
-    if edit is not None:
-        _touch_summary(chat_id, edit["created"], edit["rowid"])
-        target = edit, body.edit.remove_attachment_ids
-    for query in core.dialog_user_writes(chat_id, mid, content, mark, (via, model), now, target):
-        state.DB.execute(*query)
-    if atts and state.DB.executemany("UPDATE attachments SET message_id = ? WHERE id = ? AND message_id IS NULL",
-                                     ((mid, a["id"]) for a in atts)).rowcount != len(atts):
+    target = mid, edit, body.edit.remove_attachment_ids if edit is not None else ()
+    if not core.dialog_write_user(state.DB, chat_id, target, (content, mark), (via, model), now, atts):
         raise _gone("вложения нет или оно уже отправлено")
     return mid
 
@@ -168,19 +156,8 @@ async def delete_turn(chat_id: str, user_message_id: str, request: Request):
     _chat_row(uid, chat_id)
     _busy(chat_id)
     target = _user_turn(chat_id, user_message_id)
-    start = (target["created"], target["rowid"])
-    next_turn = state.DB.execute(
-        "SELECT created, rowid FROM messages WHERE chat_id = ? AND role = 'user' AND (created, rowid) > (?, ?)"
-        " ORDER BY created, rowid LIMIT 1", (chat_id, *start)).fetchone()
-    state.DB.execute("BEGIN")
-    try:
-        _touch_summary(chat_id, *start)
-        state.DB.execute(*core.dialog_delete_query(chat_id, start, next_turn))
-        state.DB.execute("UPDATE chats SET updated = ? WHERE id = ?", (clock.NOW(), chat_id))
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    with state.transaction(nested=False):
+        core.dialog_remove_turn(state.DB, chat_id, target, clock.NOW)
     return Response(status_code=204)
 
 
@@ -188,20 +165,12 @@ def _cleaner_messages(uid, chat_id, body, atts, model, conn):
     edit = _edit_target(chat_id, body)
     if _pending_scans(uid, chat_id, atts, edit, body.edit):
         raise HTTPException(409, {"code": "not_ready", "message": NOT_READY})
-    if core.cleaner_documents(atts) is None:
+    handlers = profiles.max_images, chat_skills.apply, _edit_files, chat_core
+    messages = core.turn_cleaner_preview(state.DB, uid, chat_id, body, atts, (model, conn, edit), handlers)
+    if messages == "scan":
         raise cleaner.refused("Документ ещё не распознан")
-    last = state.DB.execute(*core.dialog_last_query(chat_id, body.regenerate)).fetchone()
-    if body.regenerate and last is None:
+    if messages == "empty":
         raise cleaner.refused("Нечего переспрашивать")
-    limit = profiles.max_images(conn)
-    messages = compose(chat_id, last["id"], model, limit) if last and edit is None else []
-    text, _ = chat_skills.apply(uid, body, edit)     # с текстом навыка — как его запишет ход
-    if edit is not None:
-        kept = _edit_files(body.edit, _attachments(chat_id))
-        messages = compose(chat_id, edit["id"], model, limit, replacement=(text, [*kept, *atts]))
-    elif not body.regenerate:
-        core.append_user(messages, _content(text, atts))
-        _cap_images(messages, limit)                 # фото этого хода — в тот же предел запроса
     # Cleaner — дата и роль диалога, профиля у него нет
     row = _chat_row(uid, chat_id)
     return chat_system.wrap(chat_system.base(uid, None, _role(uid, row["role_id"]), row["project_id"]), messages)
@@ -280,8 +249,10 @@ async def turn_receipt(chat_id: str, request_id: str, request: Request):
     return {"accepted": receipt is not None, **(receipt or {})}
 
 
-def _validate_turn(body, atts, saved):
-    reason = core.turn_check(body, atts, saved, ATTACH_MAX)
+def _validate_turn(body, atts, saved, *, routed=False):
+    reason = core.turn_validate_uploads(body, atts, saved, ATTACH_MAX, routed)
+    if reason == "cleaner_images":
+        raise HTTPException(409, {"code": reason, "message": CLEANER_IMAGES})
     if reason == "empty":
         raise HTTPException(422, {"code": "empty", "message": "пустое сообщение"})
     if reason == "attachments":
@@ -289,11 +260,8 @@ def _validate_turn(body, atts, saved):
 
 
 def _record_turn(row, body, mark, user_mid, answer_id, now, protected, via, model, consent):
-    title = core.dialog_title(row["title"], body, mark, TITLE_CHARS)
-    receipt = (body.request_id, _turn_fingerprint(body)) if body.request_id is not None else None
-    for query in core.dialog_answer_writes(row["id"], (user_mid, answer_id), (via, model), now, consent,
-                                           (title, protected), receipt):
-        state.DB.execute(*query)
+    core.dialog_save_turn(state.DB, row, body, (mark, TITLE_CHARS, _turn_fingerprint), (user_mid, answer_id),
+                          (via, model), (now, consent, protected))
 
 
 def _start_stream(task, user_mid, request):
@@ -326,9 +294,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
     atts = [] if body.regenerate else _free_attachments(uid, body.attachment_ids, protected=row["protected_used"],
                                                         through_cleaner=conn.cleaner or conn.routed)
     saved = _edit_files(body.edit, _attachments(chat_id)) if edit is not None else []
-    _validate_turn(body, atts, saved)
-    if conn.routed and any(a["kind"] == "image" for a in [*atts, *saved]):
-        raise HTTPException(409, {"code": "cleaner_images", "message": CLEANER_IMAGES})
+    _validate_turn(body, atts, saved, routed=conn.routed)
     # контекст Cleaner диалога — до записи хода: Cleaner недоступен или не настроен — отказ, история не меняется
     remote = await cleaner_route.context(conn, "chat", chat_id) if conn.routed else None
     limit = await chat_context.model_window(conn, model, sending=True)
@@ -367,8 +333,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
     free = _consent_free(conn, model)
     now, answer_id = clock.NOW(), uuid.uuid4().hex
     # без await до COMMIT: другой запрос не вклинится, отказ откатывает всё
-    state.DB.execute("BEGIN")
-    try:
+    with state.transaction(nested=False):
         # инструменты «Интернета» этого хода — по кнопке, какой она стала к ходу (`row` прочитан до await
         # model_window); прямому подключению — никаких. Ключ Exa не расшифровался — шаги поиска скажут это (web.NO_KEY)
         fresh = _chat_row(uid, chat_id)
@@ -387,14 +352,10 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
         chat_pending.supersede(chat_id)              # открытая пауза ответа больше не ждёт
         # куски 1–3 системного сообщения и параметры профиля — снимок на начало хода; профиль общего подключения
         # браузеру не уходит (его текст и параметры учётке не видны)
-        profiled = conn if conn.proxied or not conn.shared else None
-        system = chat_system.base(uid, profiled, _role(uid, fresh["role_id"]), fresh["project_id"])
-        profile = profiles.request_params(profiled, model) if profiled is not None else {}
-        thinking, reasoning = reasoning_options(conn, model, fresh)
-        sampling, params = core.turn_parameters(profile, None if conn.cleaner else fresh["sampling"], reasoning, True)
-        kinds = (web.tools_for(conn)
-                 if fresh["web"] and not fresh["protected_used"] and not conn.cleaner else [])
-        mcp_ids = mcp_sources.dialog_servers(uid, fresh, conn)
+        handlers = _role, chat_system.base, profiles.request_params, reasoning_options
+        system, thinking, sampling, params = core.turn_profile_settings(uid, fresh, conn, model, handlers)
+        kinds, mcp_ids = core.turn_source_tools(uid, fresh, conn, True, fresh["protected_used"],
+                                               web.tools_for, mcp_sources.dialog_servers)
         mcp_explicit = mcp_client.present(uid, fresh["mcp_ids"])
         # ответ прямого подключения, который так и не сохранили (вкладку закрыли), — не вечная загрузка;
         # живой ответ сюда не доходит: его ждёт _busy
@@ -430,24 +391,18 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
                                                   conn, protected=bool(fresh["protected_used"])), ratio=rate, extra=spec)
             search = bool(cut) or kbs
             known = _known_links(chat_id) if kinds else {}
-            tokens = estimate_tokens(chat_system.wrap(system, messages), rate) + spec
-            if (limit is not None and tokens > limit - RESERVE_TOKENS
-                    and not _can_summarize(conn, chat_system.wrap(system, messages), limit, rate, spec)):
+            budget = limit, rate, spec, RESERVE_TOKENS
+            _, tokens = core.turn_budget_check(system, messages, conn, budget, False, _can_summarize)
+            if tokens is not None:
                 log.info("чат %s: ход не помещается в контекст (~%d токенов)", chat_id[:8], tokens)
                 raise _too_big(tokens, limit)
         # идущие ответы через сервер — по строкам `streaming` (и те, чей поток ещё не запущен)
-        if via == "server" and state.DB.execute(
-                "SELECT COUNT(*) FROM messages m JOIN chats c ON c.id = m.chat_id WHERE c.user_id = ?"
-                " AND m.via = 'server' AND m.status = 'streaming'", (uid,)).fetchone()[0] >= USER_STREAMS:
+        if via == "server" and core.dialog_stream_limit(state.DB, uid, USER_STREAMS):
             log.info("чат %s: ход отклонён — у пользователя идёт предел ответов", chat_id[:8])
             raise HTTPException(429, {"code": "streams", "message": (
                 f"Сразу идёт не больше {USER_STREAMS} ответов в разных диалогах — дождитесь одного из них"
                 " или остановите")})
         _record_turn(fresh, body, mark, user_mid, answer_id, now, fresh["protected_used"], via, model, consent)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
     refs = {}                                        # data: URL → id media (StreamTask.photos)
     try:
         if search and not conn.proxied:              # прямое подключение: знания — до ответа JSON, после записи хода
@@ -531,10 +486,8 @@ async def choose_variant(chat_id: str, message_id: str, request: Request):
     последнего ответа (прежние ответы новый ход зафиксировал) — 409 `state`."""
     _chat_row(request.state.user.id, chat_id)
     _busy(chat_id)
-    queries = core.dialog_variant_choice(chat_id, message_id, _last_user(chat_id))
-    if queries is None or state.DB.execute(*queries[0]).fetchone() is None:
+    if not core.dialog_choose_variant(state.DB, chat_id, message_id, _last_user(chat_id)):
         raise HTTPException(409, {"code": "state", "message": "этот ответ уже не выбрать"})
-    state.DB.execute(*queries[1])
     return Response(status_code=204)
 
 

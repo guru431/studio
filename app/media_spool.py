@@ -109,7 +109,9 @@ def write(path, value):
 
 
 def jobs(spool):
-    return (path for path in spool.iterdir() if IDENT.fullmatch(path.name) and path.is_dir())
+    from studio_native import core
+
+    return iter(core.worker_job_folders(spool))
 
 
 def status(path):
@@ -117,10 +119,9 @@ def status(path):
 
 
 def files(directory):
-    if directory.is_dir():
-        for file in directory.rglob("*"):
-            if file.is_file() and not file.is_symlink():
-                yield file
+    from studio_native import core
+
+    return core.WorkerFiles(directory)
 
 
 def usage(*directories):

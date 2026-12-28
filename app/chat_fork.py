@@ -45,18 +45,13 @@ class CopyIn(ForkIn):
 
 def _draft_attachments(uid: int, message_id: str, expected: list[str] | None = None) -> list:
     """Копии для поля ввода в транзакции вызывающего. Срок уборки начинается с момента копирования."""
-    rows = state.DB.execute("SELECT * FROM attachments WHERE user_id = ? AND message_id = ? ORDER BY created, rowid",
-                            (uid, message_id)).fetchall()
-    unread = core.draft_files(rows, expected)
-    if unread is None:
+    handlers = ocr.pending, clock.NOW, uuid.uuid4, chat._attachment_out
+    draft = core.dialog_draft_copies(state.DB, uid, message_id, expected, ATTACHMENT_COLUMNS, handlers)
+    if draft == "edit_stale":
         raise HTTPException(409, {"code": "edit_stale", "message": "диалог изменился — откройте сообщение заново"})
-    if unread and ocr.pending(uid, unread):
+    if draft == "not_ready":
         raise HTTPException(409, {"code": "not_ready", "message": chat.NOT_READY})
-    now = clock.NOW()
-    draft, values = core.fork_drafts(rows, [uuid.uuid4().hex for _ in rows], uid, now, ATTACHMENT_COLUMNS)
-    _, insert = core.dialog_copy_queries(ATTACHMENT_COLUMNS, None, None)
-    state.DB.executemany(insert, values)
-    return [chat._attachment_out(item) for item in draft]
+    return draft
 
 
 @router.post("/chats/{chat_id}/copy-attachments", status_code=201)
@@ -70,13 +65,8 @@ async def copy_attachments(chat_id: str, body: CopyIn, request: Request):
     if target["unchosen"]:
         raise chat._gone("такого сообщения нет")
     operations.check(uid)
-    state.DB.execute("BEGIN")
-    try:
+    with state.transaction(nested=False):
         attachments = _draft_attachments(uid, target["id"], body.attachment_ids)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
     return {"attachments": attachments}
 
 
@@ -87,13 +77,7 @@ def new_dialog(uid: int, row, *, title: "str | None" = None) -> str:
     Согласия (`web_consent`, `mcp_file_consent`), закрепление, хранимый пересказ, медиа и паузы — не наследует.
     Синхронно: зовущий держит транзакцию и `operations.check`."""
     chat_id, now = uuid.uuid4().hex, clock.NOW()
-    state.DB.execute(
-        "INSERT INTO chats(id, user_id, title, connection_id, model, mcp_model_sid, role_id, thinking, effort, mcp_ids,"
-        " mcp_off, mcp_tools_off, protected_used, web, created, updated, seen, project_id, sampling)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        core.fork_dialog_values(uid, chat_id, row, title, now))
-    state.DB.execute("INSERT INTO chat_kbs(chat_id, kb_id) SELECT ?, kb_id FROM chat_kbs WHERE chat_id = ?"
-                     " ORDER BY rowid", (chat_id, row["id"]))
+    core.dialog_fork_base(state.DB, uid, row, chat_id, title, now)
     return chat_id
 
 
@@ -127,28 +111,9 @@ async def fork(chat_id: str, body: ForkIn, request: Request):
         raise HTTPException(409, {"code": "not_ready", "message": chat.NOT_READY})
     operations.check(uid)
     # дальше без await: строки ветки — одной транзакцией
-    state.DB.execute("BEGIN")
-    try:
+    with state.transaction(nested=False):
         draft = _draft_attachments(uid, target["id"])
         new = new_dialog(uid, row)
-        query, insert = core.dialog_copy_queries(MESSAGE_COLUMNS, chat_id, point)
-        rows = state.DB.execute(*query).fetchall()
-        ids = core.dialog_copy_ids(rows, uuid.uuid4)
-        state.DB.executemany(insert, core.fork_bindings(rows, ids, new, None, MESSAGE_COLUMNS))
-        summary_upto = ids.get(row["summary_upto"])
-        if row["summary"] is not None and summary_upto is not None:
-            state.DB.execute("UPDATE chats SET summary = ?, summary_upto = ?, summary_at = ? WHERE id = ?",
-                             (row["summary"], summary_upto, row["summary_at"], new))
-        if ids:
-            query, insert = core.dialog_copy_queries(ATTACHMENT_COLUMNS, ids, None)
-            files = state.DB.execute(*query).fetchall()
-            attachments = core.dialog_copy_ids(files, uuid.uuid4)
-            state.DB.executemany(insert, core.fork_bindings(files, attachments, uid, ids, ATTACHMENT_COLUMNS))
-            updates = core.fork_references(rows, ids, attachments)
-            state.DB.executemany("UPDATE messages SET tools = ? WHERE id = ?", updates)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
-    log.info("чат %s: ветка %s, сообщений %d", chat_id[:8], new[:8], len(rows))
+        count = core.dialog_fork_history(state.DB, uid, row, point, new, (MESSAGE_COLUMNS, ATTACHMENT_COLUMNS), uuid.uuid4)
+    log.info("чат %s: ветка %s, сообщений %d", chat_id[:8], new[:8], count)
     return {"chat_id": new, "text": chat_skills.human(target), "attachments": draft}

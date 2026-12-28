@@ -177,7 +177,7 @@ impl ApprovedTool {
 }
 
 #[pyfunction(signature=(uid,action,value=None))]
-fn media_cookie_query<'py>(
+pub(super) fn media_cookie_query<'py>(
     uid: &Value<'py>,
     action: &str,
     value: Option<&Value<'py>>,

@@ -67,7 +67,7 @@ fn linked_sections<'py>(rows: &Value<'py>, sections: &Value<'py>) -> PyResult<Li
 }
 
 #[pyfunction]
-fn adopt_links<'py>(
+pub(super) fn adopt_links<'py>(
     uid: i64,
     section: &str,
     connections: &Value<'py>,
@@ -96,7 +96,7 @@ fn adopt_links<'py>(
 }
 
 #[pyfunction]
-fn legacy_links<'py>(rows: &Value<'py>, legacy: &Value<'py>) -> PyResult<List<'py>> {
+pub(super) fn legacy_links<'py>(rows: &Value<'py>, legacy: &Value<'py>) -> PyResult<List<'py>> {
     let mut groups = BTreeMap::<i64, BTreeSet<String>>::new();
     for row in rows.try_iter()? {
         let row = row?;

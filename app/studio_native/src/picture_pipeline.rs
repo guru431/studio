@@ -155,7 +155,7 @@ fn picture_result<'py>(
 }
 
 #[pyfunction]
-fn video_frame<'py>(
+pub(super) fn video_frame<'py>(
     source: &Value<'py>,
     orientation: &str,
     ops: &Value<'py>,
@@ -181,7 +181,11 @@ fn video_frame<'py>(
 }
 
 #[pyfunction]
-fn video_motion(frame: &Value<'_>, body: &Value<'_>, render: &Value<'_>) -> PyResult<String> {
+pub(super) fn video_motion(
+    frame: &Value<'_>,
+    body: &Value<'_>,
+    render: &Value<'_>,
+) -> PyResult<String> {
     let raw = body.getattr("prompt")?;
     let prompt = trim(raw.extract()?);
     if !body.getattr("refine_motion")?.is_truthy()? {

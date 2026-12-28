@@ -145,17 +145,10 @@ async def suggestions(request: Request, connection_id: "int | None" = None, mode
 
 def _page(chat_id: str, limit: int, before: str | None, since: str | None):
     """Курсор — id вопроса. Время и rowid берём из того же диалога при каждом чтении."""
-    point = None
-    if before is not None or since is not None:
-        point = state.DB.execute("SELECT created, rowid FROM messages WHERE chat_id = ? AND id = ?"
-                                 " AND role = 'user' AND unchosen = 0",
-                                 (chat_id, before if before is not None else since)).fetchone()
-    query = core.dialog_page_query(chat_id, before, since, point)
-    if query is None:
+    page = core.dialog_page_rows(state.DB, chat_id, limit, before, since)
+    if page is None:
         raise HTTPException(404, {"code": "gone", "message": "такого сообщения нет"})
-    sql, args, since = query
-    rows = state.DB.execute(sql, args)
-    return core.conversation_page(rows, limit, since)
+    return page
 
 
 # Только публичные поля, которые читает projectSources в session-sources.js.
@@ -166,8 +159,7 @@ SOURCE_FIELDS = {"search": ("query",), "page": ("url", "title"), "youtube": ("ur
 def _prior(chat_id, start):
     """Сводка ранних ходов для счётчиков, источников, ожидания сканов и согласия на передачу файлов."""
     import ocr
-    messages, attachments = core.dialog_prior_queries(chat_id, start)
-    return core.prior_dialog(state.DB.execute(*messages), state.DB.execute(*attachments), SOURCE_FIELDS, ocr.RUNNING)
+    return core.dialog_prior_summary(state.DB, chat_id, start, SOURCE_FIELDS, ocr.RUNNING)
 
 
 @router.get("/chats/{chat_id}", response_model=dict[str, Any])
@@ -199,16 +191,8 @@ async def get_chat(chat_id: str, request: Request, limit: Annotated[int | None, 
         if before is None and cursor:
             page["prior"] = _prior(chat_id, rows[0])
     atts = _attachments(chat_id, rows if limit is not None else None)
-    all_atts, docs, linked = core.dialog_attachments(atts)
-    scans, sources, rescan = {}, set(), set()
-    if docs:
-        # одним запросом: идущие сканы вложений (`ocr`) и кончившиеся с нераспознанными страницами (`rescan`)
-        scan_rows = state.DB.execute(*core.dialog_dependencies_query(uid, docs, True))
-        scans, rescan = core.scan_groups(scan_rows, ocr.RUNNING)
-    if linked:
-        sources = {r[0] for r in state.DB.execute(*core.dialog_dependencies_query(uid, linked, False))}
-    excerpts = set(knowledge.big_attachments(chat_id)) if docs else set()
-    views = core.attachment_views(all_atts, scans, sources, rescan, excerpts, bool(row["protected_used"]), stored_preview_kind)
+    handlers = ocr.RUNNING, knowledge.big_attachments, stored_preview_kind
+    views = core.dialog_attachment_views(state.DB, uid, chat_id, atts, bool(row["protected_used"]), handlers)
     servers = mcp_files.chat_result_servers(uid, row)
     def file_step(step):
         return mcp_files.chat_result(uid, row, step, servers=servers, with_previews=True)
@@ -341,12 +325,8 @@ async def move_chats(body: ChatsMoveIn, request: Request):
     модель без MCP (прямую или Cleaner) не переводится — как PATCH диалога: `kept` — их число."""
     uid = request.state.user.id
     conn, model = _chat_pair(uid, body.connection_id, body.model)
-    rows = state.DB.execute("SELECT id, mcp_ids, protected_used FROM chats WHERE user_id = ? AND deleted IS NULL"
-                            " AND mcp_model_sid IS NULL AND connection_id IS ?", (uid, body.from_connection_id)).fetchall()
-    result, query = core.dialog_move_query(uid, conn, model, rows, protected_policy.api_model_trusted(conn),
-                                          mcp_client.present)
-    if query:
-        state.DB.execute(*query)
+    result = core.dialog_move_chats(state.DB, uid, body.from_connection_id, conn, model,
+                                     protected_policy.api_model_trusted, mcp_client.present)
     log.info("владелец %s: диалогов переведено %d, оставлено %d", uid, result["moved"], result["kept"])
     return result
 
@@ -383,10 +363,7 @@ async def purge(user_id: int, item_id: str) -> None:
     cleaner.forget(user_id, item_id)
     _stop_unstarted({item_id})
     await _cancel(_chat_streams(item_id))
-    media_ids = {r["media_id"] for r in state.DB.execute(
-        "SELECT a.media_id FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.chat_id = ?"
-        " UNION SELECT media_id FROM chat_media WHERE chat_id = ?", (item_id, item_id))}
-    state.DB.execute("DELETE FROM chats WHERE id = ? AND user_id = ?", (item_id, user_id))   # всё прочее — каскадом
+    media_ids = core.dialog_purge_media(state.DB, user_id, item_id)
     for media_id in media_ids:
         if not media.referenced(user_id, media_id):
             await media.delete_async(user_id, media_id)

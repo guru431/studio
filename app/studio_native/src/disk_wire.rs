@@ -137,7 +137,7 @@ fn disk_connection_query<'py>(
 }
 
 #[pyfunction]
-fn disk_account_write<'py>(
+pub(super) fn disk_account_write<'py>(
     uid: i64,
     previous: &Value<'py>,
     encrypted: &Value<'py>,

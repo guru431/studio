@@ -10,12 +10,4 @@ def parse(raw, content_type, expected, error):
 
 
 def _mime(raw, content_type, error):
-    try:
-        message = BytesParser(policy=policy.default).parsebytes(
-            b"Content-Type: " + content_type.encode("ascii") + b"\r\nMIME-Version: 1.0\r\n\r\n" + raw)
-    except UnicodeError:
-        raise error("некорректный Content-Type", 400) from None
-    if not message.is_multipart() or message.defects:
-        raise error("некорректный multipart", 400)
-    parts = list(message.iter_parts())
-    return len(parts), map(core.mime_entry, parts)
+    return core.mime_fallback(raw, content_type, error, BytesParser(policy=policy.default).parsebytes, core.mime_entry)

@@ -3,7 +3,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 #[pyfunction]
-fn protected_source_sql(column: &str) -> String {
+pub(super) fn protected_source_sql(column: &str) -> String {
     let sid = format!("json_extract({column}, '$.server_id')");
     format!(
         "(CASE WHEN {column} IS NULL THEN 0 WHEN NOT json_valid({column}) THEN 1 \
@@ -16,7 +16,7 @@ fn protected_source_sql(column: &str) -> String {
 }
 
 #[pyfunction]
-fn protected_record_sql(table: &str) -> String {
+pub(super) fn protected_record_sql(table: &str) -> String {
     let own = protected_source_sql(&format!("{table}.mcp_source"));
     if table != "translations" {
         return own;

@@ -16,16 +16,7 @@ APK = Path(os.environ["STUDIO_ANDROID_APK"]) if os.environ.get("STUDIO_ANDROID_A
 
 @functools.lru_cache(maxsize=2)
 def _android(path, apk_stamp, manifest_stamp, size):
-    manifest = path.with_suffix(".json")
-    if not 0 < size <= 128 << 20 or manifest.stat().st_size > 2048:
-        return None
-    data = core.package_manifest(manifest.read_text("utf-8"), size)
-    if data is None:
-        return None
-    with path.open("rb") as source:
-        if core.stream_sha256(source, 256 << 10) != data["sha256"]:
-            return None
-    return data
+    return core.agent_apk_release(path, path.with_suffix(".json"), size)
 
 
 def android_package():

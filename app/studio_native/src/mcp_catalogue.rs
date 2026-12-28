@@ -203,7 +203,7 @@ fn mcp_full_card<'py>(
 }
 
 #[pyfunction]
-fn mcp_record_offers(
+pub(crate) fn mcp_record_offers(
     state: &Value<'_>,
     server: &Value<'_>,
     session: &Value<'_>,
@@ -325,7 +325,7 @@ fn mcp_section_catalog<'py>(servers: &Value<'py>, maximum: &Value<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn mcp_history_query<'py>(
+pub(crate) fn mcp_history_query<'py>(
     uid: &Value<'py>,
     section: &str,
     cursor: &Value<'py>,
@@ -378,7 +378,11 @@ fn mcp_history_query<'py>(
 }
 
 #[pyfunction]
-fn mcp_retry_update(saved: &Dict<'_>, file: &Value<'_>, mid: &Value<'_>) -> PyResult<()> {
+pub(crate) fn mcp_retry_update(
+    saved: &Dict<'_>,
+    file: &Value<'_>,
+    mid: &Value<'_>,
+) -> PyResult<()> {
     saved
         .as_any()
         .get_item("retry_artifacts")?
@@ -400,7 +404,7 @@ fn mcp_retry_update(saved: &Dict<'_>, file: &Value<'_>, mid: &Value<'_>) -> PyRe
 }
 
 #[pyfunction]
-fn mcp_retry_finish(saved: &Dict<'_>) -> PyResult<&'static str> {
+pub(crate) fn mcp_retry_finish(saved: &Dict<'_>) -> PyResult<&'static str> {
     if saved.as_any().get_item("retry_artifacts")?.is_truthy()? {
         return Ok("Часть файлов MCP не удалось сохранить");
     }

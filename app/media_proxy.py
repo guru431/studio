@@ -16,13 +16,11 @@ SERVER_KEY = "media_download_proxy"
 
 
 def server():
-    row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (SERVER_KEY,)).fetchone()
-    return core.broker_proxy_config(row, os.environ, unseal, Proxy)
+    return core.media_proxy_setting(state.DB, SERVER_KEY, os.environ, unseal, Proxy)
 
 
 def personal_sealed(uid):
-    row = state.DB.execute("SELECT media_download_proxy_enc FROM users WHERE id = ?", (uid,)).fetchone()
-    return row["media_download_proxy_enc"] if row is not None else None
+    return core.media_saved_proxy(state.DB, uid)
 
 
 def unseal(blob):
@@ -44,24 +42,17 @@ async def read_url(request: Request):
 
 
 def youtube_cookies(uid):
-    row = state.DB.execute(*core.media_cookie_query(uid, "read")).fetchone()
-    return unseal(row[0]) if row else ""
+    return core.media_read_cookies(state.DB, uid, unseal)
 
 
 def save_youtube_cookies(uid, data):
-    value = core.download_cookies(data)
-    if not value:
+    if not core.media_save_cookies(state.DB, uid, data, security.encrypt):
         raise HTTPException(422, {"code": "cookies", "message": "Нужны cookies YouTube в формате Netscape"})
-    state.DB.execute(*core.media_cookie_query(uid, "save", security.encrypt(value)))
 
 
 def save_server(url):
-    state.DB.execute("INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                     (SERVER_KEY, security.encrypt(url)))
-    return address(url)
+    return core.media_save_proxy(state.DB, None, SERVER_KEY, url, security.encrypt)
 
 
 def save_personal(uid, url):
-    state.DB.execute("UPDATE users SET media_download_proxy_enc = ? WHERE id = ?",
-                     (security.encrypt(url) if url else None, uid))
-    return address(url)
+    return core.media_save_proxy(state.DB, uid, None, url, security.encrypt)

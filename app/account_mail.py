@@ -40,78 +40,56 @@ class Settings(BaseModel):
 
 
 def _environment():
-    mode = os.environ.get("STUDIO_SMTP_TLS", SMTPMode.STARTTLS)
-    try:
-        port = int(os.environ.get("STUDIO_SMTP_PORT", 0))
-    except ValueError:
-        port = 0
-    return core.smtp_environment(os.environ, mode, port)
+    return core.smtp_env_fields(os.environ, SMTPMode.STARTTLS)
 
 
 def settings():
     """База читается до to_thread; прежняя конфигурация окружения действует до первого сохранения.
     Сохранённые настройки, зашифрованные прежним STUDIO_DATA_KEY, тоже уступают окружению — с признаком
     `reenter`: панель просит ввести их заново, письма и вход с кодом отвечают 503, а не 500."""
-    row = state.DB.execute("SELECT value FROM settings WHERE key='smtp'").fetchone() if state.DB is not None else None
-    if not row:
-        return _environment()
-    try:
-        return core.json_decode(security.decrypt(row[0]))
-    except InvalidToken:
+    config, reenter = core.smtp_read_settings(state.DB, _environment, security.decrypt, InvalidToken)
+    if reenter:
         log.warning("smtp settings: not decryptable with the current data key")
-        return _environment() | {"reenter": True}
+    return config
 
 
 def public_settings():
     config = settings()
-    fields = config.copy()
-    password_set = bool(fields.pop("password", ""))
-    return core.smtp_public(fields, password_set, delivery_status(config))
+    return core.smtp_public(config, bool(config.get("password")), delivery_status(config))
 
 
 def delivery_status(config):
-    row = state.DB.execute("SELECT value FROM settings WHERE key = 'smtp_delivery'").fetchone() if state.DB is not None else None
-    return {"configured": configured(config), "last": core.json_decode(row[0]) if row else None}
+    return core.smtp_delivery_status(state.DB, config, configured)
 
 
 def _record_delivery(config, code: str) -> None:
-    if state.DB is None:
-        return
     try:
-        if settings() != config:
-            return
-        state.DB.execute("INSERT INTO settings(key, value) VALUES('smtp_delivery', ?)"
-                         " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                         (core.json_encode({"at": clock.NOW(), "code": code}),))
+        core.smtp_record_delivery(state.DB, config, code, settings, clock.NOW)
     except sqlite3.Error:
         log.warning("account email: could not record delivery status")
 
 
 def prepare_settings(body: Settings) -> dict:
     try:
-        if core.smtp_control(body.password):
-            raise ValueError("control")
-        config = core.smtp_fields(body.model_dump(exclude={"admin_password", "password"}))
+        return core.smtp_prepare_settings(body)
     except ValueError as err:
         message = ("Поля SMTP не должны содержать управляющие символы" if str(err) == "control"
                    else "Проверьте сервер SMTP, IP и адрес отправителя")
         raise HTTPException(422, {"code": "smtp", "message": message}) from None
-    config["password"] = body.password
-    return config
 
 
 def destination(config: dict) -> tuple:
     return core.smtp_destination(config)
 
 
+def _seal(config):
+    return security.encrypt(core.json_encode(config))
+
+
 def save_settings(config: dict, previous: dict):
-    if not core.smtp_apply(config, previous):
+    if not core.smtp_save_settings(state.DB, config, previous, _seal):
         raise HTTPException(422, {"code": "smtp_password", "message":
                                   "Для другого адреса или режима TLS введите пароль SMTP заново или удалите его"})
-    state.DB.execute("INSERT INTO settings(key,value) VALUES('smtp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                     (security.encrypt(core.json_encode(config)),))
-    if config != previous:
-        state.DB.execute("DELETE FROM settings WHERE key = 'smtp_delivery'")
     return public_settings()
 
 

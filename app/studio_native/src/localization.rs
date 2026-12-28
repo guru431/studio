@@ -1,4 +1,5 @@
 //! Английские подписи выгрузок из того же каталога, что у страницы.
+use jiter::{Jiter, JiterError};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyString;
@@ -121,8 +122,46 @@ impl EnglishCatalog {
     }
 }
 
+fn dictionary(source: &str) -> Result<HashMap<String, String>, JiterError> {
+    let mut parser = Jiter::new(source.as_bytes());
+    let mut table = HashMap::new();
+    let mut field = parser.next_object()?;
+    while let Some(key) = field {
+        let key = key.to_owned();
+        table.insert(key, parser.next_str()?.to_owned());
+        field = parser.next_key()?;
+    }
+    Ok(table)
+}
+
+fn strings(source: &str) -> Result<Vec<String>, JiterError> {
+    let mut parser = Jiter::new(source.as_bytes());
+    let mut values = Vec::new();
+    let mut next = parser.next_array()?;
+    while next.is_some() {
+        values.push(parser.next_str()?.to_owned());
+        next = parser.array_step()?;
+    }
+    Ok(values)
+}
+
 #[pymethods]
 impl EnglishCatalog {
+    #[staticmethod]
+    fn from_source(py: Python<'_>, source: &str) -> PyResult<Self> {
+        // Only consume the JSON prefix of each frozen JS value, never evaluate the script.
+        py.detach(|| {
+            let error =
+                || PyValueError::new_err("en.js должен содержать три словаря StudioEnglish");
+            let mut chunks = source.split("Object.freeze(").skip(1);
+            let mut chunk = || chunks.next().ok_or_else(error);
+            let exact = dictionary(chunk()?).map_err(|_| error())?;
+            let keys = strings(chunk()?).map_err(|_| error())?;
+            let verbatim = strings(chunk()?).map_err(|_| error())?;
+            Self::new(exact, keys, verbatim)
+        })
+    }
+
     #[new]
     fn new(
         exact: HashMap<String, String>,

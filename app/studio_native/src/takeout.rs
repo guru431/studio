@@ -119,6 +119,23 @@ pub fn takeout_chat<'py>(
     messages: &Value<'py>,
     media: &Value<'py>,
 ) -> PyResult<Dict<'py>> {
+    filtered_chat(chat, files, attached, messages, media, None)
+}
+
+pub(super) fn filtered_chat<'py>(
+    chat: &Value<'py>,
+    files: &Value<'py>,
+    attached: &Value<'py>,
+    messages: &Value<'py>,
+    media: &Value<'py>,
+    protection: Option<(i64, &Value<'py>)>,
+) -> PyResult<Dict<'py>> {
+    let protected = |row: &Value<'py>| -> PyResult<bool> {
+        match protection {
+            Some((uid, check)) => check.call1((uid, row.get_item("media_id")?))?.is_truthy(),
+            None => Ok(false),
+        }
+    };
     let py = chat.py();
     let output = fields(
         chat,
@@ -133,6 +150,9 @@ pub fn takeout_chat<'py>(
     let groups = PyDict::new(py);
     for a in attached.try_iter()? {
         let a = a?;
+        if protected(&a)? {
+            continue;
+        }
         let item = with_file(
             &a,
             &["id", "kind", "name", "chars", "text"],
@@ -162,17 +182,19 @@ pub fn takeout_chat<'py>(
         Ok(item)
     })?;
     output.set_item("messages", messages)?;
-    output.set_item(
-        "media",
-        page(media, |r| {
-            with_file(
-                r,
+    let assets = PyList::empty(py);
+    for row in media.try_iter()? {
+        let row = row?;
+        if !protected(&row)? {
+            assets.append(with_file(
+                &row,
                 &["id", "name", "mime", "size", "created"],
                 files,
                 "media_id",
-            )
-        })?,
-    )?;
+            )?)?;
+        }
+    }
+    output.set_item("media", assets)?;
     Ok(output)
 }
 

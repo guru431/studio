@@ -27,7 +27,7 @@ USER_TICKETS = 8
 #: всего билетов в процессе — защита памяти
 TICKETS_MAX = 64
 TICKETS: dict[str, "Preview"] = {}
-LOCKS: dict[tuple, asyncio.Lock] = {}
+LOCKS: dict[tuple, tuple[asyncio.Lock, int]] = {}
 
 
 @dataclass
@@ -70,36 +70,25 @@ async def call(conn, method, path, *, auth_message: str | None = None, preserve_
 
 async def context(conn, resource: str, item_id: str) -> str:
     key = (resource, item_id, conn.id)
-    lock = LOCKS.setdefault(key, asyncio.Lock())
+    lock = core.cleaner_route_lock(LOCKS, key, asyncio.Lock)
     try:
         async with lock:
             token = connections.token(conn)
-            row = state.DB.execute("SELECT * FROM cleaner_contexts WHERE resource = ? AND item_id = ?"
-                                   " AND connection_id = ?", key).fetchone()
-            if row is not None:
-                if row["base_url"] == conn.base_url and security.decrypt(row["token_enc"]) == token:
-                    return row["remote_id"]
-                state.DB.execute("DELETE FROM cleaner_contexts WHERE id = ?", (row["id"],))
+            existing = core.cleaner_context_existing(state.DB, key, conn.base_url, token, security.decrypt, None)
+            if existing is not None:
+                return existing
             snap = connections.snapshot(conn)
             created = await call(conn, "POST", "/chats", json={"title": "Studio"})
             remote_id = created.get("id")
             if not isinstance(remote_id, str) or not remote_id.isalnum():
                 raise refused("Cleaner вернул неверный идентификатор контекста", 502)
-            identifier = uuid.uuid4().hex
-            query = core.cleaner_parent(resource, item_id, conn.user_id, False)
-            parent = state.DB.execute(*query).fetchone() if query else None
-            changed = connections.snapshot(conn) != snap or parent is None
-            encrypted = conn.base_url, security.encrypt(token)
-            writes = core.cleaner_context_writes(key, identifier, conn.user_id, remote_id, encrypted, clock.NOW(),
-                                                 (False, changed))
-            state.DB.execute(*writes[0])
-            if changed:
+            record = uuid.uuid4().hex, remote_id
+            handlers = connections.snapshot, security.encrypt, clock.NOW
+            if not core.cleaner_commit_personal(state.DB, key, conn, record, (snap, token), handlers):
                 raise refused("Запись или подключение изменились: запустите заново")
             return remote_id
     finally:
-        # Do not remove a lock while another caller is waiting on it.
-        if not lock.locked() and not getattr(lock, "_waiters", None):
-            LOCKS.pop(key, None)
+        core.cleaner_route_unlock(LOCKS, key)
 
 
 async def prepare(conn, resource, item_id, model, messages, rules=(), *, local=False):
@@ -229,18 +218,8 @@ REFUSED_SEC = 86400
 
 def _reject_key(base_url: str, route: int, token: str) -> int:
     """Отложить личный ключ на сутки, снять строки отозванного служебного ключа."""
-    gone = []
-    for row in state.DB.execute("SELECT id, token_enc FROM cleaner_deletions WHERE route = ? AND base_url = ?",
-                                (route, base_url)).fetchall():
-        try:
-            if security.decrypt(row["token_enc"]) == token:
-                gone.append(row["id"])
-        except (InvalidToken, ValueError):
-            continue
-    retry_at = clock.NOW() + REFUSED_SEC
-    for sql, args in core.cleaner_retry_queries(gone, bool(route), retry_at):
-        state.DB.execute(sql, args)
-    return len(gone)
+    return core.cleaner_rejected_key(state.DB, base_url, route, token, security.decrypt, (InvalidToken, ValueError),
+                                     (clock.NOW, REFUSED_SEC))
 
 
 async def purge():

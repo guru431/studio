@@ -21,7 +21,7 @@ fn session_label<'py>(value: &Value<'py>) -> PyResult<Value<'py>> {
 }
 
 #[pyfunction]
-fn share_titles<'py>(
+pub(super) fn share_titles<'py>(
     row: &Value<'py>,
     items: &Value<'py>,
     feeds: &Dict<'py>,
@@ -60,7 +60,7 @@ fn share_titles<'py>(
 }
 
 #[pyfunction]
-fn account_share<'py>(
+pub(super) fn account_share<'py>(
     row: &Value<'py>,
     item: &Value<'py>,
     sections: &Dict<'py>,
@@ -123,7 +123,7 @@ pub(super) fn service_summary<'py>(
 }
 
 #[pyfunction]
-fn backup_alert<'py>(
+pub(super) fn backup_alert<'py>(
     row: &Value<'py>,
     now: f64,
     limit: Option<f64>,
@@ -156,7 +156,7 @@ fn backup_alert<'py>(
 }
 
 #[pyfunction]
-fn push_payload<'py>(
+pub(super) fn push_payload<'py>(
     title: &Value<'py>,
     body: &Value<'py>,
     lang: &str,

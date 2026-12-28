@@ -11,7 +11,7 @@ type List<'py> = Bound<'py, PyList>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn gallery_ancestors<'py>(
+pub(super) fn gallery_ancestors<'py>(
     uid: i64,
     sources: &List<'py>,
     depth: usize,
@@ -36,7 +36,7 @@ fn gallery_ancestors<'py>(
 }
 
 #[pyfunction]
-fn photo_recovery<'py>(
+pub(super) fn photo_recovery<'py>(
     now: f64,
     seconds: f64,
     interrupted: &Value<'py>,
@@ -195,7 +195,7 @@ fn video_record<'py>(
 }
 
 #[pyfunction]
-fn video_completion<'py>(
+pub(super) fn video_completion<'py>(
     video_id: &Value<'py>,
     status: &str,
     detail: &str,

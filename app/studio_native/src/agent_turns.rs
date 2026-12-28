@@ -94,7 +94,7 @@ fn agent_search_page<'py>(
 }
 
 #[pyfunction]
-fn chat_quota(recent: &Value<'_>, now: f64, maximum: usize) -> PyResult<bool> {
+pub(super) fn chat_quota(recent: &Value<'_>, now: f64, maximum: usize) -> PyResult<bool> {
     while recent.is_truthy()? && now - recent.get_item(0)?.extract::<f64>()? >= 60.0 {
         recent.call_method0("popleft")?;
     }
@@ -107,7 +107,7 @@ fn studio_session(listed: &Value<'_>, chat: &str) -> bool {
 }
 
 #[pyfunction]
-fn recovered_ids(items: &Bound<'_, PyList>) -> bool {
+pub(super) fn recovered_ids(items: &Bound<'_, PyList>) -> bool {
     items.iter().all(|v| hex_id(&v, 16))
 }
 

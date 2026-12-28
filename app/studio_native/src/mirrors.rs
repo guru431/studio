@@ -393,7 +393,7 @@ pub struct MirrorBatches {
 #[pymethods]
 impl MirrorBatches {
     #[new]
-    fn new(updates: &Dict<'_>, chunk: u64) -> PyResult<Self> {
+    pub(super) fn new(updates: &Dict<'_>, chunk: u64) -> PyResult<Self> {
         if chunk == 0 {
             return Err(PyValueError::new_err("chunk"));
         }
@@ -414,7 +414,7 @@ impl MirrorBatches {
         slf
     }
 
-    fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<List<'py>>> {
+    pub(super) fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<List<'py>>> {
         if self.files.is_empty() {
             return Ok(None);
         }

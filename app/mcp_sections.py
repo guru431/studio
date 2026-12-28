@@ -990,27 +990,19 @@ async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None)
         tools = await tools_for_run(section, session, listed, uid, item)
         named = accepts_name(listed)
         transfer = artifact_transfer(listed)
-        tool = core.mcp_entry(tools, "name", body.tool, False)
-        if tool is None:
+        plan = core.mcp_prepare_run(tools, body, stamp is not None, long_speech,
+                                    (speeches.TEXT_MAX, SPEECH_PARTS_MAX), selected_model_argument)
+        if plan == "tool":
             raise mcp.refused("Инструмент недоступен в этом разделе MCP")
-        args = core.mcp_run_arguments(tool, body.arguments, body.files, stamp is not None)
-        selected_model_argument(tool, args)
-        invalid = core.mcp_run_files(body.files, tool, args, body.voice_id)
-        if invalid == "files":
+        if plan == "files":
             raise mcp.refused("Инструмент не принимает этот файл MCP", "invalid", 422)
-        if invalid == "mask":
+        if plan == "mask":
             raise mcp.refused("Для правки кистью нужно одно исходное фото и одна маска", "invalid", 422)
+        if plan == "parts":
+            raise mcp.refused("Слишком много частей озвучки для выбранного инструмента", "too_big", 413)
+        tool, args, parts = plan
         mask_file = body.files.get("mask_artifact_id")
-        parts = []
-        if long_speech and "text" in args:
-            parts = core.mcp_speech_parts(tool, args["text"], speeches.TEXT_MAX, SPEECH_PARTS_MAX)
-            if parts is None:
-                raise mcp.refused("Слишком много частей озвучки для выбранного инструмента", "too_big", 413)
-            if parts:
-                args["text"] = parts[0]
         if body.voice_id:
-            for key in ("voice", "reference_artifact_id"):
-                args.pop(key, None)
             args.update(await voice_arguments(session, section, tool, body.voice_id, body.files, args, transfer=transfer))
         else:
             check_bounds(tool, args)
@@ -1121,16 +1113,9 @@ async def record_result(session, section, server, tool, args, result, remote_id,
         import translate
         if translation := translate.mcp_metadata(args, session.sid):
             initial["translate"] = translation
-    state.DB.execute("BEGIN")
-    try:
-        state.DB.execute(*core.mcp_history_start(rid, session, (section, server, tool), (model, prompt, initial),
-                                                  clock.NOW(), stamp, remote_id))
-        bindings = core.mcp_track_files(rid, session.uid, (gallery_source, gallery_mask), media.alive)
-        state.DB.executemany("INSERT INTO mcp_section_files(job_id, user_id, media_id) VALUES (?, ?, ?)", bindings)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    with state.transaction(nested=False):
+        core.mcp_record_begin(state.DB, rid, session, (section, server, tool), (model, prompt, initial),
+                              (clock.NOW(), stamp, remote_id), ((gallery_source, gallery_mask), media.alive))
     if remote_id is None:
         try:
             await save_history(session, section, rid, result)
@@ -1200,17 +1185,9 @@ async def save_history(session, section, rid, result):
     output = await shown(session, section, result)
     operations.check(session.uid)
     data = result.get("structuredContent")
-    remaining = DOWNLOAD_MAX
     plan, missing = core.mcp_history_files(data, output["files"], media.EXT)
-    row = state.DB.execute("SELECT result, tool FROM mcp_section_jobs WHERE id = ?", (rid,)).fetchone()
-    stored = row["result"]
-    previous = core.json_decode(stored) if stored else {}
-    batch = previous.get("speech_batch")
-    if batch:
-        remaining -= state.DB.execute(
-            "SELECT COALESCE(SUM(m.size), 0) FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = ?",
-            (rid,)).fetchone()[0]
-    downloads = core.McpDownloads(section, bool(batch), missing, remaining)
+    tool, previous, batch, remaining = core.mcp_download_context(state.DB, rid, DOWNLOAD_MAX)
+    downloads = core.McpDownloads(section, batch, missing, remaining)
     for file, mime, name, aid in plan:
         try:
             if aid is not None:
@@ -1226,30 +1203,18 @@ async def save_history(session, section, rid, result):
         size = state.DB.execute("SELECT size FROM media WHERE id = ?", (mid,)).fetchone()[0]
         downloads.add(mid, mime, name, size)
     operations.check(session.uid)
-    required = downloads.required(row["tool"], images.MCP_PHOTO_TOOLS, VIDEO_TOOLS)
+    required = downloads.required(tool, images.MCP_PHOTO_TOOLS, VIDEO_TOOLS)
     finished = clock.NOW() if section == "video" and previous.get("video") is not None else None
     progress = downloads.missing, downloads.retryable, finished
     status, words = core.mcp_job_finish(section, output, previous, data, downloads.saved, progress, required)
-    state.DB.execute("BEGIN")
-    try:
-        state.DB.executemany("INSERT INTO mcp_section_files(job_id, user_id, media_id) VALUES (?, ?, ?)",
-                             ((rid, session.uid, mid) for mid in downloads.media_ids))
-        if (section == "translate" and previous.get("translate") and output["text"].strip()
-                and not output["files"] and not downloads.missing):
-            import translate
-            if translate.store_mcp_translation(session.uid, rid, previous["translate"], output["text"]):
-                output["translation_id"] = rid
-        state.DB.execute("UPDATE mcp_section_jobs SET result = ? WHERE id = ?",
-                         (core.json_encode(output, ensure_ascii=False), rid))
-        if "speech_batch" in output:
-            state.DB.execute("UPDATE mcp_section_jobs SET status = 'queued', remote_id = ? WHERE id = ?",
-                             (SPEECH_QUEUE, rid))
-        else:
-            end_history(rid, status, words)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    with state.transaction(nested=False):
+        core.mcp_record_download(state.DB, session.uid, rid, section, (output, previous, status, words),
+                                 (downloads.media_ids, downloads.missing), (_store_translation, SPEECH_QUEUE, end_history))
+
+
+def _store_translation(uid, rid, metadata, text):
+    import translate
+    return translate.store_mcp_translation(uid, rid, metadata, text)
 
 
 async def start_speech_part(session, row, item):
@@ -1323,13 +1288,7 @@ async def refresh_history(row):
                 return
             args = {"job_id": row["remote_id"]}
             job = (await call(session, "job_status", args, timeout=DISCOVERY_TIMEOUT)).get("structuredContent")
-            result = core.mcp_job_status(job, ACTIVE)
-            if result["status"] is None:
-                return
-            status = result["status"]
-            if result["active"]:
-                state.DB.execute("UPDATE mcp_section_jobs SET status = ? WHERE id = ?", (status, rid))
-            elif status == "completed":
+            if core.mcp_record_state(state.DB, rid, job, ACTIVE, end_history):
                 response = core.mcp_job_result(await call(session, "job_result", args, timeout=DISCOVERY_TIMEOUT))
                 if response is not None:
                     with operations.bind(uid):
@@ -1338,8 +1297,6 @@ async def refresh_history(row):
                             await save_history(session, row["section"], rid, response)
                 else:
                     end_history(rid, "failed", "MCP не вернул результат задания")
-            else:
-                end_history(rid, status, result["error"] or "Задание MCP не завершилось")
         except HTTPException as error:
             if error.status_code == 401 or (isinstance(error.detail, dict) and
                                             error.detail.get("code") in ("history_changed", "cleaner_forced")):
@@ -1353,20 +1310,13 @@ async def refresh_history(row):
 
 
 async def watch_history():
-    for rid, remote in state.DB.execute("SELECT id, remote_id FROM mcp_section_jobs WHERE status = 'saving'").fetchall():
-        if remote == SPEECH_QUEUE:
-            end_history(rid, "failed", "Не удалось запустить часть озвучки MCP")
-        elif remote is None:
-            end_history(rid, "failed", "Сохранение результата прервано перезапуском Studio")
+    core.mcp_recover_records(state.DB, SPEECH_QUEUE, end_history)
     cursor = (0.0, "")
     while True:
-        rows = state.DB.execute("SELECT * FROM mcp_section_jobs WHERE remote_id IS NOT NULL"
-                                " AND user_id IN (SELECT id FROM users WHERE disabled=0) AND (created, id) > (?, ?)"
-                                " ORDER BY created, id LIMIT ?", (*cursor, HISTORY_BATCH)).fetchall()
+        rows, cursor = core.mcp_active_records(state.DB, cursor, HISTORY_BATCH)
         if rows:
             await asyncio.gather(*(refresh_history(row) for row in rows), return_exceptions=True)
-            cursor = (rows[-1]["created"], rows[-1]["id"])
-        if len(rows) < HISTORY_BATCH:
+        if cursor is None:
             cursor = (0.0, "")
             await asyncio.sleep(4)
 
@@ -1377,18 +1327,10 @@ async def history(section: str, request: Request, before: str = "", without_clip
     uid = request.state.user.id
     if before and not forms.MEDIA_ID_RE.fullmatch(before):
         raise mcp.refused("Неверная страница истории MCP", "invalid", 422)
-    cursor = state.DB.execute("SELECT created, rowid FROM mcp_section_jobs WHERE user_id = ? AND section = ? AND id = ?",
-                              (uid, section, before)).fetchone() if before else None
-    if before and cursor is None:
+    page = core.mcp_record_page(state.DB, uid, section, before, without_clips,
+                                (VIDEO_TOOLS, images.MCP_PHOTO_RESULT, HISTORY_PAGE))
+    if page is None:
         raise mcp.refused("Запись истории MCP недоступна", "not_found", 404)
-    filtered = without_clips and section == "video"
-    rows = state.DB.execute(*core.mcp_history_query(uid, section, cursor, filtered, VIDEO_TOOLS,
-                                                     images.MCP_PHOTO_RESULT, HISTORY_PAGE)).fetchall()
-    page = core.mcp_history_page(rows, HISTORY_PAGE)
-    if filtered and not before:
-        active = state.DB.execute("SELECT * FROM mcp_section_jobs WHERE user_id = ? AND section = 'video'"
-                                  " AND remote_id IS NOT NULL ORDER BY created DESC, rowid DESC LIMIT 1", (uid,)).fetchone()
-        page["active"] = history_view(active) if active is not None else None
     return page
 
 
@@ -1434,29 +1376,18 @@ async def retry_files(section: str, rid: str, request: Request):
                     operations.check(uid)
                     if error.status_code != 404:
                         continue
-                    core.mcp_retry_update(saved, file, None)
-                    state.DB.execute("UPDATE mcp_section_jobs SET result = ? WHERE id = ?",
-                                     (core.json_encode(saved, ensure_ascii=False), rid))
+                    core.mcp_retry_record(state.DB, rid, uid, saved, file, None)
                     continue
                 except (media.StorageError, ConnectionError, ValueError):
                     continue
                 try:
-                    state.DB.execute("BEGIN")
-                    operations.check(uid)
-                    state.DB.execute("INSERT INTO mcp_section_files(job_id, user_id, media_id) VALUES (?, ?, ?)",
-                                     (rid, uid, mid))
-                    remaining -= state.DB.execute("SELECT size FROM media WHERE id = ?", (mid,)).fetchone()[0]
-                    core.mcp_retry_update(saved, file, mid)
-                    state.DB.execute("UPDATE mcp_section_jobs SET result = ?, status = 'completed' WHERE id = ?",
-                                     (core.json_encode(saved, ensure_ascii=False), rid))
-                    state.DB.execute("COMMIT")
+                    with state.transaction(nested=False):
+                        operations.check(uid)
+                        remaining -= core.mcp_retry_record(state.DB, rid, uid, saved, file, mid)
                 except BaseException:
-                    state.DB.execute("ROLLBACK")
                     await media.delete_async(uid, mid)
                     raise
-        error = core.mcp_retry_finish(saved)
-        state.DB.execute("UPDATE mcp_section_jobs SET result = ?, error = ? WHERE id = ?",
-                         (core.json_encode(saved, ensure_ascii=False), error, rid))
+        core.mcp_close_retry(state.DB, rid, saved)
         return history_view(history_row(uid, section, rid))
     finally:
         HISTORY_ACTIVE.discard(rid)
@@ -1476,16 +1407,9 @@ async def delete_history(section: str, rid: str, request: Request):
         raise mcp.refused("Запись истории MCP недоступна", "not_found", 404)
     if row["remote_id"] or row["status"] == "saving" or rid in HISTORY_ACTIVE:
         raise mcp.refused("Дождитесь завершения задания MCP")
-    mids = state.DB.execute("SELECT media_id FROM mcp_section_files WHERE job_id = ?", (rid,)).fetchall()
-    state.DB.execute("BEGIN")
-    try:
-        for query in core.mcp_history_delete(uid, section, rid):
-            state.DB.execute(*query)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
-    for (mid,) in mids:
+    with state.transaction(nested=False):
+        mids = core.mcp_delete_record(state.DB, uid, section, rid)
+    for mid in mids:
         if not media.referenced(uid, mid):
             await media.delete_async(uid, mid)
     return Response(status_code=204)
@@ -1511,22 +1435,12 @@ async def purge_gallery(uid, item_id):
 
 async def delete_gallery_file(row, *, source_id=None, mask_id=None, share_kind=None):
     """Drop one result, retaining the job and inputs while another output still refers to them."""
-    uid, job_id, mid = row["user_id"], row["mcp_job_id"], row["media_id"]
+    uid = row["user_id"]
     if row["status"] in GALLERY_ACTIVE or row["mcp_job_id"] in HISTORY_ACTIVE:
         raise HTTPException(409, {"code": "running", "message": "Дождитесь завершения задания MCP"})
-    state.DB.execute("BEGIN")
-    try:
-        queries, lookup = core.mcp_gallery_delete(row, source_id, mask_id, share_kind)
-        for query in queries:
-            state.DB.execute(*query)
-        remaining = state.DB.execute(*lookup).fetchone()
-        if update := core.mcp_gallery_update(remaining, job_id, mid):
-            state.DB.execute(*update)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
-    for media_id in {mid, source_id, mask_id} - {None}:
+    with state.transaction(nested=False):
+        media_ids = core.mcp_remove_gallery_file(state.DB, row, source_id, mask_id, share_kind)
+    for media_id in media_ids:
         if not media.referenced(uid, media_id):
             await media.delete_async(uid, media_id)
 

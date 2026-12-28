@@ -18,12 +18,7 @@ def inventory(tools):
 
 
 def rule(sid):
-    row = state.DB.execute("SELECT s.default_new_tool_policy, r.approved, r.observed FROM mcp_servers s"
-                           " LEFT JOIN mcp_catalog_reviews r ON r.server_id = s.id"
-                           " WHERE s.id = ? AND s.user_id IS NULL", (sid,)).fetchone()
-    if row is None or row["default_new_tool_policy"] == "inherit":
-        return "inherit", {}, {}
-    return row["default_new_tool_policy"], core.json_decode(row["approved"] or "{}"), core.json_decode(row["observed"] or "{}")
+    return core.mcp_catalog_rule(state.DB, sid)
 
 
 def state_for(tool, mode, approved):

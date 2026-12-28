@@ -28,7 +28,7 @@ fn worker_tools<'py>(
 }
 
 #[pyfunction]
-fn worker_download_commands<'py>(
+pub(super) fn worker_download_commands<'py>(
     urls: &List<'py>,
     runner: &str,
     config: &str,
@@ -162,7 +162,7 @@ pub(super) fn worker_event<'py>(
 }
 
 #[pyfunction]
-fn media_resume_info<'py>(
+pub(super) fn media_resume_info<'py>(
     job: &Value<'py>,
     untracked: bool,
     next_id: &Value<'py>,
@@ -178,7 +178,7 @@ fn media_resume_info<'py>(
 }
 
 #[pyfunction]
-fn media_job_log(result: &Dict<'_>, kind: &str, data: &[u8]) -> PyResult<()> {
+pub(super) fn media_job_log(result: &Dict<'_>, kind: &str, data: &[u8]) -> PyResult<()> {
     let log = String::from_utf8_lossy(data);
     result.set_item("log", log.as_ref())?;
     if kind == "download"
@@ -260,7 +260,7 @@ fn media_job_page<'py>(items: &List<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn media_job_space(
+pub(super) fn media_job_space(
     py: Python<'_>,
     floor: u64,
     reserve: u64,

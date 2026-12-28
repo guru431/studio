@@ -91,38 +91,24 @@ def _preview(operation, files, plan, right_first, angle):
     return core.pdf_preview(operation, plan, right_first, angle, thumbnail)
 
 
+def _spread(source, reader, right_first, picks):
+    with _Output() as output:
+        data = ocr_pdf.build(source, _halves(reader, right_first, picks), output=output)
+    _Output.check_size(len(data))
+    return data
+
+
 def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angle: int,
           right_first: bool, preview=False, dpi=300, details=False, quality="lossless", max_chars=0, single_png=False) -> dict | tuple[bytes, str]:
-    files, readers, total, stem, plan = core.pdf_batch(
+    batch = core.pdf_batch(
         operation, files, pages, (PAGES_MAX, OUTPUT_MAX), _merge_input, PdfToolError,
         (ocr_render.PASSWORD, documents.BROKEN, BAD_PAGES, TOO_MANY))
     if preview:
+        files, _, _, _, plan = batch
         return _preview(operation, files, plan, right_first, angle)
-    picks = plan["picks"]
-    output_name = plan["parts"][0][0]
-    _, data = files[0]
-    reader = readers[0]
-    if operation == "info":
-        return core.pdf_describe(reader, ocr_render.pdf_layer_pages(data), len(data), details)
-    if operation == "tables":
-        return _tables(reader, picks), output_name
-    if operation == "text":
-        layer = ocr_render.pdf_layer_pages(data)
-        try:
-            return core.layer_text(layer, picks, max_chars), output_name
-        except ValueError as exc:
-            raise PdfToolError(str(exc)) from None
-    if operation == "split":
-        return core.pdf_split_result(reader, plan["parts"], stem, _write, _Output)
-    if operation == "png":
-        return core.pdf_png_result(data, stem, picks, output_name, (dpi, single_png), ocr_render.render_page, _Output)
-    if operation == "spread":
-        with _Output() as output:
-            data = ocr_pdf.build(data if len(picks) < total else None, _halves(reader, right_first, picks), output=output)
-        if len(data) > OUTPUT_MAX:
-            raise PdfToolError("Результат PDF превышает 60 МиБ. Обработайте меньше страниц.", 413)
-        return data, output_name
-    return core.pdf_edit(operation, readers, plan, angle, quality, data, _write), output_name
+    settings = angle, right_first, details, quality, max_chars, dpi, single_png
+    return core.pdf_execute(operation, batch, settings, (_write, _Output, _tables, _spread),
+                            (ocr_render.pdf_layer_pages, ocr_render.render_page), PdfToolError)
 
 
 async def _process(operation: Operation, files: list[tuple[str, bytes]], *args):

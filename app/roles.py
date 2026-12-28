@@ -152,13 +152,9 @@ def _rows(uid: int) -> list:
 def seed_defaults() -> None:
     """Один раз на базу (при старте службы): встроенный набор — в умолчания администратора."""
     with sections.transaction():
-        if state.DB.execute("SELECT 1 FROM settings WHERE key = ?", (SEEDED,)).fetchone() is not None:
-            return
-        rows = core.library_role_defaults(BUILTIN, clock.NOW())
-        state.DB.executemany("INSERT INTO role_defaults(lang, name, text, position, builtin, created, updated)"
-                             " VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
-        state.DB.execute("INSERT INTO settings(key, value) VALUES (?, '1')", (SEEDED,))
-    log.info("роли: умолчания засеяны, %d", len(rows))
+        added = core.library_seed_roles(state.DB, SEEDED, BUILTIN, clock.NOW)
+    if added is not None:
+        log.info("роли: умолчания засеяны, %d", added)
 
 
 def defaults(lang: "str | None" = None) -> list[dict]:
@@ -175,11 +171,9 @@ def _default(did: int):
 
 def create_default(lang: str, name: str, text: str) -> dict:
     with sections.transaction():
-        count, position = state.DB.execute(*core.library_position(lang, False, True)).fetchone()
-        if count >= MAX_ROLES:
+        did = core.library_insert_role(state.DB, None, lang, (name, text), MAX_ROLES, None, clock.NOW)
+        if did is None:
             raise HTTPException(422, FULL)
-        now = clock.NOW()
-        did = state.DB.execute(*core.library_role_create(None, lang, name, text, position, now)).lastrowid
     log.info("умолчание роли %d создано", did)
     return core.role_rows([_default(did)], True)[0]
 
@@ -199,26 +193,15 @@ def delete_default(did: int) -> None:
 
 # ---- библиотека учётки -----------------------------------------------------------
 
-def _copy(uid: int, lang: str, skip: set) -> int:
-    """Умолчания языка, которых нет в `skip` (по id умолчания), — в конец библиотеки до `MAX_ROLES`."""
-    count, position = state.DB.execute(*core.library_position(uid, False, False)).fetchone()
-    room, now = MAX_ROLES - count, clock.NOW()
-    rows = state.DB.execute("SELECT id, name, text FROM role_defaults WHERE lang = ? ORDER BY position, id", (lang,))
-    copies = core.role_copies(rows, skip, room)
-    values = core.role_bindings(copies, [uuid.uuid4().hex for _ in copies], uid, position, now)
-    state.DB.executemany("INSERT INTO chat_roles(id, user_id, name, text, position, origin, created, updated)"
-                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", values)
-    state.DB.execute("UPDATE users SET roles_seeded = ? WHERE id = ? AND roles_seeded IS NULL", (now, uid))
-    return len(copies)
+def _install(uid: int, lang: str, *, refill: bool) -> int | None:
+    with sections.transaction():
+        return core.library_install_roles(state.DB, uid, lang, refill, MAX_ROLES, lambda: uuid.uuid4().hex, clock.NOW)
 
 
 def list_for(uid: int, lang: str) -> list[dict]:
     """Библиотека учётки; первое чтение засевает её умолчаниями языка `lang` — один раз."""
-    with sections.transaction():
-        row = state.DB.execute("SELECT roles_seeded FROM users WHERE id = ?", (uid,)).fetchone()
-        if row is not None and row["roles_seeded"] is None:
-            added = _copy(uid, lang, set())
-            log.info("роли учётки %d: засеяно %d", uid, added)
+    if (added := _install(uid, lang, refill=False)) is not None:
+        log.info("роли учётки %d: засеяно %d", uid, added)
     return core.role_rows(_rows(uid), False)
 
 
@@ -229,11 +212,9 @@ def get(uid: int, role_id: str) -> "dict | None":
 
 def create(uid: int, name: str, text: str) -> dict:
     # без await от проверки до записи: предел не гоняется с другой вкладкой
-    count, position = state.DB.execute(*core.library_position(uid, False, False)).fetchone()
-    if count >= MAX_ROLES:
+    role_id = core.library_insert_role(state.DB, uid, None, (name, text), MAX_ROLES, lambda: uuid.uuid4().hex, clock.NOW)
+    if role_id is None:
         raise HTTPException(422, FULL)
-    role_id, now = uuid.uuid4().hex, clock.NOW()
-    state.DB.execute(*core.library_role_create(uid, role_id, name, text, position, now))
     log.info("роль %s создана", role_id[:8])
     return get(uid, role_id)
 
@@ -256,10 +237,7 @@ def delete(uid: int, role_id: str) -> None:
 
 def add_defaults(uid: int, lang: str) -> list[dict]:
     """Недостающие умолчания языка — по `origin`: удалённые из библиотеки возвращаются, правленые не дублируются."""
-    with sections.transaction():
-        have = {r[0] for r in state.DB.execute("SELECT origin FROM chat_roles WHERE user_id = ? AND origin IS NOT NULL",
-                                               (uid,))}
-        added = _copy(uid, lang, have)
+    added = _install(uid, lang, refill=True)
     log.info("роли учётки %d: добавлено умолчаний %d", uid, added)
     return core.role_rows(_rows(uid), False)
 

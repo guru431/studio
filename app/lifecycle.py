@@ -60,11 +60,9 @@ CACHE_NAMES = {
 
 def reset_caches():
     """Очистка данных прежней базы после остановки задач процесса."""
-    for module, names in CACHE_NAMES.items():
-        owner = sys.modules.get(module)
-        if owner is not None:
-            for name in names.split():
-                getattr(owner, name).clear()
+    from studio_native import core
+
+    core.clear_module_caches(sys.modules, CACHE_NAMES)
 
 
 async def run(hooks, *args):
@@ -99,10 +97,7 @@ def forget_sessions(user_id, digests):
     import screenlock
     from studio_native import core
 
-    for digest in digests:
-        bridge.forget(user_id, digest, close_computers=True)
-        owui.forget_session(user_id, digest)
-    core.challenges_forget(screenlock.CHALLENGES, set(digests))
+    core.session_forget(user_id, digests, bridge.forget, owui.forget_session, screenlock.CHALLENGES)
 
 
 def lock_screen(uid, digest):

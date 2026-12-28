@@ -9,7 +9,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn knowledge_rows<'a>(
+pub(crate) fn knowledge_rows<'a>(
     py: Python<'_>,
     doc_id: &'a str,
     text: &'a str,
@@ -24,7 +24,7 @@ fn knowledge_rows<'a>(
 }
 
 #[pyfunction]
-fn knowledge_complete(row: &Value<'_>, size: usize, overlap: usize) -> PyResult<bool> {
+pub(crate) fn knowledge_complete(row: &Value<'_>, size: usize, overlap: usize) -> PyResult<bool> {
     if row.is_none() {
         return Ok(false);
     }
@@ -39,7 +39,7 @@ fn knowledge_complete(row: &Value<'_>, size: usize, overlap: usize) -> PyResult<
 }
 
 #[pyfunction]
-fn knowledge_attached<'py>(
+pub(crate) fn knowledge_attached<'py>(
     row: &Value<'py>,
     n: &Bound<'py, PyInt>,
     digest: &str,
@@ -110,7 +110,7 @@ fn knowledge_embeds<'py>(
 }
 
 #[pyfunction]
-fn knowledge_vectors<'py>(rows: &List<'py>, vectors: &List<'py>) -> PyResult<List<'py>> {
+pub(crate) fn knowledge_vectors<'py>(rows: &List<'py>, vectors: &List<'py>) -> PyResult<List<'py>> {
     let out = PyList::empty(rows.py());
     for (r, v) in rows.iter().zip(vectors.iter()) {
         out.append((v, r.get_item("id")?))?;

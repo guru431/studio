@@ -185,7 +185,7 @@ fn bridge_notification<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn reminder_targets<'py>(
+pub(super) fn reminder_targets<'py>(
     cards: &Dict<'py>,
     key: &Value<'py>,
     card: &Value<'py>,

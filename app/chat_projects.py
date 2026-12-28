@@ -67,9 +67,7 @@ PROJECTS = " FROM chat_projects p JOIN users u ON u.id = p.user_id" + GRANTS
 
 
 def expire(now: float) -> None:
-    if not state.DB.in_transaction and state.DB.execute(
-            "SELECT 1 FROM chat_project_members WHERE expires <= ? LIMIT 1", (now,)).fetchone():
-        state.DB.execute("DELETE FROM chat_project_members WHERE expires <= ?", (now,))
+    core.project_history_expire(state.DB, now)
 
 
 def access(uid: int, pid: str, *, write: bool = False):
@@ -137,11 +135,7 @@ async def save_project(pid: str, body: ProjectIn, request: Request):
     operations.check(uid)
     row = require(uid, pid)
     fields = _fields(body, row["name"] if row["inbox"] else None)
-    state.DB.execute("UPDATE chat_projects SET name = ?, description = ?, context = ?, memory_on = ?"
-                     " WHERE id = ? AND user_id = ?",
-                     (*fields, pid, uid))
-    if row["inbox"]:
-        state.DB.execute("UPDATE users SET memory_on = ? WHERE id = ?", (body.memory_on, uid))
+    core.project_history_save(state.DB, uid, pid, fields, row["inbox"], body.memory_on)
     return _out(uid, require(uid, pid))
 
 
@@ -203,18 +197,13 @@ async def member_preview(pid: str, body: MemberPreview, request: Request):
     email_accounts.limit_recipients(request)
     member = _recipient(request.state.user.id, body.login)
     # Предпросмотр получает владелец проекта. Названия защищённых чатов участника ему недоступны.
-    count, page, params = core.project_member_queries(pid, member, body, PREVIEW_PAGE, DIALOG_WRITABLE)
-    total = state.DB.execute(count, params).fetchone()[0]
-    dialogs = state.DB.execute(page, params)
     import chat_project_files
-    files = chat_project_files.member_preview(request.state.user.id, pid)
-    return core.chat_member_preview(dialogs, files, total, body.offset, PREVIEW_PAGE, body.role)
+    return core.project_history_preview(state.DB, request.state.user.id, pid, member, body,
+                                        (PREVIEW_PAGE, DIALOG_WRITABLE), chat_project_files.member_preview)
 
 
 def revoke_all(uid):
-    pins, members = core.chat_project_revoke(uid)
-    state.DB.execute(*pins)
-    return state.DB.execute(*members).rowcount
+    return core.project_history_revoke(state.DB, uid)
 
 
 @router.patch("/{pid}/members/{member_id}", status_code=204)
@@ -249,13 +238,10 @@ async def leave(pid: str, request: Request):
 @router.get("/{pid}/chats/{chat_id}")
 async def read_dialog(pid: str, chat_id: str, request: Request):
     access(request.state.user.id, pid)
-    row = state.DB.execute("SELECT title FROM chats WHERE id = ? AND project_id = ? AND deleted IS NULL"
-                           " AND (protected_used = 0 OR user_id = ?)", (chat_id, pid, request.state.user.id)).fetchone()
-    if row is None:
+    result = core.project_history_read(state.DB, request.state.user.id, pid, chat_id)
+    if result is None:
         raise HTTPException(404, {"code": "gone", "message": "такого диалога нет"})
-    messages = state.DB.execute("SELECT role, content, skill FROM messages WHERE chat_id = ? AND unchosen = 0"
-                                " AND (role = 'user' OR status IN ('done', 'stopped')) ORDER BY created, rowid", (chat_id,))
-    return core.shared_dialog(row["title"], messages)
+    return result
 
 
 @router.get("/{pid}/memory")

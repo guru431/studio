@@ -131,22 +131,16 @@ async def delete_own_account(body: DeleteAccount, request: Request):
 
 def _session_digest(uid: int, sid: str) -> str:
     if HANDLE.fullmatch(sid):
-        for row in state.DB.execute("SELECT digest FROM sessions WHERE user_id = ? AND expires > ?", (uid, clock.NOW())):
-            if security_log.handle(row["digest"]) == sid:
-                return row["digest"]
+        digest = core.account_session_key(state.DB, uid, clock.NOW(), sid, security_log.handle)
+        if digest is not None:
+            return digest
     raise HTTPException(404, {"code": "not_found", "message": "такой сессии нет — она уже завершена"})
 
 
 @router.get("/sessions")
 async def list_sessions(request: Request):
     uid, current = request.state.user.id, request.state.digest
-    rows = state.DB.execute(
-        "SELECT s.digest, s.created, COALESCE(s.active, s.seen) AS active, s.device, s.mobile,"
-        " s.browser, s.os, s.model, s.label, s.ip,"
-        " EXISTS (SELECT 1 FROM push_subs p WHERE p.digest = s.digest) AS push,"
-        " EXISTS (SELECT 1 FROM ntfy_devices n WHERE n.digest = s.digest AND n.enabled = 1) AS ntfy"
-        " FROM sessions s WHERE s.user_id = ? AND s.expires > ?", (uid, clock.NOW())).fetchall()
-    return {"items": core.session_cards(rows, current, security_log.handle)}
+    return core.account_session_list(state.DB, uid, clock.NOW(), current, security_log.handle)
 
 
 @router.patch("/sessions/{sid}", status_code=204)
@@ -188,25 +182,14 @@ async def emergency(body: Emergency, request: Request):
     await auth.confirm_password(uid, body.password, "аварийный выход", digest=request.state.digest)
     security_log.record(uid, "emergency", detail="agents" if body.agents else None, digest=request.state.digest,
                         ip=auth.client_ip(request))
-    state.DB.execute("BEGIN IMMEDIATE")
-    try:
+    with state.transaction(immediate=True, nested=False):
         # выдачи проектов её компьютеров — всегда: украденная сессия могла выдать доступ своей учётке
         grants = project_access.granted(uid)
         project_access.drop(grants)
         chat_projects.revoke_all(uid)
         # и почтовые ссылки и коды (смена почты, восстановление, код входа): чужой, знающий пароль, мог их запросить;
         # и ссылки на файлы «Моих файлов» — уже открытый по ним файл закрывает проверка строки на каждом запросе
-        for query in core.emergency_deletions(uid):
-            state.DB.execute(*query)
-        digests = auth.end_sessions(uid)
-        state.DB.execute("DELETE FROM chat_shares WHERE agent_id IN (SELECT id FROM agents WHERE user_id = ?)", (uid,))
-        state.DB.execute("UPDATE users SET password_reset = NULL WHERE id = ?", (uid,))  # совет сброса исполнен
-        revoked = state.DB.execute("DELETE FROM agents WHERE user_id = ? RETURNING id, name",
-                                   (uid,)).fetchall() if body.agents else []
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+        digests, revoked = core.account_emergency(state.DB, uid, body.agents)
     ip = auth.client_ip(request)
     for agent in revoked:
         bridge.record(uid, agent["id"], agent["name"], "revoke", device="аварийный выход", ip=ip)
@@ -248,19 +231,6 @@ def _label(blob) -> "str | None":
         return None
 
 
-def _item_share(row) -> dict:
-    """Строка ссылки как dict; у ссылки на запись раздела (`chat_shares.SECTIONS`) — ещё `section`, название записи
-    (имя, у картинки и ролика — начало промпта, у чата «Озвучки» — начало первой озвученной записи, у переписки Open WebUI —
-    `label`) и в корзине ли она: тогда получателю ссылка недоступна."""
-    import chat_shares
-    item = None
-    for query in core.share_titles(row, chat_shares.ITEMS, chat_shares.GALLERY_FEEDS):
-        item = state.DB.execute(*query).fetchone()
-        if item is not None:
-            break
-    return core.account_share(row, item, chat_shares.SECTIONS, chat_shares.OWUI, _label)
-
-
 def _file_links(uid) -> int:
     """Действующие ссылки на файлы «Моих файлов» учётки (my_files.py: список — там же, «Мои ссылки»)."""
     return state.DB.execute("SELECT (SELECT COUNT(*) FROM file_links WHERE user_id = ? AND revoked IS NULL AND expires > ?)"
@@ -272,26 +242,15 @@ def _file_links(uid) -> int:
 async def access(request: Request):
     """Все выданные доступы к проектам чата и компьютеров учётки (и к исчезнувшим папкам), ссылки «Поделиться» и
     число действующих ссылок на файлы (`file_links`; сами ссылки — в «Моих файлах»)."""
+    import chat_shares
+
     uid = request.state.user.id
     project_access.expire()
-    members = state.DB.execute(
-        "SELECT m.agent_id, a.name AS computer, m.project, m.user_id, u.login, u.disabled, m.created, m.role, m.expires"
-        " FROM project_members m JOIN agents a ON a.id = m.agent_id JOIN users u ON u.id = m.user_id"
-        " WHERE a.user_id = ? ORDER BY a.name, m.project, u.login", (uid,)).fetchall()
-    shares = [_item_share(r) for r in state.DB.execute(
-        "SELECT s.id, s.chat_id, s.agent_id, a.name AS computer, s.project, s.session_id, c.title, s.label, s.created,"
-        " s.expires, c.deleted IS NOT NULL AS trashed, c.protected_used = 1 AS protected,"
-        " s.views, s.viewed, s.fails, s.item_kind, s.item_id, s.user_id FROM chat_shares s LEFT JOIN chats c ON c.id = s.chat_id"
-        " LEFT JOIN agents a ON a.id = s.agent_id WHERE s.user_id = ? AND (s.expires IS NULL OR s.expires > ?)"
-        " ORDER BY s.created DESC", (uid, clock.NOW()))]
-    aids = core.account_computers(members, shares)
+    registry = chat_shares.ITEMS, chat_shares.GALLERY_FEEDS, chat_shares.SECTIONS, chat_shares.OWUI
+    members, shares, aids = core.owner_access_rows(state.DB, uid, clock.NOW, registry, _label)
     names = await _project_names(request, aids) if aids else {}
     chat_projects.expire(clock.NOW())
-    chat_members = state.DB.execute(
-        "SELECT p.id AS project, p.name, u.id AS user_id, u.login, u.disabled, m.role, m.expires"
-        " FROM chat_project_members m JOIN chat_projects p ON p.id = m.project_id"
-        " JOIN users u ON u.id = m.user_id WHERE p.user_id = ? ORDER BY p.name, u.login", (uid,)).fetchall()
-    return {**core.account_access(members, chat_members, shares, names), "file_links": _file_links(uid)}
+    return core.owner_access_view(state.DB, uid, members, shares, names, _file_links)
 
 
 @router.delete("/access/members/{aid}/{pid}/{member}", status_code=204)
@@ -345,20 +304,11 @@ async def revoke_access(request: Request):
     """«Отозвать всё»: выдачи проектов чата и компьютеров, все ссылки «Поделиться» и все
     ссылки на файлы «Моих файлов» (открытый по ним файл закрывает проверка строки на каждом запросе `/f/file`)."""
     uid = request.state.user.id
-    state.DB.execute("BEGIN IMMEDIATE")
-    try:
+    with state.transaction(immediate=True, nested=False):
         grants = project_access.granted(uid)
         project_access.drop(grants)
         chat_grants = chat_projects.revoke_all(uid)
-        shares = state.DB.execute("DELETE FROM chat_shares WHERE user_id = ? OR agent_id IN"
-                                  " (SELECT id FROM agents WHERE user_id = ?)", (uid, uid)).rowcount
-        files = _file_links(uid)
-        state.DB.execute("DELETE FROM file_links WHERE user_id = ?", (uid,))      # и отозванные, и истёкшие
-        state.DB.execute("DELETE FROM project_links WHERE user_id = ?", (uid,))
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+        shares, files = core.account_revoke_links(state.DB, uid, _file_links)
     project_access.notify_revoked(request, grants)
     for event, detail in core.revoked_notices(chat_grants, shares, files):
         security_log.record(uid, event, detail=detail, digest=request.state.digest, ip=auth.client_ip(request))

@@ -15,7 +15,7 @@ from studio_native import core
 import uuid
 from code_transport import (
     ACCESS, BAD_BODY, DiscoveryQuery, SEARCH_WAIT, SSE_HEADERS, _Watch, _event, _first, _idle,
-    _prior, _refuse, _relay, _repeated, _turn_back, _unsent, _warn, _watched, _window,
+    _prior, _refuse, _relay, _repeated, _turn_back, _warn, _watched, _window,
     agent_access, chat_engine, check_chat, check_pid, log, open_without_pin, own_agent,
     require_capability, require_engine, require_engine_feature,
 )
@@ -116,9 +116,9 @@ class Turn(ChatSettings):
     replace_message_id: str | None = Field(None, min_length=1, max_length=100, pattern=r"^[^\x00-\x1f]+$")
 
 
-def _turn_images(images: list[TurnImage]) -> list[dict]:
+def _turn_images(images: list[TurnImage], attachments: list[TurnAttachment]) -> tuple[list[dict], list[dict]]:
     try:
-        return core.turn_images([i.model_dump() for i in images], code_transport.IMAGE_MAX, IMAGES_MAX)
+        return core.agent_turn_files(images, attachments, code_transport.IMAGE_MAX, IMAGES_MAX)
     except ValueError as exc:
         raise _refuse(422, "invalid", str(exc)) from None
     except OverflowError as exc:
@@ -131,15 +131,6 @@ def _turn_counts(link, images: int, attachments: int) -> None:
     counts = bridge.turn_limits(link.hello) if link is not None else bridge.LIMITS_MAX
     if message := core.attachment_error(counts, images, attachments):
         raise _refuse(422, "invalid", message)
-
-
-def _turn_attachments(items: list[TurnAttachment], images: list[dict]) -> list[dict]:
-    try:
-        return core.turn_attachments([i.model_dump() for i in items], images, code_transport.IMAGE_MAX, IMAGES_MAX)
-    except ValueError as exc:
-        raise _refuse(422, "invalid", str(exc)) from None
-    except OverflowError as exc:
-        raise _refuse(413, "too_large", str(exc)) from None
 
 
 class Answer(BaseModel):
@@ -182,8 +173,7 @@ async def search_everywhere(body: DiscoveryQuery, request: Request):
     query = body.query.strip()
     if not query:
         raise _refuse(422, "query", "пустой запрос")
-    agents = [dict(r) for r in state.DB.execute("SELECT id, name, user_id, has_pin FROM agents WHERE user_id = ?"
-                                                " ORDER BY created, id", (request.state.user.id,))]
+    agents = core.agent_search_devices(state.DB, request.state.user.id)
 
     async def one(agent: dict) -> dict:
         link = bridge.LINKS.get(agent["id"])
@@ -284,14 +274,8 @@ async def chats(aid: int, pid: str, request: Request):
     check_pid(pid)
     refresh = request.query_params.get("refresh") == "true" or request.headers.get('x-studio-refresh') == 'true'
     data = await code_transport.ask(request, aid, "chats", project=pid, refresh=refresh)
-    rows = state.DB.execute(
-        "SELECT project, session_id, state, created, updated, engine, origin, new_draft FROM code_chats"
-        " WHERE agent_id = ? AND user_id = ? AND project = ?", (aid, agent["user_id"], pid))
     include_studio = studio_cli.available(request.state.user.id, agent["user_id"])
-    result, update = core.agent_chat_listing(data, rows, (aid, pid), include_studio, ACCESS)
-    if update:
-        state.DB.execute(*update)
-    return result
+    return core.agent_chat_index(state.DB, agent["user_id"], aid, pid, data, include_studio, ACCESS)
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats")
@@ -311,10 +295,9 @@ async def new_chat(aid: int, pid: str, request: Request):
         raise _refuse(409, "unsupported", "Установите Claude Code на компьютере")
     chat, now = str(uuid.uuid4()), clock.NOW()
     recent = NEW_CHATS.setdefault(aid, deque())
-    if not core.chat_quota(recent, now, NEW_CHATS_PER_MIN):
+    scope = agent["user_id"], aid, pid, chat, engine
+    if not core.agent_create_chat(state.DB, scope, recent, now, NEW_CHATS_PER_MIN):
         raise _refuse(429, "too_many", TOO_MANY)
-    state.DB.execute(*core.agent_chat_insert(agent["user_id"], aid, pid, chat, now, engine, True))
-    recent.append(now)  # Между проверкой лимита и INSERT нет await; отказ БД не расходует лимит.
     _event(request, agent, "session_start")
     return JSONResponse({"chat": chat, "engine": engine}, status_code=201)
 
@@ -382,11 +365,7 @@ async def delete_chat(aid: int, pid: str, chat: str, request: Request):
             _warn(request, aid, "chat_delete", e)
             raise
     import workspace                     # он импортирует этот модуль: на загрузке — кольцо
-    state.DB.execute("DELETE FROM code_chats WHERE user_id = ? AND agent_id = ? AND project = ? AND session_id = ?",
-                     (uid, aid, pid, chat))
-    state.DB.execute("DELETE FROM chat_shares WHERE agent_id = ? AND project = ? AND session_id = ?", (aid, pid, chat))
-    workspace.drop_chat(aid, pid, chat)
-    code_attention.forget(aid, chat)
+    core.agent_forget_chat(state.DB, uid, aid, pid, chat, workspace.drop_chat, code_attention.forget)
     return Response(status_code=204)
 
 
@@ -450,8 +429,8 @@ async def project_seen(aid: int, pid: str, body: ProjectSeen, request: Request):
     own_agent(request, aid)
     check_pid(pid)
     await agent_access(aid, request)
-    for item in body.items:
-        code_attention.seen(aid, pid, item.chat, item.attention, request.state.user.id)
+    core.agent_mark_read(state.DB, aid, pid, request.state.user.id,
+                         ((item.chat, item.attention) for item in body.items))
     return Response(status_code=204)
 
 
@@ -488,16 +467,9 @@ def _check_rights(aid, engine, access, request=None):
 def _agent_settings(aid, engine, body):
     link = bridge.LINKS.get(aid)
     try:
-        extra, required = core.turn_settings(bool(link and link.hello.get("android_v1")), engine, body)
+        return core.agent_extra_settings(link, aid, engine, body, require_engine_feature, require_capability)
     except ValueError as exc:
         raise _refuse(422, "invalid", str(exc)) from None
-    if required == "directories":
-        require_engine_feature(aid, engine, required)
-    elif required:
-        require_capability(aid, required)
-    if extra.get("additional_directories") and not core.turn_directories(extra["additional_directories"]):
-        raise _refuse(422, "invalid", "Нужны полные пути каталогов без шаблонов")
-    return extra
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/turn")
@@ -534,8 +506,7 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
         raise _refuse(422, "text", NO_TEXT)
     before_decode = bridge.LINKS.get(aid)
     _turn_counts(before_decode, len(body.images), len(body.attachments))
-    images = await asyncio.to_thread(_turn_images, body.images)
-    attachments = await asyncio.to_thread(_turn_attachments, body.attachments, images)
+    images, attachments = await asyncio.to_thread(_turn_images, body.images, body.attachments)
     link = bridge.LINKS.get(aid)
     if link is not before_decode:
         _turn_counts(link, len(images), len(attachments))
@@ -564,16 +535,9 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
         return _repeated(request, aid, *prior)
     if op == "steer":
         return _relay(await _first(key, op, code_transport.ask(request, aid, op, project=pid, chat=chat, **args)))
-    state.DB.execute("UPDATE code_chats SET new_draft = 0 WHERE agent_id = ? AND project = ? AND session_id = ?",
-                     (aid, pid, chat))
-    # Push хода — начавшему его участнику; не принят — прежний адресат идущего хода.
-    member = request.state.user.id if agent["user_id"] != request.state.user.id else None
-    initiator_back = bridge.initiated(aid, chat, member, pid)
-    # до просьбы, как `initiated`: зеркало после хода — той же сессией; ход участника зеркала не трогает;
-    # не принят — запись идущего хода остаётся какой была
-    owner_back, owner_accepted = bridge.owner_turn(aid, chat, pid, request if member is None else None)
-    # до просьбы, как `_watched`; окно, начавшее ход, читает этот поток — оно смотрит чат (`bridge.windows`)
-    q = bridge.watch(aid, chat, bridge.tag(request.state.digest), request.state.user.id, _window(request), pid)
+    # До просьбы резервируем адресата push, намерение зеркала и очередь окна. При отказе возвращаем обе записи.
+    initiator_back, owner_back, owner_accepted, q = core.agent_start_turn(
+        state.DB, request, agent, scope, bridge, _window)
     try:
         data = await _first(key, op, code_transport.ask(request, aid, op, chat=chat, project=pid, **args))
     except BaseException as error:
@@ -585,15 +549,8 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
         _turn_back(key, undo, error)
         raise
     log.info("пользователь %d: компьютер %d — ход", request.state.user.id, aid)
-    turn_id = data.get("turn")
-    owner_accepted(turn_id)
-    if engine == "studio":
-        now = clock.NOW()
-        state.DB.execute("INSERT INTO code_chats(user_id,agent_id,project,session_id,state,created,updated,engine)"
-                         " VALUES(?,?,?,?,'open',?,?,'studio') ON CONFLICT(agent_id,session_id) DO NOTHING",
-                         (agent["user_id"], aid, pid, chat, now, now))
-    return _Watch(aid, chat, q, request.state.digest,
-                  first=("turn", {"turn": turn_id if isinstance(turn_id, str) else None}), pid=pid, studio=engine == "studio")
+    first = core.agent_accepted_turn(state.DB, agent["user_id"], scope, data, owner_accepted, clock.NOW)
+    return _Watch(aid, chat, q, request.state.digest, first=first, pid=pid, studio=engine == "studio")
 
 
 class Claim(BaseModel):
@@ -621,12 +578,12 @@ async def unsent_ack(aid: int, pid: str, chat: str, body: UnsentAck, request: Re
     own_agent(request, aid)
     check_pid(pid)
     check_chat(chat)
-    if not core.recovered_ids(body.items):
-        raise _refuse(422, "invalid", BAD_BODY)
-    link = bridge.LINKS.get(aid)
-    if link and link.hello.get("unsent_recovery"):
-        await code_transport.ask(request, aid, "unsent_ack", project=pid, chat=chat, items=body.items, passive=True,
-                  **({"versions": body.versions} if body.versions else {}))
+    try:
+        options = core.agent_ack_options(bridge.LINKS.get(aid), body)
+    except ValueError:
+        raise _refuse(422, "invalid", BAD_BODY) from None
+    if options:
+        await code_transport.ask(request, aid, "unsent_ack", project=pid, chat=chat, **options)
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/queue/pause")
@@ -684,13 +641,12 @@ async def live(aid: int, pid: str, chat: str, request: Request):
             _warn(request, aid, "watch", e)
             raise
         q, data = None, {}
-    unsent = _unsent(data.get("unsent"), request.state.user.id)
-    if data.get("running") is not True:
+    running, first = core.agent_resume(data, request.state.user.id)
+    if not running:
         if q is not None:
             bridge.unwatch(aid, chat, q)
-        return StreamingResponse(_idle(unsent, request.state.digest, (aid, pid), studio=studio), media_type="text/event-stream",
+        return StreamingResponse(_idle(first, request.state.digest, (aid, pid), studio=studio), media_type="text/event-stream",
                                  headers=SSE_HEADERS)
-    first = ("unsent", {"unsent": unsent}) if unsent else None
     return _Watch(aid, chat, q, request.state.digest, first=first, live=True, pid=pid, studio=studio)
 
 
@@ -703,10 +659,8 @@ async def answer(aid: int, pid: str, chat: str, body: Answer, request: Request):
     own_agent(request, aid)
     check_pid(pid)
     check_chat(chat)
-    link = bridge.LINKS.get(aid)
-    watched = {"watched": bridge.windows(aid, chat, pid)} if link is not None and link.hello.get("answer_takeover") else {}
-    await code_transport.ask(request, aid, "answer", project=pid, chat=chat, request_id=body.request_id, decision=body.decision,
-              message=body.message, answers=body.answers, **watched)
+    options = core.agent_answer_options(bridge.LINKS.get(aid), body, aid, chat, pid, bridge.windows)
+    await code_transport.ask(request, aid, "answer", project=pid, chat=chat, **options)
     return Response(status_code=204)
 
 

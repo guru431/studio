@@ -12,7 +12,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn delivery_languages(rows: &Value<'_>) -> PyResult<Vec<String>> {
+pub(super) fn delivery_languages(rows: &Value<'_>) -> PyResult<Vec<String>> {
     let mut langs = BTreeSet::<String>::new();
     for row in rows.try_iter()? {
         langs.insert(row?.get_item("lang")?.extract()?);
@@ -76,7 +76,7 @@ fn notice_visible(
 }
 
 #[pyfunction]
-fn smtp_environment<'py>(
+pub(super) fn smtp_environment<'py>(
     env: &Value<'py>,
     mode: &Value<'py>,
     port: &Value<'py>,
@@ -91,7 +91,7 @@ fn smtp_environment<'py>(
 }
 
 #[pyfunction]
-fn smtp_control(password: Option<&str>) -> bool {
+pub(super) fn smtp_control(password: Option<&str>) -> bool {
     password.is_some_and(|s| s.bytes().any(|b| b.is_ascii_control()))
 }
 
@@ -114,7 +114,7 @@ fn smtp_destination<'py>(config: &Dict<'py>) -> PyResult<Destination<'py>> {
 }
 
 #[pyfunction]
-fn smtp_apply<'py>(config: &Dict<'py>, previous: &Dict<'py>) -> PyResult<bool> {
+pub(super) fn smtp_apply<'py>(config: &Dict<'py>, previous: &Dict<'py>) -> PyResult<bool> {
     if config.as_any().get_item("password")?.is_none() {
         let saved = previous.call_method1("get", ("password", ""))?;
         if saved.is_truthy()? {
@@ -163,7 +163,7 @@ fn mail_public_fields(data: &Value<'_>) -> bool {
 }
 
 #[pyfunction]
-fn session_cards<'py>(
+pub(super) fn session_cards<'py>(
     rows: &List<'py>,
     current: &Value<'py>,
     handle: &Value<'py>,

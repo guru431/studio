@@ -142,7 +142,7 @@ fn owui_signin(status: i32, body: &Dict<'_>) -> &'static str {
 }
 
 #[pyfunction]
-fn owui_identity<'py>(body: &Dict<'py>) -> PyResult<Dict<'py>> {
+pub(crate) fn owui_identity<'py>(body: &Dict<'py>) -> PyResult<Dict<'py>> {
     Ok(
         obj!(body.py(),"owui_user_id"=>body.as_any().get_item("id")?, "name"=>body.get_item("name")?, "email"=>body.get_item("email")?),
     )

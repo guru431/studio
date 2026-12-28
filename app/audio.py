@@ -141,17 +141,13 @@ async def mp3_of(parts: list[Path], dst: Path) -> None:
 
 def mp3_format(path: Path) -> "tuple | None":
     """Версия MPEG, слой, индекс частоты и «моно» первого кадра mp3 (после тега ID3v2); не mp3 или не читается — None."""
-    try:
-        with open(path, "rb") as f:
-            return core.audio_mp3_format(f)
-    except OSError:
-        return None
+    return core.audio_mp3_file(path)
 
 
 async def join_mp3(parts: list[Path], dst: Path) -> None:
     """mp3 записей озвучки по порядку — один mp3: одного вида (`mp3_format`) — без перекодирования (демультиплексор
     concat, `-c copy`), иначе (разные частоты моделей чата) — `mp3_of`. Список частей — рядом с `dst`, уходит сразу."""
-    compatible = await file_io(core.audio_compatible, (mp3_format(p) for p in parts))
+    compatible = await file_io(core.audio_mp3_files, parts)
     if not compatible:
         await mp3_of(parts, dst)
         return

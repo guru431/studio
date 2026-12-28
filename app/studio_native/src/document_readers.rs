@@ -13,7 +13,7 @@ type Value<'py> = Bound<'py, PyAny>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn pdf_page_layers<'py>(
+pub(super) fn pdf_page_layers<'py>(
     pages: &Value<'py>,
     limit: usize,
     threshold: Option<usize>,
@@ -67,7 +67,7 @@ fn document_member<'py>(
 }
 
 #[pyfunction]
-fn document_text<'py>(
+pub(super) fn document_text<'py>(
     reader: &str,
     value: &Value<'py>,
     limit: usize,

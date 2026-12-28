@@ -15,15 +15,8 @@ def describe(user_agent: str | None) -> tuple[str | None, str | None, str | None
 
 def remember(digest: str, user_agent: str | None, ip: str, device: str | None = None) -> None:
     """Вход и heartbeat обновляют только собственную строку. Неизменившаяся строка не переписывается."""
-    browser, os, model = describe(user_agent)
     try:
         address = str(ipaddress.ip_address(ip))
     except ValueError:
         address = None
-    # Пустые заголовки старого клиента не стирают уже известные сведения.
-    state.DB.execute(
-        "UPDATE sessions SET browser = COALESCE(?, browser), os = COALESCE(?, os),"
-        " model = COALESCE(?, model), ip = COALESCE(?, ip), device = COALESCE(?, device) WHERE digest = ? AND"
-        " (browser IS NOT COALESCE(?, browser) OR os IS NOT COALESCE(?, os)"
-        " OR model IS NOT COALESCE(?, model) OR ip IS NOT COALESCE(?, ip) OR device IS NOT COALESCE(?, device))",
-        (browser, os, model, address, device, digest, browser, os, model, address, device))
+    core.session_remember(state.DB, digest, user_agent, address, device)

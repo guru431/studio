@@ -219,15 +219,7 @@ async def save_access(body: AccessIn, request: Request):
         raise cleaner_client.refused("Подключение изменилось: проверьте запрос ещё раз")
     encrypted = security.encrypt(key)
     with sections.transaction():
-        state.DB.execute("UPDATE cleaner_manual_access SET active = 0 WHERE user_id = ? AND active = 1", (uid,))
-        row = state.DB.execute(
-            "INSERT INTO cleaner_manual_access(user_id, base_url, remote_owner, token_enc) VALUES (?, ?, ?, ?)"
-            " ON CONFLICT(user_id, base_url, remote_owner) DO UPDATE SET active = 1, token_enc = excluded.token_enc"
-            " RETURNING id", (uid, address, owner, encrypted),
-        ).fetchone()
-        state.DB.execute("UPDATE cleaner_contexts SET token_enc = ?"
-                         " WHERE user_id = ? AND resource = 'manual' AND connection_id = ?",
-                         (encrypted, uid, -row["id"]))
+        core.cleaner_manual_activate(state.DB, uid, address, owner, encrypted)
     return _access_status(uid)
 
 
@@ -241,9 +233,7 @@ async def chats(request: Request, unified: bool = False):
             _, result = await _current_call(request, "GET", "/chats", timeout=httpx.Timeout(10, connect=3))
             items = result.get("items", [])
         return core.cleaner_manual_chats(access, items, workspace_origin())
-    rows = state.DB.execute("SELECT id, created FROM cleaner_contexts WHERE resource = 'manual' AND user_id = ?"
-                            " ORDER BY created DESC, id DESC", (uid,))
-    return core.cleaner_manual_chats(access, [dict(row) for row in rows], None)
+    return core.cleaner_manual_list(state.DB, uid, access)
 
 
 @router.get("/history")

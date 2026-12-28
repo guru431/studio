@@ -58,16 +58,8 @@ def _entries() -> list[Entry]:
     import translate
     add = core.CardEntries(Entry, httpx.URL, sections.is_local)
 
-    def videos():
-        for row in state.DB.execute("SELECT id, user_id, connection_id, model, state, created FROM videos"
-                                    " WHERE state IN ('queued', 'in_progress')").fetchall():
-            try:
-                conn = connections.get(row["user_id"], row["connection_id"], gate=False)
-            except HTTPException:                    # подключение удалено: ролик своё доживает без нас
-                continue
-            yield row, conn
-
-    core.card_jobs(images.JOBS, videos(), (transcripts.JOBS, speeches.JOBS, ocr.JOBS, translate.JOBS),
+    videos = core.card_videos(state.DB, connections.get, HTTPException)
+    core.card_jobs(images.JOBS, videos, (transcripts.JOBS, speeches.JOBS, ocr.JOBS, translate.JOBS),
                    chat.STREAMS, (images.TEXT_KINDS, ocr.QUEUED, translate.QUEUED, translate.SCANNING),
                    clock.NOW, add)
     return add.rows

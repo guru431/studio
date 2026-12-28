@@ -49,10 +49,7 @@ def service(kind, request):
 
 
 def wav_bytes(raw, *, sample):
-    with wave.open(BytesIO(raw), "rb") as source:
-        rate, frames = source.getframerate(), source.getnframes()
-        width, channels = source.getsampwidth(), source.getnchannels()
-        return core.clean_wav(rate, frames, width, channels, sample, source.readframes)
+    return core.wave_clean(raw, sample)
 
 
 async def voice(send, files, opts):

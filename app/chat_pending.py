@@ -89,13 +89,14 @@ def _receipt(chat_id: str, pending_id: str, body: PendingIn) -> "dict | None":
     """Повтор ответа после обрыва связи: квитанция в `chat_turn_requests` (та же, что у хода) — тот же ответ получает
     ответ повтора хода (`{replayed, user_message_id, assistant_message_id}`), другой ответ с тем же id — 409
     `request_conflict`."""
-    row = state.DB.execute("SELECT fingerprint FROM chat_turn_requests WHERE chat_id = ? AND request_id = ?",
-                           (chat_id, body.request_id)).fetchone()
-    if row is None:
+    receipt = core.dialog_receipt(state.DB, chat_id, body.request_id, body, lambda value: _fingerprint(pending_id, value))
+    if receipt is None:
         return None
-    if row["fingerprint"] != _fingerprint(pending_id, body):
+    if receipt == "request_conflict":
         raise HTTPException(409, {"code": "request_conflict", "message": "Эта отправка уже содержит другой ответ"})
-    return {"replayed": True, **chat_records._turn_receipt(chat_id, body.request_id)}
+    if receipt == "request_gone":
+        raise HTTPException(409, {"code": "request_gone", "message": "Ответ этой отправки уже заменён или удалён"})
+    return {"replayed": True, **receipt}
 
 
 def arguments_view(arguments: str) -> list:
@@ -115,15 +116,7 @@ async def pause(task, kind: str, call, view: dict) -> str:
     pid = uuid.uuid4().hex
     # Картинки в паузе храним ссылками на media. Продолжение прочитает файлы заново.
     payload = core.paused_turn(task, call, view, chat_core.photo_refs(task.messages, task.photos), _target)
-    sealed = security.encrypt(core.json_encode(payload, ensure_ascii=False)).decode("ascii")
-    shown = security.encrypt(core.json_encode(view, ensure_ascii=False)).decode("ascii")   # выдаче сообщений — только он
-    state.DB.execute("INSERT INTO chat_pending(id, chat_id, message_id, kind, payload, view, created)"
-                     " VALUES (?, ?, ?, ?, ?, ?, ?)", (pid, task.chat_id, task.message_id, kind, sealed, shown, clock.NOW()))
-    # шаг вызова — сразу (в payload его нет: продолжение запишет вместо него итог вызова)
-    task._step(waiting_step(kind, view))
-    task.paused = pid
-    task.fresh = True
-    task.put("pending", {"id": pid, "kind": kind, **view})
+    core.pending_save(state.DB, pid, task, kind, payload, view, (security.encrypt, clock.NOW, waiting_step))
     notify(task.user_id, task.chat_id)               # push вида `ask` без содержимого
     log.info("чат %s: ответ %s — пауза %s (%s)", task.chat_id[:8], task.message_id[:8], pid[:8], kind)
     return pid
@@ -141,12 +134,7 @@ def waiting_step(kind: str, view: dict) -> dict:
 def _unanswer(message_id: str) -> None:
     """Пауза снята без ответа (новое сообщение, срок): шаг `waiting` ответа больше не ждёт, вызов MCP — `refused`
     (не запускался); следующий ход отдаёт его текст модели (chat_core.compose) — вопрос не теряется."""
-    row = state.DB.execute("SELECT tools FROM messages WHERE id = ?", (message_id,)).fetchone()
-    steps = core.json_decode(row["tools"] or "[]") if row is not None else []
-    steps = core.expire_steps(steps)
-    if steps is None:
-        return
-    state.DB.execute("UPDATE messages SET tools = ? WHERE id = ?", (core.json_encode(steps, ensure_ascii=False), message_id))
+    core.pending_unanswer(state.DB, message_id)
 
 
 def _payload(row, column: str = "payload") -> "dict | None":
@@ -174,11 +162,7 @@ def open_views(chat_id: str) -> dict:
 
 def supersede(chat_id: str) -> None:
     """Новый ход диалога: открытая пауза больше не ждёт ответа, её шаг — без ответа (синхронно — в транзакции хода)."""
-    for row in state.DB.execute("SELECT id, message_id FROM chat_pending WHERE chat_id = ? AND resolved IS NULL",
-                                (chat_id,)).fetchall():
-        state.DB.execute(f"UPDATE chat_pending SET {RESOLVE}, outcome = 'superseded' WHERE id = ?",
-                         (clock.NOW(), row["id"]))
-        _unanswer(row["message_id"])
+    core.pending_supersede(state.DB, chat_id, RESOLVE, clock.NOW)
 
 
 def _gone() -> HTTPException:
@@ -238,8 +222,7 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
     if (receipt := _receipt(chat_id, pending_id, body)) is not None:   # тот же ответ, пока ждали список моделей
         return receipt
     # без await до COMMIT: второй ответ и новый ход не вклинятся
-    state.DB.execute("BEGIN")
-    try:
+    with state.transaction(nested=False):
         fresh = chat_core._chat_row(uid, chat_id)
         if core.dialog_model_changed(fresh, row, False):
             raise _changed()
@@ -252,34 +235,18 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
                 raise _changed() from None
             except upstream.UpstreamRefused:
                 pass                                 # ключ не расшифровался — скажет запрос к модели
-        if state.DB.execute(f"UPDATE chat_pending SET {RESOLVE}, outcome = ? WHERE id = ? AND resolved IS NULL",
-                            (clock.NOW(), body.action, pending_id)).rowcount != 1:
+        reopened = core.pending_reopen(state.DB, uid, chat_id, pending, body, RESOLVE,
+                                       (clock.NOW, chat_core._busy, chat_limits.USER_STREAMS))
+        if reopened is None:
             raise _gone()
-        chat_core._busy(chat_id)
-        if state.DB.execute(
-                "SELECT COUNT(*) FROM messages m JOIN chats c ON c.id = m.chat_id WHERE c.user_id = ?"
-                " AND m.via = 'server' AND m.status = 'streaming'", (uid,)).fetchone()[0] >= chat_limits.USER_STREAMS:
+        if reopened == "streams":
             raise HTTPException(429, {"code": "streams", "message": (
                 f"Сразу идёт не больше {chat_limits.USER_STREAMS} ответов в разных диалогах — дождитесь одного из них"
                 " или остановите")})
-        mid = pending["message_id"]
-        # невыбранный вариант не продолжается (карточка в другой вкладке): пауза ждёт, пока его не выберут снова
-        if state.DB.execute("UPDATE messages SET status = 'streaming', error = NULL WHERE id = ? AND chat_id = ?"
-                            " AND status = 'done' AND unchosen = 0", (mid, chat_id)).rowcount != 1:
-            raise _gone()
-        message = state.DB.execute("SELECT content, reasoning, reasoning_sec, usage, gen_ms, total_ms FROM messages"
-                                   " WHERE id = ?", (mid,)).fetchone()
-        user = state.DB.execute("SELECT id FROM messages WHERE chat_id = ? AND role = 'user'"
-                                " ORDER BY created DESC, rowid DESC LIMIT 1", (chat_id,)).fetchone()
+        mid, message, user_mid = reopened
         kinds = (web.tools_for(conn, mcp_model=sid is not None)
                  if fresh["web"] and not fresh["protected_used"] else [])
         mcp_ids = mcp_sources.dialog_servers(uid, fresh, conn)
-        state.DB.execute("INSERT INTO chat_turn_requests(chat_id,request_id,fingerprint,user_message_id,assistant_message_id) VALUES (?, ?, ?, ?, ?)",
-                         (chat_id, body.request_id, _fingerprint(pending_id, body), user["id"] if user else "", mid))
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
     log.info("чат %s: ответ %s — продолжение после паузы %s (%s)", chat_id[:8], mid[:8], pending_id[:8], body.action)
     thinking, reasoning = chat_records.reasoning_options(conn, model, fresh, model_tool)
     profile = profiles.request_params(conn, model) if conn is not None else {}
@@ -295,7 +262,7 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
                          known=chat_context._known_links(chat_id) if kinds else {},
                          mcp_ids=mcp_ids,
                          mcp_explicit=mcp_client.present(uid, fresh["mcp_ids"]), sampling=sampling,
-                         params=params, thinking=thinking, user_message_id=user["id"] if user else None, **resumed)
+                         params=params, thinking=thinking, user_message_id=user_mid, **resumed)
     chat_limits.STREAMS[mid] = st
     st.task = asyncio.create_task(st.run())
     return chat_stream._EventStream(st, st.user_message_id or "", getattr(request.state, "digest", None))
@@ -333,16 +300,7 @@ def remind() -> None:
         for stale in state.DB.execute(*expired).fetchall():
             _expire(stale)
     rows = state.DB.execute(*active).fetchall()
-    core.pending_prune(SENT, rows)
-    screen = push.on_screen()
-    for row in rows:
-        uid = row["user_id"]
-        targets = core.pending_targets(SENT, row, push.reminders(uid), push.muted(uid, "ask"), screen,
-                                       (now, STARTED, REMIND_TIMES))
-        if targets:
-            path, tag, skip = targets
-            push.notify_later(uid, push.DECISION_NOTICE, path, tag,
-                              title=push.STUDIO, quiet=True, kind="ask", skip=skip)
+    core.pending_reminders(SENT, rows, (now, STARTED, REMIND_TIMES), push)
 
 
 async def _reminders() -> None:

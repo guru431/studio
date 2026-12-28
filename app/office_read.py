@@ -42,21 +42,4 @@ def djvu_pdf(data, layer):
 
 
 def read(name, data, opts):
-    suffix, limit = core.office_reader(name, opts, documents.DocumentError)
-    if suffix == ".docx":
-        text = word(data, bool(opts.get("annotations")))
-    elif suffix == ".pptx":
-        text = "\n\n".join(slides(data))
-    elif limit is not None:
-        if suffix == ".xlsx":
-            text = core.sheet_text(office.sheet_rows(data, all_sheets=True), limit)
-        else:
-            text = core.csv_sample(office.text_rows(documents._plain(data)), limit)
-    else:
-        text = documents.extract(name, data)
-    meta = book_metadata(suffix, data) if suffix in (".epub", ".fb2") else ""
-    limit = int(opts.get("max_chars") or documents.TEXT_MAX_CHARS)
-    try:
-        return core.reading_text(text, meta, bool(opts.get("djvu")), limit, documents.TEXT_MAX_CHARS)
-    except (ValueError, OverflowError):
-        raise documents.DocumentError("проверьте предел символов") from None
+    return core.office_reading(name, data, opts, documents, office, (word, slides, book_metadata))

@@ -87,7 +87,7 @@ fn photo_route<'py>(
 }
 
 #[pyfunction]
-fn photo_restart_target<'py>(
+pub(super) fn photo_restart_target<'py>(
     row: &Value<'py>,
     chain: &Value<'py>,
     gateways: &Value<'py>,
@@ -120,7 +120,7 @@ fn photo_restart_target<'py>(
 }
 
 #[pyfunction]
-fn photo_restart_job<'py>(
+pub(super) fn photo_restart_job<'py>(
     row: &Value<'py>,
     target: &Value<'py>,
     route: &Value<'py>,
@@ -193,7 +193,7 @@ fn photo_text_view<'py>(
 }
 
 #[pyfunction]
-fn photo_feed<'py>(
+pub(super) fn photo_feed<'py>(
     native: &Value<'py>,
     remote: &Value<'py>,
     limit: usize,
@@ -217,7 +217,7 @@ fn photo_feed<'py>(
 }
 
 #[pyfunction]
-fn photo_list_entry<'py>(
+pub(super) fn photo_list_entry<'py>(
     row: &Value<'py>,
     chain: &Value<'py>,
     jobs: &Dict<'py>,
@@ -232,7 +232,7 @@ fn photo_list_entry<'py>(
 }
 
 #[pyfunction]
-fn video_feed<'py>(
+pub(super) fn video_feed<'py>(
     native: &Value<'py>,
     remote: &Value<'py>,
     steps: &Value<'py>,
@@ -257,7 +257,7 @@ fn video_feed<'py>(
 }
 
 #[pyfunction]
-fn video_partial<'py>(
+pub(super) fn video_partial<'py>(
     ident: Value<'py>,
     state: &str,
     clause: &str,

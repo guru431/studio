@@ -41,20 +41,17 @@ async def create_mcp_turn(uid, row, body, request):
     endpoint = core._mcp_chat_endpoint(item)
     controls = mcp_sections.chat_controls(model_tool)
     protected = bool(row["protected_used"] or item["protected"])
-    mcp_ok = controls["mcp_ok"]
-    mcp_ids = mcp_sources.dialog_servers(uid, row, None) if mcp_ok else []
-    kinds = web.tools_for(None, mcp_model=True) if mcp_ok and row["web"] and not protected else []
+    kinds, mcp_ids = native.turn_source_tools(uid, row, None, controls["mcp_ok"], protected,
+                                              web.tools_for, mcp_sources.dialog_servers)
     atts = [] if body.regenerate else core._free_attachments(uid, body.attachment_ids, protected=protected)
     saved = history.get(edit["id"], []) if edit is not None else []
     core._validate_turn(body, atts, saved)
-    if state.DB.execute("SELECT COUNT(*) FROM messages m JOIN chats c ON c.id = m.chat_id WHERE c.user_id = ?"
-                        " AND m.via = 'server' AND m.status = 'streaming'", (uid,)).fetchone()[0] >= core.USER_STREAMS:
+    if native.dialog_stream_limit(state.DB, uid, core.USER_STREAMS):
         raise HTTPException(429, {"code": "streams", "message": "Дождитесь завершения ответов в других диалогах"})
     operations.check(uid)
     scans = core._pending_scans(uid, chat_id, atts, edit, body.edit) if atts or history else []
     now, answer_id = clock.NOW(), uuid.uuid4().hex
-    state.DB.execute("BEGIN")
-    try:
+    with state.transaction(nested=False):
         content, mark = chat_skills.apply(uid, body, edit)    # навык — в начале сообщения
         chat_pending.supersede(chat_id)
         if body.regenerate:
@@ -74,18 +71,13 @@ async def create_mcp_turn(uid, row, body, request):
             kbs = bool(knowledge.chat_kbs(uid, chat_id))
             cut, context = core._excerpt_plan(uid, chat_id, user_mid, model, core._max_images(None, model), system, limit,
                                               kbs, vectors=knowledge.vectors_for(None, protected=protected))
-            wrapped = chat_system.wrap(system, context)
-            tokens = core.estimate_tokens(wrapped)
-            if (limit is not None and tokens > limit - core.RESERVE_TOKENS
-                    and not core._can_summarize(None, wrapped, limit, core.DEFAULT_RATIO, 0, mcp_model=True)):
+            budget = limit, core.DEFAULT_RATIO, 0, core.RESERVE_TOKENS
+            wrapped, tokens = native.turn_budget_check(system, context, None, budget, True, core._can_summarize)
+            if tokens is not None:
                 raise core._too_big(tokens, limit)
             search = bool(cut) or kbs
             messages = [] if search else wrapped
         core._record_turn(row, body, mark, user_mid, answer_id, now, protected, "server", model, consent)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
     thinking, reasoning = core.reasoning_options(None, model, row, model_tool)
     sampling, params = native.turn_parameters({}, row["sampling"], reasoning, False)
     task = core.StreamTask(user_id=uid, chat_id=chat_id, message_id=answer_id, conn=None, model=model, messages=messages,

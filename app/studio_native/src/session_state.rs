@@ -8,7 +8,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Session<'py> = (Value<'py>, Value<'py>, bool, bool);
 
 #[pyfunction]
-fn session_view<'py>(
+pub(super) fn session_view<'py>(
     row: &Value<'py>,
     now: f64,
     renew: bool,
@@ -116,7 +116,7 @@ fn challenge_take<'py>(
 }
 
 #[pyfunction]
-fn challenges_forget(records: &Dict<'_>, digests: &Value<'_>) -> PyResult<()> {
+pub(super) fn challenges_forget(records: &Dict<'_>, digests: &Value<'_>) -> PyResult<()> {
     for key in records.keys() {
         if digests.contains(key.get_item(0)?)? {
             records.del_item(key)?;
@@ -126,7 +126,7 @@ fn challenges_forget(records: &Dict<'_>, digests: &Value<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn screen_state<'py>(
+pub(super) fn screen_state<'py>(
     row: &Value<'py>,
     policy: &Value<'py>,
     selected: &Value<'py>,

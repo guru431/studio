@@ -9,7 +9,7 @@ use pyo3::types::PySlice;
 type Query<'py> = (&'static str, Tuple<'py>);
 
 #[pyfunction]
-fn mail_limit<'py>(
+pub(super) fn mail_limit<'py>(
     now: f64,
     last: f64,
     key: &Value<'py>,
@@ -38,7 +38,7 @@ fn mail_limit<'py>(
 }
 
 #[pyfunction]
-fn mail_token_valid(
+pub(super) fn mail_token_valid(
     row: &Value<'_>,
     kind: &str,
     now: &Value<'_>,
@@ -60,7 +60,7 @@ fn mail_token_valid(
 }
 
 #[pyfunction]
-fn login_notice_query<'py>(
+pub(super) fn login_notice_query<'py>(
     uid: &Value<'py>,
     device: &Value<'py>,
     browser: &Value<'py>,
@@ -77,7 +77,7 @@ fn login_notice_query<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn event_match<'py>(
+pub(super) fn event_match<'py>(
     uid: &Value<'py>,
     kind: &Value<'py>,
     detail: &Value<'py>,
@@ -106,7 +106,7 @@ fn event_match<'py>(
 }
 
 #[pyfunction]
-fn event_writes<'py>(
+pub(super) fn event_writes<'py>(
     uid: &Value<'py>,
     kind: &Value<'py>,
     fields: (Value<'py>, Value<'py>, Value<'py>, Value<'py>),

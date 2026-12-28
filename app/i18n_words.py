@@ -4,7 +4,6 @@
 `en.js` разбирается один раз при первом обращении; сверку с настоящим `i18n.js` в node держит
 tests/test_i18n_server.py."""
 import functools
-import json
 from pathlib import Path
 from studio_native import core
 
@@ -15,13 +14,7 @@ EN_JS = Path(__file__).resolve().parent / "static" / "en.js"
 def _catalog() -> core.EnglishCatalog:
     """`StudioEnglish` (текст → перевод) и шаблоны `StudioEnglishMessages` регулярными выражениями: голая
     подстановка — тоже слова сервера, подстановка в «» и шаблоны `StudioEnglishVerbatim` — как есть."""
-    source = EN_JS.read_text(encoding="utf-8")
-    sections = source.split("Object.freeze(")[1:4]
-    try:
-        english, keys, verbatim = (json.JSONDecoder().raw_decode(part)[0] for part in sections)
-    except ValueError as error:
-        raise ValueError("en.js должен содержать три словаря StudioEnglish") from error
-    return core.EnglishCatalog(english, keys, verbatim)
+    return core.EnglishCatalog.from_source(EN_JS.read_text(encoding="utf-8"))
 
 
 def message(source: str, depth: int = 0) -> str:

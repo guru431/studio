@@ -108,10 +108,6 @@ class SettingsIn(BaseModel):
     web: bool | None = None   # нет поля (старая вкладка панели) — флажок прежний, пока есть адрес и ключ
 
 
-def _empty(**extra) -> dict:
-    return {"base_url": "", "key": None, "forced": False, "web": False, "reenter": False} | extra
-
-
 #: предупреждение «настройки не расшифровываются» уже записано (до перезапуска службы)
 _WARNED: list = []
 
@@ -128,31 +124,16 @@ def _policy_value(blob: bytes, config: dict) -> str:
 
 
 def _saved_policy(row) -> dict:
-    if row["policy"] is not None and isinstance(row["value"], bytes):
-        try:
-            policy = core.json_decode(row["policy"])
-        except (TypeError, ValueError):
-            return {}
-        # Прежняя версия могла заменить зашифрованные настройки, не зная об этой строке.
-        return core.cleaner_policy(policy, core.sha256_hex(row["value"]))
-    return {}
+    return core.cleaner_saved_policy(row)
 
 
 def settings() -> dict:
     """При смене ключа сохраняем флажки, а адрес и служебный ключ запрашиваем заново."""
-    row = _settings_row()
-    if row is None:
-        return _empty()
-    try:
-        saved = core.json_decode(security.decrypt(row["value"]))
-        if not isinstance(saved, dict):
-            raise ValueError("invalid Cleaner settings")
-    except (InvalidToken, TypeError, ValueError):
-        if not _WARNED:                          # settings() зовут на каждую строку подключения — в журнал один раз
-            _WARNED.append(True)
-            log.warning("cleaner settings: not decryptable with the current data key")
-        return _empty(forced=True, web=True, reenter=True) | _saved_policy(row)
-    return _empty() | core.cleaner_config(saved)
+    config = core.cleaner_read_settings(_settings_row(), security.decrypt, (InvalidToken, TypeError, ValueError))
+    if config["reenter"] and not _WARNED:
+        _WARNED.append(True)
+        log.warning("cleaner settings: not decryptable with the current data key")
+    return config
 
 
 def public_settings() -> dict:
@@ -326,14 +307,7 @@ def save_settings(body: SettingsIn) -> dict:
     if issue == "web":
         raise _bad("cleaner", "веб только через Cleaner требует адрес и служебный ключ Cleaner")
     key = config["key"]
-    blob = security.encrypt(core.json_encode(config))  # прежний код читает и флажки из этого снимка
-    state.DB.execute("INSERT INTO settings(key, value) VALUES (?, ?), (?, ?)"
-                     " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                     (SETTINGS_KEY, blob, POLICY_KEY, _policy_value(blob, config)))
-    if (base_url, key) != (previous["base_url"], previous["key"]):
-        # контексты прежнего адреса и ключа: триггер кладёт их в `cleaner_deletions` со снимком прежнего ключа;
-        # контексты прежнего вида Cleaner (личный ключ, без отметки `cleaner_route_contexts`) не трогаются
-        state.DB.execute("DELETE FROM cleaner_contexts WHERE id IN (SELECT id FROM cleaner_route_contexts)")
+    core.cleaner_store_settings(state.DB, config, previous, SETTINGS_KEY, POLICY_KEY, security.encrypt)
     log.info("cleaner: настройки сохранены: адрес %s, ключ %s, принудительный режим %s, веб только через Cleaner %s",
              "изменён" if base_url != previous["base_url"] else "прежний",
              "изменён" if key != previous["key"] else "прежний", "включён" if config["forced"] else "выключен",
@@ -501,13 +475,6 @@ def _owner(resource: str, item_id: str) -> "int | None":
     return row[0] if row is not None else None
 
 
-def _same(row, config: dict) -> bool:
-    try:
-        return row["base_url"] == config["base_url"] and security.decrypt(row["token_enc"]) == config["key"]
-    except InvalidToken:
-        return False
-
-
 async def _create(config: dict) -> str:
     """Чат Cleaner вида `client` служебным ключом: `POST /api/v1/chats` → id."""
     try:
@@ -546,27 +513,17 @@ async def context(conn: "connections.Connection", resource: str, item_id: str) -
             owner = _owner(resource, item_id)
             if owner is None:
                 raise HTTPException(404, {"code": "gone", "message": CHANGED})
-            row = state.DB.execute(
-                "SELECT c.*, r.id IS NOT NULL AS route FROM cleaner_contexts c"
-                " LEFT JOIN cleaner_route_contexts r ON r.id = c.id"
-                " WHERE c.resource = ? AND c.item_id = ? AND c.connection_id = ?", key).fetchone()
-            if row is not None:
-                if row["route"] and _same(row, config):
-                    return row["remote_id"]
-                state.DB.execute("DELETE FROM cleaner_contexts WHERE id = ?", (row["id"],))   # триггер — в очередь
+            remote = core.cleaner_context_existing(state.DB, key, config["base_url"], config["key"],
+                                                    security.decrypt, InvalidToken)
+            if remote is not None:
+                return remote
             remote = await _create(config)
-            identifier, now = uuid.uuid4().hex, clock.NOW()
+            record = uuid.uuid4().hex, remote, clock.NOW()
             fresh = settings()
-            changed = (fresh["base_url"], fresh["key"]) != (config["base_url"], config["key"]) or _owner(resource, item_id) is None
-            encrypted = config["base_url"], security.encrypt(config["key"])
-            writes = core.cleaner_context_writes(key, identifier, owner, remote, encrypted, now, (True, changed))
-            if changed:
-                state.DB.execute(*writes[0])
+            with state.transaction():  # Контекст и отметка маршрута должны сохраниться вместе.
+                saved = core.cleaner_commit_route(state.DB, key, owner, record, config, fresh, (_owner, security.encrypt))
+            if not saved:              # Запись очереди удаления уже зафиксирована.
                 raise HTTPException(409, {"code": "changed", "message": CHANGED})
-            import sections                   # цикл: sections → connections → cleaner_route
-            with sections.transaction():      # контекст — только с отметкой: без неё очередь удаляла бы его не тем ключом
-                for query in writes:
-                    state.DB.execute(*query)
             log.info("cleaner: контекст для %s %s создан", resource, item_id[:8])
             return remote
     finally:

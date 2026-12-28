@@ -50,11 +50,6 @@ class Action(BaseModel):
 
 def doc(user_id: int) -> dict:
     """Документ рабочего места: `panel`, `place` (компьютер отозван — `null`), проекты по убыванию `touched`."""
-    place = state.DB.execute("SELECT panel_id, agent_id, project, view, pinned_projects FROM code_place WHERE user_id = ?",
-                             (user_id,)).fetchone()
-    rows = state.DB.execute("SELECT agent_id, project, tabs, active, touched, rowid AS position FROM code_tabs WHERE user_id = ?"
-                            " UNION ALL SELECT agent_id, project, tabs, active, touched, rowid FROM code_member_tabs"
-                            " WHERE user_id = ? ORDER BY touched DESC, position DESC", (user_id, user_id))
     def allowed(aid, pid=None):
         if aid is None:
             return False
@@ -63,16 +58,12 @@ def doc(user_id: int) -> dict:
             return True
         except HTTPException:
             return False
-    return core.workspace_doc(place, rows, allowed)
+    return core.workspace_load(state.DB, user_id, allowed)
 
 
 def drop_chat(aid: int, pid: str, chat: str) -> None:
     """Закрыть удалённую сессию во вкладках владельца и участников проекта."""
-    rows = state.DB.execute("SELECT user_id, tabs, active, 0 AS member FROM code_tabs WHERE agent_id=?1 AND project=?2"
-                            " UNION ALL SELECT user_id, tabs, active, 1 FROM code_member_tabs WHERE agent_id=?1 AND project=?2",
-                            (aid, pid))
-    for query in core.workspace_drop(aid, pid, chat, rows):
-        state.DB.execute(*query)
+    core.workspace_forget_chat(state.DB, aid, pid, chat)
 
 
 @router.get("/workspace")
@@ -90,18 +81,6 @@ async def patch_workspace(body: Action, request: Request):
         claude_code.check_pid(body.pid)
     if body.chat is not None:
         claude_code.check_chat(body.chat)
-    state.DB.execute("BEGIN IMMEDIATE")
-    try:
-        read = core.workspace_read(uid, body, member)
-        row = state.DB.execute(*read).fetchone() if read else None
-        writes, prune = core.workspace_writes(uid, body, member, row, clock.NOW(), TABS_MAX, PROJECTS_MAX)
-        for query in writes:
-            state.DB.execute(*query)
-        if prune:
-            for query in core.workspace_stale(state.DB.execute(*prune), uid):
-                state.DB.execute(*query)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    with state.transaction(immediate=True, nested=False):
+        core.workspace_change(state.DB, uid, body, member, clock.NOW(), TABS_MAX, PROJECTS_MAX)
     return doc(uid)

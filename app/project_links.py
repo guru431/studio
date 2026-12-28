@@ -38,11 +38,8 @@ class Link(BaseModel):
 
 
 def recipients(names):
-    if names is None:
-        return []
-    ids = [r[0] for r in state.DB.execute("SELECT id FROM users WHERE disabled=0 AND casefold(login)"
-                                         " IN (SELECT value FROM json_each(?))", (core.json_encode(list(names)),))]
-    if not ids or len(ids) != len(names):
+    ids = core.project_recipient_ids(state.DB, names)
+    if ids is None:
         raise HTTPException(422, {"code": "users", "message": "проверьте логины получателей"})
     return ids
 
@@ -75,14 +72,11 @@ async def create(body: Link, request: Request):
         email_accounts.limit_recipients(request, max(1, len(names)))
     password = await asyncio.to_thread(security.hash_password, body.password) if body.password else None
     auth.recheck(request)
-    row = state.DB.execute("SELECT f.*, f.id AS item_id FROM chat_project_files f JOIN chat_projects p ON p.id=f.project_id"
-                           " WHERE f.id=? AND f.user_id=? AND p.user_id=?", (body.item, uid, uid)).fetchone()
-    if not row:
+    limit = core.project_link_limit(state.DB, uid, body.item, entries, clock.NOW, my_files.LINKS_MAX)
+    if limit is None:
         raise my_files._gone()
-    entries(row)
-    now = clock.NOW()
-    state.DB.execute("DELETE FROM project_links WHERE expires<=?", (now,))
-    if state.DB.execute("SELECT count(*) FROM project_links WHERE user_id=? AND coalesce(remaining,1)>0", (uid,)).fetchone()[0] >= my_files.LINKS_MAX:
+    now, full = limit
+    if full:
         raise HTTPException(409, {"code": "links", "message": "слишком много ссылок"})
     token, lid = secrets.token_urlsafe(32), uuid.uuid4().hex
     ids = lid, security.digest(token), security.encrypt(token), uid
@@ -93,15 +87,9 @@ async def create(body: Link, request: Request):
 
 
 def links(request):
-    for row in state.DB.execute(SELECT + AVAILABLE + " AND l.user_id=? ORDER BY l.created DESC", (clock.NOW(), request.state.user.id)):
-        try:
-            address = url(request, security.decrypt(row["token_enc"]))
-        except InvalidToken:
-            address = None
-        card = core.project_link_card(row["id"], row["name"], row["expires"], row["remaining"],
-                                      row["audience"], row["created"])
-        card["url"] = address
-        yield card
+    rows = state.DB.execute(SELECT + AVAILABLE + " AND l.user_id=? ORDER BY l.created DESC",
+                            (clock.NOW(), request.state.user.id))
+    return core.project_link_cards(rows, request, url, security.decrypt, InvalidToken)
 
 
 def live(request, *, token=None, lid=None, streaming=False):
@@ -130,14 +118,8 @@ async def verified(body, request):
         email_accounts.throttle("project-link-password", lid, chat_shares.PIN_FAILS, chat_shares.LOCK_SEC)
         if not await asyncio.to_thread(security.verify_password, body.password, row["password_hash"]):
             live(request, token=body.token)
-            failures = state.DB.execute(
-                "INSERT INTO project_link_failures(link_id,failures) VALUES(?,1) ON CONFLICT(link_id) DO UPDATE"
-                " SET failures=failures+1 RETURNING failures", (lid,)).fetchone()[0]
-            security_log.record(row["user_id"], "file_link_password_fail", ip=auth.client_ip(request))
-            if failures >= chat_shares.FAILS_MAX:
+            if core.delivery_password_failure(state.DB, row, request, auth.client_ip, security_log.record, chat_shares.FAILS_MAX):
                 import push
-                state.DB.execute("DELETE FROM project_links WHERE id=?", (lid,))
-                security_log.record(row["user_id"], "file_link_revoke", ip=auth.client_ip(request))
                 push.notify_later(row["user_id"], {"ru": "Файловая ссылка отозвана после неверных паролей",
                                                   "en": "File link revoked after incorrect passwords"},
                                   "settings/security", "file-" + lid, title=push.STUDIO)
@@ -151,21 +133,9 @@ async def verified(body, request):
 
 def _choice(row, item):
     """Проверить только выбранный файл и его предков до корня ссылки, как в entries."""
-    uid, pid = row["user_id"], row["project_id"]
-    def entry(key):
-        node = state.DB.execute("SELECT id,parent_id,name,media_id FROM chat_project_files"
-                                " WHERE project_id=? AND user_id=? AND id=? AND (expires_at IS NULL OR expires_at>?)",
-                                (pid, uid, key, clock.NOW())).fetchone()
-        if not node:
-            raise my_files._gone()
-        return node
-
-    node = entry(item)
-    mid = node["media_id"]
-    if not mid or files.protected_media(uid, mid) or not files._readable(uid, uid, mid):
-        raise my_files._gone()
     try:
-        return core.project_parent_path(node, row["item_id"], entry, files.DEPTH_MAX), mid
+        return core.project_link_choice(state.DB, row, item, clock.NOW, files.protected_media, files._readable,
+                                        files.DEPTH_MAX)
     except ValueError:
         raise my_files._gone() from None
 
@@ -188,9 +158,8 @@ async def download(request, lid, item, session_digest=None):
     row = live(request, lid=lid)
     if _choice(row, item) != choice:
         raise my_files._gone()
-    if response.status_code in {200, 206} and row["remaining"] is not None:
-        if not state.DB.execute("UPDATE project_links SET remaining=remaining-1 WHERE id=? AND remaining>0", (lid,)).rowcount:
-            raise my_files._gone()
+    if not core.project_link_charge(state.DB, lid, response.status_code, row["remaining"]):
+        raise my_files._gone()
     response.headers.update(chat_shares.PUBLIC_HEADERS)
     response.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
     return response

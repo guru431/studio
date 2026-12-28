@@ -83,7 +83,7 @@ fn zip_pages<'py>(
 }
 
 #[pyfunction]
-fn pdf_split_result<'py>(
+pub(super) fn pdf_split_result<'py>(
     reader: &Value<'py>,
     parts: &List<'py>,
     stem: &str,
@@ -111,7 +111,7 @@ fn pdf_split_result<'py>(
 }
 
 #[pyfunction]
-fn pdf_png_result<'py>(
+pub(super) fn pdf_png_result<'py>(
     data: &Value<'py>,
     stem: &str,
     picks: Vec<usize>,

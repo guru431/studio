@@ -93,7 +93,7 @@ impl WorkerTracker {
 }
 
 #[pyfunction]
-fn worker_line_event<'py>(
+pub(super) fn worker_line_event<'py>(
     job: &Value<'py>,
     raw: &[u8],
     index: usize,
@@ -122,7 +122,7 @@ fn worker_line_event<'py>(
 }
 
 #[pyfunction]
-fn worker_ini(sections: &Dict<'_>) -> PyResult<String> {
+pub(super) fn worker_ini(sections: &Dict<'_>) -> PyResult<String> {
     let mut output = String::new();
     for (section, fields) in sections {
         output.push('[');
@@ -217,7 +217,7 @@ fn worker_history<'py>(
 }
 
 #[pyfunction]
-fn worker_partial_target<'py>(
+pub(super) fn worker_partial_target<'py>(
     source: &Value<'py>,
     dest: &Value<'py>,
     file: &Value<'py>,
@@ -239,7 +239,7 @@ fn worker_partial_target<'py>(
 }
 
 #[pyfunction]
-fn worker_source_paths<'py>(
+pub(super) fn worker_source_paths<'py>(
     job: &Value<'py>,
     entries: &Dict<'py>,
     inputs: &Value<'py>,

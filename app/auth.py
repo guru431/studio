@@ -137,15 +137,8 @@ def create_session(user_id: int, device: str | None = None) -> tuple[str, str]:
     """(значение cookie, csrf). Токены — token_urlsafe, без `=`: Starlette не берёт их в кавычки."""
     now = clock.NOW()
     value, csrf = security.new_token(), security.new_token()
-    for query in core.session_create(user_id, security.digest(value), csrf, now, SESSION_SEC, device):
-        state.DB.execute(*query)
-    mark_activity(user_id, now)
+    core.session_start(state.DB, user_id, security.digest(value), csrf, now, SESSION_SEC, device)
     return value, csrf
-
-
-def mark_activity(user_id: int, now: float) -> None:
-    state.DB.execute("UPDATE users SET last_activity = ? WHERE id = ?"
-                     " AND (last_activity IS NULL OR last_activity < ?)", (now, user_id, now))
 
 
 def _live(value: str | None, renew: bool = True) -> tuple[User, str, bool, bool] | None:
@@ -153,19 +146,8 @@ def _live(value: str | None, renew: bool = True) -> tuple[User, str, bool, bool]
     ответов, которые cookie заново не ставят (страницы): продлит следующий запрос /api/* вместе с cookie."""
     if not value:
         return None
-    key = security.digest(value)
-    row = state.DB.execute(
-        "SELECT u.id, u.login, u.name, u.is_admin, u.theme, u.default_connection_id, u.default_model,"
-        " u.disabled, u.screen_lock, u.screen_lock_timeout, s.csrf, s.expires, s.renewed, s.seen"
-        " FROM sessions s JOIN users u ON u.id = s.user_id"
-        " WHERE s.digest = ?", (key,)).fetchone()
-    if row is None:
-        return None
-    now = clock.NOW()
-    session = core.session_view(row, now, renew, RENEW_SEC, lock_policy.HEARTBEAT_GRACE, User)
-    if change := core.session_change(session, key, now, SESSION_SEC):
-        state.DB.execute(*change)
-    return session
+    return core.session_load(state.DB, security.digest(value), clock.NOW, renew,
+                             (RENEW_SEC, lock_policy.HEARTBEAT_GRACE, SESSION_SEC), User)
 
 
 def session_user(value: str | None, renew: bool = True) -> tuple[User, str] | None:
@@ -175,8 +157,7 @@ def session_user(value: str | None, renew: bool = True) -> tuple[User, str] | No
 
 def end_sessions(user_id: int, keep_digest: str | None = None) -> list[str]:
     """Удалённые сессии. Вызвать forget_sessions после успешного коммита."""
-    rows = state.DB.execute(*core.session_drop(user_id, keep_digest))
-    return [row["digest"] for row in rows]
+    return core.session_remove(state.DB, user_id, keep_digest)
 
 
 def forget_sessions(user_id: int, digests: list[str]) -> None:
@@ -289,17 +270,11 @@ def locked(login: str, ip: str) -> bool:
 
 
 def locked_key(key: tuple) -> bool:
-    state.DB.execute("DELETE FROM auth_attempts WHERE created<=?", (clock.NOW() - LOCK_SEC,))
-    return state.DB.execute("SELECT count(*) FROM auth_attempts WHERE bucket=?", (_bucket(key),)).fetchone()[0] >= LOCK_FAILS
+    return core.login_paused(state.DB, key, clock.NOW(), LOCK_SEC, LOCK_FAILS, _bucket)
 
 
 def _bucket(key):
     return security.digest(core.json_encode(key, separators=(",", ":")))
-
-
-def _reserve(key):
-    return state.DB.execute("INSERT INTO auth_attempts(bucket,actor,created) VALUES(?,?,?)",
-                            (_bucket(key), _bucket(key[:2]), clock.NOW())).lastrowid
 
 
 def validate_new_password(password: str) -> None:
@@ -310,8 +285,7 @@ def validate_new_password(password: str) -> None:
 def still_valid(uid: int, pw_hash: str) -> bool:
     """Учётка жива, включена и её хеш — тот, что проверяли: пока scrypt считался в потоке, пароль
     могли сбросить (панель, смена с другого устройства), учётку — отключить или удалить."""
-    return state.DB.execute("SELECT 1 FROM users WHERE id = ? AND pw_hash = ? AND disabled = 0",
-                            (uid, pw_hash)).fetchone() is not None
+    return core.login_current(state.DB, uid, pw_hash)
 
 
 def _password_fails(uid: int) -> int:
@@ -332,23 +306,19 @@ async def confirm_password(uid: int, password: str, what: str, message: str = "�
     if locked_key(key) or _password_fails(uid) >= PASSWORD_ACCOUNT_FAILS:
         log.warning("пользователь %d: %s — пауза", uid, what)
         raise HTTPException(429, {"code": "locked", "message": "слишком много попыток — подождите 15 минут"})
-    attempt = _reserve(key)
-    row = state.DB.execute("SELECT pw_hash, ldap_guid FROM users WHERE id = ? AND disabled=0", (uid,)).fetchone()
+    attempt, row = core.login_confirm_prepare(state.DB, uid, key, _bucket, clock.NOW)
     # учётку удалили после проверки сессии — отказ, как неверному паролю (still_valid её не найдёт)
     stored = row["pw_hash"] if row else security.DUMMY_HASH
     try:
         ok = await _verify_password(row, password)
     except ldap_auth.Unavailable:
-        _forget(attempt)
+        core.login_refund(state.DB, (attempt,))
         raise HTTPException(503, {"code": "ldap_unavailable", "message": "Каталог LDAP временно недоступен"}) from None
     if not ok or not still_valid(uid, stored):
         log.warning("пользователь %d: %s — неверный пароль", uid, what)
         raise HTTPException(403, {"code": "password", "message": message})
-    if state.DB.execute("SELECT 1 FROM sessions WHERE digest = ? AND user_id = ? AND expires > ?",
-                        (digest, uid, clock.NOW())).fetchone() is None:
-        _forget(attempt)
+    if not core.login_confirm_finish(state.DB, uid, digest, attempt, clock.NOW(), key, _bucket):
         raise HTTPException(401, {"code": "login", "message": "нужен вход"})
-    state.DB.execute("DELETE FROM auth_attempts WHERE bucket=?", (_bucket(key),))
     return stored
 
 
@@ -360,10 +330,6 @@ async def _verify_password(row, password: str) -> bool:
 
 def _login_fails(login: str) -> int:
     return state.DB.execute("SELECT count(*) FROM auth_attempts WHERE actor=?", (_bucket(("pair", login)),)).fetchone()[0]
-
-
-def _forget(attempt):
-    state.DB.execute("DELETE FROM auth_attempts WHERE id=?", (attempt,))
 
 
 # ---- страницы --------------------------------------------------------------
@@ -513,26 +479,20 @@ async def check_password(name: str, password: str, ip: str, source: str = "login
     (`login_fail`, подробность — `source`: login | bridge)."""
     # неудача записывается ДО проверки пароля и снимается при успехе: пачка параллельных попыток
     # не проходит проверку паузы разом, пока считается хеш
-    attempts = {key: _reserve(key) for key in _keys(name, ip)}
-    row = None
-    if re.fullmatch(LOGIN_RE, name):
-        row = state.DB.execute("SELECT id, pw_hash, ldap_guid FROM users WHERE login = ? AND disabled = 0", (name,)).fetchone()
+    attempts, row = core.login_prepare(state.DB, name, _keys(name, ip), bool(re.fullmatch(LOGIN_RE, name)),
+                                       _bucket, clock.NOW)
     try:
         ok = await _verify_password(row, password)
     except ldap_auth.Unavailable:
-        for attempt in attempts.values():
-            _forget(attempt)
+        core.login_refund(state.DB, attempts.values())
         raise HTTPException(503, {"code": "ldap_unavailable", "message": "Каталог LDAP временно недоступен"}) from None
-    if ok and row and not row["ldap_guid"] and security.needs_rehash(row["pw_hash"]):
-        updated = await asyncio.to_thread(security.hash_password, password)
-        if state.DB.execute("UPDATE users SET pw_hash=? WHERE id=? AND pw_hash=? AND disabled=0",
-                            (updated, row["id"], row["pw_hash"])).rowcount:
-            row = {**row, "pw_hash": updated}
-    if ok and row and still_valid(row["id"], row["pw_hash"]):
-        state.DB.execute("DELETE FROM auth_attempts WHERE bucket=?", (_bucket(("pair", name, ip)),))
-        if ("ip", ip) in attempts:
-            _forget(attempts[("ip", ip)])  # только эта попытка, остальные ошибки адреса сохраняются
-        return row["id"]
+    if ok and row:
+        updated = None
+        if not row["ldap_guid"] and security.needs_rehash(row["pw_hash"]):
+            updated = await asyncio.to_thread(security.hash_password, password)
+        uid = core.login_success(state.DB, row, updated, _bucket, name, ip, attempts)
+        if uid is not None:
+            return uid
     if row is not None and not ok:    # верный пароль, сменённый за время scrypt (`still_valid`), — не неудача
         security_log.record(row["id"], "login_fail", detail=source, ip=ip)
     fails = _login_fails(name)

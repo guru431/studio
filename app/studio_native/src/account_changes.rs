@@ -25,7 +25,7 @@ fn agent_replacement_query(aid: i64, now: f64) -> (&'static str, (i64, f64)) {
 }
 
 #[pyfunction]
-fn agent_replacement_writes<'py>(aid: i64, new: &Value<'py>) -> PyResult<List<'py>> {
+pub(super) fn agent_replacement_writes<'py>(aid: i64, new: &Value<'py>) -> PyResult<List<'py>> {
     let updates = PyList::empty(new.py());
     let id = new.get_item("id")?;
     for col in ["panel_id", "agent_id"] {
@@ -180,7 +180,7 @@ fn remove_owned(uid: i64, tables: &[&str]) -> Writes {
 }
 
 #[pyfunction]
-fn emergency_deletions(uid: i64) -> Writes {
+pub(super) fn emergency_deletions(uid: i64) -> Writes {
     remove_owned(
         uid,
         &[
@@ -216,7 +216,7 @@ fn revoked_notices(
 }
 
 #[pyfunction]
-fn history_deletions(uid: i64) -> (Writes, Writes) {
+pub(super) fn history_deletions(uid: i64) -> (Writes, Writes) {
     let mut before = remove_owned(uid, &["attachments", "chats", "chat_daily_usage"]);
     before.push((
         "DELETE FROM cleaner_contexts WHERE resource = 'manual' AND user_id = ?".into(),

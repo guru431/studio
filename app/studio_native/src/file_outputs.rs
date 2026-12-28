@@ -185,7 +185,7 @@ impl TemplateMerge {
 }
 
 #[pyfunction]
-fn file_subtitles<'py>(
+pub(super) fn file_subtitles<'py>(
     text: &str,
     suffix: &str,
     opts: &Dict<'py>,

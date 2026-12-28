@@ -187,38 +187,24 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
     passive = passive or request.headers.get("x-studio-passive") == "1"
     pid = args.get("project") or request.path_params.get("pid")
     agent = project_access.agent(request.state.user.id, aid, pid, shared=op in ("projects", "activity"))
-    scope = None
-    if agent["user_id"] != request.state.user.id:
-        scope = project_access.projects(request.state.user.id, aid)
-        viewer = project_access.role(request.state.user.id, aid, pid) == "viewer"
-        try:
-            core.agent_shared_args(args, scope, pid, op, viewer, project_access.READ_OPS)
-        except ValueError as exc:
-            if str(exc) == "project":
-                raise _refuse(404, "not_found", "нет такого компьютера", computer=True) from None
+    try:
+        scope = core.member_request_scope(args, agent, request.state.user.id, pid, op, project_access)
+    except ValueError as exc:
+        if str(exc) == "project":
+            raise _refuse(404, "not_found", "нет такого компьютера", computer=True) from None
+        if str(exc) == "viewer":
             raise _refuse(403, "readonly", project_access.READONLY) from None
+        raise
     if issue := core.agent_request_args(args, request, aid, chat_engine, require_engine, BAD_BODY):
         raise _refuse(422, "invalid", issue)
     try:
         link = bridge.LINKS.get(aid)
         if link is None:
             raise bridge.Offline()  # без знакомства поддержку таймера не проверить: ждать возвращения моста
-        if scope is not None and not link.hello.get("project_sharing"):
-            raise _refuse(409, "unsupported", "владелец должен обновить мост на компьютере до 0.19.0 для совместной работы")
-        timeout = state.DB.execute("SELECT computer_pin_timeout FROM users WHERE id = ?",
-                                   (request.state.user.id,)).fetchone()[0]
-        try:
-            catalog_read, metadata_read = core.bridge_options(
-                args, link.hello, op, passive, request.state.user.id, timeout, lock_policy.COMPUTER_TIMEOUT)
-        except ValueError as exc:
-            raise _refuse(409, "unsupported", str(exc)) from None
-        if args.get("engine") == "studio":
-            studio_cli.require(request.state.user.id, agent["user_id"])
-            if op in ("state", "turn"):
-                studio_cli.configure(request.state.user.id, aid, op, args, android=link.hello.get("android_v1", False))
-        reads = catalog_read, metadata_read
-        if not core.agent_request_start(link, args, reads, request.state.user.id, agent["user_id"], studio_cli.available):
-            raise _refuse(429, "busy", "Дождитесь завершения чтения настроек")
+        catalog_read, metadata_read = core.bridge_request_read(
+            state.DB, link, args, (request.state.user.id, agent["user_id"], aid), op,
+            (scope is not None, passive, lock_policy.COMPUTER_TIMEOUT),
+            (studio_cli.require, studio_cli.configure, studio_cli.available, _refuse))
         try:
             data = await bridge.call(aid, op, bridge.tag(request.state.digest),
                                      **({"timeout": reply_timeout} if reply_timeout is not None else {}), **args)
@@ -254,10 +240,7 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
     except TimeoutError:
         error = _refuse(504, "timeout", "компьютер не ответил")
     except bridge.BridgeError as e:
-        status = STATUS.get(e.code)
-        error = (_refuse(502, "bridge", "мост ответил непонятно") if status is None
-                 else _refuse(status, e.code, e.message, **e.extra))
-        error.agent_id = aid               # чей отказ: `open_without_pin` открывает только этот компьютер
+        error = core.bridge_refusal_http(STATUS, aid, e, _refuse)
     if not _session_open(request.state.digest, while_locked):
         raise _refuse(409, "closed", "Сеанс Студии закрыт")
     if scope is not None:
@@ -272,11 +255,8 @@ def chat_engine(request: Request, aid: int, chat: str | None = None) -> str:
     if selected is not None and selected not in ACCESS:
         raise _refuse(422, "engine", "неверный помощник")
     agent = own_agent(request, aid)
-    row = state.DB.execute("SELECT engine, project FROM code_chats WHERE user_id = ? AND agent_id = ? AND session_id = ?",
-                           (agent["user_id"], aid, chat)).fetchone() if chat is not None else None
     try:
-        selected = core.bridge_engine(selected, request.path_params.get("pid"), row, chat is not None,
-                                      agent["platform"] == "android")
+        selected = core.bridge_chat_engine(state.DB, selected, request.path_params.get("pid"), agent, chat)
     except ValueError as exc:
         raise _refuse(*exc.args) from None
     if selected == "studio":
@@ -293,10 +273,7 @@ def require_engine(aid: int, engine: str) -> None:
 def _event(request: Request, agent: sqlite3.Row, kind: str) -> None:
     """Строка истории действующего; новый чат участника — ещё и владельцу компьютера: пометка `MEMBER` вместо
     устройства, без IP и id участника (чужая сессия участника не проходит мимо владельца бесследно)."""
-    bridge.record(request.state.user.id, agent["id"], agent["name"], kind, device=bridge.device(request),
-                  ip=auth.client_ip(request))
-    if kind == "session_start" and agent["user_id"] != request.state.user.id:
-        bridge.record(agent["user_id"], agent["id"], agent["name"], kind, device=MEMBER)
+    core.bridge_request_log(request, agent, kind, MEMBER, bridge.device, auth.client_ip, bridge.record)
 
 
 async def open_without_pin(request: Request, agent, call, *, while_locked: bool = False):
@@ -309,8 +286,7 @@ async def open_without_pin(request: Request, agent, call, *, while_locked: bool 
     try:
         return await call()
     except HTTPException as error:
-        if (error.detail.get("code") != "closed" or getattr(error, "agent_id", None) != agent["id"]
-                or agent["has_pin"] or agent["user_id"] != request.state.user.id):
+        if not core.bridge_can_reopen(agent, request.state.user.id, error):
             raise
     await ask(request, agent["id"], "open", quiet=True, passive=True, reply_timeout=5, while_locked=while_locked,
               pin=None)
@@ -324,9 +300,8 @@ async def agent_access(aid: int, request: Request):
     if pid is not None:
         check_pid(pid)
     own_agent(request, aid, shared=True, pid=pid)
-    link = bridge.LINKS.get(aid)
-    await ask(request, aid, "activity" if link and link.hello.get("project_activity") else "projects", quiet=True,
-              **({"project": pid} if pid else {}))
+    op, options = core.bridge_metadata_request(bridge.LINKS.get(aid), pid)
+    await ask(request, aid, op, quiet=True, **options)
     return Response(status_code=204)
 
 
@@ -341,25 +316,17 @@ def require_capability(aid: int, capability: str):
 SSE_HEADERS = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
 
 
-_without_overlay = core.without_overlay
-_sse = core.bridge_sse
-
-
 def _session_open(digest: str, while_locked: bool = False) -> bool:
     """Сессия студии жива и не заперта — как её видит `auth.guard` (без продления). `while_locked` — фоновое
     задание, начатое незапертой сессией (передача зеркала): блокировка экрана его не обрывает, выход, истёкшая
     сессия и отключённая учётка — обрывают."""
-    row = state.DB.execute("SELECT u.disabled, s.expires FROM sessions s"
-                           " JOIN users u ON u.id = s.user_id WHERE s.digest = ?", (digest,)).fetchone()
-    return core.agent_session_valid(row, clock.NOW(), while_locked, lock_policy.locked, digest)
+    return core.bridge_session_user(state.DB, digest, clock.NOW, while_locked, lock_policy.locked) is not None
 
 
 def _stream_open(digest: str, access: tuple[int, str] | None, *, studio=False) -> bool:
-    if not _session_open(digest):
+    uid = core.bridge_session_user(state.DB, digest, clock.NOW, False, lock_policy.locked)
+    if uid is None:
         return False
-    if access is None and not studio:
-        return True
-    uid = state.DB.execute("SELECT user_id FROM sessions WHERE digest = ?", (digest,)).fetchone()[0]
     try:
         owner = project_access.agent(uid, *access)["user_id"] if access is not None else uid
         return not studio or studio_cli.available(uid, owner)
@@ -375,12 +342,11 @@ async def _events(q: bridge.Watch, first: tuple[str, dict] | None, live: bool, d
     проверяется заново; оставшийся срок PIN сохраняется. Свою сессию поток сверяет на каждом тике пинга
     и на событиях не чаще `CHECK_SEC`.
     Поток `live` до первого `snapshot` пропускает прочие события: мост шлёт снимок после них, они в нём есть."""
-    if (studio or access is not None or first and first[0] == "unsent") and not _stream_open(digest, access, studio=studio):
-        yield _sse("closed", {})
+    line, finished = core.bridge_first_event(first, digest, access, studio, _stream_open)
+    if line is not None:
+        yield line
+    if finished:
         return
-    if first is not None:
-        k, data = first
-        yield _sse(k, _without_overlay(data) if access is not None else data)
     feed = core.AgentFeed(live, access is not None, studio, clock.NOW())
     while True:
         try:
@@ -402,11 +368,7 @@ class _Watch(StreamingResponse):
 
     def __init__(self, aid: int, chat: str, q: bridge.Watch, digest: str, first: tuple[str, dict] | None = None,
                  live: bool = False, pid: str | None = None, studio=False):
-        owner = state.DB.execute("SELECT a.user_id = s.user_id FROM agents a JOIN sessions s ON s.digest = ?"
-                                 " WHERE a.id = ?", (digest, aid)).fetchone()
-        access = (aid, pid) if pid and (owner is None or not owner[0]) else None
-        studio = studio or state.DB.execute("SELECT 1 FROM code_chats WHERE agent_id=? AND project=? AND session_id=? AND engine='studio'",
-                                            (aid, pid, chat)).fetchone() is not None
+        access, studio = core.bridge_watch_scope(state.DB, digest, aid, pid, chat, studio)
         super().__init__(_events(q, first, live, digest, access, studio=studio),
                          media_type="text/event-stream", headers=SSE_HEADERS)
         self.aid, self.chat, self.q = aid, chat, q
@@ -419,17 +381,9 @@ class _Watch(StreamingResponse):
             await self.body_iterator.aclose()
 
 
-def _unsent(items, user_id):
-    return core.unsent_messages(items, user_id)
-
-
 async def _idle(unsent, digest, access, studio=False):
-    if (studio or unsent) and not _stream_open(digest, access, studio=studio):
-        yield _sse("closed", {})
-        return
-    if unsent:
-        yield _sse("unsent", {"unsent": unsent})
-    yield _sse("idle", {})
+    for line in core.bridge_idle_events(unsent, digest, access, studio, _stream_open):
+        yield line
 
 
 def _window(request: Request) -> str | None:

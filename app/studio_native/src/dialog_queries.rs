@@ -36,7 +36,7 @@ fn dialog_list_query<'py>(
 }
 
 #[pyfunction]
-fn dialog_page_query<'py>(
+pub(crate) fn dialog_page_query<'py>(
     chat_id: &Value<'py>,
     before: &Value<'py>,
     since: &Value<'py>,
@@ -104,7 +104,7 @@ fn dialog_scans_query<'py>(chat_id: &Value<'py>, target: &Value<'py>) -> PyResul
 }
 
 #[pyfunction]
-fn dialog_dependencies_query<'py>(
+pub(crate) fn dialog_dependencies_query<'py>(
     uid: &Value<'py>,
     ids: &Value<'py>,
     scans: bool,
@@ -129,7 +129,7 @@ fn dialog_dependencies_query<'py>(
 }
 
 #[pyfunction]
-fn project_member_queries<'py>(
+pub(super) fn project_member_queries<'py>(
     pid: &Value<'py>,
     member: &Value<'py>,
     body: &Value<'py>,
@@ -168,7 +168,7 @@ fn media_ordering(
 }
 
 #[pyfunction]
-fn studio_files_query<'py>(
+pub(super) fn studio_files_query<'py>(
     template: &Value<'py>,
     order: (String, String, String),
     uid: &Value<'py>,
@@ -253,7 +253,7 @@ fn project_member_files_query<'py>(
 }
 
 #[pyfunction]
-fn project_trash_queries<'py>(
+pub(crate) fn project_trash_queries<'py>(
     pid: &Value<'py>,
     selected: &Value<'py>,
 ) -> PyResult<(Query<'py>, Query<'py>)> {
@@ -277,7 +277,7 @@ fn project_trash_queries<'py>(
 }
 
 #[pyfunction]
-fn fork_dialog_values<'py>(
+pub(crate) fn fork_dialog_values<'py>(
     uid: &Value<'py>,
     chat_id: &Value<'py>,
     row: &Value<'py>,
@@ -325,7 +325,7 @@ fn fork_dialog_values<'py>(
 }
 
 #[pyfunction]
-fn fork_bindings<'py>(
+pub(crate) fn fork_bindings<'py>(
     rows: &Value<'py>,
     ids: &Value<'py>,
     owner: &Value<'py>,
@@ -357,7 +357,7 @@ fn fork_bindings<'py>(
 }
 
 #[pyfunction]
-fn fork_drafts<'py>(
+pub(crate) fn fork_drafts<'py>(
     rows: &Value<'py>,
     ids: &List<'py>,
     uid: &Value<'py>,

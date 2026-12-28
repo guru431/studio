@@ -45,7 +45,6 @@ import chains
 import card
 import clock
 import connections
-import db
 import forms
 import protected_policy
 import prompt_catalog
@@ -149,11 +148,7 @@ def _row(user_id: int, video_id: str):
 
 def _out(row, with_chain=True, steps=None) -> dict:
     """Запись ленты; цепочка промптов — только у одной записи, в ленте — число шагов (как у картинок)."""
-    end = row["finished"] if row["finished"] is not None else clock.NOW()
-    chain = chains.of_video(row["user_id"], row) if with_chain else None
-    out = core.video_view(row, len(chain) if with_chain else steps, end, ACTIVE)
-    if with_chain:
-        out["chain"] = chains.annotate(row["user_id"], chain)
+    out = core.video_history_entry(row, with_chain, steps, ACTIVE, clock.NOW, chains.of_video, chains.annotate)
     out.update(transfer_status(row["id"]))
     return card.mark(out, "video", row)
 
@@ -173,10 +168,7 @@ def _mcp_video_out(row, *, with_chain=True):
 
 def _settle(video_id: str, state_: str, detail: str, media_id: "str | None" = None) -> bool:
     """Конец ролика, если он ещё идёт; False — его уже отменили или удалили."""
-    query = core.video_partial(video_id, state_, WHERE_ACTIVE)
-    partial = state.DB.execute(*query).fetchone() if query else None
-    statement = core.video_completion(video_id, state_, detail, media_id, partial, clock.NOW(), WHERE_ACTIVE)
-    changed = state.DB.execute(*statement).rowcount == 1
+    changed = core.video_settle(state.DB, video_id, state_, detail, media_id, clock.NOW, WHERE_ACTIVE)
     if changed:
         push.job_finished("videos", video_id)
     return changed
@@ -304,16 +296,8 @@ def prepare_frame(data, body):
 
     with Image.open(BytesIO(data), formats=("PNG", "JPEG", "WEBP")) as img:
         source = img.convert("RGB")
-    if body.orientation != "source":
-        frame = core.video_frame(source, body.orientation, ImageOps, ImageFilter.GaussianBlur)
-        data = core.picture_encoded(frame, "PNG", {})
-    else:
-        frame = source
-    try:
-        prompt = core.video_motion(frame, body, prompt_catalog.render)
-    except ValueError as exc:
-        raise UploadError(str(exc)) from None
-    return data, prompt
+    return core.video_prepare_frame(data, source, body, ImageOps, ImageFilter.GaussianBlur, prompt_catalog.render,
+                                    UploadError)
 
 
 @router.post("", status_code=201)
@@ -478,8 +462,7 @@ async def repeat_video(video_id: str, request: Request):
             message = core.video_repeat_note(e.detail)
             break
     log.info("ролик %s: повтор — %d из %d", video_id[:8], len(made), body.count)
-    rows = [state.DB.execute("SELECT * FROM videos WHERE id = ?", (v,)).fetchone() for v in made]
-    return core.video_repeat_items(rows, _out, message)
+    return core.video_repeated(state.DB, uid, made, _out, message)
 
 
 async def _repeat_mcp(uid, row, repeat):
@@ -516,15 +499,11 @@ async def list_videos(request: Request, before: "float | None" = None,
     after=<created>&after_id=<id> записи — ближайшие более новые (просмотр записи вне загруженной ленты);
     model — только ролики этой модели (чип модели в шапке ленты)."""
     try:
-        extra, remote_extra, args, newer = core.gallery_filters(model, after, after_id)
+        filters = core.gallery_filters(model, after, after_id)
     except ValueError as exc:
         raise HTTPException(422, {"code": "after", "message": str(exc)}) from None
-    uid = request.state.user.id
-    native = db.page(state.DB, "videos", uid, before, before_id, limit, extra=extra, extra_args=args, after=newer).fetchall()
-    remote = db.page(state.DB, "(" + MCP_VIDEOS + ")", uid, before, before_id, limit,
-                     extra=remote_extra, extra_args=args, after=newer)
-    steps = chains.video_counts(uid, native)
-    return core.video_feed(native, remote, steps, limit, newer is not None, _out, _mcp_video_out)
+    return core.gallery_listing(state.DB, request.state.user.id, MCP_VIDEOS, (before, before_id, limit),
+                                filters, _out, (chains.video_counts, _mcp_video_out))
 
 
 @router.get("/{video_id}")
@@ -582,11 +561,10 @@ async def delete_video(video_id: str, request: Request):
 
 async def purge(user_id: int, item_id: str) -> None:
     """Окончательно: строка и её файлы (кроме тех, на что ссылается другая запись). Строки уже нет — ничего."""
-    row = state.DB.execute("SELECT * FROM videos WHERE id = ? AND user_id = ?", (item_id, user_id)).fetchone()
-    if row is None:
+    files = core.gallery_purge(state.DB, user_id, item_id, False)
+    if files is None:
         return
-    state.DB.execute("DELETE FROM videos WHERE id = ?", (item_id,))
-    for media_id in core.gallery_purge_ids(row, False):
+    for media_id in files:
         if not media.referenced(user_id, media_id):
             await media.delete_async(user_id, media_id)
     log.info("ролик %s: удалён", item_id[:8])
@@ -716,13 +694,8 @@ async def _advance(row, conn, current):
             combined = await media.save_stream(uid, _video_chunks(joined), "video/mp4", "sequence.mp4", VIDEO_CONTENT_MAX)
             owned.add(combined)
         seed = secrets.randbelow(2**32)
-        changed = state.DB.execute(*core.video_checkpoint(row, combined, assembled, next_seconds, seed,
-                                                          SENDING, WHERE_ACTIVE)).rowcount
-        if not changed:
+        if not core.video_prefix(state.DB, row, combined, (assembled, next_seconds, seed), SENDING, WHERE_ACTIVE, owned):
             return
-        owned.remove(combined)
-        if previous:
-            owned.add(previous)
         if not remaining:
             _settle(vid, "done", "готово", combined)
             return
@@ -844,8 +817,8 @@ def start_pass() -> "list[asyncio.Task]":
     берутся по кругу (сдвиг на проход), иначе свободное место снова доставалось бы самому старому."""
     now = clock.NOW()
     # строка без id шлюза — отправка (SENDING): чужая забота, пока её запрос может идти
-    rows = state.DB.execute(*core.video_watch(BOOT, now, SEND_STALE_SEC, WHERE_ACTIVE)).fetchall()
-    groups = core.video_poll(rows, PAUSED, WATCHING, POLL_MAX, _TURNS, now)
+    groups = core.video_poll_groups(state.DB, BOOT, now, SEND_STALE_SEC, WHERE_ACTIVE, (PAUSED, WATCHING, _TURNS),
+                                    POLL_MAX)
     started = []
     for conn_id, group in groups:
         task = WATCHING[conn_id] = asyncio.create_task(_poll_rows(group))

@@ -340,51 +340,15 @@ def _rows(uid: int, scope: "str | None" = None) -> list:
     return state.DB.execute(*core.library_skills_query(uid, scope, SCOPES)).fetchall()
 
 
-def _seeded(uid: int) -> bool:
-    row = state.DB.execute("SELECT skills_seeded FROM users WHERE id = ?", (uid,)).fetchone()
-    return row is None or row["skills_seeded"] is not None
-
-
 # ---- умолчания -------------------------------------------------------------------
-
-def _new_buttons(lang, rows, keys):
-    origins, names = core.library_prior_buttons(rows)
-    return _from_defaults(lang, origins, names=names, only=keys)
-
-
-def _extend_buttons(version: str) -> None:
-    """Версии 1 и 2 могли оставить тройку, с версии 3 дополняем только набор из шести."""
-    original, titles = core.builtin_button_sets(BUILTIN, _ORIGINAL_QUICK)
-    for uid, legacy in state.DB.execute("SELECT id, code_quick_actions IS NOT NULL FROM users"
-                                       " WHERE skills_seeded IS NOT NULL"):
-        rows = [Builtin(*r) for r in state.DB.execute("SELECT origin, name, description, text, scope, quick, parts"
-                                                       " FROM skills WHERE user_id = ? ORDER BY position, id", (uid,))]
-        plan = core.skill_extension(rows, version, bool(legacy), original, titles, _BUTTON_BATCHES)
-        if plan is not None:
-            lang, keys = plan
-            _insert(uid, _new_buttons(lang, rows, keys))
-
-
-def _seed_builtin(lang: str, version: str | None) -> int:
-    keys = _ADDED_V2 + _ADDED_V4 if version == "1" else _ADDED_V4
-    rows = core.library_skill_defaults(lang, BUILTIN[lang], defaults(lang) if version else None, keys, MAX_SKILLS)
-    state.DB.executemany("INSERT INTO skill_defaults(builtin, lang, name, description, text, scope, quick, parts,"
-                         " position) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rows)
-    return len(rows)
-
 
 def seed_defaults() -> None:
     """Новая база получает весь набор. При обновлении добавляем только новые для этой версии кнопки."""
     with sections.transaction():
-        row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (SEEDED,)).fetchone()
-        version = row[0] if row else None
-        if version not in (None, "1", "2", "3"):
-            return
-        added = sum(_seed_builtin(lang, version) for lang in LANGS)
-        if version:
-            _extend_buttons(version)
-        state.DB.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (?, '4')", (SEEDED,))
-    log.info("навыки: добавлено умолчаний %d", added)
+        added = core.library_seed_skills(state.DB, SEEDED, (LANGS, BUILTIN, Builtin), _BUTTON_BATCHES, MAX_SKILLS,
+                                         lambda: uuid.uuid4().hex, clock.NOW)
+    if added is not None:
+        log.info("навыки: добавлено умолчаний %d", added)
 
 
 def defaults(lang: "str | None" = None) -> list[dict]:
@@ -401,10 +365,9 @@ def _default(did: int):
 
 def create_default(body: DefaultIn) -> dict:
     with sections.transaction():
-        count, position = state.DB.execute(*core.library_position(body.lang, True, True)).fetchone()
-        if count >= MAX_SKILLS:
+        did = core.library_insert_skill(state.DB, None, body, MAX_SKILLS, None, None)
+        if did is None:
             raise HTTPException(422, FULL)
-        did = state.DB.execute(*core.library_skill_write(body, None, None, position, None)).lastrowid
     log.info("умолчание навыка %d создано", did)
     return core.skill_rows([_default(did)], True, True)[0]
 
@@ -424,41 +387,23 @@ def delete_default(did: int) -> None:
 
 # ---- библиотека учётки -----------------------------------------------------------
 
-def _insert(uid: int, rows: list[tuple]) -> int:
-    """Строки (origin, name, description, text, scope, quick, parts) — в конец библиотеки до `MAX_SKILLS`."""
-    count, position = state.DB.execute(*core.library_position(uid, True, False)).fetchone()
-    rows = rows[:max(0, MAX_SKILLS - count)]
-    now = clock.NOW()
-    values = core.skill_bindings(rows, [uuid.uuid4().hex for _ in rows], uid, position, now)
-    state.DB.executemany("INSERT INTO skills(id, user_id, origin, name, description, text, scope, quick, parts,"
-                         " position, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", values)
-    return len(rows)
-
-
-def _from_defaults(lang: str, skip, quick: bool = True, *, names=(), only=None) -> list[tuple]:
-    """Умолчания языка по порядку, кроме `skip` (по `origin`); без быстрых — при `quick=False`."""
-    rows = state.DB.execute("SELECT * FROM skill_defaults WHERE lang = ? ORDER BY position, id", (lang,))
-    return core.skill_defaults(rows, skip, quick, names, only)
-
-
-def _seed(uid: int, lang: str) -> None:
-    """Посев (внутри транзакции): свои быстрые действия, затем умолчания языка; отметка `users.skills_seeded`."""
-    saved = state.DB.execute("SELECT code_quick_actions FROM users WHERE id = ?", (uid,)).fetchone()[0]
-    actions = code_actions.for_account(saved) if saved is not None else []
-    rows, keys = core.skill_legacy(actions, code_actions.DEFAULTS, _BUTTON_BATCHES)
-    moved = len(rows)
-    if keys:
-        rows += _new_buttons(lang, rows, keys)
-    added = _insert(uid, rows + _from_defaults(lang, set(), quick=saved is None))
-    state.DB.execute("UPDATE users SET skills_seeded = ? WHERE id = ?", (clock.NOW(), uid))
-    log.info("навыки учётки %d: засеяно %d, из них быстрых действий %d", uid, added, min(moved, added))
+def _ensure_seeded(uid: int, lang: str, *, refill=False) -> None:
+    """При первом чтении переносим быстрые действия. При явном пополнении учитываем уже добавленные умолчания."""
+    legacy = code_actions.for_account, code_actions.DEFAULTS, _BUTTON_BATCHES
+    with sections.transaction():
+        result = core.library_install_skills(state.DB, uid, lang, refill, legacy, MAX_SKILLS,
+                                             (lambda: uuid.uuid4().hex, clock.NOW))
+    if result is not None:
+        added, moved = result
+        if moved is None:
+            log.info("навыки учётки %d: добавлено умолчаний %d", uid, added)
+        else:
+            log.info("навыки учётки %d: засеяно %d, из них быстрых действий %d", uid, added, moved)
 
 
 def list_for(uid: int, lang: str, scope: "str | None" = None) -> list[dict]:
     """Библиотека учётки без текстов; первое чтение засевает её умолчаниями языка `lang` — один раз."""
-    with sections.transaction():
-        if not _seeded(uid):
-            _seed(uid, lang)
+    _ensure_seeded(uid, lang)
     return core.skill_rows(_rows(uid, scope), False, False)
 
 
@@ -469,21 +414,12 @@ def get(uid: int, skill_id: str) -> dict:
     return core.skill_rows([row], False, True)[0]
 
 
-def _ensure_seeded(uid: int, lang: str) -> None:
-    """Незасеянная библиотека засевается, как при первом чтении (иначе первый свой навык отнял бы посев умолчаний)."""
-    with sections.transaction():
-        if not _seeded(uid):
-            _seed(uid, lang)
-
-
 def create(uid: int, body: SkillIn, lang: str = "ru") -> dict:
     with sections.transaction(immediate=True):
         _ensure_seeded(uid, lang)
-        count, position = state.DB.execute(*core.library_position(uid, True, False)).fetchone()
-        if count >= MAX_SKILLS:
+        skill_id = core.library_insert_skill(state.DB, uid, body, MAX_SKILLS, lambda: uuid.uuid4().hex, clock.NOW)
+        if skill_id is None:
             raise HTTPException(422, FULL)
-        skill_id = uuid.uuid4().hex
-        state.DB.execute(*core.library_skill_write(body, skill_id, uid, position, clock.NOW()))
     log.info("навык %s создан", skill_id[:8])
     return get(uid, skill_id)
 
@@ -499,11 +435,8 @@ def reorder(uid: int, ids: list[str], lang: str = "ru") -> list[dict]:
     """Новый порядок — перестановка всех своих id; иначе (список изменился в другой вкладке, чужой id) — 409."""
     _ensure_seeded(uid, lang)
     with sections.transaction():
-        own = state.DB.execute("SELECT id FROM skills WHERE user_id = ?", (uid,))
-        updates = core.skill_reorder(uid, ids, own)
-        if updates is None:
+        if not core.library_apply_order(state.DB, uid, ids):
             raise HTTPException(409, ORDER)
-        state.DB.executemany("UPDATE skills SET position = ? WHERE id = ? AND user_id = ?", updates)
     log.info("навыки учётки %d: порядок изменён, %d", uid, len(ids))
     return core.skill_rows(_rows(uid), False, False)
 
@@ -517,14 +450,7 @@ def delete(uid: int, skill_id: str) -> None:
 def add_defaults(uid: int, lang: str) -> list[dict]:
     """Недостающие умолчания языка (и быстрые) — по `origin`: удалённые возвращаются, правленые не дублируются.
     Незасеянная библиотека засевается, как при первом чтении."""
-    with sections.transaction():
-        if not _seeded(uid):
-            _seed(uid, lang)
-        else:
-            have = {r[0] for r in state.DB.execute("SELECT origin FROM skills WHERE user_id = ? AND origin IS NOT NULL",
-                                                   (uid,))}
-            added = _insert(uid, _from_defaults(lang, have))
-            log.info("навыки учётки %d: добавлено умолчаний %d", uid, added)
+    _ensure_seeded(uid, lang, refill=True)
     return core.skill_rows(_rows(uid), False, False)
 
 

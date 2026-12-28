@@ -9,7 +9,6 @@ import clock
 import connections
 import httpx
 import knowledge
-import math
 import mcp_client
 import mcp_sources
 import model_options
@@ -22,8 +21,7 @@ import upstream
 import web
 from studio_native import core
 from chat_core import (
-    EditTurnIn, _attachments, _max_images, _messages, _refused_turns, compose,
-    estimate_tokens, fill_photos,
+    EditTurnIn, _max_images, _turn_history, compose, fill_photos,
 )
 from chat_limits import (
     ANSWERED, ANSWERED_MAX, ANSWERED_SEC, CONTEXT_KEEP, CONTEXT_RETRY_SEC, CONTEXT_TTL_SEC,
@@ -54,16 +52,8 @@ async def model_window(conn: Connection, model: str, *, sending: bool = False) -
     fallback = model_options.get(conn, "chat", model).get("context_window")
     read, listed = await _listed(conn, model_options.api_id(conn, "chat", model), retry_cache=fallback is not None,
                                  sending=sending)
-    if not connections.current_model_endpoint(conn):
-        return manual if manual is not None else fallback
-    known = None
-    if listed is not None or not read and not conn.s06:
-        known = state.DB.execute("SELECT window FROM model_facts WHERE connection_id = ? AND model = ?",
-                                 (conn.id, model)).fetchone()
-    window, changed = core.chat_window_result(manual, fallback, listed, read, conn.s06, known)
-    if changed:
-        state.DB.execute(*core.chat_fact_write(conn.id, model, clock.NOW(), listed, None))
-    return window
+    return core.dialog_model_window(state.DB, conn, model, (manual, fallback), (read, listed),
+                                    connections.current_model_endpoint, clock.NOW)
 
 
 async def _listed(conn: Connection, model: str, *, retry_cache: bool = False, sending: bool = False) -> "tuple[bool, int | None]":
@@ -163,11 +153,7 @@ async def _cancel(streams: list["StreamTask"]) -> None:
 def _stop_unstarted(chat_ids: set[str], message_id: str | None = None) -> None:
     """Ответы через сервер, чей поток ещё не запущен (ход читает фото), — сразу «остановлен»:
     дочитав фото, ход модель уже не зовёт (см. create_turn)."""
-    for chat_id in chat_ids:
-        for row in state.DB.execute("SELECT id FROM messages WHERE chat_id = ? AND via = 'server'"
-                                    " AND status = 'streaming'", (chat_id,)).fetchall():
-            if row["id"] not in STREAMS and (message_id is None or row["id"] == message_id):
-                chat_records._finish(row["id"], chat_id, "", "stopped")
+    core.dialog_stop_unstarted(state.DB, chat_ids, message_id, STREAMS, chat_records._finish)
 
 
 async def stop_user(user_id: int) -> None:
@@ -201,11 +187,7 @@ def _known_links(chat_id: str) -> dict[str, str]:
     адрес, спека 6.4): из сообщений
     пользователя и вложенных документов диалога и результаты поиска прежних ответов (`messages.tools`).
     Синхронно — в транзакции хода."""
-    messages = state.DB.execute("SELECT role, content, tools FROM messages WHERE chat_id = ? AND unchosen = 0",
-                                (chat_id,))
-    documents = state.DB.execute("SELECT a.text FROM attachments a JOIN messages m ON m.id = a.message_id"
-                                 " WHERE m.chat_id = ? AND a.kind = 'document'", (chat_id,))
-    return core.conversation_links(messages, documents)
+    return core.dialog_known_links(state.DB, chat_id)
 
 
 def _pending_scans(user_id: int, chat_id: str, atts: list, target=None, edit: EditTurnIn | None = None) -> list[str]:
@@ -217,19 +199,9 @@ def _pending_scans(user_id: int, chat_id: str, atts: list, target=None, edit: Ed
     return ocr.pending(user_id, core.pending_scans(atts, history, removed))
 
 
-def _sent_documents(chat_id: str, upto: str, model: str) -> list:
-    """Документы с текстом, которые `compose` до `upto` отдаёт модели (без вложений отказанных ходов)."""
-    rows = _messages(chat_id)
-    refused = _refused_turns(rows, model) - {upto}
-    return core.sent_documents(rows, _attachments(chat_id), upto, refused)
-
-
-def _plan_excerpts(docs: list, system: str, limit: "int | None", guess, ratio: float = DEFAULT_RATIO,
-                   extra: int = 0) -> tuple[set, list[dict]]:
-    """Выбрать документы, которые нужно представить выдержками, без изменения индекса; `extra` — токены описаний
-    инструментов хода."""
+def _excerpt_limits(limit, ratio, extra):
     budget = None if limit is None else limit - RESERVE_TOKENS
-    return core.excerpt_plan(docs, system, budget, guess, ratio, extra, knowledge.INLINE_TOKENS)
+    return budget, ratio, extra, knowledge.INLINE_TOKENS
 
 
 def _excerpt_plan(uid: int, chat_id: str, upto: str, model: str, cap: int, system: str, limit: "int | None",
@@ -242,22 +214,10 @@ def _excerpt_plan(uid: int, chat_id: str, upto: str, model: str, cap: int, syste
     knowledge.INLINE_TOKENS. Документы знаний вложений — по решению: выдержкам `knowledge.adopt`, целым —
     `knowledge.release` (отметка «модель видит выдержки» у вложения — `knowledge.big_attachments`); `vectors` False —
     документ без векторов (`knowledge.vectors_for`)."""
-    docs = _sent_documents(chat_id, upto, model)
-    own = {a["id"] for a in _attachments(chat_id).get(upto, [])}
-
-    def guess(cut):
-        excerpts, block = core.excerpt_guess(cut, own, EXCERPT_GUESS if kbs else "", EXCERPT_GUESS)
-        return _with_block(compose(chat_id, upto, model, cap, excerpts), block)
-
-    if limit is not None and limit <= RESERVE_TOKENS + extra:
-        # Отказ до индексации, в том числе после асинхронного распознавания вложений.
-        return set(), guess(set())
-    cut, messages = _plan_excerpts(docs, system, limit, guess, ratio, extra)
-    adopt, release = core.excerpt_actions(docs, cut)
-    for ident, name, text in adopt:
-        knowledge.adopt(uid, ident, name, text, vectors)
-    knowledge.release(release)
-    return cut, messages
+    history = _turn_history(chat_id, upto, model, cap)
+    notes = EXCERPT_GUESS if kbs else "", EXCERPT_GUESS
+    return history.plan(uid, system, _excerpt_limits(limit, ratio, extra), notes,
+                        (knowledge.adopt, knowledge.release, vectors))
 
 
 async def _turn_context(uid: int, chat_id: str, upto: str, model: str, conn: "Connection | None", system: str,
@@ -267,15 +227,14 @@ async def _turn_context(uid: int, chat_id: str, upto: str, model: str, conn: "Co
     (knowledge.for_turn, источник ждёт knowledge.TURN_TIMEOUT_SEC), проверка предела, фото (fill_photos; `refs` —
     StreamTask.photos для payload паузы), системное сообщение. Не помещается — HTTPException 413; файл фото не
     прочитался — OSError. `found` (список) получает найденные куски — источники шага «Знания» (`_knowledge_step`)."""
-    asked = state.DB.execute("SELECT content FROM messages WHERE id = ?", (upto,)).fetchone()
-    own = {a["id"] for a in _attachments(chat_id).get(upto, [])}
+    asked, own = core.dialog_turn_question(state.DB, chat_id, upto)
     internal = protected_policy.dialog(uid, chat_id) or bool(conn and conn.routed)
-    excerpts, block = await knowledge.for_turn(uid, chat_id, asked["content"] if asked else "", cut, cache,
+    excerpts, block = await knowledge.for_turn(uid, chat_id, asked, cut, cache,
                                                own=own, found=found, internal=internal)
     composed = _with_block(compose(chat_id, upto, model, _max_images(conn, model), excerpts), block)
-    tokens = estimate_tokens(chat_system.wrap(system, composed), ratio) + extra
-    if (limit is not None and tokens > limit - RESERVE_TOKENS
-            and not _can_summarize(conn, chat_system.wrap(system, composed), limit, ratio, extra, mcp_model=mcp_model)):
+    budget = limit, ratio, extra, RESERVE_TOKENS
+    _, tokens = core.turn_budget_check(system, composed, conn, budget, mcp_model, _can_summarize)
+    if tokens is not None:
         log.info("чат %s: ход не помещается в контекст (~%d токенов)", chat_id[:8], tokens)
         raise _too_big(tokens, limit)
     photos = await fill_photos(chat_id, uid, composed, refs)
@@ -326,14 +285,8 @@ def note_usage(conn: Connection, model: str, chars: int, usage: dict) -> None:
     """Знаков на токен пары «подключение, модель» (`model_facts.ratio`) по `usage` ответа: запрос меньше
     RATIO_MIN_TOKENS и отношение вне RATIO_RANGE не учат; прежнее значение сдвигается на RATIO_BLEND к новому.
     Пишет только свой столбец: окно (`window`) — другого писателя."""
-    ratio = core.observed_ratio(chars, usage, RATIO_MIN_TOKENS, RATIO_RANGE)
-    if ratio is None:
-        return
-    if not connections.current_model_endpoint(conn):
-        return
-    row = state.DB.execute("SELECT ratio FROM model_facts WHERE connection_id = ? AND model = ?",
-                           (conn.id, model)).fetchone()
-    state.DB.execute(*core.chat_fact_write(conn.id, model, clock.NOW(), ratio, (row, RATIO_BLEND)))
+    params = RATIO_MIN_TOKENS, RATIO_RANGE, RATIO_BLEND
+    core.dialog_model_usage(state.DB, conn, model, (chars, usage), params, connections.current_model_endpoint, clock.NOW)
 
 
 async def _turn_specs(uid: int, row, conn: Connection, model: str, user_text: str = "", attachments=()) -> list[dict]:
@@ -349,10 +302,6 @@ async def _turn_specs(uid: int, row, conn: Connection, model: str, user_text: st
         specs = web.specs(tools.adopt_search(kinds)) + tools.specs
     finally:
         await tools.close()
-    if clock.NOW() - NO_TOOLS.get((conn.id, model), -math.inf) >= NO_TOOLS_SEC:
-        pending_table = (not (conn.cleaner or conn.routed or row["protected_used"])
-                         and core.pending_table(attachments, chat_tables.MAX_CHARS))
-        specs += chat_tools.specs(SimpleNamespace(user_id=uid, chat_id=row["id"], user_text=user_text, conn=conn,
-                                                  protected=bool(row["protected_used"]), estimating=True,
-                                                  pending_table=pending_table))
-    return specs
+    limits = NO_TOOLS, clock.NOW, NO_TOOLS_SEC, chat_tables.MAX_CHARS
+    return core.turn_tools_for_estimate(specs, conn, row, attachments, (uid, model, user_text), limits,
+                                      (SimpleNamespace, chat_tools.specs))

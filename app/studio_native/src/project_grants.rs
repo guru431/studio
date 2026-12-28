@@ -49,7 +49,7 @@ fn access_predicate<'py>(
 }
 
 #[pyfunction]
-fn access_ids(ids: Vec<i64>, members: bool) -> (Option<String>, Vec<i64>) {
+pub(super) fn access_ids(ids: Vec<i64>, members: bool) -> (Option<String>, Vec<i64>) {
     let unique = ids.into_iter().collect::<BTreeSet<_>>();
     let table = if members { "users" } else { "access_groups" };
     let sql = (!unique.is_empty()).then(|| {
@@ -75,7 +75,7 @@ fn access_rule_ids(rows: &Value<'_>) -> PyResult<Option<Vec<i64>>> {
 }
 
 #[pyfunction]
-fn grant_query<'py>(
+pub(super) fn grant_query<'py>(
     uid: &Value<'py>,
     aid: &Value<'py>,
     pid: &Value<'py>,
@@ -101,7 +101,7 @@ fn grant_query<'py>(
 }
 
 #[pyfunction]
-fn grant_visible(
+pub(super) fn grant_visible(
     row: &Value<'_>,
     uid: i64,
     aid: i64,
@@ -128,7 +128,7 @@ fn grant_visible(
 
 type Query<'py> = (&'static str, Tuple<'py>);
 #[pyfunction]
-fn grant_create<'py>(
+pub(super) fn grant_create<'py>(
     aid: i64,
     pid: &Value<'py>,
     uid: i64,
@@ -149,7 +149,7 @@ fn grant_create<'py>(
 }
 
 #[pyfunction]
-fn grant_update<'py>(
+pub(super) fn grant_update<'py>(
     aid: i64,
     pid: &Value<'py>,
     uid: i64,
@@ -179,7 +179,7 @@ fn grant_update<'py>(
 }
 
 #[pyfunction]
-fn revoke_grants<'py>(grants: &Value<'py>) -> PyResult<List<'py>> {
+pub(super) fn revoke_grants<'py>(grants: &Value<'py>) -> PyResult<List<'py>> {
     let result = PyList::empty(grants.py());
     for grant in grants.try_iter()? {
         let grant = grant?;
@@ -196,7 +196,7 @@ fn revoke_grants<'py>(grants: &Value<'py>) -> PyResult<List<'py>> {
 }
 
 #[pyfunction]
-fn revoke_previews<'py>(
+pub(super) fn revoke_previews<'py>(
     grants: &Value<'py>,
     pdfs: &Dict<'py>,
     views: &Dict<'py>,

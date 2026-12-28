@@ -355,10 +355,6 @@ def _plan(uid: int, chat_id: str, lang: str) -> tuple[str, bytes, list, list]:
     with _export_size():
         snapshot, _ = chat_shares.regular_snapshot(uid, chat_id)
     text = markdown(snapshot, lang).encode("utf-8")
-    media_ids, attachments, chat_media, history = core.dialog_archive_queries(chat_id, uid)
-    protected_policy.require_media(uid, False, *(r[0] for r in state.DB.execute(*media_ids)))
-    local = list(map(tuple, state.DB.execute(*attachments)))
-    local.extend(map(tuple, state.DB.execute(*chat_media)))
 
     def resolve(mid):
         row = state.DB.execute("SELECT download_name,rel_path,size,created FROM media WHERE id=? AND user_id=?",
@@ -367,11 +363,10 @@ def _plan(uid: int, chat_id: str, lang: str) -> tuple[str, bytes, list, list]:
             protected_policy.require_media(uid, False, mid)
             return tuple(row)
 
-    copies, results = core.chat_archive_results(state.DB.execute(*history), resolve)
-    local.extend(copies)
-    if core.chat_archive_size(text, local) > ARCHIVE_MAX:
+    plan = core.dialog_archive_plan(state.DB, chat_id, uid, text, ARCHIVE_MAX, protected_policy.require_media, resolve)
+    if plan is None:
         raise HTTPException(413, ARCHIVE_BIG)
-    return snapshot["title"], text, local, results
+    return snapshot["title"], text, *plan
 
 
 async def _result(uid: int, sid, stamp, aid, mime, room: int, live):

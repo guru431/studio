@@ -64,7 +64,7 @@ fn worker_failure(
 }
 
 #[pyfunction]
-fn worker_waiting<'py>(
+pub(super) fn worker_waiting<'py>(
     folders: &Value<'py>,
     status: &Value<'py>,
     cancelled: &Value<'py>,
@@ -99,7 +99,7 @@ fn worker_track(tracker: &Value<'_>, options: &Value<'_>, first: &Value<'_>) -> 
 }
 
 #[pyfunction]
-fn media_idle_uploads(
+pub(super) fn media_idle_uploads(
     folders: &Value<'_>,
     staged: &Value<'_>,
     status: &Value<'_>,

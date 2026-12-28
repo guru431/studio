@@ -137,7 +137,7 @@ pub(super) fn bridge_frame_kind(
 }
 
 #[pyfunction]
-fn bridge_event_done(frame: &Value<'_>, kinds: &Value<'_>) -> Option<bool> {
+pub(super) fn bridge_event_done(frame: &Value<'_>, kinds: &Value<'_>) -> Option<bool> {
     bridge_event(frame, kinds).then(|| {
         is(frame, &["e", "k"], "done")
             && at(frame, &["e", "status"])
@@ -146,7 +146,7 @@ fn bridge_event_done(frame: &Value<'_>, kinds: &Value<'_>) -> Option<bool> {
 }
 
 #[pyfunction]
-fn bridge_event_targets<'py>(
+pub(super) fn bridge_event_targets<'py>(
     watchers: &Dict<'py>,
     aid: i64,
     frame: &Dict<'py>,
@@ -180,7 +180,7 @@ fn bridge_event_targets<'py>(
 }
 
 #[pyfunction]
-fn bridge_watchers<'py>(watchers: &Dict<'py>, aid: i64) -> PyResult<List<'py>> {
+pub(super) fn bridge_watchers<'py>(watchers: &Dict<'py>, aid: i64) -> PyResult<List<'py>> {
     let out = PyList::empty(watchers.py());
     for (key, queues) in watchers {
         if key.get_item(0)?.eq(aid)? {
@@ -191,7 +191,10 @@ fn bridge_watchers<'py>(watchers: &Dict<'py>, aid: i64) -> PyResult<List<'py>> {
 }
 
 #[pyfunction]
-fn bridge_unsubscribe<'py>(watchers: &Dict<'py>, session: &Value<'py>) -> PyResult<List<'py>> {
+pub(super) fn bridge_unsubscribe<'py>(
+    watchers: &Dict<'py>,
+    session: &Value<'py>,
+) -> PyResult<List<'py>> {
     let closed = PyList::empty(watchers.py());
     let mut empty = Vec::new();
     for (key, queues) in watchers {
@@ -216,7 +219,7 @@ fn bridge_unsubscribe<'py>(watchers: &Dict<'py>, session: &Value<'py>) -> PyResu
 }
 
 #[pyfunction]
-fn bridge_close_targets<'py>(
+pub(super) fn bridge_close_targets<'py>(
     links: &Dict<'py>,
     uid: i64,
     session: &Value<'py>,
@@ -261,7 +264,7 @@ pub(super) fn bridge_push_body<'py>(
 }
 
 #[pyfunction]
-fn bridge_reminders<'py>(
+pub(super) fn bridge_reminders<'py>(
     cards: &Dict<'py>,
     links: &Dict<'py>,
     now: f64,
@@ -288,7 +291,7 @@ fn bridge_reminders<'py>(
 }
 
 #[pyfunction]
-fn bridge_prune_cards(
+pub(super) fn bridge_prune_cards(
     cards: &Dict<'_>,
     aid: i64,
     hello: &Dict<'_>,
@@ -313,7 +316,10 @@ fn bridge_prune_cards(
 }
 
 #[pyfunction]
-fn bridge_unread<'py>(rows: &List<'py>, since: Option<&Dict<'py>>) -> PyResult<List<'py>> {
+pub(super) fn bridge_unread<'py>(
+    rows: &List<'py>,
+    since: Option<&Dict<'py>>,
+) -> PyResult<List<'py>> {
     let Some(since) = since else {
         return Ok(rows.clone());
     };

@@ -114,26 +114,6 @@ def _group_name(name: str) -> str:
         raise _bad("name", str(exc)) from None
 
 
-def _taken(name: str, gid: int | None = None) -> str:
-    """Ключ уникальности имени (`access_groups.name_key`): casefold складывает и кириллицу, NOCASE — только латиницу."""
-    key = name.casefold()
-    if state.DB.execute("SELECT 1 FROM access_groups WHERE name_key = ? AND id IS NOT ?", (key, gid)).fetchone():
-        raise _bad("taken", "группа с таким именем уже есть", 409)
-    return key
-
-
-def _group(gid: int):
-    row = state.DB.execute("SELECT name, system_key FROM access_groups WHERE id = ?", (gid,)).fetchone()
-    if row is None:
-        raise _bad("gone", "такой группы нет", 404)
-    return row
-
-
-def _members(gid: int) -> list[int]:
-    return [r[0] for r in state.DB.execute(
-        "SELECT user_id FROM access_group_members WHERE group_id = ? ORDER BY user_id", (gid,))]
-
-
 def groups() -> list[dict]:
     rows = state.DB.execute(
         "SELECT g.id, g.name, g.system_key, m.user_id FROM access_groups g"
@@ -154,67 +134,34 @@ def in_system_group(uid: int, key: str) -> bool:
 def create_group(name: str) -> dict:
     clean = _group_name(name)
     with state.transaction():
-        key = _taken(clean)
-        gid = state.DB.execute("INSERT INTO access_groups(name, name_key, created) VALUES (?, ?, ?)",
-                               (clean, key, clock.NOW())).lastrowid
-    log.info("группа доступа %d создана", gid)
-    return {"id": gid, "name": clean, "members": []}
+        group = core.access_save_group(state.DB, None, clean, clock.NOW, _bad)
+    log.info("группа доступа %d создана", group["id"])
+    return group
 
 
 def rename_group(gid: int, name: str) -> dict:
     clean = _group_name(name)
     with state.transaction():
-        if _group(gid)["system_key"] is not None:
-            raise _bad("group", "Название встроенной группы изменить нельзя", 409)
-        key = _taken(clean, gid)
-        state.DB.execute("UPDATE access_groups SET name = ?, name_key = ? WHERE id = ?", (clean, key, gid))
+        group = core.access_save_group(state.DB, gid, clean, clock.NOW, _bad)
     log.info("группа доступа %d переименована", gid)
-    return {"id": gid, "name": clean, "members": _members(gid)}
+    return group
 
 
 def delete_group(gid: int) -> None:
     """Правила с этой группой остаются — без неё; правило без групп — только администраторам."""
     with state.transaction():
-        if _group(gid)["system_key"] is not None:
-            raise _bad("group", "Встроенную группу удалить нельзя", 409)
-        if state.DB.execute(
-                "SELECT 1 FROM kb_rules r WHERE r.group_id = ? AND NOT EXISTS"
-                " (SELECT 1 FROM kb_rules other WHERE other.kb_id = r.kb_id AND other.group_id <> ?) LIMIT 1",
-                (gid, gid)).fetchone():
-            raise _bad("group", "Сначала измените доступ к базе знаний, ограниченной только этой группой", 409)
-        state.DB.execute("DELETE FROM access_groups WHERE id = ?", (gid,))
+        core.access_delete_group(state.DB, gid, _bad)
     log.info("группа доступа %d удалена", gid)
 
 
 def set_members(gid: int, user_ids: list[int]) -> dict:
-    sql, wanted = core.access_ids(user_ids, True)
     with state.transaction():
-        _group(gid)
-        if sql and state.DB.execute(sql, wanted).fetchone()[0] != len(wanted):
-            raise _bad("user", "такой учётки нет")
-        state.DB.execute("DELETE FROM access_group_members WHERE group_id = ?", (gid,))
-        state.DB.executemany("INSERT INTO access_group_members(group_id, user_id) VALUES (?, ?)",
-                             [(gid, uid) for uid in wanted])
-    log.info("группа доступа %d: участников %d", gid, len(wanted))
-    return {"id": gid, "name": _group(gid)["name"], "members": wanted}
+        group = core.access_set_members(state.DB, gid, user_ids, _bad)
+    log.info("группа доступа %d: участников %d", gid, len(group["members"]))
+    return group
 
 
 # ---- правила -----------------------------------------------------------------------------
-
-def _shared_item(kind: str, item_id: int) -> None:
-    """Правило — только общей строке: личная или чужая — как отсутствующая."""
-    if kind not in KINDS:
-        raise ValueError(kind)
-    if state.DB.execute(f"SELECT 1 FROM {KINDS[kind]} WHERE id = ? AND user_id IS NULL", (item_id,)).fetchone() is None:
-        raise _bad("gone", "такого общего подключения нет", 404)
-
-
-def _check_groups(wanted: list[int]) -> list[int]:
-    sql, clean = core.access_ids(wanted, False)
-    if sql and state.DB.execute(sql, clean).fetchone()[0] != len(clean):
-        raise _bad("group", "такой группы нет")
-    return clean
-
 
 def rule(kind: str, item_id: int, tool: str = "") -> list[int] | None:
     """Группы правила; None — правила нет («все пользователи»), [] — только администраторам."""
@@ -223,24 +170,14 @@ def rule(kind: str, item_id: int, tool: str = "") -> list[int] | None:
     return core.access_rule_ids(rows)
 
 
-def _write_rule(kind: str, item_id: int, groups: list[int] | None, tool: str) -> None:
-    state.DB.execute("DELETE FROM access_rules WHERE kind = ? AND item_id = ? AND tool = ?", (kind, item_id, tool))
-    if groups is None:
-        return
-    rid = state.DB.execute("INSERT INTO access_rules(kind, item_id, tool) VALUES (?, ?, ?)",
-                           (kind, item_id, tool)).lastrowid
-    state.DB.executemany("INSERT INTO access_rule_groups(rule_id, group_id) VALUES (?, ?)",
-                         [(rid, gid) for gid in groups])
-
-
 def set_rule(kind: str, item_id: int, groups: list[int] | None, tool: str = "") -> None:
     """None — снять правило («все пользователи»); список — только этим группам (пустой — администраторам)."""
     with state.transaction():
-        _shared_item(kind, item_id)
-        clean = None if groups is None else _check_groups(groups)
-        _write_rule(kind, item_id, clean, tool)
+        if kind not in KINDS:
+            raise ValueError(kind)
+        count = core.access_set_rule(state.DB, kind, item_id, tool, groups, _bad)
     log.info("доступ %s %d%s: %s", kind, item_id, " (инструмент)" if tool else "",
-             "все" if groups is None else f"групп {len(clean)}")
+             "все" if groups is None else f"групп {count}")
 
 
 def tool_rules(sid: int) -> dict[str, list[int]]:
@@ -253,9 +190,5 @@ def tool_rules(sid: int) -> dict[str, list[int]]:
 def set_tool_rules(sid: int, rules: dict[str, list[int]]) -> None:
     """Полная замена правил инструментов сервера: имени нет в `rules` — правило снято."""
     with state.transaction():
-        _shared_item("mcp", sid)
-        clean = {tool: _check_groups(groups) for tool, groups in rules.items()}
-        state.DB.execute("DELETE FROM access_rules WHERE kind = 'mcp' AND item_id = ? AND tool != ''", (sid,))
-        for tool, groups in clean.items():
-            _write_rule("mcp", sid, groups, tool)
+        core.access_set_tools(state.DB, sid, rules, _bad)
     log.info("доступ mcp %d: правил инструментов %d", sid, len(rules))

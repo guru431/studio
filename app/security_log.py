@@ -80,8 +80,5 @@ def record(user_id: int, kind: str, *, detail: "str | None" = None, digest: "str
         device = session_device(digest)
     now = clock.NOW()
     session = handle(digest) if digest else None
-    detail, match = core.event_match(user_id, kind, detail, session, ip, now, (DETAIL_MAX, COLLAPSE_SEC), NOISY)
-    previous = state.DB.execute(*match).fetchone() if match else None
-    for query in core.event_writes(user_id, kind, (detail, device, session, ip), now, previous, NOISY,
-                                   (NOISY_MAX, KEEP_SEC, KEEP_MAX)):
-        state.DB.execute(*query)
+    core.session_event(state.DB, user_id, kind, (detail, device, session, ip), now, NOISY,
+                       (DETAIL_MAX, COLLAPSE_SEC, NOISY_MAX, KEEP_SEC, KEEP_MAX))

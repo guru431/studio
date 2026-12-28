@@ -31,15 +31,7 @@ def _chat_out(row) -> dict:
 
 def _transcript_consent(chat_id: str, endpoint: tuple, model: str, *, confirmed: bool = False) -> tuple[bool, str | None]:
     """Нужно ли согласие и чей отпечаток сохранить, если отправка последней расшифровки подтверждена."""
-    last = state.DB.execute(
-        "SELECT m.created, m.rowid FROM messages m JOIN attachments a ON a.message_id = m.id"
-        " WHERE m.chat_id = ? AND a.source_transcript_id IS NOT NULL ORDER BY m.created DESC, m.rowid DESC LIMIT 1",
-        (chat_id,)).fetchone()
-    if last is None:
-        return False, None
-    recipient, query = core.dialog_consent_query(chat_id, endpoint, model, last)
-    approved = confirmed or state.DB.execute(*query).fetchone() is not None
-    return not approved, recipient if approved else None
+    return core.dialog_transcript_consent(state.DB, chat_id, endpoint, model, confirmed)
 
 
 def _mcp_chat_endpoint(item) -> tuple:
@@ -66,11 +58,7 @@ def _needs_web_consent(chat_id: str, consent: "float | None") -> bool:
 
 
 def _web_consent(chat_id, row, confirmed, now, kinds, mcp_ids):
-    if "search" not in kinds and not mcp_ids:
-        return
-    if confirmed:
-        state.DB.execute("UPDATE chats SET web_consent = ? WHERE id = ?", (now, chat_id))
-    elif _needs_web_consent(chat_id, row["web_consent"]):
+    if not core.turn_web_consent(state.DB, chat_id, row, confirmed, now, (kinds, mcp_ids), _needs_web_consent):
         raise HTTPException(409, {"code": "external_web", "message": (
             "Запросы из расшифровки могут уйти на MCP-серверы — подтвердите" if mcp_ids
             else "Запросы, составленные из расшифровки, могут уйти во внешний поиск — подтвердите")})
@@ -203,15 +191,7 @@ def _attachment_out(a, scans: dict | None = None, sources: set | None = None, re
     документ модели выдержками (`knowledge.big_attachments`, «модель видит выдержки»); оба считаются только в GET
     диалога."""
     import ocr
-    pending, exists = [], False
-    if a["kind"] == "document" and a["text"] is None:
-        pending = ocr.pending(a["user_id"], [a["id"]]) if scans is None else scans.get(a["id"], [])
-    if a["source_transcript_id"] is not None:
-        exists = (state.DB.execute("SELECT 1 FROM transcripts WHERE id = ? AND user_id = ? AND deleted IS NULL",
-                                   (a["source_transcript_id"], a["user_id"])).fetchone() is not None
-                  if sources is None else a["source_transcript_id"] in sources)
-    return core.attachment_view(a, pending, rescan is not None and a["id"] in rescan,
-                                excerpts is not None and a["id"] in excerpts, exists)
+    return core.dialog_attachment_card(state.DB, a, scans, sources, rescan, excerpts, ocr.pending)
 
 
 def _sane(text: str) -> str:
@@ -230,12 +210,8 @@ def _finish(message_id: str, chat_id: str, content: str, status: str, reasoning:
             gen_ms: "int | None" = None, total_ms: "int | None" = None, applied_parameters=None) -> bool:
     """Итог идущего ответа (`error` — причина отказа словами; `usage`, `gen_ms`, `total_ms` — токены и время ответа,
     `StreamTask.metrics`); False — он уже сохранён (или удалён)."""
-    query = core.dialog_finish_query(message_id, content, status, (reasoning, reasoning_sec), error,
-                                     (usage, gen_ms, total_ms, applied_parameters))
-    done = state.DB.execute(*query).rowcount == 1
-    if done:
-        state.DB.execute("UPDATE chats SET updated = ? WHERE id = ?", (clock.NOW(), chat_id))
-    return done
+    return core.dialog_finalize(state.DB, chat_id, message_id, (content, status, error), (reasoning, reasoning_sec),
+                                (usage, gen_ms, total_ms, applied_parameters), clock.NOW)
 
 
 async def _finish_answer(uid, message_id, chat_id, content, status, *thought, guard=None, **fields):
@@ -256,13 +232,7 @@ async def _finish_answer(uid, message_id, chat_id, content, status, *thought, gu
         raise
     if row["protected_used"] or row["project_id"] is None:
         return finish()
-    request_text = ""
-    if "```" in content or "~~~" in content or content.lstrip().startswith("<"):
-        source = state.DB.execute(
-            "SELECT content FROM messages WHERE chat_id=? AND role='user' AND (created, rowid) < "
-            "(SELECT created, rowid FROM messages WHERE chat_id=? AND id=?) ORDER BY created DESC, rowid DESC LIMIT 1",
-            (chat_id, chat_id, message_id)).fetchone()
-        request_text = source[0] if source else ""
+    request_text = core.dialog_artifact_request(state.DB, chat_id, message_id, content)
     rendered = await asyncio.to_thread(chat_artifacts.collect, content, request_text)
     if not rendered:
         return finish()
@@ -292,19 +262,12 @@ def recover() -> None:
 
 
 def _turn_receipt(chat_id: str, request_id: str | None, body: TurnIn | None = None) -> dict | None:
-    if request_id is None:
-        return None
-    receipt = state.DB.execute("SELECT * FROM chat_turn_requests WHERE chat_id=? AND request_id=?",
-                               (chat_id, request_id)).fetchone()
-    if receipt is None:
-        return None
-    if body is not None and receipt["fingerprint"] != _turn_fingerprint(body):
+    receipt = core.dialog_receipt(state.DB, chat_id, request_id, body, _turn_fingerprint)
+    if receipt == "request_conflict":
         raise HTTPException(409, {"code": "request_conflict", "message": "Эта отправка уже содержит другое сообщение"})
-    # ответ, ставший невыбранным вариантом («Ответить заново»), — тоже «заменён»
-    if state.DB.execute("SELECT 1 FROM messages WHERE id=? AND chat_id=? AND unchosen = 0",
-                        (receipt["assistant_message_id"], chat_id)).fetchone() is None:
+    if receipt == "request_gone":
         raise HTTPException(409, {"code": "request_gone", "message": "Ответ этой отправки уже заменён или удалён"})
-    return {"user_message_id": receipt["user_message_id"], "assistant_message_id": receipt["assistant_message_id"]}
+    return receipt
 
 
 def _turn_fingerprint(body: TurnIn) -> str:

@@ -198,7 +198,7 @@ fn caption<'py>(tool: &Value<'py>, field: &str, limit: isize) -> PyResult<Value<
 }
 
 #[pyfunction]
-fn mcp_catalog_tools<'py>(
+pub(crate) fn mcp_catalog_tools<'py>(
     tools: &List<'py>,
     rules: &Dict<'py>,
     policy: Policy<'py>,
@@ -221,7 +221,7 @@ fn mcp_catalog_tools<'py>(
 }
 
 #[pyfunction]
-fn mcp_chat_tools<'py>(
+pub(crate) fn mcp_chat_tools<'py>(
     tools: &List<'py>,
     rules: &Dict<'py>,
     policy: Policy<'py>,

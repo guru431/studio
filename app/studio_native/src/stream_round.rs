@@ -208,7 +208,7 @@ impl ChatRound {
 }
 
 #[pyfunction]
-fn mcp_thought(
+pub(crate) fn mcp_thought(
     reply: &Dict<'_>,
     silent: bool,
     part: bool,
@@ -236,7 +236,7 @@ fn mcp_thought(
 }
 
 #[pyfunction]
-fn mcp_delta<'py>(
+pub(crate) fn mcp_delta<'py>(
     text: &Value<'py>,
     size: isize,
     silent: bool,
@@ -338,7 +338,10 @@ fn compacted_dialog<'py>(messages: &List<'py>, boundary: usize, head: &str) -> P
 }
 
 #[pyfunction]
-fn summary_layout_fits(layout: (Option<i64>, Option<usize>, usize), limit: usize) -> bool {
+pub(crate) fn summary_layout_fits(
+    layout: (Option<i64>, Option<usize>, usize),
+    limit: usize,
+) -> bool {
     let (plain, part, count) = layout;
     plain.is_none_or(|n| i128::from(n) >= limit as i128)
         || count != 0 && part.is_none_or(|n| n.saturating_mul(count) >= limit)

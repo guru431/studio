@@ -350,13 +350,10 @@ def media_file_order(sort: FileSort, direction: SortDirection) -> tuple[str, str
 def studio_files(uid, *, after="", mid="", section="", project_id=None, limit=STUDIO_PAGE,
                  sort: FileSort = "created", direction: SortDirection = "desc"):
     order = media_file_order(sort, direction)
-    cursor = None
-    if after and not mid:
-        cursor = state.DB.execute(f"SELECT {order[0]} FROM media m WHERE m.user_id = ? AND m.id = ?", (uid, after)).fetchone()
-        if cursor is None:
-            raise _not_found()
-    query = core.studio_files_query(STUDIO_FILES, order, uid, limit, (mid, after, section, project_id), cursor)
-    return state.DB.execute(*query).fetchall()
+    rows = core.studio_file_rows(state.DB, STUDIO_FILES, order, uid, limit, (mid, after, section, project_id))
+    if rows is None:
+        raise _not_found()
+    return rows
 
 
 def studio_file_entries(uid, after, section="", *, sort: FileSort = "created", direction: SortDirection = "desc"):
@@ -650,10 +647,6 @@ async def zip_files(sid: int, body: ZipIn, request: Request):
 
 # ---- личные ссылки -------------------------------------------------------------------------------------------
 
-def _expire():
-    state.DB.execute("DELETE FROM file_links WHERE expires <= ?", (clock.NOW(),))
-
-
 def _plain(value):
     try:
         return security.decrypt(value.encode())
@@ -682,10 +675,7 @@ async def create_link(sid: int, body: PathIn, request: Request):
     item = mcp.row(uid, sid)
     if not item["enabled"] or item["protected"] or mcp_sources.stamp(item["secret_enc"]) != stamp:
         raise mcp.refused("Файл MCP недоступен")
-    _expire()
-    active = state.DB.execute("SELECT COUNT(*) FROM file_links WHERE user_id = ? AND revoked IS NULL",
-                              (uid,)).fetchone()[0]
-    if active >= LINKS_MAX:
+    if not core.file_link_quota(state.DB, uid, clock.NOW(), LINKS_MAX):
         raise mcp.refused("Слишком много действующих ссылок — отзовите ненужные", "links", 409)
     token, lid, now = secrets.token_urlsafe(32), uuid.uuid4().hex, clock.NOW()
     fields = security.encrypt(path), security.encrypt(entry["name"]), security.encrypt(digest)
@@ -700,10 +690,7 @@ async def create_link(sid: int, body: PathIn, request: Request):
 @router.get("/links")
 async def links(request: Request):
     """Свои действующие ссылки, новые первыми."""
-    _expire()
-    rows = state.DB.execute("SELECT l.*, s.name AS server FROM file_links l JOIN mcp_servers s ON s.id = l.server_id"
-                            " WHERE l.user_id = ? AND l.revoked IS NULL ORDER BY l.created DESC",
-                            (request.state.user.id,)).fetchall()
+    rows = core.file_link_list(state.DB, request.state.user.id, clock.NOW())
     import project_links
     return core.file_link_cards(rows, _plain, project_links.links(request))
 
@@ -711,9 +698,7 @@ async def links(request: Request):
 @router.delete("/links/{lid}", status_code=204)
 async def revoke(lid: str, request: Request):
     uid = request.state.user.id
-    done = state.DB.execute("UPDATE file_links SET revoked = ? WHERE id = ? AND user_id = ? AND revoked IS NULL"
-                            " AND expires > ?", (clock.NOW(), lid, uid, clock.NOW())).rowcount
-    if not done and not state.DB.execute("DELETE FROM project_links WHERE id=? AND user_id=?", (lid, uid)).rowcount:
+    if not core.file_link_revocation(state.DB, uid, lid, clock.NOW):
         raise _not_found("Ссылки нет")
     security_log.record(uid, "file_link_revoke", digest=request.state.digest, ip=auth.client_ip(request))
     log.info("пользователь %d: ссылка на файл %s отозвана", uid, lid[:8])
@@ -739,12 +724,6 @@ def _attempt(request):
                             headers=chat_shares.PUBLIC_HEADERS) from None
 
 
-def _live(clause, value):
-    return state.DB.execute(f"SELECT l.* FROM file_links l JOIN users u ON u.id = l.user_id WHERE {clause} = ?"
-                            " AND l.content_digest IS NOT NULL AND l.revoked IS NULL AND l.expires > ? AND u.disabled = 0",
-                            (value, clock.NOW())).fetchone()
-
-
 def _link_source(row):
     """Источнику действующей ссылки всё ещё разрешена выдача с теми же настройками."""
     if row is None:
@@ -768,7 +747,7 @@ def _resolve(row):
 
 
 def _require_live_link(lid, session):
-    item = _link_source(_live("l.id", lid))
+    item = _link_source(core.file_link_find(state.DB, False, lid, clock.NOW()))
     if not core.file_source_valid(item, session.stamp, session.url):
         raise _gone()
 
@@ -871,7 +850,7 @@ async def _verified(body, request):
     _attempt(request)
     if not TOKEN_RE.fullmatch(body.token):
         raise _gone()
-    row = _live("l.token_hash", security.digest(body.token))
+    row = core.file_link_find(state.DB, True, security.digest(body.token), clock.NOW())
     if row is None:
         import project_links
         row, entries = await project_links.verified(body, request)
@@ -928,7 +907,7 @@ async def link_file(request: Request):
     if selection:
         import project_links
         return await project_links.download(request, lid, selection[0], selection[1] if len(selection) == 2 else None)
-    row = _live("l.id", lid)
+    row = core.file_link_find(state.DB, False, lid, clock.NOW())
     session, path, name = _resolve(row)
     async with AsyncExitStack() as stack:
         stack.push_async_callback(session.close)

@@ -175,28 +175,19 @@ def create(user_id: int, conn, model: str, *, kind: str, name: str, source_lang:
     operations.check(user_id)
     _check_queue(user_id, lane_of(kind))
     tid, now = uuid.uuid4().hex, clock.NOW()
-    record, entries = core.translation_insert(
-        (tid, user_id, QUEUED, now), (conn, model, mcp_source), (kind, name, source_media_id, scan_id),
-        (source_lang, target_lang), source, blocks, translate_text.CHUNK_CHARS)
-    state.DB.execute("BEGIN")
-    try:
-        state.DB.execute(*record)
-        state.DB.executemany(*entries)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    with state.transaction(nested=False):
+        count = core.translation_create(
+            state.DB, (tid, user_id, QUEUED, now), (conn, model, mcp_source), (kind, name, source_media_id, scan_id),
+            (source_lang, target_lang), (source, blocks), translate_text.CHUNK_CHARS)
     JOBS[tid] = Job(id=tid, user_id=user_id, conn=conn, model=model, ocr_conn=ocr_conn, ocr_model=ocr_model,
                     stage_at=now, mcp_source=mcp_source)
-    log.info("перевод %s: в очереди, %d кусков", tid[:8], len(entries[1]))
+    log.info("перевод %s: в очереди, %d кусков", tid[:8], count)
     return tid
 
 
 def preferences(user_id: int) -> tuple[tuple, str]:
     """Глоссарий учётки — пары (термин, перевод) по порядку — и тон перевода (`translate_text.TONES` или пусто)."""
-    rows = state.DB.execute("SELECT term, translation FROM translate_glossary WHERE user_id = ? ORDER BY n", (user_id,))
-    tone = state.DB.execute("SELECT translate_tone FROM users WHERE id = ?", (user_id,)).fetchone()
-    return core.translation_preferences(rows, tone)
+    return core.translation_preferences_read(state.DB, user_id)
 
 
 def kick(user_id: int, lane: str) -> None:
@@ -213,9 +204,7 @@ def detail(job: Job) -> str:
 
 def joined(tid: str) -> str:
     """Перевод готовых кусков по порядку до первого неготового, с разделителями между ними."""
-    parts = state.DB.execute("SELECT state, text, sep FROM translation_parts WHERE translation_id = ? ORDER BY n",
-                             (tid,))
-    return core.joined_translation(parts)
+    return core.translation_joined(state.DB, tid)
 
 
 def _store(job: Job) -> None:
@@ -224,9 +213,7 @@ def _store(job: Job) -> None:
 
 def _finish(tid: str, state_: str, detail_: str) -> None:
     """Итог записи одним UPDATE — с переводом готовых кусков (поиск видит и недоделанное)."""
-    outcome = core.document_outcome(tid, state_, detail_, clock.NOW(), joined(tid) or None, True)
-    changed = state.DB.execute(*outcome).rowcount
-    if changed:
+    if core.translation_finish(state.DB, tid, state_, detail_, clock.NOW()):
         push.job_finished("translations", tid)
 
 
@@ -438,14 +425,7 @@ def _scan_source(sid: str) -> str:
 
 def _scan_notice(row) -> "str | None":
     """Итог перевода скана: пропущенные страницы и страницы исходника с предупреждением OCR."""
-    if row["scan_id"] is None or row["source"] is None:
-        return None
-    scan = state.DB.execute("SELECT pages FROM scans WHERE id = ?", (row["scan_id"],)).fetchone()
-    if scan is None:
-        return None
-    pages = state.DB.execute("SELECT n, state, detail FROM scan_pages WHERE scan_id = ?"
-                             " AND state IN ('done', 'layer', 'failed')", (row["scan_id"],)).fetchall()
-    return core.translation_scan_notice(row["source"], scan, pages, SCAN_REVIEW, UNREAD)
+    return core.translation_scan_status(state.DB, row, SCAN_REVIEW, UNREAD)
 
 
 def _unread(sid: str) -> "str | None":
@@ -457,15 +437,8 @@ def _unread(sid: str) -> "str | None":
 
 def _set_source(job: Job, source: str, rows: list[tuple]) -> None:
     """Распознанный исходник и его куски — одной транзакцией."""
-    state.DB.execute("BEGIN")
-    try:
-        record, entries = core.translation_source(job.id, source, rows)
-        state.DB.execute(*record)
-        state.DB.executemany(*entries)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    with state.transaction(nested=False):
+        core.translation_store_source(state.DB, job.id, source, rows)
 
 
 async def _await_idle(job: Job):
@@ -533,24 +506,19 @@ async def _spot(job: Job, row):
 
 
 def _done(job: Job, n: int, text: str) -> None:
-    for query in core.translation_save_part(job.id, n, text, None):
-        state.DB.execute(*query)
+    core.translation_record_part(state.DB, job.id, n, text, None)
 
 
 def _failed(job: Job, n: int, parts: int, e: Exception) -> translate_text.TranslateError:
-    for query in core.translation_save_part(job.id, n, None, str(e)):
-        state.DB.execute(*query)
+    core.translation_record_part(state.DB, job.id, n, None, str(e))
     return translate_text.TranslateError(f"кусок {n} из {parts}: {e}")
 
 
 def _context(job: Job, n: int, source: str) -> str:
     """Контекст куска n: конец перевода куска n − 1, если он готов (и у «Продолжить» — из базы). Пусто — через
     Cleaner (`_attempt`) и у куска, чей исходник начат последним предложением прежнего (`translate_text.repeats`)."""
-    query = core.translation_previous(job, n)
-    if query is None:
-        return ""
-    row = state.DB.execute(*query).fetchone()
-    return core.translation_context(row, source, translate_text.CONTEXT_CHARS, translate_text.CONTEXT_SENTENCES)
+    return core.translation_prior_text(state.DB, job, n, source, translate_text.CONTEXT_CHARS,
+                                       translate_text.CONTEXT_SENTENCES)
 
 
 async def _part(job: Job, n: int, source: str, parts: int, origin: str, lang: str, context: str = "") -> None:
@@ -605,14 +573,7 @@ async def _subtitles(job, waiting, parts, origin, lang):
     # Reuse translations only inside this document. The timing budget belongs to each occurrence.
     unique, firsts = core.subtitle_plan(waiting)
     await _blocks(job, unique, parts, origin, lang)
-    completed = state.DB.execute("SELECT n,text FROM translation_parts WHERE translation_id=? AND state='done'",
-                                 (job.id,))
-    for n, value, duplicate in core.translation_subtitle_updates(waiting, firsts, completed, lang):
-        if duplicate:
-            _done(job, n, value)
-        else:
-            state.DB.execute("UPDATE translation_parts SET text=? WHERE translation_id=? AND n=?",
-                             (value, job.id, n))
+    core.translation_record_subtitles(state.DB, job.id, waiting, firsts, lang)
 
 
 async def _translate(job: Job, row) -> "str | None":
@@ -706,13 +667,7 @@ async def request_cancel(user_id: int, tid: str) -> str:
         if row["scan_id"] is not None and not row["has_source"]:
             await _cancel_scan(user_id, row["scan_id"])
         return "cancelled"
-    job = JOBS.get(tid)
-    if query := core.document_cancel(tid, job, row["state"], CANCELLING, True):
-        state.DB.execute(*query)
-        if job.request is not None:              # запрос к модели — оборвать сразу (`_abortable`)
-            job.request.cancel()
-        return "cancelling"
-    return row["state"]
+    return core.document_interrupt(state.DB, tid, JOBS.get(tid), row["state"], CANCELLING, True)
 
 
 _can_continue = core.can_continue
@@ -727,14 +682,8 @@ async def resume(user_id: int, tid: str) -> None:
         raise HTTPException(409, {"code": "nothing", "message": "нечего продолжать — переведите заново"})
     conn, model, source = _saved_source(user_id, row)
     _check_queue(user_id, lane_of(row["kind"]))
-    state.DB.execute("BEGIN")
-    try:
-        for query in core.translation_resume(tid, QUEUED):
-            state.DB.execute(*query)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    with state.transaction(nested=False):
+        core.translation_requeue(state.DB, tid, QUEUED)
     JOBS[tid] = Job(id=tid, user_id=user_id, conn=conn, model=model, stage_at=clock.NOW(), mcp_source=source)
     kick(user_id, lane_of(row["kind"]))
 
@@ -743,35 +692,17 @@ def recover() -> None:
     """После перезапуска раннеров нет: идущие — ошибка «прервано» (готовые куски — в тексте); ждущие остаются в
     очереди — их продолжит `resume_queued`. Снимок, прерванный аварией до исходника, мог держать слот ocr — его
     шлюз (`_photo_reader`) — в `ocr.lease_lost` (остановку службы сохраняет `ocr.stop`)."""
-    rows = state.DB.execute(core.document_restart(True)[0]).fetchall()
-    for row in rows:
-        _finish(row["id"], "error", INTERRUPTED)
-        if row["spotting"]:
-            try:
-                ocr.lease_lost(row["user_id"], _photo_reader(row["user_id"], gate=False)[0].id)
-            except HTTPException:
-                pass
-    if rows:
-        log.warning("переводы: %d прервано перезапуском", len(rows))
+    count = core.translation_recover(state.DB, _finish, INTERRUPTED, _photo_reader, ocr.lease_lost, HTTPException)
+    if count:
+        log.warning("переводы: %d прервано перезапуском", count)
 
 
 def resume_queued() -> None:
     """Старт службы (после recover и state.HTTP): ждущие записи — снова в очередь своей полосы с подключением и
     моделью записи (`sections.resolve`, как у «Продолжить»), снимок без исходника — ещё с подключением «Сканов»;
     отказ — ошибка записи его словами. Раннер — с поколением истории старта (`operations.snapshot`)."""
-    rows = state.DB.execute(core.document_restart(True)[1]).fetchall()
-    lanes = set()
-    for row in rows:
-        uid = row["user_id"]
-        try:
-            conn, model, source = _saved_source(uid, row, gate=False)
-            reader = _photo_reader(uid, gate=False) if row["kind"] == "photo" and not row["has_source"] else (None, None)
-        except HTTPException as e:
-            _finish(row["id"], "error", e.detail["message"])
-            continue
-        JOBS[row["id"]] = Job(id=row["id"], user_id=uid, conn=conn, model=model, ocr_conn=reader[0], ocr_model=reader[1],
-                              stage_at=clock.NOW(), mcp_source=source)
-        lanes.add((uid, lane_of(row["kind"])))
+    lanes = core.translation_restore_queue(state.DB, JOBS, (_saved_source, _photo_reader, Job, clock.NOW),
+                                           _finish, lane_of, HTTPException)
     for uid, lane in lanes:
         with operations.restore(operations.snapshot(uid)):
             kick(uid, lane)
@@ -781,10 +712,7 @@ def resume_queued() -> None:
 
 async def stop_user(user_id: int) -> None:
     """Стирание истории, удаление и отключение учётки: ждущие остановлены, идущие обеих полос оборваны сразу."""
-    for row in state.DB.execute("SELECT id FROM translations WHERE user_id = ? AND state = 'queued'",
-                                (user_id,)).fetchall():
-        _finish(row["id"], "cancelled", CANCELLED)
-        JOBS.pop(row["id"], None)
+    core.document_stop_waiting(state.DB, user_id, True, JOBS, _finish, CANCELLED)
     tasks = core.document_stop_tasks(user_id, JOBS, RUNNERS, True)
     if tasks:
         for task in tasks:
@@ -889,14 +817,7 @@ def mcp_metadata(args: dict, sid: int) -> "dict | None":
 
 def store_mcp_translation(user_id: int, rid: str, meta: dict, text: str) -> bool:
     """Add a finished MCP text translation within the same transaction as the job result."""
-    row = state.DB.execute("SELECT j.created, j.model, j.server FROM mcp_section_jobs j JOIN mcp_servers s"
-                           " ON s.id = j.server_id AND s.protected = 0 WHERE j.user_id = ? AND j.id = ?",
-                           (user_id, rid)).fetchone()
-    if row is None:
-        return False
-    for query in core.translation_mcp_entry(user_id, rid, meta, text, row, (DONE, clock.NOW()), NAME_CHARS):
-        state.DB.execute(*query)
-    return True
+    return core.translation_import(state.DB, user_id, rid, meta, text, (DONE, clock.NOW), NAME_CHARS)
 
 
 @router.get("/languages")
@@ -931,19 +852,11 @@ async def put_glossary(body: GlossaryIn, request: Request):
     пары — 422. Действует с начала следующего задания (и «Продолжить»)."""
     uid = request.state.user.id
     try:
-        erase, insert, tone = core.translation_set_glossary(uid, body)
+        with state.transaction(nested=False):
+            count = core.translation_preferences_write(state.DB, uid, body)
     except ValueError as exc:
         raise HTTPException(422, {"code": "glossary", "message": str(exc)}) from None
-    state.DB.execute("BEGIN")
-    try:
-        state.DB.execute(*erase)
-        state.DB.executemany(*insert)
-        state.DB.execute(*tone)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
-    log.info("перевод: глоссарий учётки %d — %d пар", uid, len(insert[1]))
+    log.info("перевод: глоссарий учётки %d — %d пар", uid, count)
     return _glossary_out(uid)
 
 
@@ -1218,13 +1131,7 @@ async def get_translation(tid: str, request: Request, start: int = Query(0, alia
     (`from` > 0) не шлёт исходник ждущих кусков — он у страницы с первого ответа (раз в секунду это были бы сотни
     КБ), кроме снимка: его блоки короткие, а рамки и исходник нужны слою."""
     row = _row(request.state.user.id, tid)
-    job = JOBS.get(tid)
-    query = core.translation_parts_query(tid, row["kind"], start)
-    parts = core.translation_parts(state.DB.execute(*query), False)
-    out = core.translation_detail(row, _out(row), parts, job)
-    if start == 0:
-        out["source"] = state.DB.execute("SELECT source FROM translations WHERE id = ?", (tid,)).fetchone()[0]
-    return out
+    return core.translation_fetch(state.DB, tid, row, start, _out, JOBS.get(tid))
 
 
 @router.post("/{tid}/cancel")
@@ -1359,8 +1266,8 @@ async def delete(tid: str, request: Request):
     row = _row(uid, tid)
     if row["state"] not in TERMINAL:
         raise HTTPException(409, {"code": "running", "message": "сначала остановите"})
-    for query in core.translation_trash(row, clock.NOW()):
-        state.DB.execute(*query)
+    with state.transaction(nested=False):
+        core.translation_discard(state.DB, row, clock.NOW())
     log.info("перевод %s: в корзине", tid[:8])
     return Response(status_code=204)
 
@@ -1374,9 +1281,7 @@ SCAN_WITH = ("scans.trashed_with_translation = 1 AND EXISTS"
 def restoring(user_id: int, ids: "list[str]") -> None:
     """Перед «Вернуть» записей (trash.py): их свой скан, ушедший в корзину с переводом (`SCAN_WITH`, отметка любой
     записи с ним), возвращается тоже — с поиском."""
-    for (sid,) in state.DB.execute(*core.translation_restore_query(user_id, ids, SCAN_WITH)).fetchall():
-        state.DB.execute("UPDATE scans SET deleted = NULL, trashed_with_translation = 0 WHERE id = ?", (sid,))
-        search.reindex_item("ocr", sid)
+    for sid in core.translation_restore_scans(state.DB, user_id, ids, SCAN_WITH, search.reindex_item):
         log.info("перевод: скан %s возвращён с записью", sid[:8])
 
 
@@ -1387,25 +1292,13 @@ async def purge(user_id: int, item_id: str, *, expires_before: float | None = No
     Скан ещё останавливается — 409, запись остаётся (уборка повторит через сутки). Затем
     исходный файл, если на него больше ничто не ссылается. Строки уже нет — ничего. Скан, ушедший в корзину с
     записью (`SCAN_WITH`), уборка и очистка корзины сами не трогают — его удаляет только эта функция."""
-    row = state.DB.execute("SELECT scan_id, source_media_id FROM translations WHERE id = ? AND user_id = ?",
-                           (item_id, user_id)).fetchone()
-    if row is None:
+    with state.transaction():
+        result = core.translation_purge(state.DB, user_id, item_id, expires_before, ocr.TERMINAL, HTTPException)
+    if result is None:
         return
-    scan = None
-    if query := core.translation_remove_scan(user_id, item_id, row["scan_id"]):
-        scan = core.translation_expired_scan(state.DB.execute(*query).fetchone(), expires_before,
-                                             ocr.TERMINAL, HTTPException)
-    state.DB.execute("BEGIN")
-    try:
-        for query in core.translation_remove(user_id, item_id):
-            state.DB.execute(*query)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    scan, media_id = result
     if scan is not None:
         await ocr.remove(user_id, scan)
-    media_id = row["source_media_id"]
     if media_id is not None and not media.referenced(user_id, media_id):
         await media.delete_async(user_id, media_id)
     log.info("перевод %s: удалён", item_id[:8])

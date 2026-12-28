@@ -46,7 +46,7 @@ fn owui_attempt_finished(
 }
 
 #[pyfunction]
-fn owui_secret<'py>(secret: &Value<'py>) -> PyResult<Value<'py>> {
+pub(crate) fn owui_secret<'py>(secret: &Value<'py>) -> PyResult<Value<'py>> {
     let data = PyDict::new(secret.py());
     for name in ["session_id", "refresh_token", "pending_request_id"] {
         data.set_item(name, secret.getattr(name)?)?;
@@ -55,7 +55,10 @@ fn owui_secret<'py>(secret: &Value<'py>) -> PyResult<Value<'py>> {
 }
 
 #[pyfunction]
-fn owui_refresh<'py>(secret: &Value<'py>, new_id: &Value<'py>) -> PyResult<(bool, Dict<'py>)> {
+pub(crate) fn owui_refresh<'py>(
+    secret: &Value<'py>,
+    new_id: &Value<'py>,
+) -> PyResult<(bool, Dict<'py>)> {
     let new = secret.getattr("pending_request_id")?.is_none();
     if new {
         secret.setattr("pending_request_id", new_id.call0()?.getattr("hex")?)?;
@@ -67,7 +70,7 @@ fn owui_refresh<'py>(secret: &Value<'py>, new_id: &Value<'py>) -> PyResult<(bool
 }
 
 #[pyfunction]
-fn owui_token_put<'py>(
+pub(crate) fn owui_token_put<'py>(
     tokens: &Dict<'py>,
     aid: &Value<'py>,
     issue: &Value<'py>,
@@ -80,7 +83,7 @@ fn owui_token_put<'py>(
 }
 
 #[pyfunction]
-fn owui_registration<'py>(
+pub(crate) fn owui_registration<'py>(
     target: &Value<'py>,
     who: &Value<'py>,
     encrypted: &Value<'py>,
@@ -116,7 +119,7 @@ fn owui_file_current(row: &Value<'_>, acc: &Value<'_>) -> PyResult<bool> {
 
 type SessionKeys<'py> = (Value<'py>, Value<'py>, Value<'py>);
 #[pyfunction]
-fn owui_watch_query<'py>(
+pub(crate) fn owui_watch_query<'py>(
     digest: Value<'py>,
     uid: Value<'py>,
     aid: Value<'py>,

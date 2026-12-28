@@ -17,6 +17,18 @@ pub fn takeout_project<'py>(
     memory_on: bool,
     memory: &Value<'py>,
 ) -> PyResult<Dict<'py>> {
+    filtered_project(uid, project, entries, files, memory_on, memory, None)
+}
+
+pub(super) fn filtered_project<'py>(
+    uid: i64,
+    project: &Value<'py>,
+    entries: &Value<'py>,
+    files: &Value<'py>,
+    memory_on: bool,
+    memory: &Value<'py>,
+    protected: Option<&Value<'py>>,
+) -> PyResult<Dict<'py>> {
     let py = project.py();
     let own = project.get_item("user_id")?.eq(uid)?;
     let card = if own {
@@ -37,6 +49,11 @@ pub fn takeout_project<'py>(
             item.set_item("name", format!("folder-{id}"))?;
             item.set_item("file", py.None())?;
         } else {
+            if let Some(check) = protected {
+                if check.call1((uid, row.get_item("media_id")?))?.is_truthy()? {
+                    continue;
+                }
+            }
             item.set_item("name", row.get_item("name")?)?;
             item.set_item("source_section", row.get_item("source_section")?)?;
             // У ExportFiles.get есть собственная проверка защиты и регистрация чтения.

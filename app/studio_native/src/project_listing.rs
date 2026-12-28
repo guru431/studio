@@ -50,7 +50,7 @@ fn project_member_preview<'py>(
 type Directory<'py> = (List<'py>, Option<(&'static str, Dict<'py>)>);
 
 #[pyfunction]
-fn project_folder_query<'py>(
+pub(crate) fn project_folder_query<'py>(
     pid: &Value<'py>,
     parent: &Value<'py>,
     children: &List<'py>,
@@ -85,7 +85,7 @@ fn project_folder_query<'py>(
 type FolderPrivacy<'py> = (Value<'py>, Option<(String, Asset<'py>)>);
 
 #[pyfunction]
-fn project_folder_hidden<'py>(
+pub(crate) fn project_folder_hidden<'py>(
     uid: &Value<'py>,
     pid: &Value<'py>,
     rows: &List<'py>,
@@ -287,7 +287,7 @@ fn project_trash_visible(
 }
 
 #[pyfunction]
-fn project_restore_entry<'py>(
+pub(crate) fn project_restore_entry<'py>(
     row: &Value<'py>,
     root: &Value<'py>,
     parent: &Value<'py>,
@@ -309,7 +309,7 @@ fn project_restore_entry<'py>(
 }
 
 #[pyfunction]
-fn project_ttl_query<'py>(
+pub(crate) fn project_ttl_query<'py>(
     item_id: &Value<'py>,
     days: &Value<'py>,
     now: &Value<'py>,
@@ -369,7 +369,7 @@ fn chat_project_pin<'py>(
 
 type Revoke<'py> = (&'static str, (Value<'py>,));
 #[pyfunction]
-fn chat_project_revoke<'py>(uid: Value<'py>) -> (Revoke<'py>, Revoke<'py>) {
+pub(super) fn chat_project_revoke<'py>(uid: Value<'py>) -> (Revoke<'py>, Revoke<'py>) {
     (
         (
             "DELETE FROM chat_project_pins WHERE (project_id, user_id) IN ( \

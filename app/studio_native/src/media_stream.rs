@@ -6,7 +6,7 @@ use pyo3::types::{PyList, PyTuple};
 type Value<'py> = Bound<'py, PyAny>;
 
 #[pyclass]
-struct MediaBlocks {
+pub(super) struct MediaBlocks {
     read: Py<PyAny>,
     left: u64,
     chunk: usize,
@@ -16,7 +16,12 @@ struct MediaBlocks {
 #[pymethods]
 impl MediaBlocks {
     #[new]
-    fn new(stream: &Value<'_>, length: u64, chunk: usize, strict: bool) -> PyResult<Self> {
+    pub(super) fn new(
+        stream: &Value<'_>,
+        length: u64,
+        chunk: usize,
+        strict: bool,
+    ) -> PyResult<Self> {
         Ok(Self {
             read: stream.getattr("read")?.unbind(),
             left: length,
@@ -29,7 +34,7 @@ impl MediaBlocks {
         slf
     }
 
-    fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Value<'py>>> {
+    pub(super) fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Value<'py>>> {
         if self.left == 0 {
             return Ok(None);
         }
@@ -126,7 +131,9 @@ fn media_remove_batch<'py>(rows: &Value<'py>, remove: &Value<'py>) -> PyResult<B
 }
 
 #[pyfunction]
-fn media_purge_query<'py>(uid: &Value<'py>) -> PyResult<(&'static str, Bound<'py, PyTuple>)> {
+pub(super) fn media_purge_query<'py>(
+    uid: &Value<'py>,
+) -> PyResult<(&'static str, Bound<'py, PyTuple>)> {
     if uid.is_none() {
         Ok((
             "SELECT media_id, rel_path FROM purge ",

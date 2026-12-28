@@ -93,16 +93,11 @@ def forward() -> None:
     row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (ROLLBACK_MCP_KEY,)).fetchone()
     if row is None:
         return
-    state.DB.execute("BEGIN")
-    try:
+    with state.transaction(nested=False):
         changed = state.DB.execute(
             "UPDATE mcp_servers SET enabled = 1 WHERE protected = 1 AND enabled = 0"
             " AND id IN (SELECT value FROM json_each(?))", (row["value"],)).rowcount
         state.DB.execute("DELETE FROM settings WHERE key = ?", (ROLLBACK_MCP_KEY,))
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
     log.info("корзина: после отката возвращено защищённых MCP %d", changed)
 
 
@@ -131,11 +126,6 @@ class Kind:
 
 HEAD = 80                                         # знаков текста записи в названии строки корзины
 NO_FILES = "SELECT NULL WHERE :id IS NULL"        # у записи нет файлов
-
-
-def _entry(name: str, kind: Kind, row) -> tuple:
-    title = kind.title(row) if kind.title else row[kind.column]
-    return name, kind.section, row["id"], title, kind.fallback, kind.title is None
 
 
 KINDS: dict[str, Kind] = {
@@ -216,24 +206,14 @@ def _kind(name: str) -> Kind:
 def _members(kind: Kind, uid: int, item_id: str, live: str = "") -> list[str]:
     """id строк записи корзины `item_id`: она сама, а у вида с `group` — все строки её группы (тот же столбец группы
     и та же отметка `deleted`). Чужая, не в корзине или часть записи другого вида (`Kind.part`) — []."""
-    return [row["id"] for row in state.DB.execute(*core.recycle_group(kind, uid, item_id, live))]
-
-
-def _trash_rows(uid: int, hidden):
-    for name, kind in KINDS.items():
-        if kind.section in hidden:
-            continue
-        locked, args = core.recycle_locked(kind, uid, hidden)
-        sql = core.trash_query(kind, core.recycle_exclusions(kind, "id"), locked)
-        for row in state.DB.execute(sql, (uid, *args)):
-            yield _entry(name, kind, row), row[kind.group or "id"], row["deleted"], row["bytes"]
+    return core.recycle_members(state.DB, kind, uid, item_id, live)
 
 
 @router.get("")
 async def list_trash(request: Request, details: bool = False):
     """Группа (`Kind.group`) — одна строка: id и название первой записи, объём — всех."""
     hidden = lock_policy.hidden(request.state.digest)
-    items = core.recycle_items(_trash_rows(request.state.user.id, hidden), HEAD)
+    items = core.recycle_listing(state.DB, request.state.user.id, hidden, KINDS, HEAD)
     return {"items": items, "days": TRASH_SEC // 86400} if details else items
 
 
@@ -335,30 +315,14 @@ FAILED_SECTIONS = {KINDS[table].section: table for table in FAILED}
 
 def storage(user_id: int, hidden: "set[str] | frozenset[str]") -> dict:
     """`heaviest` — без разделов, закрытых блокировкой (названия — содержимое); медиа диалога — в весе диалога."""
-    heaviest, trashed, failed = [], [], []
-    for name, kind in KINDS.items():
-        visible = not kind.live and kind.section not in hidden
-        locked, args = core.recycle_locked(kind, user_id, hidden) if visible else ("", ())
-        top, total = core.storage_queries(kind, core.recycle_exclusions(kind, "t.id"), locked)
-        if visible:
-            heaviest.extend((_entry(name, kind, row), row["bytes"])
-                            for row in state.DB.execute(top, (user_id, *args, HEAVIEST)))
-        count, size = state.DB.execute(total, (user_id,)).fetchone()
-        trashed.append((kind.section, count, size))
-    counts = state.DB.execute(*core.failed_counts(FAILED, user_id))
-    for table, row in zip(FAILED, counts, strict=True):
-        failed.append((KINDS[table].section, row[0]))
-    for name, query, args in core.gallery_space(images.MCP_PHOTOS, videos.MCP_VIDEOS, hidden, user_id, HEAVIEST):
-        for row in state.DB.execute(query, args):
-            heaviest.append((_entry(name, KINDS[name + "_trash"], row), row["bytes"]))
-    return core.recycle_storage(heaviest, trashed, failed, HEAD, HEAVIEST)
+    return core.recycle_usage(state.DB, user_id, hidden, KINDS, FAILED, (images.MCP_PHOTOS, videos.MCP_VIDEOS),
+                              (HEAD, HEAVIEST))
 
 
 def move_failed(user_id: int, sections: list[str]) -> int:
     """Неудачные и отменённые записи разделов без содержимого (FAILED) — в корзину (кончившиеся: идущих среди них
     нет). Итог — сколько."""
-    writes = core.failed_writes(sections, FAILED_SECTIONS, FAILED, user_id, clock.NOW())
-    moved = sum(state.DB.execute(*query).rowcount for query in writes)
+    moved = core.recycle_move_failed(state.DB, user_id, sections, FAILED_SECTIONS, FAILED, clock.NOW())
     log.info("пользователь %d: неудачные в корзину — %d", user_id, moved)
     return moved
 

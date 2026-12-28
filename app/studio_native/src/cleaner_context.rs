@@ -10,7 +10,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn cleaner_context_writes<'py>(
+pub(crate) fn cleaner_context_writes<'py>(
     key: (Value<'py>, Value<'py>, Value<'py>),
     identifier: &Value<'py>,
     owner: &Value<'py>,
@@ -56,7 +56,7 @@ fn cleaner_manual_rollback<'py>(
 }
 
 #[pyfunction]
-fn cleaner_parent<'py>(
+pub(crate) fn cleaner_parent<'py>(
     resource: &str,
     item: &Value<'py>,
     uid: &Value<'py>,
@@ -117,7 +117,10 @@ fn cleaner_route_unlock(locks: &Dict<'_>, key: &Value<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn cleaner_policy_value<'py>(blob: &Value<'py>, config: &Value<'py>) -> PyResult<Value<'py>> {
+pub(crate) fn cleaner_policy_value<'py>(
+    blob: &Value<'py>,
+    config: &Value<'py>,
+) -> PyResult<Value<'py>> {
     let policy = obj!(blob.py(),"digest"=>sha256_hex(blob)?,"forced"=>config.get_item("forced")?,"web"=>config.get_item("web")?);
     default_json(&policy)
 }

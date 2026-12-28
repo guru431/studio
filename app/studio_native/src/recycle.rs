@@ -6,8 +6,8 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 
 type Dict<'py> = Bound<'py, PyDict>;
-type Entry = (String, String, String, Option<String>, String, bool);
-type Deleted = (Entry, Option<String>, f64, i64);
+pub(super) type Entry = (String, String, String, Option<String>, String, bool);
+pub(super) type Deleted = (Entry, Option<String>, f64, i64);
 
 fn title(text: String, head: usize) -> String {
     let mut result = String::new();
@@ -50,10 +50,27 @@ pub fn recycle_items<'py>(
     rows: &Bound<'py, PyAny>,
     head: usize,
 ) -> PyResult<Vec<Dict<'py>>> {
-    let mut groups = HashMap::new();
-    let mut items: Vec<(f64, Dict<'py>, i128)> = Vec::new();
+    let mut grouped = RecycleGroups::default();
     for row in rows.try_iter()? {
-        let (entry, group, deleted, size): Deleted = row?.extract()?;
+        grouped.push(py, row?.extract()?, head)?;
+    }
+    Ok(grouped.finish())
+}
+
+#[derive(Default)]
+pub(super) struct RecycleGroups<'py> {
+    groups: HashMap<(String, Option<String>, u64), usize>,
+    items: Vec<(f64, Dict<'py>, i128)>,
+}
+
+impl<'py> RecycleGroups<'py> {
+    pub(super) fn push(
+        &mut self,
+        py: Python<'py>,
+        (entry, group, deleted, size): Deleted,
+        head: usize,
+    ) -> PyResult<()> {
+        let Self { groups, items } = self;
         // SQLite REAL: равные метки удаления, включая оба нуля, образуют одну группу.
         let stamp = if deleted == 0.0 { 0 } else { deleted.to_bits() };
         let key = (entry.0.clone(), group, stamp);
@@ -71,9 +88,14 @@ pub fn recycle_items<'py>(
             *bytes += i128::from(size);
             out.set_item("bytes", *bytes)?;
         }
+        Ok(())
     }
-    items.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    Ok(items.into_iter().map(|(_, item, _)| item).collect())
+
+    pub(super) fn finish(self) -> Vec<Dict<'py>> {
+        let mut items = self.items;
+        items.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        items.into_iter().map(|(_, item, _)| item).collect()
+    }
 }
 
 #[pyfunction]

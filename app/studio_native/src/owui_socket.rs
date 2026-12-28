@@ -193,7 +193,7 @@ fn owui_signal<'py>(
 }
 
 #[pyfunction]
-fn owui_watcher_close(queue: &Value<'_>, closed: &Value<'_>) -> PyResult<()> {
+pub(crate) fn owui_watcher_close(queue: &Value<'_>, closed: &Value<'_>) -> PyResult<()> {
     while !queue.call_method0("empty")?.is_truthy()? {
         queue.call_method0("get_nowait")?;
     }

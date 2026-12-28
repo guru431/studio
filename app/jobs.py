@@ -214,12 +214,8 @@ class HistoryQuery(BaseModel):
 
 async def history(uid, hidden, limit, offset=0, ident="", queues=None):
     """Read only task metadata. Finished rows are not restricted to the notification window."""
-    by_section, media_items = {}, []
-    for section, counts, items, values in core.history_queries(uid, hidden, ident, HISTORY_TABLES):
-        if queues is not None:
-            total, queued = state.DB.execute(counts, values).fetchone()
-            queues[section] = {"queued": queued, "running": total - queued}
-        by_section[section] = state.DB.execute(items, (*values, offset + limit)).fetchall()
+    by_section = core.board_queues(state.DB, uid, hidden, ident, HISTORY_TABLES, queues, offset + limit)
+    media_items = []
     if "media" not in hidden:
         def workbench():
             states = (info["state"] for _, _, info in _workbench_jobs(uid))
@@ -230,32 +226,9 @@ async def history(uid, hidden, limit, offset=0, ident="", queues=None):
 
 def _history_result(uid, item):
     """Provide the version shown now. Downloads are by immutable media ID or the full text in this response."""
-    section, ident = item["section"], item["id"]
-    table = HISTORY_TABLES.get(section)
-    if not table or item["state"] != "done":
-        return
-    row = state.DB.execute(f"SELECT * FROM {table} WHERE id=? AND user_id=? AND state='done' AND deleted IS NULL",
-                           (ident, uid)).fetchone()
-    if not row or section not in ("photo", "video") and protected_policy.record(table, uid, ident):
-        return
-    mids, text = [], ""
-    if section in ("photo", "video", "speech"):
-        mids = [row["media_id"]]
-    elif section == "transcribe":
-        text = row["text"] or ""
-        mids = [r[0] for r in state.DB.execute("SELECT media_id FROM transcript_files WHERE transcript_id=? AND user_id=?",
-                                              (ident, uid))]
-    elif section == "ocr" and not ocr._private_scan(ident):
-        text = ocr._text(ident)
-    elif section == "translate":
-        text = translate.joined(ident)
-    files = []
-    for mid in filter(None, mids):
-        info = state.DB.execute("SELECT download_name FROM media WHERE user_id=? AND id=?", (uid, mid)).fetchone()
-        if info and not protected_policy.media_is_protected(uid, mid):
-            lock_policy.require_media(uid, mid)
-            files.append((mid, info[0]))
-    core.job_results(item, text, files)
+    core.board_result(state.DB, uid, item, HISTORY_TABLES,
+                      (protected_policy.record, protected_policy.media_is_protected, lock_policy.require_media),
+                      (ocr._private_scan, ocr._text, translate.joined))
 
 
 @router.post("/history")
@@ -296,24 +269,12 @@ async def list_jobs(request: Request, since: "float | None" = None, visible: "bo
     if "media" not in hidden:
         items.extend(await asyncio.to_thread(lambda: list(_workbench_items(uid, after))))
         hidden = lock_policy.hidden(request.state.digest)
-    items = core.visible_jobs(items, hidden)
-    running, finished = core.job_lists(items, [] if "chat" in hidden else _chat(uid), FINISHED_MAX)
-    subscribed = state.DB.execute("SELECT 1 FROM push_subs WHERE digest = ? UNION ALL"
-                                  " SELECT 1 FROM ntfy_devices WHERE user_id = ? AND digest = ? AND enabled = 1",
-                                  (request.state.digest, uid, request.state.digest)).fetchone()
+    running, finished, subscribed = core.board_overview(state.DB, uid, request.state.digest, items,
+                                                        hidden, _chat, FINISHED_MAX)
     return {"now": now, "window_start": window_start, "running": running, "waiting": _waiting(uid, hidden, now),
-            "finished": finished, "push": subscribed is not None}
+            "finished": finished, "push": subscribed}
 
 
 def _waiting(uid, hidden, now):
-    chats = ()
-    if "chat" not in hidden:
-        chats = state.DB.execute(
-                "SELECT c.id,c.title,min(p.created) FROM chat_pending p JOIN chats c ON c.id=p.chat_id"
-                " JOIN messages m ON m.id=p.message_id WHERE c.user_id=? AND c.deleted IS NULL"
-                " AND p.resolved IS NULL AND p.created>=? AND NOT m.unchosen GROUP BY c.id",
-            (uid, now - chat_pending.PENDING_TTL_SEC))
-
-    cards = core.job_cards(uid, hidden, bridge.CARDS, bridge.LINKS, project_access.role)
-    return core.activity_waiting(uid, chats, cards, owui_link.WAITING, "owui" in hidden,
-                                 now, chat_pending.PENDING_TTL_SEC)
+    return core.board_waiting(state.DB, uid, hidden, now, chat_pending.PENDING_TTL_SEC,
+                              (bridge.CARDS, bridge.LINKS, project_access.role), owui_link.WAITING)

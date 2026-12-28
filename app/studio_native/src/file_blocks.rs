@@ -100,6 +100,15 @@ pub fn project_parent_path<'py>(
     entry: &Value<'py>,
     maximum: usize,
 ) -> PyResult<String> {
+    project_ancestor_path(node, root, maximum, |parent| entry.call1((parent,)))
+}
+
+pub(super) fn project_ancestor_path<'py>(
+    node: &Value<'py>,
+    root: &Value<'py>,
+    maximum: usize,
+    entry: impl Fn(Value<'py>) -> PyResult<Value<'py>>,
+) -> PyResult<String> {
     let invalid = || PyValueError::new_err("path");
     let mut node = node.clone();
     let mut parts = vec![node.get_item("name")?.extract::<String>()?];
@@ -109,7 +118,7 @@ pub fn project_parent_path<'py>(
             return Err(invalid());
         }
         // Сервер повторно сверяет владельца, проект и срок жизни для каждого предка.
-        node = entry.call1((parent,))?;
+        node = entry(parent)?;
         if !node.get_item("media_id")?.is_none() {
             return Err(invalid());
         }

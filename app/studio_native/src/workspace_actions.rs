@@ -20,7 +20,7 @@ fn tab_table(member: bool) -> &'static str {
 }
 
 #[pyfunction]
-fn workspace_read<'py>(
+pub(super) fn workspace_read<'py>(
     uid: i64,
     body: &Value<'py>,
     member: bool,
@@ -43,7 +43,7 @@ fn workspace_read<'py>(
 }
 
 #[pyfunction]
-fn workspace_writes<'py>(
+pub(super) fn workspace_writes<'py>(
     uid: i64,
     body: &Value<'py>,
     member: bool,
@@ -125,7 +125,12 @@ fn workspace_writes<'py>(
 }
 
 #[pyfunction]
-fn workspace_drop<'py>(aid: i64, pid: &str, chat: &str, rows: &Value<'py>) -> PyResult<List<'py>> {
+pub(super) fn workspace_drop<'py>(
+    aid: i64,
+    pid: &str,
+    chat: &str,
+    rows: &Value<'py>,
+) -> PyResult<List<'py>> {
     let py = rows.py();
     let changes = PyList::empty(py);
     let none = py.None().into_bound(py);
@@ -141,7 +146,7 @@ fn workspace_drop<'py>(aid: i64, pid: &str, chat: &str, rows: &Value<'py>) -> Py
 }
 
 #[pyfunction]
-fn agent_chat_listing<'py>(
+pub(super) fn agent_chat_listing<'py>(
     data: &Value<'py>,
     rows: &Value<'py>,
     scope: (i64, String),
@@ -169,7 +174,7 @@ fn agent_chat_listing<'py>(
 }
 
 #[pyfunction]
-fn agent_chat_insert<'py>(
+pub(super) fn agent_chat_insert<'py>(
     uid: i64,
     aid: i64,
     pid: &str,
@@ -211,7 +216,7 @@ fn agent_chat_state<'py>(
 }
 
 #[pyfunction]
-fn cli_turn_open<'py>(
+pub(super) fn cli_turn_open<'py>(
     uid: i64,
     aid: i64,
     args: &Dict<'py>,
@@ -230,7 +235,7 @@ fn cli_turn_open<'py>(
 }
 
 #[pyfunction]
-fn cli_turn_end<'py>(
+pub(super) fn cli_turn_end<'py>(
     aid: i64,
     turn: &Value<'py>,
     completed: &Value<'py>,

@@ -373,6 +373,24 @@ pub fn dub_audible(
     seconds: f64,
     read: &Value<'_>,
 ) -> PyResult<bool> {
+    count_voiced(width, channels, rate, frames, seconds, |count| {
+        let chunk = read.call1((count,))?;
+        let samples = chunk.extract::<&[u8]>()?;
+        if samples.is_empty() {
+            return Ok(None);
+        }
+        voiced_pcm(samples).map(Some)
+    })
+}
+
+pub(super) fn count_voiced(
+    width: u32,
+    channels: u32,
+    rate: u32,
+    frames: u64,
+    seconds: f64,
+    mut next: impl FnMut(u32) -> PyResult<Option<bool>>,
+) -> PyResult<bool> {
     if width != 2 || channels != 1 {
         return Ok(false);
     }
@@ -383,16 +401,9 @@ pub fn dub_audible(
         return Ok(false);
     }
     let (mut blocks, mut voiced) = (0u64, 0u64);
-    loop {
-        let samples = read.call1((rate / 4,))?;
-        let samples = samples.extract::<&[u8]>()?;
-        if samples.is_empty() {
-            break;
-        }
+    while let Some(sound) = next(rate / 4)? {
         blocks += 1;
-        if voiced_pcm(samples)? {
-            voiced += 1;
-        }
+        voiced += u64::from(sound);
     }
     Ok(blocks > 0 && voiced as f64 >= blocks as f64 * 0.1)
 }

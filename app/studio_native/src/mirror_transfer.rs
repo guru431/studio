@@ -36,7 +36,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn mirror_rules<'py>(
+pub(super) fn mirror_rules<'py>(
     left: Option<Rules<'py>>,
     right: Option<Rules<'py>>,
     maximum: usize,
@@ -65,7 +65,7 @@ pub(super) fn sides<'py>(pair: &Value<'py>, cid: i64) -> PyResult<(Value<'py>, V
 
 // Передаются только ссылки на шифротекст. Состояния вытесненной пары остаются в истории обеих сторон.
 #[pyfunction]
-fn mirror_relink<'py>(
+pub(super) fn mirror_relink<'py>(
     keep: i64,
     drop: i64,
     row: &Value<'py>,
@@ -102,7 +102,7 @@ fn mirror_relink<'py>(
 }
 
 #[pyfunction]
-fn mirror_listing<'py>(
+pub(super) fn mirror_listing<'py>(
     mine: &Value<'py>,
     items: &List<'py>,
     policy: Option<Rules<'py>>,
@@ -179,7 +179,7 @@ fn or_empty<'py>(obj: Value<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn mirror_states<'py>(
+pub(super) fn mirror_states<'py>(
     comparison: &Value<'py>,
     updates: &Dict<'py>,
     remove: &List<'py>,
@@ -251,7 +251,7 @@ fn mirror_auto_action(
 }
 
 #[pyfunction]
-fn mirror_started<'py>(
+pub(super) fn mirror_started<'py>(
     results: &Dict<'py>,
     source: i64,
     target: i64,
@@ -271,7 +271,7 @@ fn mirror_started<'py>(
 }
 
 #[pyfunction]
-fn mirror_running(results: &Dict<'_>, cid: i64, outgoing: bool) -> PyResult<bool> {
+pub(super) fn mirror_running(results: &Dict<'_>, cid: i64, outgoing: bool) -> PyResult<bool> {
     for (key, job) in results {
         let (a, b) = key.extract::<(i64, i64)>()?;
         if (a == cid || !outgoing && b == cid) && is(&job, &["state"], "running") {
@@ -282,7 +282,7 @@ fn mirror_running(results: &Dict<'_>, cid: i64, outgoing: bool) -> PyResult<bool
 }
 
 #[pyfunction]
-fn mirror_targets<'py>(
+pub(super) fn mirror_targets<'py>(
     mine: &Value<'py>,
     rows: &List<'py>,
     transfers: &Dict<'py>,
@@ -312,7 +312,7 @@ fn mirror_targets<'py>(
 }
 
 #[pyfunction]
-fn mirror_same_address(row: &Value<'_>, latest: &Value<'_>) -> PyResult<bool> {
+pub(super) fn mirror_same_address(row: &Value<'_>, latest: &Value<'_>) -> PyResult<bool> {
     if latest.is_none() {
         return Ok(false);
     }

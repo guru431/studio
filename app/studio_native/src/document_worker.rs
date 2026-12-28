@@ -170,7 +170,7 @@ fn office_djvu<'py>(
 }
 
 #[pyfunction]
-fn office_reader(
+pub(super) fn office_reader(
     name: &Value<'_>,
     opts: &Dict<'_>,
     error: &Value<'_>,
@@ -219,7 +219,7 @@ fn table_objects<'py>(
 }
 
 #[pyfunction]
-fn table_output<'py>(
+pub(super) fn table_output<'py>(
     values: &Value<'py>,
     workbook: bool,
     opts: &Dict<'py>,

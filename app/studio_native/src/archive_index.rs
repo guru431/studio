@@ -161,7 +161,7 @@ impl ArchiveIndex {
 
 // Имена таблиц и подзапросы берутся из реестров сервера. Для всех разделов — один снимок SQLite.
 #[pyfunction]
-fn export_counts(
+pub(super) fn export_counts(
     tables: &Dict<'_>,
     trash: &Value<'_>,
     filters: &Dict<'_>,

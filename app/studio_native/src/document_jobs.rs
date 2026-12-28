@@ -119,7 +119,7 @@ fn document_stop_tasks<'py>(
 }
 
 #[pyfunction]
-fn scan_users<'py>(rows: &Value<'py>, jobs: &Dict<'py>) -> PyResult<Bound<'py, PySet>> {
+pub(super) fn scan_users<'py>(rows: &Value<'py>, jobs: &Dict<'py>) -> PyResult<Bound<'py, PySet>> {
     let users = PySet::empty(rows.py())?;
     for row in rows.try_iter()? {
         if let Some(job) = jobs.get_item(row?.get_item("id")?)? {
@@ -141,7 +141,7 @@ fn scan_leases<'py>(leased: &Dict<'py>) -> PyResult<Value<'py>> {
 }
 
 #[pyfunction]
-fn scan_page_change<'py>(
+pub(super) fn scan_page_change<'py>(
     sid: &Value<'py>,
     n: &Value<'py>,
     text: Option<&str>,

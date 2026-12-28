@@ -13,39 +13,26 @@ def mcp_model_trusted(item) -> bool:
 
 
 def dialog(uid: int, identifier: str, *, message_id=False) -> bool:
-    match = "(id = ? OR id = (SELECT chat_id FROM messages WHERE id = ?))" if message_id else "id = ?"
-    parameters = (identifier, identifier) if message_id else (identifier,)
-    return state.DB.execute(f"SELECT 1 FROM chats WHERE user_id = ? AND {match} AND protected_used = 1",
-                            (uid, *parameters)).fetchone() is not None
+    return core.protected_dialog(state.DB, uid, identifier, message_id)
 
 
 def protect_dialogs(sid: int | None = None) -> None:
     """Protect dialogs for a reclassified server and legacy calls whose server cannot be established."""
-    if sid is None and state.DB.execute("SELECT 1 FROM mcp_servers WHERE protected LIMIT 1").fetchone() is None:
-        return
-    state.DB.execute(
-        "UPDATE chats SET protected_used = 1, web = 0 WHERE protected_used = 0 AND (mcp_model_sid = ? OR id IN ("
-        "SELECT messages.chat_id FROM messages, json_each(CASE WHEN json_valid(messages.tools) THEN messages.tools END) step"
-        " WHERE step.type = 'object' AND json_extract(step.value, '$.kind') = 'mcp'"
-        " AND (json_extract(step.value, '$.sid') = ? OR (json_type(step.value, '$.sid') IS NULL"
-        " AND json_type(step.value, '$.tool') = 'text'))))",
-        (sid, sid))
+    core.protected_mark(state.DB, sid)
 
 
 source_sql = core.protected_source_sql
 
 
 def source(raw: str | None) -> bool:
-    return raw is not None and bool(state.DB.execute(
-        f"SELECT {source_sql('mcp_source')} FROM (SELECT ? AS mcp_source)", (raw,)).fetchone()[0])
+    return core.protected_source(state.DB, raw)
 
 
 record_sql = core.protected_record_sql
 
 
 def record(table: str, uid: int, record_id: str) -> bool:
-    return state.DB.execute(f"SELECT 1 FROM {table} WHERE user_id = ? AND id = ? AND {record_sql(table)}",
-                            (uid, record_id)).fetchone() is not None
+    return core.protected_record(state.DB, table, uid, record_id)
 
 
 _MEDIA_REFS = {
@@ -93,17 +80,11 @@ UNION ALL
 
 
 def media_is_protected(author, mid):
-    return mid is not None and state.DB.execute(
-        "SELECT 1 FROM (" + PROTECTED_MEDIA + ") WHERE media_id = ? AND user_id = ? LIMIT 1",
-        (mid, author)).fetchone() is not None
+    return core.protected_medium(state.DB, PROTECTED_MEDIA, author, mid)
 
 
 def any_protected_media(uid, ids):
-    if len(ids) == 1:
-        return media_is_protected(uid, ids[0])
-    return bool(ids) and state.DB.execute(
-        "SELECT 1 FROM (" + PROTECTED_MEDIA + ") WHERE user_id=?"
-        " AND media_id IN (SELECT value FROM json_each(?)) LIMIT 1", (uid, core.json_encode(ids))).fetchone() is not None
+    return core.protected_media_batch(state.DB, PROTECTED_MEDIA, uid, ids)
 
 
 def require_media(uid, trusted, *ids):

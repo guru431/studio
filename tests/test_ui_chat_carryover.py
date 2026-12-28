@@ -728,6 +728,13 @@ def test_pasted_and_dropped_files_become_attachments(browser, live):
         # Ветка возвращает оба файла в поле. Проверяем и содержимое запроса после повторной отправки.
         ("click", "#composer .att-chip.bad .att-remove"), ("wait", "!document.querySelector('#composer .att-chip.bad')"),
         ("click", "#send"), ("wait", ANSWERED),
+        # После ответа история заменяет локальное сообщение сохранённым. Открываем меню уже на его узле.
+        ("eval", "saved_time", f"""(async () => {{
+          const history = await {API}.api('GET', '/api/chats/' + {CHAT});
+          const user = history.messages.find(m => m.role === 'user');
+          return window.savedTime = new Date(user.created * 1000).toISOString();
+        }})()"""),
+        ("wait", "document.querySelector('#messages .msg.user time')?.dateTime === window.savedTime"),
         ("eval", "sent", "[...document.querySelectorAll('#messages .msg.user .att')].map(a => a.textContent.includes('notes.txt')"
                          " || !!a.querySelector('img'))"),
         ("eval", "old", f"window.oldChat = {CHAT}"),

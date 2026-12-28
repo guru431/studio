@@ -92,48 +92,36 @@ def _no_cleaner(conn: connections.Connection) -> None:
         raise HTTPException(422, {"code": "cleaner", "message": "у подключения Cleaner профиля нет"})
 
 
-def _row(conn_id: int):
-    return state.DB.execute("SELECT system_text, params, suggestions, model_params FROM connection_profiles"
-                            " WHERE connection_id = ?", (conn_id,)).fetchone()
-
-
-def _view(conn: connections.Connection) -> dict:
-    return core.profile_view(_row(conn.id), capabilities.profile(conn))
-
-
 def get(owner_id: int | None, conn_id: int) -> dict:
     """Профиль своего подключения (`owner_id` None — общее, для администратора); чужое — 404."""
     conn = connections.get(owner_id, conn_id, own=True)
     _no_cleaner(conn)
-    return _view(conn)
+    return core.provider_profile_document(state.DB, conn, None, clock.NOW, capabilities.profile)
 
 
 def put(owner_id: int | None, conn_id: int, body: ProfileIn) -> dict:
     """Профиль целиком; пустой — строка удаляется (`profile_set` снова ложь)."""
     conn = connections.get(owner_id, conn_id, own=True)
     _no_cleaner(conn)
-    state.DB.execute(*core.profile_write(conn.id, body.model_dump(exclude_none=True), clock.NOW))
+    view = core.provider_profile_document(state.DB, conn, body, clock.NOW, capabilities.profile)
     log.info("подключение %d: профиль сохранён", conn.id)
-    return _view(conn)
+    return view
 
 
 def is_set(conn: connections.Connection) -> bool:
-    return not conn.cleaner and _row(conn.id) is not None
+    return core.provider_profile_field(state.DB, conn, "exists")
 
 
 def model_params(conn: connections.Connection, model: "str | None") -> dict:
     """Сохранённые параметры подключения, поверх — параметры модели `model` (None — только подключения);
     у Cleaner — {}."""
-    return core.saved_params(None if conn.cleaner else _row(conn.id), model)
+    return core.provider_profile_options(state.DB, conn, model, None)
 
 
 def request_params(conn: connections.Connection, model: "str | None" = None) -> dict:
     """Параметры профиля (с параметрами модели, `model_params`) для тела `chat/completions` (корень JSON);
     `context_window`, `max_images`, `max_tools` в запрос не уходят."""
-    saved = model_params(conn, model)
-    if not saved:
-        return {}
-    return core.profile_params(saved, capabilities.profile(conn))
+    return core.provider_profile_options(state.DB, conn, model, capabilities.profile)
 
 
 def effort_ok(conn: connections.Connection) -> bool:
@@ -178,13 +166,11 @@ def max_tools(conn: connections.Connection, model: str | None = None) -> int:
 
 def text_of(conn: connections.Connection) -> str:
     """Системный текст профиля для куска 2 системного сообщения (`chat_system.base`); у Cleaner — пусто."""
-    row = None if conn.cleaner else _row(conn.id)
-    return row["system_text"] if row else ""
+    return core.provider_profile_field(state.DB, conn, "system_text")
 
 
 def suggestions_of(conn: connections.Connection) -> list:
-    row = None if conn.cleaner else _row(conn.id)
-    return core.json_decode(row["suggestions"]) if row else []
+    return core.provider_profile_field(state.DB, conn, "suggestions")
 
 
 def refusal(text: str, params: dict, *, sampling=()) -> "str | None":

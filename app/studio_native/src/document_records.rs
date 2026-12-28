@@ -39,7 +39,7 @@ fn protected(conn: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn scan_insert<'py>(
+pub(super) fn scan_insert<'py>(
     identity: (Value<'py>, Value<'py>, Value<'py>, Value<'py>),
     engine: (Value<'py>, Value<'py>, Value<'py>),
     document: (Value<'py>, Value<'py>, Value<'py>, Value<'py>),
@@ -93,7 +93,10 @@ fn scan_layer_start<'py>(row: &Value<'py>, queued: &str) -> PyResult<Query<'py>>
 }
 
 #[pyfunction]
-fn scan_layer_finish<'py>(prior: &Value<'py>, sid: &Value<'py>) -> PyResult<Option<Query<'py>>> {
+pub(super) fn scan_layer_finish<'py>(
+    prior: &Value<'py>,
+    sid: &Value<'py>,
+) -> PyResult<Option<Query<'py>>> {
     if prior.is_none() {
         return Ok(None);
     }
@@ -140,7 +143,7 @@ fn scan_store_page<'py>(
 }
 
 #[pyfunction]
-fn scan_attachment_update<'py>(
+pub(super) fn scan_attachment_update<'py>(
     attachment: &Value<'py>,
     text: &Value<'py>,
     edited: bool,
@@ -170,7 +173,7 @@ fn scan_queue_query(uid: i64, count: bool) -> (&'static str, (i64,)) {
 }
 
 #[pyfunction]
-fn document_restart(translations: bool) -> (&'static str, &'static str) {
+pub(super) fn document_restart(translations: bool) -> (&'static str, &'static str) {
     if translations {
         (
             concat!(
@@ -223,7 +226,7 @@ fn document_begin<'py>(job: &Value<'py>, translations: bool) -> PyResult<Query<'
 }
 
 #[pyfunction]
-fn document_outcome<'py>(
+pub(super) fn document_outcome<'py>(
     id: &Value<'py>,
     state: &str,
     detail: &str,
@@ -245,7 +248,7 @@ const PARTS: &str = concat!(
 );
 
 #[pyfunction]
-fn translation_insert<'py>(
+pub(super) fn translation_insert<'py>(
     identity: (Value<'py>, Value<'py>, Value<'py>, Value<'py>),
     engine: (Value<'py>, Value<'py>, Value<'py>),
     document: (Value<'py>, Value<'py>, Value<'py>, Value<'py>),
@@ -292,7 +295,7 @@ fn translation_insert<'py>(
 }
 
 #[pyfunction]
-fn translation_source<'py>(
+pub(super) fn translation_source<'py>(
     tid: &Value<'py>,
     source: &Value<'py>,
     rows: &Bound<'py, PyList>,
@@ -307,7 +310,7 @@ fn translation_source<'py>(
 }
 
 #[pyfunction]
-fn translation_resume<'py>(tid: &Value<'py>, queued: &str) -> PyResult<Changes<'py>> {
+pub(super) fn translation_resume<'py>(tid: &Value<'py>, queued: &str) -> PyResult<Changes<'py>> {
     Ok((
         (
             concat!(
@@ -324,7 +327,7 @@ fn translation_resume<'py>(tid: &Value<'py>, queued: &str) -> PyResult<Changes<'
 }
 
 #[pyfunction]
-fn translation_mcp_entry<'py>(
+pub(super) fn translation_mcp_entry<'py>(
     uid: i64,
     rid: &Value<'py>,
     meta: &Value<'py>,
@@ -372,7 +375,7 @@ fn translation_mcp_entry<'py>(
 }
 
 #[pyfunction]
-fn translation_save_part<'py>(
+pub(super) fn translation_save_part<'py>(
     tid: &Value<'py>,
     n: i64,
     text: &Value<'py>,
@@ -399,7 +402,7 @@ fn translation_save_part<'py>(
 }
 
 #[pyfunction]
-fn translation_previous<'py>(job: &Value<'py>, n: i64) -> PyResult<Option<Query<'py>>> {
+pub(super) fn translation_previous<'py>(job: &Value<'py>, n: i64) -> PyResult<Option<Query<'py>>> {
     if n < 2 {
         return Ok(None);
     }
@@ -414,7 +417,10 @@ fn translation_previous<'py>(job: &Value<'py>, n: i64) -> PyResult<Option<Query<
 }
 
 #[pyfunction]
-fn translation_trash<'py>(row: &Value<'py>, now: &Value<'py>) -> PyResult<Vec<Query<'py>>> {
+pub(super) fn translation_trash<'py>(
+    row: &Value<'py>,
+    now: &Value<'py>,
+) -> PyResult<Vec<Query<'py>>> {
     let py = row.py();
     let mut changes = vec![(
         "UPDATE translations SET deleted = ? WHERE id = ?",
@@ -437,7 +443,7 @@ fn translation_trash<'py>(row: &Value<'py>, now: &Value<'py>) -> PyResult<Vec<Qu
 }
 
 #[pyfunction]
-fn translation_remove_scan<'py>(
+pub(super) fn translation_remove_scan<'py>(
     uid: i64,
     tid: &Value<'py>,
     scan: &Value<'py>,
@@ -456,7 +462,7 @@ fn translation_remove_scan<'py>(
 }
 
 #[pyfunction]
-fn translation_remove<'py>(uid: i64, tid: &Value<'py>) -> PyResult<Changes<'py>> {
+pub(super) fn translation_remove<'py>(uid: i64, tid: &Value<'py>) -> PyResult<Changes<'py>> {
     Ok((
         (
             "DELETE FROM translations WHERE id = ?",

@@ -4,7 +4,6 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Request
 
 import bridge
-import code_attention
 import state
 import studio_cli
 import project_access
@@ -20,12 +19,8 @@ async def session_activity(request: Request, aid: int, data: dict, *, passive: b
     (участнику — завершения в выданных проектах после выдачи)."""
     agent = project_access.agent(request.state.user.id, aid, shared=True)
     allowed = None if agent["user_id"] == request.state.user.id else project_access.projects(request.state.user.id, aid)
-    since = None if allowed is None else core.activity_grants(state.DB.execute(
-        "SELECT project, created FROM project_members WHERE agent_id = ? AND user_id = ?",
-        (aid, request.state.user.id)).fetchall(), allowed)
-    hidden = set() if studio_cli.available(request.state.user.id, agent["user_id"]) else {r[0] for r in state.DB.execute(
-        "SELECT session_id FROM code_chats WHERE agent_id=? AND engine='studio'", (aid,))}
-    unread = code_attention.unread(aid, request.state.user.id, since)
+    unread, hidden = core.agent_activity_scope(state.DB, aid, request.state.user.id, allowed,
+                                               studio_cli.available(request.state.user.id, agent["user_id"]))
     link = bridge.LINKS.get(aid)
     items, projects = core.activity_sessions(data, link.hello if link else {}, bridge.DEEPSEEK_MODEL_ID,
                                               bridge.OPENCODE_MODEL_ID, unread, hidden)
@@ -58,10 +53,7 @@ async def all_activity(request: Request):
     открывается со строкой `open` в истории подключений). Значок опрашивает её из любого раздела — все просьбы
     фоновые и срок PIN компьютера не продлевают."""
     project_access.expire()
-    rows = state.DB.execute("SELECT id, name, user_id, has_pin FROM agents WHERE user_id = ? OR id IN"
-        " (SELECT m.agent_id FROM project_members m JOIN agents a ON a.id = m.agent_id"
-        " JOIN users u ON u.id = a.user_id WHERE m.user_id = ? AND u.disabled = 0) ORDER BY id",
-        (request.state.user.id, request.state.user.id)).fetchall()
+    rows = core.agent_inventory(state.DB, request.state.user.id, False)
     agents = core.activity_devices(rows, bridge.LINKS)
 
     async def read(agent):

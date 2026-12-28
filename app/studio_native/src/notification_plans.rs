@@ -71,7 +71,9 @@ fn job_notice<'py>(
 }
 
 #[pyfunction]
-fn unread_scans_query<'py>(scan_ids: &Value<'py>) -> PyResult<Option<(String, List<'py>)>> {
+pub(super) fn unread_scans_query<'py>(
+    scan_ids: &Value<'py>,
+) -> PyResult<Option<(String, List<'py>)>> {
     let ids = PyList::new(
         scan_ids.py(),
         scan_ids.try_iter()?.collect::<PyResult<Vec<_>>>()?,
@@ -90,7 +92,7 @@ fn unread_scans_query<'py>(scan_ids: &Value<'py>) -> PyResult<Option<(String, Li
 }
 
 #[pyfunction]
-fn push_subscription<'py>(
+pub(super) fn push_subscription<'py>(
     uid: i64,
     digest: &Value<'py>,
     endpoint: &Value<'py>,
@@ -133,7 +135,7 @@ fn ntfy_recipients<'py>(
 }
 
 #[pyfunction]
-fn ntfy_write<'py>(
+pub(super) fn ntfy_write<'py>(
     uid: i64,
     digest: &Value<'py>,
     server: &str,
@@ -171,7 +173,7 @@ fn ntfy_write<'py>(
 }
 
 #[pyfunction]
-fn reminder_intervals<'py>(rows: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn reminder_intervals<'py>(rows: &Value<'py>) -> PyResult<Dict<'py>> {
     let out = PyDict::new(rows.py());
     for row in rows.try_iter()? {
         let row = row?;

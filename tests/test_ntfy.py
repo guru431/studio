@@ -19,7 +19,6 @@ import state
 import upstream
 from conftest import T0, make_user, signin
 from fake_bridge import FakeMachine, connect, emit, enroll
-from historical_schema import install_schema
 from test_push import A, ALPHA, Device, settle
 
 SERVER = "https://psh.example.net"
@@ -253,9 +252,8 @@ def test_ntfy_speaks_the_interface_language_saved_with_the_device_settings(ntfy_
     assert json.loads(s.gw.ntfy_requests[-1].content)['message'] == 'Проверка уведомлений Studio: ntfy подключён'
 
 
-def test_schema_51_keeps_existing_devices_in_russian_and_old_code_inserts_still_work():
-    conn = db.connect(":memory:")
-    install_schema(conn, 50)
+def test_schema_51_keeps_existing_devices_in_russian_and_old_code_inserts_still_work(before_step):
+    conn = before_step(51)
     conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES (1,'u','U','h',0)")
     conn.execute("INSERT INTO sessions(digest,user_id,csrf,expires,renewed) VALUES ('d',1,'c',1,0)")
     conn.execute("INSERT INTO push_subs(endpoint,user_id,digest,p256dh,auth,created) VALUES ('e1',1,'d','k','a',0)")
@@ -268,7 +266,6 @@ def test_schema_51_keeps_existing_devices_in_russian_and_old_code_inserts_still_
     assert conn.execute("SELECT lang FROM push_subs WHERE endpoint = 'e2'").fetchone()[0] == 'ru'
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute("UPDATE ntfy_devices SET lang = 'de'")
-    conn.close()
 
 
 def test_schema_29_adds_settings_without_enabling_or_changing_existing_accounts(before_step):

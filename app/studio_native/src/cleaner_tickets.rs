@@ -102,7 +102,7 @@ fn cleaner_ticket_take<'py>(
 }
 
 #[pyfunction]
-fn cleaner_retry_queries<'py>(
+pub(crate) fn cleaner_retry_queries<'py>(
     ids: &List<'py>,
     route: bool,
     retry: &Value<'py>,

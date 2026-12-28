@@ -56,59 +56,25 @@ def environment(root):
     return core.worker_tools(not outcome, versions, scripts, Path("/dev/dri/renderD128").exists())
 
 
-def ini(path, sections):
-    path.write_text(core.worker_ini(sections), encoding="utf-8")
-
-
 def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="/usr/local/bin/yt-dlp"):
-    run_dir = path / "run"
-    run_dir.mkdir(mode=0o700)
-    if opts.get("metadata_only"):
-        helper = run_dir / "metadata.py"
-        shutil.copyfile(Path(__file__).with_name("media_metadata.py"), helper)
-        (run_dir / "source.url").write_text(opts["urls"][0], encoding="utf-8")
-        dest = spool.work(path) / "output" / "info.json"
-        return core.worker_launcher(sys.executable, helper, (ytdlp_bin, proxy, dest))
-    if opts["cookies"] or opts.get("saved_cookies"):
-        shutil.copyfile(path / "cookies.txt", run_dir / "cookies.txt")
-    runner = run_dir / YTDLP
-    shutil.copyfile(TOOLS / "yt-dlp" / YTDLP, runner)
-    config, flags, override, subtitle_only, translate = core.download_config(
-        opts, proxy, available, str(spool.work(path) / "output"), str(run_dir / "cookies.txt"),
-        (run_dir / ".merge-progress").as_posix())
-    ini(path / "config.ini", config)
-    launcher = path / "yt-dlp"
-    launcher.write_text(core.download_script(ytdlp_bin, flags, override), encoding="utf-8")
-    launcher.chmod(0o700)
-    verified = None
-    if translate:
-        # The pinned shell runner sets this variable to 0 for VOT. Enforce certificate checks in the child.
-        verified = run_dir / "vot-verified"
-        verified.write_text('#!/bin/sh\nexport NODE_TLS_REJECT_UNAUTHORIZED=1\nexec /usr/local/bin/vot-cli-live "$@"\n',
-                            encoding="utf-8", newline="\n")
-        verified.chmod(0o700)
-    return core.worker_download_commands(opts["urls"], str(runner), str(path / "config.ini"), str(launcher),
-                                         subtitle_only, str(verified) if verified else None)
+    tools = TOOLS / "yt-dlp" / YTDLP, Path(__file__).with_name("media_metadata.py"), sys.executable, shutil.copyfile
+    return core.worker_download_plan(path, spool.work(path) / "output", opts, proxy, available, ytdlp_bin, tools)
 
 
 def partial_files(source, dest, control, limit):
     """Retain only resumable pieces until the original job expires, never as library entries."""
-    for file in spool.files(source):
-        target = core.worker_partial_target(source, dest, file)
-        if target is None or target.exists():
-            continue
-        try:
-            with spool.open_regular(file) as src:
-                size = os.fstat(src.fileno()).st_size
-                if size > limit or shutil.disk_usage(dest.parent).free < size + spool.DISK_FLOOR:
-                    continue
-                target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                with target.open("xb") as out:
-                    if core.worker_copy_stream(src.read, out.write, (control / "purge").exists, None, 0):
-                        raise OSError()
-                limit -= size
-        except OSError:
-            target.unlink(missing_ok=True)
+    def copy(file, target, remaining):
+        with spool.open_regular(file) as src:
+            size = os.fstat(src.fileno()).st_size
+            if size > remaining or shutil.disk_usage(dest.parent).free < size + spool.DISK_FLOOR:
+                return 0
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with target.open("xb") as out:
+                if core.worker_copy_stream(src.read, out.write, (control / "purge").exists, None, 0):
+                    raise OSError()
+            return size
+
+    core.worker_copy_parts(source, dest, spool.files(source), limit, copy)
 
 
 def download_archives(path, job, entries):
@@ -119,12 +85,7 @@ def download_archives(path, job, entries):
                                     lambda folder: (folder / "purge").exists(), partial)
     contents = core.worker_download_records(
         completed, entries, lambda asset: library.file_path(path.parent, job["owner"], asset).is_file())
-    archives = {}
-    for index, records in contents.items():
-        archive = path / "run" / f"archive-{index}.txt"
-        archive.write_text(records, encoding="utf-8")
-        archives[index] = str(archive)
-    return archives
+    return core.worker_archive_files(path, contents)
 
 
 def archive_limits():
@@ -135,28 +96,8 @@ def track_plan(path, opts, ffmpeg):
     run = path / "run"
     path = spool.work(path)
     inputs = sorted(spool.files(path / "inputs"))
-    mode = opts["operation"]
-    ext = core.track_inputs(mode, len(inputs), inputs[1].suffix if len(inputs) == 2 else "")
-    if mode == "unpack":
-        run.mkdir(exist_ok=True, mode=0o700)
-        helper = run / "unpack.py"
-        shutil.copyfile(Path(__file__).with_name("media_unpack.py"), helper)
-        count, budget = archive_limits()
-        return core.worker_launcher(sys.executable, helper, (inputs[0], path / "output", count, budget, spool.DISK_FLOOR))
-    if ext:
-        if inputs[1].stat().st_size > 16 << 20:
-            raise ValueError("subtitle format")
-        if mode == "burn_subs":
-            run.mkdir(exist_ok=True, mode=0o700)
-            shutil.copyfile(inputs[1], run / ("captions" + ext))
-    commands, manifest = core.track_commands(ffmpeg, [str(p) for p in inputs], str(run), str(path / "output"),
-                                              opts, ext)
-    if mode in ("join", "cut"):
-        run.mkdir(exist_ok=True, mode=0o700)
-    if manifest:
-        name, playlist = manifest
-        (run / name).write_text(playlist, encoding="ascii", newline="\n")
-    return commands, {}
+    tools = Path(__file__).with_name("media_unpack.py"), sys.executable, shutil.copyfile, archive_limits, spool.DISK_FLOOR
+    return core.worker_track_plan(run, path / "output", inputs, opts, ffmpeg, tools)
 
 
 def edit_plan(path, opts, services, *, ffmpeg_bin="/usr/bin/ffmpeg"):
@@ -164,17 +105,7 @@ def edit_plan(path, opts, services, *, ffmpeg_bin="/usr/bin/ffmpeg"):
         return track_plan(path, opts, ffmpeg_bin)
     run_dir = path / "run"
     shutil.copytree(TOOLS / "ffmpeg", run_dir)
-    ffmpeg = run_dir / "ffmpeg"
-    ffmpeg.write_text(core.converter_script(ffmpeg_bin, str(run_dir / ".ffmpeg-command")), encoding="utf-8")
-    ffmpeg.chmod(0o700)
-    env = {}
-    if opts:
-        work = spool.work(path)
-        config = core.edit_config(opts, str(work / "inputs"), str(work / "output"),
-                                  str(work / "output" / "ffmpeg_convert.log"))
-        ini(run_dir / "config.ini", config)
-        env = core.worker_services(services)
-    return core.worker_edit(run_dir / FFMPEG, not opts, env)
+    return core.worker_edit_plan(run_dir, spool.work(path) if opts else None, opts, services, ffmpeg_bin, FFMPEG)
 
 
 async def proxy_socket(path):
@@ -249,18 +180,14 @@ def prepare_sources(path, job):
     root, uid = path.parent, job["owner"]
     entries = library.read(root, uid)
     inputs = spool.work(path) / "inputs"
-    for key, target in core.worker_source_paths(job, entries, inputs):
-        source = library.file_path(root, uid, key)
-        if not target.resolve().is_relative_to(inputs.resolve()):
-            raise ValueError("Invalid editor input path")
+
+    def copy(source, target):
         target.parent.mkdir(parents=True, exist_ok=True)
         with source.open("rb") as src, target.open("xb") as dest:
-            result = core.worker_copy_stream(src.read, dest.write, (path / "cancel").exists,
-                                             lambda: shutil.disk_usage(target.parent).free, spool.DISK_FLOOR)
-            if result == "cancelled":
-                return
-            if result == "space":
-                raise library.Full()
+            return core.worker_copy_stream(src.read, dest.write, (path / "cancel").exists,
+                                           lambda: shutil.disk_usage(target.parent).free, spool.DISK_FLOOR)
+
+    core.worker_copy_sources(job, entries, inputs, root, library, copy)
 
 
 class Job:
@@ -288,16 +215,7 @@ class Job:
         spool.write(self.path / "status.json", self.status)
 
     def output(self, line, stream, index, total):
-        space, data = core.worker_line_event(self, line, index, total)
-        if space:
-            self.status["disk_free"] = shutil.disk_usage(self.data).free
-        if data is not None:
-            self.log_bytes += stream.write(data)
-            stream.flush()
-        now = time.monotonic()
-        if now - self.last_save >= 0.4:
-            self.save()
-            self.last_save = now
+        core.worker_process_line(self, line, stream, index, total, shutil.disk_usage, time.monotonic)
 
     async def drain(self, reader, stream, index, total):
         output = core.WorkerPipe()
@@ -482,44 +400,23 @@ def cleanup(path, data, *, restart=False):
 
 def reap(root, *, startup=False):
     now = time.time()
-    for folder in (root / audio_worker.DIRECTORY).glob("job-*"):
+    folders = (root / audio_worker.DIRECTORY).glob("job-*")
+    for folder in core.worker_expired(folders, now, audio.TIMEOUT_SEC + 60):
+        shutil.rmtree(folder, ignore_errors=True)
+
+    def publish(path, job, status, snapshots):
         try:
-            if now - folder.stat().st_mtime > audio.TIMEOUT_SEC + 60:
-                shutil.rmtree(folder, ignore_errors=True)
-        except FileNotFoundError:
-            pass
-    snapshots = {}
-    jobs = spool.jobs(root)
-    if startup:
-        jobs = sorted(jobs, key=lambda p: spool.status(p).get("published", 0))
-    for path in jobs:
-        status = spool.status(path)
-        file = path / "status.json"
-        try:
-            stamp = file.stat().st_mtime if file.exists() else path.stat().st_mtime
-        except FileNotFoundError:
-            continue
-        if (status.get("state") == "done" and (path / "output").is_dir()
-                and not (path / "purge").exists()):
-            job = spool.read(path / "job.json", {})
-            if not (job.get("edit") or {}).get("dry_run") and "owner" in job:
-                try:
-                    names = spool.read(path / "files.json", status.get("files", []))
-                    library.publish(path, job, names, snapshots=snapshots)
-                except (OSError, library.Conflict):
-                    continue  # Keep the original result intact until it can be imported.
-        cleanup = core.worker_cleanup(status.get("state"), startup, now - stamp, spool.TTL,
-                                      (path / "purge").exists(), (path / "cancel").exists())
-        if cleanup == "purge":
-            spool.remove_job(path)
-        elif cleanup == "restart":
-            cleanup(path, spool.work(path), restart=True)
-            spool.write(file, {"state": "failed", "reason": "restart"})
-        elif cleanup == "cancel":
-            (path / "cookies.txt").unlink(missing_ok=True)
-            shutil.rmtree(spool.work(path) / "inputs", ignore_errors=True)
-            if status["state"] != "cancelled":
-                spool.write(file, {"state": "cancelled"})
+            names = spool.read(path / "files.json", status.get("files", []))
+            library.publish(path, job, names, snapshots=snapshots)
+            return True
+        except (OSError, library.Conflict):
+            return False
+
+    def cancel(path):
+        (path / "cookies.txt").unlink(missing_ok=True)
+        shutil.rmtree(spool.work(path) / "inputs", ignore_errors=True)
+
+    core.worker_recover(spool.jobs(root), startup, now, spool, publish, cleanup, cancel)
 
 
 async def main():
@@ -552,9 +449,8 @@ async def main():
                             env["selected_ytdlp"] = binary
                             env["versions"]["yt-dlp"] = await asyncio.to_thread(version, binary, "--version")
                 if env["ready"]:
-                    queued = core.worker_waiting(spool.jobs(root), spool.status, lambda path: (path / "cancel").exists())
                     try:
-                        selected = core.worker_candidate((path, (path / "status.json").stat().st_mtime) for path in queued)
+                        selected = core.worker_next(spool.jobs(root), spool.status, lambda path: (path / "cancel").exists())
                     except FileNotFoundError:
                         continue
                     if selected is not None:

@@ -42,21 +42,8 @@ async def _delete_all(user_id: int, *, authorize=None) -> int:
     await _stop_user(user_id)
     if authorize is not None:
         authorize()
-    state.DB.execute("BEGIN")
-    try:
-        media.queue(user_id, state.DB.execute("SELECT id, rel_path FROM media WHERE user_id = ?", (user_id,)))
-        before, after = core.history_deletions(user_id)
-        for query in before:
-            state.DB.execute(*query)
-        chat_project_files.preserve_member_files(user_id)
-        # Вся личная история, включая корзину, рабочее место, память и ссылки. Компьютеры, подписки,
-        # журнал безопасности и общие базы знаний сохраняются.
-        for query in after:
-            state.DB.execute(*query)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    with state.transaction(nested=False):
+        core.account_clear_history(state.DB, user_id, media.queue, chat_project_files.preserve_member_files)
     await asyncio.to_thread(media_workbench.stop_user, user_id, purge=True)
     await media.purge(user_id)
     log.info("история пользователя %d удалена", user_id)

@@ -253,10 +253,7 @@ def _stored_summary(chat_id: str, rows) -> "tuple[str, int] | None":
 def _last_skill(chat_id: str, upto: str) -> "tuple[str, str] | None":
     """Последнее до `upto` включительно выбранное сообщение с навыком (`messages.skill`): (id, текст навыка — начало
     сообщения длиной `chars`); `upto` нет в диалоге — по всему диалогу."""
-    target = state.DB.execute("SELECT created, rowid FROM messages WHERE id = ? AND chat_id = ?",
-                              (upto, chat_id)).fetchone()
-    row = state.DB.execute(*core.dialog_skill_query(chat_id, target)).fetchone()
-    return core.skill_prefix(row)
+    return core.dialog_last_skill(state.DB, chat_id, upto)
 
 
 def _summary_head(summary: str, skill: "str | None") -> str:
@@ -293,10 +290,7 @@ def _for_summary(chat_id: str, upto: str, turns: list[dict], ids: list, *,
 def _touch_summary(chat_id: str, created: float, rowid: int) -> None:
     """Сообщение (`created`, `rowid`) меняется или удаляется: пересказ, чья строка `summary_upto` исчезла или стоит не
     раньше него, сбрасывается (спека п. 30). Звать до удаления строк."""
-    state.DB.execute("UPDATE chats SET summary = NULL, summary_upto = NULL, summary_at = NULL WHERE id = ?"
-                     " AND summary_upto IS NOT NULL AND NOT EXISTS (SELECT 1 FROM messages m WHERE"
-                     " m.id = chats.summary_upto AND m.chat_id = chats.id AND (m.created, m.rowid) < (?, ?))",
-                     (chat_id, created, rowid))
+    core.dialog_invalidate_summary(state.DB, chat_id, created, rowid)
 
 
 def compose(chat_id: str, upto: str, model: "str | None" = None,
@@ -313,31 +307,24 @@ def compose(chat_id: str, upto: str, model: "str | None" = None,
     вложения — выдержками `excerpts` (_content, knowledge.for_turn). Результаты инструментов — выжимкой
     `_for_history`. Действующий пересказ (`_history_head`) заменяет строки по `summary_upto` включительно шапкой в
     начале первого сообщения. `ids` получает на каждое сообщение итога список id строк, из которых оно собрано."""
+    return _turn_history(chat_id, upto, model, max_images).compose(replacement, excerpts, ids)
+
+
+def _turn_history(chat_id, upto, model, limit):
+    """Снимок в пределах синхронного расчёта. После ожидания берём актуальную историю заново."""
     atts = _attachments(chat_id)
     rows = _messages(chat_id)
-    oversized_text = set()
-    refused = _refused_turns(rows, model, oversized_text=oversized_text) - {upto}
     head = _history_head(chat_id, rows, upto)
-    out, sources = core.compose_history(rows, atts, upto, (refused, oversized_text, REFUSED),
-                                        (head[0], head[2]) if head else None, (replacement, excerpts),
-                                        (_document, _for_history))
-    _cap_images(out, max_images)
-    if ids is not None:
-        ids.extend(sources)
-    return out
+    dropped = CLEANER_DROPPED if limit == NO_IMAGES else DROPPED.format(limit)
+    checks = ((*UNSENT, upstream.DEPLOYMENT_DOWN), CONTEXT_WORDS, REFUSED, max(limit, 0), dropped)
+    return core.TurnHistory(rows, atts, upto, model, checks, (head[0], head[2]) if head else None,
+                            (_document, _for_history))
 
 
 def _read_photos(paths: dict) -> dict:
     """id media → data: URL; файла (или строки) нет — None. Без базы — для asyncio.to_thread;
     прочая OSError (шара недоступна) — наружу."""
-    urls = {}
-    for media_id, (path, mime) in paths.items():
-        try:
-            data = path.read_bytes() if path is not None else None
-        except FileNotFoundError:
-            data = None
-        urls[media_id] = None if data is None else core.chat_photo_url(data, mime)
-    return urls
+    return core.dialog_photo_data(paths)
 
 
 async def fill_photos(chat_id: str, user_id: int, messages: list[dict], refs: "dict | None" = None) -> list[dict]:
@@ -347,13 +334,7 @@ async def fill_photos(chat_id: str, user_id: int, messages: list[dict], refs: "d
     ids = core.photo_ids(messages)
     if not ids:
         return messages
-    paths = {}
-    for media_id in ids:
-        try:
-            row = media._row(user_id, media_id)
-            paths[media_id] = media._file(row, False), row["mime"]
-        except HTTPException:                        # строки media нет
-            paths[media_id] = None, None
+    paths = core.dialog_photo_paths(user_id, ids, media._row, media._file, HTTPException)
     urls = await asyncio.to_thread(_read_photos, paths)
     for media_id in core.photo_index(urls, refs):
         log.warning("чат %s: фото %s нет в хранилище — вместо него пометка", chat_id[:8], media_id)

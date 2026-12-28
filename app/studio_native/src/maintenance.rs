@@ -119,7 +119,7 @@ fn backup_status(out: &Value<'_>) -> PyResult<u8> {
 }
 
 #[pyfunction]
-fn backup_media<'py>(rows: &Value<'py>) -> PyResult<Bound<'py, PySet>> {
+pub(super) fn backup_media<'py>(rows: &Value<'py>) -> PyResult<Bound<'py, PySet>> {
     let mut expected = HashSet::new();
     for row in rows.try_iter()? {
         let row = row?;
@@ -191,7 +191,7 @@ fn service_dashboard<'py>(
 }
 
 #[pyfunction]
-fn admin_effects(
+pub(super) fn admin_effects(
     was: &Value<'_>,
     body: &Value<'_>,
 ) -> PyResult<(bool, bool, Option<&'static str>)> {

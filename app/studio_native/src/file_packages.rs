@@ -67,7 +67,7 @@ fn office_zip_edit<'py>(
 }
 
 #[pyfunction]
-fn office_tab_names<'py>(
+pub(super) fn office_tab_names<'py>(
     suffix: &str,
     data: &Value<'py>,
     prepare: &Value<'py>,
@@ -102,7 +102,7 @@ fn office_table_entries<'py>(
 }
 
 #[pyfunction]
-fn file_template<'py>(
+pub(super) fn file_template<'py>(
     template: &Value<'py>,
     text: &str,
     options: &Dict<'py>,
@@ -124,7 +124,7 @@ fn file_template<'py>(
 }
 
 #[pyfunction]
-fn file_comparison<'py>(
+pub(super) fn file_comparison<'py>(
     before: &Value<'py>,
     after: &Value<'py>,
     options: &Dict<'py>,

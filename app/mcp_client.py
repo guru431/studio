@@ -126,11 +126,7 @@ def selected(uid, ids):
 def present(uid, raw):
     """id из `chats.mcp_ids`, чьи подключения у учётки ещё есть: удалённый или закрытый группами доступа сервер
     (id не повторяются — AUTOINCREMENT) не остаётся выбранным в диалоге и не мешает смене модели."""
-    ids = core.json_decode(raw)
-    if not ids:
-        return []
-    rows = state.DB.execute(*core.mcp_rows_query(uid, _gate(uid), False, ids))
-    return core.mcp_present_ids(ids, rows)
+    return core.mcp_load_selection(state.DB, uid, raw, _gate)
 
 
 def _address(url):
@@ -142,26 +138,11 @@ def _address(url):
 def _values(body, old=None):
     if not core.mcp_name_valid(body.name) or not upstream.is_allowed(body.url) or httpx.URL(body.url).fragment:
         raise refused("Укажите имя и адрес MCP из списка разрешённых адресов администратора", "invalid", 422)
-    keep = core.mcp_keep_fields(body)
-    previous = secret(old) if old is not None and keep else {}
-    # Прежние токен и значения заголовков — только прежнему адресу (как connections.patch): иначе PUT без них
-    # унёс бы write-only секреты на другой адрес из списка.
-    moved = bool(previous) and _address(body.url) != _address(old["url"])
+    # Сохранённые реквизиты разрешены только для прежнего адреса.
     try:
-        token, headers = core.mcp_updated_fields(body, previous, moved, FORBIDDEN)
+        return core.mcp_saved_fields(body, old, FORBIDDEN, (secret, _address, security.encrypt, HTTPException))
     except ValueError as exc:
         raise refused(str(exc), "invalid", 422) from None
-    encrypted = None
-    if core.mcp_same_server(body, old):
-        try:
-            previous = previous if keep else secret(old)
-        except HTTPException:
-            previous = {}  # полностью переданные новые реквизиты восстанавливают повреждённое подключение
-        if (token, headers) == (previous.get("token"), previous.get("headers", {})):
-            encrypted = old["secret_enc"]
-    if encrypted is None:
-        encrypted = security.encrypt(core.json_encode({"token": token, "headers": headers}))
-    return body.name.strip(), body.url, encrypted, int(body.enabled)
 
 
 def list_for(uid):
@@ -178,13 +159,10 @@ def _save_values(uid, body, old=None):
 
 def create_for(uid, body):
     values = _save_values(uid, body)
-    cursor = state.DB.execute("INSERT INTO mcp_servers(name,url,secret_enc,enabled,protected,dialog_default,"
-                              "default_new_tool_policy,user_id) SELECT ?,?,?,?,?,?,?,?"
-                              " WHERE (SELECT count(*) FROM mcp_servers WHERE user_id IS ?) < ?",
-                              (*values, uid, uid, MAX_SERVERS))
-    if not cursor.rowcount:
+    sid = core.mcp_add_server(state.DB, uid, values, MAX_SERVERS)
+    if sid is None:
         raise refused("Не больше 16 подключений MCP")
-    return public(row(uid, cursor.lastrowid, own=True), uid)
+    return public(row(uid, sid, own=True), uid)
 
 
 def detail_for(uid, sid):
@@ -197,19 +175,7 @@ def detail_for(uid, sid):
 def update_for(uid, sid, body):
     previous = row(uid, sid, own=True)
     values = _save_values(uid, body, previous)
-    state.DB.execute("SAVEPOINT protect_mcp_source")
-    try:
-        state.DB.execute("UPDATE mcp_servers SET name=?,url=?,secret_enc=?,enabled=?,protected=?,dialog_default=?,"
-                         "default_new_tool_policy=? WHERE id=? AND user_id IS ?", (*values, sid, uid))
-        if values[1] != previous["url"]:
-            state.DB.execute("DELETE FROM mcp_catalog_reviews WHERE server_id = ?", (sid,))
-        if body.protected and not previous["protected"]:
-            protected_policy.protect_dialogs(sid)
-    except BaseException:
-        state.DB.execute("ROLLBACK TO protect_mcp_source")
-        raise
-    finally:
-        state.DB.execute("RELEASE protect_mcp_source")
+    core.mcp_change_server(state.DB, uid, sid, previous, values, body.protected, protected_policy.protect_dialogs)
     mcp_sources.forget(sid)
     return public(row(uid, sid, own=True), uid)
 
@@ -290,10 +256,7 @@ async def catalog_for(uid, refresh=False):
         session = Session(item, uid=uid)
         try:
             found = await mcp_sources.catalog(session, mcp_sources.LIST_SEC, refresh=refresh)
-            rules = mcp_sources.policy(item["id"]) if item["user_id"] is None else {}
-            mode, approved, _ = mcp_catalog_policy.rule(item["id"])
-            visible = core.mcp_visible_tools(found.tools, uid, item["id"], access.tool_allowed)
-            tools = core.mcp_catalog_tools(visible, rules, (mode, approved), _hint_settings())
+            rules, tools = core.mcp_catalog_selection(state.DB, uid, item, found, access.tool_allowed, _hint_settings())
             import mcp_contracts              # здесь, не при загрузке: модуль сам импортирует mcp_client
             import mcp_files                  # здесь, не при загрузке: mcp_files тянет разделы и chat
             features = mcp_contracts.features(found)
@@ -644,21 +607,8 @@ class Tools:
                                 (self.chat_id, self.uid)).fetchone()
 
     def _allowed_source(self, item, chat):
-        if chat["protected_used"] and not protected_policy.mcp_model_trusted(item):
-            return False
-        if not item["protected"]:
-            return True
-        if self.conn is not None:
-            return protected_policy.api_model_trusted(self.conn)
-        sid = chat["mcp_model_sid"]
-        if sid is None:
-            return False
-        try:
-            return protected_policy.mcp_model_trusted(row(self.uid, sid))
-        except HTTPException as error:
-            if error.status_code != 404:
-                raise
-            return False
+        checks = protected_policy.mcp_model_trusted, protected_policy.api_model_trusted, row, HTTPException
+        return core.mcp_permitted_source(self.uid, self.conn, item, chat, checks)
 
     @staticmethod
     async def _list(session, timeout):
@@ -744,39 +694,25 @@ class Tools:
         found = await asyncio.gather(*(self._list(session, DISCOVER_SEC if item["id"] in self.explicit
                                                   else mcp_sources.DEFAULT_WAIT_SEC)
                                        for item, session in zip(items, self.sessions)))
-        for item, session, catalog in zip(items, self.sessions, found):
-            if not core.mcp_discovered(self, item, session, catalog):
-                continue
-            rules = mcp_sources.policy(item["id"]) if item["user_id"] is None else {}
-            mode, approved, _ = mcp_catalog_policy.rule(item["id"])
-            visible = core.mcp_visible_tools(catalog.tools, self.uid, item["id"], access.tool_allowed)
-            selection = off.get(item["id"], ()), on.get(item["id"], ()), UPLOAD
-            candidates = core.mcp_chat_tools(visible, rules, (mode, approved), _hint_settings(), selection,
-                                             bool(web), item["user_id"] is None and not item["protected"])
-            offers, trimmed = core.mcp_offers(item["name"], candidates, self.calls,
-                                              (cap, described, SERVER_PART, CALL_MAX))
-            core.mcp_record_offers(self, item["name"], session, catalog, offers, trimmed, (cap, MAX_TOOLS, TRIMMED))
+        core.mcp_install_offers(state.DB, self, items, found, (off, on, UPLOAD, bool(web)),
+                                (cap, described, SERVER_PART, CALL_MAX), (access.tool_allowed, _hint_settings(), MAX_TOOLS, TRIMMED))
 
     def _check_call(self, session, tool, spec, unified_search):
-        chat = self._chat()
-        if chat is None or session.sid not in mcp_sources.dialog_servers(self.uid, chat, self.conn):
+        checks = mcp_sources, access.tool_allowed, row, cleaner_route.web_allowed
+        selected = core.mcp_call_access(self, session, tool, spec, unified_search, checks)
+        if selected == "server":
             raise refused("MCP выключен в этом диалоге")
-        off, _ = mcp_sources.tool_state(chat["mcp_tools_off"])
-        if tool in off.get(session.sid, ()):
+        if selected == "off":
             raise refused(TOOL_OFF)
-        if not access.tool_allowed(self.uid, session.sid, tool):   # правило могли сменить посреди хода
+        if selected == "denied":
             raise refused("Нет доступа к инструменту MCP")
-        item = row(self.uid, session.sid)
-        if not item["enabled"] or not self._allowed_source(item, chat):
+        if selected == "protected":
             raise refused("Инструмент несовместим с защищённым источником", "protected")
-        rules = mcp_sources.policy(session.sid) if session.owner_id is None else {}
-        hint, refusal = self._offered(item, spec, rules, bool(chat["web"]) and not chat["protected_used"]
-                                      and cleaner_route.web_allowed(self.conn))
-        if refusal is not None:
-            raise refused(refusal)
-        if not core.mcp_search_allowed(unified_search, hint, item["protected"]):
+        if selected == "web":
+            raise refused(WEB_OFF)
+        if selected == "search":
             raise refused("MCP недоступен для автоматического поиска")
-        return item, chat
+        return selected
 
     async def call(self, name, arguments, *, unified_search=False, confirmed_contract=None):
         """Вызов инструмента. Перед ним — заново: сервер в действующем наборе диалога, инструмент не выключен,

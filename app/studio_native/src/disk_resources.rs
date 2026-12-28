@@ -50,7 +50,10 @@ impl TransferBudget {
 }
 
 #[pyfunction]
-fn disk_account<'py>(rows: &Value<'py>, fingerprint: &Value<'py>) -> PyResult<Option<Value<'py>>> {
+pub(super) fn disk_account<'py>(
+    rows: &Value<'py>,
+    fingerprint: &Value<'py>,
+) -> PyResult<Option<Value<'py>>> {
     for row in rows.try_iter()? {
         let row = row?;
         if fingerprint.eq(sha256_hex(&row.get_item("secret_enc")?)?)? {
@@ -61,7 +64,7 @@ fn disk_account<'py>(rows: &Value<'py>, fingerprint: &Value<'py>) -> PyResult<Op
 }
 
 #[pyfunction]
-fn disk_upload_path<'py>(
+pub(super) fn disk_upload_path<'py>(
     encoded: &Value<'py>,
     limit: usize,
 ) -> PyResult<Option<Bound<'py, PyTuple>>> {
@@ -205,7 +208,7 @@ fn disk_archive_names<'py>(items: &List<'py>) -> PyResult<List<'py>> {
 }
 
 #[pyfunction]
-fn disk_download_token<'py>(
+pub(super) fn disk_download_token<'py>(
     downloads: &Dict<'py>,
     token: &Value<'py>,
     uid: &Value<'py>,

@@ -46,7 +46,7 @@ fn disk_accounts<'py>(
 }
 
 #[pyfunction]
-fn disk_duplicate(
+pub(super) fn disk_duplicate(
     accounts: &List<'_>,
     account_id: &Value<'_>,
     login: &Value<'_>,
@@ -85,7 +85,7 @@ fn disk_settings<'py>(items: &List<'py>, upload_max: &Value<'py>) -> PyResult<Di
 }
 
 #[pyfunction]
-fn disk_destination(
+pub(super) fn disk_destination(
     py: Python<'_>,
     parts: Vec<String>,
     target: Vec<String>,

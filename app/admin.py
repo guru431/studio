@@ -310,24 +310,16 @@ async def link_ldap(uid: int, body: LdapLink, request: Request, admin: auth.User
         raise HTTPException(422, {"code": "ldap_user", "message": "Учётная запись AD с доступом к Studio не найдена"})
     auth.recheck(request)
     auth.require_admin(request)
-    state.DB.execute("BEGIN")
     try:
-        account.keep_active_admin(uid)
-        # У связанной учётки уникальная метка для токенов вместо локального пароля.
-        changed = state.DB.execute("UPDATE users SET ldap_guid=?, pw_hash=?, password_reset=NULL"
-                                   " WHERE id=? AND ldap_guid IS NULL", (guid, "ldap:" + security.new_token(), uid)).rowcount
-        if not changed:
-            raise HTTPException(409, {"code": "ldap_linked", "message": "Учётная запись уже связана с LDAP или удалена"})
-        digests = auth.end_sessions(uid)
-        state.DB.execute("DELETE FROM email_tokens WHERE user_id=?", (uid,))
-        security_log.record(uid, "ldap_link")
-        state.DB.execute("COMMIT")
+        with state.transaction(nested=False):
+            account.keep_active_admin(uid)
+            # У связанной учётки уникальная метка для токенов вместо локального пароля.
+            digests = core.admin_bind_ldap(state.DB, uid, guid, "ldap:" + security.new_token())
+            if digests is None:
+                raise HTTPException(409, {"code": "ldap_linked", "message": "Учётная запись уже связана с LDAP или удалена"})
+            security_log.record(uid, "ldap_link")
     except sqlite3.IntegrityError:
-        state.DB.execute("ROLLBACK")
         raise HTTPException(409, {"code": "ldap_linked", "message": "У этой учётной записи AD уже есть привязка"}) from None
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
     auth.forget_sessions(uid, digests)
     return Response(status_code=204)
 
@@ -375,29 +367,15 @@ async def patch_user(uid: int, body: UserPatch, admin: auth.User, *, request: Re
 
 
 async def _apply_user_patch(uid: int, body: UserPatch, admin: auth.User, changes: dict):
-    state.DB.execute("BEGIN")
     try:
-        was = state.DB.execute("SELECT is_admin, ldap_guid FROM users WHERE id = ?", (uid,)).fetchone()
-        try:
-            revoke, end, event = core.admin_effects(was, body)
-        except ValueError:
-            raise HTTPException(409, {"code": "ldap_password", "message": "Пароль этой учётной записи меняется в Active Directory"}) from None
-        if revoke:
-            account.keep_active_admin(uid)
-        if changes:
-            state.DB.execute(*core.section_update("users", changes, uid, None))
-        if event:
-            security_log.record(uid, event)   # без адреса администратора
-        digests = auth.end_sessions(uid) if end else []
-        if revoke:
-            email_accounts.revoke_invited_by(uid)
-        state.DB.execute("COMMIT")
+        with state.transaction(nested=False):
+            digests = core.admin_user_change(state.DB, uid, body, changes, account.keep_active_admin,
+                                             security_log.record, email_accounts.revoke_invited_by)
+            if digests is None:
+                raise HTTPException(409, {"code": "ldap_password",
+                                          "message": "Пароль этой учётной записи меняется в Active Directory"})
     except sqlite3.IntegrityError:
-        state.DB.execute("ROLLBACK")
         raise _taken() from None
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
     auth.forget_sessions(uid, digests)
     if body.password is not None:      # в журнал владельца: без адреса и устройства администратора
         security_log.record(uid, "password_reset")
@@ -559,17 +537,10 @@ def notify_failed_check() -> int:
     достанется следующему проходу. Возвращает число уведомлённых."""
     notified = set()
     for key, tag in ((manage.COPY_KEY, "backup-copy"), (manage.CHECK_KEY, "backup-check")):
-        row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
-        alert = core.backup_alert(row, clock.NOW(), None)
+        alert = core.notify_backup(state.DB, key, clock.NOW, None)
         if alert is None:
             continue
-        admins = [r["id"] for r in state.DB.execute("SELECT id FROM users WHERE is_admin = 1 AND disabled = 0")]
-        if not admins:
-            continue
-        marked, problems = alert
-        if state.DB.execute("UPDATE settings SET value = ? WHERE key = ? AND value = ?",
-                            (marked, key, row["value"])).rowcount != 1:
-            continue
+        admins, problems = alert
         notice = COPY_NOTICE if key == manage.COPY_KEY else {
             lang: text.format(problems) for lang, text in CHECK_NOTICE.items()}
         for uid in admins:
@@ -583,22 +554,10 @@ def notify_stale_copy() -> int:
     """Копия не запускалась (таймер выключен, юнит упал до manage.py, блокировка не взята): итог копирования
     старше COPY_STALE_SEC — push и ntfy активным администраторам один раз, отметкой `stale` в той же записи;
     новый итог manage.py её сбрасывает. До первой попытки отсчёт ведётся от первого запуска службы."""
-    key = manage.COPY_KEY
-    row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
-    if row is None:
-        key = "backup_first_due"
-        state.DB.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)",
-                         (key, core.json_encode({"at": clock.NOW()})))
-        row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
-    alert = core.backup_alert(row, clock.NOW(), COPY_STALE_SEC)
+    alert = core.notify_backup(state.DB, manage.COPY_KEY, clock.NOW, COPY_STALE_SEC)
     if alert is None:
         return 0
-    admins = [r["id"] for r in state.DB.execute("SELECT id FROM users WHERE is_admin = 1 AND disabled = 0")]
-    if not admins:
-        return 0
-    if state.DB.execute("UPDATE settings SET value = ? WHERE key = ? AND value = ?",
-                        (alert[0], key, row["value"])).rowcount != 1:
-        return 0
+    admins, _ = alert
     for uid in admins:
         push.notify_later(uid, STALE_NOTICE, "admin", "backup-stale", title=push.STUDIO)
     log.warning("backup-stale: уведомлены администраторы (%d)", len(admins))

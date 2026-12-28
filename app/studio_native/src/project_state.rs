@@ -97,7 +97,10 @@ pub(super) fn workspace_pin_data<'py>(
 }
 
 #[pyfunction]
-fn workspace_stale<'py>(rows: &Value<'py>, uid: &Value<'py>) -> PyResult<Vec<Change<'py>>> {
+pub(super) fn workspace_stale<'py>(
+    rows: &Value<'py>,
+    uid: &Value<'py>,
+) -> PyResult<Vec<Change<'py>>> {
     let mut result = vec![];
     for row in rows.try_iter()? {
         let row = row?;
@@ -115,7 +118,7 @@ fn workspace_stale<'py>(rows: &Value<'py>, uid: &Value<'py>) -> PyResult<Vec<Cha
 }
 
 #[pyfunction]
-fn mirror_candidates<'py>(
+pub(super) fn mirror_candidates<'py>(
     copies: &Value<'py>,
     own: &Value<'py>,
     agents: &Value<'py>,
@@ -173,7 +176,10 @@ fn mirror_policy<'py>(
 }
 
 #[pyfunction]
-fn mirror_member<'py>(members: &Value<'py>, aid: &Value<'py>) -> PyResult<Option<Value<'py>>> {
+pub(super) fn mirror_member<'py>(
+    members: &Value<'py>,
+    aid: &Value<'py>,
+) -> PyResult<Option<Value<'py>>> {
     for row in members.try_iter()? {
         let row = row?;
         if row.get_item("agent")?.eq(aid)? {
@@ -184,7 +190,7 @@ fn mirror_member<'py>(members: &Value<'py>, aid: &Value<'py>) -> PyResult<Option
 }
 
 #[pyfunction]
-fn mirror_compare<'py>(
+pub(super) fn mirror_compare<'py>(
     scope: &Scope<'py>,
     entries: &Dict<'py>,
     current: Option<Dict<'py>>,
@@ -247,7 +253,11 @@ fn mirror_pair_ok(mine: &Value<'_>, other: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn mirror_settings<'py>(cid: &Value<'py>, auto: bool, review: Option<bool>) -> PyResult<Dict<'py>> {
+pub(super) fn mirror_settings<'py>(
+    cid: &Value<'py>,
+    auto: bool,
+    review: Option<bool>,
+) -> PyResult<Dict<'py>> {
     let result = obj!(cid.py(),"id"=>cid,"auto"=>auto);
     if let Some(review) = review {
         result.set_item("review", review)?;

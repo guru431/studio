@@ -17,7 +17,7 @@ fn chat_photo_header(data: &[u8]) -> bool {
 }
 
 #[pyfunction]
-fn draft_query<'py>(
+pub(crate) fn draft_query<'py>(
     uid: &Value<'py>,
     ids: &Value<'py>,
     estimate: bool,
@@ -53,7 +53,7 @@ fn draft_query<'py>(
 }
 
 #[pyfunction]
-fn cleaner_documents<'py>(rows: &List<'py>) -> PyResult<Option<List<'py>>> {
+pub(crate) fn cleaner_documents<'py>(rows: &List<'py>) -> PyResult<Option<List<'py>>> {
     let docs = PyList::empty(rows.py());
     for row in rows {
         if row.get_item("kind")?.eq("document")? {
@@ -67,7 +67,7 @@ fn cleaner_documents<'py>(rows: &List<'py>) -> PyResult<Option<List<'py>>> {
 }
 
 #[pyfunction]
-fn dialog_last_query<'py>(chat: &Value<'py>, user: bool) -> PyResult<Query<'py>> {
+pub(crate) fn dialog_last_query<'py>(chat: &Value<'py>, user: bool) -> PyResult<Query<'py>> {
     let condition = if user { " AND role = 'user'" } else { "" };
     Ok((
         format!(
@@ -87,7 +87,10 @@ fn dialog_history_query<'py>(chat: &Value<'py>, variants: bool) -> PyResult<Quer
 }
 
 #[pyfunction]
-fn dialog_skill_query<'py>(chat: &Value<'py>, target: &Value<'py>) -> PyResult<Query<'py>> {
+pub(crate) fn dialog_skill_query<'py>(
+    chat: &Value<'py>,
+    target: &Value<'py>,
+) -> PyResult<Query<'py>> {
     let args = PyList::new(chat.py(), [chat])?;
     let mut sql = String::from(
         "SELECT id, content, skill FROM messages WHERE chat_id = ? AND unchosen = 0 AND skill IS NOT NULL",
@@ -102,7 +105,10 @@ fn dialog_skill_query<'py>(chat: &Value<'py>, target: &Value<'py>) -> PyResult<Q
 }
 
 #[pyfunction]
-fn dialog_variant_writes<'py>(chat: &Value<'py>, user: &Value<'py>) -> PyResult<List<'py>> {
+pub(crate) fn dialog_variant_writes<'py>(
+    chat: &Value<'py>,
+    user: &Value<'py>,
+) -> PyResult<List<'py>> {
     let args = (chat, user.get_item("created")?, user.get_item("rowid")?);
     PyList::new(
         chat.py(),
@@ -120,7 +126,7 @@ fn dialog_variant_writes<'py>(chat: &Value<'py>, user: &Value<'py>) -> PyResult<
 }
 
 #[pyfunction]
-fn dialog_delete_query<'py>(
+pub(crate) fn dialog_delete_query<'py>(
     chat: &Value<'py>,
     start: &Value<'py>,
     following: &Value<'py>,
@@ -142,7 +148,7 @@ fn dialog_delete_query<'py>(
 type Pair<'py> = (Value<'py>, Value<'py>);
 
 #[pyfunction]
-fn dialog_user_writes<'py>(
+pub(crate) fn dialog_user_writes<'py>(
     chat: &Value<'py>,
     mid: &Value<'py>,
     content: &Value<'py>,
@@ -183,7 +189,7 @@ fn dialog_user_writes<'py>(
 }
 
 #[pyfunction]
-fn dialog_answer_writes<'py>(
+pub(crate) fn dialog_answer_writes<'py>(
     chat: &Value<'py>,
     message_ids: Pair<'py>,
     route: Pair<'py>,
@@ -220,7 +226,7 @@ type Consent<'py> = (
 );
 
 #[pyfunction]
-fn dialog_consent_query<'py>(
+pub(crate) fn dialog_consent_query<'py>(
     chat: &Value<'py>,
     endpoint: &Value<'py>,
     model: &Value<'py>,
@@ -252,7 +258,7 @@ fn optional_json<'py>(value: &Value<'py>) -> PyResult<Option<Value<'py>>> {
 }
 
 #[pyfunction]
-fn dialog_finish_query<'py>(
+pub(crate) fn dialog_finish_query<'py>(
     mid: &Value<'py>,
     content: &Value<'py>,
     status: &Value<'py>,
@@ -301,7 +307,7 @@ fn dialog_patch_query<'py>(chat: &Value<'py>, fields: &Dict<'py>) -> PyResult<Qu
 }
 
 #[pyfunction]
-fn dialog_move_query<'py>(
+pub(crate) fn dialog_move_query<'py>(
     uid: &Value<'py>,
     conn: &Value<'py>,
     model: &Value<'py>,

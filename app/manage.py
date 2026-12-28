@@ -32,7 +32,6 @@ import re
 import secrets
 import shutil
 import sqlite3
-import stat
 import subprocess
 import sys
 import tempfile
@@ -160,20 +159,15 @@ def set_email(values: dict[str, str]) -> int:
     conn = db.connect(cfg.db_path)
     try:
         db.migrate(conn)
-        row = conn.execute("SELECT id,email FROM users WHERE login=?", (login,)).fetchone()
-        if row is None or (row["email"] is not None and row["email"] != email):
-            print("учётка не найдена или почта уже задана; используйте настройки", file=sys.stderr)
-            return 2
         try:
-            changed = conn.execute("UPDATE users SET email=? WHERE id=? AND (email IS NULL OR email=?)",
-                                    (email, row["id"], email)).rowcount
-            if not changed:
-                print("почта уже изменена; используйте настройки", file=sys.stderr)
+            uid, issue = core.operator_email(conn, login, email)
+            if issue:
+                print(issue, file=sys.stderr)
                 return 2
         except sqlite3.IntegrityError:
             print("почта уже используется", file=sys.stderr)
             return 2
-        print(f"пользователь {row['id']}: почта сохранена")
+        print(f"пользователь {uid}: почта сохранена")
         return 0
     finally:
         conn.close()
@@ -204,7 +198,7 @@ def recover_email(values: dict[str, str]) -> int:
         print("учётка или база не найдена", file=sys.stderr)
         return 2
     conn = db.connect(cfg.db_path)
-    before, state.DB = state.DB, conn               # security_log и auth пишут через state.DB
+    before, state.DB = state.DB, conn               # security_log пишет через state.DB
     try:
         db.migrate(conn)
         row = conn.execute("SELECT id FROM users WHERE login=?", (login,)).fetchone()
@@ -212,30 +206,12 @@ def recover_email(values: dict[str, str]) -> int:
             print("учётка не найдена", file=sys.stderr)
             return 2
         uid = row["id"]
-        conn.execute("BEGIN")
         try:
-            if email is not None:
-                conn.execute("UPDATE users SET email=? WHERE id=?", (email, uid))
-                security_log.record(uid, "email_change", detail="operator")
-            if codes_off:
-                conn.execute("UPDATE users SET email_codes=0 WHERE id=?", (uid,))
-                security_log.record(uid, "email_codes_off", detail="operator")
-            if totp_off:
-                conn.execute("UPDATE users SET totp_secret=NULL, totp_step=0 WHERE id=?", (uid,))
-                conn.execute("DELETE FROM totp_backup WHERE user_id=?", (uid,))
-                security_log.record(uid, "totp_reset", detail="operator")
-            conn.execute("DELETE FROM email_tokens WHERE user_id=?", (uid,))
-            auth.end_sessions(uid)
-            conn.execute("COMMIT")
+            with core.WriteTransaction(conn, False, nested=False):
+                done = core.operator_recover(conn, uid, email, codes_off, totp_off, security_log.record)
         except sqlite3.IntegrityError:
-            conn.execute("ROLLBACK")
             print("почта уже используется", file=sys.stderr)
             return 2
-        except BaseException:
-            conn.execute("ROLLBACK")
-            raise
-        done = ((["почта заменена"] if email is not None else []) + (["коды входа выключены"] if codes_off else [])
-                + (["приложение-аутентификатор сброшено"] if totp_off else []))
         print(f"пользователь {uid}: {', '.join(done)}, сеансы закрыты")
         return 0
     finally:
@@ -265,13 +241,10 @@ def _ensure_admin(conn, login: str, password: str, email: str | None = None) -> 
     changed = not security.verify_password(password, row["pw_hash"])
     conn.execute("BEGIN")
     try:
-        if not conn.execute("UPDATE users SET is_admin=1, disabled=0 WHERE id=? AND ldap_guid IS NULL",
-                            (row["id"],)).rowcount:
+        reset = (lambda: security.hash_password(password)) if changed else None
+        if not core.operator_promote(conn, row["id"], reset):
             conn.execute("ROLLBACK")
             return 2
-        if changed:
-            conn.execute("UPDATE users SET pw_hash = ? WHERE id = ?", (security.hash_password(password), row["id"]))
-            conn.execute("DELETE FROM sessions WHERE user_id = ?", (row["id"],))
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
@@ -439,24 +412,8 @@ def _newest_backup(folder: Path) -> "Path | None":
 
 def _check_copy(conn: sqlite3.Connection, cfg: config.Config, out: dict, *, check_media=True) -> None:
     """Шаги 2–5 verify_backup на временной копии; итог — в out, провалы — словами в out["problems"]."""
-    problems = out["problems"]
-    try:
-        verdict = [row[0] for row in conn.execute("PRAGMA integrity_check")]
-    except sqlite3.DatabaseError:
-        verdict = []
-    if not core.backup_integrity(out, verdict):
+    if not core.backup_prepare(conn, out, db.VERSION, db.migrate):
         return
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
-    if not core.backup_schema(out, version, db.VERSION):
-        return
-    try:
-        db.migrate(conn)
-    except sqlite3.Error:
-        problems.append("шаги схемы к копии не применились")
-        return
-    version = conn.execute("PRAGMA user_version").fetchone()[0]
-    users = conn.execute("SELECT COUNT(*) FROM users").fetchone()[0]
-    core.backup_relations(out, version, conn.execute("PRAGMA foreign_key_check"), users)
     key = Fernet(cfg.data_key)
 
     def readable(blob):
@@ -466,34 +423,9 @@ def _check_copy(conn: sqlite3.Connection, cfg: config.Config, out: dict, *, chec
             return False
         return True
 
-    for name, words, sql in ENCRYPTED_BACKUP_FIELDS:
-        core.backup_secrets(out, name, words, (readable(blob) for (blob,) in conn.execute(sql)))
-    if not check_media:
-        return
-    files = out["files"]
-    rows = conn.execute("SELECT rel_path, size FROM media").fetchall()
-    files["total"] = len(rows)
-    try:
-        cfg.media_dir.stat()
-    except OSError:
-        files["state"] = "down"
-        problems.append("шара недоступна: файлы не проверены")
-        return
-    start = clock.NOW()                          # срок — на файлы: копия, integrity_check и migrate — не в счёт
-    for rel, expected_size in rows:
-        if clock.NOW() - start > VERIFY_FILES_SEC:
-            files["state"] = "partial"
-            return
-        try:
-            info = (cfg.media_dir / rel).stat()
-            core.backup_file(files, expected_size, info.st_size, stat.S_ISREG(info.st_mode))
-        except FileNotFoundError:
-            core.backup_file(files, expected_size, None, False)
-        except OSError:
-            files["state"] = "down"
-            problems.append("шара перестала отвечать: файлы проверены не все")
-            return
-    files["state"] = "ok"
+    core.backup_check_fields(conn, out, ENCRYPTED_BACKUP_FIELDS, readable)
+    if check_media:
+        core.backup_check_files(conn, out, cfg.media_dir, clock.NOW, VERIFY_FILES_SEC)
 
 
 def _rotation_snapshot(source: Path, target: Path) -> None:
@@ -516,22 +448,9 @@ def _rotated_copy(conn: sqlite3.Connection, cfg: config.Config, new_key: str) ->
         return changed.decode("ascii") if isinstance(blob, str) else changed
 
     conn.create_function("rotate_fernet", 1, rotate)
-    conn.execute("BEGIN IMMEDIATE")
-    try:
-        if conn.execute("PRAGMA user_version").fetchone()[0] != db.VERSION:
-            raise ValueError("rotation requires the current schema")
-        stored = conn.execute("SELECT id, secret_enc FROM mcp_servers").fetchall()
-        pattern = mcp_sources.STAMP_ALIAS_PREFIX + "*"
-        aliases = dict(conn.execute("SELECT key, value FROM settings WHERE key GLOB ?", (pattern,)).fetchall())
-        conn.execute("DELETE FROM settings WHERE key GLOB ?", (pattern,))
-        for statement in _ROTATION_UPDATES:
-            conn.execute(statement)
-        after_mcp = dict(conn.execute("SELECT id, secret_enc FROM mcp_servers").fetchall())
-        for sid, old_secret in stored:
-            old_stamp = mcp_sources.cipher_stamp(old_secret)
-            new_stamp = mcp_sources.cipher_stamp(after_mcp[sid])
-            original = aliases.get(mcp_sources.STAMP_ALIAS_PREFIX + old_stamp, old_stamp)
-            conn.execute("INSERT INTO settings(key, value) VALUES(?, ?)", (mcp_sources.STAMP_ALIAS_PREFIX + new_stamp, original))
+    with core.WriteTransaction(conn, True, nested=False):
+        core.backup_rotate_fields(conn, db.VERSION, mcp_sources.STAMP_ALIAS_PREFIX,
+                                  _ROTATION_UPDATES, mcp_sources.cipher_stamp)
         conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)",
                      (security.DERIVATION_SEED_KEY, after.encrypt(cfg.data_key.encode("ascii"))))
         cleaner = conn.execute("SELECT value FROM settings WHERE key = ?", (cleaner_route.SETTINGS_KEY,)).fetchone()
@@ -543,10 +462,6 @@ def _rotated_copy(conn: sqlite3.Connection, cfg: config.Config, new_key: str) ->
             policy = cleaner_route._policy_value(blob, {"forced": settings.get("forced", False), "web": settings.get("web", False)})
             conn.execute("INSERT INTO settings(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                          (cleaner_route.POLICY_KEY, policy))
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
 
 
 def rotate_data_key(target: Path, values: dict[str, str]) -> int:
@@ -695,19 +610,7 @@ def reconcile_media(source: Path, folder: Path, *, list_paths=False) -> dict:
     with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
         expected = core.backup_media(conn.execute("SELECT user_id, id, rel_path, has_thumb FROM media"))
 
-    def unreadable(error):
-        raise error
-
-    available = set()
-    for user in folder.iterdir():
-        if not re.fullmatch(r"u[0-9]+", user.name) or not stat.S_ISDIR(user.lstat().st_mode):
-            continue
-        for directory, _, names in os.walk(user, onerror=unreadable):
-            for name in names:
-                file = Path(directory) / name
-                if stat.S_ISREG(file.lstat().st_mode):
-                    available.add(file.relative_to(folder).as_posix())
-    return core.reconcile_report(expected, available, list_paths)
+    return core.backup_inventory(folder, expected, list_paths)
 
 
 class _RehearsalTransport(httpx.HTTPTransport):

@@ -82,7 +82,7 @@ fn chat_project_list<'py>(
 }
 
 #[pyfunction]
-fn chat_member_preview<'py>(
+pub(super) fn chat_member_preview<'py>(
     dialogs: &Value<'py>,
     files: &List<'py>,
     total: usize,
@@ -105,7 +105,7 @@ fn chat_member_preview<'py>(
 }
 
 #[pyfunction]
-fn shared_dialog<'py>(title: &Value<'py>, messages: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn shared_dialog<'py>(title: &Value<'py>, messages: &Value<'py>) -> PyResult<Dict<'py>> {
     let py = messages.py();
     let visible = PyList::empty(py);
     for row in messages.try_iter()? {
@@ -146,7 +146,10 @@ fn library_text<'py>(text: &Value<'py>, required: bool) -> PyResult<Value<'py>> 
 }
 
 #[pyfunction]
-fn library_role_defaults<'py>(builtin: &Dict<'py>, now: &Value<'py>) -> PyResult<List<'py>> {
+pub(crate) fn library_role_defaults<'py>(
+    builtin: &Dict<'py>,
+    now: &Value<'py>,
+) -> PyResult<List<'py>> {
     let rows = PyList::empty(builtin.py());
     for (lang, items) in builtin {
         for (i, item) in items.try_iter()?.enumerate() {
@@ -166,7 +169,7 @@ fn library_role_defaults<'py>(builtin: &Dict<'py>, now: &Value<'py>) -> PyResult
 }
 
 #[pyfunction]
-fn library_skill_defaults<'py>(
+pub(crate) fn library_skill_defaults<'py>(
     lang: &Value<'py>,
     items: &Value<'py>,
     existing: &Value<'py>,
@@ -216,7 +219,7 @@ fn library_skill_defaults<'py>(
 }
 
 #[pyfunction]
-fn project_file_bindings<'py>(
+pub(crate) fn project_file_bindings<'py>(
     uid: &Value<'py>,
     message_id: &Value<'py>,
     saved: &List<'py>,
@@ -238,7 +241,7 @@ fn project_file_bindings<'py>(
 }
 
 #[pyfunction]
-fn project_trash_bindings<'py>(
+pub(crate) fn project_trash_bindings<'py>(
     rows: &List<'py>,
     archived: &Dict<'py>,
     now: &Value<'py>,

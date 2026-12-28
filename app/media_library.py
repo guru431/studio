@@ -54,23 +54,20 @@ def writing(root, uid):
             import fcntl
             fcntl.flock(lock, fcntl.LOCK_EX)
         entries = read(root, uid)
-        previous = core.library_previous(entries)
+
+        def remove(key):
+            file_path(root, uid, key).unlink(missing_ok=True)
+
         # После аварии файлы могли быть переименованы до атомарной записи index.json.
         intent = folder / ".publishing.json"
-        for key in core.library_unclaimed(entries, spool.read(intent, [])):
-            file_path(root, uid, key).unlink(missing_ok=True)
-        intent.unlink(missing_ok=True)
+        previous = core.library_start_write(entries, intent, spool.read, remove)
         try:
             yield folder, entries
             spool.write(folder / "index.json", entries)
         except BaseException:
-            for key in core.library_unpublished(entries, previous):
-                file_path(root, uid, key).unlink(missing_ok=True)
+            core.library_after_write(entries, previous, intent, remove, True)
             raise
-        with contextlib.suppress(OSError):
-            intent.unlink(missing_ok=True)
-        for key in previous - entries.keys():
-            file_path(root, uid, key).unlink(missing_ok=True)
+        core.library_after_write(entries, previous, intent, remove, False)
 
 
 def usage(entries):
@@ -95,13 +92,7 @@ def source_files(entries, ids):
 
 
 def children(entries, parent="", *, legacy_dir=None):
-    prefix = core.library_prefix(entries, parent)
-    if legacy_dir:
-        # The first library version recorded only job creation time.
-        for key, item in core.library_legacy(entries, prefix):
-            with contextlib.suppress(OSError):
-                item["modified"] = (legacy_dir / key).stat().st_mtime
-    return core.library_children(entries, prefix, spool.LIBRARY_MAX)
+    return core.library_folder(entries, parent, legacy_dir, spool.LIBRARY_MAX)
 
 
 def create(entries, name, size, created):
@@ -119,14 +110,7 @@ def publish(path, job, names, *, snapshots=None, downloads=None):
     folder = directory(spool.storage(path.parent), uid)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=folder, prefix=".publish-") as temp:
-        prepared = {}
-        for index, name in enumerate(names):
-            source = output / name
-            if not source.is_file() or source.is_symlink() or not source.resolve().is_relative_to(output.resolve()):
-                if legacy:
-                    continue
-                raise FileNotFoundError()
-            target = Path(temp) / str(index)
+        def copy(source, target):
             try:
                 os.link(source, target)
             except OSError as exc:
@@ -135,31 +119,18 @@ def publish(path, job, names, *, snapshots=None, downloads=None):
                 if shutil.disk_usage(folder).free < source.stat().st_size + spool.DISK_FLOOR:
                     raise OSError(errno.ENOSPC, "media storage full") from None
                 shutil.copyfile(source, target)
-            prepared[index] = (target, source.stat().st_mtime)
-        with writing(path.parent, uid) as (_, entries):
-            if (path / "purge").exists():
-                return False
-            existing = spool.read(path / "assets.json", [])
-            if core.library_committed(existing, entries):
-                return True
-            stats = {index: (source.stat().st_size, modified) for index, (source, modified) in prepared.items()}
+
+        prepared = core.library_stage(names, output, Path(temp), legacy, copy)
+        with writing(path.parent, uid) as (index_dir, entries):
+            status = core.library_publication_status(path, entries, spool.read)
+            if status is not None:
+                return status
             previous = snapshots.get(history, {}) if legacy else {}
-            files = core.library_plan(names, stats, destination, changes, previous)
-            try:
-                ids, copies = core.library_publish(entries, files, created, None if legacy else usage(entries)["free"],
-                                                   create)
-            except ValueError as exc:
-                if str(exc) == "quota":
-                    raise Full() from None
-                raise Conflict() from None
-            links, targets = core.library_transfers(prepared, folder, ids, copies)
-            if downloads:
-                # Resume checks these IDs against the committed index before skipping a download.
-                spool.write(path / "downloaded.json", core.library_downloaded(names, ids, downloads))
-            spool.write(path / "assets.json", ids)
-            spool.write(directory(path.parent, uid) / ".publishing.json", targets)
-            for source, target in links:
-                os.replace(source, target)
+            quota = created, None if legacy else usage(entries)["free"]
+            ids, copies = core.library_allocate(entries, names, prepared, destination, (changes, previous), quota,
+                                                 (create, Full, Conflict))
+            paths = path, folder, index_dir / ".publishing.json"
+            core.library_commit_files(paths, prepared, names, ids, copies, downloads, (spool.write, os.replace))
     if legacy:
         snapshots[history] = dict(zip(names, ids))
     shutil.rmtree(output, ignore_errors=True)
@@ -188,8 +159,4 @@ def purge(root, uid):
     folder = directory(root, uid)
     if folder.is_dir():
         with writing(root, uid) as (_, entries):
-            for base in {folder, directory(spool.storage(root), uid)}:
-                if base.is_dir():
-                    for key in core.library_unclaimed(entries, (item.name for item in base.iterdir())):
-                        (base / key).unlink(missing_ok=True)
-            entries.clear()
+            core.library_clear(entries, {folder, directory(spool.storage(root), uid)})

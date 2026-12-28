@@ -11,7 +11,7 @@ type List<'py> = Bound<'py, PyList>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn voice_revision(voice: &Value<'_>, samples: &Value<'_>) -> PyResult<String> {
+pub(super) fn voice_revision(voice: &Value<'_>, samples: &Value<'_>) -> PyResult<String> {
     let py = voice.py();
     let rows = PyList::empty(py);
     for sample in samples.try_iter()? {
@@ -104,7 +104,7 @@ pub(super) const INSERT: &str = "INSERT INTO voice_samples(id,voice_id,user_id,r
 pub(super) const TRASH: &str = "INSERT INTO voice_sample_trash(id, deleted) VALUES (?, ?)";
 
 #[pyfunction]
-fn voice_archive<'py>(
+pub(super) fn voice_archive<'py>(
     sample: &Value<'py>,
     archived: &Value<'py>,
     now: &Value<'py>,
@@ -126,7 +126,7 @@ fn voice_archive<'py>(
 type VoiceBatch<'py> = (Option<Value<'py>>, List<'py>, Bound<'py, PySet>);
 
 #[pyfunction]
-fn voice_batch_queries<'py>(
+pub(super) fn voice_batch_queries<'py>(
     uid: &Value<'py>,
     voice: &Value<'py>,
     name: &Value<'py>,
@@ -196,7 +196,7 @@ fn voice_batch_queries<'py>(
 }
 
 #[pyfunction]
-fn voice_sample_title(voice: &Value<'_>, index: usize) -> PyResult<String> {
+pub(super) fn voice_sample_title(voice: &Value<'_>, index: usize) -> PyResult<String> {
     let name = if voice.is_truthy()? {
         voice.get_item("name")?.str()?.to_string()
     } else {
@@ -206,7 +206,7 @@ fn voice_sample_title(voice: &Value<'_>, index: usize) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn voice_restore_counts<'py>(
+pub(super) fn voice_restore_counts<'py>(
     uid: &Value<'py>,
     ids: &Value<'py>,
 ) -> PyResult<(&'static str, Value<'py>)> {
@@ -219,7 +219,10 @@ fn voice_restore_counts<'py>(
 }
 
 #[pyfunction]
-fn voice_media<'py>(row: &Value<'py>, samples: &Value<'py>) -> PyResult<Bound<'py, PySet>> {
+pub(super) fn voice_media<'py>(
+    row: &Value<'py>,
+    samples: &Value<'py>,
+) -> PyResult<Bound<'py, PySet>> {
     let ids = PySet::empty(row.py())?;
     for sample in samples.try_iter()? {
         ids.add(sample?.get_item(0)?)?;

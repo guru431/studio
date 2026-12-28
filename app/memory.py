@@ -52,14 +52,13 @@ def entry_ids(uid: int, project_id: str | None = None) -> list[str]:
 def save(uid: int, text: str, project_id: str | None = None) -> str:
     """Новая запись шифром; итог — её id. Пустая или длиннее ITEM_MAX — 422 `invalid`, уже MAX_ITEMS — 409
     `memory_full`. Проверка числа и вставка — без await между ними."""
-    text = core.memory_entry(text, ITEM_MAX)
-    if text is None:
+    handlers = (lambda: uuid.uuid4().hex, security.encrypt, clock.NOW)
+    item_id = core.chat_memory_save(state.DB, uid, project_id, text, (ITEM_MAX, MAX_ITEMS), handlers)
+    if item_id is None:
         raise HTTPException(422, INVALID)
-    if state.DB.execute(*core.chat_memory_query(uid, project_id, "count")).fetchone()[0] >= MAX_ITEMS:
+    if item_id is False:
         raise HTTPException(409, {"code": "memory_full",
                                   "message": f"в памяти уже {MAX_ITEMS} записей — удалите ненужные"})
-    item_id = uuid.uuid4().hex
-    state.DB.execute(*core.chat_memory_write(uid, project_id, item_id, (security.encrypt(text), clock.NOW())))
     log.info("пользователь %d: память — запись добавлена", uid)
     return item_id
 

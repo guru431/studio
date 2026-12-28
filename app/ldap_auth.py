@@ -204,30 +204,13 @@ def linked_active():
 
 async def _apply_revocation(rows, saved: bytes | None = None) -> None:
     from account import stop_disabled_user
-    from auth import end_sessions, forget_sessions
+    from auth import forget_sessions
     from email_accounts import revoke_invited_by
 
     with ExitStack() as barriers:
-        revoked = []
-        state.DB.execute("BEGIN")
-        try:
-            if saved is not None:
-                state.DB.execute("INSERT INTO settings(key,value) VALUES('ldap',?)"
-                                 " ON CONFLICT(key) DO UPDATE SET value=excluded.value", (saved,))
-            for uid, guid in rows:
-                changed = state.DB.execute("UPDATE users SET disabled=1 WHERE id=? AND ldap_guid=? AND disabled=0",
-                                           (uid, guid)).rowcount
-                if changed:
-                    barriers.enter_context(operations.barrier(uid))
-                    digests = end_sessions(uid)
-                    state.DB.execute("DELETE FROM email_tokens WHERE user_id=?", (uid,))
-                    revoke_invited_by(uid)
-                    security_log.record(uid, "ldap_revoke")
-                    revoked.append((uid, digests))
-            state.DB.execute("COMMIT")
-        except BaseException:
-            state.DB.execute("ROLLBACK")
-            raise
+        with state.transaction(nested=False):
+            revoked = core.admin_revoke_ldap(state.DB, rows, saved, barriers.enter_context, operations.barrier,
+                                             revoke_invited_by, security_log.record)
         for uid, digests in revoked:
             forget_sessions(uid, digests)
             log.info("пользователь %d: вход через LDAP отозван", uid)

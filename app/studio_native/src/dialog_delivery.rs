@@ -119,7 +119,10 @@ fn dialog_snapshot<'py>(
 }
 
 #[pyfunction]
-fn dialog_prior_queries<'py>(chat: &Value<'py>, start: &Value<'py>) -> PyResult<Value<'py>> {
+pub(crate) fn dialog_prior_queries<'py>(
+    chat: &Value<'py>,
+    start: &Value<'py>,
+) -> PyResult<Value<'py>> {
     let args = (chat, start.get_item("created")?, start.get_item("rowid")?);
     let messages = (
         "SELECT unchosen, role, usage, tools, status FROM messages WHERE chat_id = ? \
@@ -138,7 +141,7 @@ fn dialog_prior_queries<'py>(chat: &Value<'py>, start: &Value<'py>) -> PyResult<
 }
 
 #[pyfunction]
-fn dialog_variant_choice<'py>(
+pub(crate) fn dialog_variant_choice<'py>(
     chat: &Value<'py>,
     message: &Value<'py>,
     user: &Value<'py>,
@@ -215,7 +218,7 @@ fn dialog_controls<'py>(
 }
 
 #[pyfunction]
-fn chat_photo_url(py: Python<'_>, data: &[u8], mime: &str) -> String {
+pub(crate) fn chat_photo_url(py: Python<'_>, data: &[u8], mime: &str) -> String {
     let encode = || {
         let mut url = String::with_capacity(mime.len() + 13 + data.len().div_ceil(3) * 4);
         url.push_str("data:");

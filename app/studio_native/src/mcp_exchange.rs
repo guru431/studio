@@ -87,7 +87,7 @@ fn mcp_row_query<'py>(
 }
 
 #[pyfunction]
-fn mcp_rows_query<'py>(
+pub(crate) fn mcp_rows_query<'py>(
     uid: &Value<'py>,
     gate: Gate<'py>,
     enabled_only: bool,
@@ -115,7 +115,7 @@ fn mcp_rows_query<'py>(
 }
 
 #[pyfunction]
-fn mcp_present_ids<'py>(ids: &Value<'py>, rows: &Value<'py>) -> PyResult<List<'py>> {
+pub(crate) fn mcp_present_ids<'py>(ids: &Value<'py>, rows: &Value<'py>) -> PyResult<List<'py>> {
     let found = PySet::empty(rows.py())?;
     for row in rows.try_iter()? {
         found.add(row?.get_item(0)?)?;
@@ -203,7 +203,7 @@ fn mcp_check_tools<'py>(tools: &Value<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn mcp_visible_tools<'py>(
+pub(crate) fn mcp_visible_tools<'py>(
     tools: &Value<'py>,
     uid: &Value<'py>,
     sid: &Value<'py>,
@@ -234,7 +234,7 @@ fn mcp_valid_catalog(tools: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn mcp_discovered(
+pub(crate) fn mcp_discovered(
     state: &Value<'_>,
     item: &Value<'_>,
     session: &Value<'_>,
@@ -269,7 +269,7 @@ fn mcp_call_arguments<'py>(arguments: &Value<'py>) -> PyResult<Option<Dict<'py>>
 }
 
 #[pyfunction]
-fn mcp_entry<'py>(
+pub(crate) fn mcp_entry<'py>(
     items: &Value<'py>,
     key: &str,
     value: &Value<'py>,
@@ -301,7 +301,7 @@ fn mcp_saved_models<'py>(rows: &Value<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn mcp_policy_rows<'py>(rows: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(crate) fn mcp_policy_rows<'py>(rows: &Value<'py>) -> PyResult<Dict<'py>> {
     let out = PyDict::new(rows.py());
     for row in rows.try_iter()? {
         let row = row?;

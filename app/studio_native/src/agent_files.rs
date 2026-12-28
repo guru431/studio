@@ -113,7 +113,7 @@ fn project_upload_name(header: &str, maximum: usize) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn project_upload_part<'py>(
+pub(super) fn project_upload_part<'py>(
     py: Python<'py>,
     token: &str,
     content_range: &str,
@@ -213,7 +213,11 @@ fn project_image_payload<'py>(
 }
 
 #[pyfunction]
-fn project_image_mime(kind: &Value<'_>, width: u64, height: u64) -> PyResult<&'static str> {
+pub(super) fn project_image_mime(
+    kind: &Value<'_>,
+    width: u64,
+    height: u64,
+) -> PyResult<&'static str> {
     let mime = match kind.extract::<&str>() {
         Ok("PNG") => "image/png",
         Ok("JPEG") => "image/jpeg",

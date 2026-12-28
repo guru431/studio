@@ -208,11 +208,7 @@ def _store(job: Job, label=None) -> None:
 def _settle(sid: str, state_: str, detail: str, extra: dict) -> "tuple[bool, str | None]":
     """Итог в строку, если она ещё не кончилась; повторная озвучка с прежним звуком — по п. 5 шапки.
     Возвращает, записан ли итог, и id прежнего mp3, который больше не нужен."""
-    now = clock.NOW()
-    row = state.DB.execute("SELECT previous, previous_media_id FROM speeches WHERE id = ?", (sid,)).fetchone()
-    sql, args, dropped = core.audio_finish(sid, state_, detail, now, extra, row, KEPT_NOTE)
-    changed = state.DB.execute(sql, args).rowcount
-    return bool(changed), dropped if changed else None
+    return core.audio_settle(state.DB, sid, state_, detail, clock.NOW(), extra, KEPT_NOTE)
 
 
 def _finish(sid: str, state_: str, detail: str, **extra) -> "str | None":
@@ -229,13 +225,9 @@ def _notify(sid: str, state_: str) -> None:
     """Уведомление чата озвучки (п. 6 шапки): когда кончилась его последняя ждущая или идущая запись — «готово» или,
     если не получилась хоть одна из них, «не получилась»; метка — id чата. Отмена молчит, даже вернув прежнее
     «готово»."""
-    row = state.DB.execute("SELECT user_id, chat_id FROM speeches WHERE id = ?", (sid,)).fetchone()
-    if row is None:
-        return
-    chat, query = core.speech_pending(row, sid)
-    pending = query and state.DB.execute(*query).fetchone()
-    failed = core.speech_notice(FAILED, chat, state_, bool(pending))
-    if failed is not None:
+    notice = core.speech_notification(state.DB, sid, state_, FAILED)
+    if notice is not None:
+        chat, failed = notice
         push.job_finished("speeches", sid, tag=chat, failed=failed)
 
 
@@ -393,9 +385,7 @@ async def run(job: Job) -> None:
 def recover() -> None:
     """Идущие — «прервано перезапуском» (повторная озвучка — с прежним звуком); ждущие остаются в очереди —
     их продолжит `resume`."""
-    rows = state.DB.execute("SELECT id FROM speeches WHERE state NOT IN ('done', 'error', 'cancelled', 'queued')"
-                            " AND finished IS NULL").fetchall()
-    count = sum(_settle(row["id"], "error", INTERRUPTED, {})[0] for row in rows)
+    count = core.speech_interrupted(state.DB, INTERRUPTED, clock.NOW, KEPT_NOTE)
     if count:
         log.warning("озвучки: %d прервано перезапуском", count)
 
@@ -417,10 +407,7 @@ async def _cancel(jobs: list[Job]) -> None:
 
 def _drop_waiting(user_id: int, sid: "str | None" = None, *, chat_id: "str | None" = None) -> int:
     """Ждущие озвучки пользователя (или одна, или записи чата `chat_id`) — `cancelled`; итог — сколько."""
-    rows = state.DB.execute(*core.audio_queue_drop(True, user_id, sid, chat_id)).fetchall()
-    for (wid,) in rows:
-        _finish(wid, "cancelled", "отменено")
-    return len(rows)
+    return core.audio_cancel_queued(state.DB, True, user_id, sid, chat_id, _finish)
 
 
 async def stop_user(user_id: int) -> None:
@@ -536,22 +523,12 @@ async def create(body: SpeechIn, request: Request):
 
 def _read_voice(uid: int, conn, model: str) -> tuple[str, str]:
     """Голос чтения: последний у модели. Без него — первый образец шлюза или первый голос сервиса (s06 — 409)."""
-    last = state.DB.execute(*core.speech_latest(uid, conn, model, QUEUE_KEY)).fetchone()
-    if conn.kind != "srvllm":
-        presets = speech.preset_voices(conn, model)
-        choice = core.voice_default(presets, last, conn.s06, SERVICE_VOICES[0])
-        if choice is None:
-            raise HTTPException(409, {"code": "voice", "message": "сначала озвучьте текст голосом этого сервиса"})
-        return choice
-    if last is not None:
-        found = state.DB.execute("SELECT name FROM voices WHERE id = ? AND user_id = ? AND deleted IS NULL",
-                                 (last["voice"], uid)).fetchone()
-        if found is not None:
-            return last["voice"], found["name"]
-    rows = state.DB.execute("SELECT id, name FROM voices WHERE user_id = ? AND deleted IS NULL", (uid,)).fetchall()
-    if not rows:
-        raise HTTPException(409, {"code": "voice", "message": "голосов пока нет — добавьте голос в настройках раздела «Аудио»"})
-    return core.voice_first(rows)
+    choice = core.reading_voice(state.DB, uid, conn, model, QUEUE_KEY, speech.preset_voices, SERVICE_VOICES[0])
+    if choice is None:
+        words = ("голосов пока нет — добавьте голос в настройках раздела «Аудио»" if conn.kind == "srvllm"
+                 else "сначала озвучьте текст голосом этого сервиса")
+        raise HTTPException(409, {"code": "voice", "message": words})
+    return choice
 
 
 def _read_language(conn, text: str) -> "str | None":
@@ -575,15 +552,6 @@ def _default_source(uid: int, code: str, message: str, *, restriction: dict | No
         raise HTTPException(409, refusal) from None
 
 
-def _dialog_of(uid: int, origin_id: str) -> "tuple[int | None, bool]":
-    """«Прочитать» из чата: `origin.id` — id ответа или самого диалога учётки → (подключение диалога, ответ дан через
-    Cleaner — у него есть `messages.cleaner_request`, даже если диалог потом переключили); чужое — (None, False)."""
-    answer_query, dialog_query = core.speech_origin(uid, origin_id)
-    answer = state.DB.execute(*answer_query).fetchone()
-    row = state.DB.execute(*dialog_query).fetchone()
-    return core.speech_read_route(answer, row)
-
-
 #: «Прочитать» ответа диалога с защищённым источником (`chats.protected_used`) — 409 `protected`, как chat.unprotected:
 #: запись «Озвучки» ушла бы ссылкой «Поделиться» чата озвучки (chat_shares `speech_chats`) мимо защиты
 PROTECTED_READ = "в этом диалоге сработал защищённый источник — его ответ нельзя озвучить"
@@ -594,13 +562,9 @@ def _unprotected_dialog(uid: int, origin_id: str) -> None:
         raise HTTPException(409, {"code": "protected", "message": PROTECTED_READ})
 
 
-def _translation_used_cleaner(uid: int, origin_id: str) -> bool:
-    row = state.DB.execute(*core.speech_translation_query(uid, origin_id)).fetchone()
-    routed = core.speech_translation_routed(row)
-    if routed is not None:
-        return routed
+def _connection_routed(uid: int, connection_id: int) -> bool:
     try:
-        connection = connections.get(uid, row["connection_id"], gate=False)
+        connection = connections.get(uid, connection_id, gate=False)
     except HTTPException:
         return False
     return connection.cleaner or connection.routed
@@ -608,23 +572,18 @@ def _translation_used_cleaner(uid: int, origin_id: str) -> bool:
 
 def read_restriction(uid: int, origin: Origin) -> dict | None:
     """Запрет защищённого чата и причина, по которой восстановленный Cleaner текст требует внутренней речи."""
+    import ocr
+
     if origin.kind == "chat":
         _unprotected_dialog(uid, origin.id)
-        dialog, routed = _dialog_of(uid, origin.id)
-        if routed or cleaner_route.dialog_routed(uid, dialog):
-            return {"code": "cleaner_dialog", "message": cleaner_route.DIALOG_SPEECH}
-    if origin.kind in ("translate", "ocr"):
-        table = "translations" if origin.kind == "translate" else "scans"
-        if protected_policy.record(table, uid, origin.id):
-            raise HTTPException(409, {"code": "protected", "message": "Защищённый источник MCP"})
-        if origin.kind == "ocr":
-            import ocr
-            if state.DB.execute("SELECT 1 FROM scans WHERE id=? AND user_id=?", (origin.id, uid)).fetchone() and ocr._private_scan(origin.id):
-                return {"code": "cleaner_ocr", "message": cleaner_route.OCR_PRIVATE}
-    if origin.kind == "translate" and _translation_used_cleaner(uid, origin.id):
-        return {"code": "cleaner_translate", "message":
-                "перевод сделан через Cleaner, а модель речи внешняя — выберите внутреннюю модель речи"}
-    return None
+    issue = core.reading_origin(state.DB, uid, origin, cleaner_route.dialog_routed, ocr._private_scan, _connection_routed)
+    if issue == "protected":
+        raise HTTPException(409, {"code": "protected", "message": "Защищённый источник MCP"})
+    if issue is None:
+        return None
+    messages = {"cleaner_dialog": cleaner_route.DIALOG_SPEECH, "cleaner_ocr": cleaner_route.OCR_PRIVATE,
+                "cleaner_translate": "перевод сделан через Cleaner, а модель речи внешняя — выберите внутреннюю модель речи"}
+    return {"code": issue, "message": messages[issue]}
 
 
 @router.post("/read", status_code=202)
@@ -885,12 +844,9 @@ async def delete(sid: str, request: Request):
 
 async def purge(user_id: int, item_id: str) -> None:
     """Окончательно: строка и её mp3, если на него больше никто не ссылается. Строки уже нет — ничего."""
-    row = state.DB.execute("SELECT media_id FROM speeches WHERE id = ? AND user_id = ?", (item_id, user_id)).fetchone()
+    with sections.transaction():
+        row = core.speech_purge(state.DB, user_id, item_id)
     if row is None:
         return
-    with sections.transaction():
-        state.DB.execute("DELETE FROM chat_shares WHERE item_kind = 'speeches' AND item_id = ? AND user_id = ?",
-                         (item_id, user_id))
-        state.DB.execute("DELETE FROM speeches WHERE id = ?", (item_id,))
     await _drop(user_id, row["media_id"])
     log.info("озвучка %s: удалена", item_id[:8])

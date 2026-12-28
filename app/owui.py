@@ -241,11 +241,7 @@ def load(uid: int, aid: int) -> Account:
 
 def _who(row) -> dict:
     """Кто подключён: `owui_user_id`, `name`, `email`; не расшифровался (сменили `STUDIO_DATA_KEY`) — `{}`."""
-    try:
-        who = core.json_decode(security.decrypt(row["who_enc"]))
-    except (InvalidToken, TypeError, ValueError):
-        return {}
-    return who if isinstance(who, dict) else {}
+    return core.owui_read_identity(row, security.decrypt, (InvalidToken, TypeError, ValueError))
 
 
 def _fingerprint(der: bytes) -> str:
@@ -807,13 +803,12 @@ async def _send_turn(acc, body: SendIn, chat: str | None, parent: str | None,
     config = _ok(acc, config_r, dict)
     _refused(acc, settings_r)
     settings = upstream.json_body(settings_r) if settings_r.status_code == 200 else {}
-    options = core.owui_options(_ok(acc, models_r, dict).get("data"), settings, model)
-    if options is None:
+    models = _ok(acc, models_r, dict).get("data")
+    draft = core.owui_send_request(config, models, settings, (model, text, sid, chat, parent), previous, items,
+                                   (uuid.uuid4, clock.NOW, APPROVAL_MODES))
+    if draft is None:
         raise HTTPException(422, NO_MODEL)
-    meta, ui = options
-    message_id, answer_id = str(uuid.uuid4()), str(uuid.uuid4())
-    turn = (model, text, sid, chat, parent, message_id, answer_id, int(clock.NOW()))
-    payload = core.owui_payload(config, meta, ui, turn, previous, items, APPROVAL_MODES)
+    answer_id, payload = draft
     auth.recheck(request)
     require_delivery()
     owui_link.track(acc, chat or "", answer_id)                        # события ответа идут сразу за ответом POST
@@ -1021,9 +1016,7 @@ CLOSED_EVENT = "event: closed\ndata: {}\n\n"
 
 def _watching(digest: str, uid: int, aid: int) -> bool:
     """Сессия Студии жива, не заперта для раздела, учётка не отключена и учётка Open WebUI ещё есть."""
-    row = state.DB.execute(*core.owui_watch_query(digest, uid, aid)).fetchone()
-    return (row is not None and not row["disabled"] and row["expires"] > clock.NOW()
-            and not lock_policy.locked(digest, "owui"))
+    return core.owui_guard_watch(state.DB, digest, uid, aid, clock.NOW, lock_policy.locked)
 
 
 async def _events(q: asyncio.Queue, digest: str, uid: int, aid: int):
@@ -1056,9 +1049,7 @@ _WATCHES: dict[tuple[int, str], set["_Watch"]] = {}
 
 
 def forget_session(uid: int, digest: str) -> None:
-    for watch in _WATCHES.pop((uid, digest), ()):
-        owui_link.unwatch(watch.aid, watch.q)
-        core.owui_watcher_close(watch.q, _CLOSED_WATCH)
+    core.owui_forget_watchers(_WATCHES, uid, digest, owui_link.unwatch, _CLOSED_WATCH)
 
 
 class _Watch(StreamingResponse):
@@ -1118,13 +1109,8 @@ async def connect(body: ConnectIn, request: Request):
     except HTTPException:
         await _revoke_issued(target, issue["session_id"], found["token"])
         raise
-    who = core.owui_identity(found)
-    secret = owui_tokens.Secret(issue["session_id"], issue["refresh_token"], None)
-    now = clock.NOW()
-    query = core.owui_registration(target, security.encrypt(core.json_encode(who)),
-                                   security.encrypt(core.owui_secret(secret)), now)
-    aid = state.DB.execute(*query).lastrowid
-    core.owui_token_put(owui_tokens.TOKENS, aid, issue, now, owui_tokens.TOKEN_SEC)
+    aid = core.owui_add_account(state.DB, target, found, issue, (owui_tokens.Secret, security.encrypt),
+                                (owui_tokens.TOKENS, owui_tokens.TOKEN_SEC), clock.NOW)
     log.info("owui %d: подключена учётке Студии %d", aid, uid)
     return _out(_row(uid, aid))
 
@@ -1168,15 +1154,9 @@ async def relogin(aid: int, body: LoginIn, request: Request):
                 old = owui_tokens.load(aid).session_id
             except owui_tokens.Relogin:
                 old = None
-            now = clock.NOW()
-            owui_tokens.save(aid, owui_tokens.Secret(issue["session_id"], issue["refresh_token"], None))
-            if not current:
-                fresh = core.owui_identity(found)
-                state.DB.execute("UPDATE owui_accounts SET who_enc = ? WHERE id = ?",
-                                 (security.encrypt(core.json_encode(fresh)), aid))
-            state.DB.execute("UPDATE owui_accounts SET state = 'ok', version = ?, used = ? WHERE id = ?",
-                             (acc.version, now, aid))
-            core.owui_token_put(owui_tokens.TOKENS, aid, issue, now, owui_tokens.TOKEN_SEC)
+            handlers = owui_tokens.Secret, owui_tokens.save, security.encrypt, clock.NOW
+            core.owui_restore_session(state.DB, acc, current, found, issue, handlers,
+                                      (owui_tokens.TOKENS, owui_tokens.TOKEN_SEC))
     except HTTPException:
         await _revoke_issued(acc, issue["session_id"], found["token"])
         raise

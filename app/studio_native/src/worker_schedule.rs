@@ -190,7 +190,7 @@ fn worker_cleanup_paths<'py>(
 }
 
 #[pyfunction]
-fn worker_candidate<'py>(items: &Value<'py>) -> PyResult<Option<Value<'py>>> {
+pub(super) fn worker_candidate<'py>(items: &Value<'py>) -> PyResult<Option<Value<'py>>> {
     let mut choice = None;
     let mut earliest = 0.;
     for item in items.try_iter()? {
@@ -204,7 +204,7 @@ fn worker_candidate<'py>(items: &Value<'py>) -> PyResult<Option<Value<'py>>> {
 }
 
 #[pyfunction]
-fn worker_launcher<'py>(
+pub(super) fn worker_launcher<'py>(
     program: &Value<'py>,
     script: &Value<'py>,
     args: &Value<'py>,
@@ -222,7 +222,7 @@ fn worker_launcher<'py>(
 }
 
 #[pyfunction]
-fn worker_edit<'py>(
+pub(super) fn worker_edit<'py>(
     runner: &Value<'py>,
     doctor: bool,
     env: &Dict<'py>,

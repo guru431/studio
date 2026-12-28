@@ -123,7 +123,7 @@ fn oidc_ticket_body(body: &Value<'_>, prefix: &str) -> PyResult<Option<String>> 
 }
 
 #[pyfunction]
-fn oidc_issue_code<'py>(
+pub(super) fn oidc_issue_code<'py>(
     digest: &Value<'py>,
     session: &Value<'py>,
     binding: &Value<'py>,
@@ -139,7 +139,7 @@ fn oidc_issue_code<'py>(
 }
 
 #[pyfunction]
-fn oidc_token_write<'py>(
+pub(super) fn oidc_token_write<'py>(
     token: &Value<'py>,
     session: &Value<'py>,
     binding: &Value<'py>,
@@ -164,7 +164,11 @@ fn oidc_token_write<'py>(
 type Query<'py> = (&'static str, Tuple<'py>);
 
 #[pyfunction]
-fn oidc_redeem<'py>(digest: &Value<'py>, binding: &Value<'py>, now: f64) -> PyResult<Query<'py>> {
+pub(super) fn oidc_redeem<'py>(
+    digest: &Value<'py>,
+    binding: &Value<'py>,
+    now: f64,
+) -> PyResult<Query<'py>> {
     Ok((
         "DELETE FROM cleaner_oidc_tokens WHERE digest = ? AND client_binding = ? AND expires > ? RETURNING session_digest",
         (digest, binding, now).into_pyobject(digest.py())?,
@@ -172,7 +176,7 @@ fn oidc_redeem<'py>(digest: &Value<'py>, binding: &Value<'py>, now: f64) -> PyRe
 }
 
 #[pyfunction]
-fn session_create<'py>(
+pub(super) fn session_create<'py>(
     uid: i64,
     digest: &Value<'py>,
     csrf: &Value<'py>,
@@ -188,7 +192,7 @@ fn session_create<'py>(
 }
 
 #[pyfunction]
-fn session_change<'py>(
+pub(super) fn session_change<'py>(
     session: &Value<'py>,
     digest: &Value<'py>,
     now: f64,
@@ -211,7 +215,7 @@ fn session_change<'py>(
 }
 
 #[pyfunction]
-fn session_drop<'py>(uid: i64, keep: &Value<'py>) -> PyResult<Query<'py>> {
+pub(super) fn session_drop<'py>(uid: i64, keep: &Value<'py>) -> PyResult<Query<'py>> {
     let py = keep.py();
     if keep.is_none() {
         Ok((

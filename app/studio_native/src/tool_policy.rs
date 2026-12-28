@@ -59,13 +59,13 @@ fn partial_headers(headers: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn mcp_keep_fields(body: &Value<'_>) -> PyResult<bool> {
+pub(crate) fn mcp_keep_fields(body: &Value<'_>) -> PyResult<bool> {
     let headers = body.getattr("headers")?;
     Ok(body.getattr("token")?.is_none() || headers.is_none() || partial_headers(&headers)?)
 }
 
 #[pyfunction]
-fn mcp_updated_fields<'py>(
+pub(crate) fn mcp_updated_fields<'py>(
     body: &Value<'py>,
     previous: &Dict<'py>,
     moved: bool,
@@ -89,7 +89,7 @@ fn mcp_updated_fields<'py>(
 }
 
 #[pyfunction]
-fn mcp_same_server(body: &Value<'_>, old: &Value<'_>) -> PyResult<bool> {
+pub(crate) fn mcp_same_server(body: &Value<'_>, old: &Value<'_>) -> PyResult<bool> {
     if old.is_none() || !body.getattr("url")?.eq(old.get_item("url")?)? {
         return Ok(false);
     }
@@ -128,7 +128,11 @@ fn mcp_upload_refusal<'py>(
 }
 
 #[pyfunction]
-fn mcp_copy_allowed(server: &Value<'_>, step: &Value<'_>, stamp: &Value<'_>) -> PyResult<bool> {
+pub(crate) fn mcp_copy_allowed(
+    server: &Value<'_>,
+    step: &Value<'_>,
+    stamp: &Value<'_>,
+) -> PyResult<bool> {
     Ok(!server.get_item("protected")?.is_truthy()?
         && server.get_item("enabled")?.is_truthy()?
         && stamp

@@ -120,7 +120,7 @@ fn connection_patch_values<'py>(
 }
 
 #[pyfunction]
-fn connection_moved(
+pub(super) fn connection_moved(
     changes: &Dict<'_>,
     conn: &Value<'_>,
     local: &Value<'_>,

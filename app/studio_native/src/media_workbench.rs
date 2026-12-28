@@ -168,7 +168,7 @@ pub(super) fn media_required_input(job: &Value<'_>) -> PyResult<Option<&'static 
 }
 
 #[pyfunction]
-fn media_upload_limit(
+pub(super) fn media_upload_limit(
     maximum: i64,
     file_max: usize,
     count: usize,
@@ -186,7 +186,10 @@ fn media_upload_limit(
 }
 
 #[pyfunction]
-fn media_result_name_at(names: &Value<'_>, index: &Value<'_>) -> PyResult<Option<String>> {
+pub(super) fn media_result_name_at(
+    names: &Value<'_>,
+    index: &Value<'_>,
+) -> PyResult<Option<String>> {
     if index.is_none() || index.lt(0)? || index.ge(names.len()?)? {
         return Ok(None);
     }
@@ -227,7 +230,7 @@ fn media_release_cache<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn media_chat_record<'py>(
+pub(super) fn media_chat_record<'py>(
     item_id: &Value<'py>,
     chat_id: &Value<'py>,
     uid: &Value<'py>,

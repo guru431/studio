@@ -101,11 +101,8 @@ def throttle(scope: str, value: str, maximum: int, seconds: int, cost: int = 1) 
     global LIMITS_PRUNED_AT
     now = clock.NOW()
     key = security.digest(scope + ":" + value)
-    prune, reserve = core.mail_limit(now, LIMITS_PRUNED_AT, key, cost, seconds, maximum)
-    if prune:
-        state.DB.execute(*prune)
-        LIMITS_PRUNED_AT = now
-    if not state.DB.execute(*reserve).rowcount:
+    LIMITS_PRUNED_AT, allowed = core.mail_reserve(state.DB, now, LIMITS_PRUNED_AT, key, cost, seconds, maximum)
+    if not allowed:
         raise HTTPException(429, {"code": "locked", "message": "Слишком много запросов. Попробуйте позже."})
 
 
@@ -127,18 +124,18 @@ def mail_ready() -> None:
 
 
 def new_token(uid: int, kind: str, email: str, seconds: int, *, code: str | None = None, next_: str = "") -> str:
-    now = clock.NOW()
-    state.DB.execute("DELETE FROM email_tokens WHERE expires <= ?", (now,))
-    row = state.DB.execute("SELECT pw_hash FROM users WHERE id = ? AND disabled=0", (uid,)).fetchone()
-    if row is None:
+    def create(password):
+        token = security.new_token()
+        digest = security.digest(token)
+        if kind == "bridge" and code:
+            secret = hmac.digest(security.derivation_seed().encode(), (digest + ":" + code).encode(), "sha256").hex()
+        else:
+            secret = security.digest(token + ":" + code) if code else None
+        return token, digest, security.digest(password), secret
+
+    token = core.mail_issue(state.DB, uid, kind, email, (clock.NOW(), seconds), create, lambda: auth.login_target(next_))
+    if token is None:
         raise invalid_token()
-    token = security.new_token()
-    secret_hash = (hmac.digest(security.derivation_seed().encode(), (security.digest(token) + ":" + code).encode(), "sha256").hex()
-                   if kind == "bridge" and code else security.digest(token + ":" + code) if code else None)
-    state.DB.execute("INSERT INTO email_tokens(digest,kind,user_id,email,password_stamp,secret_hash,next,created,expires)"
-                     " VALUES (?,?,?,?,?,?,?,?,?)", (security.digest(token), kind, uid, email,
-                     security.digest(row["pw_hash"]), secret_hash,
-                     auth.login_target(next_), now, now + seconds))
     return token
 
 
@@ -147,10 +144,8 @@ def invalid_token() -> HTTPException:
 
 
 def token_row(token: str, kind: str):
-    row = state.DB.execute("SELECT t.*, u.pw_hash, u.ldap_guid, u.email AS current_email FROM email_tokens t"
-                           " JOIN users u ON u.id=t.user_id WHERE t.digest=? AND t.kind=? AND u.disabled=0",
-                           (security.digest(token), kind)).fetchone()
-    if not core.mail_token_valid(row, kind, clock.NOW, CODE_ATTEMPTS, security.digest):
+    row = core.mail_token_record(state.DB, security.digest(token), kind, clock.NOW, CODE_ATTEMPTS, security.digest)
+    if row is None:
         raise invalid_token()
     import totp
     if kind in ("login", "bridge") and totp.enabled(row["user_id"]):   # приложение включили, пока шло письмо
@@ -164,12 +159,10 @@ def delete_token(token: str) -> None:
 
 def reserve_code_attempt(digest: str) -> int:
     """Возвращает оставшееся число попыток после атомарного списания одной."""
-    row = state.DB.execute("UPDATE email_tokens SET attempts = attempts + 1"
-                           " WHERE digest = ? AND attempts < ? AND expires > ? RETURNING attempts",
-                           (digest, CODE_ATTEMPTS, clock.NOW())).fetchone()
-    if row is None:
+    left = core.mail_code_attempt(state.DB, digest, CODE_ATTEMPTS, clock.NOW())
+    if left is None:
         raise invalid_token()
-    return CODE_ATTEMPTS - row["attempts"]
+    return left
 
 
 async def public_data(request: Request) -> dict:
@@ -234,10 +227,8 @@ def check_code(token: str, code: str, kind: str = "login", *, ip: str | None = N
 
 
 def bridge_code(uid: int, code: str, *, ip: str | None = None) -> None:
-    row = state.DB.execute("SELECT t.*,u.pw_hash,u.email AS current_email FROM email_tokens t JOIN users u ON u.id=t.user_id"
-                           " WHERE t.user_id=? AND t.kind='bridge' AND u.disabled=0 ORDER BY t.created DESC,t.rowid DESC LIMIT 1",
-                           (uid,)).fetchone()
-    if not core.mail_token_valid(row, "bridge", clock.NOW, CODE_ATTEMPTS, security.digest):
+    row = core.mail_bridge_record(state.DB, uid, clock.NOW, CODE_ATTEMPTS, security.digest)
+    if row is None:
         raise invalid_token()
     left = reserve_code_attempt(row["digest"])
     supplied = hmac.digest(security.derivation_seed().encode(), (row["digest"] + ":" + code).encode(), "sha256").hex()
@@ -282,32 +273,18 @@ async def invite(body: InviteIn, request: Request, admin: auth.User = Depends(au
         raise account_mail.unset()          # до паузы и строки: не тратить попытку и не оставлять неотправленное
     throttle("invite-admin", str(admin.id), 30, 900)
     throttle("invite-email", body.email, 3, 900)
-    old = state.DB.execute("SELECT * FROM invitations WHERE email=?", (body.email,)).fetchone()
-    if old and old["accepted"] is not None:
-        # учётки с этим адресом нет (проверено выше): её удалили или сменили почту — адрес приглашается снова
-        state.DB.execute("UPDATE invitations SET accepted=NULL,user_id=NULL,token_hash=NULL,revoked=NULL,sent=0"
-                         " WHERE id=?", (old["id"],))
-        old = state.DB.execute("SELECT * FROM invitations WHERE id=?", (old["id"],)).fetchone()
-    token, now = security.new_token(), clock.NOW()
-    iid = old["id"] if old else secrets.token_hex(12)
-    # Неотправленное приглашение остаётся в списке. Ошибка повторной отправки не отзывает прежнюю ссылку.
-    if not old:
-        state.DB.execute("INSERT INTO invitations(id,email,comment,is_admin,invited_by,created,expires) VALUES (?,?,?,?,?,?,?)",
-                         (iid, body.email, body.comment, int(body.is_admin), admin.id, now, now + INVITE_SEC))
+    # При ошибке SMTP прежняя ссылка остаётся в силе.
+    token, previous = core.invite_prepare(state.DB, body, admin.id, security.new_token, clock.NOW, secrets.token_hex, INVITE_SEC)
     links = invite_links(token)
     if not manual:
         await account_mail.send_admin(body.email, "Приглашение в Студию / Invitation to Studio",
                                       core.mail_invite_body(links))
     # После SMTP (или пароля) снова проверить права пригласившего и состояние приглашения.
     auth.recheck(request)
-    changed = state.DB.execute("UPDATE invitations SET comment=?,is_admin=?,invited_by=?,created=?,expires=?,"
-                               "token_hash=?,revoked=NULL,sent=1,manual=? WHERE id=? AND accepted IS NULL AND token_hash IS ? AND revoked IS ?",
-                               (body.comment, int(body.is_admin), admin.id, now, now + INVITE_SEC,
-                                security.digest(token), int(manual), iid, old["token_hash"] if old else None,
-                                old["revoked"] if old else None)).rowcount
-    if not changed:
+    published = core.invite_publish(state.DB, body, admin.id, previous, security.digest(token), manual, INVITE_SEC)
+    if published is None:
         raise invalid_token()
-    item = invitation(state.DB.execute("SELECT * FROM invitations WHERE id=?", (iid,)).fetchone())
+    item = invitation(published)
     if not manual:
         return item
     security_log.record(admin.id, "invite_link", digest=request.state.digest, ip=auth.client_ip(request))
@@ -337,21 +314,17 @@ async def smtp_test(admin: auth.User = Depends(auth.require_admin)):
 
 @router.patch("/api/admin/invitations/{iid}", dependencies=[Depends(auth.require_admin)])
 async def comment(iid: str, body: CommentIn):
-    if not state.DB.execute("UPDATE invitations SET comment=? WHERE id=?", (body.comment, iid)).rowcount:
+    row = core.invite_comment(state.DB, iid, body.comment)
+    if row is None:
         raise HTTPException(404)
-    return invitation(state.DB.execute("SELECT * FROM invitations WHERE id=?", (iid,)).fetchone())
+    return invitation(row)
 
 
 @router.delete("/api/admin/invitations/{iid}", dependencies=[Depends(auth.require_admin)], status_code=204)
 async def revoke(iid: str):
     """Ожидающее приглашение отзывается (ссылка гаснет, строка — «Отозвано»); отозванное, просроченное,
     неотправленное и принятое удалённой учёткой — удаляется вместе с адресом и комментарием. Живой учётки — 409."""
-    now = clock.NOW()
-    if state.DB.execute("UPDATE invitations SET revoked=?,token_hash=NULL WHERE id=? AND accepted IS NULL"
-                        " AND revoked IS NULL AND sent=1 AND expires>?", (now, iid, now)).rowcount:
-        return Response(status_code=204)
-    if not state.DB.execute("DELETE FROM invitations WHERE id=? AND (accepted IS NULL OR user_id IS NULL)",
-                            (iid,)).rowcount:
+    if not core.invite_revoke(state.DB, iid, clock.NOW()):
         raise HTTPException(409, {"code": "accepted", "message": "Приглашение уже принято или удалено"})
     return Response(status_code=204)
 
@@ -409,23 +382,13 @@ async def accept_invite(request: Request):
         raise HTTPException(422, {"code": "login", "message": "Логин — 2–32 знака: латиница, цифры, . _ -"})
     auth.validate_new_password(password)
     hashed = await asyncio.to_thread(security.hash_password, password)
-    state.DB.execute("BEGIN")
     try:
-        row = invite_row(token)
-        uid = state.DB.execute("INSERT INTO users(id,login,name,pw_hash,is_admin,created,email,theme)"
-                               " VALUES (?,?,?,?,?,?,?,?)",
-                               (db.next_user_id(state.DB), login, login, hashed, row["is_admin"], clock.NOW(),
-                                row["email"], db.DEFAULT_THEME)).lastrowid
-        state.DB.execute("UPDATE invitations SET accepted=?,user_id=?,token_hash=NULL WHERE id=?",
-                         (clock.NOW(), uid, row["id"]))
-        security_log.record(uid, "invite_accept", detail="admin" if row["manual"] else "mail", ip=auth.client_ip(request))
-        state.DB.execute("COMMIT")
+        with state.transaction(nested=False):
+            row = invite_row(token)
+            uid = core.mail_invite_accept(state.DB, row, db.next_user_id(state.DB), login, hashed, clock.NOW, db.DEFAULT_THEME)
+            security_log.record(uid, "invite_accept", detail="admin" if row["manual"] else "mail", ip=auth.client_ip(request))
     except sqlite3.IntegrityError:
-        state.DB.execute("ROLLBACK")
         raise HTTPException(409, {"code": "taken", "message": "Логин или почта уже заняты"}) from None
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
     return {"ok": True}
 
 
@@ -481,20 +444,12 @@ async def reset(request: Request):
     token_row(token, "reset")
     auth.validate_new_password(password)
     hashed = await asyncio.to_thread(security.hash_password, password)
-    state.DB.execute("BEGIN IMMEDIATE")
-    try:
+    with state.transaction(immediate=True, nested=False):
         row = token_row(token, "reset")
-        if not state.DB.execute("DELETE FROM email_tokens WHERE digest = ? AND expires > ?",
-                                (row["digest"], clock.NOW())).rowcount:
+        digests = core.mail_recover(state.DB, row, clock.NOW(), hashed)
+        if digests is None:
             raise invalid_token()
-        state.DB.execute("UPDATE users SET pw_hash=? WHERE id=?", (hashed, row["user_id"]))
-        digests = auth.end_sessions(row["user_id"])
-        state.DB.execute("DELETE FROM email_tokens WHERE user_id=?", (row["user_id"],))
         security_log.record(row["user_id"], "password_recovery", ip=auth.client_ip(request))
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
     auth.forget_sessions(row["user_id"], digests)
     return {"ok": True}
 
@@ -582,22 +537,15 @@ async def change_notice(uid: int, email: str) -> None:
 @router.post("/api/me/email/confirm")
 async def confirm_email(request: Request, tasks: BackgroundTasks):
     data = await public_data(request)
-    state.DB.execute("BEGIN")
     try:
-        row = token_row(data.get("token", ""), "email")
-        if row["user_id"] != request.state.user.id:
-            raise invalid_token()
-        state.DB.execute("UPDATE users SET email=? WHERE id=?", (row["email"], row["user_id"]))
-        state.DB.execute("DELETE FROM email_tokens WHERE user_id=?", (row["user_id"],))
-        digests = auth.end_sessions(row["user_id"], request.state.digest)
-        security_log.record(row["user_id"], "email_change", digest=request.state.digest, ip=auth.client_ip(request))
-        state.DB.execute("COMMIT")
+        with state.transaction(nested=False):
+            row = token_row(data.get("token", ""), "email")
+            if row["user_id"] != request.state.user.id:
+                raise invalid_token()
+            digests = core.mail_change(state.DB, row["user_id"], row["email"], request.state.digest)
+            security_log.record(row["user_id"], "email_change", digest=request.state.digest, ip=auth.client_ip(request))
     except sqlite3.IntegrityError:
-        state.DB.execute("ROLLBACK")
         raise HTTPException(409, {"code": "email", "message": "Эта почта уже используется"}) from None
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
     auth.forget_sessions(row["user_id"], digests)
     if row["current_email"] and row["current_email"] != row["email"]:
         tasks.add_task(change_notice, row["user_id"], row["current_email"])
@@ -628,11 +576,9 @@ def notice_due(uid: int, device: str | None, browser: str | None, ip: str) -> bo
     """Слать ли письмо о входе: опция включена, почта есть и SMTP настроен (иначе молча нет), у учётки были входы за
     LOGIN_NOTICE_SEC (самый первый вход — сам владелец), и ни один из них не совпал видом устройства, браузером без
     версии и адресом. Входы до выпуска браузера не помнят (`detail` NULL) — совпадают с любым."""
-    row = state.DB.execute("SELECT login_notice, email FROM users WHERE id=?", (uid,)).fetchone()
-    if row is None or not row["login_notice"] or not row["email"] or not account_mail.configured(account_mail.settings()):
-        return False
-    query = core.login_notice_query(uid, device, browser, ip, clock.NOW() - LOGIN_NOTICE_SEC)
-    return bool(state.DB.execute(*query).fetchone()[0])
+    return core.mail_notice_due(state.DB, uid, device, browser, ip,
+                                lambda: account_mail.configured(account_mail.settings()),
+                                lambda: clock.NOW() - LOGIN_NOTICE_SEC)
 
 
 async def login_notice(uid: int, when: float, device: str | None, browser: str | None, system: str | None,

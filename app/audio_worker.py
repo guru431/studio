@@ -28,14 +28,11 @@ def clear(root):
 
 
 def _stage(path, sources):
-    if not core.audio_sources(len(sources), (p.stat().st_size for p in sources), PARTS_MAX, media_spool.OUTPUT_MAX):
-        raise audio.AudioError()
-    remaining = media_spool.OUTPUT_MAX
-    for index, source in enumerate(sources):
-        with source.open("rb") as original, (path / str(index)).open("wb") as copy:
-            remaining = core.audio_copy(original.read, copy.write, remaining)
-            if remaining is None:
-                raise audio.AudioError()
+    def copy(source, destination, remaining):
+        with source.open("rb") as original, destination.open("wb") as target:
+            return core.audio_copy(original.read, target.write, remaining)
+
+    core.audio_stage_files(path, sources, PARTS_MAX, media_spool.OUTPUT_MAX, copy, audio.AudioError)
 
 
 def _copy_result(path, destination):
@@ -78,13 +75,7 @@ async def request(root, operation, sources, destination, options):
 
 
 def _job(root, message):
-    plan = core.audio_job_plan(root / DIRECTORY, message, TYPES, PARTS_MAX)
-    folder, _, sources, _, _ = plan
-    if folder != folder.resolve() or not folder.is_dir():
-        raise ValueError("audio directory")
-    if any(source.is_symlink() or not source.is_file() for source in sources):
-        raise ValueError("audio input")
-    return plan
+    return core.audio_worker_job(root / DIRECTORY, message, TYPES, PARTS_MAX)
 
 
 async def _serve_job(root, binary, reader):

@@ -178,7 +178,7 @@ fn connection_flags(
 }
 
 #[pyfunction]
-fn connection_effects(
+pub(super) fn connection_effects(
     conn: &Value<'_>,
     after: &Value<'_>,
     listed_before: bool,
@@ -236,7 +236,7 @@ fn section_overview<'py>(
 }
 
 #[pyfunction]
-fn cleaner_policy<'py>(policy: &Value<'py>, digest: &str) -> PyResult<Dict<'py>> {
+pub(crate) fn cleaner_policy<'py>(policy: &Value<'py>, digest: &str) -> PyResult<Dict<'py>> {
     let out = PyDict::new(policy.py());
     if let Ok(d) = policy.cast::<PyDict>() {
         if let (Some(hash), Some(forced), Some(web)) = (
@@ -257,7 +257,7 @@ fn cleaner_policy<'py>(policy: &Value<'py>, digest: &str) -> PyResult<Dict<'py>>
 }
 
 #[pyfunction]
-fn cleaner_config<'py>(saved: &Dict<'py>) -> PyResult<Dict<'py>> {
+pub(crate) fn cleaner_config<'py>(saved: &Dict<'py>) -> PyResult<Dict<'py>> {
     let out = PyDict::new(saved.py());
     for key in ["base_url", "key", "forced", "web"] {
         if let Some(value) = saved.get_item(key)? {

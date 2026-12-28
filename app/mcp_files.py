@@ -118,11 +118,7 @@ def _consent(row) -> dict:
 def consent_state(uid: int, row) -> dict:
     """Согласие диалога для страницы: {sid: "allowed" | "refused"} — только для серверов учётки с тем же stamp
     (сменился адрес или ключ — согласия нет)."""
-    data = _consent(row)
-    if not data:
-        return {}
-    stamps = ((item["id"], mcp_sources.stamp(item["secret_enc"])) for item in mcp_client.servers(uid))
-    return core.consent_view(data, stamps, REFUSED)
+    return core.mcp_file_permissions(uid, _consent(row), REFUSED, mcp_client.servers, mcp_sources.stamp)
 
 
 def media_of(chat_id: str) -> list[dict]:
@@ -135,9 +131,7 @@ def media_of(chat_id: str) -> list[dict]:
 def _candidates(task) -> list[dict]:
     """Файлы диалога для серверов: PER_TURN новейших вложений (кроме ходов, отклонённых моделью хода) и PER_TURN
     новейших медиа диалога; строки без файла учётки пропускаются."""
-    refused = chat._refused_turns(chat._messages(task.chat_id), task.model) - {task.user_message_id}
-    attachments, media_rows = core.mcp_transfer_candidates(task.chat_id, task.user_id, PER_TURN)
-    return core.mcp_candidates(state.DB.execute(*attachments), state.DB.execute(*media_rows), refused, PER_TURN)
+    return core.mcp_file_candidates(state.DB, task, PER_TURN, chat._messages, chat._refused_turns)
 
 
 def _fresh(f: dict, sid: int, stamp: str):
@@ -169,23 +163,8 @@ def _allowed(task, sid: int, stamp: str, *tools, file=None) -> bool:
         item = mcp_client.row(task.user_id, sid)
     except HTTPException:
         return False
-    row = state.DB.execute("SELECT * FROM chats WHERE id = ? AND user_id = ? AND deleted IS NULL",
-                           (task.chat_id, task.user_id)).fetchone()
-    if row is None or not item["enabled"] or mcp_sources.stamp(item["secret_enc"]) != stamp:
-        return False
-    if cleaner_route.dialog_routed(task.user_id, row["connection_id"]):
-        return False
-    if (row["protected_used"] or file and protected_policy.media_is_protected(task.user_id, file["media_id"])) and not protected_policy.mcp_model_trusted(item):
-        return False
-    if file and file["key"] == "attachment_id" and cleaner_route.attachment_routed(file["id"]):
-        return False
-    if file and state.DB.execute("SELECT 1 FROM attachments WHERE user_id=? AND media_id=? AND cleaner_used=1 LIMIT 1",
-                                 (task.user_id, file["media_id"])).fetchone():
-        return False
-    off, _ = mcp_sources.tool_state(row["mcp_tools_off"])
-    return (sid in mcp_sources.dialog_servers(task.user_id, row, task.conn) and _consent(row).get(str(sid)) == stamp
-            and core.mcp_transfer_tools(task.user_id, sid, tools, off, access.tool_allowed,
-                                        lambda tool: _blocked(item, tool, row)))
+    checks = cleaner_route, protected_policy, mcp_sources, _consent, access.tool_allowed, _blocked
+    return core.mcp_file_allowed(state.DB, task, sid, stamp, item, (tools, file), checks)
 
 
 def _line(name: str, path: str, aid: str) -> str:
@@ -289,28 +268,16 @@ def document_result(tool, text):
 
 def chat_result(uid, row, step, *, servers=None, with_previews=False):
     """Результаты старых сообщений: привязать текстовый путь к единственному действующему серверу диалога."""
-    if step.get("files") and with_previews and not row["protected_used"]:
+    if with_previews:
         from my_files import stored_preview_kind
-
-        return core.chat_previews(step, stored_preview_kind)
-    if step.get("files") or step.get("kind") != "mcp" or "error" in step:
-        return step
-    entry = document_result(step.get("tool"), step.get("text", ""))
-    if entry is None:
-        return step
-    if servers is None:
-        servers = chat_result_servers(uid, row)
-    matches = servers.get(step.get("server"), [])
-    if len(matches) != 1 or not access.tool_allowed(uid, matches[0]["id"], step["tool"]):
-        return step
-    server = matches[0]
-    return {**step, "sid": server["id"], "stamp": mcp_sources.stamp(server["secret_enc"]), "files": [entry]}
+    else:
+        stored_preview_kind = None
+    handlers = chat_result_servers, access.tool_allowed, mcp_sources.stamp
+    return core.mcp_step_files(uid, row, step, servers, stored_preview_kind, DOCUMENT_TOOLS, handlers)
 
 
 def chat_result_servers(uid, row):
-    conn = chat._chat_connection(uid, row["connection_id"])
-    sids = set(mcp_sources.dialog_servers(uid, row, conn))
-    return core.mcp_result_servers(sids, mcp_client.servers(uid, enabled_only=True) if sids else ())
+    return core.mcp_chat_servers(uid, row, chat._chat_connection, mcp_sources.dialog_servers, mcp_client.servers)
 
 
 _NO_RANGE = SimpleNamespace(headers={})
@@ -340,23 +307,13 @@ def _result_key(entry):
 
 
 def _copy_server(task, step):
-    if task.protected or not access.tool_allowed(task.user_id, step["sid"], step["tool"]):
-        return None
-    row = chat._chat_row(task.user_id, task.chat_id)
-    if row["protected_used"]:
-        return None
-    server = mcp_client.row(task.user_id, step["sid"])
-    return server if core.mcp_copy_allowed(server, step, mcp_sources.stamp) else None
+    return core.mcp_copy_source(task, step, access.tool_allowed, chat._chat_row, mcp_client.row, mcp_sources.stamp)
 
 
 async def _keep_one(task, server, step, entry):
     from chat_project_files import _source_name, save_chat_results
 
-    mime = entry["mime"]
-    if "path" in entry:
-        _, dot, extension = entry["path"].rpartition(".")
-        mime = _PATH_MIME.get(dot + extension.lower(), mime)
-    name = _source_name(entry.get("name") or "result" + media.EXT.get(mime, ".bin"))
+    mime, name = core.mcp_copy_title(entry, _PATH_MIME, media.EXT, _source_name)
     saved = None
     try:
         response = await _result_response(task.user_id, server, step["tool"], entry, _NO_RANGE)
@@ -371,14 +328,9 @@ async def _keep_one(task, server, step, entry):
         operations.check(task.user_id)
         if _copy_server(task, step) is None:
             raise ConnectionError("MCP access changed")
-        state.DB.execute("BEGIN")
-        try:
+        with state.transaction(nested=False):
             save_chat_results(task.user_id, task.chat_id, [(name, saved)], server_id=step["sid"])
             state.DB.execute("INSERT OR IGNORE INTO chat_result_media(chat_id,media_id) VALUES(?,?)", (task.chat_id, saved))
-            state.DB.execute("COMMIT")
-        except BaseException:
-            state.DB.execute("ROLLBACK")
-            raise
     except BaseException:
         if saved is not None:
             await media.delete_async(task.user_id, saved)
@@ -452,17 +404,8 @@ async def media_limit(uid: int, row) -> "int | None":
     conn = chat._chat_connection(uid, row["connection_id"])
     if conn is None or not conn.proxied or conn.cleaner or conn.routed:
         return None
-    consent, (off, _) = _consent(row), mcp_sources.tool_state(row["mcp_tools_off"])
-    items = []
-    for sid in mcp_sources.dialog_servers(uid, row, conn):
-        try:
-            item = mcp_client.row(uid, sid)
-        except HTTPException:
-            continue
-        if (item["enabled"] and (not row["protected_used"] or protected_policy.mcp_model_trusted(item))
-                and consent.get(str(sid)) == mcp_sources.stamp(item["secret_enc"])
-                and UPLOAD not in off.get(sid, ()) and access.tool_allowed(uid, sid, UPLOAD)):
-            items.append(item)
+    checks = mcp_sources, mcp_client.row, HTTPException, protected_policy.mcp_model_trusted, access.tool_allowed
+    items = core.mcp_upload_servers(uid, row, conn, UPLOAD, _consent(row), checks)
 
     async def one(item):
         session = mcp_client.Session(item, uid=uid)
@@ -552,21 +495,11 @@ async def result_file(chat_id: str, message_id: str, step: int, n: int, request:
     ключ — те же, что при результате (`stamp`); иначе 404."""
     uid = request.state.user.id
     row = chat._chat_row(uid, chat_id)
-    found = state.DB.execute("SELECT tools FROM messages WHERE id = ? AND chat_id = ?", (message_id, chat_id)).fetchone()
-    steps = core.json_decode(found["tools"] or "[]") if found is not None else []
-    item = chat_result(uid, row, steps[step]) if 0 <= step < len(steps) and isinstance(steps[step], dict) else {}
-    entry = core.mcp_result_entry(item, n)
-    if entry is None:
+    checks = chat_result, mcp_client.row, mcp_sources.stamp, access.tool_allowed
+    result = core.mcp_locate_result(state.DB, uid, row, (message_id, step, n), preview, mcp_sections.INLINE_MIME, checks)
+    if result is None:
         raise HTTPException(404, {"code": "gone", "message": GONE})
-    server = mcp_client.row(uid, item["sid"])
-    if not server["enabled"] or mcp_sources.stamp(server["secret_enc"]) != item.get("stamp"):
-        raise HTTPException(404, {"code": "gone", "message": GONE})
-    if not access.tool_allowed(uid, server["id"], item.get("tool", "")):
-        raise HTTPException(404, {"code": "gone", "message": GONE})
-    local = entry.get("local_media")
-    current = bool(local and state.DB.execute("SELECT 1 FROM media WHERE id=? AND user_id=?", (local, uid)).fetchone())
-    mode = core.mcp_file_delivery(current, bool(row["protected_used"] or server["protected"]), preview,
-                                  entry.get("mime"), mcp_sections.INLINE_MIME)
+    mode, local, entry, server, tool = result
     if mode == "preview":
         from my_files import local_preview, stored_preview_kind
 
@@ -576,6 +509,4 @@ async def result_file(chat_id: str, message_id: str, step: int, n: int, request:
         return await local_preview(uid, local, name, kind=kind)
     if mode in ("inline", "download"):
         return await media.serve(uid, local, request, cache="no-store", download="" if mode == "inline" else "1")
-    if mode == "gone":
-        raise HTTPException(404, {"code": "gone", "message": GONE})
-    return await _result_response(uid, server, item.get("tool"), entry, request)
+    return await _result_response(uid, server, tool, entry, request)

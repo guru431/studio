@@ -60,7 +60,7 @@ fn scan_occupancy_query<'py>(uid: Option<i64>, running: &Value<'py>) -> PyResult
 }
 
 #[pyfunction]
-fn scan_retry_query<'py>(sid: &Value<'py>, page: &Value<'py>) -> PyResult<Query<'py>> {
+pub(super) fn scan_retry_query<'py>(sid: &Value<'py>, page: &Value<'py>) -> PyResult<Query<'py>> {
     let args = PyList::new(sid.py(), [sid])?;
     let filter = if page.is_none() {
         "state IN ('failed', 'waiting')"
@@ -75,7 +75,7 @@ fn scan_retry_query<'py>(sid: &Value<'py>, page: &Value<'py>) -> PyResult<Query<
 }
 
 #[pyfunction]
-fn scan_retry_updates<'py>(
+pub(super) fn scan_retry_updates<'py>(
     sid: &Value<'py>,
     pages: &Value<'py>,
     row: &Value<'py>,
@@ -142,7 +142,7 @@ fn translation_columns(blocked: &str, chars: usize) -> String {
 }
 
 #[pyfunction]
-fn translation_parts_query<'py>(
+pub(super) fn translation_parts_query<'py>(
     tid: &Value<'py>,
     kind: &str,
     start: &Value<'py>,

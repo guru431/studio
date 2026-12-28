@@ -25,24 +25,11 @@ class CleanerOidc:
     signing_key: RSAPrivateKey = field(repr=False)
 
 
-def _https_url(value: str, path: str) -> bool:
-    if not core.oidc_endpoint(value, path):
-        return False
-    try:
-        parts = urlsplit(value)
-        return parts.hostname is not None and (parts.port is None or parts.port > 0)
-    except ValueError:
-        return False
-
-
 def _cleaner_oidc(origin: str) -> CleanerOidc | None:
-    redirect, secret, pem = (os.environ.get(name, "") for name in OIDC_ENV)
-    if not any((redirect, secret, pem)):
+    fields = core.service_oidc_fields(os.environ, OIDC_ENV, origin, urlsplit)
+    if fields is None:
         return None
-    issuer = origin.rstrip("/")
-    if (not _https_url(issuer, "") or not _https_url(redirect, "/login/studio/callback")
-            or not core.oidc_settings(secret, len(pem))):
-        raise RuntimeError("Неполная или неверная конфигурация STUDIO_CLEANER_OIDC_*")
+    issuer, redirect, secret, pem = fields
     try:
         key = load_pem_private_key(b64decode(pem, validate=True), password=None)
     except (ValueError, TypeError, UnsupportedAlgorithm):
@@ -71,20 +58,13 @@ class Config:
         return self.db_path.parent / "tmp"
 
 
-def load() -> Config:
-    missing = [k for k in REQUIRED if not os.environ.get(k)]
-    if missing:   # только имена: значения секретов в текст ошибки не попадают
-        raise RuntimeError("не заданы переменные окружения: " + ", ".join(missing))
-    try:          # неверный ключ — отказ при старте, а не 500 на первом токене
-        Fernet(os.environ["STUDIO_DATA_KEY"])
+def _validate_key(key: str) -> None:
+    try:
+        Fernet(key)
     except (ValueError, TypeError):
         raise RuntimeError("STUDIO_DATA_KEY — не ключ Fernet (32 байта в base64url)") from None
-    alternate, spark = core.service_origins(os.environ.get("STUDIO_ALTERNATE_ORIGIN", ""),
-                                             os.environ.get("STUDIO_SPARK_CHAT_URL", ""))
-    return Config(data_key=os.environ["STUDIO_DATA_KEY"], db_path=Path(os.environ["STUDIO_DB"]),
-                  media_dir=Path(os.environ["STUDIO_MEDIA_DIR"]), origin=os.environ["STUDIO_ORIGIN"],
-                  hairpin_ip=os.environ.get("STUDIO_HAIRPIN_IP", Config.hairpin_ip),
-                  cleaner_ca=Path(os.environ["STUDIO_CLEANER_CA"]) if os.environ.get("STUDIO_CLEANER_CA") else None,
-                  alternate_origin=alternate, spark_chat_url=spark,
-                  managed_https=os.environ.get("STUDIO_MANAGED_HTTPS") == "1",
-                  cleaner_oidc=_cleaner_oidc(os.environ["STUDIO_ORIGIN"]))
+
+
+def load() -> Config:
+    values = core.service_config_fields(os.environ, REQUIRED, _validate_key, Path, Config.hairpin_ip)
+    return Config(**values, cleaner_oidc=_cleaner_oidc(values["origin"]))

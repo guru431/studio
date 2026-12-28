@@ -51,16 +51,14 @@ def catalog():
 
 
 async def call(request, name, args):
-    files, options = core.file_arguments(name, args, FILES, PDF, documents.DOC_MAX, documents.clean_name)
-    if name in PDF:
-        result = await pdf_tools.execute_pdf(PDF[name], request, files, **PdfOptions.model_validate(options).model_dump())
+    pdf, operation, files, options = core.file_rpc_invocation(name, args, FILES, PDF, documents.DOC_MAX,
+                                                             documents.clean_name, PdfOptions)
+    if pdf:
+        result = await pdf_tools.execute_pdf(operation, request, files, **options)
     else:
-        result = await file_tools.execute_files(FILES[name], request, files, options)
+        result = await file_tools.execute_files(operation, request, files, options)
     if isinstance(result, Response):
-        disposition = result.headers["content-disposition"]
-        filename = (unquote(disposition.split("filename*=UTF-8''", 1)[1]) if "filename*=" in disposition
-                    else disposition.split('filename="', 1)[1].split('"', 1)[0])
-        return {"files": [{"name": filename, "data": core.base64_text(result.body)}]}
+        return core.file_rpc_download(result.headers["content-disposition"], result.body, unquote)
     return result
 
 
@@ -72,16 +70,7 @@ async def mcp(request: Request):
         raise HTTPException(403)
     raw = await forms.read_body(request, 30 << 20)
     auth.recheck(request)
-    ident = None
-
-    def error(code, message):
-        return {"jsonrpc": "2.0", "id": ident, "error": {"code": code, "message": message}}
-
-    try:
-        rpc = core.json_decode(raw)
-    except (ValueError, RecursionError):
-        return error(-32700, "Invalid JSON")
-    response = core.file_rpc(rpc, PROTOCOL, PROMPTS, catalog)
+    response = core.file_rpc_input(raw, PROTOCOL, PROMPTS, catalog)
     if response is None:
         return Response(status_code=202)
     if isinstance(response, dict):
@@ -92,12 +81,12 @@ async def mcp(request: Request):
     try:
         value = await call(request, args["name"], args.get("arguments"))
     except (ValueError, KeyError, TypeError, RecursionError):
-        return error(-32602, "Invalid tool or file arguments")
+        return core.file_rpc_result(ident, None, failed=False, invalid=True)
     except HTTPException as exc:
         if exc.status_code in (401, 403, 423, 428):
             raise
-        result = {"isError": True, "content": [{"type": "text", "text": "Studio could not process these files."}]}
+        response = core.file_rpc_result(ident, None, failed=True, invalid=False)
     else:
-        result = {"content": [{"type": "text", "text": core.json_encode(value, ensure_ascii=False)}]}
+        response = core.file_rpc_result(ident, value, failed=False, invalid=False)
     auth.recheck(request)
-    return {"jsonrpc": "2.0", "id": ident, "result": result}
+    return response

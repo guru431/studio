@@ -39,7 +39,7 @@ fn audio_queue_ahead<'py>(
 }
 
 #[pyfunction]
-fn audio_queue_drop<'py>(
+pub(super) fn audio_queue_drop<'py>(
     speech: bool,
     uid: &Value<'py>,
     ident: &Value<'py>,
@@ -195,7 +195,7 @@ fn audio_initial<'py>(
 }
 
 #[pyfunction]
-fn audio_finish<'py>(
+pub(super) fn audio_finish<'py>(
     ident: &Value<'py>,
     status: &str,
     detail: &str,
@@ -367,7 +367,10 @@ fn transcript_completed<'py>(
 }
 
 #[pyfunction]
-fn transcript_media<'py>(row: &Value<'py>, extras: &Value<'py>) -> PyResult<Bound<'py, PySet>> {
+pub(super) fn transcript_media<'py>(
+    row: &Value<'py>,
+    extras: &Value<'py>,
+) -> PyResult<Bound<'py, PySet>> {
     let files = PySet::empty(row.py())?;
     for key in ["source_media_id", "result_media_id", "listen_media_id"] {
         files.add(row.get_item(key)?)?;

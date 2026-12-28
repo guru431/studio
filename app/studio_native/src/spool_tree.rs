@@ -2,45 +2,55 @@
 use pyo3::exceptions::PyFileNotFoundError;
 use pyo3::prelude::*;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 type Usage = (u64, u128);
+
+pub(super) fn visit_folder(
+    folder: &Path,
+    mut visit: impl FnMut(fs::DirEntry, fs::Metadata),
+) -> Option<()> {
+    for entry in fs::read_dir(folder).ok()? {
+        let entry = entry.ok()?;
+        // На Unix используем lstat даже для ссылки на существующий обычный файл.
+        #[cfg(unix)]
+        let metadata = fs::symlink_metadata(entry.path());
+        #[cfg(not(unix))]
+        let metadata = entry.metadata();
+        let metadata = match metadata {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        // В Windows pathlib.rglob различает ссылки и точки соединения.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const REPARSE_POINT: u32 = 0x400;
+            if metadata.file_attributes() & REPARSE_POINT != 0 {
+                return None;
+            }
+        }
+        if metadata.is_symlink() {
+            continue;
+        }
+        visit(entry, metadata);
+    }
+    Some(())
+}
 
 fn measure(root: PathBuf) -> Option<Usage> {
     let mut pending = vec![root];
     let (mut count, mut bytes) = (0, 0);
     while let Some(folder) = pending.pop() {
-        for entry in fs::read_dir(folder).ok()? {
-            let entry = entry.ok()?;
-            // На Unix используем lstat даже для ссылки на существующий обычный файл.
-            #[cfg(unix)]
-            let metadata = fs::symlink_metadata(entry.path());
-            #[cfg(not(unix))]
-            let metadata = entry.metadata();
-            let metadata = match metadata {
-                Ok(metadata) => metadata,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(_) => return None,
-            };
-            // В Windows pathlib.rglob различает ссылки и точки соединения.
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                const REPARSE_POINT: u32 = 0x400;
-                if metadata.file_attributes() & REPARSE_POINT != 0 {
-                    return None;
-                }
-            }
-            if metadata.is_symlink() {
-                continue;
-            }
+        visit_folder(&folder, |entry, metadata| {
             if metadata.is_file() {
                 count += 1;
                 bytes += u128::from(metadata.len());
             } else if metadata.is_dir() {
                 pending.push(entry.path());
             }
-        }
+        })?;
     }
     Some((count, bytes))
 }

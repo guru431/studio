@@ -12,7 +12,6 @@
 """
 import logging
 import sqlite3
-from contextlib import contextmanager
 from typing import NamedTuple
 
 from cryptography.fernet import InvalidToken
@@ -41,57 +40,42 @@ class Pair(NamedTuple):
 _json = core.mirror_json
 
 
-@contextmanager
 def transaction():
-    state.DB.execute("BEGIN IMMEDIATE")
-    try:
-        yield
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    return state.transaction(immediate=True, nested=False)
 
 
 def name_key(name: str) -> str:
     return security.digest(name.casefold())
 
 
-COPY_COLUMNS = "c.id, c.grp, c.agent, c.project, c.root, c.name_key, c.location, c.auto, c.review_after_turn"
-
-
 def find(aid: int, pid: str) -> sqlite3.Row | None:
-    return state.DB.execute(f"SELECT {COPY_COLUMNS} FROM mirror_copies c WHERE agent=? AND project=? ORDER BY id LIMIT 1",
-                            (aid, pid)).fetchone()
+    return core.mirror_find_copy(state.DB, aid, pid, None)
 
 
 def project_counts(aid: int) -> dict[str, int]:
     """Число остальных копий для списка проектов одного компьютера. Как `find`, берём первую запись проекта."""
-    return dict(state.DB.execute(
-        "SELECT mine.project, (SELECT count(*) - 1 FROM mirror_copies WHERE grp=mine.grp)"
-        " FROM mirror_copies mine WHERE mine.id IN (SELECT min(id) FROM mirror_copies"
-        " WHERE agent=? AND project IS NOT NULL GROUP BY project)", (aid,)))
+    return core.mirror_project_counts(state.DB, aid)
 
 
 def get(cid: int) -> sqlite3.Row | None:
-    return state.DB.execute(f"SELECT {COPY_COLUMNS} FROM mirror_copies c WHERE id=?", (cid,)).fetchone()
+    return core.mirror_get_copy(state.DB, cid, False)
 
 
 def members(grp: int) -> list[sqlite3.Row]:
-    return state.DB.execute(f"SELECT {COPY_COLUMNS}, a.name AS computer FROM mirror_copies c JOIN agents a ON a.id=c.agent"
-                            " WHERE c.grp=? ORDER BY c.id", (grp,)).fetchall()
+    return core.mirror_group_members(state.DB, grp)
 
 
-def unlocated(aid: int) -> list[sqlite3.Row]:
-    return state.DB.execute(f"SELECT {COPY_COLUMNS} FROM mirror_copies c WHERE agent=? AND (project IS NULL OR root IS NULL)"
-                            " ORDER BY id", (aid,)).fetchall()
+def unlocated(aid: int, *, names=True, projects=True) -> list[sqlite3.Row]:
+    return core.mirror_unknown_copies(state.DB, aid, names, projects)
+
+
+def _unseal(blob):
+    return core.json_decode(security.decrypt(blob))
 
 
 def location(row) -> dict | None:
     """`{name, folder}` копии; адрес неизвестен — None. Сменённый ключ — `InvalidToken`."""
-    if row["root"] is None:
-        return None
-    data = core.json_decode(security.decrypt(row["location"]))
-    return {"name": data.get("name"), "folder": data.get("folder")}
+    return core.mirror_address(row, security.decrypt)
 
 
 def create_group(user_id: int) -> int:
@@ -99,23 +83,13 @@ def create_group(user_id: int) -> int:
 
 
 def add(grp: int, agent: int, project: str | None, root: str | None, name: str | None, folder: str | None) -> int:
-    located = root is not None
-    return state.DB.execute(
-        "INSERT INTO mirror_copies(grp, agent, project, root, name_key, location) VALUES(?,?,?,?,?,?)",
-        (grp, agent, project, root, name_key(name) if located else None,
-         security.encrypt(_json({"name": name, "folder": folder})) if located else None)).lastrowid
+    return core.mirror_insert_copy(state.DB, grp, agent, project, (root, name, folder), name_key, _seal)
 
 
 def exclusion_policy(grp: int) -> tuple[list[str], list[str]]:
     """Исключения группы; группы нет (удалили, пока шла передача) — `LookupError`: пустой список вместо прежнего
     дал бы мосту удалить исключённое в копии."""
-    row = state.DB.execute("SELECT exclude, exclude_patterns FROM mirror_groups WHERE id=?", (grp,)).fetchone()
-    if row is None:
-        raise LookupError(grp)
-    if row[1] is not None:
-        paths, patterns = core.json_decode(security.decrypt(row[1]))
-        return paths, patterns
-    return (core.json_decode(security.decrypt(row[0])) if row[0] is not None else []), []
+    return core.mirror_exclusion_policy(state.DB, grp, _unseal)
 
 
 def exclusions(grp: int) -> list[str]:
@@ -128,16 +102,11 @@ def set_exclusions(grp: int, paths: list[str], patterns: list[str] | None = None
             patterns = exclusion_policy(grp)[1]
         except InvalidToken:
             patterns = []
-    # An older server cannot apply a glob policy safely. Its normal unreadable-exclusions guard blocks the transfer.
-    old = PATTERN_POLICY if patterns else (security.encrypt(_json(paths)) if paths else None)
-    new = security.encrypt(_json([paths, patterns])) if patterns else None
-    state.DB.execute("UPDATE mirror_groups SET exclude=?, exclude_patterns=? WHERE id=?", (old, new, grp))
+    core.mirror_write_policy(state.DB, grp, paths, patterns, PATTERN_POLICY, _seal)
 
 
 def clashes(g1: int, g2: int) -> list[str]:
-    return [row[0] for row in state.DB.execute(
-        "SELECT a.name FROM agents a WHERE EXISTS (SELECT 1 FROM mirror_copies WHERE grp=? AND agent=a.id)"
-        " AND EXISTS (SELECT 1 FROM mirror_copies WHERE grp=? AND agent=a.id) ORDER BY a.id", (g1, g2))]
+    return core.mirror_group_clashes(state.DB, g1, g2)
 
 
 def _union(left, right):
@@ -149,32 +118,13 @@ def _union(left, right):
 
 def merge(into: int, other: int) -> None:
     """Копии `other` — в `into`, исключения — объединением (нечитаемые уступают читаемым), `other` удаляется."""
-    if into == other:
-        return
-    lists = []
-    for grp in (into, other):
-        try:
-            lists.append(exclusion_policy(grp))
-        except InvalidToken:
-            lists.append(None)
-    try:
-        combined = core.mirror_rules(*lists, EXCLUDE_MAX)
-    except ValueError:
-        raise TooManyExclusions from None
-    if combined is not None:
-        set_exclusions(into, *combined)
-    state.DB.execute("UPDATE mirror_copies SET grp=? WHERE grp=?", (into, other))
-    state.DB.execute("DELETE FROM mirror_groups WHERE id=?", (other,))
+    core.mirror_merge_groups(state.DB, into, other, exclusion_policy, set_exclusions,
+                             (InvalidToken, TooManyExclusions), EXCLUDE_MAX)
 
 
 def remove(cid: int, *, prune: bool = True) -> None:
     """Удалить копию; при `prune` группа, где осталось меньше двух копий, удаляется (с оставшейся копией)."""
-    row = get(cid)
-    if row is None:
-        return
-    state.DB.execute("DELETE FROM mirror_copies WHERE id=?", (cid,))
-    if prune and state.DB.execute("SELECT count(*) FROM mirror_copies WHERE grp=?", (row["grp"],)).fetchone()[0] < 2:
-        state.DB.execute("DELETE FROM mirror_groups WHERE id=?", (row["grp"],))
+    core.mirror_remove_copy(state.DB, cid, prune)
 
 
 def _row(x, y):
@@ -182,23 +132,17 @@ def _row(x, y):
     return state.DB.execute("SELECT * FROM mirror_pairs WHERE a=? AND b=?", (a, b)).fetchone()
 
 
-def _sides(row, x):
-    """Блобы состояний (своё, чужое) с точки зрения копии `x`."""
-    return (row["state_a"], row["state_b"]) if row["a"] == x else (row["state_b"], row["state_a"])
-
-
 def _state(blob):
     if blob is None:
         return None
     try:
-        return core.json_decode(security.decrypt(blob))
+        return _unseal(blob)
     except InvalidToken:
         return None
 
 
 def file_revisions(cid: int) -> dict:
-    row = state.DB.execute("SELECT file_revisions FROM mirror_copies WHERE id=?", (cid,)).fetchone()
-    return (_state(row[0]) or {}) if row is not None else {}
+    return core.mirror_copy_data(state.DB, cid, True, _state)
 
 
 def save_file_revisions(cid: int, confirmed: dict | None) -> None:
@@ -216,28 +160,12 @@ def synced(x: int, y: int) -> float | None:
 
 def _kept(cid) -> dict[str, list]:
     """Накопленное копии `{путь: [запись, …]}` (новые — в конце); нет копии или нечитаемо (сменился ключ) — пусто."""
-    row = state.DB.execute("SELECT held FROM mirror_copies WHERE id=?", (cid,)).fetchone()
-    return (_state(row[0]) or {}) if row is not None else {}
-
-
-def _absorb(kept, blob):
-    """Записи состояния стороны пары (блоб) — в накопленное `kept`."""
-    core.merge_versions(kept, _state(blob) or {}, False, HELD_MAX)
-
-
-def _store(cid, kept):
-    state.DB.execute("UPDATE mirror_copies SET held=? WHERE id=?", (_seal(kept) if kept else None, cid))
-
-
-def _held_blob(cid):
-    row = state.DB.execute("SELECT held FROM mirror_copies WHERE id=?", (cid,)).fetchone()
-    return row[0] if row is not None else None
+    return core.mirror_copy_data(state.DB, cid, False, _state)
 
 
 def held_blobs(x: int) -> list[bytes | None]:
     """Сырые блобы для `held_from` (читаются на цикле событий): накопленное копии и её состояния в парах."""
-    return [_held_blob(x), *(_sides(row, x)[0] for row in state.DB.execute(
-        "SELECT * FROM mirror_pairs WHERE a=? OR b=?", (x, x)))]
+    return core.mirror_held_blobs(state.DB, x)
 
 
 def held_from(blobs: list[bytes | None]) -> dict[str, set[tuple]]:
@@ -249,12 +177,6 @@ def held(x: int) -> dict[str, set[tuple]]:
     """Записи `(вид, значение, размер, режим)` (кроме пропущенных), которые копия `x` держала на момент любой из своих
     синхронизаций: накопленное копии и её состояния в парах (пары перенесённых зеркал накопленного не имеют)."""
     return held_from(held_blobs(x))
-
-
-def _put(x, y, blob_x, blob_y, when, *, only_new=False) -> bool:
-    """Пара из блобов; копии `x` или `y` нет — ничего. `only_new` — только если у `y` в паре ещё нет состояния.
-    Записано ли."""
-    return state.DB.execute(*core.mirror_pair_write(x, y, blob_x, blob_y, when, only_new)).rowcount > 0
 
 
 def _seal(value):
@@ -278,14 +200,7 @@ def compute(snap: tuple, state_x: dict, state_y: dict) -> tuple:
 def commit(x: int, y: int, snap: tuple, blobs: tuple, synced: float | None, *, only_new=False) -> bool | None:
     """Записать `compute` в транзакции вызывающего. Записано ли; блобы с `snapshot` изменились (другая передача той
     же копии) — None: посчитать заново."""
-    if snapshot(x, y) != snap:
-        return None
-    pair_x, pair_y, held_x, held_y = blobs
-    if not _put(x, y, pair_x, pair_y, synced, only_new=only_new):
-        return False
-    for cid, blob in ((x, held_x), (y, held_y)):
-        state.DB.execute("UPDATE mirror_copies SET held=? WHERE id=?", (blob, cid))
-    return True
+    return core.mirror_commit_pair(state.DB, x, y, snap, blobs, synced, only_new)
 
 
 def save(x: int, y: int, state_x: dict, state_y: dict, synced: float | None) -> None:
@@ -305,30 +220,7 @@ def _merge_copies(keep, drop):
     третьей копией остаётся более поздняя), строка `drop` удаляется, недостающие поля `keep` — из неё. Накопленное
     `drop` и состояния сторон отброшенных или перезаписанных пар не теряются — уходят в накопленное своих копий
     (`drop` и `keep` — одна папка)."""
-    if keep["grp"] != drop["grp"]:
-        merge(keep["grp"], drop["grp"])
-    k, d = keep["id"], drop["id"]
-    kept = _kept(k)
-    core.merge_versions(kept, _kept(d), True, HELD_MAX)
-
-    def remember(cid, blob):
-        theirs = _kept(cid)
-        _absorb(theirs, blob)
-        _store(cid, theirs)
-
-    for row in state.DB.execute("SELECT * FROM mirror_pairs WHERE a=? OR b=?", (d, d)).fetchall():
-        other = row["b"] if row["a"] == d else row["a"]
-        current = _row(k, other) if other != k else None
-        own, peer, replacement = core.mirror_relink(k, d, row, current)
-        for blob in own:
-            _absorb(kept, blob)
-        if peer is not None:
-            remember(*peer)
-        if replacement is not None:
-            _put(k, *replacement)
-    _store(k, kept)
-    for query in core.merge_copy_writes(keep, drop):
-        state.DB.execute(*query)
+    core.mirror_combine_copies(state.DB, keep, drop, merge, (_kept, _state, _seal), HELD_MAX)
 
 
 def place(cid: int, *, project: str | None = None, root: str | None = None, name: str | None = None,
@@ -336,59 +228,12 @@ def place(cid: int, *, project: str | None = None, root: str | None = None, name
     """Дописать известное о копии. Та же папка уже есть другой строкой того же компьютера (тот же `project` или
     тот же адрес) — строки сливаются; возвращается id оставшейся. Остаётся строка `cid`, если её адрес известен
     (он свежее: им только что пользовались), иначе — другая."""
-    row = get(cid)
-    if row is None:
-        raise LookupError(cid)
-    key = name_key(name) if root is not None else None
-    while True:
-        duplicate = state.DB.execute(
-            "SELECT * FROM mirror_copies WHERE agent=? AND id<>? AND (project=? OR root=? AND name_key=?)"
-            " ORDER BY id LIMIT 1", (row["agent"], row["id"], project, root, key)).fetchone()
-        if duplicate is None:
-            break
-        keep, drop = (row, duplicate) if row["root"] is not None else (duplicate, row)
-        _merge_copies(keep, drop)
-        row = get(keep["id"])
-    if project is not None:
-        state.DB.execute("UPDATE mirror_copies SET project=? WHERE id=?", (project, row["id"]))
-    if root is not None:
-        state.DB.execute("UPDATE mirror_copies SET root=?, name_key=?, location=? WHERE id=?",
-                         (root, key, security.encrypt(_json({"name": name, "folder": folder})), row["id"]))
-    return row["id"]
+    return core.mirror_place(state.DB, cid, project, (root, name, folder), name_key, _seal, _merge_copies)
 
 
 def _adopt_row(row) -> None:
     """Одна строка `project_mirrors` — в группу."""
-    source = find(row["source"], row["project"])
-    if source is None:
-        grp = create_group(row["user_id"])
-        sid = add(grp, row["source"], row["project"], None, None, None)
-    else:
-        grp, sid = source["grp"], source["id"]
-    try:
-        data = core.json_decode(security.decrypt(row["location"]))
-        exclude = data.pop("exclude", None) or []
-        blob = security.encrypt(_json(data))
-    except InvalidToken:
-        blob, exclude = row["location"], []
-    if exclude:
-        try:
-            joined = _union(exclusions(grp), exclude)
-        except InvalidToken:
-            joined = []
-        if joined:
-            set_exclusions(grp, joined)
-    target = state.DB.execute("SELECT * FROM mirror_copies WHERE agent=? AND root=? AND name_key=?",
-                              (row["destination"], row["root"], row["name_key"])).fetchone()
-    if target is None:
-        did = state.DB.execute(
-            "INSERT INTO mirror_copies(grp, agent, root, name_key, location) VALUES(?,?,?,?,?)",
-            (grp, row["destination"], row["root"], row["name_key"], blob)).lastrowid
-    else:
-        merge(grp, target["grp"])
-        did = target["id"]
-    for query in core.mirror_legacy_pair(sid, did, row):
-        state.DB.execute(*query)
+    core.mirror_adopt_row(state.DB, row, (_unseal, _seal), InvalidToken, (exclusions, _union, set_exclusions, merge))
 
 
 def adopt() -> int:
@@ -396,22 +241,8 @@ def adopt() -> int:
     группы без копий (все компьютеры группы отозваны) удаляются. Строка, перенос которой упал, откатывается к своей
     точке сохранения и не отмечается — запуск службы идёт дальше, следующий запуск попробует снова; в журнал — числа
     и имена типов ошибок. Число перенесённых строк."""
-    moved = 0
-    failed = []
     with transaction():
-        rows = state.DB.execute(
-            "SELECT m.*, a.user_id FROM project_mirrors m JOIN agents a ON a.id=m.source"
-            " WHERE m.id NOT IN (SELECT id FROM mirror_legacy) ORDER BY m.id").fetchall()
-        for row in rows:
-            state.DB.execute("SAVEPOINT adopt_row")
-            try:
-                _adopt_row(row)
-                moved += 1
-            except Exception as error:  # данные прежнего кода не должны останавливать запуск всей Студии
-                state.DB.execute("ROLLBACK TO adopt_row")
-                failed.append(type(error).__name__)
-            state.DB.execute("RELEASE adopt_row")
-        state.DB.execute("DELETE FROM mirror_groups WHERE id NOT IN (SELECT grp FROM mirror_copies)")
+        moved, failed = core.mirror_adopt(state.DB, _adopt_row)
     if moved:
         log.info("зеркала: перенесено строк %d", moved)
     if failed:

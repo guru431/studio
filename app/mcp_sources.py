@@ -139,11 +139,7 @@ def dialog_servers(uid, row, conn) -> list:
     действуют (явные проверяет 409 хода и PATCH)."""
     import mcp_client
 
-    explicit = mcp_client.present(uid, row["mcp_ids"])
-    if row["mcp_model_sid"] is None and (conn is None or not conn.proxied or conn.cleaner):
-        return explicit
-    off = set(core.json_decode(row["mcp_off"]))
-    return core.mcp_defaults(explicit, mcp_client.servers(uid, enabled_only=True), off, mcp_client.MAX_SERVERS)
+    return core.mcp_dialog_set(state.DB, uid, row, conn, mcp_client.MAX_SERVERS, mcp_client._gate)
 
 
 def tool_state(raw) -> tuple[dict, dict]:

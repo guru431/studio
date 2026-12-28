@@ -72,7 +72,7 @@ type Snapshot<'py> = (Value<'py>, Value<'py>, Value<'py>);
 type NewLink<'py> = (Value<'py>, Value<'py>, Value<'py>, Value<'py>, Value<'py>);
 
 #[pyfunction]
-fn share_writes<'py>(
+pub(crate) fn share_writes<'py>(
     uid: &Value<'py>,
     sid: &Value<'py>,
     source: &Dict<'py>,
@@ -131,7 +131,7 @@ fn share_writes<'py>(
 }
 
 #[pyfunction]
-fn share_view_writes<'py>(
+pub(crate) fn share_view_writes<'py>(
     sid: &Value<'py>,
     digest: &Value<'py>,
     now: f64,
@@ -151,7 +151,7 @@ fn share_view_writes<'py>(
 }
 
 #[pyfunction]
-fn share_visitor_query<'py>(
+pub(crate) fn share_visitor_query<'py>(
     live: &str,
     digest: &Value<'py>,
     now: &Value<'py>,
@@ -248,7 +248,7 @@ fn pending_queries(now: f64, ttl: f64) -> (SinceQuery, SinceQuery) {
 }
 
 #[pyfunction]
-fn pending_prune(sent: &Dict<'_>, rows: &Value<'_>) -> PyResult<()> {
+pub(crate) fn pending_prune(sent: &Dict<'_>, rows: &Value<'_>) -> PyResult<()> {
     let active = PySet::empty(sent.py())?;
     for row in rows.try_iter()? {
         active.add(row?.get_item("id")?)?;
@@ -262,7 +262,7 @@ fn pending_prune(sent: &Dict<'_>, rows: &Value<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn pending_targets<'py>(
+pub(crate) fn pending_targets<'py>(
     sent: &Dict<'py>,
     row: &Value<'py>,
     intervals: &Dict<'py>,

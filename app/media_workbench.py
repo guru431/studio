@@ -90,15 +90,7 @@ def _policy(token):
     if not _job_allowed(token):
         raise ValueError("inactive owner")
     path = spool.root() / token
-    status = spool.status(path)
-    if status.get("state") != "running":
-        raise ValueError("inactive job")
-    job = _job_metadata(path)
-    if job.get("kind") == "download":
-        proxy = core.media_download_proxy(job, status, media_proxy.server, media_proxy.personal_sealed,
-                                          media_proxy.unseal, media_broker.Proxy)
-        return None, proxy, {}
-    return core.broker_service_policy(job, config())
+    return core.media_proxy_policy(path, spool.status(path), _job_metadata, media_proxy, media_broker.Proxy, config)
 
 
 async def start_broker():
@@ -125,30 +117,17 @@ def root():
 
 
 def owned(request, ident):
-    root = spool.root()
-    if root is not None and spool.IDENT.fullmatch(ident):
-        path = root / ident
-        job = spool.read(path / "job.json", {})
-        if core.media_owned(job, _job_metadata(path), request.state.user.id) and not (path / "purge").exists():
-            return path, job
-    fail(404, "not_found", "Задание не найдено")
+    result = core.media_verify_job(spool.root(), ident, request.state.user.id, spool, _job_metadata)
+    if result is None:
+        fail(404, "not_found", "Задание не найдено")
+    return result
 
 
 def stop_user(uid, *, purge=False):
     path = spool.root()
     if path is None:
         return
-    for folder in spool.jobs(path):
-        try:
-            if (spool.read(folder / "job.json", {}).get("owner") == uid
-                    and (purge or spool.status(folder).get("state") in spool.ACTIVE)):
-                (folder / "cancel").touch()
-                if BROKER is not None:
-                    BROKER.cancel(folder.name)
-                if purge:
-                    (folder / "purge").touch()
-        except FileNotFoundError:
-            continue
+    core.worker_stop_jobs(spool.jobs(path), uid, purge, spool, BROKER)
     if purge:
         library.purge(path, uid)
 
@@ -164,28 +143,17 @@ def continuation(path):
 
 
 def describe(path, job, *, details=False, offset=0):
-    info = spool.status(path)
-    cancelled = info.get("state") in spool.ACTIVE and (path / "cancel").exists()
-    result = core.download_view(path.name, job, info, spool.ACTIVE, cancelled, details)
-    if details:
-        files = spool.read(path / "files.json", info.get("files", []))
-        assets = spool.read(path / "assets.json")
-        entries = library.read(path.parent, job["owner"]) if assets is not None else None
-        changes = spool.read(path / "changes.json", [])
-        core.download_page(result, info, files, assets, entries, offset, changes, transcribe_type)
-        if job.get("download") and result.get("state") in spool.INTERRUPTED:
-            untracked = bool(files and not (path / "downloaded.json").is_file())
-            next_path = continuation(path)
-            ready = (next_path / "status.json").is_file() and not (next_path / "purge").exists()
-            result["resume"] = core.media_resume_info(job, untracked, next_path.name if ready else None)
-        try:
-            with spool.open_regular(path / "log.txt") as stream:
-                stream.seek(max(0, os.fstat(stream.fileno()).st_size - 32768))
-                data = stream.read(32768)
-        except OSError:
-            data = b""
-        core.media_job_log(result, job["kind"], data)
-    return result
+    return core.media_job_view(path, job, details, offset, spool,
+                               (library.read, transcribe_type, continuation, _read_log))
+
+
+def _read_log(path):
+    try:
+        with spool.open_regular(path / "log.txt") as stream:
+            stream.seek(max(0, os.fstat(stream.fileno()).st_size - 32768))
+            return stream.read(32768)
+    except OSError:
+        return b""
 
 
 @router.get("/presets")
@@ -379,17 +347,11 @@ def check_queue(path, uid, inputs=0):
         (folder / "cancel").touch()
         spool.write(status_file, {"state": "cancelled"})
 
-    core.media_idle_uploads(spool.jobs(path), STAGED, spool.status, lambda file: time.time() - file.stat().st_mtime,
-                            spool.UPLOAD_IDLE, cancel)
-    active = core.media_active(spool.jobs(path), spool.status, spool.ACTIVE)
-    owners = (spool.read(folder / "job.json", {}).get("owner") for folder, _ in active)
-    if core.media_admission(active, owners, uid):
-        fail(409, "media_queue", "Очередь медиа заполнена")
-    # URL jobs only queue metadata. The single worker monitors the disk during processing.
-    reserve = spool.reservation(active) if inputs else 0
-    free = shutil.disk_usage(spool.storage(path)).free
-    if error := core.media_job_space(spool.DISK_FLOOR, reserve, inputs, free):
-        raise HTTPException(507, error)
+    def age(file):
+        return time.time() - file.stat().st_mtime
+
+    if error := core.media_check_queue(path, uid, inputs, spool, STAGED, (age, cancel, shutil.disk_usage)):
+        raise HTTPException(*error)
 
 
 def stage(folder, job, *, phase="uploading"):
@@ -398,14 +360,8 @@ def stage(folder, job, *, phase="uploading"):
     except FileExistsError:
         fail(409, "media_state", "Задание уже готовится")
     try:
-        spool.prepare(folder)
-        if (job.get("download") or {}).get("saved_cookies"):
-            saved = media_proxy.youtube_cookies(job["owner"])
-            if not saved:
-                fail(422, "cookies", "Сначала сохраните личные cookies YouTube")
-            (folder / "cookies.txt").write_text(saved, encoding="utf-8", newline="\n")
-        spool.write(folder / "job.json", job)
-        spool.write(folder / "status.json", {"state": phase})
+        if not core.media_stage_records(folder, job, phase, spool, media_proxy.youtube_cookies):
+            fail(422, "cookies", "Сначала сохраните личные cookies YouTube")
     except BaseException as error:
         spool.remove_job(folder)
         if isinstance(error, OSError) and error.errno in spool.SPACE_ERRORS:
@@ -484,21 +440,13 @@ async def upload(ident: str, request: Request):
     operations.check(uid)
     path, job = owned(request, ident)
     uploading(path)
-    if job["kind"] == "edit":
-        target = spool.work(path) / "inputs" / relative(unquote(request.headers.get("x-studio-filename", "")))
-        have = list(spool.files(spool.work(path) / "inputs"))
-        limit = core.media_upload_limit(spool.UPLOAD_MAX, FILE_MAX, len(have), len(have) >= FILE_MAX and target.exists(),
-                                        (item.stat().st_size for item in have if item != target))
-        if limit is None:
-            fail(413, "media_files", "Слишком много исходных файлов")
-    elif job["kind"] == "download" and job["download"]["cookies"]:
-        target, limit = path / "cookies.txt", spool.COOKIE_MAX
-    else:
-        fail(422, "media_input", "Этому заданию не нужны исходные файлы")
+    def filename():
+        return relative(unquote(request.headers.get("x-studio-filename", "")))
+
+    target, temp, limit, reserve = core.media_upload_plan(path, job, spool, FILE_MAX, filename, fail)
     STAGED.add(path)
-    temp = (spool.work(path) if job["kind"] == "edit" else path) / ".upload"
     try:
-        budget = core.TransferBudget(limit, spool.DISK_FLOOR if job["kind"] == "edit" else limit)
+        budget = core.TransferBudget(limit, reserve)
         with temp.open("xb") as stream:
             async for chunk in request.stream():
                 if not budget.accept(chunk):
@@ -557,14 +505,7 @@ async def get_job(ident: str, request: Request, offset: int = 0):
 @router.delete("/jobs/{ident}", status_code=204)
 async def stop(ident: str, request: Request, uploading_only: bool = False):
     path, _ = owned(request, ident)
-    if uploading_only and spool.status(path).get("state") != "uploading":
-        return Response(status_code=204)
-    if spool.status(path).get("state") in spool.ACTIVE:
-        (path / "cancel").touch()
-        if BROKER is not None:
-            BROKER.cancel(ident)
-        if spool.status(path).get("state") in {"queued", "uploading"} and path not in STAGED:
-            spool.write(path / "status.json", {"state": "cancelled"})
+    core.media_stop_job(path, uploading_only, STAGED, spool, BROKER)
     return Response(status_code=204)
 
 
@@ -600,16 +541,10 @@ async def result(ident: str, request: Request, file: int | None = None, changed:
 
 
 def result_asset(path, names, file):
-    filename = core.media_result_name_at(names, file)
-    if filename is None:
+    result = core.media_result_file(path, names, file, spool.read, library.asset, _output_file)
+    if result is None:
         fail(404, "not_found", "Файл не найден")
-    assets = spool.read(path / "assets.json")
-    if assets is not None:
-        try:
-            return library.asset(path.parent, spool.read(path / "job.json")["owner"], assets[file])
-        except (IndexError, KeyError):
-            fail(404, "not_found", "Файл не найден")
-    return _output_file(path, names[file]), filename
+    return result
 
 
 def _output_file(path, name):
@@ -667,11 +602,9 @@ async def send_result(ident: str, file: int, body: ResultDestination, request: R
             name = chat_project_files._available_name(body.id, None, name)
             return chat_project_files._insert(uid, body.id, None, name, mid) | {"name": name, "media_id": mid}
         chat._chat_row(uid, body.id)
-        saved = state.DB.execute("SELECT size FROM media WHERE id = ? AND user_id = ?", (mid, uid)).fetchone()
-        if saved is None:
+        item = core.media_chat_save(state.DB, uid, body.id, mid, (name, mime), uuid.uuid4, clock.NOW)
+        if item is None:
             fail(404, "not_found", "Файл не найден")
-        sql, params, item = core.media_chat_record(uuid.uuid4().hex, body.id, uid, name, mime, saved[0], mid, clock.NOW())
-        state.DB.execute(sql, params)
         return item
     except BaseException:
         await media.delete_async(uid, mid)

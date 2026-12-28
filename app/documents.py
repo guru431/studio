@@ -119,11 +119,7 @@ def pdf_page_texts(data: bytes) -> list[str]:
 def pdf_pages(data: bytes, probe=None, *, threshold=None, scans=False) -> list:
     """Текст, слои скана или `probe(страница pypdf, её текст)` в пределах pdf_page_texts."""
     try:
-        source = PdfReader(io.BytesIO(data)).pages
-        if probe is None:
-            pages = core.pdf_page_layers(source, TEXT_MAX_CHARS, threshold, scans)
-        else:
-            pages = core.pdf_content(source, probe, TEXT_MAX_CHARS)
+        pages = core.document_pages(data, PdfReader, probe, TEXT_MAX_CHARS, threshold, scans)
     except Exception:                                 # noqa: BLE001 — pypdf падает на битом файле по-разному
         raise DocumentError(BROKEN) from None
     if pages is None:
@@ -164,14 +160,10 @@ def extract(name: str, data: bytes) -> str:
         import document_worker
         if document_worker.enabled():
             return document_worker.run("text", [(name, data)])
-    if reader == "office":
+
+    def office(ext, raw):
         import office_tools
-        try:
-            value = office_tools.extract(suffix, data)
-        except DocumentError:
-            raise
-        except Exception:
-            raise DocumentError(BROKEN) from None
-    else:
-        value = pdf_page_texts(data) if reader == "pdf" else _docx(data) if reader == "docx" else _plain(data)
-    return core.document_text(reader, value, TEXT_MAX_CHARS, DocumentError, SCAN, TOO_LONG)
+        return office_tools.extract(ext, raw)
+
+    return core.document_parse(reader, data, suffix, (office, pdf_page_texts, _docx, _plain), TEXT_MAX_CHARS,
+                               DocumentError, (BROKEN, SCAN, TOO_LONG))

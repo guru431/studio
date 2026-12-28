@@ -16,7 +16,6 @@ import operations
 import security
 import state
 from conftest import erase_history, make_user, signin
-from historical_schema import install_schema
 from test_code import A, ALPHA, setup
 
 
@@ -503,9 +502,8 @@ def test_wrong_pins_are_journaled_and_the_total_limit_revokes_the_link(studio, m
     assert 'Private' not in str(sent) and '0123' not in str(sent) and token not in str(sent)
 
 
-def test_share_schema_migration_keeps_original_chats_and_is_idempotent(migration_db):
-    conn = migration_db
-    install_schema(conn, 32)
+def test_share_schema_migration_keeps_original_chats_and_is_idempotent(before_step):
+    conn = before_step(33)
     conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'u','U','h',0)")
     conn.execute("INSERT INTO chats(id,user_id,title,created,updated) VALUES('c',1,'Keep',0,0)")
     db.migrate(conn)

@@ -151,7 +151,7 @@ fn voice_retirement<'py>(
 }
 
 #[pyfunction]
-fn voice_samples_index<'py>(samples: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn voice_samples_index<'py>(samples: &Value<'py>) -> PyResult<Dict<'py>> {
     let rows = PyDict::new(samples.py());
     for row in samples.try_iter()? {
         let row = row?;
@@ -161,7 +161,7 @@ fn voice_samples_index<'py>(samples: &Value<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn voice_retired<'py>(
+pub(super) fn voice_retired<'py>(
     retired: &Value<'py>,
     now: &Value<'py>,
 ) -> PyResult<(&'static str, List<'py>)> {
@@ -173,7 +173,7 @@ fn voice_retired<'py>(
 }
 
 #[pyfunction]
-fn voice_replace<'py>(
+pub(super) fn voice_replace<'py>(
     current: &Value<'py>,
     previous: &Value<'py>,
     sample: &Value<'py>,
@@ -198,7 +198,7 @@ fn voice_replace<'py>(
 }
 
 #[pyfunction]
-fn voice_add<'py>(
+pub(super) fn voice_add<'py>(
     uid: i64,
     voice: &Value<'py>,
     sample: &Value<'py>,
@@ -214,7 +214,7 @@ fn voice_add<'py>(
 }
 
 #[pyfunction]
-fn voice_drop<'py>(
+pub(super) fn voice_drop<'py>(
     voice: &Value<'py>,
     sample: &Value<'py>,
     now: &Value<'py>,
@@ -230,14 +230,14 @@ fn voice_drop<'py>(
 }
 
 #[pyfunction]
-fn voice_order<'py>(row: &Value<'py>) -> PyResult<Value<'py>> {
+pub(super) fn voice_order<'py>(row: &Value<'py>) -> PyResult<Value<'py>> {
     (("SELECT name FROM voices WHERE id = ?",(row.get_item("voice_id")?,)),
      ("SELECT count(*) FROM voice_samples o, voice_samples s WHERE s.id = ? AND o.voice_id = s.voice_id \
        AND (o.created, o.id) <= (s.created, s.id)",(row.get_item("id")?,))).into_bound_py_any(row.py())
 }
 
 #[pyfunction]
-fn voice_restore_allowed(
+pub(super) fn voice_restore_allowed(
     uid: i64,
     counts: &Value<'_>,
     lookup: &Value<'_>,

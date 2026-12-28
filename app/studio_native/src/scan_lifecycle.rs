@@ -41,7 +41,7 @@ fn scan_document_plan<'py>(
 }
 
 #[pyfunction]
-fn scan_excerpt(rows: &Value<'_>, marks: bool, limit: usize) -> PyResult<String> {
+pub(super) fn scan_excerpt(rows: &Value<'_>, marks: bool, limit: usize) -> PyResult<String> {
     let mut formatted = String::new();
     let digits = limit.to_string();
     for (i, c) in digits.chars().enumerate() {
@@ -184,7 +184,11 @@ fn document_queue_limit(
 }
 
 #[pyfunction]
-fn scan_terminal(row: &Value<'_>, terminal: &Value<'_>, error: &Value<'_>) -> PyResult<()> {
+pub(super) fn scan_terminal(
+    row: &Value<'_>,
+    terminal: &Value<'_>,
+    error: &Value<'_>,
+) -> PyResult<()> {
     let (status, code, message) = if row.is_none() {
         (404, "gone", "такого документа нет")
     } else if !terminal.contains(row.get_item("state")?)? {
@@ -230,7 +234,7 @@ fn document_pause<'py>(
 
 type Pending<'py> = (&'static str, (String, Value<'py>));
 #[pyfunction]
-fn document_cancel<'py>(
+pub(super) fn document_cancel<'py>(
     id: &Value<'py>,
     job: &Value<'py>,
     state: &str,

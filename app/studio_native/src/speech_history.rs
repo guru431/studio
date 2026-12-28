@@ -17,7 +17,7 @@ type List<'py> = Bound<'py, PyList>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn speech_latest<'py>(
+pub(super) fn speech_latest<'py>(
     uid: &Value<'py>,
     conn: &Value<'py>,
     model: &Value<'py>,
@@ -82,7 +82,7 @@ fn speech_source_refusal<'py>(
 }
 
 #[pyfunction]
-fn speech_origin<'py>(uid: &Value<'py>, origin: &Value<'py>) -> PyResult<Value<'py>> {
+pub(super) fn speech_origin<'py>(uid: &Value<'py>, origin: &Value<'py>) -> PyResult<Value<'py>> {
     let answer = "SELECT m.cleaner_request FROM messages m JOIN chats c ON c.id = m.chat_id \
                 WHERE m.id = ? AND c.user_id = ?";
     let dialog = "SELECT connection_id FROM chats WHERE user_id = ? AND (id = ? OR id = \
@@ -94,7 +94,7 @@ fn speech_origin<'py>(uid: &Value<'py>, origin: &Value<'py>) -> PyResult<Value<'
 
 // Для прежних записей без контекста и сохранённой отметки сервер проверяет ещё доступное подключение.
 #[pyfunction]
-fn speech_translation_routed(row: &Value<'_>) -> PyResult<Option<bool>> {
+pub(super) fn speech_translation_routed(row: &Value<'_>) -> PyResult<Option<bool>> {
     if row.is_none() {
         return Ok(Some(false));
     }

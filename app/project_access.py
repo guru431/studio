@@ -42,30 +42,20 @@ def expire() -> None:
     if state.DB.in_transaction or state.DB.execute(
             "SELECT 1 FROM project_members WHERE expires <= ? LIMIT 1", (clock.NOW(),)).fetchone() is None:
         return
-    state.DB.execute("BEGIN IMMEDIATE")
-    try:
-        grants = [tuple(r) for r in state.DB.execute(
-            "SELECT agent_id, project, user_id FROM project_members WHERE expires <= ?", (clock.NOW(),))]
-        drop(grants)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    with state.transaction(immediate=True, nested=False):
+        grants = core.project_expire_grants(state.DB, clock.NOW())
     wake(grants)
     log.info("истекли выдачи доступа к проектам — %d", len(grants))
 
 
 def projects(uid: int, aid: int) -> list[str]:
     expire()
-    return [r[0] for r in state.DB.execute(*core.grant_query(uid, aid, None, LIVE, clock.NOW()))]
+    return core.member_projects(state.DB, uid, aid, LIVE, clock.NOW())
 
 
 def role(uid: int, aid: int, pid: str | None) -> str | None:
     """Роль действующей выдачи участника (`editor`, `viewer`); владелец компьютера и чужой — None."""
-    if pid is None:
-        return None
-    row = state.DB.execute(*core.grant_query(uid, aid, pid, LIVE, clock.NOW())).fetchone()
-    return row[0] if row else None
+    return core.member_project_role(state.DB, uid, aid, pid, LIVE, clock.NOW)
 
 
 def editable(request: Request, aid: int, pid: str | None) -> None:
@@ -75,8 +65,8 @@ def editable(request: Request, aid: int, pid: str | None) -> None:
 
 
 def agent(uid: int, aid: int, pid: str | None = None, *, shared: bool = False):
-    row = state.DB.execute("SELECT id, user_id, name, has_pin, platform FROM agents WHERE id = ?", (aid,)).fetchone()
-    if core.grant_visible(row, uid, aid, pid, shared, projects):
+    row = core.member_agent(state.DB, uid, aid, pid, shared, projects)
+    if row is not None:
         return row
     raise HTTPException(404, {"code": "not_found", "message": "нет такого компьютера", "computer": True})
 
@@ -103,7 +93,7 @@ async def _check(request: Request, aid: int, pid: str):
     # Подтверждает существование проекта и PIN владельца; названия не сохраняются.
     found = await claude_code.ask(request, aid, "projects")
     owner(request, aid)
-    if not any(i.get("pid") == pid for i in found.get("items", []) if isinstance(i, dict)):
+    if not core.project_present(found, pid):
         raise HTTPException(404, {"code": "not_found", "message": "нет такого проекта"})
 
 
@@ -111,10 +101,7 @@ async def _check(request: Request, aid: int, pid: str):
 async def members(aid: int, pid: str, request: Request):
     await _check(request, aid, pid)
     expire()
-    rows = state.DB.execute(
-        "SELECT u.id, u.login, u.disabled, m.role, m.expires FROM project_members m JOIN users u ON u.id = m.user_id"
-        " WHERE m.agent_id = ? AND m.project = ? AND " + LIVE + " ORDER BY u.login", (aid, pid, clock.NOW()))
-    return core.project_members(rows)
+    return core.member_listing(state.DB, aid, pid, LIVE, clock.NOW())
 
 
 def _journal(request: Request, row, kind: str) -> None:
@@ -128,38 +115,27 @@ def _journal(request: Request, row, kind: str) -> None:
 def drop(grants) -> None:
     """В транзакции зовущего: выдачи `(agent_id, project, user_id)` — прочь вместе с личными вкладками и местом
     участника и его ссылками «Поделиться» на этот проект (их создавал прежний код). После COMMIT — `wake(grants)`."""
-    for query in core.revoke_grants(grants):
-        state.DB.execute(*query)
+    core.project_drop_grants(state.DB, grants)
 
 
 def wake(grants) -> None:
     """После отзыва: память службы участника о проекте — прочь, потоки компьютера — разбудить."""
     import claude_code
     # Генератор SSE проверяет разрешение до выдачи каждого события. Будим и тихие потоки.
-    for q in core.revoke_previews(grants, claude_code.PDFS, claude_code.code_visualizations.VIEWS, bridge.WATCHERS):
-        q.put_nowait(("ping", None))
+    core.member_notify_revoked(grants, claude_code.PDFS, claude_code.code_visualizations.VIEWS, bridge.WATCHERS)
 
 
 def granted(owner_id: int) -> list[tuple[int, str, int]]:
     """Все выдачи на компьютерах учётки, и к проектам, которых уже нет (выдача привязана к имени папки)."""
     expire()
-    return [tuple(r) for r in state.DB.execute(
-        "SELECT m.agent_id, m.project, m.user_id FROM project_members m JOIN agents a ON a.id = m.agent_id"
-        " WHERE a.user_id = ?", (owner_id,))]
+    return core.owner_grants(state.DB, owner_id)
 
 
 def revoke(request: Request, aid: int, pid: str, uid: int) -> bool:
     """Отозвать одну выдачу компьютера владельца без похода к мосту: папку могли удалить или переименовать."""
     row = owner(request, aid)
-    state.DB.execute("BEGIN IMMEDIATE")
-    try:
-        found = state.DB.execute("SELECT 1 FROM project_members WHERE agent_id = ? AND project = ? AND user_id = ?",
-                                 (aid, pid, uid)).fetchone() is not None
-        drop([(aid, pid, uid)])
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    with state.transaction(immediate=True, nested=False):
+        found = core.project_revoke_grant(state.DB, aid, pid, uid)
     wake([(aid, pid, uid)])
     if found:
         _journal(request, row, "remove")
@@ -169,9 +145,8 @@ def revoke(request: Request, aid: int, pid: str, uid: int) -> bool:
 
 def notify_revoked(request: Request, grants) -> None:
     wake(grants)
-    computers = {r["id"]: r for r in state.DB.execute("SELECT id, name FROM agents WHERE user_id = ?", (request.state.user.id,))}
-    for aid, _, _ in grants:
-        _journal(request, computers[aid], "remove")
+    for row in core.project_revoked_agents(state.DB, request.state.user.id, grants):
+        _journal(request, row, "remove")
     if grants:
         log.info("пользователь %d: отозваны все доступы к проектам компьютеров — %d", request.state.user.id, len(grants))
 
@@ -182,16 +157,8 @@ def leave(request: Request, aid: int) -> int:
     адреса участника, как новый чат участника). Свой компьютер так не «покинуть» — 404."""
     import claude_code
     uid = request.state.user.id
-    state.DB.execute("BEGIN IMMEDIATE")
-    try:
-        row = state.DB.execute("SELECT id, user_id, name FROM agents WHERE id = ? AND user_id != ?", (aid, uid)).fetchone()
-        grants = [] if row is None else [(aid, r[0], uid) for r in state.DB.execute(
-            "SELECT project FROM project_members WHERE agent_id = ? AND user_id = ?", (aid, uid))]
-        drop(grants)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    with state.transaction(immediate=True, nested=False):
+        row, grants = core.project_leave_grants(state.DB, aid, uid)
     if not grants:
         raise HTTPException(404, {"code": "not_found", "message": "нет такого компьютера", "computer": True})
     wake(grants)
@@ -207,20 +174,17 @@ async def add_member(aid: int, pid: str, body: Member, request: Request):
     link = bridge.LINKS.get(aid)
     if link is None or not link.hello.get("project_sharing"):
         raise HTTPException(409, {"code": "unsupported", "message": "обновите мост на компьютере до 0.19.0 для совместной работы"})
-    identity = body.login.strip().lower()
     import email_accounts
     email_accounts.limit_recipients(request)
-    user = state.DB.execute("SELECT id FROM users WHERE (login = ? OR email = ?) AND disabled = 0",
-                            (identity, identity)).fetchone()
-    if user is None or user["id"] == request.state.user.id:
+    result = core.member_assign(state.DB, request.state.user.id, aid, pid, body, TERMS, (clock.NOW, expire))
+    if result is None:
         raise HTTPException(422, {"code": "member", "message": "укажите логин или email другого активного пользователя Студии"})
-    now = clock.NOW()
-    expire()
-    if state.DB.execute(*core.grant_create(aid, pid, user["id"], now, body, TERMS)).rowcount:
+    member, created = result
+    if created:
         _journal(request, owner(request, aid), "add")
         log.info("пользователь %d: выдан доступ участнику %d к проекту компьютера %d",
-                 request.state.user.id, user["id"], aid)
-    return {"id": user["id"]}
+                 request.state.user.id, member, aid)
+    return {"id": member}
 
 
 @router.patch("/{uid}")
@@ -233,11 +197,10 @@ async def set_role(aid: int, pid: str, uid: int, body: Role, request: Request):
     row = owner(request, aid)
     claude_code.check_pid(pid)
     expire()
-    current = state.DB.execute("SELECT role, created, expires FROM project_members WHERE agent_id = ? AND project = ? AND user_id = ?",
-                               (aid, pid, uid)).fetchone()
+    current = core.member_role_change(state.DB, aid, pid, uid, body.role)
     if current is None:
         raise HTTPException(404, {"code": "not_found", "message": "нет такого участника"})
-    confirm, update = core.grant_update(aid, pid, uid, body.role, current)
+    confirm, update = current
     if confirm:
         await _check(request, aid, pid)
         expire()

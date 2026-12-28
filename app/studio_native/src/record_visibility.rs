@@ -14,7 +14,7 @@ use pyo3::types::PySet;
 type Query<'py> = (String, Tuple<'py>);
 
 #[pyfunction]
-fn scope_scans<'py>(
+pub(super) fn scope_scans<'py>(
     uid: i64,
     identifier: &Value<'py>,
     shared: &Value<'py>,
@@ -39,7 +39,7 @@ fn scope_scans<'py>(
 }
 
 #[pyfunction]
-fn scan_origins<'py>(rows: &Value<'py>) -> PyResult<Bound<'py, PySet>> {
+pub(super) fn scan_origins<'py>(rows: &Value<'py>) -> PyResult<Bound<'py, PySet>> {
     let result = PySet::empty(rows.py())?;
     for row in rows.try_iter()? {
         let row = row?;
@@ -55,7 +55,7 @@ fn scan_origins<'py>(rows: &Value<'py>) -> PyResult<Bound<'py, PySet>> {
 }
 
 #[pyfunction]
-fn restricted_assets<'py>(
+pub(super) fn restricted_assets<'py>(
     assets: &Value<'py>,
     closed: &Value<'py>,
     viewer: &Value<'py>,
@@ -87,7 +87,10 @@ fn restricted_assets<'py>(
 }
 
 #[pyfunction]
-fn search_index_writes<'py>(titles: &Dict<'py>, normalized: &str) -> PyResult<List<'py>> {
+pub(super) fn search_index_writes<'py>(
+    titles: &Dict<'py>,
+    normalized: &str,
+) -> PyResult<List<'py>> {
     let py = titles.py();
     let writes = PyList::empty(py);
     for (name, info) in titles {
@@ -106,7 +109,7 @@ fn search_index_writes<'py>(titles: &Dict<'py>, normalized: &str) -> PyResult<Li
 }
 
 #[pyfunction]
-fn index_document<'py>(
+pub(super) fn index_document<'py>(
     section: &str,
     item_id: &Value<'py>,
     titles: &Dict<'py>,
@@ -136,7 +139,7 @@ fn index_document<'py>(
 }
 
 #[pyfunction]
-fn search_metadata_queries<'py>(
+pub(super) fn search_metadata_queries<'py>(
     rows: &Value<'py>,
     uid: &Value<'py>,
     titles: &Dict<'py>,
@@ -153,7 +156,7 @@ fn search_metadata_queries<'py>(
 }
 
 #[pyfunction]
-fn search_metadata<'py>(
+pub(super) fn search_metadata<'py>(
     groups: &Value<'py>,
     uid: i64,
     hidden: &Value<'py>,

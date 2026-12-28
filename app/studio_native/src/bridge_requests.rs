@@ -120,7 +120,7 @@ fn agent_request_args(
 }
 
 #[pyfunction]
-fn agent_request_start(
+pub(super) fn agent_request_start(
     link: &Value<'_>,
     args: &Dict<'_>,
     reads: (bool, bool),
@@ -177,7 +177,7 @@ fn agent_request_result<'py>(
 type Recovery<'py> = (Dict<'py>, bool, Option<f64>, Option<Dict<'py>>);
 
 #[pyfunction]
-fn recovered_event<'py>(
+pub(super) fn recovered_event<'py>(
     link: &Value<'py>,
     item: &Dict<'py>,
     cards: &Dict<'py>,
@@ -227,7 +227,7 @@ fn recovered_event<'py>(
 }
 
 #[pyfunction]
-fn agent_session_valid(
+pub(super) fn agent_session_valid(
     row: &Value<'_>,
     now: f64,
     while_locked: bool,

@@ -10,7 +10,7 @@ type List<'py> = Bound<'py, PyList>;
 type Query<'py> = (String, List<'py>);
 
 #[pyfunction]
-fn chat_window_result<'py>(
+pub(crate) fn chat_window_result<'py>(
     manual: &Value<'py>,
     fallback: &Value<'py>,
     listed: &Value<'py>,
@@ -75,7 +75,7 @@ fn chat_window_store<'py>(
 }
 
 #[pyfunction]
-fn chat_fact_write<'py>(
+pub(crate) fn chat_fact_write<'py>(
     cid: &Value<'py>,
     model: &Value<'py>,
     now: &Value<'py>,
@@ -113,7 +113,7 @@ fn memory<'py>(uid: &Value<'py>, project: &Value<'py>) -> (&'static str, &'stati
 }
 
 #[pyfunction]
-fn chat_memory_query<'py>(
+pub(crate) fn chat_memory_query<'py>(
     uid: &Value<'py>,
     project: &Value<'py>,
     operation: &str,
@@ -151,7 +151,7 @@ fn chat_memory_query<'py>(
 }
 
 #[pyfunction]
-fn chat_memory_write<'py>(
+pub(crate) fn chat_memory_write<'py>(
     uid: &Value<'py>,
     project: &Value<'py>,
     item: &Value<'py>,
@@ -242,7 +242,7 @@ fn knowledge_source_ready(
 type Original<'py> = (Value<'py>, Value<'py>, Value<'py>);
 
 #[pyfunction]
-fn knowledge_document_writes<'py>(
+pub(crate) fn knowledge_document_writes<'py>(
     doc: &Value<'py>,
     parent: &Value<'py>,
     uid: &Value<'py>,
@@ -295,7 +295,7 @@ fn knowledge_linked<'py>(rows: &Value<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn knowledge_chunk_query<'py>(
+pub(crate) fn knowledge_chunk_query<'py>(
     uid: &Value<'py>,
     chat: &Value<'py>,
     doc: &Value<'py>,
@@ -328,7 +328,7 @@ fn knowledge_chunk_query<'py>(
 type JsonQuery<'py> = (&'static str, (Value<'py>,));
 
 #[pyfunction]
-fn knowledge_ranked_query<'py>(
+pub(crate) fn knowledge_ranked_query<'py>(
     py: Python<'py>,
     words: Vec<i64>,
     similar: Vec<i64>,
@@ -349,7 +349,7 @@ fn knowledge_ranked_query<'py>(
 }
 
 #[pyfunction]
-fn knowledge_intro_query<'py>(docs: &Dict<'py>) -> PyResult<JsonQuery<'py>> {
+pub(super) fn knowledge_intro_query<'py>(docs: &Dict<'py>) -> PyResult<JsonQuery<'py>> {
     Ok((
         "SELECT id,created,(SELECT substr(text,1,500) FROM kb_chunks c \
         WHERE c.doc_id=d.id AND n=1) AS intro FROM kb_documents d \

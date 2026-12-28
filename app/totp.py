@@ -138,11 +138,7 @@ def _accept(uid: int, code: str, ip: str | None) -> bool:
     if secret is None:
         return False
     if numeric:
-        last = state.DB.execute("SELECT totp_step FROM users WHERE id = ?", (uid,)).fetchone()[0]
-        step = matching_step(secret, code, clock.NOW(), last)
-        # условие в UPDATE: параллельный вход тем же кодом второй раз не пройдёт
-        return step is not None and state.DB.execute(
-            "UPDATE users SET totp_step = ? WHERE id = ? AND totp_step < ?", (step, uid, step)).rowcount == 1
+        return core.authenticator_advance(state.DB, uid, secret, code, clock.NOW, matching_step)
     if code and state.DB.execute(
             "DELETE FROM totp_backup WHERE user_id = ? AND digest = ?", (uid, _backup_digest(uid, code))).rowcount:
         security_log.record(uid, "totp_backup_used", ip=ip)
@@ -254,9 +250,7 @@ def _uri(secret_b32: str, login: str) -> str:
 
 
 def _clear(uid: int) -> None:
-    state.DB.execute("UPDATE users SET totp_secret = NULL, totp_step = 0 WHERE id = ?", (uid,))
-    state.DB.execute("DELETE FROM totp_backup WHERE user_id = ?", (uid,))
-    state.DB.execute("DELETE FROM email_tokens WHERE user_id = ? AND kind = 'totp'", (uid,))
+    core.authenticator_clear(state.DB, uid)
 
 
 @router.post("/api/me/totp/setup")
@@ -287,21 +281,11 @@ async def enable(body: EnableIn, request: Request):
     if step is None:
         raise HTTPException(400, {"code": "wrong_code", "message": "Неверный код"})
     codes = ["".join(secrets.choice(BACKUP_ALPHABET) for _ in range(10)) for _ in range(BACKUP_COUNT)]
-    state.DB.execute("BEGIN IMMEDIATE")
-    try:
+    with state.transaction(immediate=True, nested=False):
         if status(uid) == "on":
             raise HTTPException(409, {"code": "totp_on", "message": "Приложение уже подключено. Сначала отключите его."})
-        _clear(uid)
-        state.DB.execute("UPDATE users SET totp_secret = ?, totp_step = ? WHERE id = ?",
-                         (security.encrypt(secret_b32), step, uid))
-        state.DB.executemany("INSERT INTO totp_backup(user_id, digest) VALUES (?, ?)",
-                             [(uid, _backup_digest(uid, c)) for c in codes])
-        # начатый вход кодом из письма (и «Отправить код ещё раз») впустил бы без приложения
-        state.DB.execute("DELETE FROM email_tokens WHERE user_id = ? AND kind IN ('login', 'bridge')", (uid,))
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+        core.authenticator_enable(state.DB, uid, security.encrypt(secret_b32), step,
+                                  [_backup_digest(uid, code) for code in codes])
     security_log.record(uid, "totp_on", digest=request.state.digest, ip=auth.client_ip(request))
     log.info("пользователь %d: приложение-аутентификатор подключено", uid)
     return Response(core.json_encode({"status": "on", "codes": core.backup_labels(codes)}),

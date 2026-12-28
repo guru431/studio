@@ -32,12 +32,6 @@ MANUAL_TOKEN_AGE = 60
 MANUAL_TOKEN_PREFIX = "sm1_"
 WORKSPACE_TOKEN_PREFIX = "sw1_"
 HEADERS = {"Cache-Control": "no-store", "Pragma": "no-cache", "Referrer-Policy": "no-referrer"}
-_SOURCE = (
-    "SELECT u.login, o.subject, s.expires FROM sessions s"
-    " JOIN users u ON u.id = s.user_id JOIN cleaner_oidc_subjects o ON o.user_id = u.id"
-    " WHERE s.digest = ? AND s.expires > ? AND u.disabled = 0 AND u.email != ''"
-)
-
 
 @dataclass(frozen=True)
 class Flow:
@@ -80,13 +74,12 @@ def _manual_binding(cfg: CleanerOidc) -> str:
 def _issue_grant(session_digest: str, prefix: str, scope: str) -> tuple[CleanerOidc, str] | None:
     cfg = _settings()
     now = clock.NOW()
-    source = state.DB.execute(_SOURCE, (session_digest, now + 1)).fetchone() if cfg else None
-    if source is None or lock_policy.locked(session_digest, "cleaner"):
+    source = core.oidc_session(state.DB, session_digest, now + 1, lock_policy.locked) if cfg else None
+    if source is None:
         return None
     token = prefix + security.new_token()
-    state.DB.execute("DELETE FROM cleaner_oidc_tokens WHERE expires <= ?", (now,))
-    state.DB.execute(*core.oidc_token_write(security.digest(token), session_digest, scope + _client_binding(cfg),
-                                           source, now, MANUAL_TOKEN_AGE, False))
+    core.oidc_store_grant(state.DB, security.digest(token), session_digest, scope + _client_binding(cfg),
+                          source, now, MANUAL_TOKEN_AGE)
     return cfg, token
 
 
@@ -193,8 +186,7 @@ def _authorize(cfg: CleanerOidc, request: Request, flow: Flow, *, resumed: bool 
         return _continue_at(cfg, flow, target)
     now = clock.NOW()
     code = security.new_token()
-    for query in core.oidc_issue_code(security.digest(code), session_digest, _client_binding(cfg), flow, now, CODE_AGE):
-        state.DB.execute(*query)
+    core.oidc_store_code(state.DB, security.digest(code), session_digest, _client_binding(cfg), flow, now, CODE_AGE)
     return _return(cfg, flow.state, resumed=resumed, code=code)
 
 
@@ -235,27 +227,15 @@ def _exchange(cfg: CleanerOidc, code: str, verifier: str) -> dict | None:
     try:
         digest = security.digest(code)
         binding = _client_binding(cfg)
-        row = database.execute(
-            "SELECT * FROM cleaner_oidc_codes WHERE digest = ? AND client_binding = ? AND expires > ?",
-            (digest, binding, now),
-        ).fetchone()
         challenge = _b64(core.sha256_bytes(verifier.encode("ascii")))
-        if row is None or not hmac.compare_digest(challenge, row["challenge"]):
+        owner = core.oidc_code_owner(database, digest, binding, now, challenge, hmac.compare_digest, lock_policy.locked)
+        if owner is None:
             database.execute("ROLLBACK")
             return None
-        session_digest = row["session_digest"]
-        source = database.execute(_SOURCE, (session_digest, now + 1)).fetchone()
-        if source is None or lock_policy.locked(session_digest, "cleaner"):
-            database.execute("ROLLBACK")
-            return None
-        database.execute("DELETE FROM cleaner_oidc_codes WHERE digest = ?", (digest,))
-        database.execute("DELETE FROM cleaner_oidc_tokens WHERE expires <= ?", (now,))
+        row, source = owner
         access = security.new_token()
-        age = min(ACCESS_TOKEN_AGE, int(source["expires"] - now))
-        database.execute(
-            "INSERT INTO cleaner_oidc_tokens(digest, session_digest, client_binding, expires) VALUES(?, ?, ?, ?)",
-            (security.digest(access), session_digest, binding, now + age),
-        )
+        age = core.oidc_store_access(database, security.digest(access), row["session_digest"], binding,
+                                     source, now, ACCESS_TOKEN_AGE)
         token = _id_token(cfg, source, row["nonce"], access, int(now))
         database.execute("COMMIT")
     except BaseException:
@@ -290,15 +270,9 @@ async def userinfo(request: Request):
         return _error("not_configured", 404)
     if access := core.oidc_bearer(request.headers.getlist("authorization")):
         now = clock.NOW()
-        entry = state.DB.execute(
-            "SELECT session_digest, client_binding FROM cleaner_oidc_tokens "
-            "WHERE digest = ? AND client_binding IN (?, ?) AND expires > ?",
-            (security.digest(access), _client_binding(cfg), "workspace:" + _client_binding(cfg), now),
-        ).fetchone()
-        if entry is not None:
-            source = state.DB.execute(_SOURCE, (entry["session_digest"], now)).fetchone()
-            if source is not None and not lock_policy.locked(entry["session_digest"], "cleaner"):
-                return JSONResponse({"sub": source["subject"]}, headers=HEADERS)
+        subject = core.oidc_token_subject(state.DB, security.digest(access), _client_binding(cfg), now, lock_policy.locked)
+        if subject is not None:
+            return JSONResponse(subject, headers=HEADERS)
     return _error("invalid_token", 401, **{"WWW-Authenticate": 'Bearer error="invalid_token"'})
 
 
@@ -320,17 +294,16 @@ async def workspace_token(request: Request):
         return _error("invalid_token", 401)
     now = clock.NOW()
     binding = _client_binding(cfg)
-    entry = state.DB.execute(*core.oidc_redeem(security.digest(token), "workspace-grant:" + binding, now)).fetchone()
-    if entry is not None:
-        digest = entry["session_digest"]
-        source = state.DB.execute(_SOURCE, (digest, now + 1)).fetchone()
-        if source is not None and not lock_policy.locked(digest, "cleaner"):
-            # A fresh launch from the same Studio session can reuse the isolated Cleaner browser session.
-            material = f"cleaner-workspace\0{binding}\0{digest}".encode("ascii")
-            access = _b64(hmac.digest(cfg.secret.encode("ascii"), material, "sha256"))
-            state.DB.execute(*core.oidc_token_write(security.digest(access), digest, "workspace:" + binding,
-                                                   source, now, ACCESS_TOKEN_AGE, True))
-            return JSONResponse(core.oidc_profile(source, access), headers=HEADERS)
+    owner = core.oidc_grant_owner(state.DB, security.digest(token), "workspace-grant:" + binding,
+                                  now, True, lock_policy.locked)
+    if owner is not None:
+        digest, source = owner
+        # A fresh launch from the same Studio session can reuse the isolated Cleaner browser session.
+        material = f"cleaner-workspace\0{binding}\0{digest}".encode("ascii")
+        access = _b64(hmac.digest(cfg.secret.encode("ascii"), material, "sha256"))
+        state.DB.execute(*core.oidc_token_write(security.digest(access), digest, "workspace:" + binding,
+                                               source, now, ACCESS_TOKEN_AGE, True))
+        return JSONResponse(core.oidc_profile(source, access), headers=HEADERS)
     return _error("invalid_token", 401)
 
 
@@ -351,10 +324,8 @@ async def manual_userinfo(request: Request):
     if token is None:
         return _error("invalid_token", 401)
     now = clock.NOW()
-    entry = state.DB.execute(*core.oidc_redeem(security.digest(token), _manual_binding(cfg), now)).fetchone()
-    if entry is not None:
-        digest = entry["session_digest"]
-        source = state.DB.execute(_SOURCE, (digest, now)).fetchone()
-        if source is not None and not lock_policy.locked(digest, "cleaner"):
-            return JSONResponse(core.oidc_profile(source, None), headers=HEADERS)
+    owner = core.oidc_grant_owner(state.DB, security.digest(token), _manual_binding(cfg), now, False, lock_policy.locked)
+    if owner is not None:
+        _, source = owner
+        return JSONResponse(core.oidc_profile(source, None), headers=HEADERS)
     return _error("invalid_token", 401)

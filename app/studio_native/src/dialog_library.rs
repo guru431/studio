@@ -12,7 +12,7 @@ type List<'py> = Bound<'py, PyList>;
 type Query<'py> = (String, List<'py>);
 
 #[pyfunction]
-fn library_position<'py>(
+pub(crate) fn library_position<'py>(
     owner: Value<'py>,
     skills: bool,
     default: bool,
@@ -30,7 +30,7 @@ fn library_position<'py>(
 }
 
 #[pyfunction]
-fn library_defaults_query<'py>(
+pub(crate) fn library_defaults_query<'py>(
     lang: Value<'py>,
     skills: bool,
 ) -> (String, (Value<'py>, Value<'py>)) {
@@ -69,7 +69,7 @@ fn library_skills_query<'py>(
 }
 
 #[pyfunction]
-fn library_role_create<'py>(
+pub(crate) fn library_role_create<'py>(
     uid: &Value<'py>,
     role_id: &Value<'py>,
     name: &Value<'py>,
@@ -116,7 +116,7 @@ fn library_role_update<'py>(
 }
 
 #[pyfunction]
-fn library_skill_write<'py>(
+pub(crate) fn library_skill_write<'py>(
     body: &Value<'py>,
     ident: &Value<'py>,
     uid: &Value<'py>,
@@ -164,7 +164,7 @@ fn library_skill_write<'py>(
 }
 
 #[pyfunction]
-fn library_prior_buttons<'py>(
+pub(crate) fn library_prior_buttons<'py>(
     rows: &Value<'py>,
 ) -> PyResult<(Bound<'py, PySet>, Bound<'py, PySet>)> {
     let origins = PySet::empty(rows.py())?;

@@ -132,7 +132,7 @@ fn mcp_job_id(result: &Dict<'_>) -> Option<String> {
 }
 
 #[pyfunction]
-fn mcp_job_status<'py>(job: &Value<'py>, active: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(crate) fn mcp_job_status<'py>(job: &Value<'py>, active: &Value<'py>) -> PyResult<Dict<'py>> {
     let status = at(job, &["status"]).filter(|v| v.is_instance_of::<PyString>());
     let running = status
         .as_ref()
@@ -251,7 +251,7 @@ fn mcp_history_files<'py>(
 }
 
 #[pyfunction]
-fn mcp_history_page<'py>(rows: &List<'py>, maximum: usize) -> PyResult<Dict<'py>> {
+pub(crate) fn mcp_history_page<'py>(rows: &List<'py>, maximum: usize) -> PyResult<Dict<'py>> {
     let page = PyList::empty(rows.py());
     for row in rows.iter().take(maximum) {
         page.append(history_view(&row, false)?)?;

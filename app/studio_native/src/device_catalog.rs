@@ -185,7 +185,7 @@ fn refresh_catalog(
 }
 
 #[pyfunction]
-fn device_event_filter<'py>(
+pub(super) fn device_event_filter<'py>(
     before: &Value<'py>,
     kinds: &Value<'py>,
     maximum: usize,

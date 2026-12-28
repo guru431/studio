@@ -135,7 +135,7 @@ fn row_dict<'py>(row: &Value<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn device_events<'py>(rows: &List<'py>, limit: usize) -> PyResult<Dict<'py>> {
+pub(super) fn device_events<'py>(rows: &List<'py>, limit: usize) -> PyResult<Dict<'py>> {
     let items = PyList::empty(rows.py());
     for row in rows {
         items.append(row_dict(&row)?)?;
@@ -167,7 +167,7 @@ fn activity_devices<'py>(rows: &List<'py>, links: &Dict<'py>) -> PyResult<List<'
 }
 
 #[pyfunction]
-fn activity_grants<'py>(rows: &List<'py>, allowed: Vec<String>) -> PyResult<Dict<'py>> {
+pub(super) fn activity_grants<'py>(rows: &List<'py>, allowed: Vec<String>) -> PyResult<Dict<'py>> {
     let projects: HashSet<_> = allowed.into_iter().collect();
     let since = PyDict::new(rows.py());
     for row in rows {
@@ -218,7 +218,11 @@ fn activity_visible<'py>(items: &Dict<'py>, allowed: Option<Vec<String>>) -> PyR
 }
 
 #[pyfunction]
-fn expire_agent_previews(cache: &Dict<'_>, now: f64, lifetime: Option<f64>) -> PyResult<()> {
+pub(super) fn expire_agent_previews(
+    cache: &Dict<'_>,
+    now: f64,
+    lifetime: Option<f64>,
+) -> PyResult<()> {
     let mut stale = Vec::new();
     for (uid, kept) in cache {
         let expired = if let Some(ttl) = lifetime {

@@ -3,6 +3,7 @@ import argparse
 from contextlib import closing
 from csv import field_size_limit
 import json
+from io import BytesIO
 import math
 from pathlib import Path
 import random
@@ -11,6 +12,7 @@ import sys
 import tempfile
 from time import perf_counter
 from unittest.mock import patch
+import wave
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "app"))
 import db
@@ -137,6 +139,24 @@ def server_tasks(repeat):
     compare("imports 150 x 10", repeat, lambda engine: engine.snapshot_preloads(modules, groups))
     media = [(n % 20, f"{n:032x}", f"u{n % 20}/images/{n:032x}.png", n % 2) for n in range(5000)]
     compare("backup media 5000", repeat, lambda engine: engine.backup_media(media))
+    with closing(db.connect(":memory:")) as conn:
+        conn.execute("CREATE TABLE sample(id TEXT PRIMARY KEY, user_id INTEGER, created REAL)")
+        conn.execute("CREATE INDEX sample_cursor ON sample(user_id, created, id)")
+        conn.executemany("INSERT INTO sample VALUES (?, ?, ?)", ((str(i), 1, i // 10) for i in range(5000)))
+        compare("archive 10 x 500", repeat, lambda engine: list(engine.ArchivePages(conn, 1, "sample", "", 500)))
+    output = BytesIO()
+    with wave.open(output, "wb") as stream:
+        stream.setparams((1, 2, 48000, 0, "NONE", "not compressed"))
+        stream.writeframes(bytes(60 * 48000 * 2))
+    wav = output.getvalue()
+    compare("PCM 60 s 48 kHz", repeat, lambda engine: engine.wave_clean(wav, False))
+    with tempfile.TemporaryDirectory() as work:
+        root = Path(work)
+        expected = {f"u1/photos/{n}.png" for n in range(1000)}
+        (root / "u1" / "photos").mkdir(parents=True)
+        for name in expected:
+            (root / name).touch()
+        compare("media tree 1000", repeat, lambda engine: engine.backup_inventory(root, expected, True))
     binary = bytes(range(256)) * 12288
     content_type = "multipart/form-data; boundary=----Studio_123"
     upload = (b'------Studio_123\r\nContent-Disposition: form-data; name="file"; filename="input.bin"\r\n'

@@ -18,7 +18,7 @@ fn fields<'py>(rows: &Value<'py>, key: &str, args: &mut Vec<Value<'py>>) -> PyRe
 }
 
 #[pyfunction]
-fn archive_page<'py>(
+pub(super) fn archive_page<'py>(
     table: &str,
     owner: &Value<'py>,
     live: &str,
@@ -44,7 +44,7 @@ fn archive_page<'py>(
 }
 
 #[pyfunction]
-fn archive_gallery_page<'py>(
+pub(super) fn archive_gallery_page<'py>(
     query: &str,
     owner: &Value<'py>,
     last: &Value<'py>,
@@ -68,7 +68,7 @@ fn archive_gallery_page<'py>(
 }
 
 #[pyfunction]
-fn archive_parts<'py>(
+pub(super) fn archive_parts<'py>(
     kind: &str,
     owner: &Value<'py>,
     rows: &Value<'py>,
@@ -108,7 +108,7 @@ fn archive_parts<'py>(
 }
 
 #[pyfunction]
-fn archive_protected<'py>(
+pub(super) fn archive_protected<'py>(
     table: &str,
     owner: &Value<'py>,
     rows: &Value<'py>,
@@ -125,7 +125,7 @@ fn archive_protected<'py>(
 }
 
 #[pyfunction]
-fn archive_sources<'py>(source_ids: &Value<'py>) -> PyResult<Query<'py>> {
+pub(super) fn archive_sources<'py>(source_ids: &Value<'py>) -> PyResult<Query<'py>> {
     let ids = source_ids.try_iter()?.collect::<PyResult<Vec<_>>>()?;
     let m = marks(ids.len(), ",");
     query(
@@ -136,7 +136,7 @@ fn archive_sources<'py>(source_ids: &Value<'py>) -> PyResult<Query<'py>> {
 }
 
 #[pyfunction]
-fn search_snippets<'py>(
+pub(super) fn search_snippets<'py>(
     page: &Value<'py>,
     mark: &Value<'py>,
     tokens: &Value<'py>,
@@ -229,7 +229,7 @@ fn activity_minutes(usual: Option<f64>, now: f64, since: f64) -> Option<u64> {
 }
 
 #[pyfunction]
-fn section_update<'py>(
+pub(super) fn section_update<'py>(
     table: &str,
     changes: &Bound<'py, PyDict>,
     item: &Value<'py>,

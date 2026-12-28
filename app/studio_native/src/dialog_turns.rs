@@ -17,7 +17,7 @@ fn settings<'py>(raw: &Value<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn turn_parameters<'py>(
+pub(crate) fn turn_parameters<'py>(
     profile: &Dict<'py>,
     raw: &Value<'py>,
     reasoning: &Dict<'py>,
@@ -108,7 +108,7 @@ fn browser_answer_fields<'py>(body: &Value<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn dialog_title<'py>(
+pub(crate) fn dialog_title<'py>(
     previous: &Value<'py>,
     body: &Value<'py>,
     raw: &Value<'py>,
@@ -261,7 +261,7 @@ fn pending_answer<'py>(view: &Value<'py>, raw: &Value<'py>) -> PyResult<Option<V
 }
 
 #[pyfunction]
-fn pending_signature(pending_id: &Value<'_>, body: &Value<'_>) -> PyResult<String> {
+pub(crate) fn pending_signature(pending_id: &Value<'_>, body: &Value<'_>) -> PyResult<String> {
     let py = body.py();
     let fields = (
         "pending",

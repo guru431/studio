@@ -7,7 +7,7 @@ type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn dialog_stats_queries<'py>(
+pub(crate) fn dialog_stats_queries<'py>(
     uid: &Value<'py>,
     by: &str,
     now: &Value<'py>,
@@ -35,7 +35,7 @@ fn dialog_stats_queries<'py>(
 }
 
 #[pyfunction]
-fn dialog_budget_query<'py>(
+pub(crate) fn dialog_budget_query<'py>(
     uid: &Value<'py>,
     midnight: &Value<'py>,
     end: &Value<'py>,
@@ -49,7 +49,7 @@ fn dialog_budget_query<'py>(
 }
 
 #[pyfunction]
-fn dialog_file_queries<'py>(chat: &Value<'py>) -> PyResult<Value<'py>> {
+pub(crate) fn dialog_file_queries<'py>(chat: &Value<'py>) -> PyResult<Value<'py>> {
     let attachments = (
         "SELECT a.name, a.media_id, md.size, md.mime FROM attachments a JOIN messages m ON m.id = a.message_id JOIN \
         media md ON md.id = a.media_id AND md.user_id = a.user_id WHERE m.chat_id = ? AND m.unchosen = 0 ORDER BY \
@@ -72,7 +72,7 @@ fn dialog_file_queries<'py>(chat: &Value<'py>) -> PyResult<Value<'py>> {
 }
 
 #[pyfunction]
-fn dialog_version_queries<'py>(
+pub(crate) fn dialog_version_queries<'py>(
     chat: &Value<'py>,
     uid: &Value<'py>,
     limit: usize,
@@ -93,7 +93,10 @@ fn dialog_version_queries<'py>(
 }
 
 #[pyfunction]
-fn dialog_archive_queries<'py>(chat: &Value<'py>, uid: &Value<'py>) -> PyResult<Value<'py>> {
+pub(crate) fn dialog_archive_queries<'py>(
+    chat: &Value<'py>,
+    uid: &Value<'py>,
+) -> PyResult<Value<'py>> {
     let media = (
         "SELECT a.media_id FROM attachments a JOIN messages m ON m.id=a.message_id WHERE m.chat_id=? AND a.user_id=? \
         UNION SELECT media_id FROM chat_media WHERE chat_id=? AND user_id=? AND deleted IS NULL",
@@ -214,7 +217,7 @@ fn dialog_printable(tokens: &Value<'_>, document: &Value<'_>) -> PyResult<bool> 
 }
 
 #[pyfunction]
-fn dialog_copy_queries<'py>(
+pub(crate) fn dialog_copy_queries<'py>(
     columns: Vec<String>,
     source: &Value<'py>,
     point: &Value<'py>,
@@ -265,7 +268,7 @@ fn dialog_copy_queries<'py>(
 }
 
 #[pyfunction]
-fn dialog_copy_ids<'py>(rows: &Value<'py>, uuid: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(crate) fn dialog_copy_ids<'py>(rows: &Value<'py>, uuid: &Value<'py>) -> PyResult<Dict<'py>> {
     let ids = PyDict::new(rows.py());
     for row in rows.try_iter()? {
         ids.set_item(row?.get_item("id")?, uuid.call0()?.getattr("hex")?)?;

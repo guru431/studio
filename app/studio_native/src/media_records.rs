@@ -36,7 +36,7 @@ fn media_storage_path(
 }
 
 #[pyfunction]
-fn media_purge_values<'py>(
+pub(super) fn media_purge_values<'py>(
     uid: &Value<'py>,
     rows: &Value<'py>,
     now: &Value<'py>,
@@ -50,7 +50,7 @@ fn media_purge_values<'py>(
 }
 
 #[pyfunction]
-fn media_waiting_filter<'py>(
+pub(super) fn media_waiting_filter<'py>(
     uid: &Value<'py>,
     saving: &Value<'py>,
 ) -> PyResult<(String, List<'py>)> {
@@ -77,7 +77,7 @@ fn media_waiting_filter<'py>(
 }
 
 #[pyfunction]
-fn media_orphan_batch<'py>(
+pub(super) fn media_orphan_batch<'py>(
     rows: &Value<'py>,
     saving: &Value<'py>,
     now: &Value<'py>,
@@ -183,7 +183,7 @@ fn media_archive_entries<'py>(
 }
 
 #[pyfunction]
-fn library_unpublished<'py>(
+pub(super) fn library_unpublished<'py>(
     entries: &Dict<'py>,
     previous: &Value<'py>,
 ) -> PyResult<Vec<Value<'py>>> {
@@ -237,7 +237,7 @@ fn library_destination<'py>(
 }
 
 #[pyfunction]
-fn library_committed(existing: &Value<'_>, entries: &Dict<'_>) -> PyResult<bool> {
+pub(super) fn library_committed(existing: &Value<'_>, entries: &Dict<'_>) -> PyResult<bool> {
     if !existing.is_truthy()? {
         return Ok(false);
     }
@@ -250,7 +250,7 @@ fn library_committed(existing: &Value<'_>, entries: &Dict<'_>) -> PyResult<bool>
 }
 
 #[pyfunction]
-fn library_transfers<'py>(
+pub(super) fn library_transfers<'py>(
     prepared: &Dict<'py>,
     folder: &Value<'py>,
     ids: &Value<'py>,

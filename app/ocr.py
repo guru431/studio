@@ -249,8 +249,7 @@ def attachment_text(scan_id: str, marks: bool = True) -> str:
     перевода — нет: переводить в ней нечего, число таких страниц — итог записи), пустые пропущены. Не длиннее
     documents.TEXT_MAX_CHARS (спека 6.5): дальше — обрезка с пометкой, а не отказ — распознанное уже стоило минут
     карты."""
-    rows = state.DB.execute("SELECT n, state, text, detail FROM scan_pages WHERE scan_id = ? ORDER BY n", (scan_id,))
-    return core.scan_excerpt(rows, marks, documents.TEXT_MAX_CHARS)
+    return core.scan_attachment_text(state.DB, scan_id, marks, documents.TEXT_MAX_CHARS)
 
 
 def _attachment(attachment_id: "str | None", text: str) -> None:
@@ -318,16 +317,9 @@ def create(user_id: int, conn, model: str, name: str, *, origin: str, source_med
         cleaner_route.refuse_ocr(conn, attachment_id is not None and cleaner_route.attachment_routed(attachment_id))
     _check_queue(user_id)
     sid, now = uuid.uuid4().hex, clock.NOW()
-    record, entries = core.scan_insert((sid, user_id, QUEUED, now), (conn, model, mcp_source),
-                                       (name, source_media_id, origin, attachment_id), pages)
-    state.DB.execute("BEGIN")
-    try:
-        state.DB.execute(*record)
-        state.DB.executemany(*entries)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    with state.transaction(nested=False):
+        core.scan_create(state.DB, (sid, user_id, QUEUED, now), (conn, model, mcp_source),
+                         (name, source_media_id, origin, attachment_id), pages)
     JOBS[sid] = Job(id=sid, user_id=user_id, conn=conn, mcp_source=mcp_source, stage_at=now,
                     epoch=operations.capture(user_id))
     log.info("распознавание %s: в очереди, %d стр.", sid[:8], len(pages))
@@ -335,12 +327,7 @@ def create(user_id: int, conn, model: str, name: str, *, origin: str, source_med
 
 
 def _private_scan(scan_id: str) -> bool:
-    row = state.DB.execute("SELECT attachment_id FROM scans WHERE id = ?", (scan_id,)).fetchone()
-    if row is not None and row["attachment_id"] is not None and cleaner_route.attachment_routed(row["attachment_id"]):
-        return True
-    translations = state.DB.execute("SELECT cleaner_used, user_id, connection_id FROM translations"
-                                    " WHERE scan_id = ?", (scan_id,)).fetchall()
-    return any(r["cleaner_used"] or cleaner_route.dialog_routed(r["user_id"], r["connection_id"]) for r in translations)
+    return core.scan_private(state.DB, scan_id, cleaner_route.attachment_routed, cleaner_route.dialog_routed)
 
 
 def retry(user_id: int, scan_id: str, page: "int | None" = None) -> None:
@@ -350,26 +337,14 @@ def retry(user_id: int, scan_id: str, page: "int | None" = None) -> None:
     прежний. У документа из чата текст вложения до итога пуст — ход ждёт документ, как при первой загрузке;
     итог пересобирает его (`attachment_text`). Идёт — 409 `running`, нечего — 409 `nothing`, подключения нет —
     409 `no_connection`, очередь полна — 409 `busy`."""
-    row = state.DB.execute("SELECT state, connection_id, attachment_id, mcp_source FROM scans WHERE id = ? AND user_id = ?"
-                           " AND deleted IS NULL", (scan_id, user_id)).fetchone()
-    core.scan_terminal(row, TERMINAL, HTTPException)
-    pages = state.DB.execute(*core.scan_retry_query(scan_id, page)).fetchall()
-    if not pages:
-        raise HTTPException(409, {"code": "nothing", "message": "распознавать заново нечего"})
+    row, pages = core.scan_retry_input(state.DB, user_id, scan_id, page, TERMINAL, HTTPException)
     conn, source = _saved_source(user_id, row)
     if conn is not None:
         cleaner_route.refuse_ocr(conn, _private_scan(scan_id))
     operations.check(user_id)
     _check_queue(user_id)
-    changes = core.scan_retry_updates(scan_id, pages, row, QUEUED)
-    state.DB.execute("BEGIN")
-    try:
-        for query in changes:
-            state.DB.execute(*query)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    with state.transaction(nested=False):
+        core.scan_requeue(state.DB, scan_id, pages, row, QUEUED)
     JOBS[scan_id] = Job(id=scan_id, user_id=user_id, conn=conn, mcp_source=source, stage_at=clock.NOW(),
                         epoch=operations.capture(user_id))
     log.info("распознавание %s: заново, %d стр.", scan_id[:8], len(pages))
@@ -380,12 +355,7 @@ def again(user_id: int, scan_id: str, conn, model: str, *, mcp_source=None) -> s
     исходного PDF (и уже нарисованных PNG страниц) или фото страниц; ждут все страницы, кроме страниц текстового
     слоя (их текст — без правок, `edit_page`). Номера страниц — прежние. Прежний документ остаётся — их можно сравнить. Идёт — 409 `running`, файла нет — 404 `gone`, очередь
     полна — 409 `busy`."""
-    row = state.DB.execute("SELECT name, state, source_media_id FROM scans WHERE id = ? AND user_id = ?"
-                           " AND deleted IS NULL", (scan_id, user_id)).fetchone()
-    core.scan_terminal(row, TERMINAL, HTTPException)
-    pages = core.scan_repeat(state.DB.execute(
-        "SELECT n, state, media_id, coalesce(recognized, text) AS text FROM scan_pages"
-        " WHERE scan_id = ? ORDER BY n", (scan_id,)))
+    row, pages = core.scan_repeat_input(state.DB, user_id, scan_id, TERMINAL, HTTPException)
     source = row["source_media_id"]
     files, media_ids = core.scan_repeat_files(source, pages)
     mcp_sections.require_repeat_target(user_id, "scans", scan_id, mcp_source, source, *media_ids)
@@ -462,8 +432,7 @@ def _store(job: Job) -> None:
 
 def _text(scan_id: str) -> str:
     """Текст документа для поиска (`scans.text`): страницы с текстом (`done`, `layer`) подряд."""
-    return core.scan_text(state.DB.execute(
-        "SELECT text FROM scan_pages WHERE scan_id = ? AND state IN ('done', 'layer') ORDER BY n", (scan_id,)))
+    return core.scan_history_text(state.DB, scan_id)
 
 
 def _finish(scan_id: str, state_: str, detail_: str, text: "str | None" = None) -> None:
@@ -471,22 +440,8 @@ def _finish(scan_id: str, state_: str, detail_: str, text: "str | None" = None) 
     успело распознаться: выгрузка и «В чат» его отдают (`_readable`). Поиск строк для PDF (`find_lines`) кончается
     прежним итогом документа (`layer_prior`) — без уведомления, вложение и текст не меняются; его отказ — в
     LINES_FAILED."""
-    prior = state.DB.execute("SELECT layer_prior FROM scans WHERE id = ? AND finished IS NULL", (scan_id,)).fetchone()
-    if query := core.scan_layer_finish(prior, scan_id):
-        state.DB.execute(*query)
-        if state_ == "error":
-            LINES_FAILED[scan_id] = detail_
-        return
-    if text is None:
-        text = _text(scan_id) or None
-    changed = state.DB.execute(*core.document_outcome(scan_id, state_, detail_, clock.NOW(), text, False)).rowcount
-    if not changed:
-        return
-    if state.DB.execute(f"SELECT 1 FROM scans WHERE id = ? AND {SERVED}", (scan_id,)).fetchone() is None:
-        push.job_finished("scans", scan_id)
-    row = state.DB.execute("SELECT attachment_id FROM scans WHERE id = ?", (scan_id,)).fetchone()
-    if row is not None:
-        _attachment(row["attachment_id"], attachment_text(scan_id) if state_ == "done" else attachment_marker(detail_))
+    core.scan_complete(state.DB, scan_id, (state_, detail_, text), SERVED, clock.NOW,
+                       (LINES_FAILED, push.job_finished, attachment_marker), documents.TEXT_MAX_CHARS)
 
 
 def _check(job: Job) -> None:
@@ -875,11 +830,7 @@ async def request_cancel(user_id: int, scan_id: str) -> str:
         log.info("распознавание %s: отменено в очереди", scan_id[:8])
         settle_later()
         return "cancelled"
-    job = JOBS.get(scan_id)
-    if query := core.document_cancel(scan_id, job, row["state"], CANCELLING, False):
-        state.DB.execute(*query)
-        return "cancelling"
-    return row["state"]
+    return core.document_interrupt(state.DB, scan_id, JOBS.get(scan_id), row["state"], CANCELLING, False)
 
 
 def recover() -> None:
@@ -889,17 +840,9 @@ def recover() -> None:
     «Остановить». Слот шлюза прерванного посреди страницы взят, а `LEASED` прежнего процесса — только в памяти:
     его сохранила остановка (`stop`, settings LEASE_KEY), а после аварии — подключения идущих; всё это снова в
     LEASED (`lease_lost`), release — после старта (`resume_queued`)."""
-    kept = state.DB.execute("SELECT value FROM settings WHERE key = ?", (LEASE_KEY,)).fetchone()
-    state.DB.execute("DELETE FROM settings WHERE key = ?", (LEASE_KEY,))
-    for uid, cid in core.json_decode(kept[0]) if kept is not None else []:
-        lease_lost(uid, cid)
-    rows = state.DB.execute(core.document_restart(False)[0]).fetchall()
-    for row in rows:
-        _finish(row["id"], "error", INTERRUPTED)
-        if row["state"] != "queued":
-            lease_lost(row["user_id"], row["connection_id"])
-    if rows:
-        log.warning("распознавания: %d прервано перезапуском", len(rows))
+    count = core.scan_recover(state.DB, LEASE_KEY, lease_lost, _finish, INTERRUPTED)
+    if count:
+        log.warning("распознавания: %d прервано перезапуском", count)
 
 
 def lease_lost(user_id: int, connection_id: int) -> None:
@@ -916,21 +859,8 @@ def resume_queued() -> None:
     """Старт службы (после recover и state.HTTP): ждущие документы — снова в очередь своего пользователя с
     подключением документа (его нет — ошибка словами), раннер — с поколением истории старта
     (`operations.snapshot`): очистка истории после него их сохранение запрещает."""
-    rows = state.DB.execute(core.document_restart(False)[1]).fetchall()
-    for row in rows:
-        if row["disabled"] or row["deleted"] is not None:
-            # У такой строки не будет раннера. Не оставляем её держать слот в _scanning().
-            _finish(row["id"], "cancelled", CANCELLED)
-            continue
-        try:
-            # документ принят до смены правил доступа — доделывается и без доступа к общему подключению
-            conn, source = _saved_source(row["user_id"], row, gate=False)
-        except HTTPException:
-            _finish(row["id"], "error", NO_CONNECTION)
-            continue
-        JOBS[row["id"]] = Job(id=row["id"], user_id=row["user_id"], conn=conn, mcp_source=source, stage_at=clock.NOW(),
-                              epoch=operations.snapshot(row["user_id"]))
-    users = core.scan_users(rows, JOBS)
+    users = core.scan_restore_queue(state.DB, JOBS, (_saved_source, Job, clock.NOW, operations.snapshot),
+                                     _finish, (CANCELLED, NO_CONNECTION), HTTPException)
     for uid in users:
         kick(uid)
     if users:
@@ -943,9 +873,7 @@ async def stop_user(user_id: int) -> None:
     """Стирание истории, удаление и отключение учётки: ждущие отменены, идущий оборван сразу. Затем release
     фоном (стирание его не ждёт): слот держали для отменённых, а оборванную страницу шлюз ещё считает —
     на 409 release повторяет (`release`)."""
-    for row in state.DB.execute("SELECT id FROM scans WHERE user_id = ? AND state = 'queued'", (user_id,)).fetchall():
-        _finish(row["id"], "cancelled", CANCELLED)
-        JOBS.pop(row["id"], None)
+    core.document_stop_waiting(state.DB, user_id, False, JOBS, _finish, CANCELLED)
     for task in core.document_stop_tasks(user_id, JOBS, RUNNERS, False):
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
@@ -1162,14 +1090,11 @@ def _editable(user_id: int, sid: str, n: int):
     return row
 
 
-def _edited(row) -> None:
-    """После правки страницы (в её транзакции): текст документа — в поиск (search_scans_au), у готового
-    документа из чата — в ещё не отправленное вложение. Отправленное вложение — история хода, оно не меняется."""
-    sid = row["id"]
-    state.DB.execute("UPDATE scans SET text = ? WHERE id = ?", (_text(sid) or None, sid))
-    if row["attachment_id"] is not None and row["state"] == "done":
-        text = attachment_text(sid)
-        state.DB.execute(*core.scan_attachment_update(row["attachment_id"], text, True))
+def _edited(row, n, text=None) -> None:
+    """Обновить страницу, поиск и неотправленное вложение одним изменением. None возвращает оригинал."""
+    with state.transaction(nested=False):
+        core.scan_edit_page(state.DB, row, n, text, (ocr_quality.INCOMPLETE, ocr_quality.CHECK_TEXT),
+                            documents.TEXT_MAX_CHARS)
 
 
 @router.patch("/{sid}/pages/{n}")
@@ -1184,15 +1109,7 @@ async def edit_page(sid: str, n: int, body: PageIn, request: Request):
         text = core.scan_edited(documents.nfc(body.text), PAGE_TEXT_MAX)
     except ValueError as exc:
         raise HTTPException(422, {"code": "input", "message": str(exc)}) from None
-    state.DB.execute("BEGIN")
-    try:
-        # SET видит прежнюю строку: recognized — распознанный до первой правки
-        state.DB.execute(*core.scan_page_change(sid, n, text, False, ocr_quality.INCOMPLETE, ocr_quality.CHECK_TEXT))
-        _edited(row)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    _edited(row, n, text)
     log.info("ocr %s: страница %d правлена", sid[:8], n)
     return _full(_row(uid, sid))
 
@@ -1203,18 +1120,7 @@ async def restore_page(sid: str, n: int, request: Request):
     есть. Ответ — документ со страницами."""
     uid = request.state.user.id
     row = _editable(uid, sid, n)
-    state.DB.execute("BEGIN")
-    try:
-        original = state.DB.execute("SELECT recognized FROM scan_pages WHERE scan_id = ? AND n = ?",
-                                    (sid, n)).fetchone()[0]
-        query = core.scan_page_change(sid, n, original, True, ocr_quality.INCOMPLETE, ocr_quality.CHECK_TEXT)
-        if query is not None:
-            state.DB.execute(*query)
-        _edited(row)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    _edited(row, n)
     log.info("ocr %s: страница %d — распознанный текст", sid[:8], n)
     return _full(_row(uid, sid))
 

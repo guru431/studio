@@ -48,7 +48,7 @@ fn probe_route<'py>(
 }
 
 #[pyfunction]
-fn probe_layers(row: &Dict<'_>, words: Option<&str>) -> PyResult<()> {
+pub(super) fn probe_layers(row: &Dict<'_>, words: Option<&str>) -> PyResult<()> {
     let py = row.py();
     if let Some(words) = words {
         row.set_item("reach", obj!(py,"ok"=>false,"words"=>words))?;
@@ -57,7 +57,7 @@ fn probe_layers(row: &Dict<'_>, words: Option<&str>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn probe_model_ids<'py>(listed: Option<&List<'py>>) -> PyResult<Option<List<'py>>> {
+pub(super) fn probe_model_ids<'py>(listed: Option<&List<'py>>) -> PyResult<Option<List<'py>>> {
     let Some(rows) = listed else { return Ok(None) };
     let ids = PyList::empty(rows.py());
     for model in rows {
@@ -67,7 +67,7 @@ fn probe_model_ids<'py>(listed: Option<&List<'py>>) -> PyResult<Option<List<'py>
 }
 
 #[pyfunction]
-fn probe_discovery<'py>(
+pub(super) fn probe_discovery<'py>(
     sections: Vec<String>,
     srvllm: bool,
     slot_ids: &Value<'py>,
@@ -101,7 +101,7 @@ fn probe_refused(status: u16, keys: &Dict<'_>, reason: Option<&str>) -> PyResult
 }
 
 #[pyfunction]
-fn probe_result<'py>(
+pub(super) fn probe_result<'py>(
     py: Python<'py>,
     status: u16,
     ms: u64,
@@ -117,7 +117,7 @@ fn probe_result<'py>(
 }
 
 #[pyfunction]
-fn browser_check<'py>(
+pub(super) fn browser_check<'py>(
     py: Python<'py>,
     models: Option<&List<'py>>,
     routes: Option<&List<'py>>,

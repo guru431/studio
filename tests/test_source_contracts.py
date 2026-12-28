@@ -106,6 +106,15 @@ def test_new_encryption_writers_have_a_backup_category_or_an_ephemeral_lifetime(
     }
     # Установочный билет моста, билет MCP, снимок прокси задания и временная проба голоса.
     ephemeral = {"agents", "mcp_sections", "media_workbench", "voices"}
-    writers = {file.stem for file in APP.glob("*.py") if "security.encrypt(" in file.read_text(encoding="utf-8")}
+    # Include callbacks passed to PyO3 as well as direct calls. Ignore prose in comments and docstrings.
+    writers = set()
+    for path in APP.glob("*.py"):
+        source = path.read_bytes()
+        if b"encrypt" not in source:
+            continue
+        tree = ast.parse(source, str(path))
+        if any(isinstance(node, ast.Attribute) and node.attr == "encrypt" and
+               isinstance(node.value, ast.Name) and node.value.id == "security" for node in ast.walk(tree)):
+            writers.add(path.stem)
     assert writers == permanent.keys() | ephemeral
     assert set(permanent.values()) <= {name for name, _, _ in manage._ENCRYPTED_COLUMNS}

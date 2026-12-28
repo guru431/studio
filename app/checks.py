@@ -73,9 +73,7 @@ KEY_WORDS = {401: "не принят (401): введите токен занов
 
 
 def key_of(response: httpx.Response) -> dict:
-    code = response.status_code
-    body = {} if code in (200, 401, 403) else upstream.json_body(response)
-    return core.key_state(code, body, KEY_WORDS, WORDS_MAX)
+    return core.provider_key_state(response, KEY_WORDS, WORDS_MAX, None)
 
 
 UNVERIFIED = {"state": "unverified", "code": 200,
@@ -94,13 +92,6 @@ async def _route(conn, url: str) -> "tuple[dict, httpx.Response | None]":
     return core.probe_route(route, _ms(start), r.status_code, key_of(r), None), r
 
 
-def _routed_key(r: httpx.Response, conn) -> dict:
-    """Ключ провайдера по ответу Cleaner: отказ самого Cleaner (его ключи, адрес) — его словами, не «токен не принят»."""
-    if cleaner_route.refusal(r) is not None and r.status_code != 200:
-        return {"state": "unknown", "code": r.status_code, "words": cleaner_route.words(r)[:WORDS_MAX]}
-    return key_of(r)
-
-
 async def _routed(conn, path: str) -> "tuple[dict, httpx.Response | None]":
     """Строка паспорта подключения через Cleaner: `GET` шлюза агентов с ключом и адресом провайдера. Не настроенный
     или недоступный Cleaner — строка «не отвечает» его словами."""
@@ -114,37 +105,26 @@ async def _routed(conn, path: str) -> "tuple[dict, httpx.Response | None]":
         return core.probe_route(route, None, None, None, refused_words(e, conn)), None
     except httpx.HTTPError as e:
         return core.probe_route(route, None, None, None, cleaner_route.down(e, CHECK_TIMEOUT_SEC)), None
-    return core.probe_route(route, _ms(start), r.status_code, _routed_key(r, conn), None), r
-
-
-def _layers(row: dict, r: "httpx.Response | None") -> None:
-    """Самопроверка Cleaner `{ok, checks[{name, ok}]}`: не пройденные проверки — слова строки `reach`."""
-    if r is None:
-        return
-    words = cleaner_route.words(r)[:WORDS_MAX] if r.status_code != 200 else core.cleaner_layers(upstream.json_body(r)) or None
-    core.probe_layers(row, words)
+    ms = _ms(start)
+    key = core.provider_key_state(r, KEY_WORDS, WORDS_MAX, cleaner_route)
+    return core.probe_route(route, ms, r.status_code, key, None), r
 
 
 async def _check_routed(conn, snap: tuple) -> dict:
     models_row, r = await _routed(conn, "/models")
     listed = _listed(models_row, r)
     layers_row, r2 = await _routed(conn, "/cleaner/check")
-    _layers(layers_row, r2)
-    ids = core.probe_model_ids(listed)
-    models = capabilities.models(conn, listed or [], None, MODELS_MAX)
-    return _save(conn, snap, passport(conn, "server", [models_row, layers_row], models, _probes(snap)),
-                 found_of(conn, None, ids))
+    core.provider_layers(layers_row, r2, cleaner_route.words, WORDS_MAX)
+    return _report(conn, snap, [models_row, layers_row], listed, None)
+
+
+def _model_rules():
+    return capabilities.ID_MAX, connections.CONTEXT_FIELDS, capabilities.NAME_RULES, MODELS_MAX
 
 
 def _listed(row: dict, r: "httpx.Response | None") -> "list[dict] | None":
     """Модели ответа 200 (записи capabilities.model_entry); иначе None — списка нет."""
-    if r is None or r.status_code != 200:
-        return None
-    data = upstream.json_body(r).get("data")
-    entries = core.passport_entries(data, capabilities.ID_MAX, connections.CONTEXT_FIELDS,
-                                    capabilities.NAME_RULES, MODELS_MAX)
-    row["count"] = len(entries)
-    return entries
+    return core.provider_listing(row, r, _model_rules())
 
 
 def _urls(conn) -> list[str]:
@@ -163,9 +143,7 @@ def outcome(routes: list[dict]) -> str:
 
 def found_of(conn, slot_ids: "list[str] | None", listed: "list[str] | None") -> dict:
     """Same discovery names as a refresh in the section editor."""
-    links = sections.sections_of(conn.user_id, conn.id)
-    models = core.probe_discovery(links, conn.kind == "srvllm", slot_ids, listed)
-    return {section: sections.discovered(conn, section, ids) for section, ids in models.items()}
+    return core.provider_sections(conn, slot_ids, listed, sections)
 
 
 def _probes(snap: tuple) -> dict:
@@ -206,10 +184,13 @@ async def check(conn) -> dict:
                 first["key"] = dict(UNVERIFIED)
         for url in urls[1:]:
             routes.append((await _route(conn, url))[0])
-    ids = core.probe_model_ids(listed)
-    models = capabilities.models(conn, listed or [], slot_ids, MODELS_MAX)
-    return _save(conn, snap, passport(conn, "server", routes, models, _probes(snap)),
-                 found_of(conn, slot_ids, ids))
+    return _report(conn, snap, routes, listed, slot_ids)
+
+
+def _report(conn, snap, routes, listed, slot_ids):
+    built, found = core.provider_check_report(conn, snap, routes, listed, slot_ids, MODELS_MAX,
+                                              (passport, _probes, found_of))
+    return _save(conn, snap, built, found)
 
 
 def _changed() -> HTTPException:
@@ -289,13 +270,8 @@ async def probe(conn, model: str) -> dict:
         result = {"ok": False, "ms": None, "words": cleaner_route.down(e, PROBE_TIMEOUT_SEC) if conn.routed
                   else _down(e, PROBE_TIMEOUT_SEC).replace("не отвечает", "не ответила")}
     else:
-        ms = _ms(start)
-        own = cleaner_route.refusal(r) if conn.routed and r.status_code != 200 else None
-        if own is not None and r.status_code == 404 and own[0] == "chat":
-            cleaner_route.forget(conn, "probe", str(conn.id))          # контекст удалили в Cleaner: следующий — новый
-        refused = profiles.refusal(r.text, params) if r.status_code == 400 and own is None else None
-        reason = "" if r.status_code == 200 else cleaner_route.words(r) if own is not None else refused or _refusal(r)
-        result = core.probe_result(r.status_code, ms, reason, WORDS_MAX)
+        result = core.provider_probe_answer(r, conn, params, _ms(start), WORDS_MAX,
+                                            (cleaner_route, profiles.refusal, _refusal))
     result |= {"at": clock.NOW(), "source": "server"}
     built = _with_probes(conn, snap, "server", {model: result})
     if not connections.save_passport(snap, built):
@@ -368,23 +344,12 @@ def put_passport(conn, body: PassportIn) -> dict:
     for model in body.probes or {}:
         _checked_model(conn, model)
     fresh = core.probe_snapshot(body.probes, clock.NOW)
-    found = {}
     snap = connections.snapshot(conn)
-    if body.routes is None and body.models is None:
-        built = _with_probes(conn, snap, "browser", fresh)
-    else:
-        probes = {**_probes(snap), **fresh}
-        models, routes = core.browser_check(body.models, body.routes)
-        listed = core.passport_entries(models, capabilities.ID_MAX, connections.CONTEXT_FIELDS,
-                                       capabilities.NAME_RULES, MODELS_MAX)
-        built = passport(conn, "browser", routes,
-                          capabilities.models(conn, listed, None, MODELS_MAX), probes)
-        if body.models is not None:
-            found = found_of(conn, None, core.probe_model_ids(listed))
+    built, found, result = core.provider_browser_report(
+        conn, body, connections.passport_at(snap), fresh, _model_rules(), (clock.NOW, capabilities.profile, found_of))
     if not connections.save_passport(snap, built):
         raise _changed()
-    log.info("пользователь %d: подключение %d — проверка браузером %s", conn.user_id, conn.id,
-             outcome(built["routes"]) if body.routes is not None else "модели" if body.models is not None else "пробный-ответ")
+    log.info("пользователь %d: подключение %d — проверка браузером %s", conn.user_id, conn.id, result)
     return {"passport": built, "found": found}
 
 

@@ -39,10 +39,8 @@ def expire() -> None:
 
 
 def keep(user_id: int, session: str, aid: int, pid: str, text: str, source: str | None = '', *, external=False) -> str:
-    expire()
-    token = secrets.token_hex(16)
-    VIEWS[user_id] = (token, session, aid, pid, text, source, external, clock.NOW() + TTL)
-    return token
+    return core.preview_keep(VIEWS, (user_id, session, aid, pid), text, source, external, (clock.NOW, TTL),
+                             secrets.token_hex)
 
 
 class _ImageReferences(HTMLParser):
@@ -68,13 +66,7 @@ class _ImageReferences(HTMLParser):
 
 def relative_images(fragment: str, source: str, project_dir: str, path_max: int) -> tuple[str, dict[str, list[str]]]:
     """Only paths below the bridge's project root, using the HTML's directory as the base."""
-    directory = core.preview_directory(source, project_dir)
-    if directory is None:
-        return fragment, {}
-    parser = _ImageReferences(directory, path_max)
-    parser.feed(fragment)
-    parser.close()
-    return core.preview_fragment(fragment, parser.tags), parser.references.mapping()
+    return core.preview_relative_images(fragment, source, project_dir, path_max, _ImageReferences)
 
 
 def document(fragment: str, images: Sequence[tuple[list[str], str]] = ()) -> str:

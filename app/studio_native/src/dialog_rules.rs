@@ -131,7 +131,7 @@ fn dialog_pending_model(
 }
 
 #[pyfunction]
-fn dialog_mcp_usage<'py>(
+pub(crate) fn dialog_mcp_usage<'py>(
     task: &Value<'py>,
     text: &Bound<'py, PyString>,
     usage: &Dict<'py>,
@@ -160,7 +160,7 @@ fn dialog_mcp_usage<'py>(
 }
 
 #[pyfunction]
-fn dialog_end_round<'py>(
+pub(crate) fn dialog_end_round<'py>(
     ending: &Value<'py>,
     calls: &Value<'py>,
     text: &Value<'py>,
@@ -316,7 +316,7 @@ fn mcp_upload_checksum<'py>(data: &Value<'py>) -> PyResult<Bound<'py, PyBytes>> 
 }
 
 #[pyfunction]
-fn mcp_file_delivery(
+pub(crate) fn mcp_file_delivery(
     current: bool,
     protected: bool,
     preview: bool,
@@ -341,7 +341,11 @@ fn mcp_file_delivery(
 }
 
 #[pyfunction]
-fn mcp_search_allowed(unified: bool, hint: &Value<'_>, protected: &Value<'_>) -> PyResult<bool> {
+pub(crate) fn mcp_search_allowed(
+    unified: bool,
+    hint: &Value<'_>,
+    protected: &Value<'_>,
+) -> PyResult<bool> {
     Ok(!unified
         || (hint.get_item("open_world")?.is_truthy()?
             && hint.get_item("confirm")?.is_none()

@@ -56,28 +56,19 @@ async def probe(uid, kind=None):
     """Запрос самого моста. Сервер сам задаёт его содержимое и предел ответа."""
     if not studio_cli.allowed(uid):
         return None
-    row = state.DB.execute("SELECT settings, token_enc FROM studio_cli").fetchone()
-    config = studio_cli.Config.model_validate_json(row["settings"])
-    vision = studio_cli.vision() if kind == "vision" else None
-    if kind == "vision" and not vision:
+    target = core.cli_probe_target(state.DB, kind, studio_cli.Config.model_validate_json,
+                                   studio_cli.vision, studio_cli.gateway)
+    if target is None:
         return {"warning": "policy"}
-    model = vision if vision and vision != "main" else config.model
-    if not studio_cli.gateway(config.api_url):
-        return {"warning": "policy"}
+    row, config, _, model, timeout = target
     try:
         response = await upstream.request(
             SimpleNamespace(id="studio_cli"), "POST", config.api_url + PATHS[0],
             headers={"anthropic-version": "2023-06-01"}, auth="Bearer " + security.decrypt(row["token_enc"]),
-            json=_probe_body(kind, model),
-            timeout=min(30, config.timeout_ms / 1000))
+            json=_probe_body(kind, model), timeout=timeout)
         if not studio_cli.allowed(uid):
             return None
-        status = response.status_code
-        content = core.cli_probe_content(status, core.json_decode(response.content) if status == 200 else None)
-        changed = not isinstance(content, str) and (
-            state.DB.execute("SELECT settings, token_enc FROM studio_cli").fetchone() != row
-            or kind == "vision" and studio_cli.vision() != vision)
-        return core.cli_probe_result(content, kind, changed, model, config.context)
+        return core.cli_check_probe(state.DB, response, kind, target, studio_cli.vision)
     except InvalidToken:
         return {"warning": "auth"}
     except (ValueError, RecursionError, TimeoutError, httpx.HTTPError, upstream.UpstreamRefused):
@@ -86,13 +77,7 @@ async def probe(uid, kind=None):
 
 def authorize(link, turn, purpose=None):
     import project_access
-    row = state.DB.execute(
-        "SELECT t.user_id, t.project, c.settings, c.token_enc FROM studio_cli_turns t"
-        " JOIN agents a ON a.id=t.agent_id JOIN users u ON u.id=a.user_id JOIN studio_cli c ON c.enabled=1"
-        " WHERE t.agent_id=? AND t.turn=? AND t.created>? AND a.key_hash=? AND NOT u.disabled",
-        (link.agent_id, turn, clock.NOW() - 86400, link.key_hash)).fetchone()
-    if not row or not studio_cli.available(row["user_id"], link.user_id):
-        raise PermissionError
+    row = core.cli_active_turn(state.DB, link, turn, clock.NOW(), studio_cli.available)
     uid, pid = row["user_id"], row["project"]
     project_access.agent(uid, link.agent_id, pid)
     if project_access.role(uid, link.agent_id, pid) == "viewer":
@@ -100,10 +85,7 @@ def authorize(link, turn, purpose=None):
     config = studio_cli.Config.model_validate_json(row["settings"])
     if not studio_cli.gateway(config.api_url):
         raise PermissionError
-    android = bool(getattr(link, "hello", {}).get("android_v1"))
-    owner = uid == link.user_id
-    target = studio_cli.vision() if android and owner and purpose == "vision" else None
-    config.model = core.cli_target_model(config.model, android, owner, purpose, target)
+    config.model = core.cli_resolve_model(config.model, link, uid, purpose, studio_cli.vision)
     return config, row["token_enc"]
 
 
@@ -123,11 +105,7 @@ class Relay:
         self.size = 0
 
     def close(self):
-        for request in self.pending.values():
-            request.task.cancel()
-        self.discarding.clear()
-        for task in self.replies:
-            task.cancel()
+        core.cli_relay_close(self.pending, self.discarding, self.replies)
 
     async def _busy(self, rid):
         with contextlib.suppress(Exception):
@@ -135,9 +113,7 @@ class Relay:
 
     def _finished(self, rid):
         global buffered
-        request = self.pending.pop(rid)
-        buffered -= request.size
-        self.size -= request.size
+        buffered = core.cli_relay_finish(self, rid, buffered)
 
     def _start(self, rid, first):
         queue = asyncio.Queue(PARTS_MAX)
@@ -147,16 +123,10 @@ class Relay:
 
     def receive(self, frame):
         global buffered, refusals
-        free = min(LINK_BUDGET - self.size, PROCESS_BUDGET - buffered)
         limits = PART_CHARS, PARTS_MAX, PENDING_MAX, PER_TURN
-        delivery = core.cli_delivery(frame, self.pending, self.discarding, free, limits, self._start)
-        if delivery is None:
-            return
-        rid, action, size = delivery
-        if action == "accept":
-            self.size += size
-            buffered += size
-        elif action != "cancel":
+        buffered, rejected = core.cli_relay_receive(self, frame, buffered, (LINK_BUDGET, PROCESS_BUDGET), limits)
+        if rejected is not None:
+            rid, action = rejected
             refusals += 1
             if action != "busy":
                 raise ValueError

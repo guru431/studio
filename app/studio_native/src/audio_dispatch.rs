@@ -250,7 +250,7 @@ fn speech_edit_error<'py>(
 }
 
 #[pyfunction]
-fn speech_pending<'py>(
+pub(super) fn speech_pending<'py>(
     row: &Value<'py>,
     sid: &Value<'py>,
 ) -> PyResult<(Value<'py>, Option<Value<'py>>)> {
@@ -264,7 +264,7 @@ fn speech_pending<'py>(
 }
 
 #[pyfunction]
-fn speech_read_route<'py>(
+pub(super) fn speech_read_route<'py>(
     answer: &Value<'py>,
     row: &Value<'py>,
 ) -> PyResult<(Option<Value<'py>>, bool)> {
@@ -280,7 +280,7 @@ fn speech_read_route<'py>(
 }
 
 #[pyfunction]
-fn speech_translation_query<'py>(
+pub(super) fn speech_translation_query<'py>(
     uid: i64,
     origin: Value<'py>,
 ) -> (&'static str, (Value<'py>, i64)) {
@@ -358,7 +358,9 @@ fn transcript_retry_selection<'py>(
 }
 
 #[pyfunction]
-fn transcript_legacy_query<'py>(rid: &Value<'py>) -> PyResult<(String, Bound<'py, PyTuple>)> {
+pub(super) fn transcript_legacy_query<'py>(
+    rid: &Value<'py>,
+) -> PyResult<(String, Bound<'py, PyTuple>)> {
     let mut query = "SELECT j.* FROM mcp_section_jobs j WHERE j.section = 'transcribe' AND j.remote_id IS NULL \
      AND j.status <> 'saving' AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.id = j.id)".to_owned();
     let args = if rid.is_none() {
@@ -371,7 +373,7 @@ fn transcript_legacy_query<'py>(rid: &Value<'py>) -> PyResult<(String, Bound<'py
 }
 
 #[pyfunction]
-fn transcript_file_query<'py>(
+pub(super) fn transcript_file_query<'py>(
     row: &Value<'py>,
     legacy: bool,
 ) -> PyResult<(&'static str, (Value<'py>, Value<'py>))> {

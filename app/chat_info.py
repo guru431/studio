@@ -58,24 +58,17 @@ async def stats(request: Request, days: int = Query(STATS_DAYS, ge=1, le=STATS_D
     now = clock.NOW()
     today = datetime.fromtimestamp(now, zone).date()
     start = datetime.combine(today - timedelta(days=days - 1), time.min, tzinfo=zone).timestamp()
-    names, runs = core.dialog_stats_queries(uid, by, now, start, chat_projects.PROJECTS, chat_projects.VISIBLE)
-    projects = dict(state.DB.execute(*names)) if names else {}
-    out = core.chat_stats(state.DB.execute(*runs), projects, by, zone)
+    interval = None
     if budget:
         midnight = datetime.combine(today, time.min, tzinfo=zone).timestamp()
         end = datetime.combine(today + timedelta(days=1), time.min, tzinfo=zone).timestamp()
-        tokens, today_used = state.DB.execute(*core.dialog_budget_query(uid, midnight, end)).fetchone()
-        out["budget"] = core.usage_budget(tokens, today_used)
-    return out
+        interval = midnight, end
+    return core.dialog_usage(state.DB, uid, by, zone, (now, start), (chat_projects.PROJECTS, chat_projects.VISIBLE),
+                             interval)
 
 
 def file_items(uid, row, *, servers=None) -> list[dict]:
     """Вложения выбранных сообщений, медиа диалога и сохранённые файлы результатов MCP."""
-    chat_id = row["id"]
-    attached, stored, steps = core.dialog_file_queries(chat_id)
-    attachments = state.DB.execute(*attached)
-    local = state.DB.execute(*stored)
-    messages = state.DB.execute(*steps).fetchall()
 
     def resolve(step):
         nonlocal servers
@@ -83,7 +76,7 @@ def file_items(uid, row, *, servers=None) -> list[dict]:
             servers = mcp_files.chat_result_servers(uid, row)
         return mcp_files.chat_result(uid, row, step, servers=servers).get("files")
 
-    return core.dialog_files(attachments, local, chat_id, messages, resolve)
+    return core.dialog_assets(state.DB, row["id"], resolve)
 
 
 @router.get("/chats/{chat_id}/files")
@@ -96,8 +89,7 @@ async def files(chat_id: str, request: Request):
 def _session_versions(uid, row):
     chat_id = row["id"]
     # Шаги без сохранённых файлов не должны вытеснять старые версии из выборки.
-    recent, messages = core.dialog_version_queries(chat_id, uid, CHANGES_LIMIT)
-    return core.session_versions(state.DB.execute(*recent).fetchall(), state.DB.execute(*messages), CHANGES_LIMIT)
+    return core.dialog_version_groups(state.DB, chat_id, uid, CHANGES_LIMIT)
 
 
 @router.get("/chats/{chat_id}/changes")

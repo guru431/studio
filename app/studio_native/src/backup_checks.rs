@@ -47,7 +47,7 @@ pub(super) fn backup_retired<'py>(
     Ok(out)
 }
 
-fn issue(out: &Dict<'_>, message: &str) -> PyResult<()> {
+pub(super) fn issue(out: &Dict<'_>, message: &str) -> PyResult<()> {
     out.as_any()
         .get_item("problems")?
         .cast::<PyList>()?
@@ -55,7 +55,7 @@ fn issue(out: &Dict<'_>, message: &str) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn backup_integrity(out: &Dict<'_>, verdict: &List<'_>) -> PyResult<bool> {
+pub(super) fn backup_integrity(out: &Dict<'_>, verdict: &List<'_>) -> PyResult<bool> {
     let valid = verdict.len() == 1 && verdict.get_item(0)?.eq("ok")?;
     out.set_item("integrity", if valid { "ok" } else { "broken" })?;
     if !valid {
@@ -65,7 +65,7 @@ fn backup_integrity(out: &Dict<'_>, verdict: &List<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn backup_schema(out: &Dict<'_>, version: i64, current: i64) -> PyResult<bool> {
+pub(super) fn backup_schema(out: &Dict<'_>, version: i64, current: i64) -> PyResult<bool> {
     out.set_item("schema_from", version)?;
     if version < 1 {
         issue(out, "копия пуста: схемы студии в ней нет")?;
@@ -76,7 +76,7 @@ fn backup_schema(out: &Dict<'_>, version: i64, current: i64) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn backup_relations(
+pub(super) fn backup_relations(
     out: &Dict<'_>,
     version: i64,
     violations: &Value<'_>,
@@ -101,11 +101,25 @@ fn backup_relations(
 
 #[pyfunction]
 fn backup_secrets(out: &Dict<'_>, name: &str, words: &str, checks: &Value<'_>) -> PyResult<()> {
+    count_secrets(
+        out,
+        name,
+        words,
+        checks.try_iter()?.map(|check| check?.is_truthy()),
+    )
+}
+
+pub(super) fn count_secrets(
+    out: &Dict<'_>,
+    name: &str,
+    words: &str,
+    checks: impl Iterator<Item = PyResult<bool>>,
+) -> PyResult<()> {
     let count = out.as_any().get_item(name)?;
     let mut ok = count.get_item("ok")?.extract::<usize>()?;
     let mut failed = count.get_item("failed")?.extract::<usize>()?;
-    for check in checks.try_iter()? {
-        if check?.is_truthy()? {
+    for check in checks {
+        if check? {
             ok += 1;
         } else {
             failed += 1;
@@ -135,7 +149,7 @@ fn backup_space(out: &Dict<'_>, size: u64, free: u64, reserve: u64) -> PyResult<
 }
 
 #[pyfunction]
-fn backup_file(
+pub(super) fn backup_file(
     files: &Dict<'_>,
     expected: &Value<'_>,
     actual: Option<u64>,

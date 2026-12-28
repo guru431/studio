@@ -253,7 +253,7 @@ fn translation_export(
 }
 
 #[pyfunction]
-fn translation_detail<'py>(
+pub(super) fn translation_detail<'py>(
     row: &Value<'py>,
     out: &Dict<'py>,
     parts: &Value<'py>,
@@ -339,7 +339,7 @@ pub(crate) fn translation_glossary_rows(
 }
 
 #[pyfunction]
-fn translation_preferences<'py>(
+pub(super) fn translation_preferences<'py>(
     rows: &Value<'py>,
     tone: &Value<'py>,
 ) -> PyResult<(Bound<'py, PyTuple>, String)> {

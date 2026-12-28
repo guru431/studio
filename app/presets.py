@@ -53,22 +53,12 @@ def items(uid, section):
 def save(uid, section, name, values):
     params, now = core.json_encode(values, ensure_ascii=False), clock.NOW()
     # без await от проверки до записи: предел и замена по имени не гоняются с другой вкладкой
-    row = state.DB.execute("SELECT id FROM presets WHERE user_id = ? AND section = ? AND name = ?",
-                           (uid, section, name)).fetchone()
-    if row is not None:
-        preset_id = row["id"]
-        state.DB.execute("UPDATE presets SET params = ?, created = ? WHERE id = ?", (params, now, preset_id))
-    else:
-        count = state.DB.execute("SELECT COUNT(*) FROM presets WHERE user_id = ? AND section = ?",
-                                 (uid, section)).fetchone()[0]
-        if count >= PRESETS_MAX:
-            raise HTTPException(409, {"code": "presets",
-                                      "message": f"не больше {PRESETS_MAX} пресетов — удалите ненужные"})
-        preset_id = uuid.uuid4().hex
-        state.DB.execute("INSERT INTO presets(id, user_id, section, name, params, created) VALUES (?, ?, ?, ?, ?, ?)",
-                         (preset_id, uid, section, name, params, now))
-    log.info("пресет %s сохранён", preset_id[:8])
-    return core.preset_items(state.DB.execute("SELECT * FROM presets WHERE id = ?", (preset_id,)).fetchall())[0]
+    item = core.provider_preset(state.DB, uid, section, name, (params, now), PRESETS_MAX, lambda: uuid.uuid4().hex)
+    if item is None:
+        raise HTTPException(409, {"code": "presets",
+                                  "message": f"не больше {PRESETS_MAX} пресетов — удалите ненужные"})
+    log.info("пресет %s сохранён", item["id"][:8])
+    return item
 
 
 def remove(uid, section, preset_id):

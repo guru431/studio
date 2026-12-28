@@ -42,7 +42,7 @@ fn speech_batch<'py>(
 }
 
 #[pyfunction]
-fn speech_notice(
+pub(super) fn speech_notice(
     failed: &Bound<'_, PySet>,
     chat: &Value<'_>,
     state: &str,
@@ -172,7 +172,7 @@ fn transcript_detail(job: &Value<'_>, now: f64) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn transcript_stored<'py>(raw: &Value<'py>) -> PyResult<(Dict<'py>, bool)> {
+pub(super) fn transcript_stored<'py>(raw: &Value<'py>) -> PyResult<(Dict<'py>, bool)> {
     let py = raw.py();
     if !raw.is_truthy()? {
         return Ok((PyDict::new(py), true));
@@ -190,7 +190,10 @@ fn transcript_stored<'py>(raw: &Value<'py>) -> PyResult<(Dict<'py>, bool)> {
 }
 
 #[pyfunction]
-fn transcript_legacy_values<'py>(row: &Value<'py>, item: &Value<'py>) -> PyResult<Tuple<'py>> {
+pub(super) fn transcript_legacy_values<'py>(
+    row: &Value<'py>,
+    item: &Value<'py>,
+) -> PyResult<Tuple<'py>> {
     let py = row.py();
     let result = dump_text(&obj!(py,"segments"=>item.get_item("segments")?))?;
     let source = crate::agent_json::default_json(&item.get_item("source")?)?;

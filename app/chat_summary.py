@@ -43,22 +43,10 @@ async def _estimated(uid: int, row, body: "chat_core.EstimateIn") -> dict:
     block = chat_limits.EXCERPT_GUESS if excerpts_enabled and knowledge.chat_kbs(uid, chat_id) else ""
     text = chat_skills.preview(uid, body.text, body.skill_id)
 
-    own = {a["id"] for a in atts}
-
-    def guess(cut):
-        excerpts, prefix = core.excerpt_guess(cut, own, block, chat_limits.EXCERPT_GUESS)
-        messages = chat_core.compose(chat_id, "", model, cap, excerpts)
-        core.append_user(messages, chat_core._content(text, atts, excerpts))
-        chat_core._cap_images(messages, cap)
-        return chat_context._with_block(messages, prefix)
-
-    if excerpts_enabled:
-        docs = chat_context._sent_documents(chat_id, "", model)
-        docs += [a for a in atts if a["kind"] == "document" and a["text"]]
-        _, messages = chat_context._plan_excerpts(docs, system, limit, guess, rate, spec)
-    else:
-        messages = guess(())
-    return {"tokens": chat_core.estimate_tokens(chat_system.wrap(system, messages), rate) + spec, "limit": limit}
+    history = chat_core._turn_history(chat_id, "", model, cap)
+    tokens = history.estimate(system, chat_context._excerpt_limits(limit, rate, spec),
+                              (block, chat_limits.EXCERPT_GUESS), (text, atts), excerpts_enabled)
+    return {"tokens": tokens, "limit": limit}
 
 
 NO_COMPACT = {"code": "no_compact", "message": "сжатие истории — для моделей через сервер Studio или MCP"}
@@ -176,9 +164,7 @@ async def compact_chat(chat_id: str, request: Request):
     summary = await summarize_dialog(uid, row, before["id"], request=request)
     operations.check(uid)
     row = chat_core._chat_row(uid, chat_id)
-    if state.DB.execute("SELECT 1 FROM messages WHERE id = ? AND chat_id = ?", (before["id"], chat_id)).fetchone() is None:
+    if not core.content_summary(state.DB, chat_id, before["id"], summary, clock.NOW):
         raise HTTPException(409, {"code": "busy", "message": "диалог изменился во время сжатия — сожмите заново"})
-    state.DB.execute("UPDATE chats SET summary = ?, summary_upto = ?, summary_at = ? WHERE id = ?",
-                     (summary, before["id"], clock.NOW(), chat_id))
     chat_limits.log.info("чат %s: пересказ сохранён до %s", chat_id[:8], before["id"][:8])
     return {"summary_upto": before["id"], **await _estimated(uid, row, chat_core.EstimateIn())}

@@ -86,14 +86,13 @@ async def apply(request: Request):
         raise HTTPException(413)
     admin = auth.require_admin(request)
     try:
-        value = core.json_decode(raw)
-        body = (Clear if isinstance(value, dict) and "action" in value else Upload).model_validate(value)
+        password, payload = core.https_admin_submission(raw, Clear, Upload)
     except (ValueError, UnicodeError):
         raise HTTPException(422, {"code": "https", "message": MESSAGES["certificate"]}) from None
-    await auth.confirm_password(admin.id, body.password, "настройка HTTPS", digest=request.state.digest)
+    await auth.confirm_password(admin.id, password, "настройка HTTPS", digest=request.state.digest)
     auth.recheck(request)
     auth.require_admin(request)
-    reply = await _apply(body.model_dump(exclude={"password"}))
+    reply = await _apply(payload)
     if reply.get("ok") is not True:
         code, detail = core.https_error(reply.get("error", "unavailable"), MESSAGES)
         raise HTTPException(code, detail)

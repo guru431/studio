@@ -39,7 +39,7 @@ fn photo_input_error(
 }
 
 #[pyfunction]
-fn photo_batch<'py>(
+pub(super) fn photo_batch<'py>(
     factory: &Value<'py>,
     identifiers: &List<'py>,
     seeds: &List<'py>,
@@ -69,7 +69,7 @@ fn photo_batch<'py>(
 }
 
 #[pyfunction]
-fn photo_history<'py>(
+pub(super) fn photo_history<'py>(
     job: &Value<'py>,
     text_kinds: &Value<'py>,
     restarting: &Value<'py>,
@@ -169,7 +169,7 @@ fn gallery_chain_query<'py>(
 }
 
 #[pyfunction]
-fn gallery_purge_ids<'py>(row: &Value<'py>, image: bool) -> PyResult<Bound<'py, PySet>> {
+pub(super) fn gallery_purge_ids<'py>(row: &Value<'py>, image: bool) -> PyResult<Bound<'py, PySet>> {
     let ids = PySet::empty(row.py())?;
     for key in ["media_id", "source_media_id", "mask_media_id"]
         .into_iter()
@@ -282,7 +282,7 @@ fn video_progress<'py>(
 }
 
 #[pyfunction]
-fn video_checkpoint<'py>(
+pub(super) fn video_checkpoint<'py>(
     row: &Value<'py>,
     combined: &Value<'py>,
     assembled: i64,
@@ -310,7 +310,7 @@ fn video_checkpoint<'py>(
 }
 
 #[pyfunction]
-fn video_watch(boot: f64, now: f64, stale: f64, clause: &str) -> (String, (f64, f64)) {
+pub(super) fn video_watch(boot: f64, now: f64, stale: f64, clause: &str) -> (String, (f64, f64)) {
     (
         format!(
             "SELECT * FROM videos WHERE {clause} AND (gateway_id IS NOT NULL OR created < ? OR created < ?) ORDER BY created"

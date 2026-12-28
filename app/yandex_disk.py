@@ -189,20 +189,15 @@ async def save_account(request, account_id, *, add):
     with sections.transaction(immediate=True):
         if previous is not None:
             check_connection(request, previous)
-            account_id = previous["id"]
         else:
             auth.recheck(request)
             member(request)
             if not add and account_rows(uid):
                 connection_changed()
-        if core.disk_duplicate(accounts(uid), account_id, saved.login):
+        result = core.disk_commit(state.DB, uid, previous, saved, accounts(uid), credentials, security.encrypt)
+        if result is None:
             fail(409, "yandex_disk_duplicate", "Аккаунт с таким логином уже добавлен")
-        if previous is None or credentials(previous["secret_enc"]) != saved:
-            encrypted = security.encrypt(saved.model_dump_json())
-            written = state.DB.execute(*core.disk_account_write(uid, previous, encrypted))
-            if previous is None:
-                account_id = written.lastrowid
-    return {"id": account_id, "login": saved.login, "configured": True}
+    return result
 
 
 @router.delete(SETTINGS, status_code=204)
@@ -277,13 +272,8 @@ def account_auth(row):
 
 
 def selected_connection(request):
-    rows = account_rows(member(request))
-    if not rows:
-        fail(409, "yandex_disk_settings", "Укажите логин и пароль приложения в настройках учётки")
-    row = core.disk_account(rows, request.headers.get("x-studio-disk-connection"))
-    if row is None:
-        connection_changed()
-    return row, account_auth(row)
+    return core.disk_select(account_rows(member(request)), request.headers.get("x-studio-disk-connection"),
+                            account_auth, connection_changed, fail)
 
 
 def check_connection(request, row):
@@ -362,12 +352,7 @@ async def item_action(request: Request):
     body = await read_model(request, DiskAction)
     parts = path_parts(body.path, empty=False)
     row, authn = selected_connection(request)
-    headers = {}
-    if body.action != "delete":
-        target = child_path(path_parts(body.destination), parts[-1])
-        headers = core.disk_destination(parts, target, body.folder)
-        if headers is None:
-            fail(409, "yandex_disk_conflict", "Проверьте папку назначения и совпадения имён")
+    headers = core.disk_transfer_headers(body, parts, path_parts, child_path, fail)
     status, tree = await properties(authn, parts, folder=body.folder)
     check_status(status, (207,))
     if not core.disk_matches(tree, parts, body.folder):
@@ -467,13 +452,8 @@ async def disk_archive(request, row, authn, items):
 
 def _download(request, token, *, status=False):
     uid = member(request)
-    held = core.disk_download_token(DOWNLOADS, token, uid, clock.NOW(), media.ARCHIVE_TTL_SEC, status)
-    if held is None:
-        fail(404, "not_found", "Файл не найден")
-    row = require_account(uid, held.account)
-    if connection_id(row["secret_enc"]) != held.connection:
-        connection_changed()
-    return held, row
+    return core.disk_download_source(DOWNLOADS, token, uid, clock.NOW(), media.ARCHIVE_TTL_SEC, status,
+                                     (require_account, connection_changed, fail))
 
 
 @router.get(MEDIA + "/downloads/{token}/status")
@@ -663,15 +643,7 @@ async def export_file(request: Request):
 async def upload(request: Request):
     row, authn = selected_connection(request)
     uid = request.state.user.id
-    parts = core.disk_upload_path(request.headers.get("x-studio-filename", ""), PATH_MAX)
-    if parts is None:
-        fail(422, "yandex_disk_path", "Недопустимое имя или путь на Яндекс Диске")
-    try:
-        length = core.disk_upload_length(request.headers.get("content-length"), UPLOAD_MAX)
-    except ValueError as exc:
-        if str(exc) == "size":
-            fail(413, "yandex_disk_size", "Файл слишком большой для загрузки на Яндекс Диск")
-        fail(422, "yandex_disk_input", "Проверьте данные Яндекс Диска")
+    parts, length = core.disk_upload_fields(request.headers, PATH_MAX, UPLOAD_MAX, fail)
     try:
         state.CFG.tmp_dir.mkdir(mode=0o700, exist_ok=True)
         with upload_slot(uid), tempfile.TemporaryFile(dir=state.CFG.tmp_dir) as stream:

@@ -51,16 +51,7 @@ def vision():
 
 
 def settings():
-    row = state.DB.execute("SELECT enabled, settings, token_enc FROM studio_cli").fetchone()
-    if row is None:
-        return {**AdminConfig().model_dump(), "token_set": False}
-    has_token, reenter = bool(row["token_enc"]), False
-    if has_token:
-        try:
-            security.decrypt(row["token_enc"])
-        except InvalidToken:
-            reenter = True
-    return core.cli_settings(row["settings"], bool(row["enabled"]), has_token, reenter, vision())
+    return core.cli_admin_view(state.DB, AdminConfig, security.decrypt, InvalidToken, vision)
 
 
 def _bad(message):
@@ -84,33 +75,19 @@ async def save(request: Request):
         _bad("Проверьте адрес шлюза, список разрешённых адресов и правила Cleaner")
     if error := core.cli_config_error(config.model_dump(exclude={"api_url"}), MODELS, EFFORTS):
         _bad(error)
-    previous = state.DB.execute("SELECT settings, token_enc FROM studio_cli").fetchone()
-    same = previous and core.json_decode(previous[0])["api_url"] == url
-    encrypted = security.encrypt(config.api_key) if config.api_key else previous[1] if same else None
-    if config.enabled and not encrypted:
-        _bad("Введите ключ при первом включении или смене адреса шлюза")
+    encrypted = security.encrypt(config.api_key) if config.api_key else None
     with sections.transaction():
-        # Прежняя версия Studio при откате читает group_id. Новый код определяет группу по system_key.
-        state.DB.execute("INSERT OR REPLACE INTO studio_cli(id, enabled, group_id, settings, token_enc)"
-                         " VALUES(1, ?, (SELECT id FROM access_groups WHERE system_key=?), ?, ?)",
-                         (config.enabled, db.STUDIO_CLI_GROUP_KEY,
-                          config.model_dump_json(exclude={"enabled", "vision_model"}), encrypted))
-        state.DB.execute("INSERT OR REPLACE INTO studio_android(id,vision_model) VALUES(1, ?)", (config.vision_model,))
-        state.DB.execute("DELETE FROM studio_android_checks")
-        if not config.enabled or not same:
-            state.DB.execute("DELETE FROM studio_cli_turns")
+        if not core.cli_save_profile(state.DB, config, encrypted, db.STUDIO_CLI_GROUP_KEY):
+            _bad("Введите ключ при первом включении или смене адреса шлюза")
     return settings()
 
 
 def allowed(uid):
-    return state.DB.execute(
-        "SELECT 1 FROM users u JOIN studio_cli c ON c.enabled=1 WHERE u.id=? AND NOT u.disabled"
-        " AND (u.is_admin OR EXISTS (SELECT 1 FROM access_groups g JOIN access_group_members m ON m.group_id=g.id"
-        " WHERE g.system_key=? AND m.user_id=u.id))", (uid, db.STUDIO_CLI_GROUP_KEY)).fetchone() is not None
+    return core.cli_access(state.DB, uid, uid, db.STUDIO_CLI_GROUP_KEY)
 
 
 def available(uid, owner_id):
-    return allowed(uid) and (uid == owner_id or allowed(owner_id))
+    return core.cli_access(state.DB, uid, owner_id, db.STUDIO_CLI_GROUP_KEY)
 
 
 def require(uid, owner_id=None):
@@ -137,15 +114,13 @@ def configure(uid, aid, op, args, *, android=False):
     config = Config(**data)
     if not gateway(config.api_url):
         raise HTTPException(409, {"code": "studio_cli", "message": "Шлюз Studio CLI недоступен по правилам сервера"})
+    creation = (uid, aid, secrets.token_hex, clock.NOW) if op == "turn" else None
     try:
-        core.cli_bind_profile(args, config.model_dump(exclude={"api_url"}), MODELS, EFFORTS, android, vision_model)
+        core.cli_configure_turn(state.DB, args, config.model_dump(exclude={"api_url"}), (MODELS, EFFORTS),
+                                android, vision_model, creation)
     except ValueError:
         _bad("Модель Studio CLI задаёт администратор")
-    if op == "turn":
-        for query in core.cli_turn_open(uid, aid, args, secrets.token_hex(16), clock.NOW()):
-            state.DB.execute(*query)
 
 
 def finish(aid, turn, *, completed: tuple[str, str] | None = None):
-    for query in core.cli_turn_end(aid, turn, completed, clock.NOW):
-        state.DB.execute(*query)
+    core.cli_close_turn(state.DB, aid, turn, completed, clock.NOW)

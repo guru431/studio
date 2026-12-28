@@ -88,7 +88,7 @@ fn flag(hello: &Value<'_>, key: &str) -> bool {
 }
 
 #[pyfunction]
-fn bridge_options(
+pub(super) fn bridge_options(
     args: &Dict<'_>,
     hello: &Dict<'_>,
     op: &str,
@@ -165,7 +165,7 @@ pub(super) fn bridge_visible<'py>(
 }
 
 #[pyfunction]
-fn bridge_engine(
+pub(super) fn bridge_engine(
     selected: &Value<'_>,
     project: &Value<'_>,
     row: &Value<'_>,

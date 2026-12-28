@@ -8,9 +8,9 @@
   сохраняются в подключении. Новые связи создаются без отмеченных моделей.
 - Кто ходит: разделы SERVER_ONLY — только сервер и только к адресам из списка разрешённых; чат — как
   раньше (вне списка — браузер).
-- После каждой правки умолчание приводится в порядок (`_settle`: неверное — первая отмеченная
+- После каждой правки умолчание приводится в порядок (`core.section_settle`: неверное — первая отмеченная
   модель первого подключения раздела или никакой), а прежние столбцы `connections.sections` и
-  `users.default_*` — к связям (`_sync_legacy`): прежний код после отката `install.sh` видит те же
+  `users.default_*` — к связям (`core.section_legacy`): прежний код после отката `install.sh` видит те же
   подключения в чате, фото и видео и ту же модель чата.
 - База — синхронно, с цикла событий; правка — одной транзакцией (`transaction`). Журнал — только id.
 """
@@ -170,12 +170,8 @@ def link(user_id: int | None, section: str, conn_id: int) -> None:
     conn = connections.get(user_id, conn_id, own=True)
     check_link(conn, section)
     with transaction():
-        if _link_row(user_id, section, conn_id) is not None:
+        if not core.provider_link(state.DB, user_id, section, conn_id, clock.NOW, LEGACY):
             return
-        state.DB.execute("INSERT INTO section_links(user_id, section, connection_id, models, created)"
-                         " VALUES (?, ?, ?, '[]', ?)", (user_id, section, conn_id, clock.NOW()))
-        _settle(user_id, section)
-        _sync_legacy(user_id)
     log.info("владелец %s: подключение %d — в разделе %s", user_id, conn_id, section)
 
 
@@ -183,10 +179,7 @@ def unlink(user_id: int | None, section: str, conn_id: int) -> None:
     check_section(section)
     connections.get(user_id, conn_id, own=True)
     with transaction():
-        state.DB.execute("DELETE FROM section_links WHERE user_id IS ? AND section = ? AND connection_id = ?",
-                         (user_id, section, conn_id))
-        _settle(user_id, section)
-        _sync_legacy(user_id)
+        core.provider_unlink(state.DB, user_id, section, conn_id, LEGACY)
     log.info("владелец %s: подключение %d убрано из раздела %s", user_id, conn_id, section)
 
 
@@ -204,10 +197,7 @@ def set_models(user_id: int | None, section: str, conn_id: int, models: list[str
     if _link_row(user_id, section, conn_id) is None:
         raise _bad("link", "подключения нет в этом разделе", 404)
     with transaction():
-        state.DB.execute("UPDATE section_links SET models = ? WHERE user_id IS ? AND section = ? AND connection_id = ?",
-                         (core.json_encode(clean), user_id, section, conn_id))
-        _settle(user_id, section)
-        _sync_legacy(user_id)
+        core.provider_models(state.DB, user_id, section, conn_id, clean, LEGACY)
     log.info("владелец %s: раздел %s, подключение %d — отмечено моделей %d", user_id, section, conn_id, len(clean))
 
 
@@ -220,10 +210,7 @@ def set_default(user_id: int, section: str, conn_id: int, model: str) -> None:
     if row is None or model not in core.json_decode(row["models"]):
         raise _bad("model", "по умолчанию — только отмеченная модель")
     with transaction():
-        state.DB.execute("INSERT INTO section_defaults(user_id, section, connection_id, model) VALUES (?, ?, ?, ?)"
-                         " ON CONFLICT(user_id, section) DO UPDATE SET connection_id = excluded.connection_id,"
-                         " model = excluded.model", (user_id, section, conn_id, model))
-        _sync_legacy(user_id)
+        core.provider_default(state.DB, user_id, section, conn_id, model, LEGACY)
     log.info("пользователь %d: раздел %s — умолчание у подключения %d", user_id, section, conn_id)
 
 
@@ -242,85 +229,29 @@ def set_sections(user_id: int | None, conn_id: int, wanted: list[str]) -> None:
 def settle_all(user_id: int) -> None:
     """После удаления подключения: связи и умолчания ушли каскадом — порядок и прежние столбцы."""
     with transaction():
-        for section in SECTIONS:
-            _settle(user_id, section)
-        _sync_legacy(user_id)
+        core.section_settle(state.DB, user_id, SECTIONS, LEGACY)
 
 
 def drop_cleaner_strays() -> None:
     """При запуске: связи Cleaner с разделами вне CLEANER (успели появиться до запрета в `check_link`) — прочь,
     умолчания и прежние столбцы — в порядок. Такие связи нерабочие: Cleaner обслуживает только чат и перевод.
     Прежний код после отката без этих строк просто не видит связи; созданные им снова уберёт следующий запуск."""
-    affected = set()
     with transaction():
-        rows = state.DB.execute(
-            "SELECT l.user_id, l.section, l.connection_id FROM section_links l"
-            " JOIN connections c ON c.id = l.connection_id AND c.user_id = l.user_id"
-            f" WHERE c.cleaner = 1 AND l.section NOT IN ({', '.join('?' * len(CLEANER))})", CLEANER).fetchall()
-        for row in rows:
-            state.DB.execute("DELETE FROM section_links WHERE user_id = ? AND section = ? AND connection_id = ?",
-                             (row["user_id"], row["section"], row["connection_id"]))
-            _settle(row["user_id"], row["section"])
-            affected.add(row["user_id"])
-        for uid in affected:
-            _sync_legacy(uid)
-    if rows:
-        log.info("связи Cleaner вне чата и перевода убраны: %d", len(rows))
+        count = core.section_drop_strays(state.DB, CLEANER, LEGACY)
+    if count:
+        log.info("связи Cleaner вне чата и перевода убраны: %d", count)
 
 
 def adopt(section: str, source: str) -> None:
     """Один раз на базу (флаг `settings` `adopted:<section>`, при старте службы): каждому пользователю — связи
     раздела `source`, чьё подключение идёт через сервер и вид которого допускает `section`, с теми же
     отмеченными моделями и порядком; умолчание `section` — умолчание `source`, если его подключение перенесено,
-    иначе — `_settle`. Дальше разделы живут порознь: связь, которую пользователь убрал, второй вызов не вернёт.
+    иначе — `core.section_settle`. Дальше разделы живут порознь: связь, которую пользователь убрал, второй вызов не вернёт.
     Новая база получает флаг тем же первым запуском — подключений у неё нет."""
-    flag = f"adopted:{section}"
-    moved = 0
     with transaction():
-        if state.DB.execute("SELECT 1 FROM settings WHERE key = ?", (flag,)).fetchone() is not None:
-            return
-        users = [r[0] for r in state.DB.execute(
-            "SELECT DISTINCT user_id FROM section_links WHERE section = ? AND user_id IS NOT NULL", (source,)).fetchall()]
-        for user_id in users:
-            available = connections.list_for(user_id)
-            rows = state.DB.execute("SELECT connection_id, models, created FROM section_links"
-                                    " WHERE user_id = ? AND section = ? ORDER BY created, rowid", (user_id, source))
-            for query in core.adopt_links(user_id, section, available, rows, connections.KINDS):
-                moved += state.DB.execute(*query).rowcount
-            chosen = _default_row(user_id, source)
-            if chosen is not None and _link_row(user_id, section, chosen["connection_id"]) is not None:
-                state.DB.execute("INSERT INTO section_defaults(user_id, section, connection_id, model) VALUES (?, ?, ?, ?)"
-                                 " ON CONFLICT(user_id, section) DO UPDATE SET connection_id = excluded.connection_id,"
-                                 " model = excluded.model", (user_id, section, chosen["connection_id"], chosen["model"]))
-            _settle(user_id, section)
-        state.DB.execute("INSERT INTO settings(key, value) VALUES (?, '1')", (flag,))
-    log.info("раздел %s: из %s перенесено связей %d", section, source, moved)
-
-
-def _settle(user_id: int | None, section: str) -> None:
-    if user_id is None:
-        return
-    row = _default_row(user_id, section)
-    if row is not None and core.section_kept(row, _rows(user_id, section, gate=False)):
-        return
-    state.DB.execute("DELETE FROM section_defaults WHERE user_id = ? AND section = ?", (user_id, section))
-    if first := core.section_first(_rows(user_id, section, include_shared=False)):
-        state.DB.execute("INSERT INTO section_defaults(user_id, section, connection_id, model) VALUES (?, ?, ?, ?)",
-                         (user_id, section, *first))
-
-
-def _sync_legacy(user_id: int | None) -> None:
-    if user_id is None:
-        return
-    rows = state.DB.execute("SELECT c.id, l.section FROM connections c LEFT JOIN section_links l"
-                            " ON l.connection_id=c.id AND l.user_id=c.user_id WHERE c.user_id=? ORDER BY c.id",
-                            (user_id,))
-    state.DB.executemany("UPDATE connections SET sections = ? WHERE id = ?", core.legacy_links(rows, LEGACY))
-    chat = _default_row(user_id, "chat")
-    if chat and _link_row(user_id, "chat", chat["connection_id"]) is None:
-        chat = None  # The previous version only resolves personal connections.
-    state.DB.execute("UPDATE users SET default_connection_id = ?, default_model = ? WHERE id = ?",
-                     (chat["connection_id"] if chat else None, chat["model"] if chat else None, user_id))
+        moved = core.section_adopt(state.DB, section, source, connections.list_for, connections.KINDS)
+    if moved is not None:
+        log.info("раздел %s: из %s перенесено связей %d", section, source, moved)
 
 
 # ---- API (профиль; панель администратора зовёт те же функции для `uid` пути) ----------

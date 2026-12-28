@@ -136,11 +136,6 @@ async def usage(aid: int, request: Request, engine: str = "claude", refresh: boo
         claude_code.require_engine(aid, engine)
     raw = await claude_code.ask(request, aid, "usage", engine=engine, refresh=refresh, **extra)
     try:
-        value = Usage.model_validate(raw)
-        if value.engine != engine:
-            raise ValueError()
+        return core.agent_usage_view(raw, Usage.model_validate, engine, bool(model and not extra), LINKS)
     except (ValidationError, ValueError):
         raise claude_code._refuse(502, "bridge", "мост ответил непонятно") from None
-    return {**({"model_ignored": True} if model and not extra else {}),
-            **value.model_dump(mode="json", exclude_unset=True,
-                               exclude={"claude_resets"} if engine != "claude" else None), "links": LINKS[engine]}

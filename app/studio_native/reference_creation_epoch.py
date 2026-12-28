@@ -16,6 +16,12 @@ class CreationEpoch:
             current[0] is not self or current[1] != self.revision or current[2])
         return bool(self.barriers or stale)
 
+    def __enter__(self):
+        self.begin()
+
+    def __exit__(self, exc, value, tb):
+        self.end()
+
     def begin(self):
         self.revision += 1
         self.barriers += 1

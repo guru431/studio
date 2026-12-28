@@ -54,7 +54,7 @@ fn knowledge_bases_query<'py>(
 }
 
 #[pyfunction]
-fn knowledge_scope_query<'py>(
+pub(crate) fn knowledge_scope_query<'py>(
     uid: i64,
     visible: &List<'py>,
     attachments: &Value<'py>,
@@ -81,7 +81,7 @@ fn knowledge_scope_query<'py>(
 }
 
 #[pyfunction]
-fn knowledge_search_queries<'py>(
+pub(crate) fn knowledge_search_queries<'py>(
     r#match: &str,
     docs: &Value<'py>,
     limit: usize,
@@ -143,6 +143,14 @@ fn knowledge_groups<'py>(
     groups: &Value<'py>,
     registered: &Value<'py>,
 ) -> PyResult<Associations<'py>> {
+    checked_groups(kb_id, groups, |keys| registered.call1((keys,)))
+}
+
+pub(super) fn checked_groups<'py>(
+    kb_id: &Value<'py>,
+    groups: &Value<'py>,
+    registered: impl FnOnce(&List<'py>) -> PyResult<Value<'py>>,
+) -> PyResult<Associations<'py>> {
     let py = groups.py();
     if groups.is_none() {
         return Ok(associations(kb_id, PyList::empty(py)));
@@ -158,7 +166,7 @@ fn knowledge_groups<'py>(
     keys.call_method1("extend", (&wanted,))?;
     keys.sort()?;
     let known = PySet::empty(py)?;
-    for row in registered.call1((&keys,))?.try_iter()? {
+    for row in registered(&keys)?.try_iter()? {
         known.add(row?.get_item(0)?)?
     }
     if !known.eq(&wanted)? {
@@ -180,7 +188,7 @@ fn knowledge_chat_bases<'py>(
 }
 
 #[pyfunction]
-fn knowledge_filter<'py>(
+pub(super) fn knowledge_filter<'py>(
     opts: &Value<'py>,
     docs: &Value<'py>,
     dates: &Value<'py>,
@@ -234,7 +242,7 @@ fn knowledge_full<'py>(
 }
 
 #[pyfunction]
-fn knowledge_reference<'a>(
+pub(crate) fn knowledge_reference<'a>(
     reference: &'a str,
     n: &Value<'_>,
 ) -> PyResult<Option<(&'a str, &'a str)>> {
@@ -248,7 +256,7 @@ fn knowledge_reference<'a>(
 }
 
 #[pyfunction]
-fn knowledge_hit_ids(hits: &Value<'_>) -> PyResult<Vec<String>> {
+pub(crate) fn knowledge_hit_ids(hits: &Value<'_>) -> PyResult<Vec<String>> {
     let mut ids = Vec::new();
     let mut seen = HashSet::new();
     for h in hits.try_iter()? {

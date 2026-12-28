@@ -207,7 +207,7 @@ impl McpFileNotes {
 }
 
 #[pyfunction]
-fn mcp_result_servers<'py>(sids: &Value<'py>, rows: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(crate) fn mcp_result_servers<'py>(sids: &Value<'py>, rows: &Value<'py>) -> PyResult<Dict<'py>> {
     let out = PyDict::new(rows.py());
     for item in rows.try_iter()? {
         let item = item?;
@@ -224,7 +224,10 @@ fn mcp_result_servers<'py>(sids: &Value<'py>, rows: &Value<'py>) -> PyResult<Dic
 }
 
 #[pyfunction]
-fn mcp_result_entry<'py>(item: &Dict<'py>, index: &Value<'py>) -> PyResult<Option<Dict<'py>>> {
+pub(crate) fn mcp_result_entry<'py>(
+    item: &Dict<'py>,
+    index: &Value<'py>,
+) -> PyResult<Option<Dict<'py>>> {
     let Some(files) = item
         .get_item("files")?
         .and_then(|v| v.cast_into::<PyList>().ok())
@@ -248,7 +251,7 @@ fn mcp_result_entry<'py>(item: &Dict<'py>, index: &Value<'py>) -> PyResult<Optio
 }
 
 #[pyfunction]
-fn mcp_skipped_steps<'py>(
+pub(crate) fn mcp_skipped_steps<'py>(
     failed: &Value<'py>,
     notes: &Value<'py>,
     uploads: &Value<'py>,

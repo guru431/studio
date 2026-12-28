@@ -12,7 +12,7 @@ use crate::mirror_view::mirror_overview;
 use crate::mirrors::grown_versions;
 
 #[pyfunction]
-fn mirror_pair_write<'py>(
+pub(super) fn mirror_pair_write<'py>(
     x: i64,
     y: i64,
     blob_x: &Value<'py>,
@@ -66,7 +66,7 @@ fn mirror_pair_view<'py>(
 }
 
 #[pyfunction]
-fn mirror_snapshot_query(x: i64, y: i64) -> (String, (i64, i64, i64, i64)) {
+pub(super) fn mirror_snapshot_query(x: i64, y: i64) -> (String, (i64, i64, i64, i64)) {
     let (mine, theirs) = if x < y {
         ("state_a", "state_b")
     } else {
@@ -118,7 +118,7 @@ fn mirror_seal_states<'py>(
 }
 
 #[pyfunction]
-fn merge_copy_writes<'py>(keep: &Value<'py>, drop: &Value<'py>) -> PyResult<List<'py>> {
+pub(super) fn merge_copy_writes<'py>(keep: &Value<'py>, drop: &Value<'py>) -> PyResult<List<'py>> {
     let k = keep.get_item("id")?;
     let result = PyList::empty(keep.py());
     result.append((
@@ -156,7 +156,7 @@ fn merge_copy_writes<'py>(keep: &Value<'py>, drop: &Value<'py>) -> PyResult<List
 }
 
 #[pyfunction]
-fn mirror_legacy_pair<'py>(sid: i64, did: i64, row: &Value<'py>) -> PyResult<List<'py>> {
+pub(super) fn mirror_legacy_pair<'py>(sid: i64, did: i64, row: &Value<'py>) -> PyResult<List<'py>> {
     let out = PyList::empty(row.py());
     let baseline = row.get_item("baseline")?;
     let (a, b, left, right) = if sid <= did {
@@ -212,7 +212,7 @@ fn mirror_status(
 }
 
 #[pyfunction]
-fn mirror_map<'py>(
+pub(super) fn mirror_map<'py>(
     rows: &List<'py>,
     inventories: &Dict<'py>,
     locations: &Value<'py>,

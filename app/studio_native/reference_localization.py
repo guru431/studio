@@ -1,9 +1,19 @@
 """Перевод системных сообщений и шаблонов выгрузок."""
 import itertools
+import json
 import re
 
 
 class EnglishCatalog:
+    @classmethod
+    def from_source(cls, source):
+        sections = source.split("Object.freeze(")[1:4]
+        try:
+            english, keys, verbatim = (json.JSONDecoder().raw_decode(part)[0] for part in sections)
+        except ValueError as error:
+            raise ValueError("en.js должен содержать три словаря StudioEnglish") from error
+        return cls(english, keys, verbatim)
+
     def __init__(self, english, keys, verbatim):
         verbatim = set(verbatim)
         compiled = []

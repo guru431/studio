@@ -195,9 +195,11 @@ pub fn broker_counts<'py>(service: &Dict<'py>) -> PyResult<Dict<'py>> {
     Ok(counts)
 }
 
+pub(super) const ACTIVE_LIMIT: usize = 8;
+
 #[pyfunction]
 pub fn media_admission(active: &List<'_>, owners: &Value<'_>, uid: &Value<'_>) -> PyResult<bool> {
-    if active.len() >= 8 {
+    if active.len() >= ACTIVE_LIMIT {
         return Ok(true);
     }
     let mut count = 0usize;

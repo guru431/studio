@@ -9,7 +9,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn skill_reorder<'py>(
+pub(crate) fn skill_reorder<'py>(
     uid: &Value<'py>,
     ids: &List<'py>,
     rows: &Value<'py>,
@@ -33,7 +33,7 @@ fn skill_reorder<'py>(
 }
 
 #[pyfunction]
-fn skill_bindings<'py>(
+pub(crate) fn skill_bindings<'py>(
     rows: &Value<'py>,
     ids: &List<'py>,
     uid: &Value<'py>,
@@ -54,7 +54,7 @@ fn skill_bindings<'py>(
 }
 
 #[pyfunction]
-fn role_bindings<'py>(
+pub(crate) fn role_bindings<'py>(
     copies: &Value<'py>,
     ids: &List<'py>,
     uid: &Value<'py>,
@@ -79,7 +79,7 @@ fn role_bindings<'py>(
 }
 
 #[pyfunction]
-fn builtin_button_sets<'py>(
+pub(crate) fn builtin_button_sets<'py>(
     builtin: &Dict<'py>,
     original: &Value<'py>,
 ) -> PyResult<(Bound<'py, PySet>, Dict<'py>)> {
@@ -332,7 +332,7 @@ fn file_conversion_target(action: &str, opts: &Dict<'_>, ocr: &Value<'_>) -> PyR
 }
 
 #[pyfunction]
-fn file_table_preview<'py>(rows: &List<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn file_table_preview<'py>(rows: &List<'py>) -> PyResult<Dict<'py>> {
     Ok(
         obj!(rows.py(),"columns"=>rows.get_item(0)?,"rows"=>rows.len().saturating_sub(1),"preview"=>rows.get_slice(1,11)),
     )

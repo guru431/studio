@@ -57,12 +57,7 @@ async def continue_chat(chat_id: str, request: Request):
         raise _reworded(exc) from None
     operations.check(uid)
     fresh = chat._chat_row(uid, chat_id)    # удалён — 404; отметка защищённого источника могла встать за время итога
-    state.DB.execute("BEGIN")
-    try:
+    with state.transaction(nested=False):
         new = chat_fork.new_dialog(uid, fresh)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
     log.info("чат %s: диалог с итогом %s, знаков %d", chat_id[:8], new[:8], len(text))
     return {"chat_id": new, "text": text}

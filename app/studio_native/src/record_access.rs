@@ -9,7 +9,7 @@ type Query<'py> = (String, Bound<'py, PyTuple>);
 type Sources = Vec<(String, Vec<String>)>;
 
 #[pyfunction]
-fn media_scope_query<'py>(
+pub(super) fn media_scope_query<'py>(
     owner: &Value<'py>,
     mid: &Value<'py>,
     sources: &Dict<'py>,
@@ -89,12 +89,12 @@ fn selected(values: &Value<'_>, name: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn section_protected(row: &Value<'_>, name: &Value<'_>) -> PyResult<bool> {
+pub(super) fn section_protected(row: &Value<'_>, name: &Value<'_>) -> PyResult<bool> {
     selected(&json_decode(&row.get_item("screen_lock_sections")?)?, name)
 }
 
 #[pyfunction]
-fn stream_session(
+pub(super) fn stream_session(
     row: &Value<'_>,
     uid: &Value<'_>,
     now: f64,
@@ -132,7 +132,7 @@ fn scope(shared: bool) -> &'static str {
 }
 
 #[pyfunction]
-fn section_rows<'py>(
+pub(super) fn section_rows<'py>(
     owner: &Value<'py>,
     section: &Value<'py>,
     shared: bool,
@@ -178,7 +178,7 @@ fn connection_rows<'py>(
 }
 
 #[pyfunction]
-fn event_page<'py>(
+pub(super) fn event_page<'py>(
     owner: &Value<'py>,
     maximum: &Value<'py>,
     before: &Value<'py>,

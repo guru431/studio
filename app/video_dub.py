@@ -144,11 +144,7 @@ async def chunks(path):
 
 
 def audible(wav, seconds):
-    import wave
-
-    with wave.open(str(wav), "rb") as stream:
-        return core.dub_audible(stream.getsampwidth(), stream.getnchannels(), stream.getframerate(),
-                                stream.getnframes(), seconds, stream.readframes)
+    return core.wave_audible(wav, seconds)
 
 
 async def vot_track(source, duration, target):

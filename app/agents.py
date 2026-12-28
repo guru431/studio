@@ -66,16 +66,8 @@ def _refuse(ip: str, status: int, code: str, message: str, what: str = "прив
     return HTTPException(status, {"code": code, "message": message})
 
 
-def _device_key(request):
-    header = request.headers.get("authorization", "")
-    if not header.startswith("Bearer ") or not 0 < len(header[7:]) <= 256:
-        return None
-    return security.digest(header[7:])
-
-
 def _device(request):
-    return state.DB.execute("SELECT a.id, a.user_id, a.platform, a.key_hash FROM agents a JOIN users u ON u.id = a.user_id"
-                            " WHERE a.key_hash = ? AND NOT u.disabled", (_device_key(request),)).fetchone()
+    return core.bridge_device(state.DB, request.headers.get("authorization", ""), "active", security.digest)
 
 
 @router.get("/api/agent/rotate")
@@ -161,11 +153,7 @@ async def unenroll(request: Request):
     ip = auth.client_ip(request)
     if auth.foreign_origin(request):
         raise _refuse(ip, 403, "origin", FOREIGN, "отвязка")
-    header = request.headers.get("authorization", "")
-    row = None
-    if header.startswith("Bearer ") and len(header) > len("Bearer "):
-        row = state.DB.execute("DELETE FROM agents WHERE key_hash = ? RETURNING id, user_id, name",
-                               (security.digest(header[len("Bearer "):]),)).fetchone()
+    row = core.bridge_device(state.DB, request.headers.get("authorization", ""), "remove", security.digest)
     if row is None:
         raise _refuse(ip, 401, "key", "ключ компьютера не принят", "отвязка")
     bridge.record(row["user_id"], row["id"], row["name"], "revoke", device="мост", ip=ip)
@@ -246,12 +234,8 @@ async def list_agents(request: Request, refresh: bool = False):
     release = await asyncio.to_thread(agent_release.release, AGENT_ZIP)
     apk = await asyncio.to_thread(agent_release.android)
     project_access.expire()        # компьютер с одной истёкшей выдачей участнику уже не виден
-    rows = list(state.DB.execute("SELECT id, user_id, name, has_pin, cc_version, projects_root, created, last_seen, platform FROM agents"
-                            " WHERE user_id = ? OR id IN (SELECT m.agent_id FROM project_members m"
-                            " JOIN agents a ON a.id = m.agent_id JOIN users u ON u.id = a.user_id"
-                            " WHERE m.user_id = ? AND u.disabled = 0) ORDER BY created, id",
-                            (request.state.user.id, request.state.user.id)))
     uid = request.state.user.id
+    rows = core.agent_inventory(state.DB, uid, True)
     engines = ("codex", "deepseek", *bridge.ACP_CATALOGS)
     if refresh:
         from claude_code import _session_open
@@ -305,11 +289,9 @@ async def list_events(request: Request, before: int | None = None, kinds: str | 
     """`kinds` — виды через запятую («Важное» страницы — всё, кроме `online`/`offline`): страницы фильтра идут
     по тем же `next`, что и полная история."""
     try:
-        where, args = core.device_event_filter(before, kinds, EVENT_KINDS_MAX)
+        return core.bridge_event_history(state.DB, request.state.user.id, before, kinds, EVENT_KINDS_MAX, EVENTS_PAGE)
     except ValueError:
         raise HTTPException(422, {"code": "kinds", "message": "неверный список видов событий"}) from None
-    rows = state.DB.execute(*core.event_page(request.state.user.id, EVENTS_PAGE, None, (where, args))).fetchall()
-    return core.device_events(rows, EVENTS_PAGE)
 
 
 @router.delete("/api/agents/{aid}")
@@ -329,19 +311,12 @@ class Replace(BaseModel):
     password: str = Field(max_length=1024)
 
 
-REPLACE_ROW = "SELECT id, name, key_hash, has_pin, projects_root, cc_version, last_seen, platform FROM agents" \
-              " WHERE id = ? AND user_id = ?"
-
-
-def _own_pair(uid: int, aid: int, new_id: int):
-    if new_id == aid:
-        raise HTTPException(422, {"code": "same", "message": "выберите новый компьютер"})
-    rows = [state.DB.execute(REPLACE_ROW, (i, uid)).fetchone() for i in (aid, new_id)]
-    if None in rows:
-        raise HTTPException(404, {"code": "not_found", "message": "нет такого компьютера"})
-    if any(row["platform"] == "android" for row in rows):
-        raise HTTPException(409, {"code": "unsupported", "message": "Привязку телефона нельзя переносить"})
-    return rows
+def _own_pair(uid: int, aid: int, new_id: int, *, replace=False):
+    try:
+        return core.agent_replace_device(state.DB, uid, aid, new_id, replace)
+    except ValueError as exc:
+        status, code, message = exc.args
+        raise HTTPException(status, {"code": code, "message": message}) from None
 
 
 @router.get("/api/agents/{aid}/replace")
@@ -364,15 +339,8 @@ async def replace(request: Request, aid: int, body: Replace):
     uid = request.state.user.id
     _own_pair(uid, aid, body.new_id)
     await auth.confirm_password(uid, body.password, "замена компьютера", digest=request.state.digest)
-    state.DB.execute("BEGIN IMMEDIATE")      # после await — строки заново: их могли отозвать
-    try:
-        old, new = _own_pair(uid, aid, body.new_id)
-        for query in core.agent_replacement_writes(aid, new):
-            state.DB.execute(*query)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    with state.transaction(immediate=True, nested=False):  # после await — строки заново: их могли отозвать
+        old, new = _own_pair(uid, aid, body.new_id, replace=True)
     device, ip = bridge.device(request), auth.client_ip(request)
     bridge.record(uid, new["id"], new["name"], "revoke", device=device, ip=ip)
     bridge.record(uid, aid, old["name"], "revoke", device=device, ip=ip)    # прежний ключ

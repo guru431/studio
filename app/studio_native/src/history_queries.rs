@@ -76,7 +76,7 @@ type Interval = (Option<f64>, Option<f64>);
 type Queries<'py> = (Option<String>, String, List<'py>);
 
 #[pyfunction]
-fn search_queries<'py>(
+pub(super) fn search_queries<'py>(
     uid: i64,
     body: &Value<'py>,
     query: &str,
@@ -226,7 +226,7 @@ pub(super) fn job_queries(
 /// Составной курсор по времени и id. Для перехода вперёд сначала отбираем ближайшие новые
 /// строки, затем возвращаем обычный порядок ленты. Все фильтры передаются параметрами.
 #[pyfunction]
-fn history_cursor<'py>(
+pub(super) fn history_cursor<'py>(
     projection: (&str, &str, &str),
     uid: i64,
     extra_args: &Value<'py>,

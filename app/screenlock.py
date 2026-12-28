@@ -104,25 +104,14 @@ class Answer(BaseModel):
     credential: dict             # ответ navigator.credentials.get()
 
 
-def _has_keys(uid: int) -> bool:
-    return state.DB.execute("SELECT 1 FROM passkeys WHERE user_id = ? LIMIT 1", (uid,)).fetchone() is not None
-
-
 def _seen(request: Request, value: float | None) -> None:
     """seen — срок отпирания (запирание обнуляет); active — последняя активность для списка сессий."""
     state.DB.execute("UPDATE sessions SET seen = ?, active = COALESCE(?, active) WHERE digest = ?",
                      (value, value, request.state.digest))
 
 
-def _present(request: Request, now: float, interacted: bool) -> None:
-    state.DB.execute("UPDATE sessions SET present = ? WHERE digest = ?", (now, request.state.digest))
-    if interacted:
-        auth.mark_activity(request.state.user.id, now)
-
-
 def _unlocked(request: Request, now: float) -> None:
-    _seen(request, now)
-    _present(request, now, True)
+    core.screen_unlock(state.DB, request.state.user.id, request.state.digest, now)
 
 
 def _journal(request: Request, kind: str, detail: str | None = None) -> None:
@@ -162,11 +151,8 @@ def _handle(key_id: str) -> str:
 
 
 def _descriptors(uid: int, sign_in_rp: str | None = None) -> list[PublicKeyCredentialDescriptor]:
-    rows = state.DB.execute("SELECT id, transports FROM passkeys WHERE user_id = ?"
-                            " AND (? IS NULL OR login_rp_id = ?) ORDER BY created", (uid, sign_in_rp, sign_in_rp))
-    return [PublicKeyCredentialDescriptor(id=webauthn.base64url_to_bytes(r["id"]),
-                                          transports=[AuthenticatorTransport(t) for t in core.json_decode(r["transports"])])
-            for r in rows]
+    return core.screen_descriptors(state.DB, uid, sign_in_rp, PublicKeyCredentialDescriptor,
+                                   webauthn.base64url_to_bytes, AuthenticatorTransport)
 
 
 # ---- отметки, «заперто», пароль ----------------------------------------------
@@ -174,12 +160,11 @@ def _descriptors(uid: int, sign_in_rp: str | None = None) -> list[PublicKeyCrede
 def snapshot(uid: int, digest: str, csrf: str, section: str | None = None) -> dict:
     """Только «заперто ли», «есть ли ключи», CSRF (без него не отправить отпирание), задан ли PIN и
     сколько попыток PIN осталось — профиля нет."""
-    row = state.DB.execute("SELECT pin_hash IS NOT NULL AS pin, pin_fails FROM users WHERE id = ?", (uid,)).fetchone()
-    policy = lock_policy.session(digest)
-    if policy is None or row is None:
+    view = core.screen_snapshot(state.DB, uid, digest, lock_policy.session, clock.NOW, section,
+                                (lock_policy.HEARTBEAT_GRACE, csrf, PIN_FAILS))
+    if view is None:
         raise HTTPException(401, {"code": "login", "message": "нужен вход"})
-    locked = lock_policy.expired(policy) and lock_policy.protected(policy, section)
-    return core.screen_state(row, policy, core.json_decode(policy["screen_lock_sections"]), locked, _has_keys(uid), csrf, PIN_FAILS)
+    return view
 
 
 @router.get("/lock")
@@ -200,14 +185,8 @@ async def alive(body: Alive, request: Request):
         raise HTTPException(401, {"code": "login", "message": "нужен вход"})
     session_devices.remember(request.state.digest, request.headers.get("user-agent"), auth.client_ip(request),
                              auth.device_class(request.headers.get("user-agent")))
-    now = clock.NOW()
-    expired = lock_policy.expired(row, now)
-    locked = expired and lock_policy.protected(row, body.section)
-    if not expired and body.active:
-        _seen(request, now)
-    if not locked:
-        _present(request, now, body.interacted)
-    return {"locked": locked, "expired": expired}
+    return core.screen_alive(state.DB, request.state.user.id, request.state.digest, clock.NOW(),
+                             row, body, lock_policy.HEARTBEAT_GRACE)
 
 
 @router.post("/lock/now", status_code=204)
@@ -244,17 +223,13 @@ async def open_with_pin(body: Pin, request: Request):
     Верный засчитывается, только если хеш после scrypt тот же (PIN не сменили и не убрали). Не 4–8 цифр —
     неверный PIN с тратой попытки: формат ничего не подсказывает. Пауза пароля PIN не касается."""
     uid = request.state.user.id
-    rows = state.DB.execute("UPDATE users SET pin_fails = pin_fails + 1"
-                            " WHERE id = ? AND pin_hash IS NOT NULL AND pin_fails < ?"
-                            " RETURNING pin_fails, pin_hash", (uid, PIN_FAILS)).fetchall()
-    if not rows:
-        row = state.DB.execute("SELECT pin_hash FROM users WHERE id = ?", (uid,)).fetchone()
-        if row is None or row["pin_hash"] is None:
+    fails, stored = core.screen_pin_attempt(state.DB, uid, PIN_FAILS)
+    if stored is None:
+        if fails is None:
             raise HTTPException(409, {"code": "no_pin", "message": "PIN не задан — откройте паролем"})
         log.warning("пользователь %d: PIN исчерпан", uid)
         raise HTTPException(403, {"code": "pin_exhausted",
                                   "message": f"PIN не принимается после {PIN_FAILS} ошибок — откройте паролем учётки"})
-    fails, stored = rows[0]["pin_fails"], rows[0]["pin_hash"]
     right = bool(PIN_RE.fullmatch(body.pin)) and await asyncio.to_thread(security.verify_password, body.pin, stored)
     if right:
         updated = await asyncio.to_thread(security.hash_password, body.pin) if security.needs_rehash(stored) else stored
@@ -283,19 +258,13 @@ async def set_screen_lock(body: ScreenLock, request: Request):
         raise HTTPException(401, {"code": "login", "message": "нужен вход"})
     if current["screen_lock"] and (not body.enabled or ({"sections", "timeout"} & body.model_fields_set)):
         await auth.confirm_password(uid, body.password or "", "настройка блокировки", digest=request.state.digest)
-    sections = body.sections if body.sections is not None else core.json_decode(current["screen_lock_sections"])
-    timeout = body.timeout if body.timeout is not None else current["screen_lock_timeout"]
-    state.DB.execute("UPDATE users SET screen_lock = ?, screen_lock_sections = ?, screen_lock_timeout = ? WHERE id = ?",
-                     (int(body.enabled), core.json_encode(sections), timeout, uid))
-    if body.enabled != bool(current["screen_lock"]):
-        _journal(request, "screen_lock_on" if body.enabled else "screen_lock_off")
-    elif body.enabled and (sections != core.json_decode(current["screen_lock_sections"])
-                           or timeout != current["screen_lock_timeout"]):
-        _journal(request, "screen_lock_change")
+    result, event = core.screen_change(state.DB, uid, current, body)
+    if event:
+        _journal(request, event)
     if body.enabled:
         _unlocked(request, clock.NOW())
     log.info("пользователь %d: блокировка %s", uid, "включена" if body.enabled else "выключена")
-    return {"screen_lock": body.enabled, "screen_lock_sections": sections, "screen_lock_timeout": timeout}
+    return result
 
 
 # ---- PIN учётки --------------------------------------------------------------
@@ -384,22 +353,15 @@ async def add_passkey(body: NewKey, request: Request):
 
 @router.get("/passkeys")
 async def list_passkeys(request: Request):
-    rows = state.DB.execute("SELECT id, name, created, used, login_rp_id FROM passkeys WHERE user_id = ? ORDER BY created DESC",
-                            (request.state.user.id,))
-    return {"items": [{"id": _handle(r["id"]), "name": r["name"], "created": r["created"], "used": r["used"],
-                       "sign_in_host": r["login_rp_id"]}
-                      for r in rows]}
+    return core.screen_passkeys(state.DB, request.state.user.id, _handle)
 
 
 @router.delete("/passkeys/{key_id}", status_code=204)
 async def delete_passkey(key_id: str, request: Request):
     """Без пароля (и последний тоже): доступа удаление не даёт, отпирать тогда — паролем."""
     uid = request.state.user.id
-    rows = state.DB.execute("SELECT id FROM passkeys WHERE user_id = ?", (uid,)).fetchall()
-    found = next((r["id"] for r in rows if _handle(r["id"]) == key_id), None)
-    if found is None:
+    if not core.screen_remove_key(state.DB, uid, key_id, _handle):
         raise HTTPException(404, {"code": "not_found", "message": "такого ключа нет"})
-    state.DB.execute("DELETE FROM passkeys WHERE id = ? AND user_id = ?", (found, uid))
     _journal(request, "passkey_delete")
     log.info("пользователь %d: ключ удалён", uid)
     return Response(status_code=204)

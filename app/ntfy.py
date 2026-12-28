@@ -46,22 +46,17 @@ def pick(text: str | dict[str, str], lang: str) -> str:
 def session_lang(digest: str) -> str:
     """Язык, когда страница его не прислала (служебный работник, вкладка прежней выкладки): уже сохранённый у ntfy
     или push этой сессии, иначе русский."""
-    row = state.DB.execute("SELECT lang FROM ntfy_devices WHERE digest = ? UNION ALL"
-                           " SELECT lang FROM push_subs WHERE digest = ? LIMIT 1", (digest, digest)).fetchone()
-    return row["lang"] if row else LANGS[0]
+    return core.notify_language(state.DB, digest, LANGS[0])
 
 
 def session_langs(digest: str) -> list[str]:
     """Языки уведомлений сессии (push и ntfy) для сверки страницей при запуске (`/api/me.notify_langs`)."""
-    return core.delivery_languages(state.DB.execute(
-        "SELECT lang FROM ntfy_devices WHERE digest = ? UNION SELECT lang FROM push_subs WHERE digest = ?",
-        (digest, digest)))
+    return core.notify_languages(state.DB, digest)
 
 
 def set_session_lang(digest: str, lang: str) -> None:
     """Язык интерфейса устройства сменился — уведомления сессии на нём (`PATCH /api/me` `notify_lang`)."""
-    state.DB.execute("UPDATE ntfy_devices SET lang = ? WHERE digest = ?", (lang, digest))
-    state.DB.execute("UPDATE push_subs SET lang = ? WHERE digest = ?", (lang, digest))
+    core.notify_set_language(state.DB, digest, lang)
 
 
 def check_server(value: str) -> str:
@@ -79,15 +74,7 @@ def check_server(value: str) -> str:
 
 
 def settings(user_id: int, digest: str) -> dict:
-    row = state.DB.execute("SELECT server, topic, enabled, token_enc IS NOT NULL AS has_token"
-                           " FROM ntfy_devices WHERE user_id = ? AND digest = ?", (user_id, digest)).fetchone()
-    # Прежние параметры — только подсказка. Общая тема никогда не становится темой нового устройства.
-    old, suffix = None, ""
-    if row is None:
-        old = state.DB.execute("SELECT server, topic, token_enc IS NOT NULL AS has_token FROM ntfy_settings"
-                               " WHERE user_id = ?", (user_id,)).fetchone()
-        suffix = core.sha256_hex(digest.encode())[:32]
-    return core.ntfy_settings(row, old, DEFAULT_SERVER, suffix)
+    return core.notify_device(state.DB, user_id, digest, DEFAULT_SERVER)
 
 
 def save(user_id: int, digest: str, body: Settings) -> dict:
@@ -95,13 +82,8 @@ def save(user_id: int, digest: str, body: Settings) -> dict:
                         (digest, user_id, clock.NOW())).fetchone() is None:
         raise HTTPException(401, {"code": "login", "message": "сессия завершена"})
     server = check_server(body.server)
-    old = state.DB.execute("SELECT server, token_enc FROM ntfy_devices WHERE user_id = ? AND digest = ?",
-                           (user_id, digest)).fetchone()
-    if old is None:
-        old = state.DB.execute("SELECT server, token_enc FROM ntfy_settings WHERE user_id = ?", (user_id,)).fetchone()
-    # Прежний токен можно сохранить только для прежнего сервера. Пустая строка явно удаляет его.
-    encrypted = security.encrypt(body.token) if body.token else None
-    state.DB.execute(*core.ntfy_write(user_id, digest, server, body, old, encrypted, session_lang))
+    # Прежний токен сохраняется только для прежнего сервера.
+    core.notify_save(state.DB, user_id, digest, server, body, security.encrypt, session_lang)
     log.info("пользователь %d: настройки ntfy сохранены", user_id)
     return settings(user_id, digest)
 

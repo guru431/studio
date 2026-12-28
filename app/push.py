@@ -199,22 +199,12 @@ async def notify(user_id: int, body: str | dict[str, str], href: str, tag: str, 
                  title: str | dict[str, str] = TITLES, skip: frozenset[str] = frozenset()) -> None:
     """Уведомление живым сессиям активной учётки; 404 и 410 — подписки больше нет. `body` и `title` — строка или
     {язык: текст}: каждой подписке — на её `lang`. `skip` — сессии, которым не слать (на экране)."""
-    rows = state.DB.execute(
-        "SELECT p.endpoint, p.p256dh, p.auth, p.digest, p.lang FROM push_subs p"
-        " JOIN sessions s ON s.digest = p.digest AND s.user_id = p.user_id"
-        " JOIN users u ON u.id = p.user_id"
-        " WHERE p.user_id = ? AND s.expires > ? AND u.disabled = 0", (user_id, clock.NOW())).fetchall()
-    for row in rows:
-        if row["digest"] in skip:
+    for row in core.notify_subscribers(state.DB, user_id, clock.NOW(), skip):
+        # A previous network send can yield long enough for another device to be revoked.
+        payload = core.notify_payload(state.DB, row, clock.NOW, (title, body), ntfy.LANGS[0], href, tag)
+        if payload is None:
             continue
         endpoint = row["endpoint"]
-        payload = core.push_payload(title, body, row["lang"], ntfy.LANGS[0], href, tag)
-        # A previous network send can yield long enough for another device to be revoked.
-        if state.DB.execute(
-            "SELECT 1 FROM push_subs p JOIN sessions s ON s.digest = p.digest AND s.user_id = p.user_id"
-            " JOIN users u ON u.id = p.user_id WHERE p.endpoint = ? AND p.digest = ?"
-            " AND s.expires > ? AND u.disabled = 0", (endpoint, row["digest"], clock.NOW())).fetchone() is None:
-            continue
         headers = core.push_headers(TTL_SEC, vapid_header(endpoint))
         try:
             r = await state.HTTP.post(endpoint, content=encrypt(payload, unb64u(row["p256dh"]), unb64u(row["auth"])),
@@ -236,18 +226,12 @@ def _local_minute(now: float, zone: str) -> int:
 
 def muted(user_id: int, kind: str) -> frozenset[str]:
     """Сессии учётки, которым вид `kind` сейчас не слать: снята его галочка или идут тихие часы устройства."""
-    now = clock.NOW()
-    rows = state.DB.execute("SELECT n.digest, n.off, n.quiet_from, n.quiet_to, u.timezone FROM notify_prefs n"
-                            " JOIN users u ON u.id = n.user_id WHERE n.user_id = ?", (user_id,)).fetchall()
-    return frozenset(core.notice_muted(rows, kind, now, _local_minute))
+    return core.notify_muted(state.DB, user_id, kind, clock.NOW(), _local_minute)
 
 
 def reminders(user_id: int) -> dict[str, int]:
     """Живые сессии учётки → интервал напоминания о ждущей карточке, с (0 — не напоминать; нет строки — умолчание)."""
-    rows = state.DB.execute(
-        "SELECT s.digest, COALESCE(n.remind, ?) FROM sessions s LEFT JOIN notify_prefs n ON n.digest = s.digest"
-        " WHERE s.user_id = ? AND s.expires > ?", (REMIND_DEFAULT, user_id, clock.NOW()))
-    return core.reminder_intervals(rows)
+    return core.notify_reminders(state.DB, user_id, REMIND_DEFAULT, clock.NOW())
 
 
 def notify_later(user_id: int, body: str | dict[str, str], href: str, tag: str, *,
@@ -273,8 +257,7 @@ def unread_scans(scan_ids) -> set:
     """Из документов «Сканов» — те, где не прочитана ни одна страница (есть `failed`, нет `done`/`layer`, как пусто у
     `ocr._readable`): push, ntfy и «Готово за час» (`jobs._ocr`) называют такой «готовый» документ неудачей, а не
     готовностью. Один запрос на любое число документов — «В работе» опрашивается часто."""
-    query = core.unread_scans_query(scan_ids)
-    return {row[0] for row in state.DB.execute(*query)} if query else set()
+    return core.notify_unread(state.DB, scan_ids)
 
 
 def job_finished(table: str, item_id: str, *, tag: str | None = None, failed: bool = False) -> None:
@@ -352,8 +335,7 @@ async def subscribe(body: Subscription, request: Request):
     lang = body.lang or ntfy.session_lang(request.state.digest)     # до удаления прежней подписки сессии
     # у сессии (браузера) подписка одна: новая заменяет прежнюю, а не копится рядом мёртвым адресом
     encoded = b64u(keys[0]), b64u(keys[1])
-    for query in core.push_subscription(uid, request.state.digest, body.endpoint, encoded, clock.NOW(), lang):
-        state.DB.execute(*query)
+    core.notify_subscribe(state.DB, uid, request.state.digest, body.endpoint, encoded, clock.NOW(), lang)
     log.info("пользователь %d: подписка push", uid)
     return Response(status_code=204)
 

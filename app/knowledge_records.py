@@ -154,10 +154,9 @@ async def filtered(task, args, scope, internal):
     uid = task.user_id
     docs = knowledge._scope(uid, scope.get("kb_ids", ()), scope.get("attachment_ids", ()))
     zone = media.user_zone(uid)
-    rows = state.DB.execute(*core.knowledge_intro_query(docs))
-    dates = core.knowledge_dates(rows, docs, opts, lambda created: datetime.fromtimestamp(created, zone).date())
+    dates, subset, limit, recent = core.content_selection(
+        state.DB, docs, opts, lambda created: datetime.fromtimestamp(created, zone).date(), knowledge.CANDIDATES)
     query = args["query"].strip()
-    subset, limit, recent = core.knowledge_filter(opts, docs, dates, knowledge.CANDIDATES)
     if ident := opts.document_id:
         row = state.DB.execute("SELECT text FROM kb_chunks WHERE doc_id=? AND n=?", (ident, opts.part)).fetchone()
         hits = [knowledge.Hit(subset[ident], opts.part, row[0], 1, ident)] if row else []

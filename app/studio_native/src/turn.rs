@@ -44,6 +44,26 @@ pub fn excerpt_plan<'py>(
     extra: i64,
     inline: i64,
 ) -> PyResult<(Bound<'py, PySet>, Value<'py>)> {
+    choose_excerpts(
+        docs,
+        system,
+        budget,
+        |cut| guess.call1((cut,)),
+        ratio,
+        extra,
+        inline,
+    )
+}
+
+pub(super) fn choose_excerpts<'py>(
+    docs: &List<'py>,
+    system: &str,
+    budget: Option<i64>,
+    guess: impl Fn(&Bound<'py, PySet>) -> PyResult<Value<'py>>,
+    ratio: f64,
+    extra: i64,
+    inline: i64,
+) -> PyResult<(Bound<'py, PySet>, Value<'py>)> {
     let py = docs.py();
     let candidates = excerpt_candidates(docs, budget.map_or(inline, |n| inline.min(n)), ratio)?;
     let cut = PySet::empty(py)?;
@@ -51,10 +71,10 @@ pub fn excerpt_plan<'py>(
         for id in candidates {
             cut.add(id)?;
         }
-        let messages = guess.call1((&cut,))?;
+        let messages = guess(&cut)?;
         return Ok((cut, messages));
     };
-    let mut messages = guess.call1((&cut,))?;
+    let mut messages = guess(&cut)?;
     for id in candidates {
         let wrapped = system_messages(system, &messages)?;
         let tokens = estimate_tokens(py, &wrapped, ratio)?;
@@ -62,7 +82,7 @@ pub fn excerpt_plan<'py>(
             break;
         }
         cut.add(id)?;
-        messages = guess.call1((&cut,))?;
+        messages = guess(&cut)?;
     }
     Ok((cut, messages))
 }

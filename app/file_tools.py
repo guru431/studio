@@ -49,18 +49,8 @@ def merge(template, source, sheet, pattern=""):
 
 
 def operation(action, files, opts):
-    (name, data), *other = files
+    name, data = files[0]
     action, suffix, sheet = core.file_workflow(action, name, opts, office_preview.PAIRS)
-    if action == "djvu_layer":
-        return download("document.pdf", office_read.djvu_pdf(data, other[0][1]))
-    if action == "pack":
-        return download("files.zip", office.packed(files))
-    if action == "write":
-        try:
-            body = core.joined_files(files, documents.UTF16_ZEROS, 16 << 20, documents.UNREADABLE_TEXT)
-        except ValueError as exc:
-            raise documents.DocumentError(str(exc)) from None
-        return download("text.txt", body)
     if action == "searchable":
         import ocr_render
         core.file_searchable(suffix, data, ocr_render.pdf_page_count, ocr_render.PAGES_MAX, documents.DocumentError)
@@ -71,47 +61,10 @@ def operation(action, files, opts):
         if core.file_markdown(text, opts, chat_documents.MAX_MARKDOWN, documents.DocumentError):
             return {"markdown": text}
         return download("document.docx", chat_documents.docx_bytes(text, opts.get("title", "")))
-    if action == "unpack":
-        return collection(office.unpack(name, data))
-    if action == "mail":
-        text, attachments = office.mail(name, data)
-        return collection(attachments, text) if attachments else {"text": text}
-    if action == "sheets":
-        return core.office_tab_names(suffix, data, office.workbook_data)
-    if action in ("report", "inspect"):
-        report = table_analysis.analyze(data, suffix, opts, inspect=action == "inspect")
-        return report if isinstance(report, dict) else download("report.xlsx", report)
-    if action == "merge":
-        return download("documents.zip", merge(data, other[0], sheet, opts.get("pattern")))
-    if action == "fill":
-        text = documents.extract(*other[0]) if other else ""
-        result = core.file_template(data, text, opts, document_layout.fill, documents.DocumentError)
-        return result if isinstance(result, dict) else download("minutes.docx", result)
-    if action == "subtitles":
-        result = core.file_subtitles(documents._plain(data), suffix, opts, collection, documents.DocumentError)
-        return result if isinstance(result, dict) else download("subtitles.srt", result)
-    if action == "converter":
-        return None
-    if action == "extract":
-        return {"text": office_read.read(name, data, opts)}
-    text = documents.extract(name, data)
-    if action == "minutes":
-        return collection(minutes.build(text, opts.get("minutes_kind", "meeting"), opts.get("mark", "none")))
-    if action == "compare":
-        result = core.file_comparison(text, documents.extract(*other[0]), opts, office.redline, collection)
-        return result if isinstance(result, dict) else download("changes.docx", result)
-    if action == "slides":
-        return download("presentation.pptx", office.slides(text, opts.get("title", ""), other))
-    if action == "table":
-        rows = table_analysis.input_rows(text, opts.get("delimiter"))
-        if opts.get("preview"):
-            return core.file_table_preview(rows)
-        return download("table.xlsx", office.spreadsheet(rows, title=sheet))
-    if action == "convert_docx":
-        return download("document.docx", exports.text_docx(text, "", markdown=False))
-    if action == "convert_txt":
-        return download("document.txt", text.encode())
-    raise documents.DocumentError("эта пара форматов недоступна")
+    readers = documents, office, office_read, table_analysis
+    writers = merge, document_layout.fill, minutes.build, exports.text_docx
+    result = core.file_dispatch((action, suffix, sheet), files, opts, readers, writers, collection)
+    return download(*result) if isinstance(result, tuple) else result
 
 
 @router.post("/files/{action}")

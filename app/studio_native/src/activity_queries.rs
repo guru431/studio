@@ -48,7 +48,7 @@ fn active_accounts<'py>(
 }
 
 #[pyfunction]
-fn history_queries<'py>(
+pub(super) fn history_queries<'py>(
     uid: i64,
     hidden: &Value<'py>,
     ident: &Value<'py>,
@@ -91,7 +91,7 @@ fn history_queries<'py>(
 }
 
 #[pyfunction]
-fn visible_jobs<'py>(items: &List<'py>, hidden: &Value<'py>) -> PyResult<List<'py>> {
+pub(super) fn visible_jobs<'py>(items: &List<'py>, hidden: &Value<'py>) -> PyResult<List<'py>> {
     let out = PyList::empty(items.py());
     for item in items {
         if !hidden.contains(item.get_item("section")?)? {
@@ -102,7 +102,7 @@ fn visible_jobs<'py>(items: &List<'py>, hidden: &Value<'py>) -> PyResult<List<'p
 }
 
 #[pyfunction]
-fn job_results(item: &Dict<'_>, text: &Value<'_>, files: &List<'_>) -> PyResult<()> {
+pub(super) fn job_results(item: &Dict<'_>, text: &Value<'_>, files: &List<'_>) -> PyResult<()> {
     if text.is_truthy()? {
         item.set_item("result_text", text)?;
     }
@@ -131,7 +131,7 @@ fn media_bytes(kind: &Value<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn trash_query(kind: &Value<'_>, alone: &str, locked: &str) -> PyResult<String> {
+pub(super) fn trash_query(kind: &Value<'_>, alone: &str, locked: &str) -> PyResult<String> {
     let mut fields = vec!["id".to_string(), "deleted".to_string()];
     for key in ["group", "column"] {
         let col = kind.getattr(key)?.extract::<String>()?;
@@ -149,7 +149,11 @@ fn trash_query(kind: &Value<'_>, alone: &str, locked: &str) -> PyResult<String> 
 }
 
 #[pyfunction]
-fn storage_queries(kind: &Value<'_>, alone: &str, locked: &str) -> PyResult<(String, String)> {
+pub(super) fn storage_queries(
+    kind: &Value<'_>,
+    alone: &str,
+    locked: &str,
+) -> PyResult<(String, String)> {
     let table = kind.getattr("table")?;
     let live = kind.getattr("live")?;
     let column = kind.getattr("column")?;

@@ -40,7 +40,7 @@ fn mcp_run_size(
 }
 
 #[pyfunction]
-fn mcp_run_files(
+pub(crate) fn mcp_run_files(
     files: &Dict<'_>,
     tool: &Value<'_>,
     args: &Dict<'_>,
@@ -108,7 +108,7 @@ fn mcp_speech_next<'py>(raw: &Value<'py>) -> PyResult<(Dict<'py>, Value<'py>)> {
 type Labels<'py> = (Value<'py>, Value<'py>, Value<'py>);
 
 #[pyfunction]
-fn mcp_history_start<'py>(
+pub(crate) fn mcp_history_start<'py>(
     rid: &Value<'py>,
     session: &Value<'py>,
     labels: Labels<'py>,
@@ -165,7 +165,7 @@ fn mcp_history_item_query<'py>(
 }
 
 #[pyfunction]
-fn mcp_history_delete<'py>(
+pub(crate) fn mcp_history_delete<'py>(
     uid: &Value<'py>,
     section: &str,
     rid: &Value<'py>,
@@ -188,7 +188,7 @@ fn mcp_history_delete<'py>(
 }
 
 #[pyfunction]
-fn mcp_gallery_delete<'py>(
+pub(crate) fn mcp_gallery_delete<'py>(
     row: &Value<'py>,
     source: &Value<'py>,
     mask: &Value<'py>,
@@ -221,7 +221,7 @@ fn mcp_gallery_delete<'py>(
 }
 
 #[pyfunction]
-fn mcp_gallery_update<'py>(
+pub(crate) fn mcp_gallery_update<'py>(
     remaining: &Value<'py>,
     job: &Value<'py>,
     mid: &Value<'py>,
@@ -263,7 +263,7 @@ fn mcp_gallery_update<'py>(
 }
 
 #[pyfunction]
-fn mcp_track_files<'py>(
+pub(crate) fn mcp_track_files<'py>(
     job: &Value<'py>,
     uid: &Value<'py>,
     ids: &Value<'py>,
@@ -352,7 +352,7 @@ impl McpDownloads {
 }
 
 #[pyfunction]
-fn mcp_transfer_candidates<'py>(
+pub(crate) fn mcp_transfer_candidates<'py>(
     chat: &Value<'py>,
     uid: &Value<'py>,
     count: &Value<'py>,
@@ -445,6 +445,19 @@ fn mcp_transfer_tools(
     allowed: &Value<'_>,
     blocked: &Value<'_>,
 ) -> PyResult<bool> {
+    transfer_tools(uid, sid, tools, off, allowed, |tool| {
+        Ok(!blocked.call1((tool,))?.is_none())
+    })
+}
+
+pub(super) fn transfer_tools<'py>(
+    uid: &Value<'py>,
+    sid: &Value<'py>,
+    tools: &Value<'py>,
+    off: &Dict<'py>,
+    allowed: &Value<'py>,
+    blocked: impl Fn(Value<'py>) -> PyResult<bool>,
+) -> PyResult<bool> {
     let disabled = off.get_item(sid)?;
     for tool in tools.try_iter()? {
         let tool = tool?;
@@ -457,7 +470,7 @@ fn mcp_transfer_tools(
                 return Ok(false);
             }
         }
-        if !blocked.call1((tool,))?.is_none() {
+        if blocked(tool)? {
             return Ok(false);
         }
     }

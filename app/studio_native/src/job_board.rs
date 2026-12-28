@@ -84,7 +84,7 @@ fn job_descriptions<'py>(
 }
 
 #[pyfunction]
-fn job_cards<'py>(
+pub(super) fn job_cards<'py>(
     uid: i64,
     hidden: &Value<'py>,
     cards: &Dict<'py>,

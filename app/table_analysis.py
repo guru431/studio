@@ -35,31 +35,11 @@ def aggregate(values, operation):
 
 
 def analyze(data, suffix, opts, inspect=False):
-    sheet = str(opts.get("sheet", ""))
-    if inspect and opts.get("all_sheets") and suffix not in (".csv", ".tsv"):
-        rows = office.sheet_rows(data, all_sheets=True, check_formulas=True)
-        try:
-            return core.sheet_reports(rows, office.MAX_CELLS, number)
-        except Error:
-            raise
-        except ValueError as exc:
-            raise Error(str(exc)) from None
-    workbook = suffix not in (".csv", ".tsv")
-    values = (office.sheet_rows(data, sheet, check_formulas=True) if workbook
-              else office.text_rows(documents._plain(data), opts.get("delimiter")))
-    try:
-        summary, output = core.table_output(values, workbook, opts, inspect, office.MAX_CELLS, number)
-    except Error:
-        raise
-    except ValueError as exc:
-        raise Error(str(exc)) from None
-    if output is None:
-        return summary
-    data = office.spreadsheet(**output)
-    if opts.get("summary"):
+    def pack(files):
         from file_tools import collection
-        return {**collection([("report.xlsx", data)]), **summary}
-    return data
+        return collection(files)
+
+    return core.office_report(data, suffix, opts, inspect, office, documents, (number, pack))
 
 
 def indexed(text, opts):

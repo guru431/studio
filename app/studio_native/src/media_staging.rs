@@ -85,7 +85,7 @@ fn media_sandbox_command<'py>(
 }
 
 #[pyfunction]
-fn media_download_proxy<'py>(
+pub(super) fn media_download_proxy<'py>(
     job: &Value<'py>,
     status: &Dict<'py>,
     configured: &Value<'py>,
@@ -129,13 +129,13 @@ fn media_ready(worker: &Dict<'_>, now: f64) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn media_owned(job: &Dict<'_>, policy: &Dict<'_>, uid: &Value<'_>) -> PyResult<bool> {
+pub(super) fn media_owned(job: &Dict<'_>, policy: &Dict<'_>, uid: &Value<'_>) -> PyResult<bool> {
     let owner = job.call_method1("get", ("owner",))?;
     Ok(owner.eq(policy.call_method1("get", ("owner",))?)? && owner.eq(uid)?)
 }
 
 #[pyfunction]
-fn media_active<'py>(
+pub(super) fn media_active<'py>(
     folders: &Value<'py>,
     status: &Value<'py>,
     active: &Value<'py>,
@@ -230,7 +230,7 @@ fn media_result_headers<'py>(py: Python<'py>, name: &str, archive: bool) -> PyRe
 }
 
 #[pyfunction]
-fn library_prefix(entries: &Dict<'_>, parent: &Value<'_>) -> PyResult<String> {
+pub(super) fn library_prefix(entries: &Dict<'_>, parent: &Value<'_>) -> PyResult<String> {
     if !parent.is_truthy()? {
         return Ok(String::new());
     }

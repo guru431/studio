@@ -85,13 +85,7 @@ def media_sections(uid: int, media_id: str) -> set[str]:
     """Один файл может использоваться в нескольких разделах: защищённая связь имеет приоритет.
     Файл скана (исходный PDF, PNG страниц) — разделов его документа (`scan_sections`); файл снимка
     «Поделиться» — раздела снимка: «Чат», «Агенты» или раздел записи."""
-    found = {row[0] for row in state.DB.execute(*core.media_scope_query(uid, media_id, MEDIA_SOURCES))}
-    shares = state.DB.execute("SELECT s.chat_id, s.item_kind, s.item_id FROM chat_share_files f"
-                              " JOIN chat_shares s ON s.id = f.share_id WHERE s.user_id = ? AND f.media_id = ?",
-                              (uid, media_id)).fetchall()
-    related, scans = core.shared_media_scope(shares, MEDIA_SOURCES)
-    origins = core.scan_origins(state.DB.execute(*core.scope_scans(uid, media_id, scans)))
-    return found | related | origins
+    return core.screen_media_sections(state.DB, uid, media_id, MEDIA_SOURCES)
 
 
 def restricted_media(assets) -> set[tuple[int, str]]:
@@ -99,17 +93,11 @@ def restricted_media(assets) -> set[tuple[int, str]]:
     closed = RESTRICTED.get()
     viewer = RESTRICTED_UID.get()
     # auth.guard устанавливает viewer вместе с closed. Без контекста проверяем всех владельцев.
-    query = core.restricted_assets(assets, closed, viewer, MEDIA_SOURCES)
-    return {tuple(row) for row in state.DB.execute(*query)} if query else set()
+    return core.restricted_media_rows(state.DB, assets, closed, viewer, MEDIA_SOURCES)
 
 
 def stream_live(digest, uid, sections=None, *, chat_id=None):
-    row, now = session(digest), clock.NOW()
-    if not core.stream_session(row, uid, now, HEARTBEAT_GRACE, sections):
-        return False
-    return chat_id is None or state.DB.execute(
-        "SELECT 1 FROM chats WHERE id=? AND user_id=? AND protected_used=0 AND deleted IS NULL",
-        (chat_id, uid)).fetchone() is not None
+    return core.screen_stream(state.DB, session(digest), uid, clock.NOW(), HEARTBEAT_GRACE, sections, chat_id)
 
 
 CROSS_SECTION_ROUTES = {

@@ -90,18 +90,10 @@ async def open_agent(aid: int, body: Open, request: Request):
 @router.get("/agents/{aid}/projects")
 async def projects(aid: int, request: Request):
     agent = own_agent(request, aid, shared=True)
-    owner = agent["user_id"] == request.state.user.id
-    android = agent["platform"] == "android"
     items = (await code_transport.ask(request, aid, "projects", refresh=request.query_params.get("refresh") == "true")).get("items")
-    mirrors = mirror_groups.project_counts(aid) if owner else {}
-    shared = dict(state.DB.execute("SELECT project, count(*) FROM project_members m WHERE agent_id = ? AND "
-                                   + project_access.LIVE + " GROUP BY project", (aid, clock.NOW())))
-    # участнику — его роль и срок выдачи: наблюдателю страница прячет поле ввода и правку (сервер их и так не пустит)
-    grants = {} if owner else {r["project"]: r for r in state.DB.execute(
-        "SELECT project, role, expires FROM project_members m WHERE agent_id = ? AND user_id = ? AND "
-        + project_access.LIVE, (aid, request.state.user.id, clock.NOW()))}
-    # `dir` — настоящий путь папки для ссылок на файлы (протокол §5): только владельцу, как `projects_root`.
-    return core.agent_projects(items, owner, android, mirrors, shared, grants, PATH_MAX)
+    # Участнику — роль и срок выдачи, владельцу — путь проекта и число копий.
+    return core.agent_project_rows(state.DB, items, agent, request.state.user.id, project_access.LIVE, clock.NOW,
+                                   (mirror_groups.project_counts, PATH_MAX))
 
 
 @router.get("/agents/{aid}/project-roots")
@@ -125,13 +117,11 @@ async def project_summary(aid: int, pid: str, request: Request):
     link = bridge.LINKS.get(aid)
     if link is not None and not link.hello.get("project_summary"):
         raise _refuse(409, "unsupported", "обновите мост на компьютере для сведений о проектах")
-    code_size = request.query_params.get("code_size") == "true"
-    data = await code_transport.ask(request, aid, "project_summary", project=pid, code_size=code_size,
-                     refresh=request.query_params.get("refresh") == "true",
-                     remote=request.query_params.get("remote") == "true")
-    result = core.project_status(data, code_size)
-    if request.query_params.get("last_message") == "true":
-        listing = await code_transport.ask(request, aid, "chats", project=pid, refresh=request.query_params.get("refresh") == "true")
+    options, last = core.agent_summary_options(request.query_params)
+    data = await code_transport.ask(request, aid, "project_summary", project=pid, **options)
+    result = core.project_status(data, options["code_size"])
+    if last:
+        listing = await code_transport.ask(request, aid, "chats", project=pid, refresh=options["refresh"])
         result.update(core.project_last(listing))
     return result
 
@@ -250,11 +240,10 @@ async def install_studio_cli(aid: int, request: Request):
     if (link := bridge.LINKS.get(aid)) and "studio_install" not in link.hello:
         raise _refuse(409, "unsupported", "Обновите мост для установки Studio CLI")
     data = await code_transport.ask(request, aid, "studio_install", studio_allowed=True)
-    if data.get("state") not in ("installing", "ready"):
-        raise _refuse(502, "invalid", ODD)
-    if (link := bridge.LINKS.get(aid)) and not link.hello.get("studio"):
-        link.hello["studio_install"] = data["state"]
-    return {"state": data["state"]}
+    try:
+        return core.agent_install_state(bridge.LINKS.get(aid), data)
+    except ValueError:
+        raise _refuse(502, "invalid", ODD) from None
 
 
 @router.get('/agents/{aid}/software')

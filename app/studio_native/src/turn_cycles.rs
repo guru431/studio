@@ -11,7 +11,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn round_history(task: &Value<'_>) -> PyResult<()> {
+pub(crate) fn round_history(task: &Value<'_>) -> PyResult<()> {
     let resume = task.getattr("resume")?;
     if resume.is_none() {
         let n = crate::context::history_end(task.getattr("messages")?.cast()?)?;

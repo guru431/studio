@@ -129,31 +129,16 @@ def reindex(conn) -> None:
     транзакцией. Штатный 'rebuild' — никогда: он берёт тело как есть, и «елка» перестаёт находить «Ёлку».
     Строки записей корзины (вставленные заново правкой записи) уходят из search_docs до 'delete-all': их
     'delete' в триггере ещё попадает в прежний индекс, который затем стирается целиком."""
-    conn.execute("BEGIN")
-    try:
-        for query in core.search_index_writes(TITLES, db.YO.format('body')):
-            conn.execute(*query)
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
+    with core.WriteTransaction(conn, False, nested=False):
+        core.search_rebuild(conn, TITLES, db.YO.format('body'))
 
 
 def reindex_item(section: str, item_id: str) -> None:
     """Строки индекса одной записи заново (её «Вернуть» из корзины): прежние — прочь (правка в корзине могла их
     вставить), новые — теми же выражениями, что у триггеров (ITEM_DOCS), одной транзакцией; FTS держат триггеры
     search_docs с заменой «ё» (db.YO). Запись в корзине или без раздела в индексе — ничего не вставляется."""
-    delete, live, writes = core.index_document(section, item_id, TITLES, ITEM_DOCS)
-    state.DB.execute("BEGIN")
-    try:
-        state.DB.execute(*delete)
-        if state.DB.execute(*live).fetchone():
-            for query in writes:
-                state.DB.execute(*query)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    with state.transaction(nested=False):
+        core.search_restore(state.DB, section, item_id, TITLES, ITEM_DOCS)
 
 
 def compose_once(conn) -> int:
@@ -163,25 +148,11 @@ def compose_once(conn) -> int:
     триггеры search_docs_ad/ai с заменой «ё» (db.YO), и удаление потом идёт тем же телом, что в индексе ('delete'
     с иным телом оставил бы в FTS5 с внешним содержимым чужие токены). Исходные таблицы истории не меняются:
     правка записи переиндексирует её из них как есть. Итог — число переписанных строк."""
-    conn.execute("BEGIN")
-    try:
-        if conn.execute("SELECT 1 FROM settings WHERE key = ?", (NFC_FLAG,)).fetchone() is not None:
-            conn.execute("COMMIT")
-            return 0
-        stale = core.search_nfc(conn.execute(
-            "SELECT id, section, item, part, user_id, model, created, body FROM search_docs"))
-        for row in stale:
-            conn.execute("DELETE FROM search_docs WHERE id = ?", (row[0],))
-            conn.execute("INSERT INTO search_docs(id, section, item, part, user_id, model, created, body)"
-                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", row)
-        conn.execute("INSERT INTO settings(key, value) VALUES (?, '1')", (NFC_FLAG,))
-        conn.execute("COMMIT")
-    except BaseException:
-        conn.execute("ROLLBACK")
-        raise
-    if stale:
-        log.info("search: %d строк индекса — в NFC", len(stale))
-    return len(stale)
+    with core.WriteTransaction(conn, False, nested=False):
+        count = core.search_compose(conn, NFC_FLAG)
+    if count:
+        log.info("search: %d строк индекса — в NFC", count)
+    return count
 
 
 @router.post("", response_model=dict[str, Any])
@@ -206,23 +177,11 @@ async def find(body: SearchIn, request: Request):
             start = _day(body.since).replace(tzinfo=zone).timestamp()
         if body.until:
             end = (_day(body.until).replace(tzinfo=zone) + timedelta(days=1)).timestamp()
-    previous, sql, args = core.search_queries(uid, body, match, project_access, hidden, (start, end),
-                                              (KNOWN, TRASHED, UNCHOSEN))
-    # Не повторяем диалоги прежних страниц. Читаем по убыванию времени до заполнения страницы.
-    shown = {r[0] for r in state.DB.execute(previous, args)} if previous else set()
-    found = state.DB.execute(sql, args)
-    try:
-        page, more = core.search_page(found, shown, body.limit)
-    finally:
-        found.close()
-    queries = core.search_metadata_queries(page, uid, TITLES, THUMBNAILS)
-    details = core.search_metadata((state.DB.execute(*query) for query in queries), uid, hidden, lock_policy.media_sections)
-    snippets = {}
-    if match and page:
-        snippets = dict(state.DB.execute(*core.search_snippets(page, MARK, SNIPPET_TOKENS, match)))
-    items = core.search_items(page, details, snippets, TITLE_MAX)
-    log.info("search: %d", len(items))
-    return {"items": items, "more": more}
+    scope = project_access, hidden, (start, end)
+    display = TITLES, THUMBNAILS, lock_policy.media_sections, MARK, SNIPPET_TOKENS, TITLE_MAX
+    result = core.history_find(state.DB, uid, body, match, scope, (KNOWN, TRASHED, UNCHOSEN), display)
+    log.info("search: %d", len(result["items"]))
+    return result
 
 
 @router.get("/models")

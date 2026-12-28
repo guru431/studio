@@ -56,7 +56,7 @@ pub(crate) fn pdf_readers<'py>(
 }
 
 #[pyfunction]
-fn pdf_describe<'py>(
+pub(super) fn pdf_describe<'py>(
     reader: &Value<'py>,
     layer: Vec<(Bound<'py, PyString>, bool)>,
     size: usize,
@@ -86,7 +86,7 @@ pub(crate) fn pdf_selection<'py>(
 }
 
 #[pyfunction]
-fn pdf_edit<'py>(
+pub(super) fn pdf_edit<'py>(
     operation: &str,
     readers: &List<'py>,
     plan: &Value<'py>,

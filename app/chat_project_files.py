@@ -97,9 +97,7 @@ def _source_name(raw: str) -> str:
 
 
 def _entry(pid: str, item_id: str):
-    row = state.DB.execute("SELECT f.*, m.rel_path, m.mime FROM chat_project_files f LEFT JOIN media m ON m.id = f.media_id"
-                           " AND m.user_id = f.user_id WHERE f.project_id = ? AND f.id = ?"
-                           " AND (f.expires_at IS NULL OR f.expires_at>?)", (pid, item_id, clock.NOW())).fetchone()
+    row = state.DB.execute(*core.project_tree_query(pid, item_id, clock.NOW(), False)).fetchone()
     if row is None:
         raise _error(404, "gone", "файл или папка не найдены")
     return row
@@ -123,13 +121,11 @@ def _touch_folder(pid, parent, when):
 def _insert(uid, pid, parent, name, mid=None, section=None, *, mtime=None):
     item_id = uuid.uuid4().hex
     now = clock.NOW()
-    state.DB.execute("BEGIN")
     try:
-        _add(item_id, uid, pid, parent, name, now, mid, section, mtime)
-        state.DB.execute("COMMIT")
-    except BaseException as exc:
-        state.DB.execute("ROLLBACK")
-        if isinstance(exc, sqlite3.IntegrityError) and exc.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_UNIQUE:
+        with state.transaction(nested=False):
+            _add(item_id, uid, pid, parent, name, now, mid, section, mtime)
+    except sqlite3.IntegrityError as exc:
+        if exc.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_UNIQUE:
             raise _error(409, "exists", "файл или папка с таким именем уже есть") from None
         raise
     return {"id": item_id}
@@ -143,39 +139,12 @@ def _add(item_id, uid, pid, parent, name, now, mid=None, section=None, mtime=Non
 
 
 def _available_name(pid, parent, raw):
-    name = _source_name(raw)
-    if not state.DB.execute("SELECT 1 FROM chat_project_files WHERE project_id=? AND parent_id IS ? AND name_key=?",
-                            (pid, parent, name.casefold())).fetchone():
-        return name
-    names = {row[0] for row in state.DB.execute(
-        "SELECT name_key FROM chat_project_files WHERE project_id=? AND parent_id IS ?", (pid, parent))}
-    return core.available_project_name(name, names, NAME_MAX)
+    return core.content_available_name(state.DB, pid, parent, _source_name(raw), NAME_MAX)
 
 
 def preserve_member_files(uid):
     """Сохранить файлы соавторов до удаления проектов и родительских папок."""
-    shared = state.DB.execute(
-        "SELECT f.* FROM chat_project_files f JOIN chat_projects p ON p.id=f.project_id"
-        " JOIN media m ON m.id=f.media_id AND m.user_id=f.user_id"
-        " WHERE p.user_id=? AND p.inbox=0 AND f.user_id!=? ORDER BY f.created,f.id", (uid, uid)).fetchall()
-    for file in shared:
-        pid = chat_projects.inbox(file["user_id"])
-        name = _available_name(pid, None, file["name"])
-        state.DB.execute("UPDATE chat_project_files SET project_id=?,parent_id=NULL,name=?,name_key=? WHERE id=?",
-                         (pid, name, name.casefold(), file["id"]))
-        _touch_folder(pid, None, clock.NOW())
-    rows = state.DB.execute(
-        "SELECT id, project_id, parent_id, user_id, name FROM chat_project_files"
-        " WHERE project_id IN (SELECT DISTINCT f.project_id FROM chat_project_files f"
-        " JOIN chat_projects p ON p.id = f.project_id WHERE f.user_id = ? AND (p.user_id != ? OR p.inbox = 1))"
-        " ORDER BY name_key, id", (uid, uid)).fetchall()
-    now = clock.NOW()
-    for row, target in core.project_reparent(rows, uid):
-        pid = row["project_id"]
-        name = _available_name(pid, target, row["name"])
-        state.DB.execute("UPDATE chat_project_files SET parent_id = ?, name = ?, name_key = ? WHERE id = ?",
-                         (target, name, name.casefold(), row["id"]))
-        _touch_folder(pid, target, now)
+    core.project_preserve_members(state.DB, uid, chat_projects.inbox, _available_name, clock.NOW)
 
 
 def _results_folder_id(pid: str) -> str:
@@ -192,26 +161,9 @@ def save_chat_results(uid, chat_id, files, *, server_id=None):
         raise _error(409, "protected", my_files.PROTECTED)
     pid = row["project_id"]
     chat_projects.access(uid, pid, write=True)
-    folder_id = _results_folder_id(pid)
-    now = clock.NOW()
-    if not state.DB.execute("SELECT 1 FROM chat_project_files WHERE id=? AND project_id=? AND media_id IS NULL",
-                            (folder_id, pid)).fetchone():
-        _add(folder_id, uid, pid, None, _available_name(pid, None, RESULTS_FOLDER), now)
-    names = []
-    for name, mid in files:
-        existing = state.DB.execute("SELECT id,name FROM chat_project_files WHERE project_id=? AND parent_id=? AND media_id=?",
-                                    (pid, folder_id, mid)).fetchone()
-        if existing is None:
-            name = _available_name(pid, folder_id, name)
-            file_id = uuid.uuid4().hex
-            _add(file_id, uid, pid, folder_id, name, now, mid, "chat", now)
-        else:
-            file_id, name = existing
-        if server_id is not None:
-            state.DB.execute("INSERT OR IGNORE INTO chat_project_mcp_sources(file_id,server_id) VALUES(?,?)",
-                             (file_id, server_id))
-        names.append(name)
-    return names
+    folder = (pid, _results_folder_id(pid), RESULTS_FOLDER)
+    return core.project_results(state.DB, uid, folder, files, server_id, clock.NOW(),
+                                (_available_name, lambda: uuid.uuid4().hex, _add))
 
 
 def ready_attachment_count(uid, chat_id, message_id):
@@ -235,21 +187,11 @@ async def store_attachments(uid, chat_id, message_id, rendered, *, limit, finali
             saved.append((name, await media.save_async(uid, data, mime, name)))
         if ready_attachment_count(uid, chat_id, message_id) + len(saved) > limit:
             raise _error(409, "limit", "Достигнут предел файлов для одного ответа.")
-        state.DB.execute("BEGIN")
-        try:
+        with state.transaction(nested=False):
             names = save_chat_results(uid, chat_id, saved)
-            updates, attachments = core.project_file_bindings(uid, message_id, saved, names,
-                                                               [uuid.uuid4().hex for _ in saved], clock.NOW())
-            state.DB.executemany("UPDATE media SET download_name = ? WHERE id = ? AND user_id = ?",
-                                 updates)
-            state.DB.executemany("INSERT INTO attachments(id,user_id,message_id,kind,name,media_id,chars,created,artifact_name)"
-                                 " VALUES (?,?,?,'document',?,?,0,?,?)", attachments)
+            core.project_bind_attachments(state.DB, uid, message_id, saved, names, uuid.uuid4, clock.NOW)
             if finalize is not None and not finalize():
                 raise _error(409, "state", "ответ уже завершён")
-            state.DB.execute("COMMIT")
-        except BaseException:
-            state.DB.execute("ROLLBACK")
-            raise
     except BaseException:
         for _, mid in saved:
             await media.delete_async(uid, mid)
@@ -258,11 +200,7 @@ async def store_attachments(uid, chat_id, message_id, rendered, *, limit, finali
 
 
 def _children(pid, parent):
-    return state.DB.execute(
-        "SELECT f.*, m.size, m.mime, m.rel_path FROM chat_project_files f LEFT JOIN media m ON m.id = f.media_id"
-        " AND m.user_id = f.user_id WHERE f.project_id = ? AND f.parent_id IS ?"
-        " AND (f.expires_at IS NULL OR f.expires_at>?)"
-        " ORDER BY f.media_id IS NOT NULL, f.name_key, f.id", (pid, parent, clock.NOW())).fetchall()
+    return state.DB.execute(*core.project_tree_query(pid, parent, clock.NOW(), True)).fetchall()
 
 
 ATTACHED_MEDIA = protected_policy.ATTACHED_MEDIA
@@ -296,14 +234,8 @@ def member_preview(uid, pid):
 
 
 def _folder_totals(uid, pid, parent, children):
-    folders, query = core.project_folder_query(pid, parent, children, clock.NOW)
-    if query is None:
-        return {}
-    rows = state.DB.execute(*query).fetchall()
-    hidden, shared = core.project_folder_hidden(uid, pid, rows, lock_policy.restricted_media, PROTECTED_MEDIA)
-    if shared:
-        hidden.update(map(tuple, state.DB.execute(*shared)))
-    return core.project_totals(folders, rows, hidden)
+    return core.project_directory_sizes(state.DB, uid, pid, parent, children,
+                                        (clock.NOW, lock_policy.restricted_media), PROTECTED_MEDIA)
 
 
 def _preview_kind(name, mime):
@@ -384,14 +316,10 @@ async def _index_pass() -> bool:
             log.warning("поиск проекта: ошибка индексирования (%s)", type(exc).__name__)
             text = None
         current = state.DB.execute(*core.project_pending_query(documents.DOC_MAX, None, None, row)).fetchone()
-        if current is not None:
+        if query := core.project_index_write(current, text, protected_media, clock.NOW):
+            state.DB.execute(*query)
             if text is None:
-                state.DB.execute("INSERT OR REPLACE INTO project_index_failures(file_id,media_id,tried_at) VALUES (?,?,?)",
-                                 (row["id"], row["media_id"], clock.NOW()))
                 continue
-            if text and protected_media(current["user_id"], current["media_id"]):
-                text = ""
-            state.DB.execute("INSERT INTO project_file_fts(rowid, text) VALUES (?, ?)", (current["seq"], text))
         await asyncio.sleep(0)
     return False
 
@@ -425,14 +353,9 @@ async def set_file_index(pid: str, body: FileSearchIn, request: Request):
     uid = request.state.user.id
     operations.check(uid)
     chat_projects.require(uid, pid)
-    state.DB.execute("BEGIN")
-    try:
+    with state.transaction(nested=False):
         for query in core.project_index_writes(pid, body.enabled):
             state.DB.execute(*query)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
     if body.enabled:
         index_project_files(pid)
     return {"enabled": body.enabled}
@@ -445,29 +368,18 @@ async def search(pid: str, body: SearchIn, request: Request):
     query = unicodedata.normalize("NFC", body.query.strip()).casefold()
     if not query:
         return {"items": [], "more": False, "complete": True}
-    matches = {}
-    if project["file_search"] and (match := knowledge._match(query)):
-        rows = state.DB.execute(
-            "SELECT f.*, snippet(project_file_fts, 0, '', '', ' … ', 28) AS excerpt"
-            " FROM project_file_fts JOIN chat_project_files f ON f.seq = project_file_fts.rowid"
-            " WHERE f.project_id = ? AND project_file_fts MATCH ? AND (f.expires_at IS NULL OR f.expires_at>?)"
-            " ORDER BY rank, f.id", (pid, match, clock.NOW()))
-        matches = core.project_text_matches(rows, _visible, protected_media, PAGE)
-    rows = state.DB.execute("SELECT * FROM chat_project_files WHERE project_id = ? AND media_id IS NOT NULL"
-                            " AND instr(name_key, ?) > 0 AND (expires_at IS NULL OR expires_at>?)"
-                            " ORDER BY name_key, id", (pid, query, clock.NOW()))
+    indexed = bool(project["file_search"])
+    match = knowledge._match(query) if indexed else None
+    text, names, status = core.project_search_queries(pid, query, match, clock.NOW(), indexed)
+    matches = core.project_text_matches(state.DB.execute(*text), _visible, protected_media, PAGE) if text else {}
+    rows = state.DB.execute(*names)
     items = core.project_file_matches(pid, uid, matches, rows, _tree_path, _readable, PAGE)
     if len(items) <= PAGE:
         rows = _chat_files(uid, pid, limit=-1, sort="name", direction="asc")
         core.project_chat_matches(items, rows, query, _visible, CHAT_FILES, PAGE)
     counters = dict(pending=0, failed=0, unsupported=0, empty=0)
-    if project["file_search"]:
-        rows = state.DB.execute(
-                "SELECT f.id,f.name,f.media_id,m.size,idx.rowid,idx.text='',bad.file_id,f.user_id FROM chat_project_files f"
-                " LEFT JOIN project_index_failures bad ON bad.file_id=f.id AND bad.media_id=f.media_id"
-                " JOIN media m ON m.id=f.media_id AND m.user_id=f.user_id"
-                " LEFT JOIN project_file_fts idx ON idx.rowid=f.seq WHERE f.project_id=?"
-                " AND (f.expires_at IS NULL OR f.expires_at>?)", (pid, clock.NOW()))
+    if status:
+        rows = state.DB.execute(*status)
         visible = (r for r in rows if _readable(uid, r["user_id"], r["media_id"])
                    and not protected_media(r["user_id"], r["media_id"]))
         counters = core.project_index(visible, documents.DOC_MAX, {*documents.SUFFIXES, *office_preview.EXTENSIONS})
@@ -700,9 +612,7 @@ async def retention(pid: str, item_id: str, body: Retention, request: Request):
         title = _available_name(pid, row["parent_id"], row["name"])
         copy_id = uuid.uuid4().hex
         with state.transaction():
-            _add(copy_id, uid, pid, row["parent_id"], title, clock.NOW(), mid, row["source_section"], row["mtime"])
-            state.DB.execute("INSERT INTO chat_project_mcp_sources(file_id,server_id)"
-                             " SELECT ?,server_id FROM chat_project_mcp_sources WHERE file_id=?", (copy_id, item_id))
+            core.content_preserve(state.DB, row, uid, pid, item_id, title, (copy_id, clock.NOW, _add))
         return {"id": copy_id}
     until, query = core.project_ttl_query(item_id, body.days, clock.NOW())
     state.DB.execute(*query)
@@ -710,37 +620,12 @@ async def retention(pid: str, item_id: str, body: Retention, request: Request):
 
 
 def expire_files(pid=None):
-    if state.DB.in_transaction:
-        return
-    candidates = state.DB.execute(
-        "SELECT f.* FROM chat_project_files f"
-        " WHERE f.expires_at<=? AND f.media_id IS NOT NULL AND (? IS NULL OR f.project_id=?)"
-        " ORDER BY f.expires_at LIMIT 256", (clock.NOW(), pid, pid)).fetchall()
-    for row in candidates:
-        if _visible(row["user_id"], row["media_id"]):
-            _trash(row["user_id"], row["project_id"], [row])
+    core.project_expire_files(state.DB, pid, clock.NOW, _visible, _trash)
 
 
 def _trash(uid, pid, selected):
-    tree, delete = core.project_trash_queries(pid, selected)
-    now = clock.NOW()
-    state.DB.execute("BEGIN")
-    try:
-        rows = state.DB.execute(*tree).fetchall()
-        for row in rows:
-            _require_deletable(uid, row)
-        # The results folder has a deterministic live id and may be deleted more than once.
-        archived = {r["id"]: uuid.uuid4().hex for r in rows}
-        state.DB.executemany(
-            "INSERT INTO project_file_trash(id, root_id, deleted, actor, project_id, user_id, parent_id, name,"
-            " created, mtime, media_id, source_section, sources, ttl_days) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            core.project_trash_bindings(rows, archived, now, uid, pid))
-        state.DB.execute(*delete)
-        _touch_folder(pid, selected[0]["parent_id"], now)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    with state.transaction(nested=False):
+        core.project_archive_tree(state.DB, uid, pid, selected, clock.NOW(), (_require_deletable, uuid.uuid4, _touch_folder))
 
 
 def _deleted(uid, pid, root=None):
@@ -765,50 +650,15 @@ async def restore(pid: str, root: str, request: Request):
     group = next(_deleted(uid, pid, root), None)
     if not group:
         raise _error(404, "gone", "запись корзины не найдена")
-    original = group[0]
-    parent = original["parent_id"]
-    if parent and not state.DB.execute("SELECT 1 FROM chat_project_files WHERE project_id=? AND id=?",
-                                       (pid, parent)).fetchone():
-        parent = None
-    name = _available_name(pid, parent, original["name"])
-    restored = {}
-    state.DB.execute("BEGIN")
-    try:
-        for row in group:
-            item_id = uuid.uuid4().hex
-            dest, sources = core.project_restore_entry(row, root, parent, restored, item_id)
-            title = name if row["id"] == root else _available_name(pid, dest, row["name"])
-            _add(item_id, row["user_id"], pid, dest, title, row["created"],
-                 row["media_id"], row["source_section"], row["mtime"])
-            if days := row["ttl_days"]:
-                _, query = core.project_ttl_query(item_id, days, clock.NOW())
-                state.DB.execute(*query)
-            state.DB.executemany("INSERT OR IGNORE INTO chat_project_mcp_sources(file_id,server_id) VALUES (?,?)", sources)
-        _touch_folder(pid, parent, clock.NOW())
-        state.DB.execute("DELETE FROM project_file_trash WHERE project_id=? AND root_id=?", (pid, root))
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
-    return {"id": restored[root], "name": name, "parent": parent}
+    with state.transaction(nested=False):
+        return core.project_restore_tree(state.DB, pid, group, root, (_available_name, lambda: uuid.uuid4().hex, _add),
+                                         clock.NOW)
 
 
 def purge_expired(edge):
     expire_files()
-    state.DB.execute("BEGIN")
-    try:
-        rows = state.DB.execute("SELECT DISTINCT t.user_id, t.media_id, m.rel_path FROM project_file_trash t"
-                                " JOIN media m ON m.id=t.media_id WHERE t.deleted < ?", (edge,)).fetchall()
-        count = state.DB.execute("DELETE FROM project_file_trash WHERE deleted < ?", (edge,)).rowcount
-        for author, mid, path in rows:
-            if not media.referenced(author, mid):
-                media.queue(author, [(mid, path)])
-                state.DB.execute("DELETE FROM media WHERE user_id=? AND id=?", (author, mid))
-        state.DB.execute("COMMIT")
-        return count
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
+    with state.transaction(nested=False):
+        return core.project_purge_trash(state.DB, edge, media.referenced, media.queue)
 
 
 @router.post("/delete-selection", status_code=204)
@@ -868,16 +718,9 @@ async def translation_source(pid: str, body: ProjectPath, request: Request):
     if "translate" in lock_policy.RESTRICTED.get():
         raise _error(423, "screen_locked", "студия заперта")
     chat_projects.access(uid, pid)
-    parts = body.path.replace("\\", "/").split("/")
-    if len(parts) > DEPTH_MAX+1:
+    parent = core.project_path_id(state.DB, uid, pid, body.path, DEPTH_MAX, _name)
+    if parent is None:
         raise _error(404, "gone", "файл не найден")
-    parent = None
-    for index, name in enumerate(parts):
-        row = state.DB.execute("SELECT id, media_id FROM chat_project_files WHERE project_id=? AND parent_id IS ?"
-                               " AND name_key=? AND user_id=?", (pid, parent, _name(name).casefold(), uid)).fetchone()
-        if not row or bool(row["media_id"]) != (index == len(parts)-1):
-            raise _error(404, "gone", "файл не найден")
-        parent = row["id"]
     _, mid, name, _ = _asset(uid, pid, parent)
     if protected_media(uid, mid):
         raise _error(409, "protected", my_files.PROTECTED)

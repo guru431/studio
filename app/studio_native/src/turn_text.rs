@@ -137,7 +137,7 @@ fn turn_output_full(
 }
 
 #[pyfunction]
-fn turn_scan_failure<'py>(
+pub(crate) fn turn_scan_failure<'py>(
     rows: &Value<'py>,
     count: usize,
     label: &str,

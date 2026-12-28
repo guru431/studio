@@ -215,7 +215,10 @@ fn turn_fit_result<'py>(
 }
 
 #[pyfunction]
-fn turn_retain_queries<'py>(chat: &Value<'py>, uid: &Value<'py>) -> PyResult<Value<'py>> {
+pub(crate) fn turn_retain_queries<'py>(
+    chat: &Value<'py>,
+    uid: &Value<'py>,
+) -> PyResult<Value<'py>> {
     let files = (
         "SELECT a.name, a.text FROM attachments a JOIN messages m ON m.id=a.message_id \
          WHERE m.chat_id=? AND a.user_id=? AND m.role='user' AND m.unchosen=0 AND m.status IN ('done','stopped') \
@@ -349,7 +352,7 @@ fn turn_tool_response(
 type CleanerPiece<'py> = (Option<Value<'py>>, Option<Value<'py>>);
 
 #[pyfunction]
-fn turn_cleaner_piece<'py>(
+pub(crate) fn turn_cleaner_piece<'py>(
     task: &Value<'py>,
     kind: &str,
     data: &Dict<'py>,
@@ -444,7 +447,7 @@ fn turn_scan_query<'py>(scans: &List<'py>) -> (String, Bound<'py, PyTuple>) {
 }
 
 #[pyfunction]
-fn turn_scan_progress<'py>(
+pub(crate) fn turn_scan_progress<'py>(
     task: &Value<'py>,
     progress: (Value<'py>, Value<'py>),
     rows: &List<'py>,
@@ -472,7 +475,11 @@ fn turn_scan_progress<'py>(
 }
 
 #[pyfunction]
-fn turn_checkpoint<'py>(task: &Value<'py>, now: f64, every: f64) -> PyResult<Option<Value<'py>>> {
+pub(crate) fn turn_checkpoint<'py>(
+    task: &Value<'py>,
+    now: f64,
+    every: f64,
+) -> PyResult<Option<Value<'py>>> {
     if now - task.getattr("saved")?.extract::<f64>()? < every {
         return Ok(None);
     }

@@ -134,17 +134,15 @@ def _insert(media_id: str, user_id: int, rel: str, mime: str, size: int, has_thu
             download_name: str) -> None:
     """Строка media и снятие её пути с очереди удаления — одной транзакцией. Не встала — путь
     остаётся в очереди (у save — встаёт в неё): файлы удаляет не цикл событий, а проход очереди."""
-    state.DB.execute("BEGIN")
+    entered = False
     try:
-        operations.check(user_id)
-        state.DB.execute("INSERT INTO media(id, user_id, rel_path, mime, size, has_thumb, download_name, created)"
-                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                         (media_id, user_id, rel, mime, size, int(has_thumb), download_name, clock.NOW()))
-        state.DB.execute("DELETE FROM purge WHERE media_id = ?", (media_id,))
-        state.DB.execute("COMMIT")
+        with state.transaction(nested=False):
+            entered = True
+            operations.check(user_id)
+            core.media_assign(state.DB, media_id, user_id, rel, (mime, size, has_thumb, download_name), clock.NOW())
     except BaseException:
-        state.DB.execute("ROLLBACK")
-        queue(user_id, [(media_id, rel)])
+        if entered:
+            queue(user_id, [(media_id, rel)])
         raise
 
 
@@ -354,28 +352,23 @@ def remove_files(rows) -> list:
 SAVING: set[str] = set()
 
 
-_QUEUE = "INSERT OR IGNORE INTO purge(media_id, user_id, rel_path, queued) VALUES (?, ?, ?, ?)"
-
-
 def queue(user_id: int, rows) -> None:
     """Пути `(id, rel_path)` — в очередь удаления; с цикла событий (внутри транзакции зовущего — тоже)."""
-    state.DB.executemany(_QUEUE, core.media_purge_values(user_id, rows, clock.NOW))
+    core.media_queue_files(state.DB, user_id, rows, clock.NOW)
 
 
 async def _purge(rows: list) -> None:
     """Файлы путей очереди — в потоке; удалённые снимаются с очереди, прочие ждут следующего прохода."""
-    removed, failed = core.media_purged(rows, await asyncio.to_thread(remove_files, rows))
-    state.DB.executemany("DELETE FROM purge WHERE media_id = ?", removed)
-    state.DB.executemany("UPDATE purge SET tries = tries + 1 WHERE media_id = ?", failed)
+    missed = await asyncio.to_thread(remove_files, rows)
+    failed = core.media_mark_removed(state.DB, rows, missed)
     if failed:
-        log.warning("очередь удаления: не удалилось файлов — %d", len(failed))
+        log.warning("очередь удаления: не удалилось файлов — %d", failed)
 
 
 async def purge(user_id: int | None = None) -> None:
     """Проход очереди удаления — вся (start_purger) или одного пользователя (стирание его истории);
     пути, которые ещё пишутся (SAVING), пропускаются."""
-    pending = state.DB.execute(*core.media_purge_query(user_id))
-    rows = core.media_pending(pending, SAVING)
+    rows = core.media_batch_paths(state.DB, user_id, SAVING)
     if rows:
         await _purge(rows)
 
@@ -384,9 +377,7 @@ def waiting(user_id: int | None = None) -> tuple[int, float | None]:
     """Очередь удаления пользователя или вся (панель — только числом): сколько путей ждут и когда
     встал самый старый; пути, которые пишутся сейчас (SAVING), не в счёт."""
     # счёт — в SQLite: после долгого простоя шары очередь — тысячи путей, а SAVING — единицы
-    where, args = core.media_waiting_filter(user_id, SAVING)
-    count, oldest = state.DB.execute(f"SELECT COUNT(*), MIN(queued) FROM purge {where}", args).fetchone()
-    return count, oldest
+    return core.media_count_waiting(state.DB, user_id, SAVING)
 
 
 def pending(user_id: int) -> int:
@@ -474,14 +465,6 @@ ORPHAN_EVERY_SEC = 86400
 ORPHAN_BATCH = 1000
 
 
-def _unknown_references() -> list[str]:
-    """Столбцы `*media_id` базы, которых нет в REFERENCES и NOT_REFERENCES (база новее кода)."""
-    columns = state.DB.execute(
-        "SELECT m.name, p.name FROM sqlite_master m JOIN pragma_table_info(m.name) p"
-        " WHERE m.type = 'table' AND p.name LIKE '%media\\_id' ESCAPE '\\'")
-    return core.media_unknown(columns, REFERENCES, NOT_REFERENCES)
-
-
 def orphans() -> dict | None:
     """Итог последнего прохода `{at, found}` (для панели; found null — пропущен) или None — прохода ещё не было."""
     row = state.DB.execute("SELECT value FROM settings WHERE key = 'orphans'").fetchone()
@@ -498,33 +481,16 @@ async def sweep_orphans() -> int | None:
     удаления, как delete_async: строка и путь — одной транзакцией без await, файлы — в потоке. Итог — число
     найденных; None — проход не шёл: в базе есть незнакомые ссылки на файлы или она новее кода — удалять
     по неполному списку значило бы терять файлы. В журнал — только числа."""
-    unknown = _unknown_references()
-    newer = state.DB.execute("PRAGMA user_version").fetchone()[0] > db.VERSION
-    if unknown or newer:
-        _record_orphans(None)
-        log.warning("чистка файлов: пропущена — в базе незнакомые ссылки на файлы (%d)", len(unknown))
+    with state.transaction(nested=False):
+        rows, unknown = core.media_sweep(state.DB, db.VERSION, (REFERENCES, NOT_REFERENCES), _ORPHANS,
+                                         SAVING, clock.NOW, (ORPHAN_AGE_SEC, ORPHAN_BATCH))
+    if rows is None:
+        log.warning("чистка файлов: пропущена — в базе незнакомые ссылки на файлы (%d)", unknown)
         return None
-    state.DB.execute("BEGIN")
-    try:
-        candidates = state.DB.execute(_ORPHANS, (clock.NOW() - ORPHAN_AGE_SEC, ORPHAN_BATCH))
-        queued, ids, rows = core.media_orphan_batch(candidates, SAVING, clock.NOW)
-        state.DB.executemany(_QUEUE, queued)
-        state.DB.executemany("DELETE FROM media WHERE id = ?", ids)
-        _record_orphans(len(rows))
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
     if rows:
         log.info("чистка файлов: без записи истории — %d", len(rows))
         await _purge(rows)
     return len(rows)
-
-
-def _record_orphans(found: "int | None") -> None:
-    """Отметка прохода; found None — проход пропущен (база с незнакомыми ссылками), панель так и скажет."""
-    state.DB.execute("INSERT OR REPLACE INTO settings(key, value) VALUES ('orphans', ?)",
-                     (core.json_encode({"at": clock.NOW(), "found": found}),))
 
 
 #: удаления файлов, которых delete_async не дождался за DELETE_WAIT_SEC (шара зависла): пока такое идёт,
@@ -544,25 +510,10 @@ async def delete_async(user_id: int, media_id: str, *, video_attempt: str | None
     в потоке, ответ ждёт их не дольше DELETE_WAIT_SEC; не удалились или не дождались — доудалит
     проход очереди, не ошибка. Прежние отказы очереди этот вызов не трогает. Нет файла или строки —
     тоже не ошибка."""
-    row = state.DB.execute("SELECT id, rel_path FROM media WHERE id = ? AND user_id = ?",
-                           (media_id, user_id)).fetchone()
-    if row is None:
+    with state.transaction(nested=False):
+        rows = core.media_detach(state.DB, user_id, media_id, video_attempt, referenced, clock.NOW)
+    if rows is None:
         return
-    rows = [(row["id"], row["rel_path"])]
-    state.DB.execute("BEGIN")
-    try:
-        if video_attempt is not None:
-            state.DB.execute("DELETE FROM videos WHERE id=? AND user_id=? AND gateway_id IS NULL "
-                             "AND state IN ('queued','in_progress')", (video_attempt, user_id))
-            if referenced(user_id, media_id):
-                state.DB.execute("COMMIT")
-                return
-        queue(user_id, rows)
-        state.DB.execute("DELETE FROM media WHERE id = ? AND user_id = ?", (media_id, user_id))
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
     if REMOVING:                    # шара висит на прежнем удалении: путь ждёт проход очереди
         return
     task = asyncio.ensure_future(_purge(rows))
@@ -611,8 +562,7 @@ class ArchiveIn(BaseModel):
 
 def _archive_rows(user_id: int, ids: list[str]) -> list:
     """Свои строки media из ids в их порядке; чужих и неизвестных нет."""
-    rows = state.DB.execute(*core.media_selected(user_id, ids))
-    return core.media_archive_rows(rows, ids)
+    return core.media_archive_selection(state.DB, user_id, ids)
 
 
 async def _archive_ready(user_id: int, ids: list[str]) -> list:
@@ -688,26 +638,15 @@ def _zip(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo, *, stric
 def _zip_chunks(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo, *, strict=False, opener=None):
     """ZIP_STORED на лету; Starlette крутит обычный генератор в пуле потоков. Файла уже нет —
     пропускается; шара оборвала чтение — исключение без пути: ответ рвётся, браузер покажет сбой."""
-    out = ZipWriter(zone)
+    def read(file):
+        return open_summed(file, opener=opener) if opener else open_summed(file)
+
     try:
-        for name, file, created in entries:
-            if file is None:
-                yield None, out.entry(name, created, 0, 0)
-                continue
-            try:
-                f, crc, size, _ = open_summed(file, opener=opener) if opener else open_summed(file)
-            except FileNotFoundError:
-                if strict:
-                    raise StorageError("файл архива не найден") from None
-                continue
-            with f:
-                yield file, out.entry(name, created, crc, size)
-                for block in core.MediaBlocks(f, size, CHUNK, True):
-                    yield file, block
+        with contextlib.closing(core.MediaArchive(entries, ZipWriter(zone), read, strict, CHUNK, StorageError)) as blocks:
+            yield from blocks
     except OSError:
         log.warning("archive: хранилище оборвало чтение")
         raise StorageError("хранилище оборвало чтение") from None
-    yield None, out.end()
 
 
 @router.post("/media/archives")

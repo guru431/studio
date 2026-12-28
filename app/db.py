@@ -7,6 +7,7 @@ from contextlib import closing, nullcontext
 from pathlib import Path
 
 import db_migrations
+from studio_native import core
 from db_migrations import DEFAULT_THEME, SCHEMA, STEPS, STUDIO_CLI_GROUP_KEY, YANDEX_DISK_GROUP
 
 VERSION = 119
@@ -52,8 +53,6 @@ def page(conn: sqlite3.Connection, table: str, user_id: int, before: "float | No
     пропадают. after — (created, id) записи: limit ближайших более новых, в том же порядке ленты
     (просмотр листает от записи вне загруженной ленты). table, columns и extra (« AND …» с extra_args) —
     из кода, не из запроса."""
-    from studio_native import core
-
     sql, args = core.history_cursor((table, columns, extra), user_id, extra_args, before, before_id, after, limit)
     return conn.execute(sql, args)
 
@@ -66,29 +65,13 @@ USER_SEQ = "user_seq"
 def next_user_id(conn: sqlite3.Connection) -> int:
     """id новой учётки — после всех бывших: живых, удалённых (`USER_SEQ`) и тех, чьи хвосты остались в очередях
     удаления с прежних удалений до учёта. Без шага схемы: прежний код настройку не читает и хуже не делает."""
-    return conn.execute(
-        "SELECT max(coalesce((SELECT max(id) FROM users), 0),"
-        " coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE key = ?), 0),"
-        " coalesce((SELECT max(user_id) FROM purge), 0),"
-        " coalesce((SELECT max(user_id) FROM cleaner_deletions), 0)) + 1", (USER_SEQ,)).fetchone()[0]
+    return core.next_account_id(conn, USER_SEQ)
 
 
 def retire_user_id(conn: sqlite3.Connection, uid: int) -> None:
     """Перед удалением учётки: её id больше не выдаётся (`next_user_id`)."""
-    conn.execute("INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key)"
-                 " DO UPDATE SET value = max(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))",
-                 (USER_SEQ, str(uid)))
+    core.retire_account_id(conn, USER_SEQ, uid)
 
 
 def migrate(conn: sqlite3.Connection) -> None:
-    current = conn.execute("PRAGMA user_version").fetchone()[0]
-    if current >= VERSION:
-        return
-    body = SCHEMA if current == 0 else "\n".join(STEPS[v] for v in range(current + 1, VERSION + 1))
-    # одной транзакцией: обрыв посреди не оставит полсхемы со старой user_version
-    try:
-        conn.executescript(f"BEGIN;\n{body}\nPRAGMA user_version = {VERSION};\nCOMMIT;")
-    except BaseException:
-        if conn.in_transaction:
-            conn.rollback()
-        raise
+    core.migrate_database(conn, VERSION, SCHEMA, STEPS)

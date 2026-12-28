@@ -49,7 +49,7 @@ fn audio_packet<'py>(
 }
 
 #[pyfunction]
-fn audio_job_plan<'py>(
+pub(super) fn audio_job_plan<'py>(
     root: &Value<'py>,
     message: &Value<'py>,
     types: &Dict<'py>,

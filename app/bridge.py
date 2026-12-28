@@ -280,26 +280,18 @@ async def attach(link: Link) -> None:
     1012, мост переподключится и придёт с её id (прежний ключ к строке уже не подходит — 4401). `welcome` несёт
     логин учётки компьютера — мост показывает, под кем он на связи."""
     hello = link.hello
-    previous = state.DB.execute("SELECT platform FROM agents WHERE id=? AND key_hash=?",
-                                (link.agent_id, link.key_hash)).fetchone()
-    if previous and previous[0] and (previous[0] == "android") != bool(hello.get("android_v1")):
+    outcome, row = core.bridge_hello_record(state.DB, link, clock.NOW)
+    if outcome == "protocol":
         await link.close(CLOSE_PROTOCOL)
         return
-    row = state.DB.execute(
-        "UPDATE agents SET has_pin = ?, cc_version = ?, projects_root = ?, last_seen = ?, platform = COALESCE(?, platform)"
-        " WHERE id = ? AND key_hash = ? AND user_id IN (SELECT id FROM users WHERE disabled = 0)"
-        " RETURNING name, (SELECT login FROM users WHERE users.id = agents.user_id) AS login",
-        (int(hello["has_pin"]), hello["cc_version"], hello["projects_root"], clock.NOW(),
-         hello.get("platform"), link.agent_id, link.key_hash)).fetchone()
-    if row is None:
-        owner = state.DB.execute("SELECT a.id, u.disabled FROM agents a JOIN users u ON u.id = a.user_id"
-                                 " WHERE a.key_hash = ?", (link.key_hash,)).fetchone()
-        if owner is not None and not owner["disabled"]:
-            log.info("агент %d: ключ перешёл к компьютеру %d до знакомства", link.agent_id, owner["id"])
-            await link.close(CLOSE_RESTART)
-            return
-        log.warning("агент %d: %s до знакомства", link.agent_id, "учётка отключена" if owner else "отозван")
-        await link.close(disabled_code(link) if owner else CLOSE_AUTH)
+    if outcome == "moved":
+        log.info("агент %d: ключ перешёл к компьютеру %d до знакомства", link.agent_id, row["id"])
+        await link.close(CLOSE_RESTART)
+        return
+    if outcome != "online":
+        disabled = outcome == "disabled"
+        log.warning("агент %d: %s до знакомства", link.agent_id, "учётка отключена" if disabled else "отозван")
+        await link.close(disabled_code(link) if disabled else CLOSE_AUTH)
         return
     link.name = row["name"]
     old = LINKS.get(link.agent_id)
@@ -327,8 +319,7 @@ async def attach(link: Link) -> None:
 
 def _online(agent_id: int) -> None:
     """Наблюдателям чатов компьютера — канал снова есть: ждущий поток `live` кончится, страница откроет новый."""
-    for q in core.bridge_watchers(WATCHERS, agent_id):
-        q.put_nowait(("online", None))
+    core.bridge_announce(WATCHERS, agent_id, "online")
 
 
 def _fail_pending(link: Link) -> None:
@@ -338,19 +329,15 @@ def _fail_pending(link: Link) -> None:
 
 def _offline(agent_id: int) -> None:
     """Наблюдателям чатов компьютера — вестей по этому каналу больше не будет."""
-    for q in core.bridge_watchers(WATCHERS, agent_id):
-        q.put_nowait(("offline", None))
+    core.bridge_announce(WATCHERS, agent_id, "offline")
 
 
 async def detach(link: Link) -> None:
     """Канал кончился. Без await внутри: зовётся из `finally` обработчика, и отмена задачи (остановка
     службы) не должна оборвать его посередине."""
     _fail_pending(link)
-    if LINKS.get(link.agent_id) is not link:
+    if not core.bridge_remove_link(state.DB, LINKS, link, WATCHERS, clock.NOW):
         return
-    del LINKS[link.agent_id]
-    _offline(link.agent_id)
-    state.DB.execute("UPDATE agents SET last_seen = ? WHERE id = ?", (clock.NOW(), link.agent_id))
     record(link.user_id, link.agent_id, link.name, "offline", ip=link.ip)
     log.info("агент %d: связь потеряна", link.agent_id)
 
@@ -374,19 +361,9 @@ def deliver(link: Link, frame: dict) -> None:
         except ValueError:
             raise ProtocolError("studio_api") from None
     elif t == "ev":
-        done = core.bridge_event_done(frame, EVENT_KINDS)
-        if done is None:
+        callbacks = _phone_turn, code_attention.completed, _put_event, _push, _after_turn
+        if not core.bridge_live_event(link, frame, EVENT_KINDS, WATCHERS, callbacks):
             log.warning("агент %d: неверное событие", link.agent_id)
-            return
-        if link.hello.get("android_v1") and not _phone_turn(link, frame, done):
-            return
-        attention = code_attention.completed(link.agent_id, frame["project"], frame["chat"]) if done else None
-        frame, targets = core.bridge_event_targets(WATCHERS, link.agent_id, frame, attention)
-        for q in targets:
-            _put_event(link.agent_id, frame["chat"], q, frame["e"])
-        _push(link, frame)
-        if done:
-            _after_turn(link, frame)
     elif t == "completions":
         _completions(link, frame)
 
@@ -414,12 +391,10 @@ async def _studio_check(link, rid, probe):
 
 def _phone_turn(link, item, done):
     """Запоздалый кадр не попадает в новый ход. Потерянное подтверждение можно получить повторно."""
-    found = core.phone_scope(link.agent_id, item)
+    found = core.bridge_phone_turn(state.DB, link.agent_id, item)
     if found is None:
         return False
-    turn, scope = found
-    active = state.DB.execute("SELECT turn FROM studio_cli_turns WHERE agent_id=? AND project=? AND chat=?"
-                              " ORDER BY rowid DESC LIMIT 1", scope).fetchone()
+    turn, scope, active = found
     if done:
         async def ack():
             try:
@@ -427,11 +402,9 @@ def _phone_turn(link, item, done):
             except Exception:
                 pass  # После обрыва телефон снова пришлёт итог.
         _background(ack())
-    if not active or active[0] != turn:
-        if done:
-            studio_cli.finish(link.agent_id, turn, completed=scope[1:])
-        return False
-    return True
+    if not active and done:
+        studio_cli.finish(link.agent_id, turn, completed=scope)
+    return active
 
 
 def _completions(link: Link, frame: dict) -> None:
@@ -443,21 +416,11 @@ def _completions(link: Link, frame: dict) -> None:
     if LINKS.get(link.agent_id) is not link:
         return
     items = frame.get("items")
-    if not core.completion_batch(items, COMPLETIONS_MAX, DONE_WORDS, ASK_WORDS):
+    callbacks = _phone_turn, code_attention.completed, _push, _after_turn
+    if not core.bridge_recover_batch(link, items, CARDS, (ASK_WORDS, DONE_WORDS), callbacks, clock.NOW,
+                                     (COMPLETIONS_MAX, COMPLETION_AGE_MAX)):
         log.warning("агент %d: неверные досланные завершения", link.agent_id)
         return
-    for item in items:
-        event = core.recovered_event(link, item, CARDS, (ASK_WORDS, DONE_WORDS), _phone_turn, clock.NOW, COMPLETION_AGE_MAX)
-        if event is None:
-            continue
-        card, notify, finished, turn = event
-        if finished is not None:
-            code_attention.completed(link.agent_id, item["project"], item["chat"], finished)
-        _push(link, card, notify=notify)
-        if turn is not None:
-            _after_turn(link, turn, recovered=True)
-    # Полный кадр мог урезать карточки. Только короткий подтверждает, какие из них уже закрыты.
-    core.bridge_prune_cards(CARDS, link.agent_id, link.hello, len(items), COMPLETIONS_MAX)
     log.info("агент %d: досланных завершений %d", link.agent_id, len(items))
 
 
@@ -570,14 +533,8 @@ def remind() -> None:
     устройству, где напоминание включено и вид `ask` не заглушён (`push.muted`), повтор push с той же меткой
     (заменяет прежнее) через интервал устройства (`push.reminders`) от карточки, прошлого повтора или последнего
     взгляда на чат; не больше `REMIND_TIMES` на устройство. Тихие часы откладывают повтор, а не съедают его."""
-    now = clock.NOW()
-    for key, card, link in core.bridge_reminders(CARDS, LINKS, now, REMIND_TICK_SEC):
-        agent_id, project, chat = key
-        user_id = _addressee(link, {"chat": chat, "project": card["project"]})
-        target = core.reminder_targets(CARDS, key, card, user_id, watching, (push.reminders, push.muted), now, REMIND_TIMES)
-        if target is not None:
-            href, tag, skip = target
-            push.notify_later(user_id, card["body"], href, tag, kind="ask", skip=skip)
+    core.bridge_reminder_pass(CARDS, LINKS, clock.NOW(), REMIND_TICK_SEC, REMIND_TIMES,
+                              (_addressee, watching, push.notify_later), (push.reminders, push.muted))
 
 
 async def _reminders() -> None:
@@ -667,12 +624,8 @@ def _put_event(agent_id: int, chat: str, q: Watch, e: dict) -> None:
 def forget(user_id: int, digest: str, *, close_computers: bool = True) -> None:
     """Снять потоки и кэши сессии. Блокировка экрана сохраняет срок PIN компьютеров;
     явный сброс дополнительно шлёт мостам `close` фоном, не ожидая чужой сокет."""
-    session = tag(digest)
-    for hook in FORGET_HOOKS:
-        hook(user_id, session)
-    for q in core.bridge_unsubscribe(WATCHERS, session):
-        q.put_nowait(("closed", None))
-    for link, frame in core.bridge_close_targets(LINKS, user_id, session, close_computers):
+    targets = core.bridge_forget_session(LINKS, WATCHERS, FORGET_HOOKS, user_id, tag(digest), close_computers)
+    for link, frame in targets:
         async def send(link=link, frame=frame):
             try:
                 await link.send(frame)
@@ -732,12 +685,8 @@ def _frame(message: dict, link: Link) -> "dict | None":
 @router.websocket("/api/agent/link")
 async def link_socket(ws: WebSocket):
     ip = auth.client_ip(ws)
-    header = ws.headers.get("authorization", "")
-    row = None
-    if header.startswith("Bearer ") and len(header) > len("Bearer "):
-        # и отключённой учётки: код закрытия ей выбирает `attach` по `hello` (`disabled_code`)
-        row = state.DB.execute("SELECT a.id, a.user_id, a.name, a.key_hash FROM agents a WHERE a.key_hash = ?",
-                               (security.digest(header[len("Bearer "):]),)).fetchone()
+    # У отключённой учётки код закрытия выбирает attach по знакомству моста.
+    row = core.bridge_device(state.DB, ws.headers.get("authorization", ""), "link", security.digest)
     await ws.accept()
     if row is None:
         log.warning("канал: неизвестный ключ с %s", ip)

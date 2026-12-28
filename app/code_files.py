@@ -161,10 +161,9 @@ async def visualization(aid: int, pid: str, body: VisualizationBody, request: Re
 async def visualization_frame(aid: int, pid: str, token: str, request: Request):
     own_agent(request, aid)
     check_pid(pid)
-    code_visualizations.expire()
-    kept = code_visualizations.VIEWS.get(request.state.user.id)
-    session = bridge.tag(request.state.digest)
-    if not kept or kept[:4] != (token, session, aid, pid):
+    scope = token, bridge.tag(request.state.digest), aid, pid
+    kept = core.preview_lookup(code_visualizations.VIEWS, request.state.user.id, scope, clock.NOW())
+    if kept is None:
         raise _refuse(404, "not_found", "Визуализация закрыта — откройте её заново")
     # Cached HTML must not bypass the computer's PIN or a lost link.
     projects = await code_transport.ask(request, aid, "projects")
@@ -319,19 +318,15 @@ async def file_upload(aid: int, pid: str, request: Request):
     raw = await auth.small_body(request, RAW_MAX)
     if raw is None:
         raise _refuse(413, "too_large", TOO_LARGE_RAW)
-    parts, timeout = {}, None
-    replace = request.headers.get("x-studio-replace")
     if "x-studio-transfer" in request.headers:
         require_capability(aid, "file_upload_parts")
-        try:
-            parts, timeout = core.project_upload_part(request.headers["x-studio-transfer"],
-                                                       request.headers.get("content-range", ""), len(raw), replace)
-        except ValueError:
-            raise _refuse(422, "invalid", BAD_BODY) from None
-        if own_agent(request, aid)["user_id"] != request.state.user.id:
-            raise _refuse(422, "invalid", BAD_BODY)
-    await code_transport.ask(request, aid, "file_upload", project=pid, path=path, data=core.base64_text(raw),
-                             replace=replace == "1", reply_timeout=timeout, **parts)
+    try:
+        options = core.project_upload_options(request.headers, len(raw))
+    except ValueError:
+        raise _refuse(422, "invalid", BAD_BODY) from None
+    if "transfer" in options and own_agent(request, aid)["user_id"] != request.state.user.id:
+        raise _refuse(422, "invalid", BAD_BODY)
+    await code_transport.ask(request, aid, "file_upload", project=pid, path=path, data=core.base64_text(raw), **options)
     _forget_pdf(request.state.user.id, bridge.tag(request.state.digest))
     return Response(status_code=204)
 
@@ -378,7 +373,7 @@ async def export_pdf(aid: int, pid: str, request: Request):
     async def check():
         projects = await code_transport.ask(request, aid, "projects", project=pid)
         project_access.editable(request, aid, pid)
-        if not any(isinstance(item, dict) and item.get("pid") == pid for item in projects.get("items", [])):
+        if not core.project_present(projects, pid):
             raise _refuse(404, "not_found", "нет такого проекта")
 
     await check()
@@ -518,13 +513,6 @@ def _raw_bytes(data: dict) -> bytes:
         raise _refuse(502, "bridge", ODD) from None
 
 
-def _pdf_bytes(data: dict) -> bytes:
-    raw = _raw_bytes(data)
-    if not raw.startswith(b"%PDF-"):
-        raise _refuse(415, "not_pdf", NOT_PDF)
-    return raw
-
-
 def _image_payload(data, *, inline=False):
     try:
         return core.project_image_payload(data, inline, code_transport.IMAGE_MAX)
@@ -536,17 +524,14 @@ def _image_payload(data, *, inline=False):
 
 def _image_bytes(data: dict, *, max_bytes: int | None = None) -> tuple[bytes, str]:
     raw = _raw_bytes(data)
-    if max_bytes is not None and len(raw) > max_bytes:
-        raise _refuse(413, 'too_large', 'Изображение больше 10 МиБ')
     try:
-        with Image.open(io.BytesIO(raw)) as image:
-            try:
-                mime = core.project_image_mime(image.format, image.width, image.height)
-            except ValueError:
-                raise _refuse(415, 'not_image', 'Формат изображения не поддерживается') from None
-            except OverflowError:
-                raise _refuse(413, 'too_large', 'Изображение больше 16 мегапикселей') from None
-            image.verify()
+        mime = core.project_verified_image(raw, max_bytes, Image.open, io.BytesIO)
+        if mime is None:
+            raise _refuse(415, 'not_image', 'Формат изображения не поддерживается')
+    except OverflowError as error:
+        if str(error) == 'bytes':
+            raise _refuse(413, 'too_large', 'Изображение больше 10 МиБ') from None
+        raise _refuse(413, 'too_large', 'Изображение больше 16 мегапикселей') from None
     except (Image.DecompressionBombError, Image.DecompressionBombWarning):
         # больше MAX_IMAGE_PIXELS Pillow, то есть и 16 Мп; предупреждение — ошибка, если фильтр
         # catch_warnings копии image_upload остался на процесс от перекрывшихся потоков
@@ -588,8 +573,10 @@ async def history_image(aid: int, pid: str, chat: str, body: HistoryImage, reque
 
 
 def _pdf_load(data: dict) -> tuple[bytes, int]:
-    raw = _pdf_bytes(data)
-    return raw, ocr_render.pdf_page_count(raw)
+    info = core.project_pdf_info(_raw_bytes(data), ocr_render.pdf_page_count)
+    if info is None:
+        raise _refuse(415, "not_pdf", NOT_PDF)
+    return info
 
 
 async def _pdfium(fn, *args):

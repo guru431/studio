@@ -99,7 +99,7 @@ fn profile_text<'py>(value: &Bound<'py, PyString>) -> PyResult<Bound<'py, PyStri
 }
 
 #[pyfunction]
-fn profile_write<'py>(
+pub(super) fn profile_write<'py>(
     cid: &Value<'py>,
     data: &Value<'py>,
     now: &Value<'py>,

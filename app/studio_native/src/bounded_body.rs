@@ -130,7 +130,7 @@ fn picture_history<'py>(
 }
 
 #[pyfunction]
-fn picture_encoded<'py>(
+pub(super) fn picture_encoded<'py>(
     image: &Value<'py>,
     kind: &str,
     options: &Dict<'py>,
@@ -175,7 +175,7 @@ fn media_references(references: &Dict<'_>) -> PyResult<(String, String)> {
 }
 
 #[pyfunction]
-fn media_selected<'py>(uid: i64, ids: &Value<'py>) -> PyResult<(String, List<'py>)> {
+pub(super) fn media_selected<'py>(uid: i64, ids: &Value<'py>) -> PyResult<(String, List<'py>)> {
     let params = PyList::new(ids.py(), [uid])?;
     params.call_method1("extend", (ids,))?;
     Ok((

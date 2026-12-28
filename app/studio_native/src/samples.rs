@@ -101,15 +101,13 @@ pub fn sample_plan<'py>(
     Ok(result)
 }
 
-#[pyfunction]
-pub fn clean_wav<'py>(
+pub(super) fn pcm_header(
     rate: u32,
     frames: u64,
     width: u16,
     channels: u16,
     sample: bool,
-    read: &Value<'py>,
-) -> PyResult<Bound<'py, PyBytes>> {
+) -> PyResult<([u8; 44], usize)> {
     if !(8000..=96000).contains(&rate)
         || !(1..=2).contains(&channels)
         || !(1..=4).contains(&width)
@@ -119,12 +117,8 @@ pub fn clean_wav<'py>(
     {
         return Err(PyValueError::new_err(()));
     }
-    let raw = read.call1((frames,))?.cast_into::<PyBytes>()?;
     let block = width * channels;
     let size = frames as u32 * u32::from(block);
-    if raw.as_bytes().len() != size as usize {
-        return Err(PyValueError::new_err(()));
-    }
     let mut out = [0u8; 44];
     out[..4].copy_from_slice(b"RIFF");
     out[4..8].copy_from_slice(&(36 + size).to_le_bytes());
@@ -138,6 +132,23 @@ pub fn clean_wav<'py>(
     out[34..36].copy_from_slice(&(width * 8).to_le_bytes());
     out[36..40].copy_from_slice(b"data");
     out[40..44].copy_from_slice(&size.to_le_bytes());
+    Ok((out, size as usize))
+}
+
+#[pyfunction]
+pub fn clean_wav<'py>(
+    rate: u32,
+    frames: u64,
+    width: u16,
+    channels: u16,
+    sample: bool,
+    read: &Value<'py>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let (out, size) = pcm_header(rate, frames, width, channels, sample)?;
+    let raw = read.call1((frames,))?.cast_into::<PyBytes>()?;
+    if raw.as_bytes().len() != size {
+        return Err(PyValueError::new_err(()));
+    }
     Ok(PyBytes::new(read.py(), &out)
         .add(raw)?
         .cast_into::<PyBytes>()?)

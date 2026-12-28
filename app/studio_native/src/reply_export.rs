@@ -328,7 +328,7 @@ fn chat_pdf_env<'py>(
 }
 
 #[pyfunction]
-fn chat_archive_size<'py>(text: &Value<'py>, local: &List<'py>) -> PyResult<Value<'py>> {
+pub(crate) fn chat_archive_size<'py>(text: &Value<'py>, local: &List<'py>) -> PyResult<Value<'py>> {
     let mut size = text.len()?.into_pyobject(text.py())?.into_any();
     for file in local {
         let value = file.get_item(2)?;

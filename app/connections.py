@@ -360,13 +360,8 @@ def create(user_id: int | None, body: ConnIn) -> dict:
     if body.via_cleaner:
         _check_via_cleaner(body.kind, base_url, body.cleaner, body.s06, wanted)
     with state.transaction():               # подключение — вместе со связями или никак
-        cid = state.DB.execute(
-            "INSERT INTO connections(user_id, name, kind, base_url, token_enc, sections, created, server_only, cleaner, s06,"
-            " via_cleaner, local_models) VALUES (?, ?, ?, ?, ?, '[]', ?, ?, ?, ?, ?, ?)",
-            (user_id, name, body.kind, base_url, security.encrypt(secret), clock.NOW(),
-             int(upstream.is_allowed(base_url)), int(body.cleaner), int(body.s06), int(body.via_cleaner),
-             int(body.local_models))).lastrowid
-        sections.set_sections(user_id, cid, wanted)
+        fields = name, base_url, security.encrypt(secret), upstream.is_allowed(base_url)
+        cid = core.provider_insert(state.DB, user_id, body, fields, clock.NOW(), wanted, sections.set_sections)
     log.info("владелец %s: подключение %d создано", user_id, cid)
     return out(get(user_id, cid))
 
@@ -438,24 +433,13 @@ def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
         raise _bad("server", "адрес вне списка разрешённых — уберите подключение из разделов, кроме чата,"
                              " или попросите администратора внести адрес")
     # Сравниваем именно список, а не conn.proxied: переключатель Cleaner ключ не меняет.
-    has_token = "token" in sent and body.token is not None
-    moved, same_protocol, reset_passport, reset_facts = core.connection_effects(
-        conn, after, upstream.is_allowed(conn.base_url), _address(after.base_url) == _address(conn.base_url),
-        kept, has_token)
-    if has_token:
-        changes["token_enc"] = security.encrypt(check_token(body.token))
-        changes["server_only"] = int(proxied)    # снимается только токеном, введённым для прямого
-    elif moved:                                  # прежний ключ — только прежнему адресу
+    address = upstream.is_allowed(conn.base_url), _address(after.base_url) == _address(conn.base_url), kept
+    reset_facts = core.provider_credentials(conn, after, body, changes, address,
+                                            lambda token: security.encrypt(check_token(token)), admin_controls)
+    if reset_facts is None:
         raise _bad("token", "новый адрес — введите токен заново")
-    if moved:
-        core.connection_moved(changes, conn, body.local_models, same_protocol, admin_controls(user_id))
-    if reset_passport:
-        changes["passport"] = None               # проверяли другой адрес, вид или ключ
     with state.transaction():
-        state.DB.execute(*core.section_update("connections", changes, conn_id, user_id))
-        sections.set_sections(user_id, conn_id, chosen)
-        if reset_facts:
-            state.DB.execute("DELETE FROM model_facts WHERE connection_id = ?", (conn_id,))
+        core.provider_update(state.DB, user_id, conn_id, changes, chosen, reset_facts, sections.set_sections)
     log.info("владелец %s: подключение %d изменено", user_id, conn_id)
     return out(get(user_id, conn_id))
 
@@ -465,12 +449,7 @@ def delete(user_id: int | None, conn_id: int) -> None:
 
     get(user_id, conn_id, own=True)
     with state.transaction():               # связи и умолчания — каскадом, затем порядок в разделах
-        state.DB.execute("DELETE FROM connections WHERE id = ? AND user_id IS ?", (conn_id, user_id))
-        # диалог без подключения просит выбрать новое; ждущие задания разделов отказывают сами (id не повторяется)
-        state.DB.execute("UPDATE chats SET connection_id = NULL WHERE connection_id = ? AND (? IS NULL OR user_id = ?)",
-                         (conn_id, user_id, user_id))
-        if user_id is not None:
-            sections.settle_all(user_id)
+        core.provider_remove(state.DB, user_id, conn_id, sections.settle_all)
     log.info("владелец %s: подключение %d удалено", user_id, conn_id)
 
 

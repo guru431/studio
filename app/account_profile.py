@@ -104,16 +104,9 @@ class PasswordChange(BaseModel):
 def _me(request: Request) -> dict:
     """Из базы, а не из request.state: после PATCH там прежние значения. Умолчание чата — из раздела."""
     uid = request.state.user.id
-    row = state.DB.execute("SELECT id, login, name, is_admin, theme, timezone, views, screen_lock,"
-                           " exa_key IS NOT NULL AS exa_key, pin_hash IS NOT NULL AS pin, code_defaults,"
-                           " screen_lock_sections, screen_lock_timeout, computer_pin_timeout,"
-                           " password_reset, email, email_codes, memory_on, login_notice, ldap_guid IS NOT NULL AS ldap"
-                           " FROM users WHERE id = ?",
-                           (uid,)).fetchone()
-    subject = state.DB.execute("SELECT subject FROM cleaner_oidc_subjects WHERE user_id = ?", (uid,)).fetchone()[0]
-    recording_owner = core.sha256_hex(f"recorder:{subject}".encode())
+    profile = core.owner_profile(state.DB, uid, ACCENTS, state.CFG.managed_https)
     chat = sections.default(uid, "chat")
-    return {**core.account_profile(row, ACCENTS, state.CFG.managed_https), "recording_owner": recording_owner,
+    return {**profile,
             "yandex_disk": access.in_system_group(uid, "yandex_disk"),
             # приложение-аутентификатор: on | off | reenter (ключ сервера сменился), резервных кодов осталось
             "totp": totp.status(uid), "totp_backup_left": totp.backup_left(uid),
@@ -151,18 +144,9 @@ async def patch_me(body: MePatch, request: Request):
 
 
 def _save_profile(uid: int, body: MePatch, changes: dict, views: dict | None, choices: dict | None) -> None:
-    if views is not None:
-        stored = state.DB.execute("SELECT views FROM users WHERE id = ?", (uid,)).fetchone()["views"]
-        changes["views"] = core.json_encode(core.profile_views(stored, views, body.model_source_order))
-    if choices is not None:
-        stored = state.DB.execute("SELECT code_defaults FROM users WHERE id = ?", (uid,)).fetchone()[0]
-        engines = ("claude", "codex", "opencode", "deepseek", "antigravity", "pi", "studio")
-        merged = core.profile_defaults(stored, choices, engines)
-        if merged is None:
-            raise HTTPException(422, {"code": "priority", "message": "укажите разные приоритеты агентов по порядку"})
-        changes["code_defaults"] = core.json_encode(merged)
-    if changes:
-        state.DB.execute(*core.section_update("users", changes, uid, None))
+    engines = ("claude", "codex", "opencode", "deepseek", "antigravity", "pi", "studio")
+    if not core.account_save_profile(state.DB, uid, changes, views, body.model_source_order, choices, engines):
+        raise HTTPException(422, {"code": "priority", "message": "укажите разные приоритеты агентов по порядку"})
 
 
 @router.post("/me/password", status_code=204)
@@ -177,17 +161,11 @@ async def change_password(body: PasswordChange, request: Request):
     if not auth.still_valid(uid, confirmed):
         raise HTTPException(403, {"code": "password", "message": "текущий пароль неверен"})
     auth.recheck(request)
-    state.DB.execute("BEGIN")
-    try:
-        # пока считался новый хеш, пароль могли сбросить из панели: сброс не перекрывается
-        if not state.DB.execute("UPDATE users SET pw_hash = ? WHERE id = ? AND pw_hash = ? AND disabled = 0",
-                                (pw_hash, uid, confirmed)).rowcount:
+    with state.transaction(nested=False):
+        # Пока считался новый хеш, пароль могли сбросить из панели. Такой сброс не перекрываем.
+        digests = core.account_change_password(state.DB, uid, pw_hash, confirmed, request.state.digest)
+        if digests is None:
             raise HTTPException(403, {"code": "password", "message": "текущий пароль неверен"})
-        digests = auth.end_sessions(uid, keep_digest=request.state.digest)
-        state.DB.execute("COMMIT")
-    except BaseException:
-        state.DB.execute("ROLLBACK")
-        raise
     auth.forget_sessions(uid, digests)
     security_log.record(uid, "password", digest=request.state.digest, ip=auth.client_ip(request))
     log.info("пользователь %d: пароль сменён, прочие сессии закрыты", uid)

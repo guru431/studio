@@ -71,7 +71,6 @@ import chains
 import card
 import clock
 import connections
-import db
 import forms
 import protected_policy
 import media
@@ -299,11 +298,7 @@ def _upscale_mode(conn: Connection, model: str) -> str | None:
 
 def _store(job: Job) -> None:
     """Состояние задания — в его строку истории (описаний и переводов в истории нет)."""
-    record = core.photo_history(job, TEXT_KINDS, RESTARTING)
-    if record is None:
-        return
-    sql, args, notify = record
-    if state.DB.execute(sql, args).rowcount and notify:   # повтор впереди — не итог
+    if core.photo_store(state.DB, job, TEXT_KINDS, RESTARTING):
         push.job_finished("images", job.id)
 
 
@@ -318,11 +313,7 @@ def _row(user_id: int, image_id: str):
 def _out(row, with_chain=True) -> dict:
     """Запись ленты; цепочка промптов — только у одной записи (просмотр): в ленте — число шагов,
     иначе длинные цепочки раздули бы страницу и добавили запросов к базе на каждый шаг."""
-    end = row["finished"] if row["finished"] is not None else clock.NOW()
-    chain = chains.of_image(row["user_id"], row)
-    out = core.photo_list_entry(row, chain, JOBS, end)
-    if with_chain:
-        out["chain"] = chains.annotate(row["user_id"], chain)
+    out = core.photo_history_entry(row, JOBS, with_chain, clock.NOW, chains.of_image, chains.annotate)
     return card.mark(out, "photo", row)
 
 
@@ -333,10 +324,7 @@ def _status(job: Job) -> dict:
 def recover() -> None:
     """После перезапуска идущих заданий нет (п. 10 шапки): картинка, прерванная впервые, — снова в очередь
     (`queued`, RESUMED), её поведёт resume; прочие прерванные — ошибка INTERRUPTED."""
-    now = clock.NOW()
-    stop, retry = core.photo_recovery(now, RESUME_SEC, INTERRUPTED, RESTARTING, RESUMED)
-    count = state.DB.execute(*stop).rowcount
-    again = state.DB.execute(*retry).rowcount
+    count, again = core.photo_recover(state.DB, clock.NOW(), RESUME_SEC, INTERRUPTED, RESTARTING, RESUMED)
     if count or again:
         log.warning("картинки: прервано перезапуском — %d, повторю — %d", count, again)
 
@@ -350,22 +338,9 @@ def resume() -> None:
     """Старт службы (после recover и state.HTTP): строки, поставленные в повтор, — в память сразу (слот учётки
     занят, «Отменить» работает) и задачей на учётку по порядку ленты, как серия (п. 10 шапки). Модели больше нет
     среди отмеченных в разделе — ошибка INTERRUPTED."""
-    rows = state.DB.execute("SELECT * FROM images WHERE state = 'queued' AND detail = ?"
-                            " ORDER BY user_id, created DESC, id", (RESUMED,)).fetchall()
-    queues: dict[int, list[Job]] = {}
-    for row in rows:
-        try:
-            target = core.photo_restart_target(row, chains.of_image, _photo_gateways, _upscale_mode, sections.resolve)
-        except (HTTPException, ValueError, IndexError, TypeError):
-            target = None
-        fields = core.photo_restart_job(row, target, _route, _mask_allowed, RESUMED)
-        if fields is None:
-            state.DB.execute("UPDATE images SET state = 'error', detail = ?, finished = ? WHERE id = ?",
-                             (ROUTE_CHANGED, clock.NOW(), row["id"]))
-            continue
-        job = Job(**fields)
-        JOBS[job.id] = job
-        queues.setdefault(job.user_id, []).append(job)
+    queues = core.photo_restore_queue(state.DB, JOBS, (RESUMED, ROUTE_CHANGED),
+                                      (chains.of_image, _photo_gateways, _upscale_mode, sections.resolve),
+                                      (_route, _mask_allowed, HTTPException), Job, clock.NOW)
     for uid, jobs in queues.items():
         with operations.bind(uid):                   # очистка истории после старта запретит их сохранение
             task = asyncio.create_task(run_series(jobs))
@@ -516,12 +491,10 @@ async def create_job(request: Request):
     now = clock.NOW()
     before = chains.of_source(uid, source_id)
     # В ленте первая строка серии сверху, на миллисекунду новее следующей.
-    ids = [uuid.uuid4().hex for _ in range(count)]
-    jobs = core.photo_batch(Job, ids, seeds, strengths, now, body,
-                            dict(user_id=uid, conn=conn, model=model, size=size, image=image,
-                                 mask=mask, source_media_id=source_id, mask_media_id=mask_id))
-    for job, strength in zip(jobs, strengths):
-        _insert(job, before, strength, option.get("label"), _seed_allowed(conn, model))
+    fields = dict(user_id=uid, conn=conn, model=model, size=size, image=image,
+                  mask=mask, source_media_id=source_id, mask_media_id=mask_id)
+    ids, jobs = core.photo_make_series(body, fields, (count, seeds, strengths), before,
+                                       (option.get("label"), _seed_allowed(conn, model)), (uuid.uuid4, Job, _insert), now)
     task = asyncio.create_task(run_series(jobs) if count > 1 else run_job(jobs[0]))
     core.photo_bind_series(jobs, task)
     log.info("задание %s: %s, строк — %d", jobs[0].id[:8], size, count)
@@ -620,15 +593,11 @@ async def list_images(request: Request, before: "float | None" = None,
     after=<created>&after_id=<id> записи — ближайшие более новые (просмотр записи вне загруженной ленты);
     model — только записи этой модели (чип модели в шапке ленты)."""
     try:
-        extra, remote_extra, args, newer = core.gallery_filters(model, after, after_id)
+        filters = core.gallery_filters(model, after, after_id)
     except ValueError as exc:
         raise HTTPException(422, {"code": "after", "message": str(exc)}) from None
-    uid = request.state.user.id
-    cursors = (before, before_id, limit)
-    native = db.page(state.DB, "images", uid, *cursors, extra=extra, extra_args=args, after=newer)
-    remote = db.page(state.DB, "(" + MCP_PHOTOS + ")", uid, *cursors,
-                     extra=remote_extra, extra_args=args, after=newer)
-    return core.photo_feed(native, remote, limit, newer is not None, _out)
+    return core.gallery_listing(state.DB, request.state.user.id, MCP_PHOTOS, (before, before_id, limit),
+                                filters, _out, None)
 
 
 @router.post("/descriptions", status_code=202)
@@ -840,12 +809,11 @@ async def delete_image(image_id: str, request: Request):
 async def purge(user_id: int, item_id: str) -> None:
     """Окончательно: строка и её файлы; файл, на который ссылается другая запись истории, остаётся. Строки уже
     нет — ничего."""
-    row = state.DB.execute("SELECT * FROM images WHERE id = ? AND user_id = ?", (item_id, user_id)).fetchone()
-    if row is None:
+    files = core.gallery_purge(state.DB, user_id, item_id, True)
+    if files is None:
         return
-    state.DB.execute("DELETE FROM images WHERE id = ?", (item_id,))
     JOBS.pop(item_id, None)
-    for media_id in core.gallery_purge_ids(row, True):
+    for media_id in files:
         if not media.referenced(user_id, media_id):
             await media.delete_async(user_id, media_id)
     log.info("картинка %s: удалена", item_id[:8])

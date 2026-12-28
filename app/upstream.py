@@ -236,11 +236,7 @@ async def ws_target(conn, url: str) -> WsTarget:
 # ---- отказы шлюза ------------------------------------------------------------
 
 def json_body(response: httpx.Response) -> dict:
-    try:
-        body = core.json_decode(response.content)
-    except (ValueError, RecursionError):
-        return {}
-    return body if isinstance(body, dict) else {}
+    return core.gateway_response_object(response)
 
 
 def message(response: httpx.Response, *, body: dict | None = None) -> str | None:
@@ -261,7 +257,4 @@ DEPLOYMENT_DOWN = "служба модели временно недоступн
 def gateway_error(response: httpx.Response, conn) -> str:
     """Отказ сервиса словами. Шлюз студии (srvllm, s06) — словами шлюза и карты; облако и прочие
     OpenAI-совместимые (и Cleaner) — «сервис «имя» …»: карты у них нет."""
-    code = response.status_code
-    hidden = conn.shared and conn.user_id is not None
-    body = {} if code == 401 or (hidden and code not in (429, 503)) else json_body(response)
-    return core.gateway_words(code, body, conn, KEY_PLACE, DEPLOYMENT_DOWN)
+    return core.gateway_response_words(response, conn, KEY_PLACE, DEPLOYMENT_DOWN)

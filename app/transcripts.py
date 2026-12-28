@@ -184,8 +184,7 @@ def _store(job: Job, label=None) -> None:
 
 
 def _finish(tid: str, state_: str, detail_: str, **extra) -> None:
-    sql, args, _ = core.audio_finish(tid, state_, detail_, clock.NOW(), extra, None, None)
-    changed = state.DB.execute(sql, args).rowcount
+    changed, _ = core.audio_settle(state.DB, tid, state_, detail_, clock.NOW(), extra, None)
     EPOCHS.pop(tid, None)
     MINUTES.pop(tid, None)
     DUBBING.pop(tid, None)
@@ -427,21 +426,11 @@ def recover() -> None:
 
 def import_mcp_history(rid: "str | None" = None) -> None:
     """Добавить старые завершённые вызовы в историю Studio, используя уже сохранённый итог и файлы."""
+    def invalid(ident):
+        log.warning("расшифровка %s: неверный сохранённый результат", ident[:8])
+
     with sections.transaction():
-        rows = state.DB.execute(*core.transcript_legacy_query(rid))
-        for row in rows:
-            saved, valid = core.transcript_stored(row["result"])
-            if not valid:
-                log.warning("расшифровка %s: неверный сохранённый результат", row["id"][:8])
-            files = state.DB.execute(*core.transcript_file_query(row, True)).fetchall()
-            item = core.legacy_transcript(row, saved, valid, files, NAME_MAX)
-            state.DB.execute(
-                "INSERT INTO transcripts(id, user_id, model, name, source_media_id, listen_media_id, speakers,"
-                " state, detail, created, finished, text, mcp_source, legacy_result)"
-                " VALUES (?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                core.transcript_legacy_values(row, item))
-            state.DB.executemany("INSERT INTO transcript_files(transcript_id, user_id, media_id) VALUES (?, ?, ?)",
-                                 item["attachments"])
+        core.transcript_import(state.DB, rid, NAME_MAX, invalid)
 
 
 def resume() -> None:
@@ -461,10 +450,7 @@ async def _cancel(jobs: list[Job]) -> None:
 
 def _drop_waiting(user_id: int, tid: "str | None" = None) -> int:
     """Ждущие записи пользователя (или одна) — `cancelled`; итог — сколько."""
-    rows = state.DB.execute(*core.audio_queue_drop(False, user_id, tid, None)).fetchall()
-    for (wid,) in rows:
-        _finish(wid, "cancelled", "отменено")
-    return len(rows)
+    return core.audio_cancel_queued(state.DB, False, user_id, tid, None, _finish)
 
 
 async def stop_user(user_id: int) -> None:
@@ -503,11 +489,7 @@ async def backfill_text() -> int:
         except OSError:
             log.warning("расшифровки: текст для поиска — хранилище недоступно, дальше при следующем старте")
             break
-        fresh = state.DB.execute(f"SELECT {COLUMNS} FROM transcripts WHERE id = ?", (last,)).fetchone()
-        if fresh is not None:                        # без await до UPDATE: свежие правки
-            text = text_of(fresh, result)
-            filled += state.DB.execute("UPDATE transcripts SET text = ? WHERE id = ? AND text IS NOT ?",
-                                       (text, last, text)).rowcount
+        filled += core.transcript_backfill(state.DB, last, result, text_of)
     if filled:
         log.info("расшифровки: текст для поиска — %d", filled)
     return filled
@@ -835,45 +817,32 @@ async def delete_source(tid: str, request: Request):
     """Снять исходник только с готовой записи, у которой читается MP3-копия."""
     uid = request.state.user.id
     row = _done(uid, tid)
-    if not row["source_media_id"]:
+    playback = core.transcript_playback(state.DB, uid, row)
+    if playback is None:
         raise HTTPException(404, media.GONE)
-    listen = row["listen_media_id"]
-    stored = state.DB.execute("SELECT size FROM media WHERE id = ? AND user_id = ? AND mime = 'audio/mpeg'",
-                              (listen, uid)).fetchone() if listen else None
-    if stored is None:
-        raise HTTPException(404, media.GONE)
+    listen, size = playback
     try:
         info = await asyncio.to_thread(media.path(uid, listen).stat)
     except FileNotFoundError:
         raise HTTPException(404, media.GONE) from None
     except OSError:
         raise HTTPException(503, {"code": "storage", "message": forms.STORAGE}) from None
-    if info.st_size <= 0 or info.st_size != stored["size"]:
+    if info.st_size <= 0 or info.st_size != size:
         raise HTTPException(404, media.GONE)
     operations.check(uid)
     source = _done(uid, tid)["source_media_id"]
-    if source != listen:
-        state.DB.execute("UPDATE transcripts SET source_media_id = ? WHERE id = ?", (listen, tid))
-        if not media.referenced(uid, source):
-            await media.delete_async(uid, source)
+    if core.transcript_detach(state.DB, uid, tid, source, listen, media.referenced):
+        await media.delete_async(uid, source)
     return Response(status_code=204)
 
 
 async def purge(user_id: int, item_id: str) -> None:
     """Окончательно: строка, запись и итог, если на них больше никто не ссылается. Строки уже нет — ничего."""
-    row = state.DB.execute("SELECT source_media_id, result_media_id, listen_media_id, legacy_result IS NOT NULL AS legacy"
-                           " FROM transcripts WHERE id = ? AND user_id = ?",
-                           (item_id, user_id)).fetchone()
-    if row is None:
-        return
-    extras = state.DB.execute("SELECT media_id FROM transcript_files WHERE transcript_id = ? AND user_id = ?",
-                              (item_id, user_id)).fetchall()
     with sections.transaction():
-        if row["legacy"]:
-            state.DB.execute("DELETE FROM mcp_section_jobs WHERE id = ? AND user_id = ? AND section = 'transcribe'",
-                             (item_id, user_id))
-        state.DB.execute("DELETE FROM transcripts WHERE id = ?", (item_id,))
-    for media_id in core.transcript_media(row, extras):
+        files = core.transcript_purge(state.DB, user_id, item_id)
+    if files is None:
+        return
+    for media_id in files:
         if not media.referenced(user_id, media_id):
             await media.delete_async(user_id, media_id)
     log.info("расшифровка %s: удалена", item_id[:8])

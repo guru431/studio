@@ -240,7 +240,7 @@ fn catalogue_store<'py>(
 }
 
 #[pyfunction]
-fn approved_files(metadata: &Value<'_>, size: u64) -> PyResult<bool> {
+pub(super) fn approved_files(metadata: &Value<'_>, size: u64) -> PyResult<bool> {
     for (index, info) in metadata.try_iter()?.enumerate() {
         let info = info?;
         let mode = info.getattr("st_mode")?.extract::<u32>()?;

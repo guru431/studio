@@ -25,7 +25,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn cli_settings<'py>(
+pub(super) fn cli_settings<'py>(
     settings: &Value<'py>,
     enabled: bool,
     has_token: bool,
@@ -58,7 +58,7 @@ fn cli_valid_endpoint(url: &str, target: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn cli_bind_profile<'py>(
+pub(super) fn cli_bind_profile<'py>(
     args: &Dict<'py>,
     data: &Value<'py>,
     models: &Dict<'py>,
@@ -87,7 +87,7 @@ fn cli_bind_profile<'py>(
 }
 
 #[pyfunction]
-fn cli_target_model<'py>(
+pub(super) fn cli_target_model<'py>(
     model: &Value<'py>,
     android: bool,
     owner: bool,
@@ -113,7 +113,7 @@ fn cli_target_model<'py>(
 }
 
 #[pyfunction]
-fn cli_probe_result<'py>(
+pub(super) fn cli_probe_result<'py>(
     content: &Value<'py>,
     kind: Option<&str>,
     changed: bool,

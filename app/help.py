@@ -61,23 +61,13 @@ def _topics(_stamp, path) -> list[dict]:
     return core.guide_topics(path.read_text(encoding="utf-8"))
 
 
-def _for_user(item) -> bool:
-    annotations = item.get("annotations")
-    audience = annotations.get("audience") if isinstance(annotations, dict) else None
-    return item.get("mimeType") == MIME and isinstance(audience, list) and "user" in audience
-
-
-def _name(item) -> str:
-    return core.guide_name(item, NAME_MAX)
-
-
 async def guides(session) -> list[dict]:
     """Руководства сервера для пользователя: [{uri, name}]; сервер без возможности `resources` — пусто."""
     async with asyncio.timeout(mcp_sources.LIST_SEC):
         found = await mcp_sources.catalog(session, mcp_sources.LIST_SEC)
         if not isinstance(found.capabilities.get("resources"), dict):
             return []
-        return [{"uri": item["uri"], "name": _name(item)} for item in await session.resources() if _for_user(item)]
+        return core.guide_resources(await session.resources(), MIME, NAME_MAX)
 
 
 async def _server(item, uid):
