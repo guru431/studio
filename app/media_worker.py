@@ -4,7 +4,6 @@ import hmac
 import secrets
 import configparser
 import contextlib
-import json
 import os
 import shutil
 import signal
@@ -73,7 +72,7 @@ def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="
         shutil.copyfile(Path(__file__).with_name("media_metadata.py"), helper)
         (run_dir / "source.url").write_text(opts["urls"][0], encoding="utf-8")
         dest = spool.work(path) / "output" / "info.json"
-        return [[sys.executable, "-I", "-B", str(helper), ytdlp_bin, proxy, str(dest)]], {}
+        return core.worker_launcher(sys.executable, helper, (ytdlp_bin, proxy, dest))
     if opts["cookies"] or opts.get("saved_cookies"):
         shutil.copyfile(path / "cookies.txt", run_dir / "cookies.txt")
     runner = run_dir / YTDLP
@@ -135,9 +134,8 @@ def download_archives(path, job, entries):
                 completed.extend(spool.read(folder / "downloaded.json", []))
             if folder.name == previous:
                 partial_files(spool.work(folder) / "partial", spool.work(path) / "output", path, spool.OUTPUT_MAX)
-    contents = core.download_records(
-        (index, archive) for index, archive, asset in completed
-        if asset in entries and library.file_path(path.parent, job["owner"], asset).is_file())
+    contents = core.worker_download_records(
+        completed, entries, lambda asset: library.file_path(path.parent, job["owner"], asset).is_file())
     archives = {}
     for index, records in contents.items():
         archive = path / "run" / f"archive-{index}.txt"
@@ -162,8 +160,7 @@ def track_plan(path, opts, ffmpeg):
         helper = run / "unpack.py"
         shutil.copyfile(Path(__file__).with_name("media_unpack.py"), helper)
         count, budget = archive_limits()
-        return [[sys.executable, "-I", "-B", str(helper), str(inputs[0]), str(path / "output"),
-                 str(count), str(budget), str(spool.DISK_FLOOR)]], {}
+        return core.worker_launcher(sys.executable, helper, (inputs[0], path / "output", count, budget, spool.DISK_FLOOR))
     if ext:
         if inputs[1].stat().st_size > 16 << 20:
             raise ValueError("subtitle format")
@@ -195,8 +192,7 @@ def edit_plan(path, opts, services, *, ffmpeg_bin="/usr/bin/ffmpeg"):
                                   str(work / "output" / "ffmpeg_convert.log"))
         ini(run_dir / "config.ini", config)
         env = core.worker_services(services)
-    command = ["/bin/bash", str(run_dir / FFMPEG)]
-    return [command if opts else command + ["--doctor"]], env
+    return core.worker_edit(run_dir / FFMPEG, not opts, env)
 
 
 async def proxy_socket(path):
@@ -214,7 +210,7 @@ async def proxy_socket(path):
             if service and not hmac.compare_digest(credential, b"Bearer " + service_key.encode("ascii")):
                 return
             remote, other = await asyncio.open_unix_connection(path.parent / "egress.sock")
-            other.write((b"S" if service else b"P") + path.name.encode("ascii") + header)
+            other.write(core.broker_worker_packet(b"S" if service else b"P", path.name, header))
             await other.drain()
             await exchange(reader, writer, remote, other)
         except (OSError, EOFError, TimeoutError, asyncio.LimitOverrunError):
@@ -234,9 +230,9 @@ async def proxy_socket(path):
 async def job_services(path, proxy, service_key):
     reader, writer = await asyncio.open_unix_connection(path.parent / "egress.sock")
     try:
-        writer.write(b"C" + path.name.encode("ascii"))
+        writer.write(core.broker_worker_packet(b"C", path.name, b""))
         await writer.drain()
-        counts = json.loads(await asyncio.wait_for(reader.read(4096), 5))
+        counts = core.json_decode(await asyncio.wait_for(reader.read(4096), 5))
         return core.worker_job_services(counts, proxy, service_key)
     finally:
         writer.close()
@@ -248,7 +244,7 @@ async def job_allowed(path):
     try:
         async with asyncio.timeout(3):
             reader, writer = await asyncio.open_unix_connection(path.parent / "egress.sock")
-            writer.write(b"A" + path.name.encode("ascii"))
+            writer.write(core.broker_worker_packet(b"A", path.name, b""))
             await writer.drain()
             answer = await reader.readexactly(1)
             return answer == b"1"
@@ -333,12 +329,11 @@ class Job:
             self.last_save = now
 
     async def drain(self, reader, stream, index, total):
-        remainder = b""
+        output = core.WorkerPipe()
         while block := await reader.read(4096):
-            lines, remainder = core.worker_lines(remainder + block)
-            for line in lines:
+            for line in output.push(block):
                 self.output(line, stream, index, total)
-        if remainder:
+        if remainder := output.finish():
             self.output(remainder, stream, index, total)
 
     async def run(self, command, env, stream, index, count):
@@ -348,7 +343,7 @@ class Job:
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         reader = asyncio.create_task(self.drain(process.stdout, stream, index, count))
         reason = ""
-        next_check = 0
+        schedule = core.WorkerSchedule(self.start, MAX_RUNTIME)
         try:
             while process.returncode is None:
                 await asyncio.sleep(0.3)
@@ -358,12 +353,8 @@ class Job:
                 if time.monotonic() - self.last_save >= 0.5:
                     self.save()
                     self.last_save = time.monotonic()
-                if (self.path / "cancel").exists():
-                    reason = "cancelled"
-                elif time.monotonic() - self.start >= MAX_RUNTIME:
-                    reason = "timeout"
-                elif time.monotonic() >= next_check:
-                    next_check = time.monotonic() + 1
+                reason, inspect = schedule.poll(time.monotonic(), (self.path / "cancel").exists())
+                if inspect:
                     try:
                         files, size = await asyncio.to_thread(spool.usage, self.data / "output")
                         work_files, work_size = await asyncio.to_thread(spool.usage, self.data / "home", self.path / "run")
@@ -463,23 +454,19 @@ class Job:
                         action = attempts.retry(code, reason, self.youtube_login, self.download_error)
                         if action is None:
                             break
+                        updated = None
                         if action == "refresh":
                             updated = await asyncio.to_thread(ytdlp_versions.active, "/usr/local/bin/yt-dlp", refresh=True)
-                            if updated == binary:
-                                continue
-                            self.download_error = ""
-                            binary = updated
-                            extra["STUDIO_VERIFIED_YTDLP"] = command_env["STUDIO_VERIFIED_YTDLP"] = updated
-                        elif action == "cookies":
-                            command_env["STUDIO_YOUTUBE_LOGIN"] = str(path / "run" / "cookies.txt")
-                        else:
-                            self.status["route"] = action
+                        retry, binary = core.worker_retry(self, action, command_env, extra, binary, updated,
+                                                          str(path / "run" / "cookies.txt"))
+                        if not retry:
+                            continue
+                        if action not in ("refresh", "cookies"):
                             self.save()
                         code, reason = await self.run(command, command_env, stream, index, len(commands))
-                    failed |= code != 0
-                    if reason or (failed and kind == "edit"):
+                    failed, advance = core.worker_progress(self.status, failed, code, reason, kind, index, len(commands))
+                    if not advance:
                         break
-                    self.status["progress"] = round((index + 1) * 100 / len(commands), 1)
                     self.save()
         except library.Full:
             reason = "space"
@@ -496,10 +483,7 @@ class Job:
                     task.cancel()
                 await broker.wait_closed()
             self.save()
-            for name in ("cookies.txt", "config.ini", "yt-dlp", ".ffmpeg-command", ".merge-progress"):
-                (path / name).unlink(missing_ok=True)
-            for directory in (self.data / "inputs", path / "run", self.data / "home"):
-                shutil.rmtree(directory, ignore_errors=True)
+            cleanup(path, self.data)
         reason, keep_parts = core.worker_disposition(reason, self.status, (path / "cancel").exists(), failed,
                                                      data["kind"] == "download")
         outputs = await asyncio.to_thread(output_paths, path)
@@ -507,11 +491,9 @@ class Job:
             await asyncio.to_thread(partial_files, self.data / "output", self.data / "partial", path, spool.OUTPUT_MAX)
         # Only yt-dlp's confirmed after_move results survive an interrupted playlist.
         output = self.data / "output"
-        files, downloads = core.finished_outputs(((file, file.relative_to(output).as_posix()) for file in outputs),
-                                                 self.tracker.finished, bool(reason or failed))
-        if not files and data["kind"] == "download" and not reason and (failed or not archives):
-            reason = core.download_failure(self.youtube_login, self.download_error, self.status)
-        if files and not (data.get("edit") or {}).get("dry_run"):
+        relative = ((file, file.relative_to(output).as_posix()) for file in outputs)
+        files, downloads, reason, publish = core.worker_publication(self, data, relative, failed, reason, archives)
+        if publish:
             try:
                 if not await asyncio.to_thread(library.publish, path, data, files, downloads=downloads):
                     files, reason = [], "cancelled"
@@ -524,6 +506,14 @@ class Job:
         spool.write(path / "files.json", files)
         core.finish_media(self.status, self.tracker.rows, files, failed, reason, time.time())
         self.save()
+
+
+def cleanup(path, data, *, restart=False):
+    files, directories = core.worker_cleanup_paths(path, data, restart)
+    for file in files:
+        file.unlink(missing_ok=True)
+    for directory in directories:
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def reap(root, *, startup=False):
@@ -559,10 +549,7 @@ def reap(root, *, startup=False):
         if cleanup == "purge":
             spool.remove_job(path)
         elif cleanup == "restart":
-            for name in ("cookies.txt", "config.ini", ".ffmpeg-command", "yt-dlp"):
-                (path / name).unlink(missing_ok=True)
-            for directory in (spool.work(path) / "inputs", path / "run", spool.work(path) / "home", spool.work(path) / "output"):
-                shutil.rmtree(directory, ignore_errors=True)
+            cleanup(path, spool.work(path), restart=True)
             spool.write(file, {"state": "failed", "reason": "restart"})
         elif cleanup == "cancel":
             (path / "cookies.txt").unlink(missing_ok=True)
@@ -603,11 +590,11 @@ async def main():
                 if env["ready"]:
                     queued = [path for path in spool.jobs(root) if spool.status(path).get("state") == "queued"
                               and not (path / "cancel").exists()]
-                    if queued:
-                        try:
-                            selected = min(queued, key=lambda path: (path / "status.json").stat().st_mtime)
-                        except FileNotFoundError:
-                            continue
+                    try:
+                        selected = core.worker_candidate((path, (path / "status.json").stat().st_mtime) for path in queued)
+                    except FileNotFoundError:
+                        continue
+                    if selected is not None:
                         verdict = await job_allowed(selected)
                         if verdict is True and not (selected / "cancel").exists():
                             task = asyncio.create_task(Job(selected).process())

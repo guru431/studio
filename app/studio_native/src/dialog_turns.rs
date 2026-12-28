@@ -13,11 +13,7 @@ fn settings<'py>(raw: &Value<'py>) -> PyResult<Dict<'py>> {
     if !raw.is_truthy()? {
         return Ok(PyDict::new(raw.py()));
     }
-    Ok(raw
-        .py()
-        .import("json")?
-        .call_method1("loads", (raw,))?
-        .cast_into::<PyDict>()?)
+    Ok(crate::agent_json::json_decode(raw)?.cast_into::<PyDict>()?)
 }
 
 #[pyfunction]
@@ -273,11 +269,7 @@ fn pending_signature(pending_id: &Value<'_>, body: &Value<'_>) -> PyResult<Strin
         body.getattr("action")?,
         body.getattr("answer")?,
     );
-    let params = obj!(py,"ensure_ascii"=>false,"separators"=>(",",":"));
-    let raw = py
-        .import("json")?
-        .getattr("dumps")?
-        .call((fields,), Some(&params))?;
+    let raw = crate::agent_json::compact_json(fields.into_pyobject(py)?.as_any(), false)?;
     sha256_hex(&raw.call_method0("encode")?)
 }
 

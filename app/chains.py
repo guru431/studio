@@ -54,16 +54,7 @@ def video_counts(user_id: int, rows) -> dict[str, int]:
     sources = core.video_sources(rows)
     parents = {}
     if sources:
-        marks = ",".join("?" for _ in sources)
-        ancestors = state.DB.execute(
-            "WITH RECURSIVE ancestors(id, media_id, source_media_id, steps, depth) AS ("
-            " SELECT id, media_id, source_media_id, json_array_length(chain), 1 FROM images"
-            f" WHERE user_id = ? AND media_id IN ({marks})"
-            " UNION SELECT i.id, i.media_id, i.source_media_id, json_array_length(i.chain), a.depth + 1"
-            " FROM images i JOIN ancestors a ON i.media_id = a.source_media_id"
-            " WHERE i.user_id = ? AND a.steps IS NULL AND a.depth < ?)"
-            " SELECT id, media_id, source_media_id, steps FROM ancestors",
-            (user_id, *sources, user_id, MAX_DEPTH))
+        ancestors = state.DB.execute(*core.gallery_ancestors(user_id, sources, MAX_DEPTH))
         parents = core.video_ancestors(ancestors)
     return core.video_counts(rows, parents, lambda mid: of_source(user_id, mid), MAX_DEPTH)
 

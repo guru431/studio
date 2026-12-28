@@ -10,9 +10,7 @@ type List<'py> = Bound<'py, PyList>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 pub(super) fn json<'py>(v: &Value<'py>) -> PyResult<Value<'py>> {
-    let py = v.py();
-    py.import("json")?
-        .call_method("dumps", (v,), Some(&obj!(py, "ensure_ascii" => false)))
+    crate::agent_json::json_encode(v, false, true, false, None, None)
 }
 
 #[pyfunction]

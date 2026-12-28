@@ -26,8 +26,7 @@ def book_metadata(suffix, data):
         root = fromstring(data)
         return core.book_metadata(root, True)
     with office.package(data) as archive:
-        path = fromstring(archive.read("META-INF/container.xml")).find(".//{*}rootfile").get("full-path")
-        return core.book_metadata(fromstring(archive.read(path)), False)
+        return core.office_epub(archive, fromstring, True, documents.DocumentError)
 
 
 def djvu_pdf(data, layer):
@@ -38,23 +37,20 @@ def djvu_pdf(data, layer):
     text = layer.decode("utf-8")
     reader = pdf_tools.PdfReader(BytesIO(data))
     try:
-        pages = core.djvu_pages(text, len(reader.pages))
+        flow = ocr_pdf.SCALE, ocr_pdf.FLOW_TOP, ocr_pdf.FLOW_STEP, ocr_pdf.FLOW_CHAR
+        source = core.office_djvu(text, len(reader.pages), ocr_pdf.Page, flow)
     except ValueError as exc:
         raise documents.DocumentError(str(exc)) from None
-    source = [ocr_pdf.Page(index=i, lines=ocr_pdf.flow(text)) for i, text in enumerate(pages)]
     return ocr_pdf.build(data, source, output=pdf_tools._Output())
 
 
 def read(name, data, opts):
-    suffix = "." + name.lower().rsplit(".", 1)[-1]
+    suffix, limit = core.office_reader(name, opts, documents.DocumentError)
     if suffix == ".docx":
         text = word(data, bool(opts.get("annotations")))
     elif suffix == ".pptx":
         text = "\n\n".join(slides(data))
-    elif suffix in (".xlsx", ".csv", ".tsv") and opts.get("first_rows"):
-        limit = int(opts["first_rows"])
-        if not 1 <= limit <= 10000:
-            raise documents.DocumentError("укажите от 1 до 10 000 строк")
+    elif limit is not None:
         if suffix == ".xlsx":
             text = core.sheet_text(office.sheet_rows(data, all_sheets=True), limit)
         else:

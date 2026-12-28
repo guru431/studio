@@ -6,11 +6,11 @@ import bridge
 import clock
 import code_attention
 import code_transport
-import json
 import operations
 import project_access
 import state
 import studio_cli
+from http_json import JSONResponse
 from studio_native import core
 import uuid
 from code_transport import (
@@ -21,7 +21,7 @@ from code_transport import (
 )
 from collections import deque
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from pydantic import Field, field_validator, model_validator
 from typing import Any, Literal
 
@@ -474,16 +474,24 @@ async def chat_state(aid: int, pid: str, chat: str, body: ChatSettings, request:
     if body.access == "danger-full-access":
         project_access.owner(request, aid)
     engine = chat_engine(request, aid, chat)
-    if body.access is not None and body.access not in ACCESS[engine]:
-        raise _refuse(422, "access", "такого режима доступа нет у помощника")
-    if engine in bridge.ENGINE_FEATURES and body.access not in (None, "default"):
-        require_engine_feature(aid, engine, "rights")
+    _check_rights(aid, engine, body.access)
     link = bridge.LINKS.get(aid)
     if link is not None and not link.hello.get("chat_state"):
         raise _refuse(409, "unsupported", "обновите мост для чтения настроек и контекста")
     # Мост проверяет помощника, открытость компьютера и значения по собственному каталогу.
     return _relay(await code_transport.ask(request, aid, "state", project=pid, chat=chat, model=body.model,
                             effort=body.effort, access=body.access, **_agent_settings(aid, engine, body)))
+
+
+def _check_rights(aid, engine, access, request=None):
+    try:
+        owner_only, feature = core.agent_rights(access, engine, ACCESS, bridge.ENGINE_FEATURES)
+    except ValueError as exc:
+        raise _refuse(422, "access", str(exc)) from None
+    if owner_only and request is not None:
+        project_access.owner(request, aid)
+    if feature:
+        require_engine_feature(aid, engine, "rights")
 
 
 def _agent_settings(aid, engine, body):
@@ -525,13 +533,13 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
     if raw is None:
         raise _refuse(413, "too_large", "задание больше предела")
     try:
-        body = Turn.model_validate(json.loads(raw))
+        body = Turn.model_validate(core.json_decode(raw))
     except (ValueError, RecursionError):
         # слова — с действующим числом моста (у 0.47 — 8); канал после разбора берётся заново ниже
         link = bridge.LINKS.get(aid)
         counts = bridge.turn_limits(link.hello) if link is not None else bridge.LIMITS_MAX
         raise _refuse(422, "invalid", f"нужны текст и до {counts['attachments']} вложений") from None
-    if (not body.text.strip() and not body.images and not body.attachments) or len(body.text) > TEXT_MAX:
+    if not core.agent_text_valid(body, TEXT_MAX):
         raise _refuse(422, "text", NO_TEXT)
     before_decode = bridge.LINKS.get(aid)
     _turn_counts(before_decode, len(body.images), len(body.attachments))
@@ -552,25 +560,15 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
     if engine != "claude":
         require_engine(aid, engine)
     opencode_settings = _agent_settings(aid, engine, body)
-    if body.access is not None and body.access not in ACCESS[engine]:
-        raise _refuse(422, "access", "такого режима доступа нет у помощника")
-    if body.access == "danger-full-access":
-        project_access.owner(request, aid)
-    if engine in bridge.ENGINE_FEATURES and body.access not in (None, "default"):
-        require_engine_feature(aid, engine, "rights")
-    if link is not None:
-        if reason := core.turn_support(link.hello, body.access is not None, images, attachments):
-            raise _refuse(409, "unsupported", reason)
-        catalog = (studio_cli.catalog() if engine == "studio" else
-                   link.hello if engine == "claude" else link.hello.get(engine, {}))
-        if issue := core.turn_choice(catalog, body.model, body.effort):
-            raise _refuse(422, issue, NO_MODEL if issue == "model" else NO_EFFORT)
-    key = (request.state.user.id, aid, pid, chat, engine, body.request_id) if body.request_id is not None else None
+    _check_rights(aid, engine, body.access, request)
+    scope = request.state.user.id, aid, pid, chat, engine
     try:
-        args = core.agent_turn_request(op, body, opencode_settings, link.hello if link else None,
-                                       key, images, attachments)
+        key, args = core.agent_turn_plan(op, body, opencode_settings, link.hello if link else None,
+                                         scope, (images, attachments), studio_cli.catalog)
     except ValueError as exc:
-        raise _refuse(422, "invalid", str(exc)) from None
+        issue, reason = exc.args
+        message = {"model": NO_MODEL, "effort": NO_EFFORT}.get(issue, reason)
+        raise _refuse(409 if issue == "unsupported" else 422, issue, message) from None
     if (prior := await _prior(key)) is not None:
         return _repeated(request, aid, *prior)
     if op == "steer":

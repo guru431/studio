@@ -99,11 +99,10 @@ pub fn notice_muted<'py>(
     now: f64,
     local_minute: &Value<'py>,
 ) -> PyResult<Vec<Value<'py>>> {
-    let loads = rows.py().import("json")?.getattr("loads")?;
     let mut muted = Vec::new();
     for row in rows.try_iter()? {
         let row = row?;
-        if loads.call1((row.get_item("off")?,))?.contains(kind)? {
+        if crate::agent_json::json_decode(&row.get_item("off")?)?.contains(kind)? {
             muted.push(row.get_item("digest")?);
             continue;
         }
@@ -141,9 +140,7 @@ pub fn notice_prefs<'py>(
             "remind" => default, "timezone" => zone),
         );
     }
-    let disabled = py
-        .import("json")?
-        .call_method1("loads", (row.get_item("off")?,))?;
+    let disabled = crate::agent_json::json_decode(&row.get_item("off")?)?;
     for kind in kinds.try_iter()? {
         let kind = kind?;
         if disabled.contains(&kind)? {
@@ -169,7 +166,7 @@ pub fn notice_values<'py>(body: &Value<'py>) -> PyResult<Prefs<'py>> {
     let mut off: Vec<String> = body.getattr("off")?.extract()?;
     off.sort_unstable();
     off.dedup();
-    let encoded = body.py().import("json")?.call_method1("dumps", (off,))?;
+    let encoded = crate::agent_json::default_json(&off.into_pyobject(body.py())?)?;
     let minute = |key: &str| -> PyResult<Option<i64>> {
         let text = body.getattr(key)?;
         if text.is_none() {

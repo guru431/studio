@@ -15,7 +15,7 @@ fn bare(url: &str) -> &str {
 }
 
 #[pyfunction]
-fn web_destination<'py>(
+pub(super) fn web_destination<'py>(
     kind: &str,
     value: &Value<'py>,
     known: Option<&Dict<'py>>,
@@ -63,7 +63,7 @@ fn youtube_command(program: &str, vid: &str) -> (Vec<String>, String) {
 }
 
 #[pyfunction]
-fn reference_limit(
+pub(crate) fn reference_limit(
     category: &str,
     categories: &Value<'_>,
     limit: usize,
@@ -81,7 +81,7 @@ fn reference_limit(
 }
 
 #[pyfunction]
-fn gutenberg_download(number: &str) -> Option<String> {
+pub(crate) fn gutenberg_download(number: &str) -> Option<String> {
     ((1..=8).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit()))
         .then(|| format!("https://www.gutenberg.org/cache/epub/{number}/pg{number}-images.epub"))
 }
@@ -145,7 +145,7 @@ fn mts_credential(value: &str) -> Option<&str> {
 }
 
 #[pyfunction]
-fn rates_params<'py>(
+pub(crate) fn rates_params<'py>(
     start: &Value<'py>,
     end: &Value<'py>,
     identifier: &Value<'py>,

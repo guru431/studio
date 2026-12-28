@@ -1,7 +1,6 @@
 """Opt-in catalogues. No user-supplied network destinations, tokens, or arbitrary download URLs."""
 import asyncio
 from collections import OrderedDict
-import json
 import os
 import secrets
 from types import SimpleNamespace
@@ -24,10 +23,7 @@ FORMATS = {"epub", "pdf", "djvu", "fb2", "mobi", "azw3", "doc", "docx", "txt", "
 
 
 def origin(source):
-    if source not in (*BOOKS, "jackett"):
-        raise ValueError()
-    setting = "STUDIO_JACKETT_URL" if source == "jackett" else "STUDIO_BOOK_" + source.upper() + "_URL"
-    return core.catalogue_origin(os.getenv(setting, "https://archive.org" if source == "archive" else ""))
+    return core.catalogue_setting(source, BOOKS, os.environ)
 
 
 def zlib_user(uid):
@@ -47,47 +43,38 @@ async def request(source, route, *, params=None, form=None, limit=4 << 20, cooki
         if download and res.is_redirect and redirects > 0 and res.headers.get("location"):
             return await request(source, urljoin(url, res.headers["location"]), download=True, limit=limit, redirects=redirects-1)
         res.raise_for_status()
-        result = bytearray()
+        result = core.BoundedBody(limit)
         async for part in res.aiter_bytes():
-            if len(result) + len(part) > limit:
+            if not result.append(part):
                 raise ValueError()
-            result.extend(part)
-        return bytes(result)
+        return result.take()
 
 
 async def books(source, query, fmt, uid):
     base = origin(source)
-    quota = None
-    signed_in = False
-
+    route, options = core.catalogue_search(source, query, fmt)
+    if source == "zlib":
+        options["cookie"] = zlib_user(uid)
+    raw = await request(source, route, **options)
     if source == "libgen":
-        raw = await request(source, "/index.php", params={"req": query, "res": 25})
-        tree = html.document_fromstring(raw, parser=html.HTMLParser(no_network=True, encoding="utf-8"))
-        table, = tree.xpath('//table[@id="tablelibgen"]')
-        items = table.xpath(".//tr")
+        data = html.document_fromstring(raw, parser=html.HTMLParser(no_network=True, encoding="utf-8"))
     elif source == "flibusta":
-        raw = await request(source, "/opds/search", params={"searchType": "books", "searchTerm": query})
-        feed = fromstring(raw)
-        if not feed.tag.endswith("}feed"):
-            raise ValueError()
-        items = feed.findall("{*}entry")
-    elif source == "zlib":
-        cookie = zlib_user(uid)
-        data = json.loads(await request(source, "/eapi/book/search", cookie=cookie, form={
-            "message": query, "limit": 25, "extensions[]": fmt}))
-        items, signed_in = data["books"], bool(cookie)
+        data = fromstring(raw)
+    else:
+        data = core.json_decode(raw)
+    items = core.catalogue_items(source, data)
+    quota = None
+    cookie = options.get("cookie")
+    if source == "zlib":
         user = data.get("user") or {}
         if cookie and "downloads_limit" not in user:
             try:
-                profile = json.loads(await request(source, "/eapi/user/profile", cookie=cookie))
+                profile = core.json_decode(await request(source, "/eapi/user/profile", cookie=cookie))
                 user = profile.get("user") or {}
             except (ValueError, KeyError, AttributeError, upstream.UpstreamRefused, httpx.HTTPError):
                 user = {}
         quota = core.catalogue_quota(user)
-    else:
-        found = json.loads(await request(source, "/advancedsearch.php", params=core.archive_books(query)))
-        items = found["response"]["docs"]
-    return core.catalogue_books(source, fmt, base, items, signed_in), quota
+    return core.catalogue_books(source, fmt, base, items, bool(cookie)), quota
 
 
 def allowed_categories():
@@ -101,15 +88,11 @@ def trackers(query):
 async def torrents(name, query, category):
     route = f"/api/v2.0/indexers/{name}/results"
     raw = await request("jackett", route, params={"Query": query})
-    return core.catalogue_torrents(name, category, allowed_categories(), json.loads(raw)["Results"]), None
+    return core.catalogue_torrents(name, category, allowed_categories(), core.json_decode(raw)["Results"]), None
 
 
 def remember(uid, rows):
-    now = clock.NOW()
-    core.catalogue_expire(SEARCHES, now)
-    code = secrets.token_hex(6)
-    SEARCHES[uid, code] = now + 86400, rows
-    return code
+    return core.catalogue_store(SEARCHES, uid, rows, clock.NOW(), secrets.token_hex(6))
 
 
 def recall(uid, code, torrent=None):
@@ -150,7 +133,7 @@ async def torrent(uid, code, number):
 async def download(uid, code, number):
     source, key, fmt = core.catalogue_selection(recall(uid, code), number, FORMATS, origin)
     if source == "archive":
-        meta = json.loads(await request(source, "/metadata/" + key))
+        meta = core.json_decode(await request(source, "/metadata/" + key))
         key = core.archive_book_path(meta["files"], fmt, key)
     elif source == "libgen":
         page = await request(source, "/ads.php", params={"md5": key})
@@ -160,7 +143,7 @@ async def download(uid, code, number):
         cookie = zlib_user(uid)
         if not cookie:
             raise ValueError()
-        result = json.loads(await request(source, "/eapi" + key + "/file", cookie=cookie))
+        result = core.json_decode(await request(source, "/eapi" + key + "/file", cookie=cookie))
         if result.get("success") != 1:
             raise ValueError()
         key = file_route(source, result["file"]["downloadLink"])

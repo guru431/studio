@@ -10,11 +10,7 @@ fn snapshot<'py>(row: &Value<'py>, keys: &[&str]) -> PyResult<Option<List<'py>>>
     if raw.is_none() {
         return Ok(None);
     }
-    let list = row
-        .py()
-        .import("json")?
-        .call_method1("loads", (raw,))?
-        .cast_into::<PyList>()?;
+    let list = crate::agent_json::json_decode(&raw)?.cast_into::<PyList>()?;
     let last = list.as_any().get_item(-1)?.cast_into::<PyDict>()?;
     for &key in keys {
         last.set_item(key, row.get_item(key)?)?;
@@ -106,12 +102,15 @@ pub fn video_counts<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let py = rows.py();
     let counts = PyDict::new(py);
-    let load = py.import("json")?.getattr("loads")?;
+
     for row in rows.try_iter()? {
         let row = row?;
         let saved = row.get_item("chain")?;
         if !saved.is_none() {
-            counts.set_item(row.get_item("id")?, load.call1((saved,))?.len()?)?;
+            counts.set_item(
+                row.get_item("id")?,
+                crate::agent_json::json_decode(&saved)?.len()?,
+            )?;
             continue;
         }
         let mut count = 1;

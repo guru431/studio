@@ -35,7 +35,7 @@ fn agent_actions<'py>(
         return Ok(defaults.clone());
     }
     let py = saved.py();
-    let result = match py.import("json")?.call_method1("loads", (saved,)) {
+    let result = match crate::agent_json::json_decode(saved) {
         Ok(v) => v,
         Err(e)
             if e.is_instance_of::<PyValueError>(py) || e.is_instance_of::<PyRecursionError>(py) =>
@@ -113,14 +113,14 @@ fn recovered_ids(items: &Bound<'_, PyList>) -> bool {
 
 fn receipt(key: &Value<'_>) -> PyResult<String> {
     // Квитанции прежних версий включают пробелы разделителей стандартного JSON.
-    let json = key.py().import("json")?.call_method1("dumps", (key,))?;
+    let json = crate::agent_json::default_json(key)?;
     Ok(crate::digests::hex(
         Sha256::digest(json.extract::<&str>()?.as_bytes()).into(),
     ))
 }
 
 #[pyfunction]
-fn agent_turn_request<'py>(
+pub(super) fn agent_turn_request<'py>(
     op: &str,
     body: &Value<'py>,
     settings: &Dict<'py>,

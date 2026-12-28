@@ -210,8 +210,8 @@ async def _memory(task, call) -> dict:
     if action == "save":
         if task.protected or protected_policy.dialog(task.user_id, task.chat_id):
             return {"kind": "memory", "action": action, "error": MEMORY_PROTECTED}
-        text = args.get("text")
-        if not isinstance(text, str) or not 0 < len(text.strip()) <= memory.ITEM_MAX:
+        text = core.turn_memory_text(args, memory.ITEM_MAX)
+        if text is None:
             return {"kind": "memory", "action": action, "error": memory.INVALID["message"]}
         if call is not task.confirmed:
             await chat_pending.pause(task, "confirm", call, {"memory_text": text.strip()})
@@ -223,13 +223,10 @@ async def _memory(task, call) -> dict:
         return {"kind": "memory", "action": action, "text": MEMORY_SAVED}
     ids = memory.entry_ids(task.user_id, scope)
     if not ids:
-        return {"kind": "memory", "action": action, "note": memory.EMPTY,
-                "text": f"{memory.EMPTY} Сообщи, что удалять нечего, и не повторяй вызов."}
+        return core.turn_memory_refusal(True, memory.EMPTY, MEMORY_GONE)
     found = core.memory_target(ids, args.get("id"))
     if found is None or not memory.forget(task.user_id, found, scope):
-        return {"kind": "memory", "action": action, "note": MEMORY_GONE,
-                "text": (f"{MEMORY_GONE} Повтори вызов только с точным номером нужной записи из блока памяти. "
-                         "Если нужной записи там нет, сообщи, что ничего не удалено.")}
+        return core.turn_memory_refusal(False, memory.EMPTY, MEMORY_GONE)
     return {"kind": "memory", "action": action, "text": MEMORY_FORGOTTEN}
 
 

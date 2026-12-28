@@ -1,7 +1,6 @@
 """Versioned server prompt overrides. Only the operator's offline CLI writes to this directory."""
 import argparse
 import difflib
-import json
 import os
 from pathlib import Path
 from string import Formatter
@@ -52,7 +51,7 @@ def read(name, version=None):
         return None
     if path.is_symlink() or path.stat().st_size > 100000:
         raise ValueError("invalid file")
-    return json.loads(path.read_text(encoding="utf-8"))
+    return core.json_decode(path.read_text(encoding="utf-8"))
 
 
 def render(name, **values):
@@ -78,7 +77,7 @@ def save(name, value):
     root = directory()
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     _, revision = _history(name)
-    content = core.json_encode(value, ensure_ascii=False).encode("utf-8")
+    content = core.json_bytes(value, ensure_ascii=False)
     record = root / f"{name}.{revision}.json"
     with record.open("xb") as stream:
         stream.write(content)

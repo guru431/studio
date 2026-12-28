@@ -1,7 +1,6 @@
 """Почта учётной записи: получатели, письма и тексты SMTP-ошибок в журнал не попадают."""
 import asyncio
 import ipaddress
-import json
 import logging
 import os
 import smtplib
@@ -57,7 +56,7 @@ def settings():
     if not row:
         return _environment()
     try:
-        return json.loads(security.decrypt(row[0]))
+        return core.json_decode(security.decrypt(row[0]))
     except InvalidToken:
         log.warning("smtp settings: not decryptable with the current data key")
         return _environment() | {"reenter": True}
@@ -72,7 +71,7 @@ def public_settings():
 
 def delivery_status(config):
     row = state.DB.execute("SELECT value FROM settings WHERE key = 'smtp_delivery'").fetchone() if state.DB is not None else None
-    return {"configured": configured(config), "last": json.loads(row[0]) if row else None}
+    return {"configured": configured(config), "last": core.json_decode(row[0]) if row else None}
 
 
 def _record_delivery(config, code: str) -> None:

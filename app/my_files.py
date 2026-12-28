@@ -20,7 +20,6 @@
 """
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
-import json
 import logging
 import math
 import re
@@ -34,7 +33,7 @@ import uuid
 
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import HTMLResponse, Response
 import httpx
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -59,6 +58,7 @@ import protected_policy
 import security
 import security_log
 import state
+from http_json import JSONResponse
 from studio_native import core
 import upstream
 
@@ -169,7 +169,7 @@ async def _server(request, sid):
 
 
 async def _post(session, route, body, reply_max=mcp_contracts.REPLY_MAX, timeout=mcp.TIMEOUT):
-    code, reply = await mcp_contracts.call(session, "POST", f"/files/{route}", content=core.json_encode(body).encode(),
+    code, reply = await mcp_contracts.call(session, "POST", f"/files/{route}", content=core.json_bytes(body),
                                            content_type="application/json", reply_max=reply_max, timeout=timeout)
     if code != 200:
         raise mcp_contracts._failed(code, reply)
@@ -220,9 +220,8 @@ def _redeem(request, sid, encoded):
     try:
         if len(encoded) > TICKET_MAX:
             raise ValueError
-        owner, server, stamp, kind, issued, value = json.loads(security.decrypt(encoded.encode()))
-        if owner != uid or server != sid or kind not in ("file", "zip", "preview") or not 0 <= clock.NOW() - issued <= TICKET_SEC:
-            raise ValueError
+        fields = core.json_decode(security.decrypt(encoded.encode()))
+        stamp, kind, value = core.personal_ticket(fields, uid, sid, clock.NOW(), TICKET_SEC)
         item = mcp.row(uid, sid)
         if not item["enabled"] or stamp != mcp_sources.stamp(item["secret_enc"]):
             raise ValueError
@@ -248,18 +247,13 @@ async def _stream(session, route, extra, request, name, missing, *, inline=None)
                 headers=headers, timeout=mcp.TIMEOUT))
         except (httpx.HTTPError, upstream.UpstreamRefused, ValueError):
             raise mcp.refused("Файл MCP недоступен") from None
-        outgoing = {key: response.headers[key] for key in ("content-length", "content-range", "accept-ranges")
-                    if key in response.headers}
+        outgoing = core.mcp_stream_headers(response.status_code, response.headers, None)
         if response.status_code == 416:
-            return Response(status_code=416, headers={k: v for k, v in outgoing.items() if k != "content-length"})
+            return Response(status_code=416, headers=outgoing)
         if response.status_code == 404:
             raise missing()
-        length = outgoing.get("content-length", "")
-        if (response.status_code not in (200, 206) or response.headers.get("content-encoding", "identity") != "identity"
-                or (length and not re.fullmatch(r"[0-9]{1,15}", length))):
+        if outgoing is None:
             raise mcp.refused("Файл MCP недоступен")
-        outgoing.update({"X-Content-Type-Options": "nosniff", "Cache-Control": "private, no-store",
-                         "Content-Security-Policy": "default-src 'none'; sandbox"})
         if inline is None:
             outgoing["Content-Disposition"] = media.disposition(name)
 
@@ -353,32 +347,19 @@ MEDIA_SORT_COLUMNS = {"name": "casefold(m.download_name)", "size": "m.size", "cr
 
 def media_file_order(sort: FileSort, direction: SortDirection) -> tuple[str, str, str]:
     """SQL-поле и порядок для файлов `media m`. У этих файлов известна одна дата, `created`."""
-    key = MEDIA_SORT_COLUMNS[sort]
-    order, after = ("ASC", ">") if direction == "asc" else ("DESC", "<")
-    return key, f"{key} {order}, m.id {order}", after
+    return core.media_ordering(MEDIA_SORT_COLUMNS, sort, direction)
 
 
 def studio_files(uid, *, after="", mid="", section="", project_id=None, limit=STUDIO_PAGE,
                  sort: FileSort = "created", direction: SortDirection = "desc"):
-    key, order, later = media_file_order(sort, direction)
-    filters = []
-    args = {"uid": uid, "limit": limit, "section": section}
-    if mid:
-        filters.append("m.id = :mid")
-        args["mid"] = mid
-    elif after:
-        cursor = state.DB.execute(f"SELECT {key} FROM media m WHERE m.user_id = ? AND m.id = ?", (uid, after)).fetchone()
+    order = media_file_order(sort, direction)
+    cursor = None
+    if after and not mid:
+        cursor = state.DB.execute(f"SELECT {order[0]} FROM media m WHERE m.user_id = ? AND m.id = ?", (uid, after)).fetchone()
         if cursor is None:
             raise _not_found()
-        filters.append(f"({key}, m.id) {later} (:value, :after)")
-        args.update(value=cursor[0], after=after)
-    if section:
-        filters.append("f.section = :section")
-    if project_id:
-        filters.append("f.project_id = :project")
-        args["project"] = project_id
-    where = "WHERE " + " AND ".join(filters) if filters else ""
-    return state.DB.execute(STUDIO_FILES.format(where=where, order=order), args).fetchall()
+    query = core.studio_files_query(STUDIO_FILES, order, uid, limit, (mid, after, section, project_id), cursor)
+    return state.DB.execute(*query).fetchall()
 
 
 def studio_file_entries(uid, after, section="", *, sort: FileSort = "created", direction: SortDirection = "desc"):
@@ -474,17 +455,16 @@ async def preview_file(session, path, request):
                            name, _not_found)
     if not isinstance(stream, mcp_sections.ArtifactStream):
         raise _not_found()
-    content = bytearray()
+    content = core.BoundedBody(PREVIEW_MAX)
     try:
         async for chunk in stream.body_iterator:
-            if len(content) + len(chunk) > PREVIEW_MAX:
+            if not content.append(chunk):
                 raise mcp.refused("Файл слишком велик для предпросмотра", "too_large", 413)
-            content.extend(chunk)
     except ConnectionError:
         raise _not_found() from None
     finally:
         await stream.stack.aclose()
-    return await render_document_preview(kind, name, bytes(content))
+    return await render_document_preview(kind, name, content.take())
 
 
 async def render_document_preview(kind, name, content):
@@ -542,20 +522,14 @@ async def local_preview(uid: int, mid: str, name: str, *, kind=None, page=None):
     is_web = kind in ("html", "svg")
     if kind == "office":
         key, now = (uid, mid), clock.NOW()
-        for expired in [item for item, (until, _) in OFFICE_CACHE.items() if until <= now]:
-            del OFFICE_CACHE[expired]
-        kept = OFFICE_CACHE.get(key)
-        if kept is None:
+        content = core.personal_preview_lookup(OFFICE_CACHE, key, now)
+        if content is None:
             content = await _preview_bytes(uid, mid, office_preview.LIMIT)
             try:
                 content = await office_preview.convert(content, "." + name.rsplit(".", 1)[-1].lower())
             except office_preview.PreviewError:
                 raise mcp.refused("Не удалось открыть предпросмотр файла", "invalid", 422) from None
-            while len(OFFICE_CACHE) >= 4:
-                del OFFICE_CACHE[next(iter(OFFICE_CACHE))]
-            OFFICE_CACHE[key] = (clock.NOW() + 120, content)
-        else:
-            content = kept[1]
+            core.personal_preview_store(OFFICE_CACHE, key, clock.NOW() + 120, content, 4)
         page = page or 1
     else:
         content = await _preview_bytes(uid, mid, media.WEB_PREVIEW_MAX if is_web else PREVIEW_MAX)
@@ -582,13 +556,11 @@ async def download(sid: int, encoded: str, request: Request):
     session, kind, value = _redeem(request, sid, encoded)
     if kind == "preview" and isinstance(value, str):
         return await preview_file(session, value, request)
-    if kind == "file" and isinstance(value, str):
-        route, extra, name = "/files/content", {"X-Studio-Path": _b64(value)}, value.rpartition("/")[2]
-    elif kind == "zip" and isinstance(value, list) and len(value) == 2 and ID_RE.fullmatch(str(value[0])):
-        route, extra, name = f"/files/zip/{value[0]}", {}, str(value[1])
-    else:
+    target = core.personal_download(kind, value)
+    if target is None:
         await session.close()
         raise _not_found()
+    route, extra, name = target
     return await _stream(session, route, extra, request, name, _not_found)
 
 
@@ -612,10 +584,7 @@ async def upload(sid: int, request: Request):
     async with _server(request, sid) as (session, files):
         if total > files["max_upload"]:
             raise mcp.refused("Файл больше предела сервера MCP", "too_big", 413)
-        headers = {"X-Studio-Path": _b64(path), "Content-Range": header}
-        for name in ("X-Studio-Upload-Id", "X-Studio-Upload-Checksum"):
-            if value := request.headers.get(name):
-                headers[name] = value
+        headers = core.personal_upload_headers(path, header, request.headers)
         code, reply = await mcp_contracts.call(
             session, "PUT", "/files/upload", content=data, headers=headers,
             timeout=mcp.TIMEOUT + math.ceil(len(data) / (512 << 10)))
@@ -896,9 +865,8 @@ async def _link_snapshot(session, row, path, key, expires):
     finally:
         ttl = expires - clock.NOW()
         if verified and ttl > 0 and size <= LINK_CACHE_BYTES:
-            while (len(LINK_SNAPSHOTS) >= LINK_CACHE_MAX or
-                   size + sum(saved[1] for saved in LINK_SNAPSHOTS.values()) > LINK_CACHE_BYTES):
-                _drop_snapshot(next(iter(LINK_SNAPSHOTS)))
+            for old in core.snapshot_evictions(LINK_SNAPSHOTS, size, LINK_CACHE_MAX, LINK_CACHE_BYTES):
+                _drop_snapshot(old)
             timer = asyncio.get_running_loop().call_later(ttl, _drop_snapshot, key)
             LINK_SNAPSHOTS[key] = (snapshot, size, timer)
         else:
@@ -961,9 +929,8 @@ async def link_file(request: Request):
     try:
         if not opened or len(opened) > 512:
             raise ValueError
-        scope, lid, issued, *selection = json.loads(security.decrypt(opened.encode("ascii")))
-        if scope != COOKIE or not ID_RE.fullmatch(lid) or not 0 <= clock.NOW() - issued < OPEN_SEC:
-            raise ValueError
+        fields = core.json_decode(security.decrypt(opened.encode("ascii")))
+        lid, issued, selection = core.personal_cookie(fields, COOKIE, clock.NOW(), OPEN_SEC)
     except (InvalidToken, TypeError, ValueError):
         raise _gone() from None
     if selection:
@@ -976,16 +943,10 @@ async def link_file(request: Request):
         await _link_metadata(session, row, path)
         size = row["size"]
         value = request.headers.get("range", "")
-        span = media.byte_range(value, size) if value else None
-        headers = {**chat_shares.PUBLIC_HEADERS, "Accept-Ranges": "bytes", "X-Content-Type-Options": "nosniff",
-                   "Content-Disposition": media.disposition(name), "Content-Security-Policy": "default-src 'none'; sandbox"}
-        if span == media.UNSATISFIABLE or (value and span is None):
-            return Response(status_code=416, headers=headers | {"Content-Range": f"bytes */{size}"})
-        start, end = span if span else (0, size - 1)
-        length = end - start + 1
-        headers["Content-Length"] = str(length)
-        if span:
-            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        status, start, length, headers = core.personal_link_range(
+            value, size, chat_shares.PUBLIC_HEADERS, media.disposition(name))
+        if status == 416:
+            return Response(status_code=416, headers=headers)
         await stack.enter_async_context(_link_slot(lid, _ip(request)))
         expires = min(row["expires"], issued + OPEN_SEC)
         snapshot = await stack.enter_async_context(_link_snapshot(session, row, path, security.digest(opened), expires))
@@ -1002,4 +963,4 @@ async def link_file(request: Request):
                 yield chunk
 
         return mcp_sections.ArtifactStream(stack.pop_all(), chunks(), media_type="application/octet-stream",
-                                           status_code=206 if span else 200, headers=headers)
+                                           status_code=status, headers=headers)

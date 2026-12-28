@@ -34,7 +34,6 @@ import media
 import model_options
 import profiles
 import protected_policy
-import re
 import sections
 import sqlite3
 import state
@@ -75,7 +74,7 @@ class StreamTask:
     mcp_model_sid: int | None = None
     mcp_model_target: tuple | None = None
     mcp_model_tool: dict | None = field(default=None, repr=False)
-    content: str = ""
+    answer: core.TurnText = field(default_factory=core.TurnText, repr=False)
     queue: asyncio.Queue = field(default_factory=asyncio.Queue)
     listening: bool = True
     task: asyncio.Task | None = None
@@ -97,7 +96,7 @@ class StreamTask:
     known: dict[str, str] = field(default_factory=dict, repr=False)
     #: кнопка «Рассуждение» хода: None — модель без кнопки (параметра в запросе нет), иначе `enable_thinking`
     thinking: bool | None = None
-    reasoning: str = field(default="", repr=False)   # видимое рассуждение всех кругов (круги — через пустую строку)
+    reasoning: core.TurnText = field(default_factory=core.TurnText, repr=False)
     reasoning_sec: float = 0.0   # его длительность по кончившимся отрезкам
     think_from: float | None = None   # начало идущего отрезка: от первого куска рассуждения до текста ответа
     reasoning_cut: bool = False  # модель без кнопки дошла до REASONING_MAX: дальше рассуждение не хранится
@@ -167,6 +166,14 @@ class StreamTask:
     #: id media картинок результатов MCP идущего круга — модели одним сообщением после всех `tool` (`_flush_images`)
     round_images: list = field(default_factory=list)
 
+    @property
+    def content(self) -> str:
+        return self.answer.text
+
+    @content.setter
+    def content(self, value: str) -> None:
+        self.answer = core.TurnText(value)
+
     def metrics(self) -> dict:
         """Токены и время ответа — для `_finish` и события `done`."""
         return core.chat_metrics(self.applied_parameters, self.usage, self.gen_sec, self.spent_ms, clock.NOW() - self.began)
@@ -198,18 +205,16 @@ class StreamTask:
         (`ocr.holding`: его скан, снимок перевода) — её освободит его конец; срок ответа пауза не съедает."""
         import ocr
         now = clock.NOW()
-        shown, counted = self.card_wait or (now, now)
-        if ocr.holding(self.user_id):
-            counted = now
-        if now - counted >= chat_limits.WAIT_MAX_SEC:
+        wait = core.turn_card_wait(self.card_wait, now, ocr.holding(self.user_id), chat_limits.WAIT_MAX_SEC)
+        if wait is None:
             chat_limits.log.info("чат %s: ответ %s — карта занята дольше срока", self.chat_id[:8], self.message_id[:8])
             self.card_wait = None
             return chat_limits.CARD_BUSY.format(chat_limits.WAIT_MAX_SEC // 60)
         if self.card_wait is None:
             chat_limits.log.info("чат %s: ответ %s — жду карту", self.chat_id[:8], self.message_id[:8])
-        self.card_wait = (shown, counted)
+        self.card_wait, seconds = wait
         self.fresh = True
-        self.put("wait", {"seconds": round(now - shown), "card": card.info("chat", self.message_id)})
+        self.put("wait", {"seconds": round(seconds), "card": card.info("chat", self.message_id)})
         await clock.SLEEP(chat_limits.RETRY_SEC)
         self.deadline += clock.NOW() - now
         self.part_deadline += clock.NOW() - now      # и срок идущей части
@@ -243,23 +248,18 @@ class StreamTask:
                              " WHERE id = ? AND status = 'streaming'", (self.content, *self.thought_out(), self.message_id))
 
     def _delta(self, text: str) -> None:
-        self.content += text
+        self.answer.append(text)
         self.fresh = True
         self.put("delta", text)
         self._save()
 
     def thought_out(self) -> "tuple[str | None, float | None]":
         """Рассуждение для базы и страницы: (текст, секунды с идущим отрезком); не было или скрыто — (None, None)."""
-        if not self.reasoning:
-            return None, None
-        running = clock.NOW() - self.think_from if self.think_from is not None else 0.0
-        return self.reasoning, self.reasoning_sec + running
+        return core.turn_thought(self, clock.NOW)
 
     def _think_end(self) -> None:
         """Отрезок рассуждения кончился (пошёл текст ответа, кончился круг): его секунды — в сумму."""
-        if self.think_from is not None:
-            self.reasoning_sec += clock.NOW() - self.think_from
-            self.think_from = None
+        core.turn_thought_end(self, clock.NOW)
 
     def _over(self, words: str) -> str:
         chat_limits.log.info("чат %s: ответ %s — рассуждение сверх предела", self.chat_id[:8], self.message_id[:8])
@@ -459,8 +459,7 @@ class StreamTask:
             self.put("recovery", {"stage": stage})
 
     def _answer_limit_too_big(self) -> bool:
-        limit = max(self.params.get("max_tokens", 0), self.params.get("max_completion_tokens", 0))
-        return self.limit is not None and limit >= self.limit - chat_limits.RESERVE_TOKENS
+        return core.turn_output_full(self.params, self.limit, chat_limits.RESERVE_TOKENS)
 
     async def _compact(self, specs, force: bool = False):
         """Сжать только завершённые старые ходы, оставив запрос и вызовы текущего хода целиком. `force` — шлюз
@@ -577,13 +576,13 @@ class StreamTask:
     def _cleaner_request(self, response: httpx.Response) -> None:
         """id запроса Cleaner этого круга — у ответа «<чат Cleaner>/<запрос>»; последний круг перезаписывает прежний."""
         found = response.headers.get(cleaner_route.REQUEST_HEADER, "")
-        if self.cleaner_chat and re.fullmatch(r"[0-9A-Za-z]{1,64}", found):
+        if self.cleaner_chat and core.cleaner_identifier(found, 64):
             state.DB.execute("UPDATE messages SET cleaner_request = ? WHERE id = ?",
                              (cleaner_route.request_value(self.cleaner_chat, found, self.conn), self.message_id))
 
     def _cut_time(self) -> str:
         """Срок ответа (STREAM_TOTAL_SEC, у ответа по частям — PARTS_TOTAL_SEC) вышел: пометка в текст, слова ошибки."""
-        self.content += chat_limits.CUT_TIME_PARTS if self.long else chat_limits.CUT_TIME
+        self.answer.append(chat_limits.CUT_TIME_PARTS if self.long else chat_limits.CUT_TIME)
         return chat_limits.TIME_WORDS
 
     def _web_on(self) -> bool:
@@ -633,28 +632,17 @@ class StreamTask:
             self.rest, self.index = calls[i + 1:], n
             kind = web.NAMES.get(c.name, "unknown")
             key = self._seen_key(c)
-            gone = next((where for call, where in self.gone if call is c), None)
-            if gone is not None:                     # продолжение: инструмента больше нет в наборе хода
-                server, tool = gone
-                step = {"kind": "mcp", "server": server, "tool": tool, "error": chat_pending.GONE}
-            elif key in self.seen and not self._polls(c):   # тот же вызов уже исполнен в этом ответе — результат выше
-                step = {"kind": "duplicate",
-                        "tool": self.mcp.calls[c.name][1] if self.mcp and c.name in self.mcp.calls else c.name}
-            elif self.protected and mcp_client.has_url(web.args_of(c.arguments) or c.arguments):
-                step = self._url_refused(c, kind)    # после защищённого источника ссылка не уходит никуда
-            elif (self.part is not None and self.mcp and c.name in self.mcp.calls
-                    and (self.mcp.confirm_hint(c.name) or {}).get("confirm") is not None):   # внутри части паузы нет:
-                # отказ по тому же признаку, что убирает инструмент из набора части (chat_parts._specs), — и условному
-                _, tool, server, _ = self.mcp.calls[c.name]
-                step = {"kind": "mcp", "server": server, "tool": tool, "error": chat_parts.NEEDS_CONFIRM}
+            blocked = core.turn_call_guard(self, c, key, kind, (web.args_of, mcp_client.has_url), chat_tools.KIND_OF,
+                                           (chat_pending.GONE, mcp_client.URL_REFUSED, chat_parts.NEEDS_CONFIRM))
+            if blocked is not None:
+                step = blocked
             elif self.mcp and c.name in self.mcp.calls:
                 _, tool, server, _ = self.mcp.calls[c.name]
                 hint = self.mcp.confirm_hint(c.name)
                 if (n < chat_limits.CALLS_PER_ROUND and c is not self.confirmed
                         and mcp_sources.confirm_needed(hint, web.args_of(c.arguments))):
-                    await chat_pending.pause(self, "confirm", c, {
-                        "server": server, "tool": tool, "arguments": chat_pending.arguments_view(c.arguments),
-                        "question": hint["confirm"]["message"], "options": [], "allow_text": False})
+                    view = core.turn_confirm_view(server, tool, chat_pending.arguments_view(c.arguments), hint)
+                    await chat_pending.pause(self, "confirm", c, view)
                     return chat_limits.PAUSED
                 self.put("tool", {"kind": "mcp", "label": f"{server} · {tool}"})
                 try:
@@ -684,11 +672,7 @@ class StreamTask:
                     step = await chat_tools.call(self, c)
                     if self.paused:
                         return chat_limits.PAUSED
-                    if step["kind"] in ("knowledge", "table") or c.name in {"list_files", "list_jobs", "job_status"}:
-                        fitted = self._fit(step)
-                        if step["kind"] == "table" and fitted.get("text") != step.get("text") and "error" not in fitted:
-                            fitted = {"kind": "table", "error": "Сводка не помещается в контекст. Сузьте фильтр или число групп."}
-                        step = fitted
+                    step = core.turn_fit_builtin(c.name, step, self._fit)
             elif n >= chat_limits.CALLS_PER_ROUND:
                 step = {"kind": kind, **web.asked(kind, c.arguments), "error": chat_limits.TOO_MANY}
             elif kind == "unknown":                  # не инструмент «Интернета» и не MCP — не «Интернет выключен»
@@ -703,9 +687,7 @@ class StreamTask:
                                                 self.tools, self.known,
                                                 primary_search=primary, web_on=self._web_on, page_cache=self.page_cache))
                 self.known |= web.found_links(step)
-            if "error" not in step and step["kind"] not in ("duplicate", "mcp"):   # MCP отмечен до проверки контекста
-                self.seen.add(key)
-            images = step.pop("images", None)       # картинки результата MCP — файлами, не base64 в шаге
+            images = core.turn_record_call(step, self.seen, key)  # MCP отмечен до проверки контекста
             if images:
                 await self._result_images(step, images)
             self._step(step)
@@ -720,7 +702,7 @@ class StreamTask:
         ставшего ошибкой (`_fit`: NO_ROOM): результата модель не получила, картинки остаются только под ответом."""
         import mcp_files
         saved = []
-        stem = re.sub(r"[^\w.-]", "_", str(step.get("tool") or "mcp"))[:60]
+        stem = core.turn_image_name(step)
         sees = chat_core._sees_images(self.conn, self.model) and "error" not in step
         have = state.DB.execute("SELECT count(*) FROM attachments WHERE message_id = ? AND kind = 'image'",
                                 (self.message_id,)).fetchone()[0]
@@ -770,14 +752,6 @@ class StreamTask:
             return
         chat_core._cap_images(self.messages, chat_core._max_images(self.conn, self.model))
 
-    def _url_refused(self, c: "chat_context.ToolCall", kind: str) -> dict:
-        """Шаг-отказ mcp_client.URL_REFUSED вызову со ссылкой в аргументах после защищённого источника."""
-        import chat_tools
-        if self.mcp and c.name in self.mcp.calls:
-            _, tool, server, _ = self.mcp.calls[c.name]
-            return {"kind": "mcp", "server": server, "tool": tool, "error": mcp_client.URL_REFUSED}
-        return {"kind": chat_tools.KIND_OF.get(c.name, kind), "error": mcp_client.URL_REFUSED}
-
     def _polls(self, c: "chat_context.ToolCall") -> bool:
         """Инструмент MCP с пометкой опроса (`_meta["studio/poll"]`, `mcp_sources.hints`): статус долгого задания —
         законный повтор, его тот же вызов исполняется снова."""
@@ -800,9 +774,7 @@ class StreamTask:
         import chat_parts
         import chat_pending
         r = self.resume
-        self.rounds, self.seen = r["rounds"], set(r["seen"])
-        self.parts, self.part_round = r.get("parts", 0), r.get("part_round", False)
-        self.round_images = list(r.get("images") or [])   # картинки результатов круга до паузы (`_flush_images`)
+        core.turn_resume_state(self, r)
         if self.parts > 0:
             chat_parts.extend(self)
         try:
@@ -810,16 +782,8 @@ class StreamTask:
         except OSError as e:
             chat_limits.log.warning("чат %s: вложение не прочиталось (%s)", self.chat_id[:8], type(e).__name__)
             return chat_limits.STORAGE
-        calls = []
-        for ident, name, args, gone in core.resumed_calls(r, self.mcp.calls if self.mcp else {}):
-            c = chat_context.ToolCall(ident, name, args)
-            if gone is not None:
-                self.gone.append((c, gone))
-            calls.append(c)
+        calls = core.turn_resume_tools(self, r, self.mcp.calls if self.mcp else {}, chat_context.ToolCall)
         if r["action"] == "run":
-            self.confirmed = calls[0]
-            target = r["targets"].get(r["call"]["name"], [])
-            self.confirmed_contract = target[3] if len(target) > 3 else None
             return await self._calls(calls, r["index"])
         step = chat_pending.resume_step(r["kind"], r["action"], r["answer"], r["view"])
         self.seen.add(self._seen_key(calls[0]))      # отказ и ответ — тоже результат: повтор не спросит снова
@@ -877,7 +841,7 @@ class StreamTask:
             self._think_end()
             if error is not None:
                 return error, None, [], ""
-        delta, error = core.mcp_delta(text, len(self.content), silent, part, chat_limits)
+        delta, error = core.mcp_delta(text, len(self.answer), silent, part, chat_limits)
         if delta:
             self._delta(delta)
         if error is not None:
@@ -908,18 +872,14 @@ class StreamTask:
                 await self.mcp.discover()
                 self.tools = self.mcp.adopt_search(self.tools)
                 # продолжение после паузы: эти шаги ответ уже записал до неё
-                for server, words in self.mcp.failed if self.resume is None else ():
-                    self.put("tool", {"kind": "mcp", "label": server, "skipped": True})
-                    self._step({"kind": "mcp", "server": server, "error": words})
-                # список урезан пределом — заметка (`note`), не ошибка: ничего не сломалось
-                for server, words in self.mcp.notes if self.resume is None else ():
-                    self.put("tool", {"kind": "mcp", "label": server, "skipped": True})
-                    self._step({"kind": "mcp", "server": server, "note": words})
+                skipped = core.mcp_skipped_steps(self.mcp.failed, self.mcp.notes, ()) if self.resume is None else ()
+                for event, step in skipped:
+                    self.put("tool", event)
+                    self._step(step)
                 # файлы диалога на серверы с пометкой `studio/chat-files` и согласием (mcp_files.sync)
                 notes, steps = ([], []) if self.conn is not None and self.conn.routed else await mcp_files.sync(self, self.mcp.found)
-                for step in steps if self.resume is None else ():
-                    self.put("tool", {"kind": "mcp", "label": step["server"], "skipped": True}
-                             | ({"consent": step["consent"]} if "consent" in step else {}))
+                for event, step in core.mcp_skipped_steps((), (), steps) if self.resume is None else ():
+                    self.put("tool", event)
                     self._step(step)
                 self.mcp_rules = chat_system.mcp_block(self.mcp.instructions, notes)
             return await self._read_model()
@@ -948,8 +908,7 @@ class StreamTask:
                         data = chat_records._sane_strings(data)
                         if isinstance(data.get("text"), str):
                             self.content = data["text"]
-                            if len(self.content) > chat_limits.ANSWER_MAX:
-                                self.content = self.content[:chat_limits.ANSWER_MAX] + chat_limits.CUT_SIZE
+                            if self.answer.clip(chat_limits.ANSWER_MAX, chat_limits.CUT_SIZE):
                                 return "Ответ слишком длинный"
                             self.fresh = True
                             self.put("replace", {"text": self.content})
@@ -988,7 +947,7 @@ class StreamTask:
                 return None
             if error is not None:
                 return error
-            if self.content and not self.content[-1].isspace():   # текст до паузы и продолжение — не слитно
+            if self.answer.needs_space():   # текст до паузы и продолжение — не слитно
                 self._delta("\n\n")
         while True:
             if clock.NOW() > self.deadline:
@@ -1055,7 +1014,7 @@ class StreamTask:
             if offer and not calls:
                 cleaned, calls = self._fallback_calls(text, ending)
                 if calls:
-                    self.content = self.content[:len(self.content) - len(text)] + cleaned
+                    self.answer.replace_tail(len(text), cleaned)
                     text, self.fresh = cleaned, True
                     self.put("replace", {"text": self.content})
                     self._save()
@@ -1079,7 +1038,7 @@ class StreamTask:
         if reason == "lost":
             return chat_limits.CUT_OFF
         if reason == "length":
-            self.content += chat_limits.CUT_LENGTH
+            self.answer.append(chat_limits.CUT_LENGTH)
             return chat_limits.CUT_LENGTH_REASON
         return None
 
@@ -1102,11 +1061,11 @@ class StreamTask:
             while True:
                 rows = state.DB.execute(f"SELECT state, detail FROM scans WHERE id IN ({marks})",
                                         tuple(self.scans)).fetchall()
-                failed = next((r for r in rows if r["state"] in ("error", "cancelled")), None)
-                if len(rows) < len(self.scans) or failed is not None:
+                failure = core.turn_scan_failure(rows, len(self.scans), chat_limits.SCAN_FAILED)
+                if failure is not None:
                     chat_limits.log.info("чат %s: ответ %s — скан не распознан", self.chat_id[:8], self.message_id[:8])
                     # слова — и в ответ: человек ушёл, пока скан распознаётся (compose ответ-ошибку не берёт)
-                    self.content = f"{chat_limits.SCAN_FAILED}: {'документ удалён' if failed is None else failed['detail']}"
+                    self.content = failure
                     return self.content
                 page, pages = ocr.progress(self.scans)
                 if self.scan_state != {"page": page, "pages": pages}:

@@ -32,11 +32,7 @@ fn cli_settings<'py>(
     reenter: bool,
     vision: &Value<'py>,
 ) -> PyResult<Dict<'py>> {
-    let result = settings
-        .py()
-        .import("json")?
-        .call_method1("loads", (settings,))?
-        .cast_into::<PyDict>()?;
+    let result = crate::agent_json::json_decode(settings)?.cast_into::<PyDict>()?;
     result.set_item("enabled", enabled)?;
     result.set_item("token_set", has_token && !reenter)?;
     result.set_item("vision_model", vision)?;

@@ -97,9 +97,8 @@ async def render(data, suffix, binary, target=".pdf"):
         if rename:
             input_path.rename(directory / rename)
         env = core.office_environment(os.defpath, temp)
-        restarted = False
-        while commands:
-            command = (*prefix, *commands[0])
+        steps = core.OfficeCommands(commands, prefix, RESTART)
+        while command := steps.current():
             process = await asyncio.create_subprocess_exec(
                 *command, env=env, cwd=temp, stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
@@ -112,12 +111,8 @@ async def render(data, suffix, binary, target=".pdf"):
                     except ProcessLookupError:
                         pass
                     await process.wait()
-            if returncode == RESTART and not restarted:
-                restarted = True
-                continue
-            if returncode != 0:
+            if not steps.complete(returncode):
                 raise PreviewError()
-            commands.pop(0)
         if suffix == ".djvu" and target == ".txt" and (directory / dest).stat().st_size == 0:
             return b"\f"
         return await asyncio.to_thread(_read_result, directory, target)

@@ -2,6 +2,7 @@
 import re
 
 from .reference_chat import model_usage
+from .reference_turn_text import TurnText
 from .reference_generation import reported_params
 from .reference_requests import sane_strings
 from .reference_turn import spec_tokens
@@ -32,7 +33,10 @@ def thought_fragment(task, piece, now, limits, is_local):
         else:
             action = "stop"
     if shown:
-        task.reasoning += shown
+        if isinstance(task.reasoning, TurnText):
+            task.reasoning.append(shown)
+        else:
+            task.reasoning += shown
     return action, shown
 
 

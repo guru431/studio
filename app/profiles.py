@@ -17,7 +17,6 @@
   профиля: уходит только провайдерам EFFORT_PROVIDERS, мимо Cleaner.
 - Журнал — только id: ни текста, ни параметров, ни подсказок.
 """
-import json
 import logging
 from typing import Literal, get_args
 
@@ -189,11 +188,7 @@ def max_tools(conn: connections.Connection, model: str | None = None) -> int:
     (`sections.is_local`) — `mcp_client.LOCAL_MAX_TOOLS`, иначе `mcp_client.MAX_TOOLS`."""
     import mcp_client                      # здесь, не при загрузке: mcp_client сам зовёт profiles в ходе
     saved = model_params(conn, model).get("max_tools")
-    if saved is not None:
-        return saved
-    if model is not None and sections.is_local(conn, model):
-        return mcp_client.LOCAL_MAX_TOOLS
-    return mcp_client.MAX_TOOLS
+    return core.profile_tool_count(conn, model, saved, mcp_client.LOCAL_MAX_TOOLS, mcp_client.MAX_TOOLS, sections.is_local)
 
 
 def text_of(conn: connections.Connection) -> str:
@@ -204,7 +199,7 @@ def text_of(conn: connections.Connection) -> str:
 
 def suggestions_of(conn: connections.Connection) -> list:
     row = None if conn.cleaner else _row(conn.id)
-    return json.loads(row["suggestions"]) if row else []
+    return core.json_decode(row["suggestions"]) if row else []
 
 
 def refusal(text: str, params: dict, *, sampling=()) -> "str | None":

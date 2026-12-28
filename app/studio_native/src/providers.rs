@@ -93,10 +93,8 @@ pub fn gateway_parameters<'py>(
         if !value.is_instance_of::<PyString>() || value.len()? > 4096 {
             continue;
         }
-        let result = py
-            .import("json")?
-            .call_method1("loads", (value,))
-            .and_then(|params| catalogue.call1((params,)));
+        let result =
+            crate::agent_json::json_decode(&value).and_then(|params| catalogue.call1((params,)));
         match result {
             Err(err)
                 if err.is_instance_of::<PyValueError>(py)
@@ -138,8 +136,7 @@ pub fn profile_view<'py>(row: &Value<'py>, provider: &Value<'py>) -> PyResult<Di
             "suggestions" => PyList::empty(py), "model_params" => PyDict::new(py),
             "provider" => provider));
     }
-    let json = py.import("json")?;
-    let load = |name: &str| json.call_method1("loads", (row.get_item(name)?,));
+    let load = |name: &str| crate::agent_json::json_decode(&row.get_item(name)?);
     Ok(
         obj!(py, "system_text" => row.get_item("system_text")?, "params" => load("params")?,
         "suggestions" => load("suggestions")?, "model_params" => load("model_params")?,
@@ -166,15 +163,13 @@ pub fn profile_values<'py>(data: &Value<'py>) -> PyResult<Option<Bound<'py, PyTu
     {
         return Ok(None);
     }
-    let json = py.import("json")?;
-    let utf8 = obj!(py, "ensure_ascii" => false);
     PyTuple::new(
         py,
         [
             text,
-            json.call_method1("dumps", (params,))?,
-            json.call_method("dumps", (suggestions,), Some(&utf8))?,
-            json.call_method("dumps", (per_model,), Some(&utf8))?,
+            crate::agent_json::default_json(&params)?,
+            crate::turn::json(&suggestions)?,
+            crate::turn::json(&per_model)?,
         ],
     )
     .map(Some)
@@ -186,9 +181,8 @@ pub fn saved_params<'py>(row: &Value<'py>, model: &Value<'py>) -> PyResult<Dict<
     if row.is_none() {
         return Ok(PyDict::new(py));
     }
-    let json = py.import("json")?;
     let load = |name: &str| {
-        json.call_method1("loads", (row.get_item(name)?,))?
+        crate::agent_json::json_decode(&row.get_item(name)?)?
             .cast_into::<PyDict>()
             .map_err(PyErr::from)
     };

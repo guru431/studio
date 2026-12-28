@@ -211,8 +211,8 @@ async def save_access(body: AccessIn, request: Request):
         key = _secret(current)
     result = await _call(uid, address, key, "GET", "/access")
     auth.recheck(request)
-    owner = result.get("owner")
-    if not isinstance(owner, str) or not 0 < len(owner) <= 128:
+    owner = core.cleaner_manual_owner(result)
+    if owner is None:
         raise cleaner_client.refused("Cleaner вернул неверные данные учётки", 502)
     operations.check(uid)
     if current != _active(uid):

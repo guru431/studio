@@ -6,7 +6,7 @@ import httpx
 from lxml import html
 from lxml.etree import ParserError
 
-from media_broker import addresses, target
+from media_broker import addresses
 from upstream import named
 from studio_native import core
 
@@ -19,14 +19,11 @@ IGNORED = ("script", "style", "noscript", "svg", "nav", "footer", "header", "asi
 async def _fetch(url: str, *, torrent=False) -> tuple[bytes, str, str | None]:
     async with httpx.AsyncClient(trust_env=False, limits=httpx.Limits(max_keepalive_connections=0)) as client:
         for _ in range(5):
-            parts, host, port = target(url, None)
-            if port != (443 if parts.scheme == "https" else 80):
-                raise ValueError("port")
+            host, port = core.web_page_target(url)
             ips = await addresses(host, port, public=True)
             original = httpx.URL(url)
             # Connect to the checked address, but use the original host for TLS verification and HTTP.
-            headers = {"Host": original.netloc.decode("ascii"), "Accept-Encoding": "identity"}
-            extensions = {"sni_hostname": original.raw_host.decode("ascii")} if named(original) else {}
+            headers, extensions = core.web_page_headers(original, named(original))
             for ip in ips:
                 try:
                     async with client.stream("GET", original.copy_with(host=ip), headers=headers,
@@ -37,12 +34,11 @@ async def _fetch(url: str, *, torrent=False) -> tuple[bytes, str, str | None]:
                         reply.raise_for_status()
                         kind = core.page_content_type(reply.headers.get("content-type", ""),
                                                       reply.headers.get("content-encoding", "identity"), torrent)
-                        data = bytearray()
+                        data = core.BoundedBody(MAX_BYTES)
                         async for chunk in reply.aiter_raw():
-                            if len(data) + len(chunk) > MAX_BYTES:
+                            if not data.append(chunk):
                                 raise ValueError("size")
-                            data.extend(chunk)
-                        return bytes(data), kind, reply.charset_encoding
+                        return data.take(), kind, reply.charset_encoding
                 except (httpx.ConnectError, httpx.ConnectTimeout):
                     continue
             else:

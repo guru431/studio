@@ -10,7 +10,7 @@ type List<'py> = Bound<'py, PyList>;
 fn sampling<'py>(row: &Value<'py>) -> PyResult<Value<'py>> {
     let raw = row.get_item("sampling")?;
     if raw.is_truthy()? {
-        row.py().import("json")?.call_method1("loads", (raw,))
+        crate::agent_json::json_decode(&raw)
     } else {
         Ok(PyDict::new(row.py()).into_any())
     }
@@ -85,7 +85,7 @@ pub fn dialog_settings<'py>(
         "effort_ok" => levels.is_truthy()?,
         "sampling" => sampling(row)?,
         "mcp_ids" => ids,
-        "mcp_off" => py.import("json")?.call_method1("loads", (row.get_item("mcp_off")?,))?,
+        "mcp_off" => crate::agent_json::json_decode(&row.get_item("mcp_off")?)?,
         "mcp_tools_off" => tools(off)?,
         "mcp_tools_on" => tools(on)?,
     ))

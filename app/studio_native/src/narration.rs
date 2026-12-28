@@ -168,10 +168,7 @@ pub fn speech_outcome<'py>(
     let dropped = if state_ == "done" {
         Some(media)
     } else {
-        cols = py
-            .import("json")?
-            .call_method1("loads", (previous,))?
-            .cast_into::<PyDict>()?;
+        cols = crate::agent_json::json_decode(&previous)?.cast_into::<PyDict>()?;
         cols.set_item("media_id", media)?;
         if !cols.contains("mcp_source")? {
             cols.set_item("mcp_source", py.None())?;

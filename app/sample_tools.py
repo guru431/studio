@@ -1,7 +1,6 @@
 """Opt-in local APIs with fixed operations. No image graph, network address or file path is supplied by the browser."""
 import asyncio
 from io import BytesIO
-import json
 import os
 from types import SimpleNamespace
 import uuid
@@ -37,16 +36,15 @@ def service(kind, request):
         auth.recheck(request)
         if cleaner_route.is_external_url(base):
             raise HTTPException(403, {"code": "internal", "message": "Нужен разрешённый внутренний адрес HTTPS"})
-        data = bytearray()
+        data = core.BoundedBody(limit)
         async with upstream.stream(SimpleNamespace(id="sample"), method, base + route, keyless=not token,
                                    auth="Bearer " + token if token else None, timeout=120, **kwargs) as result:
             result.raise_for_status()
             async for chunk in result.aiter_bytes():
-                if len(data)+len(chunk) > limit:
+                if not data.append(chunk):
                     raise ValueError()
-                data.extend(chunk)
         auth.recheck(request)
-        return bytes(data) if raw else json.loads(data)
+        return data.take() if raw else core.json_decode(data.take())
     return send
 
 

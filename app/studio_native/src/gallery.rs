@@ -21,7 +21,7 @@ pub(super) fn fields<'py>(row: &Value<'py>, keys: &[&str]) -> PyResult<Dict<'py>
 fn decoded<'py>(row: &Value<'py>, key: &str) -> PyResult<Value<'py>> {
     let raw = row.get_item(key)?;
     if raw.is_truthy()? {
-        row.py().import("json")?.call_method1("loads", (raw,))
+        crate::agent_json::json_decode(&raw)
     } else {
         Ok(PyDict::new(row.py()).into_any())
     }

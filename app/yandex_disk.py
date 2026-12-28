@@ -7,7 +7,6 @@ import tempfile
 import zipfile
 from contextlib import aclosing, contextmanager
 from typing import Literal
-from urllib.parse import unquote
 from xml.etree import ElementTree
 
 import httpx
@@ -285,11 +284,10 @@ def selected_connection(request):
     rows = account_rows(member(request))
     if not rows:
         fail(409, "yandex_disk_settings", "Укажите логин и пароль приложения в настройках учётки")
-    selected = request.headers.get("x-studio-disk-connection")
-    for row in rows:
-        if selected == connection_id(row["secret_enc"]):
-            return row, account_auth(row)
-    connection_changed()
+    row = core.disk_account(rows, request.headers.get("x-studio-disk-connection"))
+    if row is None:
+        connection_changed()
+    return row, account_auth(row)
 
 
 def check_connection(request, row):
@@ -312,13 +310,12 @@ async def dav(authn, method, path, *, wait=45, xml=False, headers=None, **kwargs
         async with asyncio.timeout(wait), state.HTTP.stream(method, ORIGIN + path, auth=authn, headers=headers,
                                                            follow_redirects=False, **kwargs) as response:
             if xml and response.status_code == 207:
-                data = bytearray()
+                data = core.BoundedBody(XML_MAX)
                 async for chunk in response.aiter_bytes():
-                    data.extend(chunk)
-                    if len(data) > XML_MAX:
+                    if not data.append(chunk):
                         fail(502, "yandex_disk_listing", "Список папок на Яндекс Диске слишком большой")
                 try:
-                    tree = ElementTree.fromstring(data, parser=ElementTree.XMLParser(target=DAVTree()))
+                    tree = ElementTree.fromstring(data.take(), parser=ElementTree.XMLParser(target=DAVTree()))
                     if tree.tag == "{DAV:}multistatus":
                         return response.status_code, tree
                 except (ElementTree.ParseError, ValueError):
@@ -332,24 +329,18 @@ async def dav(authn, method, path, *, wait=45, xml=False, headers=None, **kwargs
 
 
 async def properties(authn, parts, *, depth=0, folder=False):
-    return await dav(authn, "PROPFIND", url_path(parts, folder=folder), xml=True,
-                     content=LIST_PROPERTIES if depth else PROPERTIES,
-                     headers={"Depth": str(depth), "Content-Type": "application/xml"})
+    path, content, headers = core.disk_resource_properties(parts, folder, depth, LIST_PROPERTIES, PROPERTIES)
+    return await dav(authn, "PROPFIND", path, xml=True, content=content, headers=headers)
 
 
 def collections(tree):
-    return (parts for parts, props in core.dav_resources(tree) if core.dav_kind(props) == "folder")
+    return core.disk_collections(tree)
 
 
 async def verify_root(authn):
     status, tree = await properties(authn, (), folder=True)
-    if status == 401:
-        fail(403, "yandex_disk_credentials", "Яндекс не принял логин или пароль приложения WebDAV")
-    if status == 403:
-        fail(403, "yandex_disk_access", "Яндекс запретил доступ к Диску по WebDAV. Проверьте тариф Яндекс 360")
-    check_status(status, (207,))
-    if () not in collections(tree):
-        fail(502, "yandex_disk_upstream", "Яндекс Диск не подтвердил доступ к корневой папке")
+    if error := core.disk_root_error(status, tree):
+        fail(*error)
 
 
 @router.post(MEDIA + "/folders/list")
@@ -364,10 +355,10 @@ async def listing(request, row, authn, parent):
     status, tree = await properties(authn, parent, depth=1, folder=True)
     check_connection(request, row)
     check_status(status, (207,))
-    resources = dict(core.dav_resources(tree))
-    if core.dav_kind(resources.get(parent, {})) != "folder":
+    data = core.disk_folder(tree, parent)
+    if data is None:
         fail(404, "yandex_disk_missing", "Папка на Яндекс Диске не найдена")
-    return core.dav_listing(resources, parent)
+    return data
 
 
 @router.post(MEDIA + "/operation", status_code=204)
@@ -383,7 +374,7 @@ async def item_action(request: Request):
             fail(409, "yandex_disk_conflict", "Проверьте папку назначения и совпадения имён")
     status, tree = await properties(authn, parts, folder=body.folder)
     check_status(status, (207,))
-    if core.dav_kind(dict(core.dav_resources(tree)).get(parts, {})) != ("folder" if body.folder else "file"):
+    if not core.disk_matches(tree, parts, body.folder):
         fail(409, "yandex_disk_conflict", "Содержимое папки изменилось. Обновите список")
     check_connection(request, row)
     status, _ = await dav(authn, body.action.upper(), url_path(parts, folder=body.folder), headers=headers)
@@ -405,11 +396,6 @@ async def export_list(request: Request):
     items = core.disk_export(batch, entries[body.ids[0]]["path"])
     check_connection(request, row)
     return {"items": items}
-
-
-def _archive_size(size):
-    if size > ARCHIVE_BYTES:
-        fail(413, "yandex_disk_size", "Общий размер файлов архива превышает 2 ГиБ")
 
 
 async def _archive_plan(request, row, authn, parent, items):
@@ -473,21 +459,19 @@ async def disk_bytes(request, row, authn, parts):
 
 async def disk_archive(request, row, authn, items):
     buffer = ZipBuffer()
-    prefix = len(items[0][0]) - 1
-    size = 0
+    budget = core.TransferBudget(ARCHIVE_BYTES)
     with zipfile.ZipFile(buffer, "w") as archive:
-        for parts, folder in items:
-            name = "/".join(parts[prefix:])
+        for parts, folder, name in core.disk_archive_names(items):
             if folder:
                 check_connection(request, row)
-                archive.writestr(name + "/", b"")
+                archive.writestr(name, b"")
                 yield buffer.take()
             else:
                 async with aclosing(disk_bytes(request, row, authn, parts)) as source:
                     with archive.open(name, "w", force_zip64=True) as entry:
                         async for chunk in source:
-                            size += len(chunk)
-                            _archive_size(size)
+                            if not budget.accept(chunk):
+                                fail(413, "yandex_disk_size", "Общий размер файлов архива превышает 2 ГиБ")
                             entry.write(chunk)
                             yield buffer.take()
                 yield buffer.take()
@@ -496,8 +480,8 @@ async def disk_archive(request, row, authn, items):
 
 def _download(request, token, *, status=False):
     uid = member(request)
-    held = DOWNLOADS.get(token)
-    if not held or held.uid != uid or held.expired(clock.NOW(), media.ARCHIVE_TTL_SEC, status=status):
+    held = core.disk_download_token(DOWNLOADS, token, uid, clock.NOW(), media.ARCHIVE_TTL_SEC, status)
+    if held is None:
         fail(404, "not_found", "Файл не найден")
     row = require_account(uid, held.account)
     if connection_id(row["secret_enc"]) != held.connection:
@@ -545,9 +529,8 @@ async def download(token: str, request: Request):
             held.finish(clock.NOW())
             await stream.aclose()
 
-    return StreamingResponse(content(), media_type="application/octet-stream" if single else "application/zip",
-                             headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
-                                      "Content-Disposition": media.disposition(name)})
+    mime, headers = core.disk_download_headers(name, single)
+    return StreamingResponse(content(), media_type=mime, headers=headers)
 
 
 @router.post(MEDIA + "/public-link")
@@ -559,9 +542,8 @@ async def public_link(request: Request):
                              content=PUBLISH, headers={"Content-Type": "application/xml"})
     check_connection(request, row)
     check_status(status, (207,))
-    props = dict(core.dav_resources(tree)).get(parts, {})
-    check_status(props.get(PUBLIC_URL, (0, None))[0], (200,))
-    link = core.disk_link(core.dav_text(props, PUBLIC_URL), PUBLIC_HOSTS)
+    status, link = core.disk_public(tree, parts, PUBLIC_URL, PUBLIC_HOSTS)
+    check_status(status, (200,))
     if link is None:
         fail(502, "yandex_disk_public_link", "Яндекс Диск не вернул публичную ссылку")
     return {"url": link}
@@ -601,17 +583,16 @@ async def rename_folder(request: Request):
 
 
 async def stage(request, stream):
-    size = 0
+    budget = core.TransferBudget(UPLOAD_MAX, media_spool.DISK_FLOOR)
     async for chunk in request.stream():
-        size += len(chunk)
-        if size > UPLOAD_MAX:
+        if not budget.accept(chunk):
             fail(413, "yandex_disk_size", "Файл слишком большой для загрузки на Яндекс Диск")
         if chunk:
-            if shutil.disk_usage(state.CFG.tmp_dir).free < media_spool.DISK_FLOOR + len(chunk):
+            if not budget.fits(shutil.disk_usage(state.CFG.tmp_dir).free):
                 fail(507, "yandex_disk_storage", "На сервере Studio недостаточно места для загрузки")
             await asyncio.to_thread(stream.write, chunk)
     stream.seek(0)
-    return size
+    return budget.size
 
 
 async def chunks(stream, request, progress):
@@ -643,8 +624,7 @@ async def check_destination(request, row, authn, parts):
 async def put_stream(request, row, authn, parts, stream, size, *, wait=UPLOAD_SEC, progress=None):
     check_connection(request, row)
     status, _ = await dav(authn, "PUT", url_path(parts), wait=wait, content=chunks(stream, request, progress) if size else b"",
-                          headers={"Content-Length": str(size), "Content-Type": "application/octet-stream",
-                                   "If-None-Match": "*"})
+                          headers=core.disk_put_headers(size))
     check_status(status, (201, 204))
 
 
@@ -698,11 +678,9 @@ async def export_file(request: Request):
 async def upload(request: Request):
     row, authn = selected_connection(request)
     uid = request.state.user.id
-    try:
-        path = unquote(request.headers.get("x-studio-filename", ""), errors="strict")
-    except ValueError:
+    parts = core.disk_upload_path(request.headers.get("x-studio-filename", ""), PATH_MAX)
+    if parts is None:
         fail(422, "yandex_disk_path", "Недопустимое имя или путь на Яндекс Диске")
-    parts = path_parts(path, empty=False)
     try:
         length = core.disk_upload_length(request.headers.get("content-length"), UPLOAD_MAX)
     except ValueError as exc:

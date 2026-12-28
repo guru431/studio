@@ -65,7 +65,7 @@ pub fn disk_url(parts: Vec<String>, folder: bool) -> String {
     out
 }
 
-fn decode(name: &str) -> Option<String> {
+pub(super) fn decode(name: &str) -> Option<String> {
     let mut input = name.as_bytes();
     let mut bytes = Vec::with_capacity(input.len());
     while let Some((&b, rest)) = input.split_first() {
@@ -78,7 +78,7 @@ fn decode(name: &str) -> Option<String> {
         }
         bytes.push(b);
     }
-    String::from_utf8(bytes).ok().filter(|s| valid(s))
+    String::from_utf8(bytes).ok()
 }
 
 fn components(path: &str) -> Option<Vec<String>> {
@@ -89,7 +89,8 @@ fn components(path: &str) -> Option<Vec<String>> {
     s.strip_suffix('/')
         .unwrap_or(s)
         .split('/')
-        .map(decode)
+        // В href закодированный слеш не должен разделять компоненты пути.
+        .map(|component| decode(component).filter(|s| valid(s)))
         .collect()
 }
 

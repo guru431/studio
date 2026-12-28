@@ -222,10 +222,7 @@ pub fn mcp_effective<'py>(
     if raw.eq("never")? {
         hint.set_item("confirm", py.None())?;
     } else if !raw.is_none() {
-        let confirmation = py
-            .import("json")?
-            .getattr("loads")?
-            .call1((raw,))
+        let confirmation = crate::agent_json::json_decode(&raw)
             .and_then(|v| mcp_confirmation(py, &v, message_max, when_max));
         // Только явное never снимает подтверждение. Битое правило требует его при каждом вызове.
         let confirm = match confirmation {

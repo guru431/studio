@@ -30,7 +30,8 @@ from .reference_agent_files import (
     project_image_mime, desktop_operation, desktop_open,
 )
 from .reference_agent_json import (
-    json_encode, bridge_json_bytes, bridge_socket_text, mirror_json, mirror_digest,
+    json_encode, json_decode, json_bytes, json_utf8_size, table_json, bridge_json_bytes, bridge_socket_text,
+    mirror_json, mirror_digest,
 )
 from .reference_agent_turns import (
     agent_actions, agent_search_page, chat_quota, studio_session, recovered_ids, agent_turn_request,
@@ -87,6 +88,46 @@ from .reference_diagnostics import (
     probe_millis, probe_down, probe_urls, probe_route, probe_layers, probe_model_ids,
     probe_discovery, probe_refused, probe_result, browser_check, profile_refusal,
 )
+from .reference_tool_execution import (
+    turn_call_guard, turn_confirm_view, turn_fit_builtin, turn_record_call, turn_image_name,
+    turn_resume_state, turn_resume_tools, turn_parts_extend, turn_part_start, turn_part_result, turn_part_finish,
+    turn_part_error, turn_memory_text, turn_memory_refusal,
+)
+from .reference_cleaner_tickets import (
+    cleaner_ticket_space, cleaner_ticket_forget, cleaner_ticket_expire, cleaner_ticket_take,
+    cleaner_retry_queries, cleaner_cleanup_status, cleaner_cleanup_request, cleaner_identifier,
+    cleaner_journal, cleaner_changed_settings, cleaner_manual_owner,
+)
+from .reference_project_commands import (
+    skill_reorder, skill_bindings, role_bindings, builtin_button_sets, project_tool_children,
+    project_command_file, project_command_text, project_document_id, isolated_python_command, isolated_python_env,
+    file_preparations, file_conversion_target, file_table_preview,
+)
+from .reference_mcp_catalogue import (
+    McpReply, mcp_decode, mcp_headers, mcp_source_card, mcp_empty_card, mcp_full_card,
+    mcp_record_offers, mcp_tool_names, mcp_chat_source_card, mcp_section_catalog,
+    mcp_history_query, mcp_retry_update, mcp_retry_finish,
+)
+from .reference_owui_socket import (
+    owui_socket_action, owui_link_failure, owui_resume_tasks, owui_transfer_link, owui_drop_waiting,
+    owui_cached_token, owui_draft_cleanup, owui_sent, owui_signal, owui_watcher_close,
+)
+from .reference_dialog_queries import (
+    dialog_list_query, dialog_page_query, dialog_attachments_query, dialog_scans_query, dialog_dependencies_query,
+    project_member_queries, media_ordering, studio_files_query, project_dialog_files_query,
+    project_member_files_query, project_trash_queries, fork_dialog_values, fork_bindings, fork_drafts,
+)
+from .reference_download_tickets import (
+    personal_ticket, section_ticket, personal_cookie, personal_download, personal_upload_headers,
+    mcp_stream_headers, personal_link_range, snapshot_evictions, personal_preview_lookup, personal_preview_store,
+)
+from .reference_turn_text import (
+    TurnText, turn_thought, turn_thought_end, turn_card_wait, turn_output_full, turn_scan_failure,
+)
+from .reference_mcp_attachments import (
+    McpFileNotes, mcp_file_targets, mcp_file_consent, mcp_file_line, mcp_result_servers, mcp_result_entry,
+    mcp_skipped_steps,
+)
 from .reference_dialog_turns import (
     turn_parameters, browser_turn, browser_answer, browser_answer_fields, dialog_title,
     dialog_model_changed, dialog_patch_fields, dialog_profile_fields, dialog_page_view,
@@ -97,6 +138,44 @@ from .reference_dialog_turns import (
 from .reference_disk_transfers import (
     disk_login, disk_accounts, disk_duplicate, disk_settings, disk_destination, DiskDownload,
     disk_issue, DiskZipBuffer, disk_upload_event,
+)
+from .reference_scan_review import (
+    scan_ink, scan_levels, scan_rgb, scan_wait, ScanReview, scan_external, scan_repeat_files,
+)
+from .reference_translation_pieces import (
+    TranslationPieces, translation_detected, translation_direction, translation_prompt, translation_export,
+    translation_detail, translation_layout, translation_blocks, translation_text_input,
+    translation_preview_ids, translation_glossary_rows, translation_preferences,
+)
+from .reference_knowledge_queries import (
+    knowledge_bases_query, knowledge_scope_query, knowledge_search_queries, knowledge_quota, knowledge_groups,
+    knowledge_chat_bases, knowledge_filter, knowledge_reveal, knowledge_full, knowledge_reference,
+    knowledge_hit_ids, deadline_query, deadline_lookup, lookup_finish,
+)
+from .reference_pdf_layers import (
+    pdf_overlay, pdf_bitmap, pdf_layout_pages, pdf_rotation, pdf_combine, pdf_archive, pdf_table_parts,
+)
+from .reference_office_packages import (
+    WorkbookRows, office_sheet, office_archive, office_copy, office_pack, office_unpack, office_epub,
+    office_slides, office_slide_image, OfficeCommands,
+)
+from .reference_document_queries import (
+    scan_pending_query, scan_progress_query, scan_occupancy_query, scan_retry_query, scan_retry_updates,
+    translation_queue_query, translation_columns, translation_parts_query, knowledge_index_queries,
+    knowledge_document_query,
+)
+from .reference_directory_requests import (
+    reference_http, reference_refusal, reference_period, calendar_requests, rates_requests, reference_library,
+    reference_books, reference_action, MtsBatch,
+)
+from .reference_document_worker import (
+    document_job_input, document_job_output, document_job_value, document_reader, document_pdf_text,
+    document_zip_entry, office_djvu, office_reader, table_objects, table_output,
+)
+from .reference_document_jobs import (
+    scan_model, scan_payload, document_card, document_stop_tasks, scan_users, scan_leases, scan_files,
+    scan_page_change, scan_to_chat, scan_attachment_view, translation_scan_stage, translation_work,
+    translation_choices, translation_scan_failure, KnowledgeTurn,
 )
 from .reference_document_steps import (
     office_request, office_header, office_size, office_result, office_environment,
@@ -143,6 +222,49 @@ from .reference_media_records import (
     media_archive_expire, media_archive_create, media_archive_get, media_archive_entries,
     library_unpublished, library_item, library_destination, library_committed, library_transfers,
 )
+from .reference_gallery_records import (
+    gallery_ancestors, photo_recovery, photo_record, photo_prune, photo_acknowledge, photo_forget, video_record,
+    video_completion,
+)
+from .reference_bounded_body import (
+    mime_entry, picture_history, picture_encoded, media_references, media_selected, BoundedBody,
+)
+from .reference_audio_queue import (
+    audio_queue_ahead, audio_queue_drop, audio_resume, audio_active_jobs, audio_stop_plan, audio_unstarted,
+    audio_wait, audio_initial, audio_finish, speech_insert, transcript_insert, transcript_retry,
+    transcript_completed, transcript_media,
+)
+from .reference_worker_schedule import (
+    worker_download_records, worker_retry, worker_progress, worker_publication, worker_cleanup_paths,
+    worker_candidate, worker_launcher, worker_edit, worker_usage, WorkerPipe, WorkerSchedule,
+)
+from .reference_broker_policy import (
+    media_cache_policy, broker_settings, broker_service_policy, broker_proxy_config, broker_admission,
+    broker_worker_packet, broker_proxy_steps, broker_http_ok, broker_tunnel_tasks,
+)
+from .reference_disk_resources import (
+    disk_account, disk_upload_path, disk_collections, disk_root_error, disk_folder, disk_matches, disk_public,
+    disk_resource_properties, disk_archive_names, disk_download_token, disk_download_headers, disk_put_headers,
+    TransferBudget,
+)
+from .reference_voice_samples import (
+    voice_revision, voice_asr_error, voice_title, voice_batch_title, voice_draft_info, voice_draft_ids,
+    voice_archive, voice_batch_queries, voice_sample_title, voice_restore_counts, voice_media,
+)
+from .reference_media_workbench import (
+    library_source_list, library_change_name, library_response, media_transcribe_type, media_confirm,
+    media_resume_error, media_required_input, media_upload_limit, media_result_name_at, media_release_cache,
+    media_chat_record,
+)
+from .reference_web_requests import (
+    web_arguments, web_call_plan, web_call_arguments, web_call_label, web_exa_headers, web_page_target,
+    web_page_headers, catalogue_setting, catalogue_search, catalogue_items, catalogue_store, approved_files,
+)
+from .reference_speech_history import (
+    speech_latest, speech_chat_query, speech_source_refusal, speech_origin, speech_translation_routed,
+    speech_patch, speech_download_headers, speech_part, speech_cached_limits, speech_store_limits,
+    transcript_headers, transcript_file_info, transcript_patch, transcript_response, transcript_payload,
+)
 from .reference_media_runner import (
     worker_tools, worker_download_commands, worker_reuse, worker_needs, worker_job_services,
     worker_secrets, worker_command, worker_begin, worker_event, media_resume_info, media_job_log,
@@ -178,6 +300,49 @@ from .reference_reply_export import (
 from .reference_scan_pipeline import (
     document_stage, photo_reader, scan_tiff, scan_uploads, scan_edited, scan_box_rows, scan_page_ref,
     scan_progress, scan_attempt, scan_mcp_result,
+)
+from .reference_record_pages import (
+    archive_page, archive_gallery_page, archive_parts, archive_protected, archive_sources, search_snippets,
+    search_models, activity_replies, activity_gallery, activity_typical, activity_minutes,
+    section_update,
+)
+from .reference_record_access import (
+    media_scope_query, restricted_query, stream_session, section_protected, section_rows,
+    connection_rows, event_page, event_prune,
+)
+from .reference_connection_state import (
+    connection_record, connection_recipient, connection_snapshot, connection_patch_values,
+    connection_moved, connection_display, section_resolve, section_ready, thinking_models,
+    group_name, token_hint,
+)
+from .reference_directory_identity import (
+    ldap_connection, ldap_filter, ldap_login, ldap_guid_filter, ldap_batches, ldap_identities,
+    ldap_removed, oidc_basic, oidc_continuation, oidc_pending, oidc_return,
+)
+from .reference_agent_exchange import (
+    cli_delivery, cli_response, agent_session_tag, agent_device_name, agent_request_frame,
+    agent_reply_data, agent_pending, phone_scope, agent_text_valid, agent_rights, agent_turn_plan,
+    agent_shared_args, agent_notice, agent_notice_owner,
+)
+from .reference_project_state import (
+    workspace_tabs, workspace_pin_data, workspace_stale, mirror_candidates, mirror_source_info,
+    mirror_policy, mirror_member, mirror_compare, mirror_pair_ok, mirror_settings,
+)
+from .reference_account_delivery import (
+    session_label, share_titles, account_share, service_summary, backup_alert, push_payload,
+    quiet_hours, login_family,
+)
+from .reference_project_assets import (
+    folder_depth, project_selected_rows, project_file_fields, project_visible_items,
+    project_archive_chat,
+)
+from .reference_section_tools import (
+    section_offer, mcp_rule_block, diarize_models, dub_sources,
+)
+from .reference_tool_policy import (
+    mcp_save_policy, mcp_keep_fields, mcp_updated_fields, mcp_same_server, mcp_upload_refusal,
+    mcp_copy_allowed, mcp_source_current, mcp_contract_failure, contract_path, model_step_text,
+    profile_tool_count, pending_tool_key, forced_cleaner_issue,
 )
 from .reference_server_fields import (
     studio_revision, studio_instance, service_origins, oidc_endpoint, oidc_settings, service_proxy,

@@ -128,10 +128,7 @@ pub fn photo_request(fields: &Dict<'_>) -> PyResult<()> {
         fields.del_item("seed")?;
     }
     if let Some(raw) = fields.get_item("series")? {
-        fields.set_item(
-            "series",
-            fields.py().import("json")?.call_method1("loads", (raw,))?,
-        )?;
+        fields.set_item("series", crate::agent_json::json_decode(&raw)?)?;
     }
     Ok(())
 }
@@ -316,9 +313,7 @@ pub fn video_arguments<'py>(row: &Value<'py>, seconds: &Value<'py>) -> PyResult<
     let py = row.py();
     let video = row.get_item("video")?;
     let arguments = if video.is_truthy()? {
-        let args = py
-            .import("json")?
-            .call_method1("loads", (video,))?
+        let args = crate::agent_json::json_decode(&video)?
             .get_item("arguments")?
             .cast_into::<PyDict>()?;
         if args.contains("seed")? {

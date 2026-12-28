@@ -28,7 +28,6 @@
 - Профиль (profiles.py): `out` отдаёт подсказки (и у общих), `profile_set` — только у своих.
 - Журнал — только id: имена, адреса и токены туда не пишутся.
 """
-import json
 import logging
 from dataclasses import dataclass, field, replace
 
@@ -42,7 +41,6 @@ import access
 import cleaner_route
 import clock
 import chat_sampling
-import model_options
 import security
 import state
 import upstream
@@ -131,15 +129,7 @@ def admin_controls(user_id: int | None) -> bool:
 def _from_row(row, user_id: int | None) -> Connection:
     import sections
 
-    # раздел новее этого кода (откат после шага схемы с новым разделом) — не виден: PATCH без `sections`
-    # иначе отказал бы 422 «разделы — …», а set_sections такие строки не трогает
-    linked = frozenset(json.loads(row["linked"])) & frozenset(sections.SECTIONS)
-    conn = Connection(id=row["id"], user_id=user_id, name=row["name"], kind=row["kind"],
-                      base_url=row["base_url"], sections=linked,
-                      proxied=upstream.is_allowed(row["base_url"]), server_only=bool(row["server_only"]),
-                      cleaner=bool(row["cleaner"]), s06=bool(row["s06"]), shared=row["user_id"] is None,
-                      via_cleaner=bool(row["via_cleaner"]), model_options=json.loads(row["model_options"]),
-                      local_models=bool(row["local_models"]))
+    conn = core.connection_record(row, user_id, sections.SECTIONS, upstream.is_allowed(row["base_url"]), Connection)
     # подключение через Cleaner — всегда через сервер, даже если адреса провайдера нет в списке
     return replace(conn, routed=True, proxied=True) if cleaner_route.routes(conn) else conn
 
@@ -158,17 +148,13 @@ def _gate(user_id: int | None, gate: bool) -> tuple[str, tuple]:
 
 
 def list_for(user_id: int | None, *, gate: bool = True) -> list[Connection]:
-    clause, args = _gate(user_id, gate)
-    rows = state.DB.execute(f"SELECT {_COLS} FROM connections WHERE (user_id IS ? OR user_id IS NULL){clause}"
-                            " ORDER BY user_id IS NULL, id", (user_id, *args))
+    rows = state.DB.execute(*core.connection_rows(_COLS, user_id, False, None, False, *_gate(user_id, gate)))
     return [_from_row(r, user_id) for r in rows]
 
 
 def get(user_id: int | None, conn_id: int, *, own: bool = False, gate: bool = True) -> Connection:
-    scope = "user_id IS ?" if own else "(user_id IS ? OR user_id IS NULL)"
-    clause, args = _gate(user_id, gate)
-    row = state.DB.execute(f"SELECT {_COLS} FROM connections WHERE id = ? AND {scope}{clause}",
-                           (conn_id, user_id, *args)).fetchone()
+    query = core.connection_rows(_COLS, user_id, True, conn_id, own, *_gate(user_id, gate))
+    row = state.DB.execute(*query).fetchone()
     if row is None:
         raise _gone()
     return _from_row(row, user_id)
@@ -176,15 +162,12 @@ def get(user_id: int | None, conn_id: int, *, own: bool = False, gate: bool = Tr
 
 def model_endpoint(conn: Connection) -> tuple:
     """Параметры получателя запросов. Имя карточки и список разделов модель не меняют."""
-    return (conn.id, conn.owner_id, conn.kind, conn.base_url, conn.cleaner, conn.s06, conn.via_cleaner,
-            conn.routed, conn.proxied)
+    return core.connection_recipient(conn, None)
 
 
 def chat_recipient(conn: Connection, model: str) -> tuple:
     """Remapping an alias changes the recipient of a transcript."""
-    endpoint = model_endpoint(conn)
-    wire = model_options.api_id(conn, "chat", model)
-    return endpoint if wire == model else (*endpoint, wire)
+    return core.connection_recipient(conn, model)
 
 
 def current_model_endpoint(conn: Connection) -> bool:
@@ -260,7 +243,7 @@ def dropped(conn: Connection) -> bool:
 def passport_of(conn: Connection) -> dict | None:
     row = state.DB.execute("SELECT passport FROM connections WHERE id = ? AND user_id IS ?",
                            (conn.id, conn.owner_id)).fetchone()
-    return json.loads(row["passport"]) if row is not None and row["passport"] else None
+    return core.json_decode(row["passport"]) if row is not None and row["passport"] else None
 
 
 #: строка подключения, какой её видела проверка: id, владелец, вид, адрес и ключ (шифром)
@@ -272,14 +255,13 @@ def snapshot(conn: Connection) -> tuple:
     (паспорт обнулён), подключение — удалить, а его id — отдать новому подключению другого пользователя."""
     row = state.DB.execute("SELECT token_enc FROM connections WHERE id = ? AND user_id IS ?",
                            (conn.id, conn.owner_id)).fetchone()
-    return (conn.id, conn.owner_id, conn.kind, conn.base_url, row["token_enc"] if row is not None else None,
-            int(conn.cleaner), int(conn.s06), int(conn.via_cleaner))
+    return core.connection_snapshot(conn, row)
 
 
 def passport_at(snap: tuple) -> dict | None:
     """Паспорт строки, если она всё ещё та, что в снимке; иначе None."""
     row = state.DB.execute(f"SELECT passport FROM connections WHERE {_SAME}", snap).fetchone()
-    return json.loads(row["passport"]) if row is not None and row["passport"] else None
+    return core.json_decode(row["passport"]) if row is not None and row["passport"] else None
 
 
 def save_passport(snap: tuple, passport: dict) -> bool:
@@ -297,31 +279,17 @@ def out(conn: Connection, passport: bool = True) -> dict:
     if not inherited:
         try:
             secret = token(conn, route=False)
-            hint = "…" + secret[-4:] if len(secret) > 8 else "…"
+            hint = core.token_hint(secret)
         except upstream.UpstreamRefused as e:
             if e.reason != "token":
                 raise
             hint = "нужно ввести заново"
     item = core.connection_view(conn, "" if inherited else conn.base_url, sections.SECTIONS,
                                 sections.accepts(conn), dropped(conn), hint)
-    external = cleaner_route.is_external(conn)
-    item["external"] = external
-    # переключатель есть только у `openai` (не шлюза s06): внешний шлюз s06 или srvllm через Cleaner не идёт
-    switchable = external and conn.kind == "openai" and not conn.s06
-    item["cleaner_locked"] = switchable and cleaner_route.forced()
-    # переключатель «Через Cleaner» на странице: внешний `openai`, пока Cleaner настроен (включённый — и без него,
-    # чтобы его можно было выключить)
-    item["cleaner_offer"] = switchable and (conn.via_cleaner or cleaner_route.configured())
-    # profiles импортирует capabilities → images, а тот при загрузке берёт `connections.Connection`
     import profiles
-    item["suggestions"] = profiles.suggestions_of(conn)
-    item["effort"] = profiles.effort_ok(conn)    # выбор уровня рассуждения у нового диалога (спека п. 40)
-    if not inherited:                            # текст и параметры общего профиля пользователю не видны
-        item["profile_set"] = profiles.is_set(conn)
-        item["local_models"] = conn.local_models
-        item["admin_model_controls"] = admin_controls(conn.user_id)
-    if conn.shared:
-        item["shared"] = True
+    controls = None if inherited else (profiles.is_set(conn), admin_controls(conn.user_id))
+    core.connection_display(item, conn, cleaner_route.is_external(conn), (cleaner_route.forced, cleaner_route.configured),
+                            profiles.suggestions_of(conn), profiles.effort_ok(conn), controls)
     if passport and not inherited:
         item["passport"] = passport_of(conn)
     return item
@@ -441,13 +409,9 @@ def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
     changes = {}
     if "name" in sent and body.name is not None:
         changes["name"] = check_name(body.name)
-    kind = body.kind if "kind" in sent and body.kind is not None else conn.kind
-    base_url = body.base_url if "base_url" in sent and body.base_url is not None else conn.base_url
-    wanted = body.sections if "sections" in sent and body.sections is not None else list(conn.sections)
-    s06 = body.s06 if body.s06 is not None else conn.s06
+    kind, base_url, wanted, s06, kept = core.connection_patch_values(conn, body)
     chosen = check_sections(kind, wanted, s06)                      # разделы — против вида всегда
     # Прежний адрес могли убрать из списка. Это не мешает сменить имя подключения.
-    kept = kind == conn.kind and base_url.strip().rstrip("/") == conn.base_url
     changes["base_url"] = conn.base_url if kept else check_base_url(kind, base_url)
     cleaner, via, check_s06, check_cleaner, check_via = core.connection_flags(conn, body, kind, base_url, chosen, kept)
     if check_s06:
@@ -486,16 +450,11 @@ def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
     elif moved:                                  # прежний ключ — только прежнему адресу
         raise _bad("token", "новый адрес — введите токен заново")
     if moved:
-        options = core.moved_options(conn.model_options) if same_protocol else {}
-        changes["model_options"] = core.json_encode(options)
-        local_models = conn.local_models if same_protocol and body.local_models is None else body.local_models
-        changes["local_models"] = int(bool(local_models) and admin_controls(user_id))
+        core.connection_moved(changes, conn, body.local_models, same_protocol, admin_controls(user_id))
     if reset_passport:
         changes["passport"] = None               # проверяли другой адрес, вид или ключ
-    cols = ", ".join(f"{k} = ?" for k in changes)                    # имена — из кода выше, не из запроса
     with state.transaction():
-        state.DB.execute(f"UPDATE connections SET {cols} WHERE id = ? AND user_id IS ?",
-                         (*changes.values(), conn_id, user_id))
+        state.DB.execute(*core.section_update("connections", changes, conn_id, user_id))
         sections.set_sections(user_id, conn_id, chosen)
         if reset_facts:
             state.DB.execute("DELETE FROM model_facts WHERE connection_id = ?", (conn_id,))

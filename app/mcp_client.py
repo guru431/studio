@@ -9,7 +9,6 @@
 """
 
 import asyncio
-import json
 import logging
 import re
 from types import SimpleNamespace
@@ -103,7 +102,7 @@ def row(uid, sid, *, own=False):
 
 def secret(item):
     try:
-        return json.loads(security.decrypt(item["secret_enc"]))
+        return core.json_decode(security.decrypt(item["secret_enc"]))
     except (InvalidToken, ValueError):
         raise refused("Ключ MCP не расшифрован — введите его заново") from None
 
@@ -132,7 +131,7 @@ def selected(uid, ids):
 def present(uid, raw):
     """id из `chats.mcp_ids`, чьи подключения у учётки ещё есть: удалённый или закрытый группами доступа сервер
     (id не повторяются — AUTOINCREMENT) не остаётся выбранным в диалоге и не мешает смене модели."""
-    ids = json.loads(raw)
+    ids = core.json_decode(raw)
     if not ids:
         return []
     clause, args = _gate(uid)
@@ -151,21 +150,17 @@ def _address(url):
 def _values(body, old=None):
     if not core.mcp_name_valid(body.name) or not upstream.is_allowed(body.url) or httpx.URL(body.url).fragment:
         raise refused("Укажите имя и адрес MCP из списка разрешённых адресов администратора", "invalid", 422)
-    keep = body.token is None or body.headers is None or None in body.headers.values()
+    keep = core.mcp_keep_fields(body)
     previous = secret(old) if old is not None and keep else {}
     # Прежние токен и значения заголовков — только прежнему адресу (как connections.patch): иначе PUT без них
     # унёс бы write-only секреты на другой адрес из списка.
-    if previous and _address(body.url) != _address(old["url"]) and (
-            (body.token is None and previous.get("token")) or (body.headers is None and previous.get("headers"))
-            or (body.headers is not None and None in body.headers.values())):
-        raise refused("Новый адрес MCP — введите токен и значения заголовков заново", "invalid", 422)
-    values = core.mcp_connection_values(body.token, body.headers, previous, FORBIDDEN)
-    if values is None:
-        raise refused("Проверьте токен и дополнительные HTTP-заголовки", "invalid", 422)
-    token, headers = values
+    moved = bool(previous) and _address(body.url) != _address(old["url"])
+    try:
+        token, headers = core.mcp_updated_fields(body, previous, moved, FORBIDDEN)
+    except ValueError as exc:
+        raise refused(str(exc), "invalid", 422) from None
     encrypted = None
-    if old is not None and (body.url, bool(body.enabled), bool(body.protected)) == (
-            old["url"], bool(old["enabled"]), bool(old["protected"])):
+    if core.mcp_same_server(body, old):
         try:
             previous = previous if keep else secret(old)
         except HTTPException:
@@ -182,16 +177,11 @@ def list_for(uid):
 
 
 def _save_values(uid, body, old=None):
-    if uid is None and "?" in body.url:
-        raise refused("Адрес общего MCP — без строки запроса. Передайте ключ в токене или HTTP-заголовке", "invalid", 422)
-    if uid is not None and body.protected:
-        raise refused("«Защищённый источник» — только у общих подключений MCP", "invalid", 422)
-    if uid is not None and body.default_new_tool_policy not in (None, "inherit"):
-        raise refused("Политика новых инструментов доступна только для общих MCP", "invalid", 422)
-    dialog_default = old["dialog_default"] if old is not None and "dialog_default" not in body.model_fields_set else body.dialog_default
-    # У личного флажок не действует: он входит в диалог только явно.
-    mode = body.default_new_tool_policy or (old["default_new_tool_policy"] if old is not None else "inherit")
-    return (*_values(body, old), int(body.protected), int(dialog_default or uid is not None), mode)
+    try:
+        policy = core.mcp_save_policy(uid is None, body, old)
+    except ValueError as exc:
+        raise refused(str(exc), "invalid", 422) from None
+    return (*_values(body, old), *policy)
 
 
 def create_for(uid, body):
@@ -302,12 +292,9 @@ async def catalog_for(uid, refresh=False):
     `mcp_sources.LIST_SEC`, из кэша; `refresh` — заново, если запись старше `mcp_sources.REFRESH_MIN_SEC`."""
 
     async def one(item):
-        out = {"id": item["id"], "name": item["name"], "shared": item["user_id"] is None}
-        if out["shared"]:                            # без отметки — в диалог только вручную (`dialog_servers`)
-            out["dialog_default"] = bool(item["dialog_default"])
-        empty = {"instructions": None, "tools": [], "prompts": []}
+        out = core.mcp_source_card(item, True)
         if not item["enabled"]:
-            return {**out, "state": "off", **empty}
+            return core.mcp_empty_card(out, None)
         session = Session(item, uid=uid)
         try:
             found = await mcp_sources.catalog(session, mcp_sources.LIST_SEC, refresh=refresh)
@@ -316,28 +303,24 @@ async def catalog_for(uid, refresh=False):
             visible = [tool for tool in found.tools if core.mcp_tool_valid(tool, False)
                        and access.tool_allowed(uid, item["id"], tool["name"])]
             tools = core.mcp_catalog_tools(visible, rules, (mode, approved), _hint_settings())
-            instructions = (found.instructions or "").strip()[:mcp_sources.INSTRUCTIONS_MAX] or None
             import mcp_contracts              # здесь, не при загрузке: модуль сам импортирует mcp_client
             import mcp_files                  # здесь, не при загрузке: mcp_files тянет разделы и chat
             features = mcp_contracts.features(found)
             contracts = core.mcp_contract_flags(features, tools)
             chat_files = mcp_files.limit_of(found)          # с потолком mcp_files.MEDIA_MAX, как у загрузки
-            upload_policy = None
+            hint = None
             if chat_files is not None:
                 hint = mcp_sources.effective(mcp_files.upload_tool(found), rules.get(mcp_files.UPLOAD))
-                upload_policy = {"open_world": hint["open_world"], "confirm": hint["confirm"] is not None}
+            return core.mcp_full_card(out, found, tools, contracts, chat_files, hint, mcp_sources.INSTRUCTIONS_MAX)
         except HTTPException as exc:
-            return {**out, "state": "error", "message": exc.detail["message"], **empty}
+            return core.mcp_empty_card(out, exc.detail["message"])
         except TimeoutError:
-            return {**out, "state": "error", "message": "MCP не ответил вовремя", **empty}
+            return core.mcp_empty_card(out, "MCP не ответил вовремя")
         except Exception as exc:                     # сбой одного сервера не роняет каталог; текст исключения — никуда
             log.warning("mcp %d: каталог не прочитан (%s)", item["id"], type(exc).__name__)
-            return {**out, "state": "error", "message": CATALOG_FAILED, **empty}
+            return core.mcp_empty_card(out, CATALOG_FAILED)
         finally:
             await session.close()
-        return {**out, "state": "ok", "instructions": instructions, "tools": tools, "prompts": found.prompts,
-                "chat_files": chat_files, "chat_files_policy": upload_policy, "trimmed": found.trimmed,
-                "contracts": contracts}
 
     return {"items": list(await asyncio.gather(*(one(item) for item in servers(uid))))}
 
@@ -398,20 +381,8 @@ class Session:
                 or item["secret_enc"] != self.stamp):
             raise refused("Подключение MCP изменено или выключено — запустите ответ заново")
         values = secret(item)
-        headers = httpx.Headers({key: value for key, value in values.get("headers", {}).items()
-                                 if key.lower() not in FORBIDDEN})
-        if values.get("token"):
-            headers["Authorization"] = f"Bearer {values['token']}"
-        if self.owner_id is None and self.uid is not None:
-            headers["X-Studio-User"] = access.studio_user(self.uid, self.sid)
-        if not rpc:
-            return dict(headers)
-        headers.update({"Accept": "application/json, text/event-stream", "Content-Type": "application/json"})
-        if self.session:
-            headers["Mcp-Session-Id"] = self.session
-        if self.version:
-            headers["MCP-Protocol-Version"] = self.version
-        return dict(headers)
+        user = access.studio_user(self.uid, self.sid) if self.owner_id is None and self.uid is not None else None
+        return core.mcp_headers(values, FORBIDDEN, user, self, rpc, httpx.Headers)
 
     async def rpc(self, method, params=None, *, notification=False, max_bytes=MAX_BYTES, timeout=TIMEOUT,
                   offered_tool=None, confirmed_contract=None, on_call=None):
@@ -438,23 +409,17 @@ class Session:
                         self.session = session
                     if notification:
                         return {}
-                    data, size = bytearray(), 0
-                    events = core.Events() if "text/event-stream" in response.headers.get("content-type", "") else None
+                    reply = core.McpReply(response.headers.get("content-type", ""), max_bytes, RPC_DEPTH_MAX, self.seq)
                     async for chunk in response.aiter_bytes():
-                        size += len(chunk)
-                        if size > max_bytes:
-                            raise refused(f"Ответ MCP больше {max_bytes >> 20} МиБ")
-                        if events is None:
-                            data.extend(chunk)
-                            continue
-                        for raw in events.feed(chunk):
-                            result = _rpc_json(raw)
-                            if isinstance(result, dict) and result.get("id") == self.seq:
-                                return self._result(result)
-                    if events is None:
-                        result = _rpc_json(bytes(data))
-                        if isinstance(result, dict) and result.get("id") == self.seq:
+                        try:
+                            result = reply.feed(chunk)
+                        except OverflowError:
+                            raise refused(f"Ответ MCP больше {max_bytes >> 20} МиБ") from None
+                        if result is not None:
                             return self._result(result)
+                    result = reply.finish()
+                    if result is not None:
+                        return self._result(result)
                     raise refused("MCP не вернул ответ на запрос")
         except upstream.UpstreamRefused:
             raise refused("Адрес MCP недоступен по правилам разрешённых адресов") from None
@@ -629,11 +594,7 @@ URL_REFUSED = "Ссылки в аргументах после защищённ�
 
 def _rpc_json(data: bytes):
     """Разбор уже ограниченного ответа JSON-RPC, включая события SSE."""
-    try:
-        return core.rpc_json(data, RPC_DEPTH_MAX)
-    except ValueError:
-        # Прежний декодер также принимает BOM и одиночные суррогаты в строках.
-        return json.loads(data)
+    return core.mcp_decode(data, RPC_DEPTH_MAX)
 
 
 def _json_head(value, room: int) -> str:
@@ -812,17 +773,7 @@ class Tools:
                                              bool(web), item["user_id"] is None and not item["protected"])
             offers, trimmed = core.mcp_offers(item["name"], candidates, self.calls,
                                               (cap, described, SERVER_PART, CALL_MAX))
-            for name, tool, spec, open_world, search in offers:
-                self.calls[name] = (session, tool["name"], item["name"], tool)
-                if open_world:
-                    self.open_world.add(name)
-                if self.web_search_name is None and search:
-                    self.web_search_name = name
-                self.specs.append(spec)
-            if trimmed or catalog.trimmed:
-                self.notes.append((item["name"], TRIMMED.format(cap if trimmed else MAX_TOOLS)))
-            if offers:
-                self.instructions.append((item["name"], catalog.instructions))
+            core.mcp_record_offers(self, item["name"], session, catalog, offers, trimmed, (cap, MAX_TOOLS, TRIMMED))
 
     def _check_call(self, session, tool, spec, unified_search):
         chat = self._chat()
@@ -856,7 +807,7 @@ class Tools:
         step = {"kind": "mcp", "server": server, "tool": tool}
         try:
             self._check_call(session, tool, spec, unified_search)
-            args = json.loads(arguments) if arguments.strip() else {}   # инструмент без параметров: модели шлют ""
+            args = core.json_decode(arguments) if arguments.strip() else {}   # инструмент без параметров: модели шлют ""
             if not isinstance(args, dict):
                 raise refused("Неверные аргументы инструмента MCP")
             await session.ensure()

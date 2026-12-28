@@ -28,11 +28,10 @@
 import asyncio
 import logging
 import re
-import unicodedata
 
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 from pydantic import BaseModel, Field, StrictBool, field_validator
 
 import auth
@@ -51,6 +50,7 @@ import screenlock
 import security
 import security_log
 import state
+from http_json import JSONResponse
 from studio_native import core
 
 EVENTS_PAGE = 50
@@ -73,9 +73,7 @@ class SessionLabel(BaseModel):
     @field_validator("label")
     @classmethod
     def clean_label(cls, value: str) -> str:
-        if any(unicodedata.category(c).startswith("C") for c in value):
-            raise ValueError("имя не должно содержать управляющие символы")
-        return value.strip()
+        return core.session_label(value)
 
 
 class DeleteAccount(BaseModel):
@@ -256,32 +254,12 @@ def _item_share(row) -> dict:
     (имя, у картинки и ролика — начало промпта, у чата «Озвучки» — начало первой озвученной записи, у переписки Open WebUI —
     `label`) и в корзине ли она: тогда получателю ссылка недоступна."""
     import chat_shares
-    out = dict(row) | {"section": None}
-    label = out.pop("label")
-    kind = row["item_kind"]
-    if kind == chat_shares.OWUI:                # переписка Open WebUI: название — шифром у ссылки
-        return out | {"section": chat_shares.SECTIONS[kind], "title": _label(label), "trashed": False}
-    if kind == "speech_chats":                  # чат «Озвучки»: название — первая озвученная запись не из корзины,
-        item = state.DB.execute(                # как первая запись снимка получателя (иначе — первая не из корзины,
-            # весь чат в корзине — первая из всех); в корзине — нет живых
-            "SELECT substr(text, 1, 80) AS title, NOT EXISTS (SELECT 1 FROM speeches WHERE chat_id = ? AND user_id = ?"
-            " AND deleted IS NULL) AS trashed FROM speeches WHERE chat_id = ? AND user_id = ?"
-            " ORDER BY deleted IS NOT NULL, NOT (state = 'done' AND media_id IS NOT NULL), created, rowid LIMIT 1",
-            (row["item_id"], row["user_id"], row["item_id"], row["user_id"])).fetchone()
-    elif kind in chat_shares.ITEMS:
-        column = {"images": "prompt", "videos": "prompt", "speeches": "text"}.get(kind, "name")
-        item = state.DB.execute(f"SELECT substr({column}, 1, 80) AS title, deleted IS NOT NULL AS trashed"
-                                f" FROM {kind} WHERE id = ?", (row["item_id"],)).fetchone()
-        if kind in chat_shares.GALLERY_FEEDS and item is None:
-            feed = chat_shares.GALLERY_FEEDS[kind]
-            item = state.DB.execute("SELECT substr(prompt, 1, 80) AS title, 0 AS trashed FROM (" + feed + ")"
-                                    " WHERE user_id = ? AND media_id = ?", (row["user_id"], row["item_id"])).fetchone()
-    else:
-        if not row["chat_id"]:
-            out["title"] = _label(label)
-        return out
-    return out | {"section": chat_shares.SECTIONS[kind], "title": item["title"] if item else None,
-                  "trashed": bool(item and item["trashed"])}
+    item = None
+    for query in core.share_titles(row, chat_shares.ITEMS, chat_shares.GALLERY_FEEDS):
+        item = state.DB.execute(*query).fetchone()
+        if item is not None:
+            break
+    return core.account_share(row, item, chat_shares.SECTIONS, chat_shares.OWUI, _label)
 
 
 def _file_links(uid) -> int:
@@ -404,7 +382,5 @@ async def dismiss_password_reset(request: Request):
 @router.get("/security-events")
 async def security_events(request: Request, before: int | None = None):
     uid, current = request.state.user.id, security_log.handle(request.state.digest)
-    where, args = ("", ()) if before is None else (" AND id < ?", (before,))
-    rows = state.DB.execute("SELECT id, created, kind, detail, device, session, ip, count, first FROM security_events"
-                            f" WHERE user_id = ?{where} ORDER BY id DESC LIMIT ?", (uid, *args, EVENTS_PAGE)).fetchall()
+    rows = state.DB.execute(*core.event_page(uid, EVENTS_PAGE, before, None)).fetchall()
     return core.account_events(rows, current, EVENTS_PAGE)

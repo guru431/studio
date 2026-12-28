@@ -30,7 +30,6 @@
    вся операция — до SAY_BUDGET_SEC (меньше таймаута Apache); умолчание — инструмент MCP — 409 `say_mcp`.
 """
 import asyncio
-import json
 import logging
 import uuid
 from contextlib import AsyncExitStack
@@ -183,16 +182,8 @@ def _row(user_id: int, sid: str):
 
 def waiting(row) -> str:
     """Слова ждущей озвучки: место в очереди пользователя."""
-    key = queued_at(row)
-    ahead = state.DB.execute(f"SELECT COUNT(*) FROM speeches WHERE user_id = ? AND state = 'queued'"
-                             f" AND ({QUEUE_KEY} < ? OR ({QUEUE_KEY} = ? AND id < ?))",
-                             (row["user_id"], key, key, row["id"])).fetchone()[0]
+    ahead = state.DB.execute(*core.audio_queue_ahead(row, QUEUE_KEY)).fetchone()[0]
     return f"{QUEUED} · {ahead + 1}"
-
-
-def queued_at(row) -> float:
-    """Время постановки в очередь (повторная озвучка — заново); строка прежнего кода — время создания."""
-    return row["created"] if row["queued"] is None else row["queued"]
 
 
 def _batch(rows):
@@ -220,10 +211,8 @@ def _settle(sid: str, state_: str, detail: str, extra: dict) -> "tuple[bool, str
     Возвращает, записан ли итог, и id прежнего mp3, который больше не нужен."""
     now = clock.NOW()
     row = state.DB.execute("SELECT previous, previous_media_id FROM speeches WHERE id = ?", (sid,)).fetchone()
-    cols, dropped = core.speech_outcome(row, state_, detail, now, extra, KEPT_NOTE)
-    sets = ", ".join(f"{k} = ?" for k in cols)                    # имена — из кода, не из запроса
-    changed = state.DB.execute(f"UPDATE speeches SET {sets} WHERE id = ? AND finished IS NULL",
-                               (*cols.values(), sid)).rowcount
+    sql, args, dropped = core.audio_finish(sid, state_, detail, now, extra, row, KEPT_NOTE)
+    changed = state.DB.execute(sql, args).rowcount
     return bool(changed), dropped if changed else None
 
 
@@ -288,7 +277,7 @@ async def _runner(user_id: int) -> None:
         if not state.DB.execute("UPDATE speeches SET state = 'working', detail = 'готовлю' WHERE id = ? AND state = 'queued'",
                                 (row["id"],)).rowcount:
             continue
-        source = json.loads(row["mcp_source"]) if row["mcp_source"] else None
+        source = core.json_decode(row["mcp_source"]) if row["mcp_source"] else None
         conn = None
         if source is None:
             try:
@@ -296,8 +285,7 @@ async def _runner(user_id: int) -> None:
                 conn = connections.get(user_id, row["connection_id"], gate=False)
             except HTTPException:                    # подключение удалили, пока озвучка ждала
                 pass
-        job = Job(id=row["id"], user_id=user_id, conn=conn, model=row["model"], voice=row["voice"], text=row["text"],
-                  language=row["language"], mcp_source=source)
+        job = Job(**core.audio_initial(row, user_id, conn, source, None, None, None))
         JOBS[job.id] = job
         with operations.restore(epoch):
             job.task = asyncio.create_task(run(job))
@@ -306,9 +294,8 @@ async def _runner(user_id: int) -> None:
 
 
 def _finish_unstarted(job: Job) -> None:
-    if JOBS.get(job.id) is job:
-        state_, detail = ("cancelled", "отменено") if job.by_user else ("error", INTERRUPTED)
-        _finish(job.id, state_, detail)
+    if outcome := core.audio_unstarted(JOBS, job, INTERRUPTED):
+        _finish(job.id, *outcome)
         JOBS.pop(job.id)
 
 
@@ -318,11 +305,9 @@ async def _say(job: Job, text: str, voice, label: str) -> tuple[bytes, str]:
         try:
             return await speech.say(job.conn, job.model, text, voice, job.language)
         except speech.Busy:
-            now = clock.NOW()
-            waited_from = now if waited_from is None else waited_from
-            if now - waited_from >= WAIT_MAX_SEC:
+            waited_from = core.audio_wait(job, waited_from, clock.NOW(), WAIT_MAX_SEC, label)
+            if waited_from is None:
                 raise JobError(f"карта занята дольше {WAIT_MAX_SEC // 60} минут — попробуйте позже") from None
-            job.stage, job.stage_at = f"жду карту · {label}", waited_from
             _store(job)
             await clock.SLEEP(RETRY_SEC)
             if model_options.get(job.conn, "speech", job.model).get("release_photo"):
@@ -438,28 +423,20 @@ def resume() -> None:
     эпохой старта (очистка истории после него их сохранение запрещает, как у принятых запросом)."""
     rows = state.DB.execute("SELECT id,user_id FROM speeches WHERE state='queued' AND deleted IS NULL"
                             " AND user_id IN (SELECT id FROM users WHERE disabled=0)").fetchall()
-    for row in rows:
-        EPOCHS[row["id"]] = operations.snapshot(row["user_id"])
-    for uid in {row["user_id"] for row in rows}:
+    for uid in core.audio_resume(rows, EPOCHS, operations.snapshot):
         kick(uid)
 
 
 async def _cancel(jobs: list[Job]) -> None:
-    for job in jobs:
-        if not job.by_user:
-            job.by_user = True
-            job.task.cancel()
-    await asyncio.gather(*(asyncio.shield(j.task) for j in jobs), return_exceptions=True)
+    cancel, wait = core.audio_stop_plan(jobs, True)
+    for task in cancel:
+        task.cancel()
+    await asyncio.gather(*(asyncio.shield(task) for task in wait), return_exceptions=True)
 
 
 def _drop_waiting(user_id: int, sid: "str | None" = None, *, chat_id: "str | None" = None) -> int:
     """Ждущие озвучки пользователя (или одна, или записи чата `chat_id`) — `cancelled`; итог — сколько."""
-    where, args = "", (user_id,)
-    if sid:
-        where, args = " AND id = ?", (user_id, sid)
-    elif chat_id:
-        where, args = " AND chat_id = ?", (user_id, chat_id)
-    rows = state.DB.execute("SELECT id FROM speeches WHERE user_id = ? AND state = 'queued'" + where, args).fetchall()
+    rows = state.DB.execute(*core.audio_queue_drop(True, user_id, sid, chat_id)).fetchall()
     for (wid,) in rows:
         _finish(wid, "cancelled", "отменено")
     return len(rows)
@@ -467,18 +444,16 @@ def _drop_waiting(user_id: int, sid: "str | None" = None, *, chat_id: "str | Non
 
 async def stop_user(user_id: int) -> None:
     _drop_waiting(user_id)
-    await _cancel([j for j in JOBS.values() if j.user_id == user_id and j.task is not None and not j.task.done()])
+    await _cancel(core.audio_active_jobs(JOBS, user_id, None))
 
 
 async def stop() -> None:
     runners = list(RUNNERS.values())
-    jobs = [j for j in JOBS.values() if j.task is not None and not j.task.done()]
-    for task in runners:
+    jobs = core.audio_active_jobs(JOBS, None, None)
+    cancel, wait = core.audio_stop_plan(jobs, False)
+    for task in (*runners, *cancel):
         task.cancel()
-    for job in jobs:
-        if not job.by_user:
-            job.task.cancel()
-    await asyncio.gather(*runners, *(j.task for j in jobs), return_exceptions=True)
+    await asyncio.gather(*runners, *wait, return_exceptions=True)
     EPOCHS.clear()                                   # ждущие остаются в базе; эпоху им даст `resume`
 
 
@@ -544,14 +519,11 @@ def _enqueue(uid: int, conn, model: str, voice: str, name: str, language: "str |
     plan = core.speech_queue(text, limit, bool(source), chat, clock.NOW(), PART_STEP, lambda: uuid.uuid4().hex)
     if plan is None:
         raise HTTPException(413, {"code": "too_big", "message": "Слишком много частей озвучки для выбранного инструмента"})
-    first = plan[0][0]
-    for sid, piece, at, chat_id, chat_created in plan:
-        state.DB.execute("INSERT INTO speeches(id, user_id, connection_id, model, voice, voice_name, text, state, detail,"
-                         " created, queued, chat_id, chat_created, language, mcp_source)"
-                         " VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)",
-                         (sid, uid, conn.id if conn else None, model, voice, name, piece, QUEUED, at, at,
-                          chat_id, chat_created, language, core.json_encode(source) if source else None))
-        EPOCHS[sid] = operations.capture(uid)
+    statement, rows = core.speech_insert(plan, uid, conn, model, voice, name, language, QUEUED, source)
+    first = rows[0][0]
+    for fields in rows:
+        state.DB.execute(statement, fields)
+        EPOCHS[fields[0]] = operations.capture(uid)
     kick(uid)
     log.info("озвучка %s: принята, частей %d", first[:8], len(plan))
     return first
@@ -583,10 +555,7 @@ async def create(body: SpeechIn, request: Request):
 
 def _read_voice(uid: int, conn, model: str) -> tuple[str, str]:
     """Голос чтения: последний у модели. Без него — первый образец шлюза или первый голос сервиса (s06 — 409)."""
-    completed = " AND state = 'done'" if conn.kind != "srvllm" else ""
-    last = state.DB.execute(f"SELECT voice FROM speeches WHERE user_id = ? AND connection_id = ? AND model = ?"
-                            f" AND deleted IS NULL{completed} ORDER BY {QUEUE_KEY} DESC, rowid DESC LIMIT 1",
-                            (uid, conn.id, model)).fetchone()
+    last = state.DB.execute(*core.speech_latest(uid, conn, model, QUEUE_KEY)).fetchone()
     if conn.kind != "srvllm":
         presets = speech.preset_voices(conn, model)
         choice = core.voice_default(presets, last, conn.s06, SERVICE_VOICES[0])
@@ -619,23 +588,18 @@ def _default_source(uid: int, code: str, message: str, *, restriction: dict | No
         if e.detail.get("code") != "no_model":
             raise
         servers = mcp_client.servers(uid, enabled_only=True)
-        if not servers:
+        refusal = core.speech_source_refusal(servers, restriction, code, message, cleaner_route.is_external_url)
+        if refusal is None:
             raise
-        if restriction:
-            if all(cleaner_route.is_external_url(server["url"]) for server in servers):
-                raise HTTPException(409, restriction) from None
-            # Страницы прежней версии не продолжают чтение: они ещё не умеют выбирать внутренний MCP.
-            code = "read_mcp_internal"
-        raise HTTPException(409, {"code": code, "message": message}) from None
+        raise HTTPException(409, refusal) from None
 
 
 def _dialog_of(uid: int, origin_id: str) -> "tuple[int | None, bool]":
     """«Прочитать» из чата: `origin.id` — id ответа или самого диалога учётки → (подключение диалога, ответ дан через
     Cleaner — у него есть `messages.cleaner_request`, даже если диалог потом переключили); чужое — (None, False)."""
-    answer = state.DB.execute("SELECT m.cleaner_request FROM messages m JOIN chats c ON c.id = m.chat_id"
-                              " WHERE m.id = ? AND c.user_id = ?", (origin_id, uid)).fetchone()
-    row = state.DB.execute("SELECT connection_id FROM chats WHERE user_id = ? AND (id = ? OR id ="
-                           " (SELECT chat_id FROM messages WHERE id = ?))", (uid, origin_id, origin_id)).fetchone()
+    answer_query, dialog_query = core.speech_origin(uid, origin_id)
+    answer = state.DB.execute(*answer_query).fetchone()
+    row = state.DB.execute(*dialog_query).fetchone()
     return (row["connection_id"] if row is not None else None), bool(answer is not None and answer["cleaner_request"])
 
 
@@ -654,15 +618,9 @@ def _translation_used_cleaner(uid: int, origin_id: str) -> bool:
                            " WHERE c.resource = 'translate' AND c.item_id = t.id AND c.user_id = t.user_id) AS has_context"
                            " FROM translations t WHERE id = ? AND user_id = ?",
                            (origin_id, uid)).fetchone()
-    if row is None:
-        return False
-    if row["has_context"]:
-        return True
-    if row["cleaner_used"] is not None:
-        return bool(row["cleaner_used"])
-    # Старые записи без сохранённого контекста сверяем с подключением, пока оно доступно.
-    if row["connection_id"] is None:
-        return False
+    routed = core.speech_translation_routed(row)
+    if routed is not None:
+        return routed
     try:
         connection = connections.get(uid, row["connection_id"], gate=False)
     except HTTPException:
@@ -763,9 +721,7 @@ async def list_speeches(request: Request, before: "float | None" = None,
 async def list_chats(request: Request, before: "float | None" = None,
                      before_id: "str | None" = Query(None, max_length=64), limit: int = Query(60, ge=1, le=100)):
     uid = request.state.user.id
-    where, args = core.speech_chat_cursor(uid, before, before_id, limit)
-    chats = state.DB.execute("SELECT chat_id FROM speeches WHERE user_id = ? AND deleted IS NULL" + where
-                             + " GROUP BY chat_id ORDER BY chat_created DESC, chat_id DESC LIMIT ?", args).fetchall()
+    chats = state.DB.execute(*core.speech_chat_query(uid, before, before_id, limit)).fetchall()
     return {"items": [_chat_out(_chat_rows(uid, r["chat_id"])) for r in chats]}
 
 
@@ -829,8 +785,7 @@ async def cancel_chat(cid: str, request: Request):
     uid = request.state.user.id
     rows = _chat_rows(uid, cid)
     dropped = _drop_waiting(uid, chat_id=cid)
-    jobs = [JOBS[r["id"]] for r in rows if r["id"] in JOBS and JOBS[r["id"]].task is not None
-            and not JOBS[r["id"]].task.done()]
+    jobs = core.audio_active_jobs(JOBS, None, rows)
     await _cancel(jobs)
     log.info("чат озвучки %s: отменён, снято из очереди %d, остановлено %d", cid[:8], dropped, len(jobs))
     return {"state": _chat_out(_chat_rows(uid, cid))["state"]}
@@ -861,17 +816,12 @@ async def edit(sid: str, body: SpeechIn, request: Request):
         raise HTTPException(409, {"code": "running", "message": "дождитесь озвучки или отмените её"})
     if body.chat_id is not None and body.chat_id != row["chat_id"]:
         raise HTTPException(422, {"code": "chat", "message": "нельзя перенести запись в другой чат"})
-    text, conn, model, voice, name, language, source, _ = await _input(uid, body, row["chat_id"], request, long=False)
+    fields = await _input(uid, body, row["chat_id"], request, long=False)
     row = _row(uid, sid)
     if row["state"] not in TERMINAL:
         raise HTTPException(409, {"code": "running", "message": "дождитесь озвучки или отмените её"})
     # прежние поля и звук — до итога новой озвучки (п. 5 шапки); записи без звука возвращать нечего
-    previous = core.speech_previous(row, KEPT)
-    state.DB.execute("UPDATE speeches SET text = ?, connection_id = ?, model = ?, voice = ?, voice_name = ?, language = ?,"
-                     " state = 'queued', detail = ?, media_id = NULL, duration = NULL, finished = NULL, queued = ?,"
-                     " previous = ?, previous_media_id = ?, mcp_source = ? WHERE id = ?",
-                     (text, conn.id if conn else None, model, voice, name, language, QUEUED, clock.NOW(), previous,
-                      row["media_id"], core.json_encode(source) if source else None, sid))
+    state.DB.execute(*core.speech_patch(row, KEPT, fields, QUEUED, clock.NOW()))
     EPOCHS[sid] = operations.capture(uid)
     kick(uid)
     return _out(_row(uid, sid))
@@ -905,9 +855,8 @@ async def export_speech(sid: str, body: AudioExport, request: Request):
         auth.recheck(request)
         if _row(uid, sid)["media_id"] != mid or protected_policy.media_is_protected(uid, mid):
             raise HTTPException(409, {"code": "changed", "message": "выгрузка озвучки недоступна"})
-        name = _file_name(body.filename).removesuffix(".mp3") + "." + body.format
-        return TempFileResponse(dest, media_type=audio.EXPORTS[body.format][1],
-                                headers={"Content-Disposition": media.disposition(name), "Cache-Control": "no-store"})
+        headers = core.speech_download_headers(body.filename, NAME_CHARS, body.format)
+        return TempFileResponse(dest, media_type=audio.EXPORTS[body.format][1], headers=headers)
     except BaseException as e:
         await audio.remove_temp(dest)
         if isinstance(e, audio.AudioError):
@@ -932,12 +881,8 @@ async def get_part(sid: str, n: int, request: Request):
         data = await asyncio.to_thread(part.read_bytes)
     except FileNotFoundError:
         raise HTTPException(404, {"code": "gone", "message": "этой части нет — слушайте готовую озвучку"}) from None
-    mime = "audio/wav" if part.suffix == ".wav" else "audio/mpeg"
-    headers = {"Cache-Control": "no-store", "Accept-Ranges": "bytes"}
-    status, start, length, fields = core.media_range(request.headers.get("range"), len(data))
-    if status == 416:
-        return Response(status_code=status, headers=headers | fields)
-    return Response(data[start:start + length], status_code=status, media_type=mime, headers=headers | fields)
+    body, status, mime, headers = core.speech_part(data, part.suffix, request.headers.get("range"))
+    return Response(body, status_code=status, media_type=mime, headers=headers)
 
 
 @router.post("/{sid}/cancel")

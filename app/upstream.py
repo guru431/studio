@@ -16,7 +16,6 @@ https: при каждом запросе сервер разрешает его
 `fetch_certificate`).
 """
 import asyncio
-import json
 import socket
 import ssl
 from contextlib import asynccontextmanager
@@ -64,7 +63,7 @@ def parse_entry(text: str) -> str:
 
 
 def allowlist() -> list[str]:
-    return json.loads(state.DB.execute("SELECT value FROM settings WHERE key = 'allowlist'").fetchone()["value"])
+    return core.json_decode(state.DB.execute("SELECT value FROM settings WHERE key = 'allowlist'").fetchone()["value"])
 
 
 def _entry(url: httpx.URL) -> str | None:
@@ -244,7 +243,7 @@ async def ws_target(conn, url: str) -> WsTarget:
 
 def json_body(response: httpx.Response) -> dict:
     try:
-        body = response.json()
+        body = core.json_decode(response.content)
     except (ValueError, RecursionError):
         return {}
     return body if isinstance(body, dict) else {}

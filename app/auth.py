@@ -40,7 +40,7 @@ from pathlib import Path
 from urllib.parse import parse_qs
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.background import BackgroundTask
 from starlette.requests import HTTPConnection
 
@@ -53,6 +53,7 @@ import security_log
 import session_devices
 import state
 import static_assets
+from http_json import JSONResponse
 from studio_native import core
 
 COOKIE = "__Host-studio_sid"
@@ -418,13 +419,12 @@ def foreign_origin(request: Request) -> bool:
 async def small_body(request: Request, limit: int) -> bytes | None:
     """Тело не длиннее `limit` или None. Читается потоком: вход открыт без сессии, и ни
     Content-Length, ни chunked не заставят держать в памяти больше предела."""
-    body = b""
+    body = core.BoundedBody(limit)
     async for chunk in request.stream():
-        body += chunk
-        if len(body) > limit:
+        if not body.append(chunk):
             return None
     recheck(request)
-    return body
+    return body.take()
 
 
 @router.api_route("/login", methods=["GET", "HEAD"])
@@ -512,7 +512,7 @@ def finish_login(uid: int, request: Request, next_: str = "", *, as_json: bool =
     browser, system, _ = session_devices.describe(agent)
     # браузер без версии — подробностью входа: письмо о новом входе (email_accounts.notice_due) сверяет вид
     # устройства, браузер и адрес с прежними входами, а версия меняется с каждым обновлением браузера
-    family = browser.rsplit(" ", 1)[0] if browser else None
+    family = core.login_family(browser)
     notice = email_accounts.notice_due(uid, device, family, ip)
     security_log.record(uid, "login", digest=security.digest(value), ip=ip, detail=family)
     log.info("вход с %s: успешно", ip)

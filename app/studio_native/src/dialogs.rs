@@ -15,7 +15,7 @@ pub fn skill_mark<'py>(raw: &Value<'py>) -> PyResult<Option<Dict<'py>>> {
         return Ok(None);
     }
     let py = raw.py();
-    let mark = match py.import("json")?.call_method1("loads", (raw,)) {
+    let mark = match crate::agent_json::json_decode(raw) {
         Ok(v) => v,
         Err(e) if e.is_instance_of::<PyValueError>(py) => return Ok(None),
         Err(e) => return Err(e),
@@ -126,7 +126,7 @@ pub fn message_view<'py>(
     let load = |key: &str| -> PyResult<Value<'py>> {
         let raw = row.get_item(key)?;
         if raw.is_truthy()? {
-            py.import("json")?.call_method1("loads", (raw,))
+            crate::agent_json::json_decode(&raw)
         } else {
             Ok(py.None().into_bound(py))
         }

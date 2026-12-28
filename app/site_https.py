@@ -1,6 +1,5 @@
 """Настройки HTTPS. Закрытый ключ передаётся только в локальную службу Apache."""
 import asyncio
-import json
 from pathlib import Path
 from typing import Literal
 
@@ -44,7 +43,7 @@ class Upload(BaseModel):
 def status():
     if state.CFG.managed_https:
         try:
-            value = json.loads((HOST_DIR / "status.json").read_bytes())
+            value = core.json_decode((HOST_DIR / "status.json").read_bytes())
             if isinstance(value, dict):
                 return value
         except (OSError, ValueError):
@@ -67,9 +66,9 @@ async def _apply(payload):
     try:
         async with asyncio.timeout(40):
             reader, writer = await asyncio.open_unix_connection(HOST_DIR / "apply.sock", limit=4096)
-            writer.write(core.json_encode(payload, separators=(",", ":"), ensure_ascii=False).encode() + b"\n")
+            writer.write(core.json_bytes(payload, compact=True, ensure_ascii=False) + b"\n")
             await writer.drain()
-            return json.loads(await reader.readline())
+            return core.json_decode(await reader.readline())
     except (OSError, ValueError, TimeoutError, NotImplementedError):
         return {"error": "unavailable"}
     finally:
@@ -87,7 +86,7 @@ async def apply(request: Request):
         raise HTTPException(413)
     admin = auth.require_admin(request)
     try:
-        value = json.loads(raw)
+        value = core.json_decode(raw)
         body = (Clear if isinstance(value, dict) and "action" in value else Upload).model_validate(value)
     except (ValueError, UnicodeError):
         raise HTTPException(422, {"code": "https", "message": MESSAGES["certificate"]}) from None

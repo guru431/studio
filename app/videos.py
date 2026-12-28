@@ -190,15 +190,12 @@ def _mcp_video_out(row, *, with_chain=True):
 
 def _settle(video_id: str, state_: str, detail: str, media_id: "str | None" = None) -> bool:
     """Конец ролика, если он ещё идёт; False — его уже отменили или удалили."""
+    partial = None
     if state_ in ("failed", "cancelled"):
         partial = state.DB.execute(f"SELECT media_id FROM videos WHERE id=? AND {WHERE_ACTIVE}"
                                    " AND assembled_seconds>0 AND media_id IS NOT NULL", (video_id,)).fetchone()
-        if partial:
-            state_, detail, media_id = "done", "Сохранена готовая часть ролика", partial[0]
-    progress = ", progress = 100, seconds = coalesce(nullif(assembled_seconds,0), seconds)" if state_ == "done" else ""
-    changed = state.DB.execute(f"UPDATE videos SET state = ?, detail = ?, media_id = ?, finished = ?{progress}"
-                               f" WHERE id = ? AND {WHERE_ACTIVE}",
-                               (state_, detail, media_id, clock.NOW(), video_id)).rowcount == 1
+    statement = core.video_completion(video_id, state_, detail, media_id, partial, clock.NOW(), WHERE_ACTIVE)
+    changed = state.DB.execute(*statement).rowcount == 1
     if changed:
         push.job_finished("videos", video_id)
     return changed
@@ -329,9 +326,7 @@ def prepare_frame(data, body):
         source = img.convert("RGB")
     if body.orientation != "source":
         frame = core.video_frame(source, body.orientation, ImageOps, ImageFilter.GaussianBlur)
-        stream = BytesIO()
-        frame.save(stream, format="PNG")
-        data = stream.getvalue()
+        data = core.picture_encoded(frame, "PNG", {})
     else:
         frame = source
     try:
@@ -399,17 +394,8 @@ async def _send(uid: int, conn: Connection, image: bytes, source_id: str, body: 
     video_id, started = uuid.uuid4().hex, clock.NOW()
 
     def insert(gateway_id: "str | None", answer: dict) -> None:
-        status, progress, detail, prompt_source, used_seed = core.video_initial(answer, ACTIVE, seed)
-        chain = chains.of_source(uid, source_id) + [chains.video_step(
-            video_id=video_id, prompt=prompt, prompt_source=prompt_source, seconds=body.sequence_seconds or body.seconds,
-            quality=body.quality, created=started)]
-        state.DB.execute(
-            "INSERT INTO videos(id, user_id, connection_id, gateway_id, source_media_id, prompt, prompt_source,"
-            " seconds, quality, smooth, seed, state, progress, detail, created, chain, model, sequence_seconds)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (video_id, uid, conn.id, gateway_id, source_id, prompt, prompt_source, body.seconds, body.quality,
-             int(body.smooth), used_seed, status, progress, detail, started,
-             core.json_encode(chain, ensure_ascii=False), model, body.sequence_seconds))
+        state.DB.execute(*core.video_record(answer, ACTIVE, seed, chains.of_source(uid, source_id), video_id,
+                                            uid, conn.id, gateway_id, source_id, prompt, body, started))
 
     if chosen:
         insert(None, {"detail": SENDING})
@@ -646,14 +632,13 @@ def transfer_status(video_id):
 
 
 async def _limited(chunks: AsyncIterator[bytes], transfer: dict) -> AsyncIterator[bytes]:
-    size = 0
+    budget = core.TransferBudget(VIDEO_CONTENT_MAX)
     async for chunk in chunks:
-        size += len(chunk)
-        if size > VIDEO_CONTENT_MAX:
+        if not budget.accept(chunk):
             raise TooBig()
-        transfer["received"] = size
+        transfer["received"] = budget.size
         yield chunk
-    if size == 0:
+    if budget.size == 0:
         raise EmptyContent()
 
 

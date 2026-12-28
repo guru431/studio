@@ -115,10 +115,10 @@ def studio_user(uid: int, sid: int) -> str:
 # ---- группы ------------------------------------------------------------------------------
 
 def _group_name(name: str) -> str:
-    clean = name.strip()
-    if not clean or len(clean) > 60 or any(ord(c) < 32 for c in clean):
-        raise _bad("name", "имя группы — от 1 до 60 знаков")
-    return clean
+    try:
+        return core.group_name(name)
+    except ValueError as exc:
+        raise _bad("name", str(exc)) from None
 
 
 def _taken(name: str, gid: int | None = None) -> str:

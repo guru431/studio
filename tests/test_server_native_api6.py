@@ -248,7 +248,7 @@ def test_project_preview_utf8_split_snapshot_and_binary():
 
 def test_core_exports_match_python_reference():
     # Каждый новый обработчик доступен в обычной поставке и в дереве разработки без DLL.
-    assert core.API == 8
+    assert core.API == 9
     # Вторая регистрация с тем же именем подменяет первую, хотя dir() выдаёт имя один раз.
     assert len(set(core.__all__)) == len(core.__all__)
     for name in dir(core):

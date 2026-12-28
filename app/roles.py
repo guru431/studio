@@ -217,10 +217,9 @@ def _copy(uid: int, lang: str, skip: set) -> int:
     room, position, now = MAX_ROLES - _count(uid), _next(uid), clock.NOW()
     rows = state.DB.execute("SELECT id, name, text FROM role_defaults WHERE lang = ? ORDER BY position, id", (lang,))
     copies = core.role_copies(rows, skip, room)
-    for added, row in enumerate(copies):
-        state.DB.execute("INSERT INTO chat_roles(id, user_id, name, text, position, origin, created, updated)"
-                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                         (uuid.uuid4().hex, uid, row["name"], row["text"], position + added, row["id"], now, now))
+    values = core.role_bindings(copies, [uuid.uuid4().hex for _ in copies], uid, position, now)
+    state.DB.executemany("INSERT INTO chat_roles(id, user_id, name, text, position, origin, created, updated)"
+                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", values)
     state.DB.execute("UPDATE users SET roles_seeded = ? WHERE id = ? AND roles_seeded IS NULL", (now, uid))
     return len(copies)
 

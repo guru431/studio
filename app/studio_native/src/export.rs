@@ -23,11 +23,7 @@ fn plain(v: Value<'_>) -> PyResult<String> {
     if let Ok(s) = v.extract::<String>() {
         return Ok(s);
     }
-    let py = v.py();
-    let options = obj!(py,"ensure_ascii"=>false,"indent"=>2);
-    py.import("json")?
-        .call_method("dumps", (v,), Some(&options))?
-        .extract()
+    crate::agent_json::json_encode(&v, false, true, false, None, Some(2))?.extract()
 }
 
 fn fenced(text: &str) -> String {

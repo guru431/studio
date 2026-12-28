@@ -81,25 +81,15 @@ async def limits(conn, model: str) -> Limits:
     import transcripts                       # transcripts импортирует speech
     fallback = Limits(transcripts.DURATION_MAX)
     configured = model_options.get(conn, "transcribe", model).get("max_audio_seconds")
-    if configured is not None:
-        return Limits(configured)
-    if not (conn.s06 or conn.kind == "srvllm"):
-        return fallback
-    key = (conn.id, conn.base_url)
-    cached = LIMITS.get(key)
-    if cached is not None and clock.NOW() - cached[0] < LIMITS_TTL_SEC:
-        return cached[1]
+    key, cached = core.speech_cached_limits(conn, configured, LIMITS, clock.NOW(), LIMITS_TTL_SEC, Limits, fallback)
+    if cached is not None:
+        return cached
     try:
         r = await upstream.request(conn, "GET", f"{conn.base_url}/speech/limits", timeout=LIMITS_TIMEOUT_SEC)
     except (httpx.HTTPError, upstream.UpstreamRefused):
         return fallback
-    cacheable, seconds = core.speech_clip_limit(
-        r.status_code, upstream.json_body(r) if r.status_code == 200 else None, LIMITS_MIN_SEC)
-    if not cacheable:
-        return fallback
-    found = Limits(seconds) if seconds else fallback
-    LIMITS[key] = (clock.NOW(), found)
-    return found
+    body = upstream.json_body(r) if r.status_code == 200 else None
+    return core.speech_store_limits(LIMITS, key, r.status_code, body, LIMITS_MIN_SEC, Limits, fallback, clock.NOW())
 
 
 def tool_limits(tool: dict) -> "Limits | None":

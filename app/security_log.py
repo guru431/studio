@@ -95,10 +95,7 @@ def record(user_id: int, kind: str, *, detail: "str | None" = None, digest: "str
                      " SELECT ?, ?, ?, ?, ?, ?, ?, 1, NULL WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)",
                      (user_id, now, kind, detail, device, session, ip, user_id))
     if kind in NOISY:
-        marks = ", ".join("?" * len(NOISY))
-        state.DB.execute(f"DELETE FROM security_events WHERE user_id = ? AND kind IN ({marks}) AND id <= (SELECT id"
-                         f" FROM security_events WHERE user_id = ? AND kind IN ({marks}) ORDER BY id DESC LIMIT 1 OFFSET ?)",
-                         (user_id, *sorted(NOISY), user_id, *sorted(NOISY), NOISY_MAX))
+        state.DB.execute(*core.event_prune(user_id, NOISY, NOISY_MAX))
     state.DB.execute("DELETE FROM security_events WHERE user_id = ? AND (created < ? OR id <= (SELECT id FROM"
                      " security_events WHERE user_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?))",
                      (user_id, now - KEEP_SEC, user_id, KEEP_MAX))

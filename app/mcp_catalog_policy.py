@@ -1,5 +1,4 @@
 """Administrator review of tool contracts announced by a shared MCP server."""
-import json
 
 import security
 import state
@@ -24,7 +23,7 @@ def rule(sid):
                            " WHERE s.id = ? AND s.user_id IS NULL", (sid,)).fetchone()
     if row is None or row["default_new_tool_policy"] == "inherit":
         return "inherit", {}, {}
-    return row["default_new_tool_policy"], json.loads(row["approved"] or "{}"), json.loads(row["observed"] or "{}")
+    return row["default_new_tool_policy"], core.json_decode(row["approved"] or "{}"), core.json_decode(row["observed"] or "{}")
 
 
 def state_for(tool, mode, approved):

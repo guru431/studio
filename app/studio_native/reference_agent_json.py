@@ -3,6 +3,29 @@ import hashlib
 import json
 
 
+def json_decode(data):
+    return json.loads(data)
+
+
+def table_json(text):
+    def unique(pairs):
+        data = dict(pairs)
+        if len(data) != len(pairs):
+            raise ValueError("duplicate")
+        return data
+
+    return json.loads(text, parse_float=str, object_pairs_hook=unique)
+
+
+def json_bytes(value, *, ensure_ascii=True, compact=False, indent=None, allow_nan=True):
+    separators = (",", ":") if compact else None
+    return json.dumps(value, ensure_ascii=ensure_ascii, indent=indent, separators=separators, allow_nan=allow_nan).encode()
+
+
+def json_utf8_size(value):
+    return len(json.dumps(value, ensure_ascii=False).encode())
+
+
 def json_encode(value, *, ensure_ascii=True, allow_nan=True, sort_keys=False, separators=None, indent=None):
     return json.dumps(value, ensure_ascii=ensure_ascii, allow_nan=allow_nan, sort_keys=sort_keys,
                       separators=separators, indent=indent)

@@ -197,7 +197,7 @@ pub fn knowledge_tool_result<'py>(
 
 fn mark<'py>(raw: &Value<'py>) -> PyResult<Option<Value<'py>>> {
     let py = raw.py();
-    match py.import("json")?.call_method1("loads", (raw,)) {
+    match crate::agent_json::json_decode(raw) {
         Ok(value) => Ok(Some(value)),
         Err(e) if e.is_instance_of::<PyValueError>(py) || e.is_instance_of::<PyTypeError>(py) => {
             Ok(None)

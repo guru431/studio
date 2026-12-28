@@ -62,7 +62,7 @@ from typing import Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 from PIL import Image
 from pydantic import BaseModel, Field, ValidationError
 
@@ -80,6 +80,7 @@ import operations
 import push
 import sections
 import state
+from http_json import JSONResponse
 from studio_native import core
 import upstream
 from connections import Connection
@@ -257,11 +258,7 @@ class TranslationIn(BaseModel):
 # ---- задания в памяти и строки истории -----------------------------------------
 
 def _prune() -> None:
-    expired, delivered = core.photo_expired(JOBS.values(), clock.NOW(), KEEP_DONE_SEC, TEXT_KEEP_SEC)
-    for job_id in expired:
-        JOBS.pop(job_id, None)
-    for job in delivered:
-        job.description = None
+    core.photo_prune(JOBS, clock.NOW(), KEEP_DONE_SEC, TEXT_KEEP_SEC)
 
 
 def _active(user_id: int) -> "Job | None":
@@ -347,16 +344,9 @@ def recover() -> None:
     """После перезапуска идущих заданий нет (п. 10 шапки): картинка, прерванная впервые, — снова в очередь
     (`queued`, RESUMED), её поведёт resume; прочие прерванные — ошибка INTERRUPTED."""
     now = clock.NOW()
-    count = state.DB.execute(
-        "UPDATE images SET state = 'error', detail = ?, finished = COALESCE(finished, ?)"
-        " WHERE (state IN ('working', 'cancelling', 'queued') OR (state = 'error' AND detail = ?))"
-        " AND (state = 'cancelling' OR detail = ? OR deleted IS NOT NULL OR (state = 'error' AND finished < ?)"
-        " OR (state IN ('working', 'queued') AND created < ?)"
-        " OR user_id NOT IN (SELECT id FROM users WHERE disabled = 0))",
-        (INTERRUPTED, now, RESTARTING, RESUMED, now - RESUME_SEC, now - RESUME_SEC)).rowcount
-    again = state.DB.execute("UPDATE images SET state = 'queued', detail = ?, finished = NULL"
-                             " WHERE state IN ('working', 'queued') OR (state = 'error' AND detail = ?)",
-                             (RESUMED, RESTARTING)).rowcount
+    stop, retry = core.photo_recovery(now, RESUME_SEC, INTERRUPTED, RESTARTING, RESUMED)
+    count = state.DB.execute(*stop).rowcount
+    again = state.DB.execute(*retry).rowcount
     if count or again:
         log.warning("картинки: прервано перезапуском — %d, повторю — %d", count, again)
 
@@ -379,7 +369,7 @@ def resume() -> None:
         conn = None
         try:
             if row["route"]:
-                saved_id = json.loads(row["route"])[0]
+                saved_id = core.json_decode(row["route"])[0]
                 step = chains.of_image(row["user_id"], row)[-1]
                 if step["kind"] == "upscale":
                     conn = next((c for c in _photo_gateways(row["user_id"])
@@ -417,11 +407,7 @@ def forget_user(user_id: int) -> None:
     """Стирание истории, удаление или отключение учётки: идущие задания пользователя отменяются —
     картинку, пришедшую после, путь отмены run_job выбросит и освободит карту; строки серии в
     очереди не начнутся; невыданные описания забываются."""
-    for job in JOBS.values():
-        if job.user_id != user_id:
-            continue
-        job.description = None
-        _cancel(job)
+    core.photo_forget(JOBS.values(), user_id, _cancel)
 
 
 async def settle_user(user_id: int) -> bool:
@@ -476,9 +462,7 @@ def _fit_mask(mask: bytes, image: "bytes | None") -> bytes:
                 return mask
     except (OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning):
         return mask
-    out = io.BytesIO()
-    fitted.save(out, format="PNG")
-    return out.getvalue()
+    return core.picture_encoded(fitted, "PNG", {})
 
 
 def prepare_brush_mask(mask: bytes, image: bytes) -> bytes:
@@ -566,8 +550,7 @@ async def create_job(request: Request):
     for i, variant in enumerate(variants):
         job = Job(**variant, user_id=uid, conn=conn, model=model, prompt=body.prompt, size=size, image=image,
                   mask=mask, source_media_id=source_id, mask_media_id=mask_id)
-        step = core.photo_step(job, strengths[i], option.get("label"), _seed_allowed(conn, model))
-        _insert(job, before + [step], strengths[i])
+        _insert(job, before, strengths[i], option.get("label"), _seed_allowed(conn, model))
         jobs.append(job)
     task = asyncio.create_task(run_series(jobs) if count > 1 else run_job(jobs[0]))
     core.photo_bind_series(jobs, task)
@@ -575,12 +558,8 @@ async def create_job(request: Request):
     return {"id": jobs[0].id, "seed": seed, "ids": ids}
 
 
-def _insert(job: Job, chain: list[dict], strength: float | None = None) -> None:
-    state.DB.execute("INSERT INTO images(id, user_id, kind, model, prompt, size, seed, strength, source_media_id,"
-                     " mask_media_id, state, detail, created, chain, route) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                     (job.id, job.user_id, job.kind, job.model, job.prompt, job.size, job.seed, strength,
-                      job.source_media_id, job.mask_media_id, job.state, job.detail, job.started,
-                      core.json_encode(chain, ensure_ascii=False), _route(job.conn, job.model)))
+def _insert(job: Job, before: list[dict], strength: float | None, label, seed_supported: bool) -> None:
+    state.DB.execute(*core.photo_record(job, before, strength, label, seed_supported, _route(job.conn, job.model)))
     JOBS[job.id] = job
 
 
@@ -624,8 +603,7 @@ async def create_upscale(request: Request):
             raise HTTPException(404, media.GONE)
         job = Job(id=uuid.uuid4().hex, user_id=uid, conn=conn, model=model, prompt="", size=size, seed=0,
                   started=clock.NOW(), kind="edit", image=image, source_media_id=source_id, upscale_scale=body.scale)
-        step = core.photo_step(job, None, job.options.get("label"), False)
-        _insert(job, chains.of_source(uid, source_id) + [step])
+        _insert(job, chains.of_source(uid, source_id), None, job.options.get("label"), False)
     except media.StorageError as e:
         await _discard(uid, saved)
         raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
@@ -738,9 +716,7 @@ def _text_status(job_id: str, request: Request, kind: str):
 
 def _text_received(job_id: str, request: Request, kind: str) -> Response:
     """Страница вставила текст в поле — он стирается. Повтор и чужое или забытое задание — тоже 204."""
-    job = JOBS.get(job_id)
-    if job is not None and job.user_id == request.state.user.id and job.kind == kind and job.state == "done":
-        job.description = None
+    core.photo_acknowledge(JOBS.get(job_id), request.state.user.id, kind)
     return Response(status_code=204)
 
 

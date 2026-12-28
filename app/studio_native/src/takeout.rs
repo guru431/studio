@@ -13,7 +13,7 @@ fn decoded<'py>(v: Value<'py>) -> PyResult<Value<'py>> {
         return Ok(v);
     }
     let py = v.py();
-    match py.import("json")?.call_method1("loads", (&v,)) {
+    match crate::agent_json::json_decode(&v) {
         Err(err) if err.is_instance_of::<PyValueError>(py) => Ok(v),
         result => result,
     }
@@ -259,10 +259,7 @@ pub fn takeout_transcripts<'py>(
         item.set_item("files", children(&groups, r)?)?;
         let legacy = r.get_item("legacy_result")?;
         if !legacy.is_none() {
-            item.set_item(
-                "result",
-                py.import("json")?.call_method1("loads", (legacy,))?,
-            )?;
+            item.set_item("result", crate::agent_json::json_decode(&legacy)?)?;
         }
         Ok(item)
     })

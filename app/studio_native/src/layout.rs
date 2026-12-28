@@ -111,11 +111,11 @@ impl PdfFonts {
         Self::default()
     }
 
-    fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         self.chars.len().div_ceil(256)
     }
 
-    fn cmap(&self, index: usize) -> PyResult<(usize, Vec<u8>)> {
+    pub(crate) fn cmap(&self, index: usize) -> PyResult<(usize, Vec<u8>)> {
         let chars = self
             .chars
             .chunks(256)
@@ -139,7 +139,7 @@ impl PdfFonts {
         Ok((chars.len() - 1, out.into_bytes()))
     }
 
-    fn text(
+    pub(crate) fn text(
         &mut self,
         rows: Vec<Line<f64>>,
         area: Rect<f64>,

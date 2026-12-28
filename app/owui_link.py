@@ -162,19 +162,16 @@ class Link:
                         log.info("owui %d: соединение закрыто по простою", self.acc.id)
                         return
                 except HTTPException as e:
-                    code = e.detail.get("code") if isinstance(e.detail, dict) else None
+                    stage, code = core.owui_link_failure(e.status_code, e.detail)
                     self.refusal = (e.status_code, e.detail)
-                    if e.status_code == 404 or code == "not_found":
+                    if stage == "closed":
                         for watcher in self.watchers:
-                            while not watcher.empty():
-                                watcher.get_nowait()
-                            watcher.put_nowait(CLOSED_WATCH)
+                            core.owui_watcher_close(watcher, CLOSED_WATCH)
                         return
-                    if code == "relogin":
-                        self._set("relogin")
+                    self._set(stage)
+                    if stage == "relogin":
                         log.info("owui %d: соединение закрыто — нужен вход заново", self.acc.id)
                         return
-                    self._set("unsupported" if code == "unsupported" else "down")
                     log.info("owui %d: нет соединения (%s)", self.acc.id, code)
                 except owui_tokens.Relogin:
                     self.refusal = (409, RELOGIN)
@@ -255,13 +252,13 @@ class Link:
         await self.transport.send(core.owui_wire_token(token, False))
         while True:
             frame = await self._recv(CONNECT_WAIT_SEC)
-            if frame == "2":
+            action, sid = core.owui_socket_action(frame, True, REFUSAL)
+            if action == "ping":
                 await self.transport.send("3")
-            elif frame.startswith("40"):
+            elif action == "connected":
                 break
-            elif frame.startswith(("44", "41", "1")):
+            elif action == "drop":
                 raise _Dropped("connect")
-        sid = core.owui_session_id(frame[2:])
         if sid is None:
             raise _Dropped("sid")
         self.sid, self.sent_token = sid, token
@@ -269,10 +266,8 @@ class Link:
             for chat in set(self.turns.values()) - {""}:
                 pending = core.owui_pending_ids(self.turns, chat)
                 tasks = await owui.call(acc, "GET", f"/api/tasks/chat/{chat}")
-                if tasks.status_code == 404 or tasks.status_code == 200 and upstream.json_body(tasks).get("task_ids") == []:
-                    for mid in pending:
-                        self.turns.pop(mid, None)
-                        self.started.pop(mid, None)
+                core.owui_resume_tasks(self.turns, self.started, pending, tasks.status_code,
+                                       upstream.json_body(tasks) if tasks.status_code == 200 else {})
             self._released()
         self._set("up")
         log.info("owui %d: соединение установлено", acc.id)
@@ -283,11 +278,17 @@ class Link:
         """Кадры сервера до обрыва (исключение) или простоя (`True`)."""
         while True:
             frame = await self._recv(self.silence)
-            if frame == "2":
+            action, data = core.owui_socket_action(frame, False, REFUSAL)
+            if action == "ping":
                 await self.transport.send("3")
-            elif frame.startswith("42"):
-                await self._event(frame[2:])
-            elif frame.startswith(("41", "44", "1")):
+            elif action == "refuse":                  # иначе Open WebUI ждёт обратный вызов несколько минут
+                await self.transport.send(data)
+                log.info("owui %d: отказ обратному вызову", self.acc.id)
+            elif action == "events":
+                for event in data:
+                    self._release(event)
+                    self.publish(event)
+            elif action == "drop":
                 raise _Dropped("closed")
             await self._rejoin()
             if self._idle():
@@ -304,16 +305,6 @@ class Link:
             await self.transport.send(core.owui_wire_token(token, True))
             self.sent_token = token
 
-    async def _event(self, body: str) -> None:
-        callback, events = core.owui_frame(body)
-        if callback:                                  # обратный вызов: ответ сразу, иначе Open WebUI ждёт минуты
-            await self.transport.send(core.owui_wire_refusal(callback, REFUSAL))
-            log.info("owui %d: отказ обратному вызову", self.acc.id)
-            return
-        for event in events:
-            self._release(event)
-            self.publish(event)
-
     def _release(self, event: dict) -> None:
         """Ответ из Студии кончился (итог, ошибка, пауза или конец ответа в чате) — он больше не держит сокет.
         Итог, ошибка и пауза такого ответа — push владельцу (вне экрана, без текста ответа и вопроса модели)."""
@@ -323,9 +314,8 @@ class Link:
         if not released:
             return
         if notice:
-            words = push.DECISION_NOTICE if notice == "ask" else push.CHAT_NOTICES[0 if event["error"] is None else 1]
-            push.notify_later(self.acc.user_id, words, f"owui/{self.acc.id}/{event['chat_id']}", event["message_id"],
-                              title=push.OWUI_TITLE, quiet=True, kind=notice)
+            signal = core.owui_signal(self.acc.id, event, notice, push.DECISION_NOTICE, push.CHAT_NOTICES)
+            push.notify_later(self.acc.user_id, *signal, title=push.OWUI_TITLE, quiet=True, kind=notice)
         self._released()
 
     async def close(self) -> None:
@@ -425,8 +415,7 @@ def forget_chat(aid, chat_id):
 
 async def drop_account(aid: int) -> None:
     """Закрыть соединение учётки (удаление учётки, учётка Студии удалена или отключена)."""
-    for key in [key for key in WAITING if key[0] == aid]:
-        del WAITING[key]
+    core.owui_drop_waiting(WAITING, aid)
     link = LINKS.pop(aid, None)
     if link is not None:
         await link.close()
@@ -438,11 +427,7 @@ async def restart_account(acc) -> None:
     if previous is None:
         return
     replacement = LINKS[acc.id] = Link(acc)
-    replacement.watchers, replacement.turns = previous.watchers, previous.turns
-    replacement.since, replacement.shown = previous.since, previous.shown
-    replacement.started, replacement.inactive = previous.started, previous.inactive
-    previous.started, previous.inactive = {}, {}
-    previous.watchers, previous.turns = [], {}
+    core.owui_transfer_link(previous, replacement)
     replacement._set("down")
     await previous.close()
 

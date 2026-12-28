@@ -14,7 +14,7 @@ import threading
 
 import pypdfium2
 import pypdfium2.raw as pdfium_c
-from PIL import Image, ImageChops, ImageFilter, ImageOps, UnidentifiedImageError
+from PIL import Image, UnidentifiedImageError
 
 import documents
 import image_upload
@@ -111,20 +111,11 @@ def render_page(data: bytes, index: int, dpi: int = RENDER_DPI) -> bytes:
     with PDFIUM:
         pdf = _open(data)
         try:
-            if not 0 <= index < len(pdf):
+            image = core.pdf_bitmap(pdf, index, dpi, MAX_SIDE)
+            if image is None:
                 raise ScanError(BROKEN)
-            page = pdf[index]
-            try:
-                scale = core.scan_scale(page.get_size(), dpi, MAX_SIDE)
-                bitmap = page.render(scale=scale, draw_annots=True, force_halftone=True)
-                try:
-                    image = bitmap.to_pil().convert("RGB")    # копия из буфера PDFium
-                finally:
-                    bitmap.close()
-            except pypdfium2.PdfiumError:
-                raise ScanError(BROKEN) from None
-            finally:
-                page.close()
+        except pypdfium2.PdfiumError:
+            raise ScanError(BROKEN) from None
         finally:
             pdf.close()
     image.thumbnail((MAX_SIDE, MAX_SIDE))                 # округление масштаба не даст 2201
@@ -161,16 +152,7 @@ def photo_png(raw: bytes) -> bytes:
     check_photo(raw)                     # не больше VIDEO_PIXELS — предупреждения Pillow здесь не бывает
     try:
         with Image.open(io.BytesIO(raw)) as image:
-            if image.format == "JPEG":
-                image.draft("RGB", (MAX_SIDE, MAX_SIDE))   # декодер сразу уменьшает в 2–8 раз
-            image.load()
-            image = ImageOps.exif_transpose(image)
-            if "A" in image.getbands() or "transparency" in image.info:
-                rgba = image.convert("RGBA")
-                image = Image.new("RGB", rgba.size, "white")
-                image.paste(rgba, mask=rgba.getchannel("A"))
-            else:
-                image = image.convert("RGB")
+            image = core.scan_rgb(image, MAX_SIDE)
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError,
             Image.DecompressionBombWarning):
         raise ScanError(NOT_PHOTO, 415) from None
@@ -194,22 +176,11 @@ def is_blank(png: bytes) -> bool:
     return core.blank_scan(gray.histogram(), BLANK_STDDEV, lambda: gray.reduce(2).histogram())
 
 
-def _ink_mask(gray: Image.Image, *, deskew: bool) -> Image.Image | None:
-    plan = core.scan_mask(gray.size, deskew, gray.histogram)
-    if plan is None:
-        return None
-    invert, table = plan
-    if invert:
-        gray = ImageOps.invert(gray)
-    contrast = ImageChops.subtract(gray.filter(ImageFilter.BoxBlur(7)), gray)
-    return contrast.point(table)
-
-
 def _deskew_angle(gray: Image.Image) -> float:
     """Искать угол, при котором штрихи собираются в горизонтальные строки."""
     gray.thumbnail((640, 640), Image.Resampling.LANCZOS)
-    mask = _ink_mask(gray, deskew=True)
-    return 0 if mask is None else core.deskew_angle(mask.tobytes(), *gray.size)
+    mask = core.scan_ink(gray.tobytes(), gray.size, True)
+    return 0 if mask is None else core.deskew_angle(mask, *gray.size)
 
 
 def deskew(png: bytes) -> bytes:
@@ -228,8 +199,8 @@ def estimate_glyphs(png: bytes) -> int:
     with Image.open(io.BytesIO(png)) as image:
         gray = image.convert("L")
     gray.thumbnail((1100, 1100), Image.Resampling.LANCZOS)
-    mask = _ink_mask(gray, deskew=False)
-    return 0 if mask is None else core.scan_glyphs(mask.tobytes(), *gray.size)
+    mask = core.scan_ink(gray.tobytes(), gray.size, False)
+    return 0 if mask is None else core.scan_glyphs(mask, *gray.size)
 
 
 def heading_png(png: bytes) -> bytes | None:
@@ -246,10 +217,5 @@ def contrast_variant(png: bytes) -> bytes | None:
     """Перечитать бледную страницу или негатив в прежних координатах."""
     with Image.open(io.BytesIO(png)) as image:
         gray = image.convert("L")
-    low, high = gray.getextrema()
-    invert = core.scan_contrast(gray.histogram(), low, high)
-    if invert is None:
-        return None
-    if invert:
-        gray = ImageOps.invert(gray)
-    return _png(ImageOps.autocontrast(gray).convert("RGB"))
+    rgb = core.scan_levels(gray)
+    return None if rgb is None else _png(rgb)

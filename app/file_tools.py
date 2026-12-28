@@ -2,7 +2,6 @@
 import asyncio
 from io import BytesIO
 from pathlib import PurePosixPath
-import json
 
 from fastapi import APIRouter, HTTPException, Request, Response
 
@@ -143,7 +142,7 @@ def operation(action, files, opts):
     if action == "table" or (action == "convert" and target == "xlsx"):
         rows = table_analysis.input_rows(text, opts.get("delimiter"))
         if opts.get("preview"):
-            return {"columns": rows[0], "rows": len(rows) - 1, "preview": rows[1:11]}
+            return core.file_table_preview(rows)
         return download("table.xlsx", office.spreadsheet(rows, title=sheet))
     if action == "convert" and target == "docx":
         return download("document.docx", exports.text_docx(text, "", markdown=False))
@@ -157,7 +156,7 @@ async def process(action: str, request: Request):
     try:
         # Last multipart part is the settings object. Keep user text and filenames out of URLs.
         data = await documents.read_uploads(request, 52 if action == "python" else 51 if action in ("pack", "slides") else 3)
-        opts = json.loads(data.pop()[1])
+        opts = core.json_decode(data.pop()[1])
     except documents.DocumentError as e:
         raise HTTPException(e.status, {"code": "document", "message": str(e)}) from None
     except (ValueError, IndexError, RecursionError):
@@ -178,13 +177,10 @@ async def execute_files(action, request, data, opts):
                 outputs, text = await python_tool.run(data, opts)
                 auth.recheck(request)
                 return await asyncio.to_thread(collection, outputs, text) if outputs else {"text": text}
-            if action in ("extract", "compare", "minutes", "slides", "merge", "inspect", "report", "sheets", "convert"):
-                for i, (name, raw) in enumerate(data):
-                    if i and action not in ("compare", "merge"):
-                        continue
-                    ext = PurePosixPath(name.lower()).suffix
-                    filename, ext, target = core.file_source(
-                        action, name, ext, opts, office_preview.PAIRS, office_preview.READ_AS)
+            plan = core.file_preparations(action, data, opts, office_preview.PAIRS, office_preview.READ_AS, PurePosixPath)
+            if plan:
+                for i, name, filename, ext, target in plan:
+                    raw = data[i][1]
                     if filename != name:
                         data[i] = (filename, raw)
                     if target == "djvu_layer":
@@ -215,9 +211,7 @@ async def execute_files(action, request, data, opts):
                     html = await asyncio.to_thread(chat_exports._safe_html, result["markdown"])
                     result = download("document.pdf", await chat_exports.render_pdf_async(html))
             if action == "searchable":
-                target = ".pdfa-" + opts.get("ocr_languages", "both")
-                if target not in office_preview.OCR_LANGS:
-                    raise ValueError()
+                target = core.file_conversion_target(action, opts, office_preview.OCR_LANGS)
                 body = await office_preview.convert(data[0][1], ".pdf", target)
                 try:
                     txt = await asyncio.to_thread(documents.extract, "scan.pdf", body)
@@ -227,9 +221,7 @@ async def execute_files(action, request, data, opts):
                     txt = ""
                 result = collection([("searchable.pdf", body), ("searchable.txt", txt.encode())])
             elif result is None:
-                target = "." + opts["target"]
-                if target in office_preview.OCR_LANGS or target == ".images.pdf":
-                    raise ValueError()
+                target = core.file_conversion_target(action, opts, office_preview.OCR_LANGS)
                 result = download("document" + target, await office_preview.convert(data[0][1], suffix, target))
             auth.recheck(request)
             return result

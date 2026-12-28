@@ -1,7 +1,6 @@
 """Read-only reference services. Fixed origins, bounded responses, no saved operator token."""
 import asyncio
 from datetime import date, datetime
-import json
 import os
 from types import SimpleNamespace
 
@@ -58,30 +57,22 @@ def error(message, status=422):
 
 
 async def fetch(url, params=None, *, body=None, auth=None, raw=False, limit=4 << 20, missing=None, headers=None):
-    data = bytearray()
-    method = "GET" if body is None else "POST"
-    if auth is None:
-        key = {"xmlcalendar.ru": "calendar", "isdayoff.ru": "calendar", "www.cbr.ru": "rates",
-               "archive.org": "archive", "gutendex.com": "gutenberg", "www.gutenberg.org": "gutenberg"}[httpx.URL(url).host]
-        outgoing = reference_routes.stream(key, method, url, params=params, json=body, timeout=25)
-    else:
-        outgoing = reference_routes.stream("mts", method, url, conn=SimpleNamespace(id="mts"),
-                                           params=params, json=body, auth=auth,
-                                   headers={"Accept": "application/json", "Content-Type": "application/json", **(headers or {})}, timeout=25)
-    async with outgoing as response:
-        if response.status_code == 404 and missing:
-            error(missing)
-        if not response.is_success:
-            error(f"Сервис вернул HTTP {response.status_code}", 502)
+    data = core.BoundedBody(limit)
+    host = httpx.URL(url).host if auth is None else ""
+    service, method, options = core.reference_http(host, auth is not None, params, body, headers)
+    if auth is not None:
+        options.update(conn=SimpleNamespace(id="mts"), auth=auth)
+    async with reference_routes.stream(service, method, url, **options) as response:
+        if issue := core.reference_refusal(response.status_code, missing):
+            error(*issue)
         async for part in response.aiter_bytes():
-            data.extend(part)
-            if len(data) > limit:
+            if not data.append(part):
                 error("Ответ слишком большой")
-    return bytes(data) if raw else json.loads(data)
+    return data.take() if raw else core.json_decode(data.take())
 
 
 def period(q):
-    if not q.start or not q.end or not 0 <= (q.end - q.start).days <= 365:
+    if not core.reference_period(q.start, q.end):
         error("Укажите период до года")
 
 
@@ -97,10 +88,8 @@ def relative_period(action, q, uid):
         error(str(exc))
 
 
-async def xml_days(q):
-    period(q)
-    years = range(q.start.year, q.end.year + 1)
-    calendars = await asyncio.gather(*(fetch(f"https://xmlcalendar.ru/data/ru/{year}/calendar.json") for year in years))
+async def xml_days(q, urls):
+    calendars = await asyncio.gather(*(fetch(url) for url in urls))
     try:
         return core.calendar_days(q.start.year, calendars)
     except ValueError as exc:
@@ -113,18 +102,18 @@ async def xml_days(q):
 
 async def calendar(q):
     period(q)
+    urls, fallback = core.calendar_requests(q.start, q.end)
     source = "xmlcalendar.ru"
     try:
-        days = await xml_days(q)
+        days = await xml_days(q, urls)
     except (httpx.HTTPError, HTTPException, TimeoutError, ValueError, KeyError, TypeError):
-        year, month = q.start.year, q.start.month
-        if (year, month) != (q.end.year, q.end.month):
+        if fallback is None:
             raise
         source = "isdayoff.ru"
-        raw = await fetch("https://isdayoff.ru/api/getdata", {"year": year, "month": month, "pre": 1}, raw=True)
+        raw = await fetch("https://isdayoff.ru/api/getdata", fallback, raw=True)
         codes = raw.decode("ascii").strip()
         try:
-            days = core.day_codes(year, month, codes)
+            days = core.day_codes(fallback["year"], fallback["month"], codes)
         except ValueError:
             error("Неизвестный формат календаря", 502)
     return core.calendar_report(q.start, q.end, q.hours, days, source)
@@ -140,23 +129,17 @@ async def rates(q):
     if not q.end:
         return snapshot
     series = {}
-    for code, identifier in snapshot.items():
-        raw = await fetch("https://www.cbr.ru/scripts/XML_dynamic.asp",
-                          core.rates_params(q.start, q.end, identifier), raw=True)
+    for code, params in core.rates_requests(q.start, q.end, snapshot):
+        raw = await fetch("https://www.cbr.ru/scripts/XML_dynamic.asp", params, raw=True)
         series[code] = core.rate_history(fromstring(raw))
     return {"series": series}
 
 
 async def library(q, torrents):
-    words = core.catalogue_query(q.query)
-    if not words:
+    query = core.reference_library(q, torrents, library_search.allowed_categories() if torrents else None)
+    if query is None:
         error("Укажите название или автора")
-    if torrents:
-        params = core.archive_torrents(words, q.category, library_search.allowed_categories(), q.limit)
-        found = await fetch("https://archive.org/advancedsearch.php", params)
-        return {"results": core.archive_results(found["response"]["docs"])}
-    found = await fetch("https://gutendex.com/books/", {"search": words, "copyright": "false"})
-    return {"results": core.book_results(found["results"], q.limit)}
+    return core.reference_books(await fetch(*query), torrents, q.limit)
 
 
 def statement(data):
@@ -185,16 +168,16 @@ async def mts(action, q, request):
     if token is None:
         error("Нужен токен МТС Бизнес API")
     try:
-        results = []
+        results = core.MtsBatch(action, numbers, admin_only, q.excel)
         for route, params, body in requests:
             auth.recheck(request)
             value = await fetch(MTS + route, params, body=body, auth="Bearer " + token, headers=mts_tools.headers(action, q))
-            results.append(value if admin_only else core.masked_fields(value))
-        result = dict(zip(numbers, results)) if action == "bulk" else results[0]
+            results.append(value)
+        result = results.result()
     except upstream.UpstreamRefused:
         error("Адрес МТС отклонён сетевой политикой Studio", 403)
     auth.recheck(request)
-    if action in ("statement", "statement-account", "extended", "extended-account") and q.excel:
+    if results.excel:
         return file_tools.download("statement.xlsx", await asyncio.to_thread(statement, result))
     return {"result": result}
 
@@ -204,43 +187,37 @@ async def lookup(action: str, q: Query, request: Request):
     try:
         async with asyncio.timeout(135), SLOTS:
             auth.recheck(request)
-            if action.startswith("mts-"):
-                return await mts(action[4:], q, request)
-            if action in ("rates", "calendar"):
-                relative_period(action, q, request.state.user.id)
-            if action == "rates":
-                return await rates(q)
-            if action == "calendar":
-                return await calendar(q)
-            if action in ("youtube", "video-info"):
-                if action == "video-info" and q.playlist:
-                    return await web.playlist(q.query)
-                return await web.youtube(q.query, timed=action == "youtube", info_only=action == "video-info",
-                                         language=q.language, fallback=q.fallback)
-            if action == "torrents":
-                categories = library_search.allowed_categories()
-                limit = core.reference_limit(q.category, categories, q.limit, os.getenv("STUDIO_TORRENT_MAX", ""))
-                if limit is None:
-                    error("Категория не разрешена для поиска", 403)
-                q.limit = limit
-            if action == "catalogue-book" or (action in ("books", "torrents") and (q.catalogues or q.search_id)):
+            categories = library_search.allowed_categories() if action == "torrents" else None
+            route, arg = core.reference_action(action, q, categories, os.getenv("STUDIO_TORRENT_MAX", ""))
+            if route == "mts":
+                return await mts(arg, q, request)
+            if route in ("rates", "calendar"):
+                relative_period(route, q, request.state.user.id)
+                return await (rates(q) if route == "rates" else calendar(q))
+            if route == "playlist":
+                return await web.playlist(q.query)
+            if route == "youtube":
+                return await web.youtube(q.query, **arg)
+            if route == "denied":
+                error("Категория не разрешена для поиска", 403)
+            if route in ("catalogue-book", "catalogue"):
                 try:
-                    if action == "catalogue-book":
+                    if route == "catalogue-book":
                         fmt, body = await library_search.download(request.state.user.id, q.search_id, q.row)
                         data = file_tools.download("book." + fmt, body)
                     else:
-                        data = await library_search.lookup(request.state.user.id, q, action == "torrents")
+                        data = await library_search.lookup(request.state.user.id, q, arg)
                 except (ValueError, KeyError, upstream.UpstreamRefused):
                     error("Проверьте код поиска, запрос и доступные каталоги")
                 auth.recheck(request)
                 return data
-            if action in ("books", "torrents"):
-                result = await library(q, action == "torrents")
-                if action == "torrents":
+            if route == "library":
+                result = await library(q, arg)
+                if arg:
                     result["search_id"] = library_search.remember(request.state.user.id, result["results"])
                 return result
-            if action == "book" and (url := core.gutenberg_download(q.number)):
-                data = await fetch(url, raw=True, limit=documents.DOC_MAX, missing="Проверьте номер книги")
+            if route == "book":
+                data = await fetch(arg, raw=True, limit=documents.DOC_MAX, missing="Проверьте номер книги")
                 if data.startswith(b"PK"):
                     auth.recheck(request)
                     if q.book_format != "epub":

@@ -36,11 +36,9 @@
 import asyncio
 from contextlib import asynccontextmanager
 from functools import partial
-import json
 import logging
 import uuid
 from dataclasses import dataclass, field
-from urllib.parse import unquote
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -135,9 +133,7 @@ def detail(job: Job) -> str:
 
 def waiting(row) -> str:
     """Слова ждущей записи: место в очереди пользователя (п. 7)."""
-    ahead = state.DB.execute("SELECT COUNT(*) FROM transcripts WHERE user_id = ? AND state = 'queued'"
-                             " AND (created < ? OR (created = ? AND id < ?))",
-                             (row["user_id"], row["created"], row["created"], row["id"])).fetchone()[0]
+    ahead = state.DB.execute(*core.audio_queue_ahead(row, None)).fetchone()[0]
     return f"{QUEUED} · {ahead + 1}"
 
 
@@ -180,13 +176,11 @@ def _out(row, segments: "list | None" = None) -> dict:
     if row["mcp_source"]:
         out["mcp"] = mcp_sections.public_media_source(row["mcp_source"])
     if segments is not None:
-        out["segments"] = segments
         files = state.DB.execute("SELECT m.id, m.download_name AS name FROM transcript_files f JOIN media m"
                                  " ON m.id = f.media_id AND m.user_id = f.user_id"
                                  " WHERE f.user_id = ? AND f.transcript_id = ? ORDER BY f.rowid",
                                  (row["user_id"], row["id"])).fetchall()
-        if files:
-            out["files"] = [dict(file) for file in files]
+        core.transcript_response(out, segments, files)
     return card.mark(out, "transcribe", row)
 
 
@@ -195,10 +189,8 @@ def _store(job: Job) -> None:
 
 
 def _finish(tid: str, state_: str, detail_: str, **extra) -> None:
-    cols = "".join(f", {k} = ?" for k in extra)                  # имена — из кода, не из запроса
-    changed = state.DB.execute(f"UPDATE transcripts SET state = ?, detail = ?, finished = ?{cols}"
-                               " WHERE id = ? AND finished IS NULL",
-                               (state_, detail_, clock.NOW(), *extra.values(), tid)).rowcount
+    sql, args, _ = core.audio_finish(tid, state_, detail_, clock.NOW(), extra, None, None)
+    changed = state.DB.execute(sql, args).rowcount
     EPOCHS.pop(tid, None)
     MINUTES.pop(tid, None)
     DUBBING.pop(tid, None)
@@ -239,7 +231,7 @@ async def _runner(user_id: int) -> None:
         if not state.DB.execute("UPDATE transcripts SET state = 'working', detail = 'готовлю запись'"
                                 " WHERE id = ? AND state = 'queued'", (row["id"],)).rowcount:
             continue
-        source = json.loads(row["mcp_source"]) if row["mcp_source"] else None
+        source = core.json_decode(row["mcp_source"]) if row["mcp_source"] else None
         conn = None
         if source is None:
             try:
@@ -247,10 +239,7 @@ async def _runner(user_id: int) -> None:
                 conn = connections.get(user_id, row["connection_id"], gate=False)
             except HTTPException:                    # подключение удалили, пока запись ждала
                 pass
-        job = Job(id=row["id"], user_id=user_id, conn=conn, model=row["model"],
-                  source_media_id=row["source_media_id"], language=row["language"],
-                  listen_media_id=row["listen_media_id"], mcp_source=source, stage_at=now,
-                  minutes_kind=MINUTES.pop(row["id"], ""), dubbing=DUBBING.pop(row["id"], None))
+        job = Job(**core.audio_initial(row, user_id, conn, source, now, MINUTES, DUBBING))
         JOBS[job.id] = job
         with operations.restore(epoch):
             job.task = asyncio.create_task(run(job))
@@ -259,9 +248,8 @@ async def _runner(user_id: int) -> None:
 
 
 def _finish_unstarted(job: Job) -> None:
-    if JOBS.get(job.id) is job:
-        state_, detail_ = ("cancelled", "отменено") if job.by_user else ("error", INTERRUPTED)
-        _finish(job.id, state_, detail_)
+    if outcome := core.audio_unstarted(JOBS, job, INTERRUPTED):
+        _finish(job.id, *outcome)
         JOBS.pop(job.id)
 
 
@@ -277,11 +265,9 @@ async def _recognize(job: Job, path) -> list:
         try:
             return await speech.transcribe(job.conn, job.model, path, "audio/mpeg", job.language)
         except speech.Busy:
-            now = clock.NOW()
-            waited_from = now if waited_from is None else waited_from
-            if now - waited_from >= WAIT_MAX_SEC:
+            waited_from = core.audio_wait(job, waited_from, clock.NOW(), WAIT_MAX_SEC, None)
+            if waited_from is None:
                 raise JobError(f"карта занята дольше {WAIT_MAX_SEC // 60} минут — попробуйте позже") from None
-            job.stage, job.stage_at = "жду карту", waited_from
             _store(job)
             await clock.SLEEP(RETRY_SEC)
             job.stage, job.stage_at = "распознаю", clock.NOW()
@@ -411,14 +397,10 @@ async def run(job: Job) -> None:
                 for filename, body in outputs:
                     mime = "text/markdown" if filename.endswith(".md") else exports.TYPES["docx"]
                     job.files.append(await media.save_async(job.user_id, body, mime, filename))
-            payload = core.json_encode({"segments": segments, "raw": raw},
-                                 ensure_ascii=False).encode("utf-8")
+            payload = core.transcript_payload(segments, raw)
             result = await media.save_async(job.user_id, payload, "application/json", "transcript.json")
-            state.DB.executemany("INSERT INTO transcript_files(transcript_id, user_id, media_id) VALUES (?, ?, ?)",
-                                 ((job.id, job.user_id, mid) for mid in job.files))
-            outcome = ("done", "готово", {"result_media_id": result,
-                                          "listen_media_id": job.listen_media_id or new_copy,
-                                          "speakers": speakers, "text": text})
+            files, outcome = core.transcript_completed(job, result, new_copy, speakers, text)
+            state.DB.executemany("INSERT INTO transcript_files(transcript_id, user_id, media_id) VALUES (?, ?, ?)", files)
             log.info("расшифровка %s: готова", job.id[:8])
         except (JobError, audio.AudioError, speech.SpeechError, media.StorageError) as e:
             outcome = ("error", str(e), {})
@@ -491,24 +473,20 @@ def resume() -> None:
     эпохой старта (очистка истории после него их сохранение запрещает, как у принятых запросом)."""
     rows = state.DB.execute("SELECT id,user_id FROM transcripts WHERE state='queued' AND deleted IS NULL"
                             " AND user_id IN (SELECT id FROM users WHERE disabled=0)").fetchall()
-    for row in rows:
-        EPOCHS[row["id"]] = operations.snapshot(row["user_id"])
-    for uid in {row["user_id"] for row in rows}:
+    for uid in core.audio_resume(rows, EPOCHS, operations.snapshot):
         kick(uid)
 
 
 async def _cancel(jobs: list[Job]) -> None:
-    for job in jobs:
-        if not job.by_user:
-            job.by_user = True
-            job.task.cancel()
-    await asyncio.gather(*(asyncio.shield(j.task) for j in jobs), return_exceptions=True)
+    cancel, wait = core.audio_stop_plan(jobs, True)
+    for task in cancel:
+        task.cancel()
+    await asyncio.gather(*(asyncio.shield(task) for task in wait), return_exceptions=True)
 
 
 def _drop_waiting(user_id: int, tid: "str | None" = None) -> int:
     """Ждущие записи пользователя (или одна) — `cancelled`; итог — сколько."""
-    rows = state.DB.execute("SELECT id FROM transcripts WHERE user_id = ? AND state = 'queued'"
-                            + (" AND id = ?" if tid else ""), (user_id, tid) if tid else (user_id,)).fetchall()
+    rows = state.DB.execute(*core.audio_queue_drop(False, user_id, tid, None)).fetchall()
     for (wid,) in rows:
         _finish(wid, "cancelled", "отменено")
     return len(rows)
@@ -517,19 +495,17 @@ def _drop_waiting(user_id: int, tid: "str | None" = None) -> int:
 async def stop_user(user_id: int) -> None:
     """Стирание истории, удаление и отключение учётки: её расшифровки — и ждущие — останавливаются."""
     _drop_waiting(user_id)
-    await _cancel([j for j in JOBS.values() if j.user_id == user_id and j.task is not None and not j.task.done()])
+    await _cancel(core.audio_active_jobs(JOBS, user_id, None))
 
 
 async def stop() -> None:
     """Остановка службы: задания записывают «прервано» и кончаются до закрытия базы; ждущие остаются."""
     runners = list(RUNNERS.values())
-    jobs = [j for j in JOBS.values() if j.task is not None and not j.task.done()]
-    for task in runners:
+    jobs = core.audio_active_jobs(JOBS, None, None)
+    cancel, wait = core.audio_stop_plan(jobs, False)
+    for task in (*runners, *cancel):
         task.cancel()
-    for job in jobs:
-        if not job.by_user:
-            job.task.cancel()
-    await asyncio.gather(*runners, *(j.task for j in jobs), return_exceptions=True)
+    await asyncio.gather(*runners, *wait, return_exceptions=True)
     EPOCHS.clear()                                   # ждущие остаются в базе; эпоху им даст `resume`
 
 
@@ -548,7 +524,7 @@ async def backfill_text() -> int:
         last = row["id"]
         try:
             data = await asyncio.to_thread(media.path(row["user_id"], row["result_media_id"]).read_bytes)
-            result = json.loads(data)
+            result = core.json_decode(data)
         except (HTTPException, FileNotFoundError, ValueError):
             continue
         except OSError:
@@ -574,10 +550,6 @@ def start_backfill() -> asyncio.Task:
 def _name(raw: str) -> str:
     # NFC: имя идёт в поиск (search_transcripts_*), разложенное «й» из архива macOS иначе не находилось бы
     return core.transcript_name(raw or "", NAME_MAX)
-
-
-def _int_header(request: Request, key: str) -> "int | None":
-    return core.document_integer(request.headers.get(key, ""), 19)
 
 
 def _language(value) -> "str | None":
@@ -606,18 +578,14 @@ def _mcp_language(value):
 async def upload(request: Request):
     uid = request.state.user.id
     selection = mcp_sections.media_source_header(request)
-    raw_language = unquote(request.headers.get("x-studio-language", "")).strip()
+    raw_language, connection_id, chosen_model = core.transcript_headers(request.headers)
     language = (_mcp_language if selection else _language)(raw_language)
-    chosen_model = unquote(request.headers.get("x-studio-model-encoded", "")) or request.headers.get("x-studio-model")
-    conn, model, mcp_source = _source(uid, selection, _int_header(request, "x-studio-connection"), chosen_model or None)
+    conn, model, mcp_source = _source(uid, selection, connection_id, chosen_model)
     if _full_queue(uid):
         raise _busy()
-    name = _name(request.headers.get("x-studio-name", ""))
-    mime = forms.audio_type(request.headers.get("content-type", ""), name)
+    name, mime, length, kind = core.transcript_file_info(request.headers, NAME_MAX, forms.AUDIO_EXT)
     if mime is None:
         raise HTTPException(415, {"code": "format", "message": forms.NOT_AUDIO})
-    length = _int_header(request, "content-length")
-    kind = request.headers.get("x-studio-minutes", "")
     if kind and (kind not in minutes.FORMS or selection):
         raise HTTPException(422, {"code": "minutes", "message": "Проверьте текст и форму протокола"})
     result = await enqueue_stream(request, request.stream(), name, mime, conn, model, language, length=length,
@@ -679,10 +647,8 @@ async def enqueue_stream(request, stream, name, mime, conn, model, language, *, 
 def _enqueue(uid: int, conn, model: str, name: str, source: str, language: "str | None", *, listen=None,
              mcp_source=None) -> dict:
     tid, now = uuid.uuid4().hex, clock.NOW()
-    state.DB.execute("INSERT INTO transcripts(id, user_id, connection_id, model, name, source_media_id, state, detail,"
-                     " created, language, listen_media_id, mcp_source) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)",
-                     (tid, uid, conn.id if conn else None, model, name, source, QUEUED, now, language, listen,
-                      core.json_encode(mcp_source) if mcp_source else None))
+    state.DB.execute(*core.transcript_insert(tid, uid, conn, model, name, source, QUEUED, now,
+                                             language, listen, mcp_source))
     return _start_queued(uid, tid)
 
 
@@ -710,7 +676,7 @@ async def retry(tid: str, body: RetryIn, request: Request):
     if not source:
         raise HTTPException(404, media.GONE)
     if row["mcp_source"] and not body.model_fields_set.intersection({"mcp", "connection_id", "model"}):
-        mcp_source = json.loads(row["mcp_source"])
+        mcp_source = core.json_decode(row["mcp_source"])
         mcp_sections.media_source_item(uid, "transcribe", mcp_source)
         conn, model = None, row["model"]
     else:
@@ -724,10 +690,7 @@ async def retry(tid: str, body: RetryIn, request: Request):
         raise HTTPException(404, media.GONE)
     operations.check(uid)
     if row["state"] in ("error", "cancelled"):
-        state.DB.execute("UPDATE transcripts SET connection_id = ?, model = ?, language = ?, mcp_source = ?, state = 'queued',"
-                         " detail = ?, created = ?, finished = NULL, duration = NULL WHERE id = ? AND user_id = ?",
-                         (conn.id if conn else None, model, language, core.json_encode(mcp_source) if mcp_source else None,
-                          QUEUED, clock.NOW(), tid, uid))
+        state.DB.execute(*core.transcript_retry(tid, uid, conn, model, language, mcp_source, QUEUED, clock.NOW()))
         return _start_queued(uid, tid)
     # Готовый результат остаётся доступен, пока другая попытка с тем же источником выполняется независимо.
     return _enqueue(uid, conn, model, row["name"], source, language, listen=listen, mcp_source=mcp_source)
@@ -760,14 +723,14 @@ async def result_of(user_id: int, row) -> dict:
                                 (row["id"], user_id)).fetchone()
         if data is None:
             raise HTTPException(404, media.GONE)
-        return json.loads(data["legacy_result"])
+        return core.json_decode(data["legacy_result"])
     try:
         data = await asyncio.to_thread(media.path(user_id, row["result_media_id"]).read_bytes)
     except FileNotFoundError:
         raise HTTPException(404, media.GONE) from None
     except OSError:
         raise HTTPException(503, forms.STORAGE) from None
-    return json.loads(data)
+    return core.json_decode(data)
 
 
 def _done(user_id: int, tid: str):
@@ -848,9 +811,7 @@ async def patch_transcript(tid: str, body: EditIn, request: Request):
     row = _done(uid, tid)                            # после чтения файла: свежие правки, без await до UPDATE
     if body.name is not None:
         _rename(uid, tid, body.name)
-    edits = edits_of(row)
-    segments, edited, text = core.apply_edits(result["segments"], edits, checked, MARKER_PREFIX, MARKER_SUFFIX)
-    stored = core.json_encode(edits, ensure_ascii=False) if edited else None
+    segments, stored, text = core.transcript_patch(row, result["segments"], checked, MARKER_PREFIX, MARKER_SUFFIX)
     state.DB.execute("UPDATE transcripts SET edits = ?, text = ? WHERE id = ?",
                      (stored, text, tid))
     log.info("расшифровка %s: правка", tid[:8])
@@ -941,8 +902,7 @@ async def purge(user_id: int, item_id: str) -> None:
             state.DB.execute("DELETE FROM mcp_section_jobs WHERE id = ? AND user_id = ? AND section = 'transcribe'",
                              (item_id, user_id))
         state.DB.execute("DELETE FROM transcripts WHERE id = ?", (item_id,))
-    files = {row["source_media_id"], row["result_media_id"], row["listen_media_id"]} | {file["media_id"] for file in extras}
-    for media_id in files - {None, ""}:
+    for media_id in core.transcript_media(row, extras):
         if not media.referenced(user_id, media_id):
             await media.delete_async(user_id, media_id)
     log.info("расшифровка %s: удалена", item_id[:8])

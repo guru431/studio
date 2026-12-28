@@ -73,15 +73,14 @@ def _info(data: bytes) -> dict:
 
 
 def _split(reader: PdfReader, parts, stem: str) -> tuple[bytes, str]:
-    def render(refs):
-        return _write(_copy(reader, [n for _, n in refs]))
+    def render(indices):
+        return _write(_copy(reader, indices))
 
     if len(parts) == 1:
-        return render(parts[0][1]), parts[0][0]
+        return render([n for _, n in parts[0][1]]), parts[0][0]
     with _Output() as out:
         with ZipFile(out, "w") as archive:
-            for name, refs in parts:
-                archive.writestr(name, render(refs))
+            core.pdf_archive(archive, parts, render, False)
         return out.getvalue(), f"{stem}-parts.zip"
 
 
@@ -159,8 +158,8 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
     if issue := core.pdf_inputs(operation, len(files)):
         raise PdfToolError(issue)
     if operation == "merge":
-        files = [(name, _merge_input(data)) for name, data in files]
-        if sum(len(data) for _, data in files) > OUTPUT_MAX:
+        files = core.pdf_combine(files, _merge_input, OUTPUT_MAX)
+        if files is None:
             raise PdfToolError("Слишком много данных для объединения", 413)
     readers = [_read(data) for _, data in files]
     counts = [len(reader.pages) for reader in readers]
@@ -208,8 +207,7 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
             return ocr_render.render_page(data, index, dpi), name
         with _Output() as out:
             with ZipFile(out, "w") as archive:
-                for index, name in names:
-                    archive.writestr(name, ocr_render.render_page(data, index, dpi))
+                core.pdf_archive(archive, names, lambda i: ocr_render.render_page(data, i, dpi), True)
             return out.getvalue(), output_name
     if operation == "spread":
         with _Output() as output:
@@ -221,8 +219,7 @@ def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angl
         return _write(_copy(reader, picks)), output_name
     if operation == "rotate":
         writer = PdfWriter(clone_from=reader)
-        for index in plan["rotated"]:
-            writer.pages[index].rotate(angle)
+        core.pdf_rotation(writer, plan["rotated"], angle)
         return _write(writer), output_name
 
     writer = PdfWriter(clone_from=reader)

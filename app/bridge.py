@@ -216,14 +216,13 @@ def _close_later(link: "Link", code: int) -> None:
 
 def tag(digest: str) -> str:
     """Признак сессии студии для моста: из него не получить ни дайджест, ни токен сессии."""
-    return core.sha256_hex(("studio-code\0" + digest).encode())[:32]
+    return core.agent_session_tag(digest)
 
 
 def device(request: Request) -> str:
     """С какого устройства действие: «телефон» или «браузер» по сессии запроса и начало её признака."""
     row = state.DB.execute("SELECT mobile FROM sessions WHERE digest = ?", (request.state.digest,)).fetchone()
-    kind = "телефон" if row is not None and row["mobile"] else "браузер"
-    return f"{kind} {tag(request.state.digest)[:6]}"
+    return core.agent_device_name(row, request.state.digest)
 
 
 def record(user_id: int, agent_id: int, agent_name: str, kind: str, *,
@@ -366,9 +365,8 @@ def deliver(link: Link, frame: dict) -> None:
     except ValueError:
         raise ProtocolError("t") from None
     if t == "res":
-        rid = frame.get("id")
-        fut = link.pending.get(rid) if isinstance(rid, str) else None
-        if fut is not None and not fut.done():
+        fut = core.agent_pending(link.pending, frame.get("id"))
+        if fut is not None:
             fut.set_result(frame)
     elif t == "studio_check":
         if LINKS.get(link.agent_id) is link:
@@ -431,10 +429,10 @@ async def _studio_check(link, rid, probe):
 
 def _phone_turn(link, item, done):
     """Запоздалый кадр не попадает в новый ход. Потерянное подтверждение можно получить повторно."""
-    turn = item.get("turn")
-    if not isinstance(turn, str) or not studio_cli_api.ID.fullmatch(turn):
+    found = core.phone_scope(link.agent_id, item)
+    if found is None:
         return False
-    scope = link.agent_id, item["project"], item["chat"]
+    turn, scope = found
     active = state.DB.execute("SELECT turn FROM studio_cli_turns WHERE agent_id=? AND project=? AND chat=?"
                               " ORDER BY rowid DESC LIMIT 1", scope).fetchone()
     if done:
@@ -559,12 +557,9 @@ def _after_turn(link: Link, frame: dict, *, recovered=False) -> None:
 def _addressee(link: Link, frame: dict) -> int | None:
     """Кому push хода: начавшему его участнику, пока проект ему выдан (отозван — никому: владельцу о чужих ходах
     не шлём); нет записи — владельцу компьютера."""
-    started = INITIATORS.get((link.agent_id, frame["project"], frame["chat"]))
-    member = started.user_id if started is not None else None
-    if member is None:
-        return link.user_id
-    import project_access                # он импортирует этот модуль: на загрузке — кольцо
-    return member if frame["project"] in project_access.projects(member, link.agent_id) else None
+    import project_access
+    return core.agent_notice_owner(INITIATORS, link.agent_id, link.user_id, frame["project"], frame["chat"],
+                                   project_access.projects)
 
 
 def _place(link: Link, frame: dict) -> str:
@@ -583,8 +578,7 @@ def _push(link: Link, frame: dict, *, notify: bool = True) -> None:
     _card(link, frame, body)
     if not notify or body is None or user_id is None or watching(link.agent_id, frame["chat"], user_id, frame["project"]):
         return
-    push.notify_later(user_id, body, f"code/{link.agent_id}/{frame['project']}/{frame['chat']}",
-                      f"code-{frame['chat']}", kind=kind)
+    push.notify_later(user_id, body, *core.agent_notice(link.agent_id, frame["project"], frame["chat"]), kind=kind)
 
 
 def _card(link: Link, frame: dict, body: dict | None) -> None:
@@ -619,7 +613,7 @@ def remind() -> None:
         intervals, muted = push.reminders(user_id), push.muted(user_id, "ask")
         due = core.reminder_due(card, intervals, muted, now, REMIND_TIMES)
         if due:
-            push.notify_later(user_id, card["body"], f"code/{agent_id}/{card['project']}/{chat}", f"code-{chat}",
+            push.notify_later(user_id, card["body"], *core.agent_notice(agent_id, card["project"], chat),
                               kind="ask", skip=frozenset(intervals) - due)
 
 
@@ -659,7 +653,7 @@ async def call(agent_id: int, op: str, session: str, timeout: float | None = Non
         # Срок ответа — от конца отправки: кадр с вложениями хода (до 40 МиБ) по медленному каналу уходит дольше
         # него, а отказ после частичной отправки не помешал бы кадру дойти и ходу начаться.
         try:
-            await asyncio.wait_for(link.send({"t": "req", "id": rid, "op": op, "session": session, **args}), SEND_SEC)
+            await asyncio.wait_for(link.send(core.agent_request_frame(rid, op, session, args)), SEND_SEC)
         except TimeoutError:
             raise
         except Exception:
@@ -667,10 +661,10 @@ async def call(agent_id: int, op: str, session: str, timeout: float | None = Non
         frame = await asyncio.wait_for(fut, CALL_SEC if timeout is None else timeout)
     finally:
         link.pending.pop(rid, None)
-    if frame.get("ok") is True:
-        data = frame.get("data")
-        return data if isinstance(data, dict) else {}
-    raise _refusal(frame)
+    data = core.agent_reply_data(frame)
+    if data is None:
+        raise _refusal(frame)
+    return data
 
 
 # ---- наблюдатели ---------------------------------------------------------------
@@ -776,11 +770,9 @@ def _frame(message: dict, link: Link) -> "dict | None":
         request_id = core.response_head(text, FRAME_MAX, EVENT_FRAME_MAX)
     except ValueError:
         raise ProtocolError("frame") from None
-    if request_id is not None:
-        fut = link.pending.get(request_id)
-        if fut is None or fut.done():
-            log.warning("агент %d: большой ответ без просьбы — пропущен", link.agent_id)
-            return None
+    if request_id is not None and core.agent_pending(link.pending, request_id) is None:
+        log.warning("агент %d: большой ответ без просьбы — пропущен", link.agent_id)
+        return None
     try:
         return core.bridge_frame_json(text, VALUES_MAX)
     except ValueError as exc:

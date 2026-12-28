@@ -308,7 +308,7 @@ fn questions<'py>(
         return Ok(None);
     };
     if args.is_instance_of::<PyString>() {
-        args = match py.import("json")?.call_method1("loads", (args,)) {
+        args = match crate::agent_json::json_decode(&args) {
             Ok(data) => data,
             Err(e) if e.is_instance_of::<PyValueError>(py) => return Ok(None),
             Err(e) => return Err(e),
@@ -371,10 +371,7 @@ fn pending<'py>(py: Python<'py>, d: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
     }
     let args = match args.filter(|a| !a.is_none()) {
         Some(a) if a.is_instance_of::<PyString>() => a.extract()?,
-        Some(a) => py
-            .import("json")?
-            .call_method("dumps", (a,), Some(&obj!(py,"ensure_ascii"=>false)))?
-            .extract()?,
+        Some(a) => crate::turn::json(&a)?.extract()?,
         None => String::new(),
     };
     Ok(Some(

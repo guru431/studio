@@ -45,7 +45,7 @@ pub fn layout_only(py: Python<'_>, text: &str) -> PyResult<bool> {
         return Ok(false);
     }
     let keys = ["text", "content", "markdown"];
-    let parsed = match py.import("json")?.call_method1("loads", (text,)) {
+    let parsed = match crate::agent_json::decode_str(py, text) {
         Ok(v) => v,
         Err(e) if e.is_instance_of::<PyValueError>(py) => {
             return Ok(!keys.iter().any(|key| text.contains(&format!("\"{key}\""))));

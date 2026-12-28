@@ -10,7 +10,6 @@ auth.SCREEN_LOCK_PATHS. Сессия запроса — request.state.digest. Pa
 Журнал — только события с id: credential id, открытый ключ,
 вызов, ответы устройства, пароль, PIN и его хеш туда не пишутся."""
 import asyncio
-import json
 import logging
 import re
 import secrets
@@ -166,7 +165,7 @@ def _descriptors(uid: int, sign_in_rp: str | None = None) -> list[PublicKeyCrede
     rows = state.DB.execute("SELECT id, transports FROM passkeys WHERE user_id = ?"
                             " AND (? IS NULL OR login_rp_id = ?) ORDER BY created", (uid, sign_in_rp, sign_in_rp))
     return [PublicKeyCredentialDescriptor(id=webauthn.base64url_to_bytes(r["id"]),
-                                          transports=[AuthenticatorTransport(t) for t in json.loads(r["transports"])])
+                                          transports=[AuthenticatorTransport(t) for t in core.json_decode(r["transports"])])
             for r in rows]
 
 
@@ -180,7 +179,7 @@ def snapshot(uid: int, digest: str, csrf: str, section: str | None = None) -> di
     if policy is None or row is None:
         raise HTTPException(401, {"code": "login", "message": "нужен вход"})
     locked = lock_policy.expired(policy) and lock_policy.protected(policy, section)
-    return core.screen_state(row, policy, json.loads(policy["screen_lock_sections"]), locked, _has_keys(uid), csrf, PIN_FAILS)
+    return core.screen_state(row, policy, core.json_decode(policy["screen_lock_sections"]), locked, _has_keys(uid), csrf, PIN_FAILS)
 
 
 @router.get("/lock")
@@ -284,13 +283,13 @@ async def set_screen_lock(body: ScreenLock, request: Request):
         raise HTTPException(401, {"code": "login", "message": "нужен вход"})
     if current["screen_lock"] and (not body.enabled or ({"sections", "timeout"} & body.model_fields_set)):
         await auth.confirm_password(uid, body.password or "", "настройка блокировки", digest=request.state.digest)
-    sections = body.sections if body.sections is not None else json.loads(current["screen_lock_sections"])
+    sections = body.sections if body.sections is not None else core.json_decode(current["screen_lock_sections"])
     timeout = body.timeout if body.timeout is not None else current["screen_lock_timeout"]
     state.DB.execute("UPDATE users SET screen_lock = ?, screen_lock_sections = ?, screen_lock_timeout = ? WHERE id = ?",
                      (int(body.enabled), core.json_encode(sections), timeout, uid))
     if body.enabled != bool(current["screen_lock"]):
         _journal(request, "screen_lock_on" if body.enabled else "screen_lock_off")
-    elif body.enabled and (sections != json.loads(current["screen_lock_sections"])
+    elif body.enabled and (sections != core.json_decode(current["screen_lock_sections"])
                            or timeout != current["screen_lock_timeout"]):
         _journal(request, "screen_lock_change")
     if body.enabled:
@@ -347,7 +346,7 @@ async def passkey_options(body: KeyPassword, request: Request):
             authenticator_attachment=AuthenticatorAttachment.PLATFORM, resident_key=ResidentKeyRequirement.PREFERRED,
             user_verification=UserVerificationRequirement.REQUIRED),
         exclude_credentials=_descriptors(user.id))
-    return json.loads(webauthn.options_to_json(options))
+    return core.json_decode(webauthn.options_to_json(options))
 
 
 @router.post("/passkeys", status_code=201)
@@ -423,7 +422,7 @@ def _assertion_options(rp_id: str, challenge: bytes, allowed: list[PublicKeyCred
     options = webauthn.generate_authentication_options(
         rp_id=rp_id, challenge=challenge, allow_credentials=allowed,
         user_verification=UserVerificationRequirement.REQUIRED)
-    return json.loads(webauthn.options_to_json(options))
+    return core.json_decode(webauthn.options_to_json(options))
 
 
 def _verify_assertion(uid: int, credential: dict, challenge: bytes | None, rp_id: str, origin: str,

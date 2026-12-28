@@ -1,5 +1,4 @@
 //! Настройки и каталог MCP. Сервер передаёт только инструменты с проверенным доступом.
-use crate::digests::sha256_hex;
 use crate::instructions::mcp_effective;
 use crate::schema::{at, is};
 use crate::text::trim;
@@ -44,7 +43,7 @@ fn ascii(value: &Value<'_>, max: usize) -> bool {
 }
 
 #[pyfunction]
-fn mcp_connection_values<'py>(
+pub(super) fn mcp_connection_values<'py>(
     token: &Value<'py>,
     headers: &Value<'py>,
     previous: &Dict<'py>,
@@ -129,12 +128,7 @@ fn mcp_signature(tool: &Dict<'_>) -> PyResult<String> {
             declaration.set_item(key, value)?;
         }
     }
-    let opts = obj!(py, "sort_keys"=>true,"separators"=>(",",":"),"ensure_ascii"=>true);
-    let json = py
-        .import("json")?
-        .getattr("dumps")?
-        .call((declaration,), Some(&opts))?;
-    sha256_hex(&json.call_method0("encode")?)
+    crate::agent_json::mirror_digest(&declaration)
 }
 
 fn approved_signature(tool: &Dict<'_>, approved: &Dict<'_>, digest: &str) -> PyResult<bool> {

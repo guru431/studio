@@ -65,9 +65,7 @@ pub fn section_spec<'py>(
         }
     }
     // Копия без общих вложенных объектов с каталогом. Кодек такой же, как для ответа Python.
-    let json = py.import("json")?;
-    let kwargs = obj!(py, "ensure_ascii" => false, "allow_nan" => false);
-    let encoded = match json.call_method("dumps", (schema,), Some(&kwargs)) {
+    let encoded = match crate::agent_json::json_encode(schema, false, false, false, None, None) {
         Ok(v) => v.call_method1("encode", ("utf-8", "replace"))?,
         Err(e)
             if e.is_instance_of::<PyValueError>(py) || e.is_instance_of::<PyRecursionError>(py) =>
@@ -76,9 +74,7 @@ pub fn section_spec<'py>(
         }
         Err(e) => return Err(e),
     };
-    let copy = json
-        .call_method1("loads", (encoded,))?
-        .cast_into::<PyDict>()?;
+    let copy = crate::agent_json::json_decode(&encoded)?.cast_into::<PyDict>()?;
     if transcribe && is(&copy, &["properties", "diarization", "type"], "boolean") {
         copy.as_any()
             .get_item("properties")?
@@ -320,7 +316,7 @@ pub fn history_view<'py>(row: &Value<'py>, details: bool) -> PyResult<Dict<'py>>
     if details {
         let raw = row.get_item("result")?;
         if raw.is_truthy()? {
-            let result = py.import("json")?.call_method1("loads", (raw,))?;
+            let result = crate::agent_json::json_decode(&raw)?;
             if !result.is_none() {
                 for key in ["speech_batch", "translate"] {
                     result.call_method1("pop", (key, py.None()))?;

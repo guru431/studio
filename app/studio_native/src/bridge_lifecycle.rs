@@ -69,7 +69,7 @@ fn bridge_frame_json<'py>(text: &Value<'py>, maximum: usize) -> PyResult<Dict<'p
     if !frame_within_budget(text.extract::<&str>()?, maximum) {
         return Err(PyValueError::new_err("frame"));
     }
-    let loads = || py.import("json")?.call_method1("loads", (text,));
+    let loads = || crate::agent_json::json_decode(text);
     let frame = if text.len()? >= 65536 {
         let options = obj!(py,"cache_strings"=>false);
         match py

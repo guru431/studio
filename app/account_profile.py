@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 from pydantic import BaseModel, Field, StrictInt, StringConstraints, field_validator
 
 import access
@@ -33,6 +33,7 @@ import state
 import takeout
 import totp
 import trash
+from http_json import JSONResponse
 from studio_native import core
 
 THEMES = ("auto", "dark", "light")
@@ -161,8 +162,7 @@ def _save_profile(uid: int, body: MePatch, changes: dict, views: dict | None, ch
             raise HTTPException(422, {"code": "priority", "message": "укажите разные приоритеты агентов по порядку"})
         changes["code_defaults"] = core.json_encode(merged)
     if changes:
-        cols = ", ".join(f"{k} = ?" for k in changes)        # имена — из кода выше, не из запроса
-        state.DB.execute(f"UPDATE users SET {cols} WHERE id = ?", (*changes.values(), uid))
+        state.DB.execute(*core.section_update("users", changes, uid, None))
 
 
 @router.post("/me/password", status_code=204)

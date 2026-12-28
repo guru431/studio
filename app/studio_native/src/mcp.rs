@@ -22,6 +22,21 @@ pub fn rpc_json<'py>(
     data: &[u8],
     max_depth: usize,
 ) -> PyResult<Bound<'py, PyAny>> {
+    parse::<false>(py, data, max_depth)
+}
+
+// При проверке табличных правок сохраняем десятичную запись без округления.
+// Повтор ключа требует диагностики исходной таблицы с именем поля и номером строки.
+#[pyfunction]
+pub fn table_json<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyAny>> {
+    parse::<true>(py, text.as_bytes(), 128)
+}
+
+fn parse<'py, const TABLE: bool>(
+    py: Python<'py>,
+    data: &[u8],
+    max_depth: usize,
+) -> PyResult<Bound<'py, PyAny>> {
     let mut parser = Jiter::new(data);
     let mut stack = Vec::new();
     'read: loop {
@@ -63,10 +78,14 @@ pub fn rpc_json<'py>(
                 let text = std::str::from_utf8(raw).map_err(|_| PyValueError::new_err("number"))?;
                 // Не теряем точность целых id и не обходим ограничение длины int в CPython.
                 if text.contains(['.', 'e', 'E']) {
-                    let value = text
-                        .parse::<f64>()
-                        .map_err(|_| PyValueError::new_err("number"))?;
-                    PyFloat::new(py, value).into_any()
+                    if TABLE {
+                        PyString::new(py, text).into_any()
+                    } else {
+                        let value = text
+                            .parse::<f64>()
+                            .map_err(|_| PyValueError::new_err("number"))?;
+                        PyFloat::new(py, value).into_any()
+                    }
                 } else if let Ok(value) = text.parse::<i64>() {
                     value.into_pyobject(py)?.into_any()
                 } else {
@@ -85,6 +104,9 @@ pub fn rpc_json<'py>(
                     value = items.into_any();
                 }
                 Parent::Object(object, key) => {
+                    if TABLE && object.contains(&key)? {
+                        return Err(PyValueError::new_err("duplicate"));
+                    }
                     object.set_item(key, value)?;
                     if let Some(next) = parser.next_key().map_err(invalid)? {
                         stack.push(Parent::Object(object, PyString::new(py, next)));
@@ -225,7 +247,7 @@ impl Events {
         Self::default()
     }
 
-    fn feed<'py>(&mut self, py: Python<'py>, chunk: &[u8]) -> Vec<Bound<'py, PyBytes>> {
+    pub(super) fn feed<'py>(&mut self, py: Python<'py>, chunk: &[u8]) -> Vec<Bound<'py, PyBytes>> {
         let mut events = Vec::new();
         let mut start = 0;
         for end in memchr::memchr2_iter(b'\r', b'\n', chunk) {

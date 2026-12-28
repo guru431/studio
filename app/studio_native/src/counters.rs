@@ -26,7 +26,7 @@ pub fn chat_stats<'py>(
 ) -> PyResult<Dict<'py>> {
     let py = rows.py();
     let datetime = py.import("datetime")?.getattr("datetime")?;
-    let loads = py.import("json")?.getattr("loads")?;
+
     let groups = PyDict::new(py);
     let mut ordered = Vec::new();
     for row in rows.try_iter()? {
@@ -63,7 +63,7 @@ pub fn chat_stats<'py>(
         };
         let raw = row.get_item("usage")?;
         if raw.is_truthy()? {
-            let usage = loads.call1((raw,))?;
+            let usage = crate::agent_json::json_decode(&raw)?;
             for key in ["in", "out"] {
                 total(&group, key, at(&usage, &[key]))?;
             }
@@ -83,7 +83,6 @@ pub fn prior_dialog<'py>(
     running: &Value<'py>,
 ) -> PyResult<Dict<'py>> {
     let py = messages.py();
-    let json = py.import("json")?;
     let usage = PyDict::new(py);
     let sources = PyDict::new(py);
     let names = PyDict::new(py);
@@ -98,7 +97,7 @@ pub fn prior_dialog<'py>(
         }
         let raw = row.get_item("usage")?;
         if raw.is_truthy()? && !row.get_item("status")?.eq("streaming")? {
-            let values = json.call_method1("loads", (raw,))?;
+            let values = crate::agent_json::json_decode(&raw)?;
             for k in ["in", "out", "cached"] {
                 total(&usage, k, at(&values, &[k]))?;
             }
@@ -116,7 +115,7 @@ pub fn prior_dialog<'py>(
         if !raw.is_truthy()? {
             continue;
         }
-        for step in items(Some(json.call_method1("loads", (raw,))?)) {
+        for step in items(Some(crate::agent_json::json_decode(&raw)?)) {
             if ["error", "refused", "waiting"]
                 .iter()
                 .any(|key| at(&step, &[key]).is_some_and(|v| v.is_truthy().unwrap_or(false)))
@@ -139,7 +138,7 @@ pub fn prior_dialog<'py>(
                     item.set_item(&k, step.get_item(&k)?)?;
                 }
             }
-            sources.set_item(json.call_method1("dumps", (&item,))?, item)?;
+            sources.set_item(crate::agent_json::default_json(&item)?, item)?;
         }
     }
     for attachment in attachments.try_iter()? {

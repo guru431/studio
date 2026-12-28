@@ -225,12 +225,8 @@ def _pending_scans(user_id: int, chat_id: str, atts: list, target=None, edit: Ed
     """Идущие сканы вложений хода и истории диалога (повтор сразу после «Остановить», пока документ
     отменяется): модели вложение уходит только готовым."""
     import ocr
-    earlier = " AND (m.created, m.rowid) <= (?, ?)" if target is not None else ""
-    args = (chat_id, target["created"], target["rowid"]) if target is not None else (chat_id,)
     removed = edit.remove_attachment_ids if edit else ()
-    history = state.DB.execute(
-        "SELECT a.id FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.chat_id = ?"
-        " AND a.kind = 'document'" + earlier, args)
+    history = state.DB.execute(*core.dialog_scans_query(chat_id, target))
     return ocr.pending(user_id, core.pending_scans(atts, history, removed))
 
 

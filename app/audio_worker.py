@@ -1,7 +1,6 @@
 """Run the web service's audio operations in the network-isolated media worker."""
 
 import asyncio
-import json
 from pathlib import Path
 import shutil
 import sys
@@ -57,20 +56,19 @@ async def request(root, operation, sources, destination, options):
                 await audio.file_io(_stage, path, sources)
                 reader, writer = await asyncio.open_unix_connection(str(root / SOCKET), limit=RESULT_MAX + 1)
                 try:
-                    writer.write(core.json_encode([path.name, operation, len(sources), options]).encode("ascii") + b"\n")
+                    writer.write(core.json_bytes([path.name, operation, len(sources), options]) + b"\n")
                     submitted = True
                     await writer.drain()
                     if await reader.readexactly(1) != b"+":
                         raise audio.AudioError()
                     accepted = True
-                    result = bytearray()
+                    result = core.BoundedBody(RESULT_MAX)
                     while part := await reader.read(65536):
-                        result.extend(part)
-                        if len(result) > RESULT_MAX:
+                        if not result.append(part):
                             raise audio.AudioError()
                     if destination is not None:
                         await audio.file_io(_copy_result, path / ("result." + TYPES[operation]), destination)
-                    return bytes(result)
+                    return result.take()
                 finally:
                     writer.close()
             finally:
@@ -83,7 +81,7 @@ async def request(root, operation, sources, destination, options):
 
 
 def _job(root, message):
-    name, operation, count, options = json.loads(message)
+    name, operation, count, options = core.json_decode(message)
     names, output = core.audio_job_files(name, operation, count, options, TYPES, PARTS_MAX)
     folder = root / DIRECTORY / name
     if folder != folder.resolve() or not folder.is_dir():

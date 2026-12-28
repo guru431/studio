@@ -59,15 +59,14 @@ fn speech_notice(
 }
 
 fn dump_text<'py>(v: &Dict<'py>) -> PyResult<Value<'py>> {
-    let py = v.py();
-    let kwargs = obj!(py,"ensure_ascii"=>false);
-    py.import("json")?
-        .getattr("dumps")?
-        .call((v,), Some(&kwargs))
+    crate::turn::json(v)
 }
 
 #[pyfunction]
-fn speech_previous<'py>(row: &Value<'py>, kept: &Value<'py>) -> PyResult<Option<Value<'py>>> {
+pub(super) fn speech_previous<'py>(
+    row: &Value<'py>,
+    kept: &Value<'py>,
+) -> PyResult<Option<Value<'py>>> {
     if !row.get_item("media_id")?.is_truthy()? {
         return Ok(None);
     }
@@ -80,7 +79,7 @@ fn speech_previous<'py>(row: &Value<'py>, kept: &Value<'py>) -> PyResult<Option<
 }
 
 #[pyfunction]
-fn speech_chat_cursor<'py>(
+pub(super) fn speech_chat_cursor<'py>(
     uid: &Value<'py>,
     before: &Value<'py>,
     ident: &Value<'py>,
@@ -115,7 +114,7 @@ fn speech_release_models<'py>(options: &Dict<'py>) -> PyResult<Vec<Value<'py>>> 
 }
 
 #[pyfunction]
-fn speech_clip_limit<'py>(
+pub(super) fn speech_clip_limit<'py>(
     status: u16,
     body: &Value<'py>,
     minimum: i64,
@@ -178,7 +177,7 @@ fn transcript_stored<'py>(raw: &Value<'py>) -> PyResult<(Dict<'py>, bool)> {
     if !raw.is_truthy()? {
         return Ok((PyDict::new(py), true));
     }
-    match py.import("json")?.call_method1("loads", (raw,)) {
+    match crate::agent_json::json_decode(raw) {
         Ok(value) => {
             if let Ok(record) = value.cast_into::<PyDict>() {
                 return Ok((record, true));
@@ -194,9 +193,7 @@ fn transcript_stored<'py>(raw: &Value<'py>) -> PyResult<(Dict<'py>, bool)> {
 fn transcript_legacy_values<'py>(row: &Value<'py>, item: &Value<'py>) -> PyResult<Tuple<'py>> {
     let py = row.py();
     let result = dump_text(&obj!(py,"segments"=>item.get_item("segments")?))?;
-    let source = py
-        .import("json")?
-        .call_method1("dumps", (item.get_item("source")?,))?;
+    let source = crate::agent_json::default_json(&item.get_item("source")?)?;
     let model = row.get_item("model")?;
     let speakers = item.get_item("speakers")?;
     let error = row.get_item("error")?;
@@ -302,7 +299,7 @@ fn voice_gateway<'py>(
 }
 
 #[pyfunction]
-fn voice_changes<'py>(
+pub(super) fn voice_changes<'py>(
     plan: &List<'py>,
     old: &Dict<'py>,
     selected: usize,

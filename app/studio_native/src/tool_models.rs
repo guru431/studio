@@ -83,11 +83,11 @@ pub fn provider_profile<'py>(
 pub fn preset_items<'py>(rows: &Value<'py>) -> PyResult<Bound<'py, PyList>> {
     let py = rows.py();
     let result = PyList::empty(py);
-    let load = py.import("json")?.getattr("loads")?;
+
     for item in rows.try_iter()? {
         let row = item?;
         result.append(obj!(py, "id" => row.get_item("id")?, "name" => row.get_item("name")?,
-            "params" => load.call1((row.get_item("params")?,))?, "created" => row.get_item("created")?))?;
+            "params" => crate::agent_json::json_decode(&row.get_item("params")?)?, "created" => row.get_item("created")?))?;
     }
     Ok(result)
 }

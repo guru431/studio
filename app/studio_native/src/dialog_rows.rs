@@ -77,7 +77,7 @@ pub fn message_parts<'py>(
     } else {
         let raw = row.get_item("tools")?;
         let steps = if raw.is_truthy()? {
-            py.import("json")?.call_method1("loads", (raw,))?
+            crate::agent_json::json_decode(&raw)?
         } else {
             PyList::empty(py).into_any()
         };
@@ -187,13 +187,13 @@ pub fn fork_references<'py>(
     if attachments.is_empty() {
         return Ok(out);
     }
-    let loads = py.import("json")?.getattr("loads")?;
+
     for message in rows {
         let raw = message.get_item("tools")?;
         if !raw.is_truthy()? {
             continue;
         }
-        let steps = loads.call1((raw,))?;
+        let steps = crate::agent_json::json_decode(&raw)?;
         let mut changed = false;
         for step in steps.try_iter()? {
             let step = step?;
@@ -256,9 +256,7 @@ pub fn turn_signature<'py>(body: &Value<'py>) -> PyResult<Value<'py>> {
     if !skill.is_none() || keep.is_truthy()? {
         fields.append(PyList::new(py, [skill, keep])?)?;
     }
-    let kwargs = obj!(py,"ensure_ascii"=>false,"separators"=>(",",":"));
-    py.import("json")?
-        .call_method("dumps", (fields,), Some(&kwargs))
+    crate::agent_json::compact_json(&fields, false)
 }
 
 #[pyfunction]

@@ -1,6 +1,5 @@
 """Версия и контрольная сумма именно того ZIP, который публикует выкладка."""
 import functools
-import json
 import os
 import re
 import zipfile
@@ -20,7 +19,7 @@ def _android(path, apk_stamp, manifest_stamp, size):
     manifest = path.with_suffix(".json")
     if not 0 < size <= 128 << 20 or manifest.stat().st_size > 2048:
         return None
-    data = json.loads(manifest.read_text("utf-8"))
+    data = core.json_decode(manifest.read_text("utf-8"))
     if not core.android_manifest(data, size):
         return None
     with path.open("rb") as source:

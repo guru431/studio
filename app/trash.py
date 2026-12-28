@@ -26,7 +26,6 @@ TRASH_SEC или владелец.
 - Журнал — вид, начало id и числа; названий и имён файлов нет.
 """
 import asyncio
-import json
 import logging
 from dataclasses import dataclass
 from typing import Awaitable, Callable
@@ -412,7 +411,7 @@ def move_failed(user_id: int, sections: list[str]) -> int:
 
 def last_purge() -> "dict | None":
     row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (PURGE_KEY,)).fetchone()
-    return json.loads(row["value"]) if row else None
+    return core.json_decode(row["value"]) if row else None
 
 
 def purge_due_now() -> bool:

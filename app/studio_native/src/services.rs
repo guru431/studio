@@ -128,8 +128,6 @@ pub fn statement_rows<'py>(data: &Value<'py>) -> PyResult<List<'py>> {
         return Ok(out);
     }
     out.append(&columns)?;
-    let dumps = py.import("json")?.getattr("dumps")?;
-    let opts = obj!(py, "ensure_ascii" => false);
     for row in rows {
         let values = PyList::empty(py);
         for key in &columns {
@@ -137,7 +135,7 @@ pub fn statement_rows<'py>(data: &Value<'py>) -> PyResult<List<'py>> {
                 .get_item(key)?
                 .unwrap_or_else(|| py.None().into_bound(py));
             if value.is_instance_of::<PyDict>() || value.is_instance_of::<PyList>() {
-                values.append(dumps.call((value,), Some(&opts))?)?;
+                values.append(crate::turn::json(&value)?)?;
             } else {
                 values.append(value)?;
             }

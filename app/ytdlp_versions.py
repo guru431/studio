@@ -1,7 +1,6 @@
 """Select only pre-approved, read-only builds. Never let the downloader replace itself."""
 import os
 from pathlib import Path
-import stat
 from threading import Lock
 import time
 
@@ -22,13 +21,8 @@ def verified(directory):
     program = directory / ("yt-dlp-" + digest)
     if program.is_symlink() or not os.access(program, os.X_OK):
         raise ValueError()
-    for path in (directory, manifest, program):
-        info = path.stat()
-        if info.st_uid != 0 or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH):
-            raise ValueError()
-        if path != directory and not stat.S_ISREG(info.st_mode):
-            raise ValueError()
-    if program.stat().st_size > 128 << 20:
+    metadata = [path.stat() for path in (directory, manifest, program)]
+    if not core.approved_files(metadata, metadata[-1].st_size):
         raise ValueError()
     with program.open("rb") as stream:
         if core.file_sha256(iter(lambda: stream.read(256 << 10), b"")) != digest:

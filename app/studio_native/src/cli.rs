@@ -32,7 +32,7 @@ pub fn cli_payload<'py>(
     }
     let data = PyBytes::new(py, &raw);
     drop(raw);
-    let body = py.import("json")?.call_method1("loads", (data,))?;
+    let body = crate::agent_json::json_decode(&data)?;
     if !at(&body, &["messages"]).is_some_and(|v| v.is_instance_of::<PyList>()) {
         return Err(PyValueError::new_err(()));
     }

@@ -16,10 +16,8 @@
 import io
 from dataclasses import dataclass, field
 
-from PIL import Image, ImageOps
-from pypdf import PageObject, PdfReader, PdfWriter
-from pypdf.generic import (ArrayObject, DecodedStreamObject, DictionaryObject, FloatObject, NameObject,
-                           NumberObject)
+from PIL import Image
+from pypdf import PdfReader, PdfWriter
 from studio_native import core
 
 SCALE = 1000                     # доли страницы по каждой оси — как translate_spot.SCALE
@@ -44,43 +42,11 @@ def flow(text: str) -> list:
     return core.pdf_flow(text, SCALE, FLOW_TOP, FLOW_STEP, FLOW_CHAR)
 
 
-def _write_fonts(writer: PdfWriter, refs: list, fonts: core.PdfFonts) -> None:
-    glyph = DecodedStreamObject()
-    glyph.set_data(f"{GLYPH} 0 d0".encode("ascii"))
-    glyph_ref = writer._add_object(glyph)
-    for k, ref in enumerate(refs):
-        last, data = fonts.cmap(k)
-        cmap = DecodedStreamObject()
-        cmap.set_data(data)
-        font = ref.get_object()
-        font.update({
-            NameObject("/Type"): NameObject("/Font"), NameObject("/Subtype"): NameObject("/Type3"),
-            NameObject("/FontBBox"): ArrayObject(NumberObject(v) for v in (0, -200, GLYPH, 800)),
-            NameObject("/FontMatrix"): ArrayObject(FloatObject(v) for v in (0.001, 0, 0, 0.001, 0, 0)),
-            NameObject("/CharProcs"): DictionaryObject({NameObject("/g"): glyph_ref}),
-            NameObject("/Encoding"): DictionaryObject({
-                NameObject("/Type"): NameObject("/Encoding"),
-                NameObject("/Differences"): ArrayObject([NumberObject(0)] + [NameObject("/g")] * (last + 1))}),
-            NameObject("/FirstChar"): NumberObject(0), NameObject("/LastChar"): NumberObject(last),
-            NameObject("/Widths"): ArrayObject([NumberObject(GLYPH)] * (last + 1)),
-            NameObject("/Resources"): DictionaryObject(),
-            NameObject("/ToUnicode"): writer._add_object(cmap),
-        })
-
-
-def _text(lines: list, box: tuple, fonts: core.PdfFonts) -> str:
-    return fonts.text(lines, box, SCALE, BASELINE, GLYPH)
-
-
-def _jpeg(image: bytes) -> tuple[bytes, int, int]:
+def _raster(image: bytes, flate: bool) -> tuple[bytes, int, int]:
     with Image.open(io.BytesIO(image)) as img:
-        image = ImageOps.exif_transpose(img)
-        if "A" in image.getbands() or "transparency" in image.info:
-            rgba = image.convert("RGBA")
-            rgb = Image.new("RGB", rgba.size, "white")
-            rgb.paste(rgba, mask=rgba.getchannel("A"))
-        else:
-            rgb = image.convert("RGB")
+        if flate:
+            return img.convert("RGB").tobytes(), img.width, img.height
+        rgb = core.scan_rgb(img, None)
     out = io.BytesIO()
     rgb.save(out, format="JPEG", quality=JPEG_QUALITY)
     return out.getvalue(), rgb.width, rgb.height
@@ -88,62 +54,9 @@ def _jpeg(image: bytes) -> tuple[bytes, int, int]:
 
 def build(source: "bytes | None", pages: list, *, output=None) -> bytes:
     """PDF со слоем: `source` — PDF-исходник документа (у документа из фото — None), `pages` — Page по порядку."""
-    writer, fonts = PdfWriter(), core.PdfFonts()
+    writer = PdfWriter()
     reader = PdfReader(io.BytesIO(source)) if source is not None else None
-    texts = []                                       # (страница writer, операторы) — шрифты известны в конце
-    compressed = 0
-    for page in pages:
-        mode = core.pdf_picture_mode(page.index is not None, page.image is not None, bool(page.size))
-        if mode == "source":
-            out = writer.add_page(reader.pages[page.index])
-            if out.get("/Rotate"):
-                out.transfer_rotation_to_content()
-            crop = out.cropbox
-            texts.append((out, _text(page.lines, (float(crop.left), float(crop.bottom), float(crop.right),
-                                                  float(crop.top)), fonts), None))
-            continue
-        if mode == "blank":
-            writer.add_blank_page(595, PHOTO_SIDE)
-            continue
-        if mode == "flate":
-            with Image.open(io.BytesIO(page.image)) as img:
-                data, w, h = img.convert("RGB").tobytes(), img.width, img.height
-        else:
-            data, w, h = _jpeg(page.image)
-        width, height, draw = core.pdf_picture(w, h, PHOTO_SIDE, page.size or None)
-        out = writer.add_blank_page(width, height)
-        picture = DecodedStreamObject()
-        picture._data = data
-        picture.update({NameObject("/Type"): NameObject("/XObject"), NameObject("/Subtype"): NameObject("/Image"),
-                        NameObject("/Width"): NumberObject(w), NameObject("/Height"): NumberObject(h),
-                        NameObject("/ColorSpace"): NameObject("/DeviceRGB"),
-                        NameObject("/BitsPerComponent"): NumberObject(8),
-                         **({} if mode == "flate" else {NameObject("/Filter"): NameObject("/DCTDecode")})})
-        if mode == "flate":
-            picture = picture.flate_encode()
-        if output is not None:
-            compressed += len(picture._data)
-            output.check_size(compressed)
-        texts.append((out, draw + _text(page.lines, (0, 0, width, height), fonts), writer._add_object(picture)))
-    refs = [writer._add_object(DictionaryObject()) for _ in range(fonts.count())]
-    _write_fonts(writer, refs, fonts)
-    for out, ops, picture in texts:
-        if not ops:
-            continue
-        resources = DictionaryObject({NameObject("/Font"): DictionaryObject(
-            {NameObject(f"/StudioOcr{k}"): ref for k, ref in enumerate(refs)})})
-        if picture is not None:
-            resources[NameObject("/XObject")] = DictionaryObject({NameObject("/StudioPage"): picture})
-        stream = DecodedStreamObject()
-        stream.set_data(ops.encode("ascii"))
-        if picture is not None:
-            out[NameObject("/Resources")] = resources
-            out[NameObject("/Contents")] = writer._add_object(stream)
-            continue
-        overlay = PageObject.create_blank_page(writer, 1, 1)     # слой поверх страницы исходника
-        overlay[NameObject("/Resources")] = resources
-        overlay[NameObject("/Contents")] = writer._add_object(stream)
-        out.merge_page(overlay)
+    core.pdf_overlay(writer, reader, pages, output, _raster, (PHOTO_SIDE, SCALE, BASELINE, GLYPH))
     result = io.BytesIO() if output is None else output
     writer.write(result)
     return result.getvalue()

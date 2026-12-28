@@ -20,9 +20,7 @@ YouTube — yt-dlp образа Docker (`/usr/local/bin/yt-dlp`, версия з
 убираются в finally. stderr yt-dlp — только для выбора слов ошибки, в журнал не идёт. Шаг —
 `{"kind": "youtube", "id", "url", "title", "channel", "duration", "lang", "text"}`."""
 import asyncio
-import json
 import os
-import re
 import tempfile
 import uuid
 from asyncio.subprocess import DEVNULL, PIPE
@@ -114,17 +112,18 @@ def _exa_error(r: httpx.Response) -> str:
     """Слова для неудачного ответа Exa — по `tag` тела, затем по коду (exa.ai/docs/reference/error-codes).
     Не JSON — HTML Cloudflare: Exa закрыт для выхода сервера студии."""
     try:
-        data = r.json()
+        data = core.json_decode(r.content)
     except ValueError:
         return "Exa недоступен с сервера студии"
     return core.exa_error(data, r.status_code, BAD_KEY)
 
 
 async def _exa(key: str, path: str, body: dict) -> dict:
-    if not re.fullmatch(r"[\x20-\x7e]+", key):     # сохранён до проверки при записи: заголовок его не примет
+    headers = core.web_exa_headers(key)
+    if headers is None:
         raise ToolError(BAD_KEY)
     try:
-        r = await state.HTTP.post(f"{EXA_URL}{path}", json=body, headers={"x-api-key": key},
+        r = await state.HTTP.post(f"{EXA_URL}{path}", json=body, headers=headers,
                                   timeout=EXA_TIMEOUT_SEC)
     except httpx.TimeoutException:
         raise ToolError(f"Exa не ответил за {EXA_TIMEOUT_SEC} с") from None
@@ -133,7 +132,7 @@ async def _exa(key: str, path: str, body: dict) -> dict:
     if r.status_code != 200:
         raise ToolError(_exa_error(r))
     try:
-        data = r.json()
+        data = core.json_decode(r.content)
     except ValueError:
         data = None
     if not isinstance(data, dict):
@@ -223,7 +222,7 @@ async def playlist(url):
     if code:
         raise ToolError(_yt_words(err))
     try:
-        data = await asyncio.to_thread(json.loads, raw)
+        data = await asyncio.to_thread(core.json_decode, raw)
     except (ValueError, RecursionError):
         data = None
     if not isinstance(data, dict):
@@ -243,7 +242,7 @@ async def youtube(url: str, *, info_only=False, timed=False, language="", fallba
             if code != 0:
                 raise ToolError(_yt_words(err))
             try:                                 # -J — мегабайты (форматы, дорожки всех языков)
-                info = await asyncio.to_thread(json.loads, out)
+                info = await asyncio.to_thread(core.json_decode, out)
             except ValueError:
                 info = None
             if not isinstance(info, dict):
@@ -287,27 +286,18 @@ NOTHING = ("Из интернета ничего не получено — не 
 
 def args_of(arguments: str) -> "dict | None":
     """Аргументы вызова модели: JSON-объект; иначе None."""
-    try:
-        args = json.loads(arguments)
-    except (ValueError, RecursionError):
-        return None
-    return args if isinstance(args, dict) else None
+    return core.web_arguments(arguments)
 
 
 def asked(kind: str, arguments: str) -> dict:
     """Что модель просила — `{query}` или `{url}` в пределах QUERY_MAX / URL_MAX — для шага без вызова
     (chat.TOO_MANY, chat.WEB_OFF); не разобралось — {}."""
-    if kind not in _SPECS:
-        return {}
-    param = _SPECS[kind][2]
-    return core.web_asked(args_of(arguments), param, QUERY_MAX if kind == "search" else URL_MAX)
+    return core.web_call_arguments(kind, arguments, _SPECS, QUERY_MAX, URL_MAX)
 
 
 def label(kind: str, args: dict) -> str:
     """Что показать, пока идёт инструмент: запрос, адрес или «субтитры <адрес>», до LABEL_MAX знаков."""
-    if kind not in _SPECS:
-        return ""
-    return core.web_label(args, _SPECS[kind][2], kind == "youtube", LABEL_MAX)
+    return core.web_call_label(kind, args, _SPECS, LABEL_MAX)
 
 
 def for_model(step: dict) -> str:
@@ -415,16 +405,11 @@ async def call(name: str, arguments: str, key: "str | Callable[[], str | None] |
     links; None — без проверки) и ролик, чей id (youtube_id) не совпал с id ни одного адреса `known`, — шаг-ошибка
     без вызова. Страница читается по адресу из `known`, без него — по адресу модели без фрагмента.
     Не бросает ToolError (и сбой инструмента — тоже шаг); отмена («Стоп») идёт насквозь."""
-    kind = NAMES.get(name)
-    if kind is None or (kinds is not None and kind not in kinds):
-        return {"kind": "unknown", "error": NOT_OFFERED}
-    args, param = args_of(arguments), _SPECS[kind][2]
-    request = core.web_request(name, kind, param, args, QUERY_MAX if kind == "search" else URL_MAX)
-    if "error" in request:
-        return request
-    value = core.web_destination(kind, request[param], known, YOUTUBE_HOSTS)
-    if value is None:
-        return {"kind": kind, param: request[param], "error": NOT_KNOWN}
+    refusal, plan = core.web_call_plan(name, arguments, kinds, known, NAMES, _SPECS, YOUTUBE_HOSTS,
+                                       (QUERY_MAX, URL_MAX), NOT_OFFERED, NOT_KNOWN)
+    if refusal is not None:
+        return refusal
+    kind, param, args, value = plan
     try:
         if web_on is not None and not web_on():
             raise ToolError("Интернет выключен")

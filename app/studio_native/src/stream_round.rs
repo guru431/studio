@@ -6,6 +6,7 @@ use crate::generation::{ToolCalls, stream_choices, stream_json};
 use crate::requests::sane_strings;
 use crate::streaming::stream_usage;
 use crate::text::trim;
+use crate::turn_text::TurnText;
 use pyo3::exceptions::{PyRecursionError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PySlice, PyString};
@@ -186,11 +187,21 @@ impl ChatRound {
                 self.ending = Some(finish.extract()?);
             }
         }
-        let content = task.getattr("content")?;
-        if content.len()? > maximum {
-            let head = content.get_item(PySlice::new(py, 0, maximum as isize, 1))?;
-            task.setattr("content", head.add(limits.getattr("CUT_SIZE")?)?)?;
-            return Ok((false, Some("ответ слишком длинный — обрезан".into())));
+        if let Some(answer) = task.getattr_opt("answer")? {
+            if answer
+                .cast::<TurnText>()?
+                .try_borrow_mut()?
+                .clip(maximum, limits.getattr("CUT_SIZE")?.extract()?)
+            {
+                return Ok((false, Some("ответ слишком длинный — обрезан".into())));
+            }
+        } else {
+            let content = task.getattr("content")?;
+            if content.len()? > maximum {
+                let head = content.get_item(PySlice::new(py, 0, maximum as isize, 1))?;
+                task.setattr("content", head.add(limits.getattr("CUT_SIZE")?)?)?;
+                return Ok((false, Some("ответ слишком длинный — обрезан".into())));
+            }
         }
         Ok((false, None))
     }
@@ -276,12 +287,7 @@ fn stream_call_key(call: &Value<'_>, calls: &Dict<'_>, args: &Value<'_>) -> PyRe
     };
     let raw = call.getattr("arguments")?;
     let value = if args.is_none() { &raw } else { args };
-    let kwargs = obj!(py,"sort_keys"=>true,"ensure_ascii"=>false,"separators"=>(",",":"));
-    let text = match py
-        .import("json")?
-        .getattr("dumps")?
-        .call((value,), Some(&kwargs))
-    {
+    let text = match crate::agent_json::compact_json(value, true) {
         Ok(text) => text,
         Err(e) if e.is_instance_of::<PyRecursionError>(py) => raw,
         Err(e) => return Err(e),
@@ -372,12 +378,7 @@ fn summary_request<'py>(
 
 #[pyfunction]
 fn stream_sse(event: &str, data: &Dict<'_>) -> PyResult<String> {
-    let py = data.py();
-    let kwargs = obj!(py,"ensure_ascii"=>false);
-    let json = py
-        .import("json")?
-        .getattr("dumps")?
-        .call((data,), Some(&kwargs))?;
+    let json = crate::turn::json(data)?;
     Ok(format!("event: {event}\ndata: {json}\n\n"))
 }
 

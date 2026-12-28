@@ -55,8 +55,8 @@ pub fn account_profile<'py>(
         "managed_https",
         managed_https && row.get_item("is_admin")?.is_truthy()?,
     )?;
-    let loads = py.import("json")?.getattr("loads")?;
-    let views = loads.call1((row.get_item("views")?,))?;
+
+    let views = crate::agent_json::json_decode(&row.get_item("views")?)?;
     let accent = views.call_method1("pop", ("accent", py.None()))?;
     out.set_item(
         "accent",
@@ -72,17 +72,13 @@ pub fn account_profile<'py>(
     )?;
     out.set_item("views", views)?;
     for key in ["code_defaults", "screen_lock_sections"] {
-        out.set_item(key, loads.call1((row.get_item(key)?,))?)?;
+        out.set_item(key, crate::agent_json::json_decode(&row.get_item(key)?)?)?;
     }
     Ok(out)
 }
 
 fn settings<'py>(stored: &Value<'py>) -> PyResult<Dict<'py>> {
-    Ok(stored
-        .py()
-        .import("json")?
-        .call_method1("loads", (stored,))?
-        .cast_into::<PyDict>()?)
+    Ok(crate::agent_json::json_decode(stored)?.cast_into::<PyDict>()?)
 }
 
 #[pyfunction]

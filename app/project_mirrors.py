@@ -192,7 +192,7 @@ def _pair(request, aid, pid, cid):
     """(текущая копия, другая копия `cid` той же группы); иначе 404."""
     _owner(request, aid, pid)
     mine, other = mirror_groups.find(aid, pid), _copy(cid)
-    if mine is None or other is None or other["grp"] != mine["grp"] or other["id"] == mine["id"]:
+    if not core.mirror_pair_ok(mine, other):
         raise _gone()
     project_access.owner(request, other["agent"])
     return mine, other
@@ -216,15 +216,17 @@ def _exclude(grp, agents):
         raise code._refuse(409, "reenter", REENTER) from None
     except LookupError:
         raise _gone() from None
-    if len(patterns) > EXCLUDE_MAX:
-        raise code._refuse(409, "patterns", "после объединения слишком много шаблонов исключений")
+    try:
+        policy = core.mirror_policy(exclude, patterns, EXCLUDE_MAX)
+    except ValueError as exc:
+        raise code._refuse(409, "patterns", str(exc)) from None
     if exclude:
         for aid in agents:
             code.require_capability(aid, EXCLUDE_CAP)
     if patterns:
         for aid in agents:
             code.require_capability(aid, PATTERNS_CAP)
-    return ({"exclude": exclude} if exclude else {}) | ({"patterns": patterns} if patterns else {})
+    return policy
 
 
 def _groups(aid):
@@ -411,16 +413,16 @@ async def discover(aid: int, pid: str, request: Request, destination: int | None
         "SELECT c.grp, c.agent, c.project, c.root, c.name_key, a.name AS computer FROM mirror_copies c"
         " JOIN agents a ON a.id=c.agent WHERE a.user_id=? ORDER BY c.id", (uid,)).fetchall()
     # Компьютеры, где копия группы уже есть, не опрашиваются: вторую копию туда не добавить.
-    grouped = {row["agent"] for row in copies if row["grp"] == own}
-    agents = [agent for agent in state.DB.execute(
+    agents = core.mirror_candidates(copies, own, state.DB.execute(
         "SELECT id, name, user_id, has_pin FROM agents WHERE user_id=? AND id<>? AND (? IS NULL OR id=?) ORDER BY id",
-        (uid, aid, destination, destination)) if agent["id"] not in grouped]
+        (uid, aid, destination, destination)))
     if not agents:
         return {"available": True, "devices": []}
     source = await _ask(request, aid, "mirror_identity", project=pid, passive=True, timeout=5)
-    name, repositories = source.get("name"), source.get("repositories")
-    if not isinstance(name, str) or not 1 <= len(name) <= 120 or not core.copy_repositories(repositories):
-        raise code._refuse(502, "bridge", BAD_PROJECT)
+    try:
+        name, repositories = core.mirror_source_info(source)
+    except ValueError:
+        raise code._refuse(502, "bridge", BAD_PROJECT) from None
     groups = core.copy_groups(copies)
     shared = {tuple(row) for row in state.DB.execute(
         "SELECT m.agent_id, m.project FROM project_members m JOIN agents a ON a.id=m.agent_id WHERE a.user_id=?",
@@ -467,7 +469,7 @@ async def _compare(request, mine, other, background=False, *, automatic=False):
     """Сверка пары «текущая копия `mine` → другая копия `other`»."""
     aid, pid = mine["agent"], mine["project"]
     other, location = await _address(request, other, background)
-    if other["grp"] != mine["grp"] or other["id"] == mine["id"]:
+    if not core.mirror_pair_ok(mine, other):
         raise _gone()
     destination = other["agent"]
     to = {"root": other["root"], "name": location["name"]}
@@ -497,14 +499,10 @@ async def _compare(request, mine, other, background=False, *, automatic=False):
         entries = _portable(dict(raw), platform, source_platform)
         revisions = {} if revisions_option else None
         current = _entries(target, missing=True, reasons=reasons, revisions=revisions)
-        planned = _plan(entries, current, pair.state_y, windows=platform == "win32",
-                        held=mirror_groups.held_from(held) if held is not None else None,
-                        revised=core.mirror_revised(current, revisions, known))
-        updates, remove = planned[:2]
-        marker = pair.mark if pair.state_y is not None and (updates or remove) else None
-        token = _digest([mine["id"], aid, pid, other["id"], to, project, pair.synced, marker,
-                         entries, current, revisions])
-        result = core.mirror_result(token, current, project, planned, reasons)
+        scope = mine["id"], aid, pid, other["id"], to, project
+        versions = mirror_groups.held_from(held) if held is not None else None
+        result, updates, remove = core.mirror_compare(scope, entries, current, pair, platform == "win32",
+                                                       versions, (revisions, known, reasons))
         return _Comparison(result, to, raw, entries, current, updates, remove, pair, exclude, other["id"],
                            platform, source_platform, revisions)
 
@@ -652,8 +650,8 @@ def _attach(uid, aid, pid, found, body, project, folder):
     if held is not None and current is not None and held["grp"] == current["grp"]:
         raise code._refuse(409, "exists", "эта папка уже зеркало этого проекта")
     if held is None:
-        there = next((row for row in mirror_groups.members(current["grp"]) if row["agent"] == body.destination),
-                     None) if current is not None else None
+        there = (core.mirror_member(mirror_groups.members(current["grp"]), body.destination)
+                 if current is not None else None)
         if there is not None:
             raise code._refuse(409, "exists", "на этом компьютере уже есть копия проекта", **_named(there))
         if current is None:
@@ -666,7 +664,7 @@ def _attach(uid, aid, pid, found, body, project, folder):
         raise code._refuse(409, "grouped", "папка уже входит в группу копий",
                            computers=_computers(group, held["agent"]))
     if current is None:
-        former = next((row for row in group if row["agent"] == aid), None)
+        former = core.mirror_member(group, aid)
         if former is not None:
             if not body.replace:
                 raise code._refuse(409, "exists", "в группе уже есть прежняя копия этого компьютера", former=True,
@@ -1151,8 +1149,7 @@ async def set_auto(cid: int, request: Request):
         raise code._refuse(422, "mirror", "выберите отправку или сверку после хода")
     state.DB.execute("UPDATE mirror_copies SET auto=?, review_after_turn=? WHERE id=?",
                      (int(body.auto), int(bool(body.review)), row["id"]))
-    result = {"id": row["id"], "auto": body.auto}
-    return result if body.review is None else result | {"review": body.review}
+    return core.mirror_settings(row["id"], body.auto, body.review)
 
 
 @all_router.delete("/{cid}", status_code=204)

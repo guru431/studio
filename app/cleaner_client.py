@@ -128,13 +128,7 @@ async def prepare(conn, resource, item_id, model, messages, rules=(), *, local=F
 
 
 def remember(preview):
-    for key, old in list(TICKETS.items()):
-        if old.expires <= clock.NOW() or (old.user_id, old.item_id) == (preview.user_id, preview.item_id):
-            TICKETS.pop(key, None)
-    own = [key for key, old in TICKETS.items() if old.user_id == preview.user_id]     # старые — первыми
-    for key in own[:max(0, len(own) - USER_TICKETS + 1)]:
-        TICKETS.pop(key)
-    if len(TICKETS) >= TICKETS_MAX:
+    if not core.cleaner_ticket_space(TICKETS, preview, clock.NOW, USER_TICKETS, TICKETS_MAX):
         raise refused("Слишком много открытых предпросмотров: повторите позже", 429)
     ticket = uuid.uuid4().hex
     TICKETS[ticket] = preview
@@ -142,21 +136,13 @@ def remember(preview):
 
 
 def forget(user_id, item_id=None):
-    for ticket, preview in list(TICKETS.items()):
-        if preview.user_id == user_id and (item_id is None or preview.item_id == item_id):
-            TICKETS.pop(ticket, None)
+    core.cleaner_ticket_forget(TICKETS, user_id, item_id)
 
 
 def take(ticket, conn, item_id, model, messages):
-    preview = TICKETS.get(ticket)
-    if preview is not None and preview.expires <= clock.NOW():
-        TICKETS.pop(ticket, None)
-        preview = None
-    if (preview is None or preview.user_id != conn.user_id or preview.item_id != item_id
-            or preview.conn.id != conn.id or preview.model != model or preview.messages != messages
-            or preview.expires <= clock.NOW() or preview.snapshot != connections.snapshot(conn)):
+    preview = core.cleaner_ticket_take(TICKETS, ticket, conn, item_id, (model, messages), clock.NOW, connections.snapshot)
+    if preview is None:
         raise refused("Запрос изменился или предпросмотр истёк: проверьте данные ещё раз")
-    TICKETS.pop(ticket)
     return preview
 
 
@@ -256,14 +242,8 @@ def _reject_key(base_url: str, route: int, token: str) -> int:
         except (InvalidToken, ValueError):
             continue
     retry_at = clock.NOW() + REFUSED_SEC
-    for start in range(0, len(gone), 500):
-        part = gone[start:start + 500]
-        marks = ",".join("?" * len(part))
-        if route:
-            state.DB.execute(f"DELETE FROM cleaner_deletions WHERE id IN ({marks})", part)
-        else:
-            state.DB.execute(f"UPDATE cleaner_deletions SET retry_at = MAX(retry_at, ?) WHERE id IN ({marks})",
-                             (retry_at, *part))
+    for sql, args in core.cleaner_retry_queries(gone, bool(route), retry_at):
+        state.DB.execute(sql, args)
     return len(gone)
 
 
@@ -303,10 +283,10 @@ async def purge():
                 continue
             calls += 1
             # контекст шлюза Cleaner (`route`): служебный ключ — только в X-Cleaner-Key, `Authorization` там — провайдера
-            key = {"X-Cleaner-Key": token} if row["route"] else {"Authorization": f"Bearer {token}"}
+            target, key = core.cleaner_cleanup_request(row, token)
             try:
                 response = await upstream.request(
-                    conn, "DELETE", f'{row["base_url"]}/api/v1/chats/{row["remote_id"]}', keyless=True,
+                    conn, "DELETE", target, keyless=True,
                     headers=key, timeout=httpx.Timeout(10),
                 )
             except upstream.UpstreamRefused:
@@ -318,9 +298,10 @@ async def purge():
             except ValueError:
                 later(row, _pause(row))
                 continue
-            if response.status_code in (204, 404):
+            action = core.cleaner_cleanup_status(response.status_code, bool(row["route"]))
+            if action == "done":
                 state.DB.execute("DELETE FROM cleaner_deletions WHERE id = ?", (row["id"],))
-            elif response.status_code == 401 or (row["route"] and response.status_code == 403):
+            elif action == "key":
                 refused.add(credential)
                 count = _reject_key(*credential)
                 if row["route"]:
@@ -331,7 +312,7 @@ async def purge():
                                 response.status_code, count)
                 again = True                             # строки других ключей — в этом проходе
                 break
-            elif response.status_code in (403, 429):
+            elif action == "throttle":
                 # Cleaner throttles bad keys by source address. Do not lock out active Studio users
                 # by repeatedly retrying revoked cleanup credentials on the same host.
                 later(row, 3600, whole_address=True)
@@ -349,9 +330,7 @@ def stalled(user_id: int) -> list[dict]:
 async def sweep():
     while True:
         try:
-            for ticket, preview in list(TICKETS.items()):
-                if preview.expires <= clock.NOW():
-                    TICKETS.pop(ticket, None)
+            core.cleaner_ticket_expire(TICKETS, clock.NOW)
             await purge()
         except Exception as e:                    # noqa: BLE001 — уборка не должна вставать до перезапуска
             log.warning("Cleaner: сбой уборки (%s)", type(e).__name__)

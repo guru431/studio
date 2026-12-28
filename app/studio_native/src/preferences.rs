@@ -51,8 +51,7 @@ pub fn mcp_patch<'py>(
 ) -> PyResult<Dict<'py>> {
     let py = row.py();
     let changes = PyDict::new(py);
-    let json = py.import("json")?;
-    let load = |k: &str| json.call_method1("loads", (row.get_item(k)?,));
+    let load = |k: &str| crate::agent_json::json_decode(&row.get_item(k)?);
     for (name, values) in [("ids", ids), ("off", off)] {
         if !values.is_none() {
             let list = values
@@ -68,7 +67,7 @@ pub fn mcp_patch<'py>(
         }
     }
     if !ids.is_none() {
-        changes.set_item("mcp_ids", json.call_method1("dumps", (ids,))?)?;
+        changes.set_item("mcp_ids", crate::agent_json::default_json(ids)?)?;
     }
     if !ids.is_none() || !off.is_none() {
         let chosen = if ids.is_none() {
@@ -89,7 +88,7 @@ pub fn mcp_patch<'py>(
             keep.discard(id?)?;
         }
         let sorted = py.import("builtins")?.call_method1("sorted", (keep,))?;
-        changes.set_item("mcp_off", json.call_method1("dumps", (sorted,))?)?;
+        changes.set_item("mcp_off", crate::agent_json::default_json(&sorted)?)?;
     }
     if !tools.is_none() || !on.is_none() {
         let current = load("mcp_tools_off")?.cast_into::<PyDict>()?;
@@ -107,7 +106,7 @@ pub fn mcp_patch<'py>(
         if allowed.is_truthy()? {
             blocked.set_item(key, allowed)?;
         }
-        let packed = json.call_method("dumps", (blocked,), Some(&obj!(py, "sort_keys" => true)))?;
+        let packed = crate::agent_json::json_encode(&blocked, true, true, true, None, None)?;
         changes.set_item("mcp_tools_off", packed)?;
     }
     for k in ["mcp_ids", "mcp_off", "mcp_tools_off"] {
@@ -124,10 +123,7 @@ pub fn mcp_patch<'py>(
 #[pyfunction]
 pub fn tool_state<'py>(raw: &Value<'py>, key: &str) -> PyResult<(Dict<'py>, Dict<'py>)> {
     let py = raw.py();
-    let data = py
-        .import("json")?
-        .call_method1("loads", (raw,))?
-        .cast_into::<PyDict>()?;
+    let data = crate::agent_json::json_decode(raw)?.cast_into::<PyDict>()?;
     let on = data
         .call_method1("pop", (key, PyDict::new(py)))?
         .cast_into::<PyDict>()?;
@@ -147,10 +143,7 @@ pub fn tool_state<'py>(raw: &Value<'py>, key: &str) -> PyResult<(Dict<'py>, Dict
 #[pyfunction]
 pub fn media_source<'py>(raw: &Value<'py>, protected: bool) -> PyResult<Dict<'py>> {
     let py = raw.py();
-    let source = py
-        .import("json")?
-        .call_method1("loads", (raw,))?
-        .cast_into::<PyDict>()?;
+    let source = crate::agent_json::json_decode(raw)?.cast_into::<PyDict>()?;
     let out = PyDict::new(py);
     for k in ["server_id", "tool", "arguments", "voice_id"] {
         if let Some(value) = source.get_item(k)? {

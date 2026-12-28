@@ -105,7 +105,5 @@ def mcp_block(servers, files) -> str:
     """Кусок 5: `servers` — пары (имя сервера из базы Studio, его `instructions`), `files` — строки о файлах
     диалога на серверах. Правила — в рамке Studio, по серверу `<mcp-rules server="…">`, каждый до
     `mcp_sources.INSTRUCTIONS_MAX`, все — до `mcp_sources.INSTRUCTIONS_TOTAL`; пусто — пустая строка."""
-    rules = [(unicodedata.normalize("NFC", name), unicodedata.normalize("NFC", instructions or ""))
-             for name, instructions in servers]
-    return core.mcp_instructions(rules, [line for line in files if line], MCP_FRAME, CUT,
-                                 mcp_sources.INSTRUCTIONS_MAX, mcp_sources.INSTRUCTIONS_TOTAL)
+    return core.mcp_rule_block(servers, files, MCP_FRAME, CUT, mcp_sources.INSTRUCTIONS_MAX,
+                               mcp_sources.INSTRUCTIONS_TOTAL)

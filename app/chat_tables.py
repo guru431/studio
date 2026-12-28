@@ -113,6 +113,12 @@ class DuplicateField(InputError):
 
 
 def _json(text, field, line=1):
+    try:
+        return core.table_json(text)
+    except (ValueError, RecursionError):
+        # Диагностика повторов и ошибок синтаксиса учитывает номер строки исходной таблицы.
+        pass
+
     def unique(pairs):
         return core.unique_pairs(pairs, field, line, DuplicateField)
 

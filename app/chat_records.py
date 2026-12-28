@@ -37,7 +37,7 @@ def _transcript_consent(chat_id: str, endpoint: tuple, model: str, *, confirmed:
         (chat_id,)).fetchone()
     if last is None:
         return False, None
-    recipient = core.sha256_hex(core.json_encode(endpoint).encode())
+    recipient = core.sha256_hex(core.json_bytes(endpoint))
     approved = confirmed or state.DB.execute(
         "SELECT 1 FROM messages WHERE chat_id = ? AND role = 'assistant' AND model = ? AND transcript_consent = ?"
         " AND (created, rowid) > (?, ?) LIMIT 1",

@@ -1,5 +1,4 @@
 """Область блокировки и серверная проверка доступа к разделам и общим данным."""
-import json
 from contextvars import ContextVar
 
 from fastapi import HTTPException
@@ -37,8 +36,7 @@ def expired(row, now: float | None = None) -> bool:
 
 
 def protected(row, section: str | None) -> bool:
-    selected = json.loads(row["screen_lock_sections"])
-    return "*" in selected or section == "security" or section in selected
+    return core.section_protected(row, section)
 
 
 def locked(digest: str, section: str | None = None) -> bool:
@@ -50,7 +48,7 @@ def hidden(digest: str) -> set[str]:
     row = session(digest)
     if not expired(row):
         return set()
-    return core.lock_selection(json.loads(row["screen_lock_sections"]), SECTIONS)
+    return core.lock_selection(core.json_decode(row["screen_lock_sections"]), SECTIONS)
 
 
 def scan_sections(uid: int, sid: str) -> set[str]:
@@ -95,22 +93,7 @@ def media_sections(uid: int, media_id: str) -> set[str]:
     """Один файл может использоваться в нескольких разделах: защищённая связь имеет приоритет.
     Файл скана (исходный PDF, PNG страниц) — разделов его документа (`scan_sections`); файл снимка
     «Поделиться» — раздела снимка: «Чат», «Агенты» или раздел записи."""
-    found = {row[0] for row in state.DB.execute(
-        "SELECT j.section FROM mcp_section_files f JOIN mcp_section_jobs j ON j.id = f.job_id"
-        " WHERE f.user_id = ? AND f.media_id = ?"
-        " UNION SELECT section FROM mcp_gallery_trash WHERE user_id = ? AND ? IN (media_id, source_media_id)",
-        (uid, media_id, uid, media_id))}
-    found.update(row[0] for row in state.DB.execute(
-        "SELECT source_section FROM chat_project_files WHERE user_id = ? AND media_id = ? AND source_section IS NOT NULL"
-        " UNION SELECT source_section FROM project_file_trash WHERE user_id = ? AND media_id = ? AND source_section IS NOT NULL",
-        (uid, media_id, uid, media_id)))
-    for section, tables in MEDIA_SOURCES.items():
-        for table, columns in tables:
-            where = " OR ".join(f"{column} = ?" for column in columns)
-            if state.DB.execute(f"SELECT 1 FROM {table} WHERE user_id = ? AND ({where}) LIMIT 1",
-                                (uid, *([media_id] * len(columns)))).fetchone():
-                found.add(section)
-                break
+    found = {row[0] for row in state.DB.execute(*core.media_scope_query(uid, media_id, MEDIA_SOURCES))}
     for row in state.DB.execute("SELECT id FROM scans WHERE user_id = ? AND source_media_id = ?"
                                 " UNION SELECT scan_id FROM scan_pages WHERE user_id = ? AND media_id = ?",
                                 (uid, media_id, uid, media_id)).fetchall():
@@ -135,45 +118,14 @@ def restricted_media(assets) -> set[tuple[int, str]]:
     if not closed or not assets:
         return set()
     item_kinds = core.locked_item_kinds(closed, MEDIA_SOURCES)
-    queries = [
-        "SELECT w.* FROM wanted w JOIN chat_project_files f ON f.user_id = w.uid AND f.media_id = w.mid"
-        " WHERE f.source_section IN closed",
-        "SELECT w.* FROM wanted w JOIN project_file_trash f ON f.user_id = w.uid AND f.media_id = w.mid"
-        " WHERE f.source_section IN closed",
-        "SELECT w.* FROM wanted w JOIN mcp_section_files f ON f.user_id = w.uid AND f.media_id = w.mid"
-        " JOIN mcp_section_jobs j ON j.id = f.job_id WHERE j.section IN closed",
-        "SELECT w.* FROM wanted w JOIN mcp_gallery_trash g ON g.user_id = w.uid"
-        " AND w.mid IN (g.media_id, g.source_media_id) WHERE g.section IN closed",
-        "SELECT w.* FROM wanted w JOIN locked_scans s ON s.user_id = w.uid AND s.source_media_id = w.mid",
-        "SELECT w.* FROM wanted w JOIN scan_pages p ON p.media_id = w.mid AND p.user_id = w.uid"
-        " JOIN locked_scans s ON s.id = p.scan_id AND s.user_id = w.uid",
-        "SELECT w.* FROM wanted w JOIN chat_share_files f ON f.media_id = w.mid"
-        " JOIN chat_shares s ON s.id = f.share_id AND s.user_id = w.uid"
-        " WHERE (s.item_kind = 'scans' AND s.item_id IN (SELECT id FROM locked_scans WHERE user_id = w.uid))"
-        " OR s.item_kind IN (SELECT value FROM json_each(:item_kinds))"
-        " OR (COALESCE(s.item_kind, '') = '' AND CASE WHEN COALESCE(s.chat_id, '') != ''"
-        " THEN 'chat' ELSE 'code' END IN closed)",
-    ]
-    for section in closed:
-        for table, columns in MEDIA_SOURCES.get(section, ()):
-            keys = ", ".join(f"r.{col}" for col in columns)
-            queries.append(f"SELECT w.* FROM wanted w JOIN {table} r ON r.user_id = w.uid AND w.mid IN ({keys})")
     return {tuple(row) for row in state.DB.execute(
-        "WITH wanted(uid, mid) AS (SELECT value ->> 0, value ->> 1 FROM json_each(:assets)),"
-        " closed(section) AS (SELECT value FROM json_each(:closed)), locked_scans AS ("
-        " SELECT s.id, s.user_id, s.source_media_id FROM scans s WHERE s.user_id IN (SELECT uid FROM wanted)"
-        " AND ('ocr' IN closed OR ('chat' IN closed AND s.origin = 'chat')"
-        " OR ('translate' IN closed AND EXISTS (SELECT 1 FROM translations t"
-        " WHERE t.user_id = s.user_id AND t.scan_id = s.id)))) "
-        + " UNION ".join(queries),
+        core.restricted_query(closed, MEDIA_SOURCES),
         {"assets": core.json_encode(list(assets)), "closed": core.json_encode(list(closed)), "item_kinds": core.json_encode(list(item_kinds))})}
 
 
 def stream_live(digest, uid, sections=None, *, chat_id=None):
     row, now = session(digest), clock.NOW()
-    if not row or row["user_id"] != uid or row["disabled"] or row["expires"] <= now:
-        return False
-    if expired(row, now) and (sections is None or any(protected(row, name) for name in sections)):
+    if not core.stream_session(row, uid, now, HEARTBEAT_GRACE, sections):
         return False
     return chat_id is None or state.DB.execute(
         "SELECT 1 FROM chats WHERE id=? AND user_id=? AND protected_used=0 AND deleted IS NULL",
@@ -194,7 +146,7 @@ def blocks(request, uid: int, digest: str) -> bool:
     row = session(digest)
     if not expired(row):
         return False
-    result = core.lock_route(request.url.path, request.method, json.loads(row["screen_lock_sections"]),
+    result = core.lock_route(request.url.path, request.method, core.json_decode(row["screen_lock_sections"]),
                              SECTIONS, CROSS_SECTION_ROUTES, OPEN_GET, OPEN_POST)
     if isinstance(result, bool):
         return result

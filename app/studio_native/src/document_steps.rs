@@ -101,7 +101,7 @@ fn pdf_crops<'py>(
 }
 
 #[pyfunction]
-fn sheet_chart(
+pub(crate) fn sheet_chart(
     tab: &Value<'_>,
     graph: &Value<'_>,
     reference: &Value<'_>,
@@ -127,7 +127,7 @@ fn sheet_chart(
 }
 
 #[pyfunction]
-fn sheet_conditions(book: &Value<'_>, settings: &Value<'_>) -> PyResult<()> {
+pub(crate) fn sheet_conditions(book: &Value<'_>, settings: &Value<'_>) -> PyResult<()> {
     let info = book.call_method1("create_sheet", ("Условия",))?;
     for row in settings.try_iter()? {
         let (key, value): (Value<'_>, Value<'_>) = row?.extract()?;
@@ -140,7 +140,7 @@ fn sheet_conditions(book: &Value<'_>, settings: &Value<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn slide_content<'py>(
+pub(crate) fn slide_content<'py>(
     deck: &Value<'py>,
     plan: &Value<'py>,
     inches: &Value<'py>,

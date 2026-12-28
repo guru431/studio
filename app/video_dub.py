@@ -27,14 +27,11 @@ def plan(uid, mode, mix, volume, *, submitting=False):
     if not core.dub_settings(mode, mix, volume):
         raise HTTPException(422, {"code": "dub", "message": "Проверьте параметры озвучки видео"})
     operations.check(uid)
-    sources = {}
-    for kind in ("transcribe", "translate", "speech"):
-        conn, model = sections.resolve(uid, kind, None, None)
-        if not protected_policy.api_model_trusted(conn) or not conn.proxied:
-            raise HTTPException(409, {"code": "dub", "message": "Для озвучки по репликам нужны внутренние подключения"})
-        sources[kind] = (conn.id, model, conn.base_url)
-    if mode == "samples" and conn.kind != "srvllm":
-        raise HTTPException(409, {"code": "dub", "message": "Для временных образцов нужен голосовой шлюз"})
+    choices = ((kind, sections.resolve(uid, kind, None, None)) for kind in ("transcribe", "translate", "speech"))
+    try:
+        sources, conn, model = core.dub_sources(mode, choices, protected_policy.api_model_trusted)
+    except ValueError as exc:
+        raise HTTPException(409, {"code": "dub", "message": str(exc)}) from None
     voice, _ = speeches._read_voice(uid, conn, model)
     return dict(sources=sources, mode=mode, mix=mix, volume=volume, voice=voice)
 

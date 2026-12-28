@@ -9,7 +9,6 @@
 import asyncio
 import concurrent.futures
 import fnmatch
-import json
 import logging
 import os
 import shutil
@@ -385,8 +384,7 @@ async def _apply_user_patch(uid: int, body: UserPatch, admin: auth.User, changes
         if body.disabled or body.is_admin is False:
             account.keep_active_admin(uid)
         if changes:
-            cols = ", ".join(f"{k} = ?" for k in changes)    # имена — из кода выше, не из запроса
-            state.DB.execute(f"UPDATE users SET {cols} WHERE id = ?", (*changes.values(), uid))
+            state.DB.execute(*core.section_update("users", changes, uid, None))
         if was is not None and body.is_admin is not None and bool(was["is_admin"]) != body.is_admin:
             security_log.record(uid, "admin_grant" if body.is_admin else "admin_revoke")   # без адреса администратора
         digests = auth.end_sessions(uid) if body.disabled or body.password is not None else []
@@ -537,12 +535,8 @@ async def service_status():
         " COALESCE(SUM(CASE WHEN kind = 'login_fail' AND u.ldap_guid IS NOT NULL THEN count ELSE 0 END), 0) AS ldap"
         " FROM security_events e JOIN users u ON u.id = e.user_id"
         " WHERE e.created >= ? AND kind IN ('login_fail', 'unlock_fail')", (now - 3600,)).fetchone()
-    check = storage["check"]
-    return {"share": storage["share"]["state"], "media_worker": worker["ready"], "media_pending": storage["pending"],
-            "studio_cli": {"buffered_bytes": studio_cli_api.buffered, "refusals": studio_cli_api.refusals},
-            "cleaner_pending": dict(cleaner), "access_expiring": expiring, "failures_hour": dict(failures),
-            "backup_check": {k: check[k] for k in ("ok", "at", "skipped")} if check else None,
-            "rehearsal": manage.last_rehearsal(state.DB)}
+    cli = studio_cli_api.buffered, studio_cli_api.refusals
+    return core.service_summary(storage, worker, cli, cleaner, expiring, failures, manage.last_rehearsal(state.DB))
 
 
 def _record_panel_check(done: concurrent.futures.Future) -> None:
@@ -575,18 +569,18 @@ def notify_failed_check() -> int:
     notified = set()
     for key, tag in ((manage.COPY_KEY, "backup-copy"), (manage.CHECK_KEY, "backup-check")):
         row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
-        last = json.loads(row["value"]) if row else None
-        if last is None or last["notified"]:
+        alert = core.backup_alert(row, clock.NOW(), None)
+        if alert is None:
             continue
         admins = [r["id"] for r in state.DB.execute("SELECT id FROM users WHERE is_admin = 1 AND disabled = 0")]
         if not admins:
             continue
-        marked = core.json_encode(last | {"notified": True})
+        marked, problems = alert
         if state.DB.execute("UPDATE settings SET value = ? WHERE key = ? AND value = ?",
                             (marked, key, row["value"])).rowcount != 1:
             continue
         notice = COPY_NOTICE if key == manage.COPY_KEY else {
-            lang: text.format(last["problems"]) for lang, text in CHECK_NOTICE.items()}
+            lang: text.format(problems) for lang, text in CHECK_NOTICE.items()}
         for uid in admins:
             push.notify_later(uid, notice, "admin", tag, title=push.STUDIO)
         notified.update(admins)
@@ -605,14 +599,14 @@ def notify_stale_copy() -> int:
         state.DB.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)",
                          (key, core.json_encode({"at": clock.NOW()})))
         row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
-    last = json.loads(row["value"]) if row else None
-    if last is None or last.get("stale") or clock.NOW() - last["at"] <= COPY_STALE_SEC:
+    alert = core.backup_alert(row, clock.NOW(), COPY_STALE_SEC)
+    if alert is None:
         return 0
     admins = [r["id"] for r in state.DB.execute("SELECT id FROM users WHERE is_admin = 1 AND disabled = 0")]
     if not admins:
         return 0
     if state.DB.execute("UPDATE settings SET value = ? WHERE key = ? AND value = ?",
-                        (core.json_encode(last | {"stale": True}), key, row["value"])).rowcount != 1:
+                        (alert[0], key, row["value"])).rowcount != 1:
         return 0
     for uid in admins:
         push.notify_later(uid, STALE_NOTICE, "admin", "backup-stale", title=push.STUDIO)
@@ -716,7 +710,7 @@ async def delete_shared_document(kb_id: str, doc_id: str):
 
 def _allowlist_comments() -> dict[str, str]:
     row = state.DB.execute("SELECT value FROM settings WHERE key = 'allowlist_comments'").fetchone()
-    return json.loads(row["value"]) if row else {}
+    return core.json_decode(row["value"]) if row else {}
 
 
 @router.get("/allowlist")

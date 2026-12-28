@@ -88,10 +88,7 @@ pub fn present_files<'py>(
         text = PyString::new(py, "Текст сокращён. Полный текст доступен в файле.\n").add(text)?;
     }
     if files.is_empty() && downloads.is_empty() && !text.is_truthy()? {
-        let opts = obj!(py, "ensure_ascii" => false, "indent" => 2);
-        text = py
-            .import("json")?
-            .call_method("dumps", (&data,), Some(&opts))?;
+        text = crate::agent_json::json_encode(&data, false, true, false, None, Some(2))?;
     }
     Ok((clean(Some(text), 60000)?, files, downloads))
 }

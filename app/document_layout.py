@@ -5,8 +5,6 @@ import textwrap
 import html
 from zipfile import ZipFile, ZIP_DEFLATED
 
-from lxml import etree
-
 import documents
 import office_tools
 from studio_native import core
@@ -52,13 +50,7 @@ def office(data, suffix, edit, *, rich=False):
     """Edit only text nodes. Preserve the rest of the package, including charts, styles and formulas."""
     out = BytesIO()
     with office_tools.package(data) as archive, ZipFile(out, "w", ZIP_DEFLATED) as result:
-        for path in archive.namelist():
-            raw = archive.read(path)
-            if core.office_part(suffix, path, rich):
-                tree = etree.fromstring(raw, etree.XMLParser(resolve_entities=False, no_network=True))
-                core.office_edit(tree, suffix, path, rich, edit, documents.W, etree.SubElement)
-                raw = etree.tostring(tree, encoding="utf-8", xml_declaration=True)
-            result.writestr(path, raw)
+        core.office_archive(archive, result, suffix, rich, edit, documents.W)
     return out.getvalue()
 
 
@@ -89,26 +81,12 @@ def pdf(data, translate, editor):
                          if Path(p).is_file()), "Vera.ttf")
             pdfmetrics.registerFont(TTFont("Studio", font))
             canvas = Canvas(out)
-        pixels = 0
-        for page in doc:
-            w, h = page.get_size()
-            try:
-                scale, pixels = core.pdf_translation_scale((w, h), pixels)
-            except ValueError as exc:
-                raise documents.DocumentError(str(exc)) from None
-            if translate:
-                canvas.setPageSize((w, h))
-                canvas.drawImage(ImageReader(page.render(scale=scale).to_pil()), 0, 0, w, h)
-            layer = page.get_textpage()
-            try:
-                editor.page(layer, canvas if translate else None, pdfmetrics.stringWidth)
-            finally:
-                layer.close()
-                page.close()
-            if translate:
-                canvas.showPage()
-        if translate:
-            canvas.save()
+        try:
+            core.pdf_layout_pages(doc, editor, canvas if translate else None, ImageReader, pdfmetrics.stringWidth)
+        except documents.DocumentError:
+            raise
+        except ValueError as exc:
+            raise documents.DocumentError(str(exc)) from None
     return out.getvalue()
 
 

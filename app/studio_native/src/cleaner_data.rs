@@ -86,16 +86,13 @@ pub fn cleaner_event<'py>(
         return Ok((kind.clone(), None));
     }
     // Сохраняем обработку Unicode и чисел стандартного декодера Studio.
-    let data = py
-        .import("json")?
-        .call_method1("loads", (tail(6)?,))
-        .map_err(|err| {
-            if err.is_instance_of::<PyValueError>(py) {
-                PyValueError::new_err("Cleaner оборвал ответ")
-            } else {
-                err
-            }
-        })?;
+    let data = crate::agent_json::json_decode(&tail(6)?).map_err(|err| {
+        if err.is_instance_of::<PyValueError>(py) {
+            PyValueError::new_err("Cleaner оборвал ответ")
+        } else {
+            err
+        }
+    })?;
     let data = data
         .cast_into::<PyDict>()
         .map_err(|_| PyValueError::new_err("Cleaner вернул неверный ответ"))?;

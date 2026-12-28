@@ -20,10 +20,11 @@ import logging
 import mimetypes
 import os
 from contextlib import AsyncExitStack, asynccontextmanager
+from functools import partial
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 import access
@@ -101,6 +102,7 @@ import sections
 import skills
 import speeches
 import state
+from http_json import JSONResponse
 from studio_native import core
 import static_assets
 import takeout
@@ -222,79 +224,82 @@ app.middleware("http")(auth.guard)
 app.middleware("http")(headers)
 app.mount(f"/static/v/{STATIC_VERSION}", static_assets.Snapshot(auth.STATIC), name="static-versioned")
 app.mount("/static", StaticFiles(directory=auth.STATIC), name="static")
-app.include_router(auth.router)
-app.include_router(cleaner_oidc.router)
-app.include_router(cleaner_manual.router)
-app.include_router(email_accounts.router)
-app.include_router(totp.router)
-app.include_router(profile.router)
-app.include_router(account.router)
-app.include_router(screenlock.router)
-app.include_router(connections.router)
-app.include_router(checks.router)
-app.include_router(profiles.router)
-app.include_router(sections.router)
-app.include_router(admin.router)
-app.include_router(media.router)
-app.include_router(media_workbench.router)
-app.include_router(yandex_disk.router)
-app.include_router(presets.router)          # раньше images: /api/images/presets — не id картинки
-app.include_router(images.router)
-app.include_router(videos.router)
-app.include_router(chat_info.router)          # раньше chat: /api/chats/stats — не id диалога
+# Для маршрутов со схемой оставляем прямую выдачу байтов Pydantic.
+# Для моста определён свой формат с ASCII-экранированием.
+include_json = partial(app.include_router, default_response_class=JSONResponse)
+include_json(auth.router)
+include_json(cleaner_oidc.router)
+include_json(cleaner_manual.router)
+include_json(email_accounts.router)
+include_json(totp.router)
+include_json(profile.router)
+include_json(account.router)
+include_json(screenlock.router)
+include_json(connections.router)
+include_json(checks.router)
+include_json(profiles.router)
+include_json(sections.router)
+include_json(admin.router)
+include_json(media.router)
+include_json(media_workbench.router)
+include_json(yandex_disk.router)
+include_json(presets.router)          # раньше images: /api/images/presets — не id картинки
+include_json(images.router)
+include_json(videos.router)
+include_json(chat_info.router)          # раньше chat: /api/chats/stats — не id диалога
 app.include_router(chat.router)
-app.include_router(chat_projects.router)
+include_json(chat_projects.router)
 app.include_router(chat_project_files.router)
-app.include_router(chat_pending.router)
-app.include_router(chat_preview.router)         # окно HTML и SVG ответа «Чата»
-app.include_router(chat_sources.router)         # источники «Знаний» под ответом
-app.include_router(chat_list.router)
-app.include_router(chat_fork.router)
-app.include_router(chat_continue.router)         # «Новый диалог с итогом»
+include_json(chat_pending.router)
+include_json(chat_preview.router)         # окно HTML и SVG ответа «Чата»
+include_json(chat_sources.router)         # источники «Знаний» под ответом
+include_json(chat_list.router)
+include_json(chat_fork.router)
+include_json(chat_continue.router)         # «Новый диалог с итогом»
 app.include_router(knowledge.router)
 app.include_router(knowledge_records.router)
-app.include_router(roles.router)
-app.include_router(skills.router)
-app.include_router(memory.router)
-app.include_router(mcp_contracts.router)       # раньше mcp_client: /api/mcp/status — не id сервера
-app.include_router(mcp_client.router)
-app.include_router(mcp_sections.router)
-app.include_router(mcp_files.router)
-app.include_router(my_files.router)
-app.include_router(project_links.router)
-app.include_router(file_tools.router)
-app.include_router(aitools_api.router)
-app.include_router(reference_tools.router)
-app.include_router(my_files.public)            # анонимный `/f` со своей защитой (my_files.py)
-app.include_router(chat_exports.router)
-app.include_router(chat_shares.router)
-app.include_router(dictation.router)
-app.include_router(transcripts.router)
-app.include_router(pdf_tools.router)
-app.include_router(ocr.router)
-app.include_router(translate.router)
-app.include_router(voices.router)
-app.include_router(speeches.router)
-app.include_router(speeches.say_router)
-app.include_router(jobs.router)
+include_json(roles.router)
+include_json(skills.router)
+include_json(memory.router)
+include_json(mcp_contracts.router)       # раньше mcp_client: /api/mcp/status — не id сервера
+include_json(mcp_client.router)
+include_json(mcp_sections.router)
+include_json(mcp_files.router)
+include_json(my_files.router)
+include_json(project_links.router)
+include_json(file_tools.router)
+include_json(aitools_api.router)
+include_json(reference_tools.router)
+include_json(my_files.public)            # анонимный `/f` со своей защитой (my_files.py)
+include_json(chat_exports.router)
+include_json(chat_shares.router)
+include_json(dictation.router)
+include_json(transcripts.router)
+include_json(pdf_tools.router)
+include_json(ocr.router)
+include_json(translate.router)
+include_json(voices.router)
+include_json(speeches.router)
+include_json(speeches.say_router)
+include_json(jobs.router)
 app.include_router(search.router)
-app.include_router(trash.router)
-app.include_router(help_page.router)
-app.include_router(takeout.router)
-app.include_router(agents.router)
-app.include_router(bridge.router)
-app.include_router(workspace.router)
+include_json(trash.router)
+include_json(help_page.router)
+include_json(takeout.router)
+include_json(agents.router)
+include_json(bridge.router)
+include_json(workspace.router)
 app.include_router(claude_code.router)
-app.include_router(project_access.router)
+include_json(project_access.router)
 app.include_router(project_mirrors.router)
 app.include_router(project_mirrors.all_router)
 app.include_router(desktop.router)
-app.include_router(code_usage.router)
-app.include_router(code_activity.router)
-app.include_router(push.router)
-app.include_router(ntfy.router)
+include_json(code_usage.router)
+include_json(code_activity.router)
+include_json(push.router)
+include_json(ntfy.router)
 app.include_router(owui.router)
-app.include_router(owui_share.router)
+include_json(owui_share.router)
 
 
 @app.exception_handler(RequestValidationError)
@@ -306,7 +311,7 @@ async def invalid_request(_request: Request, exc: RequestValidationError):
     return JSONResponse(detail, status_code=422)
 
 
-@app.api_route("/health", methods=PAGE)
+@app.api_route("/health", methods=PAGE, response_class=JSONResponse)
 async def health():
     # static — хеш снимка статики: страница прежней выкладки по нему предлагает «Обновить» (stale.js)
     return {"status": "ok", "version": release.VERSION, "static": STATIC_VERSION, "revision": release.REVISION,

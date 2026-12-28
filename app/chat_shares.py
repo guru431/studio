@@ -18,13 +18,12 @@ PIN check grants a separate, expiring read token, never a Studio account session
 содержимое под тем же адресом, сроком и PIN, счётчики остаются.
 """
 import asyncio
-import json
 import logging
 import uuid
 
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, StrictBool, field_validator
 
 import auth
@@ -45,6 +44,7 @@ import security
 import security_log
 import speeches
 import state
+from http_json import JSONResponse
 from studio_native import core
 import transcripts
 import translate
@@ -94,13 +94,12 @@ SECTIONS = {kind: section for kind, (section, _) in ITEMS.items()} | {OWUI: "owu
 async def public_guard(request: Request, call_next):
     """Bound anonymous JSON before FastAPI parses it, including chunked requests (`/share/*` and `/f/*`, my_files)."""
     if request.method == "POST" and request.url.path.startswith(("/share/", "/f/")):
-        body = bytearray()
+        body = core.BoundedBody(PUBLIC_BODY_MAX)
         async for block in request.stream():
-            if len(body) + len(block) > PUBLIC_BODY_MAX:
+            if not body.append(block):
                 return JSONResponse({"detail": {"code": "too_big", "message": "слишком большой запрос"}},
                                     status_code=413, headers=PUBLIC_HEADERS)
-            body.extend(block)
-        request._body = bytes(body)
+        request._body = body.take()
     return await call_next(request)
 
 
@@ -219,7 +218,7 @@ _inventory = core.share_inventory
 
 
 def _published(row):
-    return json.loads(row["snapshot"] if row["sealed"] is None else security.decrypt(row["sealed"]))
+    return core.json_decode(row["snapshot"] if row["sealed"] is None else security.decrypt(row["sealed"]))
 
 
 def share_url(request: Request, token: str) -> str:
@@ -399,7 +398,7 @@ async def _history_images(request: Request, aid: int, pid: str, session_id: str,
     link = bridge.LINKS.get(aid)
     if not wanted or link is None or not link.hello.get("history_images"):
         return
-    size = len(core.json_encode(snapshot, ensure_ascii=False).encode("utf-8"))
+    size = core.json_utf8_size(snapshot)
     for image, message_id, index in wanted[:SHARE_IMAGES_MAX]:
         try:
             data = await claude_code.ask(request, aid, "history_image", quiet=True, passive=True, project=pid,
@@ -641,7 +640,7 @@ def _open(row, pin: str) -> "dict | None":
         return None
     try:
         raw = row["snapshot"] if row["sealed"] is None else security.decrypt(row["sealed"])
-        return json.loads(raw)
+        return core.json_decode(raw)
     except (InvalidToken, ValueError):
         raise _refuse(404, "share_gone", "ссылка недоступна — попросите владельца создать новую") from None
 

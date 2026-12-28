@@ -187,11 +187,8 @@ def prompt_additions(blocks: bool = False, context: str = "", glossary: Sequence
 def system_prompt(source: str, target: str, blocks: bool = False, context: str = "",
                   glossary: Sequence[tuple[str, str]] = (), tone: str = "") -> str:
     """Указание модели. Исходник AUTO (или незнакомый код) — «с исходного языка»."""
-    origin = f"from {LANGS[source][1]}" if source in LANGS else "from its original language"
-    prompt = (prompt_catalog.render("translate_text", source=origin, lang=LANGS[target][1])
-              or PROMPT.format(source=origin, target=LANGS[target][1]))
-    additions = prompt_additions(blocks, context, glossary, tone)
-    return f"{prompt}\n{additions}" if additions else prompt
+    return core.translation_prompt(source, target, LANGS, PROMPT, prompt_catalog.render,
+                                   prompt_additions(blocks, context, glossary, tone))
 
 
 def tail(text: str) -> str:
@@ -241,12 +238,6 @@ def _body(conn, model: str, system: str, text: str, temperature: float, max_toke
                                     max_tokens, sections.is_local(conn, model, "translate"))
 
 
-def _code(content: str) -> "str | None":
-    """Код языка в ответе: ответ — только код, иначе последнее двухбуквенное слово из LANGS («It is English
-    (en)» — en, а не it)."""
-    return core.language_code(content.lower(), LANGS)
-
-
 async def detect(conn, model: str, text: str, remote: "str | None" = None) -> "str | None":
     """Код языка первых DETECT_CHARS знаков — ответом модели без потока; отказ, ответ без кода из LANGS — None.
     `remote` — контекст Cleaner записи: запрос идёт в шлюз Cleaner (подключение через Cleaner)."""
@@ -261,11 +252,7 @@ async def detect(conn, model: str, text: str, remote: "str | None" = None) -> "s
         return None
     if r.status_code != 200:
         return None
-    try:
-        content = upstream.json_body(r)["choices"][0]["message"]["content"]
-    except (KeyError, IndexError, TypeError):
-        return None
-    return _code(content) if isinstance(content, str) else None
+    return core.translation_detected(upstream.json_body(r), LANGS)
 
 
 def subtitle_instructions(lang):

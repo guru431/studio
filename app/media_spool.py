@@ -1,6 +1,5 @@
 """Small filesystem protocol shared by the app and its single media worker."""
 import errno
-import json
 import os
 import re
 import shutil
@@ -86,19 +85,23 @@ def open_regular(path):
 
 
 def read(path, default=None):
+    from studio_native import core
+
     try:
         with open_regular(path) as stream:
-            return json.load(stream)
+            return core.json_decode(stream.read())
     except FileNotFoundError:
         return default
 
 
 def write(path, value):
+    from studio_native import core
+
     temp = None
     try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", encoding="utf-8", delete=False) as stream:
+        with tempfile.NamedTemporaryFile(dir=path.parent, mode="wb", delete=False) as stream:
             temp = Path(stream.name)
-            json.dump(value, stream, ensure_ascii=True)
+            stream.write(core.json_bytes(value))
         temp.replace(path)
     finally:
         if temp is not None:
@@ -121,14 +124,17 @@ def files(directory):
 
 
 def usage(*directories):
-    sizes = []
-    for directory in directories:
-        for file in files(directory):
-            try:
-                sizes.append(file.stat().st_size)
-            except FileNotFoundError:
-                continue
-    return len(sizes), sum(sizes)
+    from studio_native import core
+
+    def sizes():
+        for directory in directories:
+            for file in files(directory):
+                try:
+                    yield file.stat().st_size
+                except FileNotFoundError:
+                    continue
+
+    return core.worker_usage(sizes())
 
 
 def _reservations(active):

@@ -11,7 +11,6 @@
 - Журнал — только id учётки и коды: адрес, токены и тексты ответов туда не пишутся.
 """
 import asyncio
-import json
 import logging
 import uuid
 from dataclasses import asdict, dataclass
@@ -71,7 +70,7 @@ def load(aid: int) -> Secret:
     if row is None:
         raise KeyError(aid)
     try:
-        return Secret(**json.loads(security.decrypt(row["secret_enc"])))
+        return Secret(**core.json_decode(security.decrypt(row["secret_enc"])))
     except (InvalidToken, TypeError, ValueError):
         raise relogin(aid, "сессия не расшифровалась") from None
 
@@ -80,9 +79,8 @@ def forget(aid: int) -> None:
     TOKENS.pop(aid, None)
 
 
-def _fresh(aid: int) -> str | None:
-    current = TOKENS.get(aid)
-    return current[0] if current and current[1] - clock.NOW() >= REFRESH_AHEAD_SEC else None
+def _fresh(aid: int, force=False, stale=None) -> str | None:
+    return core.owui_cached_token(TOKENS.get(aid), clock.NOW, REFRESH_AHEAD_SEC, force, stale)
 
 
 async def access(acc) -> str:
@@ -109,10 +107,8 @@ async def renew(acc, *, force: bool = False, stale: str | None = None) -> str:
         row = state.DB.execute("SELECT state FROM owui_accounts WHERE id=?", (acc.id,)).fetchone()
         if row is None or row["state"] == "relogin":
             raise Relogin
-        if not force and (token := _fresh(acc.id)):
+        if token := _fresh(acc.id, force, stale):
             return token
-        if stale is not None and (current := TOKENS.get(acc.id)) and current[0] != stale:
-            return current[0]
         try:
             secret = load(acc.id)
         except KeyError:

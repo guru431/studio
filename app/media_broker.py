@@ -97,7 +97,7 @@ async def via_proxy(proxy, host, port):
             writer.write(core.proxy_connect(parts, host, port))
             await writer.drain()
             reply = await reader.readuntil(b"\r\n\r\n")
-            if not reply.startswith((b"HTTP/1.1 200 ", b"HTTP/1.0 200 ")):
+            if not core.broker_http_ok(reply):
                 raise ValueError("upstream proxy")
         else:
             await socks_proxy(reader, writer, parts, host, port)
@@ -109,19 +109,13 @@ async def via_proxy(proxy, host, port):
 
 async def socks_proxy(reader, writer, proxy, host, port):
     first, auth, connect = core.socks_packets(proxy, host, port)
-    writer.write(first)
-    await writer.drain()
-    if connect is None:
-        if (await reader.readexactly(8))[:2] != b"\x00\x5a":
-            raise ValueError("SOCKS4 proxy")
-        return
-    if await reader.readexactly(2) != b"\x05" + first[-1:]:
-        raise ValueError("SOCKS5 proxy")
-    if auth is not None:
-        writer.write(auth)
+    for packet, size, expected, error in core.broker_proxy_steps(first, auth, connect):
+        writer.write(packet)
         await writer.drain()
-        if await reader.readexactly(2) != b"\x01\x00":
-            raise ValueError("SOCKS5 credentials")
+        if not (await reader.readexactly(size)).startswith(expected):
+            raise ValueError(error)
+    if connect is None:
+        return
     writer.write(connect)
     await writer.drain()
     length = core.socks_reply(await reader.readexactly(4))
@@ -200,9 +194,8 @@ class Broker:
         self.loop.call_soon_threadsafe(self._cancel_tunnels, token)
 
     def _cancel_tunnels(self, token):
-        for task, job in self.tunnels.items():
-            if job == token:
-                task.cancel()
+        for task in core.broker_tunnel_tasks(self.tunnels, token):
+            task.cancel()
 
     async def accept(self, reader, writer):
         if len(self.clients) >= 52:  # Ещё четыре места для коротких запросов A и C.
@@ -213,26 +206,13 @@ class Broker:
         upstream_writer = None
         try:
             async with asyncio.timeout(30) as admission:
-                identity = (await reader.readexactly(33)).decode("ascii")
-                # The worker identifies the job before any HTTP bytes. Only its own control
-                # connection may request service configuration for the running job.
-                mode, token = identity[0], identity[1:]
-                if mode == "A" and self.job_allowed is not None:
-                    writer.write(b"1" if self.job_allowed(token) else b"0")
+                identity = await reader.readexactly(33)
+                token, response, tunnel = core.broker_admission(identity, self.job_allowed, self.policy, len(self.tunnels))
+                if response is not None:
+                    writer.write(response)
                     await writer.drain()
                     return
-                allowed, proxy, service = self.policy(token)
-                if mode == "C":
-                    counts = core.broker_counts(service)
-                    writer.write(core.json_encode(counts).encode("ascii"))
-                    await writer.drain()
-                    return
-                if mode not in ("P", "S"):
-                    raise ValueError("mode")
-                if len(self.tunnels) >= 48:
-                    writer.write(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-                    await writer.drain()
-                    return
+                mode, allowed, proxy, service = tunnel
                 self.tunnels[task] = token
                 raw = (await reader.readuntil(b"\r\n\r\n")).split(b"\r\n")
                 method, destination, http = core.broker_request(raw)

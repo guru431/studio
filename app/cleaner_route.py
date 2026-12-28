@@ -21,9 +21,7 @@
 """
 import asyncio
 import ipaddress
-import json
 import logging
-import re
 import uuid
 from collections.abc import Iterable
 from contextlib import asynccontextmanager
@@ -35,7 +33,6 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
 import clock
-import model_options
 import security
 import state
 from studio_native import core
@@ -133,7 +130,7 @@ def _policy_value(blob: bytes, config: dict) -> str:
 def _saved_policy(row) -> dict:
     if row["policy"] is not None and isinstance(row["value"], bytes):
         try:
-            policy = json.loads(row["policy"])
+            policy = core.json_decode(row["policy"])
         except (TypeError, ValueError):
             return {}
         # Прежняя версия могла заменить зашифрованные настройки, не зная об этой строке.
@@ -147,7 +144,7 @@ def settings() -> dict:
     if row is None:
         return _empty()
     try:
-        saved = json.loads(security.decrypt(row["value"]))
+        saved = core.json_decode(security.decrypt(row["value"]))
         if not isinstance(saved, dict):
             raise ValueError("invalid Cleaner settings")
     except (InvalidToken, TypeError, ValueError):
@@ -232,17 +229,9 @@ def forced_refusal(conn: "connections.Connection", section: str, model: str) -> 
     if not forced():
         return None
     import sections                           # цикл: sections → connections → cleaner_route
-    if section not in sections.CLEANER:
-        if is_external(conn):
-            return FORCED_SECTION
-        if (conn.kind == "srvllm" or conn.s06) and model_options.get(conn, section, model).get("local") is False:
-            return FORCED_SRVLLM
-        return None
-    if is_external(conn) and not routes(conn):
-        return FORCED_GATEWAY
-    if (conn.kind == "srvllm" or conn.s06) and not sections.is_local(conn, model, section):
-        return FORCED_SRVLLM
-    return None
+    issue = core.forced_cleaner_issue(conn, section, model, section in sections.CLEANER,
+                                      is_external(conn), routes, sections.is_local)
+    return {"section": FORCED_SECTION, "gateway": FORCED_GATEWAY, "srvllm": FORCED_SRVLLM}.get(issue)
 
 
 #: диалог через Cleaner: «Прочитать», голосовой ввод и «Разговор» внешней моделью речи отдали бы ей восстановленный
@@ -330,20 +319,15 @@ def _key(text: str) -> str:
 def save_settings(body: SettingsIn) -> dict:
     previous = settings()
     base_url = _address(body.base_url)
-    if body.key and body.key.strip():
-        key = _key(body.key)
-    elif base_url == previous["base_url"]:
-        key = previous["key"]
-    elif base_url and previous["key"]:
+    submitted = _key(body.key) if body.key and body.key.strip() else None
+    config, issue = core.cleaner_changed_settings(previous, base_url, submitted, body.forced, body.web)
+    if issue == "address":
         raise _bad("cleaner", "Для другого адреса введите служебный ключ Cleaner заново")
-    else:
-        key = None
-    if body.forced and not (base_url and key):
+    if issue == "forced":
         raise _bad("cleaner", "принудительный режим требует адрес и служебный ключ Cleaner")
-    if body.web and not (base_url and key):
+    if issue == "web":
         raise _bad("cleaner", "веб только через Cleaner требует адрес и служебный ключ Cleaner")
-    web = body.web if body.web is not None else bool(previous["web"] and base_url and key)
-    config = {"base_url": base_url, "key": key, "forced": body.forced, "web": web}
+    key = config["key"]
     blob = security.encrypt(core.json_encode(config))  # прежний код читает и флажки из этого снимка
     state.DB.execute("INSERT INTO settings(key, value) VALUES (?, ?), (?, ?)"
                      " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -548,7 +532,7 @@ async def _create(config: dict) -> str:
             raise HTTPException(502, {"code": "cleaner_role", "message": ROLE})
         raise HTTPException(502, {"code": "cleaner", "message": words(response)})
     remote = upstream.json_body(response).get("id")
-    if not isinstance(remote, str) or not remote.isascii() or not remote.isalnum() or len(remote) > 128:
+    if not core.cleaner_identifier(remote, 128):
         raise HTTPException(502, {"code": "cleaner", "message": BAD_ID})
     return remote
 
@@ -603,7 +587,6 @@ async def context(conn: "connections.Connection", resource: str, item_id: str) -
 #: «Что получила модель»: Cleaner больше не хранит запрос (журнал удалён за давностью, контекст удалён)
 JOURNAL_GONE = "Cleaner уже не хранит этот запрос: журнал удалён"
 SENT_PATH = AGENT_PATH + "/cleaner/chats/{chat}/requests/{request}"
-_ID = re.compile(r"[0-9A-Za-z]{1,128}")
 
 
 #: пометка `messages.cleaner_request` ответа общего подключения: его системная часть (профиль администратора) учётке
@@ -621,9 +604,10 @@ async def sent(value: str, *, admin: bool = False) -> dict:
     сообщения со стороны провайдера — с заменами, число инструментов, замены по типам. Только служебным ключом, без
     ключа и адреса провайдера. Ответ общего подключения не администратору — без системной части.
     Cleaner запроса не знает (404: журнал или контекст удалён) — 410 `journal_gone`."""
-    remote, rid, *mark = value.split("/") + [""]
-    if not (_ID.fullmatch(remote) and _ID.fullmatch(rid)) or mark not in ([""], [SHARED_MARK, ""]):
+    parsed = core.cleaner_journal(value, SHARED_MARK)
+    if parsed is None:
         raise HTTPException(410, {"code": "journal_gone", "message": JOURNAL_GONE})
+    remote, rid, shared = parsed
     config = settings()
     if not (config["base_url"] and config["key"]):
         raise _unset()
@@ -642,7 +626,7 @@ async def sent(value: str, *, admin: bool = False) -> dict:
         log.info("cleaner sent: code %d", response.status_code)
         raise HTTPException(502, {"code": "cleaner", "message": words(response)})
     body = upstream.json_body(response)
-    return core.cleaner_view(body, mark[0] == SHARED_MARK and not admin)
+    return core.cleaner_view(body, shared and not admin)
 
 
 def forget(conn: "connections.Connection", resource: str, item_id: str) -> None:

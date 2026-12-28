@@ -5,7 +5,6 @@
 """
 import asyncio
 import hmac
-import json
 import logging
 import re
 import secrets
@@ -188,7 +187,7 @@ async def public_data(request: Request) -> dict:
     if raw is None:
         raise HTTPException(413, {"code": "too_long", "message": "Слишком длинный запрос"})
     try:
-        data = json.loads(raw)
+        data = core.json_decode(raw)
     except ValueError:
         data = None
     if not core.mail_public_fields(data):

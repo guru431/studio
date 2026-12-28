@@ -9,7 +9,7 @@ type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn catalogue_origin(py: Python<'_>, value: &str) -> PyResult<String> {
+pub(super) fn catalogue_origin(py: Python<'_>, value: &str) -> PyResult<String> {
     let host = value.trim_end_matches('/');
     let parts = py
         .import("urllib.parse")?
@@ -29,10 +29,7 @@ fn catalogue_origin(py: Python<'_>, value: &str) -> PyResult<String> {
 fn catalogue_account(raw: &Value<'_>, uid: &Value<'_>) -> PyResult<String> {
     let py = raw.py();
     let account = (|| -> PyResult<(String, String)> {
-        let record = py
-            .import("json")?
-            .call_method1("loads", (raw,))?
-            .get_item(uid.str()?)?;
+        let record = crate::agent_json::json_decode(raw)?.get_item(uid.str()?)?;
         Ok((
             record.get_item("userid")?.extract()?,
             record.get_item("key")?.extract()?,

@@ -1,4 +1,5 @@
-//! Сериализация JSON в UTF-8 и ASCII. Подписи зеркал используют сортировку ключей.
+//! Чтение и запись JSON. Подписи зеркал используют сортировку ключей.
+use pyo3::exceptions::{PyRecursionError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 use sha2::{Digest, Sha256};
@@ -12,7 +13,47 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mirror_json, m)?)?;
     m.add_function(wrap_pyfunction!(mirror_digest, m)?)?;
     m.add_function(wrap_pyfunction!(json_encode, m)?)?;
+    m.add_function(wrap_pyfunction!(json_decode, m)?)?;
+    m.add_function(wrap_pyfunction!(json_bytes, m)?)?;
+    m.add_function(wrap_pyfunction!(json_utf8_size, m)?)?;
     Ok(())
+}
+
+pub(super) fn decode_str<'py>(py: Python<'py>, text: &str) -> PyResult<Value<'py>> {
+    if let Some(value) = parsed(py, text.as_bytes())? {
+        return Ok(value);
+    }
+    py.import("json")?.call_method1("loads", (text,))
+}
+
+// Итеративный разбор, общий с MCP. Глубокие структуры обрабатывает CPython
+// с его ограничением стека и исключением RecursionError.
+fn parsed<'py>(py: Python<'py>, raw: &[u8]) -> PyResult<Option<Value<'py>>> {
+    match crate::mcp::rpc_json(py, raw, 128) {
+        Err(e)
+            if e.is_instance_of::<PyValueError>(py) || e.is_instance_of::<PyRecursionError>(py) =>
+        {
+            Ok(None)
+        }
+        other => other.map(Some),
+    }
+}
+
+#[pyfunction]
+pub(super) fn json_decode<'py>(data: &Value<'py>) -> PyResult<Value<'py>> {
+    let py = data.py();
+    let bytes = if let Ok(text) = data.cast_exact::<PyString>() {
+        text.to_str().ok().map(str::as_bytes)
+    } else {
+        data.cast_exact::<PyBytes>().ok().map(|b| b.as_bytes())
+    };
+    if let Some(raw) = bytes {
+        if let Some(value) = parsed(py, raw)? {
+            return Ok(value);
+        }
+    }
+    // Сохраняем JSONDecodeError с позицией, BOM, UTF-16/32, NaN и одиночные суррогаты.
+    py.import("json")?.call_method1("loads", (data,))
 }
 
 #[derive(Clone, Copy)]
@@ -20,7 +61,7 @@ struct Format {
     ascii: bool,
     compact: bool,
     sorted: bool,
-    pretty: bool,
+    indent: Option<usize>,
 }
 
 impl Format {
@@ -28,7 +69,7 @@ impl Format {
         ascii: true,
         compact: false,
         sorted: false,
-        pretty: false,
+        indent: None,
     };
     const HTTP: Self = Self {
         compact: true,
@@ -44,16 +85,16 @@ impl Format {
     };
 
     fn line(self, out: &mut String, depth: u8) {
-        if self.pretty {
+        if let Some(width) = self.indent {
             out.push('\n');
-            out.extend(std::iter::repeat_n(' ', usize::from(depth)));
+            out.extend(std::iter::repeat_n(' ', width * usize::from(depth)));
         }
     }
 
     fn item(self, out: &mut String, first: bool, depth: u8) {
         if !first {
             out.push(',');
-            if !self.compact && !self.pretty {
+            if !self.compact && self.indent.is_none() {
                 out.push(' ');
             }
         }
@@ -126,7 +167,7 @@ impl Format {
     }
 
     // Не погружаемся в произвольно глубокий объект или цикл в стеке Rust.
-    // Нестандартные ключи, суррогаты, большие числа и подклассы оставляем кодировщику Python.
+    // Нестандартные ключи, суррогаты и подклассы оставляем кодировщику Python.
     fn write(self, out: &mut String, obj: &Value<'_>, depth: u8) -> Option<()> {
         if depth >= 32 {
             return None;
@@ -142,7 +183,12 @@ impl Format {
         } else if obj.is_exact_instance_of::<PyString>() {
             self.string(out, obj.extract::<&str>().ok()?);
         } else if obj.is_exact_instance_of::<PyInt>() {
-            write!(out, "{}", obj.extract::<i64>().ok()?).ok()?;
+            if let Ok(number) = obj.extract::<i64>() {
+                write!(out, "{number}").ok()?;
+            } else {
+                // Десятичная запись произвольной точности с лимитом CPython.
+                out.push_str(obj.repr().ok()?.to_str().ok()?);
+            }
         } else if obj.is_exact_instance_of::<PyFloat>() {
             if !obj.extract::<f64>().ok()?.is_finite() {
                 return None;
@@ -198,7 +244,7 @@ impl Format {
 
 // Пропускаем через стандартный кодировщик только значения и параметры вне форматов сервера.
 #[pyfunction(signature=(value, *, ensure_ascii=true, allow_nan=true, sort_keys=false, separators=None, indent=None))]
-fn json_encode<'py>(
+pub(super) fn json_encode<'py>(
     value: &Value<'py>,
     ensure_ascii: bool,
     allow_nan: bool,
@@ -210,12 +256,12 @@ fn json_encode<'py>(
     let compact = separators
         .as_ref()
         .is_some_and(|(item, key)| item == "," && key == ":");
-    if (separators.is_none() || compact) && matches!(indent, None | Some(1)) {
+    if (separators.is_none() || compact) && matches!(indent, None | Some(0..=2)) {
         let format = Format {
             ascii: ensure_ascii,
             sorted: sort_keys,
             compact,
-            pretty: indent.is_some(),
+            indent,
         };
         if let Some(text) = format.encode(value) {
             return Ok(PyString::new(py, &text).into_any());
@@ -225,6 +271,59 @@ fn json_encode<'py>(
         "separators"=>separators,"indent"=>indent);
     py.import("json")?
         .call_method("dumps", (value,), Some(&opts))
+}
+
+pub(super) fn default_json<'py>(value: &Value<'py>) -> PyResult<Value<'py>> {
+    json_encode(value, true, true, false, None, None)
+}
+
+// Формируем байты напрямую, без промежуточного Python str (включая длинные строки Base64).
+#[pyfunction(signature=(value, *, ensure_ascii=true, compact=false, indent=None, allow_nan=true))]
+pub(super) fn json_bytes<'py>(
+    value: &Value<'py>,
+    ensure_ascii: bool,
+    compact: bool,
+    indent: Option<usize>,
+    allow_nan: bool,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let format = Format {
+        ascii: ensure_ascii,
+        compact,
+        indent,
+        sorted: false,
+    };
+    if matches!(indent, None | Some(0..=2)) {
+        if let Some(text) = format.encode(value) {
+            return Ok(PyBytes::new(value.py(), text.as_bytes()));
+        }
+    }
+    let py = value.py();
+    let separators = compact.then_some((",", ":"));
+    let opts = obj!(py, "ensure_ascii"=>ensure_ascii, "separators"=>separators, "indent"=>indent, "allow_nan"=>allow_nan);
+    Ok(py
+        .import("json")?
+        .call_method("dumps", (value,), Some(&opts))?
+        .call_method0("encode")?
+        .cast_into()?)
+}
+
+#[pyfunction]
+fn json_utf8_size(value: &Value<'_>) -> PyResult<usize> {
+    if let Some(text) = Format::SOCKET.encode(value) {
+        return Ok(text.len());
+    }
+    crate::turn::json(value)?.call_method0("encode")?.len()
+}
+
+pub(super) fn compact_json<'py>(value: &Value<'py>, sorted: bool) -> PyResult<Value<'py>> {
+    json_encode(
+        value,
+        false,
+        true,
+        sorted,
+        Some((",".into(), ":".into())),
+        None,
+    )
 }
 
 fn ascii(value: &Value<'_>, format: Format) -> PyResult<String> {
@@ -254,7 +353,7 @@ fn mirror_json(value: &Value<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn mirror_digest(value: &Value<'_>) -> PyResult<String> {
+pub(super) fn mirror_digest(value: &Value<'_>) -> PyResult<String> {
     let text = mirror_json(value)?;
     let digest = || crate::digests::hex(Sha256::digest(text.as_bytes()).into());
     Ok(if text.len() >= 65536 {

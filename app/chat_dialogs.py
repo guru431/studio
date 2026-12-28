@@ -42,21 +42,7 @@ async def list_chats(request: Request):
     uid = request.state.user.id
     now = clock.NOW()
     chat_projects.expire(now)
-    columns = ("c.id, c.user_id, c.title, c.connection_id, c.model, c.updated, c.protected_used,"
-               " c.mcp_model_sid, c.pinned, c.project_id, c.seen, c.rowid AS sort_id")
-    rows = state.DB.execute(
-        "WITH visible AS MATERIALIZED (SELECT p.id, p.user_id, g.role" + chat_projects.PROJECTS +
-        " WHERE " + chat_projects.VISIBLE + "), accessible AS ("
-        f" SELECT {columns}, {chat_projects.DIALOG_WRITABLE} AS writable"
-        f" FROM visible p JOIN chats c ON c.project_id = p.id WHERE {chat_projects.DIALOG_VISIBLE}"
-        f" UNION ALL SELECT {columns}, 1 FROM chats c WHERE c.user_id = :uid AND c.project_id IS NULL AND c.deleted IS NULL)"
-        " SELECT c.*, (SELECT MAX(created) FROM messages WHERE chat_id = c.id) AS last_message_at,"
-        " m.role, m.status, m.via, m.alive_at, EXISTS (SELECT 1 FROM chat_pending p WHERE p.chat_id = c.id"
-        " AND p.message_id = m.id AND p.resolved IS NULL AND p.created >= :since) AS asking"
-        " FROM accessible c LEFT JOIN messages m ON m.rowid = (SELECT rowid FROM messages"
-        " WHERE c.writable AND chat_id = c.id AND unchosen = 0 ORDER BY created DESC, rowid DESC LIMIT 1)"
-        " ORDER BY c.updated DESC, c.sort_id DESC",
-        {"uid": uid, "now": now, "since": now - chat_pending.PENDING_TTL_SEC})
+    rows = state.DB.execute(*core.dialog_list_query(chat_projects, uid, now, chat_pending.PENDING_TTL_SEC))
     return core.dialog_list(rows, uid, chat_projects.inbox, _alive)
 
 
@@ -159,20 +145,16 @@ async def suggestions(request: Request, connection_id: "int | None" = None, mode
 
 def _page(chat_id: str, limit: int, before: str | None, since: str | None):
     """Курсор — id вопроса. Время и rowid берём из того же диалога при каждом чтении."""
-    bound, args = "", [chat_id]
+    point = None
     if before is not None or since is not None:
         point = state.DB.execute("SELECT created, rowid FROM messages WHERE chat_id = ? AND id = ?"
                                  " AND role = 'user' AND unchosen = 0",
                                  (chat_id, before if before is not None else since)).fetchone()
-        if before is not None:
-            if point is None:
-                raise HTTPException(404, {"code": "gone", "message": "такого сообщения нет"})
-            bound = " AND (created, rowid) < (?, ?)"
-            args.extend(point)
-        elif point is None:
-            since = None  # первый загруженный ход удалили, открываем свежий конец
-    rows = state.DB.execute("SELECT rowid, * FROM messages WHERE chat_id = ?" + bound +
-                            " ORDER BY created DESC, rowid DESC", args)
+    query = core.dialog_page_query(chat_id, before, since, point)
+    if query is None:
+        raise HTTPException(404, {"code": "gone", "message": "такого сообщения нет"})
+    sql, args, since = query
+    rows = state.DB.execute(sql, args)
     return core.conversation_page(rows, limit, since)
 
 
@@ -230,16 +212,10 @@ async def get_chat(chat_id: str, request: Request, limit: Annotated[int | None, 
     scans, sources, rescan = {}, set(), set()
     if docs:
         # одним запросом: идущие сканы вложений (`ocr`) и кончившиеся с нераспознанными страницами (`rescan`)
-        marks = ",".join("?" * len(docs))
-        scan_rows = state.DB.execute(
-                f"SELECT s.attachment_id, s.id, s.state, EXISTS (SELECT 1 FROM scan_pages p WHERE p.scan_id = s.id"
-                f" AND p.state IN ('failed', 'waiting')) AS unread FROM scans s WHERE s.user_id = ? AND s.deleted IS NULL"
-                f" AND s.attachment_id IN ({marks}) ORDER BY s.created, s.rowid", (uid, *docs))
+        scan_rows = state.DB.execute(*core.dialog_dependencies_query(uid, docs, True))
         scans, rescan = core.scan_groups(scan_rows, ocr.RUNNING)
     if linked:
-        marks = ",".join("?" * len(linked))
-        sources = {r[0] for r in state.DB.execute(
-            f"SELECT id FROM transcripts WHERE user_id = ? AND deleted IS NULL AND id IN ({marks})", (uid, *linked))}
+        sources = {r[0] for r in state.DB.execute(*core.dialog_dependencies_query(uid, linked, False))}
     excerpts = set(knowledge.big_attachments(chat_id)) if docs else set()
     views = core.attachment_views(all_atts, scans, sources, rescan, excerpts, bool(row["protected_used"]), stored_preview_kind)
     servers = mcp_files.chat_result_servers(uid, row)

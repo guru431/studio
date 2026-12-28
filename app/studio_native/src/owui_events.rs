@@ -38,7 +38,7 @@ pub fn owui_idle(
 
 #[pyfunction]
 pub fn owui_session_id<'py>(py: Python<'py>, body: &str) -> PyResult<Option<Value<'py>>> {
-    let parsed = match py.import("json")?.call_method1("loads", (body,)) {
+    let parsed = match crate::agent_json::decode_str(py, body) {
         Ok(value) => value,
         Err(e) if e.is_instance_of::<PyValueError>(py) => return Ok(None),
         Err(e) => return Err(e),
@@ -104,15 +104,11 @@ pub fn owui_file_headers<'py>(py: Python<'py>, mime: &str) -> PyResult<Dict<'py>
 
 #[pyfunction]
 pub fn owui_event_stream(event: &Dict<'_>) -> PyResult<(String, bool)> {
-    let py = event.py();
     let kind = event.as_any().get_item("type")?;
     let kind = kind.extract::<&str>()?;
     let payload = event.copy()?;
     payload.del_item("type")?;
-    let options = obj!(py,"ensure_ascii"=>true,"allow_nan"=>false);
-    let raw = py
-        .import("json")?
-        .call_method("dumps", (payload,), Some(&options))?;
+    let raw = crate::agent_json::json_encode(&payload, true, false, false, None, None)?;
     Ok((
         format!("event: {kind}\ndata: {}\n\n", raw.extract::<&str>()?),
         kind == "link" && is(event, &["state"], "relogin"),

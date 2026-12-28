@@ -170,7 +170,7 @@ def public_key() -> str:
 
 
 def _json64(obj: dict) -> str:
-    return b64u(core.json_encode(obj, separators=(",", ":")).encode())
+    return b64u(core.json_bytes(obj, compact=True))
 
 
 def vapid_header(endpoint: str) -> str:
@@ -208,8 +208,7 @@ async def notify(user_id: int, body: str | dict[str, str], href: str, tag: str, 
         if row["digest"] in skip:
             continue
         endpoint = row["endpoint"]
-        fields = core.push_fields(title, body, row["lang"], ntfy.LANGS[0], href, tag)
-        payload = core.json_encode(fields, ensure_ascii=False).encode()
+        payload = core.push_payload(title, body, row["lang"], ntfy.LANGS[0], href, tag)
         # A previous network send can yield long enough for another device to be revoked.
         if state.DB.execute(
             "SELECT 1 FROM push_subs p JOIN sessions s ON s.digest = p.digest AND s.user_id = p.user_id"
@@ -397,9 +396,7 @@ class Prefs(BaseModel):
 
     @model_validator(mode="after")
     def _window(self):
-        if (self.quiet_from is None) != (self.quiet_to is None) or (
-                self.quiet_from is not None and self.quiet_from == self.quiet_to):
-            raise ValueError("quiet hours need a start and a different end")
+        core.quiet_hours(self.quiet_from, self.quiet_to)
         return self
 
 

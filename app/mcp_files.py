@@ -22,7 +22,6 @@
 Журнал — только id и числа: ни имён файлов, ни путей на сервере.
 """
 import asyncio
-import json
 import logging
 import sqlite3
 from types import SimpleNamespace
@@ -89,6 +88,11 @@ NO_SERVER = ("Звук и видео можно приложить, когда �
 MEDIA_BIG = "Файл больше {0} МиБ — предела MCP этого диалога"
 NOT_MEDIA = "Приложите звук или видео"
 GONE = mcp_sections.GONE_FILE
+_UPLOAD_LABELS = {
+    "tool": UPLOAD, "refused": REFUSED, "error": NO_CONSENT, "not_sent": NOT_SENT,
+    "blocked": {mcp_client.WEB_OFF: BLOCKED_WEB, CLEANER: BLOCKED_CLEANER}, "confirm": BLOCKED_CONFIRM,
+    "on_server": ON_SERVER, "too_big": TOO_BIG, "failed": FAILED, "left": LEFT, "changed": CHANGED, "missing": MISSING,
+}
 
 
 def _mib(size: int) -> int:
@@ -107,7 +111,7 @@ def upload_tool(found) -> dict:
 
 
 def _consent(row) -> dict:
-    data = json.loads(row["mcp_file_consent"] or "{}")
+    data = core.json_decode(row["mcp_file_consent"] or "{}")
     return data if isinstance(data, dict) else {}
 
 
@@ -164,12 +168,9 @@ def _blocked(item, tool, row) -> "str | None":
     rules = mcp_sources.policy(item["id"]) if item["user_id"] is None else {}
     _, on = mcp_sources.tool_state(row["mcp_tools_off"])
     web_only = cleaner_route.web_only()
-    hint, refusal = mcp_client.Tools._offered(item, tool, rules, bool(row["web"]) and not web_only)
-    if refusal == mcp_client.WEB_OFF and row["web"] and web_only:
-        return CLEANER
-    if refusal is None and hint["confirm"] is not None and tool["name"] not in on.get(item["id"], ()):
-        return CONFIRM
-    return refusal
+    offer = mcp_client.Tools._offered(item, tool, rules, bool(row["web"]) and not web_only)
+    return core.mcp_upload_refusal(item, tool, on, offer, (bool(row["web"]), web_only),
+                                   (mcp_client.WEB_OFF, CLEANER, CONFIRM))
 
 
 def _allowed(task, sid: int, stamp: str, *tools, file=None) -> bool:
@@ -201,8 +202,7 @@ def _allowed(task, sid: int, stamp: str, *tools, file=None) -> bool:
 
 def _line(name: str, path: str, aid: str) -> str:
     """Строка о файле на сервере: имя и путь — от пользователя и сервера, через `chat_system.clean`."""
-    path = chat_system.clean(path, 300) if path else ""
-    return f"- {chat_system.clean(name, 200)} — path {path or '—'}, artifact {aid}"
+    return core.mcp_file_line(name, path, aid, chat_system.clean)
 
 
 def _read(path) -> bytes:
@@ -213,8 +213,7 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
     """Файлы диалога на серверы хода `task` (`chat.StreamTask`); `servers` — (строка, сессия, каталог) ответивших
     серверов (`mcp_client.Tools.found`). Итог — строки для модели (кусок 5, `chat_system.mcp_block`) и шаги ленты
     (ошибки загрузки; запрос согласия — шаг с `consent: {server_id, files}`)."""
-    targets = [(item, session, found, limit) for item, session, found in servers
-               if (limit := limit_of(found)) is not None]
+    targets = core.mcp_file_targets(servers, limit_of)
     if not targets:
         return [], []
     row = state.DB.execute("SELECT * FROM chats WHERE id = ? AND user_id = ? AND deleted IS NULL",
@@ -234,72 +233,55 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
         if not eligible:
             continue
         transfer = mcp_sections.artifact_transfer(found.tools)
-        names = [f["name"] for f in eligible]
         blocked = _blocked(item, upload, row)
-        if blocked is not None:                  # «Интернет» выключен, флажок Cleaner или «с подтверждением»
-            notes.append({mcp_client.WEB_OFF: BLOCKED_WEB, CLEANER: BLOCKED_CLEANER}.get(blocked, BLOCKED_CONFIRM)
-                         .format(chat_system.clean(server, 200)))
-            continue
-        if consent.get(str(sid)) != stamp:
-            notes.append(NOT_SENT.format(chat_system.clean(server, 200),
-                                         ", ".join(chat_system.clean(n, 200) for n in names)))
-            if consent.get(str(sid)) != REFUSED + stamp:
-                steps.append({"kind": "mcp", "server": server, "tool": UPLOAD, "error": NO_CONSENT.format(server),
-                              "consent": {"server_id": sid, "files": names}})
+        note, step = core.mcp_file_consent(item, eligible, blocked, consent, stamp, chat_system.clean, _UPLOAD_LABELS)
+        if note is not None:
+            notes.append(note)
+            if step is not None:
+                steps.append(step)
             continue
         # имя файла — только серверу, чья схема `artifact_upload` его принимает
         named = mcp_sections.accepts_name([upload])
-        lines, broken, given = [], False, 0
+        report = core.McpFileNotes(server, limit, chat_system.clean, _UPLOAD_LABELS)
         for f in eligible:
-            if f["size"] > limit:
-                lines.append("- " + TOO_BIG.format(chat_system.clean(f["name"], 200), _mib(limit)))
+            if not report.size_ok(f):
                 continue
             kept = _fresh(f, sid, stamp)
             if kept is not None:
-                lines.append(_line(f["name"], kept["path"], kept["artifact_id"]))
-                given += 1
+                report.given_file(f, kept["path"], kept["artifact_id"])
                 continue
-            if broken:
-                lines.append("- " + FAILED.format(chat_system.clean(f["name"], 200)))
-                continue
-            if sent + f["size"] > SYNC_BYTES or clock.NOW() - started > SYNC_SEC:
-                lines.append("- " + LEFT.format(chat_system.clean(f["name"], 200)))
+            if not report.can_send(f, sent, started, clock.NOW, SYNC_BYTES, SYNC_SEC):
                 continue
             if not _allowed(task, sid, stamp, upload, file=f):
-                lines.append("- " + CHANGED.format(chat_system.clean(f["name"], 200)))
+                report.skip(f, "changed")
                 continue
             try:
                 data = await asyncio.to_thread(_read, media.path(task.user_id, f["media_id"]))
             except (HTTPException, FileNotFoundError):
-                lines.append("- " + MISSING.format(chat_system.clean(f["name"], 200)))
+                report.skip(f, "missing")
                 continue
             except OSError:
-                steps.append({"kind": "mcp", "server": server, "tool": UPLOAD, "error": chat.STORAGE})
-                broken = True
-                lines.append("- " + FAILED.format(chat_system.clean(f["name"], 200)))
+                steps.append(report.failed(f, chat.STORAGE))
                 continue
             try:
                 await session.ensure()
                 if not _allowed(task, sid, stamp, upload, file=f):
-                    lines.append("- " + CHANGED.format(chat_system.clean(f["name"], 200)))
+                    report.skip(f, "changed")
                     continue
                 done = await mcp_sections.upload_artifact(
                     session, data, f["mime"], f["name"] if named else None, transfer=transfer,
                     allow_upload=lambda: _allowed(task, sid, stamp, upload, file=f),
                     allow_transfer=lambda: _allowed(task, sid, stamp, upload, transfer, file=f))
             except HTTPException as exc:
-                steps.append({"kind": "mcp", "server": server, "tool": UPLOAD, "error": exc.detail["message"]})
-                broken = True
-                lines.append("- " + FAILED.format(chat_system.clean(f["name"], 200)))
+                steps.append(report.failed(f, exc.detail["message"]))
                 continue
             sent += len(data)
             state.DB.execute(f"INSERT OR REPLACE INTO {f['table']}({f['key']}, server_id, artifact_id, path, stamp,"
                              " created) VALUES (?, ?, ?, ?, ?, ?)",
                              (f["id"], sid, done["id"], done["path"], stamp, clock.NOW()))
-            lines.append(_line(f["name"], done["path"], done["id"]))
-            given += 1
-        notes.append("\n".join([ON_SERVER.format(chat_system.clean(server, 200)), *lines]))
-        log.info("чат %s: MCP %d — файлов %d", task.chat_id[:8], sid, given)
+            report.given_file(f, done["path"], done["id"])
+        notes.append(report.finish())
+        log.info("чат %s: MCP %d — файлов %d", task.chat_id[:8], sid, report.given)
     return notes, steps
 
 
@@ -341,11 +323,7 @@ def chat_result(uid, row, step, *, servers=None, with_previews=False):
 def chat_result_servers(uid, row):
     conn = chat._chat_connection(uid, row["connection_id"])
     sids = set(mcp_sources.dialog_servers(uid, row, conn))
-    servers = {}
-    for item in mcp_client.servers(uid, enabled_only=True) if sids else ():
-        if item["id"] in sids:
-            servers.setdefault(item["name"], []).append(item)
-    return servers
+    return core.mcp_result_servers(sids, mcp_client.servers(uid, enabled_only=True) if sids else ())
 
 
 _NO_RANGE = SimpleNamespace(headers={})
@@ -381,9 +359,7 @@ def _copy_server(task, step):
     if row["protected_used"]:
         return None
     server = mcp_client.row(task.user_id, step["sid"])
-    if server["protected"] or not server["enabled"] or mcp_sources.stamp(server["secret_enc"]) != step["stamp"]:
-        return None
-    return server
+    return server if core.mcp_copy_allowed(server, step, mcp_sources.stamp) else None
 
 
 async def _keep_one(task, server, step, entry):
@@ -591,12 +567,11 @@ async def result_file(chat_id: str, message_id: str, step: int, n: int, request:
     uid = request.state.user.id
     row = chat._chat_row(uid, chat_id)
     found = state.DB.execute("SELECT tools FROM messages WHERE id = ? AND chat_id = ?", (message_id, chat_id)).fetchone()
-    steps = json.loads(found["tools"] or "[]") if found is not None else []
+    steps = core.json_decode(found["tools"] or "[]") if found is not None else []
     item = chat_result(uid, row, steps[step]) if 0 <= step < len(steps) and isinstance(steps[step], dict) else {}
-    files = item.get("files")
-    if not isinstance(files, list) or not 0 <= n < len(files) or type(item.get("sid")) is not int:
+    entry = core.mcp_result_entry(item, n)
+    if entry is None:
         raise HTTPException(404, {"code": "gone", "message": GONE})
-    entry = files[n] if isinstance(files[n], dict) else {}
     server = mcp_client.row(uid, item["sid"])
     if not server["enabled"] or mcp_sources.stamp(server["secret_enc"]) != item.get("stamp"):
         raise HTTPException(404, {"code": "gone", "message": GONE})

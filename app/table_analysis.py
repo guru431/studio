@@ -1,5 +1,4 @@
 """Shared analysis of uploaded tables and the masked rows of indexed workbooks."""
-import json
 
 import documents
 import office_tools as office
@@ -17,16 +16,11 @@ def conditions(filters, width):
 
 
 def input_rows(text, delimiter):
-    if not text.lstrip().startswith("[") or delimiter:
-        return office.text_rows(text, delimiter)
     try:
-        items = json.loads(text)
-    except ValueError:
-        raise Error("проверьте массив JSON") from None
-    try:
-        return core.object_rows(items, office.MAX_CELLS)
+        rows = core.table_objects(text, delimiter, office.MAX_CELLS)
     except ValueError as exc:
         raise Error(str(exc)) from None
+    return rows if rows is not None else office.text_rows(text, delimiter)
 
 
 def statistics(values):
@@ -51,20 +45,17 @@ def analyze(data, suffix, opts, inspect=False):
         except ValueError as exc:
             raise Error(str(exc)) from None
     workbook = suffix not in (".csv", ".tsv")
-    if workbook:
-        values = [r for _, _, r in office.sheet_rows(data, sheet, check_formulas=True)]
-    else:
-        values = office.text_rows(documents._plain(data), opts.get("delimiter"))
+    values = (office.sheet_rows(data, sheet, check_formulas=True) if workbook
+              else office.text_rows(documents._plain(data), opts.get("delimiter")))
     try:
-        columns, rows = core.report_rows(values, workbook, office.MAX_CELLS)
-        summary, rows, chart, first_value = core.table_report(columns, rows, opts, inspect, office.MAX_CELLS, number)
+        summary, output = core.table_output(values, workbook, opts, inspect, office.MAX_CELLS, number)
+    except Error:
+        raise
     except ValueError as exc:
         raise Error(str(exc)) from None
-    if rows is None:
+    if output is None:
         return summary
-    settings = core.report_settings(opts, summary)
-    data = office.spreadsheet([summary["columns"], *rows], chart=chart, first_value=first_value,
-                              title="Результат", settings=settings)
+    data = office.spreadsheet(**output)
     if opts.get("summary"):
         from file_tools import collection
         return {**collection([("report.xlsx", data)]), **summary}

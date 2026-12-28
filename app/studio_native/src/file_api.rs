@@ -87,10 +87,7 @@ pub fn file_arguments<'py>(
     if !(1..=limit).contains(&inputs.len()) {
         return Err(invalid());
     }
-    let mut size = py
-        .import("json")?
-        .call_method1("dumps", (&options,))?
-        .len()?;
+    let mut size = crate::agent_json::default_json(&options)?.len()?;
     let mut files = Vec::new();
     for item in inputs.iter() {
         let name = item.get_item("name")?;

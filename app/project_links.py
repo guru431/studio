@@ -1,6 +1,5 @@
 """Live links to an owner's project file or folder. Recheck the audience and source on every request."""
 import asyncio
-import json
 import secrets
 from typing import Literal
 import uuid
@@ -56,13 +55,7 @@ def entries(row):
     uid, pid = row["user_id"], row["project_id"]
 
     def visible(items):
-        for item in items:
-            if item["user_id"] != uid:
-                continue
-            mid = item["media_id"]
-            if mid and (files.protected_media(uid, mid) or not files._readable(uid, uid, mid)):
-                continue
-            yield item["id"], item["name"], mid
+        return core.project_visible_items(items, uid, files.protected_media, files._readable)
 
     root = files._entry(pid, row["item_id"])
     result = core.project_link_entries(visible([root]), lambda parent: visible(files._children(pid, parent)))
@@ -125,7 +118,7 @@ def live(request, *, token=None, lid=None, streaming=False):
         session = auth._live(request.cookies.get(auth.COOKIE), renew=False)
         if not session or session[3] or not email_accounts.has_email(session[0].id):
             raise my_files._gone()
-        if row["audience"] == "selected" and session[0].id not in json.loads(row["recipients"]):
+        if row["audience"] == "selected" and session[0].id not in core.json_decode(row["recipients"]):
             raise my_files._gone()
     return row
 

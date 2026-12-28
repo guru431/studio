@@ -196,7 +196,7 @@ pub struct PackageNames {
 #[pymethods]
 impl PackageNames {
     #[new]
-    fn new(limit: usize, expanded: usize) -> Self {
+    pub(crate) fn new(limit: usize, expanded: usize) -> Self {
         Self {
             seen: HashSet::new(),
             limit,
@@ -205,11 +205,11 @@ impl PackageNames {
     }
 
     #[getter]
-    fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         self.seen.len()
     }
 
-    fn add(&mut self, py: Python<'_>, name: &str, length: usize) -> PyResult<String> {
+    pub(crate) fn add(&mut self, py: Python<'_>, name: &str, length: usize) -> PyResult<String> {
         let name = name.replace('\\', "/");
         if name.contains([':', '\0']) || name.split('/').any(|s| matches!(s, "" | "." | "..")) {
             return Err(PyValueError::new_err("недопустимый путь в архиве"));

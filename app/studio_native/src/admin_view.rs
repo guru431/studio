@@ -8,9 +8,10 @@ use pyo3::types::{PyDict, PyList};
 type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 
-fn user<'py>(row: &Value<'py>, loads: &Value<'py>) -> PyResult<Dict<'py>> {
+#[pyfunction]
+pub fn admin_user<'py>(row: &Value<'py>) -> PyResult<Dict<'py>> {
     let py = row.py();
-    let groups = loads.call1((row.get_item("access_groups")?,))?;
+    let groups = crate::agent_json::json_decode(&row.get_item("access_groups")?)?;
     let ids = PyList::empty(py);
     let names = PyList::empty(py);
     for pair in groups.try_iter()? {
@@ -28,11 +29,6 @@ fn user<'py>(row: &Value<'py>, loads: &Value<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-pub fn admin_user<'py>(row: &Value<'py>) -> PyResult<Dict<'py>> {
-    user(row, &row.py().import("json")?.getattr("loads")?)
-}
-
-#[pyfunction]
 pub fn admin_users<'py>(
     rows: &Value<'py>,
     busy: &Value<'py>,
@@ -42,11 +38,10 @@ pub fn admin_users<'py>(
     oidc: bool,
 ) -> PyResult<Bound<'py, PyList>> {
     let py = rows.py();
-    let loads = py.import("json")?.getattr("loads")?;
     let items = PyList::empty(py);
     for row in rows.try_iter()? {
         let row = row?;
-        let item = user(&row, &loads)?;
+        let item = admin_user(&row)?;
         let uid = row.get_item("id")?;
         let last = row.get_item("last_activity")?;
         let active = !row.get_item("disabled")?.is_truthy()?;

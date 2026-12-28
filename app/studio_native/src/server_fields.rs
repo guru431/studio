@@ -100,7 +100,7 @@ fn authenticator_input(value: &str, digits: usize, alphabet: &str) -> (String, b
     (String::new(), false)
 }
 
-fn quoted(text: &str, label: bool) -> String {
+pub(super) fn quoted(text: &str, label: bool) -> String {
     let mut out = String::new();
     for b in text.bytes() {
         if b.is_ascii_alphanumeric() || b"-._~".contains(&b) || (label && b"@:".contains(&b)) {

@@ -210,15 +210,10 @@ async def member_preview(pid: str, body: MemberPreview, request: Request):
     import email_accounts
     email_accounts.limit_recipients(request)
     member = _recipient(request.state.user.id, body.login)
-    params = {"pid": pid, "uid": member, "role": body.role, "size": PREVIEW_PAGE, "offset": body.offset}
     # Предпросмотр получает владелец проекта. Названия защищённых чатов участника ему недоступны.
-    visible = ("WITH p AS (SELECT id, user_id, :role AS role FROM chat_projects WHERE id = :pid),"
-               f" visible AS (SELECT c.title, {DIALOG_WRITABLE} AS writable, c.updated, c.rowid"
-               " FROM p JOIN chats c ON c.project_id = p.id WHERE c.deleted IS NULL AND c.protected_used = 0)")
-    total = state.DB.execute(visible + " SELECT count(*) FROM visible", params).fetchone()[0]
-    dialogs = state.DB.execute(
-        visible + " SELECT title, writable FROM visible ORDER BY updated DESC, rowid DESC LIMIT :size OFFSET :offset",
-        params)
+    count, page, params = core.project_member_queries(pid, member, body, PREVIEW_PAGE, DIALOG_WRITABLE)
+    total = state.DB.execute(count, params).fetchone()[0]
+    dialogs = state.DB.execute(page, params)
     import chat_project_files
     files = chat_project_files.member_preview(request.state.user.id, pid)
     return core.chat_member_preview(dialogs, files, total, body.offset, PREVIEW_PAGE, body.role)

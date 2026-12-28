@@ -173,22 +173,16 @@ pub fn report_settings<'py>(
     opts: &Dict<'py>,
     summary: &Dict<'py>,
 ) -> PyResult<Vec<(&'static str, Value<'py>)>> {
-    let py = opts.py();
-    let dumps = py.import("json")?.getattr("dumps")?;
-    let args = obj!(py, "ensure_ascii"=>false);
     let mut result = Vec::new();
     for key in [
         "sheet", "filters", "group", "metric", "agg", "sort", "order", "top", "chart",
     ] {
         if let Some(value) = opts.get_item(key)? {
-            result.push((key, dumps.call((value,), Some(&args))?));
+            result.push((key, crate::turn::json(&value)?));
         }
     }
     for key in ["before", "rows", "skipped", "examples"] {
-        result.push((
-            key,
-            dumps.call((summary.as_any().get_item(key)?,), Some(&args))?,
-        ));
+        result.push((key, crate::turn::json(&summary.as_any().get_item(key)?)?));
     }
     Ok(result)
 }

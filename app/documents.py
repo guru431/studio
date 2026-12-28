@@ -89,13 +89,12 @@ def _parse(raw: bytes, content_type: str) -> tuple[str, bytes]:
 
 async def _body(request) -> bytes:
     """Тело потоком до BODY_MAX."""
-    raw = bytearray()
+    raw = core.BoundedBody(BODY_MAX)
     async for chunk in request.stream():
-        raw.extend(chunk)
-        if len(raw) > BODY_MAX:
+        if not raw.append(chunk):
             raise DocumentError(f"файл больше {DOC_MAX >> 20} МиБ", 413)
     auth.recheck(request)
-    return bytes(raw)
+    return raw.take()
 
 
 async def read_upload(request) -> tuple[str, bytes]:
@@ -129,15 +128,15 @@ def pdf_pages(data: bytes, probe) -> list:
 
 
 def _pdf(data: bytes) -> str:
-    text = "\n\n".join(page for page in pdf_page_texts(data) if page)
+    text = core.document_pdf_text(pdf_page_texts(data))
     if not text:
         raise DocumentError(SCAN)
     return text
 
 
 def zip_read_limited(archive, member, limit):
-    info = archive.getinfo(member) if isinstance(member, str) else member
-    if info.file_size > limit or info.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+    info = core.document_zip_entry(archive, member, limit)
+    if info is None:
         raise DocumentError(BROKEN)
     with archive.open(info) as source:
         result = core.zip_content(source, info.file_size, limit)
@@ -149,10 +148,7 @@ def zip_read_limited(archive, member, limit):
 def _docx(data: bytes) -> str:
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as z:
-            info = z.getinfo("word/document.xml")
-            if info.file_size > XML_MAX:
-                raise DocumentError(BROKEN)
-            root = ElementTree.fromstring(zip_read_limited(z, info, XML_MAX))
+            root = ElementTree.fromstring(zip_read_limited(z, "word/document.xml", XML_MAX))
     except (zipfile.BadZipFile, KeyError, ElementTree.ParseError, OSError, ValueError, EOFError) as e:
         if isinstance(e, DocumentError):
             raise
@@ -171,13 +167,14 @@ def _plain(data: bytes) -> str:
 def extract(name: str, data: bytes) -> str:
     """Текст документа по расширению имени, в NFC; отказ — DocumentError."""
     suffix = PurePosixPath(name.lower()).suffix
-    if suffix not in SUFFIXES:
+    reader = core.document_reader(suffix, SUFFIXES)
+    if reader is None:
         raise DocumentError(UNSUPPORTED)
-    if suffix in (".pdf", ".docx", ".xlsx", ".pptx", ".epub", ".fb2", ".eml", ".msg"):
+    if reader != "plain":
         import document_worker
         if document_worker.enabled():
             return document_worker.run("text", [(name, data)])
-    if suffix in (".xlsx", ".pptx", ".epub", ".fb2", ".eml", ".msg"):
+    if reader == "office":
         import office_tools
         try:
             text = nfc(office_tools.extract(suffix, data))
@@ -186,7 +183,7 @@ def extract(name: str, data: bytes) -> str:
         except Exception:
             raise DocumentError(BROKEN) from None
     else:
-        text = _pdf(data) if suffix == ".pdf" else nfc(_docx(data) if suffix == ".docx" else _plain(data))
+        text = _pdf(data) if reader == "pdf" else nfc(_docx(data) if reader == "docx" else _plain(data))
     if len(text) > TEXT_MAX_CHARS:
         raise DocumentError(TOO_LONG)
     return text

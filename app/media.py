@@ -24,7 +24,6 @@
 """
 import asyncio
 import contextlib
-import json
 import logging
 import os
 import re
@@ -131,9 +130,7 @@ def _thumbnail(data: bytes) -> bytes | None:
     try:
         with Image.open(BytesIO(data)) as img:
             thumb = core.picture_thumbnail(img, THUMB_SIDE)
-            out = BytesIO()
-            thumb.save(out, "WEBP", quality=80)
-            return out.getvalue()
+            return core.picture_encoded(thumb, "WEBP", {"quality": 80})
     except (OSError, ValueError, Image.DecompressionBombError):
         return None
 
@@ -273,7 +270,7 @@ async def _stream(full: Path, chunks: AsyncIterator[bytes], max_bytes: int, stal
             raise
         return fut.result()
 
-    tmp, size, out = _tmp(full), 0, None
+    tmp, budget, out = _tmp(full), core.TransferBudget(max_bytes), None
 
     def opened():
         nonlocal out
@@ -283,8 +280,7 @@ async def _stream(full: Path, chunks: AsyncIterator[bytes], max_bytes: int, stal
         await step(full.parent.mkdir, parents=True, exist_ok=True)
         await step(opened)
         async for chunk in chunks:
-            size += len(chunk)
-            if size > max_bytes:
+            if not budget.accept(chunk):
                 raise TooBig("файл больше предела")
             await step(out.write, chunk)
         await step(out.close)
@@ -292,7 +288,7 @@ async def _stream(full: Path, chunks: AsyncIterator[bytes], max_bytes: int, stal
     except BaseException:
         await step(_drop, out, tmp, full)
         raise
-    return size
+    return budget.size
 
 
 async def save_stream(user_id: int, chunks: AsyncIterator[bytes], mime: str, download_name: str,
@@ -478,15 +474,7 @@ NOT_REFERENCES = {("project_index_failures", "media_id"), ("purge", "media_id"),
                   ("protected_chat_media", "media_id"), ("chat_result_media", "media_id")}  # отметки происхождения не удерживают файл на диске
 
 
-def _owned(table: str, columns: tuple) -> str:
-    """Подзапрос «есть запись пользователя с этим id в столбцах таблицы»: параметры — user_id, media_id."""
-    if table == "chat_share_files":
-        return ("SELECT 1 FROM chat_share_files f JOIN chat_shares s ON s.id = f.share_id"
-                " WHERE s.user_id = ? AND f.media_id = ?")
-    return f"SELECT 1 FROM {table} WHERE user_id = ? AND ? IN ({', '.join(columns)})"
-
-
-_REFERENCED = " UNION ALL ".join(_owned(t, c) for t, c in REFERENCES.items()) + " LIMIT 1"
+_REFERENCED, _ORPHANS = core.media_references(REFERENCES)
 
 
 def referenced(user_id: int, media_id: str) -> bool:
@@ -517,7 +505,7 @@ def _unknown_references() -> list[str]:
 def orphans() -> dict | None:
     """Итог последнего прохода `{at, found}` (для панели; found null — пропущен) или None — прохода ещё не было."""
     row = state.DB.execute("SELECT value FROM settings WHERE key = 'orphans'").fetchone()
-    return json.loads(row["value"]) if row else None
+    return core.json_decode(row["value"]) if row else None
 
 
 def orphans_due() -> bool:
@@ -536,14 +524,9 @@ async def sweep_orphans() -> int | None:
         _record_orphans(None)
         log.warning("чистка файлов: пропущена — в базе незнакомые ссылки на файлы (%d)", len(unknown))
         return None
-    held = " UNION ".join(f"SELECT {c} AS ref FROM {t}" for t, cols in REFERENCES.items() for c in cols)
     state.DB.execute("BEGIN")
     try:
-        # NOT IN по списку с NULL не находит ничего: NULL отсеяны
-        candidates = state.DB.execute(
-            f"SELECT id, user_id, rel_path FROM media WHERE created < ? AND id NOT IN"
-            f" (SELECT ref FROM ({held}) WHERE ref IS NOT NULL) ORDER BY created LIMIT ?",
-            (clock.NOW() - ORPHAN_AGE_SEC, ORPHAN_BATCH))
+        candidates = state.DB.execute(_ORPHANS, (clock.NOW() - ORPHAN_AGE_SEC, ORPHAN_BATCH))
         queued, ids, rows = core.media_orphan_batch(candidates, SAVING, clock.NOW)
         state.DB.executemany(_QUEUE, queued)
         state.DB.executemany("DELETE FROM media WHERE id = ?", ids)
@@ -653,10 +636,7 @@ class ArchiveIn(BaseModel):
 
 def _archive_rows(user_id: int, ids: list[str]) -> list:
     """Свои строки media из ids в их порядке; чужих и неизвестных нет."""
-    marks = ",".join("?" * len(ids))
-    rows = state.DB.execute(
-        f"SELECT id, rel_path, download_name, created FROM media WHERE user_id = ? AND id IN ({marks})",
-        (user_id, *ids))
+    rows = state.DB.execute(*core.media_selected(user_id, ids))
     return core.media_archive_rows(rows, ids)
 
 

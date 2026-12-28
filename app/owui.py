@@ -26,7 +26,6 @@
   адреса, ни email, ни токенов, ни id чатов.
 """
 import asyncio
-import json
 import logging
 import ssl
 import uuid
@@ -243,7 +242,7 @@ def load(uid: int, aid: int) -> Account:
 def _who(row) -> dict:
     """Кто подключён: `owui_user_id`, `name`, `email`; не расшифровался (сменили `STUDIO_DATA_KEY`) — `{}`."""
     try:
-        who = json.loads(security.decrypt(row["who_enc"]))
+        who = core.json_decode(security.decrypt(row["who_enc"]))
     except (InvalidToken, TypeError, ValueError):
         return {}
     return who if isinstance(who, dict) else {}
@@ -512,7 +511,7 @@ def _ok(acc, response: httpx.Response, kind: type | tuple[type, ...]):
     """Тело ответа Open WebUI нужного вида; 429 и 5xx — отказы Студии, всё прочее — `owui_shape`."""
     _refused(acc, response)
     try:
-        body = response.json()
+        body = core.json_decode(response.content)
     except ValueError:
         body = object()
     if response.status_code != 200 or not isinstance(body, kind):
@@ -827,27 +826,25 @@ async def _send_turn(acc, body: SendIn, chat: str | None, parent: str | None,
         try:
             response = await call(acc, "POST", "/api/chat/completions", json=payload)
         finally:
-            if items and (response is None or response.status_code not in (400, 401, 403, 404, 413, 422)):
-                placeholders = ", ".join("?" for _ in items)
-                state.DB.execute(f"DELETE FROM owui_file_drafts WHERE account_id = ? AND file_id IN ({placeholders})",
-                                 (acc.id, *(item["id"] for item in items)))
+            cleanup = core.owui_draft_cleanup(acc.id, items, response.status_code if response is not None else None)
+            if cleanup is not None:
+                state.DB.execute(*cleanup)
         _cut_status(acc, response, NO_CHAT)
-        result = _ok(acc, response, dict)
-        if result.get("queued") is True:                               # в чате идёт ответ: Open WebUI взял в очередь
+        queued, found = core.owui_sent(_ok(acc, response, dict), chat)
+        if queued:                                                    # в чате идёт ответ: Open WebUI взял в очередь
             owui_link.untrack(acc.id, answer_id)
             link = owui_link.LINKS.get(acc.id)
             if link is not None:
                 link.publish({"type": "queued", "chat_id": chat})
             log.info("owui %d: сообщение в очереди", acc.id)
             return chat, answer_id, True
-        found = result.get("chat_id")
-        if chat is None and not core.owui_id_valid(found, False, False):
+        if found is None:
             log.warning("owui %d: ответ отправки без чата", acc.id)
             raise shape_error(acc)
     except BaseException:
         owui_link.untrack(acc.id, answer_id)
         raise
-    chat = chat or found
+    chat = found
     owui_link.rekey(acc.id, answer_id, chat)       # итог мог прийти раньше ответа POST: кончившийся ход не воскресить
     log.info("owui %d: сообщение отправлено, вложений %d", acc.id, len(items))
     return chat, answer_id, False
@@ -930,15 +927,15 @@ async def _upload_body(request: Request) -> bytes:
     length = request.headers.get("content-length", "").strip()
     if length.isdigit() and int(length) > FILE_MAX:
         raise too_large
-    raw = bytearray()
+    raw = core.BoundedBody(FILE_MAX)
     async for piece in request.stream():
-        raw.extend(piece)
-        if len(raw) > FILE_MAX:
+        if not raw.append(piece):
             raise too_large
-    if not raw:
+    data = raw.take()
+    if not data:
         raise HTTPException(422, EMPTY_FILE)
     auth.recheck(request)
-    return bytes(raw)
+    return data
 
 
 async def _delete_remote_file(acc, file_id: str) -> None:
@@ -1071,9 +1068,7 @@ _WATCHES: dict[tuple[int, str], set["_Watch"]] = {}
 def forget_session(uid: int, digest: str) -> None:
     for watch in _WATCHES.pop((uid, digest), ()):
         owui_link.unwatch(watch.aid, watch.q)
-        while not watch.q.empty():
-            watch.q.get_nowait()
-        watch.q.put_nowait(_CLOSED_WATCH)
+        core.owui_watcher_close(watch.q, _CLOSED_WATCH)
 
 
 class _Watch(StreamingResponse):

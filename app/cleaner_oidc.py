@@ -1,16 +1,14 @@
 """Вход в Cleaner через один заранее зарегистрированный OpenID Connect клиент."""
 import hashlib
 import hmac
-import html
-import json
 from dataclasses import dataclass
-from urllib.parse import parse_qs, urlencode
+from urllib.parse import parse_qs
 
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 import auth
 import clock
@@ -18,6 +16,7 @@ import email_accounts
 import lock_policy
 import security
 import state
+from http_json import JSONResponse
 from studio_native import core
 from config import CleanerOidc
 
@@ -111,7 +110,7 @@ def manual_access(session_digest: str) -> str | None:
 
 
 def _part(value: dict) -> str:
-    return _b64(core.json_encode(value, separators=(",", ":")).encode("utf-8"))
+    return _b64(core.json_bytes(value, compact=True))
 
 
 def _id_token(cfg: CleanerOidc, source, nonce: str, access: str, now: int) -> str:
@@ -154,17 +153,14 @@ def pending(request: Request) -> Flow | None:
         plaintext = Fernet(state.CFG.data_key).decrypt_at_time(
             token.encode("ascii"), ttl=CONTINUATION_AGE, current_time=int(clock.NOW()),
         )
-        purpose, issuer, redirect, valid_state, nonce, challenge = json.loads(plaintext)
+        return core.oidc_pending(cfg, plaintext, Flow)
     except (InvalidToken, UnicodeError, ValueError, TypeError):
         return None
-    if (purpose, issuer, redirect) != ("cleaner-oidc", cfg.issuer, cfg.redirect_uri):
-        return None
-    return Flow(valid_state, nonce, challenge)
 
 
 def _continue_at(cfg: CleanerOidc, flow: Flow, target: str) -> RedirectResponse:
-    payload = core.json_encode(("cleaner-oidc", cfg.issuer, cfg.redirect_uri, flow.state, flow.nonce, flow.challenge))
-    value = Fernet(state.CFG.data_key).encrypt_at_time(payload.encode(), int(clock.NOW())).decode("ascii")
+    payload = core.oidc_continuation(cfg, flow)
+    value = Fernet(state.CFG.data_key).encrypt_at_time(payload, int(clock.NOW())).decode("ascii")
     response = RedirectResponse(target, status_code=303, headers=HEADERS)
     response.set_cookie(
         CONTINUATION, value, max_age=CONTINUATION_AGE, path="/", secure=True, httponly=True, samesite="lax",
@@ -173,18 +169,9 @@ def _continue_at(cfg: CleanerOidc, flow: Flow, target: str) -> RedirectResponse:
 
 
 def _return(cfg: CleanerOidc, valid_state: str, *, resumed: bool = False, **params: str) -> Response:
-    location = cfg.redirect_uri + "?" + urlencode({**params, "state": valid_state})
-    if resumed:
-        # Завершаем переход от формы Studio отдельной страницей: form-action 'self' защищает и цепочку 303.
-        target = html.escape(location, quote=True)
-        response = HTMLResponse(
-            '<!doctype html><html lang="ru"><meta charset="utf-8"><title>Cleaner</title>'
-            f'<meta http-equiv="refresh" content="0;url={target}">'
-            f'<p><a href="{target}">Перейти в Cleaner</a></p></html>',
-            headers=HEADERS,
-        )
-    else:
-        response = RedirectResponse(location, status_code=303, headers=HEADERS)
+    target = core.oidc_return(cfg.redirect_uri, valid_state, params, resumed)
+    # При возврате от формы form-action ограничивает и цепочку редиректов.
+    response = HTMLResponse(target, headers=HEADERS) if resumed else RedirectResponse(target, status_code=303, headers=HEADERS)
     response.delete_cookie(CONTINUATION, path="/", secure=True, httponly=True, samesite="lax")
     return response
 
@@ -245,17 +232,8 @@ async def resume(request: Request):
 
 
 def _authenticated(cfg: CleanerOidc, request: Request) -> bool:
-    headers = request.headers.getlist("authorization")
-    if len(headers) != 1 or len(headers[0]) > 384:
-        return False
-    scheme, _, raw = headers[0].partition(" ")
-    if scheme.lower() != "basic":
-        return False
-    try:
-        credentials = core.base64_data(raw)
-    except ValueError:
-        return False
-    return hmac.compare_digest(credentials, f"{CLIENT_ID}:{cfg.secret}".encode("ascii"))
+    credentials = core.oidc_basic(request.headers.getlist("authorization"))
+    return credentials is not None and hmac.compare_digest(credentials, f"{CLIENT_ID}:{cfg.secret}".encode("ascii"))
 
 
 def _exchange(cfg: CleanerOidc, code: str, verifier: str) -> dict | None:
@@ -346,7 +324,7 @@ async def workspace_token(request: Request):
         return _error("invalid_request")
     body = await auth.small_body(request, 128)
     try:
-        payload = json.loads(body) if body is not None else None
+        payload = core.json_decode(body) if body is not None else None
     except (ValueError, UnicodeError):
         return _error("invalid_request")
     token = core.oidc_ticket(payload, WORKSPACE_TOKEN_PREFIX)
@@ -385,7 +363,7 @@ async def manual_userinfo(request: Request):
         return _error("invalid_request")
     body = await auth.small_body(request, 128)
     try:
-        payload = json.loads(body) if body is not None else None
+        payload = core.json_decode(body) if body is not None else None
     except (ValueError, UnicodeError):
         return _error("invalid_request")
     token = core.oidc_ticket(payload, MANUAL_TOKEN_PREFIX)

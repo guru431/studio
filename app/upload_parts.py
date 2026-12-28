@@ -18,15 +18,4 @@ def _mime(raw, content_type, error):
     if not message.is_multipart() or message.defects:
         raise error("некорректный multipart", 400)
     parts = list(message.iter_parts())
-    return len(parts), _decoded(parts)
-
-
-def _decoded(parts):
-    for part in parts:
-        key = part.get_param("name", header="content-disposition")
-        data = part.get_payload(decode=True)
-        if part.defects or not key or not isinstance(data, bytes):
-            yield None
-        else:
-            mime = part.get_content_type() if key == "audio" and part.get("content-type") else ""
-            yield key, data, part.get_filename(), mime
+    return len(parts), map(core.mime_entry, parts)

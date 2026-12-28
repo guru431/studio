@@ -154,6 +154,10 @@ def server_tasks(repeat):
     payload = {"messages": [{"role": "user", "content": f"Вопрос {i}"} for i in range(5000)]}
     compare("request size 5000", repeat, lambda engine: engine.request_size(payload))
     compare("JSON 5000", repeat, lambda engine: engine.json_encode(payload))
+    data = json.dumps(payload, ensure_ascii=False).encode()
+    compare("JSON decode 5000", repeat, lambda engine: engine.json_decode(data))
+    compare("JSON bytes 5000", repeat, lambda engine: engine.json_bytes(payload, ensure_ascii=False))
+    compare("JSON indent 2 5000", repeat, lambda engine: engine.json_encode(payload, ensure_ascii=False, indent=2))
     compare("archive JSON 5000", repeat, lambda engine: engine.json_encode(payload, ensure_ascii=False, indent=1))
     compare("agent frame 5000", repeat, lambda engine: engine.bridge_json_bytes(payload))
     folders = [str(n) for n in range(100)]
@@ -227,6 +231,17 @@ def run(repeat):
     messages = [{"role": "user", "content": line}, {"content": [{"type": "text", "text": line * 10}],
                                                    "role": "assistant", "tool_calls": [{"function": {"arguments": "{}"}}]}] * 500
     compare("chat 1000 messages", repeat, lambda engine: engine.message_size(messages))
+    pieces = ["пример ", "текста\n", "слово", " 🙂"] * 2500
+
+    def streamed(engine):
+        answer = engine.TurnText()
+        for piece in pieces:
+            answer.append(piece)
+            if answer.clip(2_000_000, "…"):
+                break
+        return answer.text
+
+    compare("chat answer 10000 deltas", repeat, streamed)
     result = {"jsonrpc": "2.0", "id": 3, "result": {"structuredContent": [
         {"index": i, "city": "Город", "values": [True, None, i / 3]} for i in range(5000)]}}
     data = json.dumps(result, ensure_ascii=False).encode()

@@ -18,7 +18,6 @@
 import asyncio
 import base64
 import hmac
-import json
 import logging
 import secrets
 import struct
@@ -26,7 +25,7 @@ from urllib.parse import urlsplit
 
 from cryptography.fernet import InvalidToken
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 import account_mail
@@ -37,6 +36,7 @@ import push
 import security
 import security_log
 import state
+from http_json import JSONResponse
 from studio_native import core
 
 log = logging.getLogger("studio")
@@ -237,7 +237,7 @@ async def use_passkey(request: Request):
     email_accounts.throttle("verify-code-ip", auth.client_ip(request), 30, 900)
     token, row = _passkey_login(request)
     try:
-        credential = json.loads(data.get("credential", ""))
+        credential = core.json_decode(data.get("credential", ""))
     except (ValueError, RecursionError):
         credential = None
     if not isinstance(credential, dict):
@@ -276,7 +276,7 @@ async def setup(body: SetupIn, request: Request):
 async def enable(body: EnableIn, request: Request):
     uid = request.state.user.id
     try:
-        purpose, digest, secret_b32, issued = json.loads(security.decrypt(body.ticket.encode("ascii")))
+        purpose, digest, secret_b32, issued = core.json_decode(security.decrypt(body.ticket.encode("ascii")))
         if purpose != "totp-setup" or digest != request.state.digest or not 0 <= clock.NOW() - issued < SETUP_SEC:
             raise ValueError
         secret = base64.b32decode(secret_b32)

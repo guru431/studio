@@ -183,7 +183,7 @@ fn lookup_uploads(bases: &List<'_>, date_of: &Value<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn deadline_keys(cache: &Dict<'_>, pairs: &Value<'_>, maximum: usize) -> PyResult<()> {
+pub(crate) fn deadline_keys(cache: &Dict<'_>, pairs: &Value<'_>, maximum: usize) -> PyResult<()> {
     for pair in pairs.try_iter()? {
         cache.set_item(pair?, cache.py().None())?;
         if cache.len() > maximum {

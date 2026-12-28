@@ -193,10 +193,7 @@ pub fn preview_document(
     }
     if images.is_truthy()? {
         // Исходный атрибут в JSON не должен закрыть script.
-        let json = images
-            .py()
-            .import("json")?
-            .call_method1("dumps", (images,))?;
+        let json = crate::agent_json::default_json(images)?;
         out.push_str("<script type=\"application/json\">");
         out.push_str(&json.extract::<&str>()?.replace('<', r"\u003c"));
         out.push_str(&format!(

@@ -26,12 +26,11 @@ pub fn section_links<'py>(
         by_id.set_item(conn.getattr("id")?, conn)?;
     }
     let out = PyList::empty(py);
-    let loads = py.import("json")?.getattr("loads")?;
+
     for row in rows {
         if let Some(conn) = by_id.get_item(row.get_item("connection_id")?)? {
-            let models = loads
-                .call1((row.get_item("models")?,))?
-                .cast_into::<PyList>()?;
+            let models =
+                crate::agent_json::json_decode(&row.get_item("models")?)?.cast_into::<PyList>()?;
             out.append(link.call1((section, conn, models.to_tuple()))?)?;
         }
     }
@@ -153,12 +152,11 @@ pub fn section_denial(
 
 #[pyfunction]
 pub fn section_kept(row: &Value<'_>, links: &List<'_>) -> PyResult<bool> {
-    let loads = row.py().import("json")?.getattr("loads")?;
     let id = row.get_item("connection_id")?;
     let model = row.get_item("model")?;
     for link in links {
         if link.get_item("connection_id")?.eq(&id)?
-            && loads.call1((link.get_item("models")?,))?.contains(&model)?
+            && crate::agent_json::json_decode(&link.get_item("models")?)?.contains(&model)?
         {
             return Ok(true);
         }
@@ -168,9 +166,8 @@ pub fn section_kept(row: &Value<'_>, links: &List<'_>) -> PyResult<bool> {
 
 #[pyfunction]
 pub fn section_first<'py>(links: &List<'py>) -> PyResult<Option<(Value<'py>, Value<'py>)>> {
-    let loads = links.py().import("json")?.getattr("loads")?;
     for link in links {
-        let models = loads.call1((link.get_item("models")?,))?;
+        let models = crate::agent_json::json_decode(&link.get_item("models")?)?;
         if models.is_truthy()? {
             return Ok(Some((link.get_item("connection_id")?, models.get_item(0)?)));
         }

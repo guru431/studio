@@ -30,9 +30,7 @@ def workbook_data(data):
     # openpyxl reopens XML streams. Give it only members already read within the budget.
     output = BytesIO()
     with package(data) as source, ZipFile(output, "w", ZIP_DEFLATED) as target:
-        for member in source.infolist():
-            if not member.is_dir():
-                target.writestr(member.filename, source.read(member))
+        core.office_copy(source, target)
     return output.getvalue()
 
 
@@ -57,27 +55,15 @@ def fb2_book(data):
 
 def packed(files, *, limit=MAX_FILES):
     stream = BytesIO()
-    names = core.PackageNames(limit, MAX_EXPANDED)
     with ZipFile(stream, "w", ZIP_DEFLATED) as archive:
-        for name, body in files:
-            try:
-                normalized = names.add(name, len(body))
-            except ValueError as exc:
-                raise documents.DocumentError(str(exc)) from None
-            archive.writestr(normalized, body)
-    if not names.count:
-        raise documents.DocumentError("в архиве нет файлов")
+        core.office_pack(archive, files, limit, MAX_EXPANDED, documents.DocumentError)
     return stream.getvalue()
 
 
 def unpack(name, data):
     if name.lower().endswith(".zip"):
         with package(data) as z:
-            try:
-                entries = core.zip_entries(z.infolist(), MAX_FILES)
-            except ValueError as exc:
-                raise documents.DocumentError(str(exc)) from None
-            return [(path, z.read(member)) for path, member in entries]
+            return core.office_unpack(z, MAX_FILES, documents.DocumentError)
     with tarfile.open(fileobj=BytesIO(data), mode="r|*") as archive:
         try:
             return core.tar_contents(archive, MAX_FILES, MAX_EXPANDED, lambda item: archive.extractfile(item).read())
@@ -90,25 +76,10 @@ def sheet_rows(data, sheet="", *, all_sheets=False, check_formulas=False, format
     data = workbook_data(data)
     book = load_workbook(BytesIO(data), read_only=True, data_only=True, keep_links=False)
     formulas = None
-    budget = MAX_CELLS
     try:
         if check_formulas:
             formulas = load_workbook(BytesIO(data), read_only=True, keep_links=False)
-        for tab in (book.worksheets if all_sheets else [book[sheet] if sheet else book.worksheets[0]]):
-            # Ignore a stale dimension in an exported worksheet. Count even missing rows.
-            tab.reset_dimensions()
-            formula_rows = None
-            if formulas:
-                raw = formulas[tab.title]
-                raw.reset_dimensions()
-                formula_rows = raw.iter_rows()
-            for n, cells in enumerate(tab.iter_rows(), 1):
-                try:
-                    budget, values = core.excel_row(cells, formula_rows, tab.title, budget, formatted)
-                except ValueError as exc:
-                    raise documents.DocumentError(str(exc)) from None
-                if values is not None:
-                    yield tab.title, n, values
+        yield from core.WorkbookRows(book, formulas, sheet, all_sheets, formatted, MAX_CELLS, documents.DocumentError)
     finally:
         book.close()
         if formulas:
@@ -125,21 +96,12 @@ def table(data, sheet="", *, formatted=False):
 
 def spreadsheet(rows, *, chart=False, first_value=2, title="", settings=None):
     from openpyxl import Workbook
-    from openpyxl.chart import BarChart, LineChart, PieChart, Reference
     book = Workbook()
-    tab = book.active
     try:
         rows, widths = core.sheet_plan(rows, title, MAX_CELLS)
     except ValueError as exc:
         raise documents.DocumentError(str(exc)) from None
-    if title:
-        tab.title = title
-    placement = core.write_sheet(tab, rows, widths, chart, first_value)
-    if placement:
-        graph = {"pie": PieChart, "line": LineChart}.get(chart, BarChart)()
-        core.sheet_chart(tab, graph, Reference, placement, first_value)
-    if settings:
-        core.sheet_conditions(book, settings)
+    core.office_sheet(book, rows, widths, chart, first_value, title, settings)
     out = BytesIO()
     book.save(out)
     return out.getvalue()
@@ -156,11 +118,17 @@ def text_rows(text, delimiter=""):
 
 def slides(text, heading="", images=()):
     from pptx import Presentation
-    from pptx.util import Inches, Pt
-    from PIL import Image, ImageOps
+    from PIL import Image
+
+    def picture(data):
+        with Image.open(BytesIO(data), formats=("PNG", "JPEG", "WEBP")) as img:
+            output = BytesIO()
+            size = core.office_slide_image(img, output)
+            if size is None:
+                raise documents.DocumentError("уменьшите иллюстрацию до 20 мегапикселей")
+            return output, size
+
     deck = Presentation()
-    deck.slide_width = Inches(13 + 1/3)
-    deck.slide_height = Inches(7.5)
     available = dict(images)
     if len(available) != len(images):
         raise documents.DocumentError("укажите разные имена иллюстраций")
@@ -168,23 +136,7 @@ def slides(text, heading="", images=()):
         plan = core.slide_plan(text, heading, available, textwrap.wrap)
     except ValueError as exc:
         raise documents.DocumentError(str(exc)) from None
-    picture_sizes = {}
-    for item in plan:
-        slide = core.slide_content(deck, item, Inches, Pt)
-        if picture := item[4]:
-            with Image.open(BytesIO(available[picture]), formats=("PNG", "JPEG", "WEBP")) as img:
-                if img.width * img.height > 20_000_000:
-                    raise documents.DocumentError("уменьшите иллюстрацию до 20 мегапикселей")
-                img.thumbnail((1600, 1600))
-                bitmap = ImageOps.exif_transpose(img)
-                out = BytesIO()
-                bitmap.save(out, format="PNG")
-                try:
-                    placement = core.slide_picture(picture_sizes, picture, out.tell(), MAX_EXPANDED, bitmap.size)
-                except ValueError as exc:
-                    raise documents.DocumentError(str(exc)) from None
-                slide.shapes.add_picture(out, *map(Inches, placement))
-
+    core.office_slides(deck, plan, available, picture, MAX_EXPANDED, documents.DocumentError)
     out = BytesIO()
     deck.save(out)
     return out.getvalue()
@@ -226,10 +178,4 @@ def extract(suffix, data):
     with package(data) as archive:
         if suffix == ".pptx":
             return "\n\n".join(core.slide_sections(archive.namelist(), lambda p: fromstring(archive.read(p)), False))
-        root = fromstring(archive.read("META-INF/container.xml")).find(".//{*}rootfile").get("full-path")
-        book = fromstring(archive.read(root))
-        try:
-            pages = core.epub_sections(root, book)
-        except ValueError as exc:
-            raise documents.DocumentError(str(exc)) from None
-        return "\n\n".join(" ".join(fromstring(archive.read(path)).itertext()) for path in pages)
+        return core.office_epub(archive, fromstring, False, documents.DocumentError)

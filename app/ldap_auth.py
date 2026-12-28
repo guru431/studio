@@ -1,20 +1,16 @@
 """Optional AD password verification and revocation for explicitly linked Studio accounts."""
 import asyncio
-import json
 import logging
 import os
 import sqlite3
 import ssl
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
-from itertools import batched
-from uuid import UUID
 
 from cryptography.fernet import InvalidToken
 from ldap3 import BASE, NONE, NO_ATTRIBUTES, SIMPLE, Connection, Server, Tls
 from ldap3.core.exceptions import LDAPException, LDAPInvalidCredentialsResult
 from ldap3.protocol.controls import build_control
-from ldap3.utils.conv import escape_bytes, escape_filter_chars
 from pydantic import BaseModel, Field
 
 import clock
@@ -61,7 +57,7 @@ def configuration() -> tuple[dict, bool]:
     row = state.DB.execute("SELECT value FROM settings WHERE key='ldap'").fetchone() if state.DB is not None else None
     if row is not None:
         try:
-            config = json.loads(security.decrypt(row[0]))
+            config = core.json_decode(security.decrypt(row[0]))
         except (InvalidToken, ValueError):
             return {}, True
         return (config, False) if isinstance(config, dict) else ({}, True)
@@ -96,11 +92,7 @@ def prepare(body: SettingsIn, previous: tuple[dict, bool]) -> dict:
 
 
 def _connection_settings(config: dict) -> Settings:
-    base, group, dn, password = (config.get(key, "") for key in ("base", "group", "bind_dn", "bind_password"))
-    host, port, ldaps = core.ldap_endpoint(config.get("url", ""), base, group, dn)
-    if not password:
-        raise ValueError()
-    return Settings(host, port, ldaps, base, group, dn, password, config.get("ca_pem") or None)
+    return core.ldap_connection(config, Settings)
 
 
 def settings() -> Settings:
@@ -169,33 +161,22 @@ def _service(cfg: Settings):
 
 
 def _search(conn: Connection, cfg: Settings, selector: str, limit: int) -> set[str]:
-    group = escape_filter_chars(cfg.group)
-    filters = ("(&(objectCategory=person)(objectClass=user)"
-               "(!(userAccountControl:1.2.840.113556.1.4.803:=2))"
-               f"(memberOf:1.2.840.113556.1.4.1941:={group}){selector})")
+    filters = core.ldap_filter(cfg.group, selector)
     conn.search(cfg.base, filters, attributes=["objectGUID"], size_limit=limit, time_limit=NETWORK_SEC,
                 controls=[build_control(DOMAIN_SCOPE, True, None)])
     # ldap3 can return False even with result=success when the result has zero entries.
     if conn.result["result"] != 0:
         raise Unavailable()
-    found = set()
-    for entry in conn.response:
-        values = entry.get("raw_attributes", {}).get("objectGUID", [])
-        if entry["type"] != "searchResEntry" or len(values) != 1 or len(values[0]) != 16:
-            raise Unavailable()
-        found.add(str(UUID(bytes_le=values[0])))
-    return found
-
-
-def _guid_filter(guid: str) -> str:
-    return f"(objectGUID={escape_bytes(UUID(guid).bytes_le)})"
+    try:
+        return core.ldap_identities(conn.response)
+    except ValueError:
+        raise Unavailable() from None
 
 
 def find_user(cfg: Settings, login: str) -> str | None:
     """Resolve one eligible directory identity for an administrator's explicit binding."""
-    attribute = "userPrincipalName" if "@" in login else "sAMAccountName"
     with _service(cfg) as conn:
-        found = _search(conn, cfg, f"({attribute}={escape_filter_chars(login)})", 2)
+        found = _search(conn, cfg, core.ldap_login(login), 2)
     return next(iter(found)) if len(found) == 1 else None
 
 
@@ -203,7 +184,7 @@ def verify(cfg: Settings, guid: str, password: str) -> bool:
     if not password:                       # empty SIMPLE bind can succeed anonymously
         return False
     with _service(cfg) as conn:
-        found = _search(conn, cfg, _guid_filter(guid), 1)
+        found = _search(conn, cfg, core.ldap_guid_filter(guid), 1)
     if guid not in found:
         return False
     try:
@@ -219,9 +200,8 @@ def verify(cfg: Settings, guid: str, password: str) -> bool:
 def eligible(cfg: Settings, guids: list[str]) -> set[str]:
     allowed = set()
     with _service(cfg) as conn:
-        for batch in batched(guids, 100):
-            selector = "(|" + "".join(map(_guid_filter, batch)) + ")"
-            allowed.update(_search(conn, cfg, selector, len(batch)))
+        for selector, size in core.ldap_batches(guids):
+            allowed.update(_search(conn, cfg, selector, size))
     return allowed
 
 
@@ -267,7 +247,7 @@ async def sync_access() -> None:
     rows = linked_active()
     if rows:
         allowed = await query(eligible, [row["ldap_guid"] for row in rows])
-        revoked = [row for row in rows if row["ldap_guid"] not in allowed]
+        revoked = core.ldap_removed(rows, allowed)
         if revoked:
             await _apply_revocation(revoked)
 

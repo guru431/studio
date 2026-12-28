@@ -1,5 +1,4 @@
 """One Linux process per document operation. Metadata and raw files travel over pipes only."""
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -34,15 +33,7 @@ def run(kind, files, *args):
             raise documents.DocumentError(documents.BROKEN) from None
     finally:
         SLOTS.release()
-    if mode == "error":
-        raise documents.DocumentError(*value)
-    if mode == "download":
-        return Response(data, headers=value)
-    if mode == "pdf":
-        return data, value
-    if mode == "bytes":
-        return data
-    return value
+    return core.document_job_value(mode, value, data, Response, documents.DocumentError)
 
 
 def main():
@@ -57,39 +48,34 @@ def main():
 
     from studio_native import core
 
-    kind, args, lengths = json.loads(sys.stdin.buffer.readline())
-    files = [(name, sys.stdin.buffer.read(size)) for name, size in lengths]
-    data = b""
-    mode = "json"
+    stream = sys.stdin.buffer
+    kind, args = core.document_job_input(stream.readline(), stream.read)
     try:
         if kind == "text":
-            result = documents.extract(*files[0])
+            result = documents.extract(*args)
         elif kind == "kb_pdf":
-            result = documents.pdf_page_texts(files[0][1])
+            result = documents.pdf_page_texts(*args)
         elif kind == "fb2":
             import office_tools
-            mode, data, result = "bytes", office_tools.fb2_book(files[0][1]), None
+            result = office_tools.fb2_book(*args)
         elif kind in ("pdf_scan_pages", "pdf_layer_pages"):
             import ocr_render
             reader = ocr_render.pdf_scan_pages if kind == "pdf_scan_pages" else ocr_render.pdf_layer_pages
-            result = reader(files[0][1])
+            result = reader(*args)
         elif kind == "files":
             import file_tools
-            result = file_tools.operation(args[0], files, args[1])
-            if isinstance(result, Response):
-                mode, data, result = "download", result.body, dict(result.headers)
+            result = file_tools.operation(*args)
         elif kind == "pdf":
             import pdf_tools
-            result = pdf_tools.apply(args[0], files, *args[1:])
-            if isinstance(result, tuple):
-                mode, (data, result) = "pdf", result
+            result = pdf_tools.apply(*args)
         else:
             raise ValueError()
+        header, data = core.document_job_output(kind, result, Response)
     except Exception as error:
         if not hasattr(error, "status"):
             raise
-        mode, result = "error", [str(error), error.status]
-    sys.stdout.buffer.write(core.json_encode([mode, result]).encode() + b"\n")
+        header, data = core.document_job_output("error", error, Response)
+    sys.stdout.buffer.write(header)
     sys.stdout.buffer.write(data)
 
 

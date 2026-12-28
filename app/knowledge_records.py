@@ -1,7 +1,6 @@
 """Full documents, private deadline marks and evidence from visible knowledge bases."""
 import asyncio
 from datetime import date, datetime
-import json
 from typing import Any, Literal
 
 from cryptography.fernet import InvalidToken
@@ -49,7 +48,7 @@ def contents(doc_id, conn=None):
 async def whole(doc_id: str, request: Request):
     doc = document(request.state.user.id, doc_id)
     row = state.DB.execute("SELECT secrets IS NULL FROM kb_originals WHERE doc_id=?", (doc_id,)).fetchone()
-    return {"name": doc["name"], "text": contents(doc_id), "original": bool(row and row[0]), "masked": bool(row and not row[0])}
+    return core.knowledge_full(doc["name"], contents(doc_id), row)
 
 
 @router.get("/documents/{doc_id}/original")
@@ -80,9 +79,9 @@ async def reveal(doc_id: str, number: int, request: Request):
     row = state.DB.execute("SELECT secrets FROM kb_originals WHERE doc_id=?", (doc_id,)).fetchone()
     if row and row[0] and number > 0:
         try:
-            values = json.loads(security.decrypt(row[0]))
-            if isinstance(values, list) and number <= len(values) and isinstance(values[number - 1], str):
-                return {"value": values[number - 1], "seconds": 120}
+            values = core.json_decode(security.decrypt(row[0]))
+            if (value := core.knowledge_reveal(values, number)) is not None:
+                return value
         except (InvalidToken, ValueError, RecursionError):
             pass
     raise HTTPException(404, knowledge.DOC_GONE)
@@ -160,18 +159,14 @@ async def filtered(task, args, scope, internal):
                             " WHERE id IN (SELECT value FROM json_each(?))", (core.json_encode(list(docs)),))
     dates = core.knowledge_dates(rows, docs, opts, lambda created: datetime.fromtimestamp(created, zone).date())
     query = args["query"].strip()
-    if opts.document_id:
-        ident = opts.document_id
-        if ident not in dates:
-            raise ValueError()
+    subset, limit, recent = core.knowledge_filter(opts, docs, dates, knowledge.CANDIDATES)
+    if ident := opts.document_id:
         row = state.DB.execute("SELECT text FROM kb_chunks WHERE doc_id=? AND n=?", (ident, opts.part)).fetchone()
-        hits = [knowledge.Hit(docs[ident], opts.part, row[0], 1, ident)] if row else []
+        hits = [knowledge.Hit(subset[ident], opts.part, row[0], 1, ident)] if row else []
     else:
-        hits = await knowledge._search(uid, query, {i: docs[i] for i in dates},
-                                       knowledge.CANDIDATES if opts.recent else opts.limit, task.knowledge_cache,
-                                       internal=internal)
+        hits = await knowledge._search(uid, query, subset, limit, task.knowledge_cache, internal=internal)
     current = knowledge._scope(uid, scope.get("kb_ids", ()), scope.get("attachment_ids", ()))
-    hits = core.knowledge_subset(hits, dates, opts.limit if opts.recent and not opts.document_id else None, current)
+    hits = core.knowledge_subset(hits, dates, recent, current)
     view = knowledge.hits_view(hits)
 
     def marked_page(doc_id, n):
@@ -211,11 +206,7 @@ async def lookup(body: Lookup, request: Request):
     ids = [base["id"] for base in bases]
     if ids != knowledge.visible_ids(uid, ids):
         raise HTTPException(409, {"code": "changed", "message": "Доступ к базе знаний изменился"})
-    if isinstance(result, dict):
-        if body.mode == "deadlines":
-            core.deadline_keys(_DEADLINES, ((item["id"], item["key"]) for item in result["items"]), 1024)
-        result["may_mark_shared"] = request.state.user.is_admin
-    return result
+    return core.lookup_finish(result, body.mode, request.state.user.is_admin, _DEADLINES, 1024)
 
 
 async def _export(uid, body, items):
@@ -236,12 +227,8 @@ async def _export(uid, body, items):
 
 
 def _lookup(conn, uid, bases, body, today):
-    done = set()
-    if body.mode == "deadlines":
-        if body.shared:
-            done.update(map(tuple, conn.execute("SELECT doc_id,substr(item,8) FROM kb_completed WHERE item LIKE 'shared:%'")))
-        else:
-            done.update(map(tuple, conn.execute("SELECT doc_id,item FROM kb_completed WHERE user_id=?", (uid,))))
+    query = core.deadline_lookup(uid, body.mode, body.shared)
+    done = set(map(tuple, conn.execute(*query))) if query else set()
 
     def read_text(doc_id, state):
         if state in ("ready", "done") or knowledge.complete_text(doc_id, conn):
@@ -284,12 +271,5 @@ async def mark(doc_id: str, body: Mark, request: Request):
         auth.require_admin(request)
         if not state.DB.execute("SELECT 1 FROM knowledge_bases WHERE id=? AND user_id IS NULL", (doc["kb_id"],)).fetchone():
             raise HTTPException(404, knowledge.DOC_GONE)
-        key = "shared:" + body.key
-        if body.done:
-            state.DB.execute("INSERT OR IGNORE INTO kb_completed(user_id,doc_id,item) VALUES(?,?,?)", (uid, doc_id, key))
-        else:
-            state.DB.execute("DELETE FROM kb_completed WHERE doc_id=? AND item=?", (doc_id, key))
-        return {"done": body.done}
-    state.DB.execute("INSERT OR IGNORE INTO kb_completed(user_id,doc_id,item) VALUES (?,?,?)" if body.done else
-                     "DELETE FROM kb_completed WHERE user_id=? AND doc_id=? AND item=?", (uid, doc_id, body.key))
+    state.DB.execute(*core.deadline_query(uid, doc_id, body.key, body.shared, body.done))
     return {"done": body.done}

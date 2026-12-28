@@ -1,5 +1,4 @@
 """Studio CLI. Администратор задаёт профиль, право на запросы модели живёт только на время хода."""
-import json
 import secrets
 
 import httpx
@@ -86,7 +85,7 @@ async def save(request: Request):
     if error := core.cli_config_error(config.model_dump(exclude={"api_url"}), MODELS, EFFORTS):
         _bad(error)
     previous = state.DB.execute("SELECT settings, token_enc FROM studio_cli").fetchone()
-    same = previous and json.loads(previous[0])["api_url"] == url
+    same = previous and core.json_decode(previous[0])["api_url"] == url
     encrypted = security.encrypt(config.api_key) if config.api_key else previous[1] if same else None
     if config.enabled and not encrypted:
         _bad("Введите ключ при первом включении или смене адреса шлюза")

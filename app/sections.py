@@ -14,7 +14,6 @@
   подключения в чате, фото и видео и ту же модель чата.
 - База — синхронно, с цикла событий; правка — одной транзакцией (`transaction`). Журнал — только id.
 """
-import json
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -66,12 +65,9 @@ def check_section(section: str) -> None:
 # ---- чтение ------------------------------------------------------------------------
 
 def _rows(user_id: int | None, section: str, *, include_shared: bool = True, gate: bool = True):
-    scope = "(user_id IS ? OR user_id IS NULL)" if include_shared else "user_id IS ?"
     clause, args = (access.shared_filter(user_id, "connection", "connection_id")
                     if user_id is not None and gate and include_shared else ("1", ()))
-    return state.DB.execute(f"SELECT connection_id, models FROM section_links WHERE {scope} AND section = ?"
-                            f" AND {clause} ORDER BY user_id IS NULL, created, rowid",
-                            (user_id, section, *args)).fetchall()
+    return state.DB.execute(*core.section_rows(user_id, section, include_shared, clause, args)).fetchall()
 
 
 def links(user_id: int | None, section: str, *, gate: bool = True) -> list[Link]:
@@ -117,12 +113,8 @@ def transcript_local_models(conn: "connections.Connection", models: Iterable[str
 def capabilities(user_id: int) -> dict[str, bool]:
     """Раздел готов: есть умолчание, а у раздела только через сервер — его адрес в списке; у чата — адрес не
     убран из списка (`connections.dropped`: ни сервер, ни браузер туда не пойдут)."""
-    out = {}
-    for section in SECTIONS:
-        chosen = default(user_id, section)
-        out[section] = chosen is not None and (chosen[0].proxied if section in SERVER_ONLY
-                                               else not connections.dropped(chosen[0]))
-    return out
+    choices = ((section, default(user_id, section)) for section in SECTIONS)
+    return core.section_ready(choices, SERVER_ONLY, connections.dropped)
 
 
 def resolve(user_id: int, section: str, connection_id: "int | None",
@@ -135,15 +127,10 @@ def resolve(user_id: int, section: str, connection_id: "int | None",
         connections.get(user_id, connection_id, gate=gate)    # чужое и неизвестное — 404 gone
     available = links(user_id, section, gate=gate)
     chosen = default(user_id, section, available)
-    if connection_id is None and not model:
-        if chosen is None:
-            raise _bad("no_model", f"выберите модель в настройках раздела «{NAMES[section]}»", 409)
-        conn, model = chosen
-    else:
-        pair = core.section_pair(available, chosen, connection_id, model)
-        if pair is None:
-            raise _bad("model", "этой модели нет среди отмеченных в настройках раздела")
-        conn, model = pair
+    try:
+        conn, model = core.section_resolve(available, chosen, connection_id, model, NAMES[section])
+    except ValueError as exc:
+        raise _bad(*exc.args) from None
     if (section in SERVER_ONLY and not conn.proxied) or connections.dropped(conn):
         raise _bad("server", unlisted(conn), 409)
     cleaner_route.refuse_forced(conn, section, model)       # принудительный Cleaner: 409 `cleaner_forced`
@@ -230,7 +217,7 @@ def set_default(user_id: int, section: str, conn_id: int, model: str) -> None:
     if conn.shared and connections.dropped(conn):
         raise _bad("server", unlisted(conn), 409)
     row = _link_row(conn.owner_id, section, conn_id)
-    if row is None or model not in json.loads(row["models"]):
+    if row is None or model not in core.json_decode(row["models"]):
         raise _bad("model", "по умолчанию — только отмеченная модель")
     with transaction():
         state.DB.execute("INSERT INTO section_defaults(user_id, section, connection_id, model) VALUES (?, ?, ?, ?)"
@@ -416,14 +403,15 @@ def _link_out(user_id: int | None, section: str, link: Link, passport: bool) -> 
     result = core.section_link_view(conn, section, item, link.models, None if inherited else catalog(conn, section),
                                     inherited, options)
     if section == "transcribe":
-        import speech
-        result["diarize_models"] = [m for m in link.models if speech.separates_speakers(conn, m)]
+        result["diarize_models"] = core.diarize_models(conn, link.models, options)
     if section == "chat":
-        import profiles
+        import capabilities
+        import httpx
 
         result["transcript_local_models"] = transcript_local_models(conn, link.models)
-        result["thinking_models"] = [m for m in link.models if profiles.thinking_mode(
-            conn, model_options.api_id(conn, "chat", m), local=is_local(conn, m))]
+        result["thinking_models"] = core.thinking_models(
+            conn, link.models, options, httpx.URL(conn.base_url).host, capabilities.profile(conn),
+            conn.base_url == getattr(state.CFG, "spark_chat_url", None))
     if section == "chat" and passport:
         # Unverified models remain absent. Never expose the passport's routes, probes or ungranted model IDs.
         checked = connections.passport_of(conn) if inherited else item.get("passport")

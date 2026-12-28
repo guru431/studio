@@ -210,13 +210,13 @@ pub fn chat_archive_results<'py>(
     let local = PyList::empty(py);
     let results = PyList::empty(py);
     let copied = PySet::empty(py)?;
-    let loads = py.import("json")?.getattr("loads")?;
+
     for row in messages.try_iter()? {
         let raw = row?.get_item("tools")?;
         if !raw.is_truthy()? {
             continue;
         }
-        let steps = match loads.call1((raw,)) {
+        let steps = match crate::agent_json::json_decode(&raw) {
             Ok(steps) => steps,
             Err(e) if e.is_instance_of::<PyValueError>(py) => continue,
             Err(e) => return Err(e),

@@ -12,7 +12,6 @@
 
 import asyncio
 from dataclasses import dataclass, field
-import json
 import logging
 import re
 from types import SimpleNamespace
@@ -56,10 +55,6 @@ class Features:
     jobs: bool = False                       # `studio/jobs`
 
 
-def _text(value, limit):
-    return "".join(c for c in value if c.isprintable()).strip()[:limit] if isinstance(value, str) else ""
-
-
 def features(catalog: mcp_sources.Catalog) -> Features:
     """Контракты сервера из `capabilities.experimental` каталога. Неизвестная версия, неверное значение или
     неверная запись — как не объявленные; предел файла пользователя — не больше USER_FILE_MAX."""
@@ -83,14 +78,13 @@ async def call(session, method, path, *, content=None, timeout=mcp.TIMEOUT, head
     headers["Accept"] = "application/json"
     if content is not None:
         headers["Content-Type"] = content_type
-    data = bytearray()
+    data = core.BoundedBody(reply_max)
     try:
         async with asyncio.timeout(timeout):
             async with upstream.stream(SimpleNamespace(id=session.sid), method, mcp_sections.endpoint(session, path),
                                        keyless=True, headers=headers, content=content, timeout=timeout) as response:
                 async for chunk in response.aiter_bytes():
-                    data.extend(chunk)
-                    if len(data) > reply_max:
+                    if not data.append(chunk):
                         raise mcp.refused("Ответ MCP слишком большой")
                 code = response.status_code
     except upstream.UpstreamRefused:
@@ -98,19 +92,15 @@ async def call(session, method, path, *, content=None, timeout=mcp.TIMEOUT, head
     except (httpx.HTTPError, TimeoutError, ValueError):
         raise mcp.refused("MCP недоступен или вернул неверный ответ") from None
     try:
-        return code, json.loads(data) if data else None
+        raw = data.take()
+        return code, core.json_decode(raw) if raw else None
     except (ValueError, RecursionError):           # глубокая вложенность — RecursionError, не ValueError
         return code, None
 
 
 def _failed(code, body):
     """Отказ сервера контракта — тем же кодом для 404 и 413, остальное — 409; слова сервера, если он их дал."""
-    words = _text(body.get("message"), MESSAGE_MAX) if isinstance(body, dict) else ""
-    if code == 404:
-        return mcp.refused(words or "Файла нет на сервере MCP", "not_found", 404)
-    if code == 413:
-        return mcp.refused(words or "Файл больше предела сервера MCP", "too_big", 413)
-    return mcp.refused(words or f"MCP ответил HTTP {code}")
+    return mcp.refused(*core.mcp_contract_failure(code, body, MESSAGE_MAX))
 
 
 def _session(request, sid):

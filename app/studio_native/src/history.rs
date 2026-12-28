@@ -17,15 +17,11 @@ type Refusal<'py> = (Bound<'py, PySet>, Bound<'py, PySet>, String);
 type Edits<'py> = (Option<(String, List<'py>)>, Option<Dict<'py>>);
 
 fn steps<'py>(row: &Value<'py>) -> PyResult<Option<Value<'py>>> {
-    let py = row.py();
     let raw = row.get_item("tools")?;
     if !raw.is_truthy()? {
         return Ok(None);
     }
-    let text = raw.extract::<&str>()?;
-    let data = crate::mcp::rpc_json(py, text.as_bytes(), 512)
-        .or_else(|_| py.import("json")?.call_method1("loads", (raw,)))?;
-    Ok(Some(data))
+    crate::agent_json::json_decode(&raw).map(Some)
 }
 
 #[pyfunction]

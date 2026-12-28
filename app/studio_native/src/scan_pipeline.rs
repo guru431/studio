@@ -166,7 +166,7 @@ fn scan_progress(name: &str, count: usize) -> (&str, usize) {
 
 type Attempt = (Option<String>, String, usize);
 #[pyfunction]
-fn scan_attempt(
+pub(crate) fn scan_attempt(
     original: Option<String>,
     failure: &Value<'_>,
     short: bool,

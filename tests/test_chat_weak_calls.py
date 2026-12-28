@@ -39,7 +39,9 @@ def test_tool_parsers_refuse_when_the_json_decoder_hits_its_depth_limit(monkeypa
         raise RecursionError
 
     monkeypatch.setattr(json, "loads", at_limit)
-    body = '{"name": "web_search", "arguments": {}}'
+    # Глубокие значения переходят к декодеру CPython. Его реальный предел зависит от стека ОС.
+    depth = 160
+    body = '{"name": "web_search", "arguments": ' + '[' * depth + '0' + ']' * depth + '}'
     rest, (parsed,) = chat._text_calls(f"<tool_call>{body}</tool_call>")
     assert rest == "" and parsed.name == "web_search" and parsed.arguments == body
     assert web.args_of(parsed.arguments) is None

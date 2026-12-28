@@ -207,7 +207,7 @@ fn parsed<'py>(py: Python<'py>, body: &str) -> PyResult<Option<Value<'py>>> {
         Err(e)
             if e.is_instance_of::<PyRecursionError>(py) || e.is_instance_of::<PyValueError>(py) =>
         {
-            match py.import("json")?.call_method1("loads", (body,)) {
+            match crate::agent_json::decode_str(py, body) {
                 Ok(value) => Ok(Some(value)),
                 Err(e) if e.is_instance_of::<PyValueError>(py) => Ok(None),
                 Err(e) => Err(e),

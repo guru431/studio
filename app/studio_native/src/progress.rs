@@ -135,9 +135,7 @@ pub fn download_event<'py>(py: Python<'py>, line: &str) -> PyResult<Option<Bound
         let mut parts = row.splitn(3, ' ');
         let duration = number(parts.next().ok_or_else(invalid)?)?;
         let split = parts.next().ok_or_else(invalid)? != "-";
-        let title = py
-            .import("json")?
-            .call_method1("loads", (parts.next().ok_or_else(invalid)?,))?;
+        let title = crate::agent_json::decode_str(py, parts.next().ok_or_else(invalid)?)?;
         ("begin", title.str()?, split, duration).into_bound_py_any(py)?
     } else if let Some(row) = line.strip_prefix(STEP) {
         let mut rest = row.trim_start_matches(space);
@@ -167,10 +165,9 @@ pub fn download_event<'py>(py: Python<'py>, line: &str) -> PyResult<Option<Bound
         )
             .into_bound_py_any(py)?
     } else if let Some(row) = line.strip_prefix(DONE) {
-        let loads = py.import("json")?.getattr("loads")?;
         let fields = row
             .split('\t')
-            .map(|s| loads.call1((s,)))
+            .map(|s| crate::agent_json::decode_str(py, s))
             .collect::<PyResult<Vec<_>>>()?;
         let archive = match fields.as_slice() {
             [_, extractor, id] => extractor

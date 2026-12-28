@@ -23,7 +23,7 @@ pub fn conversation_links<'py>(
         }
         Ok(())
     };
-    let loads = py.import("json")?.getattr("loads")?;
+
     for row in messages.try_iter()? {
         let row = row?;
         if row.get_item("role")?.eq("user")? {
@@ -31,7 +31,7 @@ pub fn conversation_links<'py>(
         }
         let raw = row.get_item("tools")?;
         if raw.is_truthy()? {
-            for step in loads.call1((raw,))?.try_iter()? {
+            for step in crate::agent_json::json_decode(&raw)?.try_iter()? {
                 let results = step?.call_method1("get", ("results",))?;
                 if results.is_truthy()? {
                     known.update(result_links(py, &results)?.as_mapping())?;
@@ -64,11 +64,7 @@ pub fn share_encoded<'py>(
     maximum: usize,
     count: usize,
 ) -> PyResult<Option<Value<'py>>> {
-    let py = snapshot.py();
-    let kwargs = obj!(py, "ensure_ascii"=>false,"separators"=>(",",":"));
-    let raw = py
-        .import("json")?
-        .call_method("dumps", (snapshot,), Some(&kwargs))?;
+    let raw = crate::agent_json::compact_json(snapshot, false)?;
     let size = raw.extract::<&str>()?.len();
     Ok((size <= maximum && snapshot.as_any().get_item("messages")?.len()? <= count).then_some(raw))
 }
@@ -130,11 +126,7 @@ pub fn share_history_page<'py>(
     if start.lt(0)? || !before.is_none() && start.ge(before)? {
         return Ok(None);
     }
-    let added = data
-        .py()
-        .import("json")?
-        .call_method1("dumps", (&items,))?
-        .len()?;
+    let added = crate::agent_json::default_json(&items)?.len()?;
     let n = items.len();
     Ok(Some((items, start, size + added, count + n)))
 }

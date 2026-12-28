@@ -13,14 +13,13 @@ pub fn workspace_doc<'py>(
     allowed: &Value<'py>,
 ) -> PyResult<Dict<'py>> {
     let py = place.py();
-    let loads = py.import("json")?.getattr("loads")?;
+
     let pins = PyList::empty(py);
     let projects = PyList::empty(py);
     let doc = obj!(py, "panel"=>py.None(),"place"=>py.None(),"projects"=>&projects);
     if place.is_truthy()? {
-        for item in loads
-            .call1((place.get_item("pinned_projects")?,))?
-            .try_iter()?
+        for item in
+            crate::agent_json::json_decode(&place.get_item("pinned_projects")?)?.try_iter()?
         {
             let item = item?;
             if allowed
@@ -48,7 +47,7 @@ pub fn workspace_doc<'py>(
         let aid = row.get_item("agent_id")?;
         let pid = row.get_item("project")?;
         if allowed.call1((&aid, &pid))?.is_truthy()? {
-            projects.append(obj!(py,"aid"=>aid,"pid"=>pid,"tabs"=>loads.call1((row.get_item("tabs")?,))?,"active"=>row.get_item("active")?))?;
+            projects.append(obj!(py,"aid"=>aid,"pid"=>pid,"tabs"=>crate::agent_json::json_decode(&row.get_item("tabs")?)?,"active"=>row.get_item("active")?))?;
         }
     }
     if !pins.is_empty() {

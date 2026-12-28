@@ -145,9 +145,7 @@ def _video(uid: int, after: float) -> list:
 def _mcp_gallery(uid: int, after: float) -> list:
     items = []
     for section, query, title in (("photo", images.MCP_PHOTOS, "Картинка"), ("video", videos.MCP_VIDEOS, "Ролик")):
-        rows = state.DB.execute(f"SELECT * FROM ({query}) WHERE user_id = ? AND (finished >= ? OR (finished IS NULL"
-                                " AND status IN ('queued', 'running', 'waiting_gpu', 'saving')))"
-                                " GROUP BY mcp_job_id ORDER BY created DESC", (uid, after))
+        rows = state.DB.execute(core.activity_gallery(query), (uid, after))
         items.extend(core.gallery_jobs(rows, section, title, mcp_sections.ACTIVE, CANCEL[section]))
     return items
 
@@ -214,9 +212,7 @@ def _chat_done(uid: int, after: float) -> list:
     mine = core.activity_answers(chat.ANSWERED, uid, after)
     if not mine:
         return []
-    marks = ", ".join("?" * len(mine))
-    rows = state.DB.execute(f"SELECT m.id, m.created, c.title FROM messages m JOIN chats c ON c.id = m.chat_id"
-                            f" WHERE c.user_id = ? AND c.deleted IS NULL AND m.id IN ({marks})", (uid, *mine)).fetchall()
+    rows = state.DB.execute(*core.activity_replies(uid, mine)).fetchall()
     return core.chat_panels(rows, chat.STREAMS, mine, _card)
 
 

@@ -16,13 +16,8 @@ SERVER_KEY = "media_download_proxy"
 
 
 def server():
-    relay = os.environ.get("STUDIO_MEDIA_DOWNLOAD_PROXY_RELAY", "").strip()
     row = state.DB.execute("SELECT value FROM settings WHERE key = ?", (SERVER_KEY,)).fetchone()
-    if row is not None:
-        url = unseal(row["value"])
-        return Proxy(url, relay=relay) if url else None
-    url = os.environ.get("STUDIO_MEDIA_DOWNLOAD_PROXY", "").strip()
-    return Proxy(url, configured=True, relay=relay) if address(url) else None
+    return core.broker_proxy_config(row, os.environ, unseal, Proxy)
 
 
 def personal_sealed(uid):

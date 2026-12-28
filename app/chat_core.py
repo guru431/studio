@@ -153,22 +153,8 @@ def unprotected(row):
 
 def _attachments(chat_id: str, page=None) -> dict[str, list]:
     """Вложения сообщений диалога: id сообщения → строки по порядку загрузки."""
-    columns = "a.*"
-    bounds, args = "", [chat_id]
-    if page is not None:
-        if not page:
-            return {}
-        # Странице нужен признак наличия текста документа, а не сам текст.
-        columns = ("a.id, a.message_id, a.kind, a.name, a.media_id, a.chars, a.source_transcript_id,"
-                   " a.artifact_name, CASE WHEN a.text IS NOT NULL THEN 1 END AS text")
-        bounds = " AND (m.created, m.rowid) BETWEEN (?, ?) AND (?, ?)"
-        for item in (page[0], page[-1]):
-            args.extend((item["created"], item["rowid"]))
-    rows = state.DB.execute(f"SELECT {columns}, media.mime AS mime, m.role AS message_role"
-                            " FROM attachments a JOIN messages m ON m.id = a.message_id"
-                            " LEFT JOIN media ON media.id = a.media_id AND media.user_id = a.user_id"
-                            f" WHERE m.chat_id = ?{bounds} ORDER BY a.created, a.rowid", args)
-    return core.attachment_groups(rows)
+    query = core.dialog_attachments_query(chat_id, page)
+    return core.attachment_groups(state.DB.execute(*query)) if query else {}
 
 
 def _messages(chat_id: str, variants: bool = False):
@@ -414,9 +400,7 @@ def _for_model(step: dict) -> str:
     """Результат шага для модели (`role: tool`): повтор — DUPLICATE, встроенный инструмент — chat_tools.for_model
     (его ошибка — не про интернет), остальное — web.for_model."""
     import chat_tools
-    if step["kind"] == "duplicate":
-        return DUPLICATE
-    return chat_tools.for_model(step) if step["kind"] in chat_tools.KINDS else web.for_model(step)
+    return core.model_step_text(step, chat_tools.KINDS, DUPLICATE, chat_tools.PART_CUT, web.NOTHING)
 
 
 def _chat_streams(chat_id: str) -> list["StreamTask"]:

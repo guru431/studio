@@ -14,7 +14,6 @@ NOTE, задание части и выжимки (`chat.history_excerpt`) ит�
 `part {n, title, state[, ms]}`. В журнал — номер части, состояние и миллисекунды: ни названия, ни задания, ни итога."""
 import asyncio
 import logging
-import math
 
 import chat
 import chat_tools
@@ -54,11 +53,7 @@ def _args(call) -> "tuple[str, str] | None":
 def extend(task) -> None:
     """Ответ стал ответом по частям (раз на ответ): срок — PARTS_TOTAL_SEC вместо STREAM_TOTAL_SEC, пометка обрезки
     по сроку — `chat.CUT_TIME_PARTS`."""
-    if task.long:
-        return
-    task.long = True
-    if math.isfinite(task.deadline):
-        task.deadline += chat.PARTS_TOTAL_SEC - chat.STREAM_TOTAL_SEC
+    core.turn_parts_extend(task, chat.PARTS_TOTAL_SEC, chat.STREAM_TOTAL_SEC)
 
 
 def _request(task, title: str, job: str) -> list[dict]:
@@ -125,22 +120,16 @@ async def run(task, call) -> dict:
     `text.strip()[:PART_RESULT_MAX]`, подогнанный к остатку окна хода (`StreamTask._fit`: обрезка с пометкой или
     ошибка NO_ROOM). Отмена хода — шаг STOPPED и отмена дальше, иное исключение — шаг FAILED и исключение дальше."""
     parsed = _args(call)
-    if parsed is None:
-        return chat_tools.part_refusal(call, BAD_ARGS)
-    if task.part_round:
-        return chat_tools.part_refusal(call, ONE_PER_ROUND)
-    if task.parts >= chat_tools.PARTS_MAX:
-        return chat_tools.part_refusal(call, LIMIT.format(chat_tools.PARTS_MAX))
+    refusal = core.turn_part_error(parsed, task, chat_tools.PARTS_MAX, (BAD_ARGS, ONE_PER_ROUND, LIMIT))
+    if refusal is not None:
+        return chat_tools.part_refusal(call, refusal)
     title, job = parsed
-    task.parts += 1
-    task.part_round = True
-    extend(task)
-    n = task.parts
-    step = {"kind": "part", "n": n, "title": title, "state": "running", "ms": 0, "text": ""}
+    step, tool, event = core.turn_part_start(task, title, chat.PARTS_TOTAL_SEC, chat.STREAM_TOTAL_SEC)
+    n = step["n"]
     task._step(step)                                  # до подмены: шаг ответа, не шаг внутри части
     task.fresh = True
-    task.put("tool", {"kind": "part", "label": title})
-    task.put("part", {"n": n, "title": title, "state": "running"})
+    task.put("tool", tool)
+    task.put("part", event)
     started = clock.NOW()
     saved = (task.messages, task.seen, task.spec_size, task.part_deadline)
     try:
@@ -154,26 +143,16 @@ async def run(task, call) -> dict:
             task.part = None
     except (asyncio.CancelledError, Exception) as exc:   # шаг не остаётся `running`: итог, запись, событие — и дальше
         stopped = isinstance(exc, asyncio.CancelledError)
-        step |= {"state": "error", "error": STOPPED if stopped else FAILED,
-                 "ms": round((clock.NOW() - started) * 1000)}
+        event = core.turn_part_finish(step, "", STOPPED if stopped else FAILED, clock.NOW() - started)
         task._step(step)
-        task.put("part", {"n": n, "title": title, "state": "error", "ms": step["ms"]})
+        task.put("part", event)
         log.info("чат %s: ответ %s — часть %d: %s, %d мс", task.chat_id[:8], task.message_id[:8], n,
                  "остановлена" if stopped else f"сбой ({type(exc).__name__})", step["ms"])
         raise
-    result = text.strip()[:chat_tools.PART_RESULT_MAX]
-    if error is None and not result:
-        error = EMPTY
-    elif error is None:                               # итог — как результат «Интернета»: в остаток окна хода (`_fit`)
-        fitted = task._fit({"kind": "part", "text": result})
-        error, result = fitted.get("error"), fitted.get("text", "")
-    step["ms"] = round((clock.NOW() - started) * 1000)
-    if error is None:
-        step |= {"state": "done", "text": result}
-    else:
-        step |= {"state": "error", "error": error}
+    error, result = core.turn_part_result(text, error, chat_tools.PART_RESULT_MAX, EMPTY, task._fit)
+    event = core.turn_part_finish(step, result, error, clock.NOW() - started)
     task.fresh = True
-    task.put("part", {"n": n, "title": title, "state": step["state"], "ms": step["ms"]})
+    task.put("part", event)
     log.info("чат %s: ответ %s — часть %d: %s, %d мс", task.chat_id[:8], task.message_id[:8], n, step["state"],
              step["ms"])
     return step

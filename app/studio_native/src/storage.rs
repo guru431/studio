@@ -232,11 +232,7 @@ pub fn local_files<'py>(
         if let Some(route) = route.filter(|s| !s.is_empty()) {
             let urls = PyList::empty(py);
             let quote = py.import("urllib.parse")?.getattr("quote")?;
-            for key in py
-                .import("json")?
-                .call_method1("loads", (row.get_item("delete_ids")?,))?
-                .try_iter()?
-            {
+            for key in crate::agent_json::json_decode(&row.get_item("delete_ids")?)?.try_iter()? {
                 let segment = quote.call1((key?, ""))?;
                 urls.append(format!("/api/{route}/{segment}"))?;
             }

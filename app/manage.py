@@ -27,7 +27,6 @@ set-email — недостающая почта учётки; recover-email — 
 которой нет доступа к ящику или сломан SMTP (recover_email). Обе читают значения из stdin, выводят только id.
 """
 import base64
-import json
 import os
 import re
 import secrets
@@ -549,7 +548,7 @@ def _rotated_copy(conn: sqlite3.Connection, cfg: config.Config, new_key: str) ->
         cleaner = conn.execute("SELECT value FROM settings WHERE key = ?", (cleaner_route.SETTINGS_KEY,)).fetchone()
         if cleaner is not None:
             blob = cleaner[0].encode("ascii") if isinstance(cleaner[0], str) else cleaner[0]
-            settings = json.loads(after.decrypt(blob))
+            settings = core.json_decode(after.decrypt(blob))
             if not isinstance(settings, dict):
                 raise ValueError("invalid Cleaner settings")
             policy = cleaner_route._policy_value(blob, {"forced": settings.get("forced", False), "web": settings.get("web", False)})
@@ -672,12 +671,12 @@ def _record_result(conn: sqlite3.Connection, key: str, result: dict) -> None:
 
 def last_check(conn: sqlite3.Connection) -> "dict | None":
     row = conn.execute("SELECT value FROM settings WHERE key = ?", (CHECK_KEY,)).fetchone()
-    return json.loads(row[0]) if row else None
+    return core.json_decode(row[0]) if row else None
 
 
 def last_copy(conn: sqlite3.Connection) -> "dict | None":
     row = conn.execute("SELECT value FROM settings WHERE key = ?", (COPY_KEY,)).fetchone()
-    return json.loads(row[0]) if row else None
+    return core.json_decode(row[0]) if row else None
 
 
 def verify_command(argv: list[str]) -> int:
@@ -746,7 +745,7 @@ class _RehearsalTransport(httpx.HTTPTransport):
 
 def last_rehearsal(conn: sqlite3.Connection) -> dict | None:
     row = conn.execute("SELECT value FROM settings WHERE key = 'restore_rehearsal'").fetchone()
-    return json.loads(row[0]) if row else None
+    return core.json_decode(row[0]) if row else None
 
 
 def rehearsal(source: Path, record: Path | None = None) -> int:

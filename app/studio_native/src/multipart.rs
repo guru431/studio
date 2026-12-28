@@ -126,7 +126,7 @@ fn multipart_form<'py>(
 }
 
 #[pyfunction]
-fn history_fit(fmt: Option<&str>, size: (u32, u32), maximum: u64, history: u64) -> bool {
+pub(super) fn history_fit(fmt: Option<&str>, size: (u32, u32), maximum: u64, history: u64) -> bool {
     let pixels = u64::from(size.0) * u64::from(size.1);
     matches!(fmt, Some("PNG" | "JPEG" | "WEBP")) && maximum < pixels && pixels <= history
 }

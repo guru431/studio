@@ -1,6 +1,5 @@
 """Project folders and files, stored in Studio media. Files from chat history follow their chat."""
 import asyncio
-import json
 import logging
 from pathlib import PurePosixPath
 import re
@@ -107,16 +106,12 @@ def _entry(pid: str, item_id: str):
 
 
 def _folder(pid: str, parent: str | None, *, mkdir=False) -> int:
-    depth = 0
-    while parent:
-        row = _entry(pid, parent)
-        if row["media_id"] is not None:
-            raise _error(404, "gone", "папка не найдена")
-        depth += 1
-        parent = row["parent_id"]
-    if mkdir and depth >= DEPTH_MAX:
-        raise _error(422, "invalid", "достигнут предел вложенности папок")
-    return depth
+    try:
+        return core.folder_depth(pid, parent, _entry, mkdir, DEPTH_MAX)
+    except ValueError as exc:
+        if str(exc) == "depth":
+            raise _error(422, "invalid", "достигнут предел вложенности папок") from None
+        raise _error(404, "gone", "папка не найдена") from None
 
 
 def _touch_folder(pid, parent, when):
@@ -278,20 +273,10 @@ PROTECTED_MEDIA = protected_policy.PROTECTED_MEDIA
 
 def _chat_files(uid, pid, *, after="", mid="", limit=PAGE, sort: my_files.FileSort = "created",
                 direction: my_files.SortDirection = "desc", public_only=False):
-    key, order, later = my_files.media_file_order(sort, direction)
-    return state.DB.execute(
-        "WITH attached AS NOT MATERIALIZED (" + ATTACHED_MEDIA + "), protected AS NOT MATERIALIZED ("
-        + PROTECTED_MEDIA + "), visible AS ("
-        " SELECT media.*, MAX(a.protected_used) AS protected FROM attached a JOIN media"
-        " ON media.id = a.media_id AND media.user_id = a.user_id WHERE a.project_id = :pid AND a.deleted IS NULL"
-        " AND ((NOT :public_only AND a.user_id = :uid) OR NOT EXISTS (SELECT 1 FROM protected hidden"
-        " WHERE hidden.media_id = a.media_id AND hidden.user_id = a.user_id))"
-        " AND (:mid != '' OR a.protected_used OR NOT EXISTS (SELECT 1 FROM chat_project_files f"
-        " WHERE f.project_id = :pid AND f.media_id = a.media_id AND f.user_id = a.user_id AND f.source_section = 'chat'))"
-        " GROUP BY media.id) SELECT * FROM visible m"
-        f" WHERE (:mid = '' OR m.id = :mid) AND (:after = '' OR ({key}, m.id) {later}"
-        f" (SELECT {key}, m.id FROM visible m WHERE m.id = :after)) ORDER BY {order} LIMIT :limit",
-        {"uid": uid, "pid": pid, "after": after, "mid": mid, "limit": limit, "public_only": public_only}).fetchall()
+    order = my_files.media_file_order(sort, direction)
+    query = core.project_dialog_files_query((ATTACHED_MEDIA, PROTECTED_MEDIA), order, uid, pid,
+                                            (after, mid), limit, public_only)
+    return state.DB.execute(*query).fetchall()
 
 
 def _visible(uid, mid):
@@ -307,17 +292,7 @@ def _readable(uid, author, mid):
 
 
 def member_preview(uid, pid):
-    rows = state.DB.execute(
-        "WITH project_files AS MATERIALIZED (SELECT * FROM chat_project_files WHERE project_id = :pid),"
-        " protected AS MATERIALIZED (SELECT DISTINCT user_id, media_id FROM (" + PROTECTED_MEDIA + ")"
-        " WHERE user_id IN (SELECT user_id FROM project_files))"
-        " SELECT f.parent_id, f.id, f.name, f.media_id, f.user_id FROM chat_project_files f"
-        " LEFT JOIN media m ON m.id = f.media_id AND m.user_id = f.user_id"
-        " LEFT JOIN protected p ON p.user_id = f.user_id AND p.media_id = f.media_id"
-        " WHERE f.project_id = :pid AND (f.media_id IS NULL OR (m.id IS NOT NULL AND p.media_id IS NULL))"
-        " AND (f.expires_at IS NULL OR f.expires_at>:now)"
-        " ORDER BY f.media_id IS NOT NULL, f.name_key, f.id", {"pid": pid, "now": clock.NOW()})
-    rows = list(rows)
+    rows = state.DB.execute(*core.project_member_files_query(pid, clock.NOW(), PROTECTED_MEDIA)).fetchall()
     assets = {(row["user_id"], row["media_id"]) for row in rows if row["media_id"] is not None}
     chat_files = _chat_files(uid, pid, limit=-1, public_only=True)
     assets.update((row["user_id"], row["id"]) for row in chat_files)
@@ -752,13 +727,10 @@ def _require_deletable(uid, row):
 
 
 def _selection(pid, ids):
-    selection = core.project_selection(ids, SELECTION_MAX, False)
-    if selection is None:
-        raise _error(422, "invalid", "неверный список файлов проекта")
-    rows = [_entry(pid, item_id) for item_id in selection]
-    if len({row["parent_id"] for row in rows}) != 1:
-        raise _error(422, "invalid", "выберите файлы и папки на одном уровне")
-    return rows
+    try:
+        return core.project_selected_rows(pid, ids, SELECTION_MAX, _entry)
+    except ValueError as exc:
+        raise _error(422, "invalid", str(exc)) from None
 
 
 class Retention(BaseModel):
@@ -801,18 +773,11 @@ def expire_files(pid=None):
 
 
 def _trash(uid, pid, selected):
-    ids = [row["id"] for row in selected]
-    marks = ",".join("?" * len(ids))
+    tree, delete = core.project_trash_queries(pid, selected)
     now = clock.NOW()
     state.DB.execute("BEGIN")
     try:
-        rows = state.DB.execute(
-            "WITH RECURSIVE tree(root, id, depth) AS ("
-            f" SELECT id, id, 0 FROM chat_project_files WHERE project_id = ? AND id IN ({marks})"
-            " UNION ALL SELECT tree.root, f.id, tree.depth + 1 FROM chat_project_files f JOIN tree ON f.parent_id = tree.id"
-            " WHERE f.project_id = ?) SELECT tree.root, f.*, (SELECT json_group_array(server_id)"
-            " FROM chat_project_mcp_sources WHERE file_id=f.id) AS sources"
-            " FROM tree JOIN chat_project_files f ON f.id=tree.id ORDER BY depth", (pid, *ids, pid)).fetchall()
+        rows = state.DB.execute(*tree).fetchall()
         for row in rows:
             _require_deletable(uid, row)
         # The results folder has a deterministic live id and may be deleted more than once.
@@ -821,7 +786,7 @@ def _trash(uid, pid, selected):
             "INSERT INTO project_file_trash(id, root_id, deleted, actor, project_id, user_id, parent_id, name,"
             " created, mtime, media_id, source_section, sources, ttl_days) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             core.project_trash_bindings(rows, archived, now, uid, pid))
-        state.DB.execute(f"DELETE FROM chat_project_files WHERE project_id = ? AND id IN ({marks})", (pid, *ids))
+        state.DB.execute(*delete)
         _touch_folder(pid, selected[0]["parent_id"], now)
         state.DB.execute("COMMIT")
     except BaseException:
@@ -876,7 +841,7 @@ async def restore(pid: str, root: str, request: Request):
                 state.DB.execute("UPDATE chat_project_files SET ttl_days=?, expires_at=? WHERE id=?",
                                  (days, clock.NOW() + days*86400, item_id))
             state.DB.executemany("INSERT OR IGNORE INTO chat_project_mcp_sources(file_id,server_id) VALUES (?,?)",
-                                 ((item_id, sid) for sid in json.loads(row["sources"])))
+                                 ((item_id, sid) for sid in core.json_decode(row["sources"])))
         _touch_folder(pid, parent, clock.NOW())
         state.DB.execute("DELETE FROM project_file_trash WHERE project_id=? AND root_id=?", (pid, root))
         state.DB.execute("COMMIT")
@@ -931,14 +896,12 @@ def _asset(uid: int, pid: str, item_id: str):
     if item_id.startswith("chat-"):
         mid = item_id.removeprefix("chat-")
         rows = _chat_files(uid, pid, mid=mid, limit=1) if _ID.fullmatch(mid) else []
-        if not rows:
-            raise _error(404, "gone", "файл не найден")
-        author, mid, name, mime = (rows[0][key] for key in ("user_id", "id", "download_name", "mime"))
+        fields = core.project_file_fields(rows[0] if rows else None, True)
     else:
-        row = _entry(pid, item_id)
-        author, mid, name, mime = (row[key] for key in ("user_id", "media_id", "name", "mime"))
-    if mid is None:
+        fields = core.project_file_fields(_entry(pid, item_id), False)
+    if fields is None:
         raise _error(404, "gone", "файл не найден")
+    author, mid, name, mime = fields
     lock_policy.require_media(author, mid)
     if not _readable(uid, author, mid):
         raise _error(404, "gone", "файл не найден")
@@ -1031,12 +994,9 @@ def _archive_entries(uid, pid, parent, assets):
         entries = _archive_rows(uid, pid, assets, _children(pid, parent))
     if parent is None or parent == CHAT_FILES:
         rows = _chat_files(uid, pid, limit=-1)
-        if any(row["protected"] for row in rows):
+        if not core.project_archive_chat(entries, rows, parent is None, NAME_MAX, assets,
+                                         lock_policy.require_media, _archive_asset):
             raise _error(409, "protected", "в архиве есть файлы диалогов с защищённым источником")
-        names = core.project_archive_names(entries, rows, parent is None, NAME_MAX)
-        for name, row in zip(names, rows):
-            lock_policy.require_media(row["user_id"], row["id"])
-            entries.append((name, _archive_asset(assets, row, row["id"]), row["created"]))
     return entries
 
 
@@ -1055,9 +1015,8 @@ async def download_zip(pid: str, request: Request, parent: str | None = None,
             chosen = core.project_chat_selection(_chat_files(uid, pid, limit=-1), selection)
             if chosen is None:
                 raise _error(404, "gone", "файл или папка не найдены")
-            for name, row in zip(media._entry_names(chosen), chosen, strict=True):
-                lock_policy.require_media(row["user_id"], row["id"])
-                entries.append((name, _archive_asset(assets, row, row["id"]), row["created"]))
+            if not core.project_archive_chat(entries, chosen, None, NAME_MAX, assets, lock_policy.require_media, _archive_asset):
+                raise _error(404, "gone", "файл или папка не найдены")
         else:
             entries = _archive_rows(uid, pid, assets, _selection(pid, item), selected=True)
         title = project["name"]

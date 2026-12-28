@@ -17,7 +17,6 @@
 Длительность готового — от создания или от конца предыдущего готового той же учётки, что позже (очередь серии и
 раздела не в счёт). Запросов к шлюзу нет, журнал — ничего."""
 import asyncio
-import math
 from dataclasses import dataclass
 
 import httpx
@@ -95,19 +94,14 @@ def typical(kind: str, model: "str | None") -> "float | None":
     if (kept := TYPICAL.get((kind, model))) is not None and now - kept[0] < TYPICAL_SEC:
         return kept[1]
     table, column = HISTORY[kind]
-    where, args = (f" AND {column} = ?", (model,)) if column and model else ("", ())
-    rows = state.DB.execute(
-        "SELECT finished - MAX(created, COALESCE(LAG(finished) OVER (PARTITION BY user_id ORDER BY finished), created))"
-        f" FROM (SELECT user_id, created, finished FROM {table} WHERE state = 'done' AND finished IS NOT NULL{where}"
-        " ORDER BY finished DESC LIMIT ?)", (*args, RECENT)).fetchall()
+    rows = state.DB.execute(*core.activity_typical(table, column, model, RECENT)).fetchall()
     TYPICAL[(kind, model)] = (now, core.typical_seconds(rows))
     return TYPICAL[(kind, model)][1]
 
 
 def _minutes(entry: Entry) -> "int | None":
     usual = typical(entry.kind, entry.model)
-    left = None if usual is None else usual - (clock.NOW() - entry.since)
-    return math.ceil(left / 60) if left is not None and left > 0 else None
+    return core.activity_minutes(usual, clock.NOW(), entry.since) if usual is not None else None
 
 
 def status() -> dict:

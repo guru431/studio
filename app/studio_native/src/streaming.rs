@@ -4,6 +4,7 @@ use crate::generation::{ToolCalls, reported_params};
 use crate::requests::sane_strings;
 use crate::schema::{at, is, items};
 use crate::turn::spec_tokens;
+use crate::turn_text::TurnText;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PySet, PySlice};
 use regex::Regex;
@@ -66,7 +67,11 @@ pub fn thought_fragment<'py>(
         }
     };
     if shown.is_truthy()? {
-        task.setattr("reasoning", prior.add(&shown)?)?;
+        if let Ok(buffer) = prior.cast::<TurnText>() {
+            buffer.try_borrow_mut()?.append(shown.extract()?);
+        } else {
+            task.setattr("reasoning", prior.add(&shown)?)?;
+        }
     }
     Ok((action, Some(shown)))
 }

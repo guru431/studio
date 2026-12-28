@@ -243,17 +243,15 @@ def _chat_projects(user_id: int, files: dict):
 def _pages(table: str, user_id: int):
     """Строки раздела страницами по PAGE — курсором (created, id) последней строки, без OFFSET: у записей
     бывает одно время. Пустой раздел — одна пустая страница. Корзина (`trash.TABLES`) — мимо."""
-    where, args = "", ()
     live = (LIVE if table in trash.TABLES else "") + _LIVE_MCP_RECORDS.get(table, "")
+    last = None
     while True:
-        rows = state.DB.execute(f"SELECT * FROM {table} WHERE user_id = ?{live}{where} ORDER BY created, id LIMIT ?",
-                                (user_id, *args, PAGE)).fetchall()
-        if rows or not args:
+        rows = state.DB.execute(*core.archive_page(table, user_id, live, last, PAGE)).fetchall()
+        if rows or last is None:
             yield rows
         if len(rows) < PAGE:
             return
-        where = " AND (created > ? OR (created = ? AND id > ?))"
-        args = (rows[-1]["created"], rows[-1]["created"], rows[-1]["id"])
+        last = rows[-1]
 
 
 def _images(user_id: int, rows: list, files: dict) -> list:
@@ -261,12 +259,10 @@ def _images(user_id: int, rows: list, files: dict) -> list:
 
 
 def _mcp_pages(uid, query):
-    after = (-1, "")
-    while rows := state.DB.execute(
-        f"SELECT * FROM ({query}) WHERE user_id = ? AND (created, id) > (?, ?)"
-        " ORDER BY created, id LIMIT ?", (uid, *after, PAGE)).fetchall():
+    last = None
+    while rows := state.DB.execute(*core.archive_gallery_page(query, uid, last, PAGE)).fetchall():
         yield rows
-        after = (rows[-1]["created"], rows[-1]["id"])
+        last = rows[-1]
 
 
 def _videos(user_id: int, rows: list, files: dict) -> list:
@@ -274,25 +270,13 @@ def _videos(user_id: int, rows: list, files: dict) -> list:
 
 
 def _transcripts(user_id: int, rows: list, files: dict) -> list:
-    related = ()
-    if rows:
-        placeholders = ",".join("?" for _ in rows)
-        related = state.DB.execute(
-            "SELECT f.transcript_id, f.media_id, m.download_name FROM transcript_files f"
-            " JOIN media m ON m.id = f.media_id AND m.user_id = f.user_id"
-            f" WHERE f.user_id = ? AND f.transcript_id IN ({placeholders}) ORDER BY f.rowid",
-            (user_id, *(r["id"] for r in rows)))
+    related = state.DB.execute(*core.archive_parts("transcripts", user_id, rows, "")) if rows else ()
     return core.takeout_transcripts(rows, files, related)
 
 
 def _scans(user_id: int, rows: list, files: dict) -> list:
     """Документы распознавания со страницами (страницы — одним запросом на страницу выгрузки)."""
-    related = ()
-    if rows:
-        marks = ", ".join("?" * len(rows))
-        related = state.DB.execute(f"SELECT scan_id, n, state, text, recognized, detail, media_id FROM scan_pages"
-                                  f" WHERE user_id = ? AND scan_id IN ({marks}) ORDER BY scan_id, n",
-                                  (user_id, *(r["id"] for r in rows)))
+    related = state.DB.execute(*core.archive_parts("scans", user_id, rows, "")) if rows else ()
     return core.takeout_scans(rows, files, related)
 
 
@@ -301,11 +285,7 @@ def _speeches(user_id: int, rows: list, files: dict) -> list:
 
 
 def _voices(user_id: int, rows: list, files: dict) -> list:
-    related = ()
-    if rows:
-        marks = ", ".join("?" * len(rows))
-        related = state.DB.execute(f"SELECT * FROM voice_samples s WHERE user_id = ? AND voice_id IN ({marks})"
-                                   f" AND {voices.LIVE} ORDER BY created, id", (user_id, *(r["id"] for r in rows)))
+    related = state.DB.execute(*core.archive_parts("voices", user_id, rows, voices.LIVE)) if rows else ()
     return core.takeout_voices(rows, files, related)
 
 
@@ -313,15 +293,7 @@ def _translations(user_id: int, rows: list, files: dict) -> list:
     """Переводы с кусками (куски — одним запросом на страницу выгрузки; своего user_id у них нет — только
     записи из `rows`, а те — свои). Тексты кусков — только у снимка (блоки с рамками): у текста и файла исходник
     и перевод уже в записи, куски — номер, состояние и слова отказа."""
-    related = ()
-    if rows:
-        marks = ", ".join("?" * len(rows))
-        related = state.DB.execute(f"SELECT p.translation_id, t.kind = 'photo' AS photo, p.n, p.state, p.detail,"
-                                  f" CASE WHEN t.kind = 'photo' THEN p.source END AS source,"
-                                  f" CASE WHEN t.kind = 'photo' THEN p.text END AS text, p.box"
-                                  f" FROM translation_parts p JOIN translations t ON t.id = p.translation_id"
-                                  f" WHERE p.translation_id IN ({marks}) ORDER BY p.translation_id, p.n",
-                                  tuple(r["id"] for r in rows))
+    related = state.DB.execute(*core.archive_parts("translations", user_id, rows, "")) if rows else ()
     return core.takeout_translations(rows, files, related)
 
 
@@ -380,7 +352,7 @@ def export_summary(user_id: int, selected: tuple[str, ...]) -> dict:
 # ---- запись: JSON и суммы — в потоке ------------------------------------------------
 
 def _json(value) -> bytes:
-    return core.json_encode(value, ensure_ascii=False, indent=1).encode("utf-8")
+    return core.json_bytes(value, ensure_ascii=False, indent=1)
 
 
 def _pack(value) -> tuple[bytes, int, str]:
@@ -433,18 +405,14 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
             check_session()
             check_media(watched)
             if source_ids:
-                placeholders = ",".join("?" for _ in source_ids)
-                if state.DB.execute(f"SELECT count(*) FROM mcp_servers WHERE protected = 0 AND id IN ({placeholders})",
-                                    tuple(source_ids)).fetchone()[0] != len(source_ids):
+                if state.DB.execute(*core.archive_sources(source_ids)).fetchone()[0] != len(source_ids):
                     raise _Revoked()
             if chat_id and not value.get("protected") and state.DB.execute(
                     "SELECT 1 FROM chats WHERE id = ? AND protected_used = 1", (chat_id,)).fetchone():
                 raise _Revoked()
             if section_table and value:
-                placeholders = ",".join("?" for _ in value)
-                if state.DB.execute(f"SELECT 1 FROM {section_table} WHERE user_id = ? AND id IN ({placeholders})"
-                                    f" AND {protected_policy.record_sql(section_table)}",
-                                    (user_id, *(item["id"] for item in value))).fetchone():
+                policy = protected_policy.record_sql(section_table)
+                if state.DB.execute(*core.archive_protected(section_table, user_id, value, policy)).fetchone():
                     raise _Revoked()
 
         data, crc, digest = await asyncio.to_thread(_pack, value)

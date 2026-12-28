@@ -120,11 +120,10 @@ pub fn translation_rows<'py>(
     let py = tid.py();
     let mut rows = Vec::new();
     if !blocks.is_none() {
-        let dumps = py.import("json")?.getattr("dumps")?;
         for (i, block) in blocks.try_iter()?.enumerate() {
             let block = block?;
             let source = block.get_item("source")?.extract()?;
-            let data = dumps.call1((block.get_item("box")?,))?;
+            let data = crate::agent_json::default_json(&block.get_item("box")?)?;
             rows.push((tid.clone(), i + 1, source, "\n".to_owned(), Some(data)));
         }
     } else if source.is_truthy()? {

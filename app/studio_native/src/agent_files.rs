@@ -46,7 +46,7 @@ fn project_edit<'py>(
     size_limit: usize,
 ) -> PyResult<Dict<'py>> {
     let py = raw.py();
-    let body = match py.import("json")?.call_method1("loads", (raw,)) {
+    let body = match crate::agent_json::json_decode(raw) {
         Ok(v) => v,
         Err(e)
             if e.is_instance_of::<PyValueError>(py) || e.is_instance_of::<PyRecursionError>(py) =>

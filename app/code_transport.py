@@ -218,14 +218,13 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
     scope = None
     if agent["user_id"] != request.state.user.id:
         scope = project_access.projects(request.state.user.id, aid)
-        if op not in ("projects", "activity") and pid is None:
-            raise _refuse(404, "not_found", "нет такого компьютера", computer=True)
-        args["shared_projects"] = [pid] if pid is not None else scope
-        if project_access.role(request.state.user.id, aid, pid) == "viewer":
-            # Наблюдатель: только читающие просьбы; мост ≥ 0.47.0 сверяет признак сам (защита в глубину).
-            if op not in project_access.READ_OPS or args.get("additional_directories"):
-                raise _refuse(403, "readonly", project_access.READONLY)
-            args["shared_readonly"] = True
+        viewer = project_access.role(request.state.user.id, aid, pid) == "viewer"
+        try:
+            core.agent_shared_args(args, scope, pid, op, viewer, project_access.READ_OPS)
+        except ValueError as exc:
+            if str(exc) == "project":
+                raise _refuse(404, "not_found", "нет такого компьютера", computer=True) from None
+            raise _refuse(403, "readonly", project_access.READONLY) from None
     if "chat" in args:
         window = request.headers.get("x-studio-window")
         if window is not None:

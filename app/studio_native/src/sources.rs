@@ -100,15 +100,13 @@ pub fn prompt_additions(
         }
     }
     if !glossary.is_empty() {
-        let dumps = py.import("json")?.getattr("dumps")?;
-        let opts = obj!(py, "ensure_ascii" => false);
         let mut pairs = Vec::new();
         for (src, dst) in glossary {
             let pair = (
                 translation_untagged(&src, true),
                 translation_untagged(&dst, true),
             );
-            pairs.push(dumps.call((pair,), Some(&opts))?.extract::<String>()?);
+            pairs.push(crate::turn::json(pair.into_pyobject(py)?.as_any())?.extract::<String>()?);
         }
         additions.push(glossary_format.replace("{pairs}", &pairs.join("\n")));
     }

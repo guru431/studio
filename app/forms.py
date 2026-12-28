@@ -37,13 +37,12 @@ FIELD_MAX = 128 * 1024
 
 
 async def read_body(request: Request, limit: int) -> bytes:
-    raw = bytearray()
+    raw = core.BoundedBody(limit)
     async for chunk in request.stream():
-        raw.extend(chunk)
-        if len(raw) > limit:
+        if not raw.append(chunk):
             raise HTTPException(413, {"code": "too_big", "message": "слишком большое тело запроса"})
     auth.recheck(request)
-    return bytes(raw)
+    return raw.take()
 
 
 def decode(raw: bytes, content_type: str, *, with_mask: bool = False,
@@ -85,17 +84,12 @@ def _fit_history(raw: bytes, max_pixels: int) -> bytes:
     скажет normalize_image. Для asyncio.to_thread."""
     try:
         with Image.open(io.BytesIO(raw)) as picture:
-            width, height = picture.size
-            if not core.history_fit(picture.format, picture.size, max_pixels, HISTORY_PIXELS):
+            image = core.picture_history(picture, max_pixels, HISTORY_PIXELS, ImageOps.exif_transpose)
+            if image is None:
                 return raw
-            # рамка симметрична по сторонам: уменьшить до поворота по EXIF — то же, что после, но быстрее
-            picture.thumbnail(core.thumbnail_size(width, height))
-            image = ImageOps.exif_transpose(picture).convert("RGB")
     except (OSError, ValueError, Image.DecompressionBombError):
         return raw
-    out = io.BytesIO()
-    image.save(out, format="PNG", compress_level=1)        # промежуточный: его тут же прочтёт normalize_image
-    return out.getvalue()
+    return core.picture_encoded(image, "PNG", {"compress_level": 1})
 
 
 async def history_file(user_id: int, media_id: str, limit: int = MAX_UPLOAD) -> bytes:

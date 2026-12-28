@@ -1,7 +1,6 @@
 """Anthropic Messages через существующий WebSocket моста. Внешний ключ остаётся на сервере."""
 import asyncio
 import contextlib
-import re
 from dataclasses import dataclass
 from types import SimpleNamespace
 
@@ -19,7 +18,6 @@ from studio_native import core
 
 MAX_BODY = 48 * 1024 * 1024
 PATHS = ("/v1/messages", "/v1/messages/count_tokens")
-ID = re.compile("[0-9a-f]{32}")
 PART_CHARS = 4 << 20
 PARTS_MAX = 16
 JSON_VALUES_MAX = 2_000_000
@@ -75,7 +73,7 @@ async def probe(uid, kind=None):
         if not studio_cli.allowed(uid):
             return None
         status = response.status_code
-        content = core.cli_probe_content(status, response.json() if status == 200 else None)
+        content = core.cli_probe_content(status, core.json_decode(response.content) if status == 200 else None)
         changed = not isinstance(content, str) and (
             state.DB.execute("SELECT settings, token_enc FROM studio_cli").fetchone() != row
             or kind == "vision" and studio_cli.vision() != vision)
@@ -133,7 +131,7 @@ class Relay:
 
     async def _busy(self, rid):
         with contextlib.suppress(Exception):
-            await self.link.send({"t": "studio_api", "id": rid, "status": 429, "end": True})
+            await self.link.send(core.cli_response(rid, {"status": 429, "end": True}))
 
     def _finished(self, rid):
         global buffered
@@ -141,44 +139,34 @@ class Relay:
         buffered -= request.size
         self.size -= request.size
 
+    def _start(self, rid, first):
+        queue = asyncio.Queue(PARTS_MAX)
+        task = self.background(self._request(rid, first, queue))
+        task.add_done_callback(lambda _: self._finished(rid))
+        return Incoming(first["turn"], queue, task, first["purpose"])
+
     def receive(self, frame):
         global buffered, refusals
-        part = core.cli_part(frame, self.pending, self.discarding,
-                             min(LINK_BUDGET - self.size, PROCESS_BUDGET - buffered),
-                             (PART_CHARS, PARTS_MAX, PENDING_MAX, PER_TURN))
-        if part is None:
+        free = min(LINK_BUDGET - self.size, PROCESS_BUDGET - buffered)
+        limits = PART_CHARS, PARTS_MAX, PENDING_MAX, PER_TURN
+        delivery = core.cli_delivery(frame, self.pending, self.discarding, free, limits, self._start)
+        if delivery is None:
             return
-        rid, action, first, complete = part
-        request = self.pending.get(rid)
-        if action != "accept":
-            if action != "cancel":
-                refusals += 1
-            if request and action != "invalid":
-                request.task.cancel()
-            if action == "cancel":
-                return
+        rid, action, size = delivery
+        if action == "accept":
+            self.size += size
+            buffered += size
+        elif action != "cancel":
+            refusals += 1
             if action != "busy":
                 raise ValueError
             reply = self.background(self._busy(rid))
             self.replies.add(reply)
             reply.add_done_callback(self.replies.discard)
-            return
-        if first is not None:
-            queue = asyncio.Queue(PARTS_MAX)
-            task = self.background(self._request(rid, first, queue))
-            request = self.pending[rid] = Incoming(first["turn"], queue, task, first["purpose"])
-            task.add_done_callback(lambda _: self._finished(rid))
-        chunk = frame["body"]
-        request.parts += 1
-        request.size += len(chunk)
-        request.complete = complete
-        self.size += len(chunk)
-        buffered += len(chunk)
-        request.queue.put_nowait((chunk, complete))
 
     async def _request(self, rid, first, queue):
         async def send(**fields):
-            await self.link.send({"t": "studio_api", "id": rid, **fields})
+            await self.link.send(core.cli_response(rid, fields))
 
         status = 400
         try:

@@ -231,10 +231,7 @@ async def find(body: SearchIn, request: Request):
     details = _details(page, uid)
     snippets = {}
     if match and page:
-        snippets = dict(state.DB.execute(
-            "SELECT rowid, snippet(search, 0, ?, ?, '…', ?) FROM search"
-            f" WHERE search MATCH ? AND rowid IN ({','.join('?' * len(page))})",
-            (*MARK, SNIPPET_TOKENS, match, *(row["doc"] for row in page))))
+        snippets = dict(state.DB.execute(*core.search_snippets(page, MARK, SNIPPET_TOKENS, match)))
     if hidden:
         for meta in details.values():
             if (thumbnail := meta.get("thumbnail")) and lock_policy.media_sections(uid, thumbnail).intersection(hidden):
@@ -247,8 +244,6 @@ async def find(body: SearchIn, request: Request):
 @router.get("/models")
 async def models(request: Request):
     hidden = lock_policy.hidden(request.state.digest)
-    rows = state.DB.execute("SELECT DISTINCT d.section, d.model FROM search_docs d WHERE d.user_id = ?"
-                            f" AND d.model IS NOT NULL AND {TRASHED} AND {UNCHOSEN} ORDER BY d.section, d.model",
-                            (request.state.user.id,) * (1 + TRASHED.count("?")))
+    rows = state.DB.execute(*core.search_models(request.state.user.id, TRASHED, UNCHOSEN))
     visible = (row for row in rows if row["section"] in TITLES and row["section"] not in hidden)
     return {"models": core.search_groups(visible, "model")}

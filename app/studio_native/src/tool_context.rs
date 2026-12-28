@@ -26,8 +26,7 @@ pub fn text_calls<'py>(py: Python<'py>, text: &str) -> PyResult<(String, Vec<Cal
         let body = trim(&capture[1]);
         // Для текстового протокола сохраняем точное представление json.dumps, включая пробелы
         // и одиночные суррогаты. Неизвестный блок остаётся в тексте ответа.
-        let json = py.import("json")?;
-        match json.call_method1("loads", (body,)) {
+        match crate::agent_json::decode_str(py, body) {
             Ok(data) => {
                 let Some(name) = at(&data, &["name"]).filter(|s| {
                     s.is_instance_of::<PyString>()
@@ -38,16 +37,13 @@ pub fn text_calls<'py>(py: Python<'py>, text: &str) -> PyResult<(String, Vec<Cal
                 let args = match at(&data, &["arguments"]) {
                     None => PyString::new(py, "{}").into_any(),
                     Some(v) if v.is_instance_of::<PyString>() => v,
-                    Some(v) => {
-                        match json.call_method("dumps", (v,), Some(&obj!(py,"ensure_ascii"=>false)))
-                        {
-                            Ok(s) => s,
-                            Err(err) if err.is_instance_of::<PyRecursionError>(py) => {
-                                PyString::new(py, body).into_any()
-                            }
-                            Err(err) => return Err(err),
+                    Some(v) => match crate::turn::json(&v) {
+                        Ok(s) => s,
+                        Err(err) if err.is_instance_of::<PyRecursionError>(py) => {
+                            PyString::new(py, body).into_any()
                         }
-                    }
+                        Err(err) => return Err(err),
+                    },
                 };
                 calls.push((name, args));
             }

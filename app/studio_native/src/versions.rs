@@ -12,9 +12,7 @@ type Pair<'py> = (Value<'py>, List<'py>, List<'py>);
 fn steps<'py>(row: &Value<'py>) -> PyResult<Option<Value<'py>>> {
     let raw = row.get_item("tools")?;
     if raw.is_truthy()? {
-        Ok(Some(
-            row.py().import("json")?.call_method1("loads", (raw,))?,
-        ))
+        Ok(Some(crate::agent_json::json_decode(&raw)?))
     } else {
         Ok(None)
     }

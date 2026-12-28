@@ -369,8 +369,7 @@ def _new_buttons(lang, rows, keys):
 
 def _extend_buttons(version: str) -> None:
     """Версии 1 и 2 могли оставить тройку, с версии 3 дополняем только набор из шести."""
-    original = {tuple(b for b in items if b.key in _ORIGINAL_QUICK) for items in BUILTIN.values()}
-    titles = {lang: {b.name for b in items} for lang, items in BUILTIN.items()}
+    original, titles = core.builtin_button_sets(BUILTIN, _ORIGINAL_QUICK)
     for uid, legacy in state.DB.execute("SELECT id, code_quick_actions IS NOT NULL FROM users"
                                        " WHERE skills_seeded IS NOT NULL"):
         rows = [Builtin(*r) for r in state.DB.execute("SELECT origin, name, description, text, scope, quick, parts"
@@ -448,10 +447,9 @@ def _insert(uid: int, rows: list[tuple]) -> int:
     """Строки (origin, name, description, text, scope, quick, parts) — в конец библиотеки до `MAX_SKILLS`."""
     rows = rows[:max(0, MAX_SKILLS - _count(uid))]
     position, now = _next(uid), clock.NOW()
-    for n, (origin, *fields) in enumerate(rows):
-        state.DB.execute("INSERT INTO skills(id, user_id, origin, name, description, text, scope, quick, parts,"
-                         " position, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                         (uuid.uuid4().hex, uid, origin, *fields, position + n, now))
+    values = core.skill_bindings(rows, [uuid.uuid4().hex for _ in rows], uid, position, now)
+    state.DB.executemany("INSERT INTO skills(id, user_id, origin, name, description, text, scope, quick, parts,"
+                         " position, updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", values)
     return len(rows)
 
 
@@ -520,11 +518,11 @@ def reorder(uid: int, ids: list[str], lang: str = "ru") -> list[dict]:
     """Новый порядок — перестановка всех своих id; иначе (список изменился в другой вкладке, чужой id) — 409."""
     _ensure_seeded(uid, lang)
     with sections.transaction():
-        own = [r[0] for r in state.DB.execute("SELECT id FROM skills WHERE user_id = ?", (uid,))]
-        if len(ids) != len(own) or set(ids) != set(own):
+        own = state.DB.execute("SELECT id FROM skills WHERE user_id = ?", (uid,))
+        updates = core.skill_reorder(uid, ids, own)
+        if updates is None:
             raise HTTPException(409, ORDER)
-        for position, skill_id in enumerate(ids):
-            state.DB.execute("UPDATE skills SET position = ? WHERE id = ? AND user_id = ?", (position, skill_id, uid))
+        state.DB.executemany("UPDATE skills SET position = ? WHERE id = ? AND user_id = ?", updates)
     log.info("навыки учётки %d: порядок изменён, %d", uid, len(ids))
     return core.skill_rows(_rows(uid), False, False)
 

@@ -48,7 +48,7 @@ fn owui_host(url: &Value<'_>, ports: &Value<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn owui_id_valid(value: &Value<'_>, path: bool, upload: bool) -> bool {
+pub(super) fn owui_id_valid(value: &Value<'_>, path: bool, upload: bool) -> bool {
     let Ok(s) = value.extract::<&str>() else {
         return false;
     };
@@ -245,7 +245,7 @@ fn owui_link_update<'py>(value: &str, previous: &Value<'py>) -> PyResult<Option<
 }
 
 fn wire(prefix: &str, data: &Value<'_>) -> PyResult<String> {
-    let json = data.py().import("json")?.call_method1("dumps", (data,))?;
+    let json = crate::agent_json::default_json(data)?;
     Ok(format!("{prefix}{json}"))
 }
 
@@ -264,7 +264,7 @@ fn owui_wire_token(token: &Value<'_>, join: bool) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn owui_wire_refusal(callback: &str, refusal: &Value<'_>) -> PyResult<String> {
+pub(super) fn owui_wire_refusal(callback: &str, refusal: &Value<'_>) -> PyResult<String> {
     let error = obj!(refusal.py(),"error"=>refusal);
     wire(
         &format!("43{callback}"),

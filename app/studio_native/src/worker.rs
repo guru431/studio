@@ -9,6 +9,14 @@ pub fn worker_lines<'py>(
     py: Python<'py>,
     data: &[u8],
 ) -> PyResult<(Bound<'py, PyList>, Bound<'py, PyBytes>)> {
+    let (out, offset) = split_lines(py, data)?;
+    Ok((out, PyBytes::new(py, &data[offset..])))
+}
+
+pub(super) fn split_lines<'py>(
+    py: Python<'py>,
+    data: &[u8],
+) -> PyResult<(Bound<'py, PyList>, usize)> {
     let out = PyList::empty(py);
     let mut offset = 0;
     for end in memchr::memchr2_iter(b'\r', b'\n', data) {
@@ -17,10 +25,7 @@ pub fn worker_lines<'py>(
         }
         offset = end + 1;
     }
-    Ok((
-        out,
-        PyBytes::new(py, &data[offset.max(data.len().saturating_sub(6000))..]),
-    ))
+    Ok((out, offset.max(data.len().saturating_sub(6000))))
 }
 
 #[pyfunction]

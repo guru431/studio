@@ -11,7 +11,6 @@
 - `move` — перестановка вкладки (перетаскивание, Shift+стрелки): место `index` в ряду, дальше конца — в конец;
   активная, вид и порядок проектов не меняются; вкладки нет — ничего.
 """
-import json
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
@@ -72,42 +71,31 @@ def _table(uid: int, aid: int) -> str:
     return "code_tabs" if owner and owner[0] == uid else "code_member_tabs"
 
 
-def _tabs(uid: int, aid: int, pid: str) -> "tuple[list[str], str | None] | None":
-    row = state.DB.execute(f"SELECT tabs, active FROM {_table(uid, aid)} WHERE user_id = ? AND agent_id = ? AND project = ?",
-                           (uid, aid, pid)).fetchone()
-    return None if row is None else (json.loads(row["tabs"]), row["active"])
+def _change_tabs(uid: int, aid: int, pid: str, chat: str, op: str, index: int = 0) -> None:
+    table = _table(uid, aid)
+    scope = uid, aid, pid
+    row = state.DB.execute(f"SELECT tabs, active FROM {table} WHERE user_id = ? AND agent_id = ? AND project = ?",
+                           scope).fetchone()
+    change = core.workspace_tabs(table, scope, row, op, chat, index, clock.NOW() if op == "open" else None)
+    if change is not None:
+        state.DB.execute(*change)
 
 
 def _open(uid: int, aid: int, pid: str, chat: str) -> None:
     """Вкладка — в конец ряда, если её нет, и активна; проект — открытый (вид «Чат»)."""
-    table = _table(uid, aid)
-    tabs, _ = _tabs(uid, aid, pid) or ([], None)
-    core.tab_open(tabs, chat, TABS_MAX)
-    state.DB.execute(f"INSERT INTO {table}(user_id, agent_id, project, tabs, active, touched) VALUES (?, ?, ?, ?, ?, ?)"
-                     " ON CONFLICT DO UPDATE SET tabs = excluded.tabs, active = excluded.active,"
-                     " touched = excluded.touched", (uid, aid, pid, core.json_encode(tabs), chat, clock.NOW()))
+    _change_tabs(uid, aid, pid, chat, "open", TABS_MAX)
     extra = state.DB.execute(
         "SELECT 0 AS member, rowid AS pos, touched FROM code_tabs WHERE user_id = ?"
         " UNION ALL SELECT 1, rowid, touched FROM code_member_tabs WHERE user_id = ?"
         " ORDER BY touched DESC, pos DESC LIMIT -1 OFFSET ?", (uid, uid, PROJECTS_MAX)).fetchall()
-    for member, pos, _ in extra:
-        stale = "code_member_tabs" if member else "code_tabs"
-        state.DB.execute(f"DELETE FROM {stale} WHERE user_id = ? AND rowid = ?", (uid, pos))
+    for query in core.workspace_stale(extra, uid):
+        state.DB.execute(*query)
     _place(uid, aid, pid, "chat")
 
 
 def _close(uid: int, aid: int, pid: str, chat: str) -> None:
     """Вкладка уходит; активная — соседняя справа, иначе слева; последняя — проект без вкладок. Чужая — ничего."""
-    table = _table(uid, aid)
-    tabs, active = _tabs(uid, aid, pid) or ([], None)
-    changed, active = core.tab_close(tabs, chat, active)
-    if not changed:
-        return
-    if not tabs:
-        state.DB.execute(f"DELETE FROM {table} WHERE user_id = ? AND agent_id = ? AND project = ?", (uid, aid, pid))
-        return
-    state.DB.execute(f"UPDATE {table} SET tabs = ?, active = ? WHERE user_id = ? AND agent_id = ? AND project = ?",
-                     (core.json_encode(tabs), active, uid, aid, pid))
+    _change_tabs(uid, aid, pid, chat, "close")
 
 
 def drop_chat(aid: int, pid: str, chat: str) -> None:
@@ -120,11 +108,7 @@ def drop_chat(aid: int, pid: str, chat: str) -> None:
 
 def _move(uid: int, aid: int, pid: str, chat: str, index: int) -> None:
     """Вкладка — на место index (дальше конца — в конец); активная и `touched` прежние. Чужая — ничего."""
-    tabs, _ = _tabs(uid, aid, pid) or ([], None)
-    if not core.tab_move(tabs, chat, index):
-        return
-    state.DB.execute(f"UPDATE {_table(uid, aid)} SET tabs = ? WHERE user_id = ? AND agent_id = ? AND project = ?",
-                     (core.json_encode(tabs), uid, aid, pid))
+    _change_tabs(uid, aid, pid, chat, "move", index)
 
 
 def _place(uid: int, aid: int, pid: str, view: str) -> None:
@@ -143,10 +127,10 @@ def _panel(uid: int, aid: int) -> None:
 def _pin(uid: int, aid: int, pid: str, pinned: bool) -> None:
     """Закрепление проекта независимо от открытых вкладок этого проекта."""
     row = state.DB.execute("SELECT pinned_projects FROM code_place WHERE user_id = ?", (uid,)).fetchone()
-    pins = core.workspace_pins(json.loads(row[0]) if row else [], aid, pid, pinned, PROJECTS_MAX)
+    pins = core.workspace_pin_data(row, aid, pid, pinned, PROJECTS_MAX)
     state.DB.execute("INSERT INTO code_place(user_id, pinned_projects) VALUES (?, ?)"
                      " ON CONFLICT(user_id) DO UPDATE SET pinned_projects = excluded.pinned_projects",
-                     (uid, core.json_encode(pins)))
+                     (uid, pins))
 
 
 @router.get("/workspace")

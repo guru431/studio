@@ -10,7 +10,6 @@
 Функции, кроме `adopt`, без своих транзакций: записи вызывающий оборачивает в `transaction()`.
 Блобы состояний при переносе пар не расшифровываются. В журнал — только числа.
 """
-import json
 import logging
 import sqlite3
 from contextlib import contextmanager
@@ -91,7 +90,7 @@ def location(row) -> dict | None:
     """`{name, folder}` копии; адрес неизвестен — None. Сменённый ключ — `InvalidToken`."""
     if row["root"] is None:
         return None
-    data = json.loads(security.decrypt(row["location"]))
+    data = core.json_decode(security.decrypt(row["location"]))
     return {"name": data.get("name"), "folder": data.get("folder")}
 
 
@@ -114,9 +113,9 @@ def exclusion_policy(grp: int) -> tuple[list[str], list[str]]:
     if row is None:
         raise LookupError(grp)
     if row[1] is not None:
-        paths, patterns = json.loads(security.decrypt(row[1]))
+        paths, patterns = core.json_decode(security.decrypt(row[1]))
         return paths, patterns
-    return (json.loads(security.decrypt(row[0])) if row[0] is not None else []), []
+    return (core.json_decode(security.decrypt(row[0])) if row[0] is not None else []), []
 
 
 def exclusions(grp: int) -> list[str]:
@@ -192,7 +191,7 @@ def _state(blob):
     if blob is None:
         return None
     try:
-        return json.loads(security.decrypt(blob))
+        return core.json_decode(security.decrypt(blob))
     except InvalidToken:
         return None
 
@@ -397,7 +396,7 @@ def _adopt_row(row) -> None:
     else:
         grp, sid = source["grp"], source["id"]
     try:
-        data = json.loads(security.decrypt(row["location"]))
+        data = core.json_decode(security.decrypt(row["location"]))
         exclude = data.pop("exclude", None) or []
         blob = security.encrypt(_json(data))
     except InvalidToken:

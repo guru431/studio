@@ -19,13 +19,12 @@
 - Журнал — id и коды: ни ключа, ни логина и пароля, ни имени компьютера.
 """
 import asyncio
-import json
 import logging
 import shlex
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, Response
 from cryptography.fernet import InvalidToken
 from pydantic import BaseModel, Field
 
@@ -41,6 +40,7 @@ import security_log
 import state
 import studio_cli
 import totp
+from http_json import JSONResponse
 from studio_native import core
 
 log = logging.getLogger("studio")
@@ -99,7 +99,7 @@ async def enroll(request: Request):
     if body is None:
         raise _refuse(ip, 413, "too_long", "слишком длинный запрос")
     try:
-        data = json.loads(body)
+        data = core.json_decode(body)
     except ValueError:
         data = None
     rotate = request.url.path == "/api/agent/rotate"
@@ -232,7 +232,7 @@ async def linux_install_download(request: Request):
     try:
         if scheme.lower() != "bearer" or not token or len(token) > 512:
             raise ValueError
-        purpose, digest, issued = json.loads(security.decrypt(token.encode()))
+        purpose, digest, issued = core.json_decode(security.decrypt(token.encode()))
         if purpose != "linux-install" or not 0 <= now - issued < INSTALL_TTL:
             raise ValueError
         row = state.DB.execute("SELECT s.user_id FROM sessions s JOIN users u ON u.id=s.user_id"
@@ -320,9 +320,7 @@ async def list_events(request: Request, before: int | None = None, kinds: str | 
         where, args = core.device_event_filter(before, kinds, EVENT_KINDS_MAX)
     except ValueError:
         raise HTTPException(422, {"code": "kinds", "message": "неверный список видов событий"}) from None
-    rows = state.DB.execute("SELECT id, created, kind, agent_id, agent_name, device, ip FROM agent_events"
-                            f" WHERE user_id = ?{where} ORDER BY id DESC LIMIT ?",
-                            (request.state.user.id, *args, EVENTS_PAGE)).fetchall()
+    rows = state.DB.execute(*core.event_page(request.state.user.id, EVENTS_PAGE, None, (where, args))).fetchall()
     return core.device_events(rows, EVENTS_PAGE)
 
 

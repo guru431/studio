@@ -56,6 +56,17 @@ pub fn media_sources<'py>(files: &Dict<'py>) -> PyResult<Dict<'py>> {
     Ok(obj!(py,"items"=>rows))
 }
 
+pub(super) fn media_suffix(path: &str) -> String {
+    let name = path
+        .rsplit('/')
+        .find(|s| !matches!(*s, "" | "."))
+        .unwrap_or_default();
+    name.rfind('.')
+        .filter(|i| *i > 0)
+        .map(|pos| name[pos..].to_lowercase())
+        .unwrap_or_default()
+}
+
 #[pyfunction]
 pub fn media_previews(items: &List<'_>, types: &Dict<'_>) -> PyResult<()> {
     for item in items {
@@ -63,16 +74,7 @@ pub fn media_previews(items: &List<'_>, types: &Dict<'_>) -> PyResult<()> {
             continue;
         }
         let name = item.get_item("name")?;
-        let name = name.extract::<&str>()?;
-        let name = name
-            .rsplit('/')
-            .find(|s| !matches!(*s, "" | "."))
-            .unwrap_or_default();
-        let suffix = name
-            .rfind('.')
-            .filter(|i| *i > 0)
-            .map(|pos| name[pos..].to_lowercase())
-            .unwrap_or_default();
+        let suffix = media_suffix(name.extract()?);
         if let Some(mime) = types.get_item(suffix)? {
             if mime.is_truthy()? {
                 item.set_item("preview", mime)?;

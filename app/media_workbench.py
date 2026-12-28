@@ -66,11 +66,7 @@ def fail(status, code, message):
 
 
 def config():
-    def setting(name):
-        return os.environ.get("STUDIO_MEDIA_" + name, "").strip()
-
-    return {"remote": setting("TRANSCODE_URL"), "remote_key": setting("TRANSCODE_KEY"),
-            "asr": setting("ASR_URL"), "asr_key": setting("ASR_KEY"), "asr_pin": setting("ASR_PIN")}
+    return core.broker_settings(os.environ)
 
 
 def _job_metadata(path, job=None):
@@ -78,13 +74,7 @@ def _job_metadata(path, job=None):
         if path in JOB_POLICIES:
             return JOB_POLICIES[path]
         job = spool.read(path / "job.json", {})
-    if not job:
-        return {}
-    metadata = core.job_metadata(job)
-    if len(JOB_POLICIES) >= 256 and path not in JOB_POLICIES:
-        del JOB_POLICIES[next(iter(JOB_POLICIES))]
-    JOB_POLICIES[path] = metadata
-    return metadata
+    return core.media_cache_policy(JOB_POLICIES, path, job)
 
 
 def _job_allowed(token):
@@ -118,12 +108,7 @@ def _policy(token):
                 raise ValueError("proxy settings")
             return None, media_broker.Proxy(proxy), {}
         return None, "", {}
-    endpoints, service = core.broker_services(job, config())
-    allowed = set()
-    for url in filter(None, endpoints):
-        _, host, port = media_broker.target(url, None)
-        allowed.add((host, port))
-    return allowed, "", service
+    return core.broker_service_policy(job, config())
 
 
 async def start_broker():
@@ -293,10 +278,6 @@ def library_root():
     return path
 
 
-def library_preview_type(name):
-    return LIBRARY_PREVIEW_TYPES.get(PurePosixPath(name).suffix.lower())
-
-
 @router.get("/library")
 async def browse(request: Request, parent: str = "", source: list[str] = Query(default=[], max_length=SOURCE_MAX)):
     if spool.root() is None and not parent and not source:
@@ -306,11 +287,10 @@ async def browse(request: Request, parent: str = "", source: list[str] = Query(d
         entries = await asyncio.to_thread(library.read, root, uid)
         if source:
             files = await asyncio.to_thread(library.source_files, entries, source)
-            if not files:
-                fail(422, "media_input", "В выбранных папках нет файлов")
-            if len(files) > SOURCE_MAX:
-                fail(413, "media_files", "В редактор можно добавить до 100 файлов из хранилища")
-            return core.media_sources(files)
+            try:
+                return core.library_source_list(files, SOURCE_MAX)
+            except ValueError as exc:
+                fail(*exc.args)
         data = await asyncio.to_thread(library.children, entries, parent, legacy_dir=library.directory(root, uid))
         core.media_previews(data["items"], LIBRARY_PREVIEW_TYPES)
         disk = await asyncio.to_thread(shutil.disk_usage, spool.storage(root))
@@ -323,15 +303,13 @@ async def browse(request: Request, parent: str = "", source: list[str] = Query(d
 async def change_library(request: Request, body: LibraryChange):
     uid = request.state.user.id
     operations.check(uid)
-    if body.action == "mkdir":
-        if "/" in body.name:
-            fail(422, "name", "Недопустимое имя файла или папки")
-        relative(body.name.strip())
-    elif not body.ids:
-        fail(422, "empty", "Выберите файлы")
+    try:
+        name = core.library_change_name(body.action, body.name, body.ids)
+    except ValueError as exc:
+        fail(*exc.args)
     try:
         ident = await asyncio.to_thread(library.change, library_root(), uid, body.action, body.ids,
-                                        body.parent, body.name.strip())
+                                        body.parent, name)
         return {"id": ident}
     except KeyError:
         fail(404, "not_found", "Файл не найден")
@@ -361,15 +339,10 @@ async def download_asset(ident: str, request: Request, preview: bool = False):
         target, name = await asyncio.to_thread(library.asset, library_root(), request.state.user.id, ident)
     except KeyError:
         fail(404, "not_found", "Файл не найден")
-    headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
-    if preview:
-        mime = library_preview_type(name)
-        if not mime:
-            fail(415, "preview", "Предпросмотр недоступен")
-        return FileResponse(target, media_type=mime, content_disposition_type="inline", filename=name,
-                            headers={**headers, "Content-Security-Policy": "sandbox; default-src 'none'"})
-    return FileResponse(target, media_type="application/octet-stream",
-                        headers={**headers, "Content-Disposition": media.disposition(name)})
+    fields = core.library_response(name, preview, LIBRARY_PREVIEW_TYPES)
+    if fields is None:
+        fail(415, "preview", "Предпросмотр недоступен")
+    return FileResponse(target, **fields)
 
 
 @router.get("/jobs")
@@ -388,15 +361,14 @@ async def list_jobs(request: Request):
 async def updates(kind: Literal["download", "edit"]):
     _, worker = root()
     tool = "yt-dlp" if kind == "download" else "ffmpeg"
-    previous = RELEASES.get(tool)
-    if previous and clock.NOW() - previous[0] < 300:
-        return {"installed": worker["versions"][tool], "latest": previous[1]}
+    if cached := core.media_release_cache(RELEASES, worker, tool, clock.NOW(), None):
+        return cached
     try:
         if tool == "yt-dlp":
             response = await state.HTTP.get("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest",
                                             timeout=8, follow_redirects=False)
             response.raise_for_status()
-            latest = response.json()["tag_name"]
+            latest = core.json_decode(response.content)["tag_name"]
         else:
             response = await state.HTTP.get("https://ffmpeg.org/download.html", timeout=8, follow_redirects=False)
             response.raise_for_status()
@@ -404,8 +376,7 @@ async def updates(kind: Literal["download", "edit"]):
         latest = core.media_release(latest, tool == "ffmpeg")
     except (httpx.HTTPError, KeyError, TypeError, ValueError):
         fail(502, "media_updates", "Не удалось проверить обновления")
-    RELEASES[tool] = (clock.NOW(), latest)
-    return {"installed": worker["versions"][tool], "latest": latest}
+    return core.media_release_cache(RELEASES, worker, tool, clock.NOW(), latest)
 
 
 async def check_library(request, path, sources=()):
@@ -466,15 +437,8 @@ def stage(folder, job, *, phase="uploading"):
 
 
 def limits(download, confirmed):
-    values = [os.getenv(key, "") for key in ("STUDIO_PLAYLIST_MAX_ITEMS", "STUDIO_CLIP_MAX_SECONDS",
-                                             "STUDIO_PLAYLIST_CONFIRM_ITEMS", "STUDIO_VIDEO_CONFIRM_SECONDS")]
-    reason = core.media_limits(download, confirmed, values)
-    if reason == "playlist":
-        fail(422, reason, "Задайте диапазон в пределах лимита плейлиста")
-    if reason == "clip":
-        fail(422, reason, "Задайте фрагмент в пределах лимита длительности")
-    if reason == "media_confirm":
-        fail(409, reason, "Задание достигло порога подтверждения. Начать загрузку?")
+    if error := core.media_confirm(download, confirmed, os.environ):
+        fail(*error)
 
 
 @router.post("/jobs", status_code=201)
@@ -523,10 +487,8 @@ async def resume(ident: str, body: ResumeDownload, request: Request):
         return await asyncio.to_thread(describe, folder, next_job, details=True)
     limits(original["download"], request.headers.get("x-studio-confirmed") == "1")
     options = core.resume_options(original, body.cookies, body.direct)
-    if options["proxy"] == "configured" and media_proxy.server() is None:
-        fail(409, "media_proxy", "Прокси не настроен на сервере")
-    if options.get("translate") and not worker["versions"].get("vot"):
-        fail(409, "media_vot", "AI-перевод аудио недоступен на сервере")
+    if error := core.media_resume_error(options, worker, media_proxy.server):
+        fail(*error)
     check_queue(parent, uid)
     completed = core.completed_downloads(original.get("completed", []), spool.read(path / "downloaded.json", []),
                                          entries)
@@ -548,9 +510,10 @@ async def upload(ident: str, request: Request):
     if job["kind"] == "edit":
         target = spool.work(path) / "inputs" / relative(unquote(request.headers.get("x-studio-filename", "")))
         have = list(spool.files(spool.work(path) / "inputs"))
-        if len(have) >= FILE_MAX and not target.exists():
+        limit = core.media_upload_limit(spool.UPLOAD_MAX, FILE_MAX, len(have), len(have) >= FILE_MAX and target.exists(),
+                                        (item.stat().st_size for item in have if item != target))
+        if limit is None:
             fail(413, "media_files", "Слишком много исходных файлов")
-        limit = spool.UPLOAD_MAX - sum(item.stat().st_size for item in have if item != target)
     elif job["kind"] == "download" and job["download"]["cookies"]:
         target, limit = path / "cookies.txt", spool.COOKIE_MAX
     else:
@@ -558,20 +521,19 @@ async def upload(ident: str, request: Request):
     STAGED.add(path)
     temp = (spool.work(path) if job["kind"] == "edit" else path) / ".upload"
     try:
-        size = 0
+        budget = core.TransferBudget(limit, spool.DISK_FLOOR if job["kind"] == "edit" else limit)
         with temp.open("xb") as stream:
             async for chunk in request.stream():
-                size += len(chunk)
-                if size > limit:
+                if not budget.accept(chunk):
                     fail(413, "media_size", "Превышен предел размера исходных файлов")
                 if (path / "cancel").exists():
                     fail(409, "media_state", "Задание остановлено")
-                if shutil.disk_usage(temp.parent).free < (spool.DISK_FLOOR if job["kind"] == "edit" else limit) + len(chunk):
+                if not budget.fits(shutil.disk_usage(temp.parent).free):
                     fail(507, "media_space", "Недостаточно места для обработки медиа")
                 if chunk:
                     await asyncio.to_thread(stream.write, chunk)
                     os.utime(path / "status.json", None)
-        if size == 0:
+        if budget.size == 0:
             fail(422, "media_input", "Пустой файл")
         auth.recheck(request)
         operations.check(uid)
@@ -601,9 +563,10 @@ async def start(ident: str, request: Request):
     uploading(path)
     if (path / "cancel").exists():
         fail(409, "media_state", "Задание остановлено")
-    if job["kind"] == "edit" and not job.get("sources") and not any(spool.files(spool.work(path) / "inputs")):
+    required = core.media_required_input(job)
+    if required == "files" and not any(spool.files(spool.work(path) / "inputs")):
         fail(422, "media_input", "Загрузите исходные файлы")
-    if job["kind"] == "download" and job["download"]["cookies"] and not (path / "cookies.txt").is_file():
+    if required == "cookies" and not (path / "cookies.txt").is_file():
         fail(422, "media_input", "Загрузите файл cookies")
     spool.write(path / "status.json", {"state": "queued"})
     return describe(path, job)
@@ -663,9 +626,9 @@ async def result(ident: str, request: Request, file: int | None = None, changed:
 
 
 def result_asset(path, names, file):
-    if file is None or not 0 <= file < len(names):
+    filename = core.media_result_name_at(names, file)
+    if filename is None:
         fail(404, "not_found", "Файл не найден")
-    filename = PurePosixPath(names[file]).name
     assets = spool.read(path / "assets.json")
     if assets is not None:
         try:
@@ -686,8 +649,7 @@ def _output_file(path, name):
 
 
 def transcribe_type(filename):
-    ext = PurePosixPath(filename).suffix.lower()
-    return forms.AUDIO_EXT.get(ext) or TRANSCRIBE_EXTRA.get(ext)
+    return core.media_transcribe_type(filename, forms.AUDIO_EXT, TRANSCRIBE_EXTRA)
 
 
 async def result_bytes(path):
@@ -734,11 +696,9 @@ async def send_result(ident: str, file: int, body: ResultDestination, request: R
         saved = state.DB.execute("SELECT size FROM media WHERE id = ? AND user_id = ?", (mid, uid)).fetchone()
         if saved is None:
             fail(404, "not_found", "Файл не найден")
-        size = saved[0]
-        item_id = uuid.uuid4().hex
-        state.DB.execute("INSERT INTO chat_media(id, chat_id, user_id, name, mime, size, media_id, created)"
-                         " VALUES (?, ?, ?, ?, ?, ?, ?, ?)", (item_id, body.id, uid, name, mime, size, mid, clock.NOW()))
-        return {"id": item_id, "name": name, "media_id": mid}
+        sql, params, item = core.media_chat_record(uuid.uuid4().hex, body.id, uid, name, mime, saved[0], mid, clock.NOW())
+        state.DB.execute(sql, params)
+        return item
     except BaseException:
         await media.delete_async(uid, mid)
         raise

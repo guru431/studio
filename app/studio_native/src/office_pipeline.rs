@@ -18,9 +18,8 @@ pub fn document_packet<'py>(
         .iter()
         .map(|(name, data)| (name, data.as_bytes().len()))
         .collect();
-    let header = py
-        .import("json")?
-        .call_method1("dumps", ((kind, args, &lengths),))?;
+    let header =
+        crate::agent_json::default_json((kind, args, &lengths).into_pyobject(py)?.as_any())?;
     let header = header.extract::<&str>()?.as_bytes();
     let size = lengths
         .iter()
@@ -47,9 +46,7 @@ pub fn document_reply<'py>(
     let bytes = output.as_bytes();
     let line =
         memchr::memchr(b'\n', bytes).ok_or_else(|| PyValueError::new_err("document response"))?;
-    let header = py
-        .import("json")?
-        .call_method1("loads", (PyBytes::new(py, &bytes[..line]),))?;
+    let header = crate::agent_json::json_decode(&PyBytes::new(py, &bytes[..line]))?;
     if header.len()? != 2 {
         return Err(PyValueError::new_err("document response"));
     }

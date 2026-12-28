@@ -1,7 +1,5 @@
 """Tools enabled by explicit commands in the current user's message, scoped to a private project."""
 import asyncio
-import re
-from pathlib import PurePosixPath
 
 import httpx
 
@@ -65,16 +63,10 @@ def project(task):
 
 
 def entries(uid, pid, parent=None, prefix=""):
-    for row in files._children(pid, parent):
-        name = row["name"]
-        if name.startswith(".") or name in {"__MACOSX", "__pycache__"}:
-            continue
-        path = prefix + name
-        mid = row["media_id"]
+    for path, row, mid in core.project_tool_children(uid, files._children(pid, parent), prefix):
         if not mid:
-            yield from entries(uid, pid, row["id"], path + "/")
-        elif (row["user_id"] == uid and row["size"] is not None and files._visible(uid, mid)
-              and not files.protected_media(uid, mid)):
+            yield from entries(uid, pid, row["id"], path)
+        elif files._visible(uid, mid) and not files.protected_media(uid, mid):
             yield path, row
 
 
@@ -112,16 +104,12 @@ async def call(task, action, args):
                 name, mime = "book." + fmt, "application/octet-stream"
         elif action == "kb_file":
             ident = args["document_id"]
-            if not re.fullmatch("[a-f0-9]{32}", ident) or ident not in chat_documents._request_text(task):
+            if not core.project_document_id(ident, chat_documents._request_text(task)):
                 raise ValueError()
             doc, data = await knowledge_records.read_original(uid, ident)
             name, mime = doc["name"], "application/octet-stream"
         else:
-            suffix = ".zip" if action == "pack_archive" else ".txt"
-            name = files._name(args["filename"])
-            if PurePosixPath(name).suffix.lower() != suffix:
-                name = files._name(name + suffix)
-            paths = args["paths"] if action == "pack_archive" else ([args["append_to"]] if args.get("append_to") else [])
+            name, paths = core.project_command_file(action, args, files._name)
             sources = selected(task, pid, paths) if paths or action == "pack_archive" else {}
             data_files = []
             for label, mid in sources.items():
@@ -131,12 +119,7 @@ async def call(task, action, args):
                 data = await asyncio.to_thread(office_tools.packed, data_files)
                 mime = "application/zip"
             else:
-                if data_files and (len(data_files) != 1 or not data_files[0][0].lower().endswith(".txt")):
-                    raise ValueError()
-                prefix = documents._plain(data_files[0][1]) if data_files else ""
-                data = (prefix + args["text"]).encode()
-                if len(data) > 16 << 20:
-                    raise ValueError()
+                data = core.project_command_text(data_files, args, documents._plain, 16 << 20)
                 mime = "text/plain"
 
         def still_allowed():

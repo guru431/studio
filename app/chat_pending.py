@@ -18,7 +18,6 @@
 5. Пауза шлёт push вида `ask` без содержимого (`notify`), `remind` повторяет его, пока пауза открыта (спека
    2026-11-25-studio-skills-status-local-models, п. 20): интервал и тихие часы — «О чём уведомлять» устройства."""
 import asyncio
-import json
 import logging
 import uuid
 from typing import Literal
@@ -107,10 +106,7 @@ def arguments_view(arguments: str) -> list:
 def _target(task, name: str) -> "list | None":
     """Инструмент MCP хода по имени вызова: [id сервера, инструмент, имя сервера] — продолжение найдёт его по ним,
     а не по номеру в имени (каталог продолжения может пронумеровать иначе)."""
-    if task.mcp is None or name not in task.mcp.calls:
-        return None
-    session, tool, server, _ = task.mcp.calls[name]
-    return [session.sid, tool, server, task.mcp.catalog_confirmation(name)]
+    return core.pending_tool_key(task.mcp, name)
 
 
 async def pause(task, kind: str, call, view: dict) -> str:
@@ -146,7 +142,7 @@ def _unanswer(message_id: str) -> None:
     """Пауза снята без ответа (новое сообщение, срок): шаг `waiting` ответа больше не ждёт, вызов MCP — `refused`
     (не запускался); следующий ход отдаёт его текст модели (chat_core.compose) — вопрос не теряется."""
     row = state.DB.execute("SELECT tools FROM messages WHERE id = ?", (message_id,)).fetchone()
-    steps = json.loads(row["tools"] or "[]") if row is not None else []
+    steps = core.json_decode(row["tools"] or "[]") if row is not None else []
     steps = core.expire_steps(steps)
     if steps is None:
         return
@@ -155,7 +151,7 @@ def _unanswer(message_id: str) -> None:
 
 def _payload(row, column: str = "payload") -> "dict | None":
     try:
-        return json.loads(security.decrypt(row[column].encode("ascii")))
+        return core.json_decode(security.decrypt(row[column].encode("ascii")))
     except (InvalidToken, ValueError):
         return None
 
@@ -301,6 +297,8 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
     sampling, params = core.turn_parameters(profile, fresh["sampling"], reasoning, False)
     # Токены и время продолжения прибавляются к исходному ходу без ожидания человека.
     resumed = core.pending_resume_fields(message, payload, pending["kind"], body.action, answer)
+    resumed["answer"] = core.TurnText(resumed.pop("content"))
+    resumed["reasoning"] = core.TurnText(resumed["reasoning"])
     st = chat_stream.StreamTask(user_id=uid, chat_id=chat_id, message_id=mid, conn=conn, model=model,
                          tools=kinds,
                          mcp_model_sid=sid, mcp_model_target=target, mcp_model_tool=model_tool, limit=limit,

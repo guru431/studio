@@ -47,9 +47,7 @@ def normalize_image(raw, max_pixels=MAX_PIXELS, *, fit=True):
                 normalized = core.picture_normalize(image, max_pixels, fit, MAX_PIXELS, ImageOps.exif_transpose)
                 if normalized is None:
                     raise UploadError(f"нужен PNG, JPEG или WebP не больше {limit}")
-                output = io.BytesIO()
-                normalized.save(output, format="PNG")
-                return output.getvalue()
+                return core.picture_encoded(normalized, "PNG", {})
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError,
             Image.DecompressionBombWarning):
         raise UploadError(f"не удалось прочитать фото: нужен PNG, JPEG или WebP до {limit}") from None
@@ -69,9 +67,7 @@ def prepare_mask(raw, source):
                 mask, reason = core.picture_mask(image, source, image_size)
                 if reason:
                     raise UploadError(reason)
-                output = io.BytesIO()
-                mask.save(output, format="PNG")
-                return output.getvalue()
+                return core.picture_encoded(mask, "PNG", {})
     except (OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
         if isinstance(error, UploadError):
             raise
@@ -83,20 +79,17 @@ def restrict_edit(source, edited, mask):
     with Image.open(io.BytesIO(source)) as original, Image.open(io.BytesIO(edited)) as result, \
             Image.open(io.BytesIO(mask)) as selection:
         merged = core.picture_merge(original, result, selection, Image.Resampling.LANCZOS, Image.composite)
-        output = io.BytesIO()
-        merged.save(output, format="PNG")
-        return output.getvalue()
+        return core.picture_encoded(merged, "PNG", {})
 
 
 async def read_image_form(request, *, extra_files=None, file_fields=IMAGE_FIELDS, max_upload=MAX_UPLOAD,
                           max_pixels=MAX_PIXELS):
-    raw = bytearray()
     limit = max_upload + (MAX_BODY - MAX_UPLOAD) + (MAX_UPLOAD if extra_files is not None else 0)
+    raw = core.BoundedBody(limit)
     async for chunk in request.stream():
-        raw.extend(chunk)
-        if len(raw) > limit:
+        if not raw.append(chunk):
             raise UploadError("слишком большое тело запроса", 413)
-    fields, image = decode_form(bytes(raw), request.headers.get("content-type", ""), extra_files=extra_files,
+    fields, image = decode_form(raw.take(), request.headers.get("content-type", ""), extra_files=extra_files,
                                 file_fields=file_fields, max_upload=max_upload)
     return fields, await asyncio.to_thread(normalize_image, image, max_pixels)
 

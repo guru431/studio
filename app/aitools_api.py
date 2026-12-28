@@ -1,5 +1,4 @@
 """Stateless MCP endpoint for user-provided files. No system paths, history, credentials or model calls."""
-import json
 import os
 from typing import Literal
 from urllib.parse import unquote
@@ -79,7 +78,7 @@ async def mcp(request: Request):
         return {"jsonrpc": "2.0", "id": ident, "error": {"code": code, "message": message}}
 
     try:
-        rpc = json.loads(raw)
+        rpc = core.json_decode(raw)
     except (ValueError, RecursionError):
         return error(-32700, "Invalid JSON")
     response = core.file_rpc(rpc, PROTOCOL, PROMPTS, catalog)
