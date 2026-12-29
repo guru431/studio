@@ -92,7 +92,8 @@ export function changesView(host, { relative, windows, openFile, compare, closed
   button.addEventListener('click', () => {
     selected = null;
     render();
-    dialog = openDialog(host, { id: 'code-changed-dialog', title: tr("Изменённые файлы"), body: [body], cancelText: tr("Закрыть") });
+    dialog = openDialog(host, { id: 'code-changed-dialog', title: tr("Изменённые файлы"), body: [body],
+      cancelText: tr("Закрыть"), closeInHeading: true });
     dialog.classList.add('code-changed-dialog');
     button.setAttribute('aria-expanded', 'true');
     dialog.addEventListener('close', () => { dialog = null; button.setAttribute('aria-expanded', 'false'); });

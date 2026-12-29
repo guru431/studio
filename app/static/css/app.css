@@ -1792,9 +1792,17 @@ label.chip { cursor: pointer; }
   background: var(--surface-1); color: var(--text-1); border: 1px solid var(--line); border-radius: var(--r-menu); box-shadow: var(--shadow-1); }
 .project-popup { width: 520px; padding: var(--space-7); overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
 .project-popup h2 { margin: 0 0 var(--space-5); font-size: var(--fs-xl); }
+:is(.dialog[open], .project-popup:popover-open):has(> .dialog-heading) {
+  display: grid; grid-template-rows: auto minmax(0, 1fr); gap: var(--space-4); overflow: hidden; }
+.dialog-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-4); }
+.dialog-heading > h2 { margin: 0; }
+.dialog-content { overflow: auto; overscroll-behavior: contain; }
+@media (pointer: coarse) {
+  .dialog-heading > .icon-btn { width: calc(var(--h-touch) / var(--ui-scale, 1)); height: calc(var(--h-touch) / var(--ui-scale, 1)); }
+}
 .project-popup-body > p { margin: 0 0 var(--space-4); }
 .project-popup-body > p:empty { display: none; }
-.project-popup > .actions { display: flex; justify-content: flex-end; flex-wrap: wrap;
+.project-popup > .actions, .project-popup > .dialog-content > .actions { display: flex; justify-content: flex-end; flex-wrap: wrap;
   gap: var(--space-3); margin-top: var(--space-5); padding-top: var(--space-4); border-top: 1px solid var(--line); }
 .project-popup .input { min-width: 0; max-width: 100%; }
 .project-popup textarea.input { resize: vertical; }

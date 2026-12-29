@@ -1,6 +1,6 @@
 import { language, message, tr } from './i18n.js';
 import { api } from './api.js';
-import { icon } from './icons.js';
+import { icon, iconButton } from './icons.js';
 /* Мелочи разметки для разделов: элемент, поле с местом под отказ, своё окно <dialog>.
  *
  * Текст сервера — только через textContent (el() добавляет строки текстовыми узлами), innerHTML
@@ -190,13 +190,24 @@ for (const name of ['studio-locked', 'studio-sections-locked', 'studio-code-clea
 }
 window.addEventListener('hashchange', closeProtectedDialogs);
 
+export function dialogContents(id, title, contents, onClose) {
+  const heading = el('h2', { id }, title);
+  if (!onClose) return [heading, ...contents];
+  const close = iconButton('x', tr("Закрыть"));
+  close.addEventListener('click', onClose);
+  return [el('div', { class: 'dialog-heading' }, heading, close),
+    el('div', { class: 'dialog-content' }, ...contents)];
+}
+
 export function openDialog(host, { id, title, body = [], actions = [], cancelText = tr("Отмена"), guard = null, signal,
-                                  lockSection = null }) {
+                                  lockSection = null, closeInHeading = false }) {
   const close = button(cancelText, { class: 'btn dialog-close' });
   const label = id ? `${id}-title` : `studio-dialog-title-${++dialogNumber}`;
+  const requestClose = () => { if (!guard || guard()) dialog.close(); };
   const dialog = el('dialog', { class: 'dialog', id, 'aria-labelledby': label, 'data-lock-section': lockSection },
-    el('h2', { id: label }, title), ...body, el('div', { class: 'actions' }, close, ...actions));
-  close.addEventListener('click', () => { if (!guard || guard()) dialog.close(); });
+    ...dialogContents(label, title, [...body, el('div', { class: 'actions' }, close, ...actions)],
+      closeInHeading ? requestClose : null));
+  close.addEventListener('click', requestClose);
   if (guard) dialog.addEventListener('cancel', (event) => { if (!guard()) event.preventDefault(); });
   const abort = () => dialog.close();
   dialog.addEventListener('close', () => {

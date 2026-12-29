@@ -1,6 +1,6 @@
 import { tr } from './i18n.js';
 import { placePopup } from './menu.js';
-import { button, el } from './ui.js';
+import { button, dialogContents, el } from './ui.js';
 
 /** Первый клик создаёт панель. Повторный клик закрывает её через popovertarget. */
 export function projectPopupTrigger(trigger, id, open) {
@@ -18,13 +18,14 @@ export function projectPopupTrigger(trigger, id, open) {
 }
 
 export function openProjectPopup(host, trigger, { title, label, className = '', body = [], actions = [],
-  cancelText = tr("Закрыть"), onClose }) {
+  cancelText = tr("Закрыть"), closeInHeading = false, onClose }) {
   const id = trigger.getAttribute('aria-controls');
-  const closeButton = button(cancelText, { class: 'btn dialog-close' }, () => close(true));
+  const requestClose = () => close(true);
+  const closeButton = button(cancelText, { class: 'btn dialog-close' }, requestClose);
   const node = el('div', { id, class: `popup-menu project-popup ${className}`.trim(), popover: 'auto', role: 'dialog',
     tabindex: '-1', 'aria-label': label, 'aria-labelledby': label ? null : `${id}-title` },
-    el('h2', { id: `${id}-title` }, title), el('div', { class: 'project-popup-body' }, ...body),
-    el('div', { class: 'actions' }, closeButton, ...actions));
+    ...dialogContents(`${id}-title`, title, [el('div', { class: 'project-popup-body' }, ...body),
+      el('div', { class: 'actions' }, closeButton, ...actions)], closeInHeading ? requestClose : null));
   const isOpen = () => node.matches(':popover-open');
   const controller = new AbortController();
   const { signal } = controller;

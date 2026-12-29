@@ -930,7 +930,7 @@ async function openGitPopup(trigger) {
   const progress = el('p', { class: 'muted small', role: 'status' }, tr("Загружаю…"));
   const content = el('div', {}, progress);
   let mounted;
-  const popup = openProjectPopup(ui.root, trigger, { title: 'Git',
+  const popup = openProjectPopup(ui.root, trigger, { title: 'Git', closeInHeading: true,
     body: buttons.length ? [actions, hint, status, content] : [content], onClose() {
       unsubscribe();
       mounted?.unmount();

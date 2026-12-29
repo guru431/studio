@@ -312,6 +312,56 @@ def test_changed_files_include_script_writes_from_git(desktop_browser, live, wid
 
 
 @pytest.mark.parametrize('width', [320, 1280])
+def test_change_windows_close_from_header_after_scrolling(desktop_browser, live, width):
+    engine = desktop_browser.browser_type.name
+    login = f'close-changes-{engine}-{width}'
+    live.add_user(login)
+    files = [{'path': f'src/file-{number:02}.py', 'status': 'M'} for number in range(60)]
+    session = code_session('Изменения')
+    machine = FakeMachine({'alpha': {'chats': {CODE_CHAT_A: session}, 'git': {'branch': 'main', 'files': files}}})
+    aid, channel = code_online(live, login, machine)
+    try:
+        signed = httpx.post(live.url + '/login', data={'login': login, 'password': 'password-123'})
+        cookie = '; '.join(f'{key}={value}' for key, value in signed.cookies.items())
+        with desktop_browser.new_context(viewport={'width': width, 'height': 740}, has_touch=width == 320,
+                                         extra_http_headers={'Cookie': cookie}) as context:
+            if engine == 'firefox':
+                context.add_cookies([{'name': key, 'value': value, 'url': live.url, 'secure': True,
+                    'httpOnly': True, 'sameSite': 'Lax'} for key, value in signed.cookies.items()])
+            page = context.new_page()
+            page.set_default_timeout(10000)
+            page.goto(f'{live.url}/#/code/{aid}/{pid("alpha")}/{CODE_CHAT_A}')
+            page.locator('#code-chat[data-loaded="1"]').wait_for()
+            for trigger_id, window_id, list_selector in (
+                ('#code-repo-status', '#code-git-dialog', '.dialog-content'),
+                ('#code-changed-files', '#code-changed-dialog', '.code-changed-list'),
+            ):
+                trigger = page.locator(trigger_id)
+                if trigger_id == '#code-changed-files':
+                    page.wait_for_function("document.querySelector('#code-changed-files')?.textContent === '60'")
+                    if not trigger.is_visible():
+                        page.locator('#code-status-more').click()
+                trigger.tap() if width == 320 else trigger.click()
+                window = page.locator(window_id)
+                window.get_by_text(files[-1]['path'], exact=True).wait_for()
+                close = window.locator('.dialog-heading').get_by_role('button', name='Закрыть')
+                assert close.count() == 1
+                assert window.locator(list_selector).evaluate('list => { list.scrollTop = list.scrollHeight; return list.scrollTop; }') > 0
+                assert close.evaluate('''button => {
+                  const b = button.getBoundingClientRect();
+                  const panel = button.closest('[role="dialog"], dialog').getBoundingClientRect();
+                  const hit = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+                  return b.top >= panel.top && b.bottom <= panel.top + 80 && b.right >= panel.right - 40
+                    && button.contains(hit);
+                }''')
+                close.tap() if width == 320 else close.click()
+                window.wait_for(state='detached')
+                assert trigger.get_attribute('aria-expanded') == 'false'
+    finally:
+        channel.stop()
+
+
+@pytest.mark.parametrize('width', [320, 1280])
 def test_timeline_changes_agents_and_running_output_survive_reload(desktop_browser, live, width, tmp_path):
     login = f'progress-{desktop_browser.browser_type.name}-{width}'
     live.add_user(login)
