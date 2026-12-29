@@ -210,7 +210,7 @@ fn usage_payload<'py>(
 }
 
 #[pyfunction]
-fn refused_usage(
+pub(super) fn refused_usage(
     cache: &Dict<'_>,
     ident: &Value<'_>,
     recipient: &Value<'_>,
@@ -227,7 +227,7 @@ fn refused_usage(
 type Refusal<'py> = (Option<&'static str>, Option<Value<'py>>, Option<Value<'py>>);
 
 #[pyfunction]
-fn round_refusal<'py>(
+pub(super) fn round_refusal<'py>(
     task: &Value<'py>,
     text: &str,
     offer: bool,

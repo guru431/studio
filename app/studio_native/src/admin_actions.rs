@@ -171,7 +171,7 @@ fn admin_password_link<'py>(
 }
 
 #[pyfunction]
-fn admin_directory_binding<'py>(
+pub(super) fn admin_directory_binding<'py>(
     db: &Obj<'py>,
     uid: i64,
     guid: &Obj<'py>,

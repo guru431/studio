@@ -79,7 +79,7 @@ fn workspace_member_event<'py>(
 }
 
 #[pyfunction]
-fn workspace_member_left<'py>(
+pub(super) fn workspace_member_left<'py>(
     request: &Obj<'py>,
     aid: i64,
     row: &Obj<'py>,
@@ -116,7 +116,7 @@ fn workspace_member_left<'py>(
 }
 
 #[pyfunction]
-fn workspace_member_add<'py>(
+pub(super) fn workspace_member_add<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     target: (i64, Obj<'py>),

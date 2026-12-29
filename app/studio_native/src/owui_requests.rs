@@ -17,7 +17,7 @@ type Message<'py> = (String, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn owui_listing_issue(
+pub(super) fn owui_listing_issue(
     base: &Obj<'_>,
     upstream: &Obj<'_>,
     parse: &Obj<'_>,
@@ -64,7 +64,7 @@ fn owui_certificate_info<'py>(
 }
 
 #[pyfunction]
-fn owui_verify_certificate<'py>(
+pub(super) fn owui_verify_certificate<'py>(
     der: &Obj<'py>,
     pinned: &Obj<'py>,
     sha256: &Obj<'py>,
@@ -87,7 +87,7 @@ fn owui_verify_certificate<'py>(
 }
 
 #[pyfunction]
-fn owui_login_result<'py>(
+pub(super) fn owui_login_result<'py>(
     acc: &Obj<'py>,
     response: &Obj<'py>,
     refused: &Obj<'py>,
@@ -103,7 +103,7 @@ fn owui_login_result<'py>(
 }
 
 #[pyfunction]
-fn owui_login_conflict(
+pub(super) fn owui_login_conflict(
     acc: &Obj<'_>,
     known: &Obj<'_>,
     found: &Obj<'_>,
@@ -122,7 +122,10 @@ fn owui_login_conflict(
 }
 
 #[pyfunction]
-fn owui_optional_secret<'py>(tokens: &Obj<'py>, aid: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
+pub(super) fn owui_optional_secret<'py>(
+    tokens: &Obj<'py>,
+    aid: &Obj<'py>,
+) -> PyResult<Option<Obj<'py>>> {
     match tokens.call_method1("load", (aid,)) {
         Ok(secret) => Ok(Some(secret)),
         Err(err) if err.matches(tokens.py(), tokens.getattr("Relogin")?)? => Ok(None),
@@ -154,7 +157,7 @@ fn owui_revoke_refresh<'py>(secret: &Obj<'py>, new: &Obj<'py>) -> PyResult<Dict<
 }
 
 #[pyfunction]
-fn owui_refreshed<'py>(
+pub(super) fn owui_refreshed<'py>(
     db: &Obj<'py>,
     aid: &Obj<'py>,
     session_id: &Obj<'py>,

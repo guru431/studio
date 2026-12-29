@@ -100,7 +100,7 @@ fn knowledge_store_index<'py>(
 }
 
 #[pyfunction]
-fn knowledge_store_document<'py>(
+pub(super) fn knowledge_store_document<'py>(
     db: &Obj<'py>,
     doc: &Obj<'py>,
     parent: &Obj<'py>,

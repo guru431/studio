@@ -80,7 +80,7 @@ fn owui_add_account<'py>(
 }
 
 #[pyfunction]
-fn owui_restore_session<'py>(
+pub(super) fn owui_restore_session<'py>(
     db: &Obj<'py>,
     acc: &Obj<'py>,
     current: &Obj<'py>,

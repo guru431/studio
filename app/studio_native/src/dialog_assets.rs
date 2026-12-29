@@ -229,7 +229,7 @@ fn dialog_open_uploads<'py>(
 }
 
 #[pyfunction]
-fn dialog_transcript_consent<'py>(
+pub(super) fn dialog_transcript_consent<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     endpoint: &Obj<'py>,

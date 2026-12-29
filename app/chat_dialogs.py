@@ -77,14 +77,7 @@ async def create_chat(body: ChatIn, request: Request):
     user = request.state.user
     if body.mcp_model_sid is not None:
         await mcp_sections.check_chat_model(user.id, body.mcp_model_sid, body.model)
-        operations.check(user.id)
-        cid, model = None, body.model
-    else:
-        conn, model = _chat_pair(user.id, body.connection_id, body.model)
-        cid = conn.id
-    pid = chat_projects.access(user.id, body.project_id, write=True)["id"] if body.project_id else chat_projects.inbox(user.id)
-    chat_id, now = uuid.uuid4().hex, clock.NOW()
-    core.dialog_create(state.DB, user.id, chat_id, pid, (cid, model), body, now)
+    chat_id = core.chat_create_record(state.DB, user.id, body, uuid.uuid4, clock.NOW)
     log.info("чат %s: создан", chat_id[:8])
     return await _chat_view(user.id, _chat_row(user.id, chat_id))
 
@@ -194,96 +187,28 @@ def _with_variants(rows, atts, views, pending, file_step) -> list[dict]:
                                      (clock.NOW, ALIVE_SEC, SCAN_FAILED, card.info))
 
 
-def _patch_mcp(uid: int, row, body: ChatPatch, changes: dict) -> None:
-    """MCP диалога: `mcp_ids` (явно включённые; общий id снимается из `mcp_off`), `mcp_off`, `mcp_tools_off`,
-    `mcp_tools_on` — полной заменой; явно включённые инструменты лежат в `chats.mcp_tools_off` под ключом
-    `mcp_sources.ON`. Любая смена сбрасывает подтверждение «расшифровка и внешние сервисы» (`web_consent`)."""
-    if body.mcp_ids is not None:
-        mcp_client.selected(uid, body.mcp_ids)
-    try:
-        changes.update(core.mcp_patch(row, body.mcp_ids, body.mcp_off, body.mcp_tools_off,
-                                      body.mcp_tools_on, mcp_sources.ON, mcp_client.MAX_TOOLS))
-    except ValueError as exc:
-        if str(exc) not in ("tools", "off"):
-            raise
-        words = "Неверный список выключенных MCP" if str(exc) == "off" else "Неверный список инструментов MCP"
-        raise mcp_client.refused(words, "invalid", 422) from None
-
-
 @router.patch("/chats/{chat_id}")
 async def patch_chat(chat_id: str, body: ChatPatch, request: Request, cancel_pending: bool = False):
     import chat_pending
     uid = request.state.user.id
-    if body.model_fields_set == {"project_id"} and body.project_id in (None, chat_projects.inbox(uid)):
-        row = _chat_row(uid, chat_id, write=False)
-        if row["project_id"] != chat_projects.inbox(uid):
-            _busy(chat_id)
-            operations.check(uid)
+    returning, prior, changes = core.chat_change_input(uid, chat_id, body)
+    if returning:
+        # Единственная операция, доступная и после потери права редактировать проект.
+        if prior is not None:
             with state.transaction():
-                if chat_pending.open_views(chat_id):
-                    if not cancel_pending:
-                        raise HTTPException(409, {"code": "busy", "can_cancel_pending": True,
-                                                  "message": "сначала ответьте на вопрос или снимите паузу диалога"})
-                    chat_pending.supersede(chat_id)
-                core.dialog_return_to_inbox(state.DB, chat_projects.inbox(uid), chat_id, uid)
+                core.chat_return_inbox(state.DB, uid, chat_id, prior, cancel_pending, chat_pending)
         return await _chat_view(uid, _chat_row(uid, chat_id))
-    _chat_row(uid, chat_id)
-    changes = core.dialog_patch_fields(body)
-    handlers = _chat_pair, protected_policy, mcp_client, _busy, PROTECTED_OUT
     if body.mcp_model_sid is not None:
-        row = _chat_row(uid, chat_id)
-        conn = _chat_connection(uid, row["connection_id"])
-        if conn is not None and (conn.cleaner or conn.routed):
-            raise mcp_client.refused("Диалог с Cleaner нельзя переключить на MCP", "cleaner_forced")
         await mcp_sections.check_chat_model(uid, body.mcp_model_sid, body.model)
-        operations.check(uid)
-        current = _chat_row(uid, chat_id)
-        core.dialog_select_model(uid, row, current, body, changes, None, handlers)
-    elif target := core.dialog_profile_target(body):
-        core.dialog_select_model(uid, _chat_row(uid, chat_id), None, body, changes, target, handlers)
-    row = _chat_row(uid, chat_id)
-    destination = dict(row) | changes
-    conn = _chat_connection(uid, destination["connection_id"])
-    sid = destination["mcp_model_sid"]
-    if sid is not None and (body.web or body.effort is not None or body.thinking is not None):
-        item, model_tool = await mcp_sections.chat_source(uid, sid)
+    target = core.chat_change_target(uid, chat_id, body, prior, changes)
+    sid = target[3]
+    if sid is not None:
+        choice = await mcp_sections.chat_source(uid, sid)
         auth.recheck(request)
-        if dict(_chat_row(uid, chat_id)) != dict(row):
-            raise mcp_client.refused("Диалог изменился — повторите настройку", "changed")
     else:
-        item = model_tool = None
-    controls = mcp_sections.chat_controls(model_tool)
-    _patch_mcp(uid, row, body, changes)
-    # Проверки по будущей паре. Сама смена пары сохранённые параметры не сбрасывает.
-    issue = core.dialog_profile_issue(body, row, destination, conn, item, controls,
-                                      (cleaner_route.web_allowed, _thinking_mode, profiles.effort_ok))
-    if issue == "cleaner":
-        raise cleaner.refused("Интернет недоступен в подключении Cleaner: поисковые запросы уходят отдельно")
-    if issue == "protected":
-        raise HTTPException(409, {"code": "protected", "message": PROTECTED_WEB})
-    if issue == "cleaner_web":
-        raise HTTPException(409, {"code": "cleaner_web", "message": cleaner_route.WEB_ONLY})
-    if issue == "tools":
-        raise mcp_client.refused("Модель MCP не объявляет поддержку инструментов")
-    if issue == "thinking":
-        raise HTTPException(409, {"code": "no_thinking", "message": NO_THINKING})
-    if issue == "effort":
-        raise HTTPException(409, {"code": "no_effort", "message": NO_EFFORT})
-    checks = roles.get, _chat_row, mcp_client.present, _chat_connection
-    issue = core.dialog_adjust_profile(uid, chat_id, body, changes, checks)
-    if issue == "role":
-        raise HTTPException(404, roles.GONE)
-    if issue == "tools":
-        raise mcp_client.refused("MCP доступен для моделей через сервер, кроме Cleaner")
-    if "project_id" in body.model_fields_set:
-        operations.check(uid)
-        pid = chat_projects.access(uid, body.project_id or chat_projects.inbox(uid), write=True)["id"]
-        if pid != _chat_row(uid, chat_id)["project_id"]:
-            _busy(chat_id)
-            if chat_pending.open_views(chat_id):
-                raise HTTPException(409, {"code": "busy", "message": "сначала ответьте на вопрос или снимите паузу диалога"})
-            changes["project_id"] = pid
-    return await _chat_view(uid, core.dialog_apply_patch(state.DB, uid, chat_id, changes, _chat_row))
+        choice = None, None
+    row = core.chat_apply_changes(state.DB, uid, body, changes, target, choice, chat_pending)
+    return await _chat_view(uid, row)
 
 
 @router.post("/chats/move")

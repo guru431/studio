@@ -164,9 +164,9 @@ pub(crate) fn rates_params<'py>(
     ))
 }
 
-/// Та же выборка, что в автономном media_metadata. Адреса дорожек в ответ не попадают.
+/// Общая выборка для медиаворкера и инструментов. Адреса дорожек в ответ не попадают.
 #[pyfunction]
-pub(super) fn video_overview<'py>(data: &Value<'py>, url: &str) -> PyResult<Dict<'py>> {
+fn media_metadata<'py>(data: &Value<'py>) -> PyResult<Dict<'py>> {
     use crate::schema::{at, items};
     use pyo3::types::{PyInt, PySet};
     let py = data.py();
@@ -214,11 +214,18 @@ pub(super) fn video_overview<'py>(data: &Value<'py>, url: &str) -> PyResult<Dict
     };
     let result = obj!(py, "title"=>at(data,&["title"]), "channel"=>channel, "duration"=>at(data,&["duration"]),
         "subtitles"=>subtitles,"automatic"=>auto,"translated"=>translated,"quality"=>quality);
+    Ok(result)
+}
+
+#[pyfunction]
+pub(super) fn video_overview<'py>(data: &Value<'py>, url: &str) -> PyResult<Dict<'py>> {
+    let result = media_metadata(data)?;
     result.update(crate::video_results::video_details(data, url)?.as_mapping())?;
     Ok(result)
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(media_metadata, m)?)?;
     m.add_function(wrap_pyfunction!(video_overview, m)?)?;
     m.add_function(wrap_pyfunction!(web_destination, m)?)?;
     m.add_function(wrap_pyfunction!(research_page, m)?)?;

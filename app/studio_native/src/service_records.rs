@@ -63,12 +63,12 @@ fn snapshot_media<'py>(db: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn operator_account_id<'py>(db: &Obj<'py>, login: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn operator_account_id<'py>(db: &Obj<'py>, login: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT id FROM users WHERE login=?", (login,))
 }
 
 #[pyfunction]
-fn snapshot_schema<'py>(db: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn snapshot_schema<'py>(db: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("PRAGMA user_version", ())?.get_item(0)
 }
 

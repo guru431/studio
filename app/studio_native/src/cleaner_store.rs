@@ -174,7 +174,7 @@ pub(crate) fn cleaner_context_existing<'py>(
 }
 
 #[pyfunction]
-fn cleaner_commit_personal<'py>(
+pub(super) fn cleaner_commit_personal<'py>(
     db: &Obj<'py>,
     key: Triple<'py>,
     conn: &Obj<'py>,
@@ -211,7 +211,7 @@ fn cleaner_commit_personal<'py>(
 }
 
 #[pyfunction]
-fn cleaner_commit_route<'py>(
+pub(super) fn cleaner_commit_route<'py>(
     db: &Obj<'py>,
     key: Triple<'py>,
     owner: &Obj<'py>,

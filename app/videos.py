@@ -177,12 +177,6 @@ def _url(conn: Connection, gateway_id: str, tail: str = "") -> str:
     return connections.slot_url(conn, f"/videos/{gateway_id}{tail}")
 
 
-def _unreachable(e: Exception, conn: Connection) -> HTTPException:
-    if isinstance(e, upstream.UpstreamRefused):
-        return HTTPException(409, {"code": "refused", "message": upstream.refused_words(e, conn)})
-    return HTTPException(*core.video_unreachable(e, httpx.TimeoutException, VIDEO_TIMEOUT_SEC))
-
-
 def _refusal(r: httpx.Response, conn: Connection) -> HTTPException:
     """Отказ шлюза — с его кодом и понятными словами; 401 — 502 со словами о ключе подключения: сессия
     студии ни при чём, страница не должна уводить на вход."""
@@ -291,9 +285,7 @@ async def create_video(request: Request):
         fields, upload, _ = await asyncio.to_thread(forms.decode, await forms.read_body(request, BODY_MAX),
                                                     request.headers.get("content-type", ""), max_upload=VIDEO_UPLOAD)
         # Поля браузера приводятся к переносу строк textarea. Пустые значения оставляют умолчания.
-        source_id, fields = core.video_request(fields)
-        body = VideoIn.model_validate(fields)
-        conn = core.video_model_request(uid, body, sections.resolve, model_options.get, _profile, UploadError)
+        source_id, body, conn = core.video_parse_request(uid, fields)
         image = await forms.photo(uid, upload, source_id, VIDEO_PIXELS)
         if core.video_edit_frame(uid, source_id, body, protected_policy.media_is_protected, UploadError):
             image, body.prompt = await asyncio.to_thread(prepare_frame, image, body)
@@ -321,19 +313,9 @@ async def _send(uid: int, conn: Connection, image: bytes, source_id: str, body: 
     посреди запроса (выкладка) оставляет её, и наблюдатель после перезапуска находит принятое шлюзом
     задание по этому seed (`_resume`), а не оставляет ролик на карте без учёта. Seed пользователя ничего не
     доказывает (п. 1 шапки) — строка, как прежде, только после ответа."""
-    _profile(conn, body)
-    protected_policy.require_media(uid, protected_policy.api_model_trusted(conn), source_id)
-    chosen, seed, prompt, form = core.video_submission(body, model_options.api_id(conn, "video", body.model),
-                                                       secrets.randbelow)
-    video_id, started = uuid.uuid4().hex, clock.NOW()
-
-    def insert(gateway_id: "str | None", answer: dict) -> None:
-        core.gallery_start_video(state.DB, answer, ACTIVE, seed, chains.of_source(uid, source_id),
-                                 (video_id, uid, conn.id, gateway_id, source_id), (prompt, body, started))
-
-    if chosen:
-        insert(None, {"detail": SENDING})
-    answer, failure = await _submit(uid, conn, form, image, started, chosen)
+    attempt = core.VideoAttempt(state.DB, uid, conn, source_id, body)
+    video_id = attempt.id
+    answer, failure = await _submit(uid, conn, attempt.form, image, attempt.started, attempt.chosen)
     if failure is not None:
         log.warning("ролик пользователя %d не создан: %s", uid, failure.status_code)
         if owned:
@@ -349,15 +331,12 @@ async def _send(uid: int, conn: Connection, image: bytes, source_id: str, body: 
         if owned:
             await media.delete_async(uid, source_id, video_attempt=video_id)
         raise
-    if not media.alive(uid, source_id):           # фото удалили, пока шлюз принимал ролик
+    status = attempt.accept(state.DB, answer)
+    if status != "accepted":
         await _drop_quietly(conn, answer["id"], video_id)
-        core.gallery_release_video(state.DB, video_id, WHERE_ACTIVE)
-        raise HTTPException(404, media.GONE)
-    if not chosen:
-        insert(answer["id"], answer)
-    elif not _attach(video_id, answer["id"], answer):
-        # пока шлюз принимал ролик, его отменили или удалили: принятое — снять, строка — как есть
-        await _drop_quietly(conn, answer["id"], video_id)
+        if status == "gone":                     # фото удалили, пока шлюз принимал ролик
+            core.gallery_release_video(state.DB, video_id, WHERE_ACTIVE)
+            raise HTTPException(404, media.GONE)
         _row(uid, video_id)                       # удалили — 404 gone
         return video_id
     log.info("ролик %s: создан, %d с, %s", video_id[:8], body.seconds, body.quality)
@@ -370,10 +349,7 @@ async def _submit(uid, conn, form, image, started, chosen):
         r = await upstream.request(conn, "POST", connections.slot_url(conn, "/videos"), timeout=VIDEO_TIMEOUT_SEC,
                                    data=form, files={"input_reference": ("input.png", image, "image/png")})
     except (httpx.HTTPError, upstream.UpstreamRefused) as e:
-        failure = _unreachable(e, conn)
-        # соединения не было — задания у шлюза нет; иначе запрос мог дойти, а ответ — потеряться
-        lost = isinstance(e, httpx.HTTPError) and not isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout,
-                                                                      httpx.PoolTimeout))
+        failure, lost = core.video_submit_error(e, conn)
     else:
         answer, failure, lost = core.video_submit_reply(r, conn, upstream.json_body, _refusal, HTTPException)
     if lost:
@@ -445,10 +421,7 @@ async def _repeat_mcp(uid, row, repeat):
                 raise
             message = core.video_repeat_note(exc.detail)
             break
-        job_id, source_id = core.video_repeat_source(reply)
-        if source_id:
-            body.files["artifact_id"] = mcp_sections.FileIn(media_id=source_id)
-        items.extend(core.gallery_video_results(state.DB, MCP_VIDEOS, uid, job_id, _mcp_video_out))
+        items.extend(core.video_repeat_reply(state.DB, uid, body, reply))
     return {"items": items, "message": message}
 
 
@@ -460,12 +433,8 @@ async def list_videos(request: Request, before: "float | None" = None,
     """Лента: новые сверху, вместе с идущими; следующая страница — before=<created>&before_id=<id> последней;
     after=<created>&after_id=<id> записи — ближайшие более новые (просмотр записи вне загруженной ленты);
     model — только ролики этой модели (чип модели в шапке ленты)."""
-    try:
-        filters = core.gallery_filters(model, after, after_id)
-    except ValueError as exc:
-        raise HTTPException(422, {"code": "after", "message": str(exc)}) from None
-    return core.gallery_listing(state.DB, request.state.user.id, MCP_VIDEOS, (before, before_id, limit),
-                                filters, _out, (chains.video_counts, _mcp_video_out))
+    return core.gallery_page_request(state.DB, request.state.user.id, True, (before, before_id, limit),
+                                     (model, after, after_id))
 
 
 @router.get("/{video_id}")
@@ -488,10 +457,7 @@ async def cancel_video(video_id: str, request: Request):
         return _mcp_video_out(_mcp_video(uid, video_id, job=True))
     row = _row(uid, video_id)
     if row["state"] in ACTIVE:
-        words = await _drop(row)
-        if words is not None:
-            raise HTTPException(502, {"code": "gateway", "message": words})
-        if _settle(video_id, "cancelled", "отменено"):
+        if core.video_stop_record(state.DB, uid, video_id, await _drop(row), False):
             log.info("ролик %s: отменён", video_id[:8])
     return _out(_row(uid, video_id))
 
@@ -509,13 +475,8 @@ async def delete_video(video_id: str, request: Request):
             mcp_sections.trash_gallery(remote, "video", source_id=remote["source_media_id"])
         return Response(status_code=204)
     row = _row(uid, video_id)
-    if row["state"] in ACTIVE:
-        words = await _drop(row)
-        if words is not None:
-            raise HTTPException(502, {"code": "gateway", "message": words})
-    _row(uid, video_id)                           # пока снимали, ролик могли убрать в корзину
-    core.video_move_to_trash(state.DB, clock.NOW(), video_id)
-    _settle(video_id, "cancelled", "отменено")    # кончившийся (и положенный наблюдателем) — как есть
+    words = await _drop(row) if row["state"] in ACTIVE else None
+    core.video_stop_record(state.DB, uid, video_id, words, True)
     log.info("ролик %s: в корзине", video_id[:8])
     return Response(status_code=204)
 
@@ -556,19 +517,6 @@ async def _fail(row, detail: str, conn: "Connection | None" = None) -> None:
         await _drop_quietly(conn, row["gateway_id"], row["id"])
 
 
-def _update(row, body: dict) -> "tuple[bool, int | None]":
-    """Ход ролика по ответу шлюза; итог — строка ещё активна и её seed."""
-    return core.gallery_update_video(state.DB, row, body, ACTIVE, WHERE_ACTIVE)
-
-
-_failure_words = core.video_error
-
-
-def _forgotten(row) -> str:
-    """Шлюз ролика не знает: забыл сам — или готовый ролик не лёг на шару, пока шлюз его держал."""
-    return {RETRYING: UNSAVED, EMPTY_RETRYING: EMPTY_UNSAVED}.get(row["detail"], FORGOTTEN)
-
-
 async def _fetch(row, conn: Connection, seed: "int | None") -> None:
     """Готовый mp4 — потоком со шлюза на шару, затем снять у шлюза и пометить готовым."""
     uid, gateway_id = row["user_id"], row["gateway_id"]
@@ -576,13 +524,11 @@ async def _fetch(row, conn: Connection, seed: "int | None") -> None:
     try:
         async with clock.TIMEOUT(FETCH_SEC), upstream.stream(conn, "GET", _url(conn, gateway_id, "/content"),
                                                                timeout=VIDEO_TIMEOUT_SEC) as r:
-            action = core.video_request_state(r.status_code, r.status_code == 200)
-            if action != "accept":
+            if r.status_code != 200:
                 await r.aread()
-                if action == "forgotten":
-                    await _fail(row, _forgotten(row))
-                elif action == "refused":
-                    await _fail(row, upstream.gateway_error(r, conn))
+                action, detail = core.video_watch_reply(state.DB, row, conn, r, True)
+                if action == "fail":
+                    await _fail(row, detail)
                 else:
                     log.warning("ролик %s: mp4 не отдан — код %s", row["id"][:8], r.status_code)
                 return
@@ -642,7 +588,6 @@ async def _advance(row, conn, current):
     """Checkpoint a playable prefix before scheduling the next five seconds on the same connection."""
     uid, vid = row["user_id"], row["id"]
     previous = row["media_id"]
-    assembled, remaining, next_seconds = core.video_segment(row)
     joined, image = audio.temp(".mp4"), audio.temp(".png")
     owned = {current}
     try:
@@ -652,18 +597,10 @@ async def _advance(row, conn, current):
             await audio._operate("concat_video", sources, joined)
             combined = await media.save_stream(uid, _video_chunks(joined), "video/mp4", "sequence.mp4", VIDEO_CONTENT_MAX)
             owned.add(combined)
-        seed = secrets.randbelow(2**32)
-        if not core.video_prefix(state.DB, row, combined, (assembled, next_seconds, seed), SENDING, WHERE_ACTIVE, owned):
-            return
-        if not remaining:
-            _settle(vid, "done", "готово", combined)
+        if not core.video_segment_saved(state.DB, row, combined, owned):
             return
         await audio._operate("last_frame", [media.path(uid, current)], image)
-        if image.stat().st_size > VIDEO_UPLOAD:
-            raise ValueError()
-        frame = await asyncio.to_thread(image.read_bytes)
-        if not frame.startswith(b"\x89PNG"):
-            raise ValueError()
+        frame = await asyncio.to_thread(core.video_last_frame, image, VIDEO_UPLOAD)
         followup = core.video_followup(uid, row, conn, combined, ACTIVE,
                                        (_row, operations.check, _video_connection, _form_of), protected_policy)
         if followup is None:
@@ -696,18 +633,13 @@ async def _resume(row, conn: Connection) -> None:
     """Строка SENDING, чей запрос оборвался (остановка службы посреди отправки): задание, принятое шлюзом,
     ищется по seed студии (`_pick`, как у потерянного ответа) и берётся строкой — дальше его ведёт обычный
     опрос; не найдено — `failed` словами. Шлюз списка не дал — следующий проход, до RESUME_GIVEUP_SEC."""
-    data = await _listing(conn)
-    if data is None:
-        if row["created"] < clock.NOW() - RESUME_GIVEUP_SEC:
-            await _fail(row, f"{INTERRUPTED} — {LOST_UNFOUND}")
-        return
-    found = _pick(data, _form_of(row, conn), row["created"])
-    if found is None:
-        await _fail(row, f"{INTERRUPTED} — {LOST_UNFOUND}")
-    elif _attach(row["id"], found["id"], found):
+    action, detail = core.video_resume_state(state.DB, row, conn, await _listing(conn))
+    if action == "fail":
+        await _fail(row, detail)
+    elif action == "found":
         log.warning("ролик %s: отправка оборвалась — задание найдено в списке шлюза", row["id"][:8])
-    elif not core.video_has_reservation(state.DB, found["id"]):
-        await _drop_quietly(conn, found["id"], row["id"])
+    elif action == "drop":
+        await _drop_quietly(conn, detail, row["id"])
 
 
 async def _poll(row) -> None:
@@ -728,24 +660,15 @@ async def _poll(row) -> None:
         log.info("ролик %s: шлюз недоступен (%s) — подключение %d ждёт %d с", row["id"][:8], type(e).__name__,
                  conn.id, PAUSE_SEC)
         return
-    action = core.video_request_state(r.status_code, r.is_success)
-    if action == "forgotten":
-        await _fail(row, _forgotten(row))
-        return
-    if action == "refused":
-        await _fail(row, upstream.gateway_error(r, conn))
-        return
-    if action == "retry":
+    action, value = core.video_watch_reply(state.DB, row, conn, r, False)
+    if action == "fail":
+        await _fail(row, value)
+    elif action == "retry":
         log.warning("ролик %s: статус не получен — код %s", row["id"][:8], r.status_code)
-        return
-    body = upstream.json_body(r)
-    active, seed = _update(row, body)
-    if not active:
-        return
-    if body.get("status") == "completed":
-        await _fetch(row, conn, seed)
-    elif body.get("status") == "failed":
-        await _fail(row, _failure_words(body), conn)
+    elif action == "fetch":
+        await _fetch(row, conn, value)
+    elif action == "failed":
+        await _fail(row, value, conn)
 
 
 def _paused(conn_id: "int | None") -> bool:

@@ -254,7 +254,7 @@ fn translation_scan_stage(
 }
 
 #[pyfunction]
-fn translation_work(
+pub(super) fn translation_work(
     row: &Value<'_>,
     layout: bool,
     mcp: bool,
@@ -279,7 +279,7 @@ fn translation_work(
 }
 
 #[pyfunction]
-fn translation_choices(
+pub(super) fn translation_choices(
     source: &Value<'_>,
     target: &Value<'_>,
     auto: &Value<'_>,

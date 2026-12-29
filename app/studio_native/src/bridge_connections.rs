@@ -37,7 +37,7 @@ fn bridge_record_event<'py>(
 }
 
 #[pyfunction]
-fn bridge_connect<'py>(
+pub(super) fn bridge_connect<'py>(
     links: &Dict<'py>,
     link: &Obj<'py>,
     row: &Obj<'py>,
@@ -112,7 +112,11 @@ pub(super) fn bridge_enroll_device<'py>(
 }
 
 #[pyfunction]
-fn bridge_revoke_device<'py>(db: &Obj<'py>, uid: &Obj<'py>, aid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn bridge_revoke_device<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    aid: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.one(
         "DELETE FROM agents WHERE id = ? AND user_id = ? RETURNING name",
         (aid, uid),
@@ -120,7 +124,11 @@ fn bridge_revoke_device<'py>(db: &Obj<'py>, uid: &Obj<'py>, aid: &Obj<'py>) -> P
 }
 
 #[pyfunction]
-fn bridge_replacement_losses<'py>(db: &Obj<'py>, aid: i64, now: f64) -> PyResult<Obj<'py>> {
+pub(super) fn bridge_replacement_losses<'py>(
+    db: &Obj<'py>,
+    aid: i64,
+    now: f64,
+) -> PyResult<Obj<'py>> {
     let (sql, args) = agent_replacement_query(aid, now);
     db.py()
         .import("builtins")?
@@ -151,7 +159,7 @@ fn bridge_install_command<'py>(
 }
 
 #[pyfunction]
-fn bridge_validate_install<'py>(
+pub(super) fn bridge_validate_install<'py>(
     db: &Obj<'py>,
     header: &str,
     now: f64,
@@ -224,7 +232,7 @@ fn cli_authorize_request<'py>(
 
 type CliCallbacks<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 #[pyfunction]
-fn cli_prepare_turn<'py>(
+pub(super) fn cli_prepare_turn<'py>(
     db: &Obj<'py>,
     args: &Dict<'py>,
     settings: &Dict<'py>,

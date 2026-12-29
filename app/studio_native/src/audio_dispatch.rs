@@ -154,7 +154,7 @@ pub(super) fn audio_source<'py>(
 }
 
 #[pyfunction]
-fn audio_running(job: &Value<'_>) -> PyResult<bool> {
+pub(super) fn audio_running(job: &Value<'_>) -> PyResult<bool> {
     if job.is_none() {
         return Ok(false);
     }
@@ -163,7 +163,7 @@ fn audio_running(job: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn audio_failure<'py>(
+pub(super) fn audio_failure<'py>(
     error: &Value<'py>,
     kind: &str,
 ) -> PyResult<(&'static str, Value<'py>, Dict<'py>)> {
@@ -213,7 +213,10 @@ fn speech_piece(job: &Value<'_>, number: usize, total: usize) -> PyResult<String
 }
 
 #[pyfunction]
-fn speech_current_part<'py>(job: &Value<'py>, index: &Value<'py>) -> PyResult<Option<Value<'py>>> {
+pub(super) fn speech_current_part<'py>(
+    job: &Value<'py>,
+    index: &Value<'py>,
+) -> PyResult<Option<Value<'py>>> {
     if job.is_none() || index.lt(0)? || index.ge(job.getattr("ready")?)? {
         return Ok(None);
     }

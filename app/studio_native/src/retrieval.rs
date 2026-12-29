@@ -23,6 +23,14 @@ pub fn embedding_batch<'py>(
     expected: usize,
     pack: &Value<'py>,
 ) -> PyResult<Vec<Value<'py>>> {
+    pack_batch(data, expected, |values| pack.call1((values,)))
+}
+
+pub(super) fn pack_batch<'py>(
+    data: &Value<'py>,
+    expected: usize,
+    pack: impl Fn(Value<'py>) -> PyResult<Value<'py>>,
+) -> PyResult<Vec<Value<'py>>> {
     let py = data.py();
     let data = data.cast::<PyList>().map_err(|_| shape())?;
     if data.len() != expected {
@@ -52,15 +60,13 @@ pub fn embedding_batch<'py>(
     keys.sort_by_key(|(index, _)| *index);
     keys.into_iter()
         .map(|(_, row)| {
-            pack.call1((row.get_item("embedding").map_err(|_| shape())?,))
-                .map_err(|err| {
-                    if err.is_instance_of::<PyTypeError>(py) || err.is_instance_of::<PyKeyError>(py)
-                    {
-                        shape()
-                    } else {
-                        err
-                    }
-                })
+            pack(row.get_item("embedding").map_err(|_| shape())?).map_err(|err| {
+                if err.is_instance_of::<PyTypeError>(py) || err.is_instance_of::<PyKeyError>(py) {
+                    shape()
+                } else {
+                    err
+                }
+            })
         })
         .collect()
 }

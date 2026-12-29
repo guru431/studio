@@ -21,7 +21,7 @@ type LiveCallbacks<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type RecoveryCallbacks<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn bridge_hello_record<'py>(
+pub(super) fn bridge_hello_record<'py>(
     db: &Obj<'py>,
     link: &Obj<'py>,
     now: &Obj<'py>,
@@ -289,7 +289,7 @@ fn bridge_can_reopen(agent: &Obj<'_>, uid: i64, error: &Obj<'_>) -> PyResult<boo
 }
 
 #[pyfunction]
-fn bridge_refusal_http<'py>(
+pub(super) fn bridge_refusal_http<'py>(
     statuses: &Dict<'py>,
     aid: i64,
     error: &Obj<'py>,

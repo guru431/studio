@@ -16,7 +16,7 @@ fn mcp_dialog_media<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Bound<'py, 
 }
 
 #[pyfunction]
-fn mcp_media_size<'py>(db: &Obj<'py>, media: &Obj<'py>) -> PyResult<i64> {
+pub(super) fn mcp_media_size<'py>(db: &Obj<'py>, media: &Obj<'py>) -> PyResult<i64> {
     db.one("SELECT size FROM media WHERE id = ?", (media,))?
         .get_item(0)?
         .extract()
@@ -181,12 +181,16 @@ pub(super) fn mcp_active_owner<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<O
 }
 
 #[pyfunction]
-fn mcp_history_exists<'py>(db: &Obj<'py>, rid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn mcp_history_exists<'py>(db: &Obj<'py>, rid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT 1 FROM mcp_section_jobs WHERE id = ?", (rid,))
 }
 
 #[pyfunction]
-fn mcp_legacy_transcript<'py>(db: &Obj<'py>, rid: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn mcp_legacy_transcript<'py>(
+    db: &Obj<'py>,
+    rid: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT 1 FROM transcripts WHERE id = ? AND user_id = ? AND legacy_result IS NOT NULL",
         (rid, uid),

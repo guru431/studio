@@ -120,13 +120,9 @@ def resolve(user_id: int, section: str, connection_id: "int | None",
     """Подключение и модель запроса раздела: ничего не задано — умолчание; только модель — первая
     связь (связь умолчания — первой), где она отмечена; только подключение — его умолчание или
     первая отмеченная; пара — связь с отмеченной моделью."""
-    check_section(section)
-    if connection_id is not None:
-        connections.get(user_id, connection_id, gate=gate)    # чужое и неизвестное — 404 gone
-    available = links(user_id, section, gate=gate)
-    chosen = default(user_id, section, available)
     try:
-        return core.provider_model(section, available, chosen, connection_id, model, (NAMES, SERVER_ONLY),
+        return core.section_choose(user_id, section, (connection_id, model), gate,
+                                   (check_section, connections.get, links, default), (NAMES, SERVER_ONLY),
                                    (connections.dropped, unlisted, cleaner_route.refuse_forced))
     except ValueError as exc:
         raise _bad(*exc.args) from None
@@ -157,21 +153,13 @@ def check_link(conn: "connections.Connection", section: str) -> None:
 
 
 def link(user_id: int | None, section: str, conn_id: int) -> None:
-    check_section(section)
-    conn = connections.get(user_id, conn_id, own=True)
-    check_link(conn, section)
-    with transaction():
-        if not core.provider_link(state.DB, user_id, section, conn_id, clock.NOW, LEGACY):
-            return
-    log.info("владелец %s: подключение %d — в разделе %s", user_id, conn_id, section)
+    core.section_connection(state.DB, user_id, section, conn_id, LEGACY,
+                            (check_section, connections.get), (check_link, clock.NOW, log))
 
 
 def unlink(user_id: int | None, section: str, conn_id: int) -> None:
-    check_section(section)
-    connections.get(user_id, conn_id, own=True)
-    with transaction():
-        core.provider_unlink(state.DB, user_id, section, conn_id, LEGACY)
-    log.info("владелец %s: подключение %d убрано из раздела %s", user_id, conn_id, section)
+    core.section_connection(state.DB, user_id, section, conn_id, LEGACY,
+                            (check_section, connections.get), (None, None, log))
 
 
 def _clean(models: list[str]) -> list[str]:
@@ -182,25 +170,17 @@ def _clean(models: list[str]) -> list[str]:
 
 
 def set_models(user_id: int | None, section: str, conn_id: int, models: list[str]) -> None:
-    check_section(section)
-    connections.get(user_id, conn_id, own=True)
-    clean = _clean(models)
-    if _link_row(user_id, section, conn_id) is None:
-        raise _bad("link", "подключения нет в этом разделе", 404)
-    with transaction():
-        core.provider_models(state.DB, user_id, section, conn_id, clean, LEGACY)
-    log.info("владелец %s: раздел %s, подключение %d — отмечено моделей %d", user_id, section, conn_id, len(clean))
+    count = core.section_models_change(state.DB, user_id, section, conn_id, models,
+                                       (check_section, connections.get), (_clean, _link_row, _bad, LEGACY))
+    log.info("владелец %s: раздел %s, подключение %d — отмечено моделей %d", user_id, section, conn_id, count)
 
 
 def set_default(user_id: int, section: str, conn_id: int, model: str) -> None:
-    check_section(section)
-    conn = connections.get(user_id, conn_id)
     try:
-        core.provider_default_check(state.DB, conn, section, model, connections.dropped, unlisted)
+        core.section_default_change(state.DB, user_id, section, conn_id, model, LEGACY,
+                                    (check_section, connections.get, connections.dropped, unlisted))
     except ValueError as exc:
         raise _bad(*exc.args) from None
-    with transaction():
-        core.provider_default(state.DB, user_id, section, conn_id, model, LEGACY)
     log.info("пользователь %d: раздел %s — умолчание у подключения %d", user_id, section, conn_id)
 
 

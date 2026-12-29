@@ -1,0 +1,659 @@
+//! Права владельца и переходы между поиском копии, сверкой, передачей и сменой папки.
+use crate::{
+    copies::{copy_catalog, copy_identity},
+    manifest::portable_entries,
+    mirror_catalog::{mirror_get_copy, mirror_transfer_config},
+    mirror_operations::{
+        mirror_after_work, mirror_agent_record, mirror_compare_scope, mirror_is_busy,
+        mirror_owned_copy, mirror_pair_access, mirror_target_id, mirror_update_folder,
+        mirror_validate_policy,
+    },
+    mirror_sync::{
+        MirrorTransfer, mirror_begin_manual, mirror_destination_valid, mirror_resolution,
+    },
+    mirror_tasks::{mirror_attach, mirror_reminder, mirror_tree_plan},
+    mirror_transfer::{mirror_auto_action, mirror_same_address},
+    mirror_view::mirror_exclusions,
+    project_state::mirror_source_info,
+    sqlite::Obj,
+    workspace_previews::denied,
+};
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList, PyTuple};
+
+type Dict<'py> = Bound<'py, PyDict>;
+type Pair<'py> = (Obj<'py>, Obj<'py>);
+type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
+type Four<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
+type Jobs<'py> = (Dict<'py>, Dict<'py>);
+type Exclusions = (Vec<String>, Option<Vec<String>>);
+
+#[pyclass(frozen)]
+struct WorkspaceMirrors {
+    refuse: Py<PyAny>,
+    gone: Py<PyAny>,
+    invalid: Py<PyAny>,
+    http: Py<PyAny>,
+    changed: String,
+    busy: String,
+    project: String,
+    destination: String,
+    reenter: String,
+}
+
+impl WorkspaceMirrors {
+    fn conflict(&self, py: Python<'_>) -> PyErr {
+        denied(self.refuse.bind(py), 409, "conflict", &self.changed)
+    }
+    fn occupied(&self, py: Python<'_>) -> PyErr {
+        denied(self.refuse.bind(py), 409, "busy", &self.busy)
+    }
+    fn bad_project(&self, py: Python<'_>) -> PyErr {
+        denied(self.refuse.bind(py), 502, "bridge", &self.project)
+    }
+    fn existing<T>(&self, py: Python<'_>, value: Option<T>) -> PyResult<T> {
+        match value {
+            Some(result) => Ok(result),
+            None => Err(PyErr::from_value(self.gone.bind(py).call0()?)),
+        }
+    }
+    fn valid<T>(&self, py: Python<'_>, result: PyResult<T>) -> PyResult<T> {
+        result.map_err(|e| {
+            if e.is_instance_of::<PyValueError>(py) {
+                self.bad_project(py)
+            } else {
+                e
+            }
+        })
+    }
+}
+
+#[pymethods]
+impl WorkspaceMirrors {
+    #[new]
+    fn new(
+        refuse: Py<PyAny>,
+        gone: Py<PyAny>,
+        invalid: Py<PyAny>,
+        http: Py<PyAny>,
+        words: (String, String, String, String, String),
+    ) -> Self {
+        let (changed, busy, project, destination, reenter) = words;
+        Self {
+            refuse,
+            gone,
+            invalid,
+            http,
+            changed,
+            busy,
+            project,
+            destination,
+            reenter,
+        }
+    }
+
+    fn guard(
+        &self,
+        request: &Obj<'_>,
+        aid: i64,
+        pid: &Obj<'_>,
+        background: bool,
+        owner: &Obj<'_>,
+        code: &Obj<'_>,
+    ) -> PyResult<()> {
+        owner.call1((request, aid))?;
+        if !pid.is_none() {
+            code.call_method1("check_pid", (pid,))?;
+        }
+        let digest = request.getattr("state")?.getattr("digest")?;
+        if !code
+            .call_method1("_session_open", (digest, background))?
+            .is_truthy()?
+        {
+            return Err(denied(
+                self.refuse.bind(request.py()),
+                409,
+                "closed",
+                "Сеанс Студии закрыт",
+            ));
+        }
+        if pid.is_none() {
+            code.call_method1("require_capability", (aid, "project_mirror"))?;
+        }
+        Ok(())
+    }
+
+    fn pair<'py>(
+        &self,
+        db: &Obj<'py>,
+        request: &Obj<'py>,
+        aid: i64,
+        pid: &Obj<'py>,
+        cid: i64,
+        owner: &Obj<'py>,
+    ) -> PyResult<Pair<'py>> {
+        self.existing(
+            db.py(),
+            mirror_pair_access(db, request, aid, pid, cid, owner)?,
+        )
+    }
+
+    fn owned<'py>(
+        &self,
+        db: &Obj<'py>,
+        request: &Obj<'py>,
+        cid: i64,
+        owner: &Obj<'py>,
+    ) -> PyResult<Obj<'py>> {
+        self.existing(
+            db.py(),
+            mirror_owned_copy(db, request, cid, owner, self.http.bind(db.py()))?,
+        )
+    }
+
+    fn agent<'py>(&self, db: &Obj<'py>, aid: &Obj<'py>) -> PyResult<Obj<'py>> {
+        let row = mirror_agent_record(db, aid, false)?;
+        if row.is_none() {
+            return Err(denied(
+                self.refuse.bind(db.py()),
+                404,
+                "not_found",
+                "компьютер не найден",
+            ));
+        }
+        Ok(row)
+    }
+
+    fn available(&self, row: &Obj<'_>, transfers: &Dict<'_>, results: &Dict<'_>) -> PyResult<()> {
+        if mirror_is_busy(row, transfers, results)? {
+            return Err(self.occupied(row.py()));
+        }
+        Ok(())
+    }
+
+    fn location<'py>(&self, row: &Obj<'py>, read: &Obj<'py>) -> PyResult<Obj<'py>> {
+        let py = row.py();
+        match read.call1((row,)) {
+            Err(e) if e.is_instance(py, self.invalid.bind(py)) => {
+                Err(denied(self.refuse.bind(py), 409, "reenter", &self.reenter))
+            }
+            result => result,
+        }
+    }
+
+    fn identity<'py>(&self, data: &Obj<'py>) -> PyResult<Dict<'py>> {
+        self.valid(data.py(), copy_identity(data))?
+            .ok_or_else(|| self.bad_project(data.py()))
+    }
+
+    fn project<'py>(&self, target: &Obj<'py>) -> PyResult<Obj<'py>> {
+        mirror_target_id(target)?.ok_or_else(|| {
+            denied(
+                self.refuse.bind(target.py()),
+                502,
+                "bridge",
+                &self.destination,
+            )
+        })
+    }
+
+    fn resolve<'py>(
+        &self,
+        db: &Obj<'py>,
+        row: &Obj<'py>,
+        op: &str,
+        data: &Obj<'py>,
+        place: &Obj<'py>,
+    ) -> PyResult<Option<Obj<'py>>> {
+        let py = db.py();
+        let update = if op == "mirror_identity" {
+            self.identity(data)?
+        } else {
+            obj!(py,"project"=>self.project(data)?)
+        };
+        match mirror_resolution(db, row, &update, place) {
+            Err(e)
+                if e.is_instance_of::<PyValueError>(py) && e.value(py).to_string() == "changed" =>
+            {
+                Err(self.conflict(py))
+            }
+            result => result,
+        }
+    }
+
+    fn source<'py>(&self, data: &Dict<'py>) -> PyResult<Pair<'py>> {
+        self.valid(data.py(), mirror_source_info(data))
+    }
+
+    fn catalog<'py>(&self, data: &Obj<'py>) -> PyResult<(Dict<'py>, bool)> {
+        self.valid(data.py(), copy_catalog(data))
+    }
+
+    fn portable<'py>(
+        &self,
+        entries: &Dict<'py>,
+        platform: &str,
+        source_platform: &str,
+    ) -> PyResult<Dict<'py>> {
+        let py = entries.py();
+        match portable_entries(entries, platform, source_platform) {
+            Err(e) if e.is_instance_of::<PyValueError>(py) => Err(denied(
+                self.refuse.bind(py),
+                409,
+                "conflict",
+                "в проекте есть пути, различающиеся только регистром",
+            )),
+            result => result,
+        }
+    }
+
+    fn scope<'py>(
+        &self,
+        mine: &Obj<'py>,
+        other: &Obj<'py>,
+        target: &Obj<'py>,
+        to: &Obj<'py>,
+        links: &Dict<'py>,
+        checks: Pair<'py>,
+    ) -> PyResult<Four<'py>> {
+        let py = mine.py();
+        match mirror_compare_scope(mine, other, target, to, links, checks) {
+            Err(e)
+                if e.is_instance_of::<PyValueError>(py) && e.value(py).to_string() == "offline" =>
+            {
+                Err(denied(
+                    self.refuse.bind(py),
+                    409,
+                    "offline",
+                    "компьютер не на связи",
+                ))
+            }
+            result => result,
+        }
+    }
+
+    fn verify(&self, db: &Obj<'_>, row: &Obj<'_>) -> PyResult<()> {
+        let latest = mirror_get_copy(db, row.get_item("id")?.extract()?, false)?;
+        if !mirror_same_address(row, &latest)? {
+            return Err(self.conflict(db.py()));
+        }
+        Ok(())
+    }
+
+    fn transfer<'py>(
+        &self,
+        comparison: &Obj<'py>,
+        selected: &Obj<'py>,
+        select: &Obj<'py>,
+        chunk: u64,
+    ) -> PyResult<MirrorTransfer> {
+        let py = comparison.py();
+        match MirrorTransfer::new(comparison, selected, select, chunk) {
+            Err(e) if e.is_instance_of::<PyValueError>(py) && e.value(py).to_string() == "plan" => {
+                Err(denied(
+                    self.refuse.bind(py),
+                    409,
+                    "conflict",
+                    "проект или зеркало изменились — обновите сравнение",
+                ))
+            }
+            result => result,
+        }
+    }
+
+    fn chunks<'py>(
+        &self,
+        reads: &Bound<'py, PyList>,
+        data: &Dict<'py>,
+    ) -> PyResult<(Obj<'py>, usize)> {
+        let py = reads.py();
+        match MirrorTransfer::chunks(reads, data) {
+            Err(e) if e.is_instance_of::<PyValueError>(py) => Err(denied(
+                self.refuse.bind(py),
+                502,
+                "bridge",
+                "мост вернул неверный блок файла",
+            )),
+            result => result,
+        }
+    }
+
+    fn application<'py>(
+        &self,
+        transfer: &MirrorTransfer,
+        comparison: &Obj<'py>,
+        latest: &Obj<'py>,
+        entries: &Obj<'py>,
+        portable: &Obj<'py>,
+    ) -> PyResult<Dict<'py>> {
+        transfer
+            .application(comparison, latest, entries, portable)?
+            .ok_or_else(|| {
+                denied(
+                    self.refuse.bind(latest.py()),
+                    409,
+                    "conflict",
+                    "исходный проект изменился во время передачи — обновите сравнение",
+                )
+            })
+    }
+
+    fn attach<'py>(
+        &self,
+        groups: &Obj<'py>,
+        source: (i64, Obj<'py>, Obj<'py>, Option<Dict<'py>>),
+        target: Triple<'py>,
+        helpers: Pair<'py>,
+        transfers: &Dict<'py>,
+        log: &Obj<'py>,
+    ) -> PyResult<(i64, i64, Option<i64>)> {
+        let params = (helpers.0, helpers.1, self.refuse.bind(groups.py()).clone());
+        let (ids, merged, changed, grp) = mirror_attach(
+            groups,
+            source,
+            target,
+            params,
+            transfers,
+            (&self.changed, &self.busy),
+        )?;
+        let words = if merged {
+            "зеркало: группа %d слита с %d"
+        } else {
+            "зеркало: копия %d в группе %d"
+        };
+        log.call_method1("info", (words, changed, grp))?;
+        Ok(ids)
+    }
+
+    fn exclusions(&self, body: &Obj<'_>, limit: usize, bad_path: &str) -> PyResult<Exclusions> {
+        let py = body.py();
+        let validate = || {
+            mirror_exclusions(
+                body.getattr("exclude")?.extract()?,
+                body.getattr("patterns")?.extract()?,
+                limit,
+            )
+        };
+        validate().map_err(|e| {
+            if !e.is_instance_of::<PyValueError>(py) {
+                return e;
+            }
+            let (code, message) = match e.value(py).to_string().as_str() {
+                "path" => ("path", bad_path),
+                "git" => ("invalid", "каталог .git переносится целиком"),
+                _ => ("invalid", "недопустимый шаблон исключения"),
+            };
+            denied(self.refuse.bind(py), 422, code, message)
+        })
+    }
+
+    fn check_policy<'py>(
+        &self,
+        db: &Obj<'py>,
+        grp: i64,
+        transfers: &Dict<'py>,
+        policy: Pair<'py>,
+        names: Pair<'py>,
+        require: &Obj<'py>,
+    ) -> PyResult<()> {
+        if !mirror_validate_policy(db, grp, transfers, policy, names, require)? {
+            return Err(self.occupied(db.py()));
+        }
+        Ok(())
+    }
+
+    fn manual<'py>(
+        &self,
+        mine: &Obj<'py>,
+        other: &Obj<'py>,
+        jobs: Jobs<'py>,
+        limits: (usize, usize),
+    ) -> PyResult<Dict<'py>> {
+        mirror_begin_manual(mine, other, &jobs.0, &jobs.1, limits)?.ok_or_else(|| {
+            denied(
+                self.refuse.bind(mine.py()),
+                409,
+                "busy",
+                "уже выполняется передача зеркала — дождитесь окончания",
+            )
+        })
+    }
+
+    fn folder<'py>(
+        &self,
+        target: &Dict<'py>,
+        project: &Obj<'py>,
+        found: &Obj<'py>,
+        metadata: bool,
+    ) -> PyResult<Obj<'py>> {
+        self.project(target)?;
+        let py = target.py();
+        match mirror_destination_valid(target, project, &found.get_item("folder")?, metadata) {
+            Err(e) if e.is_instance_of::<PyValueError>(py) => {
+                if e.value(py).to_string() == "changed" {
+                    Err(self.conflict(py))
+                } else {
+                    Err(denied(
+                        self.refuse.bind(py),
+                        404,
+                        "not_found",
+                        "найденная папка больше недоступна — обновите поиск",
+                    ))
+                }
+            }
+            result => result,
+        }
+    }
+
+    fn reassign<'py>(
+        &self,
+        db: &Obj<'py>,
+        row: &Obj<'py>,
+        project: &Obj<'py>,
+        found: &Dict<'py>,
+        jobs: Jobs<'py>,
+        callbacks: Triple<'py>,
+    ) -> PyResult<()> {
+        let py = db.py();
+        mirror_update_folder(db, row, project, found, jobs, callbacks).map_err(|e| {
+            if !e.is_instance_of::<PyValueError>(py) {
+                return e;
+            }
+            match e.value(py).to_string().as_str() {
+                "changed" => self.conflict(py),
+                "busy" => self.occupied(py),
+                "exists" => denied(
+                    self.refuse.bind(py),
+                    409,
+                    "exists",
+                    "эта папка уже назначена зеркалом",
+                ),
+                _ => e,
+            }
+        })
+    }
+
+    fn configure<'py>(
+        &self,
+        db: &Obj<'py>,
+        results: &Dict<'py>,
+        row: &Obj<'py>,
+        body: &Obj<'py>,
+    ) -> PyResult<Dict<'py>> {
+        let py = db.py();
+        let settings = mirror_transfer_config(
+            db,
+            results,
+            &row.get_item("id")?,
+            body.getattr("auto")?.extract()?,
+            body.getattr("review")?.extract()?,
+        );
+        match settings {
+            Err(e) if e.is_instance_of::<PyValueError>(py) => {
+                if e.value(py).to_string() == "busy" {
+                    Err(self.occupied(py))
+                } else {
+                    Err(denied(
+                        self.refuse.bind(py),
+                        422,
+                        "mirror",
+                        "выберите отправку или сверку после хода",
+                    ))
+                }
+            }
+            result => result,
+        }
+    }
+}
+
+// Манифест raw хранит состояние до приведения имён к платформе назначения.
+// После слияния папок идентификатор копии определяется заново под транзакцией.
+#[pyclass(get_all)]
+struct MirrorComparison {
+    result: Py<PyAny>,
+    to: Py<PyAny>,
+    raw: Py<PyAny>,
+    entries: Py<PyAny>,
+    current: Py<PyAny>,
+    updates: Py<PyAny>,
+    remove: Py<PyAny>,
+    pair: Py<PyAny>,
+    exclude: Py<PyAny>,
+    copy: i64,
+    platform: Py<PyAny>,
+    source_platform: Py<PyAny>,
+    revisions: Py<PyAny>,
+}
+
+#[pymethods]
+impl MirrorComparison {
+    #[new]
+    fn new<'py>(
+        scope: &Bound<'py, PyTuple>,
+        trees: Pair<'py>,
+        pair: &Obj<'py>,
+        platforms: Pair<'py>,
+        history: (bool, Dict<'py>, Obj<'py>),
+        handlers: Triple<'py>,
+        target: (Obj<'py>, Obj<'py>, i64),
+    ) -> PyResult<Self> {
+        let plan = mirror_tree_plan(scope, trees, pair, platforms.clone(), history, handlers)?;
+        Ok(Self {
+            result: plan.get_item(0)?.unbind(),
+            to: target.0.unbind(),
+            raw: plan.get_item(1)?.unbind(),
+            entries: plan.get_item(2)?.unbind(),
+            current: plan.get_item(3)?.unbind(),
+            updates: plan.get_item(4)?.unbind(),
+            remove: plan.get_item(5)?.unbind(),
+            pair: pair.clone().unbind(),
+            exclude: target.1.unbind(),
+            copy: target.2,
+            platform: platforms.0.unbind(),
+            source_platform: platforms.1.unbind(),
+            revisions: plan.get_item(6)?.unbind(),
+        })
+    }
+
+    fn locate(&mut self, groups: &Obj<'_>, project: &Obj<'_>) -> PyResult<()> {
+        if !groups.call_method1("get", (self.copy,))?.is_none() {
+            self.copy = groups
+                .call_method(
+                    "place",
+                    (self.copy,),
+                    Some(&obj!(groups.py(),"project"=>project)),
+                )?
+                .extract()?;
+        }
+        Ok(())
+    }
+}
+
+#[pyfunction]
+fn mirror_schedule<'py>(
+    db: &Obj<'py>,
+    request: &Obj<'py>,
+    scope: (i64, Obj<'py>, Obj<'py>),
+    jobs: Jobs<'py>,
+    limits: (usize, usize, bool),
+    checks: Triple<'py>,
+    handlers: Triple<'py>,
+) -> PyResult<()> {
+    let (aid, pid, place) = scope;
+    let (transfers, results) = jobs;
+    let Some((mine, pending)) = mirror_after_work(
+        db,
+        request,
+        aid,
+        &pid,
+        (transfers.clone(), results),
+        limits,
+        checks,
+    )?
+    else {
+        return Ok(());
+    };
+    let (make, loop_for, auto) = handlers;
+    let py = db.py();
+    let scope = request.getattr("scope")?.cast_into::<PyDict>()?.copy()?;
+    let headers = PyList::empty(py);
+    for header in scope.as_any().get_item("headers")?.try_iter()? {
+        headers.append(header?)?;
+    }
+    headers.append((b"x-studio-passive".as_slice(), b"1".as_slice()))?;
+    scope.set_item("headers", headers)?;
+    let background = make.call1((scope,))?;
+    for entry in pending.try_iter()? {
+        let (other, progress): Pair<'py> = entry?.extract()?;
+        let task = auto.call1((&background, &mine, &other, progress, &place))?;
+        transfers.set_item(
+            other.get_item("agent")?,
+            loop_for.call0()?.call_method1("create_task", (task,))?,
+        )?;
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn mirror_after_compare<'py>(
+    db: &Obj<'py>,
+    pair: Pair<'py>,
+    comparison: &Obj<'py>,
+    progress: &Dict<'py>,
+    notice: Four<'py>,
+    actions: Triple<'py>,
+) -> PyResult<Option<Obj<'py>>> {
+    let (mine, other) = pair;
+    let (uid, place, agent, words) = notice;
+    let (sync, notify, log) = actions;
+    let py = db.py();
+    let current = mirror_get_copy(db, mine.get_item("id")?.extract()?, false)?;
+    let action = mirror_auto_action(&mine, &current, comparison)?;
+    if action == "sync" {
+        let plan = comparison.getattr("result")?.get_item("plan")?;
+        return sync.call((), Some(&obj!(py,"plan"=>plan))).map(Some);
+    }
+    progress.set_item("state", action)?;
+    if action == "differs" {
+        log.call_method1(
+            "info",
+            (
+                "зеркало %d→%d: после хода есть различия",
+                mine.get_item("id")?,
+                other.get_item("id")?,
+            ),
+        )?;
+        let (body, url, tag) = mirror_reminder(words.cast()?, &place, &agent, &mine, &other)?;
+        notify.call((uid, body, url, tag), Some(&obj!(py,"kind"=>"service")))?;
+    }
+    Ok(None)
+}
+
+pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<WorkspaceMirrors>()?;
+    m.add_class::<MirrorComparison>()?;
+    m.add_function(wrap_pyfunction!(mirror_schedule, m)?)?;
+    m.add_function(wrap_pyfunction!(mirror_after_compare, m)?)?;
+    Ok(())
+}

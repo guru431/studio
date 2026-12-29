@@ -375,7 +375,7 @@ fn knowledge_deadline(rows: &Value<'_>, key: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn knowledge_verify_bases(
+pub(super) fn knowledge_verify_bases(
     uid: &Value<'_>,
     bases: &Value<'_>,
     visible: &Value<'_>,

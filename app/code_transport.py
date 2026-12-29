@@ -135,6 +135,9 @@ def _refuse(status: int, code: str, message: str, **extra) -> HTTPException:
     return HTTPException(status, {"code": code, "message": message, **extra})
 
 
+REMOTE = core.WorkspaceRemote(_refuse, ODD)
+
+
 def own_agent(request: Request, aid: int, *, shared: bool = False, pid: str | None = None) -> sqlite3.Row:
     """Компьютер учётки запроса, иначе 404 с `computer: true` — страница отличает его от `not_found` моста (нет
     файла, сессии). Его зовёт каждый маршрут раздела — заодно уходит память PDF по сроку."""
@@ -176,37 +179,23 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
     passive, pid, agent, scope = core.workspace_request_scope(
         request, aid, op, args, passive, project_access, (chat_engine, require_engine, _refuse, BAD_BODY))
     try:
-        link = bridge.LINKS.get(aid)
-        if link is None:
-            raise bridge.Offline()  # без знакомства поддержку таймера не проверить: ждать возвращения моста
-        catalog_read, metadata_read = core.bridge_request_read(
-            state.DB, link, args, (request.state.user.id, agent["user_id"], aid), op,
-            (scope is not None, passive, lock_policy.COMPUTER_TIMEOUT),
-            (studio_cli.require, studio_cli.configure, studio_cli.available, _refuse))
+        link, catalog_read, metadata_read = core.workspace_begin_call(
+            state.DB, bridge, args, (request.state.user.id, agent["user_id"], aid), op,
+            (scope is not None, passive, lock_policy.COMPUTER_TIMEOUT), (studio_cli, _refuse))
+        data = None
         try:
             data = await bridge.call(aid, op, bridge.tag(request.state.digest),
                                      **({"timeout": reply_timeout} if reply_timeout is not None else {}), **args)
-            core.workspace_check_turn(link, args, data, _refuse)
-        except BaseException:
-            if "studio_turn" in args:
-                studio_cli.finish(aid, args["studio_turn"])
-            raise
         finally:
-            if metadata_read:
-                link.metadata_reads -= 1
+            core.workspace_end_call(link, aid, args, metadata_read, data, studio_cli.finish, _refuse)
         # The computer may finish its work after logout, expiry, disable or a screen lock.
         # Keeping that result on the computer does not authorize delivery to this request.
         return core.workspace_received(request, aid, (pid, scope), (op, catalog_read, while_locked),
                                        (agent, link, args), data,
                                        (_session_open, project_access, studio_cli, _refuse, HTTPException), bridge.LINKS)
-    except bridge.Offline:
-        error = _refuse(409, "offline", "компьютер не на связи")
-    except TimeoutError:
-        error = _refuse(504, "timeout", "компьютер не ответил")
-    except bridge.BridgeError as e:
-        error = core.bridge_refusal_http(STATUS, aid, e, _refuse)
-    core.workspace_delivery(request, aid, pid, scope is not None, while_locked, None,
-                            (_session_open, project_access, studio_cli.require, _refuse, bridge.LINKS))
+    except (bridge.Offline, TimeoutError, bridge.BridgeError) as e:
+        error = core.workspace_failed_call(request, aid, (pid, scope is not None, while_locked), e, STATUS, bridge,
+                                           (_session_open, project_access, studio_cli.require, _refuse))
     if not quiet:
         _warn(request, aid, op, error)
     raise error

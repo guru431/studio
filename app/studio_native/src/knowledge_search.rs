@@ -169,7 +169,7 @@ fn knowledge_record_page<'py>(
 }
 
 #[pyfunction]
-fn knowledge_mark_deadline<'py>(
+pub(super) fn knowledge_mark_deadline<'py>(
     db: &Obj<'py>,
     uid: i64,
     id: &str,

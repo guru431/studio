@@ -393,18 +393,11 @@ def finish_login(uid: int, request: Request, next_: str = "", *, as_json: bool =
     """Сессия и 303 на `login_target`. `as_json` — ответ `{"next": адрес}` для входа через fetch: `Response.url`
     после перенаправления по стандарту Fetch приходит без фрагмента, и страница потеряла бы `#/…`."""
     import email_accounts
-    ip = client_ip(request)
-    value, device, browser, system, notice = core.login_device(
-        uid, request.cookies.get(COOKIE), request.headers.get("user-agent"), ip,
-        (security.digest, end_session, create_session, session_devices.remember,
-         email_accounts.notice_due, security_log.record),
-    )
-    log.info("вход с %s: успешно", ip)
-    response = core.session_login_response(uid, next_, as_json, value, (email_accounts.has_email, login_target),
-                                           (JSONResponse, RedirectResponse), (_set_cookie, clear_file_cookie))
-    if notice:                       # письмо — после ответа: вход его не ждёт
-        response.background = BackgroundTask(email_accounts.login_notice, uid, clock.NOW(), device, browser, system, ip)
-    return response
+    return core.session_complete(
+        uid, request, (next_, as_json), (COOKIE, client_ip(request), email_accounts),
+        (security.digest, end_session, create_session, session_devices.remember),
+        (RedirectResponse, JSONResponse, login_target, _set_cookie, clear_file_cookie, BackgroundTask),
+        (security_log.record, log, clock.NOW))
 
 
 async def check_password(name: str, password: str, ip: str, source: str = "login") -> int | None:

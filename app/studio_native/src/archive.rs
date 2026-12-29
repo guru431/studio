@@ -91,7 +91,7 @@ impl ArchiveNames {
     fn new() -> Self {
         Self::default()
     }
-    fn chat(&mut self, plain: &str) -> String {
+    pub(super) fn chat(&mut self, plain: &str) -> String {
         self.unique(plain, true)
     }
 }
@@ -120,7 +120,7 @@ pub struct ZipDirectory {
     file_attributes: bool,
     streaming: bool,
     #[pyo3(get)]
-    count: u64,
+    pub(super) count: u64,
 }
 
 fn overflow() -> PyErr {
@@ -192,7 +192,7 @@ impl ZipDirectory {
 #[pymethods]
 impl ZipDirectory {
     #[new]
-    fn new(threshold: u32) -> Self {
+    pub(super) fn new(threshold: u32) -> Self {
         Self {
             threshold: threshold.into(),
             central: vec![],

@@ -39,12 +39,7 @@ LIVE = "(m.expires IS NULL OR m.expires > ?)"
 def expire() -> None:
     """Истёкшие выдачи — прочь, как отзыв (`drop`, `wake`): при первом обращении к выдачам после срока. Внутри
     чужой транзакции не снимает — фильтр `LIVE` всё равно их не пропустит."""
-    if not core.workspace_grants_expired(state.DB, clock.NOW):
-        return
-    with state.transaction(immediate=True, nested=False):
-        grants = core.project_expire_grants(state.DB, clock.NOW())
-    wake(grants)
-    log.info("истекли выдачи доступа к проектам — %d", len(grants))
+    core.workspace_expire_members(state.DB, clock.NOW, wake, log)
 
 
 def projects(uid: int, aid: int) -> list[str]:
@@ -64,10 +59,7 @@ def editable(request: Request, aid: int, pid: str | None) -> None:
 
 
 def agent(uid: int, aid: int, pid: str | None = None, *, shared: bool = False):
-    row = core.member_agent(state.DB, uid, aid, pid, shared, projects)
-    if row is not None:
-        return row
-    raise HTTPException(404, {"code": "not_found", "message": "нет такого компьютера", "computer": True})
+    return core.workspace_accessible_agent(state.DB, uid, aid, pid, shared, projects, HTTPException)
 
 
 def owner(request: Request, aid: int):
@@ -86,14 +78,11 @@ class Role(BaseModel):
 
 async def _check(request: Request, aid: int, pid: str):
     import claude_code
-    if owner(request, aid)["platform"] == "android":
-        raise HTTPException(409, {"code": "unsupported", "message": "Телефон доступен только владельцу"})
-    claude_code.check_pid(pid)
+    checks = owner, claude_code.check_pid, HTTPException
+    core.workspace_share_check(request, aid, pid, None, checks)
     # Подтверждает существование проекта и PIN владельца; названия не сохраняются.
     found = await claude_code.ask(request, aid, "projects")
-    owner(request, aid)
-    if not core.project_present(found, pid):
-        raise HTTPException(404, {"code": "not_found", "message": "нет такого проекта"})
+    core.workspace_share_check(request, aid, pid, found, checks)
 
 
 @router.get("")
@@ -130,22 +119,11 @@ def granted(owner_id: int) -> list[tuple[int, str, int]]:
 
 def revoke(request: Request, aid: int, pid: str, uid: int) -> bool:
     """Отозвать одну выдачу компьютера владельца без похода к мосту: папку могли удалить или переименовать."""
-    row = owner(request, aid)
-    with state.transaction(immediate=True, nested=False):
-        found = core.project_revoke_grant(state.DB, aid, pid, uid)
-    wake([(aid, pid, uid)])
-    if found:
-        _journal(request, row, "remove")
-        log.info("пользователь %d: отозван доступ участника %d к проекту компьютера %d", request.state.user.id, uid, aid)
-    return found
+    return core.workspace_withdraw(state.DB, request, (aid, pid, uid), (owner, wake, _journal, log))
 
 
 def notify_revoked(request: Request, grants) -> None:
-    wake(grants)
-    for row in core.project_revoked_agents(state.DB, request.state.user.id, grants):
-        _journal(request, row, "remove")
-    if grants:
-        log.info("пользователь %d: отозваны все доступы к проектам компьютеров — %d", request.state.user.id, len(grants))
+    core.workspace_grants_removed(state.DB, request, grants, (wake, _journal, log))
 
 
 def leave(request: Request, aid: int) -> int:
@@ -153,26 +131,17 @@ def leave(request: Request, aid: int) -> int:
     След — в журнале безопасности участника и в истории подключений владельца (`claude_code.MEMBER`, без id и
     адреса участника, как новый чат участника). Свой компьютер так не «покинуть» — 404."""
     import claude_code
-    uid = request.state.user.id
-    with state.transaction(immediate=True, nested=False):
-        row, grants = core.project_leave_grants(state.DB, aid, uid)
-    count = core.workspace_member_left(request, aid, row, grants, (wake, auth.client_ip, security_log.record, bridge),
-                                       claude_code.MEMBER, HTTPException)
-    log.info("пользователь %d: покинул совместные проекты компьютера %d — %d", uid, aid, count)
-    return count
+    return core.workspace_depart(state.DB, request, aid, (wake, auth.client_ip, security_log.record, bridge),
+                                 claude_code.MEMBER, HTTPException, log)
 
 
 @router.post("", status_code=201)
 async def add_member(aid: int, pid: str, body: Member, request: Request):
     await _check(request, aid, pid)
     import email_accounts
-    member, created = core.workspace_member_add(state.DB, request, (aid, pid), body, TERMS, bridge.LINKS,
-                                                (email_accounts.limit_recipients, clock.NOW, expire, HTTPException))
-    if created:
-        _journal(request, owner(request, aid), "add")
-        log.info("пользователь %d: выдан доступ участнику %d к проекту компьютера %d",
-                 request.state.user.id, member, aid)
-    return {"id": member}
+    return core.workspace_invite(state.DB, request, (aid, pid), body, (TERMS, bridge.LINKS),
+                                 (email_accounts.limit_recipients, clock.NOW, expire, HTTPException),
+                                 (owner, _journal, log))
 
 
 @router.patch("/{uid}")
@@ -182,21 +151,11 @@ async def set_role(aid: int, pid: str, uid: int, body: Role, request: Request):
     выдача (`_check`: проект есть, компьютер открыт этой сессией, PIN). Журнал — как выдача (`project_member_add`,
     `member_add`): права участника изменились."""
     import claude_code
-    row = owner(request, aid)
-    claude_code.check_pid(pid)
-    expire()
-    current = core.member_role_change(state.DB, aid, pid, uid, body.role)
-    if current is None:
-        raise HTTPException(404, {"code": "not_found", "message": "нет такого участника"})
-    confirm, update = current
-    if confirm:
+    change = core.WorkspaceRoleChange(state.DB, request, (aid, pid, uid), body.role,
+                                      (owner, claude_code.check_pid, expire, HTTPException))
+    if change.confirm:
         await _check(request, aid, pid)
-        expire()
-    if not core.workspace_change_role(state.DB, update):
-        raise HTTPException(404, {"code": "not_found", "message": "нет такого участника"})
-    _journal(request, row, "add")
-    log.info("пользователь %d: роль участника %d проекта компьютера %d изменена", request.state.user.id, uid, aid)
-    return {"role": body.role}
+    return change.apply(state.DB, request, (expire, HTTPException, _journal, log))
 
 
 @router.delete("/{uid}", status_code=204)

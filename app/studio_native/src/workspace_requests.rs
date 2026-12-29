@@ -192,7 +192,7 @@ fn workspace_stream_user<'py>(
 }
 
 #[pyfunction]
-fn workspace_grants_expired<'py>(db: &Obj<'py>, now: &Obj<'py>) -> PyResult<bool> {
+pub(super) fn workspace_grants_expired<'py>(db: &Obj<'py>, now: &Obj<'py>) -> PyResult<bool> {
     Ok(!db.getattr("in_transaction")?.is_truthy()?
         && !db
             .one(
@@ -203,7 +203,10 @@ fn workspace_grants_expired<'py>(db: &Obj<'py>, now: &Obj<'py>) -> PyResult<bool
 }
 
 #[pyfunction]
-fn workspace_change_role<'py>(db: &Obj<'py>, update: &Bound<'py, PyTuple>) -> PyResult<bool> {
+pub(super) fn workspace_change_role<'py>(
+    db: &Obj<'py>,
+    update: &Bound<'py, PyTuple>,
+) -> PyResult<bool> {
     db.call_method1("execute", update)?
         .getattr("rowcount")?
         .is_truthy()
@@ -259,7 +262,7 @@ fn workspace_revision<'py>(
 }
 
 #[pyfunction]
-fn workspace_chat_known<'py>(
+pub(super) fn workspace_chat_known<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     aid: &Obj<'py>,
@@ -273,7 +276,7 @@ fn workspace_chat_known<'py>(
 }
 
 #[pyfunction]
-fn workspace_chat_update<'py>(
+pub(super) fn workspace_chat_update<'py>(
     db: &Obj<'py>,
     scope: (i64, i64, String, String),
     state: &str,
@@ -286,7 +289,7 @@ fn workspace_chat_update<'py>(
 }
 
 #[pyfunction]
-fn workspace_fork_chat<'py>(
+pub(super) fn workspace_fork_chat<'py>(
     db: &Obj<'py>,
     scope: (i64, i64, String, Obj<'py>, String),
     data: &Dict<'py>,
@@ -311,7 +314,7 @@ fn workspace_fork_chat<'py>(
 }
 
 #[pyfunction]
-fn workspace_edit_prompt<'py>(
+pub(super) fn workspace_edit_prompt<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     aid: &Obj<'py>,

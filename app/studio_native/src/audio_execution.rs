@@ -73,7 +73,7 @@ fn audio_store_stage<'py>(
 }
 
 #[pyfunction]
-fn audio_take_next<'py>(
+pub(super) fn audio_take_next<'py>(
     db: &V<'py>,
     dispatch: PyRef<'_, AudioDispatch>,
     uid: &V<'py>,
@@ -128,7 +128,7 @@ fn audio_resume_queues(
 }
 
 #[pyfunction]
-fn audio_finish_unstarted(
+pub(super) fn audio_finish_unstarted(
     jobs: &D<'_>,
     job: &V<'_>,
     interrupted: &str,
@@ -316,7 +316,7 @@ fn transcript_next_text<'py>(
 }
 
 #[pyfunction]
-fn transcript_after_upload(
+pub(super) fn transcript_after_upload(
     uid: &V<'_>,
     source: &V<'_>,
     restricted: &V<'_>,

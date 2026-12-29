@@ -148,7 +148,7 @@ fn enrollment_needs_email<'py>(
 }
 
 #[pyfunction]
-fn enrollment_commit<'py>(
+pub(super) fn enrollment_commit<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     ip: &Obj<'py>,
@@ -197,7 +197,7 @@ fn enrollment_commit<'py>(
 }
 
 #[pyfunction]
-fn enrollment_replaced<'py>(
+pub(super) fn enrollment_replaced<'py>(
     request: &Obj<'py>,
     uid: &Obj<'py>,
     aid: &Obj<'py>,

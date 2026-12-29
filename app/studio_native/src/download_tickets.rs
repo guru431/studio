@@ -196,7 +196,7 @@ pub(super) fn mcp_stream_headers<'py>(
 }
 
 #[pyfunction]
-fn personal_link_range<'py>(
+pub(super) fn personal_link_range<'py>(
     header: &str,
     size: u64,
     base: &Dict<'py>,

@@ -91,7 +91,7 @@ fn photo_guard(
 }
 
 #[pyfunction]
-fn photo_series_request<'py>(
+pub(super) fn photo_series_request<'py>(
     uid: i64,
     body: &V<'py>,
     inputs: Pair<'py>,
@@ -144,7 +144,7 @@ fn photo_series_request<'py>(
 }
 
 #[pyfunction]
-fn photo_series_input<'py>(
+pub(super) fn photo_series_input<'py>(
     body: &V<'py>,
     image: &V<'py>,
     count: usize,
@@ -172,7 +172,7 @@ fn photo_series_input<'py>(
 }
 
 #[pyfunction]
-fn photo_live_files(
+pub(super) fn photo_live_files(
     uid: i64,
     saved: &V<'_>,
     ids: &V<'_>,
@@ -195,7 +195,7 @@ fn photo_live_files(
 }
 
 #[pyfunction]
-fn photo_upscale_job<'py>(
+pub(super) fn photo_upscale_job<'py>(
     uid: i64,
     engine: Pair<'py>,
     source: Triple<'py>,
@@ -221,7 +221,7 @@ fn photo_upscale_job<'py>(
 }
 
 #[pyfunction]
-fn photo_text_job<'py>(
+pub(super) fn photo_text_job<'py>(
     uid: i64,
     engine: Pair<'py>,
     prompt: &V<'py>,
@@ -332,7 +332,7 @@ fn video_input_frame<'py>(
 }
 
 #[pyfunction]
-fn video_model_request<'py>(
+pub(super) fn video_model_request<'py>(
     uid: i64,
     body: &V<'py>,
     resolve: &V<'py>,

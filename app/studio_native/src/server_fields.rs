@@ -137,7 +137,7 @@ fn authenticator_uri(
 }
 
 #[pyfunction]
-fn backup_labels(codes: Vec<String>) -> Vec<String> {
+pub(super) fn backup_labels(codes: Vec<String>) -> Vec<String> {
     codes
         .into_iter()
         .map(|mut c| {

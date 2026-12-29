@@ -139,7 +139,7 @@ fn session_password_finish<'py>(
 }
 
 #[pyfunction]
-fn session_login_response<'py>(
+pub(super) fn session_login_response<'py>(
     uid: i64,
     next_: &Obj<'py>,
     as_json: bool,
@@ -168,7 +168,7 @@ fn session_login_response<'py>(
 }
 
 #[pyfunction]
-fn session_login_failure<'py>(
+pub(super) fn session_login_failure<'py>(
     row: &Obj<'py>,
     ok: bool,
     source: &Obj<'py>,
@@ -423,7 +423,7 @@ fn passkey_save_registration<'py>(
 }
 
 #[pyfunction]
-fn session_unlocked(
+pub(super) fn session_unlocked(
     request: &Obj<'_>,
     method: &str,
     now: &Obj<'_>,

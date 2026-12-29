@@ -208,7 +208,11 @@ pub(super) fn translation_free_recent(
 }
 
 #[pyfunction]
-fn translation_upload_name(name: &str, ext: &str, photo: bool) -> (String, Option<&'static str>) {
+pub(super) fn translation_upload_name(
+    name: &str,
+    ext: &str,
+    photo: bool,
+) -> (String, Option<&'static str>) {
     let target = if photo {
         Some(".png")
     } else {

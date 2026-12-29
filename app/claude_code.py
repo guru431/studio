@@ -35,7 +35,6 @@ import code_transport
 import code_visualizations
 import mirror_groups
 import project_access
-import re
 import state
 from studio_native import core
 import studio_cli
@@ -48,7 +47,7 @@ from code_files import (
     check_path, project_skills,
 )
 from code_transport import (
-    ACCESS, CHECK_SEC, IMAGE_MAX, MEMBER, ODD, PATH_MAX, PDFS, PDF_TTL_SEC, PING_SEC, PIN_MAX,
+    ACCESS, CHECK_SEC, IMAGE_MAX, MEMBER, ODD, PATH_MAX, PDFS, PDF_TTL_SEC, PING_SEC, PIN_MAX, REMOTE,
     RECEIPTS, RECEIPTS_MAX, RECEIPT_SEC, SSE_HEADERS, _BridgeJSON, _Watch, _event, _events,
     _expire_receipts, _first, _prior, _refuse, _relay, _session_open, _time, _turn_back, ask,
     chat_engine, check_chat, check_pid, open_without_pin, own_agent, require_capability,
@@ -74,16 +73,15 @@ class NewProject(BaseModel):
 @router.post("/agents/{aid}/open", status_code=204)
 async def open_agent(aid: int, body: Open, request: Request):
     agent = own_agent(request, aid, shared=True)
-    if agent["user_id"] != request.state.user.id:
-        await code_transport.ask(request, aid, "projects")
-        return Response(status_code=204)
+    op, fields, event = REMOTE.open(request, agent, body.pin)
     try:
-        await code_transport.ask(request, aid, "open", pin=body.pin)
+        await code_transport.ask(request, aid, op, **fields)
     except HTTPException as e:
-        if e.detail["code"] in ("pin", "pin_locked"):
+        if event and e.detail["code"] in ("pin", "pin_locked"):
             _event(request, agent, "pin_fail")
         raise
-    _event(request, agent, "pin_ok" if body.pin is not None and agent["has_pin"] else "open")
+    if event:
+        _event(request, agent, event)
     return Response(status_code=204)
 
 
@@ -113,10 +111,7 @@ async def project_create(aid: int, body: NewProject, request: Request):
 @router.get("/agents/{aid}/projects/{pid}/summary")
 async def project_summary(aid: int, pid: str, request: Request):
     code_transport.project_request(request, aid, pid)
-    link = bridge.LINKS.get(aid)
-    if link is not None and not link.hello.get("project_summary"):
-        raise _refuse(409, "unsupported", "обновите мост на компьютере для сведений о проектах")
-    options, last = core.agent_summary_options(request.query_params)
+    options, last = REMOTE.summary(bridge.LINKS.get(aid), request.query_params)
     data = await code_transport.ask(request, aid, "project_summary", project=pid, **options)
     result = core.project_status(data, options["code_size"])
     if last:
@@ -133,20 +128,16 @@ class McpSettings(BaseModel):
 async def mcp_settings(aid: int, pid: str, request: Request,
                        engine: Literal["claude", "codex", "opencode", "deepseek", "antigravity", "pi"] = "claude"):
     code_transport.project_request(request, aid, pid, owner=True, capability="mcp")
-    if engine in bridge.ENGINE_FEATURES:
-        require_engine_feature(aid, engine, "mcp")
-    return _relay(await code_transport.ask(request, aid, "mcp_get", project=pid, engine=engine))
+    args = REMOTE.mcp(aid, pid, engine, None, bridge.ENGINE_FEATURES, require_engine_feature)
+    return _relay(await code_transport.ask(request, aid, "mcp_get", **args))
 
 
 @router.put("/agents/{aid}/projects/{pid}/mcp")
 async def save_mcp_settings(aid: int, pid: str, body: McpSettings, request: Request,
                             engine: Literal["claude", "codex", "opencode", "deepseek", "antigravity", "pi"] = "claude"):
     code_transport.project_request(request, aid, pid, owner=True, capability="mcp")
-    if engine in bridge.ENGINE_FEATURES:
-        require_engine_feature(aid, engine, "mcp")
-    if len(core.json_encode(body.config, ensure_ascii=True)) > 65536:
-        raise _refuse(413, "too_large", "Настройки MCP больше 64 КиБ")
-    return _relay(await code_transport.ask(request, aid, "mcp_save", project=pid, engine=engine, config=body.config))
+    args = REMOTE.mcp(aid, pid, engine, body.config, bridge.ENGINE_FEATURES, require_engine_feature)
+    return _relay(await code_transport.ask(request, aid, "mcp_save", **args))
 
 
 @router.get("/agents/{aid}/info")
@@ -166,26 +157,15 @@ async def terminal_info(aid: int, request: Request):
     from terminal_links import clean
 
     project_access.owner(request, aid)
-    require_capability(aid, 'terminal')
-    link = bridge.LINKS.get(aid)
-    if link is not None and link.hello.get('platform') != 'linux':
-        raise _refuse(409, 'unsupported', 'Терминал доступен для компьютера с Linux')
+    REMOTE.terminal(aid, bridge.LINKS, require_capability)
     data = await code_transport.ask(request, aid, 'terminal_info')
-    try:
-        links = clean(data)
-    except ValueError:
-        raise _refuse(502, 'invalid', 'Проверьте адреса терминала в локальном меню моста') from None
-    return _BridgeJSON(links, headers={'Cache-Control': 'no-store'})
+    return _BridgeJSON(REMOTE.terminal_links(data, clean), headers={'Cache-Control': 'no-store'})
 
 
 async def _phone(request, aid, op, **args):
-    if project_access.owner(request, aid)["platform"] != "android":
-        raise _refuse(409, "unsupported", "Требуется телефон с Android")
-    if op == "android_project_action":
-        require_capability(aid, "android_projects")
+    REMOTE.phone(request, aid, op, args, (project_access.owner, require_capability))
     data = await code_transport.ask(request, aid, op, **args)
-    waiting = op in ("android_app_action", "android_project_action") and data.get("waiting") is True
-    return _BridgeJSON(data, status_code=202 if waiting else 200, headers={"Cache-Control": "no-store"})
+    return _BridgeJSON(data, status_code=REMOTE.phone_status(op, data), headers={"Cache-Control": "no-store"})
 
 
 @router.get("/agents/{aid}/android/status")
@@ -195,8 +175,6 @@ async def phone_status(aid: int, request: Request):
 
 @router.get("/agents/{aid}/android/apps")
 async def phone_apps(aid: int, request: Request, cursor: int = 0, limit: int = 50):
-    if not 0 <= cursor <= 100000 or not 1 <= limit <= 100:
-        raise _refuse(422, "invalid", "Проверьте границы страницы")
     return await _phone(request, aid, "android_apps", cursor=cursor, limit=limit)
 
 
@@ -219,15 +197,11 @@ class PhoneProjectAction(BaseModel, extra="forbid"):
 
 @router.post("/agents/{aid}/android/projects/action")
 async def phone_project_action(aid: int, request: Request, body: PhoneProjectAction):
-    if (body.action == "remove") != (body.project is not None):
-        raise _refuse(422, "invalid", "Проверьте действие с папкой")
     return await _phone(request, aid, "android_project_action", **body.model_dump(exclude_none=True))
 
 
 @router.get("/agents/{aid}/android/actions/{action_id}")
 async def phone_outcome(aid: int, request: Request, action_id: str):
-    if not re.fullmatch("[0-9a-f]{32}", action_id):
-        raise _refuse(422, "invalid", "Неверный номер действия")
     return await _phone(request, aid, "android_action_status", request_id=action_id, passive=True)
 
 
@@ -246,10 +220,7 @@ async def phone_pause(aid: int, pid: str, chat: str, request: Request, body: Pho
 async def install_studio_cli(aid: int, request: Request):
     core.device_cli_install(request, aid, bridge.LINKS, (project_access.owner, studio_cli.require, _refuse))
     data = await code_transport.ask(request, aid, "studio_install", studio_allowed=True)
-    try:
-        return core.agent_install_state(bridge.LINKS.get(aid), data)
-    except ValueError:
-        raise _refuse(502, "invalid", ODD) from None
+    return REMOTE.installation(bridge.LINKS.get(aid), data)
 
 
 @router.get('/agents/{aid}/software')
@@ -288,11 +259,7 @@ async def software_update(aid: int, tool: str, request: Request, installation: s
     from computer_info import INSTALLATION, SOFTWARE, software
 
     own_agent(request, aid)
-    require_capability(aid, 'software_versions')
-    try:
-        selector = core.device_software_request(aid, tool, installation, (SOFTWARE, INSTALLATION), require_capability)
-    except ValueError as exc:
-        raise _refuse(422, 'invalid', str(exc)) from None
+    selector = REMOTE.software(aid, tool, installation, (SOFTWARE, INSTALLATION), require_capability)
     return _BridgeJSON(software(await code_transport.ask(request, aid, 'software_update', software=tool, **selector), inventory=inventory),
                        headers={'Cache-Control': 'no-store'})
 

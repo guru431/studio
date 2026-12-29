@@ -264,7 +264,7 @@ pub struct DownloadAttempts {
 #[pymethods]
 impl DownloadAttempts {
     #[new]
-    fn new(options: &Dict<'_>) -> PyResult<Self> {
+    pub(super) fn new(options: &Dict<'_>) -> PyResult<Self> {
         let flag = |key: &str| options.call_method1("get", (key,))?.is_truthy();
         let mut routes = Vec::new();
         if flag("fallback_routes")? {
@@ -283,7 +283,13 @@ impl DownloadAttempts {
         })
     }
 
-    fn retry(&mut self, code: i64, reason: &str, login: bool, error: &str) -> Option<&'static str> {
+    pub(super) fn retry(
+        &mut self,
+        code: i64,
+        reason: &str,
+        login: bool,
+        error: &str,
+    ) -> Option<&'static str> {
         if !reason.is_empty() {
             return None;
         }

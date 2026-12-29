@@ -146,9 +146,9 @@ pub fn bridge_bytes<'py>(data: &Value<'py>, limit: usize) -> PyResult<Value<'py>
 #[pyclass]
 pub struct TextPreview {
     #[pyo3(get)]
-    snapshot: Option<String>,
+    pub(super) snapshot: Option<String>,
     #[pyo3(get)]
-    offset: usize,
+    pub(super) offset: usize,
     size: Option<usize>,
     max: usize,
     chunk: usize,
@@ -158,7 +158,7 @@ pub struct TextPreview {
 #[pymethods]
 impl TextPreview {
     #[new]
-    fn new(max: usize, chunk: usize) -> Self {
+    pub(super) fn new(max: usize, chunk: usize) -> Self {
         Self {
             snapshot: None,
             offset: 0,
@@ -170,11 +170,11 @@ impl TextPreview {
     }
 
     #[getter]
-    fn complete(&self) -> bool {
+    pub(super) fn complete(&self) -> bool {
         self.size == Some(self.offset)
     }
 
-    fn append<'py>(&mut self, part: &Value<'py>) -> PyResult<Value<'py>> {
+    pub(super) fn append<'py>(&mut self, part: &Value<'py>) -> PyResult<Value<'py>> {
         let encoded = at(part, &["data"])
             .filter(|v| v.is_instance_of::<PyString>())
             .ok_or_else(invalid)?;

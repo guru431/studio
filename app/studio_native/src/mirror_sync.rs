@@ -17,7 +17,7 @@ type Tuple<'py> = Bound<'py, PyTuple>;
 
 // Один набор изменений для чтения, применения и следующего состояния обеих сторон.
 #[pyclass]
-struct MirrorTransfer {
+pub(super) struct MirrorTransfer {
     updates: Py<PyDict>,
     remove: Py<PyList>,
     total: u128,
@@ -28,7 +28,7 @@ struct MirrorTransfer {
 #[pymethods]
 impl MirrorTransfer {
     #[new]
-    fn new<'py>(
+    pub(super) fn new<'py>(
         comparison: &Obj<'py>,
         selected: &Obj<'py>,
         select: &Obj<'py>,
@@ -74,13 +74,13 @@ impl MirrorTransfer {
     }
 
     #[staticmethod]
-    fn chunks<'py>(reads: &List<'py>, data: &Dict<'py>) -> PyResult<(Obj<'py>, usize)> {
+    pub(super) fn chunks<'py>(reads: &List<'py>, data: &Dict<'py>) -> PyResult<(Obj<'py>, usize)> {
         let chunks = data.call_method1("get", ("chunks",))?;
         let size = mirror_chunk_bytes(reads, &chunks)?;
         Ok((chunks, size))
     }
 
-    fn application<'py>(
+    pub(super) fn application<'py>(
         &self,
         comparison: &Obj<'py>,
         latest: &Obj<'py>,
@@ -206,7 +206,7 @@ fn mirror_record_sync<'py>(
 }
 
 #[pyfunction]
-fn mirror_begin_manual<'py>(
+pub(super) fn mirror_begin_manual<'py>(
     mine: &Obj<'py>,
     other: &Obj<'py>,
     transfers: &Dict<'py>,
@@ -227,7 +227,7 @@ fn mirror_begin_manual<'py>(
 }
 
 #[pyfunction]
-fn mirror_resolution<'py>(
+pub(super) fn mirror_resolution<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     update: &Dict<'py>,
@@ -309,7 +309,7 @@ fn mirror_preview_destinations<'py>(items: &List<'py>, read: &Obj<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn mirror_destination_valid<'py>(
+pub(super) fn mirror_destination_valid<'py>(
     target: &Dict<'py>,
     project: &Obj<'py>,
     expected: &Obj<'py>,

@@ -112,7 +112,7 @@ fn turn_cleaner_preview<'py>(
 }
 
 #[pyfunction]
-fn turn_profile_settings<'py>(
+pub(super) fn turn_profile_settings<'py>(
     uid: &Obj<'py>,
     row: &Obj<'py>,
     conn: &Obj<'py>,

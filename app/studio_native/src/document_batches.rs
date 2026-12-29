@@ -39,7 +39,11 @@ fn scan_spot_groups<'py>(lines: &Value<'py>, gap: f64, heights: f64) -> PyResult
 }
 
 #[pyfunction]
-fn scan_saved_boxes<'py>(py: Python<'py>, content: &str, scale: u32) -> PyResult<Value<'py>> {
+pub(super) fn scan_saved_boxes<'py>(
+    py: Python<'py>,
+    content: &str,
+    scale: u32,
+) -> PyResult<Value<'py>> {
     let lines = spot_lines(content, scale);
     let rows = PyList::new(
         py,
@@ -98,7 +102,7 @@ fn scan_waiting_count(pages: &Value<'_>) -> PyResult<usize> {
 }
 
 #[pyfunction]
-fn translation_numbered(
+pub(super) fn translation_numbered(
     batch: &List<'_>,
     parts: usize,
 ) -> PyResult<(usize, usize, String, String)> {
@@ -107,7 +111,7 @@ fn translation_numbered(
 }
 
 #[pyfunction]
-fn translation_numbered_result(
+pub(super) fn translation_numbered_result(
     batch: &List<'_>,
     answer: &str,
 ) -> PyResult<Option<Vec<(i64, String)>>> {
@@ -238,7 +242,7 @@ pub(super) fn document_visible_query<'py>(
 }
 
 #[pyfunction]
-fn document_list_filter(hidden: Option<&str>) -> String {
+pub(super) fn document_list_filter(hidden: Option<&str>) -> String {
     let mut filter = " AND deleted IS NULL".to_owned();
     if let Some(sql) = hidden.filter(|v| !v.is_empty()) {
         filter.push_str(" AND id NOT IN (");

@@ -25,7 +25,9 @@ fn knowledge_active_source<'py>(
 }
 
 #[pyfunction]
-fn knowledge_unit_vector<'py>(values: &Bound<'py, PyList>) -> PyResult<Bound<'py, PyBytes>> {
+pub(super) fn knowledge_unit_vector<'py>(
+    values: &Bound<'py, PyList>,
+) -> PyResult<Bound<'py, PyBytes>> {
     let py = values.py();
     // Сохраняем округление hypot до упаковки float32, включая крайние масштабы.
     let norm = py

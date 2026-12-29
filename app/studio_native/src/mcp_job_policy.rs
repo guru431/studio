@@ -13,7 +13,7 @@ type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Checks<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn mcp_model_messages<'py>(
+pub(super) fn mcp_model_messages<'py>(
     tool: &Obj<'py>,
     messages: &Bound<'py, PyList>,
     limits: (usize, usize, usize),
@@ -47,7 +47,7 @@ fn destination<'py>(item: &Obj<'py>, stamp: &Obj<'py>) -> PyResult<(Obj<'py>, Ob
 }
 
 #[pyfunction]
-fn mcp_model_recipient<'py>(
+pub(super) fn mcp_model_recipient<'py>(
     sid: &Obj<'py>,
     item: &Obj<'py>,
     target: &Obj<'py>,
@@ -71,7 +71,7 @@ fn mcp_model_recipient<'py>(
 }
 
 #[pyfunction]
-fn mcp_model_current(
+pub(super) fn mcp_model_current(
     uid: &Obj<'_>,
     sid: &Obj<'_>,
     current: &Obj<'_>,

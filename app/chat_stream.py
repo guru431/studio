@@ -327,65 +327,27 @@ class StreamTask:
                     self._cleaner_request(r)
                 if r.status_code != 200:
                     await r.aread()
-                    handlers = cleaner_route.refusal, cleaner_route.forget, upstream.deployment_failure, chat_context._usage_refused
-                    status = core.dialog_gateway_status(self, r, routed, silent, part, send_usage, handlers)
-                    if status == "cleaner":
-                        chat_limits.log.info("чат %s: ответ %s — ход через Cleaner: код %d", self.chat_id[:8], self.message_id[:8],
-                                 r.status_code)
-                        return cleaner_route.words(r), None, [], ""
-                    if status == "busy":
-                        return None, chat_limits.BUSY, [], ""
-                    if status == "usage":
-                        core.refused_usage(chat_limits.NO_USAGE, self.conn.id, recipient, chat_limits.CONTEXT_KEEP)
-                        chat_limits.log.info("чат %s: ответ %s — подключение %d не приняло stream_options", self.chat_id[:8],
-                                 self.message_id[:8], self.conn.id)
+                    refusal = core.chat_gateway_refusal(self, r, (routed, silent, part), (offer, builtin_only),
+                                                        recipient, (cleaner_route, upstream, profiles),
+                                                        (chat_limits, (send_usage, chat_context._usage_refused)))
+                    if refusal is None:
                         return await self._round(payload, offer, builtin_only, silent=silent, part=part)
-                    if status == "bad":
-                        reason, words, ending = core.round_refusal(self, r.text, offer, builtin_only, profiles, chat_limits)
-                        if reason == "length":
-                            chat_limits.log.info("чат %s: ответ %s — шлюз отказал по длине контекста", self.chat_id[:8],
-                                                 self.message_id[:8])
-                        elif reason == "effort":
-                            chat_limits.log.info("чат %s: ответ %s — подключение не приняло уровень рассуждения",
-                                                 self.chat_id[:8], self.message_id[:8])
-                        elif reason == "profile":
-                            chat_limits.log.info("чат %s: ответ %s — подключение не приняло параметр профиля",
-                                                 self.chat_id[:8], self.message_id[:8])
-                        if reason is not None:
-                            return words, ending, [], ""
-                    return upstream.gateway_error(r, self.conn), None, [], ""
+                    return refusal
                 self._card_free()
                 async for line in r.aiter_lines():
-                    # срок части или всего ответа в круге части — ошибка части; пометку срока ставит сам ход
-                    if part and clock.NOW() > min(self.deadline, self.part_deadline):
-                        return chat_parts.TIME, None, [], stream.text
-                    if clock.NOW() > self.deadline:
-                        return self._cut_time(), None, [], stream.text
-                    done, error = stream.feed(line, self, calls, usage, clock.NOW)
+                    done, error = stream.feed_checked(line, self, calls, usage, clock.NOW)
                     if error is not None:
                         return error, None, [], stream.text
                     if done:
                         break
         except HTTPException as exc:                 # контекст Cleaner не получен (cleaner_route.context)
             return _http_message(exc), None, [], stream.text
-        except upstream.UpstreamRefused as e:
-            if routed and e.reason not in ("changed", "token"):   # отказ адресу самого Cleaner
-                return cleaner_route.UNLISTED, None, [], stream.text
-            return upstream.refused_words(e, self.conn), None, [], stream.text
-        except httpx.TimeoutException:
-            if routed:
-                return f"Cleaner не ответил за {chat_limits.STREAM_READ_SEC} с", None, [], stream.text
-            return f"шлюз не ответил за {chat_limits.STREAM_READ_SEC} с", None, [], stream.text
-        except httpx.HTTPError as e:
-            if routed and isinstance(e, httpx.ConnectError):
-                return cleaner_route.DOWN, None, [], stream.text
-            if routed:
-                return f"связь с Cleaner оборвалась: {type(e).__name__}", None, [], stream.text
-            return f"шлюз недоступен: {type(e).__name__}", None, [], stream.text
+        except (upstream.UpstreamRefused, httpx.HTTPError) as exc:
+            words = core.chat_gateway_failure(self, exc, routed, chat_limits.STREAM_READ_SEC,
+                                               (cleaner_route, upstream, httpx))
+            return words, None, [], stream.text
         finally:
-            self._think_end()
-            if not silent and stream.started is not None:
-                self.gen_sec = (self.gen_sec or 0.0) + clock.NOW() - stream.started
+            stream.finish(self, clock.NOW)
         return core.stream_round_result(self, stream, usage, sent, silent, calls,
                                         (chat_context.note_usage, chat_context.ToolCall, chat_limits.MODEL_ABORTED))
 
@@ -501,30 +463,16 @@ class StreamTask:
         import mcp_files
         positions = core.tool_positions(calls, start)     # run_part не занимает место среди CALLS_PER_ROUND
         for i, (c, n) in enumerate(zip(calls, positions, strict=True)):
-            if not self.protected and protected_policy.dialog(self.user_id, self.chat_id):
-                self._protect()
-            if self.part is not None and clock.NOW() > min(self.deadline, self.part_deadline):   # внутри части — её
-                # ошибка (и по сроку части), пометку срока ответа ставит ход
-                return chat_parts.TIME
-            if clock.NOW() > self.deadline:
-                return self._cut_time()
-            labels = chat_pending.GONE, mcp_client.URL_REFUSED, chat_parts.NEEDS_CONFIRM
-            kind, key, blocked = core.turn_prepare_call(self, calls, i, n, (web.NAMES, chat_tools.KIND_OF),
-                                                       (web.args_of, mcp_client.has_url), labels)
-            if blocked is not None:
-                step = blocked
-            elif self.mcp and c.name in self.mcp.calls:
-                hint = self.mcp.confirm_hint(c.name)
-                event, step, ask = core.turn_mcp_action(self, c, n, hint, mcp_sources.confirm_needed, web.args_of, chat_limits)
-                if ask is not None:
-                    view = core.turn_confirm_view(*ask, chat_pending.arguments_view(c.arguments), hint)
-                    await chat_pending.pause(self, "confirm", c, view)
-                    return chat_limits.PAUSED
-                self.put("tool", event)
+            action, key, step, detail = core.chat_next_call(self, calls, i, n, (chat_tools, chat_pending, chat_parts))
+            if action == "stop":
+                return step
+            if action == "pause":
+                await chat_pending.pause(self, "confirm", c, detail)
+                return chat_limits.PAUSED
+            if action == "mcp":
                 try:
                     if step is None:
-                        contract = self.confirmed_contract if c is self.confirmed else None
-                        step = chat_records._sane_strings(await self.mcp.call(c.name, c.arguments, confirmed_contract=contract))
+                        step = chat_records._sane_strings(await self.mcp.call(c.name, c.arguments, confirmed_contract=detail))
                         if "error" not in step:
                             self.seen.add(key)          # вызов уже состоялся, даже если его результат не помещается
                         step = self._fit(step)
@@ -532,29 +480,20 @@ class StreamTask:
                     if not self.protected and self.mcp.reached_protected():
                         self._protect()
                 await mcp_files.keep_results(self, step)
-            elif (c.name == "run_part" and self.part is None and not self.builtin_off
-                    and chat_tools.parts_offered(self.chat_id)):
+            elif action == "part":
                 held, self.round_images = self.round_images, []   # картинки части — в её запросе, не в круге хода
                 step = await chat_parts.run(self, c)
                 self.round_images = held
-            elif c.name in chat_tools.NAMES and not self.builtin_off:
-                # событие на каждый шаг встроенного, как у MCP: счётчик вызовов строки состояния «Чата» (п. 16)
-                event, step = core.turn_builtin_action(c.name, chat_tools.KIND_OF[c.name], n, chat_limits)
-                self.put("tool", event)
-                if step is None:
-                    step = await chat_tools.call(self, c)
-                    if self.paused:
-                        return chat_limits.PAUSED
-                    step = core.turn_fit_builtin(c.name, step, self._fit)
-            else:
-                event, step = core.turn_web_action(self, c, kind, n, web, chat_limits)
-                if event is not None:
-                    self.put("tool", event)
-                    primary = self.mcp.search if self.mcp and self.mcp.web_search_name is not None else None
-                    step = self._fit(await web.call(c.name, c.arguments, lambda: web.exa_key(self.user_id),
-                                                    self.tools, self.known, primary_search=primary,
-                                                    web_on=self._web_on, page_cache=self.page_cache))
-                    self.known |= web.found_links(step)
+            elif action == "builtin" and step is None:
+                step = await chat_tools.call(self, c)
+                if self.paused:
+                    return chat_limits.PAUSED
+                step = core.turn_fit_builtin(c.name, step, self._fit)
+            elif action == "web":
+                step = self._fit(await web.call(c.name, c.arguments, lambda: web.exa_key(self.user_id),
+                                                self.tools, self.known, primary_search=detail,
+                                                web_on=self._web_on, page_cache=self.page_cache))
+                self.known |= web.found_links(step)
             images = core.turn_record_call(step, self.seen, key)  # MCP отмечен до проверки контекста
             if images:
                 await self._result_images(step, images)
@@ -643,14 +582,8 @@ class StreamTask:
         except OSError as e:
             chat_limits.log.warning("чат %s: вложение не прочиталось (%s)", self.chat_id[:8], type(e).__name__)
             return chat_limits.STORAGE
-        calls = core.turn_resume_tools(self, r, self.mcp.calls if self.mcp else {}, chat_context.ToolCall)
-        if r["action"] == "run":
-            return await self._calls(calls, r["index"])
-        step = chat_pending.resume_step(r["kind"], r["action"], r["answer"], r["view"])
-        self.seen.add(self._seen_key(calls[0]))      # отказ и ответ — тоже результат: повтор не спросит снова
-        self._step(step)
-        core.turn_tool_response(self, calls[0], step, chat_core._for_model)
-        return await self._calls(calls[1:], r["index"] + 1)
+        calls, start = core.chat_resume_calls(self, r, chat_context.ToolCall, chat_pending.resume_step, chat_core._for_model)
+        return await self._calls(calls, start)
 
     def _step(self, step: dict) -> None:
         """Шаг ответа — в `steps` и сразу в `messages.tools`; в журнал — только вид и итог. Шаг, уже лежащий в `steps`

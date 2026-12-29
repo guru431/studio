@@ -77,7 +77,7 @@ fn mail_code_attempt<'py>(
 }
 
 #[pyfunction]
-fn mail_invite_accept<'py>(
+pub(super) fn mail_invite_accept<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     uid: i64,
@@ -96,7 +96,7 @@ fn mail_invite_accept<'py>(
 }
 
 #[pyfunction]
-fn mail_recover<'py>(
+pub(super) fn mail_recover<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     now: f64,
@@ -117,7 +117,7 @@ fn mail_recover<'py>(
 }
 
 #[pyfunction]
-fn mail_change<'py>(
+pub(super) fn mail_change<'py>(
     db: &Obj<'py>,
     uid: i64,
     email: &Obj<'py>,
@@ -165,7 +165,7 @@ fn authenticator_clear(db: &Obj<'_>, uid: i64) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn authenticator_enable<'py>(
+pub(super) fn authenticator_enable<'py>(
     db: &Obj<'py>,
     uid: i64,
     encrypted: &Obj<'py>,

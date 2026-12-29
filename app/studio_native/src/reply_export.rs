@@ -343,7 +343,7 @@ pub(crate) fn chat_archive_size<'py>(text: &Value<'py>, local: &List<'py>) -> Py
 }
 
 #[pyfunction]
-fn chat_archive_crc(py: Python<'_>, data: &[u8], prior: u32) -> u32 {
+pub(super) fn chat_archive_crc(py: Python<'_>, data: &[u8], prior: u32) -> u32 {
     py.detach(|| {
         let mut crc = crc32fast::Hasher::new_with_initial(prior);
         crc.update(data);

@@ -184,6 +184,18 @@ fn library_stage<'py>(
     legacy: bool,
     copy: &Value<'py>,
 ) -> PyResult<Dict<'py>> {
+    stage_entries(names, output, temp, legacy, |source, target| {
+        copy.call1((source, target)).map(|_| ())
+    })
+}
+
+pub(super) fn stage_entries<'py>(
+    names: &Value<'py>,
+    output: &Value<'py>,
+    temp: &Value<'py>,
+    legacy: bool,
+    copy: impl Fn(&Value<'py>, &Value<'py>) -> PyResult<()>,
+) -> PyResult<Dict<'py>> {
     let prepared = PyDict::new(names.py());
     for (index, item) in names.try_iter()?.enumerate() {
         let source = output.call_method1("joinpath", (item?,))?;
@@ -200,7 +212,7 @@ fn library_stage<'py>(
             return Err(PyFileNotFoundError::new_err(()));
         }
         let target = child(temp, &index.to_string())?;
-        copy.call1((&source, &target))?;
+        copy(&source, &target)?;
         prepared.set_item(index, (target, modified(&source)?))?;
     }
     Ok(prepared)

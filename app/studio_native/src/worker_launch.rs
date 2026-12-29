@@ -5,7 +5,7 @@ use crate::tracks::track_commands;
 use crate::workbench::{download_config, edit_config};
 use crate::worker_control::worker_waiting;
 use crate::worker_pipeline::{worker_ini, worker_line_event};
-use crate::worker_schedule::{worker_candidate, worker_edit, worker_launcher};
+use crate::worker_schedule::{worker_candidate, worker_edit};
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -15,8 +15,17 @@ type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 type Command<'py> = (List<'py>, Dict<'py>);
-type DownloadTools<'py> = (Value<'py>, Value<'py>, Value<'py>, Value<'py>);
-type EditTools<'py> = (Value<'py>, Value<'py>, Value<'py>, Value<'py>, u64);
+type DownloadTools<'py> = (Value<'py>, Value<'py>);
+type EditTools<'py> = (Value<'py>, Value<'py>, u64);
+
+fn helper_command<'py>(mode: &str, args: &Value<'py>) -> PyResult<Command<'py>> {
+    let py = args.py();
+    let command = PyList::new(py, [mode])?;
+    for arg in args.try_iter()? {
+        command.append(arg?.str()?)?;
+    }
+    Ok((PyList::new(py, [command])?, PyDict::new(py)))
+}
 
 fn child<'py>(path: &Value<'py>, name: &str) -> PyResult<Value<'py>> {
     path.call_method1("joinpath", (name,))
@@ -41,17 +50,15 @@ fn worker_download_plan<'py>(
     binary: &str,
     tools: DownloadTools<'py>,
 ) -> PyResult<Command<'py>> {
-    let (script, metadata, program, copy) = tools;
+    let (script, copy) = tools;
     let py = path.py();
     let run = child(path, "run")?;
     run.call_method1("mkdir", (0o700,))?;
     let urls = opts.as_any().get_item("urls")?;
     if opts.call_method1("get", ("metadata_only",))?.is_truthy()? {
-        let helper = child(&run, "metadata.py")?;
-        copy.call1((metadata, &helper))?;
         write_text(&child(&run, "source.url")?, urls.get_item(0)?.extract()?)?;
         let args = (binary, proxy, child(output, "info.json")?).into_bound_py_any(py)?;
-        return worker_launcher(&program, &helper, &args);
+        return helper_command("--metadata", &args);
     }
     let cookies = child(&run, "cookies.txt")?;
     if opts.as_any().get_item("cookies")?.is_truthy()?
@@ -109,7 +116,7 @@ pub(super) fn worker_track_plan<'py>(
     ffmpeg: &str,
     tools: EditTools<'py>,
 ) -> PyResult<Command<'py>> {
-    let (module, program, copy, limits, reserve) = tools;
+    let (copy, limits, reserve) = tools;
     let py = run.py();
     let mode = opts.as_any().get_item("operation")?.extract::<String>()?;
     let suffix = if inputs.len() == 2 {
@@ -121,8 +128,6 @@ pub(super) fn worker_track_plan<'py>(
     let ensure_run = || run.call_method("mkdir", (0o700,), Some(&obj!(py,"exist_ok"=>true)));
     if mode == "unpack" {
         ensure_run()?;
-        let helper = child(run, "unpack.py")?;
-        copy.call1((module, &helper))?;
         let limits = limits.call0()?;
         let args = (
             inputs.get_item(0)?,
@@ -132,7 +137,7 @@ pub(super) fn worker_track_plan<'py>(
             reserve,
         )
             .into_bound_py_any(py)?;
-        return worker_launcher(&program, &helper, &args);
+        return helper_command("--unpack", &args);
     }
     if !ext.is_empty() {
         let input = inputs.get_item(1)?;

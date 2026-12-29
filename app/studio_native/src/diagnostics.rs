@@ -6,7 +6,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn probe_millis(start: f64, now: f64) -> u64 {
+pub(super) fn probe_millis(start: f64, now: f64) -> u64 {
     ((now - start) * 1000.0).round_ties_even() as u64
 }
 

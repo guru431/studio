@@ -236,7 +236,7 @@ fn worker_edit_commands<'py>(
 }
 
 #[pyfunction]
-fn worker_command_env<'py>(
+pub(super) fn worker_command_env<'py>(
     job: &V<'py>,
     data: &V<'py>,
     kind: &str,
@@ -265,7 +265,7 @@ fn worker_command_env<'py>(
 }
 
 #[pyfunction]
-fn worker_repeat_command<'py>(
+pub(super) fn worker_repeat_command<'py>(
     job: &V<'py>,
     action: &str,
     env: &D<'py>,

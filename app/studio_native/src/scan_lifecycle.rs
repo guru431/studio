@@ -76,7 +76,7 @@ fn scan_header(headers: &Value<'_>, key: &str, error: &Value<'_>) -> PyResult<Op
 }
 
 #[pyfunction]
-fn document_model<'py>(headers: &Value<'py>) -> PyResult<Value<'py>> {
+pub(super) fn document_model<'py>(headers: &Value<'py>) -> PyResult<Value<'py>> {
     if headers.contains("x-studio-model-encoded")? {
         let value = headers.get_item("x-studio-model-encoded")?;
         headers
@@ -98,6 +98,26 @@ fn scan_file_pages<'py>(
     error: &Value<'py>,
     messages: (&str, &str),
 ) -> PyResult<(Value<'py>, Vec<String>)> {
+    file_pages(
+        kind,
+        files,
+        |count| selection.call1((count,)),
+        page_count,
+        check_photo,
+        error,
+        messages,
+    )
+}
+
+pub(super) fn file_pages<'py>(
+    kind: &str,
+    files: &List<'py>,
+    selection: impl FnOnce(Value<'py>) -> PyResult<Value<'py>>,
+    page_count: &Value<'py>,
+    check_photo: &Value<'py>,
+    error: &Value<'py>,
+    messages: (&str, &str),
+) -> PyResult<(Value<'py>, Vec<String>)> {
     let py = files.py();
     let (format, broken) = messages;
     if kind == "pdf" {
@@ -108,7 +128,7 @@ fn scan_file_pages<'py>(
         if count.eq(0)? {
             return Err(PyErr::from_value(error.call1((broken,))?));
         }
-        return Ok((selection.call1((count,))?, vec![]));
+        return Ok((selection(count)?, vec![]));
     }
     let mut formats = Vec::new();
     for file in files.iter() {

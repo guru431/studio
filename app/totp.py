@@ -20,7 +20,6 @@ import base64
 import hmac
 import logging
 import secrets
-import struct
 from urllib.parse import urlsplit
 
 from cryptography.fernet import InvalidToken
@@ -81,10 +80,7 @@ class OffIn(BaseModel):
 
 def code_at(secret: bytes, counter: int) -> str:
     """HOTP (RFC 4226) для счётчика: TOTP — счётчик `unix-время // STEP`."""
-    mac = hmac.digest(secret, struct.pack(">Q", counter), "sha1")
-    offset = mac[-1] & 0x0F
-    value = int.from_bytes(mac[offset:offset + 4], "big") & 0x7FFFFFFF
-    return f"{value % 10 ** DIGITS:0{DIGITS}d}"
+    return core.authenticator_code(secret, counter, DIGITS, hmac.digest)
 
 
 def matching_step(secret: bytes, code: str, now: float, after: int = -1) -> int | None:
@@ -216,24 +212,13 @@ async def setup(body: SetupIn, request: Request):
 @router.post("/api/me/totp")
 async def enable(body: EnableIn, request: Request):
     uid = request.state.user.id
-    try:
-        secret_b32, secret = core.authenticator_ticket(body.ticket, request.state.digest, SETUP_SEC,
-                                                       clock.NOW, security.decrypt, base64.b32decode)
-    except (InvalidToken, TypeError, ValueError, UnicodeError):
-        raise HTTPException(400, {"code": "expired", "message": "Настройка устарела. Начните заново."}) from None
-    code, numeric = core.authenticator_input(body.code, DIGITS, BACKUP_ALPHABET)
-    step = matching_step(secret, code, clock.NOW()) if numeric else None
-    if step is None:
-        raise HTTPException(400, {"code": "wrong_code", "message": "Неверный код"})
-    codes = core.authenticator_recovery_codes(BACKUP_ALPHABET, BACKUP_COUNT, secrets.choice)
-    with state.transaction(immediate=True, nested=False):
-        if status(uid) == "on":
-            raise HTTPException(409, {"code": "totp_on", "message": "Приложение уже подключено. Сначала отключите его."})
-        core.authenticator_enable(state.DB, uid, security.encrypt(secret_b32), step,
-                                  [_backup_digest(uid, code) for code in codes])
+    codes = core.authenticator_enroll(
+        state.DB, uid, body, request.state.digest, (SETUP_SEC, DIGITS, BACKUP_ALPHABET, BACKUP_COUNT),
+        (clock.NOW, security.decrypt, base64.b32decode, InvalidToken),
+        (matching_step, secrets.choice, status, security.encrypt, _backup_digest, HTTPException))
     security_log.record(uid, "totp_on", digest=request.state.digest, ip=auth.client_ip(request))
     log.info("пользователь %d: приложение-аутентификатор подключено", uid)
-    return Response(core.json_encode({"status": "on", "codes": core.backup_labels(codes)}),
+    return Response(core.json_encode({"status": "on", "codes": codes}),
                     media_type="application/json", headers={"Cache-Control": "no-store"})
 
 

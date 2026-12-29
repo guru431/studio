@@ -40,7 +40,7 @@ fn bad_bridge() -> PyErr {
 }
 
 #[pyfunction]
-fn project_edit<'py>(
+pub(super) fn project_edit<'py>(
     raw: &Value<'py>,
     path_limit: usize,
     size_limit: usize,
@@ -72,7 +72,7 @@ fn project_edit<'py>(
 }
 
 #[pyfunction]
-fn project_file_operation<'py>(
+pub(super) fn project_file_operation<'py>(
     op: &str,
     path: &Value<'py>,
     destination: &Value<'py>,
@@ -89,7 +89,7 @@ fn project_file_operation<'py>(
 }
 
 #[pyfunction]
-fn project_upload_name(header: &str, maximum: usize) -> PyResult<String> {
+pub(super) fn project_upload_name(header: &str, maximum: usize) -> PyResult<String> {
     let mut raw = header.as_bytes();
     let mut decoded = Vec::with_capacity(raw.len());
     while !raw.is_empty() {
@@ -167,7 +167,7 @@ pub(super) fn project_preview_text<'py>(
 }
 
 #[pyfunction]
-fn visualization_source(source: &str, suffixes: Vec<String>) -> (bool, bool) {
+pub(super) fn visualization_source(source: &str, suffixes: Vec<String>) -> (bool, bool) {
     let lower = source.to_lowercase();
     let absolute = matches!(source.as_bytes(),[b'/'|b'\\',..]|[b'A'..=b'Z'|b'a'..=b'z',b':',..]);
     (suffixes.iter().any(|s| lower.ends_with(s)), absolute)
@@ -245,7 +245,7 @@ pub(super) fn desktop_operation(op: &str, values: &Dict<'_>, android: bool) -> P
 }
 
 #[pyfunction]
-fn desktop_open<'py>(data: &Dict<'py>, android: bool) -> PyResult<(Dict<'py>, u16)> {
+pub(super) fn desktop_open<'py>(data: &Dict<'py>, android: bool) -> PyResult<(Dict<'py>, u16)> {
     let yes = PyBool::new(data.py(), true);
     if android && data.get_item("waiting")?.is_some_and(|v| v.is(yes)) {
         return Ok((obj!(data.py(),"waiting"=>true), 202));

@@ -40,15 +40,10 @@ async def probe(uid, kind=None):
                                    studio_cli.vision, studio_cli.gateway)
     if target is None:
         return {"warning": "policy"}
-    row, config, _, model, timeout = target
     try:
-        response = await upstream.request(
-            SimpleNamespace(id="studio_cli"), "POST", config.api_url + PATHS[0],
-            headers={"anthropic-version": "2023-06-01"}, auth="Bearer " + security.decrypt(row["token_enc"]),
-            json=core.cli_probe_body(kind, model), timeout=timeout)
-        if not studio_cli.allowed(uid):
-            return None
-        return core.cli_check_probe(state.DB, response, kind, target, studio_cli.vision)
+        url, fields = core.cli_probe_request(target, kind, PATHS[0], security.decrypt)
+        response = await upstream.request(SimpleNamespace(id="studio_cli"), "POST", url, **fields)
+        return core.cli_probe_reply(state.DB, uid, response, kind, target, studio_cli)
     except InvalidToken:
         return {"warning": "auth"}
     except (ValueError, RecursionError, TimeoutError, httpx.HTTPError, upstream.UpstreamRefused):
@@ -106,20 +101,13 @@ class Relay:
 
         status = 400
         try:
-            path, turn, beta, purpose = core.cli_route(first, PATHS)
-            initial, _ = authorize(self.link, turn, purpose)
-            chunks = []
+            exchange = core.CliExchange(self.link, first, PATHS, authorize)
             async with asyncio.timeout(300):
-                while True:
-                    chunk, complete = await queue.get()
-                    chunks.append(chunk)
-                    if complete:
-                        break
+                while not exchange.append(*await queue.get()):
+                    pass
             async with DECODE_SLOTS:
-                body = await async_file.file_io(_payload, chunks, purpose)
-            del chunks, chunk
-            current = authorize(self.link, turn, purpose)
-            url, headers, token, timeout = core.cli_prepare_request(body, path, beta, purpose, initial, current)
+                body = await async_file.file_io(exchange.decode, MAX_BODY, JSON_VALUES_MAX)
+            url, headers, token, timeout = exchange.prepare(self.link, body, authorize)
             status = 502
             async with upstream.stream(SimpleNamespace(id="studio_cli"), "POST", url, headers=headers,
                                        auth="Bearer " + security.decrypt(token), json=body, timeout=timeout) as response:

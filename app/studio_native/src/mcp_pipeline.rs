@@ -127,7 +127,7 @@ fn mcp_tool_error(name: &str, result: &Dict<'_>) -> PyResult<Option<(String, &'s
 }
 
 #[pyfunction]
-fn mcp_job_id(result: &Dict<'_>) -> Option<String> {
+pub(super) fn mcp_job_id(result: &Dict<'_>) -> Option<String> {
     id(&at(result, &["structuredContent"])?, "id", "job_")
 }
 
@@ -145,7 +145,7 @@ pub(crate) fn mcp_job_status<'py>(job: &Value<'py>, active: &Value<'py>) -> PyRe
 }
 
 #[pyfunction]
-fn mcp_job_result<'py>(reply: &Dict<'py>) -> PyResult<Option<Dict<'py>>> {
+pub(super) fn mcp_job_result<'py>(reply: &Dict<'py>) -> PyResult<Option<Dict<'py>>> {
     let Some(result) =
         at(reply, &["structuredContent", "result"]).filter(|v| v.is_instance_of::<PyDict>())
     else {
@@ -213,7 +213,7 @@ fn mcp_clone_supported(section: &str, tool: &Dict<'_>, files: &Dict<'_>) -> PyRe
 }
 
 #[pyfunction]
-fn mcp_history_files<'py>(
+pub(super) fn mcp_history_files<'py>(
     data: &Value<'py>,
     files: &List<'py>,
     extensions: &Dict<'py>,
@@ -272,7 +272,7 @@ pub(crate) fn mcp_history_page<'py>(rows: &List<'py>, maximum: usize) -> PyResul
 }
 
 #[pyfunction]
-fn mcp_retry_ids<'py>(saved: &Value<'py>) -> PyResult<Option<List<'py>>> {
+pub(super) fn mcp_retry_ids<'py>(saved: &Value<'py>) -> PyResult<Option<List<'py>>> {
     let Some(pending) = at(saved, &["retry_artifacts"]).and_then(|v| v.cast_into::<PyList>().ok())
     else {
         return Ok(None);

@@ -380,39 +380,37 @@ async def _result(uid: int, sid, stamp, aid, mime, room: int, live):
 
 async def _archive(uid: int, chat_id: str, text: bytes, local: list, results: list, mark: object, digest: str):
     out, now = media.ZipWriter(media.user_zone(uid)), clock.NOW()
-    names, missing, total = core.ArchiveNames(), [], core.chat_archive_size(text, local)
 
     def live() -> bool:        # the session closed or a protected source was used meanwhile — stop (the ZIP stays cut)
         return lock_policy.stream_live(digest, uid, {"chat"}, chat_id=chat_id)
 
-    async def put(name: str, created: float, f, crc: int, size: int):
+    archive = core.ChatArchive(out, live, text, local, ARCHIVE_MAX)
+
+    async def put(name: str, created: float, f, crc: int, size: int, *, remote=False):
         try:
-            if not live():
+            header = archive.entry(name, created, crc, size, remote)
+            if header is None:
                 return
-            yield out.entry("files/" + names.chat(name), created, crc, size)
-            left = size
-            while left > 0 and live():
-                block = await async_file.file_io(f.read, min(takeout.CHUNK, left))
-                if not live():
+            yield header
+            while length := archive.next_size(takeout.CHUNK):
+                block = await async_file.file_io(f.read, length)
+                if not archive.accept(block):
                     return
-                if not block:
-                    raise OSError("file got shorter")
-                left -= len(block)
                 yield block
         finally:
             await async_file.file_io(f.close)
 
     try:
-        if not live():
+        header = archive.start(text, now)
+        if header is None:
             return
-        yield out.entry("chat.md", now, core.chat_archive_crc(text, 0), len(text))
+        yield header
         if not live():
             return
         yield text
         for name, rel, _, created in local:
-            plain = core.archive_name(name, "file")
-            if rel is None:
-                missing.append(plain)
+            plain = archive.local_name(name, rel)
+            if plain is None:
                 continue
             if not live():
                 return
@@ -421,36 +419,36 @@ async def _archive(uid: int, chat_id: str, text: bytes, local: list, results: li
                                                          dispose=async_file.discard_summed)
             except FileNotFoundError:
                 await asyncio.to_thread(state.CFG.media_dir.stat)     # the share is gone — break off, not "missing"
-                missing.append(plain)
+                archive.skip(plain)
                 continue
             async with contextlib.aclosing(put(plain, created, f, crc, size)) as chunks:
                 async for piece in chunks:
                     yield piece
         for name, sid, stamp, aid, mime in results:
-            plain = core.archive_name(name, "result" + media.EXT.get(mime, ".bin"))
+            plain = archive.result_name(name, mime, media.EXT)
             if not live():
                 return
-            spooled = await _result(uid, sid, stamp, aid, mime, ARCHIVE_MAX - total, live)
+            spooled = await _result(uid, sid, stamp, aid, mime, archive.room, live)
             if spooled is None:
-                missing.append(plain)
+                archive.skip(plain)
                 continue
             f, crc, size = spooled
-            total += size
-            async with contextlib.aclosing(put(plain, now, f, crc, size)) as chunks:
+            async with contextlib.aclosing(put(plain, now, f, crc, size, remote=True)) as chunks:
                 async for piece in chunks:
                     yield piece
         if not live():
             return
-        if missing:
-            listed = core.dialog_archive_missing(missing)
-            yield out.entry("missing.txt", now, core.chat_archive_crc(listed, 0), len(listed))
+        if report := archive.report(now):
+            header, listed = report
+            yield header
             if not live():
                 return
             yield listed
-        if not live():
+        directory = archive.end()
+        if directory is None:
             return
-        yield out.end()
-        log.info("chat archive %s: %d files, %d missing", chat_id[:8], out.count - 1 - bool(missing), len(missing))
+        yield directory
+        log.info("chat archive %s: %d files, %d missing", chat_id[:8], archive.written, archive.absent)
     except OSError:
         log.warning("chat archive %s: storage broke off reading", chat_id[:8])
         raise media.StorageError("хранилище оборвало чтение") from None

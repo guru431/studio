@@ -2,9 +2,11 @@
 //! Unchanged addresses may have been removed from the allowlist since the previous edit.
 use crate::connection_rules::connection_flags;
 use crate::connection_state::connection_patch_values;
-use crate::provider_store::provider_credentials;
+use crate::provider_store::{
+    provider_credentials, provider_insert, provider_remove, provider_update,
+};
 use crate::section_edits::connection_reachable;
-use crate::sqlite::Obj;
+use crate::sqlite::{Obj, write_nested};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyFrozenSet};
 
@@ -170,7 +172,93 @@ fn provider_patch<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(provider_create_connection, m)?)?;
+    m.add_function(wrap_pyfunction!(provider_change_connection, m)?)?;
+    m.add_function(wrap_pyfunction!(provider_delete_connection, m)?)?;
     m.add_function(wrap_pyfunction!(provider_new, m)?)?;
     m.add_function(wrap_pyfunction!(provider_patch, m)?)?;
+    Ok(())
+}
+
+#[pyfunction]
+fn provider_create_connection<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    body: &Obj<'py>,
+    checks: Checks<'py>,
+    routes: Four<'py>,
+    hooks: Four<'py>,
+    delivery: (Obj<'py>, Obj<'py>, Obj<'py>),
+) -> PyResult<Obj<'py>> {
+    let (name, secret, base, chosen) = provider_new(uid, body, checks, routes)?;
+    let (encrypt, allowed, now, link) = hooks;
+    let cid = write_nested(db, || {
+        let value = encrypt.call1((secret,))?;
+        let listed = allowed.call1((&base,))?.is_truthy()?;
+        provider_insert(
+            db,
+            uid,
+            body,
+            (name, base, value, listed),
+            now.call0()?.extract()?,
+            &chosen,
+            &link,
+        )
+    })?;
+    let (log, get, out) = delivery;
+    log.call_method1("info", ("владелец %s: подключение %d создано", uid, cid))?;
+    out.call1((get.call1((uid, cid))?,))
+}
+
+#[pyfunction]
+fn provider_change_connection<'py>(
+    db: &Obj<'py>,
+    identity: (Obj<'py>, Obj<'py>),
+    body: &Obj<'py>,
+    rules: (Checks<'py>, Four<'py>),
+    config: (Obj<'py>, Obj<'py>),
+    policy: Four<'py>,
+    delivery: (Obj<'py>, Obj<'py>, Obj<'py>),
+) -> PyResult<Obj<'py>> {
+    let (uid, cid) = identity;
+    let (sections, factory) = config;
+    let (log, get, out) = delivery;
+    let conn = get.call((&uid, &cid), Some(&obj!(db.py(),"own"=>true)))?;
+    let (changes, chosen, reset) = provider_patch(
+        &conn,
+        body,
+        rules.0,
+        rules.1,
+        &sections.getattr("SERVER_ONLY")?,
+        &factory,
+        policy,
+    )?;
+    write_nested(db, || {
+        provider_update(
+            db,
+            &uid,
+            &cid,
+            &changes,
+            &chosen,
+            reset,
+            &sections.getattr("set_sections")?,
+        )
+    })?;
+    log.call_method1("info", ("владелец %s: подключение %d изменено", &uid, &cid))?;
+    out.call1((get.call1((uid, cid))?,))
+}
+
+#[pyfunction]
+fn provider_delete_connection<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    cid: &Obj<'py>,
+    get: &Obj<'py>,
+    settle: &Obj<'py>,
+    log: &Obj<'py>,
+) -> PyResult<()> {
+    get.call((uid, cid), Some(&obj!(db.py(),"own"=>true)))?;
+    write_nested(db, || provider_remove(db, uid, cid, settle))?;
+    log.call_method1("info", ("владелец %s: подключение %d удалено", uid, cid))?;
     Ok(())
 }

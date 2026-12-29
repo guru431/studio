@@ -17,7 +17,7 @@ type Context<'py> = (Set<'py>, bool, List<'py>, Dict<'py>, Option<i128>);
 type Guard<'py> = (Obj<'py>, Obj<'py>, Option<Dict<'py>>);
 
 #[pyfunction]
-fn turn_context_plan<'py>(
+pub(super) fn turn_context_plan<'py>(
     source: Triple<'py>,
     target: Triple<'py>,
     state: Triple<'py>,
@@ -96,7 +96,7 @@ fn turn_context_plan<'py>(
 }
 
 #[pyfunction]
-fn turn_resume_options<'py>(
+pub(super) fn turn_resume_options<'py>(
     message: &Obj<'py>,
     payload: &Dict<'py>,
     response: Triple<'py>,
@@ -131,7 +131,7 @@ fn turn_resume_options<'py>(
 }
 
 #[pyfunction]
-fn turn_prepare_call<'py>(
+pub(super) fn turn_prepare_call<'py>(
     task: &Obj<'py>,
     calls: &List<'py>,
     index: usize,

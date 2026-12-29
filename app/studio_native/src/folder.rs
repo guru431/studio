@@ -122,7 +122,7 @@ fn entry_name(names: &mut ArchiveNames, name: &str) -> String {
 #[pymethods]
 impl FolderArchive {
     #[new]
-    fn new(
+    pub(super) fn new(
         paths: Vec<String>,
         directories: Vec<String>,
         maximum: usize,
@@ -157,11 +157,11 @@ impl FolderArchive {
         })
     }
 
-    fn pop(&mut self) -> Option<Entry> {
+    pub(super) fn pop(&mut self) -> Option<Entry> {
         self.pending.pop()
     }
 
-    fn expand(&mut self, path: &str, name: &str, listing: &Value<'_>) -> PyResult<()> {
+    pub(super) fn expand(&mut self, path: &str, name: &str, listing: &Value<'_>) -> PyResult<()> {
         let children = at(listing, &["items"])
             .and_then(|v| v.cast_into::<PyList>().ok())
             .ok_or_else(bad)?;

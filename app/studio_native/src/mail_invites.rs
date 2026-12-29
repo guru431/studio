@@ -2,14 +2,14 @@
 //! must win even if SMTP eventually succeeds.
 use crate::sqlite::{Db, Obj};
 use pyo3::prelude::*;
-type Previous<'py> = (Obj<'py>, f64, Obj<'py>, Obj<'py>);
+pub(super) type Previous<'py> = (Obj<'py>, f64, Obj<'py>, Obj<'py>);
 
 fn invitation<'py>(db: &Obj<'py>, id: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT * FROM invitations WHERE id=?", (id,))
 }
 
 #[pyfunction]
-fn invite_prepare<'py>(
+pub(super) fn invite_prepare<'py>(
     db: &Obj<'py>,
     body: &Obj<'py>,
     admin: i64,
@@ -49,7 +49,7 @@ fn invite_prepare<'py>(
 }
 
 #[pyfunction]
-fn invite_publish<'py>(
+pub(super) fn invite_publish<'py>(
     db: &Obj<'py>,
     body: &Obj<'py>,
     admin: i64,

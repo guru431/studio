@@ -98,7 +98,7 @@ fn retire_snapshots<'py>(
 }
 
 #[pyfunction]
-fn publish_rotation(
+pub(super) fn publish_rotation(
     py: Python<'_>,
     original: PathBuf,
     candidate: PathBuf,
@@ -171,7 +171,7 @@ pub(super) fn rehearsal_records<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn rehearsal_launch<'py>(
+pub(super) fn rehearsal_launch<'py>(
     environment: &Obj<'py>,
     key: &str,
     copy: &Obj<'py>,

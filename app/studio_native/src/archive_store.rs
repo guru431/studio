@@ -202,7 +202,7 @@ fn archive_related<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn archive_readable<'py>(
+pub(super) fn archive_readable<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     files: &Obj<'py>,

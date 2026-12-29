@@ -500,13 +500,7 @@ async def export_file(request: Request):
     parts = path_parts(body.path, empty=False)
     uid = request.state.user.id
     root = core.disk_check_library(media_spool.root, fail)
-    try:
-        target, _ = await asyncio.to_thread(media_library.asset, root, uid, body.id)
-        size = (await asyncio.to_thread(target.stat)).st_size
-    except (KeyError, FileNotFoundError):
-        fail(404, "not_found", "Файл не найден")
-    except OSError:
-        raise HTTPException(503, forms.STORAGE) from None
+    target, size = await asyncio.to_thread(core.disk_export_file, root, uid, body.id)
     await check_destination(request, row, authn, parts)
 
     async def progress():

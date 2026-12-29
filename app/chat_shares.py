@@ -230,32 +230,12 @@ async def _store(request: Request, body: RefreshIn, snapshot: dict, expected, fi
         await claude_code.ask(request, source["agent_id"], "history", project=source["project"],
                               chat=source["session_id"], before=None, limit=1)
         _own_computer(request, source["agent_id"])
-    kind = source.get("item_kind")
-    _owner_open(request, "code" if source.get("agent_id") else SECTIONS[kind] if kind else "chat")
-    if source.get("chat_id"):
-        chat.unprotected(chat._chat_row(request.state.user.id, source["chat_id"]))
-    if kind in _ROWS:
-        _shareable_row(kind, request.state.user.id, source["item_id"])
-    elif kind == OWUI:                                             # учётку Open WebUI не удалили, пока читали чат
-        owui.load(request.state.user.id, int(source["item_id"].split(":", 1)[0]))
-    current = _owned(request, **source)
-    data = snapshot, raw, kind == "transcripts"
-    result = core.dialog_share_update(current, expected, refresh, body, data, (security.decrypt, _published, _encode, InvalidToken))
-    if result == "changed":
-        raise _refuse(409, "share_changed", "настройки ссылки изменились — откройте окно заново")
-    if result == "gone":
-        _gone()
-    if result == "invalid":
-        raise _refuse(409, "share_gone", "адрес этой ссылки не восстановить — создайте новую")
+    result, current, issued = core.chat_share_check(request, body, snapshot, raw, source, expected, refresh)
     if result is not None:
         return result
-    # название чата без своей строки в базе Студии — шифром у ссылки («Доступы и ссылки»)
-    label = security.encrypt(snapshot["title"]) if source.get("agent_id") or kind == OWUI else None
-    token, share_id, now = security.new_token(), uuid.uuid4().hex, clock.NOW()
     with state.transaction(nested=False):
-        new = None if refresh else (security.digest(token), security.encrypt(token), pin_hash, now, body.days)
-        core.share_store_snapshot(state.DB, request.state.user.id, share_id, source, current,
-                                  (sealed, PLACEHOLDER_RAW, label), (new, files))
+        core.chat_share_publish(state.DB, request.state.user.id, source, current, issued,
+                                (sealed, PLACEHOLDER_RAW), (refresh, body, pin_hash, files))
     _journal(request, "share_refresh" if refresh else "share_create", source)
     return _out(_owned(request, **source), request)
 
@@ -363,23 +343,13 @@ async def agent_snapshot(request: Request, aid: int, pid: str, session_id: str, 
     _agent_source(request, aid, pid, session_id)
     if claude_code.own_agent(request, aid)["platform"] == "android":
         raise HTTPException(409, {"code": "unsupported", "message": "Публикация и экспорт чата телефона отключены"})
-    pages, before, total_size, count = [], None, 0, 0
+    pages = core.ChatSharePages()
     while True:
-        data = await claude_code.ask(request, aid, "history", project=pid, chat=session_id, before=before, limit=100)
+        data = await claude_code.ask(request, aid, "history", project=pid, chat=session_id, before=pages.before, limit=100)
         unreadable(data)
-        page = core.share_history_page(data, before, total_size, count)
-        if page is None:
-            raise _refuse(502, "bridge", "мост ответил непонятно")
-        items, start, total_size, count = page
-        if total_size > MAX_SNAPSHOT or count > MAX_MESSAGES:
-            raise _refuse(413, "share_size", "переписка слишком большая для ссылки")
-        pages.append(items)
-        if start == 0:
+        if pages.accept(data, MAX_SNAPSHOT, MAX_MESSAGES, _refuse):
             break
-        before = start
-    messages, wanted = core.agent_messages(pages)
-    snapshot = {"title": title, "messages": messages}
-    _encode(snapshot)
+    snapshot, wanted = pages.snapshot(title, _encode)
     if images:
         await _history_images(request, aid, pid, session_id, snapshot, wanted)
     return snapshot
@@ -440,26 +410,7 @@ async def item_snapshot(uid: int, kind: str, item_id: str, source: bool = False)
     if kind == "transcripts":
         row = transcripts._done(uid, item_id)
         content = transcripts.view(row, await transcripts.result_of(uid, row))
-    elif kind == "translations":
-        text = translate.joined(item_id) if row["state"] in translate.TERMINAL else ""
-        if not text:
-            raise _not_ready("перевода ещё нет")
-        content = core.dialog_shared_translation(state.DB, item_id), text
-    elif kind == "scans":
-        row = ocr._readable(uid, item_id)
-        content = ocr._page_list(item_id)
-    issue, result = core.dialog_shared_record(kind, row, content, uid, source, _media, (speeches.TERMINAL, PLACEHOLDER))
-    if issue == "running":
-        raise _not_ready("дождитесь озвучки или отмените её")
-    if issue == "empty":
-        raise _not_ready("озвучка ещё не готова" if kind == "speeches" else "в чате ещё нет готовых озвучек")
-    if issue == "waiting":
-        raise _not_ready("картинка ещё не готова" if kind == "images" else "ролик ещё не готов")
-    if issue == "gone":
-        raise HTTPException(404, media.GONE)
-    snapshot, files = result
-    _encode(snapshot)
-    return snapshot, files
+    return core.chat_share_record(state.DB, kind, uid, item_id, source, row, content)
 
 
 def _item_routes(kind: str) -> None:
@@ -543,29 +494,16 @@ def _wrong_pin(request: Request, row, reserved: int) -> None:
 
 @router.post("/share/unlock")
 async def unlock(body: UnlockIn, request: Request):
-    _same_origin(request)
-    now = clock.NOW()
-    _expire()
-    ip_hash = security.digest(auth.client_ip(request))
-    limits = VIEW_SEC, LOCK_SEC, IP_ATTEMPTS, PIN_FAILS
-    attempt = core.share_reserve_attempt(state.DB, now, ip_hash, limits, _public_share, body.token, security.digest)
-    if attempt is None:
-        raise _refuse(429, "share_locked", "слишком много попыток — подождите 15 минут")
-    row, reserved = attempt
+    attempt = core.chat_share_attempt(state.DB, request, body, (VIEW_SEC, LOCK_SEC, IP_ATTEMPTS, PIN_FAILS))
+    row, _, ip_hash, now = attempt
     try:
         snapshot = await asyncio.to_thread(_open, row, body.pin)
     except HTTPException:
         # верный PIN, а снимок не расшифровать (`share_gone`): не неудача — резервы ссылки и адреса снять
         core.share_release_attempt(state.DB, row["id"], ip_hash, now, VIEW_SEC, None)
         raise
-    current = _public_share(row["token_hash"])
-    if current["id"] != row["id"]:
-        raise _refuse()
-    if snapshot is None:
-        _wrong_pin(request, current, reserved)
-        raise _refuse(403, "share_pin", "неверный PIN")
-    access = core.share_release_attempt(state.DB, row["id"], ip_hash, now, VIEW_SEC, (security.new_token, security.digest))
-    return JSONResponse({"access": access, **snapshot}, headers=PUBLIC_HEADERS)
+    result = core.chat_share_verified(state.DB, request, attempt, snapshot, VIEW_SEC)
+    return JSONResponse(result, headers=PUBLIC_HEADERS)
 
 
 def _visitor(access):
@@ -589,12 +527,7 @@ async def check_access(body: ReadIn, request: Request):
 async def shared_file(body: FileIn, request: Request):
     _same_origin(request)
     visitor = _visitor(body.access)
-    row = core.dialog_visitor_file(state.DB, visitor["id"], body.file, visitor["user_id"])
-    if row is None:
-        raise _refuse()
-    path = media._file(row, False)
-    if protected_policy.media_is_protected(visitor["user_id"], body.file):
-        raise _refuse()
+    row, path = core.chat_share_file(state.DB, visitor, body.file, media, protected_policy.media_is_protected, _refuse)
     try:
         size = (await asyncio.to_thread(path.stat)).st_size
     except FileNotFoundError:

@@ -14,7 +14,7 @@ type List<'py> = Bound<'py, PyList>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn photo_input_error(
+pub(super) fn photo_input_error(
     body: &Value<'_>,
     image: &Value<'_>,
     mask: &Value<'_>,
@@ -121,7 +121,11 @@ fn photo_cancelled_media<'py>(job: &Value<'py>) -> PyResult<Value<'py>> {
 }
 
 #[pyfunction]
-fn photo_done_cancelled(job: &Value<'_>, cleanup: Option<&str>, words: &Value<'_>) -> PyResult<()> {
+pub(super) fn photo_done_cancelled(
+    job: &Value<'_>,
+    cleanup: Option<&str>,
+    words: &Value<'_>,
+) -> PyResult<()> {
     let ready = words.get_item(job.getattr("kind")?)?.get_item(0)?;
     let detail = cleanup
         .filter(|s| !s.is_empty())
@@ -184,7 +188,7 @@ pub(super) fn gallery_purge_ids<'py>(row: &Value<'py>, image: bool) -> PyResult<
 }
 
 #[pyfunction]
-fn video_submission<'py>(
+pub(super) fn video_submission<'py>(
     body: &Value<'py>,
     model: &Value<'py>,
     randbelow: &Value<'py>,
@@ -320,7 +324,7 @@ pub(super) fn video_watch(boot: f64, now: f64, stale: f64, clause: &str) -> (Str
 }
 
 #[pyfunction]
-fn video_request_state(status: u16, success: bool) -> &'static str {
+pub(super) fn video_request_state(status: u16, success: bool) -> &'static str {
     match status {
         404 => "forgotten",
         401 | 403 => "refused",

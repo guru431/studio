@@ -149,7 +149,7 @@ fn share_seal_existing<'py>(
 }
 
 #[pyfunction]
-fn share_store_snapshot<'py>(
+pub(super) fn share_store_snapshot<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     share_id: &Obj<'py>,
@@ -168,7 +168,7 @@ fn share_store_snapshot<'py>(
 }
 
 #[pyfunction]
-fn share_reserve_attempt<'py>(
+pub(super) fn share_reserve_attempt<'py>(
     db: &Obj<'py>,
     now: f64,
     ip_hash: &Obj<'py>,
@@ -209,7 +209,7 @@ fn share_reserve_attempt<'py>(
 }
 
 #[pyfunction]
-fn share_release_attempt<'py>(
+pub(super) fn share_release_attempt<'py>(
     db: &Obj<'py>,
     sid: &Obj<'py>,
     ip_hash: &Obj<'py>,

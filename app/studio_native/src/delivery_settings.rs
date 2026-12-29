@@ -87,7 +87,7 @@ fn push_authorization(signing: &str, r: &Obj<'_>, s: &Obj<'_>, public: &str) -> 
 }
 
 #[pyfunction]
-fn push_request<'py>(
+pub(super) fn push_request<'py>(
     row: &Obj<'py>,
     payload: &Obj<'py>,
     ttl: u64,

@@ -280,7 +280,7 @@ fn workbench_change<'py>(
 }
 
 #[pyfunction]
-fn workbench_file_response<'py>(
+pub(super) fn workbench_file_response<'py>(
     name: &str,
     preview: bool,
     types: &D<'py>,

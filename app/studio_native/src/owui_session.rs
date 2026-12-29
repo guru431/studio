@@ -18,7 +18,7 @@ pub(crate) fn owui_label(text: &str) -> String {
 }
 
 #[pyfunction]
-fn owui_base(url: &Value<'_>, ports: &Value<'_>) -> PyResult<Option<String>> {
+pub(super) fn owui_base(url: &Value<'_>, ports: &Value<'_>) -> PyResult<Option<String>> {
     let scheme = url.getattr("scheme")?.extract::<String>()?;
     if !ports.contains(&scheme)? || !url.getattr("host")?.is_truthy()? {
         return Ok(None);
@@ -94,7 +94,7 @@ fn owui_cert_error(error: &Value<'_>, certificate_error: &Value<'_>) -> PyResult
 }
 
 #[pyfunction]
-fn owui_server<'py>(
+pub(super) fn owui_server<'py>(
     status: i32,
     body: &Dict<'py>,
     minimum: (u64, u64),
@@ -157,7 +157,7 @@ pub(super) fn owui_session_valid(status: i32, body: &Dict<'_>, new: bool) -> boo
 }
 
 #[pyfunction]
-fn owui_attempt(
+pub(super) fn owui_attempt(
     history: &Dict<'_>,
     uid: &Value<'_>,
     now: f64,
@@ -253,7 +253,7 @@ fn wire(prefix: &str, data: &Value<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn owui_wire_token(token: &Value<'_>, join: bool) -> PyResult<String> {
+pub(super) fn owui_wire_token(token: &Value<'_>, join: bool) -> PyResult<String> {
     let py = token.py();
     let auth = obj!(py,"token"=>token);
     if join {

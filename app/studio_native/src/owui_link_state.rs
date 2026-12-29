@@ -52,7 +52,7 @@ fn owui_switch_link(link: &Obj<'_>, state: &str) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn owui_refuse_link<'py>(
+pub(super) fn owui_refuse_link<'py>(
     link: &Obj<'py>,
     error: &Obj<'py>,
     closed: &Obj<'py>,
@@ -80,7 +80,7 @@ fn owui_settled(link: &Obj<'_>, event: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn owui_open_frame(
+pub(super) fn owui_open_frame(
     py: Python<'_>,
     opening: &str,
     low: f64,
@@ -132,7 +132,7 @@ fn owui_release_event<'py>(
 }
 
 #[pyfunction]
-fn owui_publish_events(link: &Obj<'_>, events: &Obj<'_>) -> PyResult<()> {
+pub(super) fn owui_publish_events(link: &Obj<'_>, events: &Obj<'_>) -> PyResult<()> {
     for event in events.try_iter()? {
         let event = event?;
         link.call_method1("_release", (&event,))?;

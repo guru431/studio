@@ -197,7 +197,7 @@ fn recording_mcp_language<'py>(value: &V<'py>, bad: &V<'py>) -> PyResult<Option<
 }
 
 #[pyfunction]
-fn recording_upload_fields<'py>(
+pub(super) fn recording_upload_fields<'py>(
     headers: &V<'py>,
     maximum: usize,
     forms: &V<'py>,
@@ -222,7 +222,7 @@ fn recording_upload_fields<'py>(
 }
 
 #[pyfunction]
-fn recording_upload_plan<'py>(
+pub(super) fn recording_upload_plan<'py>(
     uid: i64,
     restricted: &V<'py>,
     headers: &V<'py>,

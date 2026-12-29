@@ -23,7 +23,7 @@ type Active<'py> = (List<'py>, Option<Pair<'py>>);
 const LINK: &str = "INSERT INTO mcp_section_files(job_id, user_id, media_id) VALUES (?, ?, ?)";
 
 #[pyfunction]
-fn mcp_prepare_run<'py>(
+pub(super) fn mcp_prepare_run<'py>(
     tools: &Obj<'py>,
     body: &Obj<'py>,
     replay: bool,
@@ -89,7 +89,7 @@ fn mcp_record_begin<'py>(
 }
 
 #[pyfunction]
-fn mcp_download_context<'py>(
+pub(super) fn mcp_download_context<'py>(
     db: &Obj<'py>,
     rid: &Obj<'py>,
     limit: i64,
@@ -121,7 +121,7 @@ fn mcp_download_context<'py>(
 }
 
 #[pyfunction]
-fn mcp_record_download<'py>(
+pub(super) fn mcp_record_download<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     rid: &Obj<'py>,

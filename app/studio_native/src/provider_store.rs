@@ -8,7 +8,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 #[pyfunction]
-fn provider_insert<'py>(
+pub(super) fn provider_insert<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     body: &Obj<'py>,
@@ -68,7 +68,7 @@ pub(super) fn provider_credentials<'py>(
 }
 
 #[pyfunction]
-fn provider_update<'py>(
+pub(super) fn provider_update<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     cid: &Obj<'py>,
@@ -87,7 +87,7 @@ fn provider_update<'py>(
 }
 
 #[pyfunction]
-fn provider_remove<'py>(
+pub(super) fn provider_remove<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     cid: &Obj<'py>,
@@ -118,7 +118,7 @@ fn reconcile<'py>(
 }
 
 #[pyfunction]
-fn provider_link<'py>(
+pub(super) fn provider_link<'py>(
     db: &Obj<'py>,
     uid: Option<i64>,
     section: &str,
@@ -140,7 +140,7 @@ fn provider_link<'py>(
 }
 
 #[pyfunction]
-fn provider_unlink<'py>(
+pub(super) fn provider_unlink<'py>(
     db: &Obj<'py>,
     uid: Option<i64>,
     section: &str,
@@ -155,7 +155,7 @@ fn provider_unlink<'py>(
 }
 
 #[pyfunction]
-fn provider_models<'py>(
+pub(super) fn provider_models<'py>(
     db: &Obj<'py>,
     uid: Option<i64>,
     section: &str,
@@ -169,7 +169,7 @@ fn provider_models<'py>(
 }
 
 #[pyfunction]
-fn provider_default<'py>(
+pub(super) fn provider_default<'py>(
     db: &Obj<'py>,
     uid: i64,
     section: &str,

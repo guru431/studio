@@ -75,7 +75,7 @@ fn workspace_identifier<'py>(
 }
 
 #[pyfunction]
-fn workspace_check_turn(
+pub(super) fn workspace_check_turn(
     link: &Obj<'_>,
     args: &Dict<'_>,
     data: &Obj<'_>,

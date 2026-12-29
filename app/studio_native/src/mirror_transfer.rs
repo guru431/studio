@@ -216,7 +216,7 @@ pub(super) fn mirror_states<'py>(
 }
 
 #[pyfunction]
-fn mirror_auto_action(
+pub(super) fn mirror_auto_action(
     mine: &Value<'_>,
     source: &Value<'_>,
     comparison: &Value<'_>,

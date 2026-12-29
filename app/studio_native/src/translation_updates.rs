@@ -3,7 +3,7 @@ use crate::sqlite::{Db, Obj};
 use pyo3::prelude::*;
 
 #[pyfunction]
-fn translation_job_detail<'py>(
+pub(super) fn translation_job_detail<'py>(
     db: &Obj<'py>,
     stage: &Obj<'py>,
     translation: &Obj<'py>,
@@ -55,7 +55,10 @@ fn translation_job_record<'py>(db: &Obj<'py>, translation: &Obj<'py>) -> PyResul
 }
 
 #[pyfunction]
-fn translation_waiting_parts<'py>(db: &Obj<'py>, translation: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn translation_waiting_parts<'py>(
+    db: &Obj<'py>,
+    translation: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.all("SELECT n, source, box FROM translation_parts WHERE translation_id = ? AND state = 'waiting' \
         ORDER BY n", (translation,))
 }

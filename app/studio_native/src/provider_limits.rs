@@ -173,7 +173,7 @@ fn provider_previous_probes<'py>(snap: &Obj<'py>, read: &Obj<'py>) -> PyResult<O
 }
 
 #[pyfunction]
-fn owui_bad_shape<'py>(version: &Obj<'py>) -> PyResult<Bound<'py, PyDict>> {
+pub(super) fn owui_bad_shape<'py>(version: &Obj<'py>) -> PyResult<Bound<'py, PyDict>> {
     let name = if version.is_truthy()? {
         format!("Open WebUI {version}")
     } else {
@@ -185,7 +185,7 @@ fn owui_bad_shape<'py>(version: &Obj<'py>) -> PyResult<Bound<'py, PyDict>> {
 }
 
 #[pyfunction]
-fn owui_response_status<'py>(
+pub(super) fn owui_response_status<'py>(
     status: u16,
     missing: &Obj<'py>,
     issues: (Obj<'py>, Obj<'py>, Obj<'py>),

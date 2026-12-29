@@ -260,50 +260,9 @@ async def _declared(uid):
 
 # Files already referenced by the active section histories, including retained MCP results.
 SPEECH_TITLE_CHARS = 80
-STUDIO_FILE_SOURCES = f"""
-WITH section_files(id, section, protected, title, record_id) AS (
-    SELECT f.media_id, j.section, COALESCE(s.protected, 1), NULL,
-      CASE WHEN (j.section = 'photo' AND j.tool IN {images.MCP_PHOTO_TOOLS} AND m.mime LIKE 'image/%')
-             OR (j.section = 'video' AND j.tool IN {tuple(sorted(mcp_sections.VIDEO_TOOLS))} AND m.mime LIKE 'video/%')
-      THEN f.media_id END
-      FROM mcp_section_files f JOIN mcp_section_jobs j ON j.id = f.job_id
-      JOIN media m ON m.id = f.media_id AND m.user_id = f.user_id
-      LEFT JOIN mcp_servers s ON s.id = j.server_id
-      WHERE f.user_id = :uid AND f.media_id IS NOT json_extract(j.result, '$.video.source_media_id')
-      AND {images.MCP_PHOTO_RESULT}
-      AND NOT EXISTS (SELECT 1 FROM mcp_gallery_trash g WHERE g.id = f.media_id AND g.user_id = f.user_id)
-    UNION ALL SELECT media_id, 'photo', 0, NULL, id FROM images WHERE user_id = :uid AND deleted IS NULL
-    UNION ALL SELECT media_id, 'video', 0, NULL, id FROM videos WHERE user_id = :uid AND deleted IS NULL
-    UNION ALL SELECT media_id, 'speech', {protected_policy.record_sql('speeches')},
-      substr(text, 1, {SPEECH_TITLE_CHARS + 1}), id FROM speeches WHERE user_id = :uid AND deleted IS NULL
-    UNION ALL SELECT result_media_id, 'transcribe', {protected_policy.record_sql('transcripts')}, name, id
-      FROM transcripts WHERE user_id = :uid AND deleted IS NULL
-    UNION ALL SELECT f.media_id, 'transcribe', {protected_policy.record_sql('transcripts')}, NULL, transcripts.id
-      FROM transcript_files f JOIN transcripts ON transcripts.id = f.transcript_id AND transcripts.user_id = f.user_id
-      WHERE f.user_id = :uid AND transcripts.deleted IS NULL
-    UNION ALL SELECT source_media_id, 'ocr', {protected_policy.record_sql('scans')}, NULL, id
-      FROM scans WHERE user_id = :uid AND deleted IS NULL AND origin = 'section'
-    UNION ALL SELECT source_media_id, 'translate', {protected_policy.record_sql('translations')}, NULL, id
-      FROM translations WHERE user_id = :uid AND deleted IS NULL
-), chat_files(id, project_id, protected) AS (
-    SELECT a.media_id, c.project_id, c.protected_used FROM attachments a JOIN messages m ON m.id = a.message_id
-      JOIN chats c ON c.id = m.chat_id WHERE a.user_id = :uid AND c.user_id = :uid AND c.deleted IS NULL
-    UNION ALL SELECT f.media_id, c.project_id, c.protected_used FROM chat_media f JOIN chats c ON c.id = f.chat_id
-      WHERE f.user_id = :uid AND c.user_id = :uid AND c.deleted IS NULL AND f.deleted IS NULL
-), files(id, section, project_id, protected, title, record_id) AS (
-    SELECT id, section, NULL, protected, title, record_id FROM section_files
-    UNION ALL SELECT id, 'chat', project_id, protected, NULL, NULL FROM chat_files
-)
-"""
-STUDIO_FILES = STUDIO_FILE_SOURCES + """
-SELECT m.id, m.download_name, m.mime, m.size, m.created, m.rel_path, MIN(f.section) AS section,
-       MAX(f.protected) AS protected, MAX(f.title) AS title,
-       json_group_array(DISTINCT f.record_id) FILTER (WHERE f.section = :section AND f.record_id IS NOT NULL) AS delete_ids
-FROM files f
-JOIN media m ON m.id = f.id AND m.user_id = :uid
-{where}
-GROUP BY m.id ORDER BY {order} LIMIT :limit
-"""
+STUDIO_FILE_SOURCES, STUDIO_FILES = core.studio_file_queries(
+    images.MCP_PHOTO_TOOLS, tuple(sorted(mcp_sections.VIDEO_TOOLS)), images.MCP_PHOTO_RESULT,
+    SPEECH_TITLE_CHARS, protected_policy.record_sql)
 STUDIO_PAGE = 100
 STUDIO_DELETE_ROUTES = {"photo": "images", "video": "videos", "speech": "speeches", "transcribe": "transcripts",
                         "ocr": "ocr", "translate": "translate"}
@@ -424,14 +383,13 @@ async def preview_file(session, path, request):
 async def render_document_preview(kind, name, content):
     response_headers = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
     try:
-        if kind == "pdf":
-            png = await asyncio.to_thread(ocr_render.render_page, content, 0)
-            return Response(png, media_type="image/png", headers=response_headers)
-        name = core.personal_preview_name(name, kind == "text", PREVIEW_MEDIA, PREVIEW_TEXT)
-        text = await asyncio.to_thread(documents.extract, name, content)
+        is_png, value = await asyncio.to_thread(core.personal_document_preview, kind, name, content, PREVIEW_MEDIA,
+                                                PREVIEW_TEXT, (ocr_render.render_page, documents.extract))
     except (documents.DocumentError, ocr_render.ScanError):
         raise mcp.refused("Не удалось открыть предпросмотр файла", "invalid", 422) from None
-    return JSONResponse({"text": core.personal_preview_text("text", text)}, headers=response_headers)
+    if is_png:
+        return Response(value, media_type="image/png", headers=response_headers)
+    return JSONResponse({"text": value}, headers=response_headers)
 
 
 @router.get("/0/preview/{mid}")
@@ -759,25 +717,17 @@ async def page():
 @public.post("/f/check")
 async def check(body: TokenIn, request: Request):
     row, name, size = await _verified(body, request)
-    if isinstance(size, dict):
-        return JSONResponse(core.project_link_listing(name, row["expires"], row["remaining"], size),
-                            headers=chat_shares.PUBLIC_HEADERS)
-    return JSONResponse({"name": name, "size": size, "expires": row["expires"]},
-                        headers=chat_shares.PUBLIC_HEADERS)
+    return JSONResponse(core.personal_download_card(row, name, size), headers=chat_shares.PUBLIC_HEADERS)
 
 
 @public.post("/f/open", status_code=204)
 async def open_link(body: TokenIn, request: Request):
     row, _, entries = await _verified(body, request)
-    ticket = core.file_link_open(COOKIE, row, clock.NOW(), entries, body.item,
-                                 lambda: security.digest(request.cookies[auth.COOKIE]))
-    if ticket is None:
-        raise _gone()
-    opened = security.encrypt(ticket).decode("ascii")
-    log.info("ссылка на файл %s открыта", row["id"][:8])
     response = Response(status_code=204, headers=chat_shares.PUBLIC_HEADERS)
-    response.set_cookie(COOKIE, opened, max_age=OPEN_SEC, path="/f/file", secure=True, httponly=True,
-                        samesite="strict")
+    digest = lambda: security.digest(request.cookies[auth.COOKIE])
+    core.personal_issue_cookie(row, entries, body.item, COOKIE, clock.NOW(), OPEN_SEC,
+                               (digest, security.encrypt, _gone, response))
+    log.info("ссылка на файл %s открыта", row["id"][:8])
     return response
 
 
@@ -796,25 +746,20 @@ async def link_file(request: Request):
     async with AsyncExitStack() as stack:
         stack.push_async_callback(session.close)
         await _link_metadata(session, row, path)
-        size = row["size"]
-        value = request.headers.get("range", "")
-        status, start, length, headers = core.personal_link_range(
-            value, size, chat_shares.PUBLIC_HEADERS, media.disposition(name))
+        status, start, length, headers, expires = core.personal_snapshot_range(
+            request, row, name, issued, OPEN_SEC, chat_shares.PUBLIC_HEADERS, media.disposition)
         if status == 416:
             return Response(status_code=416, headers=headers)
         await stack.enter_async_context(_link_slot(lid, _ip(request)))
-        expires = min(row["expires"], issued + OPEN_SEC)
         snapshot = await stack.enter_async_context(_link_snapshot(session, row, path, security.digest(opened), expires))
 
         async def chunks():
             await audio.file_io(snapshot.seek, start)
             remaining = length
+            checks = lid, session, _require_live_link
             while remaining:
                 chunk = await audio.file_io(snapshot.read, min(media.CHUNK, remaining))
-                _require_live_link(lid, session)
-                if not chunk:
-                    raise OSError("file snapshot ended early")
-                remaining -= len(chunk)
+                remaining = core.personal_snapshot_sent(chunk, remaining, checks)
                 yield chunk
 
         return mcp_sections.ArtifactStream(stack.pop_all(), chunks(), media_type="application/octet-stream",

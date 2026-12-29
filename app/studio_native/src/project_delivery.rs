@@ -95,7 +95,10 @@ pub(super) fn project_verified_image<'py>(
 }
 
 #[pyfunction]
-fn project_pdf_info<'py>(raw: &Obj<'py>, count: &Obj<'py>) -> PyResult<Option<Tuple<'py>>> {
+pub(super) fn project_pdf_info<'py>(
+    raw: &Obj<'py>,
+    count: &Obj<'py>,
+) -> PyResult<Option<Tuple<'py>>> {
     if !raw.extract::<&[u8]>()?.starts_with(b"%PDF-") {
         return Ok(None);
     }
@@ -157,7 +160,7 @@ fn preview_keep<'py>(
 }
 
 #[pyfunction]
-fn preview_lookup<'py>(
+pub(super) fn preview_lookup<'py>(
     views: &Dict<'py>,
     uid: i64,
     scope: &Tuple<'py>,
@@ -173,7 +176,10 @@ fn preview_lookup<'py>(
 }
 
 #[pyfunction]
-fn project_recipient_ids<'py>(db: &Obj<'py>, names: &Obj<'py>) -> PyResult<Option<List<'py>>> {
+pub(super) fn project_recipient_ids<'py>(
+    db: &Obj<'py>,
+    names: &Obj<'py>,
+) -> PyResult<Option<List<'py>>> {
     let result = PyList::empty(db.py());
     if names.is_none() {
         return Ok(Some(result));
@@ -252,7 +258,7 @@ pub(super) fn project_link_cards<'py>(
 }
 
 #[pyfunction]
-fn project_link_choice<'py>(
+pub(super) fn project_link_choice<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     item: &Obj<'py>,

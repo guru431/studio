@@ -229,12 +229,12 @@ def test_project_preview_utf8_split_snapshot_and_binary(golden):
     assert feed(core, b"abc", 1, True) == "bridge"
 
 
-def test_core_exports_match_api_13():
+def test_core_exports_match_api_14():
     from pathlib import Path
 
-    assert core.API == 13
+    assert core.API == 14
     assert len(set(core.__all__)) == len(core.__all__)
-    expected = Path(__file__).with_name("native_cases") / "api13.txt"
+    expected = Path(__file__).with_name("native_cases") / "api14.txt"
     assert sorted(name for name in dir(core) if not name.startswith("_")) == expected.read_text(encoding="utf-8").splitlines()
 
 

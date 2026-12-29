@@ -93,7 +93,7 @@ pub(crate) fn knowledge_head<'py>(
 }
 
 #[pyfunction]
-fn knowledge_embeds<'py>(
+pub(super) fn knowledge_embeds<'py>(
     texts: &List<'py>,
     model: &Value<'py>,
     batch: usize,
@@ -146,7 +146,7 @@ pub(crate) fn knowledge_rerank<'py>(
 }
 
 #[pyfunction]
-fn lookup_name(mode: &str, query: &str) -> Option<&'static str> {
+pub(super) fn lookup_name(mode: &str, query: &str) -> Option<&'static str> {
     if !trim(query).is_empty() {
         return None;
     }
@@ -158,7 +158,7 @@ fn lookup_name(mode: &str, query: &str) -> Option<&'static str> {
 }
 
 #[pyfunction]
-fn lookup_period(body: &Value<'_>, today: &Value<'_>) -> PyResult<bool> {
+pub(super) fn lookup_period(body: &Value<'_>, today: &Value<'_>) -> PyResult<bool> {
     let start = body.getattr("start")?;
     let end = body.getattr("end")?;
     let days = body.getattr("days")?;
@@ -172,11 +172,18 @@ fn lookup_period(body: &Value<'_>, today: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn lookup_uploads(bases: &List<'_>, date_of: &Value<'_>) -> PyResult<()> {
+fn lookup_uploads<'py>(bases: &List<'py>, date_of: &Value<'py>) -> PyResult<()> {
+    fill_uploads(bases, |created| date_of.call1((created,)))
+}
+
+pub(super) fn fill_uploads<'py>(
+    bases: &List<'py>,
+    date_of: impl Fn(Value<'py>) -> PyResult<Value<'py>>,
+) -> PyResult<()> {
     for base in bases {
         for doc in base.get_item("documents")?.try_iter()? {
             let doc = doc?;
-            doc.set_item("uploaded", date_of.call1((doc.get_item("created")?,))?)?;
+            doc.set_item("uploaded", date_of(doc.get_item("created")?)?)?;
         }
     }
     Ok(())

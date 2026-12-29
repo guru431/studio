@@ -32,7 +32,7 @@ pub(super) fn workspace_rows<'py>(db: &Obj<'py>, uid: i64) -> PyResult<(Obj<'py>
 }
 
 #[pyfunction]
-fn workspace_change<'py>(
+pub(super) fn workspace_change<'py>(
     db: &Obj<'py>,
     uid: i64,
     body: &Obj<'py>,
@@ -111,7 +111,7 @@ fn project_drop_grants(db: &Obj<'_>, grants: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn project_expire_grants<'py>(db: &Obj<'py>, now: f64) -> PyResult<List<'py>> {
+pub(super) fn project_expire_grants<'py>(db: &Obj<'py>, now: f64) -> PyResult<List<'py>> {
     let grants = PyList::empty(db.py());
     let rows = db.run(
         "SELECT agent_id, project, user_id FROM project_members WHERE expires <= ?",
@@ -126,7 +126,7 @@ fn project_expire_grants<'py>(db: &Obj<'py>, now: f64) -> PyResult<List<'py>> {
 }
 
 #[pyfunction]
-fn project_revoke_grant(db: &Obj<'_>, aid: i64, pid: &str, uid: i64) -> PyResult<bool> {
+pub(super) fn project_revoke_grant(db: &Obj<'_>, aid: i64, pid: &str, uid: i64) -> PyResult<bool> {
     let grant = (aid, pid, uid);
     let row = db.one(
         "SELECT 1 FROM project_members WHERE agent_id = ? AND project = ? AND user_id = ?",
@@ -137,7 +137,11 @@ fn project_revoke_grant(db: &Obj<'_>, aid: i64, pid: &str, uid: i64) -> PyResult
 }
 
 #[pyfunction]
-fn project_leave_grants<'py>(db: &Obj<'py>, aid: i64, uid: i64) -> PyResult<(Obj<'py>, List<'py>)> {
+pub(super) fn project_leave_grants<'py>(
+    db: &Obj<'py>,
+    aid: i64,
+    uid: i64,
+) -> PyResult<(Obj<'py>, List<'py>)> {
     let row = db.one(
         "SELECT id, user_id, name FROM agents WHERE id = ? AND user_id != ?",
         (aid, uid),
@@ -157,7 +161,11 @@ fn project_leave_grants<'py>(db: &Obj<'py>, aid: i64, uid: i64) -> PyResult<(Obj
 }
 
 #[pyfunction]
-fn project_revoked_agents<'py>(db: &Obj<'py>, uid: i64, grants: &Obj<'py>) -> PyResult<List<'py>> {
+pub(super) fn project_revoked_agents<'py>(
+    db: &Obj<'py>,
+    uid: i64,
+    grants: &Obj<'py>,
+) -> PyResult<List<'py>> {
     let computers = PyDict::new(db.py());
     for row in db
         .run("SELECT id, name FROM agents WHERE user_id = ?", (uid,))?
@@ -174,7 +182,7 @@ fn project_revoked_agents<'py>(db: &Obj<'py>, uid: i64, grants: &Obj<'py>) -> Py
 }
 
 #[pyfunction]
-fn project_present(found: &Dict<'_>, pid: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn project_present(found: &Dict<'_>, pid: &Obj<'_>) -> PyResult<bool> {
     if let Some(items) = found.get_item("items")? {
         for item in items.try_iter()? {
             if let Ok(entry) = item?.cast::<PyDict>() {
@@ -277,7 +285,7 @@ pub(super) fn agent_inventory<'py>(db: &Obj<'py>, uid: i64, details: bool) -> Py
 }
 
 #[pyfunction]
-fn agent_replace_device<'py>(
+pub(super) fn agent_replace_device<'py>(
     db: &Obj<'py>,
     uid: i64,
     aid: i64,

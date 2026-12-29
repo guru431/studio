@@ -267,7 +267,7 @@ OCRmyPDF для экспорта в PDF/A-2. См. также [права и д�
   без загрузки, 204: ссылка `<a download>` отказ JSON не покажет, и окно спрашивает перед переходом, отказ — словами,
   истёкший токен — «нажмите «Подготовить» ещё раз». Архив выделенного так не нужен: `POST` делает те же проверки
   перед самой загрузкой, его отказ страница говорит словами.
-- Реестр ссылок на файлы — `media.REFERENCES` / `media.NOT_REFERENCES`: единственный источник для `media.referenced`
+- [Реестр ссылок на файлы](../../app/studio_native/src/media_transfer.rs) возвращает `media.REFERENCES` и `media.NOT_REFERENCES` и строит запросы для `media.referenced`
   (с `chat_share_files`). Новый столбец `*media_id` требует строки в реестре, иначе падает `tests/test_media_orphans.py`.
   Медиа диалога для MCP (`chat_media.media_id`, шаг 57; [chat](chat.md#файлы-между-чатом-и-mcp)) — в реестре
   и в разделе «Чат» `lock_policy.MEDIA_SOURCES`: пока строка есть, файл не сирота; окончательное удаление диалога (`chat_dialogs.purge`) уносит строку

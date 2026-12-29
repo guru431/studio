@@ -12,7 +12,7 @@ type Args<'py> = Bound<'py, PyTuple>;
 type Filters<'py> = (&'static str, &'static str, Args<'py>, Option<Args<'py>>);
 
 #[pyfunction]
-fn gallery_filters<'py>(
+pub(super) fn gallery_filters<'py>(
     model: &Value<'py>,
     after: &Value<'py>,
     after_id: &Value<'py>,
@@ -63,7 +63,7 @@ pub(super) fn gallery_mcp_query<'py>(
 }
 
 #[pyfunction]
-fn photo_bind_series(jobs: &List<'_>, task: &Value<'_>) -> PyResult<()> {
+pub(super) fn photo_bind_series(jobs: &List<'_>, task: &Value<'_>) -> PyResult<()> {
     let series = (jobs.len() > 1).then_some(jobs);
     for job in jobs {
         job.setattr("series", series)?;
@@ -258,7 +258,9 @@ pub(super) fn video_mcp_chain(out: &Dict<'_>, annotated: &List<'_>) -> PyResult<
 }
 
 #[pyfunction]
-fn video_repeat_source<'py>(reply: &Value<'py>) -> PyResult<(Value<'py>, Option<Value<'py>>)> {
+pub(super) fn video_repeat_source<'py>(
+    reply: &Value<'py>,
+) -> PyResult<(Value<'py>, Option<Value<'py>>)> {
     let saved = reply.get_item("history")?;
     let result = saved.get_item("result")?;
     let source = if result.is_truthy()? {

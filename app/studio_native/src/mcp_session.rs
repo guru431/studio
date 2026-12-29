@@ -152,7 +152,7 @@ pub(crate) fn mcp_review<'a>(
 }
 
 #[pyfunction]
-fn mcp_contract_decision(
+pub(super) fn mcp_contract_decision(
     tools: &Value<'_>,
     name: &Value<'_>,
     offered: &Value<'_>,

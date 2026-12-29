@@ -152,7 +152,7 @@ fn android_package<'py>(apk: &Obj<'py>, read: &Obj<'py>) -> PyResult<Option<(Obj
 }
 
 #[pyfunction]
-fn cli_probe_body<'py>(kind: Option<&str>, model: &Obj<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn cli_probe_body<'py>(kind: Option<&str>, model: &Obj<'py>) -> PyResult<Dict<'py>> {
     let py = model.py();
     let encoded = if kind == Some("vision") {
         let image = py

@@ -141,7 +141,7 @@ pub(super) fn picture_encoded<'py>(
 }
 
 #[pyfunction]
-fn media_references(references: &Dict<'_>) -> PyResult<(String, String)> {
+pub(super) fn media_references(references: &Dict<'_>) -> PyResult<(String, String)> {
     let mut owned = Vec::new();
     let mut held = Vec::new();
     for (table, cols) in references {

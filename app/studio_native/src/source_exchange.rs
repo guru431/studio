@@ -64,7 +64,7 @@ fn mcp_server_card<'py>(db: &Obj<'py>, item: &Obj<'py>, uid: &Obj<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn mcp_current_headers<'py>(
+pub(super) fn mcp_current_headers<'py>(
     session: &Obj<'py>,
     item: &Obj<'py>,
     rpc: bool,
@@ -86,7 +86,7 @@ fn mcp_current_headers<'py>(
 }
 
 #[pyfunction]
-fn mcp_invocation_ready<'py>(
+pub(super) fn mcp_invocation_ready<'py>(
     tools: &Obj<'py>,
     request: Four<'py>,
     args: &Obj<'py>,
@@ -113,7 +113,7 @@ fn mcp_invocation_ready<'py>(
 }
 
 #[pyfunction]
-fn mcp_finish_call<'py>(
+pub(super) fn mcp_finish_call<'py>(
     result: &Dict<'py>,
     step: &Dict<'py>,
     source: Pair<'py>,
@@ -364,7 +364,7 @@ fn owui_sent_files<'py>(
 }
 
 #[pyfunction]
-fn owui_delivery_state<'py>(
+pub(super) fn owui_delivery_state<'py>(
     body: &Dict<'py>,
     chat: &Obj<'py>,
     aid: &Obj<'py>,

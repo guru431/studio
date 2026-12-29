@@ -177,7 +177,7 @@ pub(crate) fn mcp_session_current(session: &Value<'_>, item: &Value<'_>) -> PyRe
 }
 
 #[pyfunction]
-fn mcp_session_result<'py>(
+pub(super) fn mcp_session_result<'py>(
     session: &Value<'py>,
     result: &Dict<'py>,
 ) -> PyResult<Option<Value<'py>>> {
@@ -261,7 +261,7 @@ pub(crate) fn mcp_discovered(
 }
 
 #[pyfunction]
-fn mcp_call_arguments<'py>(arguments: &Value<'py>) -> PyResult<Option<Dict<'py>>> {
+pub(super) fn mcp_call_arguments<'py>(arguments: &Value<'py>) -> PyResult<Option<Dict<'py>>> {
     if trim(arguments.extract()?).is_empty() {
         return Ok(Some(PyDict::new(arguments.py())));
     }

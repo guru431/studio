@@ -51,44 +51,14 @@ async def _summary_task(uid, row):
     item, tool = await mcp_sections.check_chat_model(uid, sid, model)
     target = chat_records._mcp_chat_endpoint(item)
     limit = await mcp_sections.chat_model_window(uid, sid, model)
-    operations.check(uid)
-    chat_core._busy(chat_id)
-    fresh = chat_core._chat_row(uid, chat_id)
-    checks = mcp_client.row, chat_records, chat_core._attachments
-    issue = core.dialog_summary_mcp(uid, row, fresh, target, tool, checks)
-    if issue == "changed":
-        raise mcp_client.refused("Модель диалога изменилась — повторите сжатие", "changed")
-    if issue == "external":
-        raise HTTPException(409, {"code": "external", "message": "Подтвердите отправку расшифровки этой модели в чате"})
-    if limit is None:
-        raise HTTPException(409, {"code": "no_limit", "message": "Предел контекста модели MCP неизвестен"})
-    return chat_stream.StreamTask(user_id=uid, chat_id=chat_id, message_id="", conn=None, model=model, messages=[],
-                      mcp_model_sid=sid, mcp_model_target=target[2:], mcp_model_tool=tool,
-                      limit=limit, listening=False, deadline=clock.NOW() + chat_limits.STREAM_TOTAL_SEC)
+    return core.chat_summary_task(uid, row, None, limit, target, tool)
 
 
 async def _api_summary_task(uid, row):
-    chat_id = row["id"]
-    conn = core.dialog_summary_api(uid, row, None, chat_records, connections.chat_recipient)
-    if conn == "no_connection":
-        raise HTTPException(409, {"code": "no_connection", "message": "выберите подключение диалога"})
-    if conn == "no_compact":
-        raise HTTPException(409, NO_COMPACT)
-    if conn == "no_model":
-        raise HTTPException(409, {"code": "no_model", "message": "выберите модель диалога"})
+    conn = core.chat_summary_connection(uid, row)
     model = row["model"]
     limit = await chat_context.model_window(conn, model, sending=True)
-    if limit is None:
-        raise HTTPException(409, {"code": "no_limit", "message": "предел контекста модели неизвестен — сжимать не нужно"})
-    operations.check(uid)
-    chat_core._busy(chat_id)
-    fresh = chat_core._chat_row(uid, chat_id)
-    current = core.dialog_summary_api(uid, fresh, (conn, model), chat_records, connections.chat_recipient)
-    if current is None:
-        raise HTTPException(409, {"code": "changed", "message": "Модель диалога изменилась — отправьте запрос заново"})
-    return chat_stream.StreamTask(user_id=uid, chat_id=chat_id, message_id="", conn=current, model=model, messages=[],
-                      limit=limit, ratio=chat_core.ratio(current, model), thinking=False if sections.is_local(current, model) else None,
-                      listening=False, deadline=clock.NOW() + chat_limits.STREAM_TOTAL_SEC)
+    return core.chat_summary_task(uid, row, conn, limit, None, None)
 
 
 async def summarize_dialog(uid: int, row, upto: str, *, keep_skill: bool = False, request=None) -> str:
@@ -115,14 +85,7 @@ async def summarize_dialog(uid: int, row, upto: str, *, keep_skill: bool = False
         summary, words = await st._summarize(*plan, seed)
     finally:
         chat_limits.COMPACTING.discard(chat_id)
-    if summary is None:
-        chat_limits.log.info("чат %s: пересказ не составлен", chat_id[:8])
-        if words == chat_limits.SUMMARY_BUSY:
-            raise HTTPException(503, {"code": "card", "message": chat_limits.SUMMARY_BUSY})
-        if words:
-            raise HTTPException(502, {"code": "upstream", "message": words})
-        raise HTTPException(502, {"code": "upstream", "message": chat_limits.SUMMARY_FAILED})
-    return summary if keep_skill else st._retain_summary(summary, seed, turns)
+    return core.chat_summary_result(st, summary, words, keep_skill, seed, turns)
 
 
 async def compact_chat(chat_id: str, request: Request):

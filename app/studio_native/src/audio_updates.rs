@@ -18,7 +18,11 @@ pub(super) fn speech_move_chat<'py>(
 }
 
 #[pyfunction]
-fn speech_move_to_trash<'py>(db: &Obj<'py>, now: &Obj<'py>, speech_id: &Obj<'py>) -> PyResult<()> {
+pub(super) fn speech_move_to_trash<'py>(
+    db: &Obj<'py>,
+    now: &Obj<'py>,
+    speech_id: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "UPDATE speeches SET deleted = ? WHERE id = ?",
         (now, speech_id),
@@ -63,7 +67,7 @@ fn transcript_restore_text<'py>(
 }
 
 #[pyfunction]
-fn transcript_move_to_trash<'py>(
+pub(super) fn transcript_move_to_trash<'py>(
     db: &Obj<'py>,
     now: &Obj<'py>,
     transcript: &Obj<'py>,
@@ -95,7 +99,7 @@ fn transcript_discard_edits<'py>(db: &Obj<'py>, transcript: &Obj<'py>) -> PyResu
 }
 
 #[pyfunction]
-fn transcript_duration<'py>(
+pub(super) fn transcript_duration<'py>(
     db: &Obj<'py>,
     duration: &Obj<'py>,
     transcript: &Obj<'py>,
@@ -108,7 +112,7 @@ fn transcript_duration<'py>(
 }
 
 #[pyfunction]
-fn transcript_legacy_result<'py>(
+pub(super) fn transcript_legacy_result<'py>(
     db: &Obj<'py>,
     transcript: &Obj<'py>,
     uid: &Obj<'py>,

@@ -51,7 +51,7 @@ fn shared_audience<'py>(
 }
 
 #[pyfunction]
-fn shared_file<'py>(
+pub(super) fn shared_file<'py>(
     request: &Obj<'py>,
     row: &Obj<'py>,
     item: &Obj<'py>,

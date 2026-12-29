@@ -272,7 +272,7 @@ fn media_start_job(
 }
 
 #[pyfunction]
-fn media_selection_paths<'py>(
+pub(super) fn media_selection_paths<'py>(
     names: &L<'py>,
     changes: &L<'py>,
     assets: Option<&L<'py>>,
@@ -292,7 +292,7 @@ fn media_selection_paths<'py>(
 }
 
 #[pyfunction]
-fn media_verify_outputs(entries: &V<'_>) -> PyResult<bool> {
+pub(super) fn media_verify_outputs(entries: &V<'_>) -> PyResult<bool> {
     for item in entries.try_iter()? {
         if !item?.get_item(1)?.call_method0("is_file")?.is_truthy()? {
             return Ok(false);

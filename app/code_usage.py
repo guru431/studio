@@ -112,22 +112,13 @@ class ResetResult(BaseModel):
 async def reset_usage(aid: int, body: ResetRequest, request: Request):
     options = core.device_reset_usage(request, aid, body, bridge.LINKS, claude_code)
     raw = await claude_code.ask(request, aid, "usage_reset", **options)
-    try:
-        return ResetResult.model_validate(raw).model_dump()
-    except ValidationError:
-        raise claude_code._refuse(502, "bridge", "мост ответил непонятно") from None
+    return claude_code.REMOTE.usage_reset(raw, ResetResult.model_validate, ValidationError)
 
 
 @router.get("/agents/{aid}/usage")
 async def usage(aid: int, request: Request, engine: str = "claude", refresh: bool = False, model: str | None = None):
     claude_code.own_agent(request, aid)
-    link = bridge.LINKS.get(aid)
-    try:
-        extra = core.device_usage_request(link, aid, engine, model, (LINKS, MODELS), claude_code.require_engine)
-    except ValueError as exc:
-        raise claude_code._refuse(*exc.args) from None
+    extra, ignored = claude_code.REMOTE.usage_request(bridge.LINKS.get(aid), aid, engine, model, (LINKS, MODELS),
+                                                     claude_code.require_engine)
     raw = await claude_code.ask(request, aid, "usage", engine=engine, refresh=refresh, **extra)
-    try:
-        return core.agent_usage_view(raw, Usage.model_validate, engine, bool(model and not extra), LINKS)
-    except (ValidationError, ValueError):
-        raise claude_code._refuse(502, "bridge", "мост ответил непонятно") from None
+    return claude_code.REMOTE.usage_view(raw, Usage.model_validate, engine, ignored, LINKS)

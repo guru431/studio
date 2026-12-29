@@ -418,44 +418,28 @@ async def _page_text(job: Job, png: bytes, prompt: str = PROMPT, *, wait: bool =
 async def _read(user_id: int, media_id: str) -> bytes:
     """Файл документа: путь — с цикла событий (база), чтение — в потоке; строки media или файла нет — _Missing,
     шара не отвечает — OcrError, прочий отказ (423 заперто) — OcrError его словами, а не «удалён»."""
-    try:
-        file = media.path(user_id, media_id)
-    except HTTPException as e:
-        if e.status_code == 404:
-            raise _Missing("файл документа удалён") from None
-        raise OcrError(e.detail["message"]) from None
-    try:
-        return await asyncio.to_thread(file.read_bytes)
-    except FileNotFoundError:
-        raise _Missing("файл документа удалён") from None
-    except OSError:
-        raise OcrError("хранилище недоступно") from None
+    file = core.document_media_path(user_id, media_id, False)
+    return await asyncio.to_thread(core.document_media_bytes, file, False)
 
 
 async def _page_png(job: Job, source: "bytes | None", stem: str, page) -> "bytes | None":
     """PNG страницы (`n`, `media_id`) для шлюза: PDF — уже нарисованный или рендер исходника (и PNG на шару), фото —
     из своего файла; не нарисовать (битая страница, обрезанное фото) — None."""
-    n = page["n"]
-    drawn = None                                      # PNG страницы PDF, уже нарисованный (повтор — `retry`)
-    if source is not None and page["media_id"]:
+    if source is None:
+        photo = await _read(job.user_id, page["media_id"])
+        return await asyncio.to_thread(core.scan_render_input, photo, None)
+    if page["media_id"]:
         try:
-            drawn = await _read(job.user_id, page["media_id"])
-        except _Missing:                              # файла нет — нарисовать заново; шара не отвечает —
-            pass                                      # отказ документа, прежний PNG остаётся
-    try:
-        if drawn is not None:
-            png = drawn
-        elif source is not None:
-            png = await asyncio.to_thread(ocr_render.render_page, source, n - 1)
-        else:
-            png = await asyncio.to_thread(ocr_render.photo_png, await _read(job.user_id, page["media_id"]))
-    except ocr_render.ScanError:                      # битая страница, обрезанное фото — отказ страницы
-        return None
-    if source is not None and drawn is None:
+            return await _read(job.user_id, page["media_id"])
+        except _Missing:                              # недоступная шара оставляет прежний PNG
+            pass
+    n = page["n"]
+    png = await asyncio.to_thread(core.scan_render_input, source, n - 1)
+    if png is not None:
         media_id = await media.save_async(job.user_id, png, "image/png", f"{stem}-{n}.png")
-        core.scan_attach_page(state.DB, media_id, job.id, n)
-        if page["media_id"] and not media.referenced(job.user_id, page["media_id"]):   # прежний не прочитался
-            await media.delete_async(job.user_id, page["media_id"])
+        stale = core.scan_retain_page(state.DB, job, page, media_id, media.referenced)
+        if stale:
+            await media.delete_async(job.user_id, stale)
     return png
 
 
@@ -538,29 +522,20 @@ async def _reconcile(job: Job, fresh: set[int]) -> None:
 async def _recognize_pages(job: Job, row) -> str:
     """Страницы `waiting` по порядку; итог — текст документа."""
     source = await _read(job.user_id, row["source_media_id"]) if row["source_media_id"] else None
-    waiting = core.scan_waiting_pages(state.DB, job.id)
-    # n — номер страницы исходника (PDF диапазоном — не с 1): в состоянии — место страницы в документе
-    first = core.scan_first_page(state.DB, job.id)
-    stem, retries = core.scan_progress(row["name"], len(waiting))
-    review = core.ScanReview(retries, ocr_quality.MIN_GLYPHS, (ocr_quality.TRUNCATED, ocr_quality.SHORT))
-    for page in waiting:
+    stem, pages, review = core.scan_page_plan(state.DB, row, False)
+    for page, stage in pages:
         _check(job)
-        n = page["n"]
         png = await _page_png(job, source, stem, page)
         _check(job)
-        original = None
-        if png is None:
-            page_state, text, why = "failed", None, UNREADABLE
-        elif await asyncio.to_thread(ocr_render.is_blank, png):
-            page_state, text, why = "blank", None, None
-        else:
-            # Превью и координаты экспорта относятся к исходному растру страницы.
-            png = await asyncio.to_thread(ocr_render.deskew, png)
+        reply = None
+        failure = UNREADABLE if png is None else None
+        if png is not None:
+            png = await asyncio.to_thread(core.scan_page_raster, png, ocr_render)
+        if png is not None:
             _check(job)
             if job.mcp_source is None:
                 await _card(job)
-            job.stage = f"распознаю · стр. {n - first + 1} из {row['pages']}"
-            _store(job)
+            core.scan_page_stage(state.DB, job, stage)
             try:
                 if job.mcp_source is None:
                     text, why = await _checked_page(job, png, review)
@@ -569,11 +544,11 @@ async def _recognize_pages(job: Job, row) -> str:
                     why = await asyncio.to_thread(ocr_quality.text_warning, text)
                 start = review.heading(text)
                 corrected = await _check_heading(job, png, text, start) if start else None
-                page_state, text, original = review.page(n, text, why, corrected)
+                reply = text, why, corrected
             except PageFailed as e:
-                page_state, text, why = "failed", None, str(e)
+                failure = str(e)
         _check(job)                                       # ответ отменённого — выбросить
-        core.scan_complete_page(state.DB, job.id, n, page_state, text, why, original)
+        core.scan_record_answer(state.DB, job, page["n"], review, failure, reply)
     await _reconcile(job, review.fresh)
     return _text(job.id)
 
@@ -582,24 +557,22 @@ async def _find_lines(job: Job, row) -> None:
     """Рамки строк (`translate_spot.PROMPT`) страниц без них (LINES_WANTED) по порядку — в `boxes` после каждой
     страницы: отмена и отказ документа найденное сохраняют. Ответ без строк, отказ страницы и страница, которую не
     нарисовать, — `[]`: её слой будет без координат (`ocr_pdf.flow`), повторная выгрузка карту не зовёт."""
-    stem = _stem(row["name"])
     source = await _read(job.user_id, row["source_media_id"]) if row["source_media_id"] else None
-    pages = core.scan_line_pages(state.DB, job.id, LINES_WANTED)
-    for k, page in enumerate(pages, 1):
+    stem, pages, _ = core.scan_page_plan(state.DB, row, True)
+    for page, stage in pages:
         _check(job)
         png = await _page_png(job, source, stem, page)
         _check(job)
         content = ""
         if png is not None:
             await _card(job)
-            job.stage = f"{LINES} · стр. {k} из {len(pages)}"
-            _store(job)
+            core.scan_page_stage(state.DB, job, stage)
             try:
                 content = await _page_text(job, png, translate_spot.PROMPT)
             except PageFailed:
                 pass
             _check(job)                                   # ответ отменённого — выбросить
-        core.scan_save_coordinates(state.DB, core.scan_saved_boxes(content, translate_spot.SCALE), job.id, page["n"])
+        core.scan_record_lines(state.DB, job, page, content, translate_spot.SCALE)
 
 
 async def _settle() -> None:
@@ -719,15 +692,7 @@ async def run(job: Job) -> None:
             log.info("распознавание %s: остановлено", job.id[:8])
         raise
     finally:
-        try:
-            _finish(job.id, *outcome)
-        except Exception as error:
-            log.error("распознавание %s: итог не записан (%s)", job.id[:8], type(error).__name__)
-            failed = core.scan_fail_publication(state.DB, SAVE_FAILED, clock.NOW(), job.id)
-            if failed:
-                _attachment(failed["attachment_id"], attachment_marker(SAVE_FAILED))
-        finally:
-            JOBS.pop(job.id, None)
+        core.scan_publish(state.DB, job, outcome)
     await _settle()
 
 
@@ -866,16 +831,7 @@ def _inspect(files: list[tuple[str, bytes]], first: "int | None" = None,
     """Состав загрузки (в потоке): один PDF — (номера его страниц, []), только фото — (номера фото, их форматы
     Pillow). PDF — все страницы или диапазон `first`…`last` (номера исходника с 1, не больше PAGES_MAX страниц;
     одна граница — другая по краю документа); у фото диапазон не действует. Иначе — ScanError словами."""
-    bounds, messages = (first, last, selected), (TOO_MANY_PAGES, BAD_RANGE)
-
-    def selection(count):
-        return core.scan_selection(count, bounds, False, ocr_render.PAGES_MAX, _Range, messages)
-
-    kind = core.scan_input(files)
-    if kind == "tiff":
-        return core.scan_tiff_input(files, bounds, ocr_render, documents.DOC_MAX, _Range, messages)
-    return core.scan_file_pages(kind, files, selection, ocr_render.pdf_page_count, ocr_render.check_photo,
-                                ocr_render.ScanError, (FORMAT, ocr_render.BROKEN))
+    return core.scan_inspect(files, (first, last, selected))
 
 
 async def _drop(user_id: int, media_ids: list[str]) -> None:
@@ -935,10 +891,7 @@ async def list_scans(request: Request, before: "float | None" = None,
     """Новые сверху; следующая страница — before=<created>&before_id=<id> последней. Сканы закрытого чата или
     перевода (lock_policy.hidden_scans) в ленту не идут: защищён раздел, что их завёл."""
     uid = request.state.user.id
-    closed, args = lock_policy.hidden_scans(uid, lock_policy.RESTRICTED.get())
-    rows = db.page(state.DB, "scans", uid, before, before_id, limit, COLUMNS,
-                   core.document_list_filter(closed), args)
-    return {"items": [_out(r) for r in rows]}
+    return core.document_history_page(state.DB, uid, False, (before, before_id), limit)
 
 
 @router.get("/{sid}")
@@ -966,11 +919,7 @@ async def rename(sid: str, body: RenameIn, request: Request):
     """Имя документа — в любом состоянии (раннер его не читает); поиск подхватывает триггер search_scans_au.
     Расширение прежнего имени остаётся: по нему выгрузка и вложение чата берут основу имени."""
     uid = request.state.user.id
-    try:
-        name = documents.rename(body.name, _row(uid, sid)["name"], documents.NAME_MAX)
-    except ValueError as e:
-        raise HTTPException(422, {"code": "input", "message": str(e)}) from None
-    core.scan_update_name(state.DB, name, sid)
+    core.scan_change_name(state.DB, uid, sid, body.name)
     log.info("ocr %s: переименован", sid[:8])
     return _out(_row(uid, sid))
 
@@ -1000,12 +949,7 @@ async def edit_page(sid: str, n: int, body: PageIn, request: Request):
     Текст, равный распознанному, отметку снимает. Пустой или длиннее PAGE_TEXT_MAX — 422 `input`. Ответ — документ
     со страницами, как GET."""
     uid = request.state.user.id
-    row = _editable(uid, sid, n)
-    try:
-        text = core.scan_edited(documents.nfc(body.text), PAGE_TEXT_MAX)
-    except ValueError as exc:
-        raise HTTPException(422, {"code": "input", "message": str(exc)}) from None
-    _edited(row, n, text)
+    core.scan_change_text(uid, sid, n, body.text)
     log.info("ocr %s: страница %d правлена", sid[:8], n)
     return _full(_row(uid, sid))
 
@@ -1015,8 +959,7 @@ async def restore_page(sid: str, n: int, request: Request):
     """«Вернуть распознанное»: текст страницы — распознанный до первой правки, отметка снята; не правили — как
     есть. Ответ — документ со страницами."""
     uid = request.state.user.id
-    row = _editable(uid, sid, n)
-    _edited(row, n)
+    core.scan_change_text(uid, sid, n, None)
     log.info("ocr %s: страница %d — распознанный текст", sid[:8], n)
     return _full(_row(uid, sid))
 
@@ -1055,10 +998,7 @@ async def retry_scan(sid: str, body: RetryIn, request: Request):
 async def delete(sid: str, request: Request):
     """Кончившийся документ — в корзину (`deleted`, trash.py); строка, страницы и файлы — до `purge`."""
     uid = request.state.user.id
-    row = _row(uid, sid)
-    if row["state"] not in TERMINAL:
-        raise HTTPException(409, {"code": "running", "message": "сначала отмените"})
-    core.scan_move_to_trash(state.DB, clock.NOW(), sid)
+    core.media_trash_item(state.DB, uid, sid, "ocr")
     log.info("ocr %s: в корзине", sid[:8])
     return Response(status_code=204)
 

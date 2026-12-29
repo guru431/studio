@@ -21,7 +21,7 @@ use pyo3::types::{PyDict, PyList};
 type D<'py> = Bound<'py, PyDict>;
 type Download<'py> = (V<'py>, String, String, String, bool, (bool, bool));
 
-fn fail<T>(error: &V<'_>, status: u16, code: &str, message: &str) -> PyResult<T> {
+pub(super) fn fail<T>(error: &V<'_>, status: u16, code: &str, message: &str) -> PyResult<T> {
     Err(PyErr::from_value(error.call1((
         status,
         obj!(error.py(),"code"=>code,"message"=>message),
@@ -48,7 +48,7 @@ fn translation_track(
 }
 
 #[pyfunction]
-fn translation_has_layout(db: &V<'_>, tid: &V<'_>) -> PyResult<bool> {
+pub(super) fn translation_has_layout(db: &V<'_>, tid: &V<'_>) -> PyResult<bool> {
     let part = translation_first_box(db, tid)?;
     if !part.is_truthy()? {
         return Ok(false);
@@ -100,7 +100,7 @@ fn translation_read_plan<'py>(
 }
 
 #[pyfunction]
-fn translation_read_layer(
+pub(super) fn translation_read_layer(
     layer: Vec<(String, bool)>,
     reader: &V<'_>,
     unlisted: &V<'_>,
@@ -125,7 +125,7 @@ fn translation_read_layer(
 }
 
 #[pyfunction]
-fn translation_is_photo(data: &V<'_>, render: &V<'_>, error: &V<'_>) -> PyResult<bool> {
+pub(super) fn translation_is_photo(data: &V<'_>, render: &V<'_>, error: &V<'_>) -> PyResult<bool> {
     let py = data.py();
     match render.call_method1("check_photo", (data,)) {
         Ok(_) => Ok(true),
@@ -174,7 +174,7 @@ fn translation_photo_reader<'py>(
 }
 
 #[pyfunction]
-fn translation_layout_mime(suffix: &str, types: &V<'_>) -> PyResult<String> {
+pub(super) fn translation_layout_mime(suffix: &str, types: &V<'_>) -> PyResult<String> {
     if suffix == ".xlsm" {
         Ok("application/vnd.ms-excel.sheet.macroEnabled.12".into())
     } else {
@@ -183,7 +183,7 @@ fn translation_layout_mime(suffix: &str, types: &V<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn translation_source_text<'py>(
+pub(super) fn translation_source_text<'py>(
     source: &V<'py>,
     blocks: &V<'py>,
     maximum: usize,
@@ -204,7 +204,7 @@ fn translation_source_text<'py>(
 }
 
 #[pyfunction]
-fn translation_prior_input<'py>(
+pub(super) fn translation_prior_input<'py>(
     db: &V<'py>,
     tid: &V<'py>,
     row: &V<'py>,
@@ -237,7 +237,7 @@ fn translation_prior_input<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn translation_reader_access(
+pub(super) fn translation_reader_access(
     uid: i64,
     tid: &V<'_>,
     row: &V<'_>,

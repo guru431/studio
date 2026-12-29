@@ -63,7 +63,7 @@ fn agent_project_rows<'py>(
 }
 
 #[pyfunction]
-fn agent_summary_options<'py>(query: &Obj<'py>) -> PyResult<(Dict<'py>, bool)> {
+pub(super) fn agent_summary_options<'py>(query: &Obj<'py>) -> PyResult<(Dict<'py>, bool)> {
     let options = PyDict::new(query.py());
     let yes = |name: &str| query.call_method1("get", (name,))?.eq("true");
     for name in ["code_size", "refresh", "remote"] {
@@ -73,7 +73,7 @@ fn agent_summary_options<'py>(query: &Obj<'py>) -> PyResult<(Dict<'py>, bool)> {
 }
 
 #[pyfunction]
-fn agent_install_state<'py>(link: &Obj<'py>, data: &Dict<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn agent_install_state<'py>(link: &Obj<'py>, data: &Dict<'py>) -> PyResult<Dict<'py>> {
     let state = data.call_method1("get", ("state",))?;
     if !matches!(state.extract::<&str>(), Ok("installing" | "ready")) {
         return Err(PyValueError::new_err("state"));
@@ -88,7 +88,7 @@ fn agent_install_state<'py>(link: &Obj<'py>, data: &Dict<'py>) -> PyResult<Dict<
 }
 
 #[pyfunction]
-fn agent_usage_view<'py>(
+pub(super) fn agent_usage_view<'py>(
     raw: &Obj<'py>,
     validate: &Obj<'py>,
     engine: &str,
@@ -130,7 +130,7 @@ fn agent_search_devices<'py>(db: &Obj<'py>, uid: i64) -> PyResult<List<'py>> {
 }
 
 #[pyfunction]
-fn agent_create_chat<'py>(
+pub(super) fn agent_create_chat<'py>(
     db: &Obj<'py>,
     scope: Scope<'py>,
     recent: &Obj<'py>,
@@ -265,7 +265,10 @@ fn agent_accepted_turn<'py>(
 }
 
 #[pyfunction]
-fn agent_ack_options<'py>(link: &Obj<'py>, body: &Obj<'py>) -> PyResult<Option<Dict<'py>>> {
+pub(super) fn agent_ack_options<'py>(
+    link: &Obj<'py>,
+    body: &Obj<'py>,
+) -> PyResult<Option<Dict<'py>>> {
     let items = body.getattr("items")?;
     if !recovered_ids(items.cast()?) {
         return Err(PyValueError::new_err("items"));

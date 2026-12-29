@@ -17,7 +17,7 @@ pub(super) fn document_stem(name: &str) -> &str {
 }
 
 #[pyfunction]
-fn scan_selection(
+pub(super) fn scan_selection(
     count: usize,
     bounds: Bounds<'_>,
     tiff: bool,
@@ -40,7 +40,7 @@ fn scan_selection(
 }
 
 #[pyfunction]
-fn scan_tiff_input<'py>(
+pub(super) fn scan_tiff_input<'py>(
     files: &Bound<'py, PyList>,
     bounds: Bounds<'_>,
     render: &V<'py>,

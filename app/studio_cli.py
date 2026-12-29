@@ -62,19 +62,9 @@ def gateway(url):
 
 
 async def save(request: Request):
-    try:
-        config = AdminConfig.model_validate_json(await forms.read_body(request, 16384))
-        url = config.api_url = config.api_url.rstrip("/")
-        target = httpx.URL(url)
-    except (ValueError, httpx.InvalidURL):
-        _bad("Проверьте параметры Studio CLI")
-    if not core.cli_valid_endpoint(url, target):
-        _bad("Укажите адрес шлюза без пути, логина и параметров")
-    if config.enabled and not gateway(url):
-        _bad("Проверьте адрес шлюза, список разрешённых адресов и правила Cleaner")
-    if error := core.cli_config_error(config.model_dump(exclude={"api_url"}), MODELS, EFFORTS):
-        _bad(error)
-    encrypted = security.encrypt(config.api_key) if config.api_key else None
+    raw = await forms.read_body(request, 16384)
+    config, encrypted = core.cli_profile_input(raw, AdminConfig, httpx, gateway, (MODELS, EFFORTS),
+                                               security.encrypt, HTTPException)
     with sections.transaction():
         if not core.cli_save_profile(state.DB, config, encrypted, db.STUDIO_CLI_GROUP_KEY):
             _bad("Введите ключ при первом включении или смене адреса шлюза")
@@ -104,14 +94,8 @@ def info(uid):
 
 
 def configure(uid, aid, op, args, *, android=False):
-    require(uid)
-    creation = (uid, aid, secrets.token_hex, clock.NOW) if op == "turn" else None
-    data = settings()
-    try:
-        core.cli_prepare_turn(state.DB, args, data, (MODELS, EFFORTS), android, creation,
-                              (Config, gateway, HTTPException))
-    except ValueError:
-        _bad("Модель Studio CLI задаёт администратор")
+    core.cli_configure_request(state.DB, (uid, aid, op, android), args, (MODELS, EFFORTS),
+                               (require, settings, secrets.token_hex, clock.NOW), (Config, gateway, HTTPException))
 
 
 def finish(aid, turn, *, completed: tuple[str, str] | None = None):

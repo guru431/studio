@@ -87,7 +87,7 @@
   настроенном Cleaner или уже включённый). У routed `sections.accepts` — только `sections.CLEANER`. Принудительный
   режим в остальных разделах — `cleaner_route.refuse_forced` в `sections.resolve` (все входы разделов, 409
   `cleaner_forced`) и `sections.check_link` (новая связь внешнего подключения вне чата и перевода). Через Cleaner
-  идут и «Модели» (`connections.fetch_models` → `cleaner_route.models`), «Проверить» (`checks._check_routed`:
+  идут и «Модели» (`connections.fetch_models` → `cleaner_route.models`), «Проверить» ([ядро проверки](../../app/studio_native/src/provider_inspection.rs):
   строки `/agent/openai/v1/models` и `/agent/openai/v1/cleaner/check`), «Пробный ответ» (свой контекст, ресурс
   `probe`) и «Перевод» (`translate._remote`: один контекст на запись; `translate_text.ContextLost` — контекст забыт,
   «Продолжить» создаёт новый). Предохранитель `upstream._cleaner_only` в `upstream._prepare`, `upstream.fetch_certificate`

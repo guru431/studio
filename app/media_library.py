@@ -3,16 +3,9 @@
 Only opaque IDs address files on disk. Moving folders changes the index, so a job's
 result links and an editor's selection survive a move. Tools never see this directory.
 """
-import contextlib
-import errno
-import os
-import shutil
 import threading
-import tempfile
 from weakref import WeakValueDictionary
-import time
 import uuid
-from pathlib import Path
 
 import media_spool as spool
 from studio_native import core
@@ -42,33 +35,6 @@ def read(root, uid):
     return spool.read(directory(root, uid) / "index.json", {})
 
 
-@contextlib.contextmanager
-def writing(root, uid):
-    folder = directory(root, uid)
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with LOCK:
-        local = WRITERS.setdefault(uid, threading.Lock())
-    with local, (folder / ".lock").open("a") as lock:
-        if os.name == "posix":  # Docker web and worker have separate processes.
-            import fcntl
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        entries = read(root, uid)
-
-        def remove(key):
-            file_path(root, uid, key).unlink(missing_ok=True)
-
-        # После аварии файлы могли быть переименованы до атомарной записи index.json.
-        intent = folder / ".publishing.json"
-        previous = core.library_start_write(entries, intent, spool.read, remove)
-        try:
-            yield folder, entries
-            spool.write(folder / "index.json", entries)
-        except BaseException:
-            core.library_after_write(entries, previous, intent, remove, True)
-            raise
-        core.library_after_write(entries, previous, intent, remove, False)
-
-
 def usage(entries):
     return core.library_usage(entries, spool.LIBRARY_MAX)
 
@@ -96,22 +62,7 @@ def create(entries, name, size, created):
 
 def publish(path, job, names, *, snapshots=None, downloads=None):
     """Commit a batch before dropping staging links. Never copy a previous job."""
-    uid, legacy, changes, destination, history, created, output, folder = core.library_prepare_publication(
-        path, job, snapshots, spool, directory)
-    with tempfile.TemporaryDirectory(dir=folder, prefix=".publish-") as temp:
-        def copy(source, target):
-            core.library_link(source, target, folder, spool.DISK_FLOOR, (os.link, shutil.disk_usage, shutil.copyfile),
-                              (errno.EXDEV, errno.EOPNOTSUPP, errno.EPERM), errno.ENOSPC)
-
-        prepared = core.library_stage(names, output, Path(temp), legacy, copy)
-        with writing(path.parent, uid) as (index_dir, entries):
-            paths = path, folder, index_dir / ".publishing.json"
-            status, ids = core.library_publish_batch(
-                paths, entries, names, prepared, destination, (changes, snapshots, history), created, downloads,
-                (spool.read, spool.write, os.replace), (create, Full, Conflict), spool.LIBRARY_MAX)
-            if status is not None:
-                return status
-    return core.library_finish_publication(snapshots, history, names, ids, output, shutil.rmtree)
+    return core.library_publish_job(path, job, names, snapshots, downloads)
 
 
 def selected(entries, ids):
@@ -123,12 +74,8 @@ def selected(entries, ids):
 
 
 def change(root, uid, action, ids=(), parent="", name=""):
-    with writing(root, uid) as (_, entries):
-        return core.library_change_entries(entries, action, ids, parent, name, (time.time, create, Conflict))
+    return core.library_update(root, uid, action, ids, parent, name)
 
 
 def purge(root, uid):
-    folder = directory(root, uid)
-    if folder.is_dir():
-        with writing(root, uid) as (_, entries):
-            core.library_clear(entries, {folder, directory(spool.storage(root), uid)})
+    core.library_erase(root, uid)

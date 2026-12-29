@@ -97,15 +97,47 @@ impl WriteTransaction {
             return Ok(());
         }
         let db = self.db.bind(py);
-        let result = if exc.is_none() {
-            db.run("COMMIT", ()).map(|_| ())
+        finish(db, exc.is_none())
+    }
+}
+
+fn finish(db: &Obj<'_>, commit: bool) -> PyResult<()> {
+    let result = if commit {
+        db.run("COMMIT", ()).map(|_| ())
+    } else {
+        Ok(())
+    };
+    if (!commit || result.is_err()) && db.getattr("in_transaction")?.is_truthy()? {
+        db.run("ROLLBACK", ())?;
+    }
+    result
+}
+
+/// Like WriteTransaction(nested=False), including rollback on a deferred constraint error.
+pub(super) fn write<T>(
+    db: &Obj<'_>,
+    immediate: bool,
+    action: impl FnOnce() -> PyResult<T>,
+) -> PyResult<T> {
+    db.run(
+        if immediate {
+            "BEGIN IMMEDIATE"
         } else {
-            Ok(())
-        };
-        if (!exc.is_none() || result.is_err()) && db.getattr("in_transaction")?.is_truthy()? {
-            db.run("ROLLBACK", ())?;
-        }
-        result
+            "BEGIN"
+        },
+        (),
+    )?;
+    let result = action();
+    finish(db, result.is_ok())?;
+    result
+}
+
+/// Section edits can also be part of the surrounding connection update.
+pub(super) fn write_nested<T>(db: &Obj<'_>, action: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
+    if db.getattr("in_transaction")?.is_truthy()? {
+        action()
+    } else {
+        write(db, false, action)
     }
 }
 

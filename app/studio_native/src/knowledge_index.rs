@@ -115,7 +115,7 @@ fn knowledge_attachment_heads<'py>(db: &Obj<'py>, ids: &List<'py>, k: i64) -> Py
 }
 
 #[pyfunction]
-fn knowledge_over_quota<'py>(
+pub(super) fn knowledge_over_quota<'py>(
     db: &Obj<'py>,
     owner: &Obj<'py>,
     limits: (u64, u64, u64),
@@ -185,7 +185,7 @@ fn knowledge_live_doc<'py>(db: &Obj<'py>, doc: &Obj<'py>, kb: &Obj<'py>) -> PyRe
 }
 
 #[pyfunction]
-fn knowledge_retry_index<'py>(db: &Obj<'py>, doc: &Obj<'py>) -> PyResult<i64> {
+pub(super) fn knowledge_retry_index<'py>(db: &Obj<'py>, doc: &Obj<'py>) -> PyResult<i64> {
     db.run(
         "UPDATE kb_documents SET state = 'queued' WHERE id = ? AND state = 'error'",
         (doc,),

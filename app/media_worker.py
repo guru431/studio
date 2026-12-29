@@ -54,7 +54,7 @@ def environment(root):
 
 
 def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="/usr/local/bin/yt-dlp"):
-    tools = TOOLS / "yt-dlp" / YTDLP, Path(__file__).with_name("media_metadata.py"), sys.executable, shutil.copyfile
+    tools = TOOLS / "yt-dlp" / YTDLP, shutil.copyfile
     return core.worker_download_plan(path, spool.work(path) / "output", opts, proxy, available, ytdlp_bin, tools)
 
 
@@ -82,7 +82,7 @@ def archive_limits():
 
 
 def track_plan(path, opts, ffmpeg):
-    tools = Path(__file__).with_name("media_unpack.py"), sys.executable, shutil.copyfile, archive_limits, spool.DISK_FLOOR
+    tools = shutil.copyfile, archive_limits, spool.DISK_FLOOR
     return core.worker_tracks(path, opts, ffmpeg, spool, tools)
 
 
@@ -181,8 +181,12 @@ class Job:
 
     async def run(self, command, env, stream, index, count):
         sandbox = str(Path(__file__).with_name("media_sandbox.py"))
+        if command[0] in ("--unpack", "--metadata"):
+            [launch], _ = core.worker_launcher(sys.executable, sandbox, [self.path, *command])
+        else:
+            launch = [sys.executable, sandbox, str(self.path), *command]
         process = await asyncio.create_subprocess_exec(
-            sys.executable, sandbox, str(self.path), *command, cwd=self.path / "run", env=env,
+            *launch, cwd=self.path / "run", env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
         reader = asyncio.create_task(self.drain(process.stdout, stream, index, count))
         reason = ""
@@ -238,6 +242,7 @@ class Job:
         reason = ""
         failed = False
         archives = {}
+        binary = sequence = None
         try:
             kind, needs_service, needs_broker, home = core.worker_open_job(self.data, data)
             proxy = ""
@@ -261,29 +266,17 @@ class Job:
             else:
                 commands, extra = core.worker_doctor(TOOLS, YTDLP)
             with core.worker_process_log(path) as stream:
-                for index, command in enumerate(commands):
-                    command_env = core.worker_command_env(self, data, kind, env, extra, archives, index)
-                    if command_env is None:
-                        reason = "cancelled"
-                        break
-                    code, reason = await self.run(command, command_env, stream, index, len(commands))
-                    attempts = core.DownloadAttempts(data["download"]) if kind == "download" else None
-                    while attempts is not None and not (path / "cancel").exists():
-                        action = attempts.retry(code, reason, self.youtube_login, self.download_error)
-                        if action is None:
-                            break
-                        updated = None
-                        if action == "refresh":
-                            updated = await asyncio.to_thread(ytdlp_versions.active, "/usr/local/bin/yt-dlp", refresh=True)
-                        retry, binary = core.worker_repeat_command(self, action, command_env, extra, binary, updated)
-                        if not retry:
-                            continue
-                        code, reason = await self.run(command, command_env, stream, index, len(commands))
-                    failed, advance = core.worker_progress(self.status, failed, code, reason, kind, index, len(commands))
-                    if not advance:
-                        break
-                    self.save()
+                sequence = core.WorkerCommands(data, kind, commands, env, extra, archives, binary)
+                while current := sequence.current(self):
+                    command, command_env, index, count = current
+                    code, reason = await self.run(command, command_env, stream, index, count)
+                    if sequence.completed(self, code, reason):
+                        updated = await asyncio.to_thread(ytdlp_versions.active, "/usr/local/bin/yt-dlp", refresh=True)
+                        sequence.refreshed(self, updated, code, reason)
+                failed, reason = sequence.failed, sequence.reason
         except (library.Full, KeyError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            if sequence is not None:
+                failed = sequence.failed
             failed, reason = core.worker_problem(exc, failed, library.Full, spool.SPACE_ERRORS)
         finally:
             if broker is not None:
@@ -299,15 +292,8 @@ class Job:
         if keep_parts and not (path / "purge").exists():
             await asyncio.to_thread(partial_files, self.data / "output", self.data / "partial", path, spool.OUTPUT_MAX)
         # Only yt-dlp's confirmed after_move results survive an interrupted playlist.
-        files, downloads, reason, publish = core.worker_output_records(self, data, outputs, failed, reason, archives)
-        if publish:
-            try:
-                if not await asyncio.to_thread(library.publish, path, data, files, downloads=downloads):
-                    files, reason = [], "cancelled"
-            except library.Full:
-                files, reason = [], "quota"
-            except library.Conflict:
-                files, reason = [], "conflict"
+        files, reason = await asyncio.to_thread(core.worker_publish_outputs, self, data, outputs, failed, reason,
+                                               archives, library)
         core.worker_finish_job(self, files, failed, reason, spool, shutil.rmtree, time.time)
 
 

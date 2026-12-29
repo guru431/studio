@@ -129,7 +129,7 @@ fn device_activity_finish<'py>(
 }
 
 #[pyfunction]
-fn device_usage_request<'py>(
+pub(super) fn device_usage_request<'py>(
     link: &Obj<'py>,
     aid: i64,
     engine: &str,
@@ -185,7 +185,7 @@ fn device_reset_usage<'py>(
 }
 
 #[pyfunction]
-fn device_desktop_request<'py>(
+pub(super) fn device_desktop_request<'py>(
     request: &Obj<'py>,
     aid: i64,
     op: &str,
@@ -229,7 +229,7 @@ fn device_desktop_input<'py>(
 }
 
 #[pyfunction]
-fn device_software_request<'py>(
+pub(super) fn device_software_request<'py>(
     aid: i64,
     tool: &str,
     installation: &Obj<'py>,
@@ -298,7 +298,7 @@ fn device_chat_start<'py>(
 }
 
 #[pyfunction]
-fn device_new_engine<'py>(
+pub(super) fn device_new_engine<'py>(
     request: &Obj<'py>,
     aid: i64,
     links: &Dict<'py>,
@@ -369,7 +369,11 @@ fn device_chat_branch<'py>(
 }
 
 #[pyfunction]
-fn device_fork_slot<'py>(recent: &Obj<'py>, now: &Obj<'py>, maximum: usize) -> PyResult<bool> {
+pub(super) fn device_fork_slot<'py>(
+    recent: &Obj<'py>,
+    now: &Obj<'py>,
+    maximum: usize,
+) -> PyResult<bool> {
     if !chat_quota(recent, now.extract()?, maximum)? {
         return Ok(false);
     }

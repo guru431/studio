@@ -95,7 +95,7 @@ from chat_mcp_turn import create_mcp_turn
 from chat_records import (
     _admit, _attachment_out, _chat_connection, _chat_pair, _check_mcp_history, _consent_free,
     _external, _finish, _finish_answer, _mark_routed, _mcp_chat_endpoint, _message_out, _sane,
-    _sane_strings, _transcript_consent, _turn_fingerprint, _turn_receipt, _web_consent, reasoning_options, recover,
+    _sane_strings, _transcript_consent, _turn_receipt, _web_consent, reasoning_options, recover,
 )
 from chat_stream import StreamTask, _EventStream, _ended, _events
 from chat_summary import _estimated, compact_chat, summarize_dialog
@@ -105,16 +105,6 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 
 router = APIRouter(prefix="/api")
-
-
-def _new_variant(chat_id: str) -> str:
-    """Перед «Ответить заново»: ответы на последнее сообщение пользователя остаются невыбранными вариантами
-    (`messages.unchosen`), новый ответ станет выбранным; пустые (ошибка без слов, остановлен до первого слова)
-    удаляются — сравнивать нечего. Итог — id последнего сообщения пользователя."""
-    mid = core.dialog_start_variant(state.DB, chat_id, _last_user(chat_id))
-    if mid is None:
-        raise HTTPException(409, {"code": "nothing", "message": "нечего переспрашивать"})
-    return mid
 
 
 def _user_turn(chat_id: str, message_id: str):
@@ -138,15 +128,6 @@ def _edit_files(edit: EditTurnIn, history: dict) -> list:
     if kept is None:
         raise HTTPException(409, {"code": "edit_stale", "message": "диалог изменился — откройте сообщение заново"})
     return kept
-
-
-def _write_user(chat_id, body, edit, content, mark, via, model, now, atts):
-    """Новый или изменённый ход API и MCP. Откат включает удаление хвоста, правку и привязку файлов."""
-    mid = edit["id"] if edit is not None else uuid.uuid4().hex
-    target = mid, edit, body.edit.remove_attachment_ids if edit is not None else ()
-    if not core.dialog_write_user(state.DB, chat_id, target, (content, mark), (via, model), now, atts):
-        raise _gone("вложения нет или оно уже отправлено")
-    return mid
 
 
 @router.delete("/chats/{chat_id}/turns/{user_message_id}", status_code=204)
@@ -257,11 +238,6 @@ def _validate_turn(body, atts, saved, *, routed=False):
         raise HTTPException(422, {"code": "attachments", "message": ATTACHMENTS})
 
 
-def _record_turn(row, body, mark, user_mid, answer_id, now, protected, via, model, consent):
-    core.dialog_save_turn(state.DB, row, body, (mark, TITLE_CHARS, _turn_fingerprint), (user_mid, answer_id),
-                          (via, model), (now, consent, protected))
-
-
 def _start_stream(task, user_mid, request):
     STREAMS[task.message_id] = task
     task.task = asyncio.create_task(task.run())
@@ -279,17 +255,7 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
     _busy(chat_id)
     if row["mcp_model_sid"] is not None:
         return await create_mcp_turn(uid, row, body, request)
-    conn = _chat_connection(uid, row["connection_id"])
-    if conn is None:                                 # не выбрано, удалено или закрыто группами доступа
-        raise HTTPException(409, {"code": "no_connection", "message": "выберите подключение диалога"})
-    if row["protected_used"] and not protected_policy.api_model_trusted(conn):
-        raise mcp_client.refused(PROTECTED_OUT, "protected")
-    model = row["model"]
-    if not model:
-        raise HTTPException(409, {"code": "no_model", "message": "выберите модель диалога"})
-    _admit(uid, conn, model, row["mcp_ids"])          # те же допуски у «Сжать сейчас» — до записи хода
-    handlers = _edit_target, _free_attachments, _edit_files, _attachments, _validate_turn
-    edit, atts = core.turn_dialog_uploads(uid, row, conn, body, handlers)
+    conn, model, edit, atts = core.chat_api_input(uid, row, body)
     # контекст Cleaner диалога — до записи хода: Cleaner недоступен или не настроен — отказ, история не меняется
     remote = await cleaner_route.context(conn, "chat", chat_id) if conn.routed else None
     limit = await chat_context.model_window(conn, model, sending=True)
@@ -304,73 +270,20 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
     receipt = _turn_receipt(chat_id, body.request_id, body)
     if receipt is not None:
         return {"replayed": True, **receipt}
-    _busy(chat_id)                                   # пока ждали список моделей, мог начаться другой ход
-    handlers = _chat_row, _chat_pair, _cleaner_messages, cleaner, model_options.get
-    route = core.turn_current_route(uid, chat_id, body, atts, (conn, model, limit), handlers)
-    if route is None:
-        raise HTTPException(409, {"code": "changed", "message": "Модель диалога изменилась — отправьте запрос заново"})
-    preview, model, limit, via = route
-    # скан ещё распознаётся: ход через сервер подождёт его в StreamTask, прямой — ждёт страница
-    scans = _pending_scans(uid, chat_id, atts, edit, body.edit)
-    if scans and via == "browser":
-        raise HTTPException(409, {"code": "not_ready", "message": NOT_READY})
-    free = _consent_free(conn, model)
+    preview, model, limit, via, scans, free = core.chat_api_route(
+        uid, chat_id, body, (edit, atts), (conn, model, limit))
     now, answer_id = clock.NOW(), uuid.uuid4().hex
-    # без await до COMMIT: другой запрос не вклинится, отказ откатывает всё
+    # Ядро повторно проверяет получателя и привязывает вложения в одной транзакции с квитанцией.
     with state.transaction(nested=False):
-        # инструменты «Интернета» этого хода — по кнопке, какой она стала к ходу (`row` прочитан до await
-        # model_window); прямому подключению — никаких. Ключ Exa не расшифровался — шаги поиска скажут это (web.NO_KEY)
-        fresh = _chat_row(uid, chat_id)
-        checks = _chat_connection, _admit, protected_policy.api_model_trusted, _free_attachments, _edit_target
-        current = core.turn_verify_request(uid, row, fresh, conn, body, atts, checks)
-        if current == "changed":
-            raise HTTPException(409, {"code": "changed", "message": "Подключение изменилось — повторите запрос"})
-        if current == "protected":
-            raise mcp_client.refused(PROTECTED_OUT, "protected")
-        if current == "edit_stale":
-            raise HTTPException(409, {"code": "edit_stale", "message": "диалог изменился — откройте сообщение заново"})
-        edit, atts = current
-        content, mark = chat_skills.apply(uid, body, edit)    # навык — в начале сообщения; отказ — до записи
-        chat_pending.supersede(chat_id)              # открытая пауза ответа больше не ждёт
-        # куски 1–3 системного сообщения и параметры профиля — снимок на начало хода; профиль общего подключения
-        # браузеру не уходит (его текст и параметры учётке не видны)
-        handlers = _role, chat_system.base, profiles.request_params, reasoning_options
-        system, thinking, sampling, params = core.turn_profile_settings(uid, fresh, conn, model, handlers)
-        kinds, mcp_ids = core.turn_source_tools(uid, fresh, conn, True, fresh["protected_used"],
-                                               web.tools_for, mcp_sources.dialog_servers)
-        mcp_explicit = mcp_client.present(uid, fresh["mcp_ids"])
-        writers = _write_user, _new_variant, connections.chat_recipient, _transcript_consent
-        accepted = core.turn_accept_user(state.DB, chat_id, body, (edit, content, mark, atts),
-                                         (conn, via, model, now), (not free, None), writers)
-        if accepted is None:
-            raise _external(conn)
-        user_mid, consent = accepted
-        # Exa получает запросы, составленные моделью из всей истории (6.10): расшифровка новее подтверждения —
-        # только с `web_ok`; подтверждение — `now`, им покрыта и расшифровка этого хода (created = now)
-        _web_consent(chat_id, fresh, body.web_ok, now, kinds, mcp_ids)
-        # знания (выдержки больших документов, блок баз) ищутся после записи хода — в StreamTask, когда поток уже
-        # идёт с пингами (прямому подключению — до ответа JSON); здесь — решение и проверка с оценкой выдержек.
-        # Cleaner сверяет запрос с предпросмотром — без знаний
-        budget = limit, rate, spec, RESERVE_TOKENS
-        context = knowledge, _max_images, _excerpt_plan, _can_summarize
-        cut, search, messages, known, tokens = core.turn_context_plan(
-            (uid, chat_id, user_mid), (conn, model, fresh["protected_used"]), (system, scans, kinds), budget,
-            context, (compose, profiles.max_images, _known_links))
-        if tokens is not None:
-            log.info("чат %s: ход не помещается в контекст (~%d токенов)", chat_id[:8], tokens)
-            raise _too_big(tokens, limit)
-        # идущие ответы через сервер — по строкам `streaming` (и те, чей поток ещё не запущен)
-        if via == "server" and core.dialog_stream_limit(state.DB, uid, USER_STREAMS):
-            log.info("чат %s: ход отклонён — у пользователя идёт предел ответов", chat_id[:8])
-            raise HTTPException(429, {"code": "streams", "message": (
-                f"Сразу идёт не больше {USER_STREAMS} ответов в разных диалогах — дождитесь одного из них"
-                " или остановите")})
-        _record_turn(fresh, body, mark, user_mid, answer_id, now, fresh["protected_used"], via, model, consent)
-    refs = {}                                        # data: URL → id media (StreamTask.photos)
+        options = core.chat_submit_api(state.DB, uid, row, body, (conn, model, via, free),
+                                       (atts, scans, now, answer_id), (limit, rate, spec))
+    user_mid, system = options["user_message_id"], options["system"]
+    messages, search = options["messages"], options["search"]
+    refs = {}
     try:
         if search and not conn.proxied:              # прямое подключение: знания — до ответа JSON, после записи хода
             found = []
-            messages = await _turn_context(uid, chat_id, user_mid, model, conn, system, limit, cut, {},
+            messages = await _turn_context(uid, chat_id, user_mid, model, conn, system, limit, options["cut"], {},
                                            ratio=rate, extra=spec, found=found)
             auto = _knowledge_step(found)
             if auto is not None:                     # источники под ответом — шагом идущего ответа
@@ -400,14 +313,9 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
     log.info("чат %s: ход %s, %s%s", chat_id[:8], answer_id[:8], via, " через Cleaner" if conn.routed else "")
     if not conn.proxied:
         return core.browser_turn((user_mid, answer_id), connections.chat_url(conn), model_options.api_id(conn, "chat", model),
-                                 messages, params, sampling, thinking)
-    st = StreamTask(user_id=uid, chat_id=chat_id, message_id=answer_id, conn=conn, model=model, messages=messages,
-                    tools=kinds, limit=limit, known=known, mcp_ids=mcp_ids, params=params, sampling=sampling,
-                    mcp_explicit=mcp_explicit, ratio=rate, spec_size=spec,
-                    system=system,
-                    thinking=thinking,
-                    scans=scans, user_message_id=user_mid, cleaner_preview=preview, photos=refs, cut=cut,
-                    search=search, cleaner_chat=remote)
+                                 messages, options["params"], options["sampling"], options["thinking"])
+    options.update(messages=messages, cleaner_preview=preview, photos=refs, cleaner_chat=remote)
+    st = StreamTask(**options)
     return _start_stream(st, user_mid, request)
 
 

@@ -1,4 +1,5 @@
 //! Граница пересказа, разрешение на отправку истории и выбор последнего сообщения для продолжения.
+use crate::chat_submission::rejected;
 use crate::dialog_inputs::dialog_last_skill;
 use crate::dialog_messages::{dialog_before_turn, dialog_has_answer, dialog_latest_choice};
 use crate::dialog_queries_live::dialog_messages_in_order;
@@ -8,7 +9,7 @@ use crate::history::summary_turns;
 use crate::sqlite::Obj;
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyDict, PyList, PyTuple};
 
 type List<'py> = Bound<'py, PyList>;
 type Handlers<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
@@ -250,7 +251,182 @@ fn dialog_continue_target<'py>(
     dialog_latest_choice(db, &id)
 }
 
+#[pyfunction]
+fn chat_summary_connection<'py>(uid: &Obj<'py>, row: &Obj<'py>) -> PyResult<Obj<'py>> {
+    let app = uid.py().import("chat_summary")?;
+    let conn = dialog_summary_api(
+        uid,
+        row,
+        None,
+        &app.getattr("chat_records")?,
+        &app.getattr("connections")?.getattr("chat_recipient")?,
+    )?;
+    if conn.eq("no_connection")? {
+        return Err(rejected(
+            &app,
+            409,
+            "no_connection",
+            "выберите подключение диалога",
+        )?);
+    }
+    if conn.eq("no_compact")? {
+        return Err(PyErr::from_value(app.call_method1(
+            "HTTPException",
+            (409, app.getattr("NO_COMPACT")?),
+        )?));
+    }
+    if conn.eq("no_model")? {
+        return Err(rejected(&app, 409, "no_model", "выберите модель диалога")?);
+    }
+    Ok(conn)
+}
+
+#[pyfunction]
+fn chat_summary_task<'py>(
+    uid: &Obj<'py>,
+    row: &Obj<'py>,
+    conn: &Obj<'py>,
+    limit: &Obj<'py>,
+    target: &Obj<'py>,
+    tool: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
+    let py = uid.py();
+    let app = py.import("chat_summary")?;
+    let chat = row.get_item("id")?;
+    let model = row.get_item("model")?;
+    let sid = row.get_item("mcp_model_sid")?;
+    if sid.is_none() && limit.is_none() {
+        return Err(rejected(
+            &app,
+            409,
+            "no_limit",
+            "предел контекста модели неизвестен — сжимать не нужно",
+        )?);
+    }
+    let core = app.getattr("chat_core")?;
+    app.getattr("operations")?.call_method1("check", (uid,))?;
+    core.call_method1("_busy", (&chat,))?;
+    let fresh = core.call_method1("_chat_row", (uid, &chat))?;
+    let records = app.getattr("chat_records")?;
+    let opts = obj!(py,"user_id"=>uid,"chat_id"=>chat,"message_id"=>"","model"=>&model,"messages"=>PyList::empty(py),"limit"=>limit,"listening"=>false);
+    if sid.is_none() {
+        let recipient = app.getattr("connections")?.getattr("chat_recipient")?;
+        let current = dialog_summary_api(
+            uid,
+            &fresh,
+            Some((conn.clone(), model.clone())),
+            &records,
+            &recipient,
+        )?;
+        if current.is_none() {
+            return Err(rejected(
+                &app,
+                409,
+                "changed",
+                "Модель диалога изменилась — отправьте запрос заново",
+            )?);
+        }
+        opts.set_item("conn", &current)?;
+        opts.set_item("ratio", core.call_method1("ratio", (&current, &model))?)?;
+        if app
+            .getattr("sections")?
+            .call_method1("is_local", (&current, &model))?
+            .is_truthy()?
+        {
+            opts.set_item("thinking", false)?;
+        }
+    } else {
+        let client = app.getattr("mcp_client")?;
+        let checks = (
+            client.getattr("row")?,
+            records,
+            core.getattr("_attachments")?,
+        );
+        match dialog_summary_mcp(uid, row, &fresh, target, tool, checks)? {
+            Some("changed") => {
+                return Err(PyErr::from_value(client.call_method1(
+                    "refused",
+                    ("Модель диалога изменилась — повторите сжатие", "changed"),
+                )?));
+            }
+            Some("external") => {
+                return Err(rejected(
+                    &app,
+                    409,
+                    "external",
+                    "Подтвердите отправку расшифровки этой модели в чате",
+                )?);
+            }
+            _ => {}
+        }
+        if limit.is_none() {
+            return Err(rejected(
+                &app,
+                409,
+                "no_limit",
+                "Предел контекста модели MCP неизвестен",
+            )?);
+        }
+        let endpoint = target.cast::<PyTuple>()?;
+        opts.set_item("conn", py.None())?;
+        opts.set_item("mcp_model_sid", sid)?;
+        opts.set_item("mcp_model_target", endpoint.get_slice(2, endpoint.len()))?;
+        opts.set_item("mcp_model_tool", tool)?;
+    }
+    let now = app.getattr("clock")?.call_method0("NOW")?;
+    opts.set_item(
+        "deadline",
+        now.add(app.getattr("chat_limits")?.getattr("STREAM_TOTAL_SEC")?)?,
+    )?;
+    app.getattr("chat_stream")?
+        .call_method("StreamTask", (), Some(&opts))
+}
+
+#[pyfunction]
+fn chat_summary_result<'py>(
+    task: &Obj<'py>,
+    summary: &Obj<'py>,
+    words: &Obj<'py>,
+    keep: bool,
+    seed: &Obj<'py>,
+    turns: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
+    if !summary.is_none() {
+        return if keep {
+            Ok(summary.clone())
+        } else {
+            task.call_method1("_retain_summary", (summary, seed, turns))
+        };
+    }
+    let py = task.py();
+    let app = py.import("chat_summary")?;
+    let limits = app.getattr("chat_limits")?;
+    let id = task
+        .getattr("chat_id")?
+        .get_item(pyo3::types::PySlice::new(py, 0, 8, 1))?;
+    limits
+        .getattr("log")?
+        .call_method1("info", ("чат %s: пересказ не составлен", id))?;
+    if words.eq(limits.getattr("SUMMARY_BUSY")?)? {
+        return Err(rejected(
+            &app,
+            503,
+            "card",
+            limits.getattr("SUMMARY_BUSY")?,
+        )?);
+    }
+    let message = if words.is_truthy()? {
+        words.clone()
+    } else {
+        limits.getattr("SUMMARY_FAILED")?
+    };
+    Err(rejected(&app, 502, "upstream", message)?)
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(chat_summary_connection, m)?)?;
+    m.add_function(wrap_pyfunction!(chat_summary_task, m)?)?;
+    m.add_function(wrap_pyfunction!(chat_summary_result, m)?)?;
     m.add_function(wrap_pyfunction!(dialog_summary_history, m)?)?;
     m.add_function(wrap_pyfunction!(dialog_summary_boundary, m)?)?;
     m.add_function(wrap_pyfunction!(dialog_summary_api, m)?)?;

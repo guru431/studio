@@ -141,7 +141,7 @@ fn cleaner_should_route(
 }
 
 #[pyfunction]
-fn cleaner_redaction<'py>(
+pub(super) fn cleaner_redaction<'py>(
     result: &Dict<'py>,
     job: &Value<'py>,
     deadline: f64,
@@ -193,10 +193,12 @@ struct CleanerPurge {
     again: bool,
     postponed: Py<PySet>,
     refused: Py<PySet>,
+    rows: std::collections::VecDeque<Py<PyAny>>,
 }
 
 type Credential<'py> = (Value<'py>, Value<'py>, Value<'py>);
 type Deletion<'py> = (Value<'py>, String, Dict<'py>);
+type DeleteRequest<'py> = (Value<'py>, Value<'py>, Value<'py>, String, Dict<'py>);
 
 fn credential<'py>(row: &Value<'py>, token: &Value<'py>) -> PyResult<Credential<'py>> {
     Ok((
@@ -224,6 +226,7 @@ impl CleanerPurge {
             again: true,
             postponed: PySet::empty(py)?.unbind(),
             refused: PySet::empty(py)?.unbind(),
+            rows: Default::default(),
         })
     }
 
@@ -299,6 +302,70 @@ impl CleanerPurge {
         }
         let (target, headers) = cleaner_cleanup_request(row, &token)?;
         Ok(Some((token, target, headers)))
+    }
+
+    /// Fetch a page once. A rejected credential invalidates the remaining page.
+    fn next_delete<'py>(
+        &mut self,
+        db: &Value<'py>,
+        now: &Value<'py>,
+        count: &Value<'py>,
+        decrypt: &Value<'py>,
+        invalid: &Value<'py>,
+        connection: &Value<'py>,
+    ) -> PyResult<Option<DeleteRequest<'py>>> {
+        let py = db.py();
+        while self.budget > 0 {
+            if self.rows.is_empty() {
+                let Some(rows) = self.pending(db, now, count)? else {
+                    return Ok(None);
+                };
+                self.rows = rows.extract::<Vec<Py<PyAny>>>()?.into();
+            }
+            let Some(row) = self.rows.pop_front() else {
+                return Ok(None);
+            };
+            let row = row.into_bound(py);
+            let Some((token, url, headers)) = self.prepare(db, &row, decrypt, invalid, now)? else {
+                continue;
+            };
+            let conn = connection.call(
+                (
+                    0,
+                    row.get_item("user_id")?,
+                    "Cleaner",
+                    "openai",
+                    row.get_item("base_url")?,
+                    pyo3::types::PyFrozenSet::empty(py)?,
+                    true,
+                ),
+                Some(&obj!(py,"server_only"=>true,"cleaner"=>true)),
+            )?;
+            return Ok(Some((row, token, conn, url, headers)));
+        }
+        Ok(None)
+    }
+
+    fn finish_delete<'py>(
+        &mut self,
+        db: &Value<'py>,
+        row: &Value<'py>,
+        token: &Value<'py>,
+        status: u16,
+        now: &Value<'py>,
+        handlers: (Value<'py>, Value<'py>),
+    ) -> PyResult<()> {
+        let (reject, log) = handlers;
+        if let Some(count) = self.complete(db, row, token, status, now, &reject)? {
+            self.rows.clear();
+            let msg = if row.get_item("route")?.is_truthy()? {
+                "Cleaner: ключ удаления отвергнут (%d) — из очереди снято контекстов: %d"
+            } else {
+                "Cleaner: личный ключ удаления отвергнут (%d) — отложено контекстов: %d"
+            };
+            log.call_method1("warning", (msg, status, count))?;
+        }
+        Ok(())
     }
 
     fn complete<'py>(

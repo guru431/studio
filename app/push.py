@@ -13,8 +13,6 @@
 - Журнал — без адреса подписки и текста: «push: ответ <код>», «push: сбой сети», «пользователь N: …».
 """
 import asyncio
-import hashlib
-import hmac
 import logging
 import os
 from datetime import datetime
@@ -28,6 +26,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
@@ -112,10 +111,6 @@ def allowed(endpoint: str) -> bool:
     return core.push_target(endpoint, ENDPOINT_MAX, HOSTS)
 
 
-def _hmac(key: bytes, msg: bytes) -> bytes:
-    return hmac.new(key, msg, hashlib.sha256).digest()
-
-
 def _point(key: ec.EllipticCurvePublicKey) -> bytes:
     return key.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
 
@@ -126,13 +121,8 @@ def encrypt(payload: bytes, p256dh: bytes, auth: bytes, *, salt: bytes | None = 
     as_key = private or ec.generate_private_key(ec.SECP256R1())
     as_pub = _point(as_key.public_key())
     shared = as_key.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), p256dh))
-    ikm = _hmac(_hmac(auth, shared), b"WebPush: info\x00" + p256dh + as_pub + b"\x01")
-    salt = salt or os.urandom(16)
-    prk = _hmac(salt, ikm)
-    cek = _hmac(prk, b"Content-Encoding: aes128gcm\x00\x01")[:16]
-    nonce = _hmac(prk, b"Content-Encoding: nonce\x00\x01")[:12]
-    return (salt + RECORD_SIZE.to_bytes(4, "big") + bytes([len(as_pub)]) + as_pub
-            + AESGCM(cek).encrypt(nonce, payload + b"\x02", None))
+    return core.push_record(payload, p256dh, as_pub, (auth, shared), salt or os.urandom(16), RECORD_SIZE,
+                            (HKDF, hashes.SHA256(), AESGCM))
 
 
 # ---- ключ VAPID ----------------------------------------------------------------
@@ -182,22 +172,15 @@ async def notify(user_id: int, body: str | dict[str, str], href: str, tag: str, 
                  title: str | dict[str, str] = TITLES, skip: frozenset[str] = frozenset()) -> None:
     """Уведомление живым сессиям активной учётки; 404 и 410 — подписки больше нет. `body` и `title` — строка или
     {язык: текст}: каждой подписке — на её `lang`. `skip` — сессии, которым не слать (на экране)."""
-    for row in core.notify_subscribers(state.DB, user_id, clock.NOW(), skip):
-        # A previous network send can yield long enough for another device to be revoked.
-        payload = core.notify_payload(state.DB, row, clock.NOW, (title, body), ntfy.LANGS[0], href, tag)
-        if payload is None:
-            continue
+    delivery = core.PushDelivery(state.DB, user_id, clock.NOW(), skip, ntfy.LANGS[0], TTL_SEC)
+    while post := delivery.next_post(state.DB, (title, body), href, tag, (clock.NOW, vapid_header, encrypt)):
+        endpoint, headers, content = post
         try:
-            endpoint, headers, content = core.push_request(row, payload, TTL_SEC, vapid_header, encrypt)
             r = await state.HTTP.post(endpoint, content=content, headers=headers)
         except httpx.HTTPError:
             log.warning("push: сбой сети")
             continue
-        if r.status_code in (404, 410):
-            core.notify_expire_endpoint(state.DB, endpoint)
-            log.info("пользователь %d: подписка push снята службой (%d)", user_id, r.status_code)
-        elif not 200 <= r.status_code < 300:
-            log.warning("push: ответ %d", r.status_code)
+        delivery.delivered(state.DB, endpoint, r.status_code, log)
 
 
 def _local_minute(now: float, zone: str) -> int:

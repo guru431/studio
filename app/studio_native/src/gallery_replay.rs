@@ -271,7 +271,7 @@ pub(super) fn video_partial<'py>(
 }
 
 #[pyfunction]
-fn video_unreachable<'py>(
+pub(super) fn video_unreachable<'py>(
     error: &Value<'py>,
     timeout: &Value<'py>,
     seconds: &Value<'py>,

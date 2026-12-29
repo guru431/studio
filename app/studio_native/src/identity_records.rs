@@ -66,12 +66,12 @@ pub(super) fn mail_consume_bridge<'py>(
 }
 
 #[pyfunction]
-fn mail_registered<'py>(db: &Obj<'py>, email: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn mail_registered<'py>(db: &Obj<'py>, email: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT 1 FROM users WHERE email=?", (email,))
 }
 
 #[pyfunction]
-fn mail_display_link<'py>(
+pub(super) fn mail_display_link<'py>(
     db: &Obj<'py>,
     admin: &Obj<'py>,
     now: &Obj<'py>,

@@ -16,7 +16,7 @@ type D<'py> = Bound<'py, PyDict>;
 type L<'py> = Bound<'py, PyList>;
 type Pair<'py> = (V<'py>, V<'py>);
 type Triple<'py> = (V<'py>, V<'py>, V<'py>);
-type TrackTools<'py> = (V<'py>, V<'py>, V<'py>, V<'py>, u64);
+type TrackTools<'py> = (V<'py>, V<'py>, u64);
 
 fn child<'py>(path: &V<'py>, name: &str) -> PyResult<V<'py>> {
     path.call_method1("joinpath", (name,))
@@ -155,7 +155,7 @@ fn worker_outputs<'py>(path: &V<'py>, spool: &V<'py>) -> PyResult<L<'py>> {
 }
 
 #[pyfunction]
-fn worker_output_records<'py>(
+pub(super) fn worker_output_records<'py>(
     job: &V<'py>,
     data: &D<'py>,
     outputs: &V<'py>,

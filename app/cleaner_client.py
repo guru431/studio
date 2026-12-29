@@ -69,20 +69,15 @@ async def context(conn, resource: str, item_id: str) -> str:
     lock = core.cleaner_route_lock(LOCKS, key, asyncio.Lock)
     try:
         async with lock:
-            token = connections.token(conn)
-            existing = core.cleaner_context_existing(state.DB, key, conn.base_url, token, security.decrypt, None)
+            existing, source = core.cleaner_personal_start(state.DB, key, conn, connections, security.decrypt)
             if existing is not None:
                 return existing
-            snap = connections.snapshot(conn)
             created = await call(conn, "POST", "/chats", json={"title": "Studio"})
-            remote_id = created.get("id")
-            if not isinstance(remote_id, str) or not remote_id.isalnum():
-                raise refused("Cleaner вернул неверный идентификатор контекста", 502)
-            record = uuid.uuid4().hex, remote_id
-            handlers = connections.snapshot, security.encrypt, clock.NOW
-            if not core.cleaner_commit_personal(state.DB, key, conn, record, (snap, token), handlers):
-                raise refused("Запись или подключение изменились: запустите заново")
-            return remote_id
+            try:
+                return core.cleaner_personal_finish(state.DB, key, conn, created, source, uuid.uuid4,
+                                                    (connections.snapshot, security.encrypt, clock.NOW))
+            except ValueError as exc:
+                raise refused(*exc.args) from None
     finally:
         core.cleaner_route_unlock(LOCKS, key)
 
@@ -127,33 +122,28 @@ async def events(preview):
         raise refused("Подключение изменилось: проверьте запрос ещё раз")
     path, fields = sending
     answer = await call(conn, "POST", path, json=fields)
-    endpoint = core.cleaner_events_url(conn, remote, answer)
-    if endpoint is None:
-        raise refused("Cleaner вернул неверный ответ", 502)
-    answer_id, url = endpoint
-    done = False
     try:
-        async with upstream.stream(conn, "GET", url,
-                                   timeout=httpx.Timeout(1900, connect=15)) as response:
+        feed = core.CleanerEvents(conn, remote, answer)
+    except ValueError as exc:
+        raise refused(str(exc), 502) from None
+    try:
+        async with upstream.stream(conn, "GET", feed.url, timeout=httpx.Timeout(1900, connect=15)) as response:
             if not response.is_success:
                 raise refused("Не удалось прочитать ответ Cleaner", 502)
-            kind = ""
             async for line in response.aiter_lines():
                 try:
-                    kind, data = core.cleaner_event(kind, line, 24_000_000)
+                    event = feed.feed(line)
                 except ValueError as exc:
                     raise refused(str(exc), 502) from None
-                if data is not None:
-                    if kind == "done":
-                        done = True
-                    yield kind, data
-            if not done:
+                if event is not None:
+                    yield event
+            if not feed.done:
                 raise refused("Cleaner оборвал ответ: сохранена полученная часть", 502)
     finally:
-        if not done:
+        if stop := feed.stop_path:
             try:
                 async with asyncio.timeout(3):
-                    await call(conn, "POST", f"/chats/{remote}/answers/{answer_id}/stop", timeout=3)
+                    await call(conn, "POST", stop, timeout=3)
             except (HTTPException, httpx.HTTPError, upstream.UpstreamRefused, TimeoutError):
                 pass
 
@@ -177,20 +167,16 @@ async def translate(conn, item_id, model, system, text, on_text):
 async def redact(conn, resource, item_id, text):
     remote = await context(conn, resource, item_id)
     result = await call(conn, "POST", f"/chats/{remote}/texts", json={"text": text, "wait": 60})
-    job = result.get("item_id")
-    deadline = clock.NOW() + 180
+    job = core.CleanerRedaction(result, remote, clock.NOW)
     while True:
-        action, text = core.cleaner_redaction(result, job, deadline, clock.NOW)
-        if action == "done":
+        try:
+            path, text = job.advance(result, clock.NOW)
+        except ValueError as exc:
+            raise refused(*exc.args) from None
+        if path is None:
             return text
-        if action == "invalid":
-            raise refused("Cleaner вернул неверный идентификатор задания", 502)
-        if action == "timeout":
-            raise refused("Cleaner ещё обрабатывает текст: повторите позже")
-        if action == "blocked":
-            raise refused("Cleaner не разрешил выдачу текста: проверьте политики и распознавание")
         await clock.SLEEP(0.5)
-        result = await call(conn, "GET", f"/chats/{remote}/items/{job}")
+        result = await call(conn, "GET", path)
 
 
 #: Удалений за проход. Строки берутся с запасом: строки отложенного в этом проходе адреса запросов не тратят.
@@ -216,37 +202,19 @@ async def purge():
     сбой сети, отказ списка, 429 и 403 строки прежнего вида откладывают весь адрес. При 401 (а для шлюза и 403)
     личный ключ откладывается на сутки, служебный снимается; прочие строки идут в том же проходе."""
     plan = core.CleanerPurge(PURGE_CALLS, RETRY_MIN_SEC, RETRY_MAX_SEC, REFUSED_SEC)
-    while rows := plan.pending(state.DB, clock.NOW, PURGE_ROWS):
-        for row in rows:
-            prepared = plan.prepare(state.DB, row, security.decrypt, (InvalidToken, ValueError), clock.NOW)
-            if prepared is None:
-                continue
-            token, target, key = prepared
-            conn = connections.Connection(0, row["user_id"], "Cleaner", "openai", row["base_url"], frozenset(), True,
-                                          server_only=True, cleaner=True)
-            try:
-                response = await upstream.request(
-                    conn, "DELETE", target, keyless=True,
-                    headers=key, timeout=httpx.Timeout(10),
-                )
-            except upstream.UpstreamRefused:
-                plan.defer(state.DB, row, "address", clock.NOW)
-                continue
-            except httpx.HTTPError:
-                plan.defer(state.DB, row, "network", clock.NOW)
-                continue
-            except ValueError:
-                plan.defer(state.DB, row, "retry", clock.NOW)
-                continue
-            count = plan.complete(state.DB, row, token, response.status_code, clock.NOW, _reject_key)
-            if count is not None:
-                if row["route"]:
-                    log.warning("Cleaner: ключ удаления отвергнут (%d) — из очереди снято контекстов: %d",
-                                response.status_code, count)
-                else:
-                    log.warning("Cleaner: личный ключ удаления отвергнут (%d) — отложено контекстов: %d",
-                                response.status_code, count)
-                break  # строки других ключей — в этом проходе
+    while work := plan.next_delete(state.DB, clock.NOW, PURGE_ROWS, security.decrypt,
+                                   (InvalidToken, ValueError), connections.Connection):
+        row, token, conn, target, key = work
+        try:
+            response = await upstream.request(conn, "DELETE", target, keyless=True, headers=key, timeout=httpx.Timeout(10))
+        except upstream.UpstreamRefused:
+            plan.defer(state.DB, row, "address", clock.NOW)
+        except httpx.HTTPError:
+            plan.defer(state.DB, row, "network", clock.NOW)
+        except ValueError:
+            plan.defer(state.DB, row, "retry", clock.NOW)
+        else:
+            plan.finish_delete(state.DB, row, token, response.status_code, clock.NOW, (_reject_key, log))
 
 
 def stalled(user_id: int) -> list[dict]:

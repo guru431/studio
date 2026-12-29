@@ -175,15 +175,11 @@ async def alive(body: Alive, request: Request):
     Прежняя отметка mobile сохраняется для совместимости с откатом, на область защиты не влияет.
     `locked` — заперт показанный раздел, `expired` — срок защиты истёк: открытый раздел страница не запирает, но
     забывает из памяти данные защищённых («В работе», «Поиск» — lock.js `studio-sections-locked`)."""
-    if body.touch:
-        core.screen_mobile(state.DB, request.state.digest)
-    row = lock_policy.session(request.state.digest)
-    if row is None:                  # сессию закрыли между guard и этим запросом
+    result = core.session_heartbeat(state.DB, request, body, lock_policy,
+                                    (session_devices.remember, auth.client_ip, auth.device_class, clock.NOW))
+    if result is None:               # сессию закрыли между guard и этим запросом
         raise HTTPException(401, {"code": "login", "message": "нужен вход"})
-    session_devices.remember(request.state.digest, request.headers.get("user-agent"), auth.client_ip(request),
-                             auth.device_class(request.headers.get("user-agent")))
-    return core.screen_alive(state.DB, request.state.user.id, request.state.digest, clock.NOW(),
-                             row, body, lock_policy.HEARTBEAT_GRACE)
+    return result
 
 
 @router.post("/lock/now", status_code=204)
@@ -226,18 +222,14 @@ async def open_with_pin(body: Pin, request: Request):
         raise HTTPException(403, {"code": "pin_exhausted",
                                   "message": f"PIN не принимается после {PIN_FAILS} ошибок — откройте паролем учётки"})
     right = bool(PIN_RE.fullmatch(body.pin)) and await asyncio.to_thread(security.verify_password, body.pin, stored)
-    if right:
-        updated = await asyncio.to_thread(security.hash_password, body.pin) if security.needs_rehash(stored) else stored
-    if right and core.screen_upgrade_pin(state.DB, updated, uid, stored) == 1:
-        core.session_unlocked(request, "pin", clock.NOW, _unlocked, _forget_code, _journal)
-        log.info("пользователь %d: открыто (PIN)", uid)
-        return Response(status_code=204)
-    log.warning("пользователь %d: PIN неверен", uid)
-    _journal(request, "unlock_fail", "pin")
-    if fails >= PIN_FAILS:
-        _journal(request, "pin_exhausted")
-        log.warning("пользователь %d: PIN исчерпан", uid)
-    raise HTTPException(403, {"code": "pin", "message": "неверный PIN", "left": PIN_FAILS - fails})
+    updated = stored if right else None
+    if right and security.needs_rehash(stored):
+        updated = await asyncio.to_thread(security.hash_password, body.pin)
+    left = core.session_finish_pin(state.DB, request, uid, (stored, updated), (fails, PIN_FAILS),
+                                   (clock.NOW, _unlocked, _forget_code, _journal), log)
+    if left is not None:
+        raise HTTPException(403, {"code": "pin", "message": "неверный PIN", "left": left})
+    return Response(status_code=204)
 
 
 @router.post("/me/screen-lock")
@@ -250,11 +242,7 @@ async def set_screen_lock(body: ScreenLock, request: Request):
         raise HTTPException(401, {"code": "login", "message": "нужен вход"})
     if core.session_protect_change(current, body):
         await auth.confirm_password(uid, body.password or "", "настройка блокировки", digest=request.state.digest)
-    result, event = core.screen_change(state.DB, uid, current, body)
-    if event:
-        _journal(request, event)
-    if body.enabled:
-        _unlocked(request, clock.NOW())
+    result = core.session_apply_protection(state.DB, request, current, body, (_journal, _unlocked, clock.NOW))
     log.info("пользователь %d: блокировка %s", uid, "включена" if body.enabled else "выключена")
     return result
 
@@ -271,10 +259,8 @@ async def set_pin(body: NewPin, request: Request):
         raise HTTPException(422, {"code": "pin_format", "message": "PIN — от 4 до 8 цифр"})
     confirmed = await auth.confirm_password(uid, body.password or "", "PIN", digest=request.state.digest)
     pin_hash = await asyncio.to_thread(security.hash_password, body.pin)
-    auth.recheck(request)
-    if not core.screen_set_pin(state.DB, pin_hash, uid, confirmed):
+    if not core.session_replace_pin(state.DB, request, uid, pin_hash, confirmed, (auth.recheck, _journal)):
         raise HTTPException(403, {"code": "password", "message": "пароль неверен"})
-    _journal(request, "pin_set")
     log.info("пользователь %d: PIN задан", uid)
     return {"pin": True}
 

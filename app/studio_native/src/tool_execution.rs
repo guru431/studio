@@ -75,7 +75,7 @@ pub(crate) fn turn_call_guard<'py>(
 }
 
 #[pyfunction]
-fn turn_confirm_view<'py>(
+pub(super) fn turn_confirm_view<'py>(
     server: &Value<'py>,
     tool: &Value<'py>,
     arguments: &Value<'py>,
@@ -174,7 +174,7 @@ fn turn_resume_state(task: &Value<'_>, resume: &Dict<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn turn_resume_tools<'py>(
+pub(super) fn turn_resume_tools<'py>(
     task: &Value<'py>,
     resume: &Dict<'py>,
     available: &Dict<'py>,

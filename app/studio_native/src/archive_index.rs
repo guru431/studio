@@ -196,7 +196,11 @@ pub(super) fn export_counts(
 }
 
 #[pyfunction]
-fn export_info<'py>(token: &str, rows: &List<'py>, summary: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn export_info<'py>(
+    token: &str,
+    rows: &List<'py>,
+    summary: &Value<'py>,
+) -> PyResult<Dict<'py>> {
     let mut size = 0_i128;
     for row in rows.iter() {
         size += i128::from(row.get_item("size")?.extract::<i64>()?);

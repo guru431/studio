@@ -38,7 +38,6 @@ import tempfile
 import time
 from contextlib import closing, contextmanager
 from functools import wraps
-from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -110,93 +109,34 @@ def read_pairs(text: str) -> dict[str, str]:
     return core.management_pairs(text)
 
 
-def create_admin(values: dict[str, str]) -> int:
-    import email_accounts
-    try:
-        login, password, email = core.operator_admin_input(values, auth.LOGIN_RE, security.PASSWORD_MIN,
-                                                           email_accounts.email_address)
-        cfg = config.load()
-    except (ValueError, RuntimeError) as e:
-        print(e, file=sys.stderr)
-        return 2
-    conn = db.connect(cfg.db_path)
-    try:
-        db.migrate(conn)
-        return _ensure_admin(conn, login, password, email)
-    finally:
-        conn.close()
-
-
-def set_email(values: dict[str, str]) -> int:
-    """Оператор привязывает недостающую почту без смены пароля и отключения устройств."""
-    import email_accounts
-    try:
-        path, login, email, _, _ = core.operator_email_input(
-            values, False, auth.LOGIN_RE, email_accounts.email_address, config.load)
-    except ValueError as exc:
-        print(exc, file=sys.stderr)
-        return 2
-    conn = db.connect(path)
-    try:
-        db.migrate(conn)
-        try:
-            uid, issue = core.operator_email(conn, login, email)
-            if issue:
-                print(issue, file=sys.stderr)
-                return 2
-        except sqlite3.IntegrityError:
-            print("почта уже используется", file=sys.stderr)
-            return 2
-        print(f"пользователь {uid}: почта сохранена")
-        return 0
-    finally:
-        conn.close()
-
-
-def recover_email(values: dict[str, str]) -> int:
-    """Учётка без доступа к ящику или при сломанном SMTP: оператор заменяет почту (STUDIO_ACCOUNT_EMAIL) и/или
-    выключает коды входа (STUDIO_EMAIL_CODES=off). Почтовые токены учётки удаляются, её веб-сеансы закрываются,
-    в журнал безопасности учётки — событие с подробностью `operator`. В панель не вынесено: коды защищают учётку
-    и от сброса пароля администратором."""
-    import email_accounts
-    import security_log
-    try:
-        path, login, email, codes_off, totp_off = core.operator_email_input(
-            values, True, auth.LOGIN_RE, email_accounts.email_address, config.load)
-    except ValueError as exc:
-        print(exc, file=sys.stderr)
-        return 2
-    conn = db.connect(path)
-    before, state.DB = state.DB, conn               # security_log пишет через state.DB
-    try:
-        db.migrate(conn)
-        row = core.operator_account_id(conn, login)
-        if row is None:
-            print("учётка не найдена", file=sys.stderr)
-            return 2
-        uid = row["id"]
-        try:
-            with core.WriteTransaction(conn, False, nested=False):
-                done = core.operator_recover(conn, uid, email, codes_off, totp_off, security_log.record)
-        except sqlite3.IntegrityError:
-            print("почта уже используется", file=sys.stderr)
-            return 2
-        print(f"пользователь {uid}: {', '.join(done)}, сеансы закрыты")
-        return 0
-    finally:
-        state.DB = before
-        conn.close()
-
-
-def _ensure_admin(conn, login: str, password: str, email: str | None = None) -> int:
-    try:
-        ok, message = core.operator_ensure_admin(conn, login, password, email, db, security, clock.NOW)
-    except sqlite3.IntegrityError:
-        print("логин или почта уже используются", file=sys.stderr)
-        return 2
+def _account_result(outcome: tuple[bool, str]) -> int:
+    ok, message = outcome
     if message:
         print(message, file=sys.stdout if ok else sys.stderr)
     return 0 if ok else 2
+
+
+def create_admin(values: dict[str, str]) -> int:
+    import email_accounts
+    return _account_result(core.operator_provision(
+        values, auth.LOGIN_RE, email_accounts.email_address, config.load, (db, security, clock.NOW)))
+
+
+def _mail_command(values: dict[str, str], recover: bool) -> int:
+    import email_accounts
+    import security_log
+    return _account_result(core.operator_mail(
+        values, recover, auth.LOGIN_RE, email_accounts.email_address, config.load, (db, state, security_log.record)))
+
+
+def set_email(values: dict[str, str]) -> int:
+    """Привязать недостающую почту без смены пароля и отключения устройств."""
+    return _mail_command(values, False)
+
+
+def recover_email(values: dict[str, str]) -> int:
+    """Заменить почту или сбросить факторы входа, отозвать токены и сеансы, записать события оператора."""
+    return _mail_command(values, True)
 
 
 def private_backup(fn):
@@ -264,27 +204,12 @@ def migration_backup(cfg: config.Config) -> int:
     """Publish a checked pre-migration snapshot before allowing a schema change."""
     if not cfg.db_path.exists():
         return 0
-    with _backup_lock(cfg), closing(sqlite3.connect(cfg.db_path.as_uri() + "?mode=ro", uri=True)) as src:
-        previous = core.snapshot_schema(src)
-        if previous == db.VERSION:
-            return 0
-        if previous > db.VERSION:
-            print("migration backup: database schema is newer than the image", file=sys.stderr)
-            return 1
-        folder = _backup_folder(cfg)
-        folder.mkdir(mode=0o700, exist_ok=True)
-        with tempfile.TemporaryDirectory(prefix=".studio-migration-", dir=cfg.db_path.parent) as temp:
-            local = Path(temp) / "snapshot.db"
-            with closing(sqlite3.connect(local)) as dst:
-                core.database_snapshot(src, dst, previous)
-            now = datetime.fromtimestamp(clock.NOW(), timezone.utc)
-            name = f"schema-{previous}-{now:%Y%m%dT%H%M%SZ}-{secrets.token_hex(6)}.db"
-            target = folder / "migrations" / name
-            _publish_backup(local, target)
-        _rotate_backups(folder, target)
-        core.snapshot_parts(folder / "migrations", False, MIGRATION_NAME)
-    print(f"migration backup: {name}")
-    return 0
+    with _backup_lock(cfg):
+        result, message = core.snapshot_migration(cfg, db.VERSION, MIGRATION_NAME, clock.NOW,
+                                                   (_backup_folder, _publish_backup, _rotate_backups))
+    if message:
+        print(message, file=sys.stderr if result else sys.stdout)
+    return result
 
 
 def _newest_backup(folder: Path) -> "Path | None":
@@ -296,12 +221,6 @@ def _check_copy(conn: sqlite3.Connection, cfg: config.Config, out: dict, *, chec
     """Шаги 2–5 verify_backup на временной копии; итог — в out, провалы — словами в out["problems"]."""
     media = (clock.NOW, VERIFY_FILES_SEC) if check_media else None
     core.verify_database(conn, cfg, out, (db.VERSION, db.migrate), ENCRYPTED_BACKUP_FIELDS, (Fernet, InvalidToken), media)
-
-
-def _rotation_snapshot(source: Path, target: Path) -> None:
-    with (closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as old,
-          closing(sqlite3.connect(target)) as new):
-        core.database_snapshot(old, new, None)
 
 
 def _rotated_copy(conn: sqlite3.Connection, cfg: config.Config, new_key: str) -> None:
@@ -334,16 +253,7 @@ def rotate_data_key(target: Path, values: dict[str, str]) -> int:
         return 2
 
     try:
-        with tempfile.TemporaryDirectory(prefix=".studio-rotate-", dir=target.parent) as directory:
-            original, candidate = Path(directory) / "original.db", Path(directory) / "candidate.db"
-            _rotation_snapshot(cfg.db_path, original)
-            _rotation_snapshot(original, candidate)
-            with closing(db.connect(candidate)) as conn:
-                _rotated_copy(conn, cfg, new_key)
-                report = core.backup_report(_BACKUP_NAMES, False)
-                _check_copy(conn, replace(cfg, data_key=new_key), report, check_media=False)
-                core.database_seal_copy(conn, report)
-            core.publish_rotation(original, candidate, backup, target)
+        core.snapshot_rotation(cfg, target, backup, new_key, _BACKUP_NAMES, (db, _rotated_copy, _check_copy))
     except (OSError, sqlite3.Error, ValueError, TypeError, InvalidToken):
         print("Ротация не выполнена. Проверьте схему, ключ, целостность базы и свободное место", file=sys.stderr)
         return 1
@@ -399,16 +309,7 @@ def verify_command(argv: list[str]) -> int:
         return 2
     out = verify_backup(argv[0] if argv else None)
     print(core.json_encode(out, ensure_ascii=False, indent=1))
-    if not argv and state.CFG.db_path.is_file():     # sqlite3.connect завёл бы пустую базу
-        try:
-            conn = db.connect(state.CFG.db_path)
-            try:
-                record_check(conn, out)
-            finally:
-                conn.close()
-        except sqlite3.Error as e:
-            print(f"итог проверки не записан в базу ({type(e).__name__})", file=sys.stderr)
-    return core.backup_status(out)
+    return core.snapshot_verify_result(state.CFG, out, not argv, db, record_check, sys.stderr)
 
 
 def reconcile_media(source: Path, folder: Path, *, list_paths=False) -> dict:
@@ -444,27 +345,14 @@ def rehearsal(source: Path, record: Path | None = None) -> int:
         meta["stage"] = "copy"
         with tempfile.TemporaryDirectory(prefix="studio-rehearsal-") as directory:
             root = Path(directory)
-            size = source.stat().st_size
-            if shutil.disk_usage(root).free < size + max(VERIFY_RESERVE, size // 10):
-                meta["stage"] = "space"
-                return 1
-            copy, media_dir, sock = root / "studio.db", root / "media", root / "web.sock"
-            media_dir.mkdir()
-            (root / "tmp").mkdir()
-            shutil.copyfile(source, copy)
             origin = "https://studio.example.com"
-            cfg = config.Config(key, copy, media_dir, origin)
-            report = core.backup_report(_BACKUP_NAMES, False)
+            cfg = config.Config(key, root / "studio.db", root / "media", origin)
             credentials = secrets.token_hex(12), secrets.token_urlsafe(24), secrets.token_hex(16)
-            with closing(db.connect(copy)) as conn:
-                _check_copy(conn, cfg, report, check_media=False)
-                payload = core.rehearsal_prepare(conn, meta, report, _BACKUP_NAMES, credentials,
-                                                 (db.next_user_id, security.hash_password, clock.NOW, media_dir))
-                if payload is None:
-                    return 1
-            env, args = core.rehearsal_launch(os.environ, key, copy, media_dir, origin, sys.executable,
-                                              Path(__file__).parent, sock)
-            meta["stage"] = "startup"
+            launch = core.snapshot_rehearsal(source, root, meta, cfg, (VERIFY_RESERVE, _BACKUP_NAMES), credentials,
+                                             (db, _check_copy, security.hash_password, clock.NOW, Path(__file__).parent))
+            if launch is None:
+                return 1
+            env, args, sock, payload = launch
             with subprocess.Popen(args, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as web:
                 try:
                     with httpx.Client(base_url=origin, transport=_RehearsalTransport(uds=str(sock)),

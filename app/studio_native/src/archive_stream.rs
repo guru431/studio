@@ -203,7 +203,7 @@ fn archive_pack<'py>(
 }
 
 #[pyfunction]
-fn archive_source<'py>(
+pub(super) fn archive_source<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     files: &Obj<'py>,
@@ -225,7 +225,7 @@ fn archive_source<'py>(
 }
 
 #[pyfunction]
-fn archive_file_header<'py>(
+pub(super) fn archive_file_header<'py>(
     uid: &Obj<'py>,
     files: &Obj<'py>,
     row: &Obj<'py>,

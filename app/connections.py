@@ -300,12 +300,9 @@ def _routes():
 def create(user_id: int | None, body: ConnIn) -> dict:
     import sections
 
-    name, secret, base_url, wanted = core.provider_new(user_id, body, _checks(), _routes())
-    with state.transaction():               # подключение — вместе со связями или никак
-        fields = name, base_url, security.encrypt(secret), upstream.is_allowed(base_url)
-        cid = core.provider_insert(state.DB, user_id, body, fields, clock.NOW(), wanted, sections.set_sections)
-    log.info("владелец %s: подключение %d создано", user_id, cid)
-    return out(get(user_id, cid))
+    return core.provider_create_connection(
+        state.DB, user_id, body, _checks(), _routes(),
+        (security.encrypt, upstream.is_allowed, clock.NOW, sections.set_sections), (log, get, out))
 
 
 def _address(base_url: str) -> tuple:
@@ -338,24 +335,16 @@ def _check_s06(kind: str, base_url: str, cleaner: bool) -> None:
 def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
     import sections
 
-    conn = get(user_id, conn_id, own=True)
-    changes, chosen, reset_facts = core.provider_patch(
-        conn, body, _checks(), _routes(), sections.SERVER_ONLY, Connection,
+    return core.provider_change_connection(
+        state.DB, (user_id, conn_id), body, (_checks(), _routes()), (sections, Connection),
         (upstream.is_allowed, cleaner_route, _address, lambda token: security.encrypt(check_token(token))),
-    )
-    with state.transaction():
-        core.provider_update(state.DB, user_id, conn_id, changes, chosen, reset_facts, sections.set_sections)
-    log.info("владелец %s: подключение %d изменено", user_id, conn_id)
-    return out(get(user_id, conn_id))
+        (log, get, out))
 
 
 def delete(user_id: int | None, conn_id: int) -> None:
     import sections
 
-    get(user_id, conn_id, own=True)
-    with state.transaction():               # связи и умолчания — каскадом, затем порядок в разделах
-        core.provider_remove(state.DB, user_id, conn_id, sections.settle_all)
-    log.info("владелец %s: подключение %d удалено", user_id, conn_id)
+    core.provider_delete_connection(state.DB, user_id, conn_id, get, sections.settle_all, log)
 
 
 # ---- API профиля -------------------------------------------------------------

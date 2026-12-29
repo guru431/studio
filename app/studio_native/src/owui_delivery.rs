@@ -1,6 +1,7 @@
 //! Хранение рабочей сессии, учёт параллельных ответов и наблюдателей Open WebUI.
 use crate::agent_json::default_json;
 use crate::owui_events::owui_event_stream;
+use pyo3::exceptions::{PyRecursionError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet};
 type Value<'py> = Bound<'py, PyAny>;
@@ -29,7 +30,7 @@ pub(crate) fn owui_duplicate(
 }
 
 #[pyfunction]
-fn owui_attempt_finished(
+pub(super) fn owui_attempt_finished(
     fails: &Dict<'_>,
     uid: &Value<'_>,
     now: &Value<'_>,
@@ -157,6 +158,28 @@ impl OwuiFeed {
             return Ok((": ping\n\n".to_owned(), false));
         }
         owui_event_stream(event.cast()?)
+    }
+
+    fn step<'py>(
+        &mut self,
+        event: &Value<'py>,
+        now: f64,
+        stopped: (Value<'py>, String),
+        session: (Value<'py>, i64, i64),
+        watching: &Value<'py>,
+    ) -> PyResult<Option<(String, bool)>> {
+        if event.is(&stopped.0) || self.due(event, now) && !watching.call1(session)?.is_truthy()? {
+            return Ok(Some((stopped.1, true)));
+        }
+        match self.frame(event) {
+            Err(e)
+                if e.is_instance_of::<PyValueError>(event.py())
+                    || e.is_instance_of::<PyRecursionError>(event.py()) =>
+            {
+                Ok(None)
+            }
+            result => result.map(Some),
+        }
     }
 }
 
@@ -305,7 +328,7 @@ fn owui_resolve_body<'py>(body: &Value<'py>) -> PyResult<Option<Dict<'py>>> {
 }
 
 #[pyfunction]
-fn owui_submitted<'py>(answers: &Dict<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn owui_submitted<'py>(answers: &Dict<'py>) -> PyResult<Dict<'py>> {
     let out = PyDict::new(answers.py());
     for (key, value) in answers {
         out.set_item(key, value.call_method0("model_dump")?)?;

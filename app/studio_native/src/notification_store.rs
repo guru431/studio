@@ -58,7 +58,7 @@ pub(super) fn notify_backup<'py>(
 }
 
 #[pyfunction]
-fn notify_device<'py>(
+pub(super) fn notify_device<'py>(
     db: &Obj<'py>,
     uid: i64,
     digest: &Obj<'py>,
@@ -79,7 +79,7 @@ fn notify_device<'py>(
 }
 
 #[pyfunction]
-fn notify_save<'py>(
+pub(super) fn notify_save<'py>(
     db: &Obj<'py>,
     uid: i64,
     digest: &Obj<'py>,
@@ -164,7 +164,7 @@ pub(super) fn notify_subscribe<'py>(
 }
 
 #[pyfunction]
-fn notify_subscribers<'py>(
+pub(super) fn notify_subscribers<'py>(
     db: &Obj<'py>,
     uid: i64,
     now: f64,
@@ -188,7 +188,7 @@ fn notify_subscribers<'py>(
 }
 
 #[pyfunction]
-fn notify_payload<'py>(
+pub(super) fn notify_payload<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     clock: &Obj<'py>,

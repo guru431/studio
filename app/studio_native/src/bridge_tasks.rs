@@ -373,7 +373,7 @@ fn cli_busy_reply<'py>(relay: &Obj<'py>, rejected: Pair<'py>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn cli_prepare_request<'py>(
+pub(super) fn cli_prepare_request<'py>(
     body: &Dict<'py>,
     path: &str,
     beta: &str,

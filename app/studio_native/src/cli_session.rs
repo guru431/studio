@@ -43,7 +43,7 @@ pub(super) fn cli_settings<'py>(
 }
 
 #[pyfunction]
-fn cli_valid_endpoint(url: &str, target: &Value<'_>) -> PyResult<bool> {
+pub(super) fn cli_valid_endpoint(url: &str, target: &Value<'_>) -> PyResult<bool> {
     // Схема и путь должны совпадать с тем, как URL видит клиент httpx.
     Ok(url.is_empty()
         || matches!(

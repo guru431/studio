@@ -150,7 +150,7 @@ fn provider_key_state<'py>(
 }
 
 #[pyfunction]
-fn provider_layers<'py>(
+pub(super) fn provider_layers<'py>(
     row: &Dict<'py>,
     response: &Obj<'py>,
     words: &Obj<'py>,
@@ -174,7 +174,7 @@ fn provider_layers<'py>(
 }
 
 #[pyfunction]
-fn provider_listing<'py>(
+pub(super) fn provider_listing<'py>(
     row: &Dict<'py>,
     response: &Obj<'py>,
     rules: ModelRules,
@@ -216,7 +216,7 @@ fn provider_sections<'py>(
 }
 
 #[pyfunction]
-fn provider_check_report<'py>(
+pub(super) fn provider_check_report<'py>(
     conn: &Obj<'py>,
     snap: &Obj<'py>,
     routes: &List<'py>,
@@ -242,7 +242,7 @@ fn provider_check_report<'py>(
 }
 
 #[pyfunction]
-fn provider_probe_answer<'py>(
+pub(super) fn provider_probe_answer<'py>(
     response: &Obj<'py>,
     conn: &Obj<'py>,
     params: &Dict<'py>,

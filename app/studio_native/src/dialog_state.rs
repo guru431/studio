@@ -125,7 +125,7 @@ fn dialog_active_ids<'py>(db: &Obj<'py>, uid: i64) -> PyResult<Bound<'py, PySet>
 }
 
 #[pyfunction]
-fn dialog_create<'py>(
+pub(super) fn dialog_create<'py>(
     db: &Obj<'py>,
     uid: i64,
     chat: &Obj<'py>,
@@ -168,7 +168,7 @@ fn dialog_set_round_limit<'py>(db: &Obj<'py>, key: &Obj<'py>, value: &Obj<'py>) 
 }
 
 #[pyfunction]
-fn dialog_return_to_inbox<'py>(
+pub(super) fn dialog_return_to_inbox<'py>(
     db: &Obj<'py>,
     inbox: &Obj<'py>,
     chat: &Obj<'py>,

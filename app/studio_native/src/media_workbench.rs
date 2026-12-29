@@ -10,7 +10,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Refusal = (u16, &'static str, &'static str);
 
 #[pyfunction]
-fn library_source_list<'py>(files: &Dict<'py>, maximum: usize) -> PyResult<Dict<'py>> {
+pub(super) fn library_source_list<'py>(files: &Dict<'py>, maximum: usize) -> PyResult<Dict<'py>> {
     if files.is_empty() {
         return Err(PyValueError::new_err((
             422,

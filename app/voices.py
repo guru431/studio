@@ -405,14 +405,8 @@ async def probe(voice_id: str, body: ProbeIn, request: Request):
     try:
         reference_ = await reference(uid, voice_id)
         data, mime = await asyncio.wait_for(run(reference_), PROBE_BUDGET_SEC)
-    except TimeoutError:
-        log.info("пользователь %d: проба голоса — дольше %d с", uid, PROBE_BUDGET_SEC)
-        raise HTTPException(504, {"code": "timeout", "message": f"служба озвучки не ответила за {PROBE_BUDGET_SEC} с — "
-                                  "возможно, карта занята; попробуйте пробу позже"}) from None
-    except speech.Busy:
-        raise HTTPException(503, {"code": "busy", "message": "карта занята — попробуйте пробу позже"}) from None
-    except speech.SpeechError as e:
-        raise HTTPException(502, {"code": "gateway", "message": str(e)}) from None
+    except (TimeoutError, speech.Busy, speech.SpeechError) as error:
+        core.speech_preview_failure(uid, error, True)
     finally:
         PROBING.discard(uid)
     log.info("пользователь %d: проба голоса %s", uid, voice_id[:8])

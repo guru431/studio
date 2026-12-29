@@ -5,7 +5,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 #[pyfunction]
-fn operator_email<'py>(
+pub(super) fn operator_email<'py>(
     db: &Obj<'py>,
     login: &Obj<'py>,
     email: &Obj<'py>,
@@ -29,7 +29,7 @@ fn operator_email<'py>(
 }
 
 #[pyfunction]
-fn operator_recover<'py>(
+pub(super) fn operator_recover<'py>(
     db: &Obj<'py>,
     uid: i64,
     email: &Obj<'py>,

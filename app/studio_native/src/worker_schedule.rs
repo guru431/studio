@@ -116,7 +116,7 @@ pub(super) fn worker_retry<'py>(
 }
 
 #[pyfunction]
-fn worker_progress(
+pub(super) fn worker_progress(
     status: &Dict<'_>,
     failed: bool,
     code: &Value<'_>,

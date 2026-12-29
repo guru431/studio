@@ -97,7 +97,7 @@ fn dialog_visible_list<'py>(
 }
 
 #[pyfunction]
-fn dialog_apply_patch<'py>(
+pub(super) fn dialog_apply_patch<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,

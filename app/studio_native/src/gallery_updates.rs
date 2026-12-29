@@ -21,7 +21,11 @@ fn media_owned_record<'py>(db: &Obj<'py>, media: &Obj<'py>, uid: &Obj<'py>) -> P
 }
 
 #[pyfunction]
-fn video_move_to_trash<'py>(db: &Obj<'py>, now: &Obj<'py>, video: &Obj<'py>) -> PyResult<()> {
+pub(super) fn video_move_to_trash<'py>(
+    db: &Obj<'py>,
+    now: &Obj<'py>,
+    video: &Obj<'py>,
+) -> PyResult<()> {
     db.run("UPDATE videos SET deleted = ? WHERE id = ?", (now, video))?;
     Ok(())
 }
@@ -36,7 +40,7 @@ fn video_drop_unbound<'py>(db: &Obj<'py>, video: &Obj<'py>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn video_has_reservation<'py>(db: &Obj<'py>, gateway: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn video_has_reservation<'py>(db: &Obj<'py>, gateway: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT 1 FROM videos WHERE gateway_id = ?", (gateway,))
 }
 

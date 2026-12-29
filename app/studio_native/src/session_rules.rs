@@ -253,7 +253,7 @@ fn authenticator_attempt<'py>(
 }
 
 #[pyfunction]
-fn authenticator_ticket<'py>(
+pub(super) fn authenticator_ticket<'py>(
     ticket: &Obj<'py>,
     expected: &Obj<'py>,
     lifetime: f64,
@@ -275,7 +275,7 @@ fn authenticator_ticket<'py>(
 }
 
 #[pyfunction]
-fn authenticator_recovery_codes(
+pub(super) fn authenticator_recovery_codes(
     alphabet: &Obj<'_>,
     count: usize,
     choose: &Obj<'_>,

@@ -54,24 +54,12 @@ async def upload_attachment(request: Request):
     chat_id = request.headers.get("x-studio-chat")
     dialog = cleaner_route.chat_connection(uid, chat_id) if chat_id is not None else None
     protected = cleaner_route.dialog_routed(uid, dialog)
-    text, scan, reader = None, None, None
+    reader = None
     try:
         name, data = await documents.read_upload(request)
-        suffix = PurePosixPath(name.lower()).suffix
-        if suffix in IMAGE_SUFFIXES or (suffix not in documents.SUFFIXES and _is_photo(data)):
-            if len(data) > MAX_UPLOAD:
-                raise UploadError(f"фото должно быть не больше {MAX_UPLOAD >> 20} МиБ", 413)
-            kind, mime, body = "image", "image/png", await asyncio.to_thread(normalize_image, data)
-            download = PurePosixPath(name).stem + ".png"
-        else:
-            reader = sections.default(uid, "ocr") if suffix == ".pdf" else None
-            if reader is not None and reader[0].proxied:
-                text, scan = ocr.plan_pages(await asyncio.to_thread(ocr_render.pdf_scan_pages, data))
-            elif suffix == ".pdf":
-                text = _layer_text(await asyncio.to_thread(ocr_render.pdf_layer_pages, data), reader)
-            else:
-                text = await asyncio.to_thread(documents.extract, name, data)
-            kind, mime, body, download = "document", DOC_MIME[suffix], data, name
+        plan = core.chat_upload_plan(uid, name, data)
+        reader = plan[1]
+        kind, mime, body, download, text, scan = await asyncio.to_thread(core.chat_upload_read, name, data, plan, ocr)
     except documents.DocumentError as e:
         message = str(e)
         if message == documents.SCAN:                # подключение «Распознавания» есть, но адрес убран из списка
@@ -87,20 +75,12 @@ async def upload_attachment(request: Request):
     except media.StorageError as e:
         raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
     att_id = uuid.uuid4().hex
-    out = core.dialog_add_upload(state.DB, uid, att_id, (kind, name, media_id), text, clock.NOW(), protected)
-    if scan is not None:
-        try:
-            upload = att_id, media_id, name, scan
-            out["ocr"] = core.dialog_create_scan(state.DB, uid, (chat_id, protected), reader, upload, ocr, cleaner_route)
-        except HTTPException:                        # скан не поставлен в очередь — вложения нет
-            await _drop_attachments([{"id": att_id, "user_id": uid, "media_id": media_id}])
-            raise
-        ocr.kick(uid)
-        sid = out["ocr"]["id"]
-        log.info("вложение %s: скан, %d стр. на распознавание (%s)", att_id[:8], out["ocr"]["pages"], sid[:8])
-    else:
-        log.info("вложение %s: %s, %d знаков", att_id[:8], kind, out["chars"])
-    return out
+    try:
+        return core.chat_upload_commit(state.DB, uid, att_id, (kind, name, media_id), (text, clock.NOW(), protected),
+                                       (chat_id, reader, scan), (ocr, cleaner_route, log))
+    except HTTPException:                            # скан не поставлен в очередь — вложения нет
+        await _drop_attachments([{"id": att_id, "user_id": uid, "media_id": media_id}])
+        raise
 
 
 async def _drop_attachments(rows) -> int:
@@ -122,12 +102,8 @@ async def delete_attachment(att_id: str, request: Request):
     распознаётся (ход отклонили после загрузки), — отменяется: документ остаётся в «Распознавании»."""
     import ocr
     uid = request.state.user.id
-    row = core.dialog_find_upload(state.DB, att_id, uid)
-    if row is None:
-        raise _gone("такого вложения нет")
-    if row["message_id"] is not None:
-        raise HTTPException(409, {"code": "sent", "message": "вложение уже отправлено"})
-    for scan_id in ocr.pending(uid, [att_id]):
+    row, pending = core.chat_upload_removal(state.DB, uid, att_id, ocr.pending, _gone, HTTPException)
+    for scan_id in pending:
         await ocr.request_cancel(uid, scan_id)
     await _drop_attachments([row])
     return Response(status_code=204)
@@ -139,15 +115,7 @@ async def rescan_attachment(att_id: str, request: Request):
     очередь (`ocr.retry`), текст вложения — его новый итог; ход с этим вложением в истории ждёт его."""
     import ocr
     uid = request.state.user.id
-    scans = core.dialog_rescan(state.DB, uid, att_id)
-    if scans is None:
-        raise _gone("такого вложения нет")
-    if not scans:
-        raise _gone("скана этого вложения больше нет")
-    scan = scans[0]
-    ocr.retry(uid, scan["id"])
-    ocr.kick(uid)
-    return {"ocr": {"id": scan["id"]}}
+    return core.chat_upload_retry(state.DB, uid, att_id, ocr, _gone)
 
 
 async def sweep_attachments() -> None:

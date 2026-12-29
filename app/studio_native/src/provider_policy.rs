@@ -106,7 +106,7 @@ fn unlisted_error(conn: &Obj<'_>, unlisted: &Obj<'_>) -> PyResult<PyErr> {
 }
 
 #[pyfunction]
-fn provider_model<'py>(
+pub(super) fn provider_model<'py>(
     section: &str,
     available: &Obj<'py>,
     chosen: &Obj<'py>,
@@ -134,7 +134,7 @@ fn provider_model<'py>(
 }
 
 #[pyfunction]
-fn provider_default_check<'py>(
+pub(super) fn provider_default_check<'py>(
     db: &Obj<'py>,
     conn: &Obj<'py>,
     section: &Obj<'py>,

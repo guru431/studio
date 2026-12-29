@@ -145,7 +145,7 @@ pub(super) fn dialog_model_changed(
 }
 
 #[pyfunction]
-fn dialog_patch_fields<'py>(body: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn dialog_patch_fields<'py>(body: &Value<'py>) -> PyResult<Dict<'py>> {
     let out = PyDict::new(body.py());
     if body.getattr("model_fields_set")?.contains("title")? {
         out.set_item("title", stripped(&body.getattr("title")?)?)?;

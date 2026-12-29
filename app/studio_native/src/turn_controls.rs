@@ -242,7 +242,7 @@ type Confirmation<'py> = (
 );
 
 #[pyfunction]
-fn turn_web_action<'py>(
+pub(super) fn turn_web_action<'py>(
     task: &Value<'py>,
     call: &Value<'py>,
     kind: &Value<'py>,
@@ -286,7 +286,7 @@ fn turn_web_action<'py>(
 }
 
 #[pyfunction]
-fn turn_mcp_action<'py>(
+pub(super) fn turn_mcp_action<'py>(
     task: &Value<'py>,
     call: &Value<'py>,
     n: usize,
@@ -323,7 +323,7 @@ fn turn_mcp_action<'py>(
 }
 
 #[pyfunction]
-fn turn_builtin_action<'py>(
+pub(super) fn turn_builtin_action<'py>(
     name: &Value<'py>,
     kind: &Value<'py>,
     n: usize,
@@ -339,7 +339,7 @@ fn turn_builtin_action<'py>(
 }
 
 #[pyfunction]
-fn turn_tool_response(
+pub(super) fn turn_tool_response(
     task: &Value<'_>,
     call: &Value<'_>,
     step: &Value<'_>,

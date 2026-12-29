@@ -234,20 +234,8 @@ async def _runner(user_id: int) -> None:
     эпохой (`EPOCHS`), а не под эпохой запроса, запустившего раннер: после очистки истории живой раннер
     берёт и новые озвучки."""
     lock_policy.RESTRICTED.set(frozenset())          # закрытые разделы запроса, создавшего раннер, ему чужие
-    while True:
-        claimed = core.audio_take_next(state.DB, DISPATCH, user_id, (EPOCHS, JOBS), (connections.get, HTTPException, Job),
-                                       (None, None, None), operations.snapshot)
-        if claimed is None:
-            return
-        epoch, job = claimed
-        with operations.restore(epoch):
-            job.task = asyncio.create_task(run(job))
-        job.task.add_done_callback(lambda _, item=job: _finish_unstarted(item))
-        await asyncio.gather(asyncio.shield(job.task), return_exceptions=True)
-
-
-def _finish_unstarted(job: Job) -> None:
-    core.audio_finish_unstarted(JOBS, job, INTERRUPTED, _finish)
+    while (task := core.audio_dispatch_next(state.DB, user_id, False)) is not None:
+        await asyncio.gather(asyncio.shield(task), return_exceptions=True)
 
 
 async def _say(job: Job, text: str, voice, label: str) -> tuple[bytes, str]:
@@ -256,10 +244,7 @@ async def _say(job: Job, text: str, voice, label: str) -> tuple[bytes, str]:
         try:
             return await speech.say(job.conn, job.model, text, voice, job.language)
         except speech.Busy:
-            waited_from = core.audio_wait(job, waited_from, clock.NOW(), WAIT_MAX_SEC, label)
-            if waited_from is None:
-                raise JobError(f"карта занята дольше {WAIT_MAX_SEC // 60} минут — попробуйте позже") from None
-            _store(job)
+            waited_from = core.audio_retry_card(job, False, waited_from, label)
             await clock.SLEEP(RETRY_SEC)
             if model_options.get(job.conn, "speech", job.model).get("release_photo"):
                 await speech.free_card(job.conn)
@@ -327,15 +312,8 @@ async def run(job: Job) -> None:
             media_id = await media.save_async(job.user_id, data, "audio/mpeg", f"speech-{job.id[:8]}.mp3")
             outcome = ("done", "готово", {"media_id": media_id, "duration": duration})
             log.info("озвучка %s: готова", job.id[:8])
-        except (JobError, audio.AudioError, speech.SpeechError, media.StorageError) as e:
-            outcome = core.audio_failure(e, "expected")
-            log.info("озвучка %s: ошибка %s", job.id[:8], type(e).__name__)
-        except HTTPException as e:                   # барьер истории (`operations.check`): 409 очистка, 401 учётка
-            outcome = core.audio_failure(e, "http")
-            log.info("озвучка %s: отказ %s", job.id[:8], e.status_code)
-        except Exception as e:                       # noqa: BLE001 — задание не должно висеть
-            outcome = core.audio_failure(e, "internal")
-            log.warning("озвучка %s: сбой %s", job.id[:8], type(e).__name__)
+        except Exception as error:                   # задание не должно висеть после сбоя службы
+            outcome = core.audio_job_error(job, error, False)
     except asyncio.CancelledError:
         if not job.by_user:
             raise
@@ -531,15 +509,8 @@ async def say(body: SayIn, request: Request):
 
     try:
         data, mime = await asyncio.wait_for(run(), SAY_BUDGET_SEC)
-    except TimeoutError:
-        log.info("пользователь %d: фраза разговора — дольше %d с", uid, SAY_BUDGET_SEC)
-        raise HTTPException(504, {"code": "timeout", "message": f"служба озвучки не ответила за {SAY_BUDGET_SEC} с"}) from None
-    except speech.Busy:
-        log.info("пользователь %d: фраза разговора — карта занята", uid)
-        raise HTTPException(503, {"code": "card", "message": "карта занята — ответ остался текстом"}) from None
-    except speech.SpeechError as e:
-        log.info("пользователь %d: фраза разговора — отказ службы", uid)
-        raise HTTPException(502, {"code": "speech", "message": str(e)}) from None
+    except (TimeoutError, speech.Busy, speech.SpeechError) as error:
+        core.speech_preview_failure(uid, error, False)
     finally:
         SAYING.discard(uid)
     return Response(data, media_type=mime, headers={"Cache-Control": "no-store"})
@@ -689,36 +660,23 @@ async def get_part(sid: str, n: int, request: Request):
     Диапазоны — как у `/api/media` (`media.byte_range`: Safari на iPhone без 206 звук не играет); часть —
     одна фраза, читается целиком: файл не держится открытым, пока задание его убирает."""
     _row(request.state.user.id, sid)
-    part = core.speech_current_part(JOBS.get(sid), n)
-    if part is None:
-        raise HTTPException(404, {"code": "gone", "message": "этой части нет — слушайте готовую озвучку"})
-    try:
-        data = await asyncio.to_thread(part.read_bytes)
-    except FileNotFoundError:
-        raise HTTPException(404, {"code": "gone", "message": "этой части нет — слушайте готовую озвучку"}) from None
-    body, status, mime, headers = core.speech_part(data, part.suffix, request.headers.get("range"))
+    part = core.speech_read_part(JOBS.get(sid), n, HTTPException)
+    body, status, mime, headers = await asyncio.to_thread(core.speech_output_part, part, request.headers.get("range"))
     return Response(body, status_code=status, media_type=mime, headers=headers)
 
 
 @router.post("/{sid}/cancel")
 async def cancel(sid: str, request: Request):
     uid = request.state.user.id
-    _row(uid, sid)
-    job = JOBS.get(sid)
-    if core.audio_running(job):
-        await _cancel([job])
-    elif _drop_waiting(uid, sid):
-        log.info("озвучка %s: снята из очереди", sid[:8])
+    if jobs := core.audio_cancel_item(uid, sid, False):
+        await _cancel(jobs)
     return {"state": _row(uid, sid)["state"]}
 
 
 @router.delete("/{sid}", status_code=204)
 async def delete(sid: str, request: Request):
     uid = request.state.user.id
-    row = _row(uid, sid)
-    if row["state"] not in TERMINAL:
-        raise HTTPException(409, {"code": "running", "message": "сначала отмените"})
-    core.speech_move_to_trash(state.DB, clock.NOW(), sid)
+    core.media_trash_item(state.DB, uid, sid, "speeches")
     log.info("озвучка %s: в корзине", sid[:8])
     return Response(status_code=204)
 

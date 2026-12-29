@@ -79,15 +79,8 @@ class _NoRedirects(_ws_connect):
 
 async def _connect(target: upstream.WsTarget, headers: dict[str, str]) -> Transport:
     """WebSocket к проверенному адресу `target`: соединение на `host:port`, `Host` и SNI — имя адреса, без прокси."""
-    kw = {"host": target.host, "port": target.port}
-    if target.ssl is not None:
-        kw["ssl"] = target.ssl
-    if target.server_hostname:
-        kw["server_hostname"] = target.server_hostname
-    scheme = "wss" if target.ssl is not None else "ws"
-    return await _NoRedirects(f"{scheme}://{target.host_header}{target.path}", additional_headers=headers,
-                              user_agent_header=None, proxy=None, open_timeout=CONNECT_WAIT_SEC, close_timeout=2,
-                              max_size=FRAME_MAX, **kw)
+    url, options = core.owui_socket_target(target, headers, CONNECT_WAIT_SEC, FRAME_MAX)
+    return await _NoRedirects(url, **options)
 
 
 CONNECT: Callable[[upstream.WsTarget, dict[str, str]], Awaitable[Transport]] = _connect
@@ -150,23 +143,11 @@ class Link:
                     if await self._pump():
                         log.info("owui %d: соединение закрыто по простою", self.acc.id)
                         return
-                except HTTPException as e:
-                    stage, code = core.owui_refuse_link(self, e, CLOSED_WATCH)
-                    if stage == "closed":
+                except Exception as e:
+                    retry = core.owui_socket_failed(self, e, (HTTPException, owui_tokens.Relogin),
+                                                    (RELOGIN, OFFLINE), CLOSED_WATCH, log)
+                    if not retry:
                         return
-                    if stage == "relogin":
-                        log.info("owui %d: соединение закрыто — нужен вход заново", self.acc.id)
-                        return
-                    log.info("owui %d: нет соединения (%s)", self.acc.id, code)
-                except owui_tokens.Relogin:
-                    self.refusal = (409, RELOGIN)
-                    self._set("relogin")
-                    log.info("owui %d: соединение закрыто — нужен вход заново", self.acc.id)
-                    return
-                except Exception as e:                 # обрыв, отказ рукопожатия, нарушение протокола
-                    self.refusal = (503, OFFLINE)
-                    self._set("down")
-                    log.info("owui %d: соединение оборвано (%s)", self.acc.id, type(e).__name__)
                 finally:
                     self.sid = None
                     await self._close_transport()
@@ -213,42 +194,27 @@ class Link:
         self.acc = acc = owui.load(self.acc.user_id, self.acc.id)
         async with owui._errors(acc):
             version = await owui._config(acc)
-            if version != acc.version:
-                core.owui_account_version(state.DB, version, acc.id)
-                self.acc = acc = replace(acc, version=version)
+            acc = core.owui_socket_account(state.DB, self, version, replace)
             check = await owui.call(acc, "GET", owui.CHECK_PATH)
-            if check.status_code == 401:               # отвергнут и только что выданный токен: новых ротаций не тратить
-                raise owui_tokens.relogin(acc.id, "токен после обновления отвергнут")
-            if check.status_code != 200:
-                log.info("owui %d: проверка токена — код %d", acc.id, check.status_code)
-                raise HTTPException(503, OFFLINE)
+            core.owui_socket_auth(acc, check.status_code, owui_tokens.relogin, (HTTPException, OFFLINE), log)
             token = await owui_tokens.access(acc)
             target = await upstream.ws_target(acc, acc.base_url + SOCKET_PATH)
             self.transport = await CONNECT(target, {"User-Agent": USER_AGENT})
         opening = await self._recv(CONNECT_WAIT_SEC)
-        silence = core.owui_open_frame(opening, MIN_SILENCE_SEC, MAX_SILENCE_SEC, SILENCE_SEC)
-        if silence is None:
-            raise _Dropped("open")
-        self.silence = silence
-        await self.transport.send(core.owui_wire_token(token, False))
+        limits = MIN_SILENCE_SEC, MAX_SILENCE_SEC, SILENCE_SEC
+        await self.transport.send(core.owui_socket_open(self, opening, token, limits, _Dropped))
         while True:
             frame = await self._recv(CONNECT_WAIT_SEC)
-            action, sid = core.owui_socket_action(frame, True, REFUSAL)
-            if action == "ping":
-                await self.transport.send("3")
-            elif action == "connected":
+            reply, chats = core.owui_socket_step(self, frame, token, REFUSAL, _Dropped)
+            if reply is not None:
+                await self.transport.send(reply)
+            if chats is not None:
                 break
-            elif action == "drop":
-                raise _Dropped("connect")
-        if sid is None:
-            raise _Dropped("sid")
-        self.sid, self.sent_token = sid, token
         if self.turns:
-            for chat in set(self.turns.values()) - {""}:
+            for chat in chats:
                 pending = core.owui_pending_ids(self.turns, chat)
                 tasks = await owui.call(acc, "GET", f"/api/tasks/chat/{chat}")
-                core.owui_resume_tasks(self.turns, self.started, pending, tasks.status_code,
-                                       upstream.json_body(tasks) if tasks.status_code == 200 else {})
+                core.owui_socket_resume(self, pending, tasks, upstream.json_body)
             self._released()
         self._set("up")
         log.info("owui %d: соединение установлено", acc.id)
@@ -258,16 +224,11 @@ class Link:
         """Кадры сервера до обрыва (исключение) или простоя (`True`)."""
         while True:
             frame = await self._recv(self.silence)
-            action, data = core.owui_socket_action(frame, False, REFUSAL)
-            if action == "ping":
-                await self.transport.send("3")
-            elif action == "refuse":                  # иначе Open WebUI ждёт обратный вызов несколько минут
-                await self.transport.send(data)
-                log.info("owui %d: отказ обратному вызову", self.acc.id)
-            elif action == "events":
-                core.owui_publish_events(self, data)
-            elif action == "drop":
-                raise _Dropped("closed")
+            reply, _ = core.owui_socket_step(self, frame, None, REFUSAL, _Dropped)
+            if reply is not None:
+                await self.transport.send(reply)
+                if reply != "3":
+                    log.info("owui %d: отказ обратному вызову", self.acc.id)
             await self._rejoin()
             if self._idle():
                 return True
@@ -333,9 +294,7 @@ async def ensure(acc) -> str:
         except TimeoutError:
             log.info("owui %d: соединение не поднялось за %d с", acc.id, CONNECT_WAIT_SEC)
             raise HTTPException(503, OFFLINE) from None
-    if link.state == "up" and link.sid:
-        return link.sid
-    raise HTTPException(*link.refusal)
+    return core.owui_socket_session(link, HTTPException)
 
 
 def track(acc, chat_id: str, message_id: str) -> None:

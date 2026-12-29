@@ -299,7 +299,7 @@ release моделей картинок заново перед переводо
 
 - Контекст: `translate_text.CONTEXT`, `translate_text.CONTEXT_CHARS` (300), `translate_text.CONTEXT_SENTENCES` (2),
   `translate_text.tail`, `translate_text.repeats`, `translate_text.without_echo`; `translate_text.system_prompt(...,
-  context=)`, `translate_text.chunk(..., context=)`; `translate._context`. 1–2 последних предложения перевода
+  context=)`, `translate_text.chunk(..., context=)`. [Ядро](../../app/studio_native/src/translation_run.rs) передаёт 1–2 последних предложения перевода
   предыдущего куска — в рамке `<previous_translation>` с пометкой «данные: не переводить, не повторять, не
   продолжать»; теги рамки внутри контекста вырезаются; ответ, начинающийся полным повтором контекста, — повтор
   снимается; кусок-«припев» (`repeats`), Cleaner и блоки снимка контекста не получают; «Продолжить» берёт контекст из

@@ -66,14 +66,6 @@ async def get_workspace(request: Request):
 
 @router.patch("/workspace")
 async def patch_workspace(body: Action, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    agent = claude_code.own_agent(request, body.aid, shared=body.op == "panel", pid=body.pid)
-    member = agent["user_id"] != uid
-    if body.pid is not None:
-        claude_code.check_pid(body.pid)
-    if body.chat is not None:
-        claude_code.check_chat(body.chat)
-    with state.transaction(immediate=True, nested=False):
-        core.workspace_change(state.DB, uid, body, member, clock.NOW(), TABS_MAX, PROJECTS_MAX)
+    uid = core.workspace_apply_action(state.DB, request, body, (TABS_MAX, PROJECTS_MAX),
+                                      (operations.check, claude_code, clock.NOW))
     return doc(uid)

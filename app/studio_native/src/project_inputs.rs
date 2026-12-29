@@ -68,7 +68,7 @@ fn photo_form<'py>(
 }
 
 #[pyfunction]
-fn preview_web_kind(path: &str) -> Option<&'static str> {
+pub(super) fn preview_web_kind(path: &str) -> Option<&'static str> {
     let ext = path.rsplit_once('.')?.1;
     if ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm") {
         Some("html")
@@ -80,7 +80,7 @@ fn preview_web_kind(path: &str) -> Option<&'static str> {
 }
 
 #[pyfunction]
-fn preview_raster(mime: &str, data: &Value<'_>) -> PyResult<String> {
+pub(super) fn preview_raster(mime: &str, data: &Value<'_>) -> PyResult<String> {
     Ok(format!(
         r#"<img alt="Визуализация" style="max-width:100%;height:auto" src="data:{mime};base64,{}">"#,
         data.get_item("data")?.extract::<&str>()?

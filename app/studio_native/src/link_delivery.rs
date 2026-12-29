@@ -13,14 +13,18 @@ use regex::Regex;
 use std::sync::LazyLock;
 type Query<'py> = (&'static str, Tuple<'py>);
 
+pub(super) fn valid_range(value: &str) -> bool {
+    static RANGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^bytes=(\d*)-(\d*)$").unwrap());
+    value.chars().count() <= 64 && RANGE.is_match(value)
+}
+
 #[pyfunction]
 fn file_request_headers<'py>(
     base: &Dict<'py>,
     extra: &Dict<'py>,
     value: &str,
 ) -> PyResult<Option<Dict<'py>>> {
-    static RANGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^bytes=(\d*)-(\d*)$").unwrap());
-    if !value.is_empty() && (value.chars().count() > 64 || !RANGE.is_match(value)) {
+    if !value.is_empty() && !valid_range(value) {
         return Ok(None);
     }
     let result = base.copy()?;
@@ -149,7 +153,7 @@ pub(super) fn file_link_snapshot<'py>(
 }
 
 #[pyfunction]
-fn file_link_open<'py>(
+pub(super) fn file_link_open<'py>(
     scope: &Value<'py>,
     row: &Value<'py>,
     now: &Value<'py>,

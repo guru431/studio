@@ -18,14 +18,14 @@ fn field(values: &Dict<'_>, name: &str) -> PyResult<String> {
         .unwrap_or_default())
 }
 
-fn login_ok(pattern: &str, login: &str) -> PyResult<bool> {
+pub(super) fn login_ok(pattern: &str, login: &str) -> PyResult<bool> {
     Ok(Regex::new(&format!(r"\A(?:{pattern})\z"))
         .map_err(|_| PyValueError::new_err("invalid login pattern"))?
         .is_match(login))
 }
 
 #[pyfunction]
-fn operator_admin_input<'py>(
+pub(super) fn operator_admin_input<'py>(
     values: &Dict<'py>,
     pattern: &str,
     minimum: usize,
@@ -65,7 +65,7 @@ fn operator_admin_input<'py>(
 }
 
 #[pyfunction]
-fn operator_email_input<'py>(
+pub(super) fn operator_email_input<'py>(
     values: &Dict<'py>,
     recover: bool,
     pattern: &str,
@@ -107,7 +107,7 @@ fn operator_email_input<'py>(
 }
 
 #[pyfunction]
-fn operator_ensure_admin<'py>(
+pub(super) fn operator_ensure_admin<'py>(
     conn: &Obj<'py>,
     login: &Obj<'py>,
     password: &Obj<'py>,

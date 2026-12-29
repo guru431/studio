@@ -72,13 +72,12 @@ def settings(user_id: int, digest: str) -> dict:
 
 
 def save(user_id: int, digest: str, body: Settings) -> dict:
-    if core.notify_live_session(state.DB, digest, user_id, clock.NOW()) is None:
+    updated = core.ntfy_save_device(state.DB, user_id, digest, body, clock.NOW(), DEFAULT_SERVER,
+                                    (check_server, security.encrypt, session_lang))
+    if updated is None:
         raise HTTPException(401, {"code": "login", "message": "сессия завершена"})
-    server = check_server(body.server)
-    # Прежний токен сохраняется только для прежнего сервера.
-    core.notify_save(state.DB, user_id, digest, server, body, security.encrypt, session_lang)
     log.info("пользователь %d: настройки ntfy сохранены", user_id)
-    return settings(user_id, digest)
+    return updated
 
 
 async def _send(row, body: str | dict[str, str], href: str, title: str | dict[str, str]) -> None:

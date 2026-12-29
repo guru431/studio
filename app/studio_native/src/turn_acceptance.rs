@@ -51,7 +51,7 @@ fn uploads<'py>(
 }
 
 #[pyfunction]
-fn turn_dialog_uploads<'py>(
+pub(super) fn turn_dialog_uploads<'py>(
     uid: &Obj<'py>,
     row: &Obj<'py>,
     conn: &Obj<'py>,
@@ -80,7 +80,7 @@ fn turn_dialog_uploads<'py>(
 }
 
 #[pyfunction]
-fn turn_current_route<'py>(
+pub(super) fn turn_current_route<'py>(
     uid: &Obj<'py>,
     chat: &Obj<'py>,
     body: &Obj<'py>,
@@ -137,7 +137,7 @@ fn turn_current_route<'py>(
 }
 
 #[pyfunction]
-fn turn_verify_request<'py>(
+pub(super) fn turn_verify_request<'py>(
     uid: &Obj<'py>,
     row: &Obj<'py>,
     fresh: &Obj<'py>,
@@ -197,38 +197,60 @@ fn turn_accept_user<'py>(
     let (check, mut endpoint) = approval;
     let (write, variant, recipient, transcript) = handlers;
     let mcp = conn.is_none();
+    accept_message(
+        db,
+        chat,
+        body,
+        mcp,
+        || write.call1((chat, body, edit, content, mark, via, &model, now, files)),
+        || variant.call1((chat,)),
+        || {
+            if !check {
+                return Ok((false, py.None().into_bound(py)));
+            }
+            if !mcp {
+                endpoint = recipient.call1((&conn, &model))?;
+            }
+            let kwargs = obj!(py,"confirmed"=>body.getattr("external_ok")?);
+            let reply = transcript.call((chat, endpoint, &model), Some(&kwargs))?;
+            Ok((reply.get_item(0)?.is_truthy()?, reply.get_item(1)?))
+        },
+    )
+}
+
+pub(super) fn accept_message<'py>(
+    db: &Obj<'py>,
+    chat: &Obj<'py>,
+    body: &Obj<'py>,
+    mcp: bool,
+    write: impl FnOnce() -> PyResult<Obj<'py>>,
+    variant: impl Fn() -> PyResult<Obj<'py>>,
+    approval: impl FnOnce() -> PyResult<(bool, Obj<'py>)>,
+) -> PyResult<Option<(Obj<'py>, Obj<'py>)>> {
     if !mcp {
         dialog_expire_browser(db, chat)?;
     }
     // Повтор ответа API наследует согласие именно от заменяемого варианта.
     let mid = if !body.getattr("regenerate")?.is_truthy()? {
-        Some(write.call1((chat, body, edit, content, mark, via, &model, now, files))?)
+        Some(write()?)
     } else if mcp {
-        Some(variant.call1((chat,))?)
+        Some(variant()?)
     } else {
         None
     };
-    let mut consent = py.None().into_bound(py);
-    if check {
-        if !mcp {
-            endpoint = recipient.call1((&conn, &model))?;
-        }
-        let kwargs = obj!(py,"confirmed"=>body.getattr("external_ok")?);
-        let reply = transcript.call((chat, endpoint, model), Some(&kwargs))?;
-        if reply.get_item(0)?.is_truthy()? {
-            return Ok(None);
-        }
-        consent = reply.get_item(1)?;
+    let (required, consent) = approval()?;
+    if required {
+        return Ok(None);
     }
     let mid = match mid {
         Some(value) => value,
-        None => variant.call1((chat,))?,
+        None => variant()?,
     };
     Ok(Some((mid, consent)))
 }
 
 #[pyfunction]
-fn turn_mcp_uploads<'py>(
+pub(super) fn turn_mcp_uploads<'py>(
     uid: &Obj<'py>,
     row: &Obj<'py>,
     body: &Obj<'py>,
@@ -283,7 +305,7 @@ fn turn_mcp_uploads<'py>(
 }
 
 #[pyfunction]
-fn turn_pending_input<'py>(
+pub(super) fn turn_pending_input<'py>(
     db: &Obj<'py>,
     ident: &Obj<'py>,
     chat: &Obj<'py>,
@@ -323,7 +345,7 @@ fn turn_pending_input<'py>(
 }
 
 #[pyfunction]
-fn turn_pending_current<'py>(
+pub(super) fn turn_pending_current<'py>(
     uid: &Obj<'py>,
     fresh: &Obj<'py>,
     row: &Obj<'py>,

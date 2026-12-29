@@ -341,7 +341,7 @@ fn scan_repeat_job<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn translation_scan_route(
+pub(super) fn translation_scan_route(
     uid: i64,
     sid: &V<'_>,
     conn: &V<'_>,
@@ -376,7 +376,12 @@ fn translation_scan_route(
 }
 
 #[pyfunction]
-fn translation_scan_ready(db: &V<'_>, uid: i64, sid: &V<'_>, unread: &V<'_>) -> PyResult<bool> {
+pub(super) fn translation_scan_ready(
+    db: &V<'_>,
+    uid: i64,
+    sid: &V<'_>,
+    unread: &V<'_>,
+) -> PyResult<bool> {
     if sid.is_none() {
         return Ok(false);
     }

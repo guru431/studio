@@ -144,7 +144,7 @@ pub(super) fn screen_state<'py>(
 }
 
 #[pyfunction]
-fn admin_changed_fields(changes: &Dict<'_>) -> PyResult<String> {
+pub(super) fn admin_changed_fields(changes: &Dict<'_>) -> PyResult<String> {
     let mut keys = Vec::new();
     for (key, _) in changes {
         match key.extract::<&str>()? {

@@ -90,7 +90,7 @@ fn login_current<'py>(db: &Obj<'py>, uid: &Obj<'py>, stored: &Obj<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn login_success<'py>(
+pub(super) fn login_success<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     updated: &Obj<'py>,

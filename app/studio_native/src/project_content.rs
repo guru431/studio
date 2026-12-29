@@ -75,7 +75,7 @@ fn content_available_name<'py>(
 }
 
 #[pyfunction]
-fn content_preserve<'py>(
+pub(super) fn content_preserve<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     uid: i64,

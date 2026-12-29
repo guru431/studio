@@ -16,7 +16,7 @@ type Tuple<'py> = Bound<'py, PyTuple>;
 type Controls<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn bridge_device<'py>(
+pub(super) fn bridge_device<'py>(
     db: &Obj<'py>,
     header: &str,
     action: &str,
@@ -42,7 +42,7 @@ fn bridge_device<'py>(
 }
 
 #[pyfunction]
-fn bridge_event_history<'py>(
+pub(super) fn bridge_event_history<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     before: &Obj<'py>,
@@ -62,7 +62,7 @@ fn bridge_event_history<'py>(
 }
 
 #[pyfunction]
-fn bridge_request_read<'py>(
+pub(super) fn bridge_request_read<'py>(
     db: &Obj<'py>,
     link: &Obj<'py>,
     args: &Dict<'py>,

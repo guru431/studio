@@ -80,6 +80,34 @@ impl ChatRound {
         &self.text
     }
 
+    fn feed_checked<'py>(
+        &mut self,
+        line: &str,
+        task: &Value<'py>,
+        calls: PyRefMut<'py, ToolCalls>,
+        usage: &Dict<'py>,
+        now: &Value<'py>,
+    ) -> Feed {
+        if let Some(words) =
+            crate::chat_execution::deadline(task, self.part, now, self.parts.bind(task.py()))?
+        {
+            return Ok((false, Some(words)));
+        }
+        self.feed(line, task, calls, usage, now)
+    }
+
+    fn finish(&self, task: &Value<'_>, now: &Value<'_>) -> PyResult<()> {
+        task.call_method0("_think_end")?;
+        if let Some(start) = self.started.filter(|_| !self.silent) {
+            let prior = task
+                .getattr("gen_sec")?
+                .extract::<Option<f64>>()?
+                .unwrap_or(0.0);
+            task.setattr("gen_sec", prior + now.call0()?.extract::<f64>()? - start)?;
+        }
+        Ok(())
+    }
+
     fn feed<'py>(
         &mut self,
         line: &str,

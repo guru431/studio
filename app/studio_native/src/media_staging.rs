@@ -220,7 +220,11 @@ pub(super) fn media_result_paths<'py>(
 }
 
 #[pyfunction]
-fn media_result_headers<'py>(py: Python<'py>, name: &str, archive: bool) -> PyResult<Dict<'py>> {
+pub(super) fn media_result_headers<'py>(
+    py: Python<'py>,
+    name: &str,
+    archive: bool,
+) -> PyResult<Dict<'py>> {
     let headers = obj!(py,"Cache-Control"=>"private, no-store","X-Content-Type-Options"=>"nosniff");
     if !archive {
         headers.set_item("Accept-Ranges", "bytes")?;
@@ -280,7 +284,7 @@ pub(super) fn library_edit<'py>(
 }
 
 #[pyfunction]
-fn library_zip<'py>(
+pub(super) fn library_zip<'py>(
     entries: &Dict<'py>,
     ids: &Value<'py>,
     root: &Value<'py>,

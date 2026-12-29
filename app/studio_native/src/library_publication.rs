@@ -22,7 +22,7 @@ fn unlink(path: &Value<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn library_start_write<'py>(
+pub(super) fn library_start_write<'py>(
     entries: &Dict<'py>,
     intent: &Value<'py>,
     read: &Value<'py>,
@@ -38,7 +38,7 @@ fn library_start_write<'py>(
 }
 
 #[pyfunction]
-fn library_after_write(
+pub(super) fn library_after_write(
     entries: &Dict<'_>,
     previous: &Value<'_>,
     intent: &Value<'_>,
@@ -64,7 +64,7 @@ fn library_after_write(
 }
 
 #[pyfunction]
-fn library_folder<'py>(
+pub(super) fn library_folder<'py>(
     entries: &Dict<'py>,
     parent: &Value<'py>,
     legacy_dir: &Value<'py>,
@@ -168,7 +168,7 @@ pub(super) fn library_commit_files(
 }
 
 #[pyfunction]
-fn library_clear(entries: &Dict<'_>, folders: &Value<'_>) -> PyResult<()> {
+pub(super) fn library_clear(entries: &Dict<'_>, folders: &Value<'_>) -> PyResult<()> {
     for base in folders.try_iter()? {
         let base = base?;
         if base.call_method0("is_dir")?.is_truthy()? {

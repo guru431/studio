@@ -59,7 +59,7 @@ fn cli_response<'py>(rid: &Value<'py>, fields: &Dict<'py>) -> PyResult<Dict<'py>
 }
 
 #[pyfunction]
-fn agent_session_tag(digest: &str) -> String {
+pub(super) fn agent_session_tag(digest: &str) -> String {
     let hash = Sha256::new()
         .chain_update(b"studio-code\0")
         .chain_update(digest.as_bytes())

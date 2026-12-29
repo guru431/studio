@@ -3,8 +3,7 @@ from pydantic import BaseModel
 import bridge
 import code_transport
 from code_files import BAD_PATH, PathBody, check_path
-from studio_native import core
-from code_transport import ODD, _refuse, _relay, check_pid, own_agent, require_capability
+from code_transport import REMOTE, _relay, check_pid, own_agent, require_capability
 from fastapi import APIRouter, Request
 from pydantic import Field
 
@@ -31,25 +30,13 @@ async def worktree_create(aid: int, pid: str, body: WorktreeName, request: Reque
 async def git(aid: int, pid: str, request: Request):
     agent = code_transport.project_request(request, aid, pid)
     data = await code_transport.ask(request, aid, "git", project=pid)
-    link = bridge.LINKS.get(aid)
-    if agent["user_id"] == request.state.user.id and link is not None and link.hello.get("git_compare") is True:
-        data = {**data, "compare": True}
-    return _relay(data)
+    return _relay(REMOTE.git_view(data, agent["user_id"], request.state.user.id, bridge.LINKS.get(aid)))
 
 
 @router.post("/agents/{aid}/projects/{pid}/git/compare")
 async def git_compare(aid: int, pid: str, body: PathBody, request: Request):
     """Один путь в теле запроса. Версию из HEAD видит владелец компьютера."""
     agent = own_agent(request, aid)
-    if agent["user_id"] != request.state.user.id:
-        raise _refuse(404, "not_found", "нет такого компьютера", computer=True)
-    check_pid(pid)
-    path = check_path(body.path)
-    if not path:
-        raise _refuse(422, "path", BAD_PATH)
-    require_capability(aid, "git_compare")
+    path = REMOTE.git_path(request, agent, (aid, pid, body.path), (check_pid, check_path, require_capability), BAD_PATH)
     result = await code_transport.ask(request, aid, "git_compare", project=pid, path=path)
-    try:
-        return _relay(core.git_comparison(result, 2 * 1024 * 1024))
-    except ValueError:
-        raise _refuse(502, "bridge", ODD) from None
+    return REMOTE.git_result(result, _relay)

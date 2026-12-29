@@ -66,27 +66,22 @@ def _refuse(ip: str, status: int, code: str, message: str, what: str = "прив
     return HTTPException(status, {"code": code, "message": message})
 
 
+_devices = core.WorkspaceDevices(HTTPException, _refuse, log, FOREIGN)
+
+
 def _device(request):
     return core.bridge_device(state.DB, request.headers.get("authorization", ""), "active", security.digest)
 
 
 @router.get("/api/agent/rotate")
 async def enrolled_device(request: Request):
-    ip = auth.client_ip(request)
-    if auth.foreign_origin(request):
-        raise _refuse(ip, 403, "origin", FOREIGN)
-    row = _device(request)
-    if row is None:
-        raise _refuse(ip, 401, "key", "ключ компьютера не принят", "проверка ключа")
-    return JSONResponse({"agent_id": row["id"]}, headers={"Cache-Control": "no-store"})
+    return JSONResponse(_devices.verified(request, auth, _device), headers={"Cache-Control": "no-store"})
 
 
 @router.post("/api/agent/enroll")
 @router.post("/api/agent/rotate")
 async def enroll(request: Request):
-    ip = auth.client_ip(request)
-    if auth.foreign_origin(request):
-        raise _refuse(ip, 403, "origin", FOREIGN)
+    ip = _devices.origin(request, auth, False)
     body = await auth.small_body(request, auth.LOGIN_BODY_MAX)
     name, password, agent_name, code, next_hash, device = core.enrollment_request(
         request, ip, body, NAME_MAX, auth, _device, _refuse)
@@ -95,13 +90,9 @@ async def enroll(request: Request):
         await email_accounts.login_code(uid, request, "", "bridge")
         raise HTTPException(428, {"code": "email_code", "message": "Введите код из письма и повторите пароль"})
     # Без await между проверкой второго фактора и выдачей ключа.
-    result = core.enrollment_commit(state.DB, uid, ip, device, (name, agent_name, next_hash),
-                                    (bridge, security, clock.NOW, security_log.record), _refuse)
-    if device is not None:
-        log.info("компьютер %d: ключ заменён", result["agent_id"])
-    else:
-        log.info("пользователь %d: компьютер %d привязан", uid, result["agent_id"])
-    return JSONResponse(result, status_code=200 if device is not None else 201, headers={"Cache-Control": "no-store"})
+    result, status = _devices.enroll(state.DB, uid, ip, device, (name, agent_name, next_hash),
+                                      (bridge, security, clock.NOW, security_log.record))
+    return JSONResponse(result, status_code=status, headers={"Cache-Control": "no-store"})
 
 
 @router.delete("/api/agent/enroll")
@@ -109,27 +100,17 @@ async def unenroll(request: Request):
     """Отвязка самим мостом («Отключиться»): ключ устройства — заголовком, как у канала; учётка может быть и
     отключённой — забыть компьютер мост вправе. Дальше — как отзыв из студии: строка прочь, событие `revoke`
     (устройство — «мост»), канал на связи — 4401."""
-    ip = auth.client_ip(request)
-    if auth.foreign_origin(request):
-        raise _refuse(ip, 403, "origin", FOREIGN, "отвязка")
-    row = core.bridge_device(state.DB, request.headers.get("authorization", ""), "remove", security.digest)
-    if row is None:
-        raise _refuse(ip, 401, "key", "ключ компьютера не принят", "отвязка")
-    bridge.record(row["user_id"], row["id"], row["name"], "revoke", device="мост", ip=ip)
-    log.info("компьютер %d: отвязан мостом", row["id"])
-    await bridge.drop(row["id"])
+    aid = _devices.unenroll(state.DB, request, auth, security.digest, bridge.record)
+    await bridge.drop(aid)
     return Response(status_code=204)
 
 
 @router.get("/api/agent/download")
 async def download(request: Request):
     """Установщик выбранной платформы доступен только вошедшим."""
-    platform = request.query_params.get("platform", "windows")
-    if platform == "android":
-        return await _apk()
-    package = {"windows": AGENT_SETUP, "macos": AGENT_MACOS, "linux": AGENT_LINUX}.get(platform)
+    package = _devices.download(request, (AGENT_SETUP, AGENT_MACOS, AGENT_LINUX))
     if package is None:
-        raise HTTPException(400, {"code": "invalid", "message": "неизвестная платформа"})
+        return await _apk()
     response = _installer_file(package)
     log.info("пользователь %d: скачан мост", request.state.user.id)
     return response
@@ -150,9 +131,6 @@ async def _apk():
 
 
 def _installer_file(package: Path) -> FileResponse:
-    if not package.is_file():
-        raise HTTPException(404, {"code": "no_agent",
-                                  "message": "установщика моста нет на сервере — его кладёт выкладка студии"})
     return FileResponse(package, media_type="application/octet-stream",
                         filename=package.name,
                         headers={"Cache-Control": "private, no-cache"})
@@ -168,15 +146,9 @@ async def linux_install_command(request: Request):
 @router.get(LINUX_INSTALL_PATH)
 async def linux_install_download(request: Request):
     """Пропуск привязан к выдавшей сессии. В заголовке запроса нет cookie или ключа устройства."""
-    now = clock.NOW()
-    try:
-        core.bridge_validate_install(state.DB, request.headers.get("authorization", ""), now, INSTALL_TTL,
-                                     security.decrypt, email_accounts.has_email, lock_policy.locked)
-    except (InvalidToken, TypeError, ValueError):
-        raise HTTPException(401, {"code": "install_ticket", "message": "получите новую команду установки в Студии"},
-                            headers={"Cache-Control": "no-store"}) from None
-    if auth.foreign_origin(request):
-        raise HTTPException(403, {"code": "origin", "message": FOREIGN})
+    _devices.linux_installer(state.DB, request, (clock.NOW(), INSTALL_TTL),
+                             (security.decrypt, email_accounts.has_email, lock_policy.locked, InvalidToken),
+                             auth, AGENT_LINUX)
     response = _installer_file(AGENT_LINUX)
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -216,43 +188,23 @@ async def _refresh_catalog(request: Request, link: bridge.Link, engine: str) -> 
 @router.get("/api/agent/package")
 async def update_package(request: Request):
     """Загрузка самим мостом: только действующий ключ устройства активной учётки."""
-    row = _device(request)
-    if row is None:
-        raise HTTPException(401, {"code": "key", "message": "ключ компьютера не принят"})
-    if auth.foreign_origin(request):
-        raise HTTPException(403, {"code": "origin", "message": FOREIGN})
-    platform = request.query_params.get("platform", "zip")
-    if platform == "android":
-        if row["platform"] != "android":
-            raise HTTPException(403, {"code": "platform", "message": "Требуется ключ телефона"})
+    selected = _devices.update(request, _device, auth, (AGENT_ZIP, AGENT_MACOS, AGENT_ANTIGRAVITY))
+    if selected is None:
         return await _apk()
-    package = {"zip": AGENT_ZIP, "macos": AGENT_MACOS, "antigravity": AGENT_ANTIGRAVITY}.get(platform)
-    if package is None:
-        raise HTTPException(422, {"code": "platform", "message": "неизвестный формат обновления"})
-    if not package.is_file():
-        raise HTTPException(404, {"code": "no_agent", "message": "архива моста нет на сервере"})
-    return FileResponse(package, media_type="application/zip" if platform == "zip" else "application/octet-stream",
-                        headers={"Cache-Control": "no-store"})
+    package, mime = selected
+    return FileResponse(package, media_type=mime, headers={"Cache-Control": "no-store"})
 
 
 @router.get("/api/agents/events")
 async def list_events(request: Request, before: int | None = None, kinds: str | None = None):
     """`kinds` — виды через запятую («Важное» страницы — всё, кроме `online`/`offline`): страницы фильтра идут
     по тем же `next`, что и полная история."""
-    try:
-        return core.bridge_event_history(state.DB, request.state.user.id, before, kinds, EVENT_KINDS_MAX, EVENTS_PAGE)
-    except ValueError:
-        raise HTTPException(422, {"code": "kinds", "message": "неверный список видов событий"}) from None
+    return _devices.history(state.DB, request.state.user.id, before, kinds, EVENT_KINDS_MAX, EVENTS_PAGE)
 
 
 @router.delete("/api/agents/{aid}")
 async def revoke(request: Request, aid: int):
-    uid = request.state.user.id
-    row = core.bridge_revoke_device(state.DB, uid, aid)
-    if row is None:
-        raise HTTPException(404, {"code": "not_found", "message": "нет такого компьютера"})
-    bridge.record(uid, aid, row["name"], "revoke", device=bridge.device(request), ip=auth.client_ip(request))
-    log.info("пользователь %d: компьютер %d отозван", uid, aid)
+    _devices.revoke(state.DB, request, aid, bridge, auth.client_ip)
     await bridge.drop(aid)
     return Response(status_code=204)
 
@@ -262,20 +214,11 @@ class Replace(BaseModel):
     password: str = Field(max_length=1024)
 
 
-def _own_pair(uid: int, aid: int, new_id: int, *, replace=False):
-    try:
-        return core.agent_replace_device(state.DB, uid, aid, new_id, replace)
-    except ValueError as exc:
-        status, code, message = exc.args
-        raise HTTPException(status, {"code": code, "message": message}) from None
-
-
 @router.get("/api/agents/{aid}/replace")
 async def replace_losses(request: Request, aid: int, new_id: int):
     """Что уйдёт каскадом со строкой нового компьютера при `replace` — для окна подтверждения: действующие выдачи
     участникам, его копии в группах зеркал и действующие ссылки «Поделиться» на его чаты."""
-    _own_pair(request.state.user.id, aid, new_id)
-    return core.bridge_replacement_losses(state.DB, new_id, clock.NOW())
+    return _devices.before_replace(state.DB, request.state.user.id, aid, new_id, clock.NOW)
 
 
 @router.post("/api/agents/{aid}/replace")
@@ -288,12 +231,9 @@ async def replace(request: Request, aid: int, body: Replace):
     1012: мост переподключится тем же ключом и придёт как `aid` (имя — из `welcome`). Пароль —
     `auth.confirm_password`. Шага схемы нет."""
     uid = request.state.user.id
-    _own_pair(uid, aid, body.new_id)
+    _devices.before_replace(state.DB, uid, aid, body.new_id, None)
     await auth.confirm_password(uid, body.password, "замена компьютера", digest=request.state.digest)
-    with state.transaction(immediate=True, nested=False):  # после await — строки заново: их могли отозвать
-        old, new = _own_pair(uid, aid, body.new_id, replace=True)
-    core.enrollment_replaced(request, uid, aid, old, new, (bridge, auth.client_ip, security_log.record))
-    log.info("пользователь %d: компьютер %d заменён компьютером %d", uid, aid, new["id"])
+    replacement = _devices.replace(state.DB, request, uid, aid, body.new_id, (bridge, auth.client_ip, security_log.record))
     await bridge.drop(aid)
-    await bridge.drop(new["id"], bridge.CLOSE_RESTART)
+    await bridge.drop(replacement, bridge.CLOSE_RESTART)
     return {"id": aid}

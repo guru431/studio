@@ -305,12 +305,8 @@ class Session:
         self.seq = 0
 
     def headers(self, *, rpc=True):
-        item = row(self.owner_id, self.sid, own=True)
-        handlers = secret, access.studio_user, httpx.Headers
-        headers = core.mcp_current_headers(self, item, rpc, FORBIDDEN, handlers)
-        if headers is None:
-            raise refused("Подключение MCP изменено или выключено — запустите ответ заново")
-        return headers
+        return core.mcp_request_headers(self, rpc, FORBIDDEN, (secret, access.studio_user, httpx.Headers),
+                                        row, refused)
 
     async def rpc(self, method, params=None, *, notification=False, max_bytes=MAX_BYTES, timeout=TIMEOUT,
                   offered_tool=None, confirmed_contract=None, on_call=None):
@@ -330,26 +326,14 @@ class Session:
                         return {}
                     reply = core.McpReply(response.headers.get("content-type", ""), max_bytes, RPC_DEPTH_MAX, self.seq)
                     async for chunk in response.aiter_bytes():
-                        try:
-                            result = reply.feed(chunk)
-                        except OverflowError:
-                            raise refused(f"Ответ MCP больше {max_bytes >> 20} МиБ") from None
+                        result = reply.receive(self, chunk, refused)
                         if result is not None:
-                            return self._result(result)
-                    result = reply.finish()
-                    if result is not None:
-                        return self._result(result)
-                    raise refused("MCP не вернул ответ на запрос")
+                            return result
+                    return reply.receive(self, None, refused)
         except upstream.UpstreamRefused:
             raise refused("Адрес MCP недоступен по правилам разрешённых адресов") from None
         except (httpx.HTTPError, TimeoutError, ValueError, RecursionError):
             raise refused("MCP недоступен или вернул неверный ответ") from None
-
-    def _result(self, result):
-        value = core.mcp_session_result(self, result)
-        if value is None:
-            raise refused("MCP отклонил запрос")
-        return value
 
     async def initialize(self):
         result = await self.rpc("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
@@ -395,12 +379,7 @@ class Session:
                 tools = await self.tools()
         except TimeoutError:
             raise refused("MCP не подтвердил текущий контракт инструмента", "catalog_changed") from None
-        mode, approved, _ = mcp_catalog_policy.rule(self.sid)
-        decision = core.mcp_contract_decision(tools, name, offered, confirmed, mode, approved)
-        if decision == "changed":
-            raise refused("Контракт инструмента MCP изменился — повторите вызов", "catalog_changed")
-        if decision != "allow":
-            raise refused("Контракт инструмента MCP требует проверки администратора", "catalog_changed")
+        core.mcp_require_contract(self.sid, tools, name, offered, confirmed, mcp_catalog_policy.rule, refused)
 
     async def prompts(self):
         """Подсказки сервера (`prompts/list` с листанием): не больше PROMPTS_MAX, неверные пропускаются, длинные
@@ -635,39 +614,21 @@ class Tools:
         открыт группами, веб-инструмент — при включённом «Интернете»; иначе шаг-ошибка без запроса к MCP.
         Подтверждение вызова спрашивает ход до него (`chat.StreamTask._calls`). Знакомство с сервером — здесь, при
         первом вызове."""
-        if name not in self.calls:
-            return {"kind": "mcp", "tool": name, "error": "Инструмент MCP недоступен"}
-        session, tool, server, spec = self.calls[name]
-        step = {"kind": "mcp", "server": server, "tool": tool}
+        step = {}
         try:
-            self._check_call(session, tool, spec, unified_search)
-            args = core.mcp_call_arguments(arguments)
-            if args is None:
-                raise refused("Неверные аргументы инструмента MCP")
-            await session.ensure()
-            request = session, tool, spec, unified_search
-            if not core.mcp_invocation_ready(self, request, args, has_url, None):
-                raise refused(URL_REFUSED, "protected")
-
-            def reached():
-                if not core.mcp_invocation_ready(self, request, args, has_url, step):
-                    raise refused(URL_REFUSED, "protected")
-
+            command = core.mcp_invocation(self, name, arguments, unified_search, step)
+            if command is None:
+                return step
+            await command.session.ensure()
+            params = command.payload()
             try:
-                result = await session.rpc("tools/call", {"name": tool, "arguments": args}, max_bytes=CALL_MAX_BYTES,
-                                           offered_tool=spec, confirmed_contract=confirmed_contract, on_call=reached)
+                result = await command.session.rpc("tools/call", params, max_bytes=CALL_MAX_BYTES,
+                                                   offered_tool=command.spec, confirmed_contract=confirmed_contract,
+                                                   on_call=command.reached)
             except HTTPException:
-                if _unknown_tool(session.error):
-                    mcp_sources.forget(session.sid)       # каталог устарел: следующий ход спросит список заново
+                command.failed(_unknown_tool, mcp_sources.forget)
                 raise
-            if unified_search and not result.get("isError"):
-                return step | {"structured": result.get("structuredContent")}
-            import mcp_files                  # здесь, не при загрузке: mcp_files тянет разделы и chat
-            from mcp_contracts import features
-            limits = RESULT_TEXT_MAX, RESULT_IMAGE_CHARS, RESULT_IMAGES
-            words = ONLY_IMAGES, "Инструмент MCP вернул результат без текста"
-            core.mcp_finish_call(result, step, (session, self.found), RESULT_IMAGE_TYPES, limits, words,
-                                 (_json_head, mcp_sources, mcp_files, features))
+            command.complete(result)
         except HTTPException as exc:
             step["error"] = exc.detail["message"]
         except (ValueError, TypeError, RecursionError):

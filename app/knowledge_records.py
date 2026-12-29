@@ -172,18 +172,11 @@ def records(doc, text, body):
 @router.post("/records", response_model=dict[str, Any])
 async def lookup(body: Lookup, request: Request):
     uid = request.state.user.id
-    if issue := core.lookup_name(body.mode, body.query):
-        raise HTTPException(422, {"code": "name", "message": issue})
-    zone = media.user_zone(uid)
-    today = datetime.fromtimestamp(clock.NOW(), zone).date()
-    if not core.lookup_period(body, today):
-        raise HTTPException(422, {"code": "period", "message": "проверьте начало и конец периода"})
-    bases = knowledge.bases(uid)
-    core.lookup_uploads(bases, lambda created: datetime.fromtimestamp(created, zone).date())
+    bases, today = core.knowledge_query_start(uid, body, media.user_zone, clock.NOW, knowledge.bases, HTTPException)
     reader = db.reader(state.DB)
     def search():
         with reader() as conn:
-            return _lookup(conn, uid, bases, body, today.isoformat())
+            return _lookup(conn, uid, bases, body, today)
     if SEARCH_SLOTS.locked():
         raise HTTPException(429, {"code": "busy", "message": "Дождитесь завершения поиска по базе знаний"})
     async with SEARCH_SLOTS:
@@ -191,10 +184,8 @@ async def lookup(body: Lookup, request: Request):
         result = await file_io(search)
         if body.export and body.mode in {"meetings", "deadlines"}:
             result = await _export(uid, body, result["items"])
-    auth.recheck(request)
-    if not core.knowledge_verify_bases(uid, bases, knowledge.visible_ids):
-        raise HTTPException(409, {"code": "changed", "message": "Доступ к базе знаний изменился"})
-    return core.lookup_finish(result, body.mode, request.state.user.is_admin, _DEADLINES, 1024)
+    return core.knowledge_query_finish(uid, bases, result, body.mode, request, _DEADLINES,
+                                       (auth.recheck, knowledge.visible_ids, HTTPException))
 
 
 async def _export(uid, body, items):
@@ -235,6 +226,7 @@ async def mark(doc_id: str, body: Mark, request: Request):
     uid = request.state.user.id
     operations.check(uid)
     doc = document(uid, doc_id)
+    found = None
     if (doc_id, body.key) not in _DEADLINES:
         reader = db.reader(state.DB)
 
@@ -246,14 +238,4 @@ async def mark(doc_id: str, body: Mark, request: Request):
         async with SEARCH_SLOTS:
             from async_file import file_io
             found = await file_io(verify)
-        auth.recheck(request)
-        operations.check(uid)
-        if not found or document(uid, doc_id)["kb_id"] != doc["kb_id"]:
-            raise HTTPException(404, knowledge.DOC_GONE)
-        core.deadline_keys(_DEADLINES, [(doc_id, body.key)], 1024)
-    if body.shared:
-        auth.require_admin(request)
-    result = core.knowledge_mark_deadline(state.DB, uid, doc_id, doc["kb_id"], body)
-    if result is None:
-        raise HTTPException(404, knowledge.DOC_GONE)
-    return result
+    return core.knowledge_deadline_commit(state.DB, uid, doc_id, doc, body, request, found)

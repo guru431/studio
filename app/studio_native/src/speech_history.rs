@@ -156,7 +156,7 @@ fn speech_download_headers<'py>(
 type Part<'py> = (Bound<'py, PyBytes>, u16, Option<&'static str>, Dict<'py>);
 
 #[pyfunction]
-fn speech_part<'py>(
+pub(super) fn speech_part<'py>(
     data: &Bound<'py, PyBytes>,
     suffix: &str,
     spec: Option<&str>,
@@ -239,7 +239,7 @@ fn header<'py>(headers: &Value<'py>, name: &str) -> PyResult<Value<'py>> {
 type HeaderFields<'py> = (Value<'py>, Option<u64>, Option<Value<'py>>);
 
 #[pyfunction]
-fn transcript_headers<'py>(headers: &Value<'py>) -> PyResult<HeaderFields<'py>> {
+pub(super) fn transcript_headers<'py>(headers: &Value<'py>) -> PyResult<HeaderFields<'py>> {
     let unquote = headers.py().import("urllib.parse")?.getattr("unquote")?;
     let language = unquote
         .call1((header(headers, "x-studio-language")?,))?

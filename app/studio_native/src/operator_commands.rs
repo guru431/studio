@@ -85,7 +85,7 @@ fn operator_command<'py>(
 }
 
 #[pyfunction]
-fn rehearsal_prepare<'py>(
+pub(super) fn rehearsal_prepare<'py>(
     conn: &Obj<'py>,
     meta: &Dict<'py>,
     report: &Dict<'py>,

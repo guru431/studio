@@ -224,14 +224,9 @@ def recover() -> None:
 
 
 def _turn_receipt(chat_id: str, request_id: str | None, body: TurnIn | None = None) -> dict | None:
-    receipt = core.dialog_receipt(state.DB, chat_id, request_id, body, _turn_fingerprint)
+    receipt = core.dialog_receipt(state.DB, chat_id, request_id, body, None)
     if receipt == "request_conflict":
         raise HTTPException(409, {"code": "request_conflict", "message": "Эта отправка уже содержит другое сообщение"})
     if receipt == "request_gone":
         raise HTTPException(409, {"code": "request_gone", "message": "Ответ этой отправки уже заменён или удалён"})
     return receipt
-
-
-def _turn_fingerprint(body: TurnIn) -> str:
-    # Consent/one-use Cleaner tickets may change before acceptance. No copy of the text is stored.
-    return core.sha256_hex(core.turn_signature(body).encode())

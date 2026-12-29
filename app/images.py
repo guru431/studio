@@ -414,59 +414,34 @@ async def create_job(request: Request):
             fields, upload, mask = await asyncio.to_thread(
                 forms.decode, await forms.read_body(request, MAX_BODY + MAX_UPLOAD), request.headers["content-type"],
                 with_mask=True, max_upload=VIDEO_UPLOAD)
-            try:
-                core.photo_request(fields)
-            except RecursionError:                   # глубокая вложенность: не 500
-                raise _series_refused("поле серии не разобрать") from None
-            body = JobIn.model_validate(fields)
         else:
-            body = JobIn.model_validate_json(await forms.read_body(request, JSON_MAX))
-        if error := core.photo_validation(body, mask is not None, series_limit()):
-            raise _series_refused(error)
+            fields = await forms.read_body(request, JSON_MAX)
+        body = core.photo_request_body(fields, mask is not None)
         image = await forms.photo(uid, upload, body.source_media_id, VIDEO_PIXELS)
-        if error := core.photo_input_error(body, image, mask, forms.BRUSH_SOURCE):
-            raise UploadError(*error)
-        if body.mask_media_id is not None:
-            mask = await forms.history_file(uid, body.mask_media_id)
+        mask_id = core.photo_mask_source(body, image, mask)
+        if mask_id is not None:
+            mask = await forms.history_file(uid, mask_id)
         if mask is not None:
             mask = await asyncio.to_thread(prepare_brush_mask, mask, image)
     except UploadError as e:
         raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
     except (ValidationError, json.JSONDecodeError):
         raise HTTPException(422, {"code": "input", "message": "проверьте промпт, модель, размер, seed и силу изменения"}) from None
-    conn, model, option, (count, vary, strengths) = core.photo_series_request(
-        uid, body, (image, mask), (sections.resolve, protected_policy, model_options.get),
-        UPSCALE_FORMATS, HTTPException, _series_refused)
-    # Parsing uploads yields to other requests: recheck before inserting the job.
-    ensure_idle(uid)
-    seeds, seed, size, source_id, mask_id = core.photo_series_input(body, image, count, vary, _seeds, image_size, SIZES)
-    saved = []                                   # файлы этого запроса: отказ ниже их удаляет
+    fields, plan, uploads = core.photo_series_plan(uid, body, image, mask, upload is not None)
+    saved = []
     try:
-        if upload is not None:
-            source_id = await media.save_async(uid, image, "image/png", f"studio-source-{seed}.png", thumb=True)
-            saved.append(source_id)
-        if mask is not None and mask_id is None:
-            mask_id = await media.save_async(uid, mask, "image/png", f"studio-mask-{seed}.png")
-            saved.append(mask_id)
-        # Запись на шару уступала другим запросам. Исходник или маска могли исчезнуть.
-        core.photo_live_files(uid, saved, (source_id, mask_id), ensure_idle, media, HTTPException)
+        for key, data, name, thumb in uploads:
+            fields[key] = await media.save_async(uid, data, "image/png", name, thumb=thumb)
+            saved.append(fields[key])
+        # Исходник или маска могли исчезнуть во время записи на шару.
+        core.photo_check_files(uid, saved, fields)
     except media.StorageError as e:
         await _discard(uid, saved)
         raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
     except HTTPException:
         await _discard(uid, saved)
         raise
-    now = clock.NOW()
-    before = chains.of_source(uid, source_id)
-    # В ленте первая строка серии сверху, на миллисекунду новее следующей.
-    fields = dict(user_id=uid, conn=conn, model=model, size=size, image=image,
-                  mask=mask, source_media_id=source_id, mask_media_id=mask_id)
-    ids, jobs = core.photo_make_series(body, fields, (count, seeds, strengths), before,
-                                       (option.get("label"), _seed_allowed(conn, model)), (uuid.uuid4, Job, _insert), now)
-    task = asyncio.create_task(run_series(jobs) if count > 1 else run_job(jobs[0]))
-    core.photo_bind_series(jobs, task)
-    log.info("задание %s: %s, строк — %d", jobs[0].id[:8], size, count)
-    return {"id": jobs[0].id, "seed": seed, "ids": ids}
+    return core.photo_launch_series(body, fields, plan)
 
 
 def _insert(job: Job, before: list[dict], strength: float | None, label, seed_supported: bool) -> None:
@@ -502,11 +477,7 @@ async def create_upscale(request: Request):
         if upload is not None:
             source_id = await media.save_async(uid, image, mime, f"studio-upscale-source{media.EXT[mime]}", thumb=True)
             saved.append(source_id)
-            ensure_idle(uid)
-        if not media.alive(uid, source_id):
-            raise HTTPException(404, media.GONE)
-        job = core.photo_upscale_job(uid, (conn, model), (source_id, image, size), body.scale,
-                                     (Job, uuid.uuid4, clock.NOW), chains.of_source, _insert)
+        job = core.photo_start_upscale(uid, (conn, model), (source_id, image, size), body.scale, saved)
     except media.StorageError as e:
         await _discard(uid, saved)
         raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
@@ -550,12 +521,8 @@ async def list_images(request: Request, before: "float | None" = None,
     """Лента: новые сверху, вместе с идущими; следующая страница — before=<created>&before_id=<id> последней;
     after=<created>&after_id=<id> записи — ближайшие более новые (просмотр записи вне загруженной ленты);
     model — только записи этой модели (чип модели в шапке ленты)."""
-    try:
-        filters = core.gallery_filters(model, after, after_id)
-    except ValueError as exc:
-        raise HTTPException(422, {"code": "after", "message": str(exc)}) from None
-    return core.gallery_listing(state.DB, request.state.user.id, MCP_PHOTOS, (before, before_id, limit),
-                                filters, _out, None)
+    return core.gallery_page_request(state.DB, request.state.user.id, False, (before, before_id, limit),
+                                     (model, after, after_id))
 
 
 @router.post("/descriptions", status_code=202)
@@ -572,12 +539,7 @@ async def create_description(request: Request):
         image = await forms.photo(uid, upload, fields.get("source_media_id"), VIDEO_PIXELS)
     except UploadError as e:
         raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
-    ensure_idle(uid)
-    # фото истории — его миниатюра в окне, подхваченном после перезагрузки (current_text)
-    job = core.photo_text_job(uid, (conn, model), "", (image, upload, fields), JOBS, (Job, uuid.uuid4, clock.NOW))
-    job.task = asyncio.create_task(run_job(job))
-    log.info("задание %s: описание фото", job.id[:8])
-    return {"id": job.id}
+    return core.photo_launch_text(uid, (conn, model), "", (image, upload, fields))
 
 
 def _text_status(job_id: str, request: Request, kind: str):
@@ -614,11 +576,7 @@ async def create_translation(request: Request):
         body = TranslationIn.model_validate_json(await forms.read_body(request, JSON_MAX))
     except ValidationError:
         raise HTTPException(422, {"code": "input", "message": "нужен промпт до 24000 знаков"}) from None
-    ensure_idle(uid)
-    job = core.photo_text_job(uid, (conn, model), body.prompt, None, JOBS, (Job, uuid.uuid4, clock.NOW))
-    job.task = asyncio.create_task(run_job(job))
-    log.info("задание %s: перевод промпта", job.id[:8])
-    return {"id": job.id}
+    return core.photo_launch_text(uid, (conn, model), body.prompt, None)
 
 
 @router.get("/translations/{job_id}")
@@ -880,21 +838,11 @@ async def release_after_cancel(job: Job, *, cancelled=True, wait=CANCEL_RELEASE_
     while True:
         try:
             r = await release_description(job.conn, job.model) if text else await release(job.conn, slot)
-        except httpx.HTTPError as e:
-            log.warning("задание %s: release не прошёл (%s)", job.id[:8], type(e).__name__)
-            return f"{prefix}; карту освободить не удалось — шлюз недоступен: {type(e).__name__}"
-        except Exception as e:                        # noqa: BLE001 — подключение убрали из списка или удалили
-            log.warning("задание %s: release не прошёл (%s)", job.id[:8], type(e).__name__)
-            return f"{prefix}; карту освободить не удалось — подключение недоступно"
-        if r.status_code == 200:
-            log.info("задание %s: %s, карта освобождена", job.id[:8], prefix)
-            return prefix + " — карта освобождена"
-        if r.status_code != 409:
-            log.warning("задание %s: release ответил %s", job.id[:8], r.status_code)
-            return f"{prefix}; карту освободить не удалось — {upstream.gateway_error(r, job.conn)}"
-        if clock.NOW() >= deadline:
-            log.warning("задание %s: release — 409 дольше %d с", job.id[:8], wait)
-            return prefix + "; карта занята другим запросом — освободится сама по окончании аренды"
+        except Exception as error:                   # подключение убрали из списка или удалили
+            return core.photo_release_step(job, prefix, deadline, wait, None, error)
+        result = core.photo_release_step(job, prefix, deadline, wait, r, None)
+        if result is not None:
+            return result
         await clock.SLEEP(RELEASE_PAUSE_SEC)
 
 
@@ -908,12 +856,8 @@ async def run_series(jobs: list[Job]) -> None:
     так что слот пользователя не пустеет ни на миг. Отменённые и снятые строки пропускаются. Повтор после
     перезапуска (resume) — та же очередь с первой строки; в работе его слова — RESUMED (п. 10 шапки)."""
     for i, job in enumerate(jobs):
-        action = core.photo_begin(job, i, clock.NOW(), RESUMED, WORKING)
-        if action == "start":
-            _store(job)
-        elif action == "skip":
-            continue
-        await run_job(job)
+        if core.photo_next_item(job, i):
+            await run_job(job)
 
 
 async def _reload(job: Job) -> None:
@@ -975,11 +919,7 @@ async def run_job(job: Job) -> None:
             if (mid := core.photo_cancelled_media(job)) is not None:
                 await media.delete_async(job.user_id, mid)
             # запрос кончился (картинкой или ошибкой) — картинку не выдаём, карту освобождаем
-            job.detail = "запрос завершён — освобождаю карту"
-            _store(job)
-            if job.kind in TEXT_KINDS:
-                core.photo_done_cancelled(job, description_cleanup, TEXT_WORDS)
-            else:
+            if core.photo_cancel_release(job, description_cleanup):
                 job.state, job.detail = "cancelled", await release_after_cancel(job)
             return
         core.photo_settle(job, state_, detail, seed)   # состояние последним, по нему страница берёт картинку

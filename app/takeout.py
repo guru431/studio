@@ -26,7 +26,6 @@ import async_file
 import logging
 import secrets
 import weakref
-from datetime import datetime
 from functools import partial
 
 from fastapi import APIRouter, HTTPException, Request
@@ -286,32 +285,20 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
     paths = _file_names(rows)
     files = core.ArchiveIndex(user_id, paths, chat_project_files.protected_media)
 
-    def check_session():
-        if session_digest is None:
-            return
-        if not lock_policy.stream_live(session_digest, user_id):
-            raise _Revoked()
+    delivery = core.ArchiveDelivery(state.DB, user_id, files, out, (session_digest, lock_policy.stream_live, _Revoked),
+                                    protected_policy.record_sql, chat_project_files.protected_media)
 
     async def record(name: str, value, listed: bool = True, chat_id: str | None = None,
                      source_ids: set[int] | None = None, section_table: str | None = None):
         """Заголовок записи и её данные — разными кусками: склейка — ещё одна копия страницы."""
-        def check():
-            check_session()
-            if not core.archive_readable(state.DB, user_id, files, value, source_ids, chat_id, section_table,
-                                         protected_policy.record_sql):
-                raise _Revoked()
-
+        scope = source_ids, chat_id, section_table
         data, crc, digest = await asyncio.to_thread(_pack, value)
-        check()
-        if listed:
-            files.entry(name, digest)
-        yield out.entry(name, now, crc, len(data))
-        check()
-        files.released()
+        yield delivery.record(name, now, value, scope, (crc, len(data), digest), listed)
+        delivery.release(value, scope)
         yield data
 
     try:
-        check_session()
+        delivery.check()
         settings = _settings(user_id)
         if settings is None:
             return
@@ -342,22 +329,13 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
                     files.absent(row["id"])
                     continue
                 try:
-                    check_session()
-                    header = core.archive_file_header(user_id, files, row, paths, out, (crc, size),
-                                                      chat_project_files.protected_media)
+                    header = delivery.media_header(row, paths, crc, size)
                     if header is None:
                         continue
                     yield header
-                    left = size
-                    while left > 0:
-                        check_session()
-                        block = await async_file.file_io(f.read, min(CHUNK, left))
-                        check_session()
-                        if chat_project_files.protected_media(user_id, row["id"]):
-                            raise _Revoked()
-                        if not block:
-                            raise OSError("файл стал короче")
-                        left -= len(block)
+                    while length := delivery.read_size(CHUNK):
+                        block = await async_file.file_io(f.read, length)
+                        delivery.block(row, block)
                         yield block
                 finally:
                     await async_file.file_io(f.close)
@@ -368,8 +346,7 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
         manifest = files.manifest(db.VERSION, now, user, sections)
         async for piece in record("manifest.json", manifest, listed=False):
             yield piece
-        check_session()
-        yield out.end()
+        yield delivery.end()
     except _Revoked:
         return
     finally:
@@ -397,10 +374,8 @@ async def create_export(body: ExportIn, request: Request):
     rows = _media_rows(uid, chosen)
     if rows:
         await _share_ready()
-    token = secrets.token_urlsafe(18)
-    EXPORTS[token] = (uid, chosen, now)
-    core.export_limits(EXPORTS, uid, now, EXPORT_TTL_SEC, EXPORT_KEEP)
-    return core.export_info(token, rows, export_summary(uid, chosen))
+    return core.archive_issue(EXPORTS, uid, chosen, rows, (now, EXPORT_TTL_SEC, EXPORT_KEEP),
+                              secrets.token_urlsafe, export_summary)
 
 
 async def _export_ready(uid: int, token: str) -> tuple:
@@ -429,12 +404,5 @@ async def get_export(token: str, request: Request):
     uid = request.state.user.id
     # проверка и метка — без await между ними: две загрузки разом не проскочат обе
     sections, rows = await _export_ready(uid, token)
-    mark = object()
-    RUNNING[uid] = mark
-    body = _stream(uid, sections, rows, mark, session_digest=request.state.digest)
-    weakref.finalize(body, _release, uid, mark)            # ответ так и не начался — метку снимет уход из памяти
-    log.info("export: %d файлов", len(rows))
-    day = datetime.fromtimestamp(clock.NOW(), media.user_zone(uid)).strftime("%Y-%m-%d")
-    return StreamingResponse(body, media_type="application/zip",
-                             headers={"Content-Disposition": media.disposition(f"studio-export-{day}.zip"),
-                                      "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+    return core.archive_response(RUNNING, uid, sections, rows, request.state.digest,
+                                 (_stream, _release, weakref.finalize), (media, StreamingResponse, clock.NOW, log))

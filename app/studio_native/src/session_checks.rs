@@ -58,7 +58,7 @@ pub(super) fn session_gate<'py>(
 }
 
 #[pyfunction]
-fn login_device<'py>(
+pub(super) fn login_device<'py>(
     uid: &Obj<'py>,
     replaced: &Obj<'py>,
     agent: Option<&str>,

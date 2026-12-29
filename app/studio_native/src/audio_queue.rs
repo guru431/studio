@@ -151,7 +151,7 @@ pub(super) fn audio_unstarted(
 }
 
 #[pyfunction]
-fn audio_wait(
+pub(super) fn audio_wait(
     job: &Value<'_>,
     since: Option<f64>,
     now: f64,

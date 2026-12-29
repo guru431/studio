@@ -78,7 +78,7 @@ fn media_file<'py>(
 }
 
 #[pyfunction]
-fn media_temporary<'py>(target: &Value<'py>) -> PyResult<Value<'py>> {
+pub(super) fn media_temporary<'py>(target: &Value<'py>) -> PyResult<Value<'py>> {
     let name = target.getattr("name")?;
     target.call_method1("with_name", (format!(".{name}.tmp"),))
 }

@@ -536,7 +536,7 @@ impl<'py> History<'py> {
 }
 
 #[pyfunction]
-fn branch<'py>(py: Python<'py>, raw_chat: &Value<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn branch<'py>(py: Python<'py>, raw_chat: &Value<'py>) -> PyResult<Obj<'py>> {
     let raw = dict(raw_chat, "chat")?;
     let id = raw
         .nonempty("id")
@@ -566,7 +566,7 @@ fn branch<'py>(py: Python<'py>, raw_chat: &Value<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn call_questions<'py>(
+pub(super) fn call_questions<'py>(
     py: Python<'py>,
     raw_chat: &Value<'py>,
     message_id: &str,
@@ -595,7 +595,10 @@ fn call_questions<'py>(
 }
 
 #[pyfunction]
-fn chat_files<'py>(raw_chat: &Value<'py>, parent: Option<String>) -> PyResult<Vec<Obj<'py>>> {
+pub(super) fn chat_files<'py>(
+    raw_chat: &Value<'py>,
+    parent: Option<String>,
+) -> PyResult<Vec<Obj<'py>>> {
     let h = History::new(&dict(raw_chat, "chat")?)?;
     let mut used = HashSet::new();
     for (_, m) in h.walk(parent) {

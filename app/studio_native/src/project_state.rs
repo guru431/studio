@@ -141,7 +141,7 @@ pub(super) fn mirror_candidates<'py>(
 }
 
 #[pyfunction]
-fn mirror_source_info<'py>(source: &Dict<'py>) -> PyResult<(Value<'py>, Value<'py>)> {
+pub(super) fn mirror_source_info<'py>(source: &Dict<'py>) -> PyResult<(Value<'py>, Value<'py>)> {
     let bad = || PyValueError::new_err("project");
     let name = source.get_item("name")?.ok_or_else(bad)?;
     let repos = source.get_item("repositories")?.ok_or_else(bad)?;

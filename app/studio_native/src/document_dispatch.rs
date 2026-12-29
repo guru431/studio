@@ -57,7 +57,7 @@ fn scan_write_attachment<'py>(
 }
 
 #[pyfunction]
-fn scan_complete_page<'py>(
+pub(super) fn scan_complete_page<'py>(
     db: &Obj<'py>,
     id: &Obj<'py>,
     n: i64,
@@ -74,7 +74,11 @@ fn scan_complete_page<'py>(
 }
 
 #[pyfunction]
-fn scan_line_pages<'py>(db: &Obj<'py>, id: &Obj<'py>, wanted: &str) -> PyResult<Obj<'py>> {
+pub(super) fn scan_line_pages<'py>(
+    db: &Obj<'py>,
+    id: &Obj<'py>,
+    wanted: &str,
+) -> PyResult<Obj<'py>> {
     let (sql, args) = scan_coordinates_query(id, wanted, false);
     db.all(&sql, args)
 }

@@ -297,7 +297,7 @@ fn provider_probe_refusal(
 }
 
 #[pyfunction]
-fn provider_probe_gate(
+pub(super) fn provider_probe_gate(
     conn: &Obj<'_>,
     model: &Obj<'_>,
     dropped: &Obj<'_>,
@@ -338,7 +338,7 @@ fn provider_probe_gate(
 }
 
 #[pyfunction]
-fn provider_record_probe<'py>(
+pub(super) fn provider_record_probe<'py>(
     conn: &Obj<'py>,
     snap: &Obj<'py>,
     model: &Obj<'py>,

@@ -145,7 +145,7 @@ fn media_write_record<'py>(
 }
 
 #[pyfunction]
-fn media_drop_stream(out: &V<'_>, paths: &V<'_>) -> PyResult<()> {
+pub(super) fn media_drop_stream(out: &V<'_>, paths: &V<'_>) -> PyResult<()> {
     if !out.is_none() {
         if let Err(e) = out.call_method0("close") {
             if !e.is_instance_of::<PyOSError>(out.py()) {
@@ -214,7 +214,7 @@ fn media_archive_live(
 }
 
 #[pyfunction]
-fn media_seek_archive<'py>(
+pub(super) fn media_seek_archive<'py>(
     file: &V<'py>,
     chunk: isize,
     sha: bool,
@@ -277,7 +277,7 @@ fn library_file_asset<'py>(
 }
 
 #[pyfunction]
-fn library_prepare_publication<'py>(
+pub(super) fn library_prepare_publication<'py>(
     path: &V<'py>,
     job: &D<'py>,
     snapshots: &V<'py>,
@@ -318,7 +318,7 @@ fn library_prepare_publication<'py>(
 }
 
 #[pyfunction]
-fn library_finish_publication(
+pub(super) fn library_finish_publication(
     snapshots: &V<'_>,
     history: &V<'_>,
     names: &V<'_>,
@@ -339,7 +339,7 @@ fn library_finish_publication(
 }
 
 #[pyfunction]
-fn library_change_entries<'py>(
+pub(super) fn library_change_entries<'py>(
     entries: &D<'py>,
     action: &str,
     ids: &V<'py>,

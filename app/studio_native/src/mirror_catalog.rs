@@ -199,7 +199,7 @@ fn mirror_device_pair<'py>(db: &Obj<'py>, source: i64, destination: i64) -> PyRe
 }
 
 #[pyfunction]
-fn mirror_transfer_config<'py>(
+pub(super) fn mirror_transfer_config<'py>(
     db: &Obj<'py>,
     results: &Dict<'py>,
     cid: &Obj<'py>,

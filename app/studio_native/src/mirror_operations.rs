@@ -181,7 +181,7 @@ fn mirror_project_list<'py>(
 }
 
 #[pyfunction]
-fn mirror_pair_access<'py>(
+pub(super) fn mirror_pair_access<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     aid: i64,
@@ -199,7 +199,7 @@ fn mirror_pair_access<'py>(
 }
 
 #[pyfunction]
-fn mirror_owned_copy<'py>(
+pub(super) fn mirror_owned_copy<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     cid: i64,
@@ -220,7 +220,11 @@ fn mirror_owned_copy<'py>(
 }
 
 #[pyfunction]
-fn mirror_is_busy<'py>(row: &Obj<'py>, transfers: &Dict<'py>, jobs: &Dict<'py>) -> PyResult<bool> {
+pub(super) fn mirror_is_busy<'py>(
+    row: &Obj<'py>,
+    transfers: &Dict<'py>,
+    jobs: &Dict<'py>,
+) -> PyResult<bool> {
     Ok(transfers.contains(row.get_item("agent")?)?
         || mirror_running(jobs, row.get_item("id")?.extract()?, false)?)
 }
@@ -246,7 +250,7 @@ pub(super) fn mirror_transfer_policy<'py>(
 }
 
 #[pyfunction]
-fn mirror_validate_policy<'py>(
+pub(super) fn mirror_validate_policy<'py>(
     db: &Obj<'py>,
     grp: i64,
     transfers: &Dict<'py>,
@@ -278,7 +282,7 @@ fn mirror_private<'py>(db: &Obj<'py>, aid: &Obj<'py>, pid: &Obj<'py>) -> PyResul
 }
 
 #[pyfunction]
-fn mirror_compare_scope<'py>(
+pub(super) fn mirror_compare_scope<'py>(
     mine: &Obj<'py>,
     other: &Obj<'py>,
     target: &Obj<'py>,
@@ -312,7 +316,7 @@ fn mirror_compare_scope<'py>(
 }
 
 #[pyfunction]
-fn mirror_update_folder<'py>(
+pub(super) fn mirror_update_folder<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     project: &Obj<'py>,
@@ -336,7 +340,11 @@ fn mirror_update_folder<'py>(
 }
 
 #[pyfunction]
-fn mirror_agent_record<'py>(db: &Obj<'py>, aid: &Obj<'py>, name_only: bool) -> PyResult<Obj<'py>> {
+pub(super) fn mirror_agent_record<'py>(
+    db: &Obj<'py>,
+    aid: &Obj<'py>,
+    name_only: bool,
+) -> PyResult<Obj<'py>> {
     let query = if name_only {
         "SELECT name FROM agents WHERE id=?"
     } else {
@@ -346,7 +354,7 @@ fn mirror_agent_record<'py>(db: &Obj<'py>, aid: &Obj<'py>, name_only: bool) -> P
 }
 
 #[pyfunction]
-fn mirror_after_work<'py>(
+pub(super) fn mirror_after_work<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     aid: i64,

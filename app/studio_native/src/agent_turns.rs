@@ -63,7 +63,7 @@ fn agent_actions<'py>(
 }
 
 #[pyfunction]
-fn agent_search_page<'py>(
+pub(super) fn agent_search_page<'py>(
     agent: &Value<'py>,
     data: Option<&Dict<'py>>,
     status: &Value<'py>,

@@ -40,7 +40,7 @@ fn screen_snapshot<'py>(
 }
 
 #[pyfunction]
-fn screen_alive<'py>(
+pub(super) fn screen_alive<'py>(
     db: &Obj<'py>,
     uid: i64,
     digest: &Obj<'py>,
@@ -70,7 +70,7 @@ fn screen_alive<'py>(
 }
 
 #[pyfunction]
-fn screen_change<'py>(
+pub(super) fn screen_change<'py>(
     db: &Obj<'py>,
     uid: i64,
     current: &Obj<'py>,
@@ -108,7 +108,7 @@ fn screen_change<'py>(
 }
 
 #[pyfunction]
-fn screen_pin_attempt<'py>(
+pub(super) fn screen_pin_attempt<'py>(
     db: &Obj<'py>,
     uid: i64,
     maximum: i64,

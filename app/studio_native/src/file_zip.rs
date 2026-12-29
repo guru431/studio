@@ -9,7 +9,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 #[pyclass]
-struct StoredZip {
+pub(super) struct StoredZip {
     directory: ZipDirectory,
     output: Py<PyAny>,
     maximum: usize,
@@ -20,7 +20,7 @@ struct StoredZip {
 #[pymethods]
 impl StoredZip {
     #[new]
-    fn new(py: Python<'_>, maximum: usize) -> PyResult<Self> {
+    pub(super) fn new(py: Python<'_>, maximum: usize) -> PyResult<Self> {
         Ok(Self {
             directory: ZipDirectory::for_files(),
             output: py.import("io")?.call_method0("BytesIO")?.unbind(),
@@ -30,7 +30,12 @@ impl StoredZip {
         })
     }
 
-    fn add(&mut self, name: &str, data: &Bound<'_, PyBytes>, created: f64) -> PyResult<()> {
+    pub(super) fn add(
+        &mut self,
+        name: &str,
+        data: &Bound<'_, PyBytes>,
+        created: f64,
+    ) -> PyResult<()> {
         if self.closed {
             return Err(PyValueError::new_err("closed"));
         }
@@ -55,7 +60,7 @@ impl StoredZip {
         Ok(())
     }
 
-    fn finish<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+    pub(super) fn finish<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let out = self.output.bind(py);
         if !self.closed {
             let trailer = self.directory.end(py)?;

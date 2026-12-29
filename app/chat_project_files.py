@@ -162,11 +162,8 @@ async def store_attachments(uid, chat_id, message_id, rendered, *, limit, finali
     try:
         for name, mime, data in rendered:
             saved.append((name, await media.save_async(uid, data, mime, name)))
-        if ready_attachment_count(uid, chat_id, message_id) + len(saved) > limit:
-            raise _error(409, "limit", "Достигнут предел файлов для одного ответа.")
         with state.transaction(nested=False):
-            names = core.project_publish_files(state.DB, uid, chat_id, message_id, saved, finalize,
-                                               (save_chat_results, uuid.uuid4, clock.NOW, _error))
+            names = core.project_publish_checked(state.DB, uid, chat_id, message_id, saved, finalize, limit)
     except BaseException:
         for _, mid in saved:
             await media.delete_async(uid, mid)
@@ -234,16 +231,16 @@ def _pending_index(pid=None, *, after=0):
 
 
 async def _index_file(row):
-    name = row["name"]
-    suffix = PurePosixPath(name.lower()).suffix
-    if suffix not in (*documents.SUFFIXES, *office_preview.EXTENSIONS) or protected_media(row["user_id"], row["media_id"]):
+    source = core.project_index_source(row, PurePosixPath, documents.SUFFIXES, office_preview.EXTENSIONS, protected_media)
+    if source is None:
         return ""
+    name, suffix, convert = source
     try:
         data = await asyncio.to_thread(core.dialog_file_read, media.path(row["user_id"], row["media_id"]),
                                        documents.DOC_MAX + 1)
         if not data or len(data) > documents.DOC_MAX:
             return ""
-        if suffix not in documents.SUFFIXES:
+        if convert:
             data, name = await office_preview.convert(data, suffix), "preview.pdf"
         return await asyncio.to_thread(documents.extract, name, data)
     except documents.DocumentError as error:
@@ -458,19 +455,8 @@ class Retention(BaseModel):
 
 @router.post("/{item_id}/retention")
 async def retention(pid: str, item_id: str, body: Retention, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    chat_projects.require(uid, pid)
-    row = _entry(pid, item_id)
-    if not core.dialog_preserve_file(uid, row, protected_media, _visible):
-        raise _error(404, "gone", "файл не найден")
-    if body.permanent_copy:
-        title = _available_name(pid, row["parent_id"], row["name"])
-        copy_id = uuid.uuid4().hex
-        with state.transaction():
-            core.content_preserve(state.DB, row, uid, pid, item_id, title, (copy_id, clock.NOW, _add))
-        return {"id": copy_id}
-    return core.project_save_ttl(state.DB, item_id, body.days, clock.NOW())
+    with state.transaction():
+        return core.project_file_retention(state.DB, request.state.user.id, pid, item_id, body)
 
 
 def expire_files(pid=None):
@@ -602,8 +588,7 @@ async def download_zip(pid: str, request: Request, parent: str | None = None,
         except OSError:
             raise _error(409, "missing", "выбранный файл недоступен в хранилище") from None
     if check:
-        query = urlencode([(key, value) for key, value in request.query_params.multi_items() if key != "check"])
-        return {"url": request.url.path + ("?" + query if query else "")}
+        return core.project_archive_url(request, urlencode)
 
     async def stream():
         chunks = media._zip_chunks(entries, media.user_zone(uid), strict=True)

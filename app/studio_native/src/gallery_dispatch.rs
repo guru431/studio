@@ -27,7 +27,7 @@ fn gallery_start_photo<'py>(
 }
 
 #[pyfunction]
-fn gallery_start_video<'py>(
+pub(super) fn gallery_start_video<'py>(
     db: &Obj<'py>,
     answer: &Dict<'py>,
     active: &Obj<'py>,
@@ -87,7 +87,7 @@ fn gallery_bind_video<'py>(
 }
 
 #[pyfunction]
-fn gallery_video_results<'py>(
+pub(super) fn gallery_video_results<'py>(
     db: &Obj<'py>,
     base: &str,
     uid: &Obj<'py>,
@@ -104,7 +104,7 @@ fn gallery_video_results<'py>(
 }
 
 #[pyfunction]
-fn gallery_update_video<'py>(
+pub(super) fn gallery_update_video<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     body: &Dict<'py>,

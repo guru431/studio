@@ -203,44 +203,20 @@ async def browse(request: Request, parent: str = "", source: list[str] = Query(d
     if spool.root() is None and not parent and not source:
         return {"available": False}
     root, uid = library_root(), request.state.user.id
-    try:
-        entries = await asyncio.to_thread(library.read, root, uid)
-        if source:
-            files = await asyncio.to_thread(library.source_files, entries, source)
-            try:
-                return core.library_source_list(files, SOURCE_MAX)
-            except ValueError as exc:
-                fail(*exc.args)
-        data = await asyncio.to_thread(library.children, entries, parent, legacy_dir=library.directory(root, uid))
-        core.media_previews(data["items"], LIBRARY_PREVIEW_TYPES)
-        disk = await asyncio.to_thread(shutil.disk_usage, spool.storage(root))
-        return {**data, "disk_free": disk.free, "disk_floor": spool.DISK_FLOOR}
-    except KeyError:
-        fail(404, "not_found", "Папка не найдена")
+    return await asyncio.to_thread(core.library_browse, root, uid, parent, source)
 
 
 @router.post("/library")
 async def change_library(request: Request, body: LibraryChange):
     uid = request.state.user.id
     name = core.workbench_change(body, uid, operations.check, fail)
-    try:
-        ident = await asyncio.to_thread(library.change, library_root(), uid, body.action, body.ids,
-                                        body.parent, name)
-        return {"id": ident}
-    except KeyError:
-        fail(404, "not_found", "Файл не найден")
-    except library.Conflict:
-        fail(409, "media_conflict", "Проверьте папку назначения и совпадения имён")
+    return await asyncio.to_thread(core.library_change_request, library_root(), uid, body, name)
 
 
 @router.get("/library/zip")
 async def download_selection(request: Request, item: list[str] = Query(min_length=1, max_length=100)):
     root, uid = library_root(), request.state.user.id
-    try:
-        entries = await asyncio.to_thread(library.read, root, uid)
-        files = core.library_zip(entries, item, root, uid, library.file_path)
-    except (KeyError, ValueError):
-        fail(404, "not_found", "Файл не найден")
+    files = await asyncio.to_thread(core.library_zip_request, root, uid, item)
     return StreamingResponse(_archive(request, files), media_type="application/zip",
                              headers={"Cache-Control": "private, no-store",
                                       "Content-Disposition": media.disposition("media.zip")})
@@ -248,11 +224,8 @@ async def download_selection(request: Request, item: list[str] = Query(min_lengt
 
 @router.get("/library/{ident}")
 async def download_asset(ident: str, request: Request, preview: bool = False):
-    try:
-        target, name = await asyncio.to_thread(library.asset, library_root(), request.state.user.id, ident)
-    except KeyError:
-        fail(404, "not_found", "Файл не найден")
-    fields = core.workbench_file_response(name, preview, LIBRARY_PREVIEW_TYPES, fail)
+    target, fields = await asyncio.to_thread(core.library_asset_request, library_root(), request.state.user.id,
+                                            ident, preview)
     return FileResponse(target, **fields)
 
 
@@ -402,20 +375,11 @@ async def result(ident: str, request: Request, file: int | None = None, changed:
     path, job = owned(request, ident)
     names = core.workbench_results(path, spool, False, fail)
     if file is None and names:
-        changes = spool.read(path / "changes.json", []) if changed else []
-        assets = spool.read(path / "assets.json")
-        indexed = await asyncio.to_thread(library.read, path.parent, job["owner"]) if assets is not None else None
-        entries = core.media_selection_paths(names, changes, assets, indexed, job, path,
-                                             (_output_file, library.file_path, HTTPException))
-        if not await asyncio.to_thread(core.media_verify_outputs, entries):
-            fail(409, "missing", "Файл результата уже недоступен")
+        entries = await asyncio.to_thread(core.workbench_result_archive, path, job, names, changed)
         return StreamingResponse(_archive(request, entries),
                                  media_type="application/zip",
                                  headers=core.media_result_headers("media.zip", True))
-    target, filename = await asyncio.to_thread(result_asset, path, names, file)
-    with spool.open_regular(target) as stream:
-        size = os.fstat(stream.fileno()).st_size
-    headers = core.media_result_headers(filename, False)
+    target, size, headers = await asyncio.to_thread(core.workbench_result_file, path, names, file)
     return media.ranged_file(target, size, "application/octet-stream", request, headers,
                              lambda: lock_policy.stream_live(request.state.digest, job["owner"], {"media"}),
                              opener=spool.open_regular)

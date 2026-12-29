@@ -101,7 +101,7 @@ fn dialog_pdf_cleanup(
 }
 
 #[pyfunction]
-fn dialog_share_update<'py>(
+pub(super) fn dialog_share_update<'py>(
     current: &Obj<'py>,
     expected: &Obj<'py>,
     refresh: bool,

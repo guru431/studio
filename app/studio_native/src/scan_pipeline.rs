@@ -104,7 +104,7 @@ fn scan_uploads<'py>(
 }
 
 #[pyfunction]
-fn scan_edited(text: &str, maximum: usize) -> PyResult<&str> {
+pub(super) fn scan_edited(text: &str, maximum: usize) -> PyResult<&str> {
     let s = trim(text);
     if s.is_empty() {
         return Err(PyValueError::new_err("текст страницы пуст"));
@@ -157,7 +157,7 @@ pub(crate) fn scan_page_ref(page: &Value<'_>, has_source: bool) -> PyResult<(Opt
 }
 
 #[pyfunction]
-fn scan_progress(name: &str, count: usize) -> (&str, usize) {
+pub(super) fn scan_progress(name: &str, count: usize) -> (&str, usize) {
     (
         name.rsplit_once('.').map_or(name, |(s, _)| s),
         (count / 4).max(3),

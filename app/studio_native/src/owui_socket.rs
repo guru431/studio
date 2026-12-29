@@ -10,7 +10,7 @@ type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn owui_socket_action<'py>(
+pub(super) fn owui_socket_action<'py>(
     frame: &str,
     connecting: bool,
     refusal: &Value<'py>,
@@ -57,7 +57,7 @@ pub(super) fn owui_link_failure<'py>(
 }
 
 #[pyfunction]
-fn owui_resume_tasks(
+pub(super) fn owui_resume_tasks(
     turns: &Dict<'_>,
     started: &Dict<'_>,
     pending: &Value<'_>,

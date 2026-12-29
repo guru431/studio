@@ -152,7 +152,7 @@ fn delivery_pin_failure<'py>(
 }
 
 #[pyfunction]
-fn delivery_password_failure<'py>(
+pub(super) fn delivery_password_failure<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     request: &Obj<'py>,

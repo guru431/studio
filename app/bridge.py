@@ -275,36 +275,21 @@ async def attach(link: Link) -> None:
     1012, мост переподключится и придёт с её id (прежний ключ к строке уже не подходит — 4401). `welcome` несёт
     логин учётки компьютера — мост показывает, под кем он на связи."""
     hello = link.hello
-    outcome, row = core.bridge_hello_record(state.DB, link, clock.NOW)
-    if outcome == "protocol":
-        await link.close(CLOSE_PROTOCOL)
+    code, login, announce = core.bridge_attach(
+        state.DB, LINKS, link, clock.NOW, (record, _fail_pending, _offline, _close_later, _check_cards),
+        (CLOSE_PROTOCOL, CLOSE_RESTART, CLOSE_AUTH, CLOSE_REPLACED, disabled_code), log)
+    if code is not None:
+        await link.close(code)
         return
-    if outcome == "moved":
-        log.info("агент %d: ключ перешёл к компьютеру %d до знакомства", link.agent_id, row["id"])
-        await link.close(CLOSE_RESTART)
-        return
-    if outcome != "online":
-        disabled = outcome == "disabled"
-        log.warning("агент %d: %s до знакомства", link.agent_id, "учётка отключена" if disabled else "отозван")
-        await link.close(disabled_code(link) if disabled else CLOSE_AUTH)
-        return
-    old = core.bridge_connect(LINKS, link, row, record)
-    log.info("агент %d: на связи", link.agent_id)
-    if old is not None and old is not link:
-        log.info("агент %d: прежний канал заменён", link.agent_id)
-        _fail_pending(old)               # ответов по закрытому каналу уже не будет
-        _offline(link.agent_id)          # потоки переподключатся к новому каналу
-        _close_later(old, CLOSE_REPLACED)
-    _check_cards(link)
     try:
         # `completions` — студия принимает кадр досланных завершений (протокол §18), `pending_asks` — и открытых
         # карточек в нём, `open_asks` — и всех открытых карточек ходов (`known`); старый мост поля не читает.
         apk = await asyncio.to_thread(agent_release.android) if hello.get("android_v1") else None
         info = studio_cli.info(link.user_id) if "studio_install" in hello else None
-        await link.send(core.agent_welcome(link.agent_id, link.name, row["login"], hello, apk, release.VERSION, info))
+        await link.send(core.agent_welcome(link.agent_id, link.name, login, hello, apk, release.VERSION, info))
     except Exception:
         pass                             # канал уже рвётся: его конец сделает detach
-    if old is None and LINKS.get(link.agent_id) is link:
+    if announce and LINKS.get(link.agent_id) is link:
         _online(link.agent_id)           # после welcome: просьбы ждавших страниц идут мосту следом за ним; при
                                          # замене канала ждущих нет (live шёл к прежнему), потокам хватает offline
 

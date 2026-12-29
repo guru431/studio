@@ -22,7 +22,7 @@ fn notify_disconnect<'py>(db: &Obj<'py>, uid: &Obj<'py>, digest: &Obj<'py>) -> P
 }
 
 #[pyfunction]
-fn notify_live_session<'py>(
+pub(super) fn notify_live_session<'py>(
     db: &Obj<'py>,
     digest: &Obj<'py>,
     uid: &Obj<'py>,
@@ -48,7 +48,7 @@ pub(super) fn notify_clear_subscriptions<'py>(db: &Obj<'py>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn notify_expire_endpoint<'py>(db: &Obj<'py>, endpoint: &Obj<'py>) -> PyResult<()> {
+pub(super) fn notify_expire_endpoint<'py>(db: &Obj<'py>, endpoint: &Obj<'py>) -> PyResult<()> {
     db.run("DELETE FROM push_subs WHERE endpoint = ?", (endpoint,))?;
     Ok(())
 }
@@ -98,7 +98,7 @@ fn screen_reset_failures<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn screen_mobile<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult<()> {
+pub(super) fn screen_mobile<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult<()> {
     db.run("UPDATE sessions SET mobile = 1 WHERE digest = ?", (digest,))?;
     Ok(())
 }
@@ -114,7 +114,7 @@ fn screen_delete_pin<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn screen_set_pin<'py>(
+pub(super) fn screen_set_pin<'py>(
     db: &Obj<'py>,
     hash: &Obj<'py>,
     uid: &Obj<'py>,
@@ -128,7 +128,7 @@ fn screen_set_pin<'py>(
 }
 
 #[pyfunction]
-fn screen_upgrade_pin<'py>(
+pub(super) fn screen_upgrade_pin<'py>(
     db: &Obj<'py>,
     hash: &Obj<'py>,
     uid: &Obj<'py>,

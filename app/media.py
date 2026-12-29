@@ -106,9 +106,6 @@ def _plan(user_id: int, mime: str) -> tuple[str, str]:
     return core.media_storage_path(user_id, mime, uuid.uuid4().hex, clock.NOW(), EXT)
 
 
-_tmp = core.media_temporary
-
-
 def _thumbnail(data: bytes) -> bytes | None:
     """WebP с длинной стороной ≤ THUMB_SIDE; не картинка — None (файл сохранится без превью)."""
     return core.photo_preview_webp(data, THUMB_SIDE)
@@ -194,11 +191,6 @@ async def save_async(user_id: int, data: bytes, mime: str, download_name: str, *
     return await _insert_or_purge(w.id, w.user_id, w.rel, w.mime, w.size, w.has_thumb, w.download_name)
 
 
-def _drop(out, *paths: Path) -> None:
-    """Закрыть недописанный файл и убрать его — в потоке: close ждёт идущую запись."""
-    core.media_drop_stream(out, paths)
-
-
 async def _stream(full: Path, chunks: AsyncIterator[bytes], max_bytes: int, stalled: asyncio.Future) -> int:
     """Тело save_stream — отдельной задачей: поток во временный файл и на место; отказ или отмена —
     ни временного, ни итогового файла. Шаг в потоке ждётся до конца и при отмене (отмена выходит
@@ -217,25 +209,17 @@ async def _stream(full: Path, chunks: AsyncIterator[bytes], max_bytes: int, stal
             raise
         return fut.result()
 
-    tmp, budget, out = _tmp(full), core.TransferBudget(max_bytes), None
-
-    def opened():
-        nonlocal out
-        out = open(tmp, "wb")                    # в потоке: и отменённый шаг оставит, что закрыть
-
+    writer = core.MediaStreamWriter(full, max_bytes)
     try:
-        await step(full.parent.mkdir, parents=True, exist_ok=True)
-        await step(opened)
+        await step(writer.prepare)
+        await step(writer.open, open)
         async for chunk in chunks:
-            if not budget.accept(chunk):
-                raise TooBig("файл больше предела")
-            await step(out.write, chunk)
-        await step(out.close)
-        await step(os.replace, tmp, full)
+            await step(writer.write, chunk, TooBig)
+        await step(writer.close)
+        return await step(writer.publish, os.replace)
     except BaseException:
-        await step(_drop, out, tmp, full)
+        await step(writer.abort)
         raise
-    return budget.size
 
 
 async def save_stream(user_id: int, chunks: AsyncIterator[bytes], mime: str, download_name: str,
@@ -363,32 +347,7 @@ def alive(user_id: int, media_id: str) -> bool:
 #: после шага схемы новее) чистка «сирот» не идёт вовсе. JSON-снимки (`images.chain`, `videos.chain`,
 #: `chat_shares.snapshot`) файлов не держат: цепочка показывает пропавший шаг «удалён», а файлы снимка
 #: «Поделиться» — строки `chat_share_files`.
-REFERENCES = {
-    "images": ("media_id", "source_media_id", "mask_media_id"),
-    "videos": ("media_id", "source_media_id"),
-    "attachments": ("media_id",),
-    "chat_media": ("media_id",),                # звук и видео диалога для MCP
-    "chat_project_files": ("media_id",),
-    "project_file_trash": ("media_id",),
-    "transcripts": ("source_media_id", "result_media_id", "listen_media_id"),
-    "voices": ("media_id",),
-    "voice_samples": ("media_id",),
-    "speeches": ("media_id", "previous_media_id"),
-    "scans": ("source_media_id",),
-    "scan_pages": ("media_id",),
-    "translations": ("source_media_id",),
-    "mcp_section_files": ("media_id",),
-    "transcript_files": ("media_id",),
-    "mcp_gallery_trash": ("media_id", "source_media_id"),
-    "chat_share_files": ("media_id",),          # своего user_id нет — владелец у chat_shares
-}
-#: `*media_id`, которые не ссылки: очередь удаления держит путь файла, чьей строки уже нет; загрузка на MCP
-#: ссылается на строку `chat_media`, а не на файл
-NOT_REFERENCES = {("project_index_failures", "media_id"), ("purge", "media_id"), ("mcp_media_uploads", "chat_media_id"),
-                  ("protected_chat_media", "media_id"), ("chat_result_media", "media_id")}  # отметки происхождения не удерживают файл на диске
-
-
-_REFERENCED, _ORPHANS = core.media_references(REFERENCES)
+REFERENCES, NOT_REFERENCES, (_REFERENCED, _ORPHANS) = core.media_reference_registry()
 
 
 def referenced(user_id: int, media_id: str) -> bool:
@@ -511,10 +470,7 @@ async def _archive_ready(user_id: int, ids: list[str]) -> list:
     rows = _archive_rows(user_id, ids)
     core.media_archive_access(user_id, rows, protected_policy.require_media, HTTPException, GONE)
     try:
-        try:
-            await asyncio.to_thread((state.CFG.media_dir / rows[0]["rel_path"]).stat)
-        except FileNotFoundError:
-            await asyncio.to_thread(state.CFG.media_dir.stat)
+        await asyncio.to_thread(core.media_archive_probe, state.CFG.media_dir, rows[0]["rel_path"])
     except OSError:
         log.warning("archive: хранилище недоступно")
         raise HTTPException(503, {"code": "storage", "message": "хранилище недоступно"}) from None
@@ -526,11 +482,7 @@ def open_summed(file: Path, chunk: int = CHUNK, sha: bool = False, *, opener=Non
     уходит раньше её данных. Данные вызывающий читает с того же дескриптора (он уже в начале) и сам
     закрывает: второе открытие файла, удалённого между проходами, оборвало бы весь архив, а удалённый
     открытый файл на Linux читается. Общий у архива выделенного (_zip) и выгрузки истории (takeout.py)."""
-    with contextlib.ExitStack() as stack:
-        f = stack.enter_context(opener(file) if opener else open(file, "rb"))
-        result = core.media_seek_archive(f, chunk, sha)
-        stack.pop_all()                                    # сбой до этого места — файл закрыт
-    return result
+    return core.media_open_archive(file, chunk, sha, opener, open)
 
 
 def user_zone(user_id: int) -> ZoneInfo:
@@ -538,28 +490,7 @@ def user_zone(user_id: int) -> ZoneInfo:
     return ZoneInfo(core.account_timezone(state.DB, user_id))
 
 
-_dos_time = core.zip_time
-
-
-class ZipWriter:
-    """Учёт потокового ZIP_STORED — общий у архива выделенного (_zip) и выгрузки истории (takeout.py):
-    локальный заголовок записи по CRC, размеру и времени, смещения, центральный каталог, конец архива.
-    Данные записи вызывающий отдаёт сам, сразу после заголовка, ровно `size` байт. ZIP хранит время без пояса —
-    оно пишется в поясе учётки `zone`."""
-
-    def __init__(self, zone: ZoneInfo):
-        self.zone = zone
-        self.directory = core.ZipDirectory(ZIP64_AT)
-
-    @property
-    def count(self) -> int:
-        return self.directory.count
-
-    def entry(self, name: str, created: float, crc: int, size: int) -> bytes:
-        return self.directory.entry(name, _dos_time(created, self.zone), crc, size)
-
-    def end(self) -> bytes:
-        return self.directory.end()
+ZipWriter = core.MediaZipWriter
 
 
 def _zip(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo, *, strict=False, opener=None):

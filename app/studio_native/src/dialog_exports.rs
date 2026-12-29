@@ -1,5 +1,7 @@
 //! Запросы для файлов диалога, веток и статистики, приём файла в ZIP.
-use pyo3::exceptions::PyValueError;
+use crate::archive::{ArchiveNames, archive_name};
+use crate::reply_export::{chat_archive_crc, chat_archive_size};
+use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList};
 use sha2::{Digest, Sha256};
@@ -331,7 +333,175 @@ pub(super) fn project_file_write<'py>(
         media_id, source_section, mtime) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",args).into_pyobject(uid.py())?.into_any())
 }
 
+// Данные остаются у асинхронного читателя. Проверки сессии обязательны и перед
+// чтением, и после него, когда клиент уже мог отозвать доступ.
+type MissingReport<'py> = Option<(Value<'py>, Bound<'py, PyBytes>)>;
+
+#[pyclass(module = "studio_native._core")]
+struct ChatArchive {
+    names: ArchiveNames,
+    missing: Vec<String>,
+    writer: Py<PyAny>,
+    live: Py<PyAny>,
+    #[pyo3(get)]
+    room: u64,
+    left: u64,
+    #[pyo3(get)]
+    written: usize,
+}
+
+impl ChatArchive {
+    fn active(&self, py: Python<'_>) -> PyResult<bool> {
+        self.live.bind(py).call0()?.is_truthy()
+    }
+
+    fn metadata<'py>(
+        &self,
+        py: Python<'py>,
+        name: &str,
+        now: f64,
+        content: &[u8],
+    ) -> PyResult<Value<'py>> {
+        let crc = chat_archive_crc(py, content, 0);
+        self.writer
+            .bind(py)
+            .call_method1("entry", (name, now, crc, content.len()))
+    }
+}
+
+#[pymethods]
+impl ChatArchive {
+    #[new]
+    fn new<'py>(
+        writer: Py<PyAny>,
+        live: Py<PyAny>,
+        text: &Value<'py>,
+        local: &Bound<'py, PyList>,
+        maximum: u64,
+    ) -> PyResult<Self> {
+        let used = chat_archive_size(text, local)?.extract::<u64>()?;
+        Ok(Self {
+            names: ArchiveNames::default(),
+            missing: Vec::new(),
+            writer,
+            live,
+            room: maximum.saturating_sub(used),
+            left: 0,
+            written: 0,
+        })
+    }
+
+    fn start<'py>(
+        &self,
+        py: Python<'py>,
+        text: &[u8],
+        created: f64,
+    ) -> PyResult<Option<Value<'py>>> {
+        if !self.active(py)? {
+            return Ok(None);
+        }
+        self.metadata(py, "chat.md", created, text).map(Some)
+    }
+
+    fn local_name(&mut self, name: &Value<'_>, rel: &Value<'_>) -> Option<String> {
+        let plain = archive_name(name, "file");
+        if rel.is_none() {
+            self.missing.push(plain);
+            return None;
+        }
+        Some(plain)
+    }
+
+    fn result_name(
+        &self,
+        name: &Value<'_>,
+        mime: &Value<'_>,
+        extensions: &Value<'_>,
+    ) -> PyResult<String> {
+        let suffix = extensions.call_method1("get", (mime, ".bin"))?;
+        Ok(archive_name(name, &format!("result{suffix}")))
+    }
+
+    fn skip(&mut self, name: String) {
+        self.missing.push(name);
+    }
+
+    fn entry<'py>(
+        &mut self,
+        py: Python<'py>,
+        name: &str,
+        created: f64,
+        crc: u32,
+        size: u64,
+        remote: bool,
+    ) -> PyResult<Option<Value<'py>>> {
+        if !self.active(py)? {
+            return Ok(None);
+        }
+        if remote {
+            self.room = self
+                .room
+                .checked_sub(size)
+                .ok_or_else(|| PyOSError::new_err("archive result exceeds limit"))?;
+        }
+        let path = format!("files/{}", self.names.chat(name));
+        self.left = size;
+        self.written += 1;
+        self.writer
+            .bind(py)
+            .call_method1("entry", (path, created, crc, size))
+            .map(Some)
+    }
+
+    fn next_size(&self, py: Python<'_>, chunk: u64) -> PyResult<u64> {
+        if self.left == 0 || !self.active(py)? {
+            return Ok(0);
+        }
+        Ok(chunk.min(self.left))
+    }
+
+    fn accept(&mut self, block: &Value<'_>) -> PyResult<bool> {
+        if !self.active(block.py())? {
+            return Ok(false);
+        }
+        let size = block.len()? as u64;
+        if size == 0 {
+            return Err(PyOSError::new_err("file got shorter"));
+        }
+        self.left = self
+            .left
+            .checked_sub(size)
+            .ok_or_else(|| PyOSError::new_err("file exceeds declared size"))?;
+        Ok(true)
+    }
+
+    #[getter]
+    fn absent(&self) -> usize {
+        self.missing.len()
+    }
+
+    fn report<'py>(&self, py: Python<'py>, now: f64) -> PyResult<MissingReport<'py>> {
+        if self.missing.is_empty() {
+            return Ok(None);
+        }
+        let names = PyList::new(py, &self.missing)?;
+        let text = dialog_archive_missing(&names)?;
+        Ok(Some((
+            self.metadata(py, "missing.txt", now, text.as_bytes())?,
+            text,
+        )))
+    }
+
+    fn end<'py>(&self, py: Python<'py>) -> PyResult<Option<Value<'py>>> {
+        if !self.active(py)? {
+            return Ok(None);
+        }
+        self.writer.bind(py).call_method0("end").map(Some)
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<ChatArchive>()?;
     m.add_class::<ArchiveTransfer>()?;
     m.add_function(wrap_pyfunction!(dialog_stats_queries, m)?)?;
     m.add_function(wrap_pyfunction!(dialog_budget_query, m)?)?;

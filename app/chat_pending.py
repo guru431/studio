@@ -81,24 +81,6 @@ class PendingIn(BaseModel):
     answer: str | None = Field(None, max_length=ANSWER_MAX)
 
 
-def _fingerprint(pending_id: str, body: PendingIn) -> str:
-    return core.pending_signature(pending_id, body)
-
-
-def _receipt(chat_id: str, pending_id: str, body: PendingIn) -> "dict | None":
-    """Повтор ответа после обрыва связи: квитанция в `chat_turn_requests` (та же, что у хода) — тот же ответ получает
-    ответ повтора хода (`{replayed, user_message_id, assistant_message_id}`), другой ответ с тем же id — 409
-    `request_conflict`."""
-    receipt = core.dialog_receipt(state.DB, chat_id, body.request_id, body, lambda value: _fingerprint(pending_id, value))
-    if receipt is None:
-        return None
-    if receipt == "request_conflict":
-        raise HTTPException(409, {"code": "request_conflict", "message": "Эта отправка уже содержит другой ответ"})
-    if receipt == "request_gone":
-        raise HTTPException(409, {"code": "request_gone", "message": "Ответ этой отправки уже заменён или удалён"})
-    return {"replayed": True, **receipt}
-
-
 def arguments_view(arguments: str) -> list:
     """Аргументы вызова для карточки: [[ключ, значение]] не больше ARGS_MAX, по ARG_CHARS знаков."""
     return core.pending_arguments(web.args_of(arguments) or {}, ARGS_MAX, ARG_CHARS)
@@ -161,84 +143,32 @@ def supersede(chat_id: str) -> None:
     core.pending_supersede(state.DB, chat_id, RESOLVE, clock.NOW)
 
 
-def _gone() -> HTTPException:
-    return HTTPException(409, {"code": "pending_gone", "message": "на этот вопрос уже ответили или он больше не ждёт"})
-
-
-def _changed() -> HTTPException:
-    return HTTPException(409, {"code": "connection_changed",
-                               "message": "подключение или модель диалога изменились — отправьте сообщение заново"})
-
-
 @router.post("/chats/{chat_id}/pending/{pending_id}")
 async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request: Request):
     uid = request.state.user.id
     row = chat_core._chat_row(uid, chat_id)
-    if (receipt := _receipt(chat_id, pending_id, body)) is not None:
+    if (receipt := core.chat_pause_receipt(state.DB, chat_id, pending_id, body)) is not None:
         return receipt
-    rules = ACTIONS, clock.NOW, PENDING_TTL_SEC
-    result = core.turn_pending_input(state.DB, pending_id, chat_id, body, rules, (_expire, _payload))
-    if result == "invalid":
-        raise HTTPException(422, {"code": "invalid", "message": "такой ответ этой карточке не подходит"})
-    if result == "choice":
-        raise HTTPException(422, {"code": "invalid", "message": "выберите один из вариантов"})
-    if result is None:
-        raise _gone()
-    pending, payload, answer = result
-    chat_core._busy(chat_id)
-    conn = chat_records._chat_connection(uid, row["connection_id"])
-    model = row["model"]
-    sid = row["mcp_model_sid"]
-    if not core.dialog_pending_model(payload, model, sid, conn):
-        raise _changed()
+    pending, payload, answer, conn, model, sid = core.chat_pause_input(state.DB, uid, row, pending_id, body)
     if sid is not None:
         item, model_tool = await mcp_sections.check_chat_model(uid, sid, model)
-        target = chat_records._mcp_chat_endpoint(item)[2:]
-        if target != tuple(payload.get("mcp_model_target") or ()) or not mcp_sections.chat_controls(model_tool)["mcp_ok"]:
-            raise _changed()
+        target = core.chat_pause_endpoint(payload, item, model_tool)
         limit = await mcp_sections.chat_model_window(uid, sid, model)
     else:
-        cleaner_route.refuse_forced(conn, "chat", model)
-        if conn.shared:
-            chat_records._chat_pair(uid, conn.id, model)
         limit = await chat_context.model_window(conn, model, sending=True)
         model_tool = target = None
     auth.recheck(request)
     operations.check(uid)
-    if clock.NOW() - pending["created"] > PENDING_TTL_SEC:
-        _expire(pending)
-        raise _gone()
-    if (receipt := _receipt(chat_id, pending_id, body)) is not None:   # тот же ответ, пока ждали список моделей
+    # Пока ждали список моделей, подтверждение могло истечь или уже быть принято.
+    if (receipt := core.chat_pause_receipt(state.DB, chat_id, pending_id, body, pending)) is not None:
         return receipt
     # без await до COMMIT: второй ответ и новый ход не вклинятся
     with state.transaction(nested=False):
-        fresh = chat_core._chat_row(uid, chat_id)
-        checks = chat_records._chat_pair, connections.token, upstream.ConnectionChanged, upstream.UpstreamRefused
-        if not core.turn_pending_current(uid, fresh, row, conn, checks):
-            raise _changed()
-        reopened = core.pending_reopen(state.DB, uid, chat_id, pending, body, RESOLVE,
-                                       (clock.NOW, chat_core._busy, chat_limits.USER_STREAMS))
-        if reopened is None:
-            raise _gone()
-        if reopened == "streams":
-            raise HTTPException(429, {"code": "streams", "message": (
-                f"Сразу идёт не больше {chat_limits.USER_STREAMS} ответов в разных диалогах — дождитесь одного из них"
-                " или остановите")})
-        mid, message, user_mid = reopened
-        kinds = (web.tools_for(conn, mcp_model=sid is not None)
-                 if fresh["web"] and not fresh["protected_used"] else [])
-        mcp_ids = mcp_sources.dialog_servers(uid, fresh, conn)
+        saved = core.chat_pause_reopen(state.DB, uid, row, conn, pending, body)
+    mid = saved[0]["message_id"]
     log.info("чат %s: ответ %s — продолжение после паузы %s (%s)", chat_id[:8], mid[:8], pending_id[:8], body.action)
     # Токены и время продолжения прибавляются к исходному ходу без ожидания человека.
-    resumed = core.turn_resume_options(message, payload, (pending["kind"], body.action, answer), fresh,
-                                       (conn, model, model_tool), (chat_records.reasoning_options, profiles.request_params))
-    st = chat_stream.StreamTask(user_id=uid, chat_id=chat_id, message_id=mid, conn=conn, model=model,
-                         tools=kinds,
-                         mcp_model_sid=sid, mcp_model_target=target, mcp_model_tool=model_tool, limit=limit,
-                         ratio=chat_core.ratio(conn, model) if conn is not None else chat_limits.DEFAULT_RATIO,
-                         known=chat_context._known_links(chat_id) if kinds else {},
-                         mcp_ids=mcp_ids,
-                         mcp_explicit=mcp_client.present(uid, fresh["mcp_ids"]), user_message_id=user_mid, **resumed)
+    st = core.chat_pause_stream(saved, payload, (pending["kind"], body.action, answer), (target, model_tool, limit))
     chat_limits.STREAMS[mid] = st
     st.task = asyncio.create_task(st.run())
     return chat_stream._EventStream(st, st.user_message_id or "", getattr(request.state, "digest", None))

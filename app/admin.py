@@ -10,7 +10,6 @@ import asyncio
 import concurrent.futures
 import logging
 import shutil
-import sqlite3
 import threading
 from contextlib import nullcontext
 from pathlib import Path
@@ -238,10 +237,6 @@ def _user_out(uid: int) -> dict:
     return item
 
 
-def _taken() -> HTTPException:
-    return HTTPException(409, {"code": "taken", "message": "такой логин уже есть"})
-
-
 def _self(admin: auth.User, uid: int) -> None:
     if admin.id == uid:
         raise HTTPException(409, {"code": "self", "message": "себя отключить, разжаловать и удалить нельзя"})
@@ -291,19 +286,8 @@ async def link_ldap(uid: int, body: LdapLink, request: Request, admin: auth.User
         guid = await ldap_auth.query(ldap_auth.find_user, body.login.strip())
     except ldap_auth.Unavailable:
         raise HTTPException(503, {"code": "ldap_unavailable", "message": "Каталог LDAP временно недоступен"}) from None
-    if guid is None:
-        raise HTTPException(422, {"code": "ldap_user", "message": "Учётная запись AD с доступом к Studio не найдена"})
-    auth.recheck(request)
-    auth.require_admin(request)
-    try:
-        with state.transaction(nested=False):
-            digests = core.admin_directory_binding(state.DB, uid, guid, account.keep_active_admin,
-                                                    security.new_token, security_log.record)
-            if digests is None:
-                raise HTTPException(409, {"code": "ldap_linked", "message": "Учётная запись уже связана с LDAP или удалена"})
-    except sqlite3.IntegrityError:
-        raise HTTPException(409, {"code": "ldap_linked", "message": "У этой учётной записи AD уже есть привязка"}) from None
-    auth.forget_sessions(uid, digests)
+    core.admin_link_directory(state.DB, uid, guid, request, auth,
+                              (account.keep_active_admin, security.new_token, security_log.record, HTTPException))
     return Response(status_code=204)
 
 
@@ -324,37 +308,23 @@ async def patch_user(uid: int, body: UserPatch, admin: auth.User, *, request: Re
         changes["pw_hash"] = await asyncio.to_thread(security.hash_password, body.password)
         # владелец после входа увидит совет проверить сессии и сделать аварийный выход (account.py)
         changes["password_reset"] = clock.NOW()
+    directory = None
     if verify_directory:
         guid = core.account_directory_guid(state.DB, uid)
         try:
             allowed = await ldap_auth.query(ldap_auth.eligible, [guid])
         except ldap_auth.Unavailable:
             raise HTTPException(503, {"code": "ldap_unavailable", "message": "Каталог LDAP временно недоступен"}) from None
-        if guid not in allowed:
-            raise HTTPException(409, {"code": "ldap_user", "message": "Учётная запись AD с доступом к Studio не найдена"})
-        operations.check(uid, allow_disabled=True)
-    if request is not None:
-        auth.recheck(request)
-        admin = auth.require_admin(request)
+        directory = guid, allowed
+    admin = core.admin_authorize_change(uid, admin, request, directory, (operations.check, auth, HTTPException))
     with operations.barrier(uid) if body.disabled else nullcontext():
         return await _apply_user_patch(uid, body, admin, changes)
 
 
 async def _apply_user_patch(uid: int, body: UserPatch, admin: auth.User, changes: dict):
-    try:
-        with state.transaction(nested=False):
-            digests = core.admin_user_change(state.DB, uid, body, changes, account.keep_active_admin,
-                                             security_log.record, email_accounts.revoke_invited_by)
-            if digests is None:
-                raise HTTPException(409, {"code": "ldap_password",
-                                          "message": "Пароль этой учётной записи меняется в Active Directory"})
-    except sqlite3.IntegrityError:
-        raise _taken() from None
-    auth.forget_sessions(uid, digests)
-    if body.password is not None:      # в журнал владельца: без адреса и устройства администратора
-        security_log.record(uid, "password_reset")
-    log.info("администратор %d: пользователь %d изменён (%s)", admin.id, uid,
-             core.admin_changed_fields(changes))
+    core.admin_commit_change(state.DB, uid, body, admin, changes,
+                             (account.keep_active_admin, security_log.record, email_accounts.revoke_invited_by),
+                             (auth.forget_sessions, log, HTTPException))
     if body.disabled:
         # мосты — 4403 (вернутся после «Включить»; прежние — 4401); смена пароля их не рвёт: ключ устройства
         # самостоятелен (спека 6.2)

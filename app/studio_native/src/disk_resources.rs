@@ -15,7 +15,7 @@ pub(super) struct TransferBudget {
     limit: i128,
     reserve: i128,
     #[pyo3(get)]
-    size: i128,
+    pub(super) size: i128,
     last: i128,
 }
 
@@ -23,7 +23,7 @@ pub(super) struct TransferBudget {
 impl TransferBudget {
     #[new]
     #[pyo3(signature=(limit,reserve=0))]
-    fn new(limit: i128, reserve: i128) -> Self {
+    pub(super) fn new(limit: i128, reserve: i128) -> Self {
         Self {
             limit,
             reserve,

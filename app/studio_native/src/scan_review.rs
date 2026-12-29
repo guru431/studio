@@ -130,7 +130,7 @@ pub(crate) fn scan_wait(
 }
 
 #[pyclass(module = "studio_native._core")]
-struct ScanReview {
+pub(super) struct ScanReview {
     #[pyo3(get)]
     retries: usize,
     minimum: usize,
@@ -144,7 +144,7 @@ struct ScanReview {
 #[pymethods]
 impl ScanReview {
     #[new]
-    fn new(retries: usize, minimum: usize, warnings: (String, String)) -> Self {
+    pub(super) fn new(retries: usize, minimum: usize, warnings: (String, String)) -> Self {
         Self {
             retries,
             minimum,
@@ -213,7 +213,7 @@ impl ScanReview {
         Some(result)
     }
 
-    fn page(
+    pub(super) fn page(
         &mut self,
         n: i64,
         text: Option<String>,

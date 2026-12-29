@@ -73,7 +73,7 @@ fn dialog_scan_route(
 }
 
 #[pyfunction]
-fn dialog_create_scan<'py>(
+pub(super) fn dialog_create_scan<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     context: (Obj<'py>, bool),
@@ -209,7 +209,7 @@ fn dialog_project_archive<'py>(
 }
 
 #[pyfunction]
-fn dialog_preserve_file(
+pub(super) fn dialog_preserve_file(
     uid: &Obj<'_>,
     row: &Obj<'_>,
     protected: &Obj<'_>,

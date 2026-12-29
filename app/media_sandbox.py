@@ -7,6 +7,10 @@ import socket
 import sys
 from pathlib import Path
 
+if __name__ == "__main__" and sys.flags.isolated:
+    # -I omits the trusted application directory as well as the writable job directory.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
 import media_spool as spool
 from studio_native import core
 
@@ -93,17 +97,34 @@ def restrict(work, *, media_tools=True, office=True, document_code=None):
         os.close(rules)
 
 
-if __name__ == "__main__":
-    launch = core.media_sandbox_command(sys.argv, spool.LIBRARY_MAX, spool.OUTPUT_MAX)
+def main(argv, resource):
+    launch = core.media_sandbox_command(argv, spool.LIBRARY_MAX, spool.OUTPUT_MAX)
     if launch is None:
-        sys.exit(125)
+        return 125
     work, command, media_tools, office, limit = launch
 
-    import resource
+    # Import trusted code before Landlock blocks access to the application directory.
+    helper = None
+    if media_tools and command[0] == "--unpack":
+        from media_unpack import run as helper
+    elif media_tools and command[0] == "--metadata":
+        from media_metadata import run as helper
 
     try:
         restrict(Path(work), media_tools=media_tools, office=office)
         resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
+        if helper is not None:
+            try:
+                helper(*command[1:])
+            except Exception:
+                return 1
+            return 0
         os.execv(command[0], command)
     except OSError:
-        sys.exit(125)
+        return 125
+
+
+if __name__ == "__main__":
+    import resource
+
+    sys.exit(main(sys.argv, resource))

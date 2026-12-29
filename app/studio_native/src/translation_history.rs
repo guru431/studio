@@ -143,7 +143,7 @@ fn translation_scan_status<'py>(
 }
 
 #[pyfunction]
-fn translation_record_part(
+pub(super) fn translation_record_part(
     db: &Obj<'_>,
     tid: &Obj<'_>,
     n: i64,
@@ -157,7 +157,7 @@ fn translation_record_part(
 }
 
 #[pyfunction]
-fn translation_record_subtitles(
+pub(super) fn translation_record_subtitles(
     db: &Obj<'_>,
     tid: &Obj<'_>,
     waiting: &Obj<'_>,
@@ -184,7 +184,7 @@ fn translation_record_subtitles(
 }
 
 #[pyfunction]
-fn translation_prior_text(
+pub(super) fn translation_prior_text(
     db: &Obj<'_>,
     job: &Obj<'_>,
     n: i64,

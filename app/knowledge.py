@@ -121,18 +121,7 @@ class SourceIn(BaseModel):
 
 def set_source(body: SourceIn) -> "dict | None":
     """Источник — общее подключение через сервер; смена подключения или модели эмбеддингов — векторы заново."""
-    before = source()
-    connection = None
-    if body.connection_id is not None:
-        conn = _shared(body.connection_id)
-        if conn is None or not conn.proxied or conn.cleaner:
-            raise HTTPException(422, {"code": "connection",
-                                      "message": "нужно общее подключение через сервер (адрес — в списке разрешённых)"})
-        connection = conn.id
-    try:
-        value, rebuild = core.knowledge_settings(before, connection, body.embed_model, body.rerank_model)
-    except ValueError as exc:
-        raise HTTPException(422, {"code": "model", "message": str(exc)}) from None
+    value, rebuild = core.knowledge_configure(source(), body, _shared, HTTPException)
     with sections.transaction():
         count = core.knowledge_change_source(state.DB, SOURCE_KEY, value, rebuild, INDEX_QUERIES["rebuild"])
     if rebuild:
@@ -185,43 +174,25 @@ async def _post(conn, path: str, body: dict, timeout: float) -> dict:
         raise SourceError(e.reason) from None
     except httpx.HTTPError as e:
         raise SourceError(type(e).__name__) from None
-    if r.status_code != 200:
-        raise SourceError(r.status_code)
-    out = upstream.json_body(r)
-    if not out:
-        raise SourceError("shape")
-    return out
+    return core.knowledge_provider_reply(r, upstream.json_body, SourceError)
 
 
 async def embed(texts: list[str], timeout: float = TIMEOUT_SEC, *, internal=False) -> list[bytes]:
     """Векторы текстов (`POST <api>/embeddings` пачками по EMBED_BATCH); нет источника или отказ — SourceError."""
-    found = _source_conn(internal=internal)
-    if found is None:
-        raise SourceError("none")
-    src, conn = found
+    conn, batches = core.knowledge_embedding_requests(_source_conn(internal=internal), texts, EMBED_BATCH, SourceError)
     out = []
-    for payload in core.knowledge_embeds(texts, src["embed_model"], EMBED_BATCH):
-        data = (await _post(conn, "/embeddings", payload, timeout)).get("data")
-        try:
-            out.extend(core.embedding_batch(data, len(payload["input"]), _pack))
-        except ValueError:
-            raise SourceError("shape") from None
+    for payload in batches:
+        reply = await _post(conn, "/embeddings", payload, timeout)
+        core.knowledge_embedding_reply(out, payload, reply, SourceError)
     return out
 
 
 async def rerank(query: str, docs: list[str], *, internal=False) -> list[float]:
     """Оценки кусков по порядку `docs` (`POST <api>/rerank`, ждёт TURN_TIMEOUT_SEC); нет модели переранжирования —
     SourceError."""
-    found = _source_conn(internal=internal)
-    if found is None or not found[0].get("rerank_model"):
-        raise SourceError("none")
-    src, conn = found
-    results = (await _post(conn, "/rerank", {"model": src["rerank_model"], "query": query, "documents": docs},
-                           TURN_TIMEOUT_SEC)).get("results")
-    try:
-        return core.rerank_scores(results, len(docs))
-    except ValueError:
-        raise SourceError("shape") from None
+    conn, payload = core.knowledge_rerank_request(_source_conn(internal=internal), query, docs, SourceError)
+    reply = await _post(conn, "/rerank", payload, TURN_TIMEOUT_SEC)
+    return core.knowledge_rerank_reply(reply, len(docs), SourceError)
 
 
 # ---- индекс ---------------------------------------------------------------------
@@ -580,17 +551,11 @@ async def add_document(owner: "int | None", kb_id: str, request: Request) -> dic
         raise HTTPException(422, {"code": "document", "message": EMPTY})
     text, original, secrets = await asyncio.to_thread(knowledge_records.prepare, name, data, text)
     auth.recheck(request)
-    _base(owner, kb_id)                              # базу удалили, пока читался файл
-    if owner is not None:
-        operations.check(owner)
-        limits = PERSONAL_DOCS_MAX, PERSONAL_CHARS_MAX, PERSONAL_ORIGINALS_MAX
-        if core.knowledge_over_quota(state.DB, owner, limits, text, original, secrets):
-            raise HTTPException(409, QUOTA)
-    doc_id = uuid.uuid4().hex
+    limits = PERSONAL_DOCS_MAX, PERSONAL_CHARS_MAX, PERSONAL_ORIGINALS_MAX
+    # После чтения файла доступ и квота проверяются в транзакции добавления.
     with sections.transaction():
-        source = original, secrets, len(data)
-        fields = name, text, clock.NOW(), True
-        queued = core.knowledge_store_document(state.DB, doc_id, kb_id, owner, fields, source, index)
+        doc_id, queued = core.knowledge_add_checked(state.DB, owner, kb_id, (name, len(data)), (text, original, secrets),
+                                                limits, (uuid.uuid4, clock.NOW, index))
     if queued:
         kick()
     return _documents(doc_id)[0]
@@ -605,13 +570,8 @@ def _doc(owner: "int | None", kb_id: str, doc_id: str):
 
 
 def retry_document(owner, kb_id, doc_id):
-    _doc(owner, kb_id, doc_id)
-    if not complete_text(doc_id):
-        raise HTTPException(409, {"code": "document", "message": "Текст документа неполный. Загрузите файл заново."})
-    if _source_conn() is None:
-        raise HTTPException(409, {"code": "source", "message": "Источник эмбеддингов недоступен"})
-    if core.knowledge_retry_index(state.DB, doc_id):
-        kick()
+    core.knowledge_retry_checked(state.DB, owner, kb_id, doc_id, (CHUNK_CHARS, OVERLAP),
+                                 (_doc, _source_conn, kick), HTTPException)
     return _documents(doc_id)[0]
 
 

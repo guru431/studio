@@ -106,7 +106,7 @@ pub(super) fn backup_complete(out: &Dict<'_>, elapsed: &Value<'_>) -> PyResult<(
 }
 
 #[pyfunction]
-fn backup_status(out: &Value<'_>) -> PyResult<u8> {
+pub(super) fn backup_status(out: &Value<'_>) -> PyResult<u8> {
     Ok(
         if out.get_item("ok")?.is_truthy()? || out.get_item("skipped")?.is_truthy()? {
             0

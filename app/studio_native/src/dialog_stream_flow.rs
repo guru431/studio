@@ -237,7 +237,7 @@ fn dialog_cancelled_stream(
 }
 
 #[pyfunction]
-fn dialog_gateway_status<'py>(
+pub(super) fn dialog_gateway_status<'py>(
     task: &Obj<'py>,
     response: &Obj<'py>,
     routed: bool,

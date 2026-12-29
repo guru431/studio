@@ -1,4 +1,5 @@
 //! Черновики вложений, ссылки на распознавание и уборка пустых диалогов.
+use crate::dialog_attachment_rules::dialog_create_scan;
 use crate::sqlite::{Db, Obj};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -148,7 +149,218 @@ fn dialog_export_file<'py>(db: &Obj<'py>, media: &Obj<'py>, uid: &Obj<'py>) -> P
     )
 }
 
+type UploadPlan<'py> = (Obj<'py>, Obj<'py>, bool);
+type Material<'py> = (
+    &'static str,
+    Obj<'py>,
+    Obj<'py>,
+    Obj<'py>,
+    Obj<'py>,
+    Obj<'py>,
+);
+type File<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
+
+#[pyfunction]
+fn chat_upload_plan<'py>(
+    uid: &Obj<'py>,
+    name: &Obj<'py>,
+    data: &Obj<'py>,
+) -> PyResult<UploadPlan<'py>> {
+    let py = uid.py();
+    let app = py.import("chat_uploads")?;
+    let path = app
+        .getattr("PurePosixPath")?
+        .call1((name.call_method0("lower")?,))?;
+    let suffix = path.getattr("suffix")?;
+    let photo = app.getattr("IMAGE_SUFFIXES")?.contains(&suffix)?
+        || (!app
+            .getattr("documents")?
+            .getattr("SUFFIXES")?
+            .contains(&suffix)?
+            && app.call_method1("_is_photo", (data,))?.is_truthy()?);
+    if photo {
+        let max = app.getattr("MAX_UPLOAD")?.extract::<usize>()?;
+        if data.len()? > max {
+            return Err(PyErr::from_value(app.call_method1(
+                "UploadError",
+                (format!("фото должно быть не больше {} МиБ", max >> 20), 413),
+            )?));
+        }
+    }
+    let reader = if !photo && suffix.eq(".pdf")? {
+        app.getattr("sections")?
+            .call_method1("default", (uid, "ocr"))?
+    } else {
+        py.None().into_bound(py)
+    };
+    Ok((suffix, reader, photo))
+}
+
+// Вызывается в рабочем потоке. Состояние БД и выбор подключения остаются на основном цикле.
+#[pyfunction]
+fn chat_upload_read<'py>(
+    name: &Obj<'py>,
+    data: &Obj<'py>,
+    plan: UploadPlan<'py>,
+    ocr: &Obj<'py>,
+) -> PyResult<Material<'py>> {
+    let py = name.py();
+    let app = py.import("chat_uploads")?;
+    let (suffix, reader, photo) = plan;
+    let empty = || py.None().into_bound(py);
+    if photo {
+        let body = app.call_method1("normalize_image", (data,))?;
+        let filename = app
+            .getattr("PurePosixPath")?
+            .call1((name,))?
+            .getattr("stem")?
+            .add(".png")?;
+        return Ok((
+            "image",
+            pyo3::types::PyString::new(py, "image/png").into_any(),
+            body,
+            filename,
+            empty(),
+            empty(),
+        ));
+    }
+    let (text, scan) =
+        if !reader.is_none() && reader.get_item(0)?.getattr("proxied")?.is_truthy()? {
+            let pages = app
+                .getattr("ocr_render")?
+                .call_method1("pdf_scan_pages", (data,))?;
+            ocr.call_method1("plan_pages", (pages,))?.extract()?
+        } else if suffix.eq(".pdf")? {
+            let pages = app
+                .getattr("ocr_render")?
+                .call_method1("pdf_layer_pages", (data,))?;
+            (app.call_method1("_layer_text", (pages, reader))?, empty())
+        } else {
+            (
+                app.getattr("documents")?
+                    .call_method1("extract", (name, data))?,
+                empty(),
+            )
+        };
+    Ok((
+        "document",
+        app.getattr("DOC_MIME")?.get_item(suffix)?,
+        data.clone(),
+        name.clone(),
+        text,
+        scan,
+    ))
+}
+
+#[pyfunction]
+fn chat_upload_commit<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    id: &Obj<'py>,
+    file: File<'py>,
+    info: (Obj<'py>, Obj<'py>, bool),
+    settings: File<'py>,
+    services: File<'py>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let (text, now, protected) = info;
+    let (chat, reader, scan) = settings;
+    let (ocr, cleaner, log) = services;
+    let out = dialog_add_upload(
+        db,
+        uid.extract()?,
+        id,
+        file.clone(),
+        &text,
+        &now,
+        &protected.into_pyobject(db.py())?.to_owned().into_any(),
+    )?;
+    let prefix = pyo3::types::PySlice::new(db.py(), 0, 8, 1);
+    let short = id.get_item(&prefix)?;
+    if scan.is_none() {
+        log.call_method1(
+            "info",
+            (
+                "вложение %s: %s, %d знаков",
+                short,
+                file.0,
+                out.as_any().get_item("chars")?,
+            ),
+        )?;
+    } else {
+        let upload = (id.clone(), file.2, file.1, scan);
+        let details = dialog_create_scan(
+            db,
+            uid,
+            (chat, protected),
+            reader.extract()?,
+            upload,
+            &ocr,
+            &cleaner,
+        )?;
+        out.set_item("ocr", &details)?;
+        ocr.call_method1("kick", (uid,))?;
+        let sid = details.as_any().get_item("id")?.get_item(prefix)?;
+        log.call_method1(
+            "info",
+            (
+                "вложение %s: скан, %d стр. на распознавание (%s)",
+                short,
+                details.as_any().get_item("pages")?,
+                sid,
+            ),
+        )?;
+    }
+    Ok(out)
+}
+
+#[pyfunction]
+fn chat_upload_removal<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    att: &Obj<'py>,
+    pending: &Obj<'py>,
+    gone: &Obj<'py>,
+    error: &Obj<'py>,
+) -> PyResult<(Obj<'py>, Obj<'py>)> {
+    let row = dialog_find_upload(db, att, uid)?;
+    if row.is_none() {
+        return Err(PyErr::from_value(gone.call1(("такого вложения нет",))?));
+    }
+    if !row.get_item("message_id")?.is_none() {
+        let detail = obj!(db.py(),"code"=>"sent","message"=>"вложение уже отправлено");
+        return Err(PyErr::from_value(error.call1((409, detail))?));
+    }
+    Ok((row, pending.call1((uid, PyList::new(db.py(), [att])?))?))
+}
+
+#[pyfunction]
+fn chat_upload_retry<'py>(
+    db: &Obj<'py>,
+    uid: i64,
+    att: &Obj<'py>,
+    ocr: &Obj<'py>,
+    gone: &Obj<'py>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let Some(rows) = dialog_rescan(db, uid, att)? else {
+        return Err(PyErr::from_value(gone.call1(("такого вложения нет",))?));
+    };
+    if !rows.is_truthy()? {
+        return Err(PyErr::from_value(
+            gone.call1(("скана этого вложения больше нет",))?,
+        ));
+    }
+    let id = rows.get_item(0)?.get_item("id")?;
+    ocr.call_method1("retry", (uid, &id))?;
+    ocr.call_method1("kick", (uid,))?;
+    Ok(obj!(db.py(),"ocr"=>obj!(db.py(),"id"=>id)))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(chat_upload_plan, m)?)?;
+    m.add_function(wrap_pyfunction!(chat_upload_read, m)?)?;
+    m.add_function(wrap_pyfunction!(chat_upload_commit, m)?)?;
+    m.add_function(wrap_pyfunction!(chat_upload_removal, m)?)?;
+    m.add_function(wrap_pyfunction!(chat_upload_retry, m)?)?;
     m.add_function(wrap_pyfunction!(dialog_add_upload, m)?)?;
     m.add_function(wrap_pyfunction!(dialog_rescan, m)?)?;
     m.add_function(wrap_pyfunction!(dialog_sweep_uploads, m)?)?;

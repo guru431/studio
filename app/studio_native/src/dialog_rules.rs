@@ -16,7 +16,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn dialog_profile_target<'py>(
+pub(super) fn dialog_profile_target<'py>(
     body: &Value<'py>,
 ) -> PyResult<Option<(Value<'py>, Option<Value<'py>>)>> {
     let sent = body.getattr("model_fields_set")?;
@@ -34,7 +34,7 @@ fn dialog_profile_target<'py>(
 
 type Checks<'py> = (Value<'py>, Value<'py>, Value<'py>);
 #[pyfunction]
-fn dialog_profile_issue(
+pub(super) fn dialog_profile_issue(
     body: &Value<'_>,
     row: &Value<'_>,
     destination: &Value<'_>,
@@ -203,7 +203,7 @@ fn dialog_tool_batch<'py>(calls: &Value<'py>, constructor: &Value<'py>) -> PyRes
 type Record<'py> = (Option<&'static str>, Option<(Dict<'py>, List<'py>)>);
 
 #[pyfunction]
-fn dialog_shared_record<'py>(
+pub(super) fn dialog_shared_record<'py>(
     kind: &str,
     row: &Value<'py>,
     content: &Value<'py>,

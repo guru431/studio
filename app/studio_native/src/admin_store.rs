@@ -30,7 +30,7 @@ pub(super) fn admin_bind_ldap<'py>(
 }
 
 #[pyfunction]
-fn admin_user_change<'py>(
+pub(super) fn admin_user_change<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     body: &Obj<'py>,

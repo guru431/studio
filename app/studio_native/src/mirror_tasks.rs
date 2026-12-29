@@ -113,7 +113,7 @@ fn mirror_forget_results(db: &Obj<'_>, jobs: &Dict<'_>, removed: Option<i64>) ->
 }
 
 #[pyfunction]
-fn mirror_attach<'py>(
+pub(super) fn mirror_attach<'py>(
     groups: &Obj<'py>,
     source: (i64, Obj<'py>, Obj<'py>, Option<Dict<'py>>),
     target: Three<'py>,
@@ -241,7 +241,7 @@ fn mirror_attach<'py>(
 }
 
 #[pyfunction]
-fn mirror_tree_plan<'py>(
+pub(super) fn mirror_tree_plan<'py>(
     scope: &Tuple<'py>,
     trees: (Obj<'py>, Obj<'py>),
     pair: &Obj<'py>,
@@ -366,7 +366,7 @@ fn mirror_inventory_error(reason: &Obj<'_>) -> &'static str {
 }
 
 #[pyfunction]
-fn mirror_reminder<'py>(
+pub(super) fn mirror_reminder<'py>(
     words: &Dict<'py>,
     place: &Obj<'py>,
     agent: &Obj<'py>,

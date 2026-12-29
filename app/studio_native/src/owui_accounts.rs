@@ -78,7 +78,7 @@ fn owui_file_live<'py>(
 }
 
 #[pyfunction]
-fn owui_login_identity<'py>(who: &Dict<'py>, email: &Obj<'py>) -> PyResult<Pair<'py>> {
+pub(super) fn owui_login_identity<'py>(who: &Dict<'py>, email: &Obj<'py>) -> PyResult<Pair<'py>> {
     let py = who.py();
     let known = who
         .get_item("owui_user_id")?
@@ -144,7 +144,10 @@ fn owui_require_login<'py>(db: &Obj<'py>, aid: &Obj<'py>, tokens: &Dict<'py>) ->
 }
 
 #[pyfunction]
-fn owui_checked_body<'py>(response: &Obj<'py>, kind: &Obj<'py>) -> PyResult<Option<(Obj<'py>,)>> {
+pub(super) fn owui_checked_body<'py>(
+    response: &Obj<'py>,
+    kind: &Obj<'py>,
+) -> PyResult<Option<(Obj<'py>,)>> {
     let body = match json_decode(&response.getattr("content")?) {
         Ok(body) => body,
         Err(err) if err.is_instance_of::<PyValueError>(response.py()) => return Ok(None),
@@ -220,7 +223,7 @@ fn owui_rename_account<'py>(
 }
 
 #[pyfunction]
-fn owui_cert_set<'py>(
+pub(super) fn owui_cert_set<'py>(
     db: &Obj<'py>,
     pem: &Obj<'py>,
     aid: &Obj<'py>,
@@ -247,7 +250,11 @@ pub(super) fn owui_remove_account<'py>(
 }
 
 #[pyfunction]
-fn owui_account_version<'py>(db: &Obj<'py>, version: &Obj<'py>, aid: &Obj<'py>) -> PyResult<()> {
+pub(super) fn owui_account_version<'py>(
+    db: &Obj<'py>,
+    version: &Obj<'py>,
+    aid: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "UPDATE owui_accounts SET version = ? WHERE id = ?",
         (version, aid),

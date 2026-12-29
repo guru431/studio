@@ -10,6 +10,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, field_validator
 
 from claude_code import _BridgeJSON, _refuse, ask, own_agent, require_capability
+from code_transport import REMOTE
 from studio_native import core
 
 router = APIRouter(prefix="/api/code/agents/{aid}/desktop", default_response_class=_BridgeJSON)
@@ -98,30 +99,20 @@ class Clipboard(Control):
 
 
 async def call(request, aid, op, **values):
-    try:
-        command = core.device_desktop_request(request, aid, op, values, (own_agent, require_capability))
-    except ValueError:
-        raise _refuse(409, "unsupported", "Недоступно на телефоне") from None
+    command = REMOTE.desktop_request(request, aid, op, values, (own_agent, require_capability))
     return await ask(request, aid, command, **values)
-
-
-def checked(operation, *args):
-    try:
-        return operation(*args)
-    except ValueError:
-        raise _refuse(502, "bridge", "Агент прислал неверные данные рабочего стола") from None
 
 
 @router.get("")
 async def status(aid: int, request: Request):
     data = await call(request, aid, "status")
-    return checked(core.desktop_status, data)
+    return REMOTE.desktop_status(data)
 
 
 @router.post("/start")
 async def start(aid: int, body: Empty, request: Request):
     data = await call(request, aid, "start")
-    result, status_code = checked(core.desktop_open, data, own_agent(request, aid)["platform"] == "android")
+    result, status_code = REMOTE.desktop_open(data, own_agent(request, aid))
     return _BridgeJSON(result, status_code=status_code) if status_code == 202 else result
 
 
@@ -129,8 +120,7 @@ async def start(aid: int, body: Empty, request: Request):
 async def frame(aid: int, body: Frame, request: Request):
     # Старые мосты принимают только control/monitor и сохраняют прежний предел 1600 px.
     data = await call(request, aid, "frame", **body.model_dump(exclude_defaults=True))
-    android = own_agent(request, aid)["platform"] == "android"
-    result = checked(core.desktop_frame, data, IMAGE_MAX, body.max_edge, body.monitor, android)
+    result = REMOTE.desktop_frame(data, own_agent(request, aid), body, IMAGE_MAX)
     return _BridgeJSON(result, headers={"Cache-Control": "no-store"})
 
 
@@ -144,7 +134,7 @@ async def input_events(aid: int, body: Input, request: Request):
 @router.post("/clipboard")
 async def clipboard(aid: int, body: Clipboard, request: Request):
     data = await call(request, aid, "clipboard", **body.model_dump())
-    return checked(core.desktop_clipboard, data, CLIPBOARD_MAX)
+    return REMOTE.desktop_clipboard(data, CLIPBOARD_MAX)
 
 
 @router.post("/stop", status_code=204)

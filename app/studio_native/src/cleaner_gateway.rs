@@ -269,7 +269,7 @@ fn cleaner_send_request<'py>(
 }
 
 #[pyfunction]
-fn cleaner_events_url<'py>(
+pub(super) fn cleaner_events_url<'py>(
     conn: &Obj<'py>,
     remote: &Obj<'py>,
     answer: &Obj<'py>,

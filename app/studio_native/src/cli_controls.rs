@@ -216,7 +216,7 @@ fn cli_probe_target<'py>(
 }
 
 #[pyfunction]
-fn cli_check_probe<'py>(
+pub(super) fn cli_check_probe<'py>(
     db: &Obj<'py>,
     response: &Obj<'py>,
     kind: Option<&str>,

@@ -563,7 +563,129 @@ fn project_deleted_groups<'py>(
     Ok(result)
 }
 
+#[pyfunction]
+fn project_publish_checked<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    chat: &Obj<'py>,
+    message: &Obj<'py>,
+    saved: &List<'py>,
+    finalize: &Obj<'py>,
+    limit: usize,
+) -> PyResult<List<'py>> {
+    let app = db.py().import("chat_project_files")?;
+    let err = app.getattr("_error")?;
+    let checks = (
+        app.getattr("operations")?.getattr("check")?,
+        err.clone(),
+        app.getattr("my_files")?.getattr("PROTECTED")?,
+    );
+    let count = project_ready_count(db, uid, chat, message, checks)?.extract::<usize>()?;
+    if count.saturating_add(saved.len()) > limit {
+        return Err(PyErr::from_value(err.call1((
+            409,
+            "limit",
+            "Достигнут предел файлов для одного ответа.",
+        ))?));
+    }
+    let handlers = (
+        app.getattr("save_chat_results")?,
+        app.getattr("uuid")?.getattr("uuid4")?,
+        app.getattr("clock")?.getattr("NOW")?,
+        err,
+    );
+    project_publish_files(db, uid, chat, message, saved, finalize, handlers)
+}
+
+#[pyfunction]
+fn project_index_source<'py>(
+    row: &Obj<'py>,
+    path: &Obj<'py>,
+    documents: &Obj<'py>,
+    office: &Obj<'py>,
+    protected: &Obj<'py>,
+) -> PyResult<Option<(Obj<'py>, Obj<'py>, bool)>> {
+    let name = row.get_item("name")?;
+    let suffix = path
+        .call1((name.call_method0("lower")?,))?
+        .getattr("suffix")?;
+    let convert = !documents.contains(&suffix)?;
+    if (convert && !office.contains(&suffix)?)
+        || protected
+            .call1((row.get_item("user_id")?, row.get_item("media_id")?))?
+            .is_truthy()?
+    {
+        return Ok(None);
+    }
+    Ok(Some((name, suffix, convert)))
+}
+
+#[pyfunction]
+fn project_file_retention<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    pid: &Obj<'py>,
+    item: &Obj<'py>,
+    body: &Obj<'py>,
+) -> PyResult<Dict<'py>> {
+    let py = db.py();
+    let app = py.import("chat_project_files")?;
+    app.getattr("operations")?.call_method1("check", (uid,))?;
+    app.getattr("chat_projects")?
+        .call_method1("require", (uid, pid))?;
+    let row = app.call_method1("_entry", (pid, item))?;
+    let protected = app.getattr("protected_media")?;
+    let visible = app.getattr("_visible")?;
+    if !crate::dialog_attachment_rules::dialog_preserve_file(uid, &row, &protected, &visible)? {
+        return Err(PyErr::from_value(
+            app.call_method1("_error", (404, "gone", "файл не найден"))?,
+        ));
+    }
+    let now = app.getattr("clock")?.getattr("NOW")?;
+    if !body.getattr("permanent_copy")?.is_truthy()? {
+        return project_save_ttl(db, item, &body.getattr("days")?, &now.call0()?);
+    }
+    let title = app.call_method1(
+        "_available_name",
+        (pid, row.get_item("parent_id")?, row.get_item("name")?),
+    )?;
+    let id = app.getattr("uuid")?.call_method0("uuid4")?.getattr("hex")?;
+    let create = (id.clone(), now, app.getattr("_add")?);
+    crate::project_content::content_preserve(db, &row, uid.extract()?, pid, item, &title, create)?;
+    Ok(obj!(py,"id"=>id))
+}
+
+#[pyfunction]
+fn project_archive_url<'py>(request: &Obj<'py>, encode: &Obj<'py>) -> PyResult<Dict<'py>> {
+    let py = request.py();
+    let params = PyList::empty(py);
+    for pair in request
+        .getattr("query_params")?
+        .call_method0("multi_items")?
+        .try_iter()?
+    {
+        let pair = pair?;
+        if !pair.get_item(0)?.eq("check")? {
+            params.append(pair)?;
+        }
+    }
+    let query = encode.call1((params,))?;
+    let mut url = request
+        .getattr("url")?
+        .getattr("path")?
+        .extract::<String>()?;
+    if query.is_truthy()? {
+        url.push('?');
+        url.push_str(query.extract()?);
+    }
+    Ok(obj!(py,"url"=>url))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(project_publish_checked, m)?)?;
+    m.add_function(wrap_pyfunction!(project_index_source, m)?)?;
+    m.add_function(wrap_pyfunction!(project_file_retention, m)?)?;
+    m.add_function(wrap_pyfunction!(project_archive_url, m)?)?;
     m.add_function(wrap_pyfunction!(project_access_read, m)?)?;
     m.add_function(wrap_pyfunction!(project_access_list, m)?)?;
     m.add_function(wrap_pyfunction!(project_pin_save, m)?)?;

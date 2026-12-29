@@ -106,21 +106,8 @@ async def _routed(conn, path: str) -> "tuple[dict, httpx.Response | None]":
     return core.probe_route(route, ms, r.status_code, key, None), r
 
 
-async def _check_routed(conn, snap: tuple) -> dict:
-    models_row, r = await _routed(conn, "/models")
-    listed = _listed(models_row, r)
-    layers_row, r2 = await _routed(conn, "/cleaner/check")
-    core.provider_layers(layers_row, r2, cleaner_route.words, WORDS_MAX)
-    return _report(conn, snap, [models_row, layers_row], listed, None)
-
-
 def _model_rules():
     return capabilities.ID_MAX, connections.CONTEXT_FIELDS, capabilities.NAME_RULES, MODELS_MAX
-
-
-def _listed(row: dict, r: "httpx.Response | None") -> "list[dict] | None":
-    """Модели ответа 200 (записи capabilities.model_entry); иначе None — списка нет."""
-    return core.provider_listing(row, r, _model_rules())
 
 
 def _urls(conn) -> list[str]:
@@ -157,34 +144,21 @@ async def check(conn) -> dict:
         return _save(conn, snap, passport(conn, "server", routes, [], _probes(snap)), {})
     if not conn.proxied:
         raise HTTPException(409, {"code": "direct", "message": "прямое подключение проверяет браузер"})
-    if conn.routed:
-        return await _check_routed(conn, snap)
-    urls = _urls(conn)
-    first, r = await _route(conn, urls[0])
-    listed = _listed(first, r)
-    routes = [first]
-    slot_ids = None
-    if conn.kind == "srvllm":
-        slot, r2 = await _route(conn, urls[1])
-        slot_list = _listed(slot, r2)
-        slot_ids = core.probe_model_ids(slot_list)
-        routes.append(slot)
-    else:
-        if listed is not None:
+    plan = core.ProviderInspection(conn, _urls, _model_rules())
+    while target := plan.target():
+        channel, path = target
+        if channel == "cleaner":
+            row, response = await _routed(conn, path)
+        elif channel == "keyless":
+            row = None
             try:
-                anon = await upstream.request(conn, "GET", urls[0], keyless=True, timeout=CHECK_TIMEOUT_SEC)
+                response = await upstream.request(conn, "GET", path, keyless=True, timeout=CHECK_TIMEOUT_SEC)
             except (httpx.HTTPError, upstream.UpstreamRefused):
-                anon = None
-            if anon is not None and anon.status_code == 200:
-                first["key"] = dict(UNVERIFIED)
-        for url in urls[1:]:
-            routes.append((await _route(conn, url))[0])
-    return _report(conn, snap, routes, listed, slot_ids)
-
-
-def _report(conn, snap, routes, listed, slot_ids):
-    built, found = core.provider_check_report(conn, snap, routes, listed, slot_ids, MODELS_MAX,
-                                              (passport, _probes, found_of))
+                response = None
+        else:
+            row, response = await _route(conn, path)
+        plan.accept(row, response, UNVERIFIED, cleaner_route.words, WORDS_MAX)
+    built, found = plan.report(conn, snap, (passport, _probes, found_of))
     return _save(conn, snap, built, found)
 
 
@@ -224,18 +198,15 @@ async def probe(conn, model: str) -> dict:
     """`chat/completions` одним коротким сообщением — единственная тратящая проба, по отдельной кнопке.
     У srvllm её нет: роль local-gemma-abl заняла бы карту арендой, а release проверка не делает."""
     try:
-        allowed = core.provider_probe_gate(conn, model, connections.dropped, sections.is_local,
-                                           cleaner_route.refuse_forced, _checked_model)
+        prepared = core.provider_start_test(
+            conn, model, connections, (sections.is_local, cleaner_route.refuse_forced, _checked_model),
+            (profiles.request_params, model_options.api_id, clock.NOW), (PROBE_TEXT, PROBE_TOKENS))
     except ValueError as exc:
         code, message = exc.args
         raise HTTPException(409, {"code": code, "message": message}) from None
-    if not allowed:
+    if prepared is None:
         raise connections.refused(conn, upstream.UpstreamRefused("убран"))
-    snap = connections.snapshot(conn)
-    # параметры профиля — кроме предела ответа: проба короткая всегда
-    params, body = core.probe_request(profiles.request_params(conn, model), model_options.api_id(conn, "chat", model),
-                                      PROBE_TEXT, PROBE_TOKENS)
-    start = clock.NOW()
+    snap, params, body, start = prepared
 
     async def send(payload: dict) -> httpx.Response:
         if conn.routed:                                  # свой контекст Cleaner у подключения, провайдеру мимо — нет
@@ -248,10 +219,9 @@ async def probe(conn, model: str) -> dict:
         if conn.routed:
             remote = await cleaner_route.context(conn, "probe", str(conn.id))
         r = await send(body)
-        if r.status_code == 400:
-            retry = core.retry_probe(upstream.json_body(r).get("error"), body, PROBE_TOKENS)
-            if retry is not None:
-                r = await send(retry)
+        retry = core.provider_retry_test(r, body, PROBE_TOKENS, upstream.json_body)
+        if retry is not None:
+            r = await send(retry)
     except HTTPException as e:                           # Cleaner не настроен или не создал контекст: данные не отправлены
         result = {"ok": False, "ms": None, "words": str(e.detail["message"])[:WORDS_MAX]}
     except upstream.UpstreamRefused as e:
@@ -262,11 +232,9 @@ async def probe(conn, model: str) -> dict:
     else:
         result = core.provider_probe_answer(r, conn, params, _ms(start), WORDS_MAX,
                                             (cleaner_route, profiles.refusal, _refusal))
-    report = core.provider_record_probe(conn, snap, model, result, clock.NOW, _with_probes, connections.save_passport)
+    report = core.provider_finish_test(conn, snap, model, result, (clock.NOW, _with_probes, connections.save_passport), log)
     if report is None:
         raise _changed()
-    log.info("пользователь %d: подключение %d — пробный ответ %s", conn.user_id, conn.id,
-             "ok" if result["ok"] else "отказ")
     return report
 
 

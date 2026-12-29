@@ -244,7 +244,7 @@ fn worker_input_file(
 }
 
 #[pyfunction]
-fn library_link(
+pub(super) fn library_link(
     source: &V<'_>,
     target: &V<'_>,
     folder: &V<'_>,
@@ -276,7 +276,7 @@ fn library_link(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn library_publish_batch<'py>(
+pub(super) fn library_publish_batch<'py>(
     paths: Triple<'py>,
     entries: &D<'py>,
     names: &L<'py>,

@@ -357,7 +357,7 @@ fn personal_return_snapshot<'py>(
 }
 
 #[pyfunction]
-fn folder_issue<'py>(
+pub(super) fn folder_issue<'py>(
     db: &Obj<'py>,
     uid: i64,
     body: &Obj<'py>,
@@ -414,7 +414,7 @@ fn folder_links<'py>(
 }
 
 #[pyfunction]
-fn folder_live<'py>(
+pub(super) fn folder_live<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     now: f64,
@@ -448,7 +448,7 @@ fn folder_live<'py>(
 }
 
 #[pyfunction]
-fn folder_download_check<'py>(
+pub(super) fn folder_download_check<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     lid: &Obj<'py>,

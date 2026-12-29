@@ -3,7 +3,11 @@ use crate::sqlite::{Db, Obj};
 use pyo3::prelude::*;
 
 #[pyfunction]
-fn scan_job_detail<'py>(db: &Obj<'py>, stage: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<()> {
+pub(super) fn scan_job_detail<'py>(
+    db: &Obj<'py>,
+    stage: &Obj<'py>,
+    scan_id: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "UPDATE scans SET detail = ? WHERE id = ? AND state = 'working'",
         (stage, scan_id),
@@ -12,13 +16,21 @@ fn scan_job_detail<'py>(db: &Obj<'py>, stage: &Obj<'py>, scan_id: &Obj<'py>) -> 
 }
 
 #[pyfunction]
-fn scan_update_name<'py>(db: &Obj<'py>, name: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<()> {
+pub(super) fn scan_update_name<'py>(
+    db: &Obj<'py>,
+    name: &Obj<'py>,
+    scan_id: &Obj<'py>,
+) -> PyResult<()> {
     db.run("UPDATE scans SET name = ? WHERE id = ?", (name, scan_id))?;
     Ok(())
 }
 
 #[pyfunction]
-fn scan_move_to_trash<'py>(db: &Obj<'py>, now: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<()> {
+pub(super) fn scan_move_to_trash<'py>(
+    db: &Obj<'py>,
+    now: &Obj<'py>,
+    scan_id: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "UPDATE scans SET deleted = ?, trashed_with_translation = 0 WHERE id = \
         ?",
@@ -51,7 +63,7 @@ fn scan_chat_attachment<'py>(
 }
 
 #[pyfunction]
-fn scan_attach_page<'py>(
+pub(super) fn scan_attach_page<'py>(
     db: &Obj<'py>,
     media_id: &Obj<'py>,
     scan_id: &Obj<'py>,
@@ -65,7 +77,7 @@ fn scan_attach_page<'py>(
 }
 
 #[pyfunction]
-fn scan_save_coordinates<'py>(
+pub(super) fn scan_save_coordinates<'py>(
     db: &Obj<'py>,
     boxes: &Obj<'py>,
     scan_id: &Obj<'py>,
@@ -94,7 +106,7 @@ fn scan_recognized_pages<'py>(db: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<Obj
 }
 
 #[pyfunction]
-fn scan_waiting_pages<'py>(db: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn scan_waiting_pages<'py>(db: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.all(
         "SELECT n, media_id FROM scan_pages WHERE scan_id = ? AND state = 'waiting' ORDER BY \
         n",
@@ -131,7 +143,7 @@ fn scan_layer_pages<'py>(db: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<Obj<'py>
 }
 
 #[pyfunction]
-fn scan_first_page<'py>(db: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn scan_first_page<'py>(db: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT min(n) FROM scan_pages WHERE scan_id = ?",
         (scan_id,),
@@ -140,7 +152,7 @@ fn scan_first_page<'py>(db: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<Obj<'py>>
 }
 
 #[pyfunction]
-fn scan_fail_publication<'py>(
+pub(super) fn scan_fail_publication<'py>(
     db: &Obj<'py>,
     detail: &Obj<'py>,
     now: &Obj<'py>,

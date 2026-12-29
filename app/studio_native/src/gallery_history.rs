@@ -107,7 +107,7 @@ fn photo_restore_queue<'py>(
 }
 
 #[pyfunction]
-fn photo_make_series<'py>(
+pub(super) fn photo_make_series<'py>(
     body: &Obj<'py>,
     common: &Dict<'py>,
     series: (usize, List<'py>, List<'py>),
@@ -181,7 +181,7 @@ fn video_history_entry<'py>(
 }
 
 #[pyfunction]
-fn gallery_listing<'py>(
+pub(super) fn gallery_listing<'py>(
     db: &Obj<'py>,
     uid: i64,
     source: &str,
@@ -275,7 +275,7 @@ fn video_settle(
 }
 
 #[pyfunction]
-fn video_prefix(
+pub(super) fn video_prefix(
     db: &Obj<'_>,
     row: &Obj<'_>,
     combined: &Obj<'_>,

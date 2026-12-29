@@ -30,7 +30,7 @@ fn rejected<T>(result: PyResult<T>, error: &Obj<'_>, limit: &str, odd: &str) -> 
 }
 
 #[pyfunction]
-fn workspace_read_text<'py>(
+pub(super) fn workspace_read_text<'py>(
     data: &Obj<'py>,
     limit: usize,
     words: &str,
@@ -41,7 +41,7 @@ fn workspace_read_text<'py>(
 }
 
 #[pyfunction]
-fn workspace_raw<'py>(
+pub(super) fn workspace_raw<'py>(
     data: &Obj<'py>,
     limit: usize,
     words: &str,

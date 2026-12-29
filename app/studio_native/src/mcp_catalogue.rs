@@ -39,6 +39,7 @@ fn matching<'py>(
 struct McpReply {
     events: Option<Events>,
     data: Vec<u8>,
+    maximum: usize,
     left: usize,
     depth: usize,
     seq: u64,
@@ -54,6 +55,7 @@ impl McpReply {
         Self {
             events,
             data: Vec::new(),
+            maximum,
             left: maximum,
             depth,
             seq,
@@ -83,6 +85,39 @@ impl McpReply {
             return Ok(None);
         }
         matching(py, &self.data, self.depth, self.seq)
+    }
+
+    fn receive<'py>(
+        &mut self,
+        session: &Value<'py>,
+        chunk: Option<&[u8]>,
+        refused: &Value<'py>,
+    ) -> PyResult<Option<Value<'py>>> {
+        let py = session.py();
+        let reply = if let Some(part) = chunk {
+            match self.feed(py, part) {
+                Err(error) if error.is_instance_of::<PyOverflowError>(py) => {
+                    return Err(PyErr::from_value(
+                        refused.call1((format!("Ответ MCP больше {} МиБ", self.maximum >> 20),))?,
+                    ));
+                }
+                result => result?,
+            }
+        } else {
+            self.finish(py)?
+        };
+        let Some(reply) = reply else {
+            if chunk.is_some() {
+                return Ok(None);
+            }
+            return Err(PyErr::from_value(
+                refused.call1(("MCP не вернул ответ на запрос",))?,
+            ));
+        };
+        match crate::mcp_exchange::mcp_session_result(session, &reply)? {
+            Some(data) => Ok(Some(data)),
+            None => Err(PyErr::from_value(refused.call1(("MCP отклонил запрос",))?)),
+        }
     }
 }
 
@@ -245,7 +280,7 @@ pub(crate) fn mcp_record_offers(
 }
 
 #[pyfunction]
-fn mcp_tool_names<'py>(tools: &Value<'py>) -> PyResult<Bound<'py, PySet>> {
+pub(super) fn mcp_tool_names<'py>(tools: &Value<'py>) -> PyResult<Bound<'py, PySet>> {
     let out = PySet::empty(tools.py())?;
     for item in tools.try_iter()? {
         let item = item?;

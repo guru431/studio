@@ -50,7 +50,7 @@ fn member_project_role<'py>(
 }
 
 #[pyfunction]
-fn member_agent<'py>(
+pub(super) fn member_agent<'py>(
     db: &Obj<'py>,
     uid: i64,
     aid: i64,
@@ -126,7 +126,7 @@ pub(super) fn member_assign<'py>(
 }
 
 #[pyfunction]
-fn member_role_change<'py>(
+pub(super) fn member_role_change<'py>(
     db: &Obj<'py>,
     aid: i64,
     pid: &Obj<'py>,

@@ -112,7 +112,7 @@ fn dialog_shared_media<'py>(
 }
 
 #[pyfunction]
-fn dialog_shared_translation<'py>(db: &Obj<'py>, id: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn dialog_shared_translation<'py>(db: &Obj<'py>, id: &Obj<'py>) -> PyResult<Obj<'py>> {
     let source = db
         .one("SELECT source FROM translations WHERE id = ?", (id,))?
         .get_item(0)?;
@@ -186,7 +186,7 @@ fn dialog_revoke_item_link<'py>(
 }
 
 #[pyfunction]
-fn dialog_visitor_file<'py>(
+pub(super) fn dialog_visitor_file<'py>(
     db: &Obj<'py>,
     share: &Obj<'py>,
     file: &Obj<'py>,

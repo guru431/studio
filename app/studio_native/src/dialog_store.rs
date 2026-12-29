@@ -34,7 +34,7 @@ fn dialog_invalidate_summary<'py>(
 }
 
 #[pyfunction]
-fn dialog_start_variant<'py>(
+pub(super) fn dialog_start_variant<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     user: &Obj<'py>,
@@ -73,7 +73,7 @@ fn dialog_choose_variant<'py>(
 }
 
 #[pyfunction]
-fn dialog_write_user<'py>(
+pub(super) fn dialog_write_user<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     target: Triple<'py>,
@@ -142,7 +142,7 @@ fn dialog_remove_turn<'py>(
 }
 
 #[pyfunction]
-fn dialog_save_turn<'py>(
+pub(super) fn dialog_save_turn<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     body: &Obj<'py>,
@@ -159,7 +159,12 @@ fn dialog_save_turn<'py>(
     let receipt = if request_id.is_none() {
         None
     } else {
-        Some((request_id, fingerprint.call1((body,))?))
+        let value = if fingerprint.is_none() {
+            turn_fingerprint(body)?
+        } else {
+            fingerprint.call1((body,))?
+        };
+        Some((request_id, value))
     };
     apply(
         db,
@@ -175,6 +180,12 @@ fn dialog_save_turn<'py>(
     )
 }
 
+// Подтверждение и одноразовый билет Cleaner не меняют идентичность сообщения.
+fn turn_fingerprint<'py>(body: &Obj<'py>) -> PyResult<Obj<'py>> {
+    let encoded = crate::dialog_rows::turn_signature(body)?.call_method0("encode")?;
+    Ok(PyString::new(body.py(), &crate::digests::sha256_hex(&encoded)?).into_any())
+}
+
 #[pyfunction]
 fn dialog_receipt<'py>(
     db: &Obj<'py>,
@@ -182,6 +193,23 @@ fn dialog_receipt<'py>(
     request_id: &Obj<'py>,
     body: &Obj<'py>,
     fingerprint: &Obj<'py>,
+) -> PyResult<Option<Obj<'py>>> {
+    checked_receipt(db, chat, request_id, || {
+        if body.is_none() {
+            Ok(None)
+        } else if fingerprint.is_none() {
+            turn_fingerprint(body).map(Some)
+        } else {
+            fingerprint.call1((body,)).map(Some)
+        }
+    })
+}
+
+pub(super) fn checked_receipt<'py>(
+    db: &Obj<'py>,
+    chat: &Obj<'py>,
+    request_id: &Obj<'py>,
+    fingerprint: impl FnOnce() -> PyResult<Option<Obj<'py>>>,
 ) -> PyResult<Option<Obj<'py>>> {
     if request_id.is_none() {
         return Ok(None);
@@ -194,12 +222,10 @@ fn dialog_receipt<'py>(
     if receipt.is_none() {
         return Ok(None);
     }
-    if !body.is_none()
-        && !receipt
-            .get_item("fingerprint")?
-            .eq(fingerprint.call1((body,))?)?
-    {
-        return Ok(Some(PyString::new(py, "request_conflict").into_any()));
+    if let Some(signature) = fingerprint()? {
+        if !receipt.get_item("fingerprint")?.eq(signature)? {
+            return Ok(Some(PyString::new(py, "request_conflict").into_any()));
+        }
     }
     let mid = receipt.get_item("assistant_message_id")?;
     if db

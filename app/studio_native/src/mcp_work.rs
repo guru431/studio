@@ -89,7 +89,7 @@ fn mcp_upload_plan<'py>(
 }
 
 #[pyfunction]
-fn mcp_speech_batch<'py>(
+pub(super) fn mcp_speech_batch<'py>(
     parts: &Value<'py>,
     args: &Dict<'py>,
     tool: &Value<'py>,
@@ -299,6 +299,9 @@ struct McpDownloads {
     media_ids: Py<PyList>,
 }
 
+type DownloadPlan<'py> = (List<'py>, Value<'py>, Dict<'py>, McpDownloads);
+type Callbacks<'py> = (Value<'py>, Value<'py>, Value<'py>, Value<'py>);
+
 #[pymethods]
 impl McpDownloads {
     #[new]
@@ -312,6 +315,98 @@ impl McpDownloads {
             retryable: PyList::empty(py).unbind(),
             media_ids: PyList::empty(py).unbind(),
         }
+    }
+
+    #[staticmethod]
+    fn plan<'py>(
+        db: &Value<'py>,
+        rid: &Value<'py>,
+        section: String,
+        data: &Value<'py>,
+        output: &Value<'py>,
+        ext: &Dict<'py>,
+        limit: i64,
+    ) -> PyResult<DownloadPlan<'py>> {
+        let (plan, missing) =
+            crate::mcp_pipeline::mcp_history_files(data, output.get_item("files")?.cast()?, ext)?;
+        let (tool, previous, batch, remaining) =
+            crate::mcp_store::mcp_download_context(db, rid, limit)?;
+        Ok((
+            plan,
+            tool,
+            previous,
+            Self::new(db.py(), section, batch, missing, remaining),
+        ))
+    }
+
+    fn inline<'py>(&self, file: &Value<'py>) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+        let raw = crate::binary::base64_data(&file.get_item("base64")?)?;
+        if raw.as_bytes().is_empty() || raw.as_bytes().len() as i64 > self.remaining {
+            return Err(PyValueError::new_err("result size"));
+        }
+        Ok(raw)
+    }
+
+    fn stored<'py>(
+        &mut self,
+        db: &Value<'py>,
+        mid: &Value<'py>,
+        mime: &str,
+        name: &Value<'py>,
+    ) -> PyResult<()> {
+        self.add(
+            mid,
+            mime,
+            name,
+            crate::mcp_activity::mcp_media_size(db, mid)?,
+        )
+    }
+
+    fn publish<'py>(
+        &self,
+        db: &Value<'py>,
+        uid: &Value<'py>,
+        rid: &Value<'py>,
+        result: (Dict<'py>, Dict<'py>, Value<'py>),
+        types: Labels<'py>,
+        callbacks: Callbacks<'py>,
+    ) -> PyResult<()> {
+        let py = db.py();
+        let (output, previous, data) = result;
+        let (tool, photos, videos) = types;
+        let (clock, store, queue, end) = callbacks;
+        let required = self.required(&tool, &photos, &videos)?;
+        let finished =
+            if self.section == "video" && !previous.call_method1("get", ("video",))?.is_none() {
+                clock.call0()?
+            } else {
+                py.None().into_bound(py)
+            };
+        let progress = (self.missing, self.retryable.bind(py).clone(), finished);
+        let (status, words) = crate::mcp_delivery::mcp_job_finish(
+            &self.section,
+            &output,
+            &previous,
+            &data,
+            self.saved.bind(py),
+            progress,
+            required,
+        )?;
+        let result = (
+            output,
+            previous,
+            PyString::new(py, status).into_any(),
+            PyString::new(py, words).into_any(),
+        );
+        crate::mcp_store::mcp_record_download(
+            db,
+            uid,
+            rid,
+            &self.section,
+            result,
+            (self.media_ids.bind(py).clone().into_any(), self.missing),
+            (store, queue, end),
+        )
     }
 
     fn failed(&mut self, aid: &Value<'_>, mime: &str, name: &Value<'_>) -> PyResult<()> {

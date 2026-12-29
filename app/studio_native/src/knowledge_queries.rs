@@ -324,7 +324,7 @@ pub(crate) fn deadline_lookup<'py>(
 }
 
 #[pyfunction]
-fn lookup_finish<'py>(
+pub(super) fn lookup_finish<'py>(
     result: &Value<'py>,
     mode: &str,
     admin: bool,

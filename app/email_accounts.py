@@ -6,9 +6,7 @@
 import asyncio
 import hmac
 import logging
-import re
 import secrets
-import sqlite3
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -245,24 +243,17 @@ async def invite(body: InviteIn, request: Request, admin: auth.User = Depends(au
         auth.recheck(request)
     elif not account_mail.configured(account_mail.settings()):
         raise account_mail.unset()          # до паузы и строки: не тратить попытку и не оставлять неотправленное
-    throttle("invite-admin", str(admin.id), 30, 900)
-    throttle("invite-email", body.email, 3, 900)
     # При ошибке SMTP прежняя ссылка остаётся в силе.
-    token, previous = core.invite_prepare(state.DB, body, admin.id, security.new_token, clock.NOW, secrets.token_hex, INVITE_SEC)
-    links = invite_links(token)
+    pending = core.mail_start_invitation(state.DB, body, admin.id, INVITE_SEC,
+                                         (throttle, security, clock.NOW, secrets.token_hex, invite_links))
     if not manual:
         await account_mail.send_admin(body.email, "Приглашение в Студию / Invitation to Studio",
-                                      core.mail_invite_body(links))
-    # После SMTP (или пароля) снова проверить права пригласившего и состояние приглашения.
-    auth.recheck(request)
-    published = core.invite_publish(state.DB, body, admin.id, previous, security.digest(token), manual, INVITE_SEC)
-    if published is None:
-        raise invalid_token()
-    item = invitation(published)
+                                      core.mail_invite_body(pending[2]))
+    item = core.mail_publish_invitation(state.DB, body, admin.id, request, pending, (manual, INVITE_SEC),
+                                        (auth, invalid_token, invitation, security_log.record))
     if not manual:
         return item
-    security_log.record(admin.id, "invite_link", digest=request.state.digest, ip=auth.client_ip(request))
-    return Response(core.json_encode({**item, "links": links}), status_code=201, media_type="application/json",
+    return Response(core.json_encode(item), status_code=201, media_type="application/json",
                     headers={"Cache-Control": "no-store"})
 
 
@@ -310,14 +301,11 @@ async def show_link(iid: str, body: PasswordIn, request: Request, admin: auth.Us
     Ответ — один раз и `no-store`; в журнал безопасности администратора — `invite_link` без адреса и ссылки. Почту
     учётки, принявшей такую ссылку, подтвердил не ящик, а администратор: `invitations.manual` → `invite_accept` admin."""
     await auth.confirm_password(admin.id, body.password, "ссылка приглашения", digest=request.state.digest)
-    # после scrypt снова проверить права: разжалование отзывает приглашения (`revoke_invited_by`) — не оживить их
-    auth.recheck(request)
-    token, now = security.new_token(), clock.NOW()
-    if not core.mail_display_link(state.DB, admin.id, now, now + INVITE_SEC, security.digest(token), iid):
+    result = core.mail_rotate_invite(state.DB, admin.id, iid, request, INVITE_SEC,
+                                     (auth, security, clock.NOW, security_log.record, invite_links))
+    if result is None:
         raise HTTPException(409, {"code": "state", "message": "Ссылку можно показать только у непринятого и неотозванного приглашения"})
-    security_log.record(admin.id, "invite_link", digest=request.state.digest, ip=auth.client_ip(request))
-    return Response(core.json_encode({"links": invite_links(token), "expires": now + INVITE_SEC}), media_type="application/json",
-                    headers={"Cache-Control": "no-store"})
+    return Response(core.json_encode(result), media_type="application/json", headers={"Cache-Control": "no-store"})
 
 
 def revoke_invited_by(uid: int) -> None:
@@ -343,22 +331,10 @@ async def check_invite(request: Request):
 @router.post("/account/invite/accept", status_code=201)
 async def accept_invite(request: Request):
     data = await public_data(request)
-    throttle("accept-ip", auth.client_ip(request), 20, 900)
-    token = data.get("token", "")
-    invite_row(token)
-    login = data.get("login", "").strip().lower()
-    password = data.get("password", "")
-    if not re.fullmatch(auth.LOGIN_RE, login):
-        raise HTTPException(422, {"code": "login", "message": "Логин — 2–32 знака: латиница, цифры, . _ -"})
-    auth.validate_new_password(password)
+    token, login, password = core.mail_accept_input(data, request, auth, (throttle, invite_row, HTTPException))
     hashed = await asyncio.to_thread(security.hash_password, password)
-    try:
-        with state.transaction(nested=False):
-            row = invite_row(token)
-            uid = core.mail_invite_accept(state.DB, row, db.next_user_id(state.DB), login, hashed, clock.NOW, db.DEFAULT_THEME)
-            security_log.record(uid, "invite_accept", detail="admin" if row["manual"] else "mail", ip=auth.client_ip(request))
-    except sqlite3.IntegrityError:
-        raise HTTPException(409, {"code": "taken", "message": "Логин или почта уже заняты"}) from None
+    core.mail_accept_account(state.DB, request, (token, login, hashed), db,
+                             (invite_row, clock.NOW, security_log.record, auth.client_ip, HTTPException))
     return {"ok": True}
 
 
@@ -404,13 +380,8 @@ async def reset(request: Request):
     token_row(token, "reset")
     auth.validate_new_password(password)
     hashed = await asyncio.to_thread(security.hash_password, password)
-    with state.transaction(immediate=True, nested=False):
-        row = token_row(token, "reset")
-        digests = core.mail_recover(state.DB, row, clock.NOW(), hashed)
-        if digests is None:
-            raise invalid_token()
-        security_log.record(row["user_id"], "password_recovery", ip=auth.client_ip(request))
-    auth.forget_sessions(row["user_id"], digests)
+    core.mail_complete_reset(state.DB, request, token, hashed, auth,
+                             (token_row, clock.NOW, invalid_token, security_log.record))
     return {"ok": True}
 
 
@@ -460,11 +431,8 @@ async def request_email(body: EmailIn, request: Request):
         # своя же почта (поле заполнено ею) — не «уже используется» и без траты попытки из трёх
         raise HTTPException(409, {"code": "same", "message": "Это и есть почта вашей учётки"})
     await auth.confirm_password(uid, body.password, "подтверждение почты", digest=request.state.digest)
-    mail_ready()
-    throttle("email-user", str(uid), 3, 900)        # до проверки занятости: 409 не даёт перебирать чужие адреса
-    if core.mail_registered(state.DB, body.email):
-        raise HTTPException(409, {"code": "email", "message": "Эта почта уже используется"})
-    token = new_token(uid, "email", body.email, RESET_SEC)
+    token = core.mail_request_address(state.DB, uid, body.email, RESET_SEC,
+                                      (mail_ready, throttle, new_token, HTTPException))
     try:
         await account_mail.send(body.email, "Студия: подтвердите почту / Studio: confirm your email",
                                 "Подтвердите адрес почты для своей учётной записи. Ссылка действует 30 минут;"
@@ -497,18 +465,10 @@ async def change_notice(uid: int, email: str) -> None:
 @router.post("/api/me/email/confirm")
 async def confirm_email(request: Request, tasks: BackgroundTasks):
     data = await public_data(request)
-    try:
-        with state.transaction(nested=False):
-            row = token_row(data.get("token", ""), "email")
-            if row["user_id"] != request.state.user.id:
-                raise invalid_token()
-            digests = core.mail_change(state.DB, row["user_id"], row["email"], request.state.digest)
-            security_log.record(row["user_id"], "email_change", digest=request.state.digest, ip=auth.client_ip(request))
-    except sqlite3.IntegrityError:
-        raise HTTPException(409, {"code": "email", "message": "Эта почта уже используется"}) from None
-    auth.forget_sessions(row["user_id"], digests)
-    if row["current_email"] and row["current_email"] != row["email"]:
-        tasks.add_task(change_notice, row["user_id"], row["current_email"])
+    notice = core.mail_confirm_address(state.DB, request, data, auth,
+                                       (token_row, invalid_token, security_log.record, HTTPException))
+    if notice:
+        tasks.add_task(change_notice, *notice)
     return {"ok": True}
 
 

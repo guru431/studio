@@ -197,20 +197,8 @@ async def _runner(user_id: int) -> None:
     эпохой (`EPOCHS`), а не под эпохой запроса, запустившего раннер: после очистки истории живой раннер
     берёт и новые записи."""
     lock_policy.RESTRICTED.set(frozenset())          # закрытые разделы запроса, создавшего раннер, ему чужие
-    while True:
-        claimed = core.audio_take_next(state.DB, DISPATCH, user_id, (EPOCHS, JOBS), (connections.get, HTTPException, Job),
-                                       (clock.NOW, MINUTES, DUBBING), operations.snapshot)
-        if claimed is None:
-            return
-        epoch, job = claimed
-        with operations.restore(epoch):
-            job.task = asyncio.create_task(run(job))
-        job.task.add_done_callback(lambda _, item=job: _finish_unstarted(item))
-        await asyncio.gather(asyncio.shield(job.task), return_exceptions=True)
-
-
-def _finish_unstarted(job: Job) -> None:
-    core.audio_finish_unstarted(JOBS, job, INTERRUPTED, _finish)
+    while (task := core.audio_dispatch_next(state.DB, user_id, True)) is not None:
+        await asyncio.gather(asyncio.shield(task), return_exceptions=True)
 
 
 async def _recognize(job: Job, path) -> list:
@@ -224,10 +212,7 @@ async def _recognize(job: Job, path) -> list:
         try:
             return await speech.transcribe(job.conn, job.model, path, "audio/mpeg", job.language)
         except speech.Busy:
-            waited_from = core.audio_wait(job, waited_from, clock.NOW(), WAIT_MAX_SEC, None)
-            if waited_from is None:
-                raise JobError(f"карта занята дольше {WAIT_MAX_SEC // 60} минут — попробуйте позже") from None
-            _store(job)
+            waited_from = core.audio_retry_card(job, True, waited_from, None)
             await clock.SLEEP(RETRY_SEC)
             _store(job, "распознаю")
 
@@ -310,15 +295,10 @@ async def run(job: Job) -> None:
         try:
             source = core.recording_source(job, media.path, HTTPException, JobError)
             duration = await audio.probe(source)
-            core.transcript_duration(state.DB, duration, job.id)
-            if job.dubbing:
+            if core.recording_measured(state.DB, job, duration):
                 import video_dub
-                if duration > video_dub.MAX_SECONDS:
-                    raise JobError("Для озвучки по репликам выберите до 600 секунд")
                 await audio._operate("video_check", [source])
-                job.conn, job.model = video_dub.connection(job, "transcribe")
-            if duration > TOTAL_MAX + TOTAL_SLACK:
-                raise JobError(f"запись длиннее {TOTAL_MAX // 3600} ч — разделите её")
+            core.recording_length(job, duration)
             async with _recognizer(job) as (step, recognize):
                 compressed, single, action = core.transcript_prepare(job, duration, step, source, tmp, whole)
                 if action == "original_voice":
@@ -349,15 +329,8 @@ async def run(job: Job) -> None:
             result = await media.save_async(job.user_id, payload, "application/json", "transcript.json")
             outcome = core.transcript_file_records(state.DB, job, result, new_copy, speakers, text)
             log.info("расшифровка %s: готова", job.id[:8])
-        except (JobError, audio.AudioError, speech.SpeechError, media.StorageError) as e:
-            outcome = core.audio_failure(e, "expected")
-            log.info("расшифровка %s: ошибка %s", job.id[:8], type(e).__name__)
-        except HTTPException as e:                   # барьер истории (`operations.check`): 409 очистка, 401 учётка
-            outcome = core.audio_failure(e, "http")
-            log.info("расшифровка %s: отказ %s", job.id[:8], e.status_code)
-        except Exception as e:                       # noqa: BLE001 — задание не должно висеть
-            outcome = core.audio_failure(e, "internal")
-            log.warning("расшифровка %s: сбой %s", job.id[:8], type(e).__name__)
+        except Exception as error:                   # задание не должно висеть после сбоя службы
+            outcome = core.audio_job_error(job, error, True)
     except asyncio.CancelledError:
         if not job.by_user:
             raise
@@ -480,14 +453,8 @@ def _mcp_language(value):
 @router.post("", status_code=202)
 async def upload(request: Request):
     uid = request.state.user.id
-    selection = mcp_sections.media_source_header(request)
-    raw_language, connection_id, chosen_model = core.transcript_headers(request.headers)
-    language = (_mcp_language if selection else _language)(raw_language)
-    conn, model, mcp_source = _source(uid, selection, connection_id, chosen_model)
-    if _full_queue(uid):
-        raise _busy()
-    name, mime, length, kind = core.recording_upload_fields(request.headers, NAME_MAX, forms, minutes.FORMS,
-                                                            selection, HTTPException)
+    fields, (conn, model, mcp_source), language = core.recording_request(uid, request)
+    name, mime, length, kind = fields
     result = await enqueue_stream(request, request.stream(), name, mime, conn, model, language, length=length,
                                   mcp_source=mcp_source)
     if kind:
@@ -498,21 +465,15 @@ async def upload(request: Request):
 async def enqueue_stream(request, stream, name, mime, conn, model, language, *, length=None, mcp_source=None):
     """Queue a recording from a browser upload or an owned server-side media result."""
     uid = request.state.user.id
-    dub = core.recording_upload_plan(uid, lock_policy.RESTRICTED.get(), request.headers, (conn, model, mcp_source),
-                                     (_full_queue, _busy), _bad, HTTPException)
-    too_big = {"code": "too_big", "message": "запись больше 1 ГиБ"}
-    if length is not None and length > UPLOAD_MAX:
-        raise HTTPException(413, too_big)
+    dub = core.recording_reserve(uid, request, (conn, model, mcp_source), length)
     try:
         source = await media.save_stream(uid, stream, mime, name, UPLOAD_MAX)
     except media.TooBig:
-        raise HTTPException(413, too_big) from None
+        raise HTTPException(413, {"code": "too_big", "message": "запись больше 1 ГиБ"}) from None
     except media.StorageError as e:
         raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
     try:
-        auth.recheck(request)                                 # сессию закрыли, пока шла загрузка
-        core.transcript_after_upload(uid, source, lock_policy.RESTRICTED.get(), bool(dub),
-                                     (_full_queue, media.alive, operations.check), _busy, HTTPException)
+        core.recording_recheck(uid, request, source, dub)
     except HTTPException:
         await media.delete_async(uid, source)
         raise
@@ -573,18 +534,8 @@ async def list_transcripts(request: Request, before: "float | None" = None,
 async def result_of(user_id: int, row) -> dict:
     """Файл итога готовой расшифровки — с шары: `segments` и у новых `raw`; файла нет — 404, шара
     недоступна — 503."""
-    if row["legacy"]:
-        data = core.transcript_legacy_result(state.DB, row["id"], user_id)
-        if data is None:
-            raise HTTPException(404, media.GONE)
-        return core.json_decode(data["legacy_result"])
-    try:
-        data = await asyncio.to_thread(media.path(user_id, row["result_media_id"]).read_bytes)
-    except FileNotFoundError:
-        raise HTTPException(404, media.GONE) from None
-    except OSError:
-        raise HTTPException(503, forms.STORAGE) from None
-    return core.json_decode(data)
+    legacy, value = core.recording_read_source(state.DB, user_id, row)
+    return value if legacy else await asyncio.to_thread(core.recording_read_result, value)
 
 
 def _done(user_id: int, tid: str):
@@ -682,22 +633,15 @@ async def reset_edits(tid: str, request: Request):
 @router.post("/{tid}/cancel")
 async def cancel(tid: str, request: Request):
     uid = request.state.user.id
-    _row(uid, tid)
-    job = JOBS.get(tid)
-    if core.audio_running(job):
-        await _cancel([job])
-    elif _drop_waiting(uid, tid):
-        log.info("расшифровка %s: снята из очереди", tid[:8])
+    if jobs := core.audio_cancel_item(uid, tid, True):
+        await _cancel(jobs)
     return {"state": _row(uid, tid)["state"]}
 
 
 @router.delete("/{tid}", status_code=204)
 async def delete(tid: str, request: Request):
     uid = request.state.user.id
-    row = _row(uid, tid)
-    if row["state"] not in TERMINAL:
-        raise HTTPException(409, {"code": "running", "message": "сначала отмените"})
-    core.transcript_move_to_trash(state.DB, clock.NOW(), tid)
+    core.media_trash_item(state.DB, uid, tid, "transcripts")
     log.info("расшифровка %s: в корзине", tid[:8])
     return Response(status_code=204)
 

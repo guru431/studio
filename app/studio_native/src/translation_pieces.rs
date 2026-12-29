@@ -273,7 +273,7 @@ pub(super) fn translation_detail<'py>(
 }
 
 #[pyfunction]
-fn translation_layout(kind: &str, scanned: bool, suffix: &str, requested: bool) -> bool {
+pub(super) fn translation_layout(kind: &str, scanned: bool, suffix: &str, requested: bool) -> bool {
     kind == "file"
         && !scanned
         && (matches!(suffix, ".srt" | ".xlsx" | ".xlsm" | ".pptx")
@@ -299,7 +299,7 @@ pub(crate) fn translation_blocks<'py>(
 }
 
 #[pyfunction]
-fn translation_text_input<'py>(
+pub(super) fn translation_text_input<'py>(
     py: Python<'py>,
     text: &str,
     maximum: usize,
@@ -315,7 +315,7 @@ fn translation_text_input<'py>(
 }
 
 #[pyfunction]
-fn translation_preview_ids<'py>(rows: &Value<'py>) -> PyResult<Vec<Value<'py>>> {
+pub(super) fn translation_preview_ids<'py>(rows: &Value<'py>) -> PyResult<Vec<Value<'py>>> {
     let mut ids = Vec::new();
     for row in rows.try_iter()? {
         let row = row?;

@@ -152,7 +152,7 @@ pub(super) fn operator_update_admin<'py>(
 }
 
 #[pyfunction]
-fn database_seal_copy(db: &Obj<'_>, report: &Obj<'_>) -> PyResult<()> {
+pub(super) fn database_seal_copy(db: &Obj<'_>, report: &Obj<'_>) -> PyResult<()> {
     if report.get_item("problems")?.is_truthy()? {
         return Err(pyo3::exceptions::PyValueError::new_err(
             "verification failed",

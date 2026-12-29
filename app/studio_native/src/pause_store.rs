@@ -93,7 +93,7 @@ fn pending_supersede<'py>(
 }
 
 #[pyfunction]
-fn pending_reopen<'py>(
+pub(super) fn pending_reopen<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,

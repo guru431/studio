@@ -236,7 +236,7 @@ fn dialog_context_text<'py>(
 }
 
 #[pyfunction]
-fn dialog_select_model<'py>(
+pub(super) fn dialog_select_model<'py>(
     uid: &Obj<'py>,
     row: &Obj<'py>,
     current: &Obj<'py>,
@@ -298,7 +298,7 @@ fn dialog_select_model<'py>(
 }
 
 #[pyfunction]
-fn dialog_adjust_profile<'py>(
+pub(super) fn dialog_adjust_profile<'py>(
     uid: &Obj<'py>,
     chat: &Obj<'py>,
     body: &Obj<'py>,
