@@ -47,17 +47,17 @@ internal fun Shortcuts(permitted: Set<String>, online: Boolean, allowed: Boolean
             !online -> tr("Включён на телефоне", "Enabled on this phone")
             !allowed -> tr("Проверьте доступ в Студии", "Check your access in Studio")
             else -> tr("Доступ есть", "Available")
-        }) { open(Section.Access) }
+        }) { open(Section.Agents) }
         HorizontalDivider()
         Summary(Glyph.Shield, tr("Разрешения", "Permissions"),
-            tr("Включено · ", "Enabled · ") + permitted.size) { open(Section.Access) }
+            tr("Включено · ", "Enabled · ") + (permitted - "cli").size) { open(Section.Android) }
         HorizontalDivider()
-        Summary(Glyph.Folder, tr("Папки и фото", "Folders and photos"),
-            tr("Подключено папок · ", "Connected folders · ") + folders) { open(Section.Files) }
+        Summary(Glyph.Folder, tr("Папки проектов", "Project folders"),
+            tr("Подключено папок · ", "Connected folders · ") + folders) { open(Section.Settings) }
         update?.let { release ->
             HorizontalDivider()
             Summary(Glyph.Info, tr("Доступно обновление", "Update available"),
-                "Studio Agent " + release.str("version")) { open(Section.Profile) }
+                "Studio Agent " + release.str("version")) { open(Section.Settings) }
         }
     }
 }
@@ -77,9 +77,10 @@ internal fun Summary(glyph: Glyph, title: String, detail: String, open: (() -> U
 }
 
 @Composable
-internal fun TaskPanel(task: String, active: Boolean, stop: () -> Unit, pause: (Boolean) -> Unit) {
+internal fun TaskPanel(task: String, active: Boolean, stop: () -> Unit, pause: (Boolean) -> Unit,
+                       title: String = tr("Задание", "Task")) {
     Panel {
-        Heading(tr("Задание", "Task"))
+        Heading(title)
         Text(task)
         if (active) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -114,10 +115,21 @@ internal fun Requests(decision: Decision?, pending: JsonObject?, preview: androi
         Approval(item.title, item.details, tr("Разрешить один раз", "Allow once"), !busy, item.image) { respond(item, it) }
     }
     pending?.let { ticket ->
-        val title = if (ticket.need("action") == "launch") tr("Открыть приложение?", "Open app?")
-            else tr("Открыть настройки приложения?", "Open app settings?")
-        Approval(title, ticket.need("name") + "\n" + ticket.need("package"),
-            tr("Разрешить один раз", "Allow once"), !busy) { resolve(ticket, it) }
+        when (ticket.need("action")) {
+            "create" -> Approval(tr("Новый проект в Студии", "New Studio project"),
+                tr("Выберите или создайте папку. Студия получит доступ на чтение. Ранее выданные права сохранятся.",
+                    "Choose or create a folder. Studio gets read access. Existing permissions will be kept."),
+                tr("Выбрать папку", "Choose folder"), !busy) { resolve(ticket, it) }
+            "remove" -> Approval(tr("Убрать проект из Студии?", "Remove project from Studio?"),
+                ticket.need("name") + " · " + ticket.need("project").take(6) + "\n" + removalHint(),
+                tr("Убрать проект", "Remove project"), !busy) { resolve(ticket, it) }
+            else -> {
+                val title = if (ticket.need("action") == "launch") tr("Открыть приложение?", "Open app?")
+                    else tr("Открыть настройки приложения?", "Open app settings?")
+                Approval(title, ticket.need("name") + "\n" + ticket.need("package"),
+                    tr("Разрешить один раз", "Allow once"), !busy) { resolve(ticket, it) }
+            }
+        }
     }
     preview?.let { page ->
         Panel {

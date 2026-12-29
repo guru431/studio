@@ -20,6 +20,8 @@ class Messages(private val onText: (String) -> Unit) {
     private val line = ByteArrayOutputStream()
     private val event = mutableListOf<String>()
     private val blocks = mutableListOf<JsonObject>()
+    // Индекс шлюза учитывает и пропущенные служебные блоки.
+    private var index = 0L
     private var current: JsonObject? = null
     private val value = StringBuilder()
     private var started = false
@@ -45,7 +47,7 @@ class Messages(private val onText: (String) -> Unit) {
     private fun accept(data: JsonObject) {
         require(!stopped)
         val type = data.need("type")
-        if (type.startsWith("content_block_")) require(started && data.num("index") == blocks.size.toLong())
+        if (type.startsWith("content_block_")) require(started && data.num("index") == index)
         when (type) {
             "ping" -> Unit
             "message_start" -> { require(!started); started = true }
@@ -53,11 +55,12 @@ class Messages(private val onText: (String) -> Unit) {
                 require(current == null)
                 current = data.getValue("content_block").jsonObject
                 value.clear()
-                current?.str("text")?.let { value.append(it); onText(it) }
+                if (current?.str("type") == "text") current?.str("text")?.let { value.append(it); onText(it) }
             }
             "content_block_delta" -> {
                 val delta = data.getValue("delta").jsonObject
                 when (current?.need("type")) {
+                    "thinking" -> require(delta.str("type") in listOf("thinking_delta", "signature_delta"))
                     "text" -> {
                         require(delta.str("type") == "text_delta")
                         val fragment = delta.need("text")
@@ -73,11 +76,13 @@ class Messages(private val onText: (String) -> Unit) {
             }
             "content_block_stop" -> {
                 val block = current ?: invalid()
-                blocks += when (block.need("type")) {
-                    "text" -> block.plusFields("text" to value.toString())
-                    "tool_use" -> if (value.isEmpty()) block else block.plusFields("input" to value.toString().obj())
+                when (block.need("type")) {
+                    "thinking", "redacted_thinking" -> Unit
+                    "text" -> blocks += block.plusFields("text" to value.toString())
+                    "tool_use" -> blocks += if (value.isEmpty()) block else block.plusFields("input" to value.toString().obj())
                     else -> invalid()
                 }
+                index++
                 current = null
             }
             "message_delta" -> require(data["delta"]?.jsonObject?.str("stop_reason") !in listOf("max_tokens", "refusal"))
@@ -92,8 +97,11 @@ class Messages(private val onText: (String) -> Unit) {
     }
     fun complete(data: JsonObject): JsonArray {
         require(data.str("type") == "message" && data.str("stop_reason") !in listOf("max_tokens", "refusal"))
-        return checked(data.getValue("content").jsonArray).also { content ->
-            for (block in content) block.jsonObject.str("text")?.let(onText)
+        val visible = data.getValue("content").jsonArray.filterNot {
+            it.jsonObject.str("type") in listOf("thinking", "redacted_thinking")
+        }
+        return checked(JsonArray(visible)).also { content ->
+            for (block in content) if (block.jsonObject.str("type") == "text") onText(block.jsonObject.need("text"))
         }
     }
     private fun checked(content: JsonArray): JsonArray {
@@ -155,6 +163,9 @@ class Gateway(private val send: (JsonObject) -> Boolean, private val queued: () 
                     if (count) data else sse.complete(data)
                 }
             }
+        } catch (e: Denied) {
+            if (e.code != "invalid") throw e
+            refuse("error", tr("Не удалось разобрать ответ модели", "Could not read the model response"))
         } finally {
             replies.remove(id)
             if (!ended) send(obj("t" to "studio_api", "id" to id, "cancel" to true))

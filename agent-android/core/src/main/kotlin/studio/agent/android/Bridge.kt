@@ -2,18 +2,25 @@ package studio.agent.android
 
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.*
-import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.sync.Mutex
 
 class Bridge(
     private val store: Store, private val sessions: Sessions, private val phone: Phone,
     private val scope: CoroutineScope, private val api: Gateway, private val send: (JsonObject) -> Boolean,
     private val now: () -> Long, private val utc: () -> Long, private val notify: (String) -> Unit
 ) {
-    private val active = AtomicReference<Task?>()
+    private val active = ConcurrentHashMap<String, Task>()
+    private val actions = Mutex()
     private val turnLock = Any()
-    fun busy() = active.get() != null
-    fun stop() { active.get()?.job?.cancel() }
-    fun pause(value: Boolean) { active.get()?.pause(value) }
+    fun busy() = active.isNotEmpty()
+    fun stop(id: String? = null) {
+        active.values.filter { id == null || it.id == id }.forEach { it.job.cancel() }
+    }
+    fun pause(value: Boolean, id: String? = null) {
+        active.values.filter { id == null || it.id == id }.forEach { it.pause(value) }
+    }
+    @Synchronized private fun activity() = phone.activity(active.values.map { it.progress() })
     fun disconnected(clear: Boolean) {
         api.disconnect()
         stop()
@@ -34,7 +41,7 @@ class Bridge(
                 if (age > 604800) store.remove(key)
                 continue
             }
-            if (active.get()?.id == row.need("turn")) continue
+            if (active.containsKey(row.need("turn"))) continue
             val data = if ("status" in row) row else row.plusFields("status" to "error",
                 "message" to tr("Задание прервано. Проверьте результат на телефоне", "Task interrupted. Check the outcome on your phone")).also { store.put(key, it) }
             pending += obj("turn" to data["turn"], "project" to data["project"], "chat" to data["chat"],
@@ -76,7 +83,7 @@ class Bridge(
             when (op) {
                 "open" -> { reply(obj()); return }
                 "projects" -> { reply(obj("items" to phone.projects())); return }
-                "android_status", "android_apps", "android_app_action", "android_action_status",
+                "android_status", "android_apps", "android_app_action", "android_project_action", "android_action_status",
                 "files", "read", "raw", "read_part", "file_search", "file_upload", "save", "desktop_status", "desktop_start",
                 "desktop_input", "desktop_frame", "desktop_stop" -> { reply(phone.manual(req)); return }
             }
@@ -89,7 +96,7 @@ class Bridge(
                 val rows = if (!req.flag("include_studio")) emptyList() else store.rows("chat/$pid/").map { row ->
                     obj("chat" to row["chat"], "engine" to "studio", "tag" to "studio", "title" to row["title"],
                         "created" to row["created"], "modified" to row["modified"],
-                        "running" to (row.str("chat") == active.get()?.chat))
+                        "running" to active.values.any { it.pid == pid && row.str("chat") == it.chat })
                 }
                 reply(obj("items" to rows))
                 return
@@ -97,7 +104,7 @@ class Bridge(
             val chat = req.need("chat")
             if (!CHAT.matches(chat) || req.str("engine") != "studio") invalid()
             val key = chatKey(pid, chat)
-            val current = active.get()?.takeIf { it.matches(req) }
+            val current = active.values.firstOrNull { it.matches(req) }
             when (op) {
                 "history" -> {
                     val total = store.get(key)?.num("total") ?: 0L
@@ -148,8 +155,16 @@ class Bridge(
         if (!Regex("[0-9a-f]{64}").matches(token) || !ID.matches(req.need("studio_turn")) || req.need("text").isBlank()) invalid()
         val receipt = "receipt/$token"
         if (store.get(receipt) != null) refuse("conflict", tr("Это задание уже принято. Проверьте историю", "Task already accepted. Check the history"))
-        if (busy()) refuse("busy", tr("Телефон занят", "Phone is busy"))
-        val task = Task(req, mode, now) { send(it) }
+        val pid = req.need("project")
+        if (active.size >= phone.taskLimit() || active.containsKey(req.need("studio_turn")) ||
+            active.values.any { it.matches(req) || it.mode == "system" || mode == "system" ||
+                it.pid == pid && phone.exclusive(pid) })
+            refuse("busy", tr("Дождитесь окончания задания или проверьте лимит в настройках моста",
+                "Wait for a task to finish or check the bridge task limit"))
+        val task = Task(req, mode, now) { frame ->
+            send(frame)
+            if ((frame["e"] as? JsonObject)?.str("k") in listOf("activity", "ask", "asked")) activity()
+        }
         val stamp = utc()
         val record = obj("receipt" to token, "turn" to task.id, "project" to task.pid, "chat" to task.chat, "time" to stamp)
         val chat = store.get(key) ?: obj("chat" to task.chat, "created" to stamp, "title" to req.need("text").take(80))
@@ -171,7 +186,7 @@ class Bridge(
                 task.event("input_accepted")
                 task.event("activity", "state" to "thinking")
                 val before = history(key, maxOf(0, count - 30), count).filterNot { it.flag("private") }
-                task.run(phone, api, before)
+                task.run(phone, api, before, actions)
                 status = "done"
                 reason = tr("Готово", "Done")
             } catch (e: TimeoutCancellationException) {
@@ -199,12 +214,14 @@ class Bridge(
                     } catch (_: Exception) {
                         notify(tr("Не удалось сохранить результат", "Unable to save the outcome"))
                     } finally {
-                        active.compareAndSet(task, null)
+                        active.remove(task.id)
+                        activity()
                     }
                 }
             }
         }
-        active.set(task)
+        active[task.id] = task
+        activity()
         accepted.complete(reply(obj("turn" to task.id)))
     }
 }

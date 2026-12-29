@@ -121,6 +121,7 @@ BODIES = {
     ("GET", "/api/code/agents/1/android/status"): None,
     ("GET", "/api/code/agents/1/android/apps"): None,
     ("GET", "/api/code/agents/1/android/actions/1"): None,
+    ("POST", "/api/code/agents/1/android/projects/action"): {"request_id": "a" * 32, "action": "create"},
     ("POST", "/api/code/agents/1/android/apps/action"): {"request_id": "a" * 32, "package": "org.example.reader",
                                                         "action": "launch"},
     ("POST", "/api/code/agents/1/projects/1/chats/1/pause"): {"turn": "a" * 32},

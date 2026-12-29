@@ -14,7 +14,6 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.PathParser
-import androidx.compose.ui.res.colorResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -22,18 +21,19 @@ import androidx.compose.ui.text.input.*
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 
-// «Бумага» и «Графит», оранжевый акцент Studio из app/static/css/app.css.
+// «Бумага» и «Графит» настольного Studio Agent.
 @Composable
-internal fun StudioTheme(content: @Composable () -> Unit) {
-    val colors = if (isSystemInDarkTheme()) darkColorScheme(
-        primary = Color(0xFFFFAD70), onPrimary = Color(0xFF111111),
-        secondary = Color(0xFFFFAD70), secondaryContainer = Color(0xFF38291F),
+internal fun StudioTheme(theme: String = "system", content: @Composable () -> Unit) {
+    val dark = theme == "dark" || theme == "system" && isSystemInDarkTheme()
+    val colors = if (dark) darkColorScheme(
+        primary = Color(0xFFECECEC), onPrimary = Color(0xFF111111),
+        secondary = Color(0xFFECECEC), secondaryContainer = Color(0xFF383838),
         tertiary = Color(0xFF3ECF8E), error = Color(0xFFF87171), onError = Color(0xFF111111),
         surface = Color(0xFF262626), surfaceVariant = Color(0xFF303030),
         onSurface = Color(0xFFECECEC), onSurfaceVariant = Color(0xFFA3A3A3),
-        outline = Color(0xFF858079), outlineVariant = Color(0xFF3B3833)
+        outline = Color(0xFF858585), outlineVariant = Color(0xFF3D3D3D)
     ) else lightColorScheme(
-        primary = Color(0xFFC45100), onPrimary = Color.White,
+        primary = Color(0xFFC96442), onPrimary = Color.White,
         secondary = Color(0xFFA34505), secondaryContainer = Color(0xFFFFF0E4),
         tertiary = Color(0xFF237348), error = Color(0xFFB42318), onError = Color.White,
         surface = Color.White, surfaceVariant = Color(0xFFEFEBE4),
@@ -44,7 +44,7 @@ internal fun StudioTheme(content: @Composable () -> Unit) {
         small = RoundedCornerShape(9.dp), medium = RoundedCornerShape(12.dp),
         large = RoundedCornerShape(16.dp), extraLarge = RoundedCornerShape(16.dp)
     )) {
-        Surface(Modifier.fillMaxSize(), color = colorResource(R.color.studio_background),
+        Surface(Modifier.fillMaxSize(), color = if (dark) Color(0xFF1B1B1B) else Color(0xFFFBFAF7),
             contentColor = colors.onSurface, content = content)
     }
 }
@@ -60,6 +60,8 @@ internal fun AgentMark(size: Dp) {
 // Линейные значки 24×24, как в app/static/js/icons.js.
 internal enum class Glyph(data: String) {
     Plug("M9 3v5m6-5v5M6 8h12v3a6 6 0 0 1-12 0zM12 17v4"),
+    Activity("M2 12h5l3-9 4 18 3-9h5"),
+    Settings("M4 6h5m4 0h7M4 12h10m4 0h2M4 18h3m4 0h9M9 4h4v4H9zM14 10h4v4h-4zM7 16h4v4H7z"),
     Shield("M12 22s7-3.5 7-10V6l-7-3-7 3v6c0 6.5 7 10 7 10Z M9 12l2 2 4-4"),
     Folder("M3 6.5h6l2 2h10V19H3z"),
     Person("M8 8a4 4 0 1 1 8 0a4 4 0 1 1-8 0M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"),
@@ -99,9 +101,9 @@ internal fun Symbol(glyph: Glyph, tint: Color = LocalContentColor.current, size:
 
 @Composable
 internal fun Panel(content: @Composable ColumnScope.() -> Unit) {
-    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
+    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp), content = content)
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
     }
 }
 

@@ -309,6 +309,23 @@ class FakeMachine:
     def _op_android_app_action(self, req, events):
         return {"waiting": True, "request_id": req["request_id"]}
 
+    def _op_android_project_action(self, req, events):
+        if req["action"] == "remove" and req["project"] == pid("alpha"):
+            raise Refused("invalid", "Встроенный проект")
+        self.phone_project_request = req
+        return {"waiting": True, "request_id": req["request_id"]}
+
+    def _op_android_action_status(self, req, events):
+        ticket = self.phone_project_request
+        assert req["session"] == ticket["session"] and req["request_id"] == ticket["request_id"]
+        if ticket["action"] == "create":
+            self.projects.setdefault("AndroidFolder", {"chats": {}})
+            project = pid("AndroidFolder")
+        else:
+            project = ticket["project"]
+            self.projects = {name: row for name, row in self.projects.items() if pid(name) != project}
+        return {"waiting": False, "status": "ok", "pid": project}
+
     def _op_studio_install(self, req, events):
         assert req["studio_allowed"] is True
         return {"state": "installing"}
@@ -416,8 +433,8 @@ class FakeMachine:
 
     def _op_projects(self, req, events):
         if self.platform == "android":
-            return {"items": [{"pid": pid(name), "name": name, "virtual": name == "alpha",
-                               **{k: row[k] for k in ("upload", "edit") if k in row}}
+            return {"items": [{"pid": pid(name), "name": row.get("label", name), "virtual": name == "alpha",
+                               **{k: row[k] for k in ("upload", "edit", "available") if k in row}}
                               for name, row in self.projects.items()]}
         return {"items": [{"pid": pid(name), "name": name, "dir": p.get("dir", "C:\\work\\projects\\" + name),
                            **{key: p[key] for key in ("last_code_bytes", "code_size_version") if key in p}}

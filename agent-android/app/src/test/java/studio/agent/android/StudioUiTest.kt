@@ -75,20 +75,69 @@ class StudioUiTest {
         screen {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.4f)) {
                 Dashboard(true, true, false, "", {}, if (ticket) "request" else null) { section, _ ->
-                    if (section == Section.Bridge) TaskPanel("Задание выполняется", true, { stopped = true }, {})
-                    else AccessScreen(emptySet(), emptyList(), false, { _, _ -> }, { _, _ -> })
+                    if (section == Section.Activity) TaskPanel("Задание выполняется", true, { stopped = true }, {})
+                    else if (section == Section.Android) AccessScreen(emptySet(), false, { _, _ -> }, {})
                 }
             }
         }
-        ui.onNodeWithText("Доступ").performTouchInput { click() }
+        for (tab in listOf("Статус", "Агенты", "Активность", "Настройки", "Android"))
+            ui.onNodeWithText(tab).assertIsDisplayed()
+        ui.onNodeWithText("Android").performTouchInput { click() }
         ui.onNodeWithText("Просмотр PDF").performScrollTo().assertIsDisplayed()
         ui.runOnIdle { ticket = true }
-        ui.onNodeWithText("Мост").assertIsSelected()
+        ui.onNodeWithText("Активность").assertIsSelected()
         val pause = ui.onNodeWithText("Пауза").getUnclippedBoundsInRoot()
         val resume = ui.onNodeWithText("Продолжить").getUnclippedBoundsInRoot()
         assertTrue(pause.bottom <= resume.top)
         ui.onNodeWithText("Остановить задание").assertIsDisplayed().performTouchInput { click() }
         ui.runOnIdle { assertTrue(stopped) }
+    }
+
+    @Test fun allAppsScrollAndMissingSelectionsCanBeRevoked() {
+        val launcher = (1..80).map { "org.example.app$it" to "App $it" }
+        var selected by mutableStateOf(listOf("org.example.gone", "org.example.app1"))
+        screen {
+            AppList(launcher, selected, false) { id, yes ->
+                selected = if (yes) selected + id else selected - id
+            }
+        }
+        ui.onNode(hasScrollToIndexAction()).performScrollToIndex(79)
+        ui.onNodeWithText("App 80").assertIsDisplayed().performTouchInput { click() }
+        ui.onNodeWithText("Только выбранные · 3").performClick()
+        ui.onNodeWithText("App 1").assertIsOn()
+        ui.onNodeWithText("App 80").assertIsOn()
+        ui.onNodeWithText("org.example.gone").assertIsOn().performClick()
+        ui.onNodeWithText("org.example.gone").assertDoesNotExist()
+        ui.onNode(hasSetTextAction()).performTextInput("80")
+        ui.onNodeWithText("App 1").assertDoesNotExist()
+        ui.onNodeWithText("App 80").assertIsOn()
+    }
+
+    @Test fun settingsAndPermissionDialogWorkOnSmallScreens() {
+        val app = host.get().application as Agent
+        screen {
+            Dashboard(false, false, false, "", {}, null) { section, _ ->
+                if (section == Section.Settings) BridgeSettings(app)
+                if (section == Section.Android) AndroidSettings(app, emptySet(), emptyList(), false,
+                    { _, _ -> }, {}, {}, { _, _ -> }, null, {})
+            }
+        }
+        ui.onNodeWithText("Настройки").performTouchInput { click() }
+        ui.onNodeWithText("Тёмная").performScrollTo().performClick()
+        ui.onNodeWithText("3").performScrollTo().performClick()
+        ui.onNodeWithText("Автозапуск после перезагрузки").performScrollTo().performClick()
+        ui.onNodeWithText("Подключаться при открытии").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals("dark", app.theme.value)
+            assertEquals(3, app.preferences.getInt("limit", 0))
+            assertTrue(app.preferences.getBoolean("boot", false))
+            assertTrue(app.preferences.getBoolean("connect", false))
+        }
+        ui.onNodeWithText("Android").performTouchInput { click() }
+        ui.onNodeWithText("Разрешения Android").performScrollTo().performClick()
+        ui.onNodeWithText("Календарь").performScrollTo().assertIsDisplayed()
+        ui.onNodeWithText("Готово").performClick()
+        ui.onNodeWithText("Календарь").assertDoesNotExist()
     }
 
     @Test
@@ -109,6 +158,13 @@ class StudioUiTest {
         assertTrue(tools(root).isEmpty())
         val folder = obj("uri" to "content://example.org/tree/test", "upload" to true)
         store.put("folder/$pid", folder)
+        store.put("permission/pdf", obj("allowed" to true))
+        assertTrue("latest_pdf" in tools(pid))
+        assertFalse("latest_pdf" in tools(root))
+        app.pdfFolder.value = pid
+        assertTrue("latest_pdf" in tools(root))
+        store.remove("permission/pdf")
+        app.pdfFolder.value = ""
         store.put("permission/apps", obj("allowed" to true))
         store.put("permission/window", obj("allowed" to true))
         store.put("permission/notifications", obj("allowed" to true))
@@ -142,7 +198,7 @@ class StudioUiTest {
         screen {
             Page {
                 ProfileScreen(binding, true, false, 0, app.update.collectAsState().value, { fail("Debug install") }, {}, {}, {})
-                DeviceAccess(app, setOf("apps", "window"), false, { _, _ -> }, {}, {})
+                AndroidSettings(app, setOf("apps", "window"), emptyList(), false, { _, _ -> }, {}, {}, { _, _ -> }, null, {})
             }
         }
         ui.onNodeWithText("Studio Agent 1.0.0").assertExists()
@@ -162,11 +218,11 @@ class StudioUiTest {
         screen {
             Page {
                 val permitted = setOf("apps", "window", "pdf") + if (preinstalled) setOf("preinstalled") else emptySet()
-                AccessScreen(permitted, emptyList(), false, { _, _ -> }, { _, _ -> }, choice) { choice = it }
-                DeviceAccess(app, permitted, false, { id, yes ->
+                AndroidSettings(app, permitted, emptyList(), false, { _, _ -> }, {}, {}, { _, _ -> }, choice) { choice = it }
+                AccessScreen(permitted, false, { id, yes ->
                     assertEquals("preinstalled", id)
                     preinstalled = yes
-                }, {}, {})
+                }, {})
             }
         }
         ui.onNodeWithText("Studio Agent").performScrollTo().assertIsOff().performTouchInput { click() }

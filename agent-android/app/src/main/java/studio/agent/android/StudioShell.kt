@@ -21,10 +21,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.*
 
 internal enum class Section(val glyph: Glyph, private val ru: String, private val en: String) {
-    Bridge(Glyph.Plug, "Мост", "Bridge"),
-    Access(Glyph.Shield, "Доступ", "Access"),
-    Files(Glyph.Folder, "Файлы", "Files"),
-    Profile(Glyph.Person, "Профиль", "Profile");
+    Status(Glyph.Plug, "Статус", "Status"),
+    Agents(Glyph.Code, "Агенты", "Agents"),
+    Activity(Glyph.Activity, "Активность", "Activity"),
+    Settings(Glyph.Settings, "Настройки", "Settings"),
+    Android(Glyph.Phone, "Android", "Android");
 
     val title get() = tr(ru, en)
 }
@@ -65,18 +66,18 @@ internal fun Banner(text: String, dismiss: () -> Unit) {
 @Composable
 internal fun ColumnScope.Page(centered: Boolean = false, scroll: ScrollState = rememberScrollState(),
                               content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(16.dp),
+    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = if (centered) Arrangement.Center else Arrangement.Top) {
         Column(Modifier.widthIn(max = if (centered) 440.dp else 560.dp).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
+            verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
     }
 }
 
 @Composable
 internal fun ColumnScope.Dashboard(online: Boolean, running: Boolean, busy: Boolean, notice: String, dismiss: () -> Unit,
                                    request: Any?, content: @Composable ColumnScope.(Section, (Section) -> Unit) -> Unit) {
-    var section by rememberSaveable { mutableStateOf(Section.Bridge) }
+    var section by rememberSaveable { mutableStateOf(Section.Status) }
     val scroll = rememberScrollState()
     val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
@@ -84,11 +85,11 @@ internal fun ColumnScope.Dashboard(online: Boolean, running: Boolean, busy: Bool
         focus.clearFocus()
         section = target
     }
-    BackHandler(section != Section.Bridge) { open(Section.Bridge) }
+    BackHandler(section != Section.Status) { open(Section.Status) }
     LaunchedEffect(section) { scroll.scrollTo(0) }
     LaunchedEffect(request) {
         if (request != null) {
-            open(Section.Bridge)
+            open(Section.Activity)
             scroll.scrollTo(0)
         }
     }
@@ -114,7 +115,8 @@ internal fun ColumnScope.Dashboard(online: Boolean, running: Boolean, busy: Bool
                 for (target in Section.entries) {
                     val selected = section == target
                     val tint = if (selected) colors.secondary else colors.onSurfaceVariant
-                    Column(Modifier.weight(1f).selectable(selected, role = Role.Tab) { open(target) }
+                    val wide = target == Section.Activity || target == Section.Settings
+                    Column(Modifier.weight(if (wide) 1.35f else 1f).selectable(selected, role = Role.Tab) { open(target) }
                         .padding(bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Spacer(Modifier.width(38.dp).height(3.dp).background(
                             if (selected) tint else Color.Transparent, CircleShape))
@@ -122,7 +124,7 @@ internal fun ColumnScope.Dashboard(online: Boolean, running: Boolean, busy: Bool
                         Symbol(target.glyph, tint)
                         Spacer(Modifier.height(3.dp))
                         Text(target.title, color = tint, textAlign = TextAlign.Center,
-                            fontSize = 12.sp, lineHeight = 16.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+                            fontSize = 11.sp, lineHeight = 14.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
                     }
                 }
             }

@@ -1340,6 +1340,19 @@ MCP проекта допускает `claude`, `codex`, `opencode`, `deepseek`,
 Просьбы `android_status` и `android_action_status` не продлевают PIN. `android_apps` принимает `cursor`
 и `limit` до 100. `android_app_action` принимает `package`, `action` (launch или settings) и случайный
 `request_id` из 32 шестнадцатеричных цифр. Ответ `waiting=true` требует решения на телефоне.
+С APK 0.5.0 и `hello.android_projects=true` просьба `android_project_action` принимает `request_id`
+того же вида и `action=create` без пути либо `action=remove` с `project` (16 hex). Только владелец
+после открытия по PIN. Мост предлагает выбрать папку через Android или подтвердить отключение
+существующей папки. Встроенный проект исключён. Прежняя привязка папки сохраняет свой `pid`.
+Опрос `android_action_status` из той же сессии возвращает `waiting`, затем `status=ok` и `pid`
+либо `status=denied`. Срок решения пять минут. Удаление из списка сохраняет файлы и переписку.
+Повтор с тем же идентификатором не открывает второй запрос. URI не покидает телефон.
+
+Мост 0.5.0 читает ответы Messages в JSON и SSE, пропуская `thinking` и `redacted_thinking`.
+События `thinking_delta` и `signature_delta` не попадают в историю или следующий запрос.
+В потоке каждый служебный блок занимает свой индекс. Для запуска инструмента нужны завершённый
+блок, `message_stop` и конец ответа шлюза.
+
 Для паузы и продолжения нужны `android_pause` или `android_resume` и точный `turn` текущего чата.
 В карточке `ask` с `local=true` разрешение принимает только телефон. Браузер может отказать.
 Папка с `upload=true` разрешает добавление новых файлов. При дополнительном `edit=true` в обычной папке

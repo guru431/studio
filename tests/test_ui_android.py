@@ -44,6 +44,53 @@ def test_settings_shows_published_android_installer(browser, live, monkeypatch, 
 
 
 @pytest.mark.parametrize("width", [320, 1280])
+def test_phone_projects_explain_sources_and_wait_for_local_confirmation(browser, live, width):
+    login = f"android-projects-{width}"
+    live.add_user(login)
+    phone = code_machine()
+    phone.platform = "android"
+    phone.pin_timeout = phone.passive_requests = True
+    phone.projects["beta"].update(label="Studio", available=False)
+    phone.projects["other"] = {"label": "Studio"}
+    aid, server = code_online(live, login, phone)
+    try:
+        rows = "document.querySelectorAll('#code-projects li[data-pid]')"
+        remove = f"#code-projects [data-pid='{pid('beta')}'] .code-phone-remove"
+        result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *code_open(aid)[:-1],
+            ("wait", f"{rows}.length === 3"),
+            ("eval", "projects", """(() => {
+                const list = document.querySelector('#code-projects');
+                return [list.textContent.includes('Управление телефоном'), list.textContent.includes('Папка недоступна'),
+                    !list.querySelector('.code-project-journals,.code-project-git'),
+                    new Set([...list.querySelectorAll('.code-project-name')].map(e => e.textContent)).size,
+                    list.querySelectorAll('.code-phone-remove').length];
+            })()"""),
+            ("eval", "fits", f"""(() => {{
+                const btn = document.querySelector("{remove}");
+                btn.scrollIntoView({{block:'center'}});
+                const r = btn.getBoundingClientRect();
+                return document.documentElement.scrollWidth <= innerWidth && r.width >= 24 &&
+                    [3, r.width/2, r.width-3].every(x => btn.contains(document.elementFromPoint(r.left+x, r.top+r.height/2)));
+            }})()"""),
+            ("click", remove), ("wait", "document.querySelector('#phone-project-send')"),
+            ("click", "#phone-project-send"), ("wait", f"{rows}.length === 2"),
+            ("click", "#code-project-create"), ("wait", "document.querySelector('#phone-project-send')"),
+            ("click", "#phone-project-send"),
+            ("wait", "document.querySelector('#phone-project')?.textContent.includes('Активность')"),
+            ("wait", "document.querySelector('#code-place .code-place-project')?.textContent === 'AndroidFolder'"),
+            ("eval", "count", f"{rows}.length")], width=width, mobile=width == 320, touch=width == 320)
+    finally:
+        server.stop()
+    assert not result.get("failed"), result
+    assert result["values"]["projects"] == [True, True, True, 3, 2]
+    assert result["values"]["fits"] and result["values"]["count"] == 3
+    removed, created = code_requests(phone, "android_project_action")
+    assert removed["project"] == pid("beta") and removed["action"] == "remove"
+    assert "project" not in created and created["action"] == "create"
+    assert all(r["passive"] for r in code_requests(phone, "android_action_status"))
+
+
+@pytest.mark.parametrize("width", [320, 1280])
 @pytest.mark.parametrize("edit", [False, True])
 def test_android_folder_edit_requires_explicit_grant(browser, live, width, edit):
     login = f"android-files-{width}-{int(edit)}"
@@ -187,6 +234,13 @@ def test_phone_screen_gestures_and_close(live, engine, width):
                 page.locator("#code-pin-input").fill(phone.pin)
                 page.locator("#code-pin-open").tap()
                 page.locator("#code-projects li[data-pid]").first.wait_for()
+                for selector in (".code-phone-remove", "#code-project-create"):
+                    page.locator(selector).tap()
+                    prompt = page.locator("#phone-project")
+                    pw.expect(prompt.locator("#phone-project-send")).to_be_visible()
+                    assert prompt.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
+                    prompt.locator(".dialog-close").tap()
+                assert not code_requests(phone, "android_project_action")
                 page.locator(".code-agent-info").tap()
                 dialog = page.locator("#code-phone")
                 dialog.get_by_role("button", name="Экран", exact=True).tap()

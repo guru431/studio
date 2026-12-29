@@ -6,6 +6,7 @@ import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.*
@@ -15,6 +16,9 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.core.view.WindowCompat
+import androidx.core.net.toUri
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.documentfile.provider.DocumentFile
@@ -28,8 +32,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
+        if (savedInstanceState == null && app.preferences.getBoolean("connect", false)) app.startLink()
         setContent {
-            StudioTheme {
+            val theme by app.theme.collectAsState()
+            val dark = theme == "dark" || theme == "system" && androidx.compose.foundation.isSystemInDarkTheme()
+            SideEffect {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
+            StudioTheme(theme) {
                 Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding(),
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     Studio(app, this@MainActivity)
@@ -61,7 +74,8 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
     val online by app.online.collectAsState()
     val status by app.status.collectAsState()
     val running by app.running.collectAsState()
-    val task by app.task.collectAsState()
+    val active by app.active.collectAsState()
+    val serverVersion by app.serverVersion.collectAsState()
     val lastSeen by app.lastSeen.collectAsState()
     val allowed by app.allowed.collectAsState()
     val update by app.update.collectAsState()
@@ -121,22 +135,24 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
             }
         }
     }
-    var addFiles by remember { mutableStateOf(false) }
+    var addFiles by rememberSaveable { mutableStateOf(false) }
+    var restoreId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pickerTicket by rememberSaveable { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         val data = binding
-        if (uri != null && data != null) reload {
-            val store = app.vault.device(data)
-            val root = DocumentFile.fromTreeUri(app, uri) ?: invalid()
-            val title = root.name ?: invalid()
-            val old = store.rows("folder/").singleOrNull { it.str("uri") == uri.toString() }
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or (if (addFiles) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0)
-            app.contentResolver.takePersistableUriPermission(uri, flags)
-            if (!addFiles && old?.flag("upload") == true)
-                app.contentResolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            val id = old?.need("pid") ?: generateSequence { fresh(8) }
-                .first { it != store.get("device")?.str("pid") && store.get("folder/$it") == null }
-            store.put("folder/$id", obj("pid" to id, "name" to (old?.str("name") ?: title), "uri" to uri.toString(),
-                "upload" to addFiles, "edit" to addFiles))
+        val remote = pickerTicket
+        val restore = restoreId
+        val write = addFiles
+        pickerTicket = null
+        restoreId = null
+        if (data != null && (uri != null || remote != null)) reload {
+            val phone = AndroidPhone(app, app.vault.device(data))
+            if (remote != null) {
+                val ticket = app.pending.value?.takeIf { it.str("request_id") == remote && it.str("action") == "create" }
+                    ?: refuse("gone", tr("Запрос закрыт", "Request closed"))
+                phone.resolve(ticket, uri != null, uri)
+                if (uri == null) return@reload tr("Выбор отменён", "Selection canceled")
+            } else phone.connectFolder(uri ?: invalid(), write, restore)
             tr("Папка доступна владельцу в Студии", "The owner can access this folder in Studio")
         }
     }
@@ -156,7 +172,10 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
     }
     val store = app.vault.device(data)
     fun permission(id: String, yes: Boolean) {
-        if (!yes) app.link?.stopTask()
+        if (!yes) {
+            app.link?.stopTask()
+            if (id == "pdf") app.pdfFolder.value = ""
+        }
         reload { store.put("permission/$id", obj("name" to id, "allowed" to yes)); "" }
     }
     val grants = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
@@ -174,33 +193,130 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
             activity.startForegroundService(Intent(activity, ProjectionService::class.java).putExtra("grant", result.data))
         }
     }
-    Dashboard(online, running, busy, notice, { notice = "" }, decision ?: pending ?: preview) { section, open ->
+    fun toggle() {
+        if (running) app.link?.disconnect()
+        else {
+            if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+            app.startLink()
+        }
+    }
+    val request = decision ?: pending ?: preview
+    Dashboard(online, running, busy, notice, { notice = "" }, request) { section, open ->
         when (section) {
-            Section.Bridge -> {
+            Section.Status -> {
+                Connection(data, online, running, status, lastSeen, busy, ::toggle)
+                Panel {
+                    Summary(Glyph.Activity, Section.Activity.title, when {
+                        decision != null || pending != null -> tr("Ждёт решения", "Waiting for approval")
+                        else -> tr("В работе · ", "Running · ") + active.size + " / " + app.preferences.getInt("limit", 1)
+                    }) { open(Section.Activity) }
+                    if (active.isNotEmpty()) Action(tr("Остановить все задания", "Stop all tasks"), Glyph.Stop, style = Style.Stop) {
+                        app.link?.stopTask()
+                    }
+                }
+                Shortcuts(permitted, online, allowed, folders.count { it.str("uri") != null }, update, open)
+                Hint("Studio Agent " + BuildConfig.VERSION_NAME +
+                    if (online && serverVersion.isNotBlank()) " · Studio $serverVersion" else "")
+            }
+            Section.Agents -> AgentsScreen("cli" in permitted, online, allowed, busy, { permission("cli", it) }) {
+                if (app.link?.checkAgent() == true) notice = tr("Проверка запрошена", "Check requested")
+            }
+            Section.Activity -> {
                 Requests(decision, pending, preview, busy,
                     respond = { item, yes ->
                         if (!app.locked()) runCatching { item.respond(yes) }
                             .onFailure { notice = tr("Запрос закрыт", "Request closed") }
                     },
-                    resolve = { ticket, yes -> reload {
-                        AndroidPhone(app, store).resolve(ticket, yes)
-                        tr("Решение принято", "Decision recorded")
-                    } },
+                    resolve = { ticket, yes ->
+                        if (yes && ticket.str("action") == "create") {
+                            pickerTicket = ticket.need("request_id")
+                            picker.launch(null)
+                        } else reload {
+                            AndroidPhone(app, store).resolve(ticket, yes)
+                            tr("Решение принято", "Decision recorded")
+                        }
+                    },
                     close = { app.preview.value = null })
-                if (running && task.isNotEmpty()) TaskPanel(task, app.link?.busy() == true,
-                    stop = { app.link?.stopTask() }, pause = { app.link?.pause(it) })
-                Connection(data, online, running, status, lastSeen, busy) {
-                    if (running) app.link?.disconnect()
-                    else {
-                        if (Build.VERSION.SDK_INT >= 33) notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        runCatching { activity.startForegroundService(Intent(activity, LinkService::class.java).setAction("connect")) }
-                            .onFailure { notice = tr("Проверьте разрешения фоновой службы", "Check foreground service permissions") }
-                    }
-                }
-                Shortcuts(permitted, online, allowed, folders.count { it.str("uri") != null }, update, open)
+                ActivityScreen(app, store, folders, active)
             }
-            Section.Access -> {
-                AccessScreen(permitted, apps, busy, ::permission, allow = { id, yes ->
+            Section.Settings -> {
+                BridgeSettings(app)
+                FolderSettings(folders, busy, addFiles, { addFiles = it },
+                    pickFolder = { id ->
+                        restoreId = id
+                        picker.launch(null)
+                    },
+                    rename = { row, title -> reload {
+                        store.put("folder/" + row.need("pid"), row.plusFields("name" to title))
+                        ""
+                    } },
+                    disconnect = { row, remove ->
+                        if (active.isNotEmpty()) notice = tr("Сначала завершите задания", "Finish running tasks first")
+                        else reload {
+                            AndroidPhone(app, store).disconnectFolder(row, remove)
+                            tr("Доступ отозван", "Access revoked")
+                        }
+                    },
+                    restore = { row -> reload {
+                        store.put("folder/" + row.need("pid"), row.plusFields("removed" to false))
+                        tr("Проект возвращён без доступа к файлам", "Project restored without file access")
+                    } })
+                ProfileScreen(data, running, busy, tries, update,
+                    install = { release ->
+                        if (app.link?.busy() != false) notice = tr("Дождитесь завершения задания", "Wait for the task to finish")
+                        else reload {
+                            val installer = app.prepareUpdate(data, release)
+                            if (app.link?.busy() != false || app.locked()) refuse("busy", tr("Повторите после завершения задания", "Try again when the task is done"))
+                            activity.runOnUiThread {
+                                if (app.link?.busy() == false && !activity.isFinishing && !activity.isDestroyed && !app.locked()) {
+                                    app.link?.disconnect()
+                                    runCatching { activity.startActivity(installer) }
+                                        .onFailure { notice = tr("Проверьте разрешение на установку приложений", "Check package installation permissions") }
+                                }
+                            }
+                            tr("Подтвердите установку в Android. Затем включите связь вручную", "Confirm installation in Android. Then reconnect manually")
+                        }
+                    },
+                    changePin = { pin -> reload {
+                        store.setPin(pin)
+                        tr("PIN изменён, прежние сеансы закрыты", "PIN changed. Previous sessions closed")
+                    } },
+                    deleteHistory = { reload {
+                        check(!app.running.value)
+                        store.transaction {
+                            store.remove("chat/")
+                            store.remove("message/")
+                            store.remove("mode/")
+                        }
+                        tr("История удалена", "History deleted")
+                    } },
+                    unpair = { reload {
+                        if (app.revoke(data)) tr("Ключ отозван", "Key revoked") else tr("Ключ уже недействителен", "Key is already invalid")
+                    } })
+            }
+            Section.Android -> {
+                AndroidSettings(app, permitted, apps, busy, permission = { id, yes ->
+                    when {
+                        yes && id == "contacts" -> grants.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS))
+                        yes && id == "calendar" -> grants.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
+                        else -> permission(id, yes)
+                    }
+                }, settings = { action ->
+                    val intent = Intent(action)
+                    if (action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS || action == Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                        intent.data = ("package:" + app.packageName).toUri()
+                    runCatching { activity.startActivity(intent) }
+                        .onFailure { notice = tr("Откройте настройки Android вручную", "Open Android settings manually") }
+                }, share = {
+                    if (app.windows == null) notice = tr("Включите службу в специальных возможностях", "Enable the accessibility service")
+                    else {
+                        val manager = app.getSystemService(MediaProjectionManager::class.java)
+                        projection.launch(if (Build.VERSION.SDK_INT >= 34)
+                            manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                            else manager.createScreenCaptureIntent())
+                    }
+                },
+                allow = { id, yes ->
                     if (!yes) app.link?.stopTask()
                     reload {
                         if (yes) store.put("allow/$id/", obj("package" to id)) else store.remove("allow/$id/")
@@ -213,81 +329,17 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
                         ""
                     }
                 })
-                DeviceAccess(app, permitted, busy, permission = { id, yes ->
-                    when {
-                        yes && id == "contacts" -> grants.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS))
-                        yes && id == "calendar" -> grants.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
-                        else -> permission(id, yes)
-                    }
-                }, settings = { action ->
-                    runCatching { activity.startActivity(Intent(action)) }
-                        .onFailure { notice = tr("Откройте настройки Android вручную", "Open Android settings manually") }
-                }, share = {
-                    if (app.windows == null) notice = tr("Включите службу в специальных возможностях", "Enable the accessibility service")
-                    else {
-                        val manager = app.getSystemService(MediaProjectionManager::class.java)
-                        projection.launch(if (Build.VERSION.SDK_INT >= 34)
-                            manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
-                            else manager.createScreenCaptureIntent())
-                    }
-                })
+                MediaChoices(folders, selected, photo, busy, "pdf" in permitted,
+                    select = { id ->
+                        if (app.link?.busy() == true) notice = tr("Завершите задание и трансляцию", "Finish the task and screen sharing")
+                        else app.pdfFolder.value = id
+                    },
+                    pickPhoto = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    revokePhoto = { row ->
+                        app.link?.stopTask()
+                        reload { store.remove("photo"); app.releaseFolder(row); tr("Доступ к фото отозван", "Photo access revoked") }
+                    })
             }
-            Section.Files -> FilesScreen(folders, selected, photo, busy, addFiles, { addFiles = it },
-                pickFolder = { picker.launch(null) },
-                pickPhoto = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
-                revokePhoto = { row ->
-                    app.link?.stopTask()
-                    reload { store.remove("photo"); app.releaseFolder(row); tr("Доступ к фото отозван", "Photo access revoked") }
-                },
-                rename = { row, title -> reload {
-                    store.put("folder/" + row.need("pid"), row.plusFields("name" to title))
-                    ""
-                } },
-                select = { id ->
-                    if (app.link?.busy() == true) notice = tr("Завершите задание и трансляцию", "Finish the task and screen sharing")
-                    else app.pdfFolder.value = id
-                },
-                revoke = { row ->
-                    app.link?.stopTask()
-                    app.pdfFolder.compareAndSet(row.need("pid"), "")
-                    reload {
-                        store.put("folder/" + row.need("pid"), JsonObject(row - "uri"))
-                        app.releaseFolder(row)
-                        tr("Доступ отозван", "Access revoked")
-                    }
-                })
-            Section.Profile -> ProfileScreen(data, running, busy, tries, update,
-                install = { release ->
-                    if (app.link?.busy() != false) notice = tr("Дождитесь завершения задания", "Wait for the task to finish")
-                    else reload {
-                        val installer = app.prepareUpdate(data, release)
-                        if (app.link?.busy() != false || app.locked()) refuse("busy", tr("Повторите после завершения задания", "Try again when the task is done"))
-                        activity.runOnUiThread {
-                            if (app.link?.busy() == false && !activity.isFinishing && !activity.isDestroyed && !app.locked()) {
-                                app.link?.disconnect()
-                                runCatching { activity.startActivity(installer) }
-                                    .onFailure { notice = tr("Проверьте разрешение на установку приложений", "Check package installation permissions") }
-                            }
-                        }
-                        tr("Подтвердите установку в Android. Затем включите связь вручную", "Confirm installation in Android. Then reconnect manually")
-                    }
-                },
-                changePin = { pin -> reload {
-                    store.setPin(pin)
-                    tr("PIN изменён, прежние сеансы закрыты", "PIN changed. Previous sessions closed")
-                } },
-                deleteHistory = { reload {
-                    check(!app.running.value)
-                    store.transaction {
-                        store.remove("chat/")
-                        store.remove("message/")
-                        store.remove("mode/")
-                    }
-                    tr("История удалена", "History deleted")
-                } },
-                unpair = { reload {
-                    if (app.revoke(data)) tr("Ключ отозван", "Key revoked") else tr("Ключ уже недействителен", "Key is already invalid")
-                } })
         }
     }
 }

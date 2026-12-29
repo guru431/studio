@@ -96,6 +96,27 @@ def test_welcome_pin_and_owner_boundary(studio):
     assert row["platform"] == "android" and not row["online"]
 
 
+def test_phone_project_actions_require_owner_pin_and_capability(studio):
+    _, _, _, link, root = phone(studio)
+    c = studio.c
+    data = {"action": "create", "request_id": "c" * 32}
+    path = root + "/android/projects/action"
+    assert c.post(path, json=data).status_code == 409
+    assert c.post(root + "/open", json={"pin": "1234"}).status_code == 204
+    assert c.get("/api/agents").json()["items"][0]["android_projects"]
+    assert c.post(path, json=data | {"project": pid("beta")}).status_code == 422
+    assert c.post(path, json=data | {"action": "remove"}).status_code == 422
+    assert c.post(path, json=data | {"uri": "content://example.org"}).status_code == 422
+    assert c.post(path, json=data).status_code == 202
+    assert link.machine.requests[-1]["op"] == "android_project_action"
+    result = c.get(root + "/android/actions/" + data["request_id"])
+    assert result.json()["pid"] == pid("AndroidFolder") and link.machine.requests[-1]["passive"]
+    link.hello.pop("android_projects")
+    assert c.post(path, json=data).status_code == 409
+    signin(studio, "admin")
+    assert c.post(path, json=data).status_code == 404
+
+
 def test_profile_receipt_and_completion(studio):
     _, _, _, link, root = phone(studio)
     c = studio.c

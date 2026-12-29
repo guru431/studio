@@ -2497,6 +2497,10 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   border: 1px solid var(--line); border-radius: 2px; pointer-events: none; }
 @media (hover: hover) { .code-project-mirror-count:hover::before { border-color: var(--accent); } }
 .code-project-summary { display: flex; flex-wrap: nowrap; align-items: baseline; gap: var(--space-1); overflow-x: auto; }
+.code-phone-project .code-project { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.code-phone-project .code-project-summary { grid-column: 1; display: block; white-space: normal; overflow-wrap: anywhere; }
+.code-phone-remove { grid-column: 2; grid-row: 1 / 3; }
+#phone-project { overflow-wrap: anywhere; }
 .code-project-metrics a { text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 2px; }
 .code-project-git, .code-project-github, .code-project-remote, .code-project-summary > [aria-hidden], .code-project-summary > .error { flex: none; }
 .code-project-modified, .code-project-size { flex: none; white-space: nowrap; }

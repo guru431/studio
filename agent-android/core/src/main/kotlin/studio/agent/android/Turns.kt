@@ -3,6 +3,8 @@ package studio.agent.android
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 
 interface Store {
@@ -14,6 +16,9 @@ interface Store {
 }
 
 interface Phone {
+    fun taskLimit() = 1
+    fun exclusive(pid: String) = false
+    fun activity(tasks: List<RunningTask>) {}
     fun projects(): List<JsonObject>
     fun manual(req: JsonObject): JsonObject
     fun tools(pid: String): List<JsonObject>
@@ -22,6 +27,8 @@ interface Phone {
     fun finished(task: Task) {}
     suspend fun use(task: Task, name: String, params: JsonObject): JsonObject
 }
+
+data class RunningTask(val id: String, val project: String, val model: String, val paused: Boolean, val waiting: Boolean)
 
 fun outcome(status: String, summary: String, data: JsonObject? = null, changed: Boolean? = false) =
     obj("status" to status, "verified" to (status == "ok"), "changed" to changed,
@@ -43,13 +50,14 @@ class Task(val request: JsonObject, val mode: String, private val now: () -> Lon
     private val paused = MutableStateFlow(false)
     private var budget = 900_000L
     private var resumed = now()
-    private var card: JsonObject? = null
+    @Volatile private var card: JsonObject? = null
     private var choice: CompletableDeferred<Boolean>? = null
     private val denials = mutableSetOf<String>()
     private val steps = mutableListOf<JsonObject>()
     private val text = StringBuilder()
     lateinit var job: Job
     fun actionable() = job.isActive && !paused.value
+    fun progress() = RunningTask(id, pid, recipient, paused.value, card != null)
     fun declined() = denials.isNotEmpty()
     fun matches(req: JsonObject) = pid == req.str("project") && chat == req.str("chat")
     fun event(kind: String, vararg fields: Pair<String, Any?>) {
@@ -128,7 +136,7 @@ class Task(val request: JsonObject, val mode: String, private val now: () -> Lon
             .jsonArray.joinToString(" ") { it.jsonObject.need("text") }.take(4096)
     }
 
-    suspend fun run(phone: Phone, api: Gateway, history: List<JsonObject>) {
+    suspend fun run(phone: Phone, api: Gateway, history: List<JsonObject>, actions: Mutex) {
         gateway = api
         val messages = history.filter { it.str("text")?.isNotEmpty() == true }.map {
             obj("role" to it.need("role"), "content" to it.need("text"))
@@ -195,7 +203,11 @@ class Task(val request: JsonObject, val mode: String, private val now: () -> Lon
                     if (!safe) invalid()
                     if (effect in uncertain) refuse("conflict", tr("Проверьте результат предыдущего вызова", "Check the previous action first"))
                     event("activity", "state" to "tool", "tool" to name)
-                    phone.use(this, name, input)
+                    // Карточки, окно и выбранные документы на устройстве общие.
+                    actions.withLock {
+                        ready()
+                        phone.use(this, name, input)
+                    }
                 } catch (e: Denied) {
                     outcome("denied", e.reason)
                 } catch (e: CancellationException) {

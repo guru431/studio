@@ -245,7 +245,7 @@ HELLO_FLAGS = (
     "file_search", "software_installations", "deepseek_models", "antigravity_models", "pi_models",
     "deepseek_usage", "antigravity_usage", "self_check", "agent_log", "open_asks", "answer_takeover",
     "chat_manage", "file_upload_parts", "file_read_parts", "codex_prompt_revert", "claude_models",
-    "claude_installed", "chat_search_all", "skills", "android_v1", "desktop_touch", "android_system",
+    "claude_installed", "chat_search_all", "skills", "android_v1", "desktop_touch", "android_system", "android_projects",
 )
 # Предел каталога, формат ID, уровни рассуждения, длина значения по умолчанию.
 HELLO_CATALOGS = {

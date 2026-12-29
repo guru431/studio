@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
 import android.os.SystemClock
+import androidx.core.content.edit
 import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 import kotlinx.coroutines.*
@@ -15,18 +16,31 @@ import okhttp3.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 
+class BootReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != Intent.ACTION_BOOT_COMPLETED) return
+        val app = context.applicationContext as Agent
+        if (app.preferences.getBoolean("boot", false)) app.startLink()
+    }
+}
+
 class Agent : Application() {
     val http = OkHttpClient.Builder()
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .pingInterval(20, TimeUnit.SECONDS).build()
     val vault by lazy { Vault.open(this) }
+    val preferences by lazy { getSharedPreferences("bridge", MODE_PRIVATE) }
+    val theme by lazy { MutableStateFlow(preferences.getString("theme", "system") ?: "system") }
     val status = MutableStateFlow(tr("Отключено", "Disconnected"))
     val task = MutableStateFlow("")
+    val active = MutableStateFlow(emptyList<RunningTask>())
     val lastSeen = MutableStateFlow(0L)
     val online = MutableStateFlow(false)
     val running = MutableStateFlow(false)
     val allowed = MutableStateFlow(false)
+    val serverVersion = MutableStateFlow("")
     val pending = MutableStateFlow<JsonObject?>(null)
+    val manualLock = Any()
     val decision = MutableStateFlow<Decision?>(null)
     val preview = MutableStateFlow<android.graphics.Bitmap?>(null)
     val pdfFolder = MutableStateFlow("")
@@ -36,6 +50,12 @@ class Agent : Application() {
     @Volatile var windows: WindowService? = null
     @Volatile var alerts: Alerts? = null
     @Volatile var link: LinkService? = null
+
+    fun startLink() {
+        if (running.value) return
+        runCatching { startForegroundService(Intent(this, LinkService::class.java).setAction("connect")) }
+            .onFailure { status.value = tr("Проверьте разрешения фоновой службы", "Check foreground service permissions") }
+    }
 
     fun enroll(url: String, login: String, password: String, name: String, code: String, pin: String) {
         require(PIN.matches(pin) && url == origin(url) && name.isNotBlank() && login.isNotBlank() && password.isNotEmpty())
@@ -86,6 +106,9 @@ class Agent : Application() {
             vault.remove("binding")
         }
         pdfFolder.value = ""
+        preferences.edit { remove("boot"); remove("connect"); remove("limit") }
+        task.value = ""
+        lastSeen.value = 0L
         pending.value = null
         checkRelease(null)
         return code == 204
@@ -170,11 +193,11 @@ class LinkService : Service() {
         return START_NOT_STICKY
     }
 
-    fun pause(value: Boolean) {
+    fun pause(value: Boolean, id: String? = null) {
         if (bridge?.busy() != true || !value && app.locked()) return
-        bridge?.pause(value)
-        app.task.value = if (value) tr("Пауза", "Pause") else tr("Продолжение", "Resuming")
+        bridge?.pause(value, id)
     }
+    fun stopOne(id: String) { bridge?.stop(id) }
     fun stopTask() {
         bridge?.stop()
         app.pending.value = null
@@ -191,6 +214,7 @@ class LinkService : Service() {
         io.cancel()
         app.online.value = false
         app.running.value = false
+        app.active.value = emptyList()
         app.screen.close()
         app.privileges.revoke()
         app.link = null
@@ -244,6 +268,7 @@ class LinkService : Service() {
     }
 
     private fun send(frame: JsonObject): Boolean = socket?.send(frame.toString()) == true
+    fun checkAgent() = send(obj("t" to "studio_check", "id" to fresh(), "probe" to false))
     private inner class Channel(
         val engine: Bridge, val sessions: Sessions, val api: Gateway, val aid: Long
     ) : WebSocketListener() {
@@ -269,11 +294,12 @@ class LinkService : Service() {
                 val frame = text.obj()
                 if (!connected) {
                     app.allowed.value = welcome(frame, aid)
+                    app.serverVersion.value = frame.str("studio_version").orEmpty()
                     runCatching { app.checkRelease(frame["android_release"] as? JsonObject) }
                     requests.launch {
                         while (isActive) {
                             delay(30 * 60_000L)
-                            webSocket.send(obj("t" to "studio_check", "id" to fresh(), "probe" to false).toString())
+                            checkAgent()
                         }
                     }
                     connected = true
@@ -299,7 +325,9 @@ class LinkService : Service() {
                     "close" -> {
                         sessions.close(frame.need("session"))
                         app.screen.close(frame.need("session"))
-                        if (app.pending.value?.str("session") == frame.str("session")) app.pending.value = null
+                        app.pending.value?.takeIf { it.str("session") == frame.str("session") }?.let {
+                            app.pending.compareAndSet(it, null)
+                        }
                     }
                     "completion_ack" -> engine.acknowledge(frame.need("turn"))
                     "studio_api" -> api.receive(frame)

@@ -61,6 +61,7 @@ pub fn bridge_runtime<'py>(
         || flag("android_v1")
         || flag("desktop_touch")
         || flag("android_system")
+        || flag("android_projects")
     {
         return Err(invalid());
     }

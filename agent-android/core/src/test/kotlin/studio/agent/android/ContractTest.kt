@@ -17,7 +17,7 @@ class ContractTest {
         try { action(); fail("Expected refusal") } catch (e: Denied) { assertEquals(code, e.code) }
     }
     @Test fun v1() {
-        assertEquals(fixture("hello"), hello("0.4.0"))
+        assertEquals(fixture("hello"), hello("0.5.0"))
         val reply = fixture("welcome")
         assertTrue(welcome(reply, 1))
         assertTrue(runCatching { welcome(reply, 2) }.isFailure)
@@ -152,6 +152,38 @@ class ContractTest {
         blocked("closed") { current.enter(read) }
     }
 
+    @Test fun thinkingDoesNotReachTextHistoryOrTools() {
+        val text = obj("type" to "text", "text" to "Ответ")
+        val call = obj("type" to "tool_use", "name" to "device_status", "id" to "call", "input" to obj())
+        val private = obj("type" to "thinking", "thinking" to "secret", "text" to "hidden")
+        val redacted = obj("type" to "redacted_thinking", "data" to "opaque")
+        val events = listOf(
+            obj("type" to "message_start"),
+            obj("type" to "content_block_start", "index" to 0, "content_block" to private),
+            obj("type" to "content_block_delta", "index" to 0, "delta" to obj("type" to "thinking_delta", "thinking" to "secret")),
+            obj("type" to "content_block_delta", "index" to 0, "delta" to obj("type" to "signature_delta", "signature" to "sig")),
+            obj("type" to "content_block_stop", "index" to 0),
+            obj("type" to "content_block_start", "index" to 1, "content_block" to text),
+            obj("type" to "content_block_stop", "index" to 1),
+            obj("type" to "content_block_start", "index" to 2, "content_block" to redacted),
+            obj("type" to "content_block_stop", "index" to 2),
+            obj("type" to "content_block_start", "index" to 3, "content_block" to call),
+            obj("type" to "content_block_stop", "index" to 3),
+            obj("type" to "message_stop")
+        )
+        val streamed = StringBuilder()
+        val stream = Messages { streamed.append(it) }
+        events.joinToString("") { "data: $it\n\n" }.toByteArray().forEach { stream.append(byteArrayOf(it)) }
+        val expected = JsonArray(listOf(text, call))
+        assertEquals(expected, stream.finish())
+        assertEquals("Ответ", streamed.toString())
+        val full = Messages { streamed.append(it) }
+        assertEquals(expected, full.complete(obj("type" to "message", "content" to listOf(private, text, redacted, call))))
+        assertEquals("ОтветОтвет", streamed.toString())
+        assertTrue(runCatching { full.complete(obj("type" to "message", "content" to listOf(private))) }.isFailure)
+        assertTrue(runCatching { full.complete(obj("type" to "message", "content" to listOf(obj("type" to "other"), text))) }.isFailure)
+    }
+
     @Test fun splitStreamIsNeverAnActionBeforeEnd() {
         val streamed = StringBuilder()
         val data = listOf(
@@ -214,6 +246,43 @@ class ContractTest {
         assertEquals(2, sent.size)
         assertEquals(sent[0].need("id"), sent[1].need("id"))
         assertTrue(sent[1].flag("cancel"))
+    }
+
+    @Test fun concurrentChatsRespectTheLimitAndKeepSeparateControls() = runBlocking {
+        val sessions = Sessions({ 0 }, { pin() }, {})
+        sessions.enter(req("open").plusFields("pin" to "1324"))
+        var running = emptyList<RunningTask>()
+        val phone = object : Phone {
+            override fun taskLimit() = 2
+            override fun activity(tasks: List<RunningTask>) { running = tasks }
+            override fun projects() = listOf(obj("pid" to pid))
+            override fun tools(pid: String) = emptyList<JsonObject>()
+            override fun manual(req: JsonObject) = unsupported()
+            override suspend fun use(task: Task, name: String, params: JsonObject) = unsupported()
+        }
+        val frames = mutableListOf<JsonObject>()
+        val runner = Bridge(Memory(), sessions, phone, this, Gateway({ true }, { 0 }), { frames.add(it) }, { 0 }, { 0 }, {})
+        fun start(n: String, room: String = n + chat.drop(1)) = req("turn").plusFields(
+            "project" to pid, "chat" to room, "engine" to "studio", "studio_turn" to n.repeat(32),
+            "turn_receipt" to n.repeat(64), "text" to "test",
+            "android_profile" to obj("model" to "test", "effort" to "medium", "compact" to 8000, "context" to 10000,
+                "output" to 100, "timeout_ms" to 5000))
+        runner.request(start("1"))
+        runner.request(start("2", chat))
+        assertEquals("busy", frames.last().str("code"))
+        runner.request(start("2"))
+        runner.request(start("3"))
+        assertEquals("busy", frames.last().str("code"))
+        yield()
+        assertEquals(2, running.size)
+        runner.pause(true, "1".repeat(32))
+        assertEquals("1".repeat(32), running.single { it.paused }.id)
+        runner.stop("1".repeat(32))
+        yield()
+        assertEquals("2".repeat(32), running.single().id)
+        runner.disconnected(true)
+        yield()
+        assertFalse(runner.busy())
     }
 
     @Test fun toolsConsentSnapshotAndReplay() = runBlocking {

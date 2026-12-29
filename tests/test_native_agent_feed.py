@@ -19,6 +19,8 @@ def test_devices_filter_foreign_phones_and_model_refresh(golden):
                 {"images": 4, "attachments": 8}, {"images": 12, "attachments": 12}, engines)
     assert [i["id"] for i in out["items"]] == [1, 3, 4, 5]
     assert out["items"][1]["latest_version"] == "0.3.0"
+    assert out["items"][1]["android_projects"] is False
+    assert all("android_projects" not in item for item in out["items"] if item["platform"] != "android")
     assert out["items"][2]["projects_root"] == "" and "studio" not in out["items"][2]
     golden(core.refresh_targets, rows, links, 1, engines)
     golden(core.activity_devices, rows, links)

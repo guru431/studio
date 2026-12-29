@@ -90,7 +90,7 @@ pub(super) fn device_details<'py>(
     if android {
         card.set_item("latest_version", at(apk, &["version"]))?;
         card.set_item("studio_runtime", "android")?;
-        for key in ["desktop_touch", "android_system"] {
+        for key in ["desktop_touch", "android_system", "android_projects"] {
             card.set_item(key, hello.call_method1("get", (key, false))?)?;
         }
     } else if owned && studio.is_truthy()? && hello.contains("studio_install")? {

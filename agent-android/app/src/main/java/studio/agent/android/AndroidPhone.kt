@@ -38,6 +38,9 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
     private val pid = store.get("device")!!.need("pid")
     internal val resolver get() = app.contentResolver
     private fun allowed(name: String) = store.enabled(name)
+    override fun taskLimit() = app.preferences.getInt("limit", 1).coerceIn(1, 4)
+    override fun exclusive(pid: String) = pid == this.pid && app.pdfFolder.value.isNotEmpty()
+    override fun activity(tasks: List<RunningTask>) { app.active.value = tasks }
     override fun systemReady(pid: String) = pid == this.pid && app.privileges.active() && allowed("cli") && !app.locked()
     override fun finished(task: Task) {
         if (task.pid == pid) app.pdfFolder.value = ""
@@ -50,8 +53,8 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
     }
 
     override fun projects() = listOf(obj("pid" to pid, "name" to tr("Управление телефоном", "Phone control"), "virtual" to true)) +
-        store.rows("folder/").map {
-            val dir = folder(it)
+        store.rows("folder/").filterNot { it.flag("removed") }.map {
+            val dir = runCatching { folder(it) }.getOrNull()
             obj("pid" to it["pid"], "name" to it["name"], "available" to (dir != null),
                 "upload" to (it.flag("upload") && dir?.canWrite() == true), "edit" to it.flag("edit"))
         }
@@ -105,15 +108,16 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
         }.sortedBy { it.need("name") }
     }
 
-    @Synchronized private fun manualAction(req: JsonObject): JsonObject {
+    private fun manualAction(req: JsonObject): JsonObject {
         val key = req.need("request_id")
         if (!ID.matches(key)) invalid()
         val path = "manual/$key"
         val previous = store.get(path)
         if (previous != null) {
             if (req.str("session") != previous.str("session")) refuse("not_found", tr("Нет такого запроса", "No such request"))
-            if (req.str("op") == "android_app_action" &&
-                (req.str("package") != previous.str("package") || req.str("action") != previous.str("action")))
+            if (req.str("op") != "android_action_status" &&
+                (req.str("package") != previous.str("package") || req.str("action") != previous.str("action") ||
+                    req.str("project") != previous.str("project")))
                 refuse("conflict", tr("Параметры запроса изменились", "Request parameters changed"))
             if (previous.flag("waiting") && (app.pending.value?.str("request_id") != key ||
                     SystemClock.elapsedRealtime() >= previous.num("expires")!!)) {
@@ -121,15 +125,31 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
                 store.put(path, previous.plusFields("waiting" to false, "status" to "denied"))
             }
             val row = store.get(path)!!
-            return obj("request_id" to key, "status" to row["status"], "waiting" to row["waiting"])
+            return obj("request_id" to key, "status" to row["status"], "waiting" to row["waiting"], "pid" to row["pid"])
         }
-        if (req.str("op") != "android_app_action") refuse("not_found", tr("Нет такого запроса", "No such request"))
+        if (req.str("op") == "android_action_status") refuse("not_found", tr("Нет такого запроса", "No such request"))
         val active = app.pending.value
         if (active != null && SystemClock.elapsedRealtime() >= active.num("expires")!!)
             app.pending.compareAndSet(active, null)
         if (app.pending.value != null) refuse("busy", tr("Ожидается ответ на телефоне", "Waiting for a response on the phone"))
-        if (req.str("action") !in listOf("launch", "settings")) invalid()
-        val target = apps().singleOrNull { it["package"] == req["package"] } ?: unsupported()
+        val target = if (req.str("op") == "android_project_action") {
+            when (req.need("action")) {
+                "create" -> {
+                    if ("project" in req) invalid()
+                    obj()
+                }
+                "remove" -> {
+                    val id = req.need("project")
+                    if (!PROJECT.matches(id) || id == pid) invalid()
+                    val row = store.get("folder/$id")?.takeUnless { it.flag("removed") } ?: unsupported()
+                    obj("project" to id, "name" to row["name"], "version" to row.toString().toByteArray().hash())
+                }
+                else -> invalid()
+            }
+        } else {
+            if (req.str("action") !in listOf("launch", "settings")) invalid()
+            apps().singleOrNull { it["package"] == req["package"] } ?: unsupported()
+        }
         val ticket = target.plusFields("request_id" to key, "session" to req.need("session"), "action" to req["action"],
             "expires" to SystemClock.elapsedRealtime() + 300_000, "waiting" to true, "status" to "pending")
         store.put(path, ticket)
@@ -137,11 +157,27 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
         return obj("waiting" to true, "request_id" to key)
     }
 
-    @Synchronized fun resolve(ticket: JsonObject, yes: Boolean) {
+    fun resolve(ticket: JsonObject, yes: Boolean, folder: Uri? = null) = synchronized(app.manualLock) {
         val path = "manual/" + ticket.need("request_id")
         check(app.pending.compareAndSet(ticket, null) && store.get(path) == ticket)
         store.put(path, ticket.plusFields("waiting" to false, "status" to "denied"))
-        if (!yes || app.locked() || !app.online.value || SystemClock.elapsedRealtime() >= ticket.num("expires")!!) return
+        if (!yes) return@synchronized
+        if (app.locked() || !app.online.value || SystemClock.elapsedRealtime() >= ticket.num("expires")!!)
+            refuse("gone", tr("Запрос закрыт", "Request closed"))
+        if (ticket.str("action") in listOf("create", "remove")) {
+            val id = if (ticket.str("action") == "create") {
+                connectFolder(folder ?: invalid(), false, fromStudio = true)
+            } else {
+                val project = ticket.need("project")
+                val row = store.get("folder/$project") ?: invalid()
+                checkAccess(row.toString().toByteArray().hash() == ticket.str("version"))
+                if (app.active.value.isNotEmpty()) refuse("busy", tr("Сначала завершите задания", "Finish running tasks first"))
+                disconnectFolder(row, true)
+                project
+            }
+            store.put(path, ticket.plusFields("waiting" to false, "status" to "ok", "pid" to id))
+            return@synchronized
+        }
         val name = ticket.need("package")
         checkAccess(apps().any { it.str("package") == name && it["version"] == ticket["version"] })
         val intent = if (ticket.str("action") == "launch") app.packageManager.getLaunchIntentForPackage(name)
@@ -317,7 +353,8 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
             return obj("items" to list.drop(offset).take(limit), "partial" to true,
                 "next_cursor" to (offset + limit).takeIf { it < list.size })
         }
-        if (op in listOf("android_app_action", "android_action_status")) return manualAction(req)
+        if (op in listOf("android_app_action", "android_project_action", "android_action_status"))
+            return synchronized(app.manualLock) { manualAction(req) }
         if (op !in listOf("files", "file_search", "read", "raw", "file_upload", "read_part", "save")) unsupported()
         val project = req.need("project")
         val path = req.need("path")
@@ -373,7 +410,8 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
                 add(tool("draft_event", "Open a calendar draft. Use ISO 8601 date-times with explicit UTC offset. Never saves.",
                     "title", "start", "end"))
             }
-            if (allowed("pdf") && store.rows("folder/").any { it.str("uri") != null && (pid == this@AndroidPhone.pid || it.str("pid") == pid) })
+            val pdfProject = if (pid == this@AndroidPhone.pid) app.pdfFolder.value else pid
+            if (allowed("pdf") && pdfProject.isNotEmpty() && store.get("folder/$pdfProject")?.str("uri") != null)
                 add(tool("latest_pdf", "Open and verify page 1 of the newest PDF in the locally selected viewer. Vision gets page 1 only with consent. Never retry an unverified launch."))
         }
     }

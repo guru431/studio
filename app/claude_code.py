@@ -181,8 +181,10 @@ async def terminal_info(aid: int, request: Request):
 async def _phone(request, aid, op, **args):
     if project_access.owner(request, aid)["platform"] != "android":
         raise _refuse(409, "unsupported", "Требуется телефон с Android")
+    if op == "android_project_action":
+        require_capability(aid, "android_projects")
     data = await code_transport.ask(request, aid, op, **args)
-    waiting = op == "android_app_action" and data.get("waiting") is True
+    waiting = op in ("android_app_action", "android_project_action") and data.get("waiting") is True
     return _BridgeJSON(data, status_code=202 if waiting else 200, headers={"Cache-Control": "no-store"})
 
 
@@ -207,6 +209,19 @@ class PhoneAction(BaseModel, extra="forbid"):
 @router.post("/agents/{aid}/android/apps/action")
 async def phone_action(aid: int, request: Request, body: PhoneAction):
     return await _phone(request, aid, "android_app_action", **body.model_dump())
+
+
+class PhoneProjectAction(BaseModel, extra="forbid"):
+    request_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    action: Literal["create", "remove"]
+    project: str | None = Field(default=None, pattern=r"^[0-9a-f]{16}$")
+
+
+@router.post("/agents/{aid}/android/projects/action")
+async def phone_project_action(aid: int, request: Request, body: PhoneProjectAction):
+    if (body.action == "remove") != (body.project is not None):
+        raise _refuse(422, "invalid", "Проверьте действие с папкой")
+    return await _phone(request, aid, "android_project_action", **body.model_dump(exclude_none=True))
 
 
 @router.get("/agents/{aid}/android/actions/{action_id}")

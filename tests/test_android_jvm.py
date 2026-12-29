@@ -73,8 +73,13 @@ def test_kotlin_turn_through_fastapi(tmp_path, monkeypatch, scenario):
                 assert checked["verified"] and checked["data"]["page"] == 1 and checked["data"]["external"]
                 assert checked["data"].get("description") == (expected if scenario == "consent" else None)
             block = {"type": "text", "text": expected}
-        events = [{"type": "message_start"}, {"type": "content_block_start", "index": 0, "content_block": block},
-                  {"type": "content_block_stop", "index": 0}, {"type": "message_stop"}]
+        assert "private-thinking" not in json.dumps(body)
+        events = [{"type": "message_start"},
+                  {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}},
+                  {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "private-thinking"}},
+                  {"type": "content_block_stop", "index": 0},
+                  {"type": "content_block_start", "index": 1, "content_block": block},
+                  {"type": "content_block_stop", "index": 1}, {"type": "message_stop"}]
         return httpx.Response(200, headers={"content-type": "text/event-stream"},
                               content="".join(f"data: {json.dumps(item)}\n\n" for item in events))
 

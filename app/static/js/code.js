@@ -159,7 +159,19 @@ function projectsOf(aid, fresh = false, force = false, passive = false) {
   const key = String(aid);
   if (fresh || !lists.has(key)) {
     const promise = api('GET', `${base(aid)}/projects${force ? '?refresh=true' : ''}`, undefined,
-      { headers: passive ? { 'x-studio-passive': '1' } : {} }).then((out) => out.items);
+      { headers: passive ? { 'x-studio-passive': '1' } : {} }).then(({ items }) => {
+        if (!items.some((item) => item.virtual)) return items;
+        const names = new Set(), repeated = new Set();
+        for (const item of items) {
+          if (item.virtual) item.name = tr("Управление телефоном");
+          if (names.has(item.name)) repeated.add(item.name);
+          names.add(item.name);
+        }
+        for (const item of items) {
+          if (!item.virtual && repeated.has(item.name)) item.name += ' · ' + item.pid.slice(0, 6);
+        }
+        return items;
+      });
     lists.set(key, promise);
     promise.catch(() => {
       if (lists.get(key) === promise) lists.delete(key);
@@ -883,7 +895,7 @@ async function files(mine, p, path, status) {
   if (p.virtual) {
     const show = el('button', { type: 'button', class: 'btn' }, tr("Выбрать подключённую папку"));
     show.addEventListener('click', () => panelOpen(true));
-    p.filesBox.replaceChildren(el('p', {}, tr("Подключите папку в Studio Agent на телефоне.")), show);
+    p.filesBox.replaceChildren(el('p', {}, tr("Это встроенный чат для управления телефоном. Для работы с файлами выберите проект папки или нажмите «Новый проект».")), show);
     return;
   }
   if (!p.files) p.files = filesView(p.filesBox, { aid: p.aid, pid: p.pid, name: name || '', failed: refuse, path,

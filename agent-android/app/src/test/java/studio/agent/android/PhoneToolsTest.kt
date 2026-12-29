@@ -39,6 +39,45 @@ class PhoneToolsTest {
     private val task = Task(obj("chat" to "test", "project" to pid, "studio_turn" to "turn",
         "android_profile" to obj("model" to "example")), "system", { 0 }) {}.apply { job = Job() }
 
+    @Test fun reselectingTheSameTreeRestoresItsIdentityButNamesAloneDoNot() {
+        val uri = Uri.parse("content://org.example.documents/tree/one")
+        val other = Uri.parse("content://org.example.documents/tree/two")
+        val first = store.projectFolder(uri, "Studio", true)
+        val id = first.need("pid")
+        store.put("folder/$id", first)
+        assertEquals(id, store.projectFolder(uri, "renamed", false).need("pid"))
+        phone.disconnectFolder(first, false)
+        val detached = store.get("folder/$id")!!
+        assertNull(detached.str("uri"))
+        assertFalse(detached.flag("upload"))
+        assertFalse(phone.projects().last().flag("available"))
+        assertEquals(id, store.projectFolder(uri, "Studio", false).str("pid"))
+        assertNotEquals(id, store.projectFolder(other, "Studio", false).str("pid"))
+        assertThrows(Denied::class.java) { store.projectFolder(other, "Studio", false, id) }
+        assertFalse(phone.projects().toString().contains("content://"))
+    }
+
+    @Test fun projectRemovalNeedsLocalApprovalAndCannotTargetTheDevice() {
+        val id = "b".repeat(16)
+        store.put("folder/$id", obj("pid" to id, "name" to "Studio"))
+        store.put("chat/$id/test", obj("total" to 2))
+        val req = obj("op" to "android_project_action", "request_id" to fresh(), "session" to fresh(),
+            "action" to "remove", "project" to id)
+        assertThrows(Denied::class.java) { phone.manual(req.plusFields("project" to pid)) }
+        assertTrue(phone.manual(req).flag("waiting"))
+        assertEquals(2, phone.projects().size)
+        assertThrows(Denied::class.java) { phone.manual(req.plusFields("session" to fresh())) }
+        phone.resolve(app.pending.value!!, true)
+        assertEquals("ok", phone.manual(req.plusFields("op" to "android_action_status")).str("status"))
+        assertTrue(phone.projects().single().flag("virtual"))
+        assertNotNull(store.get("chat/$id/test"))
+        assertTrue(store.get("folder/$id")!!.flag("removed"))
+        val create = JsonObject(req - "project").plusFields("request_id" to fresh(), "action" to "create")
+        assertTrue(phone.manual(create).flag("waiting"))
+        phone.resolve(app.pending.value!!, false)
+        assertEquals("denied", phone.manual(create).str("status"))
+    }
+
     @Test fun areaIsLocalAndTraversalAndUnsupportedSettingsFailClosed() {
         for (root in listOf("/", "/data", "/data/local/tmp", "/data/local/tmp/../a", "/systematic", "/proc", "/dev"))
             assertTrue(runCatching { SystemArea(root) }.isFailure)

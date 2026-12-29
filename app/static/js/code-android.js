@@ -4,6 +4,54 @@ import { el, openDialog, words } from './ui.js';
 import { tr } from './i18n.js';
 import { phoneScreen } from './code-phone-screen.js';
 
+export function phoneProject(host, agent, { project, closed, created }) {
+  const base = `/api/code/agents/${agent.id}/android`;
+  const status = el('p', { role: 'status' });
+  const send = el('button', { type: 'button', class: 'btn btn-accent', id: 'phone-project-send' },
+    project ? tr('Убрать проект') : tr('Выбрать папку на телефоне'));
+  const title = project ? tr('Убрать проект «{0}»?', project.name) : tr('Новый проект');
+  const help = project
+    ? tr('На телефоне подтвердите отзыв доступа к папке. Файлы и чаты сохранятся. Вернуть проект можно в настройках моста.')
+    : tr('В Studio Agent выберите или создайте папку. Новый проект получит её название и доступ на чтение. Повторный выбор откроет существующий проект.');
+  const dialog = openDialog(host, { id: 'phone-project', title, lockSection: 'code', cancelText: tr('Закрыть'),
+    body: [el('p', { class: 'muted' }, project ? `${agent.name} · ${project.pid.slice(0, 6)}` : agent.name),
+      el('p', {}, help), status], actions: [send] });
+  let timer;
+  dialog.addEventListener('close', () => clearTimeout(timer));
+  send.addEventListener('click', async () => {
+    send.disabled = true;
+    status.textContent = tr('Загрузка…');
+    const request_id = crypto.randomUUID().replaceAll('-', '');
+    function error(err) {
+      if (!dialog.open) return;
+      if (err.code === 'closed') { dialog.close(); closed(); return; }
+      status.textContent = words(err);
+      send.disabled = false;
+    }
+    function result(reply) {
+      if (!dialog.open) return;
+      if (reply.waiting) {
+        status.textContent = tr('Откройте «Активность» в Studio Agent на телефоне и ответьте на запрос.');
+        timer = setTimeout(async () => {
+          try { result(await api('GET', base + '/actions/' + request_id)); }
+          catch (err) { error(err); }
+        }, 1500);
+      } else if (reply.status === 'ok' && /^[0-9a-f]{16}$/.test(reply.pid) && (!project || reply.pid === project.pid)) {
+        dialog.close();
+        created(reply);
+      } else {
+        status.textContent = tr('Отклонено');
+        send.disabled = false;
+      }
+    }
+    try {
+      result(await api('POST', base + '/projects/action', project
+        ? { request_id, action: 'remove', project: project.pid } : { request_id, action: 'create' }));
+    } catch (err) { error(err); }
+  });
+  return dialog;
+}
+
 export function phoneView(host, { locked }) {
   let dialog;
   function show(agent) {
@@ -48,7 +96,7 @@ export function phoneView(host, { locked }) {
           el('p', {}, tr('Права системы · {0}', d.privileges)),
           el('p', {}, d.permissions?.device ? '' : tr('Включите диагностику в Studio Agent на телефоне.')),
           el('p', {}, !agent.desktop ? tr('Экран недоступен в этой версии моста.')
-            : d.screen ? tr('Трансляция включена') : tr('Включите трансляцию на телефоне на вкладке «Доступ».')));
+            : d.screen ? tr('Трансляция включена') : tr('Включите трансляцию на телефоне в Studio Agent.')));
       } catch (err) { if (mine === generation) error(err); }
     }
     async function action(item, op) {

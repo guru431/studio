@@ -156,40 +156,53 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
 
   let createDialog = null;
   let createLoading = false;
-  newProject.addEventListener('click', async () => {
+  newProject.addEventListener('click', () => changeProject());
+  async function changeProject(project = null) {
     const agent = items.find((a) => a.id === selected), mine = gen;
-    if (createLoading || !agent?.project_create || agent.shared || mode !== 'projects') return;
+    const phone = agent?.platform === 'android';
+    if (createLoading || !(phone ? agent.android_projects : agent?.project_create) || agent.shared || mode !== 'projects') return;
     createLoading = true;
     newProject.setAttribute('aria-busy', 'true');
     try {
-      const { projectCreate } = await lazy(() => import('./code-project-create.js'), tr("Окно не загрузилось"));
+      const projectCreate = phone
+        ? (await lazy(() => import('./code-android.js'), tr("Окно не загрузилось"))).phoneProject
+        : (await lazy(() => import('./code-project-create.js'), tr("Окно не загрузилось"))).projectCreate;
       if (!alive || mine !== gen) return;
       createDialog?.close();
       createDialog = projectCreate(root, agent, {
+        project,
         trigger: newProject,
         closed: () => pin(agent.id),
         created: async (row) => {
-          if (!alive || mine !== gen) return;
+          if (!alive || agent.id !== selected || mode !== 'projects') return;
+          const current = gen;
           // Сначала сбрасываем кэш списка code.js: новое имя нужно и правой части.
           let found;
           try { found = await list(agent.id, true, true); }
           catch (err) {
-            if (alive && mine === gen) {
+            if (alive && current === gen) {
               if (err.code === 'closed') pin(agent.id);
-              else status.textContent = tr("Проект создан. {0}", words(err));
+              else status.textContent = project ? words(err) : tr("Проект создан. {0}", words(err));
             }
             return;
           }
-          if (!alive || mine !== gen) return;
+          if (!alive || current !== gen) return;
           search.value = '';
-          projects(mine, agent, found);
+          projects(current, agent, found);
+          if (project) {
+            if (shown?.aid === agent.id && shown.pid === project.pid) {
+              const fallback = found.find((item) => item.virtual);
+              window.location.hash = fallback ? `#/code/${agent.id}/${fallback.pid}` : '#/code';
+            }
+            return;
+          }
           window.location.hash = `#/code/${agent.id}/${row.pid}`;
           chose();
         },
       });
     } catch (err) { if (alive && mine === gen) status.textContent = words(err); }
     finally { createLoading = false; newProject.setAttribute('aria-busy', 'false'); }
-  });
+  }
 
   let infoIntent = null;
   let infoKind = 'info';
@@ -442,6 +455,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
   }
 
   function paintSummary(li, data) {
+    if (li.classList.contains('code-phone-project')) return;
     const summary = li.querySelector('.code-project-summary');
     const metrics = li.querySelector('.code-project-journals');
     const href = li.querySelector('.code-project-name').getAttribute('href');
@@ -1158,6 +1172,20 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
           ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey, altKey: event.altKey }));
       });
       const li = el('li', { 'data-pid': p.pid }, row, el('div', { class: 'code-project-sessions', hidden: true }));
+      if (agent.platform === 'android') {
+        li.classList.add('code-phone-project');
+        row.querySelector('.code-project-metrics').remove();
+        const description = p.virtual ? tr("Приложения, экран и диагностика")
+          : !p.available ? tr("Папка недоступна · чаты сохранены")
+          : p.edit ? tr("Папка · чтение и запись") : p.upload ? tr("Папка · чтение и добавление") : tr("Папка · только чтение");
+        row.querySelector('.code-project-summary').textContent = description;
+        if (agent.android_projects && !agent.shared && !p.virtual) {
+          const remove = el('button', { type: 'button', class: 'icon-btn code-phone-remove',
+            title: tr("Убрать проект"), 'aria-label': tr("Убрать проект «{0}»?", p.name), 'aria-haspopup': 'dialog' }, icon('trash'));
+          remove.addEventListener('click', () => changeProject(p));
+          row.append(remove);
+        }
+      }
       paintSummary(li, summaries.get(agent.id)?.get(p.pid));
       return li;
     });
@@ -1168,7 +1196,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
     paintPins();
     paintHere();
     footer.hidden = false;
-    newProject.hidden = !agent.project_create || !!agent.shared;
+    newProject.hidden = !(agent.platform === 'android' ? agent.android_projects : agent.project_create) || !!agent.shared;
     filterProjects();
     showComputer();
     sortProjects();

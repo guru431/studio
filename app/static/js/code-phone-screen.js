@@ -56,7 +56,7 @@ export function phoneScreen(agent, content, status, error) {
           return;
         }
         if (d.waiting) {
-          status.textContent = tr('Включите трансляцию на телефоне на вкладке «Доступ».');
+          status.textContent = tr('Включите трансляцию на телефоне в Studio Agent.');
           timer = setTimeout(poll, 2000);
           return;
         }

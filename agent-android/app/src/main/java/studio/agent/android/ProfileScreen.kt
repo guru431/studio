@@ -21,9 +21,11 @@ private enum class Removal(val glyph: Glyph) {
 internal fun ProfileScreen(data: JsonObject, running: Boolean, busy: Boolean, tries: Long,
                            update: JsonObject?, install: (JsonObject) -> Unit, changePin: (String) -> Unit,
                            deleteHistory: () -> Unit, unpair: () -> Unit) {
-    Heading(Section.Profile.title, large = true)
     Panel {
+        Heading(tr("Подключение", "Connection"))
         Summary(Glyph.Person, data.need("login"), data.need("origin"))
+        Hint(tr("Для смены сервера или учётки отключите связь и отвяжите телефон. Новое подключение потребует входа.",
+            "To change the server or account, disconnect and unpair the phone. Sign in again to connect."))
         HorizontalDivider()
         Summary(Glyph.Phone, data.need("name"), "Studio Agent " + BuildConfig.VERSION_NAME +
             tr(" · Протокол v1 · API ", " · Protocol v1 · API ") + Build.VERSION.SDK_INT)
