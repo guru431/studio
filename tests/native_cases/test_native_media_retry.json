@@ -1,0 +1,40 @@
+{
+  "test_download_validation_and_private_cookie_scope": {
+    "download_options": [
+      {"$error": "ValueError", "args": {"$tuple": ["saved cookies"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["metadata"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["proxy"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["proxy"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["saved cookies"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["playlist"]}}
+    ]
+  },
+  "test_service_counts_mask_keys_and_keep_only_job_endpoints": {
+    "broker_services": [
+      {"$tuple": [["https://a.example.org", "https://b.example.org"], {"asr": "https://a.example.org https://b.example.org", "asr_key": "first", "asr_pin": ""}]},
+      {"$tuple": [["https://c.example.org/v1"], {"remote": "https://c.example.org/v1", "remote_key": "second"}]},
+      {"$tuple": [[], {}]}
+    ]
+  },
+  "test_proxy_hosts_are_validated_before_use": {
+    "broker_target": [
+      {"$tuple": [{"$tuple": ["https", "[::1]:8080", "", "", ""]}, "::1", 8080]},
+      {"$tuple": [{"$tuple": ["https", "пример.рф", "/resource", "", ""]}, "xn--e1afmkfd.xn--p1ai", 443]},
+      {"$tuple": [{"$tuple": ["http", "host", "", "", ""]}, "host", 80]},
+      {"$error": "ValueError", "args": {"$tuple": ["target"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["port"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["target"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["host"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["target"]}}
+    ],
+    "broker_endpoint": [
+      {"$tuple": [{"$tuple": ["http", "example.org", "", "", ""]}, 80]},
+      {"$tuple": [{"$tuple": ["https", "example.org:8080", "", "", ""]}, 8080]},
+      {"$tuple": [{"$tuple": ["socks5h", "example.org", "", "", ""]}, 1080]},
+      {"$error": "ValueError", "args": {"$tuple": ["proxy port"]}}
+    ]
+  },
+  "test_worker_terminal_decisions": {
+    "media_admission": [true, true, false]
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "test_gateway_origin_and_request_fields_preserve_caller_headers": {
+    "gateway_allowed": [true, false, false, false, true, false, false],
+    "gateway_same_origin": [true, false, false, false, false, false, false],
+    "gateway_options": [
+      {"$tuple": [true, {"headers": {"X": "1", "Host": "example.test"}, "extensions": {"test": 2, "sni_hostname": "example.test"}, "follow_redirects": false}]},
+      {"$tuple": [true, {"headers": {"X": "1", "Host": "example.test"}, "extensions": {"test": 2, "sni_hostname": "example.test"}, "follow_redirects": false}]},
+      {"$tuple": [true, {"headers": {"X": "1", "Host": "xn--e1afmkfd.test:8443"}, "extensions": {"test": 2, "sni_hostname": "xn--e1afmkfd.test"}, "follow_redirects": false}]},
+      {"$tuple": [false, {"headers": {"X": "1"}, "extensions": {"test": 2}, "follow_redirects": false}]},
+      {"$tuple": [false, {"headers": {"X": "1"}, "extensions": {"test": 2}, "follow_redirects": false}]},
+      {"$tuple": [true, {"headers": {"X": "1", "Host": "example.test:80000"}, "extensions": {"test": 2, "sni_hostname": "example.test"}, "follow_redirects": false}]}
+    ]
+  },
+  "test_ldap_settings_no_reuse_across_targets_or_on_decryption_failure": {
+    "ldap_environment": [
+      {"$tuple": [{"url": "url", "base": "base", "group": "group", "bind_dn": "dn", "enabled": true, "ca_pem": ""}, false]},
+      {"$tuple": [{"url": "url", "base": "base", "group": "group", "bind_dn": "dn", "enabled": true, "ca_pem": "public"}, false]},
+      {"$tuple": [{"url": "url", "base": "base", "group": "group", "bind_dn": "dn", "enabled": true}, true]},
+      {"$tuple": [{"url": "url", "base": "base", "group": "group", "bind_dn": "dn", "enabled": true}, true]}
+    ],
+    "ldap_reuse": [true, false, false, false, false],
+    "ldap_location_found": [true, false]
+  },
+  "test_profile_text_and_removal": {
+    "profile_write": [
+      {"$tuple": ["DELETE FROM connection_profiles WHERE connection_id = ?", {"$tuple": [1]}]},
+      {"$tuple": ["INSERT INTO connection_profiles(connection_id, system_text, params, suggestions, model_params, updated) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(connection_id) DO UPDATE SET system_text = excluded.system_text, params = excluded.params, suggestions = excluded.suggestions, model_params = excluded.model_params, updated = excluded.updated", {"$tuple": [1, "Привет", "{}", "[]", "{}", 123]}]}
+    ]
+  }
+}

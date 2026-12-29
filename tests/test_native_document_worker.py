@@ -7,12 +7,10 @@ import pytest
 from starlette.responses import Response
 
 import documents
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
-def test_worker_round_trip_does_not_mix_header_and_binary():
+def test_worker_round_trip_does_not_mix_header_and_binary(golden):
     files = [("раз\nдва.txt", b"\nabc\xfe\xff"), ("два.txt", b"\0")]
     for kind, args in (("text", ()), ("fb2", ()), ("kb_pdf", ()), ("pdf_scan_pages", ()), ("pdf_layer_pages", ()),
                        ("files", ("convert", {"target": "txt"})), ("pdf", ("split", "3,2", 90, False))):
@@ -22,12 +20,12 @@ def test_worker_round_trip_does_not_mix_header_and_binary():
             result = module.document_job_input(data.readline(), data.read)
             assert not data.read()
             return result
-        assert request(core) == request(reference)
+        golden.check("request", request(core))
     for kind, value in (("text", "ё\n🙂"), ("fb2", b"abc"), ("pdf", (b"\n", "a.pdf")), ("pdf", {"pages": 2}),
                         ("files", Response(b"\xff", headers={"x-test": "abc"})),
                         ("error", documents.DocumentError("не удалось", 409))):
         line, body = core.document_job_output(kind, value, Response)
-        assert (line, body) == reference.document_job_output(kind, value, Response)
+        golden.check("document_job_output", (line, body))
         mode, metadata, data = core.document_reply(line + body)
         if kind == "error":
             with pytest.raises(documents.DocumentError) as err:
@@ -41,27 +39,26 @@ def test_worker_round_trip_does_not_mix_header_and_binary():
                 assert result == value
 
 
-def test_zip_budget_and_details_are_checked_before_reading():
+def test_zip_budget_and_details_are_checked_before_reading(golden):
     with ZipFile(BytesIO(), "w") as archive:
         archive.writestr("a", b"ab", compress_type=ZIP_DEFLATED)
         archive.writestr("b", b"x", compress_type=ZIP_BZIP2)
-        for module in (reference, core):
-            assert module.document_zip_entry(archive, "a", 2) is archive.getinfo("a")
-            assert module.document_zip_entry(archive, archive.getinfo("a"), 1) is None
-            assert module.document_zip_entry(archive, "b", 50) is None
-            assert module.office_reader("X.XLSX", {"first_rows": "7"}, ValueError) == (".xlsx", 7)
-            with pytest.raises(ValueError, match="10 000"):
-                module.office_reader("X.tsv", {"first_rows": "10001"}, ValueError)
+        assert core.document_zip_entry(archive, "a", 2) is archive.getinfo("a")
+        assert core.document_zip_entry(archive, archive.getinfo("a"), 1) is None
+        assert core.document_zip_entry(archive, "b", 50) is None
+        assert core.office_reader("X.XLSX", {"first_rows": "7"}, ValueError) == (".xlsx", 7)
+        with pytest.raises(ValueError, match="10 000"):
+            core.office_reader("X.tsv", {"first_rows": "10001"}, ValueError)
     for ext in (".pdf", ".docx", ".txt", ".eml", ".zip"):
-        assert core.document_reader(ext, documents.SUFFIXES) == reference.document_reader(ext, documents.SUFFIXES)
+        golden.check("document_reader", core.document_reader(ext, documents.SUFFIXES))
     args = ("первая\fвторая", 2, SimpleNamespace, (1000, 50, 25, 9))
-    assert core.office_djvu(*args) == reference.office_djvu(*args)
+    golden.check("office_djvu", core.office_djvu(*args))
     assert core.document_pdf_text(["", "a", "", "б"]) == "a\n\nб"
 
 
-def test_table_output_and_json_objects_match_the_reference():
+def test_table_output_and_json_objects_match_the_reference(golden):
     text = '  [{"a":"один","b":1},{"a":"два","b":2}]'
-    assert core.table_objects(text, "", 100) == reference.table_objects(text, "", 100)
+    assert core.table_objects(text, "", 100) == [['a', 'b'], ['один', 1], ['два', 2]]
     assert core.table_objects(text, ",", 100) is None
     with pytest.raises(ValueError, match="массив JSON"):
         core.table_objects("[{", "", 100)
@@ -71,4 +68,4 @@ def test_table_output_and_json_objects_match_the_reference():
             rows = [("Лист", n, r) for n, r in enumerate(values, 1)] if book else values
             opts = {"metric": "b", "group": "a", "sort": "b"}
             args = (rows, book, opts, inspect, 100)
-            assert core.table_output(*args, core.table_number) == reference.table_output(*args, reference.table_number)
+            golden.check("table_output", core.table_output(*args, core.table_number))

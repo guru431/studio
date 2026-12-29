@@ -5,60 +5,50 @@ from zipfile import ZipFile
 
 import pytest
 
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
-def _same(function, *args):
-    value = getattr(core, function)(*args)
-    assert value == getattr(reference, function)(*args)
-    return value
-
-
-def test_file_modes_and_embedded_program():
+def test_file_modes_and_embedded_program(golden):
     for action in ("python", "pack", "slides", "write", "convert", "convert_docx", "converter", "djvu_layer"):
-        _same("file_upload_count", action)
-        _same("file_action_valid", action, [("x.txt", b"body")], {})
+        golden(core.file_upload_count, action)
+        golden(core.file_action_valid, action, [("x.txt", b"body")], {})
         for target in ("docx", "txt", "pdf", "xlsx", "pptx", "unknown"):
-            _same("file_workflow", action, "source.TXT", {"target": target}, ((".txt", ".pdf"),))
+            golden(core.file_workflow, action, "source.TXT", {"target": target}, ((".txt", ".pdf"),))
     inputs = [("in.txt", b"abc"), ("main.py", b"\xef\xbb\xbfpass")]
-    _same("isolated_python_packet", inputs, {"confirmed": True}, str)
-    for api in (core, reference):
-        for confirmed in (False, None, 1, "true"):
-            with pytest.raises(ValueError):
-                api.isolated_python_packet(inputs, {"confirmed": confirmed}, str)
+    assert core.isolated_python_packet(inputs, {"confirmed": True}, str) == (60, b'{"code": "pass", "files": [["in.txt", "YWJj"]]}')
+    for confirmed in (False, None, 1, "true"):
+        with pytest.raises(ValueError):
+            core.isolated_python_packet(inputs, {"confirmed": confirmed}, str)
 
 
 def test_fill_nodes_split_fields_and_merge_is_lazy():
-    for api in (core, reference):
-        writer = api.TemplateWriter({"Что": "мир"}, False)
-        nodes = [ElementTree.fromstring(s) for s in ("<r>Ну {{Ч</r>", "<r>то}}!</r>")]
-        writer(nodes, "Ну {{Что}}!")
-        assert "".join(n.text or "" for n in nodes) == "Ну мир!"
-        assert writer.finish(b"doc") == b"doc"
+    writer = core.TemplateWriter({"Что": "мир"}, False)
+    nodes = [ElementTree.fromstring(s) for s in ("<r>Ну {{Ч</r>", "<r>то}}!</r>")]
+    writer(nodes, "Ну {{Что}}!")
+    assert "".join(n.text or "" for n in nodes) == "Ну мир!"
+    assert writer.finish(b"doc") == b"doc"
 
-        seen = []
+    seen = []
 
-        def build(template, row):
-            seen.append(row["Что"])
-            return template
+    def build(template, row):
+        seen.append(row["Что"])
+        return template
 
-        rows = [{"Что": "убрать/"}, {"Что": "дом"}]
-        items = api.TemplateMerge(b"doc", rows, "{{Что}}", build, 6, ValueError)
-        assert not seen
-        assert next(items) == ("убрать_.docx", b"doc")
-        assert seen == ["убрать/"]
-        assert list(items) == [("дом.docx", b"doc")]
-        with pytest.raises(ValueError):
-            api.TemplateMerge(b"doc", rows, "", build, 5, ValueError)
+    rows = [{"Что": "убрать/"}, {"Что": "дом"}]
+    items = core.TemplateMerge(b"doc", rows, "{{Что}}", build, 6, ValueError)
+    assert not seen
+    assert next(items) == ("убрать_.docx", b"doc")
+    assert seen == ["убрать/"]
+    assert list(items) == [("дом.docx", b"doc")]
+    with pytest.raises(ValueError):
+        core.TemplateMerge(b"doc", rows, "", build, 5, ValueError)
 
 
-def test_workbook_revision_and_subtitle_outputs():
-    _same("file_markdown", "Текст", {"format": "pdf"}, 9, ValueError)
+def test_workbook_revision_and_subtitle_outputs(golden):
+    assert core.file_markdown("Текст", {"format": "pdf"}, 9, ValueError) is True
     subs = "WEBVTT\n\n00:01.000 --> 00:01.500\nHi\n\n00:01.600 --> 00:04.000\nthere"
-    _same("file_subtitles", subs, ".txt", {"summary": True}, lambda files: {"items": files}, ValueError)
-    _same("file_subtitles", subs, ".vtt", {}, None, ValueError)
+    golden(core.file_subtitles, subs, ".txt", {"summary": True}, lambda files: {"items": files}, ValueError)
+    assert core.file_subtitles(subs, ".vtt", {}, None, ValueError) == b'1\n00:00:01,000 --> 00:00:04,000\nHi there\n'
 
     def members(api):
         report = api.office_workbook([["Header", "Value"], ["Код", 4]], False, 2, "Отчёт", None, 12, ValueError)
@@ -69,4 +59,4 @@ def test_workbook_revision_and_subtitle_outputs():
             return (book.read("xl/worksheets/sheet1.xml"), doc.read("word/document.xml"),
                     deck.read("ppt/slides/slide1.xml"), n, pairs)
 
-    assert members(core) == members(reference)
+    golden.check("members", members(core))

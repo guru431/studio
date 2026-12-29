@@ -1,0 +1,29 @@
+{
+  "test_probe_routes_and_error_messages": {
+    "probe_millis": [0, 0, 0, 2, 126],
+    "probe_urls": [["https://example.org/models", "https://example.org/key"], ["https://example.org/models", "/slot/models"]],
+    "probe_down": ["не отвечает: нет ответа за 60 с", "не отвечает: соединение не установлено", "не отвечает: связь оборвалась (HTTPError)"],
+    "probe_route": [
+      {"path": "/models", "ms": 1, "status": 200, "count": null, "reach": {"ok": true, "words": "отвечает"}, "key": {"ok": true}},
+      {"path": "/models", "ms": 1, "status": 200, "count": null, "reach": {"ok": true, "words": "отвечает"}, "key": {"ok": true}},
+      {"path": "/models", "ms": 1, "status": 200, "count": null, "reach": {"ok": true, "words": "отвечает"}, "key": {"ok": true}},
+      {"path": "/models", "ms": null, "status": null, "count": null, "reach": {"ok": false, "words": "нет сети"}, "key": null}
+    ],
+    "probe_result": [
+      {"ok": true, "ms": 120, "words": "ответила за 120 мс"},
+      {"ok": false, "ms": 120, "words": "тест🙂"},
+      {"ok": false, "ms": 120, "words": "тест🙂"}
+    ],
+    "probe_refused": ["не ответила: код 200 — причина", "не ответила: код 400 — причина", "не ответила: ключ нет"],
+    "profile_refusal": [null, "model temperature", "effort", "profile seed"],
+    "probe_layers": [
+      {"path": "/models", "ms": 1, "status": 200, "count": null, "reach": {"ok": true, "words": "отвечает"}, "key": null},
+      {"path": "/models", "ms": 1, "status": 200, "count": null, "reach": {"ok": false, "words": ""}, "key": null},
+      {"path": "/models", "ms": 1, "status": 200, "count": null, "reach": {"ok": false, "words": "отказ"}, "key": null}
+    ]
+  },
+  "test_discovery_keeps_empty_and_missing_lists_distinct": {
+    "probe_model_ids": [null, [], ["m"]],
+    "probe_discovery": [{"chat": ["m2"]}, {"photo": [], "video": [], "chat": ["m2"]}, {"photo": ["m"], "video": ["m"], "chat": ["m2"]}]
+  }
+}

@@ -38,7 +38,7 @@
 Команды выполняйте из `agent/` в своей среде. Зависимости моста не ставьте в корневую `.venv`.
 
 - Подготовка — `py -3.14 -m venv .venv`, затем `.venv/Scripts/python -m pip install -r requirements-dev.txt`.
-- Ядро — `.venv/Scripts/python rust/build.py`. Проверьте `cargo fmt --manifest-path rust/Cargo.toml --check`, `cargo clippy --manifest-path rust/Cargo.toml --all-targets --locked -- -D warnings` и `cargo test --manifest-path rust/Cargo.toml --release --locked --lib`. Сравнение с эталоном — `.venv/Scripts/python -m pytest -q tests/test_native.py`.
+- До запуска и тестов соберите ядро — `.venv/Scripts/python rust/build.py`. Проверьте `cargo fmt --manifest-path rust/Cargo.toml --check`, `cargo clippy --manifest-path rust/Cargo.toml --all-targets --locked -- -D warnings` и `cargo test --manifest-path rust/Cargo.toml --release --locked --lib`. Проверки ядра — `.venv/Scripts/python -m pytest -q tests/test_native.py`.
 - Уже привязанный мост без трея — `.venv/Scripts/python -m studio_agent run --console`.
 - Быстрый набор — `.venv/Scripts/python -m pytest -q` (один процесс, 60 с). Точечно — `.venv/Scripts/python -m pytest -q tests/test_agent.py`.
   Используйте фикстуру `home`, `fake_studio.py`, `fake_sdk.py`, подставные `now` и `sleep`.

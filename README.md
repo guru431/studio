@@ -151,7 +151,7 @@ py -3.14 -m venv .venv
 .venv\Scripts\python -m pytest -q
 ```
 
-A Git checkout without a build uses the Python reference implementation. Releases require the Rust extension. The fast suite uses isolated databases and fake backends. Browser, PowerShell and live-model acceptance checks are separate. See the [test contract](docs/architecture/testing.md).
+Build the Rust extension before the first run from Git and after changing its source. The fast suite uses that extension with isolated databases and fake backends. Browser, PowerShell and live-model acceptance checks are separate. See the [test contract](docs/architecture/testing.md).
 
 With Edge or Chromium installed, capture the gallery and in-app Help illustrations in both languages on the local test server.
 

@@ -1,0 +1,10 @@
+{
+  "test_session_gate_never_publishes_user_before_email_and_lock_checks": {
+    "session": [
+      {"$tuple": [428, {"detail": {"code": "email_required", "message": "Подтвердите почту учётной записи"}, "status_code": 428, "headers": {"Cache-Control": "no-store"}}, null, true]},
+      {"$tuple": [423, {"detail": {"code": "screen_locked", "message": "студия заперта"}, "status_code": 423, "headers": {"Cache-Control": "no-store"}}, "SAMPLE", true]},
+      {"$tuple": [200, null, "SAMPLE", true]},
+      {"$tuple": [200, null, "SAMPLE", true]}
+    ]
+  }
+}

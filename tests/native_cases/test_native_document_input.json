@@ -1,0 +1,90 @@
+{
+  "test_revisions_xml_preserves_tabs_and_escapes_text": {
+    "revision_xml": [
+      {"$tuple": ["<w:body xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:p></w:p><w:p><w:r><w:t>A</w:t></w:r><w:del w:id=\"0\" w:author=\"Studio\"><w:r><w:tab/></w:r></w:del><w:ins w:id=\"1\" w:author=\"Studio\"><w:r><w:tab/><w:tab/></w:r></w:ins><w:r><w:t>b   &lt;</w:t></w:r><w:del w:id=\"2\" w:author=\"Studio\"><w:r><w:delText>один</w:delText></w:r></w:del><w:ins w:id=\"3\" w:author=\"Studio\"><w:r><w:t>два</w:t></w:r></w:ins><w:r><w:t>&gt; &amp;</w:t></w:r></w:p><w:p></w:p><w:p><w:r><w:t xml:space=\"preserve\"> «✨»</w:t><w:tab/></w:r></w:p></w:body>", 1, [["A\tb   <один> &", "A\t\tb   <два> &"]]]},
+      {"$error": "ValueError", "args": {"$tuple": ["недопустимый знак XML"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["слишком много строк для сравнения"]}}
+    ]
+  },
+  "test_decimal_context_and_rectangular_reports": {
+    "table_number": ["None", "None", "12.40", "-0.000", "3.500", "-2E-300", "None", "None", "0.1", "123", "None", "None", "None", "100"],
+    "report_rows": [
+      {"$tuple": [["Имя", "Σ"], [["✨", ""], ["a", 9]]]},
+      {"$error": "ValueError", "args": {"$tuple": ["слишком большая таблица"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["в первой строке нужны уникальные имена столбцов"]}}
+    ],
+    "report_settings": [[{"$tuple": ["sheet", "\"Лист\""]}, {"$tuple": ["filters", "[{\"column\": 1, \"value\": \"План\"}]"]}, {"$tuple": ["before", "3"]}, {"$tuple": ["rows", "2"]}, {"$tuple": ["skipped", "1"]}, {"$tuple": ["examples", "[\"?\", \"Ё\"]"]}]]
+  },
+  "test_text_inputs_and_djvu": {
+    "joined_files": [
+      {"$error": "ValueError", "args": {"$tuple": ["готовый TXT превышает 16 МиБ"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["bad"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["выберите файл TXT"]}}
+    ],
+    "djvu_pages": [
+      {"$error": "ValueError", "args": {"$tuple": ["Проверьте текстовый слой DjVu"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["Проверьте текстовый слой DjVu"]}}
+    ],
+    "vtt_to_srt": ["1\n00:00:04,420 --> 00:00:08,789\nв & г\n", {"$error": "ValueError", "args": {"$tuple": ["нет реплик"]}}]
+  },
+  "test_file_conversion_keeps_direct_pairs_and_aliases": {
+    "file_source": [
+      {"$tuple": ["1.docm", ".docm", null]},
+      {"$tuple": ["source.docx", ".docx", null]},
+      {"$tuple": ["source.docx", ".docx", null]},
+      {"$tuple": ["2.xlsm", ".xlsm", null]},
+      {"$tuple": ["source.xlsx", ".xlsx", null]},
+      {"$tuple": ["source.xlsx", ".xlsx", null]},
+      {"$tuple": ["source.djvu", ".djvu", "djvu_layer"]},
+      {"$tuple": ["source.djvu", ".djvu", ".txt"]},
+      {"$tuple": ["source.djvu", ".djvu", ".txt"]},
+      {"$tuple": ["4.djvu", ".djvu", "djvu_layer"]},
+      {"$tuple": ["4.djvu", ".djvu", ".txt"]},
+      {"$tuple": ["4.djvu", ".djvu", ".txt"]},
+      {"$tuple": ["source.mobi", ".mobi", null]},
+      {"$tuple": ["source.mobi", ".mobi", ".epub"]},
+      {"$tuple": ["source.mobi", ".mobi", ".epub"]},
+      {"$tuple": ["6.fb2.zip", ".zip", "fb2"]},
+      {"$tuple": ["6.fb2.zip", ".zip", "fb2"]},
+      {"$tuple": ["6.fb2.zip", ".zip", "fb2"]},
+      {"$tuple": ["7.FBZ", ".fbz", "fb2"]},
+      {"$tuple": ["7.FBZ", ".fbz", "fb2"]},
+      {"$tuple": ["7.FBZ", ".fbz", "fb2"]},
+      {"$tuple": ["8.doc", ".doc", null]},
+      {"$tuple": ["8.doc", ".doc", ".docx"]},
+      {"$tuple": ["8.doc", ".doc", ".docx"]},
+      {"$tuple": ["source.html", ".html", null]},
+      {"$tuple": ["source.html", ".html", null]},
+      {"$tuple": ["source.html", ".html", null]}
+    ],
+    "source_format": [
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf", "djvu": true},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf", "djvu": true},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf"},
+      {"target": "pdf"}
+    ]
+  }
+}

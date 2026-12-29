@@ -1,0 +1,41 @@
+{
+  "test_localized_payloads_keep_plain_text_and_fall_back_to_russian": {
+    "notice_text": ["Проект 🖥", "нужно ваше решение", "Проект 🖥", "your decision is needed", "Проект 🖥", "нужно ваше решение"],
+    "push_fields": [
+      {"title": "Агенты", "body": "Проект 🖥", "href": "chat/1", "tag": "chat-1"},
+      {"title": "Агенты", "body": "нужно ваше решение", "href": "chat/1", "tag": "chat-1"},
+      {"title": "Agents", "body": "Проект 🖥", "href": "chat/1", "tag": "chat-1"},
+      {"title": "Agents", "body": "your decision is needed", "href": "chat/1", "tag": "chat-1"},
+      {"title": "Агенты", "body": "Проект 🖥", "href": "chat/1", "tag": "chat-1"},
+      {"title": "Агенты", "body": "нужно ваше решение", "href": "chat/1", "tag": "chat-1"}
+    ],
+    "ntfy_fields": [
+      {"topic": "topic", "title": "Агенты", "message": "Проект 🖥", "click": "https://example.org/#/chat/1", "priority": 4},
+      {"topic": "topic", "title": "Агенты", "message": "нужно ваше решение", "click": "https://example.org/#/chat/1", "priority": 4},
+      {"topic": "topic", "title": "Agents", "message": "Проект 🖥", "click": "https://example.org/#/chat/1", "priority": 4},
+      {"topic": "topic", "title": "Agents", "message": "your decision is needed", "click": "https://example.org/#/chat/1", "priority": 4},
+      {"topic": "topic", "title": "Агенты", "message": "Проект 🖥", "click": "https://example.org/#/chat/1", "priority": 4},
+      {"topic": "topic", "title": "Агенты", "message": "нужно ваше решение", "click": "https://example.org/#/chat/1", "priority": 4}
+    ]
+  },
+  "test_ntfy_device_template_never_reuses_old_topic_or_enables_delivery": {
+    "ntfy_settings": [
+      {"server": "https://psh.example.net", "topic": "", "enabled": false, "has_token": false, "configured": false},
+      {"server": "https://example.org", "topic": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "enabled": false, "has_token": true, "configured": false},
+      {"server": "https://example.org", "topic": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "enabled": true, "has_token": true, "configured": true}
+    ]
+  },
+  "test_preferences_roundtrip_preserves_kind_order_and_unicode_minutes": {
+    "notice_prefs": [
+      {"off": [], "quiet_from": null, "quiet_to": null, "remind": 30, "timezone": "UTC"},
+      {"off": ["done", "jobs"], "quiet_from": null, "quiet_to": null, "remind": 0, "timezone": "UTC"},
+      {"off": ["done", "jobs"], "quiet_from": "00:00", "quiet_to": "23:59", "remind": 0, "timezone": "UTC"},
+      {"off": ["done", "jobs"], "quiet_from": "01:02", "quiet_to": "12:00", "remind": 0, "timezone": "UTC"}
+    ],
+    "notice_values": [
+      {"$tuple": ["[\"done\", \"jobs\"]", null, null, 0]},
+      {"$tuple": ["[\"done\", \"jobs\"]", 0, 1439, 0]},
+      {"$tuple": ["[\"done\", \"jobs\"]", 62, 720, 0]}
+    ]
+  }
+}

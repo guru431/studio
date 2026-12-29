@@ -1,0 +1,32 @@
+{
+  "test_renewal_expiry_and_lock_share_the_same_time": {
+    "session_view": [
+      {"$tuple": [{"$User": {"id": 1, "login": "name", "name": "Имя", "admin": true, "theme": "dark", "connection": null, "model": "id"}}, "test", false, false]},
+      {"$tuple": [{"$User": {"id": 1, "login": "name", "name": "Имя", "admin": true, "theme": "dark", "connection": null, "model": "id"}}, "test", true, true]},
+      {"$tuple": [{"$User": {"id": 1, "login": "name", "name": "Имя", "admin": true, "theme": "dark", "connection": null, "model": "id"}}, "test", true, true]},
+      null
+    ],
+    "screen_state": [{"locked": false, "keys": true, "csrf": "test", "pin": true, "pin_left": 0, "pin_limit": 10, "sections": ["chat"], "timeout": 50, "enabled": true}],
+    "password_length": [
+      {"$tuple": ["short", "пароль короче 8 символов"]},
+      {"$tuple": ["short", "пароль короче 8 символов"]},
+      {"$tuple": ["short", "пароль короче 8 символов"]},
+      {"$tuple": ["short", "пароль короче 8 символов"]},
+      null,
+      null,
+      {"$tuple": ["long", "пароль длиннее 1024 символов"]}
+    ],
+    "login_delay": [0, 0, 0, 2, 8, 30, 30]
+  },
+  "test_public_headers_and_frame_source_are_route_specific": {
+    "headers": [
+      {"content-type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "Content-Security-Policy": "script-src 'self'; frame-src 'self' https://example.org"},
+      {"content-type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "script-src 'self'"},
+      {"content-type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "script-src 'self'"},
+      {"content-type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "Content-Security-Policy": "script-src 'self'"},
+      {"content-type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "X-A": "account", "Content-Security-Policy": "script-src 'self'"},
+      {"content-type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "Content-Security-Policy": "script-src 'self'", "Cache-Control": "no-cache"},
+      {"content-type": "text/html; charset=utf-8", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "Content-Security-Policy": "script-src 'self'", "Cache-Control": "immutable"}
+    ]
+  }
+}

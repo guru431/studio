@@ -1,0 +1,67 @@
+{
+  "test_catalog_cursor_limits_duplicates_and_malformed_pages": {
+    "run": [
+      [{"$tuple": ["tools/list", {}]}, {"$tuple": [null, {"$tuple": [[], true]}]}],
+      [{"$tuple": ["tools/list", {}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "uri": "f"}], true]}]}],
+      [{"$tuple": ["tools/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["tools/list", {"cursor": "следующая"}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "uri": "f"}, {"name": "x", "uri": "f"}], true]}]}],
+      [{"$tuple": ["tools/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["tools/list", {"cursor": "следующая"}]}, {"$tuple": ["cursor", null]}],
+      [{"$tuple": ["tools/list", {}]}, {"$tuple": [null, {"$tuple": [[], true]}]}],
+      [{"$tuple": ["tools/list", {}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "uri": "f"}], true]}]}],
+      [{"$tuple": ["tools/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["tools/list", {"cursor": "следующая"}]}, {"$tuple": ["list", null]}],
+      [{"$tuple": ["tools/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["tools/list", {"cursor": "следующая"}]}, {"$tuple": ["list", null]}],
+      [{"$tuple": ["tools/list", {}]}, {"$tuple": [null, {"$tuple": [[], true]}]}],
+      [{"$tuple": ["tools/list", {}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "uri": "f"}], true]}]}],
+      [{"$tuple": ["tools/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["tools/list", {"cursor": "следующая"}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "uri": "f"}, {"name": "x", "uri": "f"}], true]}]}],
+      [{"$tuple": ["tools/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["tools/list", {"cursor": "следующая"}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "uri": "f"}, {"name": "x", "uri": "f"}, {"name": "x", "uri": "f"}], false]}]}],
+      [{"$tuple": ["tools/list", {}]}, {"$tuple": [null, {"$tuple": [[], true]}]}],
+      [{"$tuple": ["tools/list", {}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "uri": "f"}], true]}]}],
+      [{"$tuple": ["tools/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["tools/list", {"cursor": "следующая"}]}, {"$tuple": ["cursor", null]}],
+      [{"$tuple": ["tools/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["tools/list", {"cursor": "следующая"}]}, {"$tuple": ["cursor", null]}],
+      [{"$tuple": ["prompts/list", {}]}, {"$tuple": [null, {"$tuple": [[], true]}]}],
+      [{"$tuple": ["prompts/list", {}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "title": "", "description": "", "arguments": []}], true]}]}],
+      [{"$tuple": ["prompts/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["prompts/list", {"cursor": "следующая"}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "title": "", "description": "", "arguments": []}, {"name": "x", "title": "", "description": "", "arguments": []}], true]}]}],
+      [{"$tuple": ["prompts/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["prompts/list", {"cursor": "следующая"}]}, {"$tuple": ["cursor", null]}],
+      [{"$tuple": ["prompts/list", {}]}, {"$tuple": [null, {"$tuple": [[], true]}]}],
+      [{"$tuple": ["prompts/list", {}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "title": "", "description": "", "arguments": []}], true]}]}],
+      [{"$tuple": ["prompts/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["prompts/list", {"cursor": "следующая"}]}, {"$tuple": ["list", null]}],
+      [{"$tuple": ["prompts/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["prompts/list", {"cursor": "следующая"}]}, {"$tuple": ["list", null]}],
+      [{"$tuple": ["prompts/list", {}]}, {"$tuple": [null, {"$tuple": [[], true]}]}],
+      [{"$tuple": ["prompts/list", {}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "title": "", "description": "", "arguments": []}], true]}]}],
+      [{"$tuple": ["prompts/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["prompts/list", {"cursor": "следующая"}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "title": "", "description": "", "arguments": []}, {"name": "x", "title": "", "description": "", "arguments": []}], true]}]}],
+      [{"$tuple": ["prompts/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["prompts/list", {"cursor": "следующая"}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "title": "", "description": "", "arguments": []}, {"name": "x", "title": "", "description": "", "arguments": []}, {"name": "x", "title": "", "description": "", "arguments": []}], false]}]}],
+      [{"$tuple": ["prompts/list", {}]}, {"$tuple": [null, {"$tuple": [[], true]}]}],
+      [{"$tuple": ["prompts/list", {}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "title": "", "description": "", "arguments": []}], true]}]}],
+      [{"$tuple": ["prompts/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["prompts/list", {"cursor": "следующая"}]}, {"$tuple": ["cursor", null]}],
+      [{"$tuple": ["prompts/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["prompts/list", {"cursor": "следующая"}]}, {"$tuple": ["cursor", null]}],
+      [{"$tuple": ["resources/list", {}]}, {"$tuple": [null, {"$tuple": [[], true]}]}],
+      [{"$tuple": ["resources/list", {}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "uri": "f"}], true]}]}],
+      [{"$tuple": ["resources/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["resources/list", {"cursor": "следующая"}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "uri": "f"}, {"name": "x", "uri": "f"}], true]}]}],
+      [{"$tuple": ["resources/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["resources/list", {"cursor": "следующая"}]}, {"$tuple": ["cursor", null]}],
+      [{"$tuple": ["resources/list", {}]}, {"$tuple": [null, {"$tuple": [[], true]}]}],
+      [{"$tuple": ["resources/list", {}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "uri": "f"}], true]}]}],
+      [{"$tuple": ["resources/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["resources/list", {"cursor": "следующая"}]}, {"$tuple": ["list", null]}],
+      [{"$tuple": ["resources/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["resources/list", {"cursor": "следующая"}]}, {"$tuple": ["list", null]}],
+      [{"$tuple": ["resources/list", {}]}, {"$tuple": [null, {"$tuple": [[], true]}]}],
+      [{"$tuple": ["resources/list", {}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "uri": "f"}], true]}]}],
+      [{"$tuple": ["resources/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["resources/list", {"cursor": "следующая"}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "uri": "f"}, {"name": "x", "uri": "f"}], true]}]}],
+      [{"$tuple": ["resources/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["resources/list", {"cursor": "следующая"}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "uri": "f"}, {"name": "x", "uri": "f"}, {"name": "x", "uri": "f"}], false]}]}],
+      [{"$tuple": ["resources/list", {}]}, {"$tuple": [null, {"$tuple": [[], true]}]}],
+      [{"$tuple": ["resources/list", {}]}, {"$tuple": [null, {"$tuple": [[{"name": "x", "uri": "f"}], true]}]}],
+      [{"$tuple": ["resources/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["resources/list", {"cursor": "следующая"}]}, {"$tuple": ["cursor", null]}],
+      [{"$tuple": ["resources/list", {}]}, {"$tuple": [null, null]}, {"$tuple": ["resources/list", {"cursor": "следующая"}]}, {"$tuple": ["cursor", null]}]
+    ]
+  },
+  "test_selection_preserves_order_and_excludes_blocked_servers": {
+    "mcp_row_query": [{"$tuple": ["SELECT * FROM mcp_servers WHERE id=? AND (user_id IS ? OR user_id IS NULL) AND allowed = ?", [7, 1, "a"]]}],
+    "mcp_rows_query": [
+      {"$tuple": ["SELECT * FROM mcp_servers WHERE (user_id IS ? OR user_id IS NULL) AND allowed = ? ORDER BY user_id IS NULL, id", [1, "a"]]},
+      {"$tuple": ["SELECT id FROM mcp_servers WHERE (user_id IS ? OR user_id IS NULL) AND allowed = ? AND id IN (?,?,?)", [1, "a", 1, 4, 8]]}
+    ],
+    "mcp_reached_query": [{"$tuple": ["SELECT 1 FROM mcp_servers WHERE protected = 1 AND id IN (?,?) LIMIT 1", [1, 7]]}, null],
+    "mcp_valid_catalog": [false]
+  },
+  "test_session_error_and_identity": {
+    "mcp_session_current": [false, false, true, false],
+    "mcp_call_arguments": [{}, {}, null, {"a": 1}, null, {}]
+  }
+}

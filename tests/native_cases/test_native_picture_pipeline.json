@@ -1,0 +1,30 @@
+{
+  "test_normalization_and_result_checks": {
+    "inspect": [
+      {"$tuple": [null, {"$tuple": [null, true]}]},
+      {"$tuple": [{"$tuple": [{"$tuple": [16, 8]}, "RGB", {"$bytes_sha256": "ae75e8f4212f848a83030183a66aa9ee9ce282b4e8640c764ccc595e44be3828"}, {}]}, {"$tuple": ["image/png", false]}]},
+      {"$tuple": [null, {"$tuple": [null, true]}]},
+      {"$tuple": [{"$tuple": [{"$tuple": [16, 8]}, "RGB", {"$bytes_sha256": "bcb679a8c1482773477a4e8e01ebe2eac0ad697b63ec0037a06ffd42bba7cdf9"}, {}]}, {"$tuple": ["image/jpeg", false]}]},
+      {"$tuple": [null, {"$tuple": [null, false]}]},
+      {"$tuple": [{"$tuple": [{"$tuple": [16, 8]}, "RGB", {"$bytes_sha256": "ae75e8f4212f848a83030183a66aa9ee9ce282b4e8640c764ccc595e44be3828"}, {}]}, {"$tuple": [null, false]}]},
+      {"$tuple": [null, {"$tuple": [null, false]}]},
+      {"$tuple": [null, {"$tuple": [null, false]}]}
+    ],
+    "picture_thumbnail": [
+      {"$tuple": [{"$tuple": [8, 5]}, "RGB", {"$bytes": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}, {}]},
+      {"$tuple": [{"$tuple": [8, 5]}, "RGBA", {"$bytes_sha256": "b393978842a0fa3d3e1470196f098f473f9678e72463cb65ec4ab5581856c2e4"}, {}]},
+      {"$tuple": [{"$tuple": [8, 5]}, "RGB", {"$bytes": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}, {}]},
+      {"$tuple": [{"$tuple": [8, 5]}, "RGBA", {"$bytes_sha256": "b393978842a0fa3d3e1470196f098f473f9678e72463cb65ec4ab5581856c2e4"}, {}]},
+      {"$tuple": [{"$tuple": [8, 5]}, "RGBA", {"$bytes_sha256": "b393978842a0fa3d3e1470196f098f473f9678e72463cb65ec4ab5581856c2e4"}, {}]}
+    ]
+  },
+  "test_mask_rejects_empty_or_wrong_size_and_preserves_background": {
+    "paint": [{"$tuple": [{"$tuple": [8, 4]}, "RGB", {"$bytes": "0000ff0000ff0000ff0000ffff0000ff0000ff0000ff00000000ff0000ff0000ff0000ffff0000ff0000ff0000ff00000000ff0000ff0000ff0000ffff0000ff0000ff0000ff00000000ff0000ff0000ff0000ffff0000ff0000ff0000ff0000"}, {}]}],
+    "picture_brush": [{"$tuple": [{"$tuple": [8, 4]}, "L", {"$bytes": "ffffffff00000000ffffffff00000000ffffffff00000000ffffffff00000000"}, {}]}]
+  },
+  "test_orientation_and_motion": {
+    "picture_upscale": ["20x10", "20x10", "10x20", "10x20", "10x20"],
+    "video_frame": [{"$tuple": [{"$tuple": [720, 1280]}, "RGB", {"$bytes_sha256": "5f24a6d429ef3ed6002ee82117c89ddb26553eed7789c0fc89d465db7dbb5f95"}, {}]}],
+    "video_motion": ["текст\nvideo_prompt wide", "текст"]
+  }
+}

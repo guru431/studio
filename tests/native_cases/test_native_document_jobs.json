@@ -1,0 +1,25 @@
+{
+  "test_turn_keeps_history_stable_and_records_actual_hits_only": {
+    "run": [{"$tuple": [{"old-doc": "old.txt"}, {"$tuple": [{"old": "[кусок 1]\nначало", "new": "[кусок 2]\nответ", "missing": "[кусок 1]\nначало"}, "<knowledge>\n<excerpt source=\"old.txt\" n=\"4\">\nиз истории\n</excerpt>\n</knowledge>\n\n"]}, [{"$namespace": {"doc_name": "new.txt", "n": 2, "text": "ответ", "doc_id": "new-doc"}}, {"$namespace": {"doc_name": "old.txt", "n": 4, "text": "из истории", "doc_id": "old-doc"}}]]}]
+  },
+  "test_scan_payload_and_edit_parameters_preserve_user_text": {
+    "scan_payload": [
+      {"model": "m", "image": "aW1hZ2U="},
+      {"model": "m", "temperature": 0, "max_tokens": 200, "messages": [{"role": "system", "content": ""}, {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,aW1hZ2U="}}, {"type": "text", "text": "custom"}]}]}
+    ],
+    "scan_page_change": [
+      {"$tuple": ["UPDATE scan_pages SET text = recognized, recognized = NULL, detail = CASE WHEN detail IN (?, ?) THEN detail ELSE ? END WHERE scan_id = ? AND n = ?", ["short", "cut", null, "sid", 4]]},
+      {"$tuple": ["UPDATE scan_pages SET text = recognized, recognized = NULL, detail = CASE WHEN detail IN (?, ?) THEN detail ELSE ? END WHERE scan_id = ? AND n = ?", ["short", "cut", null, "sid", 4]]},
+      null,
+      {"$tuple": ["UPDATE scan_pages SET text = ?, recognized = CASE WHEN coalesce(recognized, text) = ? THEN NULL ELSE coalesce(recognized, text) END, detail = CASE WHEN detail IN (?, ?) THEN detail ELSE ? END WHERE scan_id = ? AND n = ?", ["исходник", "исходник", "short", "cut", null, "sid", 4]]},
+      {"$tuple": ["UPDATE scan_pages SET text = ?, recognized = CASE WHEN coalesce(recognized, text) = ? THEN NULL ELSE coalesce(recognized, text) END, detail = CASE WHEN detail IN (?, ?) THEN detail ELSE ? END WHERE scan_id = ? AND n = ?", ["abc", "abc", "short", "cut", null, "sid", 4]]},
+      null
+    ],
+    "document_card": [{"id": "a", "name": "name", "state": "working", "connection_id": 2, "model": "m", "pages": 2, "done_pages": 1, "failed_pages": 0, "origin": "section", "created": 0, "finished": null, "detail": "stage", "mcp": "public"}],
+    "scan_attachment_view": [{"id": "id", "kind": "document", "name": "n", "chars": 1, "media_id": "file", "text": "ё", "tokens": 1}]
+  },
+  "test_translation_progress_and_subtitle_selection": {
+    "translation_work": ["parts", "subtitles", "parts", "parts"],
+    "translation_choices": [true]
+  }
+}

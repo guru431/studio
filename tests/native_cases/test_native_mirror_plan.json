@@ -1,0 +1,8 @@
+{
+  "test_summary_distinguishes_empty_destination_and_counts_large_files": {
+    "mirror_result": [
+      {"plan": "token", "exists": false, "project": "project", "changes": [["db", "skipped", false]], "conflicts": 2, "skipped": 1, "deletions": 1, "bytes": 27670116110564327421, "reasons": {"db": "sqlite"}},
+      {"plan": "token", "exists": true, "project": "project", "changes": [["db", "skipped", false]], "conflicts": 2, "skipped": 1, "deletions": 1, "bytes": 27670116110564327421, "reasons": {"db": "sqlite"}}
+    ]
+  }
+}

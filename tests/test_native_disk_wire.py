@@ -3,10 +3,10 @@ from io import BytesIO
 from types import SimpleNamespace
 import zipfile
 
-from studio_native import core, reference
+from studio_native import core
 
 
-def test_streaming_archive_is_byte_compatible_and_readable_by_zipfile():
+def test_streaming_archive_is_byte_compatible_and_readable_by_zipfile(golden):
     def write(backend):
         writer = backend.DiskZip(11)
         chunks = [writer.folder("Диск/", (0, 33)), writer.folder("Диск/empty/", (0, 33))]
@@ -20,7 +20,7 @@ def test_streaming_archive_is_byte_compatible_and_readable_by_zipfile():
         return chunks
 
     chunks = write(core)
-    assert chunks == write(reference)
+    golden.check("write", chunks)
     with zipfile.ZipFile(BytesIO(b"".join(chunks))) as stream:
         assert stream.namelist() == ["Диск/", "Диск/empty/", "a.txt", "Диск/пустой.txt"]
         assert stream.getinfo("Диск/empty/").is_dir()
@@ -30,18 +30,17 @@ def test_streaming_archive_is_byte_compatible_and_readable_by_zipfile():
 
 
 def test_webdav_zip_budget_survives_file_boundary_and_abort():
-    for backend in (core, reference):
-        writer = backend.DiskZip(3)
-        writer.begin("one")
-        assert writer.push(b"ab")
-        writer.finish()
-        writer.begin("two")
-        assert writer.push(b"c")
-        assert writer.push(b"x") is None
-        assert writer.close() == b""
+    writer = core.DiskZip(3)
+    writer.begin("one")
+    assert writer.push(b"ab")
+    writer.finish()
+    writer.begin("two")
+    assert writer.push(b"c")
+    assert writer.push(b"x") is None
+    assert writer.close() == b""
 
 
-def test_webdav_download_states_slots_and_account_writes():
+def test_webdav_download_states_slots_and_account_writes(golden):
     def exercise(backend):
         entries = [(("a",), True), (("file",), False)]
         groups = [entries, entries[:1], entries[1:]]
@@ -60,4 +59,4 @@ def test_webdav_download_states_slots_and_account_writes():
         assert not backend.disk_upload_slot(slots, 8)
         return choices, queries, errors, slots
 
-    assert exercise(core) == exercise(reference)
+    golden.check("exercise", exercise(core))

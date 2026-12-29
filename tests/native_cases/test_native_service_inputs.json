@@ -1,0 +1,5 @@
+{
+  "test_environment_and_oidc_reject_partial_settings_without_values": {
+    "service_config_fields": [{"data_key": "test-key", "db_path": {"$path": "data.db"}, "media_dir": {"$path": "media"}, "origin": "https://studio.example.test/", "hairpin_ip": "", "cleaner_ca": {"$path": "ca.pem"}, "alternate_origin": "", "spark_chat_url": "https://spark.example.test", "managed_https": true}]
+  }
+}

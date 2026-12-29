@@ -1,0 +1,17 @@
+{
+  "test_pdf_packages": {
+    "run": [
+      {"$tuple": [2, "Тест", {"excluded": [], "kept": [], "picks": [0, 1], "rotated": [], "parts": [{"$tuple": ["Тест-01.pdf", [{"$tuple": [0, 0]}]]}, {"$tuple": ["Тест-02.pdf", [{"$tuple": [0, 1]}]]}]}, [{"$tuple": ["Тест-01.pdf", {"$bytes_sha256": "5e813217bbd1be446e4bb843eb9c128b2b85ce0cc3ab3bd96f838f85ce69fa37"}]}, {"$tuple": ["Тест-02.pdf", {"$bytes_sha256": "4829631c404ba04093f88a54fcf71c9418c52998e1e0223948485ef3347e835d"}]}]]},
+      {"$tuple": [2, "Тест", {"excluded": [], "kept": [], "picks": [0, 1], "rotated": [], "parts": [{"$tuple": ["Тест-pages.pdf", [{"$tuple": [0, 1]}, {"$tuple": [0, 0]}]]}]}, {"$tuple": [{"$bytes_sha256": "42fbfc6357c2cc433ea902f718224de1510df8728e203d4806f0ef9b131c9449"}, "Тест-pages.pdf"]}]},
+      {"$tuple": [2, "Тест", {"excluded": [], "kept": [], "picks": [0, 1], "rotated": [], "parts": [{"$tuple": ["Тест-01.pdf", [{"$tuple": [0, 1]}]]}, {"$tuple": ["Тест-02.pdf", [{"$tuple": [0, 0]}]]}]}, [{"$tuple": ["Тест-01.pdf", {"$bytes_sha256": "4829631c404ba04093f88a54fcf71c9418c52998e1e0223948485ef3347e835d"}]}, {"$tuple": ["Тест-02.pdf", {"$bytes_sha256": "5e813217bbd1be446e4bb843eb9c128b2b85ce0cc3ab3bd96f838f85ce69fa37"}]}]]}
+    ]
+  },
+  "test_png_order_and_single_image": {
+    "run": [
+      {"$tuple": [{"$bytes": "706e67302f323838"}, "page-01.png"]},
+      [{"$tuple": ["page-01.png", {"$bytes": "706e67302f323838"}]}],
+      [{"$tuple": ["page-02.png", {"$bytes": "706e67312f323838"}]}, {"$tuple": ["page-01.png", {"$bytes": "706e67302f323838"}]}],
+      [{"$tuple": ["page-02.png", {"$bytes": "706e67312f323838"}]}, {"$tuple": ["page-01.png", {"$bytes": "706e67302f323838"}]}]
+    ]
+  }
+}

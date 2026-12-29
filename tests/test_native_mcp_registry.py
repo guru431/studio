@@ -5,9 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
 def _catalog(api):
@@ -50,8 +48,8 @@ def _catalog(api):
         return [tuple(r) for r in db.execute("SELECT * FROM mcp_servers ORDER BY id")]
 
 
-def test_catalog_gate_and_nested_savepoint():
-    assert _catalog(core) == _catalog(reference)
+def test_catalog_gate_and_nested_savepoint(golden):
+    golden.check("_catalog", _catalog(core))
 
 
 def test_protected_tool_cannot_run_after_policy_change():
@@ -63,12 +61,12 @@ def test_protected_tool_cannot_run_after_policy_change():
     sources = SimpleNamespace(dialog_servers=lambda *_: [5], tool_state=lambda _: ({}, {}), policy=lambda _: {})
     handlers = sources, lambda *_: True, lambda *_: item, lambda _: True
     args = state, session, "search", {"open_world": True, "confirm": None}, True, handlers
-    assert core.mcp_call_access(*args) == reference.mcp_call_access(*args) == (item, chat)
+    assert core.mcp_call_access(*args) == (item, chat)
     item["protected"] = True
-    assert core.mcp_call_access(*args) == reference.mcp_call_access(*args) == "search"
+    assert core.mcp_call_access(*args) == "search"
     chat["protected_used"] = 1
-    assert core.mcp_call_access(*args) == reference.mcp_call_access(*args) == "web"
+    assert core.mcp_call_access(*args) == "web"
     state._allowed_source = lambda *_: False
-    assert core.mcp_call_access(*args) == reference.mcp_call_access(*args) == "protected"
+    assert core.mcp_call_access(*args) == "protected"
     sources.tool_state = lambda _: ({5: {"search"}}, {})
-    assert core.mcp_call_access(*args) == reference.mcp_call_access(*args) == "off"
+    assert core.mcp_call_access(*args) == "off"

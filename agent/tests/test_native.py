@@ -1,52 +1,62 @@
-"""Паритет с запуском из исходников и граница WebSocket без обращения к внешней сети."""
+"""Матрица доступа моста и граница WebSocket без обращения к внешней сети."""
 import base64
 import hashlib
+import json
+from pathlib import Path
 import struct
 from unittest.mock import Mock
 
 import pytest
 
-from studio_agent import agent, limits, native, reference
+from studio_agent import agent, native
+from studio_agent.native import core
 
-core = native.core
-pytestmark = pytest.mark.skipif(core is reference, reason="Для проверки соберите ядро через rust/build.py")
+
+def test_missing_platform_build_is_an_installation_error(tmp_path):
+    with pytest.raises(ImportError, match=r"rust/build\.py") as exc:
+        native.load(tmp_path)
+    assert Path(exc.value.path).parent == tmp_path / native.target()
 
 
 def test_access_matrix():
-    policies = [module.Policy(agent.OPS, agent.SHARED_OPS, agent.SHARED_READ_OPS,
-                              agent.RESTART_SAFE_OPS, limits.OPEN_IDLE_SEC) for module in (reference, core)]
+    policy = agent.POLICY
+    matrix = json.loads(Path(__file__).with_name("access_matrix.json").read_text(encoding="utf-8"))
+    operations = [op for group in matrix for op in group["ops"]]
+    assert operations[-1] == []
+    assert sorted(operations[:-1]) == sorted([*agent.OPS, "open", "unknown"])
     pid, sid = "a" * 16, "b" * 32
     changes = [{}, {"shared_projects": [pid]}, {"shared_projects": ["c" * 16]},
                {"shared_projects": [pid], "shared_readonly": True}, {"shared_projects": [0]},
                {"idle_sec": True}, {"passive": 1}, {"shared_readonly": 0}, {"session": sid.upper()}]
-    for op in [*agent.OPS, "open", "unknown", []]:
-        for extra in changes:
-            frame = {"op": op, "session": sid, "id": pid, "project": pid, **extra}
-            results = []
-            for module, policy in zip((reference, core), policies):
-                sessions = module.Sessions()
+    modes = ((False, False), (True, False), (False, True))
+    for group in matrix:
+        for op in group["ops"]:
+            for extra, expected in zip(changes, group["admit"], strict=True):
+                frame = {"op": op, "session": sid, "id": pid, "project": pid, **extra}
+                sessions = core.Sessions()
                 name, *flags = policy.classify(frame)
-                result = [name, flags, policy.admit(frame, name, sessions, 1, False, False)]
+                assert name == ("?" if op in ("unknown", []) else op)
+                assert flags == group["flags"], (op, extra)
+                result = [policy.admit(frame, name, sessions, 1, False, False)]
                 sessions.open(sid, 1)
-                for exiting, restarting in ((False, False), (True, False), (False, True)):
-                    result.append(policy.admit(frame, name, sessions, 2, exiting, restarting))
-                    result.append(policy.busy(name, True, exiting, restarting))
-                results.append(result)
-            assert results[0] == results[1], (op, extra)
+                result.extend(policy.admit(frame, name, sessions, 2, *mode) for mode in modes)
+                assert result == expected, (op, extra)
+                assert [policy.busy(name, True, *mode) for mode in modes] == group["busy"], op
 
 
 def test_backpressure_and_flush():
-    queues = [module.Outbox() for module in (reference, core)]
-    for queue in queues:
-        assert queue.push({"t": "ev", "turn": "a", "e": {"k": "text"}}, 1)
-        assert not queue.push({"t": "ev", "turn": "a", "e": {"k": "text"}}, 1)
-        assert queue.closing
-        for _ in range(32):
-            assert queue.push({"t": "ev", "turn": "a", "e": {"k": "done"}}, 1)
-        assert not queue.push({"t": "ev", "turn": "a", "e": {"k": "done"}}, 1)
-        assert queue.push(None, 1)
-    assert [queues[0].pop() for _ in range(34)] == [queues[1].pop() for _ in range(34)]
-    assert not any(queues)
+    queue = core.Outbox()
+    text = {"t": "ev", "turn": "a", "e": {"k": "text"}}
+    done = {"t": "ev", "turn": "a", "e": {"k": "done"}}
+    assert queue.push(text, 1)
+    assert not queue.push(text, 1)
+    assert queue.closing
+    for _ in range(32):
+        assert queue.push(done, 1)
+    assert not queue.push(done, 1)
+    assert queue.push(None, 1)
+    assert [queue.pop() for _ in range(34)] == [text, *([done] * 32), None]
+    assert not queue
 
 
 def handshake(limit=128):
@@ -99,11 +109,10 @@ def test_only_boolean_capabilities_enable_replay():
 
 
 def test_replay_drops_text_and_keeps_unpaired_surrogates():
-    for engine in (reference, core):
-        state = engine.Replay(2)
-        place = {"project": "1" * 16, "chat": "a", "project_name": "\udc80"}
-        state.missed({"t": "ev", **place, "turn": "t", "e": {"k": "done", "status": "done", "text": "x"}}, 1)
-        first = state.take(10, False, False, False, [])
-        assert first["items"] == [{**place, "status": "done", "ago": 9}]
-        state.missed(first, 20)
-        assert state.take(30, True, True, True, [])["items"] == [{**place, "status": "done", "turn": "t", "ago": 29}]
+    state = core.Replay(2)
+    place = {"project": "1" * 16, "chat": "a", "project_name": "\udc80"}
+    state.missed({"t": "ev", **place, "turn": "t", "e": {"k": "done", "status": "done", "text": "x"}}, 1)
+    first = state.take(10, False, False, False, [])
+    assert first["items"] == [{**place, "status": "done", "ago": 9}]
+    state.missed(first, 20)
+    assert state.take(30, True, True, True, [])["items"] == [{**place, "status": "done", "turn": "t", "ago": 29}]

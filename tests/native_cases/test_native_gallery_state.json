@@ -1,0 +1,41 @@
+{
+  "test_scoped_gallery_pages_and_mcp_lookups": {
+    "gallery_filters": [
+      {"$tuple": [" AND deleted IS NULL", "", {"$tuple": []}, null]},
+      {"$tuple": [" AND deleted IS NULL", "", {"$tuple": []}, {"$tuple": [0.0, ""]}]},
+      {"$tuple": [" AND deleted IS NULL", "", {"$tuple": []}, {"$tuple": [8.5, "a"]}]},
+      {"$tuple": [" AND deleted IS NULL", "", {"$tuple": []}, null]},
+      {"$tuple": [" AND deleted IS NULL", "", {"$tuple": []}, {"$tuple": [0.0, ""]}]},
+      {"$tuple": [" AND deleted IS NULL", "", {"$tuple": []}, {"$tuple": [8.5, "a"]}]},
+      {"$tuple": [" AND deleted IS NULL AND model = ?", " AND model = ?", {"$tuple": ["test-model"]}, null]},
+      {"$tuple": [" AND deleted IS NULL AND model = ?", " AND model = ?", {"$tuple": ["test-model"]}, {"$tuple": [0.0, ""]}]},
+      {"$tuple": [" AND deleted IS NULL AND model = ?", " AND model = ?", {"$tuple": ["test-model"]}, {"$tuple": [8.5, "a"]}]}
+    ],
+    "gallery_mcp_query": [
+      {"$tuple": [" AND j.user_id = ? AND COALESCE(m.id, j.id) = ?", {"$tuple": [10, "id"]}]},
+      {"$tuple": [" AND j.user_id = ? AND (COALESCE(m.id, j.id) = ? OR j.id = ?) ORDER BY m.id LIMIT 1", {"$tuple": [10, "id", "id"]}]},
+      {"$tuple": [" AND j.user_id = ? AND COALESCE(f.media_id, j.id) = ?", {"$tuple": [10, "id"]}]},
+      {"$tuple": [" AND j.user_id = ? AND (COALESCE(f.media_id, j.id) = ? OR j.id = ?) ORDER BY f.media_id LIMIT 1", {"$tuple": [10, "id", "id"]}]}
+    ]
+  },
+  "test_photo_cancel_only_changes_live_jobs_and_drops_queued_inputs": {
+    "cancel": [{"$tuple": [["cancelling", "cancelled", null], [{"state": "cancelling", "user_id": 2, "image": {"$bytes": "726177"}, "mask": {"$bytes": "706e67"}, "prompt": "text", "series": null, "task": null, "detail": "cancel"}, {"state": "cancelled", "user_id": 2, "image": null, "mask": null, "prompt": "", "series": null, "task": null, "detail": "отменено", "finished_at": 5.0}, {"state": "done", "user_id": 2, "image": {"$bytes": "726177"}, "mask": {"$bytes": "706e67"}, "prompt": "text", "series": null, "task": null}]]}]
+  },
+  "test_photo_text_limit_delivery_and_release": {
+    "run": [
+      {"$tuple": [{"$tuple": ["no_description", "empty"]}, null, {"description": null, "delivered_at": null, "kind": "description", "description_started": true, "state": "cancelling", "truncated": false}, {"$tuple": [false, 60]}, {"$tuple": [true, 60]}, "ocr: a", {"ocr: a": "first"}]},
+      {"$tuple": [null, {"state": "done", "text": "Текст", "truncated": true}, {"description": "Текст", "delivered_at": 10, "kind": "description", "description_started": true, "state": "cancelling", "truncated": true}, {"$tuple": [false, 1]}, {"$tuple": [true, 60]}, "ocr: a", {"ocr: a": "first"}]},
+      {"$tuple": [{"$tuple": ["no_description", "empty"]}, null, {"description": null, "delivered_at": null, "kind": "description", "description_started": true, "state": "cancelling", "truncated": false}, {"$tuple": [false, 60]}, {"$tuple": [true, 60]}, "ocr: a", {"ocr: a": "first"}]},
+      {"$tuple": [null, {"state": "done", "text": "Текст", "truncated": false}, {"description": "Текст", "delivered_at": 10, "kind": "description", "description_started": true, "state": "cancelling", "truncated": false}, {"$tuple": [false, 1]}, {"$tuple": [true, 60]}, "ocr: a", {"ocr: a": "first"}]},
+      {"$tuple": [{"$tuple": ["no_description", "none"]}, null, {"description": null, "delivered_at": null, "kind": "translation", "description_started": true, "state": "cancelling", "truncated": false}, {"$tuple": [false, 60]}, {"$tuple": [true, 60]}, "ocr: a", {"ocr: a": "first"}]},
+      {"$tuple": [{"$tuple": ["length", "перевод не уместился в ответ модели — сократите промпт"]}, null, {"description": null, "delivered_at": null, "kind": "translation", "description_started": true, "state": "cancelling", "truncated": true}, {"$tuple": [false, 60]}, {"$tuple": [true, 60]}, "ocr: a", {"ocr: a": "first"}]},
+      {"$tuple": [{"$tuple": ["no_description", "none"]}, null, {"description": null, "delivered_at": null, "kind": "translation", "description_started": true, "state": "cancelling", "truncated": false}, {"$tuple": [false, 60]}, {"$tuple": [true, 60]}, "ocr: a", {"ocr: a": "first"}]},
+      {"$tuple": [null, {"state": "done", "text": "Текст", "truncated": false}, {"description": "Текст", "delivered_at": 10, "kind": "translation", "description_started": true, "state": "cancelling", "truncated": false}, {"$tuple": [false, 1]}, {"$tuple": [true, 60]}, "ocr: a", {"ocr: a": "first"}]}
+    ]
+  },
+  "test_legacy_video_parents_repeat_and_mcp_chain": {
+    "video_ancestors": [{"$map": [[0, {"source_media_id": "x", "chain": null, "media_id": 0}], [1, {"source_media_id": "x", "chain": null, "media_id": 1}], [2, {"source_media_id": null, "chain": null, "media_id": 2}], [3, {"source_media_id": "z", "chain": null, "media_id": 3}], [4, {"source_media_id": "a", "chain": "[]", "media_id": 4}]]}],
+    "video_repeat_source": [{"$tuple": ["job", null]}, {"$tuple": ["job", null]}, {"$tuple": ["job", "id"]}],
+    "chain": [{"id": "v", "prompt": "x", "prompt_source": "given", "seconds": 5, "quality": "fast", "created": 2, "media_id": "f", "chain": [{"kind": "upload"}, {"kind": "video", "video_id": "v", "prompt": "x", "prompt_source": "given", "seconds": 5, "quality": "fast", "created": 2, "media_id": "f"}]}]
+  }
+}

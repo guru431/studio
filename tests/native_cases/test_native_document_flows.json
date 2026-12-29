@@ -1,0 +1,18 @@
+{
+  "test_replay_preserves_fallback_and_exceptions": {
+    "document_layout": [[{"source": "Hello", "box": {"layout": ".srt", "cue": 1, "budget": 34}}]]
+  },
+  "test_document_models_and_photo_rows": {
+    "document_mcp_model": [
+      "t",
+      "name",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "scan_detail": [{"status": "done", "pages": [{"n": 2, "text": "ABC", "state": "done"}], "tables": 0}],
+    "translation_photo_parts": [
+      {"$tuple": [null, []]},
+      {"$tuple": ["Hello\nWorld", [{"$tuple": ["tid", 1, "Hello", "\n", "[2, 3, 10, 12]"]}, {"$tuple": ["tid", 2, "World", "\n", "[8, 15, 21, 19]"]}]]}
+    ],
+    "translation_repeat_params": [{"kind": "text", "name": "first", "source": "перевести", "source_media_id": null, "scan_id": null, "mcp_source": null, "source_lang": "ru", "target_lang": "de"}]
+  }
+}

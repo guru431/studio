@@ -1,0 +1,5 @@
+{
+  "test_user_profile_visibility_and_tool_interlocks": {
+    "_settings": [[{"$tuple": ["basic", true, {"temperature": 0.4}, {"temperature": 0.4}]}, {"$tuple": ["shared", true, {"temperature": 0.4}, {"max_tokens": 400, "temperature": 0.4}]}, {"$tuple": ["shared", true, {}, {"max_tokens": 400}]}, {"$tuple": [[], [2]]}, {"$tuple": [["search"], [2]]}, {"$tuple": [[], []]}, {"$tuple": [[], [2]]}, {"$tuple": [[{"role": "system", "content": "rules"}, {"role": "user", "content": "question"}], null]}, {"$tuple": [[{"role": "system", "content": "rules"}, {"role": "user", "content": "question"}], 13]}]]
+  }
+}

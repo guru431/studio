@@ -1,0 +1,46 @@
+{
+  "test_public_preview_hidden_assets_and_private_pages": {
+    "project_member_preview": [[{"path": "folder/", "dir": true}, {"path": "folder/name", "dir": false}, {"path": "chat", "dir": false, "from_chat": true}]],
+    "project_folder_query": [{"$tuple": [["folder"], {"$tuple": ["WITH RECURSIVE tree(folder, id, user_id, media_id) AS ( SELECT id, id, user_id, media_id FROM chat_project_files WHERE project_id = :pid AND parent_id IS :parent AND media_id IS NULL UNION ALL SELECT tree.folder, f.id, f.user_id, f.media_id FROM tree JOIN chat_project_files f ON f.parent_id = tree.id AND f.project_id = :pid WHERE tree.media_id IS NULL AND (f.expires_at IS NULL OR f.expires_at > :now)) SELECT tree.folder, tree.user_id, tree.media_id, m.size FROM tree LEFT JOIN media m ON m.id = tree.media_id AND m.user_id = tree.user_id WHERE tree.id != tree.folder", {"pid": "p", "parent": null, "now": 10}]}]}],
+    "project_folder_hidden": [{"$tuple": [{"$set": [{"$tuple": [2, "b"]}]}, {"$tuple": ["SELECT DISTINCT user_id, media_id FROM (SELECT 1) WHERE (user_id, media_id) IN (SELECT user_id, media_id FROM chat_project_files WHERE project_id = ? AND user_id <> ?)", {"$tuple": ["p", 1]}]}]}],
+    "project_visible_files": [[{"id": "folder", "media_id": null, "parent_id": null, "name": "folder"}, {"id": "file", "media_id": "a", "user_id": 1, "parent_id": "folder", "name": "name"}]],
+    "project_trash_visible": [false],
+    "project_chat_rows": [
+      {"$tuple": [[{"id": "d", "user_id": 2, "download_name": "secret"}], null]},
+      {"$tuple": [[], "c"]},
+      {"$tuple": [[{"id": "d", "user_id": 2, "download_name": "secret"}], null]}
+    ]
+  },
+  "test_combined_search_and_index_eligibility": {
+    "project_text_matches": [{"$map": [[2, {"id": 2, "media_id": 2, "user_id": 1, "excerpt": "text2"}], [3, {"id": 3, "media_id": 3, "user_id": 1, "excerpt": "text3"}]]}],
+    "project_pending_query": [
+      {"$tuple": ["SELECT f.seq, f.id, f.name, f.media_id, f.user_id FROM chat_project_files f JOIN chat_projects p ON p.id = f.project_id JOIN media m ON m.id = f.media_id AND m.user_id = f.user_id LEFT JOIN project_file_fts idx ON idx.rowid = f.seq JOIN users author ON author.id = f.user_id AND author.disabled = 0 JOIN users owner ON owner.id = p.user_id AND owner.disabled = 0 WHERE p.file_search = 1 AND idx.rowid IS NULL AND m.size BETWEEN 1 AND ? AND NOT EXISTS (SELECT 1 FROM project_index_failures bad WHERE bad.file_id=f.id AND bad.media_id=f.media_id) AND f.seq > ? ORDER BY f.seq LIMIT 1", [10, 2]]},
+      {"$tuple": ["SELECT f.seq, f.id, f.name, f.media_id, f.user_id FROM chat_project_files f JOIN chat_projects p ON p.id = f.project_id JOIN media m ON m.id = f.media_id AND m.user_id = f.user_id LEFT JOIN project_file_fts idx ON idx.rowid = f.seq JOIN users author ON author.id = f.user_id AND author.disabled = 0 JOIN users owner ON owner.id = p.user_id AND owner.disabled = 0 WHERE p.file_search = 1 AND idx.rowid IS NULL AND m.size BETWEEN 1 AND ? AND NOT EXISTS (SELECT 1 FROM project_index_failures bad WHERE bad.file_id=f.id AND bad.media_id=f.media_id) AND p.id = ? LIMIT 1", [10, "p"]]},
+      {"$tuple": ["SELECT f.seq, f.id, f.name, f.media_id, f.user_id FROM chat_project_files f JOIN chat_projects p ON p.id = f.project_id JOIN media m ON m.id = f.media_id AND m.user_id = f.user_id LEFT JOIN project_file_fts idx ON idx.rowid = f.seq JOIN users author ON author.id = f.user_id AND author.disabled = 0 JOIN users owner ON owner.id = p.user_id AND owner.disabled = 0 WHERE p.file_search = 1 AND idx.rowid IS NULL AND m.size BETWEEN 1 AND ? AND NOT EXISTS (SELECT 1 FROM project_index_failures bad WHERE bad.file_id=f.id AND bad.media_id=f.media_id) AND f.id = ? AND f.media_id = ? LIMIT 1", [10, 2, 2]]}
+    ],
+    "project_index_writes": [
+      [{"$tuple": ["UPDATE chat_projects SET file_search = ? WHERE id = ?", {"$tuple": [false, "p"]}]}, {"$tuple": ["DELETE FROM project_index_failures WHERE file_id IN (SELECT id FROM chat_project_files WHERE project_id = ?)", {"$tuple": ["p"]}]}, {"$tuple": ["DELETE FROM project_file_fts WHERE rowid IN (SELECT seq FROM chat_project_files WHERE project_id = ?)", {"$tuple": ["p"]}]}],
+      [{"$tuple": ["UPDATE chat_projects SET file_search = ? WHERE id = ?", {"$tuple": [true, "p"]}]}]
+    ],
+    "chat_project_query": [
+      {"$tuple": ["SELECT p.*, g.role FROM p WHERE p.id = :pid AND 1", {"uid": 2, "pid": null, "now": 123}]},
+      {"$tuple": ["SELECT p.*, g.role, (SELECT count(*) FROM chat_project_members WHERE project_id = p.id) AS members, EXISTS (SELECT 1 FROM chat_project_pins WHERE user_id = :uid AND project_id = p.id) AS pinned FROM p WHERE 1 ORDER BY p.inbox DESC, pinned DESC, p.created DESC, p.id", {"uid": 2, "now": 123}]}
+    ],
+    "chat_project_pin": [
+      {"$tuple": ["DELETE FROM chat_project_pins WHERE project_id=? AND user_id=?", {"$tuple": ["p", 1]}]},
+      {"$tuple": ["INSERT INTO chat_project_pins(project_id,user_id) VALUES (?,?) ON CONFLICT(project_id,user_id) DO NOTHING", {"$tuple": ["p", 1]}]}
+    ],
+    "chat_project_revoke": [{"$tuple": [{"$tuple": ["DELETE FROM chat_project_pins WHERE (project_id, user_id) IN ( SELECT m.project_id, m.user_id FROM chat_project_members m JOIN chat_projects p ON p.id = m.project_id WHERE p.user_id = ?)", {"$tuple": [1]}]}, {"$tuple": ["DELETE FROM chat_project_members WHERE project_id IN (SELECT id FROM chat_projects WHERE user_id = ?)", {"$tuple": [1]}]}]}]
+  },
+  "test_trash_restores_parent_sources_and_lifetime": {
+    "project_deleted_query": [
+      {"$tuple": ["SELECT t.*, m.size FROM project_file_trash t LEFT JOIN media m ON m.id=t.media_id WHERE t.project_id=? AND (t.actor=? OR ?) AND t.deleted>=? AND (? IS NULL OR t.root_id=?) ORDER BY t.deleted DESC, t.rowid", {"$tuple": ["p", 2, true, 123, null, null]}]},
+      {"$tuple": ["SELECT t.*, m.size FROM project_file_trash t LEFT JOIN media m ON m.id=t.media_id WHERE t.project_id=? AND (t.actor=? OR ?) AND t.deleted>=? AND (? IS NULL OR t.root_id=?) ORDER BY t.deleted DESC, t.rowid", {"$tuple": ["p", 2, false, 123, "i", "i"]}]}
+    ],
+    "project_ttl_query": [
+      {"$tuple": [null, {"$tuple": ["UPDATE chat_project_files SET ttl_days=?, expires_at=? WHERE id=?", {"$tuple": [null, null, "i"]}]}]},
+      {"$tuple": [259323.0, {"$tuple": ["UPDATE chat_project_files SET ttl_days=?, expires_at=? WHERE id=?", {"$tuple": [3, 259323.0, "i"]}]}]},
+      {"$tuple": [null, {"$tuple": ["UPDATE chat_project_files SET ttl_days=?, expires_at=? WHERE id=?", {"$tuple": [null, null, "i"]}]}]}
+    ]
+  }
+}

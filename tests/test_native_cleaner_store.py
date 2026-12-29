@@ -2,11 +2,7 @@
 from contextlib import closing
 import sqlite3
 
-import pytest
-
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
 def _contexts(api):
@@ -52,5 +48,5 @@ def _contexts(api):
             yield [tuple(r) for r in db.execute(f"SELECT * FROM {table} ORDER BY id")]
 
 
-def test_policy_integrity_and_changed_context_cleanup():
-    assert list(_contexts(core)) == list(_contexts(reference))
+def test_policy_integrity_and_changed_context_cleanup(golden):
+    golden.check("_contexts", list(_contexts(core)))

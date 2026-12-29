@@ -1,0 +1,58 @@
+{
+  "test_links_must_come_from_chat_or_results": {
+    "web_destination": [
+      "https://www.youtube.com/watch?v=abcd1234XYZ",
+      null,
+      "https://www.youtube.com/watch?v=abcd1234XYZ",
+      "https://youtu.be/abcd0000XYZ",
+      null,
+      null,
+      "bad",
+      "bad",
+      "bad",
+      "https://example.org/a",
+      null,
+      "https://example.org/a?utm_source=a",
+      "https://example.org/b",
+      null,
+      null,
+      "word",
+      "word",
+      "word"
+    ],
+    "research_page": ["https://example.org/a", null, null],
+    "youtube_command": [{"$tuple": [["yt-dlp", "--ignore-config", "--no-playlist", "--no-cache-dir"], "https://www.youtube.com/watch?v=abcd1234XYZ"]}]
+  },
+  "test_video_overview_only_exposes_available_languages_and_sizes": {
+    "video_overview": [
+      {"title": "Title", "channel": "Uploader", "duration": null, "subtitles": ["ru"], "automatic": ["en", "fr"], "translated": ["en"], "quality": [720], "public": false, "live": false, "url": "https://example.org/", "language": "", "audio": false},
+      {"title": null, "channel": null, "duration": null, "subtitles": [], "automatic": [], "translated": [], "quality": [], "public": false, "live": false, "url": "https://example.org/", "language": "", "audio": false}
+    ]
+  },
+  "test_catalogue_and_date_queries": {
+    "reference_limit": [10, 9, 1, 10, 10, 10, 10, 10, 10, 10, 10],
+    "gutenberg_download": [
+      "https://www.gutenberg.org/cache/epub/0/pg0-images.epub",
+      "https://www.gutenberg.org/cache/epub/09/pg09-images.epub",
+      "https://www.gutenberg.org/cache/epub/1/pg1-images.epub",
+      "https://www.gutenberg.org/cache/epub/99/pg99-images.epub",
+      "https://www.gutenberg.org/cache/epub/100/pg100-images.epub",
+      "https://www.gutenberg.org/cache/epub/12345678/pg12345678-images.epub",
+      null,
+      null,
+      null,
+      null,
+      null
+    ],
+    "rates_params": [null, {"date_req": "25/11/2026"}, {"date_req1": "25/11/2026", "date_req2": "25/11/2026", "VAL_NM_RQ": "id"}]
+  },
+  "test_reference_mts_requests": {
+    "mts_credential": [null, "a", null, null, null],
+    "mts_directory": [{"Испания": "ES"}, {}, {}, {}, null],
+    "mts_headers": [{"x-soap-action": "http://schemas.sitels.ru/FORIS/IL/JsonApi/IGetOperationsResultService%GetOperationResult", "X-MTS-MSISDN": "70000000000"}],
+    "mts_requests": [
+      {"$tuple": [["70000000000", "70000000001"], [{"$tuple": ["Bills/CheckBalanceByMSISDN", {"fields": "MOAF", "characteristic.name": "MSISDN", "characteristic.value": "70000000000"}, null]}, {"$tuple": ["Bills/CheckBalanceByMSISDN", {"fields": "MOAF", "characteristic.name": "MSISDN", "characteristic.value": "70000000001"}, null]}]]},
+      {"$tuple": [[], [{"$tuple": ["Bills/CheckBalanceByMSISDN", {"fields": "MOAF", "characteristic.name": "MSISDN", "characteristic.value": "70000000001"}, null]}]]}
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "test_new_voice_first_sample_is_generated_by_trigger": {
+    "voice_batch_queries": [
+      {"$tuple": [{"$tuple": ["INSERT OR IGNORE INTO voices(id, user_id, name, ref_text, media_id, duration, created) VALUES (?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["a", 4, "Голос", "текст", "wav", 6.2, 1]}]}, [{"$tuple": [null, "INSERT INTO voice_samples(id,voice_id,user_id,ref_text,media_id,duration,created) VALUES (?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["b", "a", 4, "слова", "wav2", 5.0, 2]}]}], {"$set": []}]},
+      {"$tuple": [null, [{"$tuple": [{"media_id": "original"}, "UPDATE voice_samples SET ref_text = ?, media_id = ?, duration = ? WHERE id = ?", {"$tuple": ["текст", "wav", 6.2, "a"]}]}, {"$tuple": [null, "INSERT INTO voice_samples(id,voice_id,user_id,ref_text,media_id,duration,created) VALUES (?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["b", "a", 4, "слова", "wav2", 5.0, 2]}]}, {"$tuple": [null, "UPDATE voices SET name = ?, ref_text = ?, media_id = ?, duration = ? WHERE id = ?", {"$tuple": ["Голос", "слова", "wav2", 5.0, "a"]}]}], {"$set": ["c"]}]}
+    ],
+    "voice_archive": [{"$tuple": [{"$tuple": ["INSERT INTO voice_samples(id,voice_id,user_id,ref_text,media_id,duration,created) VALUES (?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["archived", "a", 4, "текст", "wav", 5.0, 5.2]}]}, {"$tuple": ["INSERT INTO voice_sample_trash(id, deleted) VALUES (?, ?)", {"$tuple": ["archived", 5.2]}]}]}],
+    "voice_restore_counts": [{"$tuple": ["SELECT voice_id, count(*) FROM voice_samples WHERE user_id = ? AND id IN (SELECT value FROM json_each(?)) GROUP BY voice_id", {"$tuple": [4, "[\"a\", \"b\"]"]}]}]
+  },
+  "test_draft_binding_expiry_and_revision": {
+    "voice_draft_info": [null, null, null, {"$tuple": ["wav", 10.0]}, {"$tuple": ["wav", 10.0]}, null, null, null, null, null, null, null]
+  },
+  "test_title_selection_and_asr_length": {
+    "voice_asr_error": [
+      "в образце не удалось распознать речь — запишите ещё раз или введите текст вручную",
+      null,
+      "распознанный текст длиннее 1 знаков — выберите запись покороче"
+    ],
+    "error_args": [{"$tuple": ["name", "имя голоса — от 1 до 5 знаков"]}, {"$tuple": ["samples", "неверный список образцов голоса"]}]
+  }
+}

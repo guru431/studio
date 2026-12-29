@@ -1,0 +1,91 @@
+{
+  "test_stream_sse_and_callbacks": {
+    "result": [
+      {"$tuple": [true, null, 5.5, "tool_calls", "я�", "я�", {"top_p": 0.1}, [{"$tuple": ["a", "f", "{}"]}], [{"$tuple": ["thought", "🙂а"]}, {"$tuple": ["end", null]}, {"$tuple": ["text", "я"]}, {"$tuple": ["end", null]}, {"$tuple": ["text", "�"]}, {"$tuple": ["usage", {"out": 12}]}], {"out": 12}]},
+      {"$tuple": [true, null, 5.5, "tool_calls", "я�", "", {"top_p": 0.1}, [{"$tuple": ["a", "f", "{}"]}], [{"$tuple": ["usage", {"out": 12}]}], {"out": 12}]},
+      {"$tuple": [true, null, 5.5, "tool_calls", "я�", "", {}, [{"$tuple": ["a", "f", "{}"]}], [], {"out": 12}]}
+    ],
+    "run": [
+      {"$tuple": [false, "сбой", null, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "сбой", null, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "сбой", null, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "сбой", null, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, null, null, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, null, null, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, null, null, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, null, null, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "модель прервала ответ: True", null, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "модель прервала ответ: True", null, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "модель прервала ответ: True", null, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "модель прервала ответ: True", null, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "модель прервала ответ: bad", null, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "модель прервала ответ: bad", null, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "модель прервала ответ: bad", null, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "модель прервала ответ: bad", null, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "Слишком много данных в вызовах инструментов", 0.5, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "Слишком много данных в вызовах инструментов", 0.5, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "Слишком много данных в вызовах инструментов", 0.5, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "Слишком много данных в вызовах инструментов", 0.5, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "ответ слишком длинный — обрезан", 0.5, null, "字12345678", "字1234567…", {}, [], [{"$tuple": ["end", null]}, {"$tuple": ["text", "字12345678"]}], {}]},
+      {"$tuple": [false, "нет", 0.5, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "нет", 0.5, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "нет", 0.5, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, null, 0.5, null, "", "", {}, [], [{"$tuple": ["thought", "abcde"]}], {}]},
+      {"$tuple": [false, null, 0.5, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "петля", 0.5, null, "", "", {}, [], [], {}]},
+      {"$tuple": [false, "долго", 0.5, null, "", "", {}, [], [], {}]},
+      {"$tuple": [true, null, null, "stop", "", "", {}, [], [], {}]},
+      {"$tuple": [true, null, null, "stop", "", "", {}, [], [], {}]},
+      {"$tuple": [true, null, null, "stop", "", "", {}, [], [], {}]},
+      {"$tuple": [true, null, null, "stop", "", "", {}, [], [], {}]}
+    ]
+  },
+  "test_mcp_reply_caps_and_duplicate_keys": {
+    "mcp_delta": [
+      {"$tuple": ["", null]},
+      {"$tuple": ["", null]},
+      {"$tuple": ["", "нет"]},
+      {"$tuple": ["", "нет"]},
+      {"$tuple": ["", null]},
+      {"$tuple": ["я", null]},
+      {"$tuple": ["🙂🙂🙂🙂🙂🙂…", "Ответ слишком длинный"]},
+      {"$tuple": ["000000…", "Ответ слишком длинный"]},
+      {"$tuple": ["", null]},
+      {"$tuple": ["", null]},
+      {"$tuple": ["", null]},
+      {"$tuple": ["", "нет"]}
+    ],
+    "mcp_thought": [
+      {"$tuple": [false, null]},
+      {"$tuple": [false, null]},
+      {"$tuple": [false, null]},
+      {"$tuple": [false, null]},
+      {"$tuple": [false, ""]},
+      {"$tuple": [false, "я"]},
+      {"$tuple": [false, "🙂🙂🙂🙂🙂"]},
+      {"$tuple": [false, "00000"]},
+      {"$tuple": [false, null]},
+      {"$tuple": [false, null]},
+      {"$tuple": [true, null]},
+      {"$tuple": [true, null]}
+    ],
+    "stream_call_key": [
+      "b43a6860dd92fc77a5a23ac1efd2a9e75e3f2b32d7eb01f7e3579b76b3ca093e",
+      "7e171d1265d1f5e8a8b02f4993d58e60601fb3fe80e57aac1641aec89a7a11c4",
+      "4c06f8623e6ec75ff8fc7dac8575c677f23fc8147a8afbe94c9329e79f6e3eb6",
+      "da409d29a78f6955e2ceb725562001d1a81ce3c1aa1d470ae3dcace13150d1c9",
+      "3472e391960e404686cc08822d3d5aa66d6bddd71eba9df7f424f959b235c136",
+      "eba327ea264bbe84be4fbae5a524cc7a9461ef949c718ec10a5836f868cf5f5d"
+    ]
+  },
+  "test_summary_payload_and_unmodified_original": {
+    "summary_layout_fits": [true, true, false, true, false],
+    "summary_request": [
+      {"max_tokens": 1, "model": "модель", "stream": true, "messages": [{"role": "system", "content": "обзор"}, {"role": "user", "content": "Summary so far:\nстарое\n\nTranscript:\nновоеитог"}]},
+      {"max_tokens": 1, "thinking": false, "model": "модель", "stream": true, "messages": [{"role": "system", "content": "обзор"}, {"role": "user", "content": "Summary so far:\nстарое\n\nTranscript:\nновоеитог"}]},
+      {"max_completion_tokens": 1, "model": "модель", "stream": true, "messages": [{"role": "system", "content": "обзор"}, {"role": "user", "content": "Summary so far:\nстарое\n\nTranscript:\nновоеитог"}]},
+      {"max_completion_tokens": 1, "thinking": false, "model": "модель", "stream": true, "messages": [{"role": "system", "content": "обзор"}, {"role": "user", "content": "Summary so far:\nстарое\n\nTranscript:\nновоеитог"}]}
+    ],
+    "compacted_dialog": [[{"role": "system"}, {"role": "user", "content": [{"type": "text", "text": "ай"}]}, {}]]
+  }
+}

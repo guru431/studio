@@ -1,0 +1,90 @@
+{
+  "test_rule_scope_and_empty_groups": {
+    "access_query": [
+      {"$tuple": ["SELECT (NOT EXISTS (SELECT 1 FROM access_rules r WHERE r.kind = ? AND r.item_id = ? AND r.tool = ?) OR EXISTS (SELECT 1 FROM access_rules r JOIN access_rule_groups g ON g.rule_id = r.id JOIN access_group_members m ON m.group_id = g.group_id WHERE r.kind = ? AND r.item_id = ? AND r.tool = ? AND m.user_id = ?))", {"$tuple": ["mcp", 4, "", "mcp", 4, "", 7]}]},
+      {"$tuple": ["SELECT (NOT EXISTS (SELECT 1 FROM access_rules r WHERE r.kind = ? AND r.item_id = ? AND r.tool = ?) OR EXISTS (SELECT 1 FROM access_rules r JOIN access_rule_groups g ON g.rule_id = r.id JOIN access_group_members m ON m.group_id = g.group_id WHERE r.kind = ? AND r.item_id = ? AND r.tool = ? AND m.user_id = ?)) AND (NOT EXISTS (SELECT 1 FROM access_rules r WHERE r.kind = ? AND r.item_id = ? AND r.tool = ?) OR EXISTS (SELECT 1 FROM access_rules r JOIN access_rule_groups g ON g.rule_id = r.id JOIN access_group_members m ON m.group_id = g.group_id WHERE r.kind = ? AND r.item_id = ? AND r.tool = ? AND m.user_id = ?))", {"$tuple": ["mcp", 4, "", "mcp", 4, "", 7, "mcp", 4, "", "mcp", 4, "", 7]}]},
+      {"$tuple": ["SELECT (NOT EXISTS (SELECT 1 FROM access_rules r WHERE r.kind = ? AND r.item_id = ? AND r.tool = ?) OR EXISTS (SELECT 1 FROM access_rules r JOIN access_rule_groups g ON g.rule_id = r.id JOIN access_group_members m ON m.group_id = g.group_id WHERE r.kind = ? AND r.item_id = ? AND r.tool = ? AND m.user_id = ?)) AND (NOT EXISTS (SELECT 1 FROM access_rules r WHERE r.kind = ? AND r.item_id = ? AND r.tool = ?) OR EXISTS (SELECT 1 FROM access_rules r JOIN access_rule_groups g ON g.rule_id = r.id JOIN access_group_members m ON m.group_id = g.group_id WHERE r.kind = ? AND r.item_id = ? AND r.tool = ? AND m.user_id = ?))", {"$tuple": ["mcp", 4, "", "mcp", 4, "", 7, "mcp", 4, "поиск", "mcp", 4, "поиск", 7]}]}
+    ],
+    "access_predicate": [{"$tuple": ["(NOT EXISTS (SELECT 1 FROM access_rules r WHERE r.kind = ? AND r.item_id = connections.id AND r.tool = '') OR EXISTS (SELECT 1 FROM access_rules r JOIN access_rule_groups g ON g.rule_id = r.id JOIN access_group_members m ON m.group_id = g.group_id WHERE r.kind = ? AND r.item_id = connections.id AND r.tool = '' AND m.user_id = ?))", {"$tuple": ["connection", "connection", 7]}]}],
+    "access_ids": [
+      {"$tuple": [null, []]},
+      {"$tuple": [null, []]},
+      {"$tuple": ["SELECT count(*) FROM users WHERE id IN (?,?,?)", [1, 2, 3]]},
+      {"$tuple": ["SELECT count(*) FROM access_groups WHERE id IN (?,?,?)", [1, 2, 3]]}
+    ]
+  },
+  "test_grant_scope_and_versioned_role_update": {
+    "grant_visible": [
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      false
+    ],
+    "grant_query": [
+      {"$tuple": ["SELECT m.role FROM project_members m JOIN agents a ON a.id = m.agent_id JOIN users u ON u.id = a.user_id WHERE m.user_id = ? AND m.agent_id = ? AND m.project = ? AND u.disabled = 0 AND m.expires > ?", {"$tuple": [7, 2, "p", 90]}]},
+      {"$tuple": ["SELECT m.role FROM project_members m JOIN agents a ON a.id = m.agent_id JOIN users u ON u.id = a.user_id WHERE m.user_id = ? AND m.agent_id = ? AND m.project = ? AND u.disabled = 0 AND m.expires > ?", {"$tuple": [7, 2, "q", 90]}]},
+      {"$tuple": ["SELECT m.project FROM project_members m JOIN agents a ON a.id = m.agent_id JOIN users u ON u.id = a.user_id WHERE m.user_id = ? AND m.agent_id = ? AND u.disabled = 0 AND m.expires > ?", {"$tuple": [7, 2, 90]}]},
+      {"$tuple": ["SELECT m.role FROM project_members m JOIN agents a ON a.id = m.agent_id JOIN users u ON u.id = a.user_id WHERE m.user_id = ? AND m.agent_id = ? AND m.project = ? AND u.disabled = 0 AND m.expires > ?", {"$tuple": [7, 2, "p", 90]}]},
+      {"$tuple": ["SELECT m.role FROM project_members m JOIN agents a ON a.id = m.agent_id JOIN users u ON u.id = a.user_id WHERE m.user_id = ? AND m.agent_id = ? AND m.project = ? AND u.disabled = 0 AND m.expires > ?", {"$tuple": [7, 2, "q", 90]}]},
+      {"$tuple": ["SELECT m.project FROM project_members m JOIN agents a ON a.id = m.agent_id JOIN users u ON u.id = a.user_id WHERE m.user_id = ? AND m.agent_id = ? AND u.disabled = 0 AND m.expires > ?", {"$tuple": [7, 2, 90]}]},
+      {"$tuple": ["SELECT m.role FROM project_members m JOIN agents a ON a.id = m.agent_id JOIN users u ON u.id = a.user_id WHERE m.user_id = ? AND m.agent_id = ? AND m.project = ? AND u.disabled = 0 AND m.expires > ?", {"$tuple": [7, 2, "p", 90]}]},
+      {"$tuple": ["SELECT m.role FROM project_members m JOIN agents a ON a.id = m.agent_id JOIN users u ON u.id = a.user_id WHERE m.user_id = ? AND m.agent_id = ? AND m.project = ? AND u.disabled = 0 AND m.expires > ?", {"$tuple": [7, 2, "q", 90]}]},
+      {"$tuple": ["SELECT m.project FROM project_members m JOIN agents a ON a.id = m.agent_id JOIN users u ON u.id = a.user_id WHERE m.user_id = ? AND m.agent_id = ? AND u.disabled = 0 AND m.expires > ?", {"$tuple": [7, 2, 90]}]},
+      {"$tuple": ["SELECT m.role FROM project_members m JOIN agents a ON a.id = m.agent_id JOIN users u ON u.id = a.user_id WHERE m.user_id = ? AND m.agent_id = ? AND m.project = ? AND u.disabled = 0 AND m.expires > ?", {"$tuple": [7, 2, "p", 90]}]},
+      {"$tuple": ["SELECT m.role FROM project_members m JOIN agents a ON a.id = m.agent_id JOIN users u ON u.id = a.user_id WHERE m.user_id = ? AND m.agent_id = ? AND m.project = ? AND u.disabled = 0 AND m.expires > ?", {"$tuple": [7, 2, "q", 90]}]},
+      {"$tuple": ["SELECT m.project FROM project_members m JOIN agents a ON a.id = m.agent_id JOIN users u ON u.id = a.user_id WHERE m.user_id = ? AND m.agent_id = ? AND u.disabled = 0 AND m.expires > ?", {"$tuple": [7, 2, 90]}]}
+    ],
+    "grant_create": [
+      {"$tuple": ["INSERT INTO project_members(agent_id, project, user_id, created, role, expires) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", {"$tuple": [2, "p", 7, 90, "editor", null]}]},
+      {"$tuple": ["INSERT INTO project_members(agent_id, project, user_id, created, role, expires) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING", {"$tuple": [2, "p", 7, 90, "editor", 100]}]}
+    ],
+    "grant_update": [{"$tuple": [true, {"$tuple": ["UPDATE project_members SET role = ? WHERE agent_id = ? AND project = ? AND user_id = ? AND role = ? AND created = ? AND expires IS ?", {"$tuple": ["editor", 2, "p", 7, "viewer", 10, null]}]}]}]
+  },
+  "test_grant_revocation_only_removes_matching_previews": {
+    "revoke_grants": [[{"$tuple": ["DELETE FROM project_members WHERE agent_id = ? AND project = ? AND user_id = ?", {"$tuple": [3, "p", 5]}]}, {"$tuple": ["DELETE FROM code_member_tabs WHERE agent_id = ? AND project = ? AND user_id = ?", {"$tuple": [3, "p", 5]}]}, {"$tuple": ["DELETE FROM chat_shares WHERE agent_id = ? AND project = ? AND user_id = ?", {"$tuple": [3, "p", 5]}]}, {"$tuple": ["UPDATE code_place SET agent_id = NULL, project = NULL WHERE user_id = ? AND agent_id = ? AND project = ?", {"$tuple": [5, 3, "p"]}]}, {"$tuple": ["DELETE FROM project_members WHERE agent_id = ? AND project = ? AND user_id = ?", {"$tuple": [3, "q", 6]}]}, {"$tuple": ["DELETE FROM code_member_tabs WHERE agent_id = ? AND project = ? AND user_id = ?", {"$tuple": [3, "q", 6]}]}, {"$tuple": ["DELETE FROM chat_shares WHERE agent_id = ? AND project = ? AND user_id = ?", {"$tuple": [3, "q", 6]}]}, {"$tuple": ["UPDATE code_place SET agent_id = NULL, project = NULL WHERE user_id = ? AND agent_id = ? AND project = ?", {"$tuple": [6, 3, "q"]}]}]]
+  },
+  "test_mirror_orientation_and_legacy_rows": {
+    "mirror_pair_write": [
+      {"$tuple": ["INSERT INTO mirror_pairs(a, b, state_a, state_b, synced) SELECT ?,?,?,?,? WHERE (SELECT count(*) FROM mirror_copies WHERE id IN (?, ?)) = 2 ON CONFLICT(a, b) DO UPDATE SET state_a=excluded.state_a, state_b=excluded.state_b WHERE mirror_pairs.state_b IS NULL", {"$tuple": [2, 5, {"$bytes": "68657265"}, null, 30, 2, 5]}]},
+      {"$tuple": ["INSERT INTO mirror_pairs(a, b, state_a, state_b, synced) SELECT ?,?,?,?,? WHERE (SELECT count(*) FROM mirror_copies WHERE id IN (?, ?)) = 2 ON CONFLICT(a, b) DO UPDATE SET state_a=excluded.state_a, state_b=excluded.state_b, synced=excluded.synced", {"$tuple": [2, 5, {"$bytes": "68657265"}, null, 30, 2, 5]}]},
+      {"$tuple": ["INSERT INTO mirror_pairs(a, b, state_a, state_b, synced) SELECT ?,?,?,?,? WHERE (SELECT count(*) FROM mirror_copies WHERE id IN (?, ?)) = 2 ON CONFLICT(a, b) DO UPDATE SET state_a=excluded.state_a, state_b=excluded.state_b WHERE mirror_pairs.state_a IS NULL", {"$tuple": [2, 5, null, {"$bytes": "68657265"}, 30, 2, 5]}]},
+      {"$tuple": ["INSERT INTO mirror_pairs(a, b, state_a, state_b, synced) SELECT ?,?,?,?,? WHERE (SELECT count(*) FROM mirror_copies WHERE id IN (?, ?)) = 2 ON CONFLICT(a, b) DO UPDATE SET state_a=excluded.state_a, state_b=excluded.state_b, synced=excluded.synced", {"$tuple": [2, 5, null, {"$bytes": "68657265"}, 30, 2, 5]}]}
+    ],
+    "mirror_legacy_pair": [
+      [{"$tuple": ["INSERT OR IGNORE INTO mirror_pairs(a, b, state_a, state_b, synced) VALUES(?,?,?,?,?)", {"$tuple": [2, 5, null, {"$bytes": "62617365"}, 30]}]}, {"$tuple": ["INSERT INTO mirror_legacy(id) VALUES(?)", {"$tuple": [11]}]}],
+      [{"$tuple": ["INSERT OR IGNORE INTO mirror_pairs(a, b, state_a, state_b, synced) VALUES(?,?,?,?,?)", {"$tuple": [2, 5, {"$bytes": "62617365"}, null, 30]}]}, {"$tuple": ["INSERT INTO mirror_legacy(id) VALUES(?)", {"$tuple": [11]}]}]
+    ],
+    "mirror_snapshot_query": [
+      {"$tuple": ["SELECT p.state_a, p.state_b, (SELECT held FROM mirror_copies WHERE id=?), (SELECT held FROM mirror_copies WHERE id=?) FROM (SELECT 1) LEFT JOIN mirror_pairs p ON p.a=? AND p.b=?", {"$tuple": [2, 5, 2, 5]}]},
+      {"$tuple": ["SELECT p.state_b, p.state_a, (SELECT held FROM mirror_copies WHERE id=?), (SELECT held FROM mirror_copies WHERE id=?) FROM (SELECT 1) LEFT JOIN mirror_pairs p ON p.a=? AND p.b=?", {"$tuple": [5, 2, 2, 5]}]}
+    ],
+    "mirror_pair_view": [
+      {"$tuple": [{"$bytes": "6c656674"}, {"$bytes": "7269676874"}, 30, "27042f4e6eca7d0b2a7ee4026df2ecfa51d3339e6d122aa099118ecd8563bad9"]},
+      {"$tuple": [{"$bytes": "7269676874"}, {"$bytes": "6c656674"}, 30, "360f84035942243c6a36537ae2f8673485e6c04455a0a85a0db19690f2541480"]}
+    ],
+    "merge_copy_writes": [
+      [{"$tuple": ["DELETE FROM mirror_copies WHERE id=?", {"$tuple": [2]}]}, {"$tuple": ["UPDATE mirror_copies SET project=? WHERE id=?", {"$tuple": ["p", 1]}]}, {"$tuple": ["UPDATE mirror_copies SET root=?, name_key=?, location=? WHERE id=?", {"$tuple": ["r", "n", {"$bytes": "6c6f63"}, 1]}]}, {"$tuple": ["UPDATE mirror_copies SET auto=0, review_after_turn=1 WHERE id=?", {"$tuple": [1]}]}],
+      [{"$tuple": ["DELETE FROM mirror_copies WHERE id=?", {"$tuple": [2]}]}, {"$tuple": ["UPDATE mirror_copies SET project=? WHERE id=?", {"$tuple": ["p", 1]}]}, {"$tuple": ["UPDATE mirror_copies SET root=?, name_key=?, location=? WHERE id=?", {"$tuple": ["r", "n", {"$bytes": "6c6f63"}, 1]}]}, {"$tuple": ["UPDATE mirror_copies SET auto=1 WHERE id=?", {"$tuple": [1]}]}]
+    ]
+  }
+}

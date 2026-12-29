@@ -1,0 +1,86 @@
+{
+  "test_photo_series_fields_and_snapshots": {
+    "photo_limit": [4, 16, 1, 4, 4, 4],
+    "photo_choice": [{"$tuple": [2, "m"]}],
+    "photo_support": [false, true, true, false, false, false],
+    "photo_request.changes": [{"0": {"series": {"count": 2}}}],
+    "photo_request": [null],
+    "photo_variations": [[{"id": "a", "started": 123.0, "seed": 0, "kind": "edit", "strength": 0.6}, {"id": "b", "started": 122.999, "seed": 1, "kind": "edit", "strength": 0.8, "state": "queued", "detail": "в очереди серии · 2 из 2"}]],
+    "photo_recovered": [
+      {"id": "a", "user_id": 1, "conn": 12, "model": "model", "prompt": "тест", "size": "1x1", "seed": 4, "started": 2.0, "state": "queued", "detail": "resume", "kind": "edit", "strength": 0.65, "source_media_id": "src", "mask_media_id": "mask", "resumed": true, "upscale_scale": null},
+      {"id": "a", "user_id": 1, "conn": 12, "model": "model", "prompt": "тест", "size": "1x1", "seed": 4, "started": 2.0, "state": "queued", "detail": "resume", "kind": "edit", "strength": 0.65, "source_media_id": "src", "mask_media_id": "mask", "resumed": true, "upscale_scale": 2}
+    ],
+    "photo_status": [
+      {"id": "a", "state": "queued", "detail": "resume", "model": "model", "kind": "edit", "elapsed": 1},
+      {"id": "a", "state": "queued", "detail": "resume", "model": "model", "kind": "edit", "elapsed": 1}
+    ],
+    "photo_step": [
+      {"kind": "brush", "image_id": "a", "model": "model", "prompt": "тест", "size": "1x1", "seed": 4, "strength": 0.5, "created": 2.0, "seed_supported": false, "model_label": "model"},
+      {"kind": "upscale", "image_id": "a", "model": "model", "prompt": "тест", "size": "1x1", "seed": 4, "strength": 0.5, "created": 2.0, "scale": 2, "seed_supported": false, "model_label": "model"}
+    ],
+    "fit_brush": [true, false]
+  },
+  "test_photo_contents_and_current_job": {
+    "photo_result": [
+      {"$tuple": [false, null, null]},
+      {"$tuple": [false, null, null]},
+      {"$tuple": [false, null, null]},
+      {"$tuple": [true, null, null]},
+      {"$tuple": [false, "YQ==", 0]},
+      {"$tuple": [false, null, null]}
+    ]
+  },
+  "test_video_fields_and_repeated_request": {
+    "video_request.changes": [{"0": {"prompt": "a\nb\nc", "seed": "", "seconds": 0}}],
+    "video_request": [{"$tuple": ["id", {"prompt": "a\nb\nc", "seconds": 0}]}],
+    "video_profile.changes": [
+      {"0": {"$namespace": {"quality": "native", "smooth": false, "seconds": 4}}},
+      {},
+      {},
+      {"0": {"$namespace": {"quality": "native", "smooth": false, "seconds": 4}}},
+      {},
+      {}
+    ],
+    "video_profile": [
+      null,
+      {"code": "quality", "message": "для модели не задан нативный профиль видео"},
+      {"code": "seconds", "message": "длительность для модели — 10 с"},
+      null,
+      null,
+      {"code": "seconds", "message": "длительность для модели — 10 с"}
+    ],
+    "video_repeat": [{"prompt": "", "seconds": 5, "sequence_seconds": 12, "quality": "q", "smooth": true, "model": "m"}],
+    "video_segment": [{"$tuple": [10, 2, 2]}, {"$tuple": [10, 0, 10]}],
+    "video_arguments": [{"seconds": 12, "model": "source", "prompt": "кадр"}, {"quality": "720p", "prompt": "кадр"}],
+    "video_error": [
+      "ролик не получился: яяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяяя",
+      "ролик не получился: unknown",
+      "ролик не получился: upstream"
+    ],
+    "video_download": [
+      {"received": 0, "total": null},
+      {"received": 0, "total": null},
+      {"received": 0, "total": 42},
+      {"received": 0, "total": null},
+      {"received": 0, "total": null},
+      {"received": 0, "total": null},
+      {"received": 0, "total": null},
+      {"received": 0, "total": null},
+      {"received": 0, "total": null},
+      {"received": 0, "total": null}
+    ]
+  },
+  "test_round_robin_respects_pauses_slots_and_original_rows": {
+    "gallery_page": [
+      [{"id": "5", "connection_id": 4, "created": 2}, {"id": "4", "connection_id": null, "created": 2}, {"id": "3", "connection_id": 3, "created": 1}],
+      [{"id": "2", "connection_id": 1, "created": 1}, {"id": "1", "connection_id": 2, "created": 0}, {"id": "0", "connection_id": 1, "created": 0}]
+    ],
+    "video_poll": [
+      [{"$tuple": [2, [{"id": "1", "connection_id": 2, "created": 0}]]}, {"$tuple": [null, [{"id": "4", "connection_id": null, "created": 2}]]}],
+      [{"$tuple": [2, [{"id": "1", "connection_id": 2, "created": 0}]]}, {"$tuple": [null, [{"id": "4", "connection_id": null, "created": 2}]]}],
+      [{"$tuple": [null, [{"id": "4", "connection_id": null, "created": 2}]]}, {"$tuple": [4, [{"id": "5", "connection_id": 4, "created": 2}]]}],
+      [{"$tuple": [null, [{"id": "4", "connection_id": null, "created": 2}]]}, {"$tuple": [4, [{"id": "5", "connection_id": 4, "created": 2}]]}]
+    ],
+    "pauses": [{"$map": [[1, 20], [4, 11]]}, {"$map": [[1, 20]]}, {"$map": [[1, 20]]}, {}]
+  }
+}

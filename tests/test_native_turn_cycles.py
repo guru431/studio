@@ -1,14 +1,10 @@
 """Переходы между попытками запроса, отказами и продолжениями."""
 from types import SimpleNamespace as Record
 
-import pytest
-
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
-def test_cycle_retries_release_once_and_keep_history():
+def test_cycle_retries_release_once_and_keep_history(golden):
     import chat_limits as limits
 
     def run(api):
@@ -45,10 +41,10 @@ def test_cycle_retries_release_once_and_keep_history():
                     api.round_count(task, calls, before)
                 yield before, task.rounds
 
-    assert list(run(core)) == list(run(reference))
+    golden.check("run", list(run(core)))
 
 
-def test_round_refusals_do_not_enable_fallback_calls_through_cleaner():
+def test_round_refusals_do_not_enable_fallback_calls_through_cleaner(golden):
     import chat_limits as limits
     import profiles
 
@@ -69,10 +65,15 @@ def test_round_refusals_do_not_enable_fallback_calls_through_cleaner():
             api.refused_usage(cache, ident, endpoint, 2)
             yield list(cache.items())
 
-    assert list(run(core)) == list(run(reference))
+    result = list(run(core))
+    for index, (kind, message, marker) in enumerate(result[:12]):
+        if kind in ("length", "builtin"):
+            assert marker is (limits.TOO_LONG if kind == "length" else limits.TOOLS_REFUSED)
+            result[index] = (kind, message, None)
+    golden.check("refusals", result)
 
 
-def test_summary_batches_character_boundaries_and_single_echo_retry():
+def test_summary_batches_character_boundaries_and_single_echo_retry(golden):
     import chat_limits as limits
 
     first = "🙂\n\nassistant: да"
@@ -91,4 +92,4 @@ def test_summary_batches_character_boundaries_and_single_echo_retry():
             assert batches.accept(None, "length", "abcde", limits) is None
         yield batches.summary
 
-    assert list(run(core)) == list(run(reference))
+    golden.check("run", list(run(core)))

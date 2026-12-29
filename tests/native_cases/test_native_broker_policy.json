@@ -1,0 +1,35 @@
+{
+  "test_admission_checks_owner_and_returns_no_key": {
+    "simulate": [
+      {"$tuple": [[], {"$tuple": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", {"$bytes": "31"}, null]}]},
+      {"$tuple": [[], {"$tuple": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", {"$bytes": "31"}, null]}]},
+      {"$tuple": [["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"], {"$tuple": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", {"$bytes": "7b22617372223a20327d"}, null]}]},
+      {"$tuple": [["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"], {"$tuple": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", {"$bytes": "7b22617372223a20327d"}, null]}]},
+      {"$tuple": [["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"], {"$tuple": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", null, {"$tuple": ["P", {"$set": []}, "", {"asr": "https://one.example https://two.example", "asr_key": "must-not-appear"}]}]}]},
+      {"$tuple": [["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"], {"$tuple": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", {"$bytes": "485454502f312e3120353033205365727669636520556e617661696c61626c650d0a436f6e74656e742d4c656e6774683a20300d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a"}, null]}]},
+      {"$tuple": [["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"], {"$tuple": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", null, {"$tuple": ["S", {"$set": []}, "", {"asr": "https://one.example https://two.example", "asr_key": "must-not-appear"}]}]}]},
+      {"$tuple": [["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"], {"$tuple": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", {"$bytes": "485454502f312e3120353033205365727669636520556e617661696c61626c650d0a436f6e74656e742d4c656e6774683a20300d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a"}, null]}]}
+    ]
+  },
+  "test_tunnel_headers_and_socks_steps": {
+    "broker_proxy_steps": [
+      [{"$tuple": [{"$bytes": "61"}, 8, {"$bytes": "005a"}, "SOCKS4 proxy"]}],
+      [{"$tuple": [{"$bytes": "050100"}, 2, {"$bytes": "0500"}, "SOCKS5 proxy"]}],
+      [{"$tuple": [{"$bytes": "050102"}, 2, {"$bytes": "0502"}, "SOCKS5 proxy"]}, {"$tuple": [{"$bytes": "63726564656e7469616c73"}, 2, {"$bytes": "0100"}, "SOCKS5 credentials"]}]
+    ],
+    "broker_http_ok": [true, true, false, false]
+  },
+  "test_broker_service_and_proxy_selection": {
+    "broker_settings": [{"remote": "", "remote_key": "", "asr": "https://ASR.example:8443/v1 https://speech.example", "asr_key": "", "asr_pin": ""}],
+    "broker_service_policy": [
+      {"$tuple": [{"$set": []}, "", {}]},
+      {"$tuple": [{"$set": [{"$tuple": ["asr.example", 8443]}, {"$tuple": ["speech.example", 443]}]}, "", {"asr": "https://ASR.example:8443/v1 https://speech.example", "asr_key": "", "asr_pin": ""}]},
+      {"$tuple": [{"$set": []}, "", {"remote": "", "remote_key": ""}]}
+    ],
+    "broker_proxy_config": [
+      {"$tuple": ["http://proxy.example", true, "http://relay.example"]},
+      null,
+      {"$tuple": ["http://second.example", false, "http://relay.example"]}
+    ]
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "test_scan_image_pipeline": {
+    "scan_png": [
+      {"$bytes_sha256": "edc624af44ce9330ab5d907165469a1da27cf47f743b736404349f42cd841bf0"},
+      {"$bytes_sha256": "06c5478763fc120fbc0597ffbe98e6a39da78082c2c36b70692094918f356e69"},
+      {"$bytes_sha256": "a2a78cf61b0adcf1be6bdb7c934e0a767fdb61cad0d41f32a35a996532fcef9b"},
+      {"$bytes_sha256": "6ed5feb4a13a930d098b03ec6bba5298f53bab0b29eef7c641c1eabc4c68def8"},
+      {"$bytes_sha256": "5dcc61009d01106ce6a3a33f24854fbf840a617bacfeb57a960281a144ccd50b"},
+      {"$bytes_sha256": "9900c76724342f5fec16230bf8c509b877dac74c58bfcde57af6e804eb191674"}
+    ],
+    "scan_empty": [true, false, true, false, true, false],
+    "scan_heading_image": [
+      null,
+      {"$bytes_sha256": "c3279de2f50812050c126aadbbda697dc40b75c4f5217fe1b67804cf96db3dfc"},
+      null,
+      {"$bytes_sha256": "6214dd23754edb5ea099a61626b93e9ab5396b73b3312f8c766736d2a85dabee"},
+      null,
+      {"$bytes_sha256": "d8ca24465e1de9d4807520e8a65fe24ce63346e44d28c817d635051a07c41418"}
+    ],
+    "scan_straighten": [
+      {"$bytes": "696e707574"},
+      {"$bytes": "696e707574"},
+      {"$bytes": "696e707574"},
+      {"$bytes_sha256": "6bbde61aacdd789a314bd8a9d96ecf7da4929a39cbba8d2611272956965ac2bd"},
+      {"$bytes": "696e707574"},
+      {"$bytes_sha256": "e7ca2788b2f6c2fbd4fe416ac837eb24cd115c17df3c903f103ecb65c682cfa9"}
+    ],
+    "scan_thumbnail": [
+      {"$bytes_sha256": "2c6f9748d68b60295de71b6e29ab628c6f2925921909738bb26143078f83ffd8"},
+      {"$bytes_sha256": "985eb8489cd1c5d0f77cbb10f7fe49098759badd94415bc30f4f49ac88482cac"},
+      {"$bytes_sha256": "dfb03358f2950fd4b13a6e319fe104294a99dc44fbf86f28a8bce4e41d441760"},
+      {"$bytes_sha256": "2534c427129fcc387c426a6d69d804b31cd9a32cfdfef499ac4f635ddd7e0d25"},
+      {"$bytes_sha256": "72eaade80724319644d27281800de02606a7011e25021892c3e6daefa5b74db3"},
+      {"$bytes_sha256": "ff3e77be3e010c94cb1593ad854374b08557ecee29d526e241d9fd6340ce9435"}
+    ],
+    "scan_raster": [
+      {"$tuple": [{"$bytes_sha256": "8d18a28992071e85c9fe348edec649caa52954d0938612e06f2e595a39b3f75e"}, 36, 253]},
+      {"$tuple": [{"$bytes_sha256": "2c909ec16d8aa9492e68c6118d0e6930b1bf31487935668fb4873a210481eaec"}, 36, 253]},
+      {"$tuple": [{"$bytes_sha256": "863a8fa529abd47a173fcfc0a4e583fbf914f6c9b5797010c0c8d051534eb97f"}, 36, 253]},
+      {"$tuple": [{"$bytes_sha256": "e435fd7bd961ee668c552d73e97a1400deb6744736b0345c901baefcd2fd8f75"}, 36, 253]},
+      {"$tuple": [{"$bytes_sha256": "3f18aa00af5761473c204a988cb35204491b606deb867622521664a30e57957c"}, 210, 253]},
+      {"$tuple": [{"$bytes_sha256": "497fd9975b432ba725858224681044fe66a006a6c7206d49cffdaaf84f9335b5"}, 210, 253]},
+      {"$tuple": [{"$bytes_sha256": "4f1c0a32d336d1a1dcc447c596a832d6b45e5999f7ae9c67cb8dd623af81f9db"}, 210, 253]},
+      {"$tuple": [{"$bytes_sha256": "54846e75a8ee5a8a64a2858160be6013795e0da1c32f62b5e7377ed6aad6c006"}, 210, 253]},
+      {"$tuple": [{"$bytes_sha256": "22e39b4a247b313f181835cd4a22d202b413974d6c9702a7a08ec765cd1a2ddd"}, 681, 253]},
+      {"$tuple": [{"$bytes_sha256": "75748e790e543f5ba9be7336ae93b48be0ad6dcf99f6e12aaf85be2e718ffa2a"}, 681, 253]},
+      {"$tuple": [{"$bytes_sha256": "5ade0a84a607b93f2406db81bc07196378b3a1249100b0ee2d3584cfcd2f6114"}, 681, 253]},
+      {"$tuple": [{"$bytes_sha256": "8ce57929fba3f2f70e287f5c7a05aa8c9e8c89d3a3e78124e625efcce59ec536"}, 681, 253]}
+    ]
+  }
+}

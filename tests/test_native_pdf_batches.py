@@ -6,9 +6,7 @@ from zipfile import ZipFile
 from pypdf import PdfReader, PdfWriter
 import pytest
 
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
 def _write(writer):
@@ -24,7 +22,7 @@ def _output(raw, name):
     return raw, name
 
 
-def test_pdf_packages():
+def test_pdf_packages(golden):
     writer = PdfWriter()
     writer.add_blank_page(150, 100)
     writer.add_blank_page(100, 150)
@@ -38,21 +36,20 @@ def test_pdf_packages():
         return count, stem, plan, _output(*data)
 
     for selection in ("", "2,1", "2;1"):
-        assert run(core, selection) == run(reference, selection)
-    for api in (core, reference):
-        with pytest.raises(ValueError, match="bad"):
-            run(api, "3")
-        pages = [SimpleNamespace(index=0, lines=[], image=None, size=None)]
-        result = api.pdf_document(original, pages, None, None, (842, 1000, 0.2, 500))
-        assert PdfReader(BytesIO(result)).pages[0].cropbox.width == 150
-        assert api.pdf_result_type("result.xlsx").endswith("spreadsheetml.sheet")
-        for name, suffix in ((".pdf", ""), ("document.abc", ".abc"), ("folder.zip/file", "")):
-            with pytest.raises(KeyError) as err:
-                api.pdf_result_type(name)
-            assert err.value.args == (suffix,)
+        golden.check("run", run(core, selection))
+    with pytest.raises(ValueError, match="bad"):
+        run(core, "3")
+    pages = [SimpleNamespace(index=0, lines=[], image=None, size=None)]
+    result = core.pdf_document(original, pages, None, None, (842, 1000, 0.2, 500))
+    assert PdfReader(BytesIO(result)).pages[0].cropbox.width == 150
+    assert core.pdf_result_type("result.xlsx").endswith("spreadsheetml.sheet")
+    for name, suffix in ((".pdf", ""), ("document.abc", ".abc"), ("folder.zip/file", "")):
+        with pytest.raises(KeyError) as err:
+            core.pdf_result_type(name)
+        assert err.value.args == (suffix,)
 
 
-def test_png_order_and_single_image():
+def test_png_order_and_single_image(golden):
     def render(data, index, dpi):
         return data + f"{index}/{dpi}".encode()
 
@@ -61,26 +58,25 @@ def test_png_order_and_single_image():
 
     for picks in ([0], [1, 0]):
         for single in (True, False):
-            assert run(core, picks, single) == run(reference, picks, single)
+            golden.check("run", run(core, picks, single))
 
 
 def test_page_archive_releases_its_buffer_on_success_and_failure():
-    for api in (reference, core):
-        buffers = []
+    buffers = []
 
-        def output():
-            buffers.append(BytesIO())
-            return buffers[-1]
+    def output():
+        buffers.append(BytesIO())
+        return buffers[-1]
 
-        def render(data, index, dpi):
-            if index:
-                raise ValueError("page")
-            return data
+    def render(data, index, dpi):
+        if index:
+            raise ValueError("page")
+        return data
 
-        api.pdf_png_result(b"png", "page", [0], "pages.zip", (288, False), render, output)
-        with pytest.raises(ValueError, match="page"):
-            api.pdf_png_result(b"png", "page", [0, 1], "pages.zip", (288, False), render, output)
-        assert len(buffers) == 2 and all(b.closed for b in buffers)
+    core.pdf_png_result(b"png", "page", [0], "pages.zip", (288, False), render, output)
+    with pytest.raises(ValueError, match="page"):
+        core.pdf_png_result(b"png", "page", [0, 1], "pages.zip", (288, False), render, output)
+    assert len(buffers) == 2 and all(b.closed for b in buffers)
 
 
 def test_pdf_row_stream_and_budget():
@@ -90,7 +86,6 @@ def test_pdf_row_stream_and_budget():
 
     first = SimpleNamespace(extract_text=read)
     reader = SimpleNamespace(pages=[first, object()])
-    assert core.pdf_table_rows(reader, [0], 12, int, ValueError) == reference.pdf_table_rows(reader, [0], 12, int, ValueError)
-    for api in (core, reference):
-        with pytest.raises(ValueError, match="Слишком большая"):
-            api.pdf_table_rows(reader, [0, 1], 3, int, ValueError)
+    assert core.pdf_table_rows(reader, [0], 12, int, ValueError) == [['Страница', 1, 2], [1, 'Item', 10], [1, 'Other', 2]]
+    with pytest.raises(ValueError, match="Слишком большая"):
+        core.pdf_table_rows(reader, [0, 1], 3, int, ValueError)

@@ -1,0 +1,36 @@
+{
+  "test_speech_query_scope_and_cleaner_history": {
+    "speech_origin": [{"$tuple": [{"$tuple": ["SELECT m.cleaner_request FROM messages m JOIN chats c ON c.id = m.chat_id WHERE m.id = ? AND c.user_id = ?", {"$tuple": ["message", 2]}]}, {"$tuple": ["SELECT connection_id FROM chats WHERE user_id = ? AND (id = ? OR id = (SELECT chat_id FROM messages WHERE id = ?))", {"$tuple": [2, "message", "message"]}]}]}],
+    "speech_latest": [
+      {"$tuple": ["SELECT voice FROM speeches WHERE user_id = ? AND connection_id = ? AND model = ? AND deleted IS NULL ORDER BY COALESCE(queued, created) DESC, rowid DESC LIMIT 1", {"$tuple": [3, 1, "m"]}]},
+      {"$tuple": ["SELECT voice FROM speeches WHERE user_id = ? AND connection_id = ? AND model = ? AND deleted IS NULL AND state = 'done' ORDER BY COALESCE(queued, created) DESC, rowid DESC LIMIT 1", {"$tuple": [3, 1, "m"]}]}
+    ],
+    "speech_chat_query": [
+      {"$tuple": ["SELECT chat_id FROM speeches WHERE user_id = ? AND deleted IS NULL GROUP BY chat_id ORDER BY chat_created DESC, chat_id DESC LIMIT ?", {"$tuple": [9, 10]}]},
+      {"$tuple": ["SELECT chat_id FROM speeches WHERE user_id = ? AND deleted IS NULL AND chat_created < ? GROUP BY chat_id ORDER BY chat_created DESC, chat_id DESC LIMIT ?", {"$tuple": [9, 1.0, 10]}]},
+      {"$tuple": ["SELECT chat_id FROM speeches WHERE user_id = ? AND deleted IS NULL AND (chat_created < ? OR (chat_created = ? AND chat_id < ?)) GROUP BY chat_id ORDER BY chat_created DESC, chat_id DESC LIMIT ?", {"$tuple": [9, 1.0, 1.0, "x", 10]}]}
+    ],
+    "speech_translation_routed": [true, true, true, null, false, true],
+    "speech_source_refusal": [null, {"code": "private"}, {"code": "read_mcp_internal", "message": "выбор"}]
+  },
+  "test_speech_edit_and_range": {
+    "speech_patch": [{"$tuple": ["UPDATE speeches SET text = ?, connection_id = ?, model = ?, voice = ?, voice_name = ?, language = ?, state = 'queued', detail = ?, media_id = NULL, duration = NULL, finished = NULL, queued = ?, previous = ?, previous_media_id = ?, mcp_source = ? WHERE id = ?", {"$tuple": ["другой", null, "m", "v", "голос", "ru", "жду", 5.0, "{\"text\": \"текст\"}", "mp3", "{\"tool\": \"tts\"}", "r"]}]}],
+    "speech_part": [
+      {"$tuple": [{"$bytes": "61626364"}, 200, "audio/mpeg", {"Cache-Control": "no-store", "Accept-Ranges": "bytes", "Content-Length": "4"}]},
+      {"$tuple": [{"$bytes": ""}, 200, "audio/wav", {"Cache-Control": "no-store", "Accept-Ranges": "bytes", "Content-Length": "0"}]},
+      {"$tuple": [{"$bytes": "6263"}, 206, "audio/mpeg", {"Cache-Control": "no-store", "Accept-Ranges": "bytes", "Content-Range": "bytes 1-2/4", "Content-Length": "2"}]},
+      {"$tuple": [{"$bytes": ""}, 416, null, {"Cache-Control": "no-store", "Accept-Ranges": "bytes", "Content-Range": "bytes */0"}]},
+      {"$tuple": [{"$bytes": "64"}, 206, "audio/mpeg", {"Cache-Control": "no-store", "Accept-Ranges": "bytes", "Content-Range": "bytes 3-3/4", "Content-Length": "1"}]},
+      {"$tuple": [{"$bytes": ""}, 416, null, {"Cache-Control": "no-store", "Accept-Ranges": "bytes", "Content-Range": "bytes */0"}]},
+      {"$tuple": [{"$bytes": ""}, 416, null, {"Cache-Control": "no-store", "Accept-Ranges": "bytes", "Content-Range": "bytes */4"}]},
+      {"$tuple": [{"$bytes": ""}, 416, null, {"Cache-Control": "no-store", "Accept-Ranges": "bytes", "Content-Range": "bytes */0"}]}
+    ],
+    "speech_download_headers": [{"Content-Disposition": "attachment; filename=\"________.wav\"; filename*=UTF-8''%D0%B8%D0%BC%D1%8F%D1%84%D0%B0%D0%B9%D0%BB%D0%B0.wav", "Cache-Control": "no-store"}]
+  },
+  "test_transcript_patches_rebuild_search_and_undo_saved_changes": {
+    "transcript_patch": [
+      {"$tuple": [[{"start": 1.0, "end": 2.0, "speaker": "Лена", "label": "A", "text": "слова", "edited": true, "original": "old"}], "{\"texts\": {\"0\": \"слова\"}, \"names\": {\"A\": \"Лена\"}, \"speakers\": {}, \"speaker_count\": 1}", "слова"]},
+      {"$tuple": [[{"start": 1.0, "end": 2.0, "speaker": "A", "label": "A", "text": "old", "edited": false}], null, "old"]}
+    ]
+  }
+}

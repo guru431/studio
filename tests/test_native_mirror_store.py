@@ -5,9 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 import db
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
 def _store(module, schema):
@@ -47,55 +45,54 @@ def _store(module, schema):
         assert conn.in_transaction
         conn.rollback()
         assert conn.execute("SELECT id FROM mirror_groups WHERE id=7").fetchone() is None
-        return listing, groups
+        names, projects, by_group = groups
+        return listing, names, projects, {k: [dict(row) for row in rows] for k, rows in by_group.items()}
 
 
-def test_reversed_pairs_and_discovery_inside_caller_transaction(schema_db):
-    assert _store(core, schema_db) == _store(reference, schema_db)
+def test_reversed_pairs_and_discovery_inside_caller_transaction(golden, schema_db):
+    golden.check("discovery", _store(core, schema_db))
 
 
 def test_savepoints_isolate_legacy_rows(schema_db):
-    for module in (reference, core):
-        with closing(db.connect(":memory:")) as conn:
-            conn.deserialize(schema_db)
-            conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(9,'owner','Owner','hash',0)")
-            conn.executemany("INSERT INTO agents(id,user_id,name,key_hash,created) VALUES(?,9,?,?,0)",
-                             [(i, f"agent{i}", f"key{i}") for i in range(2, 6)])
-            conn.executemany("INSERT INTO project_mirrors(id,source,project,destination,root,name_key,location)"
-                             " VALUES(?,5,'p',?,'r','a',x'00')", [(1, 2), (2, 3), (3, 4)])
-            conn.execute("BEGIN")
+    with closing(db.connect(":memory:")) as conn:
+        conn.deserialize(schema_db)
+        conn.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(9,'owner','Owner','hash',0)")
+        conn.executemany("INSERT INTO agents(id,user_id,name,key_hash,created) VALUES(?,9,?,?,0)",
+                         [(i, f"agent{i}", f"key{i}") for i in range(2, 6)])
+        conn.executemany("INSERT INTO project_mirrors(id,source,project,destination,root,name_key,location)"
+                         " VALUES(?,5,'p',?,'r','a',x'00')", [(1, 2), (2, 3), (3, 4)])
+        conn.execute("BEGIN")
 
-            def adopt(row):
-                conn.execute("INSERT INTO mirror_legacy(id) VALUES(?)", (row["id"],))
-                if row["id"] == 2:
-                    raise RuntimeError("private")
+        def adopt(row):
+            conn.execute("INSERT INTO mirror_legacy(id) VALUES(?)", (row["id"],))
+            if row["id"] == 2:
+                raise RuntimeError("private")
 
-            assert module.mirror_adopt(conn, adopt) == (2, ["RuntimeError"])
-            assert [r[0] for r in conn.execute("SELECT id FROM mirror_legacy ORDER BY id")] == [1, 3]
-            assert conn.in_transaction
-            conn.rollback()
+        assert core.mirror_adopt(conn, adopt) == (2, ["RuntimeError"])
+        assert [r[0] for r in conn.execute("SELECT id FROM mirror_legacy ORDER BY id")] == [1, 3]
+        assert conn.in_transaction
+        conn.rollback()
 
 
 def test_exclusion_checks_and_checkpoint_cover_both_sides():
-    for module in (reference, core):
-        calls = []
+    calls = []
 
-        def check(aid, flag):
-            calls.append((aid, flag))
+    def check(aid, flag):
+        calls.append((aid, flag))
 
-        assert not module.mirror_check_policy([4, 5], {5: True}, (["a"], ["b"]), ("paths", "globs"), check)
-        assert not calls
-        assert module.mirror_check_policy([4, 5, 4], None, (["a"], ["b"]), ("paths", "globs"), check)
-        assert calls == [(4, "paths"), (5, "paths"), (4, "globs"), (5, "globs")]
-        previous = SimpleNamespace(state_y=None, mark="x")
-        comparison = SimpleNamespace(copy=5, current={}, updates={}, remove=[], revisions={}, pair=previous)
-        assert module.mirror_checkpoint(4, comparison, None) == "seal"
-        previous.state_y = {}
-        assert module.mirror_checkpoint(4, comparison, lambda a, b: previous) == "revisions"
-        assert module.mirror_checkpoint(4, comparison, lambda a, b: SimpleNamespace(mark="y")) is None
+    assert not core.mirror_check_policy([4, 5], {5: True}, (["a"], ["b"]), ("paths", "globs"), check)
+    assert not calls
+    assert core.mirror_check_policy([4, 5, 4], None, (["a"], ["b"]), ("paths", "globs"), check)
+    assert calls == [(4, "paths"), (5, "paths"), (4, "globs"), (5, "globs")]
+    previous = SimpleNamespace(state_y=None, mark="x")
+    comparison = SimpleNamespace(copy=5, current={}, updates={}, remove=[], revisions={}, pair=previous)
+    assert core.mirror_checkpoint(4, comparison, None) == "seal"
+    previous.state_y = {}
+    assert core.mirror_checkpoint(4, comparison, lambda a, b: previous) == "revisions"
+    assert core.mirror_checkpoint(4, comparison, lambda a, b: SimpleNamespace(mark="y")) is None
 
 
-def test_transfer_keeps_one_selection_through_read_apply_and_history():
+def test_transfer_keeps_one_selection_through_read_apply_and_history(golden):
     def run(module):
         source = {"a": ["file", "1" * 64, 5, 0], "b": ["file", "2" * 64, 6, 0]}
         changes = [[name, "update", False, 0, True] for name in source]
@@ -122,10 +119,10 @@ def test_transfer_keeps_one_selection_through_read_apply_and_history():
         assert states[2] == {"a": "a" * 32}
         return args, states
 
-    assert run(core) == run(reference)
+    golden.check("run", run(core))
 
 
-def test_automatic_work_respects_occupied_devices_and_expired_session():
+def test_automatic_work_respects_occupied_devices_and_expired_session(golden):
     def run(module, expired):
         rows = [{"id": n, "agent": n + 10} for n in range(1, 6)]
         transfers, results = {12: True}, {}
@@ -139,4 +136,4 @@ def test_automatic_work_respects_occupied_devices_and_expired_session():
         return results
 
     for expired in (False, True):
-        assert run(core, expired) == run(reference, expired)
+        golden.check("run", run(core, expired))

@@ -1,0 +1,26 @@
+{
+  "test_ldap_form_and_public_projection": {
+    "ldap_fields": [{"enabled": true, "url": "ldaps://DC.example.org/", "base": "DC=example", "group": "CN=Группа", "bind_dn": "CN=Reader", "ca_pem": "first\nsecond"}]
+  },
+  "test_ldap_transport_and_directory_names": {
+    "error_args": [
+      {"$tuple": []},
+      {"$tuple": []},
+      {"$tuple": []},
+      {"$tuple": []},
+      {"$tuple": ["Port out of range 0-65535"]},
+      {"$tuple": ["Port could not be cast to integer value as 'bad'"]},
+      {"$tuple": []},
+      {"$tuple": []},
+      {"$tuple": []},
+      {"$tuple": []},
+      {"$tuple": []},
+      {"$tuple": []},
+      {"$tuple": []},
+      {"$tuple": []},
+      {"$tuple": []},
+      {"$tuple": []},
+      {"$tuple": []}
+    ]
+  }
+}

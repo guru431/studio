@@ -1,0 +1,8 @@
+{
+  "test_one_history_snapshot_serves_compose_preview_and_context": {
+    "_history": [{"$sha256": "99b37d4a5671877b10f1f610617b81e99a4f6c925464940e0e8848a8614190ef"}]
+  },
+  "test_variant_and_receipt_state_after_edit_and_remove": {
+    "_records": [[{"user_message_id": "a", "assistant_message_id": "b"}, [{"$tuple": ["a", "c", "user", "вопрос", "done", null, "server", "model", 1, null, null, 0, null, null, null, null, null, null, null]}, {"$tuple": ["b", "c", "assistant", "текст", "done", null, "server", "model", 1, 1, null, 0, null, null, null, null, 4, 7, null]}]]]
+  }
+}

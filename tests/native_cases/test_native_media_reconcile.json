@@ -1,0 +1,5 @@
+{
+  "test_reconcile_nested_and_unlisted_files": {
+    "backup_inventory": [{"expected": 2, "available": 2, "missing": 1, "extra": 1, "missing_paths": ["u3/2.bin"], "extra_paths": ["u003/export/1.bin"]}]
+  }
+}

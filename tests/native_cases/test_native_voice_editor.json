@@ -1,0 +1,27 @@
+{
+  "test_voice_rows_are_scoped_and_single_missing_id_never_lists_records": {
+    "voice_query": [
+      {"$tuple": ["SELECT v.*, (SELECT count(*) FROM voice_samples s WHERE s.voice_id = v.id AND live) AS sample_count FROM voices v WHERE user_id = ? AND deleted IS NULL ORDER BY created, id", {"$tuple": [17]}]},
+      {"$tuple": ["SELECT v.*, (SELECT count(*) FROM voice_samples s WHERE s.voice_id = v.id AND live) AS sample_count FROM voices v WHERE user_id = ? AND deleted IS NULL ORDER BY created, id", {"$tuple": [17]}]},
+      {"$tuple": ["SELECT v.*, (SELECT count(*) FROM voice_samples s WHERE s.voice_id = v.id AND live) AS sample_count FROM voices v WHERE v.id = ? AND v.user_id = ? AND v.deleted IS NULL", {"$tuple": [null, 17]}]},
+      {"$tuple": ["SELECT v.*, (SELECT count(*) FROM voice_samples s WHERE s.voice_id = v.id AND live) AS sample_count FROM voices v WHERE v.id = ? AND v.user_id = ? AND v.deleted IS NULL", {"$tuple": ["id", 17]}]}
+    ],
+    "voice_sample_query": [
+      {"$tuple": ["SELECT * FROM voice_samples s WHERE voice_id = ? AND user_id = ? AND live ORDER BY created, id", {"$tuple": ["voice", 17]}]},
+      {"$tuple": ["SELECT * FROM voice_samples s WHERE voice_id = ? AND user_id = ? AND live ORDER BY created, id", {"$tuple": ["voice", 17]}]},
+      {"$tuple": ["SELECT * FROM voice_samples s WHERE id = ? AND voice_id = ? AND user_id = ? AND live", {"$tuple": [null, "voice", 17]}]},
+      {"$tuple": ["SELECT * FROM voice_samples s WHERE id = ? AND voice_id = ? AND user_id = ? AND live", {"$tuple": ["id", "voice", 17]}]}
+    ],
+    "voice_insert": [{"$tuple": ["INSERT INTO voices(id, user_id, name, ref_text, media_id, duration, created) VALUES (?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["id", 1, "name", "text", "media", 12.0, 3.0]}]}],
+    "voice_add": [{"$tuple": ["INSERT INTO voice_samples(id,voice_id,user_id,ref_text,media_id,duration,created) VALUES (?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["sample", "id", 1, "text", "media", 12.0, 3.0]}]}],
+    "voice_order": [{"$tuple": [{"$tuple": ["SELECT name FROM voices WHERE id = ?", {"$tuple": ["id"]}]}, {"$tuple": ["SELECT count(*) FROM voice_samples o, voice_samples s WHERE s.id = ? AND o.voice_id = s.voice_id AND (o.created, o.id) <= (s.created, s.id)", {"$tuple": ["sample"]}]}]}],
+    "voice_retired": [{"$tuple": ["INSERT INTO voice_sample_trash(id, deleted) VALUES (?, ?)", [{"$tuple": ["s1", 3.0]}, {"$tuple": ["s2", 3.0]}]]}]
+  },
+  "test_voice_replacement_protects_active_sample_and_never_removes_the_last": {
+    "voice_activate": [{"$tuple": ["UPDATE voices SET media_id = ?, ref_text = ?, duration = ? WHERE id = ? AND user_id = ?", {"$tuple": ["original", "тест", 10, "v", 3]}]}],
+    "voice_replace": [{"$tuple": ["UPDATE voice_samples SET media_id = ?, ref_text = ?, duration = ? WHERE id = ?", {"$tuple": ["new", "text", 20.0, "sample"]}, true]}],
+    "voice_drop": [{"$tuple": ["INSERT INTO voice_sample_trash(id, deleted) VALUES (?, ?)", {"$tuple": ["sample", 10.0]}, true]}],
+    "voice_restore_allowed": [false],
+    "voice_probe_error": [{"code": "busy", "message": "проба уже идёт — дождитесь её"}]
+  }
+}

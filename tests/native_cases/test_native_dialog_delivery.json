@@ -1,0 +1,29 @@
+{
+  "test_message_batch_groups_variants_and_overlays_running_answer": {
+    "dialog_message_batch": [[{"id": "u", "role": "user", "content": "answer", "cleaner_raw": null, "cleaner_sent": false, "error": null, "status": "done", "via": "server", "model": "m", "created": 1, "live": false, "attachments": [{"name": "a"}], "tools": [], "reasoning": null, "reasoning_sec": null, "ocr": null, "wait": null, "card": null, "todo": null, "usage": null, "gen_ms": null, "total_ms": null, "skill": null}, {"id": "b", "role": "assistant", "content": "live", "cleaner_raw": null, "cleaner_sent": false, "error": null, "status": "streaming", "via": "server", "model": "m", "created": 1, "live": false, "attachments": [], "tools": [], "reasoning": "thinking", "reasoning_sec": 2, "ocr": null, "wait": 1, "card": {"busy": true}, "todo": null, "usage": null, "gen_ms": null, "total_ms": null, "skill": null, "pending": {"id": 5}, "recovery": "continue", "turn_tokens": 10, "variants": [{"id": "a", "role": "assistant", "content": "answer", "cleaner_raw": null, "cleaner_sent": false, "error": null, "status": "done", "via": "server", "model": "m", "created": 1, "live": false, "attachments": [], "tools": [], "reasoning": null, "reasoning_sec": null, "ocr": null, "wait": null, "card": null, "todo": null, "usage": null, "gen_ms": null, "total_ms": null, "skill": null}, {"id": "b", "role": "assistant", "content": "live", "cleaner_raw": null, "cleaner_sent": false, "error": null, "status": "streaming", "via": "server", "model": "m", "created": 1, "live": false, "attachments": [], "tools": [], "reasoning": "thinking", "reasoning_sec": 2, "ocr": null, "wait": 1, "card": {"busy": true}, "todo": null, "usage": null, "gen_ms": null, "total_ms": null, "skill": null, "pending": {"id": 5}, "recovery": "continue", "turn_tokens": 10}]}]],
+    "dialog_prior_queries": [{"$tuple": [{"$tuple": ["SELECT unchosen, role, usage, tools, status FROM messages WHERE chat_id = ? AND (created, rowid) < (?, ?) ORDER BY created, rowid", {"$tuple": ["chat", 2, 3]}]}, {"$tuple": ["SELECT a.name, s.id, s.state FROM attachments a JOIN messages m ON m.id = a.message_id LEFT JOIN scans s ON s.attachment_id = a.id AND s.user_id = a.user_id AND s.deleted IS NULL AND a.kind = 'document' AND a.text IS NULL WHERE m.chat_id = ? AND (m.created, m.rowid) < (?, ?) AND m.unchosen = 0 ORDER BY m.created, m.rowid, a.created, a.rowid", {"$tuple": ["chat", 2, 3]}]}]}],
+    "dialog_variant_choice": [{"$tuple": [{"$tuple": ["SELECT 1 FROM messages WHERE id = ? AND chat_id = ? AND role = 'assistant' AND (created, rowid) > (?, ?)", {"$tuple": ["a", "c", 2, 3]}]}, {"$tuple": ["UPDATE messages SET unchosen = (id != ?) WHERE chat_id = ? AND role = 'assistant' AND (created, rowid) > (?, ?)", {"$tuple": ["a", "c", 2, 3]}]}]}]
+  },
+  "test_snapshot_excludes_missing_files_and_omits_private_reasoning": {
+    "dialog_snapshot": [{"$tuple": [{"title": "", "messages": [{"role": "user", "text": "answer", "attachments": [{"file": "kept", "name": "n", "kind": "image"}], "reasoning": null, "status": "done", "tools": [], "error": null, "todo": null, "skill": null}]}, ["kept"]]}]
+  },
+  "test_idle_expiry_and_web_controls": {
+    "chat_browser_alive": [false]
+  },
+  "test_encoding_and_cancellation": {
+    "chat_photo_url": [
+      "data:image/png;base64,",
+      "data:image/png;base64,eA==",
+      "data:image/png;base64,eHg=",
+      "data:image/png;base64,eHh4",
+      {"$sha256": "81352bf228efbcd4aca6c56db0dccd696d1ad8c28448a5e1f3ba5b578288931f"}
+    ],
+    "turn_cancelled": [{"$tuple": ["error", null]}, {"$tuple": ["error", null]}, {"$tuple": ["error", "reason"]}, {"$tuple": ["stopped", null]}],
+    "turn_dispatch_result": [
+      {"$tuple": ["done", {"status": "error", "reasoning_sec": 2, "usage": null, "gen_ms": null, "total_ms": null}]},
+      {"$tuple": ["done", {"status": "error", "reasoning_sec": 2, "usage": null, "gen_ms": null, "total_ms": null}]},
+      {"$tuple": ["error", "reason"]},
+      {"$tuple": ["done", {"status": "stopped", "reasoning_sec": 2, "usage": null, "gen_ms": null, "total_ms": null}]}
+    ]
+  }
+}

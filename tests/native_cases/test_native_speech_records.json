@@ -1,0 +1,68 @@
+{
+  "test_speech_batch_positions_and_notice": {
+    "speech_chat_cursor": [
+      {"$tuple": ["", {"$tuple": [7, 50]}]},
+      {"$tuple": [" AND (chat_created < ? OR (chat_created = ? AND chat_id < ?))", {"$tuple": [7, 0, 0, "x", 50]}]},
+      {"$tuple": [" AND chat_created < ?", {"$tuple": [7, 1, 50]}]}
+    ],
+    "speech_previous": ["{\"voice\": \"я\", \"text\": \"Текст\"}", null]
+  },
+  "test_speech_group_uses_segments_without_temporary_python_tuples": {
+    "speech_group": [{"$tuple": [[{"$Segment": {"start": 0, "end": 2, "speaker": "Собеседник 1", "text": "часть 0 часть 1"}}, {"$Segment": {"start": 2, "end": 3, "speaker": null, "text": "часть 2"}}, {"$Segment": {"start": 3, "end": 4, "speaker": "Собеседник 2", "text": "часть 3"}}, {"$Segment": {"start": 4, "end": 5, "speaker": "Собеседник 1", "text": "часть 4"}}], [{"start": 0, "end": 1, "speaker": "Собеседник 1", "text": "часть 0", "turn": 0}, {"start": 1, "end": 2, "speaker": "Собеседник 1", "text": "часть 1", "turn": 0}, {"start": 2, "end": 3, "speaker": null, "text": "часть 2", "turn": 1}, {"start": 3, "end": 4, "speaker": "Собеседник 2", "text": "часть 3", "turn": 2}, {"start": 4, "end": 5, "speaker": "Собеседник 1", "text": "часть 4", "turn": 3}]]}],
+    "speech_clip_limit": [
+      {"$tuple": [true, 60]},
+      {"$tuple": [true, null]},
+      {"$tuple": [true, null]},
+      {"$tuple": [true, null]},
+      {"$tuple": [true, null]},
+      {"$tuple": [true, 1180591620717411303424]},
+      {"$tuple": [true, null]},
+      {"$tuple": [true, null]},
+      {"$tuple": [true, null]},
+      {"$tuple": [true, null]},
+      {"$tuple": [true, null]},
+      {"$tuple": [true, null]},
+      {"$tuple": [false, null]},
+      {"$tuple": [false, null]},
+      {"$tuple": [false, null]},
+      {"$tuple": [false, null]},
+      {"$tuple": [false, null]},
+      {"$tuple": [false, null]}
+    ]
+  },
+  "test_transcript_import_and_attachment": {
+    "transcript_detail": [
+      "распознаю · часть 2 · 0:00",
+      "распознаю · часть 2 · 0:00",
+      "распознаю · часть 2 · 1:00",
+      "распознаю · часть 2 · 61:01",
+      "жду карту · часть 2 · 0:00",
+      "жду карту · часть 2 · 0:00",
+      "жду карту · часть 2 · 1:00",
+      "жду карту · часть 2 · 61:01",
+      "готово",
+      "готово",
+      "готово",
+      "готово"
+    ],
+    "transcript_stored": [
+      {"$tuple": [{}, true]},
+      {"$tuple": [{}, true]},
+      {"$tuple": [{}, false]},
+      {"$tuple": [{}, false]},
+      {"$tuple": [{}, false]},
+      {"$tuple": [{"turns": []}, true]}
+    ],
+    "transcript_legacy_values": [{"$tuple": ["id", 2, "notes", "Аудио", "f", null, "done", "ответ", 12, 12, "текст", "{\"tool\": \"\\u0422\\u0435\\u0441\\u0442\"}", "{\"segments\": [{\"start\": 1.0, \"text\": \"Ёж\"}]}"]}],
+    "transcript_ready": [true],
+    "transcript_attachment": [{"$tuple": ["Тест.2.txt", "Расшифровка «Тест.2.wav» · 1:00:01\n\nПример 🌟"]}],
+    "transcript_attachment_view": [{"id": "id", "kind": "document", "name": "Тест.2.txt", "chars": 44, "media_id": "media", "text": "Расшифровка «Тест.2.wav» · 1:00:01\n\nПример 🌟", "tokens": 44}]
+  },
+  "test_select_gateway_and_stage_sample_changes": {
+    "voice_changes": [
+      {"$tuple": [[{"$tuple": [true, null, {"$tuple": ["b", "second", "id", 5.1, 21]}]}], null, {"$set": []}]},
+      {"$tuple": [[{"$tuple": [true, null, {"$tuple": ["b", "second", "id", 5.1, 21]}]}], {"$tuple": ["second", "id", 5.1]}, {"$set": []}]},
+      {"$tuple": [[{"$tuple": [false, {"media_id": "old"}, {"$tuple": ["text", "media", 6.5, "a"]}]}, {"$tuple": [false, null, {"$tuple": ["second", "id", 5.1, "b"]}]}], {"$tuple": ["text", "media", 6.5]}, {"$set": ["c"]}]}
+    ]
+  }
+}

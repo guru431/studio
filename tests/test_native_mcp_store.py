@@ -3,11 +3,7 @@ from contextlib import closing
 import sqlite3
 from types import SimpleNamespace
 
-import pytest
-
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
 def _plans(api):
@@ -21,9 +17,9 @@ def _plans(api):
     yield api.mcp_prepare_run([], body, False, False, (10, 4), select)
 
 
-def test_run_validation_and_text_budget():
+def test_run_validation_and_text_budget(golden):
     plans = list(_plans(core))
-    assert plans == list(_plans(reference))
+    golden.check("_plans", plans)
     assert plans[0] == "parts" and plans[2:] == ["files", "tool"]
     assert plans[1][1] == {"text": plans[1][2][0]}
 
@@ -74,5 +70,5 @@ def _history(api):
         assert db.execute("SELECT COUNT(*) FROM chat_shares").fetchone()[0] == 0
 
 
-def test_history_recovery_ownership_and_retry():
-    assert list(_history(core)) == list(_history(reference))
+def test_history_recovery_ownership_and_retry(golden):
+    golden.check("_history", list(_history(core)))

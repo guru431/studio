@@ -1,0 +1,6 @@
+{
+  "test_public_fields_and_claims_match": {
+    "cleaner_jwks": [{"keys": [{"kty": "RSA", "use": "sig", "alg": "RS256", "kid": "key", "n": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABE", "e": "AQAB"}]}],
+    "cleaner_signing_input": ["eyJhbGciOiJSUzI1NiIsImtpZCI6ImtleSIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJodHRwczovL2V4YW1wbGUudGVzdCIsImF1ZCI6ImNsaWVudCIsInN1YiI6InN1YmplY3QiLCJub25jZSI6Im5vbmNlIiwiaWF0IjoxNzAwMDAwMDAwLCJleHAiOjE3MDAwMDAwNjAsInByZWZlcnJlZF91c2VybmFtZSI6Ilx1MDQ0Mlx1MDQzNVx1MDQ0MVx1MDQ0MiIsImF0X2hhc2giOiJvRllmMWtuTnRycW5oQVZmQlJ1dGVRIn0"]
+  }
+}

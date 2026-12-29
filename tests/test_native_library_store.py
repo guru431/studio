@@ -3,14 +3,11 @@ from contextlib import closing
 from itertools import count
 import sqlite3
 
-import pytest
 
 import code_actions
 import roles
 import skills
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
 def _libraries(api):
@@ -55,5 +52,5 @@ def _libraries(api):
             yield [tuple(r) for r in db.execute(f"SELECT * FROM {table} ORDER BY id")]
 
 
-def test_roles_and_skills_seed_once_allow_refill_and_respect_limits():
-    assert list(_libraries(core)) == list(_libraries(reference))
+def test_roles_and_skills_seed_once_allow_refill_and_respect_limits(golden):
+    golden.check("_libraries", list(_libraries(core)))

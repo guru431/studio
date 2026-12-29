@@ -1,0 +1,26 @@
+{
+  "test_smtp_normalization_validation_and_public_fields": {
+    "smtp_fields": [{"host": "smtp.example.com", "connect_ip": "2001:db8::1", "sender": "Studio <s@example.org>", "username": "Имя", "tls": "ssl", "port": 465}],
+    "smtp_public": [{"host": "smtp.example.com", "connect_ip": "2001:db8::1", "sender": "Studio <s@example.org>", "username": "Имя", "tls": "ssl", "port": 465, "password_set": true, "reenter": true, "delivery": {"last": null}}],
+    "smtp_port": [25, 465, 587, 587, 65535],
+    "error_args": [
+      {"$tuple": ["host"]},
+      {"$tuple": ["sender"]},
+      {"$tuple": ["'invalid' does not appear to be an IPv4 or IPv6 address"]},
+      {"$tuple": ["control"]},
+      {"$tuple": ["control"]},
+      {"$tuple": ["sender"]}
+    ]
+  },
+  "test_invitation_status_precedence_and_visible_fields": {
+    "mail_invitations": [[{"id": "id", "email": "mail@example.com", "comment": "Текст", "is_admin": true, "created": 0, "expires": 10, "user_id": 1, "status": "accepted"}, {"id": "id", "email": "mail@example.com", "comment": "Текст", "is_admin": true, "created": 0, "expires": 10, "user_id": null, "status": "deleted"}, {"id": "id", "email": "mail@example.com", "comment": "Текст", "is_admin": true, "created": 0, "expires": 10, "user_id": null, "status": "revoked"}, {"id": "id", "email": "mail@example.com", "comment": "Текст", "is_admin": true, "created": 0, "expires": 10, "user_id": null, "status": "failed"}, {"id": "id", "email": "mail@example.com", "comment": "Текст", "is_admin": true, "created": 0, "expires": 10, "user_id": null, "status": "expired"}, {"id": "id", "email": "mail@example.com", "comment": "Текст", "is_admin": true, "created": 0, "expires": 11, "user_id": null, "status": "pending"}]]
+  },
+  "test_login_notice_both_languages_and_unknown_device": {
+    "mail_login_notice": [
+      "В вашу учётную запись Студии вошли с нового устройства, браузера или адреса.\nВремя: 2026-01-01 12:00 UTC\nУстройство: телефон, OS\nБраузер: Browser\nАдрес: 192.0.2.1\nЕсли это были не вы, завершите эту сессию в «Настройки → Защита» и смените пароль.\n\nSomeone signed in to your Studio account from a new device, browser or address.\nTime: 2026-01-01 12:00 UTC\nDevice: phone, OS\nBrowser: Browser\nAddress: 192.0.2.1\nIf it was not you, end this session in Settings → Security and change your password.",
+      "В вашу учётную запись Студии вошли с нового устройства, браузера или адреса.\nВремя: 2026-01-01 12:00 UTC\nУстройство: компьютер\nБраузер: неизвестен\nАдрес: 192.0.2.1\nЕсли это были не вы, завершите эту сессию в «Настройки → Защита» и смените пароль.\n\nSomeone signed in to your Studio account from a new device, browser or address.\nTime: 2026-01-01 12:00 UTC\nDevice: computer\nBrowser: unknown\nAddress: 192.0.2.1\nIf it was not you, end this session in Settings → Security and change your password.",
+      "В вашу учётную запись Студии вошли с нового устройства, браузера или адреса.\nВремя: 2026-01-01 12:00 UTC\nУстройство: неизвестно\nБраузер: неизвестен\nАдрес: 192.0.2.1\nЕсли это были не вы, завершите эту сессию в «Настройки → Защита» и смените пароль.\n\nSomeone signed in to your Studio account from a new device, browser or address.\nTime: 2026-01-01 12:00 UTC\nDevice: unknown\nBrowser: unknown\nAddress: 192.0.2.1\nIf it was not you, end this session in Settings → Security and change your password.",
+      "В вашу учётную запись Студии вошли с нового устройства, браузера или адреса.\nВремя: 2026-01-01 12:00 UTC\nУстройство: неизвестно, ОС\nБраузер: Б\nАдрес: 192.0.2.1\nЕсли это были не вы, завершите эту сессию в «Настройки → Защита» и смените пароль.\n\nSomeone signed in to your Studio account from a new device, browser or address.\nTime: 2026-01-01 12:00 UTC\nDevice: unknown, ОС\nBrowser: Б\nAddress: 192.0.2.1\nIf it was not you, end this session in Settings → Security and change your password."
+    ]
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "test_catalog_sibling_slots_and_shared_defaults": {
+    "run": [{"sections": [{"id": "chat", "name": "Chat", "links": [{"$tuple": ["a", false]}], "default": {"connection_id": 1, "model": "a"}}, {"id": "video", "name": "Video", "links": [], "default": null}], "cleaner_sections": ["chat"]}]
+  }
+}

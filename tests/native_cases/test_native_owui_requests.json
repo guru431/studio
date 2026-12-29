@@ -1,0 +1,9 @@
+{
+  "test_upload_content_kind_and_filenames": {
+    "owui_upload_request": [
+      {"$tuple": ["A", true, "/api/v1/files/?process=false", {"file": {"$tuple": ["A", {"$bytes": "626f6479"}, "image/png"]}}]},
+      {"$tuple": ["A", false, "/api/v1/files/", {"file": {"$tuple": ["A", {"$bytes": "626f6479"}, "text/plain"]}}]},
+      {"$tuple": ["A", false, "/api/v1/files/", {"file": {"$tuple": ["A", {"$bytes": "626f6479"}, "application/octet-stream"]}}]}
+    ]
+  }
+}

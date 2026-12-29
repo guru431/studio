@@ -1,0 +1,5 @@
+{
+  "test_service_https_message_and_status": {
+    "service_https_message": [{"$bytes": "7b226f726967696e223a2268747470733a2f2f6578616d706c652e74657374222c22646f6d61696e223a22d0bfd180d0b8d0bcd0b5d180227d0a"}]
+  }
+}

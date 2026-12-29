@@ -1,0 +1,32 @@
+{
+  "test_upload_path_bytes_and_archive_names": {
+    "disk_upload_path": [{"$tuple": ["a", "b c"]}, {"$tuple": ["А", "å"]}, null, null, null, null, {"$tuple": ["%"]}],
+    "disk_download_headers": [
+      {"$tuple": ["application/octet-stream", {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Disposition": "attachment; filename=\"___ _____.txt\"; filename*=UTF-8''%D0%B8%D0%BC%D1%8F%20%D1%84%D0%B0%D0%B9%D0%BB%D0%B0.txt"}]},
+      {"$tuple": ["application/zip", {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Disposition": "attachment; filename=\"___ _____.txt\"; filename*=UTF-8''%D0%B8%D0%BC%D1%8F%20%D1%84%D0%B0%D0%B9%D0%BB%D0%B0.txt"}]}
+    ],
+    "disk_resource_properties": [
+      {"$tuple": ["/a%23b/", {"$bytes": "64657461696c73"}, {"Depth": "1", "Content-Type": "application/xml"}]},
+      {"$tuple": ["/a%23b", {"$bytes": "6261736963"}, {"Depth": "0", "Content-Type": "application/xml"}]}
+    ],
+    "disk_put_headers": [{"Content-Length": "0", "Content-Type": "application/octet-stream", "If-None-Match": "*"}]
+  },
+  "test_check_root_folder_file_and_public_url": {
+    "disk_root_error": [
+      {"$tuple": [502, "yandex_disk_upstream", "Яндекс Диск не выполнил запрос"]},
+      null,
+      {"$tuple": [403, "yandex_disk_credentials", "Яндекс не принял логин или пароль приложения WebDAV"]},
+      {"$tuple": [403, "yandex_disk_access", "Яндекс запретил доступ к Диску по WebDAV. Проверьте тариф Яндекс 360"]},
+      {"$tuple": [404, "yandex_disk_missing", "Папка на Яндекс Диске не найдена"]},
+      {"$tuple": [502, "yandex_disk_upstream", "Яндекс Диск не выполнил запрос"]}
+    ],
+    "disk_folder": [
+      {"folders": [], "items": [{"name": "file", "kind": "file", "modified": "", "size": null}]},
+      null,
+      null,
+      {"folders": [], "items": [{"name": "file", "kind": "file", "modified": "", "size": null}]}
+    ],
+    "disk_matches": [true, false, false],
+    "disk_public": [{"$tuple": [200, "https://disk.example/d/ab_1"]}, {"$tuple": [0, null]}, {"$tuple": [0, null]}]
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "test_local_directory_and_currency": {
+    "mts_local": [
+      {"code": "403", "description": "no", "url": "https://support.mts.ru/mts_biznes_api/opisanie-kodov-rezultatov-otvetov/kodi-oshibok-mts-biznes-api"},
+      {"result": {"$map": [[403, "no"]]}}
+    ],
+    "reference_rates": [
+      {"$tuple": [null, {"date": "01.01.2026", "rates": {"USD": {"nominal": 1, "rub": "1,2"}}}, null]},
+      {"$tuple": [null, {"series": {}}, [{"$tuple": ["USD", {"date_req1": "01/01/2026", "date_req2": "15/01/2026", "VAL_NM_RQ": "a"}]}]]}
+    ]
+  },
+  "test_route_and_header_policy": {
+    "catalogue_channel": [
+      {"$tuple": ["POST", {"headers": {}, "data": {"a": 1}, "params": {}, "timeout": 20}]},
+      {"$tuple": ["POST", {"headers": {"Cookie": "scoped"}, "data": {"a": 1}, "params": {}, "timeout": 20}]}
+    ]
+  }
+}

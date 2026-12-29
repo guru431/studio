@@ -1,0 +1,94 @@
+{
+  "test_turn_text_unicode_tail_cap_and_separators": {
+    "run": [[{"$tuple": [6, "ответ🙂", true]}, {"$tuple": [false, "ответ🙂"]}, {"$tuple": [6, "ответ🙂"]}, {"$tuple": [7, "ответ🙂и", true]}, {"$tuple": [false, "ответ🙂и"]}, {"$tuple": [7, "ответ🙂и"]}, {"$tuple": [8, "ответ🙂и\u001f", false]}, {"$tuple": [false, "ответ🙂и\u001f"]}, {"$tuple": [7, "ответ🙂\u001f"]}, {"$tuple": [8, "ответ🙂\u001f字", true]}, {"$tuple": [false, "ответ🙂\u001f字"]}, {"$tuple": [6, "ответ字"]}, {"$tuple": [8, "ответ字ë", true]}, {"$tuple": [false, "ответ字ë"]}, {"$tuple": [6, "отвеë"]}, {"$tuple": [8, "отвеë\r\n", false]}, {"$tuple": [false, "отвеë\r\n"]}, {"$tuple": [5, "отв\r\n"]}, "отв\rx"]]
+  },
+  "test_stream_limit_includes_answer_from_before_a_pause": {
+    "result": [[{"$tuple": [false, null, "до🙂字", "字"]}, {"$tuple": [false, null, "до🙂字 б", "字 б"]}, {"$tuple": [false, "ответ слишком длинный — обрезан", "до🙂字 б…", "字 бещё"]}]]
+  },
+  "test_thought_resume_pause_and_limits": {
+    "run": [
+      [{"$tuple": ["pulse", null]}, {"$tuple": ["a", 1.5]}, {"$tuple": ["skip", null]}, {"$tuple": ["a", 1.5]}, {"$tuple": ["pulse", null]}, {"$tuple": ["a", 1.5]}, {"$tuple": ["loop", null]}, {"$tuple": ["a", 1.5]}, {"$tuple": ["loop", null]}, {"$tuple": ["a", 1.5]}, {"$tuple": [{"$tuple": ["a", 1.5]}, false, 14]}],
+      [{"$tuple": ["pulse", null]}, {"$tuple": ["a", 1.5]}, {"$tuple": ["skip", null]}, {"$tuple": ["a", 1.5]}, {"$tuple": ["pulse", null]}, {"$tuple": ["a", 1.5]}, {"$tuple": ["loop", null]}, {"$tuple": ["a", 1.5]}, {"$tuple": ["loop", null]}, {"$tuple": ["a", 1.5]}, {"$tuple": [{"$tuple": ["a", 1.5]}, false, 14]}],
+      [{"$tuple": ["save", "\n\n🙂"]}, {"$tuple": ["a\n\n🙂", 2.0]}, {"$tuple": ["save", " b"]}, {"$tuple": ["a\n\n🙂 b", 3.0]}, {"$tuple": ["save", "\n\n字"]}, {"$tuple": ["a\n\n🙂 b\n\n字", 3.75]}, {"$tuple": ["stop", ""]}, {"$tuple": ["a\n\n🙂 b\n\n字", 4.75]}, {"$tuple": ["stop", ""]}, {"$tuple": ["a\n\n🙂 b\n\n字", 5.75]}, {"$tuple": [{"$tuple": ["a\n\n🙂 b\n\n字", 5.75]}, false, 0]}],
+      [{"$tuple": ["save", "\n\n🙂"]}, {"$tuple": ["a\n\n🙂", 2.0]}, {"$tuple": ["save", " b"]}, {"$tuple": ["a\n\n🙂 b", 3.0]}, {"$tuple": ["save", "\n\n字"]}, {"$tuple": ["a\n\n🙂 b\n\n字", 3.75]}, {"$tuple": ["cut", "…"]}, {"$tuple": ["a\n\n🙂 b\n\n字…", 4.75]}, {"$tuple": ["skip", null]}, {"$tuple": ["a\n\n🙂 b\n\n字…", 5.75]}, {"$tuple": [{"$tuple": ["a\n\n🙂 b\n\n字…", 5.75]}, true, 0]}],
+      [{"$tuple": ["save", "\n\n🙂"]}, {"$tuple": ["a\n\n🙂", 2.0]}, {"$tuple": ["save", " b"]}, {"$tuple": ["a\n\n🙂 b", 3.0]}, {"$tuple": ["save", "\n\n字"]}, {"$tuple": ["a\n\n🙂 b\n\n字", 3.75]}, {"$tuple": ["stop", ""]}, {"$tuple": ["a\n\n🙂 b\n\n字", 4.75]}, {"$tuple": ["stop", ""]}, {"$tuple": ["a\n\n🙂 b\n\n字", 5.75]}, {"$tuple": [{"$tuple": ["a\n\n🙂 b\n\n字", 5.75]}, false, 0]}],
+      [{"$tuple": ["save", "\n\n🙂"]}, {"$tuple": ["a\n\n🙂", 2.0]}, {"$tuple": ["save", " b"]}, {"$tuple": ["a\n\n🙂 b", 3.0]}, {"$tuple": ["save", "\n\n字"]}, {"$tuple": ["a\n\n🙂 b\n\n字", 3.75]}, {"$tuple": ["cut", "…"]}, {"$tuple": ["a\n\n🙂 b\n\n字…", 4.75]}, {"$tuple": ["skip", null]}, {"$tuple": ["a\n\n🙂 b\n\n字…", 5.75]}, {"$tuple": [{"$tuple": ["a\n\n🙂 b\n\n字…", 5.75]}, true, 0]}]
+    ]
+  },
+  "test_card_wait_output_and_scan_limits": {
+    "turn_card_wait": [
+      {"$tuple": [{"$tuple": [4.0, 4.0]}, 0.0]},
+      {"$tuple": [{"$tuple": [4.0, 4.0]}, 0.0]},
+      null,
+      {"$tuple": [{"$tuple": [1.0, 4.0]}, 3.0]},
+      {"$tuple": [{"$tuple": [1.0, 3.0]}, 3.0]},
+      {"$tuple": [{"$tuple": [1.0, 4.0]}, 3.0]}
+    ],
+    "turn_output_full": [false, false, false, false, true, false, false, true, true],
+    "turn_scan_failure": ["Нельзя: документ удалён", null, "Нельзя: None"]
+  },
+  "test_mcp_reply_stream_limits_and_split_utf8": {
+    "result": [
+      {"id": 2, "result": "\ud800"},
+      {"id": 2, "result": "\ud800"},
+      {"id": 2, "result": "\ud800"},
+      {"id": 2, "result": "\ud800"},
+      null,
+      null,
+      null,
+      null,
+      {"id": 2, "result": "甲🙂"},
+      {"id": 2, "result": "甲🙂"},
+      {"id": 2, "result": "甲🙂"},
+      {"id": 2, "result": "甲🙂"},
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "test_mcp_session_headers_identity_and_catalog": {
+    "mcp_headers": [
+      {"authorization": "Bearer token", "x-id": "a, b"},
+      {"authorization": "Bearer token", "x-id": "a, b", "accept": "application/json, text/event-stream", "content-type": "application/json", "mcp-session-id": "x", "mcp-protocol-version": "1"},
+      {"authorization": "Bearer token", "x-id": "a, b", "x-studio-user": "owner"},
+      {"authorization": "Bearer token", "x-id": "a, b", "x-studio-user": "owner", "accept": "application/json, text/event-stream", "content-type": "application/json", "mcp-session-id": "x", "mcp-protocol-version": "1"}
+    ],
+    "mcp_source_card": [{"id": 1, "name": "x", "shared": false}, {"id": 1, "name": "x", "shared": true, "dialog_default": true}],
+    "mcp_empty_card": [
+      {"id": 1, "name": "x", "shared": false, "state": "off", "instructions": null, "tools": [], "prompts": []},
+      {"id": 1, "name": "x", "shared": false, "state": "error", "message": "сбой", "instructions": null, "tools": [], "prompts": []},
+      {"id": 1, "name": "x", "shared": true, "dialog_default": true, "state": "off", "instructions": null, "tools": [], "prompts": []},
+      {"id": 1, "name": "x", "shared": true, "dialog_default": true, "state": "error", "message": "сбой", "instructions": null, "tools": [], "prompts": []}
+    ],
+    "mcp_full_card": [
+      {"id": 1, "name": "x", "shared": false, "state": "ok", "instructions": "текс", "tools": [], "prompts": [], "chat_files": 123, "chat_files_policy": null, "trimmed": true, "contracts": {}},
+      {"id": 1, "name": "x", "shared": false, "state": "ok", "instructions": "текс", "tools": [], "prompts": [], "chat_files": 123, "chat_files_policy": {"open_world": true, "confirm": true}, "trimmed": true, "contracts": {}},
+      {"id": 1, "name": "x", "shared": true, "dialog_default": true, "state": "ok", "instructions": "текс", "tools": [], "prompts": [], "chat_files": 123, "chat_files_policy": null, "trimmed": true, "contracts": {}},
+      {"id": 1, "name": "x", "shared": true, "dialog_default": true, "state": "ok", "instructions": "текс", "tools": [], "prompts": [], "chat_files": 123, "chat_files_policy": {"open_world": true, "confirm": true}, "trimmed": true, "contracts": {}}
+    ],
+    "mcp_chat_source_card": [
+      {"id": 1, "name": "x", "shared": false, "tools": [null, {"name": []}, {}, {"name": "models_list"}, {"name": "models_list"}], "models": ["model"], "protected": false, "trusted": false, "mcp_ok": false, "thinking_ok": false, "effort_levels": [], "attachments": false, "sampling": [], "model_parameters": {}},
+      {"id": 1, "name": "x", "shared": false, "tools": [], "models": [], "protected": true, "trusted": true, "mcp_ok": false, "thinking_ok": false, "effort_levels": [], "attachments": false, "sampling": [], "model_parameters": {}},
+      {"id": 1, "name": "x", "shared": true, "dialog_default": true, "tools": [null, {"name": []}, {}, {"name": "models_list"}, {"name": "models_list"}], "models": ["model"], "protected": false, "trusted": false, "mcp_ok": false, "thinking_ok": false, "effort_levels": [], "attachments": false, "sampling": [], "model_parameters": {}},
+      {"id": 1, "name": "x", "shared": true, "dialog_default": true, "tools": [], "models": [], "protected": true, "trusted": true, "mcp_ok": false, "thinking_ok": false, "effort_levels": [], "attachments": false, "sampling": [], "model_parameters": {}}
+    ],
+    "mcp_section_catalog": [
+      {"items": [{"id": 1, "name": "x", "shared": false, "tools": [null, {"name": []}, {}, {"name": "models_list"}, {"name": "models_list"}], "models": ["model"], "protected": false, "trusted": false, "mcp_ok": false, "thinking_ok": false, "effort_levels": [], "attachments": false, "sampling": [], "model_parameters": {}}, {"unavailable": true}], "max_upload_bytes": 10},
+      {"items": [{"id": 1, "name": "x", "shared": true, "dialog_default": true, "tools": [null, {"name": []}, {}, {"name": "models_list"}, {"name": "models_list"}], "models": ["model"], "protected": false, "trusted": false, "mcp_ok": false, "thinking_ok": false, "effort_levels": [], "attachments": false, "sampling": [], "model_parameters": {}}, {"unavailable": true}], "max_upload_bytes": 10}
+    ]
+  },
+  "test_mcp_discovery_and_retries": {
+    "run": [{"$tuple": [{"$namespace": {"calls": {"a": {"$tuple": [1, "one", "server", {"name": "one"}]}, "b": {"$tuple": [1, "two", "server", {"name": "two"}]}}, "specs": [{}, {}], "web_search_name": "a", "open_world": {"$set": ["b"]}, "notes": [{"$tuple": ["server", "до 3"]}, {"$tuple": ["other", "до 5"]}], "instructions": [{"$tuple": ["server", "текст"]}]}}, "Часть файлов MCP не удалось сохранить", "Срок хранения части файлов MCP истёк", {"files": [{"mime": "video/mp4", "name": "a", "url": "/api/media/1"}], "expired_artifacts": 1}]}],
+    "mcp_history_query": [
+      {"$tuple": ["SELECT j.*, EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = j.id AND m.mime LIKE 'image/%' AND 1) AS has_photo, EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = j.id AND f.user_id = j.user_id AND m.mime LIKE 'video/%') AS has_video, json_array_length(j.result, '$.retry_artifacts') AS retry_files FROM mcp_section_jobs j WHERE user_id = ? AND section = ? AND (json_type(j.result, '$.retry_artifacts') = 'array' OR NOT (j.tool IN (?, ?) AND (j.status <> 'completed' OR EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = j.id AND f.user_id = j.user_id AND m.mime LIKE 'video/%')))) ORDER BY created DESC, rowid DESC LIMIT ?", [7, "video", "a", "b", 11]]},
+      {"$tuple": ["SELECT j.*, EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = j.id AND m.mime LIKE 'image/%' AND 1) AS has_photo, EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = j.id AND f.user_id = j.user_id AND m.mime LIKE 'video/%') AS has_video, json_array_length(j.result, '$.retry_artifacts') AS retry_files FROM mcp_section_jobs j WHERE user_id = ? AND section = ? AND (created, rowid) < (?, ?) AND (json_type(j.result, '$.retry_artifacts') = 'array' OR NOT (j.tool IN (?, ?) AND (j.status <> 'completed' OR EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = j.id AND f.user_id = j.user_id AND m.mime LIKE 'video/%')))) ORDER BY created DESC, rowid DESC LIMIT ?", [7, "video", 12, 4, "a", "b", 11]]},
+      {"$tuple": ["SELECT j.*, EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = j.id AND m.mime LIKE 'image/%' AND 1) AS has_photo, EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = j.id AND f.user_id = j.user_id AND m.mime LIKE 'video/%') AS has_video, json_array_length(j.result, '$.retry_artifacts') AS retry_files FROM mcp_section_jobs j WHERE user_id = ? AND section = ? AND json_extract(j.result, '$.translation_id') IS NULL ORDER BY created DESC, rowid DESC LIMIT ?", [7, "translate", 11]]},
+      {"$tuple": ["SELECT j.*, EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = j.id AND m.mime LIKE 'image/%' AND 1) AS has_photo, EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = j.id AND f.user_id = j.user_id AND m.mime LIKE 'video/%') AS has_video, json_array_length(j.result, '$.retry_artifacts') AS retry_files FROM mcp_section_jobs j WHERE user_id = ? AND section = ? AND (created, rowid) < (?, ?) AND json_extract(j.result, '$.translation_id') IS NULL ORDER BY created DESC, rowid DESC LIMIT ?", [7, "translate", 12, 4, 11]]},
+      {"$tuple": ["SELECT j.*, EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = j.id AND m.mime LIKE 'image/%' AND 1) AS has_photo, EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = j.id AND f.user_id = j.user_id AND m.mime LIKE 'video/%') AS has_video, json_array_length(j.result, '$.retry_artifacts') AS retry_files FROM mcp_section_jobs j WHERE user_id = ? AND section = ? AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.id = j.id AND t.user_id = j.user_id AND t.deleted IS NOT NULL) ORDER BY created DESC, rowid DESC LIMIT ?", [7, "transcribe", 11]]},
+      {"$tuple": ["SELECT j.*, EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = j.id AND m.mime LIKE 'image/%' AND 1) AS has_photo, EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = j.id AND f.user_id = j.user_id AND m.mime LIKE 'video/%') AS has_video, json_array_length(j.result, '$.retry_artifacts') AS retry_files FROM mcp_section_jobs j WHERE user_id = ? AND section = ? AND (created, rowid) < (?, ?) AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.id = j.id AND t.user_id = j.user_id AND t.deleted IS NOT NULL) ORDER BY created DESC, rowid DESC LIMIT ?", [7, "transcribe", 12, 4, 11]]},
+      {"$tuple": ["SELECT j.*, EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = j.id AND m.mime LIKE 'image/%' AND 1) AS has_photo, EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = j.id AND f.user_id = j.user_id AND m.mime LIKE 'video/%') AS has_video, json_array_length(j.result, '$.retry_artifacts') AS retry_files FROM mcp_section_jobs j WHERE user_id = ? AND section = ? ORDER BY created DESC, rowid DESC LIMIT ?", [7, "photo", 11]]},
+      {"$tuple": ["SELECT j.*, EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = j.id AND m.mime LIKE 'image/%' AND 1) AS has_photo, EXISTS (SELECT 1 FROM mcp_section_files f JOIN media m ON m.id = f.media_id WHERE f.job_id = j.id AND f.user_id = j.user_id AND m.mime LIKE 'video/%') AS has_video, json_array_length(j.result, '$.retry_artifacts') AS retry_files FROM mcp_section_jobs j WHERE user_id = ? AND section = ? AND (created, rowid) < (?, ?) ORDER BY created DESC, rowid DESC LIMIT ?", [7, "photo", 12, 4, 11]]}
+    ]
+  }
+}

@@ -1,0 +1,51 @@
+{
+  "test_card_snapshot_skips_cloud_and_expires_cached_absence": {
+    "exercise": [{"$tuple": [[{"$tuple": [{"$tuple": ["chat", "job"]}, {"$tuple": ["example.test", null]}, "reply", null, "wait", 5.0]}, {"$tuple": [{"$tuple": ["chat", "job"]}, {"$tuple": ["example.test", null]}, "reply", null, "wait", 5.0]}], [{"$tuple": ["images", "model", "m"]}, {"$tuple": ["images", "model", "m"]}], {"$map": [[{"$tuple": ["photo", "m"]}, {"$tuple": [8.0, 40.0]}]]}]}]
+  },
+  "test_audio_queues_keep_user_epoch_sort_order_and_stage[id, name, created-None]": {
+    "exercise": [{"$tuple": [[{"$tuple": [{"$tuple": [3, 5]}, "UPDATE transcripts SET state = 'working', detail = 'готовлю запись' WHERE id = ? AND state = 'queued'", {"$tuple": ["item"]}]}, {"$tuple": [{"$tuple": [3, 7]}, "UPDATE transcripts SET state = 'working', detail = 'готовлю запись' WHERE id = ? AND state = 'queued'", {"$tuple": ["item"]}]}], {"$tuple": ["UPDATE transcripts SET detail = ? WHERE id = ? AND state = 'working'", {"$tuple": ["wait", "item"]}]}, {"$tuple": ["UPDATE transcripts SET detail = ? WHERE id = ? AND state = 'working'", {"$tuple": ["читает", "item"]}]}, "SELECT id,user_id FROM transcripts WHERE state='queued' AND deleted IS NULL AND user_id IN (SELECT id FROM users WHERE disabled=0)", {"$tuple": ["SELECT id, name, created FROM transcripts WHERE user_id = ? AND state = 'queued' ORDER BY created, id LIMIT 1", {"$tuple": [3]}]}, {"$tuple": ["SELECT id FROM transcripts WHERE user_id = ? AND state = 'queued' ORDER BY created, id", {"$tuple": [3]}]}, {"$tuple": ["SELECT COUNT(*) FROM transcripts WHERE user_id = ? AND state = 'queued'", {"$tuple": [3]}]}, {"$tuple": ["SELECT COUNT(*) FROM transcripts WHERE user_id = ? AND state = 'queued'", {"$tuple": [3]}]}, {"$tuple": ["SELECT id, name, created FROM transcripts WHERE id = ? AND user_id = ? AND deleted IS NULL", {"$tuple": ["item", 3]}]}]}]
+  },
+  "test_audio_queues_keep_user_epoch_sort_order_and_stage[*-COALESCE(queued, created)]": {
+    "exercise": [{"$tuple": [[{"$tuple": [{"$tuple": [3, 5]}, "UPDATE speeches SET state = 'working', detail = 'готовлю' WHERE id = ? AND state = 'queued'", {"$tuple": ["item"]}]}, {"$tuple": [{"$tuple": [3, 7]}, "UPDATE speeches SET state = 'working', detail = 'готовлю' WHERE id = ? AND state = 'queued'", {"$tuple": ["item"]}]}], {"$tuple": ["UPDATE speeches SET detail = ? WHERE id = ? AND state = 'working'", {"$tuple": ["wait", "item"]}]}, {"$tuple": ["UPDATE speeches SET detail = ? WHERE id = ? AND state = 'working'", {"$tuple": ["читает", "item"]}]}, "SELECT id,user_id FROM speeches WHERE state='queued' AND deleted IS NULL AND user_id IN (SELECT id FROM users WHERE disabled=0)", {"$tuple": ["SELECT * FROM speeches WHERE user_id = ? AND state = 'queued' ORDER BY COALESCE(queued, created), id LIMIT 1", {"$tuple": [3]}]}, {"$tuple": ["SELECT id FROM speeches WHERE user_id = ? AND state = 'queued' ORDER BY COALESCE(queued, created), id", {"$tuple": [3]}]}, {"$tuple": ["SELECT COUNT(DISTINCT chat_id) FROM speeches WHERE user_id = ? AND state IN ('queued', 'working') AND chat_id IS NOT ?", {"$tuple": [3, "id"]}]}, {"$tuple": ["SELECT COUNT(DISTINCT chat_id) FROM speeches WHERE user_id = ? AND state IN ('queued', 'working') AND chat_id IS NOT ?", {"$tuple": [3, null]}]}, {"$tuple": ["SELECT * FROM speeches WHERE id = ? AND user_id = ? AND deleted IS NULL", {"$tuple": ["item", 3]}]}]}]
+  },
+  "test_speech_plan_live_parts_and_queued_restrictions": {
+    "audio_running": [true, false],
+    "speech_current_part": [null, "a", null, null],
+    "speech_blocked": [true, false, false],
+    "speech_edit_error": [
+      {"$tuple": [409, {"code": "running", "message": "дождитесь озвучки или отмените её"}]},
+      {"$tuple": [422, {"code": "chat", "message": "нельзя перенести запись в другой чат"}]},
+      {"$tuple": [409, {"code": "running", "message": "дождитесь озвучки или отмените её"}]}
+    ],
+    "speech_pending": [
+      {"$tuple": ["group", {"$tuple": ["SELECT 1 FROM speeches WHERE user_id = ? AND chat_id = ? AND id != ? AND state IN ('queued', 'working')", {"$tuple": [2, "group", "item"]}]}]},
+      {"$tuple": ["group", {"$tuple": ["SELECT 1 FROM speeches WHERE user_id = ? AND chat_id = ? AND id != ? AND state IN ('queued', 'working')", {"$tuple": [2, "group", "item"]}]}]},
+      {"$tuple": ["group", {"$tuple": ["SELECT 1 FROM speeches WHERE user_id = ? AND chat_id = ? AND id != ? AND state IN ('queued', 'working')", {"$tuple": [2, "group", "item"]}]}]}
+    ],
+    "transcript_display": ["detail", "итог", "queued"],
+    "speech_translation_query": [{"$tuple": ["SELECT connection_id, cleaner_used, EXISTS (SELECT 1 FROM cleaner_contexts c WHERE c.resource = 'translate' AND c.item_id = t.id AND c.user_id = t.user_id) AS has_context FROM translations t WHERE id = ? AND user_id = ?", {"$tuple": ["message", 2]}]}]
+  },
+  "test_transcript_audio_preparation_and_search_queries": {
+    "transcript_prepare": [
+      {"$tuple": ["small", true, "compress"]},
+      {"$tuple": ["small", true, "compress"]},
+      {"$tuple": ["large", false, "compress"]},
+      {"$tuple": ["stored", true, null]},
+      {"$tuple": ["stored", true, null]},
+      {"$tuple": ["stored", false, null]},
+      {"$tuple": ["small", true, "original_voice"]},
+      {"$tuple": ["small", true, "original_voice"]},
+      {"$tuple": ["large", false, "original_voice"]}
+    ],
+    "transcript_legacy_query": [
+      {"$tuple": ["SELECT j.* FROM mcp_section_jobs j WHERE j.section = 'transcribe' AND j.remote_id IS NULL AND j.status <> 'saving' AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.id = j.id)", {"$tuple": []}]},
+      {"$tuple": ["SELECT j.* FROM mcp_section_jobs j WHERE j.section = 'transcribe' AND j.remote_id IS NULL AND j.status <> 'saving' AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.id = j.id) AND j.id = ?", {"$tuple": ["row"]}]}
+    ],
+    "transcript_file_query": [
+      {"$tuple": ["SELECT m.id, m.download_name AS name FROM transcript_files f JOIN media m ON m.id = f.media_id AND m.user_id = f.user_id WHERE f.user_id = ? AND f.transcript_id = ? ORDER BY f.rowid", {"$tuple": [1, "row"]}]},
+      {"$tuple": ["SELECT m.id, m.mime, m.download_name FROM mcp_section_files f JOIN media m ON m.id = f.media_id AND m.user_id = f.user_id WHERE f.job_id = ? AND f.user_id = ? ORDER BY f.rowid", {"$tuple": ["row", 1]}]}
+    ],
+    "transcript_text_query": [{"$tuple": ["SELECT id, user_id FROM transcripts WHERE state = 'done' AND result_media_id IS NOT NULL AND (text IS NULL OR edits IS NOT NULL) AND id > ? ORDER BY id LIMIT 1", {"$tuple": ["row"]}]}],
+    "transcript_attachment_query": [{"$tuple": ["INSERT INTO attachments(id, user_id, message_id, kind, name, media_id, text, chars, created, source_transcript_id) VALUES (?, ?, NULL, 'document', ?, ?, ?, ?, ?, ?)", {"$tuple": ["id", 1, "name", "mid", "😀 я", 3, 2.0, "row"]}]}]
+  }
+}

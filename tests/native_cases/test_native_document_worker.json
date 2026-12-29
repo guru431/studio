@@ -1,0 +1,33 @@
+{
+  "test_worker_round_trip_does_not_mix_header_and_binary": {
+    "request": [
+      {"$tuple": ["text", {"$tuple": ["раз\nдва.txt", {"$bytes": "0a616263feff"}]}]},
+      {"$tuple": ["fb2", {"$tuple": [{"$bytes": "0a616263feff"}]}]},
+      {"$tuple": ["kb_pdf", {"$tuple": [{"$bytes": "0a616263feff"}]}]},
+      {"$tuple": ["pdf_scan_pages", {"$tuple": [{"$bytes": "0a616263feff"}]}]},
+      {"$tuple": ["pdf_layer_pages", {"$tuple": [{"$bytes": "0a616263feff"}]}]},
+      {"$tuple": ["files", {"$tuple": ["convert", [{"$tuple": ["раз\nдва.txt", {"$bytes": "0a616263feff"}]}, {"$tuple": ["два.txt", {"$bytes": "00"}]}], {"target": "txt"}]}]},
+      {"$tuple": ["pdf", {"$tuple": ["split", [{"$tuple": ["раз\nдва.txt", {"$bytes": "0a616263feff"}]}, {"$tuple": ["два.txt", {"$bytes": "00"}]}], "3,2", 90, false]}]}
+    ],
+    "document_job_output": [
+      {"$tuple": [{"$bytes": "5b226a736f6e222c20225c75303435315c6e5c75643833645c7564653432225d0a"}, {"$bytes": ""}]},
+      {"$tuple": [{"$bytes": "5b226279746573222c206e756c6c5d0a"}, {"$bytes": "616263"}]},
+      {"$tuple": [{"$bytes": "5b22706466222c2022612e706466225d0a"}, {"$bytes": "0a"}]},
+      {"$tuple": [{"$bytes": "5b226a736f6e222c207b227061676573223a20327d5d0a"}, {"$bytes": ""}]},
+      {"$tuple": [{"$bytes": "5b22646f776e6c6f6164222c207b22782d74657374223a2022616263222c2022636f6e74656e742d6c656e677468223a202231227d5d0a"}, {"$bytes": "ff"}]},
+      {"$tuple": [{"$bytes": "5b226572726f72222c205b225c75303433645c7530343335205c75303434335c75303433345c75303433305c75303433625c75303433655c75303434315c7530343463222c203430395d5d0a"}, {"$bytes": ""}]}
+    ]
+  },
+  "test_zip_budget_and_details_are_checked_before_reading": {
+    "document_reader": ["pdf", "docx", "plain", "office", null],
+    "office_djvu": [[{"$namespace": {"index": 0, "lines": [{"$tuple": ["первая", {"$tuple": [50, 50, 104, 75]}]}]}}, {"$namespace": {"index": 1, "lines": [{"$tuple": ["вторая", {"$tuple": [50, 50, 104, 75]}]}]}}]]
+  },
+  "test_table_output_and_json_objects_match_the_reference": {
+    "table_output": [
+      {"$tuple": [{"columns": ["a", "b"], "before": 2, "rows": 2, "skipped": 0, "examples": [], "preview": [["два", "2"], ["один", "1"]]}, {"rows": [["a", "b"], ["два", {"$Decimal": "2"}], ["один", {"$Decimal": "1"}]], "chart": "bar", "first_value": 2, "title": "Результат", "settings": [{"$tuple": ["group", "\"a\""]}, {"$tuple": ["metric", "\"b\""]}, {"$tuple": ["sort", "\"b\""]}, {"$tuple": ["before", "2"]}, {"$tuple": ["rows", "2"]}, {"$tuple": ["skipped", "0"]}, {"$tuple": ["examples", "[]"]}]}]},
+      {"$tuple": [{"columns": ["a", "b"], "rows": 2, "preview": [{"a": "один", "b": "1"}, {"a": "два", "b": "2"}], "stats": [{"missing": 0, "type": "text"}, {"missing": 0, "type": "number", "min": "1", "max": "2", "mean": "1.5", "median": "1.5", "sum": "3"}]}, null]},
+      {"$tuple": [{"columns": ["a", "b"], "before": 2, "rows": 2, "skipped": 0, "examples": [], "preview": [["два", "2"], ["один", "1"]]}, {"rows": [["a", "b"], ["два", {"$Decimal": "2"}], ["один", {"$Decimal": "1"}]], "chart": "bar", "first_value": 2, "title": "Результат", "settings": [{"$tuple": ["group", "\"a\""]}, {"$tuple": ["metric", "\"b\""]}, {"$tuple": ["sort", "\"b\""]}, {"$tuple": ["before", "2"]}, {"$tuple": ["rows", "2"]}, {"$tuple": ["skipped", "0"]}, {"$tuple": ["examples", "[]"]}]}]},
+      {"$tuple": [{"columns": ["a", "b"], "rows": 2, "preview": [{"a": "один", "b": "1"}, {"a": "два", "b": "2"}], "stats": [{"missing": 0, "type": "text"}, {"missing": 0, "type": "number", "min": "1", "max": "2", "mean": "1.5", "median": "1.5", "sum": "3"}]}, null]}
+    ]
+  }
+}

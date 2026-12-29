@@ -1,0 +1,11 @@
+{
+  "test_native_word_body_preserves_runs_tables_and_checked_relationships": {
+    "result": [{"$sha256": "ad7a32b4edb515dc5cb378e0118b39936cd7ea0af6eb4a83c7ba8ab6087c8d0d"}]
+  },
+  "test_print_allowlist_and_environment": {
+    "chat_pdf_env": [
+      {"LANG": "test", "MD2PDF_BROWSER": "local", "MD2PDF_TIMEOUT": "45", "TMPDIR": "tmp", "TMP": "tmp", "TEMP": "tmp", "HOME": "tmp", "XDG_CONFIG_HOME": "tmp\\config", "XDG_CACHE_HOME": "tmp\\cache"},
+      {"LANG": "test", "MD2PDF_BROWSER": "offline", "MD2PDF_TIMEOUT": "45", "TMPDIR": "tmp", "TMP": "tmp", "TEMP": "tmp", "HOME": "tmp", "XDG_CONFIG_HOME": "tmp\\config", "XDG_CACHE_HOME": "tmp\\cache"}
+    ]
+  }
+}

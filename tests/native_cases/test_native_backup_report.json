@@ -1,0 +1,16 @@
+{
+  "test_backup_summary_separates_database_health_and_omits_sensitive_details": {
+    "backup_report": [{"backup": null, "at": null, "size": null, "integrity": null, "schema_from": null, "schema_to": null, "users": null, "studio_cli": {"ok": 0, "failed": 0}, "tokens": {"ok": 0, "failed": 0}, "exa_keys": {"ok": 0, "failed": 0}, "shares": {"ok": 0, "failed": 0}, "owui": {"ok": 0, "failed": 0}, "smtp": {"ok": 0, "failed": 0}, "ldap": {"ok": 0, "failed": 0}, "media_proxy": {"ok": 0, "failed": 0}, "mcp": {"ok": 0, "failed": 0}, "yandex_disk": {"ok": 0, "failed": 0}, "memory": {"ok": 0, "failed": 0}, "totp": {"ok": 0, "failed": 0}, "project_memory": {"ok": 0, "failed": 0}, "mirrors": {"ok": 0, "failed": 0}, "cleaner": {"ok": 0, "failed": 0}, "cleaner_gateway": {"ok": 0, "failed": 0}, "file_links": {"ok": 0, "failed": 0}, "knowledge_files": {"ok": 0, "failed": 0}, "notifications": {"ok": 0, "failed": 0}, "pending": {"ok": 0, "failed": 0}, "derivation": {"ok": 0, "failed": 0}, "files": {"state": "skipped", "present": 0, "missing": 0, "mismatched": 0, "checked": 0, "total": 0}, "ok": false, "skipped": false, "took": 0, "problems": []}],
+    "backup_summary": [
+      {"database_ok": true, "files": {"state": "down", "checked": 1, "total": 2, "missing": 1, "mismatched": 0}, "ok": false, "skipped": false, "problems": 1, "at": 15, "backup_at": 10.5, "notified": false},
+      {"database_ok": false, "files": {"state": "down", "checked": 1, "total": 2, "missing": 1, "mismatched": 0}, "ok": false, "skipped": false, "problems": 1, "at": 15, "backup_at": 10.5, "notified": true},
+      {"database_ok": false, "files": {"state": "down", "checked": 1, "total": 2, "missing": 1, "mismatched": 0}, "ok": false, "skipped": false, "problems": 1, "at": 15, "backup_at": 10.5, "notified": true},
+      {"database_ok": false, "files": {"state": "down", "checked": 1, "total": 2, "missing": 1, "mismatched": 0}, "ok": false, "skipped": false, "problems": 1, "at": 15, "backup_at": 10.5, "notified": true},
+      {"ok": false, "skipped": true, "problems": 0, "at": 15, "backup_at": null, "notified": true},
+      {"ok": true, "skipped": false, "problems": 0, "at": 15, "backup_at": null, "notified": true}
+    ]
+  },
+  "test_rehearsal_prioritizes_key_failure_and_keeps_counters_independent": {
+    "backup_report": [{"problems": [], "studio_cli": {"ok": 0, "failed": 0}, "tokens": {"ok": 0, "failed": 0}, "exa_keys": {"ok": 0, "failed": 0}, "shares": {"ok": 0, "failed": 0}, "owui": {"ok": 0, "failed": 0}, "smtp": {"ok": 0, "failed": 0}, "ldap": {"ok": 0, "failed": 0}, "media_proxy": {"ok": 0, "failed": 0}, "mcp": {"ok": 0, "failed": 0}, "yandex_disk": {"ok": 0, "failed": 0}, "memory": {"ok": 0, "failed": 0}, "totp": {"ok": 0, "failed": 0}, "project_memory": {"ok": 0, "failed": 0}, "mirrors": {"ok": 0, "failed": 0}, "cleaner": {"ok": 0, "failed": 0}, "cleaner_gateway": {"ok": 0, "failed": 0}, "file_links": {"ok": 0, "failed": 0}, "knowledge_files": {"ok": 0, "failed": 0}, "notifications": {"ok": 0, "failed": 0}, "pending": {"ok": 0, "failed": 0}, "derivation": {"ok": 0, "failed": 0}}]
+  }
+}

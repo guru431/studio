@@ -1,0 +1,33 @@
+{
+  "test_recovery_and_ancestors": {
+    "gallery_ancestors": [
+      {"$tuple": ["WITH RECURSIVE ancestors(id, media_id, source_media_id, steps, depth) AS ( SELECT id, media_id, source_media_id, json_array_length(chain), 1 FROM images WHERE user_id = ? AND media_id IN () UNION SELECT i.id, i.media_id, i.source_media_id, json_array_length(i.chain), a.depth + 1 FROM images i JOIN ancestors a ON i.media_id = a.source_media_id WHERE i.user_id = ? AND a.steps IS NULL AND a.depth < ?) SELECT id, media_id, source_media_id, steps FROM ancestors", [7, 7, 50]]},
+      {"$tuple": ["WITH RECURSIVE ancestors(id, media_id, source_media_id, steps, depth) AS ( SELECT id, media_id, source_media_id, json_array_length(chain), 1 FROM images WHERE user_id = ? AND media_id IN (?) UNION SELECT i.id, i.media_id, i.source_media_id, json_array_length(i.chain), a.depth + 1 FROM images i JOIN ancestors a ON i.media_id = a.source_media_id WHERE i.user_id = ? AND a.steps IS NULL AND a.depth < ?) SELECT id, media_id, source_media_id, steps FROM ancestors", [7, "a", 7, 50]]},
+      {"$tuple": ["WITH RECURSIVE ancestors(id, media_id, source_media_id, steps, depth) AS ( SELECT id, media_id, source_media_id, json_array_length(chain), 1 FROM images WHERE user_id = ? AND media_id IN (?,?,?) UNION SELECT i.id, i.media_id, i.source_media_id, json_array_length(i.chain), a.depth + 1 FROM images i JOIN ancestors a ON i.media_id = a.source_media_id WHERE i.user_id = ? AND a.steps IS NULL AND a.depth < ?) SELECT id, media_id, source_media_id, steps FROM ancestors", [7, "a", "b", "символ ?", 7, 50]]}
+    ],
+    "photo_recovery": [{"$tuple": [{"$tuple": ["UPDATE images SET state = 'error', detail = ?, finished = COALESCE(finished, ?) WHERE (state IN ('working', 'cancelling', 'queued') OR (state = 'error' AND detail = ?)) AND (state = 'cancelling' OR detail = ? OR deleted IS NOT NULL OR (state = 'error' AND finished < ?) OR (state IN ('working', 'queued') AND created < ?) OR user_id NOT IN (SELECT id FROM users WHERE disabled = 0))", {"$tuple": ["стоп", 1000.1, "рестарт", "повтор", 880.1, 880.1]}]}, {"$tuple": ["UPDATE images SET state = 'queued', detail = ?, finished = NULL WHERE state IN ('working', 'queued') OR (state = 'error' AND detail = ?)", {"$tuple": ["повтор", "рестарт"]}]}]}]
+  },
+  "test_photo_record_snapshot_keeps_original_chain": {
+    "photo_record": [{"$tuple": ["INSERT INTO images(id, user_id, kind, model, prompt, size, seed, strength, source_media_id, mask_media_id, state, detail, created, chain, route) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", ["key", 1, "edit", "pic", "снег", "32x64", 1, 0.0, "m", "mask", "queued", "", 99.5, "[{\"kind\": \"upload\", \"media_id\": \"m\"}, {\"kind\": \"brush\", \"image_id\": \"key\", \"model\": \"pic\", \"prompt\": \"снег\", \"size\": \"32x64\", \"seed\": 1, \"strength\": 0.0, \"created\": 99.5, \"seed_supported\": true, \"model_label\": \"фото\"}]", "route"]]}]
+  },
+  "test_video_record_and_partial[None]": {
+    "video_record": [
+      {"$tuple": ["INSERT INTO videos(id, user_id, connection_id, gateway_id, source_media_id, prompt, prompt_source, seconds, quality, smooth, seed, state, progress, detail, created, chain, model, sequence_seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", ["key", 2, 4, null, "pic", "лиса", null, 12, "hd", 1, 5, "queued", 0, "в очереди", 10.01, "[{\"kind\": \"video\", \"video_id\": \"key\", \"prompt\": \"лиса\", \"prompt_source\": null, \"seconds\": 12, \"quality\": \"hd\", \"created\": 10.01}]", "m", null]]},
+      {"$tuple": ["INSERT INTO videos(id, user_id, connection_id, gateway_id, source_media_id, prompt, prompt_source, seconds, quality, smooth, seed, state, progress, detail, created, chain, model, sequence_seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", ["key", 2, 4, null, "pic", "лиса", "given", 12, "hd", 1, 3, "in_progress", 70, "в очереди", 10.01, "[{\"kind\": \"video\", \"video_id\": \"key\", \"prompt\": \"лиса\", \"prompt_source\": \"given\", \"seconds\": 12, \"quality\": \"hd\", \"created\": 10.01}]", "m", null]]}
+    ],
+    "video_completion": [
+      {"$tuple": ["UPDATE videos SET state = ?, detail = ?, media_id = ?, finished = ? WHERE id = ? AND state IN ('queued', 'in_progress')", {"$tuple": ["failed", "ошибка", null, 101, "key"]}]},
+      {"$tuple": ["UPDATE videos SET state = ?, detail = ?, media_id = ?, finished = ?, progress = 100, seconds = coalesce(nullif(assembled_seconds,0), seconds) WHERE id = ? AND state IN ('queued', 'in_progress')", {"$tuple": ["done", "Сохранена готовая часть ролика", "первый", 101, "key"]}]}
+    ]
+  },
+  "test_video_record_and_partial[48]": {
+    "video_record": [
+      {"$tuple": ["INSERT INTO videos(id, user_id, connection_id, gateway_id, source_media_id, prompt, prompt_source, seconds, quality, smooth, seed, state, progress, detail, created, chain, model, sequence_seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", ["key", 2, 4, null, "pic", "лиса", null, 12, "hd", 1, 5, "queued", 0, "в очереди", 10.01, "[{\"kind\": \"video\", \"video_id\": \"key\", \"prompt\": \"лиса\", \"prompt_source\": null, \"seconds\": 48, \"quality\": \"hd\", \"created\": 10.01}]", "m", 48]]},
+      {"$tuple": ["INSERT INTO videos(id, user_id, connection_id, gateway_id, source_media_id, prompt, prompt_source, seconds, quality, smooth, seed, state, progress, detail, created, chain, model, sequence_seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", ["key", 2, 4, null, "pic", "лиса", "given", 12, "hd", 1, 3, "in_progress", 70, "в очереди", 10.01, "[{\"kind\": \"video\", \"video_id\": \"key\", \"prompt\": \"лиса\", \"prompt_source\": \"given\", \"seconds\": 48, \"quality\": \"hd\", \"created\": 10.01}]", "m", 48]]}
+    ],
+    "video_completion": [
+      {"$tuple": ["UPDATE videos SET state = ?, detail = ?, media_id = ?, finished = ? WHERE id = ? AND state IN ('queued', 'in_progress')", {"$tuple": ["failed", "ошибка", null, 101, "key"]}]},
+      {"$tuple": ["UPDATE videos SET state = ?, detail = ?, media_id = ?, finished = ?, progress = 100, seconds = coalesce(nullif(assembled_seconds,0), seconds) WHERE id = ? AND state IN ('queued', 'in_progress')", {"$tuple": ["done", "Сохранена готовая часть ролика", "первый", 101, "key"]}]}
+    ]
+  }
+}

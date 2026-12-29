@@ -4,10 +4,7 @@ import math
 
 import pytest
 
-from studio_native import core, reference
-
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
 def test_server_json_matches_python_for_compact_indented_and_legacy_inputs():
@@ -25,26 +22,26 @@ def test_server_json_matches_python_for_compact_indented_and_legacy_inputs():
         core.json_encode([math.inf], allow_nan=False)
 
 
-def _same(value):
-    assert core.bridge_json_bytes(value) == reference.bridge_json_bytes(value)
-    assert core.bridge_socket_text(value, json.dumps) == reference.bridge_socket_text(value, json.dumps)
-    assert core.bridge_sse("ev", value) == reference.bridge_sse("ev", value)
+def check_frame(golden, value):
+    golden.check("bridge_json_bytes", core.bridge_json_bytes(value))
+    golden.check("bridge_socket_text", core.bridge_socket_text(value, json.dumps))
+    golden.check("bridge_sse", core.bridge_sse("ev", value))
 
 
-def test_sorted_mirror_trees_preserve_digest_across_key_order():
+def test_sorted_mirror_trees_preserve_digest_across_key_order(golden):
     rows = {"🚲": ["file", "a" * 64, 6, 0], "\ue000": ["dir", None, 0, None], "a": [["name", "я"]]}
     first = [1, "example", {"root": "abc", "name": "x"}, 12.5, None, rows]
     second = first[:-1] + [dict(reversed(rows.items()))]
     for data in (first, second, {"bad\ud800": 1}, [rows] * 600):
-        assert core.mirror_json(data) == reference.mirror_json(data)
-        assert core.mirror_digest(data) == reference.mirror_digest(data)
+        golden.check("mirror_json", core.mirror_json(data))
+        golden.check("mirror_digest", core.mirror_digest(data))
     assert core.mirror_digest(first) == core.mirror_digest(second)
 
 
-def test_native_json_control_sequences_non_bmp_and_numeric_formats():
+def test_native_json_control_sequences_non_bmp_and_numeric_formats(golden):
     escapes = "".join(map(chr, range(256))) + "я ·\u2028🚲\U0010ffff"
-    _same({escapes: [None, -23, 1 << 60, True, False, -0.0, 1.0e-8, 1.3e21, (), {}, [], ""]})
-    _same({"k": "snapshot", "chat": "a"*36, "data": "A"*65536, "русский": "текст\n«пример»"})
+    check_frame(golden, {escapes: [None, -23, 1 << 60, True, False, -0.0, 1.0e-8, 1.3e21, (), {}, [], ""]})
+    check_frame(golden, {"k": "snapshot", "chat": "a"*36, "data": "A"*65536, "русский": "текст\n«пример»"})
 
     def unexpected_fallback(*args, **kwargs):
         pytest.fail("обычный кадр должен кодироваться в Rust")
@@ -53,23 +50,23 @@ def test_native_json_control_sequences_non_bmp_and_numeric_formats():
     assert core.bridge_socket_text(frame, unexpected_fallback) == json.dumps(frame, ensure_ascii=False)
 
 
-def test_json_number_boundaries_and_string_escape_order():
+def test_json_number_boundaries_and_string_escape_order(golden):
     numbers = [-(1 << 64), -(1 << 63), (1 << 63) - 1, 1 << 63, 1 << 512,
                5e-324, -0.0, -1.7976931348623157e308, 1.2345678901234567]
     for number in numbers:
         value = {"я": [number, "A\nЯ\r🚲\x7f"], "0": True, "🚲": {"β": -number}}
-        _same(value)
-        assert core.mirror_json(value) == reference.mirror_json(value)
-        assert core.mirror_digest(value) == reference.mirror_digest(value)
+        check_frame(golden, value)
+        golden.check("mirror_json", core.mirror_json(value))
+        golden.check("mirror_digest", core.mirror_digest(value))
 
 
-def test_legacy_windows_paths_deep_objects_and_non_string_keys():
-    _same({"\udc00": "a\ud800b", "b": "🚲"})
-    _same({None: "x", 50: 2**100, -1.5: False})
+def test_legacy_windows_paths_deep_objects_and_non_string_keys(golden):
+    check_frame(golden, {"\udc00": "a\ud800b", "b": "🚲"})
+    check_frame(golden, {None: "x", 50: 2**100, -1.5: False})
     nested = 1
     for _ in range(140):
         nested = [nested]
-    _same(nested)
+    check_frame(golden, nested)
 
 
 def test_browser_refuses_nonfinite_numbers_or_cycles():

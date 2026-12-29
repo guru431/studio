@@ -1,0 +1,50 @@
+{
+  "test_agent_session_drafts_and_updates": {
+    "agent_chat_insert": [
+      {"$tuple": ["INSERT INTO code_chats(user_id, agent_id, project, session_id, state, created, updated, engine, origin, new_draft) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, 'studio', ?)", {"$tuple": [1, 2, "p", "c", 30, 30, "codex", 1]}]},
+      {"$tuple": ["INSERT INTO code_chats(user_id, agent_id, project, session_id, state, created, updated, engine, origin, new_draft) VALUES (?, ?, ?, ?, 'open', ?, ?, ?, 'studio', ?)", {"$tuple": [1, 2, "p", "c", 30, 30, "codex", 0]}]}
+    ],
+    "agent_chat_state": [
+      {"$tuple": ["INSERT INTO code_chats(user_id, agent_id, project, session_id, state, created, updated, engine) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(agent_id, session_id) DO UPDATE SET state=excluded.state, updated=excluded.updated WHERE project=excluded.project", {"$tuple": [1, 2, "p", "c", "open", 50, 50, "claude"]}]},
+      {"$tuple": ["UPDATE code_chats SET state = ?, updated = ? WHERE user_id = ? AND agent_id = ? AND session_id = ? AND project = ?", {"$tuple": ["open", 50, 1, 2, "c", "p"]}]}
+    ]
+  },
+  "test_tabs_for_owner_and_member_preserve_neighbor_and_order": {
+    "workspace_read": [
+      {"$tuple": ["SELECT tabs, active FROM code_tabs WHERE user_id = ? AND agent_id = ? AND project = ?", {"$tuple": [7, 2, "p"]}]},
+      {"$tuple": ["SELECT tabs, active FROM code_tabs WHERE user_id = ? AND agent_id = ? AND project = ?", {"$tuple": [7, 2, "p"]}]},
+      null,
+      {"$tuple": ["SELECT tabs, active FROM code_tabs WHERE user_id = ? AND agent_id = ? AND project = ?", {"$tuple": [7, 2, "p"]}]},
+      {"$tuple": ["SELECT pinned_projects FROM code_place WHERE user_id = ?", {"$tuple": [7]}]},
+      null,
+      {"$tuple": ["SELECT tabs, active FROM code_member_tabs WHERE user_id = ? AND agent_id = ? AND project = ?", {"$tuple": [7, 2, "p"]}]},
+      {"$tuple": ["SELECT tabs, active FROM code_member_tabs WHERE user_id = ? AND agent_id = ? AND project = ?", {"$tuple": [7, 2, "p"]}]},
+      null,
+      {"$tuple": ["SELECT tabs, active FROM code_member_tabs WHERE user_id = ? AND agent_id = ? AND project = ?", {"$tuple": [7, 2, "p"]}]},
+      {"$tuple": ["SELECT pinned_projects FROM code_place WHERE user_id = ?", {"$tuple": [7]}]},
+      null
+    ],
+    "workspace_writes": [
+      {"$tuple": [[{"$tuple": ["INSERT INTO code_tabs(user_id, agent_id, project, tabs, active, touched) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET tabs = excluded.tabs, active = excluded.active, touched = excluded.touched", {"$tuple": [7, 2, "p", "[\"a\", \"b\", \"c\"]", "b", 31]}]}, {"$tuple": ["INSERT INTO code_place(user_id, agent_id, project, view) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET agent_id = excluded.agent_id, project = excluded.project, view = excluded.view", {"$tuple": [7, 2, "p", "chat"]}]}, {"$tuple": ["UPDATE code_tabs SET touched = ? WHERE user_id = ? AND agent_id = ? AND project = ?", {"$tuple": [31, 7, 2, "p"]}]}], {"$tuple": ["SELECT 0 AS member, rowid AS pos, touched FROM code_tabs WHERE user_id = ? UNION ALL SELECT 1, rowid, touched FROM code_member_tabs WHERE user_id = ? ORDER BY touched DESC, pos DESC LIMIT -1 OFFSET ?", {"$tuple": [7, 7, 100]}]}]},
+      {"$tuple": [[{"$tuple": ["UPDATE code_tabs SET tabs = ?, active = ? WHERE user_id = ? AND agent_id = ? AND project = ?", {"$tuple": ["[\"a\", \"c\"]", "c", 7, 2, "p"]}]}], null]},
+      {"$tuple": [[{"$tuple": ["INSERT INTO code_place(user_id, agent_id, project, view) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET agent_id = excluded.agent_id, project = excluded.project, view = excluded.view", {"$tuple": [7, 2, "p", "files"]}]}, {"$tuple": ["UPDATE code_tabs SET touched = ? WHERE user_id = ? AND agent_id = ? AND project = ?", {"$tuple": [31, 7, 2, "p"]}]}], null]},
+      {"$tuple": [[{"$tuple": ["UPDATE code_tabs SET tabs = ? WHERE user_id = ? AND agent_id = ? AND project = ?", {"$tuple": ["[\"a\", \"c\", \"b\"]", 7, 2, "p"]}]}], null]},
+      {"$tuple": [[{"$tuple": ["INSERT INTO code_place(user_id, pinned_projects) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET pinned_projects = excluded.pinned_projects", {"$tuple": [7, "[{\"aid\": 2, \"pid\": \"p\"}]"]}]}], null]},
+      {"$tuple": [[{"$tuple": ["INSERT INTO code_place(user_id, panel_id) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET panel_id = excluded.panel_id", {"$tuple": [7, 2]}]}], null]},
+      {"$tuple": [[{"$tuple": ["INSERT INTO code_member_tabs(user_id, agent_id, project, tabs, active, touched) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO UPDATE SET tabs = excluded.tabs, active = excluded.active, touched = excluded.touched", {"$tuple": [7, 2, "p", "[\"a\", \"b\", \"c\"]", "b", 31]}]}, {"$tuple": ["INSERT INTO code_place(user_id, agent_id, project, view) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET agent_id = excluded.agent_id, project = excluded.project, view = excluded.view", {"$tuple": [7, 2, "p", "chat"]}]}, {"$tuple": ["UPDATE code_member_tabs SET touched = ? WHERE user_id = ? AND agent_id = ? AND project = ?", {"$tuple": [31, 7, 2, "p"]}]}], {"$tuple": ["SELECT 0 AS member, rowid AS pos, touched FROM code_tabs WHERE user_id = ? UNION ALL SELECT 1, rowid, touched FROM code_member_tabs WHERE user_id = ? ORDER BY touched DESC, pos DESC LIMIT -1 OFFSET ?", {"$tuple": [7, 7, 100]}]}]},
+      {"$tuple": [[{"$tuple": ["UPDATE code_member_tabs SET tabs = ?, active = ? WHERE user_id = ? AND agent_id = ? AND project = ?", {"$tuple": ["[\"a\", \"c\"]", "c", 7, 2, "p"]}]}], null]},
+      {"$tuple": [[{"$tuple": ["INSERT INTO code_place(user_id, agent_id, project, view) VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET agent_id = excluded.agent_id, project = excluded.project, view = excluded.view", {"$tuple": [7, 2, "p", "files"]}]}, {"$tuple": ["UPDATE code_member_tabs SET touched = ? WHERE user_id = ? AND agent_id = ? AND project = ?", {"$tuple": [31, 7, 2, "p"]}]}], null]},
+      {"$tuple": [[{"$tuple": ["UPDATE code_member_tabs SET tabs = ? WHERE user_id = ? AND agent_id = ? AND project = ?", {"$tuple": ["[\"a\", \"c\", \"b\"]", 7, 2, "p"]}]}], null]},
+      {"$tuple": [[{"$tuple": ["INSERT INTO code_place(user_id, pinned_projects) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET pinned_projects = excluded.pinned_projects", {"$tuple": [7, "[{\"aid\": 2, \"pid\": \"p\"}]"]}]}], null]},
+      {"$tuple": [[{"$tuple": ["INSERT INTO code_place(user_id, panel_id) VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET panel_id = excluded.panel_id", {"$tuple": [7, 2]}]}], null]}
+    ],
+    "workspace_drop": [[{"$tuple": ["UPDATE code_tabs SET tabs = ?, active = ? WHERE user_id = ? AND agent_id = ? AND project = ?", {"$tuple": ["[\"a\", \"c\"]", "c", 7, 2, "p"]}]}, {"$tuple": ["UPDATE code_member_tabs SET tabs = ?, active = ? WHERE user_id = ? AND agent_id = ? AND project = ?", {"$tuple": ["[\"a\", \"c\"]", "c", 9, 2, "p"]}]}]]
+  },
+  "test_cli_turn_completion_tied_to_agent_project_and_chat": {
+    "cli_turn_open": [[{"$tuple": ["DELETE FROM studio_cli_turns WHERE created<?", {"$tuple": [-86300]}]}, {"$tuple": ["INSERT INTO studio_cli_turns(agent_id,turn,user_id,project,chat,created) VALUES(?,?,?,?,?,?)", {"$tuple": [5, "ffffffffffffffffffffffffffffffff", 3, "p", "c", 100]}]}]],
+    "cli_turn_end": [
+      [{"$tuple": ["DELETE FROM studio_cli_turns WHERE agent_id=? AND turn=?", {"$tuple": [5, "ffffffffffffffffffffffffffffffff"]}]}],
+      [{"$tuple": ["INSERT INTO code_chats(user_id,agent_id,project,session_id,state,created,updated,engine) SELECT a.user_id,t.agent_id,t.project,t.chat,'open',?,?,'studio' FROM studio_cli_turns t JOIN agents a ON a.id=t.agent_id WHERE t.agent_id=? AND t.turn=? AND t.project=? AND t.chat=? ON CONFLICT(agent_id,session_id) DO NOTHING", {"$tuple": [10, 10, 5, "ffffffffffffffffffffffffffffffff", "p", "c"]}]}, {"$tuple": ["DELETE FROM studio_cli_turns WHERE agent_id=? AND turn=? AND project=? AND chat=?", {"$tuple": [5, "ffffffffffffffffffffffffffffffff", "p", "c"]}]}]
+    ]
+  }
+}

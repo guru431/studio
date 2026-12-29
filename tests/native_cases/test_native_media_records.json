@@ -1,0 +1,35 @@
+{
+  "test_storage_and_orphans_include_only_finished_writes": {
+    "media_waiting_filter": [
+      {"$tuple": ["WHERE user_id = ?", [0]]},
+      {"$tuple": ["WHERE user_id = ?", [1]]},
+      {"$tuple": ["", []]},
+      {"$tuple": ["WHERE user_id = ? AND media_id NOT IN (?)", [0, "b"]]},
+      {"$tuple": ["WHERE user_id = ? AND media_id NOT IN (?)", [1, "b"]]},
+      {"$tuple": ["WHERE media_id NOT IN (?)", ["b"]]},
+      {"$tuple": ["WHERE user_id = ? AND media_id NOT IN (?, ?, ?)", [0, "a", "b", "c"]]},
+      {"$tuple": ["WHERE user_id = ? AND media_id NOT IN (?, ?, ?)", [1, "a", "b", "c"]]},
+      {"$tuple": ["WHERE media_id NOT IN (?, ?, ?)", ["a", "b", "c"]]}
+    ],
+    "media_orphan_batch": [
+      {"$tuple": [[{"$tuple": ["a", 1, "1/a", 3]}, {"$tuple": ["b", 2, "2/b", 3]}, {"$tuple": ["c", 3, "3/c", 3]}], [{"$tuple": ["a"]}, {"$tuple": ["b"]}, {"$tuple": ["c"]}], [{"$tuple": ["a", "1/a"]}, {"$tuple": ["b", "2/b"]}, {"$tuple": ["c", "3/c"]}]]},
+      {"$tuple": [[{"$tuple": ["a", 1, "1/a", 3]}, {"$tuple": ["c", 3, "3/c", 3]}], [{"$tuple": ["a"]}, {"$tuple": ["c"]}], [{"$tuple": ["a", "1/a"]}, {"$tuple": ["c", "3/c"]}]]},
+      {"$tuple": [[], [], []]}
+    ]
+  },
+  "test_archives_keep_per_user_order_and_every_reference": {
+    "media_archive_entries": [{"$tuple": [[{"$tuple": ["A.jpg", {"$path": "root/one/file"}, 8]}, {"$tuple": ["a-2.jpg", {"$path": "root/one/file"}, 9]}], {"$map": [[{"$path": "root/one/file"}, ["a", "b"]]]}]}]
+  },
+  "test_library_publication_selection_and_rollback": {
+    "library_committed": [false, true, false],
+    "library_destination": [
+      {"$tuple": ["a/b", {"$tuple": [1, "edit", "a/b"]}]},
+      {"$tuple": ["a/b", null]},
+      {"$tuple": ["", {"$tuple": [1, "edit", ""]}]},
+      {"$tuple": [".hidden", null]},
+      {"$tuple": ["", {"$tuple": [1, "edit", ""]}]},
+      {"$tuple": ["a\\b", null]}
+    ],
+    "library_transfers": [{"$tuple": [[{"$tuple": ["tmp1", {"$path": "library/b"}]}, {"$tuple": ["tmp0", {"$path": "library/a"}]}], ["b", "a"]]}]
+  }
+}

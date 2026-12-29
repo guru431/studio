@@ -382,17 +382,15 @@ def test_install_and_deploy_ship_the_same_parts():
     assert "URL=${STUDIO_URL:-https://studio.example.com}" in DEPLOY_SH and '"${URL%/}/health"' in DEPLOY_SH
 
 
-def test_server_rust_core_is_built_before_switch_and_python_reference_stays_local():
+def test_server_builds_the_rust_core_before_switch_and_excludes_local_builds():
     build = 'python3 "$NEW/app/studio_native/build.py"'
     assert INSTALL.index(build) < INSTALL.index('for p in "${SWAP[@]}"; do')
     assert 'cargo build --release --locked' in DOCKERFILE
     copy = 'COPY --from=server-core /build/target/release/lib_core.so ./app/studio_native/_core.so'
     assert DOCKERFILE.index('COPY app ./app') < DOCKERFILE.index(copy) < DOCKERFILE.index('from app.studio_native import core')
     ignored = (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
-    assert {"app/studio_native/reference.py", "app/studio_native/_core.*", "app/studio_native/target"} <= set(ignored)
-    assert "app/studio_native/reference.py export-ignore" in (ROOT / ".gitattributes").read_text(encoding="utf-8")
-    assert "app/studio_native/reference_*.py" in ignored
-    assert "app/studio_native/reference_*.py export-ignore" in (ROOT / ".gitattributes").read_text(encoding="utf-8")
+    assert {"app/studio_native/_core.*", "app/studio_native/target"} <= set(ignored)
+    assert not list((ROOT / "app/studio_native").glob("reference*.py"))
 
 
 def test_help_guide_ships_with_the_app():

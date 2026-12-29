@@ -1,0 +1,8 @@
+{
+  "test_profile_reads_only_the_requested_data_and_removes_empty_profiles": {
+    "run": [{"$tuple": [{"system_text": "example", "params": {"top_k": 2, "max_tokens": 18}, "suggestions": [{"title": "Run", "text": "Demo"}], "model_params": {"fast": {"max_tokens": 25}}, "provider": "openai"}, {"system_text": "", "params": {}, "suggestions": [], "model_params": {}, "provider": "openai"}]}]
+  },
+  "test_browser_metadata_and_probe_only_update_keep_distinct_sources": {
+    "run": [{"$tuple": [{"checked": 23, "source": "browser", "profile": "compatible", "routes": [], "models": [{"id": "gpt-4o", "context_length": 9000, "caps": [{"name": "vision", "source": "name"}, {"name": "chat", "source": "probe_browser"}]}], "probes": {}}, {"checked": 23, "source": "browser", "profile": "compatible", "routes": [], "models": [{"id": "gpt-4o", "context_length": 9000, "caps": [{"name": "vision", "source": "name"}, {"name": "chat", "source": "probe_browser"}]}], "probes": {"gpt-4o": {"at": 24, "ok": true, "source": "browser"}}}]}]
+  }
+}

@@ -1,0 +1,88 @@
+{
+  "test_recognition_routes_retries_and_segment_parsing": {
+    "asr_request": [
+      {"$tuple": ["/speech/transcriptions", "https://asr.example.test/speech/transcriptions", 12, {"data": {"model": "модель / 1?+~", "language": "ru", "response_format": "json"}, "files": {"file": {"$tuple": ["clip.mp3", {"$bytes": "73616d706c65"}, "audio/mpeg"]}}}, null]},
+      {"$tuple": ["/speech/asr", "https://asr.example.test/speech/asr?language=ru&diarize=true&word_timestamps=true&model=%D0%BC%D0%BE%D0%B4%D0%B5%D0%BB%D1%8C+%2F+1%3F%2B~", 12, {"files": {"audio_file": {"$tuple": ["clip.mp3", {"$bytes": "73616d706c65"}, "audio/mpeg"]}}}, null]},
+      {"$tuple": ["/speech/lite/transcriptions", "https://asr.example.test/speech/lite/transcriptions", 3, {"data": {"model": "модель / 1?+~", "response_format": "json"}, "files": {"file": {"$tuple": ["clip.mp3", {"$bytes": "73616d706c65"}, "audio/mpeg"]}}}, null]},
+      {"$tuple": ["/speech/lite/transcriptions", "https://asr.example.test/speech/lite/transcriptions", 3, {"data": {"model": "модель / 1?+~", "response_format": "json"}, "files": {"file": {"$tuple": ["clip.mp3", {"$bytes": "73616d706c65"}, "audio/mpeg"]}}}, null]},
+      {"$tuple": ["/speech/transcriptions", "https://asr.example.test/speech/transcriptions", 12, {"data": {"model": "модель / 1?+~", "language": "ru", "diarize": "false"}, "files": {"file": {"$tuple": ["clip.mp3", {"$bytes": "73616d706c65"}, "audio/mpeg"]}}}, null]},
+      {"$tuple": ["/speech/transcriptions", "https://asr.example.test/speech/transcriptions", 12, {"data": {"model": "модель / 1?+~", "language": "ru", "diarize": "true"}, "files": {"file": {"$tuple": ["clip.mp3", {"$bytes": "73616d706c65"}, "audio/mpeg"]}}}, null]},
+      {"$tuple": ["/audio/transcriptions", "https://asr.example.test/audio/transcriptions", 5, {"data": {"model": "test-diarize", "response_format": "json", "language": "ru"}, "files": {"file": {"$tuple": ["clip.mp3", {"$bytes": "73616d706c65"}, "audio/mpeg"]}}}, null]},
+      {"$tuple": ["/audio/transcriptions", "https://asr.example.test/audio/transcriptions", 5, {"data": {"model": "test-diarize", "response_format": "diarized_json", "chunking_strategy": "auto", "language": "ru"}, "files": {"file": {"$tuple": ["clip.mp3", {"$bytes": "73616d706c65"}, "audio/mpeg"]}}}, {"data": {"model": "test-diarize", "response_format": "json", "language": "ru"}, "files": {"file": {"$tuple": ["clip.mp3", {"$bytes": "73616d706c65"}, "audio/mpeg"]}}}]}
+    ],
+    "asr_result": [
+      "Ввод",
+      "",
+      "",
+      [{"$Segment": {"start": 2.0, "end": 0.0, "speaker": null, "text": "One"}}],
+      [],
+      [],
+      "Ввод",
+      "",
+      "",
+      [{"$Segment": {"start": 0.0, "end": 0.0, "speaker": null, "text": "Ввод"}}],
+      [],
+      [],
+      "Ввод",
+      "",
+      "",
+      [{"$Segment": {"start": 2.0, "end": 0.0, "speaker": null, "text": "One"}}],
+      [],
+      [],
+      "Ввод",
+      "",
+      "",
+      [{"$Segment": {"start": 2.0, "end": 0.0, "speaker": null, "text": "One"}}],
+      [],
+      []
+    ],
+    "asr_text_segments": [
+      [{"$Segment": {"start": 0.0, "end": 0.0, "speaker": "Собеседник 1", "text": "Hello 世界"}}],
+      [{"$Segment": {"start": 0.01, "end": 60.0, "speaker": null, "text": "First"}}]
+    ]
+  },
+  "test_tts_and_audio_worker_boundaries": {
+    "tts_request": [
+      {"$tuple": ["https://speech.example.test/tts", 100, {"data": {"text": "текст", "language": "Russian", "ref_text": "line"}, "files": {"ref_audio": {"$tuple": ["voice.wav", {"$bytes": "617564696f"}, "audio/wav"]}}}, "audio/wav"]},
+      {"$tuple": ["https://speech.example.test/audio/speech", 10, {"json": {"model": "model", "input": "текст", "voice": "voice", "response_format": "wav"}}, "audio/wav"]},
+      {"$tuple": ["https://speech.example.test/audio/speech", 10, {"json": {"model": "model", "input": "текст", "voice": "voice", "response_format": "mp3"}}, "audio/mpeg"]}
+    ],
+    "audio_environment": [
+      {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": "/nonexistent", "SYSTEMROOT": "C:\\Windows"},
+      {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": "/nonexistent"}
+    ],
+    "audio_sources": [false, true, true, false, false],
+    "audio_compatible": [false, false, true, false]
+  },
+  "test_dubbing_selection_prompts_and_timings": {
+    "dub_upload": [
+      null,
+      null,
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$tuple": ["vot", "mix", 0.3]},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}}
+    ],
+    "dub_parameters": [
+      {"cues": [[1, 2, 1]], "duration": 512, "mix": "mix", "volume": 0.33},
+      {"cues": [[0, 512, 1]], "duration": 512, "mix": "mix", "volume": 0.33},
+      {"cues": [[1, 2, 1]], "duration": 1504, "mix": "mix", "volume": 0.33},
+      {"cues": [[0, 1504, 1]], "duration": 1504, "mix": "mix", "volume": 0.33},
+      {"cues": [[1, 2, 1]], "duration": 315900, "mix": "mix", "volume": 0.33},
+      {"cues": [[0, 315900, 1]], "duration": 315900, "mix": "mix", "volume": 0.33}
+    ],
+    "dub_translation": [
+      {"$tuple": ["", null, null]},
+      {"$tuple": ["Текст", null, null]},
+      {"$tuple": ["сейчас одна реплика занимает слишком много места.", null, null]},
+      {"$tuple": ["", null, null]},
+      {"$tuple": ["Текст", null, null]},
+      {"$tuple": ["сейчас одна реплика занимает слишком много места.", "Сократи до 8 знаков без потери смысла.\nсейчас одна реплика занимает слишком много места.", "Сократи"]},
+      {"$tuple": ["", null, null]},
+      {"$tuple": ["Текст", null, null]},
+      {"$tuple": ["сейчас одна реплика занимает слишком много места.", "Кратко", "Верни только сокращённую реплику."]}
+    ]
+  }
+}

@@ -6,12 +6,7 @@ from types import SimpleNamespace
 from fastapi import HTTPException
 import pytest
 
-from studio_native import core, reference
-
-
-@pytest.fixture(params=[reference, core])
-def engine(request):
-    return request.param
+from studio_native import core
 
 
 @pytest.fixture
@@ -38,41 +33,41 @@ def db():
         yield conn
 
 
-def test_scan_finish_and_restore_do_not_rewrite_sent_message(db, engine):
+def test_scan_finish_and_restore_do_not_rewrite_sent_message(db):
     events = []
     handlers = {}, lambda *args: events.append(args), str
-    engine.scan_complete(db, "scan", ("done", "ok", None), "0", lambda: 5., handlers, 3000)
-    engine.scan_complete(db, "scan", ("error", "late", None), "0", lambda: 6., handlers, 3000)
+    core.scan_complete(db, "scan", ("done", "ok", None), "0", lambda: 5., handlers, 3000)
+    core.scan_complete(db, "scan", ("error", "late", None), "0", lambda: 6., handlers, 3000)
     assert events == [("scans", "scan")]
     row = db.execute("SELECT * FROM scans").fetchone()
     assert row["text"] == "оригинал" and row["finished"] == 5
     labels = ("short", "partial"), "check"
-    engine.scan_edit_page(db, row, 1, "правка", labels, 3000)
+    core.scan_edit_page(db, row, 1, "правка", labels, 3000)
     draft = db.execute("SELECT text FROM attachments").fetchone()[0]
     assert "правка" in draft
     db.execute("UPDATE attachments SET message_id='sent'")
-    engine.scan_edit_page(db, row, 1, None, labels, 3000)
+    core.scan_edit_page(db, row, 1, None, labels, 3000)
     assert db.execute("SELECT text FROM scans").fetchone()[0] == "оригинал"
     assert db.execute("SELECT text FROM attachments").fetchone()[0] == draft
 
 
-def test_translation_recovery_and_retry_preserve_partial_text(db, engine):
+def test_translation_recovery_and_retry_preserve_partial_text(db):
     events = []
     finish = lambda *args: events.append(args)
     reader = lambda uid, gate: (SimpleNamespace(id=77), "ocr")
-    engine.translation_record_part(db, "t", 1, "один", None)
-    engine.translation_record_part(db, "t", 2, None, "timeout")
-    assert engine.translation_recover(db, finish, "restart", reader, lambda *args: events.append(args), HTTPException) == 1
+    core.translation_record_part(db, "t", 1, "один", None)
+    core.translation_record_part(db, "t", 2, None, "timeout")
+    assert core.translation_recover(db, finish, "restart", reader, lambda *args: events.append(args), HTTPException) == 1
     assert events == [("t", "error", "restart"), (1, 77)]
-    assert engine.translation_finish(db, "t", "error", "timeout", 12.)
-    assert not engine.translation_finish(db, "t", "done", "late", 13.)
-    engine.translation_requeue(db, "t", "queued")
+    assert core.translation_finish(db, "t", "error", "timeout", 12.)
+    assert not core.translation_finish(db, "t", "done", "late", 13.)
+    core.translation_requeue(db, "t", "queued")
     row = db.execute("SELECT * FROM translations").fetchone()
     assert (row["text"], row["done_parts"], row["finished"]) == ("один", 1, None)
     assert [r[0] for r in db.execute("SELECT state FROM translation_parts ORDER BY n")] == ["done", "waiting"]
     resolve = lambda uid, row, gate: ("conn", row["model"], None)
     jobs = {}
-    lanes = engine.translation_restore_queue(db, jobs, (resolve, reader, SimpleNamespace, lambda: 15.), finish,
+    lanes = core.translation_restore_queue(db, jobs, (resolve, reader, SimpleNamespace, lambda: 15.), finish,
                                              str.upper, HTTPException)
     assert lanes == {(1, "PHOTO")}
     assert jobs["t"].ocr_conn.id == 77 and jobs["t"].stage_at == 15.

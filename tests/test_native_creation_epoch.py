@@ -3,13 +3,12 @@ from weakref import WeakValueDictionary
 
 import pytest
 
-from studio_native import core, reference
+from studio_native import core
 
 
-@pytest.mark.parametrize("module", [core, reference])
-def test_nested_barriers_invalidate_only_older_captures(module):
+def test_nested_barriers_invalidate_only_older_captures():
     db = object()
-    epoch = module.CreationEpoch(db, 3)
+    epoch = core.CreationEpoch(db, 3)
     old = epoch.snapshot()
     assert not epoch.blocked(old)
     epoch.begin()
@@ -20,16 +19,15 @@ def test_nested_barriers_invalidate_only_older_captures(module):
     epoch.end()
     assert epoch.blocked(old) and epoch.blocked(during)
     assert not epoch.blocked(epoch.snapshot())
-    assert not module.CreationEpoch(db, 4).blocked(old)
-    assert module.CreationEpoch(object(), 3).blocked(old)
+    assert not core.CreationEpoch(db, 4).blocked(old)
+    assert core.CreationEpoch(object(), 3).blocked(old)
     with pytest.raises(RuntimeError):
         epoch.end()
 
 
-@pytest.mark.parametrize("module", [core, reference])
-def test_registry_releases_idle_user_after_last_job(module):
+def test_registry_releases_idle_user_after_last_job():
     registry = WeakValueDictionary()
-    snapshot = module.CreationEpoch(object(), 1).snapshot()
+    snapshot = core.CreationEpoch(object(), 1).snapshot()
     registry[1] = snapshot[0]
     assert registry[1] is snapshot[0]
     del snapshot

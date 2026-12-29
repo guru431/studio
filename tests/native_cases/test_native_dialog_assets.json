@@ -1,0 +1,5 @@
+{
+  "test_pending_uploads_consent_and_size_limit": {
+    "_assets": [[{"$tuple": [["u", "a"], null]}, {"$tuple": [["u", "a", "v"], null]}, {"$tuple": [["v"], "v"]}, {"$tuple": [[{"$tuple": ["one", "one", 10, 1]}], []]}, [{"$tuple": [1, false, "two"]}, {"$tuple": [1, true, "two"]}, {"$tuple": [1, false, "one"]}, {"$tuple": [1, false, "one"]}]]]
+  }
+}

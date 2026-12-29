@@ -1,58 +1,47 @@
 import ssl
 
 import httpx
-import pytest
 
-from studio_native import core, reference
-
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
-def same(name, *args):
-    expected = getattr(reference, name)(*args)
-    result = getattr(core, name)(*args)
-    assert result == expected, name
-    return result
-
-
-def test_link_fields_and_ids():
+def test_link_fields_and_ids(golden):
     ports = {"http": 80, "https": 443}
     for url in ("https://example.test/a///?x=y", "http://a:b@[::1]:8000/c/", "https://пример.test/%D1%8F"):
         parsed = httpx.URL(url)
-        same("owui_base", parsed, ports)
-        same("owui_host", parsed, ports)
-    assert same("owui_base", httpx.URL("file:///example"), ports) is None
+        golden(core.owui_base, parsed, ports)
+        golden(core.owui_host, parsed, ports)
+    assert core.owui_base(httpx.URL("file:///example"), ports) is None
     for value in (None, "", "...", "All", "abc", "١", "a" * 129, "x\n", "a-b:c_d.1"):
         for path, upload in ((False, False), (True, False), (True, True)):
-            same("owui_id_valid", value, path, upload)
-    same("owui_label", "\nтест \u001c \t  2␠  ")
-    same("owui_fingerprint", "0e ́?!12:ABC-DF:ю")
+            golden(core.owui_id_valid, value, path, upload)
+    assert core.owui_label("\nтест \u001c \t  2␠  ") == 'тест 2␠'
+    assert core.owui_fingerprint("0e ́?!12:ABC-DF:ю") == '0e12abcdf'
     error = ValueError()
     error.__cause__ = ssl.SSLCertVerificationError()
-    assert same("owui_cert_error", error, ssl.SSLCertVerificationError)
+    assert golden(core.owui_cert_error, error, ssl.SSLCertVerificationError)
     error.__cause__ = error
-    assert not same("owui_cert_error", error, ssl.SSLCertVerificationError)
+    assert not golden(core.owui_cert_error, error, ssl.SSLCertVerificationError)
     error.__cause__ = None
 
 
-def test_login_session_and_response_views():
+def test_login_session_and_response_views(golden):
     for version in (None, "0.12.2", "0.13", "1.0", "long" * 14):
         for supported in (True, False, 1):
-            same("owui_server", 200, {"version": version, "features": {"auth_sessions": supported}}, (0, 13))
+            golden(core.owui_server, 200, {"version": version, "features": {"auth_sessions": supported}}, (0, 13))
     data = {"token": "", "id": "sample"}
     for step in (None, "pending", "recover", "enroll", "verify", []):
-        same("owui_signin", 200, data | {"next_step": step})
-    assert "token" not in same("owui_identity", data)
+        golden(core.owui_signin, 200, data | {"next_step": step})
+    assert "token" not in golden(core.owui_identity, data)
     for new in (False, True):
         for response in (data, {**data, "refresh_token": ""}, {**data, "refresh_token": "", "session_id": "id"}):
-            same("owui_session_valid", 200, response, new)
+            golden(core.owui_session_valid, 200, response, new)
     for lang in ("en-US", None):
-        same("owui_model_list", [{"id": "model"}], None, lang, [])
-    same("owui_file_card", "id", "файл", False, True)
+        golden(core.owui_model_list, [{"id": "model"}], None, lang, [])
+    assert core.owui_file_card("id", "файл", False, True) == {'id': 'id', 'name': 'файл', 'kind': 'file', 'failed': True}
 
 
-def test_open_webui_state_changes():
+def test_open_webui_state_changes(golden):
     def run(api):
         history = {7: [0., 1.]}
         assert api.owui_attempt(history, 7, 5., 5., 2)
@@ -68,9 +57,9 @@ def test_open_webui_state_changes():
         for kind, chat in (("pending", "new"), ("pending", "new"), ("done", "other")):
             api.owui_waiting(waiting, {"type": kind, "chat_id": chat}, 1, 2, 20.)
         return history, chats, turns, inactive, waiting
-    assert run(reference) == run(core)
+    golden.check("run", run(core))
     for state in ("up", "down", "unsupported", "connecting", "relogin"):
-        same("owui_link_update", state, "down")
+        golden(core.owui_link_update, state, "down")
     for join in (True, False):
-        same("owui_wire_token", 'вид "проба"', join)
-    same("owui_wire_refusal", "001", "unsupported")
+        golden(core.owui_wire_token, 'вид "проба"', join)
+    assert core.owui_wire_refusal("001", "unsupported") == '43001[{"error": "unsupported"}]'

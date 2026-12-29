@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 import media_options
-from studio_native import core, reference
+from studio_native import core
 
 
 def test_worker_limits_check_mux_copy_archive_entries_then_free_space():
@@ -26,7 +26,7 @@ def test_worker_limits_check_mux_copy_archive_entries_then_free_space():
         assert job.status["reason"] == "space"
         return job.status
 
-    assert exercise(core) == exercise(reference)
+    assert exercise(core) == {'disk_free': 3, 'state': 'failed', 'finished': 7.0, 'reason': 'space'}
 
 
 def test_worker_skips_staged_disappeared_or_cancelled_jobs():
@@ -48,10 +48,10 @@ def test_worker_skips_staged_disappeared_or_cancelled_jobs():
         assert removed == [Path("expired")]
         return backend.worker_waiting(folders[1:], status, lambda p: p.name == "cancelled")
 
-    assert exercise(core) == exercise(reference) == [Path("next")]
+    assert exercise(core) == [Path("next")]
 
 
-def test_media_job_stages_private_proxy_separately_and_resumes_with_existing_assets():
+def test_media_job_stages_private_proxy_separately_and_resumes_with_existing_assets(golden):
     def exercise(backend):
         def options(proxy, url=""):
             return media_options.Download(urls=["https://example.test/a"], proxy=proxy, proxy_url=url).model_dump()
@@ -71,4 +71,4 @@ def test_media_job_stages_private_proxy_separately_and_resumes_with_existing_ass
         assert resumed["completed"] == [[1, "current", "ok"]]
         return job, resumed
 
-    assert exercise(core) == exercise(reference)
+    golden.check("exercise", exercise(core))

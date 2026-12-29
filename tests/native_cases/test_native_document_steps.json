@@ -1,0 +1,22 @@
+{
+  "test_office_protocol_bounds_and_minimal_environment": {
+    "office_request": [null, {"$bytes": "0000000100000001"}, {"$bytes": "00000001000000c8"}, null],
+    "office_size": [1, null],
+    "office_result": [false, false, true, false],
+    "document_environment": [{"PATH": "path", "HOME": "temp", "TMPDIR": "temp", "STUDIO_DOCUMENT_CHILD": "1", "TEMP": "tmp"}],
+    "office_environment": [{"PATH": "path", "HOME": "temp", "TMPDIR": "temp", "OSL_SOCKET_PATH": "temp", "LANG": "C.UTF-8", "QT_QPA_PLATFORM": "offscreen", "CALIBRE_TEMP_DIR": "temp"}]
+  },
+  "test_pdf_parts_and_form_names": {
+    "pdf_inputs": [
+      "Для объединения выберите два или больше PDF",
+      "Для объединения выберите два или больше PDF",
+      null,
+      "Выберите один PDF",
+      null,
+      "Выберите один PDF"
+    ]
+  },
+  "test_chart_and_slide_contents_agree": {
+    "contents": [{"$tuple": [[{"$tuple": ["условие", 3]}], "'Sheet'!$B$2:$B$3", "Title", "Примечание", 6126480, [{"$tuple": ["A", 0, 241300]}, {"$tuple": ["B", 1, 241300]}]]}]
+  }
+}

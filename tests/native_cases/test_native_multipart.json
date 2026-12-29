@@ -1,0 +1,59 @@
+{
+  "test_browser_forms_and_mime_fallback": {
+    "result": [
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": ""}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "ff"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes_sha256": "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "610d"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "610a"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "610d0a"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "46726f6d2078"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "000a0a"}, "a b.mp3", "audio/mpeg"]}]]}
+    ],
+    "unpack": [
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": ""}, "файл.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": ""}, "a b.mp3", "audio/ogg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": ""}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "6162632d2d2d2d2d2d53747564696f5f313233"}, null, ""]}, {"$tuple": ["audio", {"$bytes": ""}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "6162630a2d2d2d2d2d2d53747564696f5f31323378"}, null, ""]}, {"$tuple": ["audio", {"$bytes": ""}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "ff"}, "файл.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "ff"}, "a b.mp3", "audio/ogg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "ff"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "6162632d2d2d2d2d2d53747564696f5f313233"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "ff"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "6162630a2d2d2d2d2d2d53747564696f5f31323378"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "ff"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes_sha256": "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880"}, "файл.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes_sha256": "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880"}, "a b.mp3", "audio/ogg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes_sha256": "40aff2e9d2d8922e47afd4648e6967497158785fbd1da870e7110266bf944880"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "6162632d2d2d2d2d2d53747564696f5f313233"}, null, ""]}, {"$tuple": ["audio", {"$bytes_sha256": "470324c4b01c0674fdd49602632f89d7b0ab414e3103ce0605f1d0d65003cc22"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "6162630a2d2d2d2d2d2d53747564696f5f31323378"}, null, ""]}, {"$tuple": ["audio", {"$bytes_sha256": "74224aaeea87a65db6a93888c6a47ab53cca522242c7f58e3847eea919621916"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "610d"}, "файл.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "610d"}, "a b.mp3", "audio/ogg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "61"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "6162632d2d2d2d2d2d53747564696f5f313233"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "610d"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "6162630a2d2d2d2d2d2d53747564696f5f31323378"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "610d"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "610a"}, "файл.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "610a"}, "a b.mp3", "audio/ogg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "610a"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "6162632d2d2d2d2d2d53747564696f5f313233"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "610a"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "6162630a2d2d2d2d2d2d53747564696f5f31323378"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "610a"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "610d0a"}, "файл.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "610d0a"}, "a b.mp3", "audio/ogg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "610a"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "6162632d2d2d2d2d2d53747564696f5f313233"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "610d0a"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "6162630a2d2d2d2d2d2d53747564696f5f31323378"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "610d0a"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "46726f6d2078"}, "файл.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "46726f6d2078"}, "a b.mp3", "audio/ogg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "46726f6d2078"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "6162632d2d2d2d2d2d53747564696f5f313233"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "46726f6d2078"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "6162630a2d2d2d2d2d2d53747564696f5f31323378"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "46726f6d2078"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "000a0a"}, "файл.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "000a0a"}, "a b.mp3", "audio/ogg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "616263"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "000a0a"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "6162632d2d2d2d2d2d53747564696f5f313233"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "000a0a"}, "a b.mp3", "audio/mpeg"]}]]},
+      {"$tuple": [2, [{"$tuple": ["note", {"$bytes": "6162630a2d2d2d2d2d2d53747564696f5f31323378"}, null, ""]}, {"$tuple": ["audio", {"$bytes": "000a0a"}, "a b.mp3", "audio/mpeg"]}]]}
+    ]
+  },
+  "test_photo_history_boundaries_and_field_conflicts": {
+    "history_fit": [false, true, true, false, false, true, true, false, false, false, false, false, false, false, false, false]
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "test_notification_sessions_and_deduplication": {
+    "ntfy_issue": [
+      null,
+      null,
+      "ntfy отклонил уведомление",
+      "ntfy не разрешил отправку — проверьте тему и токен",
+      "ntfy не разрешил отправку — проверьте тему и токен",
+      "ntfy отклонил уведомление"
+    ],
+    "push_headers": [{"TTL": "120", "Urgency": "high", "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream", "Authorization": "auth"}]
+  },
+  "test_change_of_smtp_destination_never_reuses_password": {
+    "smtp_environment": [{"host": "", "sender": "", "tls": "ssl", "port": 465, "username": "", "password": "", "connect_ip": "192.0.2.1"}],
+    "smtp_control": [false, false, true, true],
+    "smtp_apply": [true, false, false, false, true],
+    "smtp_destination": [
+      {"host": " MAIL.example.org ", "port": 25, "username": "user", "tls": "starttls", "password": "old"},
+      {"host": "mail.example.org", "port": 25, "username": "user", "tls": "plain", "password": null},
+      {"host": "mail.example.org", "port": 25, "username": "user", "tls": "starttls", "password": null, "connect_ip": "192.0.2.1"},
+      {"host": "mail.example.org", "port": 2525, "username": "user", "tls": "starttls", "password": null},
+      {"host": "mail.example.org", "port": 2525, "username": "user", "tls": "starttls", "password": ""}
+    ]
+  },
+  "test_only_configured_invitation_addresses_and_public_string_fields": {
+    "mail_invite_links": [
+      ["https://a.example.org/account/invite#token", "https://b.example.org/account/invite#token"],
+      ["https://example.org/account/invite#token"]
+    ],
+    "mail_invite_body": [
+      "Вы приглашены в Студию. Выберите логин и пароль по одноразовой ссылке, она действует 48 часов.\nYou are invited to Studio. Choose a login and password with this one-time link, valid for 48 hours.\n\nhttps://a.example.org/account/invite#token\n\nДругой адрес / Alternate address\nhttps://b.example.org/account/invite#token",
+      "Вы приглашены в Студию. Выберите логин и пароль по одноразовой ссылке, она действует 48 часов.\nYou are invited to Studio. Choose a login and password with this one-time link, valid for 48 hours.\n\nhttps://example.org/account/invite#token"
+    ],
+    "mail_public_fields": [false, false, true, false, true],
+    "session_cards": [[{"id": "handle", "current": true, "created": 0, "active": 1, "browser": null, "os": null, "model": null, "label": "one", "ip": null, "device": "phone", "push": false, "ntfy": true}]]
+  }
+}

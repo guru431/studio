@@ -1,0 +1,37 @@
+{
+  "test_media_write_read_and_purge_agree_on_thumbnail_and_temporaries": {
+    "media_file": [{"$path": "store/u1/2026/12/id.png"}, {"$path": "store/u1/2026/12/id.thumb.webp"}],
+    "media_parts": [[{"$tuple": [{"$path": "store/u1/2026/12/.id.png.tmp"}, {"$path": "store/u1/2026/12/id.png"}, {"$bytes": "706e67"}]}, {"$tuple": [{"$path": "store/u1/2026/12/.id.thumb.webp.tmp"}, {"$path": "store/u1/2026/12/id.thumb.webp"}, {"$bytes": "77656270"}]}]],
+    "media_temporary": [{"$path": "store/u1/2026/12/.id.png.tmp"}],
+    "media_purge_query": [
+      {"$tuple": ["SELECT media_id, rel_path FROM purge WHERE user_id = ?", {"$tuple": [0]}]},
+      {"$tuple": ["SELECT media_id, rel_path FROM purge WHERE user_id = ?", {"$tuple": [17]}]},
+      {"$tuple": ["SELECT media_id, rel_path FROM purge ", {"$tuple": []}]}
+    ],
+    "media_usage_query": [{"$tuple": ["SELECT CASE WHEN mime LIKE 'image/%' THEN 'image' WHEN mime LIKE 'video/%' THEN 'video' WHEN mime LIKE 'audio/%' THEN 'audio' WHEN mime LIKE 'text/%' OR mime IN ('application/pdf', 'application/json', ?) THEN 'document' ELSE 'other' END AS kind, COUNT(*) AS files, SUM(size) AS bytes FROM media WHERE user_id = ? GROUP BY kind", {"$tuple": ["docx", 17]}]}]
+  },
+  "test_gallery_series_keeps_order_state_and_detaches_cancelled_file": {
+    "photo_input_error": [{"$tuple": ["для исходного размера нужно фото", 422]}, {"$tuple": ["нужна одна маска: файл или маска прежней правки", 400]}],
+    "photo_batch": [[{"$namespace": {"id": "a", "started": 99.0, "seed": 0, "kind": "edit", "strength": 0.1, "image": {"$bytes": "696d616765"}, "user_id": 4, "model": "m", "source_media_id": "s", "prompt": "тест"}}, {"$namespace": {"id": "b", "started": 98.999, "seed": 1, "kind": "edit", "strength": 0.4, "state": "queued", "detail": "в очереди серии · 2 из 2", "image": {"$bytes": "696d616765"}, "user_id": 4, "model": "m", "source_media_id": "s", "prompt": "тест"}}]],
+    "photo_need_input": [true],
+    "photo_history": [
+      {"$tuple": ["UPDATE images SET state = ?, detail = ?, seed = ?, media_id = ?, finished = ? WHERE id = ? AND finished IS NULL", {"$tuple": ["queued", "в очереди серии · 2 из 2", 1, "f", 100.0, "b"]}, false]},
+      {"$tuple": ["UPDATE images SET state = ?, detail = ?, seed = ?, media_id = ?, finished = ? WHERE id = ? AND finished IS NULL", {"$tuple": ["queued", "в очереди серии · 2 из 2", 1, "f", 100.0, "b"]}, true]}
+    ]
+  },
+  "test_gallery_queries_and_video_handoff_do_not_lose_scope_or_partial_state": {
+    "photo_variants": [{"$tuple": ["SELECT * FROM images WHERE user_id = ? AND source_media_id = ? AND id != ? AND state = 'done' AND media_id IS NOT NULL AND deleted IS NULL ORDER BY created DESC, id DESC LIMIT ?", {"$tuple": [3, "s", "i", 30]}]}],
+    "gallery_chain_query": [
+      {"$tuple": ["SELECT 1 FROM images WHERE id = ? AND user_id = ? AND deleted IS NULL", {"$tuple": ["id", 3]}]},
+      {"$tuple": ["SELECT 1 FROM media WHERE id = ? AND user_id = ?", {"$tuple": ["id", 3]}]},
+      {"$tuple": ["SELECT 1 FROM videos WHERE id = ? AND user_id = ? AND deleted IS NULL", {"$tuple": ["id", 3]}]}
+    ],
+    "video_submission": [{"$tuple": [true, 4294967295, "тест", {"model": "m", "seconds": "5", "quality": "fast", "smooth": "false", "seed": "4294967295", "prompt": "тест"}]}],
+    "video_repeat_limit": [1024, 1024, 5432],
+    "video_bind": [{"$tuple": ["UPDATE videos SET gateway_id = ?, state = ?, progress = ?, detail = ?, prompt_source = COALESCE(?, prompt_source), seed = COALESCE(?, seed) WHERE id = ? AND gateway_id IS NULL AND state IN ('queued', 'in_progress')", {"$tuple": ["video_aaaaaaaaaaaaaaaaaaaaaaaa", "queued", 0, "в очереди", "given", null, "id"]}]}],
+    "video_progress": [{"$tuple": ["UPDATE videos SET state = ?, progress = ?, detail = ?, prompt = ?, prompt_source = ?, seed = ? WHERE id = ? AND state IN ('queued', 'in_progress')", {"$tuple": ["queued", 99, "запуск", "тест", "given", "4294967295", "video_aaaaaaaaaaaaaaaaaaaaaaaa"]}]}],
+    "video_checkpoint": [{"$tuple": ["UPDATE videos SET media_id=?, assembled_seconds=?, seconds=?, gateway_id=NULL, seed=?, state='queued', progress=0, detail=? WHERE id=? AND gateway_id=? AND state IN ('queued', 'in_progress') AND deleted IS NULL", {"$tuple": ["file", 10, 5, 4294967295, "отправляю", "video_aaaaaaaaaaaaaaaaaaaaaaaa", "video_aaaaaaaaaaaaaaaaaaaaaaaa"]}]}],
+    "video_watch": [{"$tuple": ["SELECT * FROM videos WHERE state IN ('queued', 'in_progress') AND (gateway_id IS NOT NULL OR created < ? OR created < ?) ORDER BY created", {"$tuple": [5.0, 940.0]}]}],
+    "video_request_state": ["accept", "retry", "refused", "refused", "forgotten", "retry"]
+  }
+}

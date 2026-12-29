@@ -1,0 +1,34 @@
+{
+  "test_listing_skips_invalid_names_and_lookup_checks_the_whole_folder": {
+    "personal_listing": [{"path": "📂", "total_bytes": 100, "entries": [{"name": "a.PNG", "dir": true, "size": 0, "mtime": null}, {"name": "a.PNG", "dir": false, "size": 42, "mtime": null, "preview_kind": "image/png"}, {"name": "text.md", "dir": false, "size": 0, "mtime": null, "preview_kind": "text"}], "zip_exclude": true}],
+    "personal_entry": [null, {"name": "a.PNG", "dir": false, "size": 42, "mtime": null}, {"name": "b", "dir": false, "size": 0, "mtime": null}, null]
+  },
+  "test_server_caps_section_order_and_optional_metadata": {
+    "personal_servers": [
+      [{"sid": 1, "name": "MCP", "max_upload": 1000, "chunk": 100, "protected": true}, {"sid": 2, "name": "Каталог", "max_upload": 200, "chunk": 20, "protected": false}],
+      [{"sid": 1, "name": "MCP", "max_upload": 1000, "chunk": 100, "protected": true}, {"sid": 2, "name": "Каталог", "max_upload": 200, "chunk": 20, "protected": false}, {"sid": 0, "name": "Студия", "local": true}],
+      [{"sid": 1, "name": "MCP", "max_upload": 1000, "chunk": 100, "protected": true}, {"sid": 2, "name": "Каталог", "max_upload": 200, "chunk": 20, "protected": false}, {"sid": 0, "name": "Студия", "local": true, "sections": []}],
+      [{"sid": 1, "name": "MCP", "max_upload": 1000, "chunk": 100, "protected": true}, {"sid": 2, "name": "Каталог", "max_upload": 200, "chunk": 20, "protected": false}, {"sid": 0, "name": "Студия", "local": true, "sections": ["photo", "ocr"]}]
+    ],
+    "personal_link_card": [
+      {"id": "id", "sid": 1, "server": "MCP", "name": "", "size": 0, "created": 1.5, "expires": 2.5},
+      {"id": "id", "sid": 1, "server": "MCP", "name": "📝", "size": 0, "created": 1.5, "expires": 2.5}
+    ]
+  },
+  "test_trash_limits_raw_input_and_upload_uses_strict_boolean": {
+    "personal_upload": [
+      {"done": false, "size": 0},
+      {"done": false, "size": 0},
+      {"done": false, "size": 0},
+      {"done": true, "size": 1000000000000000000000000000000}
+    ]
+  },
+  "test_preview_preserves_web_content_and_limits_text_by_character": {
+    "personal_preview_text": [
+      {"$sha256": "78256659f4375be9b8740b7969a9092fee7cd94beb82c93e21c4583a43af4384"},
+      {"$sha256": "5e94af5231201ef3decdffb8fff4068585426101b7759a78ecef16db202ceb92"},
+      {"$sha256": "411a0084d4ef33af96d445f274ffa95003125e6471ef541588aab2bab0155cae"}
+    ],
+    "personal_preview_name": ["a.md", "a.md", "A.VTT.txt", "A.VTT.txt", "B.srt.txt", "B.srt.txt", "без расширения.txt", "без расширения"]
+  }
+}

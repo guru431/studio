@@ -21,7 +21,7 @@ class ProxyClient(Client):
 
 async def connect(uri, **options):
     target = parse_uri(uri)
-    if not hasattr(core, "Socket") or await asyncio.to_thread(get_proxy, target):
+    if await asyncio.to_thread(get_proxy, target):
         return await ProxyClient(uri, **options)
     async with asyncio.timeout(options["open_timeout"]):
         tls = await asyncio.to_thread(ssl.create_default_context) if target.secure else None

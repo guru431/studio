@@ -1,0 +1,136 @@
+{
+  "test_call_order_identity_and_protected_urls": {
+    "turn_call_guard": [
+      {"kind": "mcp", "server": "old", "tool": "search", "error": "gone"},
+      {"kind": "mcp", "server": "server", "tool": "lookup", "error": "blocked"},
+      {"kind": "duplicate", "tool": "lookup"},
+      {"kind": "mcp", "server": "server", "tool": "lookup", "error": "blocked"},
+      {"kind": "mcp", "server": "server", "tool": "lookup", "error": "confirm"},
+      null
+    ],
+    "turn_confirm_view": [{"server": "server", "tool": "tool", "arguments": {"x": 1}, "question": "да?", "options": [], "allow_text": false}],
+    "turn_fit_builtin": [
+      {"kind": "knowledge", "text": "a"},
+      {"kind": "table", "error": "Сводка не помещается в контекст. Сузьте фильтр или число групп."},
+      {"kind": "document", "text": "ab"},
+      {"kind": "mcp", "text": "ab"},
+      {"kind": "duplicate", "text": "ab"}
+    ],
+    "turn_record_call.changes": [
+      {"0": {"kind": "knowledge", "text": "a"}, "1": {"$set": ["key"]}},
+      {"0": {"kind": "table", "error": "Сводка не помещается в контекст. Сузьте фильтр или число групп."}},
+      {"0": {"kind": "document", "text": "ab"}, "1": {"$set": ["key"]}},
+      {"0": {"kind": "mcp", "text": "ab"}},
+      {"0": {"kind": "duplicate", "text": "ab"}}
+    ],
+    "turn_record_call": [["data"], ["data"], ["data"], ["data"], ["data"]]
+  },
+  "test_pause_restores_renamed_and_missing_tools": {
+    "turn_resume_state.changes": [{"0": {"$namespace": {"gone": [], "rounds": 2, "seen": {"$set": ["a", "b"]}, "parts": 1, "part_round": false, "round_images": ["pic"]}}}],
+    "turn_resume_state": [null],
+    "turn_resume_tools.changes": [{"0": {"$namespace": {"gone": [{"$tuple": [{"$tuple": ["1", "b", "[]"]}, {"$tuple": ["other", "gone"]}]}], "rounds": 2, "seen": {"$set": ["a", "b"]}, "parts": 1, "part_round": false, "round_images": ["pic"], "confirmed": {"$tuple": ["1", "renamed", "{}"]}, "confirmed_contract": "contract"}}}],
+    "turn_resume_tools": [[{"$tuple": ["1", "renamed", "{}"]}, {"$tuple": ["1", "b", "[]"]}]]
+  },
+  "test_part_timing_cuts_and_memory_text": {
+    "turn_part_error": ["bad", "one", "max 1"],
+    "turn_part_start.changes": [{"0": {"$namespace": {"parts": 1, "part_round": true, "long": true, "deadline": 60.0}}}],
+    "turn_part_start": [{"$tuple": [{"kind": "part", "n": 1, "title": "отчёт", "state": "running", "ms": 0, "text": ""}, {"kind": "part", "label": "отчёт"}, {"n": 1, "title": "отчёт", "state": "running"}]}],
+    "turn_parts_extend": [null],
+    "turn_part_result": [{"$tuple": [null, "а🙂"]}, {"$tuple": ["empty", ""]}, {"$tuple": ["error", ""]}],
+    "turn_part_finish.changes": [
+      {"0": {"kind": "part", "n": 1, "title": "отчёт", "state": "done", "ms": 2, "text": "а🙂"}},
+      {"0": {"kind": "part", "n": 1, "title": "отчёт", "state": "error", "ms": 2, "text": "", "error": "empty"}},
+      {"0": {"kind": "part", "n": 1, "title": "отчёт", "state": "error", "ms": 2, "text": "", "error": "error"}}
+    ],
+    "turn_part_finish": [
+      {"n": 1, "title": "отчёт", "state": "done", "ms": 2},
+      {"n": 1, "title": "отчёт", "state": "error", "ms": 2},
+      {"n": 1, "title": "отчёт", "state": "error", "ms": 2}
+    ],
+    "turn_image_name": ["mcp", "42", "a__файл_9.X", "字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字字", "²__"],
+    "turn_memory_text": [null, null, null, null, "²🙂;"],
+    "turn_memory_refusal": [
+      {"kind": "memory", "action": "forget", "note": "пусто", "text": "пусто Сообщи, что удалять нечего, и не повторяй вызов."},
+      {"kind": "memory", "action": "forget", "note": "нет", "text": "нет Повтори вызов только с точным номером нужной записи из блока памяти. Если нужной записи там нет, сообщи, что ничего не удалено."}
+    ]
+  },
+  "test_skill_permutation_and_bulk_inserts": {
+    "skill_reorder": [[{"$tuple": [0, "b", 5]}, {"$tuple": [1, "a", 5]}], null, null, null],
+    "skill_bindings": [[{"$tuple": ["a", 5, "a", "x", "desc", "text", "chat", true, false, 1, 4.0]}]],
+    "role_bindings": [[{"$tuple": ["a", 5, "роль", "текст", 2, 3, 4.0, 4.0]}]],
+    "builtin_button_sets": [{"$tuple": [{"$set": [{"$tuple": [{"$tuple": ["a", "text"]}]}, {"$tuple": [{"$tuple": ["a", "текст"]}]}]}, {"ru": {"$set": ["ещё", "текст"]}, "en": {"$set": ["text"]}}]}]
+  },
+  "test_project_file_commands_and_isolated_process": {
+    "project_tool_children": [[{"$tuple": ["dir/item", {"media_id": "file", "user_id": 1, "name": "item", "size": 5}, "file"]}, {"$tuple": ["dir/folder/", {"media_id": null, "user_id": 1, "name": "folder", "size": 5}, null]}]],
+    "project_command_file": [
+      {"$tuple": ["a.txt.zip", ["p"]]},
+      {"$tuple": ["a.txt", ["a"]]},
+      {"$tuple": ["a.ZIP", ["p"]]},
+      {"$tuple": ["a.ZIP.txt", ["a"]]},
+      {"$tuple": ["b.csv.zip", ["p"]]},
+      {"$tuple": ["b.csv.txt", ["a"]]},
+      {"$tuple": [".txt.zip", ["p"]]},
+      {"$tuple": [".txt.txt", ["a"]]}
+    ],
+    "project_command_text": [{"$bytes": "776f7264d18f"}],
+    "project_document_id": [false, true, false, false],
+    "isolated_python_command": [
+      ["/usr/bin/podman", "run", "--rm", "-i", "--name", "id", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=65534:65534", "--memory=384m", "--memory-swap=384m", "--cpus=1", "--pids-limit=24", "--timeout", "10", "--ulimit=fsize=33554432:33554432", "--tmpfs=/work:rw,noexec,nosuid,nodev,size=64m,mode=1777", "--workdir=/work", "--entrypoint=python3", "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "-I", "-B", "-c", "runner"],
+      ["/usr/bin/podman", "run", "--rm", "-i", "--name", "id", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=65534:65534", "--memory=384m", "--memory-swap=384m", "--cpus=1", "--pids-limit=24", "--timeout", "600", "--ulimit=fsize=33554432:33554432", "--tmpfs=/work:rw,noexec,nosuid,nodev,size=64m,mode=1777", "--workdir=/work", "--entrypoint=python3", "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "-I", "-B", "-c", "runner"]
+    ],
+    "isolated_python_env": [{"HOME": "user"}]
+  },
+  "test_file_conversions_and_previews": {
+    "file_preparations.changes": [{"2": {"target": "pdf", "djvu": true}}, {}, {}, {}, {}],
+    "file_preparations": [
+      [{"$tuple": [0, "A.DJV", "source.djvu", ".djvu", null]}],
+      [{"$tuple": [0, "A.DJV", "source.djvu", ".djvu", null]}, {"$tuple": [1, "a.xlsm", "source.xlsx", ".xlsx", ".csv"]}, {"$tuple": [2, "a.fbz", "a.fbz", ".fbz", "fb2"]}],
+      [{"$tuple": [0, "A.DJV", "source.djvu", ".djvu", null]}, {"$tuple": [1, "a.xlsm", "source.xlsx", ".xlsx", ".csv"]}, {"$tuple": [2, "a.fbz", "a.fbz", ".fbz", "fb2"]}],
+      [{"$tuple": [0, "A.DJV", "source.djvu", ".djvu", "djvu_layer"]}],
+      []
+    ],
+    "file_conversion_target": [".pdfa-both", ".xlsx"],
+    "file_table_preview": [{"columns": ["a"], "rows": 15, "preview": [[0], [1], [2], [3], [4], [5], [6], [7], [8], [9]]}]
+  },
+  "test_cleaner_preview_expiry_replacement_and_replay": {
+    "cleaner_ticket_space.changes": [{"0": {}}],
+    "cleaner_ticket_space": [true],
+    "cleaner_ticket_take.changes": [{}, {}, {"0": {"b": {"$namespace": {"user_id": 8, "item_id": "y", "expires": 5.0}}}}],
+    "cleaner_ticket_take": [
+      null,
+      null,
+      {"$namespace": {"conn": {"$namespace": {"id": 1, "user_id": 7}}, "user_id": 7, "item_id": "x", "expires": 9.0, "model": "m", "messages": ["x"], "snapshot": "a"}}
+    ],
+    "cleaner_ticket_forget": [null],
+    "cleaner_ticket_expire.changes": [{"0": {}}],
+    "cleaner_ticket_expire": [null]
+  },
+  "test_cleaner_cleanup_routing_and_changed_credentials": {
+    "cleaner_cleanup_status": ["retry", "done", "key", "key", "done", "throttle", "retry", "retry", "done", "key", "throttle", "done", "throttle", "retry"],
+    "cleaner_cleanup_request": [
+      {"$tuple": ["https://example.test/api/v1/chats/chat", {"X-Cleaner-Key": "value"}]},
+      {"$tuple": ["https://example.test/api/v1/chats/chat", {"Authorization": "Bearer value"}]}
+    ],
+    "cleaner_retry_queries": [
+      {"$sha256": "f9ef829ceb514e6ec5d0915b6e8e377edd9b11a109d0dff18726e68b25f06cb4"},
+      {"$sha256": "547157905a240ecc7ad97c2ec09e341cabb875ce1b2d0a9137d8f437ca887fc4"}
+    ],
+    "cleaner_changed_settings": [
+      {"$tuple": [{"base_url": "a", "key": "value", "forced": true, "web": true}, null]},
+      {"$tuple": [{"base_url": "a", "key": "new", "forced": true, "web": true}, null]},
+      {"$tuple": [null, "address"]},
+      {"$tuple": [{"base_url": "b", "key": "new", "forced": true, "web": true}, null]},
+      {"$tuple": [null, "forced"]},
+      {"$tuple": [null, "forced"]},
+      {"$tuple": [{"base_url": "a", "key": "value", "forced": false, "web": true}, null]},
+      {"$tuple": [{"base_url": "a", "key": "new", "forced": false, "web": true}, null]},
+      {"$tuple": [null, "address"]},
+      {"$tuple": [{"base_url": "b", "key": "new", "forced": false, "web": true}, null]},
+      {"$tuple": [{"base_url": "", "key": null, "forced": false, "web": false}, null]},
+      {"$tuple": [{"base_url": "", "key": "new", "forced": false, "web": false}, null]}
+    ],
+    "cleaner_journal": [null, {"$tuple": ["a", "b", false]}, {"$tuple": ["a", "b", true]}, null, null, null, null, null],
+    "cleaner_identifier": [false, false, false, false, false, false, false, false],
+    "cleaner_manual_owner": [null, "a/b", "a/b/shared", "a/b/", "a/b/shared/", "a/b/other", "я/b", null]
+  }
+}

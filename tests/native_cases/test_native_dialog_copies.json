@@ -1,0 +1,5 @@
+{
+  "test_seal_attempts_and_expiring_visitor": {
+    "_attempts": [[{"id": "s", "user_id": 1, "sealed": {"$bytes": "7b7d"}, "snapshot": "-", "attempts": 0, "attempt_until": 45, "expires": 500, "views": 1, "viewed": 20}, {"id": "s", "user_id": 1}]]
+  }
+}

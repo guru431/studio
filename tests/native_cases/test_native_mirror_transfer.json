@@ -1,0 +1,97 @@
+{
+  "test_relink_keeps_overwritten_history_and_orders_pair_sides": {
+    "mirror_relink": [
+      {"$tuple": [[{"$bytes": "6d696e65"}], {"$tuple": [2, {"$bytes": "70656572"}]}, null]},
+      {"$tuple": [[{"$bytes": "6d696e65"}], {"$tuple": [2, {"$bytes": "70656572"}]}, null]},
+      {"$tuple": [[{"$bytes": "6d696e65"}], {"$tuple": [2, {"$bytes": "70656572"}]}, null]},
+      {"$tuple": [[{"$bytes": "6d696e65"}], {"$tuple": [2, {"$bytes": "70656572"}]}, null]},
+      {"$tuple": [[{"$bytes": "6d696e65"}, {"$bytes": "6f776e"}], {"$tuple": [2, {"$bytes": "6f6c64"}]}, {"$tuple": [2, {"$bytes": "6d696e65"}, {"$bytes": "70656572"}, 0]}]},
+      {"$tuple": [[{"$bytes": "6d696e65"}], {"$tuple": [2, {"$bytes": "70656572"}]}, null]},
+      {"$tuple": [[{"$bytes": "6d696e65"}], {"$tuple": [2, {"$bytes": "70656572"}]}, null]},
+      {"$tuple": [[{"$bytes": "6d696e65"}], {"$tuple": [2, {"$bytes": "70656572"}]}, null]},
+      {"$tuple": [[{"$bytes": "6d696e65"}, {"$bytes": "6f776e"}], {"$tuple": [2, {"$bytes": "6f6c64"}]}, {"$tuple": [2, {"$bytes": "6d696e65"}, {"$bytes": "70656572"}, 10]}]},
+      {"$tuple": [[{"$bytes": "6d696e65"}, {"$bytes": "6f776e"}], {"$tuple": [2, {"$bytes": "6f6c64"}]}, {"$tuple": [2, {"$bytes": "6d696e65"}, {"$bytes": "70656572"}, 10]}]},
+      {"$tuple": [[{"$bytes": "6d696e65"}], {"$tuple": [2, {"$bytes": "70656572"}]}, null]},
+      {"$tuple": [[{"$bytes": "6d696e65"}], {"$tuple": [2, {"$bytes": "70656572"}]}, null]},
+      {"$tuple": [[{"$bytes": "6d696e65"}, {"$bytes": "6f776e"}], {"$tuple": [2, {"$bytes": "6f6c64"}]}, {"$tuple": [2, {"$bytes": "6d696e65"}, {"$bytes": "70656572"}, 11]}]},
+      {"$tuple": [[{"$bytes": "6d696e65"}, {"$bytes": "6f776e"}], {"$tuple": [2, {"$bytes": "6f6c64"}]}, {"$tuple": [2, {"$bytes": "6d696e65"}, {"$bytes": "70656572"}, 11]}]},
+      {"$tuple": [[{"$bytes": "6d696e65"}, {"$bytes": "6f776e"}], {"$tuple": [2, {"$bytes": "6f6c64"}]}, {"$tuple": [2, {"$bytes": "6d696e65"}, {"$bytes": "70656572"}, 11]}]},
+      {"$tuple": [[{"$bytes": "6d696e65"}], {"$tuple": [2, {"$bytes": "70656572"}]}, null]}
+    ]
+  },
+  "test_exclusions_and_unknown_address": {
+    "mirror_listing": [
+      {"copy": 2, "pending": true, "auto": false, "items": [1], "review": true, "exclude": [], "exclude_reenter": true},
+      {"copy": 2, "pending": true, "auto": false, "items": [1], "review": true, "exclude": []},
+      {"copy": 2, "pending": true, "auto": false, "items": [1], "review": true, "exclude": ["a"], "patterns": ["*.tmp"]}
+    ],
+    "mirror_rules": [
+      {"$tuple": [["b", "a"], []]},
+      null,
+      {"$tuple": [["b", "a"], []]},
+      {"$tuple": [["c"], []]},
+      {"$tuple": [["a", "b"], ["*.tmp"]]},
+      {"$tuple": [["c", "a"], ["*.tmp"]]}
+    ],
+    "mirror_same_address": [false, true, false],
+    "mirror_probe": [
+      {"id": 1, "computer": "a", "items": [], "state": "unsupported"},
+      {"id": 1, "computer": "a", "items": [], "state": "offline"},
+      {"id": 1, "computer": "a", "items": [], "state": "locked"},
+      {"id": 1, "computer": "a", "items": [], "state": "error"},
+      {"id": 1, "computer": "a", "items": [], "state": "error"}
+    ],
+    "mirror_destination": [{"$tuple": ["a", false]}, {"$tuple": ["a", true]}]
+  },
+  "test_mirror_targets_and_eviction_keep_running_transfers": {
+    "mirror_targets": [
+      [{"id": 1, "agent": 0}, {"id": 4, "agent": 2}],
+      [{"id": 1, "agent": 0}, {"id": 4, "agent": 2}, {"id": 5, "agent": 2}, {"id": 6, "agent": 3}, {"id": 7, "agent": 3}, {"id": 8, "agent": 4}, {"id": 9, "agent": 4}]
+    ],
+    "mirror_running": [false, false, false, true, true, false, true, true],
+    "running": [
+      {"$map": [[{"$tuple": [15, 0]}, {"state": "running"}]]},
+      {"$map": [[{"$tuple": [15, 0]}, {"state": "running"}], [{"$tuple": [15, 1]}, {"state": "done"}]]},
+      {"$map": [[{"$tuple": [15, 0]}, {"state": "running"}], [{"$tuple": [15, 2]}, {"state": "running"}]]}
+    ]
+  },
+  "test_review_does_not_apply_missing_conflicting_or_removed_files": {
+    "mirror_auto_action": [
+      "done",
+      "sync",
+      "reviewed",
+      "done",
+      "done",
+      "reviewed",
+      "reviewed",
+      "done",
+      "done",
+      "differs",
+      "differs",
+      "done",
+      "done",
+      "differs",
+      "differs",
+      "done",
+      "done",
+      "differs",
+      "differs",
+      "done",
+      "done",
+      "differs",
+      "differs",
+      "done",
+      "done",
+      "differs",
+      "differs",
+      "done",
+      "done",
+      "differs",
+      "differs",
+      "done"
+    ]
+  },
+  "test_confirmed_updates_and_paths_held_back": {
+    "mirror_states": [{"$tuple": [{"x": ["file", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 20, 0], "y": ["file", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 10, 0]}, {"x": ["file", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 20, 0], "y": ["file", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 10, 0]}, {"x": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}]}]
+  }
+}

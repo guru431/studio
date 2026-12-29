@@ -1,0 +1,31 @@
+{
+  "test_daily_and_dynamic_xml": {
+    "rate_snapshot": [{"$tuple": [null, {"date": "01.01.2025", "rates": {"USD": {"nominal": 100, "rub": "1,00"}}}]}],
+    "rate_history": [{"rows": [{"date": "a", "nominal": 100, "rub": "1,00"}, {"date": "b", "nominal": 1, "rub": "0,02"}], "min": "0.01", "max": "0.02", "change": "0.01"}]
+  },
+  "test_directory_codes_and_archive_parameters": {
+    "mts_code": [
+      {"code": "123", "description": "Ошибка", "url": "https://support.mts.ru/mts_biznes_api/opisanie-kodov-rezultatov-otvetov/kodi-oshibok-mts-biznes-api"},
+      {"code": "0042", "description": "запрос", "url": "https://support.mts.ru/mts_biznes_api/opisanie-kodov-rezultatov-otvetov/kodi-oshibok-mts-biznes-api"},
+      {"code": "098", "description": "См. справочник МТС", "url": "https://support.mts.ru/mts_biznes_api/opisanie-kodov-rezultatov-otvetov/kodi-oshibok-mts-biznes-api"},
+      {"code": "１２３", "description": "См. справочник МТС", "url": "https://support.mts.ru/mts_biznes_api/opisanie-kodov-rezultatov-otvetov/kodi-oshibok-mts-biznes-api"},
+      {"code": "abc", "description": "См. справочник МТС", "url": "https://support.mts.ru/mts_biznes_api/opisanie-kodov-rezultatov-otvetov/kodi-oshibok-mts-biznes-api"},
+      {"code": "01234", "description": "См. справочник МТС", "url": "https://support.mts.ru/mts_biznes_api/opisanie-kodov-rezultatov-otvetov/kodi-oshibok-mts-biznes-api"}
+    ],
+    "archive_books": [[{"$tuple": ["q", "(план) AND mediatype:texts"]}, {"$tuple": ["rows", "75"]}, {"$tuple": ["output", "json"]}, {"$tuple": ["fl[]", "title"]}, {"$tuple": ["fl[]", "identifier"]}, {"$tuple": ["fl[]", "creator"]}, {"$tuple": ["fl[]", "language"]}, {"$tuple": ["fl[]", "format"]}, {"$tuple": ["fl[]", "date"]}, {"$tuple": ["fl[]", "year"]}, {"$tuple": ["fl[]", "access-restricted-item"]}, {"$tuple": ["fl[]", "item_size"]}]],
+    "catalogue_categories": [{"$set": ["audiobooks", "books", "movies", "series"]}, {"$set": ["books", "movies"]}, {"$set": ["series"]}, {"$set": []}],
+    "archive_torrents": [
+      [{"$tuple": ["q", "(query) AND (collection:librivoxaudio OR mediatype:texts OR (mediatype:movies AND NOT collection:television) OR (mediatype:movies AND collection:television)) AND format:\"Archive BitTorrent\""]}, {"$tuple": ["fl[]", "identifier"]}, {"$tuple": ["fl[]", "title"]}, {"$tuple": ["rows", "15"]}, {"$tuple": ["output", "json"]}],
+      [{"$tuple": ["q", "(query) AND (mediatype:texts OR (mediatype:movies AND NOT collection:television)) AND format:\"Archive BitTorrent\""]}, {"$tuple": ["fl[]", "identifier"]}, {"$tuple": ["fl[]", "title"]}, {"$tuple": ["rows", "15"]}, {"$tuple": ["output", "json"]}],
+      [{"$tuple": ["q", "(query) AND ((mediatype:movies AND collection:television)) AND format:\"Archive BitTorrent\""]}, {"$tuple": ["fl[]", "identifier"]}, {"$tuple": ["fl[]", "title"]}, {"$tuple": ["rows", "15"]}, {"$tuple": ["output", "json"]}],
+      [{"$tuple": ["q", "(query) AND () AND format:\"Archive BitTorrent\""]}, {"$tuple": ["fl[]", "identifier"]}, {"$tuple": ["fl[]", "title"]}, {"$tuple": ["rows", "15"]}, {"$tuple": ["output", "json"]}]
+    ],
+    "catalogue_quota": [null, 0, 8]
+  },
+  "test_archive_links_and_cache_expiry": {
+    "archive_book_path": ["/download/id/%D0%9A%D0%BD%D0%B8%D0%B3%D0%B0%20%2B.PDF"]
+  },
+  "test_private_records_are_never_returned": {
+    "torrent_content": [false, true, false]
+  }
+}

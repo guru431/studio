@@ -1,0 +1,39 @@
+{
+  "test_public_file_range_and_snapshot_lifetime": {
+    "file_request_headers": [
+      {"Accept-Encoding": "identity", "X": "1"},
+      {"Accept-Encoding": "identity", "X": "1", "Range": "bytes=-1"},
+      {"Accept-Encoding": "identity", "X": "1", "Range": "bytes=3-9"},
+      {"Accept-Encoding": "identity", "X": "1", "Range": "bytes=١-٢"},
+      null,
+      null,
+      null
+    ],
+    "file_link_snapshot": [{"$tuple": [5, ["old"]]}, {"$tuple": [5, ["old"]]}, null, null],
+    "file_link_write": [{"$tuple": ["INSERT INTO file_links(id, token_hash, user_id, server_id, stamp, path_enc, name_enc, size, mtime, created, expires, content_digest) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", {"$tuple": ["id", "hash", 7, 1, "v", "path", "name", 5, 1, 30, 50, "value"]}]}],
+    "file_link_matches": [true, false]
+  },
+  "test_folder_links_and_identical_creation_time": {
+    "file_link_open": ["[\"scope\", \"l\", 10, \"f\", \"session\"]"],
+    "folder_link_write": [{"$tuple": [7300, {"$tuple": ["INSERT INTO project_links(id,token_hash,token_enc,user_id,item_id,audience,recipients,password_hash, remaining,created,expires) VALUES(?,?,?,?,?,?,?,?,?,?,?)", {"$tuple": ["id", "hash", {"$bytes": "7365616c6564"}, 7, "f", "users", "[8, 9]", null, 1, 100, 7300]}]}]}],
+    "folder_link_query": [
+      {"$tuple": ["SELECT 1 AND l.token_hash=?", {"$tuple": [20, "key"]}]},
+      {"$tuple": ["SELECT 1 AND available AND l.token_hash=?", {"$tuple": [20, "key"]}]},
+      {"$tuple": ["SELECT 1 AND l.id=?", {"$tuple": [20, "x"]}]},
+      {"$tuple": ["SELECT 1 AND available AND l.id=?", {"$tuple": [20, "x"]}]}
+    ],
+    "file_link_cards": [[{"id": "z", "created": 12}, {"id": "x", "sid": 1, "server": "a", "name": "file", "size": 1, "created": 10, "expires": 40}, {"id": "y", "created": 10}]]
+  },
+  "test_project_images_and_package_manifest": {
+    "preview_raster": ["<img alt=\"Визуализация\" style=\"max-width:100%;height:auto\" src=\"data:image/png;base64,YQ==\">"],
+    "preview_web_kind": ["html", "html", "svg", null, null]
+  },
+  "test_photo_form_resets_mask_before_history_retry": {
+    "photo_form": [{"$tuple": [{"prompt": "test", "source_media_id": "source"}, null, null]}]
+  },
+  "test_static_snapshot_uses_original_bytes_and_graph": {
+    "static_snapshot": [{"$tuple": ["f91c4b8e2e4d", {"js/app.js": {"$tuple": [{"$bytes": "696d706f727420272e2f7368617265642e6a73273b0d0a696d706f727420272e2f7375622f2e2e2f7368617265642e6a73273b"}, "text/javascript", "\"2df68253669e107366d5e9ec450470329f106733f4401b1947e8b4b492e7f53d\""]}, "js/shared.js": {"$tuple": [{"$bytes": "696d706f727420272e2f6170702e6a73273b"}, "text/javascript", "\"e6de9d4745ce28f07893becdc14f23bf7ceb83fbc22c5f9713906276287f831d\""]}, "js/lock-start.js": {"$tuple": [{"$bytes": ""}, "text/javascript", "\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\""]}, "js/chat.js": {"$tuple": [{"$bytes": "696d706f727420272f7374617469632f6a732f7368617265642e6a73273b0a696d706f727420272e2f6c617a792e6a73273b"}, "text/javascript", "\"bfc773f1a57334a20b22550961bacc9efa027d8212642e81cb8bad137c8b193c\""]}, "js/lazy.js": {"$tuple": [{"$bytes": ""}, "text/javascript", "\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\""]}, "a.png": {"$tuple": [{"$bytes": "0001"}, "image/png", "\"b413f47d13ee2fe6c845b2ee141af81de858df4ec549a58b7970bb96645bc8d2\""]}}]}],
+    "snapshot_text": ["import './shared.js';\nimport './sub/../shared.js';"],
+    "snapshot_preloads": [{"shell": ["js/app.js", "js/lock-start.js", "js/shared.js"], "chat": ["js/chat.js", "js/lazy.js"], "markdown": ["vendor/marked.min.js", "vendor/purify.min.js", "vendor/highlight.min.js"]}]
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "test_history_filters_and_visible_cards": {
+    "job_scans": [{"$tuple": ["SELECT id FROM closed WHERE uid=? UNION SELECT id FROM scans WHERE user_id = ? AND origin='chat'", {"$tuple": [4, 4]}]}],
+    "job_selection": [{"$tuple": [{"$tuple": ["SELECT * FROM scans WHERE user_id = ? AND state IN (?, ?) AND deleted IS NULL AND id NOT IN (SELECT id FROM closed WHERE uid=? UNION SELECT id FROM scans WHERE user_id = ? AND origin='chat') ORDER BY created DESC", {"$tuple": [4, "working", "queued", 4, 4]}]}, {"$tuple": ["SELECT * FROM scans WHERE user_id = ? AND state IN (?) AND finished >= ? AND deleted IS NULL AND id NOT IN (SELECT id FROM closed WHERE uid=? UNION SELECT id FROM scans WHERE user_id = ? AND origin='chat') ORDER BY finished DESC LIMIT ?", {"$tuple": [4, "done", 100, 4, 4, 40]}]}]}],
+    "job_cards": [[], [{"$tuple": [1, "q", "b", "B", 3]}], [{"$tuple": [3, "p", "c", "A", 1]}, {"$tuple": [1, "q", "b", "B", 3]}]]
+  },
+  "test_speech_chat_title_retry_and_latest_failure": {
+    "speech_headers": [{"$tuple": ["WITH rooms(id) AS (SELECT value FROM json_each(?1)) SELECT id, (SELECT substr(text, 1, ?2) FROM speeches WHERE user_id = ?3 AND chat_id = rooms.id AND deleted IS NULL ORDER BY created, rowid LIMIT 1), (SELECT detail FROM speeches WHERE user_id = ?3 AND chat_id = rooms.id AND state = 'error' AND finished >= ?4 AND deleted IS NULL ORDER BY finished DESC LIMIT 1) FROM rooms", {"$tuple": ["[\"p\", \"q\"]", 4, 1, 10]}]}],
+    "speech_panels": [[{"detail": "queue", "title": "АБВ…", "id": "p", "started": 30}, {"detail": "failed", "title": "A", "state": "error", "id": "q", "started": 1}, {"detail": "old", "title": "4", "id": "3", "started": 2}]]
+  },
+  "test_trash_group_session_owner_deletion_time_and_bytes": {
+    "recycle_group": [
+      {"$tuple": ["WITH chosen AS (SELECT id, deleted, room FROM clips WHERE id = ?1 AND user_id = ?2 AND deleted IS NOT NULL) SELECT t.id FROM clips t JOIN chosen c ON t.user_id = ?2 AND t.deleted = c.deleted AND (t.room = c.room OR (c.room IS NULL AND t.id = c.id))", {"$tuple": ["a", 1]}]},
+      {"$tuple": ["WITH chosen AS (SELECT id, deleted, room FROM clips WHERE id = ?1 AND user_id = ?2 AND deleted IS NOT NULL) SELECT t.id FROM clips t JOIN chosen c ON t.user_id = ?2 AND t.deleted = c.deleted AND (t.room = c.room OR (c.room IS NULL AND t.id = c.id))", {"$tuple": ["d", 1]}]},
+      {"$tuple": ["WITH chosen AS (SELECT id, deleted, room FROM clips WHERE id = ?1 AND user_id = ?2 AND deleted IS NOT NULL) SELECT t.id FROM clips t JOIN chosen c ON t.user_id = ?2 AND t.deleted = c.deleted AND (t.room = c.room OR (c.room IS NULL AND t.id = c.id))", {"$tuple": ["e", 1]}]}
+    ],
+    "trash_query": ["SELECT id, deleted, room, title, (SELECT COALESCE(SUM(size), 0) FROM media WHERE user_id = t.user_id AND id IN (SELECT media_id FROM clips WHERE id = t.id)) AS bytes FROM clips t WHERE user_id = ? AND deleted IS NOT NULL ORDER BY created, id"],
+    "recycle_candidates": [{"$tuple": ["SELECT id, deleted, room FROM clips WHERE user_id = ? AND deleted IS NOT NULL", {"$tuple": [1]}]}],
+    "recycle_expired": [{"$tuple": [{"$tuple": ["SELECT id, user_id FROM clips WHERE deleted IS NOT NULL AND deleted < ?", {"$tuple": [10]}]}, "SELECT 1 FROM clips WHERE id = ? AND deleted IS NOT NULL AND deleted < ?"]}],
+    "recycle_restore": [{"$tuple": ["UPDATE clips SET deleted = NULL WHERE user_id = ? AND id IN (SELECT value FROM json_each(?))", {"$tuple": [1, "[\"a\", \"b\"]"]}]}],
+    "recycle_locked": [
+      {"$tuple": [" AND id NOT IN (SELECT id FROM scans WHERE user_id = ? AND origin = 'chat' UNION SELECT scan_id FROM translations WHERE user_id = ? AND scan_id IS NOT NULL)", {"$tuple": [1, 1]}]},
+      {"$tuple": [" AND id NOT IN (SELECT id FROM translations WHERE user_id = ? AND scan_id IS NOT NULL AND source_media_id IS NULL)", {"$tuple": [1]}]},
+      {"$tuple": ["", {"$tuple": []}]}
+    ],
+    "gallery_space": [[{"$tuple": ["mcp_photo", "SELECT t.id, t.prompt, SUM(m.size) AS bytes FROM (photos) t JOIN media m ON m.user_id = t.user_id AND m.id IN (t.media_id, json_extract(t.photo, '$.source_media_id'), json_extract(t.photo, '$.mask_media_id')) WHERE t.user_id = ? AND t.media_id IS NOT NULL GROUP BY t.id ORDER BY bytes DESC LIMIT ?", {"$tuple": [1, 20]}]}]],
+    "failed_counts": [{"$tuple": ["SELECT COUNT(*) FROM images WHERE user_id = ?1 AND deleted IS NULL AND state='error' UNION ALL SELECT COUNT(*) FROM videos WHERE user_id = ?1 AND deleted IS NULL AND state='failed'", {"$tuple": [1]}]}],
+    "failed_writes": [[{"$tuple": ["UPDATE images SET deleted = ? WHERE user_id = ? AND deleted IS NULL AND state='error'", {"$tuple": [100, 1]}]}]]
+  }
+}

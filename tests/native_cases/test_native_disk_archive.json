@@ -1,0 +1,21 @@
+{
+  "test_transfer_fields_and_size": {
+    "disk_export": [[{"path": "Д", "id": null, "size": null}, {"path": "Ф", "id": null, "size": null}, {"path": "А", "id": "c", "size": 5}, {"path": "Ф/файл", "id": "a", "size": 0}]],
+    "disk_failure": [
+      {"$tuple": [403, "yandex_disk_refused", "Яндекс Диск отказал в доступе. Проверьте пароль приложения, тариф и права на папку"]},
+      {"$tuple": [403, "yandex_disk_refused", "Яндекс Диск отказал в доступе. Проверьте пароль приложения, тариф и права на папку"]},
+      {"$tuple": [404, "yandex_disk_missing", "Папка на Яндекс Диске не найдена"]},
+      {"$tuple": [409, "yandex_disk_conflict", "Имя уже занято или папка назначения изменилась"]},
+      {"$tuple": [409, "yandex_disk_conflict", "Имя уже занято или папка назначения изменилась"]},
+      {"$tuple": [413, "yandex_disk_size", "Файл слишком большой для загрузки на Яндекс Диск"]},
+      {"$tuple": [507, "yandex_disk_quota", "На Яндекс Диске недостаточно места"]},
+      {"$tuple": [502, "yandex_disk_upstream", "Яндекс Диск не выполнил запрос"]}
+    ],
+    "disk_upload_length": [null, 0, 1, 4096],
+    "disk_link": ["https://EXAMPLE.ORG/i/код/?test", "https://example.org/d/file", null, null, null, null, null]
+  },
+  "test_local_archive_fields": {
+    "archive_ids": [null, null, ["abcdef01abcdef01abcdef01abcdef01"], null, null, null],
+    "zip_time": [{"$tuple": [0, 33]}, {"$tuple": [31375, 33]}, {"$tuple": [31375, 23585]}, {"$tuple": [31375, 65057]}, {"$tuple": [49021, 65439]}]
+  }
+}

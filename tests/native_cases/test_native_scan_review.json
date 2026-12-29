@@ -1,0 +1,51 @@
+{
+  "test_ink_reproduces_two_pass_box_blur_including_borders": {
+    "scan_ink": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      {"$bytes_sha256": "d52037994bf9d905b80db9fb9ccf3f27647f4d0ad699bf4f4763883bc8bdf596"},
+      null,
+      {"$bytes_sha256": "ed83e822fb3d556b902ac49885893031250e70c6230955d0bd8c5fc687e5d07b"},
+      null,
+      {"$bytes_sha256": "bad083f3a969a663397e51aa99707c2e101803e2a63612fb3e435ffcf751672f"},
+      {"$bytes_sha256": "6f5df2fd666a8133889bd04fbb063f8bd86156c75c0fd0d9bce1d82f4802d565"},
+      {"$bytes_sha256": "6f5df2fd666a8133889bd04fbb063f8bd86156c75c0fd0d9bce1d82f4802d565"},
+      {"$bytes_sha256": "fff14bab183080ed87bdb6264028f2f5a1ed0d09f30a741a9486f0bdaf555f72"},
+      {"$bytes_sha256": "fff14bab183080ed87bdb6264028f2f5a1ed0d09f30a741a9486f0bdaf555f72"},
+      {"$bytes_sha256": "c440efcb557e7f002989e60fe52081acf47c7254193b4988e73ca8329e3335bb"},
+      {"$bytes_sha256": "c440efcb557e7f002989e60fe52081acf47c7254193b4988e73ca8329e3335bb"},
+      {"$bytes_sha256": "c1023631e1e4e45f56d415cc6a91c08faf3c3bfe88cf2a323f3ec17998d41a83"},
+      {"$bytes_sha256": "c1023631e1e4e45f56d415cc6a91c08faf3c3bfe88cf2a323f3ec17998d41a83"},
+      {"$bytes_sha256": "89e26b3967253c11dc473f53db5b868021b780fe1c86041feaf46f3ebe575be4"},
+      {"$bytes_sha256": "89e26b3967253c11dc473f53db5b868021b780fe1c86041feaf46f3ebe575be4"},
+      {"$bytes_sha256": "49216a0200acd966c726833e52e4190d3229faf87b796415d9ccb9a3f4ce513e"},
+      {"$bytes_sha256": "49216a0200acd966c726833e52e4190d3229faf87b796415d9ccb9a3f4ce513e"}
+    ]
+  },
+  "test_levels_and_white_background_for_transparent_scans": {
+    "scan_levels": [
+      null,
+      {"$tuple": ["RGB", {"$tuple": [111, 1]}, {"$bytes_sha256": "eaee5c2438ab34b562e3221e4a66ccd3c0a2c24fc7c8808d8bedee1060fa9379"}]},
+      {"$tuple": ["RGB", {"$tuple": [96, 1]}, {"$bytes_sha256": "1db99868968ef4a8e52959777cee1884e6ce5c73d57f62408af5b8c3ac67ecd6"}]},
+      {"$tuple": ["RGB", {"$tuple": [13, 1]}, {"$bytes": "0000001515152a2a2a3f3f3f5555556a6a6a7f7f7f949494aaaaaabfbfbfd4d4d4e9e9e9ffffff"}]},
+      {"$tuple": ["RGB", {"$tuple": [48, 1]}, {"$bytes_sha256": "169dc8d33f295a6fa9b8ea4a23e4e280cad7b2a8eff1b67e8175699bc634bde5"}]},
+      null,
+      null
+    ],
+    "scan_rgb": [
+      {"$tuple": ["RGB", {"$tuple": [5, 6]}, {"$bytes": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}]},
+      {"$tuple": ["RGB", {"$tuple": [5, 6]}, {"$bytes": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"}]},
+      {"$tuple": ["RGB", {"$tuple": [5, 6]}, {"$bytes": "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"}]},
+      {"$tuple": ["RGB", {"$tuple": [5, 6]}, {"$bytes": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"}]},
+      {"$tuple": ["RGB", {"$tuple": [5, 6]}, {"$bytes": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"}]}
+    ]
+  },
+  "test_review_spends_retries_only_on_new_requests_and_keeps_originals": {
+    "run": [[false, {"$tuple": [null, "bad"]}, true, {"$tuple": ["первая", "truncated"]}, true, {"$tuple": ["первая\nслово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово слово ", null]}, {"$tuple": ["маленькая", "short"]}, 0, null, null, {"$tuple": [0, "ВЫБОР СРОКОВ ВЫДАЧИ ПОРУЧЕНИЯ"]}, null, {"$tuple": ["done", "Текст", "текст"]}, {"$tuple": ["failed", null, null]}, {"$set": [5]}]]
+  }
+}

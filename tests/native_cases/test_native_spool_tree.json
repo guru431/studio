@@ -1,0 +1,5 @@
+{
+  "test_worker_volume_matches_pathlib_on_junctions_and_symbolic_links": {
+    "worker_tree_usage": [{"$tuple": [2, 8]}, {"$tuple": [1, 6]}, {"$tuple": [3, 14]}]
+  }
+}

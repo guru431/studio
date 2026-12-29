@@ -1,0 +1,35 @@
+{
+  "test_pcm_formats_and_frame_limits": {
+    "wave_clean": [
+      {"$bytes_sha256": "3cb633b94a1b0594e7f798d8ab1b6201f825ff028f48b2dc3a88accd88f09050"},
+      {"$bytes_sha256": "38a18589b1e3b6d30ea9b1c7b113d1acd4066083c016f2a5cca32b977d4a4738"},
+      {"$bytes_sha256": "d9503f6618662e90b6f64688684a84052de971e7f42b870fec634fecb2341a0b"},
+      {"$bytes_sha256": "321a7c2000741fd89ee3b85527c9fdb63387aa18f615e970bc8b30063b99da4b"},
+      {"$bytes_sha256": "ef2d9be83c0aa0a31dfceee6149452c79df4078748a679db37eb65bbef4bcc89"},
+      {"$bytes_sha256": "4e7566ecdcfd79f1d49c01ce5047d03d623ae9052662057dd6af2ab00cba9579"},
+      {"$bytes_sha256": "9225183f468e1c22e2ffe84851517ff1ccb4c4f2bff11cb9e20ea4cb88f9a0ed"},
+      {"$bytes_sha256": "44630565fe99b0b87c5f3432d5c018216ed410bf646fada60b2942ea152770fb"},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$bytes_sha256": "cc6b659211639f2ebad187bddf44141407b490f75ada78998e4af7a5336980c6"},
+      {"$bytes_sha256": "b65d7d685c91082107e66030dfc4bfa86a281c1354a55cecaad014032c755cff"},
+      {"$error": "ValueError", "args": {"$tuple": []}}
+    ]
+  },
+  "test_partial_headers_unusual_encodings_and_truncated_data": {
+    "wave_clean": [
+      {"$error": "EOFError", "args": {"$tuple": []}},
+      {"$error": "Error", "args": {"$tuple": ["not a WAVE file"]}},
+      {"$error": "EOFError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "Error", "args": {"$tuple": ["unknown format: 3"]}},
+      {"$bytes_sha256": "cc6b659211639f2ebad187bddf44141407b490f75ada78998e4af7a5336980c6"},
+      {"$bytes_sha256": "cc6b659211639f2ebad187bddf44141407b490f75ada78998e4af7a5336980c6"},
+      {"$error": "ValueError", "args": {"$tuple": []}}
+    ],
+    "audible": ["EOFError", "Error", "EOFError", false, "Error", false, "ValueError", false]
+  },
+  "test_audibility_uses_quarter_seconds_and_final_partial_block": {
+    "wave_audible": [false, false, false]
+  }
+}

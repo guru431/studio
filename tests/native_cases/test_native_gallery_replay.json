@@ -1,0 +1,36 @@
+{
+  "test_photo_replay_checks_saved_operation_address_and_mask_again": {
+    "photo_route": ["[1, \"https://example.test\", \"\\u043c\\u043e\\u0434\\u0435\\u043b\\u044c\", \"remote\", \"fast\"]"],
+    "photo_restart_target": [
+      {"$tuple": [{"$namespace": {"id": 1, "kind": "srvllm", "proxied": true}}, "m", 2]},
+      {"$tuple": [{"$namespace": {"id": 1, "kind": "srvllm", "proxied": true}}, "m", null]}
+    ],
+    "photo_restart_job": [{"id": "r", "user_id": 3, "conn": {"$namespace": {"id": 1, "kind": "srvllm", "proxied": true}}, "model": "m", "prompt": "one", "size": "100x100", "seed": 0, "started": 10.0, "state": "queued", "detail": "again", "kind": "edit", "strength": 0.65, "source_media_id": "photo", "mask_media_id": "mask", "resumed": true, "upscale_scale": 2}],
+    "photo_list_entry": [{"id": "r", "kind": "edit", "state": "working", "detail": "again", "elapsed": 7, "model": "m", "prompt": "one", "size": "100x100", "seed": 0, "strength": null, "source_media_id": "photo", "mask_media_id": "mask", "media_id": null, "created": 10.0, "steps": 1, "connection_id": 1}]
+  },
+  "test_shared_gallery_feed_preserves_order_and_filters_hidden_entries": {
+    "gallery_row": [
+      {"$tuple": ["SELECT * FROM images WHERE id = ? AND user_id = ? AND deleted IS NULL", {"$tuple": ["id", 2]}]},
+      {"$tuple": ["SELECT * FROM videos WHERE id = ? AND user_id = ? AND deleted IS NULL", {"$tuple": ["id", 2]}]}
+    ],
+    "video_feed": [
+      {"items": [{"id": "c", "created": 12, "with_chain": false, "steps": 1}, {"id": "b", "created": 11, "with_chain": false}]},
+      {"items": [{"id": "b", "created": 11, "with_chain": false}, {"id": "a", "created": 10, "with_chain": false, "steps": 2}]}
+    ],
+    "photo_feed": [{"items": [{"id": "c", "created": 12, "with_chain": false}]}, {"items": [{"id": "a", "created": 10, "with_chain": false}]}],
+    "gallery_feed_sql": [
+      "\nSELECT COALESCE(m.id, j.id) AS id, j.user_id, j.id AS mcp_job_id, j.server AS mcp_server,\n       j.tool, j.status, j.error, j.model, j.prompt, j.created, j.finished, m.id AS media_id, j.server_id,\n       json_extract(j.result, '$.photo') AS photo,\n       substr(json_extract(j.result, '$.text'), 1, 100) AS report\nFROM mcp_section_jobs j\nLEFT JOIN mcp_section_files f ON f.job_id = j.id AND f.user_id = j.user_id AND f.media_id IS NOT NULL\n  AND EXISTS (SELECT 1 FROM media mf WHERE mf.id = f.media_id AND mf.user_id = j.user_id AND mf.mime LIKE 'image/%')\nLEFT JOIN media m ON m.id = f.media_id AND m.user_id = j.user_id\nWHERE j.section = 'photo' AND j.tool IN ('a', 'b')\n  AND (m.id IS NOT NULL OR (f.media_id IS NULL AND j.status <> 'completed'))\n  AND NOT EXISTS (SELECT 1 FROM mcp_gallery_trash g WHERE g.id = COALESCE(m.id, j.id) AND g.user_id = j.user_id)\n",
+      "\nSELECT COALESCE(f.media_id, j.id) AS id, j.user_id, j.id AS mcp_job_id, j.server_id, j.server, j.tool, j.stamp,\n       j.status, j.error, COALESCE(NULLIF(j.model, ''), CASE\n           WHEN instr(substr(json_extract(j.result, '$.text'), 1, 256), '. Запрос для Wan:') > 0 THEN 'wan' ELSE '' END\n       ) AS model, j.model AS requested_model, j.prompt, j.created, j.finished, f.media_id,\n       json_extract(j.result, '$.video') AS video, substr(json_extract(j.result, '$.text'), 1, 256) AS report,\n       source.id AS source_media_id\nFROM mcp_section_jobs j\nLEFT JOIN (\n    SELECT f.job_id, f.user_id, f.media_id FROM mcp_section_files f JOIN media m ON m.id = f.media_id\n    WHERE m.user_id = f.user_id AND m.mime LIKE 'video/%'\n) f ON f.job_id = j.id AND f.user_id = j.user_id\nLEFT JOIN media source ON source.id = json_extract(j.result, '$.video.source_media_id') AND source.user_id = j.user_id\nWHERE j.section = 'video' AND j.tool IN ('a', 'b')\n  AND (f.media_id IS NOT NULL OR j.status <> 'completed')\n  AND NOT EXISTS (SELECT 1 FROM mcp_gallery_trash g WHERE g.id = COALESCE(f.media_id, j.id) AND g.user_id = j.user_id)\n"
+    ],
+    "video_partial": [{"$tuple": ["SELECT media_id FROM videos WHERE id=? AND active AND assembled_seconds>0 AND media_id IS NOT NULL", {"$tuple": ["row"]}]}],
+    "video_unreachable": [
+      {"$tuple": [504, {"code": "timeout", "message": "шлюз не ответил за 60 с"}]},
+      {"$tuple": [502, {"code": "gateway", "message": "шлюз недоступен: ValueError"}]}
+    ],
+    "video_lost": [
+      {"code": "timeout", "message": "шлюз не ответил за 60 с — not found"},
+      {"code": "gateway", "message": "шлюз недоступен: ValueError — not found"}
+    ],
+    "video_repeat_note": ["шлюз не ответил за 60 с", "шлюз недоступен: ValueError"]
+  }
+}

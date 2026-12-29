@@ -1,0 +1,14 @@
+{
+  "test_transcode_paths_and_codecs": {
+    "audio_command": [
+      {"$tuple": [["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-format_whitelist", "concat,mp3", "-f", "concat", "-safe", "0", "-i", "tmp\\target.txt", "-c", "copy", "tmp\\target.mp3"], "file 'in\\file 1.mp3'\nfile 'in\\file 2.mp3'\n", {"$path": "tmp/target.txt"}]},
+      {"$tuple": [["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-format_whitelist", "aac,ac3,aiff,amr,ape,asf,avi,caf,dts,eac3,flac,flv,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,mp3,mpeg,mpegts,ogg,rm,wav,wv,w64", "-i", "in\\file 1.mp3", "-vn", "-f", "null", "-progress", "pipe:1", "-nostats", "-"], null, null]},
+      {"$tuple": [["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-protocol_whitelist", "file", "-format_whitelist", "aac,ac3,aiff,amr,ape,asf,avi,caf,dts,eac3,flac,flv,matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,mp3,mpeg,mpegts,ogg,rm,wav,wv,w64", "-i", "in\\file 1.mp3", "-vn", "-af", "atempo=1.5", "-c:a", "pcm_s16le", "tmp\\target.mp3"], null, null]}
+    ]
+  },
+  "test_timed_dubbing_keeps_original_time_and_clean_text_downloads": {
+    "dub_settings": [true],
+    "dub_plan": [[{"$tuple": [100, 4600, "фраза", 4.5, 4900]}, {"$tuple": [5000, 10000, "ещё", 5.0, 11000]}, {"$tuple": [11000, 11600, "конец", null, null]}]],
+    "dub_captions": [{"$tuple": ["1\n00:00:00,100 --> 00:00:04,600\nСинтез речи\nфраза\n\n2\n00:00:05,000 --> 00:00:10,000\nещё\n\n3\n00:00:11,000 --> 00:00:11,600\nконец\n", [{"$tuple": ["ru.srt", {"$bytes": "310a30303a30303a30302c313030202d2d3e2030303a30303a30342c3630300ad184d180d0b0d0b7d0b00a0a320a30303a30303a30352c303030202d2d3e2030303a30303a31302c3030300ad0b5d189d1910a0a330a30303a30303a31312c303030202d2d3e2030303a30303a31312c3630300ad0bad0bed0bdd0b5d1860a"}]}, {"$tuple": ["original.srt", {"$bytes": "310a30303a30303a30302c303030202d2d3e2030303a30303a30342c3630300a6c696e650a0a320a30303a30303a30342c393030202d2d3e2030303a30303a31302c3130300a616761696e0a0a330a30303a30303a31312c303030202d2d3e2030303a30303a31312c3630300a656e640a"}]}]]}]
+  }
+}

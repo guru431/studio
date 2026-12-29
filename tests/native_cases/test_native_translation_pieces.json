@@ -1,0 +1,27 @@
+{
+  "test_translation_pieces_repeat_and_mcp_instructions": {
+    "collect": [
+      {"$tuple": [[{"$tuple": ["День.", "Утро."]}, {"$tuple": ["Ночь.", "Утро. Дёнь."]}, {"$tuple": ["Ночь.", ""]}], "Утро. Дёнь. \n\nВечер.\n\nСон."]},
+      {"$tuple": [[{"$tuple": ["День.", "Утро."]}, {"$tuple": ["Ночь.", "Дёнь."]}, {"$tuple": ["Ночь.", ""]}], "Дёнь.\nВечер. Сон."]},
+      {"$tuple": [[{"$tuple": ["День.", null]}, {"$tuple": ["Ночь.", null]}, {"$tuple": ["Ночь.", null]}], "Утро. Дёнь.\nВечер. Сон."]}
+    ]
+  },
+  "test_language_choice_and_tool_prompt": {
+    "translation_detected": [null, null, "ru", "en", null],
+    "translation_prompt": [
+      "from English → Russian\nинструкции",
+      "translate_text from English Russian\nинструкции",
+      "from its original language → Russian\nинструкции",
+      "translate_text from its original language Russian\nинструкции"
+    ],
+    "translation_direction": [{"$tuple": ["en", null]}, {"$tuple": ["en", null]}, {"$tuple": ["auto", null]}, {"$tuple": ["auto", "Привет"]}]
+  },
+  "test_translation_layout_and_rtl_export": {
+    "translation_export": [
+      {"$tuple": ["запись.und-ar.docx", false, {"$tuple": [false, true]}]},
+      {"$tuple": ["запись.ar.srt", false, {"$tuple": [false, true]}]},
+      {"$tuple": ["запись.ar.txt", false, {"$tuple": [false, true]}]},
+      {"$tuple": ["запись.dual-ar.srt", false, {"$tuple": [false, false]}]}
+    ]
+  }
+}

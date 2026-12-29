@@ -1,0 +1,107 @@
+{
+  "test_project_upload_and_move": {
+    "project_upload_name": [
+      "a/b",
+      {"$error": "ValueError", "args": {"$tuple": ["path"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["path"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["path"]}},
+      "␀",
+      {"$error": "ValueError", "args": {"$tuple": ["path"]}},
+      "+x/y",
+      "%Qx",
+      "я  "
+    ],
+    "project_file_operation": [
+      {"operation": "move", "path": "x", "destination": "y"},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["path"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid"]}},
+      {"operation": "create_file", "path": "x", "destination": null}
+    ],
+    "project_upload_part": [
+      {"$tuple": [{"transfer": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "offset": 0, "total": 7}, null]},
+      {"$tuple": [{"transfer": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "offset": 0, "total": 4}, 60]},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid"]}},
+      {"$tuple": [{"transfer": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "offset": 0, "total": 7}, null]},
+      {"$tuple": [{"transfer": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "offset": 0, "total": 4}, 60]},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid"]}}
+    ]
+  },
+  "test_edit_and_preview_unicode_byte_limits": {
+    "project_edit": [
+      {"path": "notes", "text": "абв", "version": "v"},
+      {"$error": "OverflowError", "args": {"$tuple": ["size"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["path"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid"]}}
+    ],
+    "project_preview_text": [
+      "абв",
+      "абв",
+      {"$error": "ValueError", "args": {"$tuple": ["bridge"]}},
+      {"$error": "OverflowError", "args": {"$tuple": ["size"]}},
+      "\ud800",
+      {"$error": "ValueError", "args": {"$tuple": ["bridge"]}},
+      "абв",
+      "абв",
+      "абв",
+      "абв"
+    ],
+    "project_pdf_text": ["text", {"$error": "ValueError", "args": {"$tuple": ["empty"]}}, {"$error": "ValueError", "args": {"$tuple": ["invalid"]}}, "🚲"]
+  },
+  "test_visualizations_and_image_limits": {
+    "visualization_source": [{"$tuple": [false, true]}, {"$tuple": [false, true]}, {"$tuple": [false, true]}, {"$tuple": [false, false]}, {"$tuple": [true, false]}],
+    "project_image_payload": [
+      {"$error": "ValueError", "args": {"$tuple": ["bridge"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["bridge"]}},
+      {"data": "AAAA"},
+      {"$error": "OverflowError", "args": {"$tuple": ["size"]}}
+    ],
+    "project_image_mime": [
+      "image/jpeg",
+      {"$error": "OverflowError", "args": {"$tuple": ["pixels"]}},
+      "image/gif",
+      {"$error": "OverflowError", "args": {"$tuple": ["pixels"]}},
+      "image/png",
+      {"$error": "OverflowError", "args": {"$tuple": ["pixels"]}},
+      "image/webp",
+      {"$error": "OverflowError", "args": {"$tuple": ["pixels"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["format"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["format"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["format"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["format"]}}
+    ]
+  },
+  "test_phone_waiting_input_and_monitor": {
+    "desktop_open": [
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"$tuple": [{"control": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "monitors": [{"id": 0, "width": 1, "height": 1, "primary": true}], "monitor": 0}, 200]},
+      {"$tuple": [{"control": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "monitors": [{"id": 0, "width": 1, "height": 1, "primary": true}], "monitor": 0}, 200]},
+      {"$tuple": [{"control": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "monitors": [{"id": 0, "width": 1, "height": 1, "primary": true}], "monitor": 0}, 200]},
+      {"$tuple": [{"waiting": true}, 202]},
+      {"$tuple": [{"control": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "monitors": [{"id": 0, "width": 1, "height": 1, "primary": true}], "monitor": 0}, 200]},
+      {"$tuple": [{"control": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "monitors": [{"id": 0, "width": 1, "height": 1, "primary": true}], "monitor": 0, "touch": true}, 200]},
+      {"$tuple": [{"control": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "monitors": [{"id": 0, "width": 1, "height": 1, "primary": true}], "monitor": 0, "touch": false}, 200]}
+    ],
+    "desktop_operation": [
+      "desktop_clipboard",
+      "desktop_frame",
+      "desktop_frame",
+      "desktop_start",
+      {"$error": "ValueError", "args": {"$tuple": ["android"]}},
+      "desktop_frame",
+      {"$error": "ValueError", "args": {"$tuple": ["android"]}},
+      "desktop_start"
+    ]
+  }
+}

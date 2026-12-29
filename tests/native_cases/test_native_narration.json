@@ -1,0 +1,80 @@
+{
+  "test_voice_selection_and_active_sample": {
+    "voice_catalog": [{"items": [{"id": "3", "name": "аист", "duration": 5, "created": 2.0, "sample_count": 3}, {"id": "0", "name": "Ёлка", "duration": 5, "created": 2.0, "sample_count": 3}, {"id": "1", "name": "елка", "duration": 5, "created": 2.0, "sample_count": 3}, {"id": "2", "name": "Ёлка", "duration": 5, "created": 2.0, "sample_count": 3}]}],
+    "voice_first": [{"$tuple": ["3", "аист"]}],
+    "voice_details": [{"id": "1", "name": "елка", "duration": 5, "created": 2.0, "sample_count": 3, "text": "текст", "revision": "revision", "samples": [{"id": "0", "media_id": 0, "text": "текст", "duration": 5, "created": 2.0, "active": false}, {"id": "1", "media_id": 1, "text": "текст", "duration": 5, "created": 2.0, "active": true}, {"id": "2", "media_id": 2, "text": "текст", "duration": 5, "created": 2.0, "active": false}, {"id": "3", "media_id": 3, "text": "текст", "duration": 5, "created": 2.0, "active": false}]}],
+    "voice_default": [
+      null,
+      {"$tuple": ["base", "base"]},
+      {"$tuple": ["b", "b"]},
+      {"$tuple": ["b", "b"]},
+      {"$tuple": ["c", "c"]},
+      {"$tuple": ["c", "c"]},
+      {"$tuple": ["a", "A"]},
+      {"$tuple": ["a", "A"]},
+      {"$tuple": ["b", "B"]},
+      {"$tuple": ["b", "B"]},
+      {"$tuple": ["a", "A"]},
+      {"$tuple": ["a", "A"]}
+    ],
+    "speech_service_voice": ["b", "B"]
+  },
+  "test_speech_replacement_outcome_preserves_previous_columns": {
+    "speech_outcome": [
+      {"$tuple": [{"state": "done", "detail": "detail", "finished": 6.0, "media_id": "new", "previous": null, "previous_media_id": null}, "old"]},
+      ["state", "detail", "finished", "media_id", "previous", "previous_media_id"],
+      {"$tuple": [{"text": "before", "state": "done", "duration": 12, "media_id": "old", "mcp_source": null, "previous": null, "previous_media_id": null}, null]},
+      ["text", "state", "duration", "media_id", "mcp_source", "previous", "previous_media_id"],
+      {"$tuple": [{"text": "before", "state": "error", "duration": 12, "media_id": "old", "mcp_source": null, "detail": "detail — kept", "finished": 6.0, "previous": null, "previous_media_id": null}, null]},
+      ["text", "state", "duration", "media_id", "mcp_source", "detail", "finished", "previous", "previous_media_id"],
+      {"$tuple": [{"state": "error", "detail": "detail", "finished": 3.0}, null]},
+      {"$tuple": [{"state": "cancelled", "detail": "detail", "finished": 4.0}, null]}
+    ]
+  },
+  "test_queue_respects_external_cap_and_reuses_chat": {
+    "speech_capacity": [20, 20, 20, 2, 20],
+    "asr_tool_seconds": [null, null, null, 2, 1267650600228229401496703205376],
+    "asr_language": ["ru", "en", null, null, null],
+    "speech_options": [{"language": "ru", "voice": "b"}, {"language": "ru"}],
+    "speech_input": ["Й"],
+    "speech_queue": [null],
+    "speech_queue_rows": [
+      [{"$tuple": ["0", "Первый.", 2.0, "0", 2.0]}, {"$tuple": ["1", "Второй.", 2.001, "0", 2.0]}, {"$tuple": ["2", "Третий.", 2.002, "0", 2.0]}],
+      [{"$tuple": ["0", "Первый.", 2.0, "old", 1.0]}, {"$tuple": ["1", "Второй.", 2.001, "old", 1.0]}, {"$tuple": ["2", "Третий.", 2.002, "old", 1.0]}]
+    ]
+  },
+  "test_speech_cards_and_names": {
+    "speech_card": [
+      {"id": "id", "chat_id": "chat_id", "voice_name": "voice_name", "connection_id": "connection_id", "language": "language", "text": "text", "voice": "voice", "model": "model", "state": "queued", "media_id": "media_id", "duration": "duration", "created": "created", "finished": "finished", "detail": "first", "parts": 0},
+      {"id": "id", "chat_id": "chat_id", "voice_name": "voice_name", "connection_id": "connection_id", "language": "language", "text": "text", "voice": "voice", "model": "model", "state": "queued", "media_id": "media_id", "duration": "duration", "created": "created", "finished": "finished", "detail": "в очереди · 3", "parts": 0},
+      {"id": "id", "chat_id": "chat_id", "voice_name": "voice_name", "connection_id": "connection_id", "language": "language", "text": "text", "voice": "voice", "model": "model", "state": "working", "media_id": "media_id", "duration": "duration", "created": "created", "finished": "finished", "detail": "current", "parts": 2},
+      {"id": "id", "chat_id": "chat_id", "voice_name": "voice_name", "connection_id": "connection_id", "language": "language", "text": "text", "voice": "voice", "model": "model", "state": "working", "media_id": "media_id", "duration": "duration", "created": "created", "finished": "finished", "detail": "current", "parts": 2},
+      {"id": "id", "chat_id": "chat_id", "voice_name": "voice_name", "connection_id": "connection_id", "language": "language", "text": "text", "voice": "voice", "model": "model", "state": "done", "media_id": "media_id", "duration": "duration", "created": "created", "finished": "finished", "detail": "detail", "parts": 0},
+      {"id": "id", "chat_id": "chat_id", "voice_name": "voice_name", "connection_id": "connection_id", "language": "language", "text": "text", "voice": "voice", "model": "model", "state": "done", "media_id": "media_id", "duration": "duration", "created": "created", "finished": "finished", "detail": "detail", "parts": 0}
+    ],
+    "speech_ready": [["media_id"]],
+    "speech_filename": [
+      "a.mp3",
+      "a .b.mp3",
+      "a .b   с.mp3",
+      "speech.mp3",
+      "speech.mp3",
+      "speech.mp3",
+      "🥁.mp3",
+      "🥁 ча.mp3",
+      "🥁 час.mp3",
+      "speech.mp3",
+      "speech.mp3",
+      "speech.mp3",
+      "speech.mp3",
+      "a.mp3",
+      "a.mp3"
+    ]
+  },
+  "test_dubbing_bounds_and_audio_blocks": {
+    "dub_batches": [[["0", "1", "2", "3", "4", "5"], ["6", "7", "8", "9", "10", "11"], ["12"]]],
+    "dub_compact": ["Проверка сокращения", "коротко →", "Проверка сокращения"],
+    "audible": [false, false, true, true],
+    "dub_audible": [false]
+  }
+}

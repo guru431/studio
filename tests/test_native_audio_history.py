@@ -5,12 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from studio_native import core, reference
-
-
-@pytest.fixture(params=[reference, core])
-def engine(request):
-    return request.param
+from studio_native import core
 
 
 @pytest.fixture
@@ -34,34 +29,34 @@ def db():
         yield conn
 
 
-def test_speech_chat_pending_failure_and_purge_scope(db, engine):
+def test_speech_chat_pending_failure_and_purge_scope(db):
     failed = set()
-    assert engine.speech_notification(db, "one", "error", failed) is None
+    assert core.speech_notification(db, "one", "error", failed) is None
     assert failed == {"c"}
-    assert engine.audio_settle(db, "two", "done", "ok", 4., {}, "saved") == (True, None)
-    assert engine.audio_settle(db, "two", "error", "interrupted", 5., {}, "saved") == (False, None)
-    assert engine.speech_notification(db, "two", "done", failed) == ("c", True)
+    assert core.audio_settle(db, "two", "done", "ok", 4., {}, "saved") == (True, None)
+    assert core.audio_settle(db, "two", "error", "interrupted", 5., {}, "saved") == (False, None)
+    assert core.speech_notification(db, "two", "done", failed) == ("c", True)
     assert not failed
-    assert engine.speech_purge(db, 2, "two") is None
-    assert engine.speech_purge(db, 1, "two")["media_id"] == "a"
+    assert core.speech_purge(db, 2, "two") is None
+    assert core.speech_purge(db, 1, "two")["media_id"] == "a"
     assert [tuple(x) for x in db.execute("SELECT item_kind, user_id FROM chat_shares")] == [("speeches", 2), ("chat", 1)]
 
 
-def test_backfill_current_edits_source_and_purge_scope(db, engine):
+def test_backfill_current_edits_source_and_purge_scope(db):
     row = db.execute("SELECT * FROM transcripts").fetchone()
-    assert engine.transcript_playback(db, 2, row) is None
-    assert engine.transcript_playback(db, 1, row) == ("b", 12)
-    assert engine.transcript_detach(db, 2, "r", "a", "b", None) is False
-    assert engine.transcript_detach(db, 1, "r", "a", "b", lambda uid, mid: False)
-    assert engine.transcript_backfill(db, "r", "raw", lambda r, data: r["edits"] + data) == 1
-    assert engine.transcript_backfill(db, "r", "raw", lambda r, data: r["edits"] + data) == 0
-    assert engine.transcript_purge(db, 2, "r") is None
-    assert engine.transcript_purge(db, 1, "r") == {"b", "c"}
-    assert engine.transcript_backfill(db, "r", "raw", None) == 0
+    assert core.transcript_playback(db, 2, row) is None
+    assert core.transcript_playback(db, 1, row) == ("b", 12)
+    assert core.transcript_detach(db, 2, "r", "a", "b", None) is False
+    assert core.transcript_detach(db, 1, "r", "a", "b", lambda uid, mid: False)
+    assert core.transcript_backfill(db, "r", "raw", lambda r, data: r["edits"] + data) == 1
+    assert core.transcript_backfill(db, "r", "raw", lambda r, data: r["edits"] + data) == 0
+    assert core.transcript_purge(db, 2, "r") is None
+    assert core.transcript_purge(db, 1, "r") == {"b", "c"}
+    assert core.transcript_backfill(db, "r", "raw", None) == 0
     assert [tuple(x) for x in db.execute("SELECT user_id,section FROM mcp_section_jobs")] == [(2, "transcribe"), (1, "video")]
 
 
-def test_voice_replacement_rollback_and_stale_sample(engine, db):
+def test_voice_replacement_rollback_and_stale_sample(db):
     db.executescript("""
         CREATE TABLE voice_samples(id, voice_id, user_id, ref_text, media_id, duration, created);
         CREATE TABLE voice_sample_trash(id, deleted);
@@ -78,8 +73,8 @@ def test_voice_replacement_rollback_and_stale_sample(engine, db):
     reads = lambda uid, voice: {"media_id": "a"}, sample_of, select
     limits = 10, lambda: 3, lambda: SimpleNamespace(hex="copy")
     with pytest.raises(ValueError, match="conflict"):
-        with engine.WriteTransaction(db, False):
-            engine.voice_save_recording(db, 1, "voice", recording, sample_of(), reads, limits)
+        with core.WriteTransaction(db, False):
+            core.voice_save_recording(db, 1, "voice", recording, sample_of(), reads, limits)
     assert sample_of()["media_id"] == "a"
     assert db.execute("SELECT count(*) FROM voice_sample_trash").fetchone()[0] == 0
-    assert engine.voice_save_recording(db, 1, "voice", recording, {"media_id": "different"}, reads, limits) is None
+    assert core.voice_save_recording(db, 1, "voice", recording, {"media_id": "different"}, reads, limits) is None

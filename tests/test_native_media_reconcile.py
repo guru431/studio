@@ -3,10 +3,10 @@ import os
 
 import pytest
 
-from studio_native import core, reference
+from studio_native import core
 
 
-def test_reconcile_nested_and_unlisted_files(tmp_path):
+def test_reconcile_nested_and_unlisted_files(golden, tmp_path):
     for folder in ("u3/сканы", "u003/export", "u٣", "u", "u1x", "backup"):
         path = tmp_path / folder
         path.mkdir(parents=True)
@@ -18,7 +18,7 @@ def test_reconcile_nested_and_unlisted_files(tmp_path):
         pass
     expected = {"u3/сканы/1.bin", "u3/2.bin"}
     result = core.backup_inventory(tmp_path, expected, True)
-    assert result == reference.backup_inventory(tmp_path, expected, True)
+    golden.check("backup_inventory", result)
     assert result["extra_paths"] == ["u003/export/1.bin"]
     assert result["missing_paths"] == ["u3/2.bin"]
     with pytest.raises(OSError):
@@ -30,4 +30,6 @@ def test_reconcile_surrogateescape(tmp_path):
     folder = tmp_path / "u1"
     folder.mkdir()
     (folder / os.fsdecode(b"\xff")).touch()
-    assert core.backup_inventory(tmp_path, set(), True) == reference.backup_inventory(tmp_path, set(), True)
+    report = core.backup_inventory(tmp_path, set(), True)
+    assert report["extra_paths"] == ["u1/" + os.fsdecode(b"\xff")]
+    assert report["extra"] == report["available"] == 1

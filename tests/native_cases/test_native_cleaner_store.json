@@ -1,0 +1,5 @@
+{
+  "test_policy_integrity_and_changed_context_cleanup": {
+    "_contexts": [[[{"$tuple": ["one", 2, "a", "https://example.test", {"$bytes": "74657374"}, 1, 1, null]}, {"$tuple": ["two", 2, "b", "https://example.test", {"$bytes": "74657374"}, 2, 1, null]}], [], [{"$tuple": ["three", 2, "chat", "c", 1, "c", "https://example.test", {"$bytes": "74657374"}, 3]}], [{"$tuple": [1, 2, "https://example.test", "first", {"$bytes": "75706461746564"}, 1]}, {"$tuple": [2, 2, "https://example.test", "second", {"$bytes": "7365636f6e64"}, 0]}]]]
+  }
+}

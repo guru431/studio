@@ -3,8 +3,6 @@
 !constraints.txt
 !app/
 !app/**
-app/studio_native/reference.py
-app/studio_native/reference_*.py
 app/studio_native/target
 app/studio_native/_core.*
 !docs/

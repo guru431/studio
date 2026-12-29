@@ -1,0 +1,30 @@
+{
+  "test_connection_card_and_section_order": {
+    "connection_view": [{"id": 1, "name": "Модели", "kind": "openai", "base_url": "", "sections": ["chat", "translate"], "accepts": ["chat", "translate"], "proxied": true, "dropped": false, "token_hint": "", "cleaner": false, "s06": false, "via_cleaner": true, "routed": true}],
+    "connection_sections": [["chat", "translate"], {"$error": "ValueError", "args": {"$tuple": ["разделы — chat, translate"]}}],
+    "moved_options": [{"chat": {"я": {"label": "A"}}, "video": {}}]
+  },
+  "test_gateway_metadata_first_eligible_match_and_limit": {
+    "gateway_parameters": [{"temperature": 0.1}, {}, {}, {}, {}, {}]
+  },
+  "test_profile_limits_serialization_and_model_overrides": {
+    "profile_models": [
+      {"$error": "ValueError", "args": {"$tuple": ["имя модели — от 1 до 2 знаков"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["имя модели — от 1 до 2 знаков"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["не больше 2 моделей"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["недопустимые знаки"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["недопустимые знаки"]}},
+      {"😀я": {}, "б": {}}
+    ],
+    "profile_values": [
+      null,
+      {"$tuple": ["Текст", "{\"max_images\": 1, \"temperature\": 1}", "[{\"title\": \"😀\", \"text\": \"Текст\"}]", "{\"я\": {\"temperature\": 0}}"]}
+    ],
+    "profile_view": [
+      {"system_text": "", "params": {}, "suggestions": [], "model_params": {}, "provider": "openai"},
+      {"system_text": "Текст", "params": {"max_images": 1, "temperature": 1}, "suggestions": [{"title": "😀", "text": "Текст"}], "model_params": {"я": {"temperature": 0}}, "provider": "openai"}
+    ],
+    "saved_params": [{}, {}, {}, {"max_images": 1, "temperature": 1}, {"max_images": 1, "temperature": 0}, {"max_images": 1, "temperature": 1}],
+    "effort_params": [{"reasoning_effort": "high"}, {"reasoning": {"effort": "high"}}]
+  }
+}

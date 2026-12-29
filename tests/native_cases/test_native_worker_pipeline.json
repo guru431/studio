@@ -1,0 +1,20 @@
+{
+  "test_worker_progress_command_records_first_completed_item_and_redacts_secrets": {
+    "exercise": [{"$tuple": [[true], {"transfers": [{"name": "Movie", "audio": 100, "video": 100, "merge": 100}], "file_progress": 100.0, "progress": 100.0, "reason": "space"}, {"$map": [[{"$path": "file.mp4"}, null]]}, {"$bytes": "4e6f207370616365206c656674206f6e20646576696365202a2a2a0a"}]}]
+  },
+  "test_worker_config_versions_source_paths_and_copy_budget": {
+    "worker_ini": ["[output]\ntemplate = %(title)s\nname = папка\n\tимя\n\n[options]\nspeed = 0.75\nempty = \n\n"],
+    "worker_version": [
+      "",
+      "�",
+      "vvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvvv",
+      "Версия"
+    ],
+    "worker_source_paths": [[{"$tuple": ["b", {"$path": "inputs/00-b.webm"}]}, {"$tuple": ["a", {"$path": "inputs/01-a.webm"}]}]],
+    "worker_partial_target": [{"$path": "copy/item.part"}, {"$path": "copy/item.ytdl"}, null]
+  },
+  "test_worker_history_is_scoped_by_owner_and_profile_and_filters_purged_jobs": {
+    "exercise": [[{"$path": "owner/job.json"}, {"$path": "profile/job.json"}, {"$path": "old/job.json"}, {"$path": "old/downloaded.json"}, {"$path": "new/job.json"}, {"$path": "new/downloaded.json"}, {"$path": "in_progress/job.json"}]],
+    "worker_reservations": [16]
+  }
+}

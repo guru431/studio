@@ -1,0 +1,42 @@
+{
+  "test_inventory_counts_references_and_retry_queue": {
+    "media_usage": [{"kinds": [{"kind": "image", "files": 0, "bytes": 0}, {"kind": "text", "files": 1, "bytes": 10}, {"kind": "audio", "files": 2, "bytes": 20}], "total": {"files": 3, "bytes": 30}}],
+    "media_unknown": [["a.source_media_id", "c.media_id"]],
+    "media_pending": [[{"$tuple": ["ok", "ok.mp3"]}, {"$tuple": ["gone", "gone.mp3"]}]],
+    "media_purged": [{"$tuple": [[{"$tuple": ["gone"]}], [{"$tuple": ["ok"]}]]}],
+    "media_archive_rows": [[{"id": "c"}, {"id": "a"}]]
+  },
+  "test_stream_ranges_and_content_disposition": {
+    "media_range": [
+      {"$tuple": [200, 0, 0, {"Content-Length": "0"}]},
+      {"$tuple": [200, 0, 7, {"Content-Length": "7"}]},
+      {"$tuple": [416, 0, 0, {"Content-Range": "bytes */0"}]},
+      {"$tuple": [206, 0, 7, {"Content-Range": "bytes 0-6/7", "Content-Length": "7"}]},
+      {"$tuple": [416, 0, 0, {"Content-Range": "bytes */0"}]},
+      {"$tuple": [416, 0, 0, {"Content-Range": "bytes */7"}]},
+      {"$tuple": [416, 0, 0, {"Content-Range": "bytes */0"}]},
+      {"$tuple": [206, 3, 4, {"Content-Range": "bytes 3-6/7", "Content-Length": "4"}]},
+      {"$tuple": [416, 0, 0, {"Content-Range": "bytes */0"}]},
+      {"$tuple": [206, 4, 3, {"Content-Range": "bytes 4-6/7", "Content-Length": "3"}]},
+      {"$tuple": [416, 0, 0, {"Content-Range": "bytes */0"}]},
+      {"$tuple": [416, 0, 0, {"Content-Range": "bytes */7"}]},
+      {"$tuple": [200, 0, 0, {"Content-Length": "0"}]},
+      {"$tuple": [200, 0, 7, {"Content-Length": "7"}]}
+    ],
+    "media_headers": [
+      {"Accept-Ranges": "bytes", "Cache-Control": "private", "X-Content-Type-Options": "nosniff"},
+      {"Accept-Ranges": "bytes", "Cache-Control": "private", "X-Content-Type-Options": "nosniff", "Content-Disposition": "attachment; filename=\"a.ogg\""},
+      {"Accept-Ranges": "bytes", "Cache-Control": "private", "X-Content-Type-Options": "nosniff", "Content-Disposition": "attachment; filename=\"____.mp3\"; filename*=UTF-8''%D1%84%D0%B0%D0%B9%D0%BB.mp3"}
+    ]
+  },
+  "test_library_recovery_and_download_manifest_preserve_positions": {
+    "library_unclaimed": [["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]],
+    "library_previous": [{"$set": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}],
+    "library_legacy": [[{"$tuple": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", {"size": 0, "path": "root/one"}]}]],
+    "library_plan": [[{"$tuple": [{"$path": "root/one"}, 100, 7, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}, null, {"$tuple": [{"$path": "root/three"}, 5, 1, null]}]],
+    "library_downloaded": [[[3, "record", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]]]
+  },
+  "test_worker_result_name_is_portable": {
+    "media_result_name": ["x", "папка/файл", "ф\udc80"]
+  }
+}

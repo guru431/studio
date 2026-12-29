@@ -1,0 +1,32 @@
+{
+  "test_spot_boxes_and_revisions": {
+    "scan_spot_lines": [[{"$Line": {"text": "Вы-", "box": {"$tuple": [1, 9, 20, 21]}}}, {"$Line": {"text": "ход", "box": {"$tuple": [3, 24, 49, 39]}}}, {"$Line": {"text": "\"B\"\n?", "box": {"$tuple": [8, 555, 1000, 919]}}}]],
+    "scan_spot_groups": [[{"source": "Выход", "box": [1, 9, 49, 39]}, {"source": "\"B\"\n?", "box": [8, 555, 1000, 919]}]],
+    "scan_saved_boxes": ["[[\"Вы-\", 1, 9, 20, 21], [\"ход\", 3, 24, 49, 39], [\"\\\"B\\\"\\n?\", 8, 555, 1000, 919]]"],
+    "scan_revision_rows": [{"$tuple": ["UPDATE scan_pages SET text = ?, recognized = coalesce(recognized, text), detail = ? WHERE scan_id = ? AND n = ?", []]}]
+  },
+  "test_batch_order_and_subtitle_budget": {
+    "translation_subtitle_updates": [[{"$tuple": [2, "Сейчас", false]}, {"$tuple": [6, "Сейчас", true]}]],
+    "translation_set_glossary": [{"$tuple": [{"$tuple": ["DELETE FROM translate_glossary WHERE user_id = ?", {"$tuple": [7]}]}, {"$tuple": ["INSERT INTO translate_glossary(user_id, n, term, translation) VALUES (?, ?, ?, ?)", [{"$tuple": [7, 1, "а", "b"]}]]}, {"$tuple": ["UPDATE users SET translate_tone = ? WHERE id = ?", {"$tuple": ["formal", 7]}]}]}]
+  },
+  "test_selections_and_expiry": {
+    "scan_coordinates_query": [
+      {"$tuple": ["SELECT 1 FROM scan_pages WHERE scan_id = ? AND boxes IS NULL LIMIT 1", {"$tuple": ["x"]}]},
+      {"$tuple": ["SELECT n, media_id FROM scan_pages WHERE scan_id = ? AND boxes IS NULL ORDER BY n", {"$tuple": ["x"]}]}
+    ],
+    "document_visible_query": [
+      {"$tuple": ["SELECT id, user_id FROM translations WHERE id = ? AND user_id = ? AND deleted IS NULL", {"$tuple": ["x", 7]}]},
+      {"$tuple": ["SELECT id, user_id FROM scans WHERE id = ? AND user_id = ? AND deleted IS NULL", {"$tuple": ["x", 7]}]}
+    ],
+    "translation_previews_query": [
+      {"$tuple": ["SELECT translation_id, state, source, text, sep FROM translation_parts WHERE translation_id IN (SELECT value FROM json_each(?)) ORDER BY translation_id, n", {"$tuple": ["[\"x\", \"\\u0431\"]"]}]},
+      null
+    ],
+    "translation_restore_query": [
+      {"$tuple": ["SELECT id FROM scans WHERE user_id = ? AND deleted IS NOT NULL AND trashed_with_translation = 1 AND id IN (SELECT scan_id FROM translations WHERE id IN (SELECT value FROM json_each(?)))", {"$tuple": [7, "[\"x\", \"\\u0431\"]"]}]},
+      {"$tuple": ["SELECT id FROM scans WHERE user_id = ? AND deleted IS NOT NULL AND trashed_with_translation = 1 AND id IN (SELECT scan_id FROM translations WHERE id IN (SELECT value FROM json_each(?)))", {"$tuple": [7, "[]"]}]}
+    ],
+    "document_list_filter": [" AND deleted IS NULL", " AND deleted IS NULL AND id NOT IN (SELECT id FROM closed)"],
+    "translation_expired_scan": [{"state": "done", "deleted": 2}, null, {"state": "done", "deleted": 2}]
+  }
+}

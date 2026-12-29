@@ -3,10 +3,10 @@ from docx import Document
 from docx.oxml import parse_xml
 
 from speech import Segment
-from studio_native import core, reference
+from studio_native import core
 
 
-def test_recording_batch_offsets_empty_parts_and_speaker_names():
+def test_recording_batch_offsets_empty_parts_and_speaker_names(golden):
     parts = [[Segment(0, 1, "b", "Первый"), Segment(1, 2, "b", "ещё")], [],
              [Segment(1, 2, "a", "Ответ"), Segment(2, 3, None, "Конец")]]
 
@@ -22,10 +22,10 @@ def test_recording_batch_offsets_empty_parts_and_speaker_names():
         return rows, speakers, text, draft, batch.raw
 
     for minutes in (True, False):
-        assert record(core, minutes) == record(reference, minutes)
+        golden.check("record", record(core, minutes))
 
 
-def test_minutes_document_heading_quotes_and_watermark():
+def test_minutes_document_heading_quotes_and_watermark(golden):
     forms = {"meeting": ("Итоги", "Темы", "Решения", "Задачи")}
     marks = {"draft": 'Проект "А" & <Б>', "none": ""}
 
@@ -38,4 +38,4 @@ def test_minutes_document_heading_quotes_and_watermark():
 
     for text, mark in (("  ", "none"), ("Текст", "unknown"), ("Согласовали. Срок до 5 числа.", "draft"),
                        ("Первый\nВторой", "none")):
-        assert render(core, text, mark) == render(reference, text, mark)
+        golden.check("render", render(core, text, mark))

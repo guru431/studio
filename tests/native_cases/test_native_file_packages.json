@@ -1,0 +1,15 @@
+{
+  "test_collection_checks_without_zip_round_trip": {
+    "office_checked_collection": [{"text": "files", "files": [{"name": "Папка\\one.txt", "data": "b25l"}, {"name": "two", "data": "dHdv"}]}]
+  },
+  "test_file_dialog_operations": {
+    "file_template": [{"fields": ["one"], "missing": [], "duplicates": []}, {"$bytes": "d0bfd0b5d180d0b2d18bd0b9"}],
+    "file_comparison": [
+      {"items": [{"$tuple": ["changes.docx", {"$bytes": "646f63756d656e74"}]}], "changes": 2, "pairs": [["a", "b"]]},
+      {"$bytes": "646f63756d656e74"}
+    ]
+  },
+  "test_preview_builds_fixed_sandbox_and_one_restart": {
+    "run": [{"$tuple": [null, ".pdf", "source.pdf", {"$tuple": ["python", "sandbox", "temp", "--document", "/usr/bin/prlimit", "--fsize=100", "--", "office", "-env:UserInstallation=file:///profile", "--headless", "--norestore", "--convert-to", "pdf", "--outdir", "temp", "input.docx"]}]}]
+  }
+}

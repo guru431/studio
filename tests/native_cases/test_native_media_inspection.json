@@ -1,0 +1,6 @@
+{
+  "test_mp3_tag_skipped_and_files_have_matching_parameters": {
+    "audio_mp3_file": [{"$tuple": [3, 1, 0, true]}, {"$tuple": [3, 1, 0, true]}, {"$tuple": [3, 1, 0, false]}, null],
+    "audio_mp3_files": [false, true, true, false, false]
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "test_sha256_preserves_wire_and_storage_formats": {
+    "sha256_hex": [
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "7cbf21edf77ac269cc936271096568097c453ac90394ec449fe72cb7af7c6c07",
+      "09ab7495d3e61a76f0deb12cb0306f0696cbb17ffc12131368c7a939f12f56d3",
+      "0cf123b0126165f0de1c42fa66f11e82ff6f6d37d6bcfcbeb0f9cf7c7ad8733c",
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+      "a6b0f90d2ac2b8d1f250c687301aef132049e9016df936680e81fa7bc7d81d70"
+    ],
+    "sha256_bytes": [
+      {"$bytes": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"},
+      {"$bytes": "7cbf21edf77ac269cc936271096568097c453ac90394ec449fe72cb7af7c6c07"},
+      {"$bytes": "09ab7495d3e61a76f0deb12cb0306f0696cbb17ffc12131368c7a939f12f56d3"},
+      {"$bytes": "0cf123b0126165f0de1c42fa66f11e82ff6f6d37d6bcfcbeb0f9cf7c7ad8733c"},
+      {"$bytes": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"},
+      {"$bytes": "a6b0f90d2ac2b8d1f250c687301aef132049e9016df936680e81fa7bc7d81d70"}
+    ]
+  }
+}

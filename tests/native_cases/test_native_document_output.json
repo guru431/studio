@@ -1,0 +1,32 @@
+{
+  "test_mail_alternatives_and_nested_attachments": {
+    "mime_mail": [
+      {"$tuple": ["From: \nTo: \nCc: \nDate: \nSubject: Тема\n\nОтчёт", [{"$tuple": ["1-данные.txt", {"$bytes": ""}]}, {"$tuple": ["2-file", {"$bytes_sha256": "7817219cac38beda79ad2aa028de582b7db21762b0ec06f4a12401aa19e25bda"}]}]]},
+      {"$tuple": ["From: \nTo: \nCc: \nDate: \nSubject: \n\nПервый\n", []]}
+    ]
+  },
+  "test_outlook_strings_html_and_date": {
+    "outlook_mail": [{"$tuple": ["From: Тест\nTo: \nCc: \nDate: 1601-01-01T00:00:00.000015+00:00\nSubject: Тема\n\nbody", [{"$tuple": ["1-file.txt", {"$bytes": "64617461"}]}]]}]
+  },
+  "test_transcript_source_and_attachment_roles": {
+    "legacy_transcript": [
+      {"name": "Тема.mp3", "state": "done", "label": "готово", "segments": [{"start": 0.0, "end": 0.0, "speaker": "N", "text": "Первая"}, {"start": 0.0, "end": 0.0, "speaker": "N", "text": "вторая"}], "text": "Первая вторая", "speakers": 1, "playback": "first", "attachments": [{"$tuple": ["abc", 4, "doc"]}, {"$tuple": ["abc", 4, "second"]}], "source": {"server_id": 11, "tool": "speech", "arguments": {}, "protected": true}},
+      {"name": "Расшифровка · Источник", "state": "error", "label": "ошибка", "segments": [], "text": "", "speakers": 0, "playback": null, "attachments": [], "source": {"server_id": 11, "tool": "speech", "arguments": {}, "protected": true}},
+      {"name": "Расшифровка · Источник", "state": "cancelled", "label": "отменено", "segments": [{"start": 0.0, "end": 0.0, "speaker": null, "text": "Итог"}], "text": "Итог", "speakers": 0, "playback": null, "attachments": [], "source": {"server_id": 11, "tool": "speech", "arguments": {}, "protected": true}}
+    ]
+  },
+  "test_speaker_names_use_casefold_and_stop_at_limit": {
+    "transcript_edits": [{"texts": {}, "names": {}, "speakers": {"1": "B"}, "speaker_count": 2}],
+    "transcript_limits": [
+      {"$tuple": [100, {"language": "ru"}]},
+      {"$tuple": [100, {"language": "ru"}]},
+      {"$tuple": [100, {"language": "ru"}]},
+      {"$tuple": [20, {"language": "ru"}]},
+      {"$tuple": [100, {"language": "ru"}]}
+    ]
+  },
+  "test_workbook_order_and_csv_index": {
+    "write_workbook": [{"$sha256": "aee48b1a8b10d272bb1d1fa0571848d0d2323a6ef581e5222c5d109314f112cd"}],
+    "write_csv_tables": [[{"$tuple": ["Счёт-1.csv", {"$bytes": "efbbbfd0902c0d0ad0af2c310d0a"}]}, {"$tuple": ["Счёт-2.csv", {"$bytes": "efbbbfd0902c0d0ad0af2c310d0a"}]}, {"$tuple": ["index.csv", {"$bytes": "efbbbf5461626c652c506167652c43617074696f6e0d0ad0a1d187d191d1822d312e6373762c312cd0a2d0b5d181d1820d0ad0a1d187d191d1822d322e6373762c342c0d0a"}]}]]
+  }
+}

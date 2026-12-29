@@ -1,0 +1,25 @@
+{
+  "test_audio_worker_validates_message_before_assembling_paths_and_argv": {
+    "audio_operations": [{"probe": null, "compress": "mp3", "cut": "mp3", "wav": "wav", "join": "mp3", "concat": "mp3", "speech-mp3": "mp3", "speech-wav": "wav", "last_frame": "png", "concat_video": "mp4", "dub": "mp4", "video_check": null, "original_voice": "mp3", "vot_voice": "wav"}],
+    "audio_job_plan": [{"$tuple": [{"$path": "temp/job-a1"}, "join", [{"$path": "temp/job-a1/0"}, {"$path": "temp/job-a1/1"}], {"$path": "temp/job-a1/result.mp3"}, {}]}]
+  },
+  "test_temporary_sample_service_authorization_identity_and_result": {
+    "sample_service": [{"$tuple": ["https://example.test", {"keyless": false, "auth": "Bearer fixture", "timeout": 120}]}],
+    "sample_voice_payload": [{"items": [{"text": "фраза", "ref_audio": "YXVkaW8="}], "mode": "xvec", "score": false}],
+    "sample_face_request": [{"method": "POST", "data": {"overwrite": "false"}, "files": {"image": {"$tuple": ["id.png", {"$bytes": "706e67"}, "image/png"]}}}],
+    "sample_face_saved": [false],
+    "sample_image_changed": [true, false]
+  },
+  "test_asr_release_and_dubbing_observe_source_and_locks": {
+    "dub_target_matches": [true, false],
+    "dub_locked": [true, false, true],
+    "asr_release": [false, true],
+    "speech_audio_valid": [false],
+    "dictation_error": [
+      {"$tuple": [503, {"code": "busy", "message": "модель голосового ввода занята — попробуйте ещё раз"}]},
+      {"$tuple": [504, {"code": "busy", "message": "карта занята дольше 120 с — попробуйте ещё раз позже"}]},
+      {"$tuple": [504, {"code": "timeout", "message": "не успел распознать за 120 с — попробуйте ещё раз, запись покороче"}]}
+    ],
+    "audio_input_error": [{"$tuple": [415, {"code": "format", "message": "short"}]}]
+  }
+}

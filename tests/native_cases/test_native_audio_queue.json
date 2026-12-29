@@ -1,0 +1,48 @@
+{
+  "test_pending_time_and_drop_filters": {
+    "audio_queue_ahead": [
+      {"$tuple": ["SELECT COUNT(*) FROM transcripts WHERE user_id = ? AND state = 'queued' AND (created < ? OR (created = ? AND id < ?))", {"$tuple": [4, 7, 7, "r"]}]},
+      {"$tuple": ["SELECT COUNT(*) FROM speeches WHERE user_id = ? AND state = 'queued' AND (COALESCE(queued, created) < ? OR (COALESCE(queued, created) = ? AND id < ?))", {"$tuple": [4, 7, 7, "r"]}]},
+      {"$tuple": ["SELECT COUNT(*) FROM transcripts WHERE user_id = ? AND state = 'queued' AND (created < ? OR (created = ? AND id < ?))", {"$tuple": [4, 7, 7, "r"]}]},
+      {"$tuple": ["SELECT COUNT(*) FROM speeches WHERE user_id = ? AND state = 'queued' AND (COALESCE(queued, created) < ? OR (COALESCE(queued, created) = ? AND id < ?))", {"$tuple": [4, 0, 0, "r"]}]},
+      {"$tuple": ["SELECT COUNT(*) FROM transcripts WHERE user_id = ? AND state = 'queued' AND (created < ? OR (created = ? AND id < ?))", {"$tuple": [4, 7, 7, "r"]}]},
+      {"$tuple": ["SELECT COUNT(*) FROM speeches WHERE user_id = ? AND state = 'queued' AND (COALESCE(queued, created) < ? OR (COALESCE(queued, created) = ? AND id < ?))", {"$tuple": [4, 10, 10, "r"]}]}
+    ],
+    "audio_queue_drop": [
+      {"$tuple": ["SELECT id FROM transcripts WHERE user_id = ? AND state = 'queued'", {"$tuple": [4]}]},
+      {"$tuple": ["SELECT id FROM transcripts WHERE user_id = ? AND state = 'queued' AND id = ?", {"$tuple": [4, "only"]}]},
+      {"$tuple": ["SELECT id FROM transcripts WHERE user_id = ? AND state = 'queued'", {"$tuple": [4]}]},
+      {"$tuple": ["SELECT id FROM speeches WHERE user_id = ? AND state = 'queued'", {"$tuple": [4]}]},
+      {"$tuple": ["SELECT id FROM speeches WHERE user_id = ? AND state = 'queued' AND id = ?", {"$tuple": [4, "only"]}]},
+      {"$tuple": ["SELECT id FROM speeches WHERE user_id = ? AND state = 'queued' AND chat_id = ?", {"$tuple": [4, "chat"]}]}
+    ]
+  },
+  "test_submission_and_previous_sound": {
+    "speech_insert": [
+      {"$tuple": ["INSERT INTO speeches(id, user_id, connection_id, model, voice, voice_name, text, state, detail, created, queued, chat_id, chat_created, language, mcp_source) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)", [["a", 4, 5, "m", "v", "Голос", "1", "queue", 1, 1, "a", 1, "ru", null], ["b", 4, 5, "m", "v", "Голос", "2", "queue", 1.01, 1.01, "a", 1, "ru", null]]]},
+      {"$tuple": ["INSERT INTO speeches(id, user_id, connection_id, model, voice, voice_name, text, state, detail, created, queued, chat_id, chat_created, language, mcp_source) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?)", [["a", 4, null, "m", "v", "Голос", "1", "queue", 1, 1, "a", 1, "ru", "{\"tool\": \"\\u0441\\u043b\\u0443\\u0445\"}"], ["b", 4, null, "m", "v", "Голос", "2", "queue", 1.01, 1.01, "a", 1, "ru", "{\"tool\": \"\\u0441\\u043b\\u0443\\u0445\"}"]]]}
+    ],
+    "transcript_insert": [
+      {"$tuple": ["INSERT INTO transcripts(id, user_id, connection_id, model, name, source_media_id, state, detail, created, language, listen_media_id, mcp_source) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)", {"$tuple": ["r", 4, 5, "модель", "a", "s", "queue", 2, null, "mp3", null]}]},
+      {"$tuple": ["INSERT INTO transcripts(id, user_id, connection_id, model, name, source_media_id, state, detail, created, language, listen_media_id, mcp_source) VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)", {"$tuple": ["r", 4, null, "модель", "a", "s", "queue", 2, null, "mp3", "{\"tool\": \"\\u0441\\u043b\\u0443\\u0445\"}"]}]}
+    ],
+    "transcript_retry": [
+      {"$tuple": ["UPDATE transcripts SET connection_id = ?, model = ?, language = ?, mcp_source = ?, state = 'queued', detail = ?, created = ?, finished = NULL, duration = NULL WHERE id = ? AND user_id = ?", {"$tuple": [5, "модель", "ru", null, "queue", 3, "r", 4]}]},
+      {"$tuple": ["UPDATE transcripts SET connection_id = ?, model = ?, language = ?, mcp_source = ?, state = 'queued', detail = ?, created = ?, finished = NULL, duration = NULL WHERE id = ? AND user_id = ?", {"$tuple": [null, "модель", "ru", "{\"tool\": \"\\u0441\\u043b\\u0443\\u0445\"}", "queue", 3, "r", 4]}]}
+    ],
+    "audio_finish": [
+      {"$tuple": ["UPDATE speeches SET state = ?, detail = ?, finished = ?, duration = ?, previous = ?, previous_media_id = ? WHERE id = ? AND finished IS NULL", ["done", "готово", 10.0, 3, null, null, "r"], "mp3"]},
+      {"$tuple": ["UPDATE transcripts SET state = ?, detail = ?, finished = ?, text = ? WHERE id = ? AND finished IS NULL", ["done", "готово", 10.0, "new", "r"], null]},
+      {"$tuple": ["UPDATE speeches SET state = ?, text = ?, media_id = ?, mcp_source = ?, detail = ?, finished = ?, previous = ?, previous_media_id = ? WHERE id = ? AND finished IS NULL", ["error", "абв", "mp3", null, "готово — прежняя", 10.0, null, null, "r"], null]},
+      {"$tuple": ["UPDATE transcripts SET state = ?, detail = ?, finished = ?, text = ? WHERE id = ? AND finished IS NULL", ["error", "готово", 10.0, "new", "r"], null]},
+      {"$tuple": ["UPDATE speeches SET state = ?, text = ?, media_id = ?, mcp_source = ?, previous = ?, previous_media_id = ? WHERE id = ? AND finished IS NULL", ["done", "абв", "mp3", null, null, null, "r"], null]},
+      {"$tuple": ["UPDATE transcripts SET state = ?, detail = ?, finished = ?, text = ? WHERE id = ? AND finished IS NULL", ["cancelled", "готово", 10.0, "new", "r"], null]}
+    ]
+  },
+  "test_retry_limit_and_files": {
+    "transcript_completed": [{"$tuple": [[{"$tuple": ["t", 4, "m"]}], {"$tuple": ["done", "готово", {"result_media_id": "r", "listen_media_id": "old", "speakers": 3, "text": "text"}]}]}]
+  },
+  "test_initial_arguments_are_consumed_once": {
+    "audio_initial": [{"id": "x", "user_id": 4, "conn": null, "model": "m", "language": "ru", "mcp_source": null, "voice": "v", "text": "t"}]
+  }
+}

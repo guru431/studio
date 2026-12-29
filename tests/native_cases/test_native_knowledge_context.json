@@ -1,0 +1,90 @@
+{
+  "test_window_fallback_cache_and_observed_ratio": {
+    "chat_window_result": [
+      {"$tuple": [512, false]},
+      {"$tuple": [512, false]},
+      {"$tuple": [1024, false]},
+      {"$tuple": [4096, false]},
+      {"$tuple": [512, false]},
+      {"$tuple": [512, false]},
+      {"$tuple": [512, false]},
+      {"$tuple": [512, false]},
+      {"$tuple": [512, false]},
+      {"$tuple": [512, false]},
+      {"$tuple": [1024, false]},
+      {"$tuple": [4096, false]},
+      {"$tuple": [800, false]},
+      {"$tuple": [800, false]},
+      {"$tuple": [800, false]},
+      {"$tuple": [800, false]},
+      {"$tuple": [1024, true]},
+      {"$tuple": [1024, true]},
+      {"$tuple": [1024, false]},
+      {"$tuple": [1024, true]},
+      {"$tuple": [1024, true]},
+      {"$tuple": [1024, true]},
+      {"$tuple": [1024, false]},
+      {"$tuple": [1024, true]},
+      {"$tuple": [800, true]},
+      {"$tuple": [800, true]},
+      {"$tuple": [800, false]},
+      {"$tuple": [800, true]},
+      {"$tuple": [800, true]},
+      {"$tuple": [800, true]},
+      {"$tuple": [800, false]},
+      {"$tuple": [800, true]}
+    ],
+    "chat_fact_write": [
+      {"$tuple": ["INSERT INTO model_facts(connection_id, model, window, updated) VALUES (?, ?, ?, ?) ON CONFLICT(connection_id, model) DO UPDATE SET window = excluded.window, updated = excluded.updated", {"$tuple": [1, "m", 4, 100]}]},
+      {"$tuple": ["INSERT INTO model_facts(connection_id, model, ratio, updated) VALUES (?, ?, ?, ?) ON CONFLICT(connection_id, model) DO UPDATE SET ratio = excluded.ratio, updated = excluded.updated", {"$tuple": [1, "m", 4, 100]}]},
+      {"$tuple": ["INSERT INTO model_facts(connection_id, model, ratio, updated) VALUES (?, ?, ?, ?) ON CONFLICT(connection_id, model) DO UPDATE SET ratio = excluded.ratio, updated = excluded.updated", {"$tuple": [1, "m", 3.2800000000000002, 100]}]}
+    ]
+  },
+  "test_memory_scope_and_unreadable_values": {
+    "chat_memory_query": [
+      {"$tuple": ["SELECT id, text_enc, created FROM user_memory WHERE user_id = ? ORDER BY created DESC, rowid DESC", {"$tuple": [2]}]},
+      {"$tuple": ["SELECT id FROM user_memory WHERE user_id = ?", {"$tuple": [2]}]},
+      {"$tuple": ["SELECT memory_on FROM users WHERE id = ?", {"$tuple": [2]}]},
+      {"$tuple": ["SELECT COUNT(*) FROM user_memory WHERE user_id = ?", {"$tuple": [2]}]},
+      {"$tuple": ["SELECT id, text_enc, created FROM chat_project_memory WHERE project_id = ? ORDER BY created DESC, rowid DESC", {"$tuple": ["p"]}]},
+      {"$tuple": ["SELECT id FROM chat_project_memory WHERE project_id = ?", {"$tuple": ["p"]}]},
+      {"$tuple": ["SELECT memory_on FROM chat_projects WHERE user_id = ? AND id = ?", {"$tuple": [2, "p"]}]},
+      {"$tuple": ["SELECT COUNT(*) FROM chat_project_memory WHERE project_id = ?", {"$tuple": ["p"]}]}
+    ],
+    "chat_memory_write": [
+      {"$tuple": ["DELETE FROM user_memory WHERE id = ? AND user_id = ?", {"$tuple": ["i", 2]}]},
+      {"$tuple": ["INSERT INTO user_memory(id, user_id, text_enc, created) VALUES (?, ?, ?, ?)", {"$tuple": ["i", 2, {"$bytes": "736563726574"}, 3]}]},
+      {"$tuple": ["DELETE FROM chat_project_memory WHERE id = ? AND project_id = ?", {"$tuple": ["i", "p"]}]},
+      {"$tuple": ["INSERT INTO chat_project_memory(id, project_id, text_enc, created) VALUES (?, ?, ?, ?)", {"$tuple": ["i", "p", {"$bytes": "736563726574"}, 3]}]}
+    ],
+    "chat_memory_items": [[{"id": "a", "text": 2, "created": 1}, {"id": "b", "text": "hidden", "created": 2}]]
+  },
+  "test_attachment_ownership_and_internal_only_vectors": {
+    "knowledge_source_ready": [true, true, false, true],
+    "knowledge_vector_access": [true, true, false, true],
+    "knowledge_private": [false, false, true, true],
+    "knowledge_chunk_query": [
+      {"$tuple": ["SELECT text FROM kb_chunks WHERE doc_id = ? AND n = ? AND EXISTS (SELECT 1 FROM attachments a JOIN messages m ON m.id = a.message_id WHERE a.id = ? AND m.chat_id = ?)", ["d", 1, "a", "c"]]},
+      null,
+      {"$tuple": ["SELECT text FROM kb_chunks WHERE doc_id = ? AND n = ? AND EXISTS (SELECT 1 FROM attachments a JOIN messages m ON m.id = a.message_id WHERE a.id = ? AND m.chat_id = ?)", ["d", 1, "a", "c"]]},
+      {"$tuple": ["SELECT text FROM kb_chunks WHERE doc_id = ? AND n = ?", ["d", 1]]},
+      {"$tuple": ["SELECT text FROM kb_chunks WHERE doc_id = ? AND n = ? AND EXISTS (SELECT 1 FROM attachments a JOIN messages m ON m.id = a.message_id WHERE a.id = ? AND m.chat_id = ?)", ["d", 1, "a", "c"]]},
+      null,
+      {"$tuple": ["SELECT text FROM kb_chunks WHERE doc_id = ? AND n = ? AND EXISTS (SELECT 1 FROM attachments a JOIN messages m ON m.id = a.message_id WHERE a.id = ? AND m.chat_id = ?)", ["d", 1, "a", "c"]]},
+      {"$tuple": ["SELECT text FROM kb_chunks WHERE doc_id = ? AND n = ?", ["d", 1]]}
+    ]
+  },
+  "test_knowledge_document_and_rank_bindings": {
+    "knowledge_document_writes": [
+      [{"$tuple": ["INSERT INTO kb_documents(id, attachment_id, user_id, name, chars, state, created) VALUES (?, ?, ?, ?, ?, 'queued', ?)", {"$tuple": ["d", "p", 1, "doc", 6, 2]}]}],
+      [{"$tuple": ["INSERT INTO kb_documents(id, kb_id, user_id, name, chars, state, created) VALUES (?, ?, ?, ?, ?, 'queued', ?)", {"$tuple": ["d", "p", 1, "doc", 6, 2]}]}, {"$tuple": ["INSERT INTO kb_originals(doc_id,original,secrets,size) VALUES (?,?,?,?)", {"$tuple": ["d", {"$bytes": "78"}, {"$bytes": "79"}, 1]}]}]
+    ],
+    "knowledge_quota_query": [{"$tuple": ["SELECT count(*), coalesce(sum(chars), 0), (SELECT coalesce(sum(length(o.original) + coalesce(length(o.secrets),0)),0) FROM kb_originals o JOIN kb_documents d ON o.doc_id=d.id WHERE d.user_id=?) FROM kb_documents WHERE user_id = ? AND kb_id IS NOT NULL", {"$tuple": [1, 1]}]}],
+    "knowledge_intro_query": [{"$tuple": ["SELECT id,created,(SELECT substr(text,1,500) FROM kb_chunks c WHERE c.doc_id=d.id AND n=1) AS intro FROM kb_documents d WHERE id IN (SELECT value FROM json_each(?))", {"$tuple": ["[\"x\", \"y\"]"]}]}],
+    "knowledge_ranked_query": [
+      null,
+      {"$tuple": [{"$map": [[5, 0.03252247488101534], [6, 0.03252247488101534]]}, {"$tuple": ["SELECT id, doc_id, n, text FROM kb_chunks WHERE id IN (SELECT value FROM json_each(?))", {"$tuple": ["[5, 6]"]}]}]},
+      {"$tuple": [{"$map": [[3, 0.03252247488101534], [9, 0.01639344262295082]]}, {"$tuple": ["SELECT id, doc_id, n, text FROM kb_chunks WHERE id IN (SELECT value FROM json_each(?))", {"$tuple": ["[3, 9]"]}]}]}
+    ]
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "test_only_permitted_knowledge_bases_and_own_attachments": {
+    "knowledge_bases_query": [
+      {"$tuple": ["SELECT 1 FROM knowledge_bases b WHERE b.deleted IS NULL AND (b.user_id = ? OR b.user_id IS NULL) LIMIT 1", [1]]},
+      {"$tuple": ["SELECT b.* FROM knowledge_bases b WHERE b.deleted IS NULL AND (b.user_id = ? OR b.user_id IS NULL) ORDER BY b.user_id IS NULL, b.created, b.rowid", [1]]},
+      {"$tuple": ["SELECT b.id FROM knowledge_bases b WHERE b.id IN (SELECT value FROM json_each(?)) AND b.deleted IS NULL AND (b.user_id = ? OR b.user_id IS NULL)", ["[\"other\", \"mine\", \"blocked\", \"allowed\", \"gone\", \"shared\", \"x' OR 1=1 --\"]", 1]]},
+      {"$tuple": ["SELECT 1 FROM knowledge_bases b WHERE b.deleted IS NULL AND (b.user_id = ? OR (b.user_id IS NULL AND (NOT EXISTS (SELECT 1 FROM kb_rules r WHERE r.kb_id = b.id) OR EXISTS (SELECT 1 FROM kb_rules r JOIN access_group_members m ON m.group_id = r.group_id WHERE r.kb_id = b.id AND m.user_id = ?)))) LIMIT 1", [1, 1]]},
+      {"$tuple": ["SELECT b.* FROM knowledge_bases b WHERE b.deleted IS NULL AND (b.user_id = ? OR (b.user_id IS NULL AND (NOT EXISTS (SELECT 1 FROM kb_rules r WHERE r.kb_id = b.id) OR EXISTS (SELECT 1 FROM kb_rules r JOIN access_group_members m ON m.group_id = r.group_id WHERE r.kb_id = b.id AND m.user_id = ?)))) ORDER BY b.user_id IS NULL, b.created, b.rowid", [1, 1]]},
+      {"$tuple": ["SELECT b.id FROM knowledge_bases b WHERE b.id IN (SELECT value FROM json_each(?)) AND b.deleted IS NULL AND (b.user_id = ? OR (b.user_id IS NULL AND (NOT EXISTS (SELECT 1 FROM kb_rules r WHERE r.kb_id = b.id) OR EXISTS (SELECT 1 FROM kb_rules r JOIN access_group_members m ON m.group_id = r.group_id WHERE r.kb_id = b.id AND m.user_id = ?))))", ["[\"other\", \"mine\", \"blocked\", \"allowed\", \"gone\", \"shared\", \"x' OR 1=1 --\"]", 1, 1]]}
+    ],
+    "knowledge_scope_query": [{"$tuple": ["SELECT id, name FROM kb_documents WHERE deleted IS NULL AND kb_id IN (SELECT value FROM json_each(?)) UNION ALL SELECT id, name FROM kb_documents WHERE deleted IS NULL AND user_id = ? AND attachment_id IN (SELECT value FROM json_each(?))", ["[\"mine\", \"allowed\"]", 1, "[\"one\", \"two\"]"]]}]
+  },
+  "test_deadline_mark_filter_and_private_scope": {
+    "deadline_query": [
+      {"$tuple": ["INSERT OR IGNORE INTO kb_completed(user_id,doc_id,item) VALUES(?,?,?)", [1, "doc", "key"]]},
+      {"$tuple": ["INSERT OR IGNORE INTO kb_completed(user_id,doc_id,item) VALUES(?,?,?)", [1, "doc", "shared:key"]]},
+      {"$tuple": ["DELETE FROM kb_completed WHERE doc_id=? AND item=?", ["doc", "shared:key"]]},
+      {"$tuple": ["DELETE FROM kb_completed WHERE user_id=? AND doc_id=? AND item=?", [1, "doc", "key"]]}
+    ],
+    "deadline_lookup": [
+      {"$tuple": ["SELECT doc_id,item FROM kb_completed WHERE user_id=?", [1]]},
+      {"$tuple": ["SELECT doc_id,item FROM kb_completed WHERE user_id=?", [2]]},
+      {"$tuple": ["SELECT doc_id,substr(item,8) FROM kb_completed WHERE item LIKE 'shared:%'", []]},
+      {"$tuple": ["SELECT doc_id,substr(item,8) FROM kb_completed WHERE item LIKE 'shared:%'", []]},
+      {"$tuple": ["SELECT doc_id,substr(item,8) FROM kb_completed WHERE item LIKE 'shared:%'", []]},
+      {"$tuple": ["SELECT doc_id,substr(item,8) FROM kb_completed WHERE item LIKE 'shared:%'", []]},
+      {"$tuple": ["SELECT doc_id,item FROM kb_completed WHERE user_id=?", [1]]},
+      {"$tuple": ["SELECT doc_id,item FROM kb_completed WHERE user_id=?", [2]]}
+    ]
+  },
+  "test_search_ids_groups_and_limits": {
+    "knowledge_search_queries": [
+      {"$tuple": [null, {"$tuple": ["SELECT 1 FROM kb_chunks WHERE vector IS NOT NULL AND doc_id IN (SELECT value FROM json_each(?)) LIMIT 1", "SELECT id,vector FROM kb_chunks WHERE vector IS NOT NULL AND doc_id IN (SELECT value FROM json_each(?))", ["[\"a\", \"\\u041a\\u043d\\u0438\\u0433\\u0430\"]"]]}]},
+      {"$tuple": [{"$tuple": ["SELECT c.id FROM kb_fts JOIN kb_chunks c ON c.id = kb_fts.rowid WHERE kb_fts MATCH ? AND c.doc_id IN (SELECT value FROM json_each(?)) ORDER BY bm25(kb_fts) LIMIT ?", ["\"договор\"*", "[\"a\", \"\\u041a\\u043d\\u0438\\u0433\\u0430\"]", 30]]}, {"$tuple": ["SELECT 1 FROM kb_chunks WHERE vector IS NOT NULL AND doc_id IN (SELECT value FROM json_each(?)) LIMIT 1", "SELECT id,vector FROM kb_chunks WHERE vector IS NOT NULL AND doc_id IN (SELECT value FROM json_each(?))", ["[\"a\", \"\\u041a\\u043d\\u0438\\u0433\\u0430\"]"]]}]}
+    ]
+  }
+}

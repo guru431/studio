@@ -1,0 +1,40 @@
+{
+  "test_private_preview_and_chat_records": {
+    "library_response": [
+      null,
+      {"media_type": "application/octet-stream", "headers": {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Disposition": "attachment; filename=\"_.__3\"; filename*=UTF-8''%D0%B1.%D0%9C%D0%A03"}},
+      {"media_type": "audio/mpeg", "content_disposition_type": "inline", "filename": "тест.MP3", "headers": {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'"}},
+      {"media_type": "application/octet-stream", "headers": {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Disposition": "attachment; filename=\"____.MP3\"; filename*=UTF-8''%D1%82%D0%B5%D1%81%D1%82.MP3"}},
+      null,
+      {"media_type": "application/octet-stream", "headers": {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Disposition": "attachment; filename=\"archive.dat\""}},
+      null,
+      {"media_type": "application/octet-stream", "headers": {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Disposition": "attachment; filename=\"____.png\"; filename*=UTF-8''%D1%84%D0%BE%D1%82%D0%BE.png"}}
+    ],
+    "media_transcribe_type": [null, "audio/mpeg", null, "image/png"],
+    "media_result_name_at": [null, "файлу.txt", null, null, null],
+    "media_chat_record": [{"$tuple": ["INSERT INTO chat_media(id, chat_id, user_id, name, mime, size, media_id, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["id", "chat", 7, "файл", "audio/mp3", 9, "mid", 2.0]}, {"id": "id", "name": "файл", "media_id": "mid"}]}]
+  },
+  "test_input_limits_and_replacement": {
+    "media_required_input": ["files", null, "cookies", null],
+    "error_args": [
+      {"$tuple": [422, "name", "Недопустимое имя файла или папки"]},
+      {"$tuple": [422, "empty", "Выберите файлы"]},
+      {"$tuple": [422, "media_input", "В выбранных папках нет файлов"]},
+      {"$tuple": [413, "media_files", "В редактор можно добавить до 100 файлов из хранилища"]}
+    ]
+  },
+  "test_media_confirmation_and_cache": {
+    "media_confirm": [
+      {"$tuple": [422, "playlist", "Задайте диапазон в пределах лимита плейлиста"]},
+      {"$tuple": [409, "media_confirm", "Задание достигло порога подтверждения. Начать загрузку?"]},
+      {"$tuple": [422, "clip", "Задайте фрагмент в пределах лимита длительности"]},
+      {"$tuple": [422, "playlist", "Задайте диапазон в пределах лимита плейлиста"]},
+      null,
+      {"$tuple": [422, "clip", "Задайте фрагмент в пределах лимита длительности"]}
+    ],
+    "media_resume_error": [
+      {"$tuple": [409, "media_proxy", "Прокси не настроен на сервере"]},
+      {"$tuple": [409, "media_vot", "AI-перевод аудио недоступен на сервере"]}
+    ]
+  }
+}

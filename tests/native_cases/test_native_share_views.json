@@ -1,0 +1,57 @@
+{
+  "test_conversation_links_only_human_documents_and_search": {
+    "conversation_links": [{"https://example.org/a": "https://example.org/a", "https://example.org/c": "https://example.org/c", "https://example.org/d": "https://example.org/d"}]
+  },
+  "test_share_caps_count_utf8_and_changes_include_new_and_removed": {
+    "share_comparison": [
+      {"published": {"segments": 2, "files": [], "reasoning": false, "source": false, "messages": 0}, "proposed": {"segments": 1, "files": [], "reasoning": false, "source": false, "messages": 0}, "version": "version", "changes": [{"before": {"text": "a"}, "after": {"text": "c"}}, {"before": {"text": "в"}, "after": null}]},
+      {"published": {"segments": 1, "files": [], "reasoning": false, "source": false, "messages": 0}, "proposed": {"segments": 2, "files": [], "reasoning": false, "source": false, "messages": 0}, "version": "version", "changes": [{"before": {"text": "c"}, "after": {"text": "a"}}, {"before": null, "after": {"text": "в"}}]}
+    ],
+    "share_encoded": ["{\"title\":\"🌝\",\"messages\":[],\"item\":{\"segments\":[{\"text\":\"a\"},{\"text\":\"в\"}]}}", null],
+    "share_card": [{"enabled": true, "url": null, "published": null, "created": 2, "expires": null, "views": 1, "viewed": 3, "fails": 0}]
+  },
+  "test_history_page_cursor_and_image_reserved_room": {
+    "share_history_page": [null, null, null, {"$tuple": [[{"x": "😀"}], 0, 30, 9]}, {"$tuple": [[{"x": "😀"}], 1, 30, 9]}, null, null],
+    "share_history_image.changes": [{}, {"0": {"mime": "image/png", "data": "YWJj"}}],
+    "share_history_image": [1, 69]
+  },
+  "test_speech_records_exclude_missing_media_and_unfinished_batches": {
+    "shared_speech": [[{"text": "текст", "voice": "voice", "duration": 4, "file": {"file": "one"}}], null],
+    "shared_item.changes": [{"0": {"records": [{"text": "текст", "voice": "voice", "duration": 4, "file": {"file": "one"}}], "attachments": [{"file": "extra"}]}}],
+    "shared_item": [{"$tuple": [{"title": "title", "messages": [], "item": {"records": [{"text": "текст", "voice": "voice", "duration": 4, "file": {"file": "one"}}], "attachments": [{"file": "extra"}]}}, ["one", "extra"]]}]
+  },
+  "test_owui_socket_idle_completion_and_early_reply": {
+    "owui_idle.changes": [{"0": {"b": 1.0, "c": 2.0}, "1": {"b": "y", "c": ""}}],
+    "owui_idle": [false],
+    "owui_settle.changes": [
+      {"3": {"1": 1, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6, "7": 7, "8": 8, "9": 9, "10": 10, "11": 11, "12": 12, "13": 13, "14": 14, "15": 15, "16": 16, "17": 17, "18": 18, "19": 19, "20": 20, "21": 21, "22": 22, "23": 23, "24": 24, "25": 25, "26": 26, "27": 27, "28": 28, "29": 29, "30": 30, "31": 31, "32": 32, "33": 33, "34": 34, "35": 35, "36": 36, "37": 37, "38": 38, "39": 39, "40": 40, "41": 41, "42": 42, "43": 43, "44": 44, "45": 45, "46": 46, "47": 47, "48": 48, "49": 49, "50": 50, "51": 51, "52": 52, "53": 53, "54": 54, "55": 55, "56": 56, "57": 57, "58": 58, "59": 59, "60": 60, "61": 61, "62": 62, "63": 63, "64": 64, "65": 65, "66": 66, "67": 67, "68": 68, "69": 69, "70": 70, "71": 71, "72": 72, "73": 73, "74": 74, "75": 75, "76": 76, "77": 77, "78": 78, "79": 79, "80": 80, "81": 81, "82": 82, "83": 83, "84": 84, "85": 85, "86": 86, "87": 87, "88": 88, "89": 89, "90": 90, "91": 91, "92": 92, "93": 93, "94": 94, "95": 95, "96": 96, "97": 97, "98": 98, "99": 99, "100": 100, "101": 101, "102": 102, "103": 103, "104": 104, "105": 105, "106": 106, "107": 107, "108": 108, "109": 109, "110": 110, "111": 111, "112": 112, "113": 113, "114": 114, "115": 115, "116": 116, "117": 117, "118": 118, "119": 119, "120": 120, "121": 121, "122": 122, "123": 123, "124": 124, "125": 125, "126": 126, "127": 127, "z": 120.0}},
+      {"1": {"c": ""}, "2": {"c": 2.0}},
+      {"1": {}, "2": {}},
+      {}
+    ],
+    "owui_settle": [{"$tuple": [true, null]}, {"$tuple": [true, "ask"]}, {"$tuple": [true, "done"]}, {"$tuple": [false, null]}]
+  },
+  "test_owui_escaped_events_session_and_mime": {
+    "owui_session_id": ["a", null, null, null, null],
+    "owui_upload_mime": [
+      {"$tuple": ["image/png", true]},
+      {"$tuple": ["image/svg+xml", false]},
+      {"$tuple": ["text/html", false]},
+      {"$tuple": ["video/mp4", false]},
+      {"$tuple": ["application/octet-stream", false]},
+      {"$tuple": ["application/octet-stream", false]}
+    ],
+    "owui_file_headers": [
+      {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'"},
+      {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'", "Content-Disposition": "attachment"},
+      {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'", "Content-Disposition": "attachment"},
+      {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'", "Content-Disposition": "attachment"},
+      {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'"},
+      {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'", "Content-Disposition": "attachment"}
+    ],
+    "owui_event_stream": [
+      {"$tuple": ["event: link\ndata: {\"state\": \"relogin\"}\n\n", true]},
+      {"$tuple": ["event: next\ndata: {\"text\": \"\\ud83d\\udc31\\n\"}\n\n", false]}
+    ]
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "test_resume_does_not_inherit_unrelated_settings": {
+    "resume_options": [{"proxy": "direct", "cookies": true}, {"proxy": "custom", "saved_cookies": true, "cookies": false}],
+    "resume_job": [
+      {"kind": "download", "owner": 3, "destination": "", "created": 500.0, "download": {"proxy": "direct", "cookies": true}, "previous": "original", "completed": []},
+      {"kind": "download", "owner": 3, "destination": "", "created": 500.0, "download": {"proxy": "custom", "saved_cookies": true, "cookies": false}, "previous": "original", "completed": [], "proxy_sealed": "example"}
+    ]
+  },
+  "test_media_services_and_limits": {
+    "media_capabilities": [
+      {"ready": true, "versions": {"yt-dlp": "1.1"}, "gpu": [], "remote": true, "asr": false, "proxy": false, "proxy_address": null, "upload_max": 100},
+      {"ready": false, "versions": {"yt-dlp": "1.1"}, "gpu": [], "remote": true, "asr": false, "proxy": false, "proxy_address": null, "upload_max": 100},
+      {"ready": false, "versions": {}, "gpu": [], "remote": true, "asr": false, "proxy": true, "proxy_address": "http://example.org", "upload_max": 100}
+    ],
+    "media_unavailable": [
+      {"$tuple": [409, "media_vot", "AI-перевод аудио недоступен на сервере"]},
+      {"$tuple": [409, "media_asr", "Распознавание речи не настроено на сервере"]},
+      null
+    ],
+    "media_limits": ["playlist", "media_confirm", "clip"],
+    "media_release": ["6.1.1", "v2026.01.01"]
+  },
+  "test_library_previews_and_result_exclusions": {
+    "media_sources": [{"items": [{"id": "first", "name": "ФАЙЛ.MP3", "path": "каталог/ФАЙЛ.MP3", "size": 0}, {"id": "second", "name": "другое", "path": "другое", "size": null}]}],
+    "media_previews.changes": [{"0": [{"id": "first", "name": "ФАЙЛ.MP3", "path": "каталог/ФАЙЛ.MP3", "size": 0, "preview": "audio/mpeg"}, {"id": "second", "name": "другое", "path": "другое", "size": null}]}],
+    "media_previews": [null],
+    "output_files": [[{"$path": "a/я"}, {"$path": "b"}]]
+  },
+  "test_scripts_match_posix_quoting_and_do_not_mix_environment": {
+    "download_script": ["#!/bin/sh\nif [ -n \"$STUDIO_DOWNLOAD_ARCHIVE\" ]; then\n    set -- --download-archive \"$STUDIO_DOWNLOAD_ARCHIVE\" \"$@\"\nfi\nif [ -n \"$STUDIO_YOUTUBE_LOGIN\" ]; then\n    set -- --cookies \"$STUDIO_YOUTUBE_LOGIN\" \"$@\"\nfi\nexec \"${STUDIO_VERIFIED_YTDLP:-/usr/bin/yt-dlp}\" --format mp4+aac 'a'\"'\"'b' 'x\"y' '*.mkv' '' --option=val 'ролик' '$1' @%+=:,./- \"$@\" --foo 'two words'\n"],
+    "converter_script": ["#!/bin/bash\nargs=()\nrecord=false\nfor arg in \"$@\"; do\n  if [[ \"$arg\" == -i ]]; then args+=(-protocol_whitelist file,pipe); fi\n  if [[ \"$arg\" == -progress || \"$arg\" == -y ]]; then record=true; fi\n  args+=(\"$arg\")\ndone\nif $record; then printf \"%q \" ffmpeg \"${args[@]}\" > '/tmp/one'\"'\"'s copy/след'; fi\nexec /usr/bin/ffmpeg \"${args[@]}\"\n"],
+    "worker_environment": [
+      {"PATH": "/bin", "HOME": "/home", "TMPDIR": "/home", "DENO_DIR": "/home/deno"},
+      {"HOME": "/home", "TMPDIR": "/home", "DENO_DIR": "/cache", "http_proxy": "http://127.0.0.1:8080", "https_proxy": "http://127.0.0.1:8080", "HTTP_PROXY": "http://127.0.0.1:8080", "HTTPS_PROXY": "http://127.0.0.1:8080", "ALL_PROXY": "http://127.0.0.1:8080", "NODE_USE_ENV_PROXY": "1", "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1", "STUDIO_MEDIA_DATA": "/data"}
+    ],
+    "worker_services": [{"ASR_URL": "http://example.org"}]
+  },
+  "test_file_limits_and_download_failures": {
+    "track_inputs": [".srt", ""],
+    "worker_limit": ["", "quota", "size"],
+    "download_failure": ["youtube_login", "blocked", "network"]
+  }
+}

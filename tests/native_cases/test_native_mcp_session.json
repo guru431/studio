@@ -1,0 +1,55 @@
+{
+  "test_server_validation_and_retained_values": {
+    "mcp_ids_valid": [true, false, false, false, false, true],
+    "mcp_name_valid": [true, false, false, false, true, false],
+    "mcp_session_valid": [false, false, false, false, false, true],
+    "mcp_connection_values": [
+      {"$tuple": ["old", {"X-Note": "example"}]},
+      {"$tuple": ["old", {}]},
+      {"$tuple": ["old", {"X-Note": "example"}]},
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      {"$sha256": "b3c315083d2bb7aa51bcf6dc560b9982ef5ae8bf3c871adbe85492ef1ed48d47"},
+      null,
+      {"$tuple": ["", {"X-Note": "example"}]},
+      {"$tuple": ["value", {"X-Note": "example"}]},
+      null,
+      null
+    ]
+  },
+  "test_contract_and_repeated_observation": {
+    "mcp_signature": ["2b552a264321eb7f13ba9c8db03359c40d3b33980708cbea708980848a37c449"],
+    "mcp_review": ["inherit", "confirm", "inherit", "deny", "inherit", "inherit"],
+    "mcp_contract_decision": ["allow", "allow", "review", "allow", "allow", "allow", "review", "review", "allow", "allow", "allow", "allow"]
+  },
+  "test_catalog_and_call_candidates": {
+    "mcp_catalog_tools": [
+      {"$sha256": "c8a466ce6bc6e0ae79408c7d545caf548d2d70577162baabecb460b5714cb817"},
+      [],
+      {"$sha256": "701a47f6505463343f503e7a660cce1059561cf17e498c82ed81faa6a1c36c2b"}
+    ],
+    "mcp_chat_tools": [
+      {"$sha256": "821f0b3760dc0e9ccc5cc0228bd7e323c4e1981efe21bc1363e6096f440c7508"},
+      {"$sha256": "0a0b9ccd245ac6b27da47b7c48dcbfb1ba10879dc04f9b04484784660ef14fb3"},
+      {"$sha256": "d53c5cbbfe283a031f3fbca0664f6514fd7f131ced9813269905d3de715ac526"},
+      {"$sha256": "d7190b0fcf450b35d77f16d5064112b464a14716e44f36e2f8d6a2ec9d1d66fc"},
+      [],
+      [],
+      [],
+      [],
+      {"$sha256": "6cadfe8b4ba3483c2a7c899a25e15b559306279da321969b9d1f97cda279a39d"},
+      {"$sha256": "3ecadbc9d56a4150b1323829c0fea414bb33fc04453304e6322d3002b1795138"},
+      {"$sha256": "b5b9e5865f675b07a8300dd5c51224bfae13de8adbf1f1c3590fa3d03a8f5927"},
+      {"$sha256": "a46722057f816dcc3693f17feea0205644c8c68c47d035e350d085c0ec298132"},
+      {"$sha256": "a46722057f816dcc3693f17feea0205644c8c68c47d035e350d085c0ec298132"}
+    ],
+    "mcp_without_specs": [[{"function": {"name": "web", "title": " x "}}, {"function": {"name": "upload", "_meta": {"studio/confirm": true}}}]]
+  },
+  "test_cache_order_forget_and_attachment_visibility": {
+    "mcp_chat_media": [[{"id": 1, "name": "имя", "mime": "audio/wav", "size": 2, "created": 3}]]
+  }
+}

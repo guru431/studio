@@ -1,0 +1,5 @@
+{
+  "test_speech_page_keeps_tied_cursor_owner_and_global_queue_order": {
+    "result": [[{"id": "b", "created": 20, "text": "b1", "voice_name": "v", "media_id": null, "state": "queued", "detail": 1, "revision": [{"$tuple": ["b1", "queued", 1, null, [], null]}]}, {"id": "a", "created": 20, "text": "a1", "voice_name": "v", "media_id": null, "state": "queued", "detail": 2, "revision": [{"$tuple": ["a1", "queued", 2, null, [], null]}, {"$tuple": ["a2", "done", null, null, [], null]}]}]]
+  }
+}

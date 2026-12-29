@@ -1,0 +1,86 @@
+{
+  "test_reminders_after_view_and_revocation": {
+    "run": [{"$tuple": [[null, null, {"$tuple": ["code/2/p/c", "code-c", {"$set": ["b", "c"]}]}, {"$tuple": ["code/2/p/c", "code-c", {"$set": ["a", "c"]}]}, null], {"project": "p", "sent": {"a": {"$tuple": [1, 15]}, "b": {"$tuple": [1, 20]}}, "at": 1, "seen": 10}]}]
+  },
+  "test_mail_window_and_login_source": {
+    "mail_limit": [
+      {"$tuple": [{"$tuple": ["DELETE FROM email_limits WHERE started < ?", {"$tuple": [-86301]}]}, {"$tuple": ["INSERT INTO email_limits(key,started,count) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET started = CASE WHEN started <= ? THEN excluded.started ELSE started END, count = CASE WHEN started <= ? THEN excluded.count ELSE count + excluded.count END WHERE started <= ? OR count + excluded.count <= ?", {"$tuple": ["key", 99, 2, 39, 39, 39, 5]}]}]},
+      {"$tuple": [null, {"$tuple": ["INSERT INTO email_limits(key,started,count) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET started = CASE WHEN started <= ? THEN excluded.started ELSE started END, count = CASE WHEN started <= ? THEN excluded.count ELSE count + excluded.count END WHERE started <= ? OR count + excluded.count <= ?", {"$tuple": ["key", 100, 2, 40, 40, 40, 5]}]}]},
+      {"$tuple": [null, {"$tuple": ["INSERT INTO email_limits(key,started,count) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET started = CASE WHEN started <= ? THEN excluded.started ELSE started END, count = CASE WHEN started <= ? THEN excluded.count ELSE count + excluded.count END WHERE started <= ? OR count + excluded.count <= ?", {"$tuple": ["key", 3699, 2, 3639, 3639, 3639, 5]}]}]},
+      {"$tuple": [{"$tuple": ["DELETE FROM email_limits WHERE started < ?", {"$tuple": [-82700]}]}, {"$tuple": ["INSERT INTO email_limits(key,started,count) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET started = CASE WHEN started <= ? THEN excluded.started ELSE started END, count = CASE WHEN started <= ? THEN excluded.count ELSE count + excluded.count END WHERE started <= ? OR count + excluded.count <= ?", {"$tuple": ["key", 3700, 2, 3640, 3640, 3640, 5]}]}]}
+    ],
+    "mail_token_valid": [
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      false,
+      false
+    ],
+    "login_notice_query": [{"$tuple": ["SELECT EXISTS(SELECT 1 FROM security_events WHERE user_id=?1 AND kind='login' AND created>=?2) AND NOT EXISTS(SELECT 1 FROM security_events WHERE user_id=?1 AND kind='login' AND created>=?2 AND device IS ?3 AND ip IS ?4 AND (detail IS NULL OR detail IS ?5))", {"$tuple": [7, 10, null, "ip", "browser"]}]}],
+    "event_match": [
+      {"$tuple": ["😀я", null]},
+      {"$tuple": ["😀я", {"$tuple": ["SELECT id FROM security_events WHERE user_id = ? AND kind = ? AND detail IS ? AND session IS ? AND ip IS ? AND created >= ? ORDER BY id DESC LIMIT 1", {"$tuple": [1, "login_fail", "😀я", null, "ip", 20]}]}]}
+    ],
+    "event_writes": [
+      [{"$tuple": ["INSERT INTO security_events(user_id, created, kind, detail, device, session, ip, count, first) SELECT ?, ?, ?, ?, ?, ?, ?, 1, NULL WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)", {"$tuple": [1, 50, "login", "😀я", null, null, "ip", 1]}]}, {"$tuple": ["DELETE FROM security_events WHERE user_id = ? AND (created < ? OR id <= (SELECT id FROM security_events WHERE user_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?))", {"$tuple": [1, -150, 1, 30]}]}],
+      [{"$tuple": ["UPDATE security_events SET count = count + 1, first = COALESCE(first, created), created = ? WHERE id = ?", {"$tuple": [50, 8]}]}],
+      [{"$tuple": ["INSERT INTO security_events(user_id, created, kind, detail, device, session, ip, count, first) SELECT ?, ?, ?, ?, ?, ?, ?, 1, NULL WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)", {"$tuple": [1, 50, "login_fail", "😀я", null, null, "ip", 1]}]}, {"$tuple": ["DELETE FROM security_events WHERE user_id = ? AND kind IN (?, ?) AND id <= (SELECT id FROM security_events WHERE user_id = ? AND kind IN (?, ?) ORDER BY id DESC LIMIT 1 OFFSET ?)", {"$tuple": [1, "login_fail", "totp_fail", 1, "login_fail", "totp_fail", 5]}]}, {"$tuple": ["DELETE FROM security_events WHERE user_id = ? AND (created < ? OR id <= (SELECT id FROM security_events WHERE user_id = ? ORDER BY id DESC LIMIT 1 OFFSET ?))", {"$tuple": [1, -150, 1, 30]}]}],
+      [{"$tuple": ["UPDATE security_events SET count = count + 1, first = COALESCE(first, created), created = ? WHERE id = ?", {"$tuple": [50, 8]}]}]
+    ]
+  },
+  "test_connection_edits_preserve_trusted_fields_and_original_mapping": {
+    "connection_key_change": [null, "changed", "deleted", "changed", "changed"],
+    "adopt_links": [[{"$tuple": ["INSERT OR IGNORE INTO section_links(user_id, section, connection_id, models, created) VALUES (?, ?, ?, ?, ?)", {"$tuple": [3, "chat", 1, "[]", 0]}]}]],
+    "legacy_links": [[{"$tuple": ["[\"chat\", \"photo\"]", 1]}, {"$tuple": ["[]", 4]}]],
+    "error_args": [
+      {"$tuple": ["только администратор может менять доверенные параметры модели", 403]},
+      {"$tuple": ["только администратор может менять доверенные параметры модели", 403]},
+      {"$tuple": ["только администратор может менять доверенные параметры модели", 403]},
+      {"$tuple": ["путь озвучки должен начинаться с /speech/"]}
+    ]
+  },
+  "test_streaming_export_rechecks_references_and_manifest": {
+    "run": [{"format": "studio-export", "version": 1, "created": 2, "schema": 1, "user": {}, "sections": ["chat"], "counts": {"images": 4, "chats": 1, "files": 1}, "files": [{"path": "path", "media_id": "ok", "mime": "text/plain", "size": 5, "sha256": "sum", "download_name": "test", "created": 5}], "entries": [{"path": "images/0001.json", "sha256": "hash"}, {"path": "chats/a.json", "sha256": "hash"}], "missing": ["absent"]}],
+    "export_counts": ["SELECT (SELECT count(*) FROM chats WHERE user_id = ?1 AND deleted IS NULL), (SELECT count(*) FROM images WHERE user_id = ?1 AND deleted IS NULL) + (SELECT count(*) FROM (SELECT 1) WHERE user_id = ?1), (SELECT count(*) FROM chats WHERE user_id = ?1 AND deleted IS NULL AND protected_used = 1)"]
+  },
+  "test_related_scans_and_preview_owners": {
+    "scope_scans": [
+      {"$tuple": ["SELECT s.origin, EXISTS(SELECT 1 FROM translations t WHERE t.user_id=s.user_id AND t.scan_id=s.id) FROM scans s WHERE s.user_id=?1 AND s.id=?2", {"$tuple": [1, "id"]}]},
+      {"$tuple": ["SELECT s.origin, EXISTS(SELECT 1 FROM translations t WHERE t.user_id=s.user_id AND t.scan_id=s.id) FROM scans s WHERE s.user_id=?1 AND s.id IN (SELECT id FROM scans WHERE user_id=?1 AND source_media_id=?2 UNION SELECT scan_id FROM scan_pages WHERE user_id=?1 AND media_id=?2 UNION SELECT value FROM json_each(?3))", {"$tuple": [1, "id", "[]"]}]},
+      {"$tuple": ["SELECT s.origin, EXISTS(SELECT 1 FROM translations t WHERE t.user_id=s.user_id AND t.scan_id=s.id) FROM scans s WHERE s.user_id=?1 AND s.id IN (SELECT id FROM scans WHERE user_id=?1 AND source_media_id=?2 UNION SELECT scan_id FROM scan_pages WHERE user_id=?1 AND media_id=?2 UNION SELECT value FROM json_each(?3))", {"$tuple": [1, "id", "[\"scan\"]"]}]}
+    ],
+    "restricted_assets": [{"$tuple": ["WITH wanted(uid, mid) AS (SELECT value ->> 0, value ->> 1 FROM json_each(:assets)), closed(section) AS (SELECT value FROM json_each(:closed)), locked_scans AS ( SELECT s.id, s.user_id, s.source_media_id FROM scans s WHERE s.user_id IN (SELECT uid FROM wanted) AND ('ocr' IN closed OR ('chat' IN closed AND s.origin = 'chat') OR ('translate' IN closed AND EXISTS (SELECT 1 FROM translations t WHERE t.user_id = s.user_id AND t.scan_id = s.id)))) SELECT w.* FROM wanted w JOIN chat_project_files f ON f.user_id = w.uid AND f.media_id = w.mid WHERE f.source_section IN closed UNION SELECT w.* FROM wanted w JOIN project_file_trash f ON f.user_id = w.uid AND f.media_id = w.mid WHERE f.source_section IN closed UNION SELECT w.* FROM wanted w JOIN mcp_section_files f ON f.user_id = w.uid AND f.media_id = w.mid JOIN mcp_section_jobs j ON j.id = f.job_id WHERE j.section IN closed UNION SELECT w.* FROM wanted w JOIN mcp_gallery_trash g ON g.user_id = w.uid AND w.mid IN (g.media_id, g.source_media_id) WHERE g.section IN closed UNION SELECT w.* FROM wanted w JOIN locked_scans s ON s.user_id = w.uid AND s.source_media_id = w.mid UNION SELECT w.* FROM wanted w JOIN scan_pages p ON p.media_id = w.mid AND p.user_id = w.uid JOIN locked_scans s ON s.id = p.scan_id AND s.user_id = w.uid UNION SELECT w.* FROM wanted w JOIN chat_share_files f ON f.media_id = w.mid JOIN chat_shares s ON s.id = f.share_id AND s.user_id = w.uid WHERE (s.item_kind = 'scans' AND s.item_id IN (SELECT id FROM locked_scans WHERE user_id = w.uid)) OR s.item_kind IN (SELECT value FROM json_each(:item_kinds)) OR (COALESCE(s.item_kind, '') = '' AND CASE WHEN COALESCE(s.chat_id, '') != '' THEN 'chat' ELSE 'code' END IN closed) UNION SELECT w.* FROM wanted w JOIN chat_media r ON r.user_id = w.uid AND w.mid IN (r.media_id)", {"assets": "[[1, \"own\"]]", "closed": "[\"chat\"]", "item_kinds": "[\"chat_media\"]"}]}]
+  },
+  "test_search_write_plan_and_hidden_thumbnails": {
+    "search_index_writes": [[{"$tuple": ["DELETE FROM search_docs WHERE section = ? AND item IN (SELECT id FROM images WHERE deleted IS NOT NULL)", {"$tuple": ["photo"]}]}, {"$tuple": ["DELETE FROM search_docs WHERE section = ? AND item IN (SELECT id FROM chats WHERE deleted IS NOT NULL)", {"$tuple": ["chat"]}]}, {"$tuple": ["INSERT INTO search(search) VALUES ('delete-all')", {"$tuple": []}]}, {"$tuple": ["INSERT INTO search(rowid, body) SELECT id, body FROM search_docs", {"$tuple": []}]}]],
+    "index_document": [{"$tuple": [{"$tuple": ["DELETE FROM search_docs WHERE section = ? AND item = ?", {"$tuple": ["photo", "p"]}]}, {"$tuple": ["SELECT 1 FROM images WHERE id = ? AND deleted IS NULL", {"$tuple": ["p"]}]}, [{"$tuple": ["INSERT INTO search_docs(section, item, part, user_id, model, created, body) SELECT 1", {"$tuple": ["p"]}]}]]}],
+    "search_metadata_queries": [[{"$tuple": ["SELECT d.id AS doc, t.prompt AS title, md.id AS thumbnail FROM search_docs d NOT INDEXED LEFT JOIN images t ON t.id = d.item AND t.user_id = d.user_id AND t.deleted IS NULL LEFT JOIN media md ON md.id = t.media_id AND md.user_id = t.user_id AND md.has_thumb = 1 AND md.mime LIKE 'image/%' WHERE d.user_id = ? AND d.id IN (?)", {"$tuple": [8, 3]}]}]],
+    "search_metadata": [{"$map": [[1, {"doc": 1}], [2, {"doc": 2, "thumbnail": "q"}]]}]
+  },
+  "test_bridge_delivery_after_membership_change_and_reconnect": {
+    "recovered_event": [
+      {"$tuple": [{"project": "p", "chat": "c", "project_name": null, "e": {"k": "done", "status": "done"}}, true, 50, {"project": "p", "chat": "c", "status": "done", "ago": 70, "e": {"status": "done"}}]},
+      {"$tuple": [{"project": "p", "chat": "c", "project_name": null, "e": {"k": "done", "status": "done"}}, true, 50, {"project": "p", "chat": "c", "status": "done", "ago": 10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000, "e": {"status": "done"}}]}
+    ],
+    "agent_session_valid": [false]
+  }
+}

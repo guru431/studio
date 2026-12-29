@@ -1,21 +1,10 @@
-"""Совместимость повторов и контекста хода с эталоном."""
+"""Проверка повторов и контекста хода."""
 from types import SimpleNamespace as Record
 
-import pytest
-
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
-def same(name, *args):
-    expected = getattr(reference, name)(*args)
-    result = getattr(core, name)(*args)
-    assert result == expected, name
-    return result
-
-
-def test_compaction_selection_forced_retry_and_changed_history():
+def test_compaction_selection_forced_retry_and_changed_history(golden):
     import chat_limits as limits
     messages = [dict(role=role, content="x" * 8000) for role in ["system", "user", "assistant", "user"]]
 
@@ -35,10 +24,10 @@ def test_compaction_selection_forced_retry_and_changed_history():
         for compacted in (False, True):
             for mcp in (None, 2):
                 inputs = force, compacted, mcp
-                assert list(run(core, *inputs)) == list(run(reference, *inputs))
+                golden.check("run", list(run(core, *inputs)))
 
 
-def test_tool_calls_overflow_and_confirmation_identity():
+def test_tool_calls_overflow_and_confirmation_identity(golden):
     import chat_limits as limits
     import web
 
@@ -46,29 +35,28 @@ def test_tool_calls_overflow_and_confirmation_identity():
     task = Record(mcp=Record(calls={"x": (None, "tool", "srv", {})}, specs=[1]), tools=["search"],
                   mcp_rules="", messages=[dict(role="system", content="base")], _web_on=lambda: True)
     for offer in (True, False):
-        same("turn_request_messages", task, offer, web.specs, limits, "MCP")
+        golden(core.turn_request_messages, task, offer, web.specs, limits, "MCP")
     for n in (0, limits.CALLS_PER_ROUND):
         for confirmed in (remote, Record(**vars(remote)), None):
             task.confirmed = confirmed
             args = task, remote, n, {}, lambda *args: True, web.args_of, limits
-            _, _, prompt = same("turn_mcp_action", *args)
+            _, _, prompt = golden(core.turn_mcp_action, *args)
             assert (prompt is not None) == (n == 0 and confirmed is not remote)
-        same("turn_builtin_action", "ask_user", "ask", n, limits)
+        golden(core.turn_builtin_action, "ask_user", "ask", n, limits)
         for kind in ("unknown", "search"):
-            same("turn_web_action", task, remote, kind, n, web, limits)
-    for api in (core, reference):
-        task.messages = []
-        api.turn_tool_response(task, remote, {"text": "reply"}, lambda s: s["text"])
-        assert task.messages == [{"role": "tool", "tool_call_id": "id", "content": "reply"}]
+            golden(core.turn_web_action, task, remote, kind, n, web, limits)
+    task.messages = []
+    core.turn_tool_response(task, remote, {"text": "reply"}, lambda s: s["text"])
+    assert task.messages == [{"role": "tool", "tool_call_id": "id", "content": "reply"}]
     for limit in (None, 2, 4000):
         task.limit, task.ratio = limit, 3.5
         task._compact_tool_results = lambda budget, offer: 12
-        same("turn_fit_result", task, {"text": "я" * 9000}, limits)
-    same("turn_retain_queries", "c", 1)
+        golden(core.turn_fit_result, task, {"text": "я" * 9000}, limits)
+    golden(core.turn_retain_queries, "c", 1)
 
 
-def test_scans_checkpoint_and_chat_stream_timing():
-    same("turn_scan_query", ["a", "b"])
+def test_scans_checkpoint_and_chat_stream_timing(golden):
+    assert core.turn_scan_query(["a", "b"]) == ('SELECT state, detail FROM scans WHERE id IN (?, ?)', ('a', 'b'))
 
     def run(api):
         events = []
@@ -85,10 +73,10 @@ def test_scans_checkpoint_and_chat_stream_timing():
                                 ("think", None, 3), ("done", {}, 4)):
             yield feed.accept(kind, data, now, "d", lambda _: False)
 
-    assert list(run(core)) == list(run(reference))
+    golden.check("run", list(run(core)))
 
 
-def test_cleaner_replacement_clipping_and_final_error():
+def test_cleaner_replacement_clipping_and_final_error(golden):
     import chat_limits as limits
 
     def run(api):
@@ -118,4 +106,4 @@ def test_cleaner_replacement_clipping_and_final_error():
         for ending in ("stop", "length", None):
             yield api.turn_completion(task, ending, [], "abc", False, limits), task.content
 
-    assert list(run(core)) == list(run(reference))
+    golden.check("run", list(run(core)))

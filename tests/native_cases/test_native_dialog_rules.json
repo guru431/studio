@@ -1,0 +1,87 @@
+{
+  "test_profile_switch_and_validation_precedence": {
+    "dialog_profile_target": [null, null, {"$tuple": [null, "name"]}],
+    "dialog_profile_issue": [
+      "cleaner_web",
+      "protected",
+      "cleaner_web",
+      "protected",
+      "cleaner",
+      "cleaner",
+      "thinking",
+      "thinking",
+      "thinking",
+      "thinking",
+      "thinking",
+      "thinking",
+      "cleaner_web",
+      "protected",
+      "cleaner_web",
+      "protected",
+      "cleaner",
+      "cleaner",
+      "thinking",
+      "thinking",
+      "thinking",
+      "thinking",
+      "thinking",
+      "thinking",
+      "cleaner_web",
+      "protected",
+      "cleaner_web",
+      "protected",
+      "cleaner",
+      "cleaner",
+      "thinking",
+      "thinking",
+      "thinking",
+      "thinking",
+      "thinking",
+      "thinking"
+    ],
+    "dialog_tool_support": [false, true],
+    "dialog_pending_model": [true, false],
+    "dialog_skill_valid": [true, false, true, false]
+  },
+  "test_turn_metrics_do_not_count_silent_calls": {
+    "run": [{"$tuple": [{"in": 3}, 0.5, {"temperature": 0.1}, [{"in": 2}], "x�"]}, {"$tuple": [{"in": 1}, null, {}, [], "x�"]}],
+    "dialog_end_round": [
+      {"$tuple": [null, "stop", [{"$tuple": ["id", "n", "{}"]}], ""]},
+      {"$tuple": [null, "stop", [{"$tuple": ["id", "n", "{}"]}], "word"]},
+      {"$tuple": [null, null, [{"$tuple": ["id", "n", "{}"]}], ""]},
+      {"$tuple": [null, "stop", [{"$tuple": ["id", "n", "{}"]}], "word"]},
+      {"$tuple": [null, null, [{"$tuple": ["id", "n", "{}"]}], ""]},
+      {"$tuple": [null, null, [{"$tuple": ["id", "n", "{}"]}], "word"]}
+    ]
+  },
+  "test_item_snapshot_uses_only_public_fields": {
+    "dialog_shared_record": [
+      {"$tuple": [null, {"$tuple": [{"title": "title", "messages": [], "item": {"kind": "scans", "pages": [{"n": 1, "state": "done", "text": "page"}], "attachments": [{"file": "s"}]}}, ["s"]]}]},
+      {"$tuple": [null, {"$tuple": [{"title": "title", "messages": [], "item": {"kind": "scans", "pages": [{"n": 1, "state": "done", "text": "page"}], "attachments": [{"file": "s"}]}}, ["s"]]}]},
+      {"$tuple": [null, {"$tuple": [{"title": "title", "messages": [], "item": {"kind": "scans", "pages": [{"n": 1, "state": "done", "text": "page"}], "attachments": [{"file": "s"}]}}, ["s"]]}]},
+      {"$tuple": [null, {"$tuple": [{"title": "title", "messages": [], "item": {"kind": "translations", "source": "source", "text": "text", "source_lang": "ru", "target_lang": "en", "markdown": false, "attachments": [{"file": "s"}]}}, ["s"]]}]},
+      {"$tuple": [null, {"$tuple": [{"title": "title", "messages": [], "item": {"kind": "translations", "source": "source", "text": "text", "source_lang": "ru", "target_lang": "en", "markdown": false, "attachments": [{"file": "s"}]}}, ["s"]]}]},
+      {"$tuple": [null, {"$tuple": [{"title": "title", "messages": [], "item": {"kind": "translations", "source": "source", "text": "text", "source_lang": "ru", "target_lang": "en", "markdown": false, "attachments": [{"file": "s"}]}}, ["s"]]}]},
+      {"$tuple": [null, {"$tuple": [{"title": "title", "messages": [], "item": {"kind": "transcripts", "duration": 1, "segments": [], "attachments": [{"file": "l"}]}}, ["l"]]}]},
+      {"$tuple": [null, {"$tuple": [{"title": "title", "messages": [], "item": {"kind": "transcripts", "duration": 1, "segments": [], "attachments": [{"file": "l"}]}}, ["l"]]}]},
+      {"$tuple": [null, {"$tuple": [{"title": "title", "messages": [], "item": {"kind": "transcripts", "duration": 1, "segments": [], "attachments": [{"file": "l"}]}}, ["l"]]}]},
+      {"$tuple": [null, {"$tuple": [{"title": "", "messages": [], "item": {"kind": "images", "prompt": "p", "model": "m", "file": {"file": "m"}, "size": "large"}}, ["m"]]}]},
+      {"$tuple": ["waiting", null]},
+      {"$tuple": ["waiting", null]},
+      {"$tuple": [null, {"$tuple": [{"title": "", "messages": [], "item": {"kind": "videos", "prompt": "p", "model": "m", "file": {"file": "m"}, "seconds": 3}}, ["m"]]}]},
+      {"$tuple": ["waiting", null]},
+      {"$tuple": ["waiting", null]},
+      {"$tuple": [null, {"$tuple": [{"title": "текст", "messages": [], "item": {"kind": "speeches", "records": [{"text": "текст", "voice": "voice", "duration": 1, "file": {"file": "m"}}]}}, ["m"]]}]},
+      {"$tuple": ["empty", null]},
+      {"$tuple": ["running", null]},
+      {"$tuple": [null, {"$tuple": [{"title": "текст", "messages": [], "item": {"kind": "speech_chats", "records": [{"text": "текст", "voice": "voice", "duration": 1, "file": {"file": "m"}}]}}, ["m"]]}]},
+      {"$tuple": ["empty", null]},
+      {"$tuple": ["running", null]}
+    ]
+  },
+  "test_mcp_chunk_receipts_and_tool_access": {
+    "mcp_upload_verified": [false, false, false, true, true, false, false, false],
+    "mcp_file_delivery": ["remote", "gone", "inline", "preview", "remote", "gone", "inline", "gone"],
+    "mcp_search_allowed": [true, false]
+  }
+}

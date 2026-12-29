@@ -1,0 +1,128 @@
+{
+  "test_archive_query_cursors_and_ids_are_separate_values": {
+    "archive_page": [
+      {"$tuple": ["SELECT * FROM translations WHERE user_id = ? AND deleted IS NULL ORDER BY created, id LIMIT ?", {"$tuple": [4, 2]}]},
+      {"$tuple": ["SELECT * FROM translations WHERE user_id = ? AND deleted IS NULL AND (created > ? OR (created = ? AND id > ?)) ORDER BY created, id LIMIT ?", {"$tuple": [4, 3, 3, "файл'?", 2]}]},
+      {"$tuple": ["SELECT * FROM translations WHERE user_id = ? AND deleted IS NULL AND (created > ? OR (created = ? AND id > ?)) ORDER BY created, id LIMIT ?", {"$tuple": [4, 3, 3, "id2", 2]}]}
+    ],
+    "archive_gallery_page": [
+      {"$tuple": ["SELECT * FROM (SELECT * FROM videos) WHERE user_id = ? AND (created, id) > (?, ?) ORDER BY created, id LIMIT ?", {"$tuple": [4, -1, "", 2]}]},
+      {"$tuple": ["SELECT * FROM (SELECT * FROM videos) WHERE user_id = ? AND (created, id) > (?, ?) ORDER BY created, id LIMIT ?", {"$tuple": [4, 3, "файл'?", 2]}]},
+      {"$tuple": ["SELECT * FROM (SELECT * FROM videos) WHERE user_id = ? AND (created, id) > (?, ?) ORDER BY created, id LIMIT ?", {"$tuple": [4, 3, "id2", 2]}]}
+    ],
+    "archive_parts": [
+      {"$tuple": ["SELECT scan_id, n, state, text, recognized, detail, media_id FROM scan_pages WHERE user_id = ? AND scan_id IN (?, ?) ORDER BY scan_id, n", {"$tuple": [2, "файл'?", "id2"]}]},
+      {"$tuple": ["SELECT p.translation_id, t.kind = 'photo' AS photo, p.n, p.state, p.detail, CASE WHEN t.kind = 'photo' THEN p.source END AS source, CASE WHEN t.kind = 'photo' THEN p.text END AS text, p.box FROM translation_parts p JOIN translations t ON t.id = p.translation_id WHERE p.translation_id IN (?, ?) ORDER BY p.translation_id, p.n", {"$tuple": ["файл'?", "id2"]}]},
+      {"$tuple": ["SELECT * FROM voice_samples s WHERE user_id = ? AND voice_id IN (?, ?) AND s.deleted IS NULL ORDER BY created, id", {"$tuple": [2, "файл'?", "id2"]}]},
+      {"$tuple": ["SELECT f.transcript_id, f.media_id, m.download_name FROM transcript_files f JOIN media m ON m.id = f.media_id AND m.user_id = f.user_id WHERE f.user_id = ? AND f.transcript_id IN (?, ?) ORDER BY f.rowid", {"$tuple": [2, "файл'?", "id2"]}]}
+    ],
+    "archive_protected": [{"$tuple": ["SELECT 1 FROM translations WHERE user_id = ? AND id IN (?,?) AND protected", {"$tuple": [4, "файл'?", "id2"]}]}],
+    "search_snippets": [{"$tuple": ["SELECT rowid, snippet(search, 0, ?, ?, '…', ?) FROM search WHERE search MATCH ? AND rowid IN (?,?)", {"$tuple": ["[", "]", 25, "\"запрос\"", 30, 9]}]}],
+    "search_models": [{"$tuple": ["SELECT DISTINCT d.section, d.model FROM search_docs d WHERE d.user_id = ? AND d.model IS NOT NULL AND id IN (?,?) AND deleted IS NULL ORDER BY d.section, d.model", {"$tuple": [4, 4, 4]}]}],
+    "activity_replies": [{"$tuple": ["SELECT m.id, m.created, c.title FROM messages m JOIN chats c ON c.id = m.chat_id WHERE c.user_id = ? AND c.deleted IS NULL AND m.id IN (?, ?)", {"$tuple": [4, "a", "b"]}]}],
+    "activity_gallery": ["SELECT * FROM (SELECT * FROM images) WHERE user_id = ? AND (finished >= ? OR (finished IS NULL AND status IN ('queued', 'running', 'waiting_gpu', 'saving'))) GROUP BY mcp_job_id ORDER BY created DESC"],
+    "activity_typical": [
+      {"$tuple": ["SELECT finished - MAX(created, COALESCE(LAG(finished) OVER (PARTITION BY user_id ORDER BY finished), created)) FROM (SELECT user_id, created, finished FROM images WHERE state = 'done' AND finished IS NOT NULL AND model = ? ORDER BY finished DESC LIMIT ?)", {"$tuple": ["large", 20]}]},
+      {"$tuple": ["SELECT finished - MAX(created, COALESCE(LAG(finished) OVER (PARTITION BY user_id ORDER BY finished), created)) FROM (SELECT user_id, created, finished FROM speeches WHERE state = 'done' AND finished IS NOT NULL ORDER BY finished DESC LIMIT ?)", {"$tuple": [20]}]},
+      {"$tuple": ["SELECT finished - MAX(created, COALESCE(LAG(finished) OVER (PARTITION BY user_id ORDER BY finished), created)) FROM (SELECT user_id, created, finished FROM images WHERE state = 'done' AND finished IS NOT NULL ORDER BY finished DESC LIMIT ?)", {"$tuple": [20]}]},
+      {"$tuple": ["SELECT finished - MAX(created, COALESCE(LAG(finished) OVER (PARTITION BY user_id ORDER BY finished), created)) FROM (SELECT user_id, created, finished FROM speeches WHERE state = 'done' AND finished IS NOT NULL ORDER BY finished DESC LIMIT ?)", {"$tuple": [20]}]},
+      {"$tuple": ["SELECT finished - MAX(created, COALESCE(LAG(finished) OVER (PARTITION BY user_id ORDER BY finished), created)) FROM (SELECT user_id, created, finished FROM images WHERE state = 'done' AND finished IS NOT NULL ORDER BY finished DESC LIMIT ?)", {"$tuple": [20]}]},
+      {"$tuple": ["SELECT finished - MAX(created, COALESCE(LAG(finished) OVER (PARTITION BY user_id ORDER BY finished), created)) FROM (SELECT user_id, created, finished FROM speeches WHERE state = 'done' AND finished IS NOT NULL ORDER BY finished DESC LIMIT ?)", {"$tuple": [20]}]}
+    ],
+    "activity_minutes": [null, null, 1, 1, 2]
+  },
+  "test_scopes_and_protected_origins": {
+    "media_scope_query": [{"$tuple": ["SELECT j.section FROM mcp_section_files f JOIN mcp_section_jobs j ON j.id = f.job_id WHERE f.user_id = ?1 AND f.media_id = ?2 UNION SELECT section FROM mcp_gallery_trash WHERE user_id = ?1 AND ?2 IN (media_id, source_media_id) UNION SELECT source_section FROM chat_project_files WHERE user_id = ?1 AND media_id = ?2 AND source_section IS NOT NULL UNION SELECT source_section FROM project_file_trash WHERE user_id = ?1 AND media_id = ?2 AND source_section IS NOT NULL UNION SELECT ?3 WHERE EXISTS (SELECT 1 FROM attachments WHERE user_id = ?1 AND (media_id = ?2)) OR EXISTS (SELECT 1 FROM chat_media WHERE user_id = ?1 AND (media_id = ?2)) OR EXISTS (SELECT 1 FROM chat_project_files WHERE user_id = ?1 AND (media_id = ?2)) OR EXISTS (SELECT 1 FROM project_file_trash WHERE user_id = ?1 AND (media_id = ?2)) UNION SELECT ?4 WHERE EXISTS (SELECT 1 FROM images WHERE user_id = ?1 AND (media_id = ?2 OR source_media_id = ?2 OR mask_media_id = ?2)) UNION SELECT ?5 WHERE EXISTS (SELECT 1 FROM videos WHERE user_id = ?1 AND (media_id = ?2 OR source_media_id = ?2)) UNION SELECT ?6 WHERE EXISTS (SELECT 1 FROM transcripts WHERE user_id = ?1 AND (source_media_id = ?2 OR result_media_id = ?2 OR listen_media_id = ?2)) OR EXISTS (SELECT 1 FROM transcript_files WHERE user_id = ?1 AND (media_id = ?2)) UNION SELECT ?7 WHERE EXISTS (SELECT 1 FROM voices WHERE user_id = ?1 AND (media_id = ?2)) OR EXISTS (SELECT 1 FROM voice_samples WHERE user_id = ?1 AND (media_id = ?2)) OR EXISTS (SELECT 1 FROM speeches WHERE user_id = ?1 AND (media_id = ?2 OR previous_media_id = ?2)) UNION SELECT ?8 WHERE EXISTS (SELECT 1 FROM translations WHERE user_id = ?1 AND (source_media_id = ?2))", {"$tuple": [7, "file-id", "chat", "photo", "video", "transcribe", "speech", "translate"]}]}],
+    "restricted_query": [
+      "WITH wanted(uid, mid) AS (SELECT value ->> 0, value ->> 1 FROM json_each(:assets)), closed(section) AS (SELECT value FROM json_each(:closed)), locked_scans AS ( SELECT s.id, s.user_id, s.source_media_id FROM scans s WHERE s.user_id IN (SELECT uid FROM wanted) AND ('ocr' IN closed OR ('chat' IN closed AND s.origin = 'chat') OR ('translate' IN closed AND EXISTS (SELECT 1 FROM translations t WHERE t.user_id = s.user_id AND t.scan_id = s.id)))) SELECT w.* FROM wanted w JOIN chat_project_files f ON f.user_id = w.uid AND f.media_id = w.mid WHERE f.source_section IN closed UNION SELECT w.* FROM wanted w JOIN project_file_trash f ON f.user_id = w.uid AND f.media_id = w.mid WHERE f.source_section IN closed UNION SELECT w.* FROM wanted w JOIN mcp_section_files f ON f.user_id = w.uid AND f.media_id = w.mid JOIN mcp_section_jobs j ON j.id = f.job_id WHERE j.section IN closed UNION SELECT w.* FROM wanted w JOIN mcp_gallery_trash g ON g.user_id = w.uid AND w.mid IN (g.media_id, g.source_media_id) WHERE g.section IN closed UNION SELECT w.* FROM wanted w JOIN locked_scans s ON s.user_id = w.uid AND s.source_media_id = w.mid UNION SELECT w.* FROM wanted w JOIN scan_pages p ON p.media_id = w.mid AND p.user_id = w.uid JOIN locked_scans s ON s.id = p.scan_id AND s.user_id = w.uid UNION SELECT w.* FROM wanted w JOIN chat_share_files f ON f.media_id = w.mid JOIN chat_shares s ON s.id = f.share_id AND s.user_id = w.uid WHERE (s.item_kind = 'scans' AND s.item_id IN (SELECT id FROM locked_scans WHERE user_id = w.uid)) OR s.item_kind IN (SELECT value FROM json_each(:item_kinds)) OR (COALESCE(s.item_kind, '') = '' AND CASE WHEN COALESCE(s.chat_id, '') != '' THEN 'chat' ELSE 'code' END IN closed)",
+      {"$sha256": "399f75cd1727b9f5ce2f367d6955bc00ac29c967eb0365f3947259844b0373a9"},
+      {"$sha256": "3c46bf990a174992681b719ae47de782beb4ecb317b2a995e6369f1569d71fb7"}
+    ],
+    "stream_session": [
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ],
+    "section_protected": [true, false]
+  },
+  "test_owner_filters_and_event_windows": {
+    "section_rows": [
+      {"$tuple": ["SELECT connection_id, models FROM section_links WHERE (user_id IS ? OR user_id IS NULL) AND section = ? AND enabled = ? ORDER BY user_id IS NULL, created, rowid", {"$tuple": [null, "chat", 1]}]},
+      {"$tuple": ["SELECT connection_id, models FROM section_links WHERE user_id IS ? AND section = ? AND enabled = ? ORDER BY user_id IS NULL, created, rowid", {"$tuple": [null, "chat", 1]}]},
+      {"$tuple": ["SELECT connection_id, models FROM section_links WHERE (user_id IS ? OR user_id IS NULL) AND section = ? AND enabled = ? ORDER BY user_id IS NULL, created, rowid", {"$tuple": [123, "chat", 1]}]},
+      {"$tuple": ["SELECT connection_id, models FROM section_links WHERE user_id IS ? AND section = ? AND enabled = ? ORDER BY user_id IS NULL, created, rowid", {"$tuple": [123, "chat", 1]}]}
+    ],
+    "connection_rows": [
+      {"$tuple": ["SELECT id, user_id FROM connections WHERE id = ? AND user_id IS ? AND enabled = ?", {"$tuple": [22, null, 1]}]},
+      {"$tuple": ["SELECT id, user_id FROM connections WHERE (user_id IS ? OR user_id IS NULL) AND enabled = ? ORDER BY user_id IS NULL, id", {"$tuple": [null, 1]}]},
+      {"$tuple": ["SELECT id, user_id FROM connections WHERE id = ? AND (user_id IS ? OR user_id IS NULL) AND enabled = ?", {"$tuple": [22, null, 1]}]},
+      {"$tuple": ["SELECT id, user_id FROM connections WHERE (user_id IS ? OR user_id IS NULL) AND enabled = ? ORDER BY user_id IS NULL, id", {"$tuple": [null, 1]}]},
+      {"$tuple": ["SELECT id, user_id FROM connections WHERE id = ? AND user_id IS ? AND enabled = ?", {"$tuple": [22, 123, 1]}]},
+      {"$tuple": ["SELECT id, user_id FROM connections WHERE (user_id IS ? OR user_id IS NULL) AND enabled = ? ORDER BY user_id IS NULL, id", {"$tuple": [123, 1]}]},
+      {"$tuple": ["SELECT id, user_id FROM connections WHERE id = ? AND (user_id IS ? OR user_id IS NULL) AND enabled = ?", {"$tuple": [22, 123, 1]}]},
+      {"$tuple": ["SELECT id, user_id FROM connections WHERE (user_id IS ? OR user_id IS NULL) AND enabled = ? ORDER BY user_id IS NULL, id", {"$tuple": [123, 1]}]}
+    ],
+    "section_update": [
+      {"$tuple": ["UPDATE users SET name = ?, misc = ? WHERE id = ?", {"$tuple": ["a?", 5, 18]}]},
+      {"$tuple": ["UPDATE connections SET name = ?, misc = ? WHERE id = ? AND user_id IS ?", {"$tuple": ["a?", 5, 18, null]}]},
+      {"$tuple": ["UPDATE users SET name = ?, misc = ? WHERE id = ?", {"$tuple": ["a?", 5, 18]}]},
+      {"$tuple": ["UPDATE connections SET name = ?, misc = ? WHERE id = ? AND user_id IS ?", {"$tuple": ["a?", 5, 18, 123]}]}
+    ],
+    "event_page": [
+      {"$tuple": ["SELECT id, created, kind, detail, device, session, ip, count, first FROM security_events WHERE user_id = ? ORDER BY id DESC LIMIT ?", {"$tuple": [4, 25]}]},
+      {"$tuple": ["SELECT id, created, kind, agent_id, agent_name, device, ip FROM agent_events WHERE user_id = ? AND kind IN (?,?) ORDER BY id DESC LIMIT ?", {"$tuple": [4, "enroll", "offline", 25]}]},
+      {"$tuple": ["SELECT id, created, kind, detail, device, session, ip, count, first FROM security_events WHERE user_id = ? AND id < ? ORDER BY id DESC LIMIT ?", {"$tuple": [4, 0, 25]}]},
+      {"$tuple": ["SELECT id, created, kind, agent_id, agent_name, device, ip FROM agent_events WHERE user_id = ? AND id < ? AND kind IN (?,?) ORDER BY id DESC LIMIT ?", {"$tuple": [4, 0, "enroll", "offline", 25]}]},
+      {"$tuple": ["SELECT id, created, kind, detail, device, session, ip, count, first FROM security_events WHERE user_id = ? AND id < ? ORDER BY id DESC LIMIT ?", {"$tuple": [4, 1180591620717411303424, 25]}]},
+      {"$tuple": ["SELECT id, created, kind, agent_id, agent_name, device, ip FROM agent_events WHERE user_id = ? AND id < ? AND kind IN (?,?) ORDER BY id DESC LIMIT ?", {"$tuple": [4, 1180591620717411303424, "enroll", "offline", 25]}]}
+    ],
+    "event_prune": [{"$tuple": ["DELETE FROM security_events WHERE user_id = ? AND kind IN (?, ?) AND id <= (SELECT id FROM security_events WHERE user_id = ? AND kind IN (?, ?) ORDER BY id DESC LIMIT 1 OFFSET ?)", {"$tuple": [4, "login_fail", "totp_fail", 4, "login_fail", "totp_fail", 200]}]}]
+  }
+}

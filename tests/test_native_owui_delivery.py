@@ -1,56 +1,44 @@
-"""Совместимость состояния выдачи Open WebUI с эталоном."""
+"""Проверка состояния выдачи Open WebUI."""
 import asyncio
 from types import SimpleNamespace as Record
 
-import pytest
-
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
-def same(name, *args):
-    expected = getattr(reference, name)(*args)
-    result = getattr(core, name)(*args)
-    assert result == expected, name
-    return result
-
-
-def test_account_credentials_and_refresh_retry_preserve_request_id():
+def test_account_credentials_and_refresh_retry_preserve_request_id(golden):
     account = Record(user_id=3, label="имя", base_url="u", cert_pem=None, version="1", state="ok")
-    same("owui_registration", account, b"a", b"b", 123.)
-    same("owui_file_current", ("u", None, "ok"), account)
-    assert not same("owui_file_current", ("u", "changed", "ok"), account)
-    same("owui_watch_query", "session", 3, 10)
-    same("owui_duplicate", [{"id": 2}], "x", None, lambda r: {"owui_user_id": "x"})
-    for api in (core, reference):
-        secret = Record(session_id="test", refresh_token="abc", pending_request_id=None)
-        fresh, body = api.owui_refresh(secret, lambda: Record(hex="new"))
-        assert fresh and body == {"refresh_token": "abc", "request_id": "new"}
-        assert api.owui_refresh(secret, None) == (False, body)
-        assert reference.json_decode(api.owui_secret(secret)) == vars(secret)
-        cache = {}
-        assert api.owui_token_put(cache, 3, {"token": "test"}, 100., 30) == "test"
-        assert cache == {3: ("test", 130.)}
-        attempts = {3: [10., 10.]}
-        api.owui_attempt_finished(attempts, 3, 10., False)
-        assert attempts == {3: [10.]}
+    golden(core.owui_registration, account, b"a", b"b", 123.)
+    assert core.owui_file_current(("u", None, "ok"), account) is True
+    assert not golden(core.owui_file_current, ("u", "changed", "ok"), account)
+    golden(core.owui_watch_query, "session", 3, 10)
+    assert core.owui_duplicate([{"id": 2}], "x", None, lambda r: {"owui_user_id": "x"}) is True
+    secret = Record(session_id="test", refresh_token="abc", pending_request_id=None)
+    fresh, body = core.owui_refresh(secret, lambda: Record(hex="new"))
+    assert fresh and body == {"refresh_token": "abc", "request_id": "new"}
+    assert core.owui_refresh(secret, None) == (False, body)
+    assert vars(secret) == {'session_id': 'test', 'refresh_token': 'abc', 'pending_request_id': 'new'}
+    cache = {}
+    assert core.owui_token_put(cache, 3, {"token": "test"}, 100., 30) == "test"
+    assert cache == {3: ("test", 130.)}
+    attempts = {3: [10., 10.]}
+    core.owui_attempt_finished(attempts, 3, 10., False)
+    assert attempts == {3: [10.]}
 
 
-def test_stream_checks_on_ping_and_finishes_after_relogin():
+def test_stream_checks_on_ping_and_finishes_after_relogin(golden):
     def run(api):
         feed = api.OwuiFeed(0, 3)
         for t, event in [(1, {"type": "x", "text": "🙂"}), (2, None), (4, {"type": "y"}),
                          (5, {"type": "link", "state": "relogin"})]:
             yield feed.due(event, t), feed.frame(event)
 
-    assert list(run(core)) == list(run(reference))
+    golden.check("run", list(run(core)))
     for action, answers in (("answer", None), ("approve", {}), ("answer", {}), ("reject", None)):
-        same("owui_resolve_body", Record(call_id="ask", action=action, answers=answers))
-    same("owui_submitted", {"a": Record(model_dump=lambda: {"option": "a"})})
+        golden(core.owui_resolve_body, Record(call_id="ask", action=action, answers=answers))
+    assert core.owui_submitted({"a": Record(model_dump=lambda: {"option": "a"})}) == {'a': {'option': 'a'}}
 
 
-def test_socket_observers_and_chat_removal_do_not_revive_stale_link():
+def test_socket_observers_and_chat_removal_do_not_revive_stale_link(golden):
     class Watch:
         session = (2, "s")
 
@@ -83,4 +71,4 @@ def test_socket_observers_and_chat_removal_do_not_revive_stale_link():
         api.owui_detach(watches, watch)
         yield watches
 
-    assert list(run(core)) == list(run(reference))
+    golden.check("run", list(run(core)))

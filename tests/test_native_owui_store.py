@@ -3,12 +3,9 @@ from contextlib import closing
 import sqlite3
 from types import SimpleNamespace
 
-import pytest
 
 from owui_tokens import Secret
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
 def _accounts(api):
@@ -59,5 +56,5 @@ def _accounts(api):
         assert tokens == {aid: ("new", 72)}
 
 
-def test_persistent_session_and_short_lived_token():
-    assert list(_accounts(core)) == list(_accounts(reference))
+def test_persistent_session_and_short_lived_token(golden):
+    golden.check("_accounts", list(_accounts(core)))

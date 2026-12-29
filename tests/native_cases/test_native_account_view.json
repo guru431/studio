@@ -1,0 +1,29 @@
+{
+  "test_profile_keeps_unknown_preferences_and_returns_only_public_fields": {
+    "account_profile": [
+      {"id": 1, "login": "alice", "name": "Алиса", "email": null, "theme": "dark", "timezone": "UTC", "screen_lock_timeout": 90, "computer_pin_timeout": 60, "password_reset": null, "is_admin": false, "email_codes": true, "login_notice": true, "screen_lock": true, "exa_key": false, "pin": true, "ldap": false, "memory_on": false, "managed_https": false, "accent": "orange", "views": {"photo": "tiles", "other": [1]}, "model_source_order": ["mcp:2"], "code_defaults": {}, "screen_lock_sections": ["chat"]},
+      {"id": 1, "login": "alice", "name": "Алиса", "email": null, "theme": "dark", "timezone": "UTC", "screen_lock_timeout": 90, "computer_pin_timeout": 60, "password_reset": null, "is_admin": true, "email_codes": true, "login_notice": true, "screen_lock": true, "exa_key": false, "pin": true, "ldap": false, "memory_on": false, "managed_https": true, "accent": "blue", "views": {"photo": "tiles", "other": [1]}, "model_source_order": ["api:5", "mcp:2"], "code_defaults": {}, "screen_lock_sections": ["chat"]}
+    ],
+    "profile_views": [
+      {"accent": "blue", "photo": "tiles", "other": [1], "model_source_order": ["api:5", "mcp:2"]},
+      {"accent": "old", "photo": "tiles", "other": [1], "model_source_order": []}
+    ]
+  },
+  "test_profile_priorities_allow_previous_order_but_reject_gaps_and_duplicates": {
+    "profile_defaults": [
+      {"claude": {"priority": 1, "model": "m"}, "codex": {"priority": 2, "model": null}, "opencode": {"priority": 3, "model": "m"}},
+      {"claude": {"priority": 1, "model": "m"}, "codex": {"priority": 2, "model": "m"}, "opencode": {"priority": 3, "model": "m"}, "studio": {"priority": 4}}
+    ]
+  },
+  "test_sessions_and_events_preserve_legacy_dates_and_stable_order": {
+    "account_sessions": [[{"id": "d", "current": true, "created": null, "active": 1, "browser": null, "os": null, "model": null, "label": null, "ip": null, "device": "tablet", "push": true, "ntfy": false}, {"id": "b", "current": false, "created": null, "active": 6.5, "browser": null, "os": null, "model": null, "label": null, "ip": null, "device": "phone", "push": true, "ntfy": false}, {"id": "c", "current": false, "created": null, "active": 6.5, "browser": null, "os": null, "model": null, "label": null, "ip": null, "device": "phone", "push": true, "ntfy": false}, {"id": "a", "current": false, "created": null, "active": null, "browser": null, "os": null, "model": null, "label": null, "ip": null, "device": "phone", "push": true, "ntfy": false}]],
+    "account_events": [
+      {"items": [{"id": 4, "created": 2, "kind": "login", "detail": null, "device": null, "session": "d", "ip": null, "count": 1, "first": null, "current": true}], "next": 4},
+      {"items": [{"id": 4, "created": 2, "kind": "login", "detail": null, "device": null, "session": "d", "ip": null, "count": 1, "first": null, "current": false}], "next": null}
+    ]
+  },
+  "test_access_distinguishes_unavailable_computers_and_deleted_projects": {
+    "account_project_names": [{"p": "Б"}],
+    "account_access": [{"members": [{"computer_id": 3, "computer": "PC", "project": "p", "name": "Б", "missing": false, "user_id": 4, "login": "alice", "disabled": false, "created": 1, "role": "read", "expires": null}, {"computer_id": 9, "computer": "PC", "project": "p", "name": null, "missing": null, "user_id": 4, "login": "alice", "disabled": false, "created": 1, "role": "read", "expires": null}, {"computer_id": 2, "computer": "PC", "project": "p", "name": null, "missing": true, "user_id": 4, "login": "alice", "disabled": false, "created": 1, "role": "read", "expires": null}], "chat_members": [{"project": "p", "user_id": 4, "login": "alice", "disabled": false, "role": "read", "expires": null, "name": "chat"}], "shares": [{"id": "s", "kind": "code", "title": "Title", "item_id": null, "item_kind": null, "chat_id": null, "computer_id": 3, "session_id": null, "trashed": true, "protected": false, "computer": null, "project": "p", "name": "Б", "missing": false, "created": 1, "expires": null, "views": 3, "viewed": 2, "fails": 0}, {"id": "s", "kind": "chat", "title": "Title", "item_id": null, "item_kind": null, "chat_id": "q", "computer_id": null, "session_id": null, "trashed": true, "protected": false, "computer": null, "project": "p", "created": 1, "expires": null, "views": 3, "viewed": 2, "fails": 0}, {"id": "s", "kind": "photo", "title": "Title", "item_id": "i", "item_kind": null, "chat_id": null, "computer_id": null, "session_id": null, "trashed": true, "protected": false, "computer": null, "project": "p", "created": 1, "expires": null, "views": 3, "viewed": 2, "fails": 0}]}]
+  }
+}

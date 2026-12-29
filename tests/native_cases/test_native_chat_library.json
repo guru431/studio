@@ -1,0 +1,27 @@
+{
+  "test_member_project_card_and_dialog_redaction": {
+    "chat_project_card": [{"id": "x", "name": "Проект", "description": "", "context": "Личный текст", "created": 0, "inbox": true, "memory_on": true}],
+    "chat_project_list": [{"items": [{"id": "x", "name": "Проект", "description": "", "context": "Личный текст", "created": 0, "inbox": false, "memory_on": false, "member_count": 2, "pinned": true}, {"id": "x", "name": "Проект", "description": "", "created": 0, "role": "editor", "inbox": false, "pinned": true}]}],
+    "chat_member_preview": [{"dialogs": [{"title": "a", "writable": 0}], "files": [2], "dialog_count": 8, "file_count": 3, "page_size": 1, "write": false}],
+    "shared_dialog": [{"title": "Диалог", "messages": [{"role": "user", "content": "ok", "skill": "n"}, {"role": "user", "content": "", "skill": null}]}]
+  },
+  "test_library_values_and_additive_upgrade": {
+    "library_skill_defaults": [
+      [{"$tuple": ["a", "ru", "n", "d", "t", "chat", 1, 0, 0]}, {"$tuple": ["b", "ru", "n", "d", "t", "chat", 1, 0, 1]}, {"$tuple": ["c", "ru", "n", "d", "t", "chat", 1, 0, 2]}],
+      [{"$tuple": ["c", "ru", "n", "d", "t", "chat", 1, 0, 4]}]
+    ]
+  },
+  "test_project_sources_and_archive_mapping": {
+    "project_file_bindings": [{"$tuple": [[{"$tuple": ["a-1", "f", 1]}], [{"$tuple": ["id", 1, "m", "a-1", "f", 0.0, "a"]}]]}],
+    "project_trash_bindings": [[{"$tuple": ["x", "x", 10.0, 1, "project", 2, "top", "папка", 9.0, null, null, null, "[]", null]}, {"$tuple": ["y", "x", 10.0, 1, "project", 2, "x", "file", 9.0, 0.0, "m", null, "[]", 3]}]]
+  },
+  "test_upload_reservations_duplicate_and_missing_chunks": {
+    "project_upload_mode": ["new", "reject"],
+    "project_block_action": [
+      {"$tuple": ["append", {"$bytes": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"}]},
+      {"$tuple": ["repeat", null]},
+      {"$tuple": ["mismatch", null]},
+      {"$tuple": ["retry", null]}
+    ]
+  }
+}

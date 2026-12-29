@@ -5,12 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
-def test_only_permitted_knowledge_bases_and_own_attachments():
+def test_only_permitted_knowledge_bases_and_own_attachments(golden):
     with closing(sqlite3.connect(":memory:")) as db:
         db.executescript("""
             CREATE TABLE knowledge_bases(id, user_id, deleted, created);
@@ -30,7 +28,7 @@ def test_only_permitted_knowledge_bases_and_own_attachments():
             for mode in ("any", "all", "visible"):
                 args = (1, admin, mode, ids)
                 q = core.knowledge_bases_query(*args)
-                assert q == reference.knowledge_bases_query(*args)
+                golden.check("knowledge_bases_query", q)
                 assert ids[-1] not in q[0]
                 rows = db.execute(*q).fetchall()
                 if mode == "all":
@@ -39,22 +37,22 @@ def test_only_permitted_knowledge_bases_and_own_attachments():
                     assert {r[0] for r in rows} == ({"mine", "allowed", "shared"} | ({"blocked"} if admin else set()))
         args = (1, ["mine", "allowed"], ("one", "two"))
         query = core.knowledge_scope_query(*args)
-        assert query == reference.knowledge_scope_query(*args)
+        golden.check("knowledge_scope_query", query)
         assert dict(db.execute(*query)) == {"own": "Личный", "accessible": "Открытый", "a1": "Своя"}
         assert core.knowledge_scope_query(1, [], ()) == ("", [])
 
 
-def test_deadline_mark_filter_and_private_scope():
+def test_deadline_mark_filter_and_private_scope(golden):
     with closing(sqlite3.connect(":memory:")) as db:
         db.execute("CREATE TABLE kb_completed(user_id, doc_id, item)")
         for shared, done in ((False, True), (True, True), (True, False), (False, False)):
             args = (1, "doc", "key", shared, done)
             query = core.deadline_query(*args)
-            assert query == reference.deadline_query(*args)
+            golden.check("deadline_query", query)
             db.execute(*query)
             for uid in (1, 2):
                 query = core.deadline_lookup(uid, "deadlines", shared)
-                assert query == reference.deadline_lookup(uid, "deadlines", shared)
+                golden.check("deadline_lookup", query)
                 assert db.execute(*query).fetchall() == ([("doc", "key")] if done and (uid == 1 or shared) else [])
     assert core.deadline_lookup(1, "person", True) is None
     cache = {}
@@ -62,30 +60,29 @@ def test_deadline_mark_filter_and_private_scope():
     assert not result["may_mark_shared"] and list(cache) == [(1, "x"), (2, "x")]
 
 
-def test_search_ids_groups_and_limits():
+def test_search_ids_groups_and_limits(golden):
     for match in ("", '"договор"*'):
         args = (match, {"a": 1, "Книга": 2}, 30)
-        assert core.knowledge_search_queries(*args) == reference.knowledge_search_queries(*args)
+        golden.check("knowledge_search_queries", core.knowledge_search_queries(*args))
     opts = SimpleNamespace(document_id="", recent=True, limit=2)
     assert core.knowledge_filter(opts, {"a": 1, "b": 2}, {"b": "date"}, 9) == ({"b": 2}, 9, 2)
     opts.document_id = "a"
     with pytest.raises(ValueError):
         core.knowledge_filter(opts, {"a": 1}, {}, 9)
-    for module in (reference, core):
-        assert module.knowledge_groups("k", [3, 1, 3], lambda ids: [(3,), (1,)]) == ([1, 3], [("k", 1), ("k", 3)])
-        assert module.knowledge_groups("k", None, None) == ([], [])
-        with pytest.raises(ValueError, match="такой группы нет"):
-            module.knowledge_groups("k", [5], lambda ids: [])
-        with pytest.raises(ValueError, match="хотя бы одну"):
-            module.knowledge_groups("k", [], None)
-        assert module.knowledge_chat_bases("c", ["b", "a", "b"]) == (["b", "a"], [("c", "b"), ("c", "a")])
-        assert module.knowledge_hit_ids([SimpleNamespace(doc_id=i) for i in ("b", "a", "b")]) == ["b", "a"]
-        assert module.knowledge_reference("имя:" + "a"*64, 1) == ("имя", "a"*64)
-        assert module.knowledge_reference("имя:" + "a"*64, 0) is None
-        assert module.knowledge_full("a", "текст", (0,))["masked"]
-        assert module.knowledge_reveal(["a", 9], 1) == {"value": "a", "seconds": 120}
-        for n in (-1, 0, 2, 2**120):
-            assert module.knowledge_reveal(["a", 9], n) is None
-        limits = (1, 5, 7)
-        for usage, exceeded in (((0, 4, 4), False), ((1, 0, 0), True), ((0, 5, 4), True), ((0, 4, 5), True)):
-            assert module.knowledge_quota(usage, limits, "🙂", b"xx", b"1") is exceeded
+    assert core.knowledge_groups("k", [3, 1, 3], lambda ids: [(3,), (1,)]) == ([1, 3], [("k", 1), ("k", 3)])
+    assert core.knowledge_groups("k", None, None) == ([], [])
+    with pytest.raises(ValueError, match="такой группы нет"):
+        core.knowledge_groups("k", [5], lambda ids: [])
+    with pytest.raises(ValueError, match="хотя бы одну"):
+        core.knowledge_groups("k", [], None)
+    assert core.knowledge_chat_bases("c", ["b", "a", "b"]) == (["b", "a"], [("c", "b"), ("c", "a")])
+    assert core.knowledge_hit_ids([SimpleNamespace(doc_id=i) for i in ("b", "a", "b")]) == ["b", "a"]
+    assert core.knowledge_reference("имя:" + "a"*64, 1) == ("имя", "a"*64)
+    assert core.knowledge_reference("имя:" + "a"*64, 0) is None
+    assert core.knowledge_full("a", "текст", (0,))["masked"]
+    assert core.knowledge_reveal(["a", 9], 1) == {"value": "a", "seconds": 120}
+    for n in (-1, 0, 2, 2**120):
+        assert core.knowledge_reveal(["a", 9], n) is None
+    limits = (1, 5, 7)
+    for usage, exceeded in (((0, 4, 4), False), ((1, 0, 0), True), ((0, 5, 4), True), ((0, 4, 5), True)):
+        assert core.knowledge_quota(usage, limits, "🙂", b"xx", b"1") is exceeded

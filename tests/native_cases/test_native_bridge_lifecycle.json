@@ -1,0 +1,69 @@
+{
+  "test_frame_json_size_budget_and_old_surrogate": {
+    "bridge_frame_json": [
+      {},
+      {"$error": "ValueError", "args": {"$tuple": ["json"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["json"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["json"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["frame"]}},
+      {"$sha256": "861e327768326fc9383c4d43d60c6e91315e06ffd4dc02a9f3b5d0ace6b0d206"},
+      {"$sha256": "5b8072ec4c9925e0af286c9eefa31c4162252ec85e015cfc993953f43c3e801b"}
+    ]
+  },
+  "test_welcome_status_and_channel_capabilities": {
+    "agent_welcome": [
+      {"t": "welcome", "agent_id": 1, "name": "x", "login": "user", "studio_version": "1.0", "completions": true, "pending_asks": true, "open_asks": true, "completion_turn": true},
+      {"t": "welcome", "agent_id": 1, "name": "x", "login": "user", "android_v1": true, "android_release": null, "studio_version": "1.0", "completions": true, "pending_asks": true, "open_asks": true, "completion_turn": true, "studio_info": {"allowed": true}},
+      {"t": "welcome", "agent_id": 1, "name": "x", "login": "user", "studio_version": "1.0", "completions": true, "pending_asks": true, "open_asks": true, "completion_turn": true, "studio_info": {"allowed": true}}
+    ],
+    "bridge_frame_kind": [
+      {"$error": "ValueError", "args": {"$tuple": ["t"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["t"]}},
+      "ev",
+      "res",
+      {"$error": "ValueError", "args": {"$tuple": ["t"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["t"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["t"]}},
+      "studio_api",
+      {"$error": "ValueError", "args": {"$tuple": ["t"]}},
+      "ev",
+      "res",
+      {"$error": "ValueError", "args": {"$tuple": ["t"]}},
+      "studio_check",
+      null,
+      {"$error": "ValueError", "args": {"$tuple": ["t"]}},
+      "completions",
+      "ev",
+      "res",
+      {"$error": "ValueError", "args": {"$tuple": ["t"]}},
+      "studio_check",
+      null,
+      "studio_status",
+      null,
+      "studio_status"
+    ],
+    "frame_state": [{"studio_install": "ready", "studio": true}, {"studio_install": "ready", "studio": true}, {"studio_install": "error", "studio": false}]
+  },
+  "test_project_events_and_android_notifications": {
+    "bridge_event_done": [true, true, true, false],
+    "bridge_push_body": [{"ru": "Android: готово", "en": "Android: done"}, null, null, null],
+    "bridge_event_targets": [
+      {"$tuple": [{"project": "aaaaaaaaaaaaaaaa", "chat": "11111111-2222-3333-4444-555555555555", "project_name": "demo", "e": {"k": "done", "status": "done", "attention": "abc"}}, [{"$namespace": {"project": null}}, {"$namespace": {"project": "aaaaaaaaaaaaaaaa"}}]]},
+      {"$tuple": [{"project": "aaaaaaaaaaaaaaaa", "chat": "11111111-2222-3333-4444-555555555555", "project_name": "demo", "e": {"k": "done", "status": "stopped", "attention": "abc"}}, [{"$namespace": {"project": null}}, {"$namespace": {"project": "aaaaaaaaaaaaaaaa"}}]]},
+      {"$tuple": [{"project": "aaaaaaaaaaaaaaaa", "chat": "11111111-2222-3333-4444-555555555555", "project_name": "demo", "e": {"k": "done", "status": "error", "attention": "abc"}}, [{"$namespace": {"project": null}}, {"$namespace": {"project": "aaaaaaaaaaaaaaaa"}}]]},
+      {"$tuple": [{"project": "aaaaaaaaaaaaaaaa", "chat": "11111111-2222-3333-4444-555555555555", "project_name": "demo", "e": {"k": "done", "status": "skipped"}}, [{"$namespace": {"project": null}}, {"$namespace": {"project": "aaaaaaaaaaaaaaaa"}}]]}
+    ]
+  },
+  "test_unsubscribe_and_card_pruning_keep_other_session_and_offline_cards": {
+    "bridge_close_targets": [
+      [{"$tuple": [{"$namespace": {"user_id": 1, "hello": {"desktop": true}}}, {"t": "close", "session": "session"}]}, {"$tuple": [{"$namespace": {"user_id": 1, "hello": {}}}, {"t": "close", "session": "session"}]}],
+      [{"$tuple": [{"$namespace": {"user_id": 1, "hello": {"desktop": true}}}, {"t": "desktop_close", "session": "session"}]}]
+    ],
+    "bridge_reminders": [[{"$tuple": [{"$tuple": [2, "p", "n"]}, {}, {"$namespace": {"user_id": 1, "hello": {}}}]}]],
+    "reminder_state": [{"$map": [[{"$tuple": [1, "p", "y"]}, {"check": 1}], [{"$tuple": [2, "p", "n"]}, {}], [{"$tuple": [9, "p", "z"]}, {"check": 0}]]}],
+    "pruned": [
+      {"$map": [[{"$tuple": [1, "p", "y"]}, {"check": 1}], [{"$tuple": [2, "p", "n"]}, {}], [{"$tuple": [9, "p", "z"]}, {"check": 0}]]},
+      {"$map": [[{"$tuple": [2, "p", "n"]}, {}], [{"$tuple": [9, "p", "z"]}, {"check": 0}]]}
+    ]
+  }
+}

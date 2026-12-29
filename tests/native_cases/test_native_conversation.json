@@ -1,0 +1,282 @@
+{
+  "test_project_names_and_batch_import_without_writes": {
+    "project_name": [
+      null,
+      "file",
+      null,
+      "file",
+      null,
+      "_Nul",
+      "№",
+      "№",
+      null,
+      "_lPt³.pdf",
+      "conin$",
+      "conin$",
+      null,
+      "x_",
+      "x",
+      "x",
+      "..abc",
+      "abc",
+      null,
+      "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀",
+      null,
+      "a_b",
+      null,
+      "a_b"
+    ],
+    "available_project_name": ["ẞ (3).Txt", "x.aaaaaaaaaaaaaaaaaaaaaaaaa (2)"],
+    "project_import": [["exists", "exists", null, "exists", null, "exists", "exists", "invalid", "too_large", "invalid", "invalid", null, "exists"]]
+  },
+  "test_project_tree_visibility_reparent_and_index": {
+    "project_reparent": [[{"$tuple": [{"id": "a", "parent_id": "h", "name": "a.txt", "media_id": "m", "user_id": 2}, "f"]}]],
+    "project_preview": [[{"path": "dir/", "dir": true}, {"path": "dir/sub/", "dir": true}, {"path": "dir/sub/docs/", "dir": true}, {"path": "dir/sub/docs/a.txt", "dir": false}, {"path": "b", "dir": false}, {"path": "чат.docx", "dir": false, "from_chat": true}]],
+    "project_totals": [{"dir": {"size": 12, "files": 1, "folders": 3}, "empty": {"size": 0, "files": 0, "folders": 0}}],
+    "project_index": [{"pending": 1, "failed": 1, "unsupported": 1, "empty": 1}]
+  },
+  "test_mcp_pages_truncation_empty_filtered_page_and_repeated_cursor": {
+    "mcp_page": [
+      {"$tuple": [null, [null], null, true]},
+      {"$tuple": [null, [null, {}], null, false]},
+      {"$tuple": [null, [null], null, true]},
+      {"$tuple": [null, [null, {}], null, false]},
+      {"$tuple": [null, [null], null, true]},
+      {"$tuple": [null, [null, {}], null, true]},
+      {"$tuple": [null, [null], null, true]},
+      {"$tuple": [null, [null, {}], null, true]},
+      {"$tuple": [null, [null], null, true]},
+      {"$tuple": [null, [null, {}], null, true]},
+      {"$tuple": [null, [null], null, true]},
+      {"$tuple": [null, [null, {}], null, false]},
+      {"$tuple": [null, [{"name": "a", "title": "", "description": "abcd", "arguments": []}], null, false]},
+      {"$tuple": [null, [{"name": "a", "title": "", "description": "abcd", "arguments": []}], null, false]},
+      {"$tuple": [null, [{"name": "a", "title": "", "description": "abcd", "arguments": []}], null, false]},
+      {"$tuple": [null, [{"name": "a", "title": "", "description": "abcd", "arguments": []}], null, false]},
+      {"$tuple": [null, [{"name": "a", "title": "", "description": "abcd", "arguments": []}], null, true]},
+      {"$tuple": [null, [{"name": "a", "title": "", "description": "abcd", "arguments": []}], "next", false]},
+      {"$tuple": [null, [{"name": "a", "title": "", "description": "abcd", "arguments": []}], null, true]},
+      {"$tuple": ["cursor", [], null, false]},
+      {"$tuple": [null, [{"name": "a", "title": "", "description": "abcd", "arguments": []}], null, true]},
+      {"$tuple": ["cursor", [], null, false]},
+      {"$tuple": [null, [{"name": "a", "title": "", "description": "abcd", "arguments": []}], null, false]},
+      {"$tuple": [null, [{"name": "a", "title": "", "description": "abcd", "arguments": []}], null, false]},
+      {"$tuple": [null, [{"uri": "x"}], null, false]},
+      {"$tuple": [null, [{"uri": "x"}], null, false]},
+      {"$tuple": [null, [{"uri": "x"}], null, false]},
+      {"$tuple": [null, [{"uri": "x"}], null, false]},
+      {"$tuple": [null, [{"uri": "x"}], null, true]},
+      {"$tuple": [null, [{"uri": "x"}], "next", false]},
+      {"$tuple": [null, [{"uri": "x"}], null, true]},
+      {"$tuple": ["cursor", [], null, false]},
+      {"$tuple": [null, [{"uri": "x"}], null, true]},
+      {"$tuple": ["cursor", [], null, false]},
+      {"$tuple": [null, [{"uri": "x"}], null, false]},
+      {"$tuple": [null, [{"uri": "x"}], null, false]},
+      {"$tuple": ["list", [], null, false]},
+      {"$tuple": ["cursor", [], null, false]}
+    ]
+  },
+  "test_mcp_texts_count_unicode_bytes_and_only_user_prompts": {
+    "mcp_tool_valid": [true, false, false, true, false],
+    "prompt_valid": [true, false, false, true, false, false],
+    "mcp_prompt_text": ["a", "a😀\n", "a😀\n\nб", "a😀\n\nб\n\n", "a😀\n\nб\n\n\ud800", "a😀\n\nб\n\n\ud800"],
+    "mcp_resource_text": [null, null, null, null, "a😀б\ud800", "a😀б\ud800"],
+    "mcp_suggestions": [[{"title": "start", "text": "read", "source": "mcp", "server": "server", "prompt": {"sid": 4, "name": "start", "arguments": []}}]]
+  },
+  "test_mcp_offers_name_collisions_limits_and_unified_search": {
+    "mcp_offers": [
+      {"$tuple": [[{"$tuple": ["mcp_poisk__web_search_ddgs", {"name": "web_search_ddgs", "inputSchema": {}, "_meta": {"studio/web-search": "ddgs"}, "description": "😀😀😀😀😀😀😀😀😀😀😀😀"}, {"type": "function", "function": {"name": "mcp_poisk__web_search_ddgs", "description": "Поиск: web_search_ddgs. 😀😀😀", "parameters": {}}}, true, true]}], true]},
+      {"$tuple": [[{"$tuple": ["mcp_poisk__web_search_ddgs", {"name": "web_search_ddgs", "inputSchema": {}, "_meta": {"studio/web-search": "ddgs"}, "description": "😀😀😀😀😀😀😀😀😀😀😀😀"}, {"type": "function", "function": {"name": "mcp_poisk__web_search_ddgs", "description": "Поиск: web_search_ddgs. 😀😀😀", "parameters": {}}}, true, false]}], true]},
+      {"$tuple": [[{"$tuple": ["mcp_poisk__web_search_ddgs", {"name": "web_search_ddgs", "inputSchema": {}, "_meta": {"studio/web-search": "ddgs"}, "description": "😀😀😀😀😀😀😀😀😀😀😀😀"}, {"type": "function", "function": {"name": "mcp_poisk__web_search_ddgs", "description": "Поиск: web_search_ddgs. 😀😀😀", "parameters": {}}}, true, true]}, {"$tuple": ["mcp_poisk__read_page_2", {"name": "read.page", "inputSchema": {}, "description": null}, {"type": "function", "function": {"name": "mcp_poisk__read_page_2", "description": "Поиск: read.page. None", "parameters": {}}}, true, false]}, {"$tuple": ["mcp_poisk__read_page_3", {"name": "read:page", "inputSchema": {}}, {"type": "function", "function": {"name": "mcp_poisk__read_page_3", "description": "Поиск: read:page. ", "parameters": {}}}, true, false]}], false]},
+      {"$tuple": [[{"$tuple": ["mcp_poisk__web_search_ddgs", {"name": "web_search_ddgs", "inputSchema": {}, "_meta": {"studio/web-search": "ddgs"}, "description": "😀😀😀😀😀😀😀😀😀😀😀😀"}, {"type": "function", "function": {"name": "mcp_poisk__web_search_ddgs", "description": "Поиск: web_search_ddgs. 😀😀😀", "parameters": {}}}, true, false]}, {"$tuple": ["mcp_poisk__read_page_2", {"name": "read.page", "inputSchema": {}, "description": null}, {"type": "function", "function": {"name": "mcp_poisk__read_page_2", "description": "Поиск: read.page. None", "parameters": {}}}, true, false]}, {"$tuple": ["mcp_poisk__read_page_3", {"name": "read:page", "inputSchema": {}}, {"type": "function", "function": {"name": "mcp_poisk__read_page_3", "description": "Поиск: read:page. ", "parameters": {}}}, true, false]}], false]}
+    ],
+    "mcp_accepts_name": [true],
+    "mcp_defaults": [[5, 1, 4]],
+    "mcp_candidates": [[{"table": "mcp_uploads", "key": "attachment_id", "id": 0, "name": "f", "media_id": "m", "mime": "x", "size": 0}, {"table": "mcp_uploads", "key": "attachment_id", "id": 2, "name": "f", "media_id": "m", "mime": "x", "size": 0}, {"table": "mcp_media_uploads", "key": "chat_media_id", "id": 0, "name": "f", "media_id": "m", "mime": "x", "size": 0}]]
+  },
+  "test_pages_count_chosen_preserve_turn_and_attachment_privacy": {
+    "conversation_page": [
+      {"$tuple": [[{"id": "6", "role": "user", "unchosen": false}, {"id": "7", "role": "assistant", "unchosen": true}, {"id": "8", "role": "assistant", "unchosen": false}], "6"]},
+      {"$tuple": [[{"id": "0", "role": "user", "unchosen": false}, {"id": "1", "role": "assistant", "unchosen": true}, {"id": "2", "role": "assistant", "unchosen": false}, {"id": "3", "role": "user", "unchosen": false}, {"id": "4", "role": "assistant", "unchosen": true}, {"id": "5", "role": "assistant", "unchosen": false}, {"id": "6", "role": "user", "unchosen": false}, {"id": "7", "role": "assistant", "unchosen": true}, {"id": "8", "role": "assistant", "unchosen": false}], null]},
+      {"$tuple": [[{"id": "3", "role": "user", "unchosen": false}, {"id": "4", "role": "assistant", "unchosen": true}, {"id": "5", "role": "assistant", "unchosen": false}, {"id": "6", "role": "user", "unchosen": false}, {"id": "7", "role": "assistant", "unchosen": true}, {"id": "8", "role": "assistant", "unchosen": false}], "3"]},
+      {"$tuple": [[{"id": "6", "role": "user", "unchosen": false}, {"id": "7", "role": "assistant", "unchosen": true}, {"id": "8", "role": "assistant", "unchosen": false}], "6"]}
+    ],
+    "conversation_title": ["Заголово"],
+    "edited_files": [
+      [{"id": "8", "role": "assistant", "unchosen": false}, {"id": "7", "role": "assistant", "unchosen": true}, {"id": "6", "role": "user", "unchosen": false}, {"id": "5", "role": "assistant", "unchosen": false}, {"id": "4", "role": "assistant", "unchosen": true}, {"id": "2", "role": "assistant", "unchosen": false}, {"id": "0", "role": "user", "unchosen": false}],
+      null
+    ],
+    "scan_groups": [{"$tuple": [{"$map": [[1, [1, 3]]]}, {"$set": [2]}]}],
+    "attachment_views": [
+      {"$map": [[1, {"id": 1, "kind": "document", "name": "test", "media_id": "m", "chars": 0, "ocr": {"id": 1}, "excerpts": true, "source": {"transcript_id": 1, "exists": false}, "saved_to_project": true, "preview_kind": "html"}], [2, {"id": 2, "kind": "document", "name": "test", "media_id": "m", "chars": 0, "rescan": true, "source": {"transcript_id": 2, "exists": true}, "saved_to_project": true, "preview_kind": "html"}]]},
+      {"$map": [[1, {"id": 1, "kind": "document", "name": "test", "media_id": "m", "chars": 0, "ocr": {"id": 1}, "excerpts": true, "source": {"transcript_id": 1, "exists": false}, "saved_to_project": true}], [2, {"id": 2, "kind": "document", "name": "test", "media_id": "m", "chars": 0, "rescan": true, "source": {"transcript_id": 2, "exists": true}, "saved_to_project": true}]]}
+    ]
+  },
+  "test_summary_skill_budget_and_acknowledgement": {
+    "summary_boundary": [null, null, null, null, 5, 5, 5, 5, 5, 5, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3],
+    "summary_candidate": [null, null, "", "ещё один"]
+  },
+  "test_resume_tool_names_and_memory_need_unambiguous_prefix": {
+    "resumed_calls": [[{"$tuple": ["i", "renamed", "{}", null]}, {"$tuple": ["j", "b", "x", {"$tuple": ["other", "write"]}]}]],
+    "tool_message.changes": [{"0": [{"$namespace": {"id": "call_3_0", "name": "search", "arguments": "bad"}}, {"$namespace": {"name": "a", "id": "i", "arguments": "{}"}}]}],
+    "tool_message": [{"role": "assistant", "content": null, "tool_calls": [{"id": "call_3_0", "type": "function", "function": {"name": "search", "arguments": "{}"}}, {"id": "i", "type": "function", "function": {"name": "a", "arguments": "{}"}}]}],
+    "memory_target": ["abcdef01", null, null, null, null, "abcdef11"],
+    "memory_entry": ["a b", "😀", null, null],
+    "knowledge_arguments": [null, {"$tuple": ["abc", null, false]}, {"$tuple": ["x", null, true]}, null, {"$tuple": ["ok", ["one"], false]}]
+  },
+  "test_personal_libraries_no_raw_columns_and_legacy_buttons": {
+    "role_rows": [
+      [{"id": 0, "name": "one", "text": "one", "position": 0, "created": 0, "updated": 1, "lang": "ru", "builtin": "one"}, {"id": 1, "name": "two", "text": "two", "position": 1, "created": 0, "updated": 1, "lang": "ru", "builtin": "two"}, {"id": 2, "name": "three", "text": "three", "position": 2, "created": 0, "updated": 1, "lang": "ru", "builtin": "three"}, {"id": 3, "name": null, "text": null, "position": 3, "created": 0, "updated": 1, "lang": "ru", "builtin": null}],
+      [{"id": 0, "name": "one", "text": "one", "position": 0, "created": 0, "updated": 1, "origin": null}, {"id": 1, "name": "two", "text": "two", "position": 1, "created": 0, "updated": 1, "origin": null}, {"id": 2, "name": "three", "text": "three", "position": 2, "created": 0, "updated": 1, "origin": null}, {"id": 3, "name": null, "text": null, "position": 3, "created": 0, "updated": 1, "origin": null}]
+    ],
+    "skill_rows": [
+      [{"id": 0, "name": "one", "description": "", "scope": "agents", "quick": true, "parts": false, "lang": "ru", "builtin": "one", "position": 0, "text": "one"}, {"id": 1, "name": "two", "description": "", "scope": "agents", "quick": true, "parts": false, "lang": "ru", "builtin": "two", "position": 1, "text": "two"}, {"id": 2, "name": "three", "description": "", "scope": "agents", "quick": true, "parts": false, "lang": "ru", "builtin": "three", "position": 2, "text": "three"}, {"id": 3, "name": null, "description": "", "scope": "agents", "quick": true, "parts": false, "lang": "ru", "builtin": null, "position": 3, "text": null}],
+      [{"id": 0, "name": "one", "description": "", "scope": "agents", "quick": true, "parts": false, "origin": null}, {"id": 1, "name": "two", "description": "", "scope": "agents", "quick": true, "parts": false, "origin": null}, {"id": 2, "name": "three", "description": "", "scope": "agents", "quick": true, "parts": false, "origin": null}, {"id": 3, "name": null, "description": "", "scope": "agents", "quick": true, "parts": false, "origin": null}]
+    ],
+    "role_copies": [[{"id": 0, "user_id": 11, "name": "one", "lang": "ru", "description": "", "scope": "agents", "text": "one", "quick": 1, "parts": 0, "position": 0, "builtin": "one", "origin": null, "created": 0, "updated": 1}, {"id": 2, "user_id": 11, "name": "three", "lang": "ru", "description": "", "scope": "agents", "text": "three", "quick": 1, "parts": 0, "position": 2, "builtin": "three", "origin": null, "created": 0, "updated": 1}]],
+    "skill_defaults": [[{"$tuple": ["three", "three", "", "three", "agents", 1, 0]}, {"$tuple": ["default-3", null, "", null, "agents", 1, 0]}], []],
+    "skill_legacy": [{"$tuple": [[{"$tuple": ["one", "1", "", "one", "agents", 1, 0]}, {"$tuple": [null, "custom", "", "my text", "agents", 1, 0]}], ["two", "three"]]}],
+    "skill_extension": [
+      {"$tuple": ["en", ["two", "three"]]},
+      null,
+      null,
+      {"$tuple": ["en", ["three"]]},
+      {"$tuple": ["en", ["three"]]},
+      {"$tuple": ["en", ["three"]]}
+    ]
+  },
+  "test_owui_model_settings_account_and_attachments": {
+    "owui_version": [false, true, true, true, false],
+    "owui_account": [
+      {"id": 1, "label": "work", "url": "https://example.test", "who": {"name": null, "email": null}, "state": "relogin", "reenter": true, "version": "0.13", "cert": null},
+      {"id": 1, "label": "work", "url": "https://example.test", "who": {"name": "user", "email": "u@example.test"}, "state": "ok", "reenter": false, "version": "0.13", "cert": null}
+    ],
+    "owui_lists": [
+      [{"id": "a", "title": "title", "updated": 0, "folder_id": null, "active": false, "pending": false}],
+      [{"id": "a", "name": "name", "parent_id": null}]
+    ],
+    "owui_catalog": [
+      {"$tuple": [[{"id": "m", "name": "m", "vision": true, "file_upload": true}], {"$set": ["m"]}, false]},
+      {"$tuple": [[{"id": "m", "name": "m", "vision": true, "file_upload": true, "suggestions": null}], {"$set": ["m"]}, true]}
+    ],
+    "owui_options": [null, null, {"$tuple": [{"hidden": true}, {"tools": []}]}, {"$tuple": [{}, {"tools": []}]}],
+    "owui_attachment": [
+      {"type": "file", "id": "file-id", "url": "file-id", "name": "foo", "collection_name": "c", "status": "uploaded", "size": null, "error": "", "content_type": null},
+      {"type": "file", "id": "file-id", "url": "file-id", "name": "file-id", "collection_name": "c", "status": "uploaded", "size": null, "error": "", "content_type": null},
+      {"type": "file", "id": "file-id", "url": "file-id", "name": "foo", "collection_name": "c", "status": "uploaded", "size": 6, "error": "", "content_type": "audio/mpeg"}
+    ]
+  },
+  "test_owui_answers_use_original_choices_and_snapshot_drops_reasoning": {
+    "owui_answers": [{"a": {"type": "option", "option_index": 0, "label": "ok"}}, null, null, null, null, {"a": {"type": "other", "text": "answer"}}],
+    "owui_snapshot": [{"title": "chat", "messages": [{"role": "assistant", "text": "answer", "attachments": [], "files": ["file"], "steps": [{"name": "read", "text": ""}], "reasoning": null, "status": "done", "tools": [], "error": null, "todo": null}]}]
+  },
+  "test_owui_socket_callback_prefixes_heartbeat_and_finished_turns": {
+    "owui_silence": [50.0, 60, 60, 60, 60, 600],
+    "owui_frame": [
+      {"$tuple": ["", []]},
+      {"$tuple": ["23", []]},
+      {"$tuple": ["77", []]},
+      {"$tuple": ["", []]},
+      {"$tuple": ["", []]},
+      {"$tuple": ["", []]},
+      {"$tuple": ["", [{"type": "title", "chat_id": "c", "title": "title"}]]}
+    ],
+    "owui_release": [{"$tuple": [["m", "old"], true, null]}, {"$tuple": [["m"], false, "done"]}, {"$tuple": [["m"], false, "ask"]}, null]
+  },
+  "test_stream_frames_and_completion_reasons": {
+    "chat_event": [
+      {"$tuple": ["event: delta\ndata: {\"text\": \"«да» \\\"😀\\\\\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\"}\n\n", false]},
+      {"$tuple": ["event: think\ndata: {\"text\": \"«да» \\\"😀\\\\\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\"}\n\n", false]},
+      {"$tuple": ["event: error\ndata: {\"message\": \"«да» \\\"😀\\\\\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\"}\n\n", true]},
+      {"$tuple": ["event: error\ndata: {\"message\": \"«да» \\\"😀\\\\\\u0000\\u0001\\u0002\\u0003\\u0004\\u0005\\u0006\\u0007\\b\\t\\n\\u000b\\f\\r\\u000e\\u000f\\u0010\\u0011\\u0012\\u0013\\u0014\\u0015\\u0016\\u0017\\u0018\\u0019\\u001a\\u001b\\u001c\\u001d\\u001e\\u001f\"}\n\n", true]},
+      {"$tuple": [": ping\n\n", false]},
+      {"$tuple": ["event: wait\ndata: {}\n\n", false]},
+      {"$tuple": ["event: think\ndata: {}\n\n", false]},
+      {"$tuple": ["event: source\ndata: {\"title\": \"a\", \"n\": 1}\n\n", false]},
+      {"$tuple": ["event: part\ndata: {\"title\": \"a\", \"n\": 1}\n\n", false]},
+      {"$tuple": ["event: done\ndata: {\"title\": \"a\", \"n\": 1}\n\n", true]}
+    ],
+    "chat_end": [
+      "empty",
+      "empty",
+      "empty",
+      "empty",
+      "length",
+      "length",
+      "length",
+      "length",
+      "empty",
+      "empty",
+      "length",
+      "length",
+      "empty",
+      "lost",
+      "lost",
+      "lost"
+    ]
+  },
+  "test_stream_steps_preserve_identity_cache_and_source_privacy": {
+    "chat_step.changes": [
+      {"0": [{"kind": "mcp", "server": "s", "tool": "read", "text": "private"}], "1": ["{\"kind\": \"mcp\", \"server\": \"s\", \"tool\": \"read\", \"text\": \"private\", \"sid\": null}"]},
+      {"0": [{"kind": "mcp", "server": "s", "tool": "read", "text": "private"}, {"kind": "part", "text": "", "state": "running"}], "1": ["{\"kind\": \"mcp\", \"server\": \"s\", \"tool\": \"read\", \"text\": \"private\", \"sid\": null}", "{\"kind\": \"part\", \"text\": \"\", \"state\": \"running\"}"]},
+      {"0": [{"kind": "mcp", "server": "s", "tool": "read", "text": "private"}, {"kind": "part", "text": "", "state": "running"}, {"kind": "mcp", "server": "s", "tool": "read", "text": "", "part": 1}], "1": ["{\"kind\": \"mcp\", \"server\": \"s\", \"tool\": \"read\", \"text\": \"private\", \"sid\": null}", "{\"kind\": \"part\", \"text\": \"\", \"state\": \"running\"}", "{\"kind\": \"mcp\", \"server\": \"s\", \"tool\": \"read\", \"text\": \"\", \"part\": 1, \"sid\": null}"]},
+      {"1": ["{\"kind\": \"mcp\", \"server\": \"s\", \"tool\": \"read\", \"text\": \"private\", \"sid\": null}", "{\"kind\": \"part\", \"text\": \"summary\", \"state\": \"done\"}", "{\"kind\": \"mcp\", \"server\": \"s\", \"tool\": \"read\", \"text\": \"\", \"part\": 1, \"sid\": null}"]},
+      {"0": [{"kind": "mcp", "server": "s", "tool": "read", "text": "private"}, {"kind": "part", "text": "summary", "state": "done"}, {"kind": "mcp", "server": "s", "tool": "read", "text": "", "part": 1}, {"kind": "mcp", "server": "s", "tool": "read", "text": "private", "waiting": true}], "1": ["{\"kind\": \"mcp\", \"server\": \"s\", \"tool\": \"read\", \"text\": \"private\", \"sid\": null}", "{\"kind\": \"part\", \"text\": \"summary\", \"state\": \"done\"}", "{\"kind\": \"mcp\", \"server\": \"s\", \"tool\": \"read\", \"text\": \"\", \"part\": 1, \"sid\": null}", "{\"kind\": \"mcp\", \"server\": \"s\", \"tool\": \"read\", \"text\": \"private\", \"waiting\": true, \"sid\": null}"]}
+    ],
+    "chat_step": [
+      {"$tuple": ["[{\"kind\": \"mcp\", \"server\": \"s\", \"tool\": \"read\", \"text\": \"private\", \"sid\": null}]", {"kind": "mcp", "server": "s", "tool": "read"}]},
+      {"$tuple": ["[{\"kind\": \"mcp\", \"server\": \"s\", \"tool\": \"read\", \"text\": \"private\", \"sid\": null}, {\"kind\": \"part\", \"text\": \"\", \"state\": \"running\"}]", null]},
+      {"$tuple": ["[{\"kind\": \"mcp\", \"server\": \"s\", \"tool\": \"read\", \"text\": \"private\", \"sid\": null}, {\"kind\": \"part\", \"text\": \"\", \"state\": \"running\"}, {\"kind\": \"mcp\", \"server\": \"s\", \"tool\": \"read\", \"text\": \"\", \"part\": 1, \"sid\": null}]", {"kind": "mcp", "server": "s", "tool": "read"}]},
+      {"$tuple": ["[{\"kind\": \"mcp\", \"server\": \"s\", \"tool\": \"read\", \"text\": \"private\", \"sid\": null}, {\"kind\": \"part\", \"text\": \"summary\", \"state\": \"done\"}, {\"kind\": \"mcp\", \"server\": \"s\", \"tool\": \"read\", \"text\": \"\", \"part\": 1, \"sid\": null}]", null]},
+      {"$tuple": ["[{\"kind\": \"mcp\", \"server\": \"s\", \"tool\": \"read\", \"text\": \"private\", \"sid\": null}, {\"kind\": \"part\", \"text\": \"summary\", \"state\": \"done\"}, {\"kind\": \"mcp\", \"server\": \"s\", \"tool\": \"read\", \"text\": \"\", \"part\": 1, \"sid\": null}, {\"kind\": \"mcp\", \"server\": \"s\", \"tool\": \"read\", \"text\": \"private\", \"waiting\": true, \"sid\": null}]", null]}
+    ]
+  },
+  "test_stream_metrics_and_usage_refusal": {
+    "chat_metrics": [
+      {"usage": null, "gen_ms": null, "total_ms": 2},
+      {"applied_parameters": {"temperature": 0.5}, "usage": {"in": 4}, "gen_ms": 2, "total_ms": 3}
+    ],
+    "token_report": [null, 12, 1208925819614629174706194, null, null, 1208925819614629174706194],
+    "usage_detail": [false, true, false, false],
+    "dialog_marks": [{"busy": true, "asking": false, "unread": false}, {"busy": false, "asking": false, "unread": true}]
+  },
+  "test_pause_payload_views_and_reminder_intervals": {
+    "paused_turn": [{"messages": [], "call": {"id": "one", "name": "first", "arguments": "{}"}, "rounds": 1, "seen": ["a", "b"], "steps": [], "rest": [{"id": "two", "name": "second", "arguments": "{}"}], "index": 2, "targets": {"first": [2, "first"]}, "view": {}, "conn_id": null, "model": "model", "mcp_model_sid": 7, "mcp_model_target": {"$tuple": ["a", "b"]}, "parts": 1, "part_round": false, "images": ["m"], "history_end": 4, "compacted": true, "forced": false}],
+    "paused_view": [{"id": "id", "kind": "confirm", "memory_text": "text"}, {"id": "id", "kind": "confirm", "tool": "t", "arguments": null}],
+    "reminder_plan": [{"$tuple": [{"$set": ["late"]}, {"live": {"$tuple": [0, 100]}, "late": {"$tuple": [1, 100]}}]}]
+  },
+  "test_system_instructions_knowledge_and_model_limits": {
+    "system_text": ["date\n\npro\n\nRole ё\né\n\n\n<a>\n\nProject\ncontext\n\nfacts\n\nfiles", "date"],
+    "model_windows": [{"m": 10}],
+    "knowledge_step": [{"kind": "knowledge", "auto": true, "found": 3, "sources": ["b", "a"], "hits": [{"doc": "b"}, {"doc": "a"}, {"doc": "b"}], "text": ""}],
+    "knowledge_prefix.changes": [
+      {"0": [{"role": "user", "content": "headtext"}]},
+      {"0": [{"role": "user", "content": [{"type": "text", "text": "head"}, {"type": "image_url"}]}]},
+      {"0": [{"role": "user", "content": [{"type": "text", "text": "headwords"}]}]}
+    ],
+    "knowledge_prefix": [
+      [{"role": "user", "content": "headtext"}],
+      [{"role": "user", "content": [{"type": "text", "text": "head"}, {"type": "image_url"}]}],
+      [{"role": "user", "content": [{"type": "text", "text": "headwords"}]}]
+    ],
+    "request_size": [26, null, 27],
+    "attachment_groups": [{"b": [{"message_id": "b", "id": 0}, {"message_id": "b", "id": 1}, {"message_id": "b", "id": 3}], "a": [{"message_id": "a", "id": 2}]}],
+    "dialog_card": [{"id": "c", "title": null, "connection_id": 5, "model": "m", "updated": 0, "protected": false, "mcp_model_sid": null, "pinned": true, "project_id": "inbox"}]
+  },
+  "test_printing_escapes_plain_text_and_archive_skips_duplicates": {
+    "print_chat": ["<div>\n<style>body {}</style><p>first</p><div class=\"chat-export-plain\">a&#10;b&#10;c &lt;img&gt; &amp; &quot;&#x27;&#10;</div>\n</div>\n"],
+    "print_file": [
+      "<div>\n<style>body {}</style><div class=\"chat-export\"><pre><code>a&#10;b&#10;c &lt;img&gt; &amp; &quot;&#x27;&#10;</code></pre></div></div>\n",
+      "<div>\n<style></style><div class=\"chat-export\"><p>file</p></div></div>\n"
+    ],
+    "export_stem": ["test__😀.  test__😀.  test__😀.  test__😀.  test__😀.  test__😀.  test__😀.  test__😀.  test__😀.  test__😀.  "],
+    "chat_archive_results": [{"$tuple": [[{"$tuple": ["a", "b", 1, 0]}], [{"$tuple": [null, 4, null, "id", null]}]]}]
+  },
+  "test_project_entries_preview_and_retention": {
+    "project_entries": [
+      [{"id": "d", "name": "dir", "dir": true, "created": 2, "mtime": 3, "size": 1, "files": 1, "folders": 0, "chat_results": true}, {"id": "f", "name": "one", "dir": false, "size": 1, "from_chat": false, "created": 1, "mtime": 2, "download": "/api/chat-projects/p/files/content/f?download=1", "preview": {"url": "/api/chat-projects/p/files/preview/f", "kind": "svg"}, "expires_at": 10, "ttl_days": 3}],
+      [{"id": "chat-f", "name": "two", "dir": false, "size": 1, "from_chat": true, "created": 1, "mtime": null, "download": "/api/chat-projects/p/files/content/chat-f?download=1", "preview": null}]
+    ]
+  }
+}

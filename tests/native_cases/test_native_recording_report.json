@@ -1,0 +1,16 @@
+{
+  "test_recording_batch_offsets_empty_parts_and_speaker_names": {
+    "record": [
+      {"$tuple": [[{"start": 0.0, "end": 2.0, "speaker": "Собеседник 1", "text": "Первый ещё"}, {"start": 20.0, "end": 20.0, "speaker": null, "text": "Часть 3"}, {"start": 21.0, "end": 22.0, "speaker": "Собеседник 1", "text": "Ответ"}, {"start": 22.0, "end": 23.0, "speaker": null, "text": "Конец"}], 1, "Первый ещё Часть 3 Ответ Конец", "Собеседник 1 Первый ещё\nЧасть 3\nСобеседник 1 Ответ\nКонец", [{"start": 0.0, "end": 1.0, "speaker": "Собеседник 1", "text": "Первый", "turn": 0}, {"start": 1.0, "end": 2.0, "speaker": "Собеседник 1", "text": "ещё", "turn": 0}, {"start": 21.0, "end": 22.0, "speaker": "Собеседник 1", "text": "Ответ", "turn": 2}, {"start": 22.0, "end": 23.0, "speaker": null, "text": "Конец", "turn": 3}]]},
+      {"$tuple": [[{"start": 0.0, "end": 2.0, "speaker": "Собеседник 1", "text": "Первый ещё"}, {"start": 20.0, "end": 20.0, "speaker": null, "text": "Часть 3"}, {"start": 21.0, "end": 22.0, "speaker": "Собеседник 1", "text": "Ответ"}, {"start": 22.0, "end": 23.0, "speaker": null, "text": "Конец"}], 1, "Первый ещё Часть 3 Ответ Конец", null, [{"start": 0.0, "end": 1.0, "speaker": "Собеседник 1", "text": "Первый", "turn": 0}, {"start": 1.0, "end": 2.0, "speaker": "Собеседник 1", "text": "ещё", "turn": 0}, {"start": 21.0, "end": 22.0, "speaker": "Собеседник 1", "text": "Ответ", "turn": 2}, {"start": 22.0, "end": 23.0, "speaker": null, "text": "Конец", "turn": 3}]]}
+    ]
+  },
+  "test_minutes_document_heading_quotes_and_watermark": {
+    "render": [
+      null,
+      null,
+      {"$sha256": "ae34761f601d5bd672e40caaab00e227f8e853c32400b2d2e68ffb84865617ac"},
+      {"$sha256": "7a932b394273c2659dd5715bce2dbaed5771f1f4cf7d55d8f19c28cd0bc4cd1f"}
+    ]
+  }
+}

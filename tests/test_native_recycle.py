@@ -1,12 +1,9 @@
 """Паритет корзины и «Хранилища» на уже отобранных строках."""
-import pytest
 
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
-def test_recycle_items_group_by_kind_chat_and_exact_timestamp():
+def test_recycle_items_group_by_kind_chat_and_exact_timestamp(golden):
     rows = [
         (("speeches", "speech", "a", " \n\t", "Озвучка", True), "c", 1.25, 2**62),
         (("speeches", "speech", "b", "Другое", "Озвучка", True), "c", 1.25, 2**62),
@@ -15,13 +12,13 @@ def test_recycle_items_group_by_kind_chat_and_exact_timestamp():
         (("images", "photo", "i", " \u00a0🙂🙂🙂🙂 ", "Картинка", True), "i", 1.25, 9),
     ]
     result = core.recycle_items(iter(rows), 4)
-    assert result == reference.recycle_items(iter(rows), 4)
+    golden.check("recycle_items", result)
     assert [item["id"] for item in result] == ["d", "a", "c", "i"]
     assert [item["title"] for item in result] == ["🙂 е…", "Озвучка", "  А\nБ  ", "🙂🙂🙂🙂"]
     assert result[1]["title_default"] and result[1]["bytes"] == 2**63
 
 
-def test_recycle_storage_global_limit_and_section_totals():
+def test_recycle_storage_global_limit_and_section_totals(golden):
     rows = [
         (("chats", "chat", "a", None, "Диалог", False), 4),
         (("mcp_photo", "photo", "b", " а\nb ", "Картинка", True), 6),
@@ -30,7 +27,7 @@ def test_recycle_storage_global_limit_and_section_totals():
     counts = [("chat", 1, 0), ("photo", 1, 2**62), ("photo", 2, 2**62), ("video", 0, 0)]
     failures = [("photo", 0), ("video", 3)]
     result = core.recycle_storage(rows, counts, failures, 80, 2)
-    assert result == reference.recycle_storage(rows, counts, failures, 80, 2)
+    golden.check("recycle_storage", result)
     assert [item["id"] for item in result["heaviest"]] == ["b", "a"]
     assert all("title_default" not in item for item in result["heaviest"])
     assert result["trash"] == {"chat": {"count": 1, "bytes": 0}, "photo": {"count": 3, "bytes": 2**63}}

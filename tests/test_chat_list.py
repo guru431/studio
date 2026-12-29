@@ -86,12 +86,12 @@ def test_waiting_badge_remains_after_reading_and_clears_after_answer(studio):
 
 
 def test_every_chat_insert_names_the_seen_column():
-    """В ядре и эталоне каждый новый диалог получает `seen`. Без него диалог никогда
+    """Каждый новый диалог получает `seen`. Без него диалог никогда
     не станет непрочитанным. Значение NULL сохраняется только у старых записей."""
     found = []
     app = pathlib.Path(chat.__file__).parent
     native = app / "studio_native"
-    sources = [*app.glob("*.py"), *native.glob("reference*.py"), *(native / "src").rglob("*.rs")]
+    sources = [*app.glob("*.py"), *(native / "src").rglob("*.rs")]
     for path in sorted(sources):
         if path.name == "db_migrations.py":
             continue
@@ -99,5 +99,5 @@ def test_every_chat_insert_names_the_seen_column():
         for match in re.finditer(r"INSERT\s+(?:OR\s+\w+\s+)?INTO\s+chats\b(\s*\(([^)]*)\))?", text, re.I):
             columns = re.split(r"[\s,\"']+", match.group(2) or "")
             found.append((path.name, "seen" in columns))
-    assert {pathlib.Path(name).suffix for name, _ in found} == {".rs", ".py"}, found
+    assert any(name.endswith(".rs") for name, _ in found), found
     assert all(ok for _, ok in found), found

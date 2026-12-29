@@ -1,0 +1,5 @@
+{
+  "test_protected_file_sources_include_legacy_routes": {
+    "protected_file_queries": [{"$sha256": "966f62a5f2bec331772fa12b48ad5af54a7e0517e4412504ed5cd8cf74ac3ecf"}]
+  }
+}

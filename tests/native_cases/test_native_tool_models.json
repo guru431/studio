@@ -1,0 +1,54 @@
+{
+  "test_model_names_and_voice_boundaries": {
+    "model_text": ["Я😀"],
+    "model_voices": [{"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀": "ЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯЯ"}],
+    "error_args": [
+      {"$tuple": ["недопустимые знаки"]},
+      {"$tuple": ["недопустимые знаки"]},
+      {"$tuple": ["недопустимые знаки"]},
+      {"$tuple": ["ID и подпись голоса — от 1 до 100 знаков"]},
+      {"$tuple": ["ID и подпись голоса — от 1 до 100 знаков"]}
+    ]
+  },
+  "test_wire_id_first_matching_operation_and_profile_priority": {
+    "model_api_id": ["wire", "two", "empty", "unknown", null],
+    "model_operation": ["one", null],
+    "provider_profile": ["s06", "srvllm", "named", "compatible"]
+  },
+  "test_preset_order_json_and_visible_fields": {
+    "preset_items": [
+      [{"id": "b", "name": "Тест", "params": {"prompt": "Я", "strength": 0.1}, "created": 12}, {"id": "a", "name": "Clip", "params": {"parts": [null, 1, false]}, "created": 12}],
+      []
+    ]
+  },
+  "test_cli_config_boundaries_aliases_and_profiles": {
+    "cli_config_error": [
+      null,
+      null,
+      "Проверьте модель и усилие Studio CLI",
+      "Проверьте модель и усилие Studio CLI",
+      "Проверьте модель и усилие Studio CLI",
+      "Проверьте модель и усилие Studio CLI",
+      null,
+      "Проверьте модель и усилие Studio CLI",
+      "Проверьте модель и усилие Studio CLI",
+      "Проверьте модель и усилие Studio CLI",
+      "Проверьте модель и усилие Studio CLI",
+      "Порог сжатия должен быть меньше контекста, а ответ должен помещаться в контекст",
+      "Порог сжатия должен быть меньше контекста, а ответ должен помещаться в контекст"
+    ],
+    "cli_profile": [
+      {"env": {"MAIN": "a:1.x_y-z/@+[]", "SMALL": "b", "OPUS": "a:1.x_y-z/@+[]", "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "100", "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "100", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "99", "CLAUDE_CODE_EFFORT_LEVEL": "low", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_TELEMETRY": "false", "DISABLE_COST_WARNINGS": "true", "API_TIMEOUT_MS": "123"}},
+      {"env": {"MAIN": "a:1.x_y-z/@+[]", "SMALL": "b", "OPUS": "a:1.x_y-z/@+[]", "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "100", "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "100", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "99", "CLAUDE_CODE_EFFORT_LEVEL": "low", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "0", "DISABLE_TELEMETRY": "false", "DISABLE_COST_WARNINGS": "true", "API_TIMEOUT_MS": "123"}}
+    ],
+    "cli_android_profile": [
+      {"model": "a:1.x_y-z/@+[]", "context": 100, "output": 100, "compact": 99, "timeout_ms": 123, "effort": "low", "vision_model": null},
+      {"model": "a:1.x_y-z/@+[]", "context": 100, "output": 100, "compact": 99, "timeout_ms": 123, "effort": "high", "vision_model": "a:1.x_y-z/@+[]"},
+      {"model": "a:1.x_y-z/@+[]", "context": 100, "output": 100, "compact": 99, "timeout_ms": 123, "effort": "low", "vision_model": "other"}
+    ],
+    "cli_catalog": [{"models": [{"id": "a:1.x_y-z/@+[]", "label": "a:1.x_y-z/@+[]"}], "efforts": ["low", "high"], "defaults": {"model": "a:1.x_y-z/@+[]", "effort": "low"}, "context": 100}]
+  },
+  "test_cli_probe_status_and_message_shape": {
+    "cli_probe_content": ["auth", "auth", "model", "model", "model", "model", "model", "model", [], [{"text": "OK"}]]
+  }
+}

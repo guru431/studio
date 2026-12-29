@@ -1,0 +1,38 @@
+{
+  "test_quick_actions_search_and_deletion_origin": {
+    "agent_actions": [
+      [{"title": "старое", "text": "x"}],
+      [{"title": "старое", "text": "x"}],
+      [{"title": "старое", "text": "x"}],
+      [],
+      [{"title": "новое", "text": "abc"}],
+      [{"title": "старое", "text": "x"}]
+    ],
+    "agent_search_page": [
+      {"aid": 8, "name": "телефон", "items": [], "complete": false, "state": "error"},
+      {"aid": 8, "name": "телефон", "items": [], "complete": false, "state": "offline"},
+      {"aid": 8, "name": "телефон", "items": [], "complete": false, "state": "unsupported"},
+      {"aid": 8, "name": "телефон", "items": [], "complete": false, "state": "closed"},
+      {"aid": 8, "name": "телефон", "items": [], "complete": false, "state": "error"},
+      {"aid": 8, "name": "телефон", "items": [{"chat": "aaaaaaaa-0000-0000-0000-000000000000", "engine": "claude", "title": "", "snippets": [], "project": "aaaaaaaaaaaaaaaa", "project_name": ""}], "complete": true, "state": "ok"}
+    ],
+    "studio_session": [false, false, true, false],
+    "recovered_ids": [true, false, false],
+    "chat_quota": [false, false, true],
+    "recent": [[3, 4, 5], [4, 5], [5]]
+  },
+  "test_turn_and_steer_receipts_and_attachment_identity": {
+    "agent_turn_request": [
+      {"text": "x", "model": null, "effort": "high", "android_mode": "observe", "replace_message_id": "m", "access": "auto", "attachments": [{"data": "attachment"}], "images": [{"data": "image"}]},
+      {"text": "x", "model": null, "effort": "high", "android_mode": "observe", "replace_message_id": "m", "access": "auto", "attachments": [{"data": "attachment"}], "images": [{"data": "image"}]},
+      {"text": "x", "model": null, "effort": "high", "android_mode": "observe", "turn_receipt": "161610c01c49681253824563dfb74ace27e8fd5c8c98a78aaf161d33dc008c3b", "replace_message_id": "m", "access": "auto", "attachments": [{"data": "attachment"}], "images": [{"data": "image"}]},
+      {"text": "x", "model": null, "effort": "high", "android_mode": "observe", "replace_message_id": "m", "access": "auto", "attachments": [{"data": "attachment"}], "images": [{"data": "image"}]},
+      {"text": "x", "model": null, "effort": "high", "android_mode": "observe", "turn_receipt": "161610c01c49681253824563dfb74ace27e8fd5c8c98a78aaf161d33dc008c3b", "replace_message_id": "m", "access": "auto", "attachments": [{"data": "attachment"}], "images": [{"data": "image"}]},
+      {"text": "x", "mode": "queue", "attachments": [{"data": "attachment"}], "images": [{"data": "image"}]},
+      {"text": "x", "mode": "queue", "attachments": [{"data": "attachment"}], "images": [{"data": "image"}]},
+      {"text": "x", "mode": "queue", "attachments": [{"data": "attachment"}], "images": [{"data": "image"}]},
+      {"text": "x", "receipt": "161610c01c49681253824563dfb74ace27e8fd5c8c98a78aaf161d33dc008c3b", "mode": "queue", "attachments": [{"data": "attachment"}], "images": [{"data": "image"}]},
+      {"text": "x", "receipt": "161610c01c49681253824563dfb74ace27e8fd5c8c98a78aaf161d33dc008c3b", "mode": "queue", "attachments": [{"data": "attachment"}], "images": [{"data": "image"}]}
+    ]
+  }
+}

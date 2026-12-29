@@ -1,0 +1,24 @@
+{
+  "test_translation_system_and_destination": {
+    "translation_subtitle_hint": ["subs_translate\nsubs_ru_hint", "subs_translate"],
+    "translation_system": [
+      "from its original language into Russian\ntone\nblocks\n[\"Text\", \"Текст\"]\n[контекст]\nsubs_translate\nsubs_ru_hint",
+      "custom\nsubs_translate\nsubs_ru_hint",
+      "from its original language into English\ntone\nblocks\n[\"Text\", \"Текст\"]\n[контекст]\nsubs_translate",
+      "custom\nsubs_translate"
+    ],
+    "translation_destination": ["en", "ru"]
+  },
+  "test_tool_response_limits_and_metadata": {
+    "translation_mcp_error": ["сбой MCP", "сбой MCP", "сбой MCP", "сбой MCP", "отказ", "отказ", "сбой MCP", ""],
+    "translation_body_kind": [null, null, {"$tuple": [".vtt", "X.VTT"]}, null, {"$tuple": [".xlsm", "abc.xlsx"]}],
+    "translation_upload_name": [
+      {"$tuple": ["Файл.docx", ".docx"]},
+      {"$tuple": [".docx", ".docx"]},
+      {"$tuple": ["X.srt", ".srt"]},
+      {"$tuple": ["x", null]},
+      {"$tuple": ["abc.xlsm", null]}
+    ],
+    "translation_free_recent": [true, false]
+  }
+}

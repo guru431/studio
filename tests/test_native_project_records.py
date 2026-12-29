@@ -1,4 +1,4 @@
-"""Согласованность вкладок, прав, отметок чата и выбора канала между Rust и эталоном."""
+"""Согласованность вкладок, прав, отметок чата и выбора канала."""
 from collections import deque
 from contextlib import closing, contextmanager
 import hashlib
@@ -12,9 +12,7 @@ import code_chats
 import db
 import project_access
 import studio_cli
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
 @contextmanager
@@ -63,43 +61,41 @@ def _exercise(module, schema):
         return before, remaining
 
 
-def test_project_access_transaction_and_activity(schema_db):
-    assert _exercise(core, schema_db) == _exercise(reference, schema_db)
+def test_project_access_transaction_and_activity(golden, schema_db):
+    golden.check("_exercise", _exercise(core, schema_db))
 
 
 def test_replace_rechecks_both_rows_and_preserves_caller_transaction(schema_db):
-    for module in (reference, core):
-        with _project(schema_db) as conn:
-            for uid, new_id, status in [(1, 1, 422), (2, 3, 404), (1, 2, 409)]:
-                with pytest.raises(ValueError) as issue:
-                    module.agent_replace_device(conn, uid, 1, new_id, True)
-                assert issue.value.args[0] == status
-            conn.execute("BEGIN IMMEDIATE")
-            module.agent_replace_device(conn, 1, 1, 3, True)
-            assert conn.execute("SELECT id FROM agents WHERE key_hash='c'").fetchone()[0] == 1
-            conn.rollback()
-            assert conn.execute("SELECT id FROM agents WHERE key_hash='c'").fetchone()[0] == 3
+    with _project(schema_db) as conn:
+        for uid, new_id, status in [(1, 1, 422), (2, 3, 404), (1, 2, 409)]:
+            with pytest.raises(ValueError) as issue:
+                core.agent_replace_device(conn, uid, 1, new_id, True)
+            assert issue.value.args[0] == status
+        conn.execute("BEGIN IMMEDIATE")
+        core.agent_replace_device(conn, 1, 1, 3, True)
+        assert conn.execute("SELECT id FROM agents WHERE key_hash='c'").fetchone()[0] == 1
+        conn.rollback()
+        assert conn.execute("SELECT id FROM agents WHERE key_hash='c'").fetchone()[0] == 3
 
 
 def test_missing_device_and_replaced_channel_do_not_touch_record(schema_db):
-    for module in (reference, core):
-        with _project(schema_db) as conn:
-            hello = {"has_pin": True, "cc_version": "1", "projects_root": "example", "platform": "linux"}
-            link = SimpleNamespace(hello=hello, agent_id=2, key_hash="b")
-            assert module.bridge_hello_record(conn, link, None) == ("protocol", None)
-            link.agent_id = 1
-            assert module.bridge_hello_record(conn, link, lambda: 10)[0] == "moved"
-            link.key_hash = "a"
-            assert module.bridge_hello_record(conn, link, lambda: 11)[0] == "online"
-            assert not module.bridge_remove_link(conn, {1: object()}, link, {}, None)
-            assert conn.execute("SELECT last_seen FROM agents WHERE id=1").fetchone()[0] == 11
-            conn.execute("UPDATE users SET disabled=1 WHERE id=1")
-            assert module.bridge_hello_record(conn, link, lambda: 12) == ("disabled", None)
-            link.key_hash = "unknown"
-            assert module.bridge_hello_record(conn, link, lambda: 13) == ("revoked", None)
+    with _project(schema_db) as conn:
+        hello = {"has_pin": True, "cc_version": "1", "projects_root": "example", "platform": "linux"}
+        link = SimpleNamespace(hello=hello, agent_id=2, key_hash="b")
+        assert core.bridge_hello_record(conn, link, None) == ("protocol", None)
+        link.agent_id = 1
+        assert core.bridge_hello_record(conn, link, lambda: 10)[0] == "moved"
+        link.key_hash = "a"
+        assert core.bridge_hello_record(conn, link, lambda: 11)[0] == "online"
+        assert not core.bridge_remove_link(conn, {1: object()}, link, {}, None)
+        assert conn.execute("SELECT last_seen FROM agents WHERE id=1").fetchone()[0] == 11
+        conn.execute("UPDATE users SET disabled=1 WHERE id=1")
+        assert core.bridge_hello_record(conn, link, lambda: 12) == ("disabled", None)
+        link.key_hash = "unknown"
+        assert core.bridge_hello_record(conn, link, lambda: 13) == ("revoked", None)
 
 
-def test_recovery_is_validated_as_a_batch_before_delivery():
+def test_recovery_is_validated_as_a_batch_before_delivery(golden):
     def replay(module):
         link = SimpleNamespace(hello={}, agent_id=1)
         item = {"project": "0"*16, "chat": "0f8e2a52-5d0e-4b8e-9a51-2f3c4d5e6f70", "status": "done", "ago": 99}
@@ -115,25 +111,24 @@ def test_recovery_is_validated_as_a_batch_before_delivery():
         assert calls[0][0][-1] == 50 and calls[-1][1] == {"recovered": True}
         return calls
 
-    assert replay(core) == replay(reference)
+    golden.check("replay", replay(core))
 
 
 def test_cli_settings_are_linked_to_the_gateway_and_both_accounts(schema_db):
-    for module in (reference, core):
-        with _project(schema_db) as conn:
-            config = studio_cli.AdminConfig(enabled=True, api_url="https://example.test")
-            key = db.STUDIO_CLI_GROUP_KEY
-            assert module.cli_save_profile(conn, config, b"encrypted", key)
-            assert module.cli_save_profile(conn, config, None, key)
-            config.api_url = "https://other.example.test"
-            assert not module.cli_save_profile(conn, config, None, key)
-            conn.execute("UPDATE users SET is_admin=1 WHERE id=1")
-            assert module.cli_access(conn, 1, 1, key)
-            assert not module.cli_access(conn, 1, 2, key)
-            conn.execute("UPDATE users SET is_admin=1 WHERE id=2")
-            assert module.cli_access(conn, 1, 2, key)
-            conn.execute("UPDATE users SET disabled=1 WHERE id=1")
-            assert not module.cli_access(conn, 2, 1, key)
+    with _project(schema_db) as conn:
+        config = studio_cli.AdminConfig(enabled=True, api_url="https://example.test")
+        key = db.STUDIO_CLI_GROUP_KEY
+        assert core.cli_save_profile(conn, config, b"encrypted", key)
+        assert core.cli_save_profile(conn, config, None, key)
+        config.api_url = "https://other.example.test"
+        assert not core.cli_save_profile(conn, config, None, key)
+        conn.execute("UPDATE users SET is_admin=1 WHERE id=1")
+        assert core.cli_access(conn, 1, 1, key)
+        assert not core.cli_access(conn, 1, 2, key)
+        conn.execute("UPDATE users SET is_admin=1 WHERE id=2")
+        assert core.cli_access(conn, 1, 2, key)
+        conn.execute("UPDATE users SET disabled=1 WHERE id=1")
+        assert not core.cli_access(conn, 2, 1, key)
 
 
 def test_android_release_rejects_replaced_file_and_oversized_manifest(tmp_path):
@@ -143,48 +138,45 @@ def test_android_release_rejects_replaced_file_and_oversized_manifest(tmp_path):
     release = {"version": "0.1.0", "version_code": 1, "min_api": 30, "package": "studio.agent.android",
                "size": len(data), "sha256": hashlib.sha256(data).hexdigest(),
                "certificate_sha256": "a" * 64, "revision": "f" * 40}
-    for module in (reference, core):
-        path.write_bytes(data)
-        manifest.write_text(json.dumps(release), encoding="utf-8")
-        assert module.agent_apk_release(path, manifest, len(data)) == release
-        path.write_bytes(data + b"x")
-        assert module.agent_apk_release(path, manifest, len(data)) is None
-        path.write_bytes(data)
-        manifest.write_text(json.dumps(release) + " " * 2048, encoding="utf-8")
-        assert module.agent_apk_release(path, manifest, len(data)) is None
+    path.write_bytes(data)
+    manifest.write_text(json.dumps(release), encoding="utf-8")
+    assert core.agent_apk_release(path, manifest, len(data)) == release
+    path.write_bytes(data + b"x")
+    assert core.agent_apk_release(path, manifest, len(data)) is None
+    path.write_bytes(data)
+    manifest.write_text(json.dumps(release) + " " * 2048, encoding="utf-8")
+    assert core.agent_apk_release(path, manifest, len(data)) is None
 
 
 def test_private_file_checks_each_ancestor_and_not_siblings():
-    for module in (reference, core):
-        with closing(db.connect(":memory:")) as conn:
-            conn.execute("CREATE TABLE chat_project_files(id,parent_id,name,media_id,user_id,project_id,expires_at)")
-            conn.executemany("INSERT INTO chat_project_files(id,parent_id,name,media_id,user_id,project_id,expires_at)"
-                             " VALUES(?,?,?,?,?,7,?)", [("r", None, "root", None, 1, None),
-                                                      ("dir", "r", "docs", None, 1, 10),
-                                                      ("leaf", "dir", "test.txt", 9, 1, None),
-                                                      ("unrelated", "dir", "other.txt", 8, 2, None)])
-            row = {"user_id": 1, "project_id": 7, "item_id": "r"}
-            args = conn, row, "leaf"
-            checks = (lambda uid, mid: False), (lambda uid, owner, mid: mid == 9), 10
-            assert module.project_link_choice(*args, lambda: 9, *checks) == ("docs/test.txt", 9)
-            with pytest.raises(ValueError):
-                module.project_link_choice(*args, lambda: 10, *checks)
-            conn.execute("UPDATE chat_project_files SET user_id=2 WHERE id='r'")
-            with pytest.raises(ValueError):
-                module.project_link_choice(*args, lambda: 9, *checks)
+    with closing(db.connect(":memory:")) as conn:
+        conn.execute("CREATE TABLE chat_project_files(id,parent_id,name,media_id,user_id,project_id,expires_at)")
+        conn.executemany("INSERT INTO chat_project_files(id,parent_id,name,media_id,user_id,project_id,expires_at)"
+                         " VALUES(?,?,?,?,?,7,?)", [("r", None, "root", None, 1, None),
+                                                  ("dir", "r", "docs", None, 1, 10),
+                                                  ("leaf", "dir", "test.txt", 9, 1, None),
+                                                  ("unrelated", "dir", "other.txt", 8, 2, None)])
+        row = {"user_id": 1, "project_id": 7, "item_id": "r"}
+        args = conn, row, "leaf"
+        checks = (lambda uid, mid: False), (lambda uid, owner, mid: mid == 9), 10
+        assert core.project_link_choice(*args, lambda: 9, *checks) == ("docs/test.txt", 9)
+        with pytest.raises(ValueError):
+            core.project_link_choice(*args, lambda: 10, *checks)
+        conn.execute("UPDATE chat_project_files SET user_id=2 WHERE id='r'")
+        with pytest.raises(ValueError):
+            core.project_link_choice(*args, lambda: 9, *checks)
 
 
 def test_bridge_access_distinguishes_active_devices_from_revocation(schema_db):
-    for module in (reference, core):
-        with _project(schema_db) as conn:
-            assert module.bridge_device(conn, "Bearer ", "remove", None) is None
-            assert module.bridge_device(conn, "Bearer " + "x" * 257, "active", None) is None
-            assert module.bridge_device(conn, "Bearer a", "active", str)["id"] == 1
-            conn.execute("UPDATE users SET disabled=1 WHERE id=1")
-            assert module.bridge_device(conn, "Bearer a", "active", str) is None
-            assert module.bridge_device(conn, "Bearer a", "link", str)["id"] == 1
-            assert module.bridge_device(conn, "Bearer a", "remove", str)["id"] == 1
-            assert module.bridge_device(conn, "Bearer a", "link", str) is None
+    with _project(schema_db) as conn:
+        assert core.bridge_device(conn, "Bearer ", "remove", None) is None
+        assert core.bridge_device(conn, "Bearer " + "x" * 257, "active", None) is None
+        assert core.bridge_device(conn, "Bearer a", "active", str)["id"] == 1
+        conn.execute("UPDATE users SET disabled=1 WHERE id=1")
+        assert core.bridge_device(conn, "Bearer a", "active", str) is None
+        assert core.bridge_device(conn, "Bearer a", "link", str)["id"] == 1
+        assert core.bridge_device(conn, "Bearer a", "remove", str)["id"] == 1
+        assert core.bridge_device(conn, "Bearer a", "link", str) is None
 
 
 def test_first_event_rechecks_access_before_replaying_unsent_items():
@@ -202,62 +194,59 @@ def test_first_event_rechecks_access_before_replaying_unsent_items():
         assert checks == [(None, False), ((1, "p"), True)]
         return line, module.bridge_first_event(("turn", {"turn": "a"}), "session", None, False, None)
 
-    assert run(core) == run(reference)
+    assert run(core) == ('event: closed\ndata: {}\n\n', ('event: turn\ndata: {"turn": "a"}\n\n', False))
 
 
 def test_turn_attachments_and_queue_use_only_selected_fields():
     file = code_chats.TurnAttachment(name="report.txt", mime="text/plain", data="YWJj")
     link = SimpleNamespace(hello={"unsent_recovery": True})
     ack = code_chats.UnsentAck(items=["a" * 16], versions={"a" * 16: 2})
-    for module in (reference, core):
-        assert module.agent_turn_files([], [file], 3, 3) == ([], [file.model_dump()])
-        with pytest.raises(OverflowError):
-            module.agent_turn_files([], [file], 3, 2)
-        assert module.agent_ack_options(None, ack) is None
-        assert module.agent_ack_options(link, ack) == {"items": ack.items, "versions": ack.versions, "passive": True}
-        assert module.agent_resume({"running": 1}, 2) == (False, [])
-        assert module.agent_resume({"running": True}, 2) == (True, None)
+    assert core.agent_turn_files([], [file], 3, 3) == ([], [file.model_dump()])
+    with pytest.raises(OverflowError):
+        core.agent_turn_files([], [file], 3, 2)
+    assert core.agent_ack_options(None, ack) is None
+    assert core.agent_ack_options(link, ack) == {"items": ack.items, "versions": ack.versions, "passive": True}
+    assert core.agent_resume({"running": 1}, 2) == (False, [])
+    assert core.agent_resume({"running": True}, 2) == (True, None)
 
 
 def test_agent_chat_quota_changes_only_after_insert(schema_db):
-    for module in (reference, core):
-        with _project(schema_db) as conn:
-            scope = 1, 1, "p", "chat", "claude"
-            recent = deque([3])
-            assert module.agent_create_chat(conn, scope, recent, 70, 2)
-            with pytest.raises(sqlite3.IntegrityError):
-                module.agent_create_chat(conn, scope, recent, 71, 2)
-            assert list(recent) == [70]
-            assert not module.agent_create_chat(conn, scope, recent, 72, 1)
+    with _project(schema_db) as conn:
+        scope = 1, 1, "p", "chat", "claude"
+        recent = deque([3])
+        assert core.agent_create_chat(conn, scope, recent, 70, 2)
+        with pytest.raises(sqlite3.IntegrityError):
+            core.agent_create_chat(conn, scope, recent, 71, 2)
+        assert list(recent) == [70]
+        assert not core.agent_create_chat(conn, scope, recent, 72, 1)
 
 
 def test_member_scope_and_role_update_are_bound_to_the_same_grant(schema_db):
-    for module in (reference, core):
-        with _project(schema_db) as conn:
-            def now():
-                return 10
+    with _project(schema_db) as conn:
+        def now():
+            return 10
 
-            body = SimpleNamespace(login="  BeTa ", role="viewer", term="day")
-            assign = (conn, 1, 1, "q", body, project_access.TERMS, (now, lambda: None))
-            assert module.member_assign(*assign) == (2, True)
-            assert module.member_assign(*assign) == (2, False)
+        body = SimpleNamespace(login="  BeTa ", role="viewer", term="day")
+        assign = (conn, 1, 1, "q", body, project_access.TERMS, (now, lambda: None))
+        assert core.member_assign(*assign) == (2, True)
+        assert core.member_assign(*assign) == (2, False)
 
-            def projects(uid, aid):
-                return module.member_projects(conn, uid, aid, project_access.LIVE, now())
+        def projects(uid, aid):
+            return core.member_projects(conn, uid, aid, project_access.LIVE, now())
 
-            def role(uid, aid, pid):
-                return module.member_project_role(conn, uid, aid, pid, project_access.LIVE, now)
+        def role(uid, aid, pid):
+            return core.member_project_role(conn, uid, aid, pid, project_access.LIVE, now)
 
-            access = SimpleNamespace(projects=projects, role=role, READ_OPS=project_access.READ_OPS)
-            agent = module.member_agent(conn, 2, 1, "q", False, projects)
-            assert agent is not None and role(2, 1, "q") == "viewer"
-            args = {}
-            assert set(module.member_request_scope(args, agent, 2, "q", "files", access)) == {"p", "q"}
-            assert args == {"shared_projects": ["q"], "shared_readonly": True}
-            with pytest.raises(ValueError, match="viewer"):
-                module.member_request_scope({}, agent, 2, "q", "turn", access)
-            confirm, update = module.member_role_change(conn, 1, "q", 2, "editor")
-            assert confirm
-            conn.execute("UPDATE project_members SET created = 11 WHERE project='q'")
-            assert conn.execute(*update).rowcount == 0
-            assert role(2, 1, "q") == "viewer"
+        access = SimpleNamespace(projects=projects, role=role, READ_OPS=project_access.READ_OPS)
+        agent = core.member_agent(conn, 2, 1, "q", False, projects)
+        assert agent is not None and role(2, 1, "q") == "viewer"
+        args = {}
+        assert set(core.member_request_scope(args, agent, 2, "q", "files", access)) == {"p", "q"}
+        assert args == {"shared_projects": ["q"], "shared_readonly": True}
+        with pytest.raises(ValueError, match="viewer"):
+            core.member_request_scope({}, agent, 2, "q", "turn", access)
+        confirm, update = core.member_role_change(conn, 1, "q", 2, "editor")
+        assert confirm
+        conn.execute("UPDATE project_members SET created = 11 WHERE project='q'")
+        assert conn.execute(*update).rowcount == 0
+        assert role(2, 1, "q") == "viewer"

@@ -1,0 +1,14 @@
+{
+  "test_account_credentials_and_refresh_retry_preserve_request_id": {
+    "owui_registration": [{"$tuple": ["INSERT INTO owui_accounts(user_id, label, base_url, who_enc, secret_enc, cert_pem, state, version, created, used) VALUES (?, ?, ?, ?, ?, ?, 'ok', ?, ?, ?)", {"$tuple": [3, "имя", "u", {"$bytes": "61"}, {"$bytes": "62"}, null, "1", 123.0, 123.0]}]}],
+    "owui_file_current": [false],
+    "owui_watch_query": [{"$tuple": ["SELECT u.disabled, s.expires FROM sessions s JOIN users u ON u.id = s.user_id JOIN owui_accounts a ON a.user_id = u.id WHERE s.digest = ? AND s.user_id = ? AND a.id = ?", {"$tuple": ["session", 3, 10]}]}]
+  },
+  "test_stream_checks_on_ping_and_finishes_after_relogin": {
+    "run": [[{"$tuple": [false, {"$tuple": ["event: x\ndata: {\"text\": \"\\ud83d\\ude42\"}\n\n", false]}]}, {"$tuple": [true, {"$tuple": [": ping\n\n", false]}]}, {"$tuple": [false, {"$tuple": ["event: y\ndata: {}\n\n", false]}]}, {"$tuple": [true, {"$tuple": ["event: link\ndata: {\"state\": \"relogin\"}\n\n", true]}]}]],
+    "owui_resolve_body": [null, null, {"call_id": "ask", "action": "answer"}, {"call_id": "ask", "action": "reject"}]
+  },
+  "test_socket_observers_and_chat_removal_do_not_revive_stale_link": {
+    "run": [[{"$tuple": [{"type": "link", "state": "up"}, {"type": "link", "state": "up"}, "message"]}, 1, {"$tuple": [{"o": "other"}, {"o": 3}, {}]}, {"$tuple": ["closed", true, 1]}, {}]]
+  }
+}

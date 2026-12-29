@@ -1,0 +1,18 @@
+{
+  "test_verification_and_rotation_use_the_same_conditions": {
+    "backup_catalog": [{"$tuple": [{"$tuple": [{"$tuple": ["old", "Label", "SELECT secret FROM a WHERE secret IS NOT NULL UNION ALL SELECT data FROM b WHERE valid = 1"]}]}, {"$tuple": ["UPDATE a SET secret = rotate_fernet(secret) WHERE secret IS NOT NULL", "UPDATE b SET data = rotate_fernet(data) WHERE valid = 1"]}]}],
+    "backup_complete": [
+      {"$tuple": [{"skipped": false, "backup": "db", "problems": [], "ok": true, "took": 0.1}, 0]},
+      {"$tuple": [{"skipped": true, "backup": "db", "problems": [], "ok": false, "took": 0.1}, 0]},
+      {"$tuple": [{"skipped": false, "backup": null, "problems": ["fail"], "ok": false, "took": 0.1}, 2]},
+      {"$tuple": [{"skipped": false, "backup": "db", "problems": ["fail"], "ok": false, "took": 0.1}, 1]}
+    ]
+  },
+  "test_daily_and_schema_copies_keep_the_newest": {
+    "backup_selection": [[{"$path": "studio-20261009.db"}, {"$path": "studio-20261010.db"}, {"$path": "schema-001"}]]
+  },
+  "test_service_counts_and_admin_effects": {
+    "service_counters": [{"$tuple": ["SELECT (SELECT count(*) FROM cleaner_deletions) AS total, (SELECT min(queued) FROM cleaner_deletions) AS oldest, (SELECT count(*) FROM project_members WHERE expires > ?1 AND expires <= ?2) + (SELECT count(*) FROM chat_project_members WHERE expires > ?1 AND expires <= ?2) AS expiring, COALESCE(SUM(CASE WHEN kind = 'login_fail' THEN count ELSE 0 END), 0) AS login, COALESCE(SUM(CASE WHEN kind = 'unlock_fail' AND detail = 'pin' THEN count ELSE 0 END), 0) AS pin, COALESCE(SUM(CASE WHEN kind = 'login_fail' AND u.ldap_guid IS NOT NULL THEN count ELSE 0 END), 0) AS ldap FROM security_events e JOIN users u ON u.id = e.user_id WHERE e.created >= ?3 AND kind IN ('login_fail', 'unlock_fail')", {"$tuple": [500, 86900, -3100]}]}],
+    "admin_effects": [{"$tuple": [false, false, null]}, {"$tuple": [false, false, "admin_grant"]}, {"$tuple": [true, false, null]}]
+  }
+}

@@ -4,9 +4,7 @@ import sqlite3
 
 import pytest
 
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
 def _attempts(api):
@@ -47,5 +45,5 @@ def _attempts(api):
         assert api.share_read_visitor(db, "", "token", lambda: 500) is None
 
 
-def test_seal_attempts_and_expiring_visitor():
-    assert list(_attempts(core)) == list(_attempts(reference))
+def test_seal_attempts_and_expiring_visitor(golden):
+    golden.check("_attempts", list(_attempts(core)))

@@ -1,0 +1,16 @@
+{
+  "test_extended_form_headers": {
+    "decode": [{"$tuple": ["audio", {"$bytes": "626f6479"}, "a", "audio/ogg"]}, {"$tuple": ["text", {"$bytes": "626f6479"}, null, ""]}, null]
+  },
+  "test_media_reference_queries": {
+    "media_references": [{"$sha256": "a99cdc94c5082774c6bd92c93d2ff8d1530b61bf9989a38b09a08dfeae59feaa"}],
+    "media_selected": [
+      {"$tuple": ["SELECT id, rel_path, download_name, created FROM media WHERE user_id = ? AND id IN ()", [1]]},
+      {"$tuple": ["SELECT id, rel_path, download_name, created FROM media WHERE user_id = ? AND id IN (?,?)", [1, "a", "b"]]},
+      {"$tuple": ["SELECT id, rel_path, download_name, created FROM media WHERE user_id = ? AND id IN (?)", [1, "?"]]}
+    ]
+  },
+  "test_history_image_is_encoded_only_within_the_conversion_window": {
+    "convert": [{"$bytes": "89504e470d0a1a0a0000000d49484452000000100000000808020000007f14e8c00000001b494441547801626464626620053091a21804463500060a0542180016ea001659d913710000000049454e44ae426082"}]
+  }
+}

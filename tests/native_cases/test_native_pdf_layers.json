@@ -1,0 +1,5 @@
+{
+  "test_overlay_preserves_bytes_and_checks_both_raster_modes": {
+    "render": [{"$tuple": [{"$bytes_sha256": "778dae5dc30f3d2a71cbb83f8ac1099b6a9be2feb3a9ae35b22bf548b39a161b"}, [633, 647]]}]
+  }
+}

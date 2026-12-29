@@ -1,0 +1,15 @@
+{
+  "test_rpc_errors_notifications_and_files": {
+    "file_rpc_download": [{"files": [{"name": "plain.txt", "data": "ZXhhbXBsZQ=="}]}, {"files": [{"name": "Я.txt", "data": "ZXhhbXBsZQ=="}]}],
+    "file_rpc_input": [
+      {"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": "Invalid JSON"}},
+      null,
+      {"jsonrpc": "2.0", "id": 9, "result": {"protocolVersion": "2025-06-18", "serverInfo": {"name": "studio-files", "version": "1.0"}, "capabilities": {"tools": {}, "prompts": {}}}}
+    ],
+    "file_rpc_result": [
+      {"jsonrpc": "2.0", "id": "request", "result": {"isError": true, "content": [{"type": "text", "text": "Studio could not process these files."}]}},
+      {"jsonrpc": "2.0", "id": "request", "result": {"content": [{"type": "text", "text": "{\"file\": \"пример\"}"}]}},
+      {"jsonrpc": "2.0", "id": "request", "error": {"code": -32602, "message": "Invalid tool or file arguments"}}
+    ]
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "test_sandbox_permissions_and_resource_limit_are_specific_to_the_command": {
+    "media_sandbox_rules": [
+      {"$map": [[{"$path": "/dev/dri"}, 15], [{"$path": "/dev/null"}, 6], [{"$path": "/dev/urandom"}, 4], [{"$path": "/etc/fonts"}, 13], [{"$path": "/etc/ld.so.cache"}, 4], [{"$path": "/etc/ssl"}, 13], [{"$path": "/opt/studio/video-tools"}, 13], [{"$path": "/opt/studio/vot"}, 13], [{"$path": "/usr"}, 13], [{"$path": "data/home"}, 25023], [{"$path": "data/inputs"}, 13], [{"$path": "data/output"}, 25023], [{"$path": "job/config.ini"}, 4], [{"$path": "job/run"}, 25023], [{"$path": "job/yt-dlp"}, 5]]},
+      {"$map": [[{"$path": "/dev/null"}, 6], [{"$path": "/dev/urandom"}, 4], [{"$path": "/etc/fonts"}, 13], [{"$path": "/etc/ld.so.cache"}, 4], [{"$path": "/etc/libreoffice/registry/main.xcd"}, 4], [{"$path": "/usr"}, 13], [{"$path": "code"}, 13], [{"$path": "job"}, 25535], [{"$path": "lib"}, 13]]},
+      {"$map": [[{"$path": "/dev/null"}, 6], [{"$path": "/dev/urandom"}, 4], [{"$path": "/etc/fonts"}, 13], [{"$path": "/etc/ld.so.cache"}, 4], [{"$path": "/usr"}, 13], [{"$path": "code"}, 13], [{"$path": "job"}, 25023], [{"$path": "lib"}, 13]]}
+    ],
+    "media_sandbox_command": [
+      null,
+      null,
+      {"$tuple": ["work", ["ffmpeg"], false, false, 10]},
+      {"$tuple": ["work", ["office"], false, true, 10]},
+      {"$tuple": ["work", ["tool"], true, false, 900]}
+    ]
+  },
+  "test_job_status_access_proxy_selection_and_required_source": {
+    "media_ready": [true, false],
+    "media_start_error": [{"$tuple": [422, "media_input", "Загрузите исходные файлы"]}],
+    "media_download_proxy": ["server", "", {"$namespace": {"url": "5"}}, {"$namespace": {"url": "fixture"}}]
+  },
+  "test_library_change_zip_and_legacy_results_keep_path_scope": {
+    "exercise": [{"$tuple": [{"0": {"path": "Видео", "size": null, "created": 1, "modified": 3}, "1": {"path": "Видео/video.mp4", "size": 100, "created": 2}}, [{"$tuple": ["Видео/", null, 1]}, {"$tuple": ["Видео/video.mp4", {"$path": "lib/7/1"}, 2]}]]}],
+    "media_result_paths": [[{"$tuple": ["video.mp4", {"$path": "data/job/video.mp4"}, 4]}], [{"$tuple": ["video.mp4", {"$path": "data/3/a"}, 4]}]],
+    "media_result_headers": [
+      {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Accept-Ranges": "bytes", "Content-Disposition": "attachment; filename=\"_____.mp4\"; filename*=UTF-8''%D0%B2%D0%B8%D0%B4%D0%B5%D0%BE.mp4"},
+      {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff", "Content-Disposition": "attachment; filename=\"_____.mp4\"; filename*=UTF-8''%D0%B2%D0%B8%D0%B4%D0%B5%D0%BE.mp4"}
+    ]
+  }
+}

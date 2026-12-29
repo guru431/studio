@@ -1,4 +1,4 @@
-"""Загрузка ядра той же версии из комплекта. Исходная реализация доступна только в дереве разработки."""
+"""Загрузка ядра Rust той же версии из комплекта или локальной сборки."""
 import importlib.util
 import platform
 import struct
@@ -24,7 +24,11 @@ def target():
 
 def load(directory):
     filename = "studio_core.pyd" if sys.platform == "win32" else "studio_core.so"
-    spec = importlib.util.spec_from_file_location("studio_core", directory / target() / filename)
+    path = directory / target() / filename
+    if not path.is_file():
+        raise ImportError("Нет ядра Studio Agent для этой платформы. В исходниках выполните python rust/build.py",
+                          path=str(path))
+    spec = importlib.util.spec_from_file_location("studio_core", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     if module.VERSION != VERSION:
@@ -33,8 +37,4 @@ def load(directory):
     return module
 
 
-_directory = Path(__file__).with_name("_native")
-if _directory.is_dir():
-    core = load(_directory)
-else:
-    from . import reference as core
+core = load(Path(__file__).with_name("_native"))

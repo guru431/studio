@@ -1,32 +1,23 @@
-"""Совместимость архива и копирования истории с эталоном."""
+"""Проверка архива и копирования истории."""
 from types import SimpleNamespace as Record
 
 import pytest
 
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
-def same(name, *args):
-    expected = getattr(reference, name)(*args)
-    result = getattr(core, name)(*args)
-    assert result == expected, name
-    return result
-
-
-def test_file_lists_stats_and_version_order():
+def test_file_lists_stats_and_version_order(golden):
     for by in ("model", "project"):
-        same("dialog_stats_queries", 1, by, 10, 4, " FROM p", "1")
-    same("dialog_budget_query", 1, 0, 10)
-    same("dialog_file_queries", "chat")
-    same("dialog_version_queries", "chat", 1, 25)
-    same("dialog_archive_queries", "chat", 1)
-    same("dialog_archive_ready", [("missing", None), ("exists", "path")])
-    same("dialog_archive_missing", ["test", "файл🙂"])
+        golden(core.dialog_stats_queries, 1, by, 10, 4, " FROM p", "1")
+    golden(core.dialog_budget_query, 1, 0, 10)
+    golden(core.dialog_file_queries, "chat")
+    golden(core.dialog_version_queries, "chat", 1, 25)
+    golden(core.dialog_archive_queries, "chat", 1)
+    assert core.dialog_archive_ready([("missing", None), ("exists", "path")]) is True
+    assert core.dialog_archive_missing(["test", "файл🙂"]) == b'test\n\xd1\x84\xd0\xb0\xd0\xb9\xd0\xbb\xf0\x9f\x99\x82\n'
 
 
-def test_partial_file_integrity_and_transfer_budget():
+def test_partial_file_integrity_and_transfer_budget(golden):
     chunks = [b"abc", b"xyz"]
     digests = [core.sha256_bytes(data) for data in chunks]
     root = core.sha256_hex(b"".join(digests))
@@ -40,23 +31,22 @@ def test_partial_file_integrity_and_transfer_budget():
             for block in chunks:
                 yield transfer.append(block, lambda: active), transfer.crc, transfer.size
 
-    assert list(run(core)) == list(run(reference))
+    golden.check("run", list(run(core)))
 
 
-def test_draft_fork_and_project_file_commands():
+def test_draft_fork_and_project_file_commands(golden):
     for args in ((None, None), ({"first": "a", "second": "b"}, None), ("chat", (3., 1))):
-        same("dialog_copy_queries", ("title", "id_2"), *args)
-    same("dialog_copy_ids", [dict(id="abc")], lambda: Record(hex="new"))
+        golden(core.dialog_copy_queries, ("title", "id_2"), *args)
+    assert core.dialog_copy_ids([dict(id="abc")], lambda: Record(hex="new")) == {'abc': 'new'}
     for master in (None, "file"):
-        same("project_file_write", "i", 1, "p", None, "Straße", 2., (master, "chat", 1.))
-    for api in (core, reference):
-        with pytest.raises(ValueError):
-            api.dialog_copy_queries(("bad field",), None, None)
+        golden(core.project_file_write, "i", 1, "p", None, "Straße", 2., (master, "chat", 1.))
+    with pytest.raises(ValueError):
+        core.dialog_copy_queries(("bad field",), None, None)
 
 
-def test_printability_and_standard_page():
+def test_printability_and_standard_page(golden):
     for tokens in ([], [Record(type="html_block", content="ok")], [Record(type="other", content="ok")]):
-        same("dialog_printable", tokens, "ok")
+        golden(core.dialog_printable, tokens, "ok")
 
     def page(api):
         default = Record(font=Record(), paragraph_format=Record())
@@ -64,4 +54,4 @@ def test_printability_and_standard_page():
         api.dialog_word_setup(doc, "title", int, int)
         return doc
 
-    assert page(core) == page(reference)
+    golden.check("page", page(core))

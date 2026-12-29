@@ -3,11 +3,7 @@ from contextlib import closing
 import sqlite3
 from types import SimpleNamespace
 
-import pytest
-
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
 def _history(api):
@@ -43,8 +39,8 @@ def _history(api):
         yield history.estimate(*params, ("черновик", atts["c"]), False)
 
 
-def test_one_history_snapshot_serves_compose_preview_and_context():
-    assert list(_history(core)) == list(_history(reference))
+def test_one_history_snapshot_serves_compose_preview_and_context(golden):
+    golden.check("_history", list(_history(core)))
 
 
 def _records(api):
@@ -86,8 +82,8 @@ def _records(api):
         assert tuple(db.execute("SELECT summary, updated FROM chats").fetchone()) == (None, 14)
 
 
-def test_variant_and_receipt_state_after_edit_and_remove():
-    assert list(_records(core)) == list(_records(reference))
+def test_variant_and_receipt_state_after_edit_and_remove(golden):
+    golden.check("_records", list(_records(core)))
 
 
 def _windows(api):
@@ -105,7 +101,7 @@ def _windows(api):
 
 
 def test_window_fallback_and_ratio_update_different_columns():
-    assert list(_windows(core)) == list(_windows(reference))
+    assert list(_windows(core)) == [8000, 8000, 6000, [(1, 'model', 6000, 2.125, 13)]]
 
 
 def test_dialog_photos_use_saved_paths_and_keep_missing_entries(tmp_path):
@@ -119,5 +115,6 @@ def test_dialog_photos_use_saved_paths_and_keep_missing_entries(tmp_path):
 
     args = 4, ("photo", "missing", "removed"), lookup, lambda row, _: row["file"], LookupError
     paths = core.dialog_photo_paths(*args)
-    assert paths == reference.dialog_photo_paths(*args)
-    assert core.dialog_photo_data(paths) == reference.dialog_photo_data(paths)
+    assert paths == {"photo": (tmp_path / "photo", "image/png"),
+                     "missing": (tmp_path / "missing", "image/png"), "removed": (None, None)}
+    assert core.dialog_photo_data(paths) == {'photo': 'data:image/png;base64,c2FtcGxl', 'missing': None, 'removed': None}

@@ -1,0 +1,64 @@
+{
+  "test_service_methods_and_status_codes": {
+    "reference_http": [
+      {"$tuple": ["calendar", "GET", {"params": null, "json": null, "timeout": 25}]},
+      {"$tuple": ["calendar", "GET", {"params": null, "json": null, "timeout": 25}]},
+      {"$tuple": ["rates", "GET", {"params": null, "json": null, "timeout": 25}]},
+      {"$tuple": ["archive", "GET", {"params": null, "json": null, "timeout": 25}]},
+      {"$tuple": ["gutenberg", "GET", {"params": null, "json": null, "timeout": 25}]},
+      {"$tuple": ["gutenberg", "GET", {"params": null, "json": null, "timeout": 25}]},
+      {"$tuple": ["mts", "POST", {"params": {}, "json": {}, "timeout": 25, "headers": {"Accept": "application/json", "Content-Type": "application/json", "x": "y"}}]}
+    ],
+    "reference_refusal": [
+      null,
+      null,
+      null,
+      {"$tuple": ["Сервис вернул HTTP 300", 502]},
+      {"$tuple": ["не найдено", 422]},
+      {"$tuple": ["Сервис вернул HTTP 502", 502]},
+      {"$tuple": ["Сервис вернул HTTP 404", 502]}
+    ]
+  },
+  "test_period_boundaries_and_same_month_fallback": {
+    "reference_period": [false, false, true, false],
+    "calendar_requests": [
+      {"$tuple": [["https://xmlcalendar.ru/data/ru/2024/calendar.json"], {"year": 2024, "month": 1, "pre": 1}]},
+      {"$tuple": [["https://xmlcalendar.ru/data/ru/2024/calendar.json"], null]},
+      {"$tuple": [["https://xmlcalendar.ru/data/ru/2023/calendar.json", "https://xmlcalendar.ru/data/ru/2024/calendar.json"], null]}
+    ],
+    "rates_requests": [[{"$tuple": ["USD", {"date_req1": "31/12/2023", "date_req2": "01/01/2024", "VAL_NM_RQ": "code1"}]}, {"$tuple": ["EUR", {"date_req1": "31/12/2023", "date_req2": "01/01/2024", "VAL_NM_RQ": "code2"}]}]]
+  },
+  "test_actions_keep_torrent_gates_and_private_numbers": {
+    "reference_action": [
+      {"$tuple": ["mts", "personal"]},
+      {"$tuple": ["mts", "personal"]},
+      {"$tuple": ["rates", null]},
+      {"$tuple": ["rates", null]},
+      {"$tuple": ["calendar", null]},
+      {"$tuple": ["calendar", null]},
+      {"$tuple": ["youtube", {"timed": true, "info_only": false, "language": "ru", "fallback": false}]},
+      {"$tuple": ["youtube", {"timed": true, "info_only": false, "language": "ru", "fallback": false}]},
+      {"$tuple": ["playlist", null]},
+      {"$tuple": ["playlist", null]},
+      {"$tuple": ["book", "https://www.gutenberg.org/cache/epub/42/pg42-images.epub"]},
+      {"$tuple": ["book", "https://www.gutenberg.org/cache/epub/42/pg42-images.epub"]},
+      {"$tuple": ["library", false]},
+      {"$tuple": ["library", false]},
+      {"$tuple": ["library", true]},
+      {"$tuple": ["denied", null]},
+      {"$tuple": ["catalogue-book", null]},
+      {"$tuple": ["catalogue-book", null]},
+      {"$tuple": ["invalid", null]},
+      {"$tuple": ["invalid", null]}
+    ],
+    "reference_library": [
+      {"$tuple": ["https://archive.org/advancedsearch.php", [{"$tuple": ["q", "(Тест) AND mediatype:texts AND format:\"Archive BitTorrent\""]}, {"$tuple": ["fl[]", "identifier"]}, {"$tuple": ["fl[]", "title"]}, {"$tuple": ["rows", "20"]}, {"$tuple": ["output", "json"]}]]},
+      {"$tuple": ["https://gutendex.com/books/", {"search": "Тест", "copyright": "false"}]}
+    ],
+    "reference_books": [
+      {"results": [{"title": "test1", "url": "https://archive.org/details/test1", "torrent": "https://archive.org/download/test1/test1_archive.torrent"}]},
+      {"results": []}
+    ],
+    "query_limit": [20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 20, 4, 20, 20, 20, 20, 20]
+  }
+}

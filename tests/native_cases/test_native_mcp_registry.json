@@ -1,0 +1,5 @@
+{
+  "test_catalog_gate_and_nested_savepoint": {
+    "_catalog": [[{"$tuple": [1, null, "server", "https://example.test/b", {"$bytes": "6166746572"}, 1, 1, 1, "confirm"]}, {"$tuple": [2, 3, "server", "https://example.test/a", {"$bytes": "6265666f7265"}, 1, 0, 1, "confirm"]}, {"$tuple": [3, 4, "server", "https://example.test/a", {"$bytes": "6265666f7265"}, 1, 0, 1, "confirm"]}]]
+  }
+}

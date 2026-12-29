@@ -3,44 +3,39 @@ from types import SimpleNamespace
 
 import pytest
 
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
 def test_reject_csrf_before_mail_or_session_data():
-    for module in reference, core:
-        request = SimpleNamespace(method="POST", headers={}, state=SimpleNamespace())
-        live = SimpleNamespace(id=1), "csrf", True, False
-        result = module.session_admit(request, live, ("cookie", "csrf", (), ()),
-                                      (lambda a, b: a == b, pytest.fail, pytest.fail, pytest.fail),
-                                      lambda data, status_code: (data["detail"]["code"], status_code))
-        assert result[:2] == (403, ("csrf", 403)) and not vars(request.state)
+    request = SimpleNamespace(method="POST", headers={}, state=SimpleNamespace())
+    live = SimpleNamespace(id=1), "csrf", True, False
+    result = core.session_admit(request, live, ("cookie", "csrf", (), ()),
+                                  (lambda a, b: a == b, pytest.fail, pytest.fail, pytest.fail),
+                                  lambda data, status_code: (data["detail"]["code"], status_code))
+    assert result[:2] == (403, ("csrf", 403)) and not vars(request.state)
 
 
 def test_passkey_attempt_is_reserved_before_verification():
-    for module in reference, core:
-        events = []
-        accounts = SimpleNamespace(reserve_code_attempt=events.append, delete_token=events.append)
-        row = dict(digest="digest", user_id=1)
+    events = []
+    accounts = SimpleNamespace(reserve_code_attempt=events.append, delete_token=events.append)
+    row = dict(digest="digest", user_id=1)
 
-        def verify(*args):
-            events.append("verify")
+    def verify(*args):
+        events.append("verify")
 
-        assert not module.authenticator_passkey(None, {"credential": "[]"}, "token", row, accounts, verify)
-        assert not events
-        assert module.authenticator_passkey(None, {"credential": "{}"}, "token", row, accounts, verify)
-        assert events == ["digest", "verify", "token"]
+    assert not core.authenticator_passkey(None, {"credential": "[]"}, "token", row, accounts, verify)
+    assert not events
+    assert core.authenticator_passkey(None, {"credential": "{}"}, "token", row, accounts, verify)
+    assert events == ["digest", "verify", "token"]
 
 
 def test_empty_password_is_free_and_locked_bucket_skips_reservation():
     hooks = lambda _: True, pytest.fail, pytest.fail, pytest.fail
-    for module in reference, core:
-        assert module.session_password_start(None, 1, "", "key", 5, "dummy", hooks) == (422, None)
-        assert module.session_password_start(None, 1, "password", "key", 5, "dummy", hooks) == (429, None)
+    assert core.session_password_start(None, 1, "", "key", 5, "dummy", hooks) == (422, None)
+    assert core.session_password_start(None, 1, "password", "key", 5, "dummy", hooks) == (429, None)
 
 
-def test_session_gate_never_publishes_user_before_email_and_lock_checks():
+def test_session_gate_never_publishes_user_before_email_and_lock_checks(golden):
     def run(module, confirmed, locked, path):
         state = SimpleNamespace()
         request = SimpleNamespace(method="GET", headers={}, cookies={"sid": "sample"},
@@ -62,13 +57,13 @@ def test_session_gate_never_publishes_user_before_email_and_lock_checks():
     ):
         args = confirmed, locked, path
         result = run(core, *args)
-        assert result == run(reference, *args) and result[0] == status
+        golden.check("session", result)
+        assert result[0] == status
 
 
 def test_registration_requires_challenge_and_verification():
-    for module in reference, core:
-        with pytest.raises(ValueError):
-            module.passkey_verify_registration({}, None, "example.test", "https://example.test", pytest.fail)
-        request = module.passkey_verify_registration({}, b"example", "example.test", "https://example.test", dict)
-        assert request == dict(credential={}, expected_challenge=b"example", expected_rp_id="example.test",
-                               expected_origin="https://example.test", require_user_verification=True)
+    with pytest.raises(ValueError):
+        core.passkey_verify_registration({}, None, "example.test", "https://example.test", pytest.fail)
+    request = core.passkey_verify_registration({}, b"example", "example.test", "https://example.test", dict)
+    assert request == dict(credential={}, expected_challenge=b"example", expected_rp_id="example.test",
+                           expected_origin="https://example.test", require_user_verification=True)

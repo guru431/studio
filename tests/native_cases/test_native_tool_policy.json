@@ -1,0 +1,91 @@
+{
+  "test_update_cannot_reuse_fields_at_another_address": {
+    "mcp_keep_fields": [true, true, true, false],
+    "mcp_updated_fields": [
+      {"$error": "ValueError", "args": {"$tuple": ["Новый адрес MCP — введите токен и значения заголовков заново"]}},
+      {"$tuple": ["sample", {}]},
+      {"$error": "ValueError", "args": {"$tuple": ["Новый адрес MCP — введите токен и значения заголовков заново"]}},
+      {"$tuple": ["", {"X-Example": "old"}]},
+      {"$error": "ValueError", "args": {"$tuple": ["Новый адрес MCP — введите токен и значения заголовков заново"]}},
+      {"$tuple": ["", {"X-Example": "old"}]},
+      {"$error": "ValueError", "args": {"$tuple": ["Проверьте токен и дополнительные HTTP-заголовки"]}}
+    ]
+  },
+  "test_user_and_shared_settings_are_distinct": {
+    "mcp_same_server": [true, false],
+    "mcp_save_policy": [
+      {"$error": "ValueError", "args": {"$tuple": ["«Защищённый источник» — только у общих подключений MCP"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["Адрес общего MCP — без строки запроса. Передайте ключ в токене или HTTP-заголовке"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["Политика новых инструментов доступна только для общих MCP"]}}
+    ]
+  },
+  "test_stamp_checks_and_upload_confirmation": {
+    "mcp_source_current": [true, false, false, true],
+    "mcp_copy_allowed": [false, false, true, false, false, false, false, false],
+    "mcp_upload_refusal": [
+      "off",
+      "off",
+      "blocked",
+      "blocked",
+      "confirm",
+      null,
+      null,
+      null,
+      "off",
+      "off",
+      "blocked",
+      "blocked",
+      "confirm",
+      null,
+      null,
+      null,
+      "off",
+      "off",
+      "blocked",
+      "blocked",
+      "confirm",
+      null,
+      null,
+      null,
+      "via",
+      "via",
+      "blocked",
+      "blocked",
+      "confirm",
+      null,
+      null,
+      null
+    ]
+  },
+  "test_contract_path_and_bounded_messages": {
+    "contract_path": [
+      {"$error": "ValueError", "args": {"$tuple": ["contract path"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["contract path"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["contract path"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["contract path"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["contract path"]}}
+    ],
+    "mcp_contract_failure": [
+      {"$tuple": ["Отка", "not_found", 404]},
+      {"$tuple": ["Файла нет на сервере MCP", "not_found", 404]},
+      {"$tuple": ["Файла нет на сервере MCP", "not_found", 404]},
+      {"$tuple": ["Файла нет на сервере MCP", "not_found", 404]},
+      {"$tuple": ["Отка", "too_big", 413]},
+      {"$tuple": ["Файл больше предела сервера MCP", "too_big", 413]},
+      {"$tuple": ["Файл больше предела сервера MCP", "too_big", 413]},
+      {"$tuple": ["Файл больше предела сервера MCP", "too_big", 413]},
+      {"$tuple": ["Отка", "mcp", 409]},
+      {"$tuple": ["MCP ответил HTTP 429", "mcp", 409]},
+      {"$tuple": ["MCP ответил HTTP 429", "mcp", 409]},
+      {"$tuple": ["MCP ответил HTTP 429", "mcp", 409]},
+      {"$tuple": ["Отка", "mcp", 409]},
+      {"$tuple": ["MCP ответил HTTP 500", "mcp", 409]},
+      {"$tuple": ["MCP ответил HTTP 500", "mcp", 409]},
+      {"$tuple": ["MCP ответил HTTP 500", "mcp", 409]}
+    ]
+  },
+  "test_forced_cleaner_selection_and_result_text": {
+    "forced_cleaner_issue": ["srvllm", "section", "srvllm", "gateway"],
+    "model_step_text": ["dup", "Ошибка инструмента: gone", "Ошибка инструмента: gone\noffline"]
+  }
+}

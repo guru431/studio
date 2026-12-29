@@ -1,0 +1,16 @@
+{
+  "test_pdf_selection_stops_at_budget_and_checks_nested_resources": {
+    "pdf_page_layers": [[{"$tuple": ["й", false]}, {"$tuple": ["", true]}, {"$tuple": ["", true]}]]
+  },
+  "test_document_handlers_are_fixed": {
+    "document_handler": [
+      {"$tuple": ["documents", "extract"]},
+      {"$tuple": ["documents", "pdf_page_texts"]},
+      {"$tuple": ["office_tools", "fb2_book"]},
+      {"$tuple": ["ocr_render", "pdf_scan_pages"]},
+      {"$tuple": ["ocr_render", "pdf_layer_pages"]},
+      {"$tuple": ["file_tools", "operation"]},
+      {"$tuple": ["pdf_tools", "apply"]}
+    ]
+  }
+}

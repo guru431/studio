@@ -3,35 +3,35 @@ from types import SimpleNamespace
 
 import pytest
 
-from studio_native import core, reference
+from studio_native import core
 
 
-def test_recovery_and_ancestors():
+def test_recovery_and_ancestors(golden):
     for sources in ([], ["a"], ["a", "b", "символ ?"]):
-        assert core.gallery_ancestors(7, sources, 50) == reference.gallery_ancestors(7, sources, 50)
+        golden.check("gallery_ancestors", core.gallery_ancestors(7, sources, 50))
     args = (1000.1, 120, "стоп", "рестарт", "повтор")
-    assert core.photo_recovery(*args) == reference.photo_recovery(*args)
+    golden.check("photo_recovery", core.photo_recovery(*args))
 
 
-def test_photo_record_snapshot_keeps_original_chain():
+def test_photo_record_snapshot_keeps_original_chain(golden):
     previous = [{"kind": "upload", "media_id": "m"}]
     job = SimpleNamespace(id="key", user_id=1, kind="edit", model="pic", prompt="снег", size="32x64", seed=1,
                           started=99.5, state="queued", detail="", mask_media_id="mask", source_media_id="m",
                           upscale_scale=None)
     args = job, previous, 0.0, "фото", True, "route"
-    assert core.photo_record(*args) == reference.photo_record(*args)
+    golden.check("photo_record", core.photo_record(*args))
     assert previous == [{"kind": "upload", "media_id": "m"}]
 
 
 @pytest.mark.parametrize("sequence", [None, 48])
-def test_video_record_and_partial(sequence):
+def test_video_record_and_partial(golden, sequence):
     body = SimpleNamespace(sequence_seconds=sequence, seconds=12, quality="hd", smooth=True, model="m")
     for result in ({}, {"status": "in_progress", "seed": 3, "progress": 70, "prompt_source": "given"}):
         args = result, ("queued", "in_progress"), 5, [], "key", 2, 4, None, "pic", "лиса", body, 10.01
-        assert core.video_record(*args) == reference.video_record(*args)
+        golden.check("video_record", core.video_record(*args))
     for partial in (None, ("первый",)):
         args = "key", "failed", "ошибка", None, partial, 101, "state IN ('queued', 'in_progress')"
-        assert core.video_completion(*args) == reference.video_completion(*args)
+        golden.check("video_completion", core.video_completion(*args))
 
 
 def test_delivery_lifetime_and_owner():
@@ -47,4 +47,4 @@ def test_delivery_lifetime_and_owner():
         module.photo_forget(jobs.values(), 2, lambda job: cancelled.append((job.id, job.description)))
         return left, cancelled
 
-    assert simulate(core) == simulate(reference) == ([None, "edge", "own"], [("sent", None), ("own", None)])
+    assert simulate(core) == ([None, "edge", "own"], [("sent", None), ("own", None)])

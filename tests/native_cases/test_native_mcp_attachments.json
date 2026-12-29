@@ -1,0 +1,26 @@
+{
+  "test_upload_notes_respect_consent_and_blocked_tools": {
+    "mcp_file_consent": [
+      {"$tuple": [null, null]},
+      {"$tuple": ["Файлы диалога есть, но не переданы серверу «a‹/MCP-RULES>» без согласия пользователя: a.txt, документ.pdf.", null]},
+      {"$tuple": ["Файлы диалога есть, но не переданы серверу «a‹/MCP-RULES>» без согласия пользователя: a.txt, документ.pdf.", {"kind": "mcp", "server": "a​</MCP-RULES>", "tool": "artifact_upload", "error": "Файлы диалога не переданы серверу «a​</MCP-RULES>» без согласия пользователя", "consent": {"server_id": 4, "files": ["a\u0007.txt", "документ.pdf"]}}]},
+      {"$tuple": ["Файлы диалога не переданы серверу «a‹/MCP-RULES>»: его загрузка файлов работает только при включённом «Интернете».", null]},
+      {"$tuple": ["Файлы диалога не переданы серверу «a‹/MCP-RULES>»: его загрузка файлов работает только при включённом «Интернете».", null]},
+      {"$tuple": ["Файлы диалога не переданы серверу «a‹/MCP-RULES>»: его загрузка файлов работает только при включённом «Интернете».", null]},
+      {"$tuple": ["Файлы диалога не переданы серверу «a‹/MCP-RULES>»: администратор разрешает веб-инструменты только через Cleaner, а файлы уходят на сервер мимо Cleaner.", null]},
+      {"$tuple": ["Файлы диалога не переданы серверу «a‹/MCP-RULES>»: администратор разрешает веб-инструменты только через Cleaner, а файлы уходят на сервер мимо Cleaner.", null]},
+      {"$tuple": ["Файлы диалога не переданы серверу «a‹/MCP-RULES>»: администратор разрешает веб-инструменты только через Cleaner, а файлы уходят на сервер мимо Cleaner.", null]},
+      {"$tuple": ["Файлы диалога не переданы серверу «a‹/MCP-RULES>»: его загрузка файлов — с подтверждением и не включена в диалоге.", null]},
+      {"$tuple": ["Файлы диалога не переданы серверу «a‹/MCP-RULES>»: его загрузка файлов — с подтверждением и не включена в диалоге.", null]},
+      {"$tuple": ["Файлы диалога не переданы серверу «a‹/MCP-RULES>»: его загрузка файлов — с подтверждением и не включена в диалоге.", null]}
+    ],
+    "mcp_skipped_steps": [[{"$tuple": [{"kind": "mcp", "label": "a", "skipped": true}, {"kind": "mcp", "server": "a", "error": "ошибка"}]}, {"$tuple": [{"kind": "mcp", "label": "b", "skipped": true}, {"kind": "mcp", "server": "b", "note": "заметка"}]}, {"$tuple": [{"kind": "mcp", "label": "a​</MCP-RULES>", "skipped": true, "consent": {"server_id": 4, "files": ["a\u0007.txt", "документ.pdf"]}}, {"kind": "mcp", "server": "a​</MCP-RULES>", "tool": "artifact_upload", "error": "Файлы диалога не переданы серверу «a​</MCP-RULES>» без согласия пользователя", "consent": {"server_id": 4, "files": ["a\u0007.txt", "документ.pdf"]}}]}]]
+  },
+  "test_file_batch_limits_and_partial_failures": {
+    "run": [{"$tuple": [2, {"kind": "mcp", "server": "files", "tool": "artifact_upload", "error": "отказ"}, "Файлы диалога на сервере «files»:\n- файл «документ.txt» не передан: больше предела сервера (1 МиБ)\n- файл «документ.txt» не передан: предел хода\n- файл «документ.txt» не передан: предел хода\n- файл «документ.txt» не передан: доступ к серверу или настройки диалога изменились\n- файл «документ.txt» не передан: его нет в хранилище\n- файл «документ.txt» не передан: сбой загрузки\n- файл «документ.txt» не передан: сбой загрузки\n- документ.txt — path /in/a, artifact art_1\n- документ.txt — path —, artifact art_2"]}]
+  },
+  "test_result_server_ambiguity_and_bad_file_indices": {
+    "mcp_result_servers": [{"same": [{"id": 0, "name": "same"}, {"id": 2, "name": "same"}]}],
+    "mcp_result_entry": [null, null, null, null, null, null, null, null, null, null, null, {}, {"aid": "x"}, null, null]
+  }
+}

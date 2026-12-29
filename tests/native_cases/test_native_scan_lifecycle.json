@@ -1,0 +1,31 @@
+{
+  "test_scan_selection_and_layers": {
+    "scan_document_plan": [
+      {"$tuple": [null, [{"n": 1, "state": "layer", "media_id": null, "detail": null, "text": "текст"}, {"n": 2, "state": "waiting", "media_id": null, "detail": null, "text": null}]]},
+      {"$error": "ValueError", "args": {"$tuple": ["broken"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["long"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["больше 1 страниц-сканов — распознайте его частями в разделе «Сканы»"]}}
+    ],
+    "scan_excerpt": ["Страница 3\n\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\n[текст скана обрезан: длиннее 1 100 знаков]"],
+    "scan_header": [{"$error": "ValueError", "args": {"$tuple": [422, {"code": "pages", "message": "Проверьте номера и диапазоны страниц PDF"}]}}],
+    "scan_file_pages": [{"$tuple": [{"$range": [1]}, ["PNG"]]}, {"$error": "ValueError", "args": {"$tuple": ["broken", 415]}}],
+    "render_page": [
+      {"$sha256": "5588ae52247832ab3609d4fb2edb43abd0a385725fa10b6440e7bdf43b295371"},
+      {"$tuple": [{"index": null, "lines": []}, false]},
+      {"$sha256": "fabdf3044d18c454f091577a75a032a3e818dfdf09fbe30b230250b607ff4bb2"},
+      {"$tuple": [{"index": 2, "lines": []}, false]}
+    ]
+  },
+  "test_lifecycle_and_release": {
+    "document_queue_limit": [
+      {"$error": "ValueError", "args": {"$tuple": [409, {"code": "busy", "message": "в очереди уже 8 документов — дождитесь их или отмените"}]}},
+      {"$error": "ValueError", "args": {"$tuple": [409, {"code": "busy", "message": "в очереди уже 8 переводов — дождитесь их или остановите"}]}}
+    ],
+    "scan_terminal": [{"$error": "ValueError", "args": {"$tuple": [409, {"code": "running", "message": "документ ещё распознаётся"}]}}],
+    "scan_editable": [
+      {"$error": "ValueError", "args": {"$tuple": [409, {"code": "page", "message": "править можно только страницу с текстом"}]}},
+      {"$error": "ValueError", "args": {"$tuple": [404, {"code": "gone", "message": "такой страницы нет"}]}}
+    ],
+    "scan_runners_idle": [false]
+  }
+}

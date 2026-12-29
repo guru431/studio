@@ -1,0 +1,5 @@
+{
+  "test_pdf_and_srt_units": {
+    "translation_layer": [{"$tuple": [0, "одна\n\nдругая"]}, {"$tuple": [1, ""]}]
+  }
+}

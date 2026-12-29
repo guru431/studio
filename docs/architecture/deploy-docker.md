@@ -302,7 +302,7 @@ work=$(mktemp -d .tmp/bundle-XXXXXXXX) &&
 
 - [Сборщик ядра](../../agent/rust/build.py) берётся из дерева `agent/rust` той же ревизии отдельно.
   Пять модулей Rust попадают в `studio_agent/_native/` внутри ZIP. Версия Cargo должна совпасть с версией моста.
-  Исходники Rust, тесты и эталонная реализация Python в ZIP не входят. Предел ZIP для прежних мостов равен 16 МиБ.
+  Исходники Rust и тесты в ZIP не входят. Предел ZIP для прежних мостов равен 16 МиБ.
 - `studio-agent-setup.sh` создаёт `deploy/build-agent-linux.py` для [Linux](../../agent/README.md#linux).
   В него входят два ядра, автономные среды и колёса для x86_64 и ARM64. Установка выбирает одну архитектуру.
 - `studio-agent-setup.pkg` для Intel и Apple Silicon включает Python/Tk и wheels. [Сборка macOS](agent-macos.md#проверки) использует `deploy/build-agent-macos.py` и `deploy/macos-runtime.json`.

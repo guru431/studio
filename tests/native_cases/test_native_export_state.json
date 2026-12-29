@@ -1,0 +1,22 @@
+{
+  "test_push_host_and_urlsafe_fields": {
+    "push_target": [true, true, false, false, false, false, false, false, false],
+    "url64": [
+      "",
+      "-w",
+      "-_8",
+      "-__-",
+      "-__--w",
+      "-__--_8",
+      "-__--__-",
+      "-__--__--w",
+      "-__--__--_8",
+      "-__--__--__-",
+      "-__--__--__--w",
+      "-__--__--__--_8"
+    ]
+  },
+  "test_export_order_tokens_and_manifest": {
+    "manifest": [{"format": "studio-export", "version": 1, "created": 42, "schema": 7, "user": {"login": "test"}, "sections": ["photo", "code"], "counts": {"files": 1}, "files": [{"path": "m.txt", "media_id": "m", "mime": "text/plain", "size": 1024, "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "download_name": "test.txt", "created": 3}], "entries": [], "missing": ["a", "z"]}]
+  }
+}

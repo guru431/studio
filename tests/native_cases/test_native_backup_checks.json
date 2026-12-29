@@ -1,0 +1,9 @@
+{
+  "test_backup_checks_only_publish_counts_and_skip_newer_schema": {
+    "backup_report": [
+      {"problems": ["копия пуста: схемы студии в ней нет", "Нарушены связи в базе: 2", "в копии нет ни одной учётки", "поля не расшифрованы: 1 из 3 — проверьте данные копии и STUDIO_DATA_KEY", "мало места на диске базы: копию проверить негде", "копия повреждена или это не база SQLite"], "credentials": {"ok": 2, "failed": 1}, "integrity": "broken", "schema_from": 0, "schema_to": 4, "foreign_key_violations": 2, "users": 0},
+      {"problems": ["Нарушены связи в базе: 2", "в копии нет ни одной учётки", "поля не расшифрованы: 1 из 3 — проверьте данные копии и STUDIO_DATA_KEY", "мало места на диске базы: копию проверить негде", "копия повреждена или это не база SQLite"], "credentials": {"ok": 2, "failed": 1}, "integrity": "broken", "schema_from": 3, "schema_to": 4, "foreign_key_violations": 2, "users": 0},
+      {"problems": ["Нарушены связи в базе: 2", "в копии нет ни одной учётки", "поля не расшифрованы: 1 из 3 — проверьте данные копии и STUDIO_DATA_KEY", "мало места на диске базы: копию проверить негде", "копия повреждена или это не база SQLite"], "credentials": {"ok": 2, "failed": 1}, "integrity": "broken", "schema_from": 5, "skipped": true, "schema_to": 4, "foreign_key_violations": 2, "users": 0}
+    ]
+  }
+}

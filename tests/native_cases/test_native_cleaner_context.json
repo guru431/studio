@@ -1,0 +1,63 @@
+{
+  "test_context_writes_keep_routed_contexts_and_changed_parents_separate": {
+    "cleaner_parent": [
+      {"$tuple": ["SELECT 1 FROM chats WHERE id = ? AND user_id = ?", {"$tuple": ["row", 7]}]},
+      {"$tuple": ["SELECT user_id FROM chats WHERE id = ?", {"$tuple": ["row"]}]},
+      null,
+      {"$tuple": ["SELECT user_id FROM connections WHERE id = ?", {"$tuple": ["row"]}]},
+      {"$tuple": ["SELECT 1 FROM translations WHERE id = ? AND user_id = ?", {"$tuple": ["row", 7]}]},
+      {"$tuple": ["SELECT user_id FROM translations WHERE id = ?", {"$tuple": ["row"]}]},
+      null
+    ],
+    "cleaner_context_writes": [
+      [{"$tuple": ["INSERT INTO cleaner_contexts(id, user_id, resource, item_id, connection_id, remote_id, base_url, token_enc, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["id", 7, "chat", "row", 1, "remote", "base", {"$bytes": "7365616c6564"}, 123]}]}],
+      [{"$tuple": ["INSERT INTO cleaner_deletions(id, user_id, remote_id, base_url, token_enc, queued, route) VALUES (?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["id", 7, "remote", "base", {"$bytes": "7365616c6564"}, 123, 0]}]}],
+      [{"$tuple": ["INSERT INTO cleaner_contexts(id, user_id, resource, item_id, connection_id, remote_id, base_url, token_enc, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["id", 7, "chat", "row", 1, "remote", "base", {"$bytes": "7365616c6564"}, 123]}]}, {"$tuple": ["INSERT INTO cleaner_route_contexts(id) VALUES (?)", {"$tuple": ["id"]}]}],
+      [{"$tuple": ["INSERT INTO cleaner_deletions(id, user_id, remote_id, base_url, token_enc, queued, route) VALUES (?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["id", 7, "remote", "base", {"$bytes": "7365616c6564"}, 123, 1]}]}],
+      [{"$tuple": ["INSERT INTO cleaner_contexts(id, user_id, resource, item_id, connection_id, remote_id, base_url, token_enc, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["id", 7, "probe", "row", 1, "remote", "base", {"$bytes": "7365616c6564"}, 123]}]}],
+      [{"$tuple": ["INSERT INTO cleaner_deletions(id, user_id, remote_id, base_url, token_enc, queued, route) VALUES (?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["id", 7, "remote", "base", {"$bytes": "7365616c6564"}, 123, 0]}]}],
+      [{"$tuple": ["INSERT INTO cleaner_contexts(id, user_id, resource, item_id, connection_id, remote_id, base_url, token_enc, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["id", 7, "probe", "row", 1, "remote", "base", {"$bytes": "7365616c6564"}, 123]}]}, {"$tuple": ["INSERT INTO cleaner_route_contexts(id) VALUES (?)", {"$tuple": ["id"]}]}],
+      [{"$tuple": ["INSERT INTO cleaner_deletions(id, user_id, remote_id, base_url, token_enc, queued, route) VALUES (?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["id", 7, "remote", "base", {"$bytes": "7365616c6564"}, 123, 1]}]}],
+      [{"$tuple": ["INSERT INTO cleaner_contexts(id, user_id, resource, item_id, connection_id, remote_id, base_url, token_enc, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["id", 7, "translate", "row", 1, "remote", "base", {"$bytes": "7365616c6564"}, 123]}]}],
+      [{"$tuple": ["INSERT INTO cleaner_deletions(id, user_id, remote_id, base_url, token_enc, queued, route) VALUES (?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["id", 7, "remote", "base", {"$bytes": "7365616c6564"}, 123, 0]}]}],
+      [{"$tuple": ["INSERT INTO cleaner_contexts(id, user_id, resource, item_id, connection_id, remote_id, base_url, token_enc, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["id", 7, "translate", "row", 1, "remote", "base", {"$bytes": "7365616c6564"}, 123]}]}, {"$tuple": ["INSERT INTO cleaner_route_contexts(id) VALUES (?)", {"$tuple": ["id"]}]}],
+      [{"$tuple": ["INSERT INTO cleaner_deletions(id, user_id, remote_id, base_url, token_enc, queued, route) VALUES (?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["id", 7, "remote", "base", {"$bytes": "7365616c6564"}, 123, 1]}]}],
+      [{"$tuple": ["INSERT INTO cleaner_contexts(id, user_id, resource, item_id, connection_id, remote_id, base_url, token_enc, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["id", 7, "manual", "row", 1, "remote", "base", {"$bytes": "7365616c6564"}, 123]}]}],
+      [{"$tuple": ["INSERT INTO cleaner_deletions(id, user_id, remote_id, base_url, token_enc, queued, route) VALUES (?, ?, ?, ?, ?, ?, ?)", {"$tuple": ["id", 7, "remote", "base", {"$bytes": "7365616c6564"}, 123, 0]}]}]
+    ],
+    "cleaner_manual_rollback": [[{"$tuple": ["DELETE FROM cleaner_contexts WHERE id = ?", {"$tuple": ["i"]}]}, {"$tuple": ["INSERT OR IGNORE INTO cleaner_deletions(id, user_id, remote_id, base_url, token_enc, queued) VALUES (?, ?, ?, ?, ?, ?)", {"$tuple": ["i", 1, "i", "url", {"$bytes": "64617461"}, 123]}]}]],
+    "cleaner_policy_value": ["{\"digest\": \"fa2c8cc4f28176bbeed4b736df569a34c79cd3723e9ec42f9674b4d46ac6b8b8\", \"forced\": true, \"web\": false}"]
+  },
+  "test_queue_budget_failure_delays_and_rejected_key": {
+    "result": [[{"$tuple": ["SELECT * FROM cleaner_deletions WHERE retry_at <= ? ORDER BY queued LIMIT ?", {"$tuple": [10, 10]}]}, true, {"$tuple": ["one", 1, "one"]}, {"$tuple": ["SELECT * FROM cleaner_deletions WHERE retry_at <= ? ORDER BY queued LIMIT ?", {"$tuple": [10, 10]}]}, false, {"$tuple": ["UPDATE cleaner_deletions SET retry_at = ? WHERE id = ?", {"$tuple": [86410, "a"]}]}, {"$tuple": ["UPDATE cleaner_deletions SET retry_at = ? WHERE id = ?", {"$tuple": [70, "a"]}]}, {"$tuple": ["UPDATE cleaner_deletions SET retry_at = ? WHERE base_url = ? AND retry_at <= ?", {"$tuple": [70, "one", 10]}]}, {"$tuple": ["UPDATE cleaner_deletions SET retry_at = ? WHERE base_url = ? AND retry_at <= ?", {"$tuple": [3610, "one", 10]}]}, {"$tuple": ["UPDATE cleaner_deletions SET retry_at = ? WHERE base_url = ? AND retry_at <= ?", {"$tuple": [86410, "one", 10]}]}, {"$tuple": [false, true]}, true, {"$tuple": ["two", 1, "one"]}, null]]
+  },
+  "test_locks_shared_across_waiters_and_redaction_requires_deliverable_text": {
+    "cleaner_redaction": [
+      {"$tuple": ["wait", null]},
+      {"$tuple": ["timeout", null]},
+      {"$tuple": ["invalid", null]},
+      {"$tuple": ["invalid", null]},
+      {"$tuple": ["invalid", null]},
+      {"$tuple": ["invalid", null]},
+      {"$tuple": ["wait", null]},
+      {"$tuple": ["timeout", null]},
+      {"$tuple": ["invalid", null]},
+      {"$tuple": ["invalid", null]},
+      {"$tuple": ["invalid", null]},
+      {"$tuple": ["invalid", null]},
+      {"$tuple": ["blocked", null]},
+      {"$tuple": ["blocked", null]},
+      {"$tuple": ["blocked", null]},
+      {"$tuple": ["blocked", null]},
+      {"$tuple": ["blocked", null]},
+      {"$tuple": ["blocked", null]},
+      {"$tuple": ["done", "a"]},
+      {"$tuple": ["done", "a"]},
+      {"$tuple": ["done", "a"]},
+      {"$tuple": ["done", "a"]},
+      {"$tuple": ["done", "a"]},
+      {"$tuple": ["done", "a"]}
+    ],
+    "cleaner_should_route": [true, false]
+  }
+}

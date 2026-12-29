@@ -1,0 +1,34 @@
+{
+  "test_search_response_codes_and_redirects": {
+    "exa_response": [
+      {"$tuple": ["Exa недоступен с сервера студии", null]},
+      {"$tuple": [null, {"tag": "ROBOTS_FILTER_FAILED"}]},
+      {"$tuple": ["Exa недоступен с сервера студии", null]},
+      {"$tuple": [null, {}]},
+      {"$tuple": ["Exa недоступен с сервера студии", null]},
+      {"$tuple": ["сайт запрещает чтение (robots.txt)", null]},
+      {"$tuple": ["invalid", null]},
+      {"$tuple": ["invalid", null]},
+      {"$tuple": ["Exa недоступен с сервера студии", null]},
+      {"$tuple": ["сайт запрещает чтение (robots.txt)", null]},
+      {"$tuple": ["Exa ответил 403", null]},
+      {"$tuple": ["Exa ответил 403", null]},
+      {"$tuple": ["Exa недоступен с сервера студии", null]},
+      {"$tuple": ["сайт запрещает чтение (robots.txt)", null]},
+      {"$tuple": ["Exa: слишком часто — попробуйте позже", null]},
+      {"$tuple": ["Exa: слишком часто — попробуйте позже", null]}
+    ],
+    "web_redirect": [null, "https://example.test/b"],
+    "web_content": [{"$tuple": ["x", "Hello!"]}],
+    "web_failure": [{"kind": "search", "provider": "ddgs", "query": "текст", "error": "DDGS недоступен или ничего не нашёл — для резерва задайте ключ Exa"}]
+  },
+  "test_catalogue_links_and_selection": {
+    "catalogue_targets": [{"$tuple": ["Title", ["allowed"]]}, {"$tuple": ["Title", {"$tuple": ["archive"]}]}],
+    "catalogue_download_request": [
+      {"$tuple": ["/metadata//book/3/abc", {}]},
+      null,
+      {"$tuple": ["/ads.php", {"params": {"md5": "/book/3/abc"}}]},
+      {"$tuple": ["/eapi/book/3/abc/file", {"cookie": "value"}]}
+    ]
+  }
+}

@@ -1,0 +1,109 @@
+{
+  "test_settings_and_endpoint_without_path_or_userinfo": {
+    "cli_valid_endpoint": [true, true, true, false, false, false, false, false],
+    "cli_settings": [
+      {"model": "abc", "enabled": true, "token_set": false, "vision_model": null, "reenter": true},
+      {"model": "abc", "enabled": true, "token_set": true, "vision_model": null}
+    ]
+  },
+  "test_bind_profile_separates_desktop_environment_and_android": {
+    "cli_target_model": [
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      "m",
+      "m",
+      "m",
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      "m",
+      "image",
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      "m",
+      "m",
+      "m",
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      "m",
+      "m",
+      "m",
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}},
+      {"$error": "PermissionError", "args": {"$tuple": []}}
+    ],
+    "cli_bind_profile": [
+      {"effort": "high", "model": "m", "android_profile": {"model": "m", "context": 4000, "output": 1200, "compact": 2900, "timeout_ms": 1000, "effort": "high", "vision_model": "m"}},
+      {"effort": "high", "model": "m", "studio_settings": {"env": {"ANTHROPIC_MODEL": "m", "CLAUDE_CODE_MAX_CONTEXT_TOKENS": "4000", "CLAUDE_CODE_MAX_OUTPUT_TOKENS": "1200", "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "2900", "CLAUDE_CODE_EFFORT_LEVEL": "low", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_TELEMETRY": "true", "DISABLE_COST_WARNINGS": "false", "API_TIMEOUT_MS": "1000"}}}
+    ]
+  },
+  "test_check_interval_and_revocation": {
+    "cli_check_plan": [{"$tuple": [false, {"warning": "old"}]}, {"$tuple": [true, {"allowed": true}]}, {"$tuple": [false, null]}],
+    "cli_check_reply": [
+      {"t": "studio_info", "id": "x", "info": {"warning": "old"}},
+      {"t": "studio_info", "id": "x", "info": {"model": "test"}},
+      {"t": "studio_info", "id": "x", "info": null}
+    ],
+    "cli_probe_result": [
+      {"warning": "auth"},
+      {"warning": "auth"},
+      {"warning": "model"},
+      {"warning": "changed"},
+      {"model": "model", "context": 4096},
+      {"warning": "changed"}
+    ],
+    "planned": [
+      {"$namespace": {"hello": {"studio": true}, "studio_checking": false, "last_studio_probe": 10, "studio_warning": "old", "studio_verified": null}},
+      {"$namespace": {"hello": {"studio": true}, "studio_checking": true, "last_studio_probe": 40.0, "studio_warning": "old", "studio_verified": null}},
+      {"$namespace": {"hello": {"studio": true}, "studio_checking": true, "last_studio_probe": 40.0, "studio_warning": null, "studio_verified": null}}
+    ],
+    "replied": [
+      {"$namespace": {"hello": {"studio": true}, "studio_checking": false, "last_studio_probe": 10, "studio_warning": "old", "studio_verified": null}},
+      {"$namespace": {"hello": {"studio": true}, "studio_checking": true, "last_studio_probe": 40.0, "studio_warning": null, "studio_verified": {"model": "test"}}},
+      {"$namespace": {"hello": {"studio": true}, "studio_checking": true, "last_studio_probe": 40.0, "studio_warning": null, "studio_verified": null}}
+    ]
+  },
+  "test_response_status_and_lazy_chunks": {
+    "cli_response_status": [
+      {"$tuple": [200, true]},
+      {"$tuple": [502, false]},
+      {"$tuple": [502, false]},
+      {"$tuple": [401, false]},
+      {"$tuple": [599, false]},
+      {"$tuple": [502, false]}
+    ],
+    "CliChunks": [
+      [],
+      ["/w=="],
+      {"$sha256": "c8595b2452beb013073bf81d3ea09d12630380e00292f5d006cebb1cdbcbb879"},
+      {"$sha256": "ea293a4c56180e86a56d111e553776fa10e807abf74e4368e00f990a7073e997"},
+      {"$sha256": "345ef150e7837831ba064a8fb37363f96544211a6ec749da47690f84bbc4186a"},
+      {"$sha256": "d9743d1a105dc0489075007f16a6118f84aba50edf1a50cf58f6c63bcbbb8b22"}
+    ]
+  }
+}

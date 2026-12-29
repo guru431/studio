@@ -3,11 +3,7 @@ from contextlib import closing
 import sqlite3
 from types import SimpleNamespace
 
-import pytest
-
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
 def _settings(api):
@@ -34,9 +30,9 @@ def _settings(api):
                                     conn, (4, 1.0, 0, 2), mcp, summary)
 
 
-def test_user_profile_visibility_and_tool_interlocks():
+def test_user_profile_visibility_and_tool_interlocks(golden):
     results = list(_settings(core))
-    assert results == list(_settings(reference))
+    golden.check("_settings", results)
     assert results[0] == ("basic", True, {"temperature": 0.4}, {"temperature": 0.4})
     assert results[1][3]["max_tokens"] == 400
     assert results[2][2] == {}
@@ -72,6 +68,6 @@ def _preview(api):
 
 def test_cleaner_uses_selected_variant_and_edited_files():
     preview = list(_preview(core))
-    assert preview == list(_preview(reference))
+    assert preview == [['u', ('text', [{'name': 'old'}, {'kind': 'image'}])], ['u', None]]
     assert preview[0] == ["u", ("text", [{"name": "old"}, {"kind": "image"}])]
     assert preview[1] == ["u", None]

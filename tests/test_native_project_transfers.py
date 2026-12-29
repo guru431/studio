@@ -8,15 +8,10 @@ from types import SimpleNamespace
 import pytest
 
 import chat_projects
-from studio_native import core, reference
+from studio_native import core
 
 
-@pytest.fixture(params=[reference] if core is reference else [reference, core])
-def engine(request):
-    return request.param
-
-
-def test_index_checks_the_same_media_and_protection_at_commit(engine):
+def test_index_checks_the_same_media_and_protection_at_commit():
     with closing(sqlite3.connect(":memory:")) as db:
         db.row_factory = sqlite3.Row
         db.executescript("""
@@ -31,21 +26,21 @@ def test_index_checks_the_same_media_and_protection_at_commit(engine):
             INSERT INTO media VALUES ('old',8,20), ('current',8,20);
             INSERT INTO chat_project_files VALUES (1,'f','p',8,'old','f.txt');
         """)
-        old = engine.project_index_pending(db, 100, None, 0)
+        old = core.project_index_pending(db, 100, None, 0)
         db.execute("UPDATE chat_project_files SET media_id='current'")
         checks = lambda uid, mid: uid == 8 and mid == "current", lambda: 5
-        engine.project_index_complete(db, 100, old, "stale", *checks)
+        core.project_index_complete(db, 100, old, "stale", *checks)
         assert not db.execute("SELECT text FROM project_file_fts").fetchall()
-        current = engine.project_index_pending(db, 100, "p", 0)
-        engine.project_index_complete(db, 100, current, "restricted", *checks)
+        current = core.project_index_pending(db, 100, "p", 0)
+        core.project_index_complete(db, 100, current, "restricted", *checks)
         assert db.execute("SELECT text FROM project_file_fts").fetchone()[0] == ""
-        engine.project_index_change(db, "p", False)
-        assert not engine.project_index_enabled(db, "p")
+        core.project_index_change(db, "p", False)
+        assert not core.project_index_enabled(db, "p")
         assert not db.execute("SELECT text FROM project_file_fts").fetchall()
         assert db.in_transaction
 
 
-def test_expired_editor_cannot_read_or_pin_inside_an_outer_transaction(engine):
+def test_expired_editor_cannot_read_or_pin_inside_an_outer_transaction():
     with closing(sqlite3.connect(":memory:")) as db:
         db.row_factory = sqlite3.Row
         db.executescript("""
@@ -62,11 +57,11 @@ def test_expired_editor_cannot_read_or_pin_inside_an_outer_transaction(engine):
         errors = LookupError, PermissionError
 
         def access(uid, pid, now=50):
-            return engine.project_access_read(db, uid, pid, now, filters, True, errors)
+            return core.project_access_read(db, uid, pid, now, filters, True, errors)
 
         assert access(8, "p", 49)["role"] == "editor"
         with pytest.raises(LookupError):
-            engine.project_pin_save(db, 8, "p", True, (lambda uid: None, access, LookupError))
+            core.project_pin_save(db, 8, "p", True, (lambda uid: None, access, LookupError))
         assert not db.execute("SELECT 1 FROM chat_project_pins").fetchall()
         assert db.execute("SELECT 1 FROM chat_project_members").fetchone()
         assert db.in_transaction
@@ -97,48 +92,48 @@ def _upload(engine, partial):
     return item, digest, (3, 4, root), error, timers
 
 
-def test_cancel_during_block_write_never_closes_a_replacement(engine):
+def test_cancel_during_block_write_never_closes_a_replacement():
     partial = {}
-    item, digest, bounds, error, timers = _upload(engine, partial)
-    engine.project_discard_upload(partial, 7, item)
+    item, digest, bounds, error, timers = _upload(core, partial)
+    core.project_discard_upload(partial, 7, item)
     assert not item["file"].closed and not partial and timers[-1] == "cancelled"
     replacement = partial[7] = {}
-    engine.project_release_block(partial, 7, item, False)
+    core.project_release_block(partial, 7, item, False)
     assert item["file"].closed
     with pytest.raises(ValueError, match="Повторите"):
-        engine.project_accept_block(partial, 7, item, digest, bounds, error)
+        core.project_accept_block(partial, 7, item, digest, bounds, error)
     assert partial[7] is replacement
 
 
-def test_verified_block_is_rechecked_when_reading_and_released_after_consumption(engine):
+def test_verified_block_is_rechecked_when_reading_and_released_after_consumption():
     partial = {}
-    item, digest, bounds, error, timers = _upload(engine, partial)
-    engine.project_release_block(partial, 7, item, False)
-    engine.project_accept_block(partial, 7, item, digest, bounds, error)
+    item, digest, bounds, error, timers = _upload(core, partial)
+    core.project_release_block(partial, 7, item, False)
+    core.project_accept_block(partial, 7, item, digest, bounds, error)
     assert item["busy"] and item["offset"] == 4
     stream = item["file"]
     stream.seek(0)
-    assert engine.project_read_block(stream, 4, digest, error) == b"data"
+    assert core.project_read_block(stream, 4, digest, error) == b"data"
     stream.seek(0)
     stream.write(b"oops")
     stream.seek(0)
     with pytest.raises(ValueError, match="контрольную сумму"):
-        engine.project_read_block(stream, 4, digest, error)
-    engine.project_release_block(partial, 7, item, True)
+        core.project_read_block(stream, 4, digest, error)
+    core.project_release_block(partial, 7, item, True)
     assert not partial and stream.closed and timers[-1] == "cancelled"
 
 
-def test_archive_checks_project_and_author_on_each_block(engine):
+def test_archive_checks_project_and_author_on_each_block():
     calls = []
     hidden = set()
     policy = SimpleNamespace(stream_live=lambda *_: True, media_sections=lambda *_: {"ocr"}, hidden=lambda _: hidden)
     access = lambda uid, pid: calls.append((uid, pid))
     assets = {"file": (8, "mid")}
     checks = access, lambda uid, mid: False
-    assert engine.project_zip_live(7, "p", "session", assets, "file", policy, checks)
+    assert core.project_zip_live(7, "p", "session", assets, "file", policy, checks)
     hidden.add("ocr")
-    assert not engine.project_zip_live(7, "p", "session", assets, "file", policy, checks)
+    assert not core.project_zip_live(7, "p", "session", assets, "file", policy, checks)
     assert calls == [(7, "p"), (7, "p")]
     policy.stream_live = lambda *_: False
-    assert not engine.project_zip_live(7, "p", "session", assets, None, policy, checks)
+    assert not core.project_zip_live(7, "p", "session", assets, None, policy, checks)
     assert len(calls) == 2

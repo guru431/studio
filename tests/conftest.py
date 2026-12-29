@@ -84,6 +84,16 @@ def pytest_configure(config):
 
 
 @pytest.fixture
+def golden(request):
+    """Результаты ядра для одного сценария, включая ошибки и изменения входных объектов."""
+    from native_cases import Cases
+    cases = Cases(request.path, request.node.name)
+    yield cases
+    remaining = {name: len(values) for name, values in cases.expected.items() if values}
+    assert not remaining, remaining
+
+
+@pytest.fixture
 def env(tmp_path, monkeypatch):
     """Все переменные config.REQUIRED: свежий ключ, база и медиа во временном каталоге."""
     from cryptography.fernet import Fernet

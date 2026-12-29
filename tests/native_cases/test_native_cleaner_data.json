@@ -1,0 +1,60 @@
+{
+  "test_preview_is_text_only_and_keeps_receipt_private": {
+    "cleaner_text_messages": [true, false],
+    "cleaner_payload": [{"model": "m", "messages": [{"role": "user", "content": "😃\ud800"}], "rules": [{"action": "mask"}]}],
+    "cleaner_preview_fields": [
+      {"messages": [{"role": "user", "content": "😃\ud800"}], "counts": null, "deliverable": null, "blocked": null, "leaks": null, "replacements": null, "destination": null, "route": null},
+      {"$error": "ValueError", "args": {"$tuple": ["Cleaner вернул неверный предпросмотр"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["Cleaner не показал назначение локального запроса"]}},
+      {"messages": [{"role": "user", "content": "😃\ud800"}], "counts": null, "deliverable": null, "blocked": null, "leaks": null, "replacements": null, "destination": {"model": "local", "url": "https://example.org"}, "route": null}
+    ]
+  },
+  "test_event_framing_unicode_and_error_messages": {
+    "cleaner_event": [
+      {"$tuple": ["text", null]},
+      {"$tuple": ["text", {"text": "🙂"}]},
+      {"$tuple": ["text", null]},
+      {"$tuple": ["text", null]},
+      {"$tuple": ["text", null]},
+      {"$tuple": ["done", null]},
+      {"$tuple": ["done", {"text": "\ud800", "status": "done"}]},
+      {"$tuple": ["done", {}]},
+      {"$error": "ValueError", "args": {"$tuple": ["Cleaner оборвал ответ"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["Cleaner вернул неверный ответ"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["Cleaner вернул неверный ответ"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["Cleaner вернул неверный ответ"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["Ответ Cleaner слишком длинный"]}}
+    ],
+    "cleaner_translation": [{"$tuple": ["🙂", null]}, {"$tuple": ["\ud800", null]}, {"$tuple": [null, "Перевод оборвался"]}]
+  },
+  "test_manual_status_history_and_workspace": {
+    "cleaner_manual_status": [
+      {"configured": false, "base_url": ""},
+      {"configured": false, "base_url": "https://example.org", "automatic": true, "legacy_base_url": ""},
+      {"configured": true, "base_url": "https://example.org", "automatic": true, "legacy_base_url": ""},
+      {"configured": true, "base_url": "https://old.example.org"},
+      {"configured": false, "base_url": "https://example.org", "automatic": true, "legacy_base_url": "https://old.example.org"},
+      {"configured": true, "base_url": "https://example.org", "automatic": true, "legacy_base_url": "https://old.example.org"}
+    ],
+    "cleaner_manual_chats": [
+      {"items": [{"id": "a"}], "configured": false, "automatic": false},
+      {"items": [{"id": "a"}], "configured": false, "automatic": false, "workspace_origin": ""},
+      {"items": [{"id": "a"}], "configured": false, "automatic": false, "workspace_origin": "https://example.org"},
+      {"items": [{"id": "a"}], "configured": false, "automatic": true},
+      {"items": [{"id": "a"}], "configured": false, "automatic": true, "workspace_origin": ""},
+      {"items": [{"id": "a"}], "configured": false, "automatic": true, "workspace_origin": "https://example.org"},
+      {"items": [{"id": "a"}], "configured": true, "automatic": true},
+      {"items": [{"id": "a"}], "configured": true, "automatic": true, "workspace_origin": ""},
+      {"items": [{"id": "a"}], "configured": true, "automatic": true, "workspace_origin": "https://example.org"},
+      {"items": [{"id": "a"}], "configured": true, "automatic": false},
+      {"items": [{"id": "a"}], "configured": true, "automatic": false, "workspace_origin": ""},
+      {"items": [{"id": "a"}], "configured": true, "automatic": false, "workspace_origin": "https://example.org"},
+      {"items": [{"id": "a"}], "configured": false, "automatic": true},
+      {"items": [{"id": "a"}], "configured": false, "automatic": true, "workspace_origin": ""},
+      {"items": [{"id": "a"}], "configured": false, "automatic": true, "workspace_origin": "https://example.org"},
+      {"items": [{"id": "a"}], "configured": true, "automatic": true},
+      {"items": [{"id": "a"}], "configured": true, "automatic": true, "workspace_origin": ""},
+      {"items": [{"id": "a"}], "configured": true, "automatic": true, "workspace_origin": "https://example.org"}
+    ]
+  }
+}

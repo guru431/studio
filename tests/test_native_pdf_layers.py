@@ -7,12 +7,10 @@ from PIL import Image
 from pypdf import PdfReader, PdfWriter
 
 import ocr_pdf
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
-def test_overlay_preserves_bytes_and_checks_both_raster_modes():
+def test_overlay_preserves_bytes_and_checks_both_raster_modes(golden):
     source = BytesIO()
     original = PdfWriter()
     original.add_blank_page(190, 140).rotate(90)
@@ -30,39 +28,37 @@ def test_overlay_preserves_bytes_and_checks_both_raster_modes():
         writer.write(output)
         assert len(sizes) == 2 and sizes[1] > sizes[0] > 0
         return output.getvalue(), sizes
-    assert render(core) == render(reference)
+    golden.check("render", render(core))
 
 
 def test_pdfium_closes_every_object_on_failure():
-    for module in (core, reference):
-        closed = []
-        def fail(*args):
-            raise ValueError("unreadable")
+    closed = []
+    def fail(*args):
+        raise ValueError("unreadable")
 
-        bitmap = SimpleNamespace(to_pil=fail, close=lambda: closed.append("bitmap"))
-        layer = SimpleNamespace(close=lambda: closed.append("layer"))
-        page = SimpleNamespace(get_size=lambda: (1, 1), render=lambda **kw: bitmap,
-                               get_textpage=lambda: layer, close=lambda: closed.append("page"))
-        assert module.pdf_bitmap([page], -1, 72, 300) is None
-        with pytest.raises(ValueError, match="unreadable"):
-            module.pdf_bitmap([page], 0, 72, 300)
-        with pytest.raises(ValueError, match="unreadable"):
-            module.pdf_layout_pages([page], SimpleNamespace(page=fail), None, None, None)
-        assert closed == ["bitmap", "page", "layer", "page"]
+    bitmap = SimpleNamespace(to_pil=fail, close=lambda: closed.append("bitmap"))
+    layer = SimpleNamespace(close=lambda: closed.append("layer"))
+    page = SimpleNamespace(get_size=lambda: (1, 1), render=lambda **kw: bitmap,
+                           get_textpage=lambda: layer, close=lambda: closed.append("page"))
+    assert core.pdf_bitmap([page], -1, 72, 300) is None
+    with pytest.raises(ValueError, match="unreadable"):
+        core.pdf_bitmap([page], 0, 72, 300)
+    with pytest.raises(ValueError, match="unreadable"):
+        core.pdf_layout_pages([page], SimpleNamespace(page=fail), None, None, None)
+    assert closed == ["bitmap", "page", "layer", "page"]
 
 
 def test_output_limits_and_order_in_archives():
-    for module in (core, reference):
-        files = [("a", b"12"), ("b", b"34")]
-        assert module.pdf_combine(files, bytes, 4) == files
-        assert module.pdf_combine(files, bytes, 3) is None
-        entries = {}
-        archive = SimpleNamespace(writestr=entries.__setitem__)
-        module.pdf_archive(archive, [("subset.pdf", [(0, 2), (0, 1)])], list, False)
-        module.pdf_archive(archive, [(4, "page.png")], str, True)
-        assert entries == {"subset.pdf": [2, 1], "page.png": "4"}
-        assert module.pdf_table_parts([("A", 3, "Название")]) == (["A"], [(3, "Название")])
-        writer = PdfWriter()
-        writer.add_blank_page(13, 9)
-        module.pdf_rotation(writer, [0], 180)
-        assert writer.pages[0].rotation == 180
+    files = [("a", b"12"), ("b", b"34")]
+    assert core.pdf_combine(files, bytes, 4) == files
+    assert core.pdf_combine(files, bytes, 3) is None
+    entries = {}
+    archive = SimpleNamespace(writestr=entries.__setitem__)
+    core.pdf_archive(archive, [("subset.pdf", [(0, 2), (0, 1)])], list, False)
+    core.pdf_archive(archive, [(4, "page.png")], str, True)
+    assert entries == {"subset.pdf": [2, 1], "page.png": "4"}
+    assert core.pdf_table_parts([("A", 3, "Название")]) == (["A"], [(3, "Название")])
+    writer = PdfWriter()
+    writer.add_blank_page(13, 9)
+    core.pdf_rotation(writer, [0], 180)
+    assert writer.pages[0].rotation == 180

@@ -1,0 +1,25 @@
+{
+  "test_admin_activity_respects_disabled_users_and_exact_cutoff": {
+    "admin_user": [{"id": 1, "login": "alice", "name": "Алиса", "is_admin": true, "email": null, "disabled": false, "created": 2, "connections": 3, "ldap": true, "groups": [2, 5], "group_names": ["Б", "А"]}],
+    "admin_users": [
+      [{"id": 1, "login": "alice", "name": "Алиса", "is_admin": true, "email": null, "disabled": false, "created": 2, "connections": 3, "ldap": true, "groups": [2, 5], "group_names": ["Б", "А"], "activity": "inactive", "last_activity": 100, "online": true, "recently_active": false}, {"id": 2, "login": "alice", "name": "Алиса", "is_admin": true, "email": null, "disabled": false, "created": 2, "connections": 3, "ldap": true, "groups": [2, 5], "group_names": ["Б", "А"], "activity": "recent", "last_activity": 101, "online": false, "recently_active": true}, {"id": 3, "login": "alice", "name": "Алиса", "is_admin": true, "email": null, "disabled": false, "created": 2, "connections": 3, "ldap": true, "groups": [2, 5], "group_names": ["Б", "А"], "activity": "working", "last_activity": null, "online": false, "recently_active": false}, {"id": 4, "login": "alice", "name": "Алиса", "is_admin": true, "email": null, "disabled": true, "created": 2, "connections": 3, "ldap": true, "groups": [2, 5], "group_names": ["Б", "А"], "activity": "inactive", "last_activity": 101, "online": false, "recently_active": false}],
+      [{"id": 1, "login": "alice", "name": "Алиса", "is_admin": true, "email": null, "disabled": false, "created": 2, "connections": 3, "ldap": true, "groups": [2, 5], "group_names": ["Б", "А"], "activity": "inactive", "last_activity": 100, "online": false, "recently_active": false, "cleaner_oidc_subject": "subject"}, {"id": 2, "login": "alice", "name": "Алиса", "is_admin": true, "email": null, "disabled": false, "created": 2, "connections": 3, "ldap": true, "groups": [2, 5], "group_names": ["Б", "А"], "activity": "working", "last_activity": 101, "online": false, "recently_active": true, "cleaner_oidc_subject": "subject"}, {"id": 3, "login": "alice", "name": "Алиса", "is_admin": true, "email": null, "disabled": false, "created": 2, "connections": 3, "ldap": true, "groups": [2, 5], "group_names": ["Б", "А"], "activity": "inactive", "last_activity": null, "online": false, "recently_active": false, "cleaner_oidc_subject": "subject"}, {"id": 4, "login": "alice", "name": "Алиса", "is_admin": true, "email": null, "disabled": true, "created": 2, "connections": 3, "ldap": true, "groups": [2, 5], "group_names": ["Б", "А"], "activity": "inactive", "last_activity": 101, "online": false, "recently_active": false, "cleaner_oidc_subject": "subject"}]
+    ]
+  },
+  "test_admin_storage_filters_internal_fields_and_handles_missing_backups": {
+    "admin_storage": [
+      {"pending": {"files": 2, "since": 30}, "orphans": null, "check": {"ok": true, "problems": 0, "at": 80, "backup_at": 75, "skipped": false, "age": 20}, "copy": {"ok": true, "at": 80}, "stale_sec": 900},
+      {"pending": {"files": 0, "since": null}, "orphans": null, "check": null, "copy": null, "stale_sec": 900}
+    ],
+    "admin_share": [
+      {"share": {"state": "ok", "free": 100, "total": 200}, "backup": {"state": "ok", "copies": 1, "at": 99.5, "age": 0.5}},
+      {"share": {"state": "ok", "free": 100, "total": 200}, "backup": {"state": "unknown"}},
+      {"share": {"state": "ok", "free": 100, "total": 200}, "backup": {"state": "none"}},
+      {"share": {"state": "stalled", "message": "хранилище не отвечает"}, "backup": {"state": "unknown"}},
+      {"share": {"state": "down", "message": "хранилище недоступно"}, "backup": {"state": "unknown"}}
+    ]
+  },
+  "test_admin_mcp_policy_distinguishes_inherit_from_false": {
+    "admin_policy": [{"tools": {"a": {"open_world": null, "confirm": "never"}, "b": {"open_world": true, "confirm": "always"}, "z": {"open_world": false, "confirm": null}}}]
+  }
+}

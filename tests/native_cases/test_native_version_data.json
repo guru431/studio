@@ -1,0 +1,12 @@
+{
+  "test_android_manifest_checks_exact_fields_size_and_integer_types": {
+    "android_manifest": [true, false, false, false, false, false, false, false, false, false, false, false]
+  },
+  "test_computer_details_normalizes_ips_before_deduplication_and_prefers_global_report": {
+    "computer_details": [
+      {"hostname": null, "username": null, "os": null, "memory": null, "disks": [], "projects_roots": [], "checked_at": null, "external_ip": "8.8.8.8", "internal_ips": ["::1", "10.0.0.1", "fe80::1%eth0"]},
+      {"hostname": null, "username": null, "os": null, "memory": null, "disks": [], "projects_roots": [], "checked_at": null, "external_ip": "1.1.1.1", "internal_ips": ["::1", "10.0.0.1", "fe80::1%eth0"]},
+      {"hostname": null, "username": null, "os": null, "memory": null, "disks": [], "projects_roots": [], "checked_at": null, "external_ip": null, "internal_ips": []}
+    ]
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "test_playlist_uses_canonical_address_and_validated_list_id": {
+    "playlist_command": [
+      ["yt-dlp", "--ignore-config", "--no-cache-dir", "--flat-playlist", "--playlist-end", "30", "-J", "https://www.youtube.com/playlist?list=PL-21"],
+      {"$error": "ValueError", "args": {"$tuple": ["это не адрес ролика YouTube"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["это не адрес ролика YouTube"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["это не адрес ролика YouTube"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["это не адрес ролика YouTube"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["это не адрес ролика YouTube"]}}
+    ],
+    "web_environment": [{"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": "/nonexistent", "DENO_DIR": "deno", "XDG_CACHE_HOME": "cache"}]
+  },
+  "test_file_types_and_page_requests": {
+    "exa_search_request": [{"query": "что нового", "type": "auto", "numResults": 7, "contents": {"highlights": true}}],
+    "exa_page_request": [
+      {"$error": "ValueError", "args": {"$tuple": ["адрес страницы — только http или https"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["адрес страницы — только http или https"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["адрес страницы — только http или https"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["адрес страницы — только http или https"]}}
+    ],
+    "page_content_type": [
+      {"$error": "ValueError", "args": {"$tuple": ["content type"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["content type"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["encoding"]}}
+    ]
+  }
+}

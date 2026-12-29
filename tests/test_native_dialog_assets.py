@@ -2,11 +2,7 @@
 from contextlib import closing
 import sqlite3
 
-import pytest
-
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
 def _assets(api):
@@ -48,7 +44,7 @@ def _assets(api):
         yield calls
 
 
-def test_pending_uploads_consent_and_size_limit():
+def test_pending_uploads_consent_and_size_limit(golden):
     result = list(_assets(core))
-    assert result == list(_assets(reference))
+    golden.check("_assets", result)
     assert result[-2] == ([("one", "one", 10, 1)], [])

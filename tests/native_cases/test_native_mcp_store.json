@@ -1,0 +1,8 @@
+{
+  "test_run_validation_and_text_budget": {
+    "_plans": [["parts", {"$tuple": [{"name": "speak", "files": {}, "schema": {"properties": {"text": {"maxLength": 10}}}}, {"text": "фраза"}, ["фраза", "фраза", "фраза"]]}, "files", "tool"]]
+  },
+  "test_history_recovery_ownership_and_retry": {
+    "_history": [[false, true, false, false, [{"$tuple": ["saved", "failed", "Сохранение результата прервано перезапуском Studio"]}, {"$tuple": ["job", "failed", "Задание MCP не завершилось"]}], {"$tuple": ["tool", {"files": [{"mime": "image/png", "name": "ok", "url": "/api/media/img"}], "expired_artifacts": 1}, false, 40]}, {"items": [{"id": "saved", "server": "server", "tool": "tool", "model": "model", "prompt": "", "created": 5, "status": "saving", "error": null, "active": false, "server_id": 4, "result": null, "has_photo": false, "has_video": false}, {"id": "next", "server": "server", "tool": "tool", "model": "model", "prompt": "", "created": 5, "status": "queued", "error": null, "active": true, "server_id": 4, "result": null, "has_photo": false, "has_video": false}], "next": "next"}]]
+  }
+}

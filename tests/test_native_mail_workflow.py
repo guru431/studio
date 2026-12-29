@@ -4,11 +4,7 @@ import hmac
 import sqlite3
 from types import SimpleNamespace
 
-import pytest
-
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
 def test_mail_code_consumption_and_bridge_siblings():
@@ -33,6 +29,5 @@ def test_mail_code_consumption_and_bridge_siblings():
             assert events == [((1, "login_code_fail"), {"detail": kind, "ip": "ip"})]
             return db.execute("SELECT digest FROM email_tokens ORDER BY digest").fetchall()
 
-    for module in reference, core:
-        assert verify(module, "login") == [("other",), ("user",)]
-        assert verify(module, "bridge") == [("user",)]
+    assert verify(core, "login") == [("other",), ("user",)]
+    assert verify(core, "bridge") == [("user",)]

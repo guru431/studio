@@ -3,11 +3,8 @@ from contextlib import closing
 import sqlite3
 from types import SimpleNamespace
 
-import pytest
+from studio_native import core
 
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
 
 _LIMITS = SimpleNamespace(ANSWER_MAX=12, REASONING_MAX=4, MODEL_ABORTED="стоп", CUT_SIZE="…", REASONING_CUT="…",
                           THINK_EVERY_SEC=2, STRAY_MAX=10)
@@ -46,8 +43,8 @@ def _events(api):
         yield events
 
 
-def test_stream_usage_emission_thought_limit_and_checkpoint():
-    assert list(_events(core)) == list(_events(reference))
+def test_stream_usage_emission_thought_limit_and_checkpoint(golden):
+    golden.check("_events", list(_events(core)))
 
 
 def _response(api, part, ending):
@@ -63,7 +60,7 @@ def _response(api, part, ending):
     return result, task.usage, task.gen_sec, events
 
 
-def test_mcp_reasoning_tool_calls_abort_and_legacy_completion():
+def test_mcp_reasoning_tool_calls_abort_and_legacy_completion(golden):
     for part in (False, True):
         for ending in ("abort", None, "tool_calls"):
-            assert _response(core, part, ending) == _response(reference, part, ending)
+            golden.check("_response", _response(core, part, ending))

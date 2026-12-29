@@ -1,0 +1,111 @@
+{
+  "test_only_known_destinations_and_available_tools": {
+    "web_arguments": [{"url": "https://example.test/a#part"}, {"url": "https://other.test/"}, {"query": " одна "}, null, null, null],
+    "web_call_plan": [
+      {"$tuple": [null, {"$tuple": ["page", "url", {"url": "https://example.test/a#part"}, "https://Example.test/a/"]}]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "модель вызвала web_search с неверными аргументами"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "модель вызвала web_search с неверными аргументами"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "page", "url": "https://other.test/", "error": "outside"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "модель вызвала web_search с неверными аргументами"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "модель вызвала web_search с неверными аргументами"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "модель вызвала read_page с неверными аргументами"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [null, {"$tuple": ["search", "query", {"query": " одна "}, "одна"]}]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [null, {"$tuple": ["search", "query", {"query": " одна "}, "одна"]}]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "модель вызвала read_page с неверными аргументами"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "модель вызвала web_search с неверными аргументами"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "модель вызвала web_search с неверными аргументами"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "модель вызвала read_page с неверными аргументами"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "модель вызвала web_search с неверными аргументами"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "модель вызвала web_search с неверными аргументами"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "модель вызвала read_page с неверными аргументами"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "модель вызвала web_search с неверными аргументами"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "модель вызвала web_search с неверными аргументами"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]},
+      {"$tuple": [{"kind": "unknown", "error": "absent"}, null]}
+    ],
+    "web_call_arguments": [{}, {"url": "https://ex"}, {}, {}, {"url": "https://ot"}, {}, {"query": "одна"}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}],
+    "web_call_label": ["b", "a", "", "b", "a", "", "b", "a", "", "b", "a", "", "b", "a", "", "b", "a", ""]
+  },
+  "test_unknown_tool_names_are_rejected_before_decoding_arguments": {
+    "web_call_plan": [{"$tuple": [{"kind": "unknown", "error": "unknown"}, null]}]
+  },
+  "test_public_page_protocol_and_headers": {
+    "web_page_target": [{"$tuple": ["example.test", 80]}, {"$tuple": ["example.test", 443]}, {"$tuple": ["192.0.2.1", 80]}],
+    "web_page_headers": [
+      {"$tuple": [{"Host": "example.test", "Accept-Encoding": "identity"}, {"sni_hostname": "example.test"}]},
+      {"$tuple": [{"Host": "example.test", "Accept-Encoding": "identity"}, {"sni_hostname": "example.test"}]},
+      {"$tuple": [{"Host": "192.0.2.1", "Accept-Encoding": "identity"}, {}]}
+    ],
+    "web_exa_headers": [null, {"x-api-key": "test"}, null, null]
+  },
+  "test_catalogue_requests_and_cache": {
+    "catalogue_search": [
+      {"$tuple": ["/advancedsearch.php", {"params": [{"$tuple": ["q", "(поиск) AND mediatype:texts"]}, {"$tuple": ["rows", "75"]}, {"$tuple": ["output", "json"]}, {"$tuple": ["fl[]", "title"]}, {"$tuple": ["fl[]", "identifier"]}, {"$tuple": ["fl[]", "creator"]}, {"$tuple": ["fl[]", "language"]}, {"$tuple": ["fl[]", "format"]}, {"$tuple": ["fl[]", "date"]}, {"$tuple": ["fl[]", "year"]}, {"$tuple": ["fl[]", "access-restricted-item"]}, {"$tuple": ["fl[]", "item_size"]}]}]},
+      {"$tuple": ["/opds/search", {"params": {"searchType": "books", "searchTerm": "поиск"}}]},
+      {"$tuple": ["/eapi/book/search", {"form": {"message": "поиск", "limit": 25, "extensions[]": "epub"}}]},
+      {"$tuple": ["/index.php", {"params": {"req": "поиск", "res": 25}}]}
+    ]
+  },
+  "test_preapproved_metadata": {
+    "approved_files": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  }
+}

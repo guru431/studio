@@ -1,0 +1,19 @@
+{
+  "test_nested_addresses_and_false_positives": {
+    "argument_url": [true, true, true, true, true, true, true, true, true, false, false, false, false, false, false, false, true, false, false]
+  },
+  "test_excerpt_estimate_actions_and_photo_reverse_map": {
+    "excerpt_guess": [{"$tuple": [{}, "kb"]}, {"$tuple": [{"e": "guess"}, "kb"]}, {"$tuple": [{"d": "guess", "e": "guess"}, "kbguess"]}],
+    "excerpt_actions": [
+      {"$tuple": [[], ["d", "e"]]},
+      {"$tuple": [[{"$tuple": ["e", "other", "short"]}], ["d"]]},
+      {"$tuple": [[{"$tuple": ["d", "name", "text"]}, {"$tuple": ["e", "other", "short"]}], []]}
+    ]
+  },
+  "test_history_boundary_and_tool_list": {
+    "active_summary_id": [null, null, null, null, null, null, "b", "b"],
+    "summary_error": [null, null, {"code": "busy", "message": "new"}, {"code": "no_limit", "message": "large"}],
+    "builtin_text": ["cut", "x", "Ошибка инструмента: failed"],
+    "unknown_tool": [false, true, true, false]
+  }
+}

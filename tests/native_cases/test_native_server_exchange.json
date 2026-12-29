@@ -1,0 +1,100 @@
+{
+  "test_directory_filter_and_guid_byte_order": {
+    "ldap_connection": [
+      {"$tuple": ["directory.example.test", 636, true, "DC=example,DC=test", "CN=Group", "CN=Reader", "example", null]},
+      {"$error": "ValueError", "args": {"$tuple": []}}
+    ],
+    "ldap_login": ["(sAMAccountName=а\\2ab\\28я\\29\\5c)", "(userPrincipalName=a\\00@EXAMPLE.TEST)", "(sAMAccountName=login)"],
+    "ldap_filter": [
+      "(&(objectCategory=person)(objectClass=user)(!(userAccountControl:1.2.840.113556.1.4.803:=2))(memberOf:1.2.840.113556.1.4.1941:=а\\2ab\\28я\\29\\5c)(sAMAccountName=а\\2ab\\28я\\29\\5c))",
+      "(&(objectCategory=person)(objectClass=user)(!(userAccountControl:1.2.840.113556.1.4.803:=2))(memberOf:1.2.840.113556.1.4.1941:=a\\00@EXAMPLE.TEST)(userPrincipalName=a\\00@EXAMPLE.TEST))",
+      "(&(objectCategory=person)(objectClass=user)(!(userAccountControl:1.2.840.113556.1.4.803:=2))(memberOf:1.2.840.113556.1.4.1941:=login)(sAMAccountName=login))"
+    ],
+    "ldap_batches": [{"$sha256": "04ca19a1e82b8716e9f205c0d8a3884857d3af520d3168ebedd1afc811fd9757"}],
+    "ldap_identities": [
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}}
+    ]
+  },
+  "test_oidc_continuation_is_scoped_to_issuer_and_callback": {
+    "oidc_continuation": [{"$bytes": "5b22636c65616e65722d6f696463222c202268747470733a2f2f69642e6578616d706c652e74657374222c202268747470733a2f2f6578616d706c652e746573742f617574686f72697a65222c20227374617465222c20226e6f6e6365222c20226368616c6c656e6765225d"}],
+    "oidc_return": [
+      "https://example.test/authorize?code=%D0%A2%D0%B5%D1%81%D1%82+%23%3F%26%25%2F%2B&error=%3C%26%3E&state=a+%26+b",
+      "<!doctype html><html lang=\"ru\"><meta charset=\"utf-8\"><title>Cleaner</title><meta http-equiv=\"refresh\" content=\"0;url=https://example.test/authorize?code=%D0%A2%D0%B5%D1%81%D1%82+%23%3F%26%25%2F%2B&amp;error=%3C%26%3E&amp;state=a+%26+b\"><p><a href=\"https://example.test/authorize?code=%D0%A2%D0%B5%D1%81%D1%82+%23%3F%26%25%2F%2B&amp;error=%3C%26%3E&amp;state=a+%26+b\">Перейти в Cleaner</a></p></html>"
+    ],
+    "oidc_basic": [null, {"$bytes": "613a62"}, {"$bytes": ""}, {"$bytes": ""}, null, null]
+  },
+  "test_connection_card_and_default_choice_hide_ungranted_fields": {
+    "connection_record": [{"$Connection": {"id": 3, "user_id": 11, "name": "Общий", "kind": "openai", "base_url": "https://example.test", "sections": {"$set": ["chat", "translate"]}, "proxied": true, "server_only": true, "cleaner": false, "s06": false, "shared": true, "via_cleaner": false, "routed": false, "model_options": {"chat": {"alias": {"api_id": "gpt-5.2", "local": true}}}, "local_models": false}}],
+    "connection_patch_values": [
+      {"$tuple": ["openai", "https://example.test", ["chat", "translate"], false, true]},
+      {"$tuple": ["srvllm", "https://example.test/", [], false, false]}
+    ],
+    "connection_recipient": [
+      {"$tuple": [3, null, "openai", "https://example.test", false, false, false, false, true]},
+      {"$tuple": [3, null, "openai", "https://example.test", false, false, false, false, true, "gpt-5.2"]},
+      {"$tuple": [3, null, "openai", "https://example.test", false, false, false, false, true]}
+    ],
+    "section_resolve": [
+      {"$error": "ValueError", "args": {"$tuple": ["no_model", "выберите модель в настройках раздела «Чат»", 409]}},
+      {"$error": "ValueError", "args": {"$tuple": ["model", "этой модели нет среди отмеченных в настройках раздела", 422]}}
+    ],
+    "group_name": [
+      {"$error": "ValueError", "args": {"$tuple": ["имя группы — от 1 до 60 знаков"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["имя группы — от 1 до 60 знаков"]}}
+    ],
+    "token_hint": ["…", "…", "…8901", "…рока"],
+    "connection_moved": [{"model_options": "{\"chat\": {\"alias\": {\"api_id\": \"gpt-5.2\"}}}", "local_models": 0}, {"model_options": "{}", "local_models": 0}]
+  },
+  "test_agent_exchange_and_lost_access": {
+    "agent_device_name": ["браузер 265b59", "телефон 265b59", "браузер 265b59"],
+    "agent_session_tag": ["485fbfd6763c4c61333593466e98dc06"],
+    "agent_request_frame": [{"t": "req", "id": "r", "op": "read", "session": "session", "name": "a"}],
+    "agent_reply_data": [{"a": 2}, null, {}, null],
+    "phone_scope": [{"$tuple": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", {"$tuple": [4, "p", "c"]}]}, null, null, null],
+    "agent_rights": [
+      {"$tuple": [false, false]},
+      {"$tuple": [true, true]},
+      {"$tuple": [false, false]},
+      {"$error": "ValueError", "args": {"$tuple": ["такого режима доступа нет у помощника"]}}
+    ],
+    "agent_text_valid": [false, true],
+    "agent_turn_plan": [{"$error": "ValueError", "args": {"$tuple": ["invalid", "Для телефона нужен идентификатор отправки"]}}]
+  },
+  "test_cli_body_budget_cancellation_and_late_replies": {
+    "cli_response": [{"t": "studio_api", "id": "11111111111111111111111111111111", "status": 429, "end": true}]
+  },
+  "test_mirror_candidates_exclusions_and_unknown_repositories": {
+    "mirror_pair_ok": [true, false, false],
+    "mirror_source_info": [
+      {"$tuple": ["Проект", ["0000000000000000000000000000000000000000000000000000000000000000"]]},
+      {"$error": "ValueError", "args": {"$tuple": ["project"]}}
+    ],
+    "mirror_settings": [{"id": 1, "auto": false}, {"id": 1, "auto": false, "review": true}, {"id": 1, "auto": false, "review": false}],
+    "mirror_policy": [{"$error": "ValueError", "args": {"$tuple": ["после объединения слишком много шаблонов исключений"]}}],
+    "workspace_stale": [[{"$tuple": ["DELETE FROM code_tabs WHERE user_id = ? AND rowid = ?", {"$tuple": [3, 3]}]}, {"$tuple": ["DELETE FROM code_member_tabs WHERE user_id = ? AND rowid = ?", {"$tuple": [3, 4]}]}]]
+  },
+  "test_project_archive_protected_row_stops_before_file_access": {
+    "project_selected_rows": [
+      [{"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "parent_id": "p"}, {"id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "parent_id": "p"}],
+      {"$error": "ValueError", "args": {"$tuple": ["выберите файлы и папки на одном уровне"]}}
+    ]
+  },
+  "test_audio_sources_and_early_refusal": {
+    "dub_sources": [
+      {"$tuple": [{"transcribe": {"$tuple": [4, "a", "https://models.example.test"]}, "translate": {"$tuple": [4, "a", "https://models.example.test"]}, "speech": {"$tuple": [4, "a", "https://models.example.test"]}}, {"$namespace": {"kind": "openai", "id": 4, "proxied": true, "s06": false, "base_url": "https://models.example.test"}}, "a"]},
+      {"$error": "ValueError", "args": {"$tuple": ["Для временных образцов нужен голосовой шлюз"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["Для озвучки по репликам нужны внутренние подключения"]}}
+    ]
+  },
+  "test_delivery_language_quiet_window_and_service_summary": {
+    "push_payload": [{"$bytes": "7b227469746c65223a20224a6f62222c2022626f6479223a2022d0b3d0bed182d0bed0b2d0be222c202268726566223a20222f63686174222c2022746167223a20226a6f62227d"}],
+    "quiet_hours": [
+      {"$error": "ValueError", "args": {"$tuple": ["quiet hours need a start and a different end"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["quiet hours need a start and a different end"]}}
+    ],
+    "login_family": [null, "Edge", "Browser", "Mobile Browser"],
+    "service_summary": [{"share": "ok", "media_worker": true, "media_pending": 4, "studio_cli": {"buffered_bytes": 200, "refusals": 1}, "cleaner_pending": {}, "access_expiring": 0, "failures_hour": {}, "backup_check": {"ok": true, "at": 3, "skipped": 0}, "rehearsal": null}]
+  }
+}

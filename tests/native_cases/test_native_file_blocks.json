@@ -1,0 +1,70 @@
+{
+  "test_desktop_contract_and_android_frame_fields": {
+    "desktop_status": [
+      {"enabled": true, "active": false, "resolutions": [640, 2560]},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}}
+    ],
+    "desktop_start": [
+      {"control": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "monitors": [{"id": 0, "width": 800, "height": 600, "primary": true}], "monitor": 0},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}}
+    ],
+    "desktop_frame": [
+      {"image": "/9j/dGVzdP/Z", "width": 800, "height": 600, "screen_width": 1920, "screen_height": 1080, "frame_id": "cccccccccccccccccccccccccccccccc", "orientation": 90, "monitor": 0},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"image": "/9j/dGVzdP/Z", "width": 800, "height": 600, "screen_width": 1920, "screen_height": 1080, "monitor": 0},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"image": "/9j/dGVzdP/Z", "width": 800, "height": 600, "screen_width": 1920, "screen_height": 1080, "monitor": 0},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"image": "/9j/dGVzdP/Z", "width": 800, "height": 600, "screen_width": 1920, "screen_height": 1080, "monitor": 0},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}}
+    ],
+    "desktop_input": [
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false
+    ],
+    "desktop_clipboard": [
+      {"text": ""},
+      {"text": "я"},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["desktop"]}}
+    ]
+  }
+}

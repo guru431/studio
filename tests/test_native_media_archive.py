@@ -8,15 +8,10 @@ import zlib
 import pytest
 
 import media
-from studio_native import core, reference
+from studio_native import core
 
 
-@pytest.fixture(params=[reference, core])
-def engine(request):
-    return request.param
-
-
-def test_directory_and_file_blocks_keep_path_and_use_one_descriptor(engine):
+def test_directory_and_file_blocks_keep_path_and_use_one_descriptor():
     path = Path("voice.mp3")
     marker = Path("missing")
     data = b"abcde"
@@ -30,7 +25,7 @@ def test_directory_and_file_blocks_keep_path_and_use_one_descriptor(engine):
         return streams[-1], zlib.crc32(data), len(data), None
 
     contents = [("a/", None, 10), ("a/missing", marker, 12), ("a/голос.mp3", path, 13)]
-    with contextlib.closing(engine.MediaArchive(contents, media.ZipWriter(None), read, False, 2, media.StorageError)) as archive:
+    with contextlib.closing(core.MediaArchive(contents, media.ZipWriter(None), read, False, 2, media.StorageError)) as archive:
         assert not streams
         folder, header = next(archive)
         assert folder is None and not streams
@@ -45,7 +40,7 @@ def test_directory_and_file_blocks_keep_path_and_use_one_descriptor(engine):
         assert packed.read("a/голос.mp3") == data
 
 
-def test_close_and_short_read_release_handle_without_opening_next_member(engine):
+def test_close_and_short_read_release_handle_without_opening_next_member():
     streams = []
 
     def read(_):
@@ -56,15 +51,15 @@ def test_close_and_short_read_release_handle_without_opening_next_member(engine)
         raise FileNotFoundError("sensitive path")
 
     entries = [("a", Path("one"), 10), ("b", Path("two"), 11)]
-    archive = engine.MediaArchive(entries, media.ZipWriter(None), read, False, 2, media.StorageError)
+    archive = core.MediaArchive(entries, media.ZipWriter(None), read, False, 2, media.StorageError)
     next(archive)
     archive.close()
     assert len(streams) == 1 and streams[0].closed and list(archive) == []
-    archive = engine.MediaArchive(entries, media.ZipWriter(None), read, False, 2, media.StorageError)
+    archive = core.MediaArchive(entries, media.ZipWriter(None), read, False, 2, media.StorageError)
     with pytest.raises(OSError):
         list(archive)
     assert len(streams) == 2 and streams[1].closed and list(archive) == []
-    archive = engine.MediaArchive(entries, media.ZipWriter(None), missing, True, 2, media.StorageError)
+    archive = core.MediaArchive(entries, media.ZipWriter(None), missing, True, 2, media.StorageError)
     with pytest.raises(media.StorageError, match="файл архива не найден"):
         next(archive)
 

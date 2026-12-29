@@ -1,0 +1,82 @@
+{
+  "test_decode_and_modes_before_expensive_operations": {
+    "picture_decode": [false, false, null, false, true, null, null, null, null, null, null, null],
+    "photo_validation": [
+      "В серии больше вариантов, чем разрешено на сервере",
+      "В серии больше вариантов, чем разрешено на сервере",
+      null,
+      "серия — без кисти: правка по маске — только одиночная"
+    ],
+    "photo_model": [
+      null,
+      {"code": "model", "message": "выбранная модель не предназначена для генерации фото"},
+      {"code": "model", "message": "выбранная модель не предназначена для генерации фото"},
+      null,
+      {"code": "model", "message": "выбранная модель не предназначена для генерации фото"},
+      {"code": "brush", "message": "выбранная модель не поддерживает правку кистью"},
+      null,
+      {"code": "model", "message": "выбранная модель не предназначена для генерации фото"},
+      {"code": "model", "message": "выбранная модель не предназначена для генерации фото"},
+      null,
+      {"code": "model", "message": "выбранная модель не предназначена для генерации фото"},
+      {"code": "brush", "message": "выбранная модель не поддерживает правку кистью"}
+    ]
+  },
+  "test_photo_slot_order_and_transport_modes": {
+    "photo_release": [{"$tuple": [[{"$tuple": ["m1", "shared", false]}, {"$tuple": ["m3", "", true]}], {"m1": "M", "m3": "m3"}]}],
+    "photo_released": [
+      {"state": "released", "message": "освобождена"},
+      {"state": "busy", "message": "other"},
+      {"state": "error", "message": "other"},
+      {"state": "busy", "message": "занята генерацией"}
+    ],
+    "photo_transport": [
+      {"$tuple": ["/images/generations", {"json": {"model": "m"}}]},
+      {"$tuple": ["/images/edits", {"data": {"model": "m"}, "files": {"image": {"$tuple": ["input.png", {"$bytes": "706e67"}, "image/png"]}}}]},
+      {"$tuple": ["/images/upscales", {"data": {"mode": "fast", "scale": "2.0"}, "files": {"image": {"$tuple": ["input", {"$bytes": "6a7067"}, "application/octet-stream"]}}}]}
+    ],
+    "photo_text_request": [
+      {"model": "m", "messages": [{"role": "user", "content": [{"type": "text", "text": "describe"}, {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAH/"}}]}], "temperature": 0.2, "max_tokens": 4096, "chat_template_kwargs": {"enable_thinking": false}},
+      {"model": "m", "messages": [{"role": "user", "content": "translateтест"}], "temperature": 0.2, "max_tokens": 128, "chat_template_kwargs": {"enable_thinking": false}}
+    ]
+  },
+  "test_completion_clears_input_and_does_not_repeat_cancelled_jobs": {
+    "photo_active": [{"$namespace": {"id": "target", "user_id": 1, "state": "cancelling", "kind": "edit"}}],
+    "photo_busy": [{"code": "busy", "message": "предыдущее задание отменяется — дождитесь освобождения карты", "id": "target", "kind": "edit"}],
+    "photo_begin.changes": [
+      {},
+      {"0": {"$namespace": {"state": "working", "resumed": true, "kind": "edit", "prompt": "задание", "mask": {"$bytes": "6d61736b"}, "image": {"$bytes": "706e67"}, "started": 3.0, "detail": "resume"}}},
+      {}
+    ],
+    "photo_begin": ["continue", "start", "continue"],
+    "photo_stopped.changes": [
+      {"0": {"$namespace": {"state": "error", "resumed": false, "kind": "edit", "prompt": "задание", "mask": {"$bytes": "6d61736b"}, "image": {"$bytes": "706e67"}, "description": null, "detail": "restart"}}},
+      {"0": {"$namespace": {"state": "error", "resumed": true, "kind": "edit", "prompt": "задание", "mask": {"$bytes": "6d61736b"}, "image": {"$bytes": "706e67"}, "started": 3.0, "detail": "interrupted", "description": null}}},
+      {"0": {"$namespace": {"state": "error", "resumed": false, "kind": "edit", "prompt": "задание", "mask": {"$bytes": "6d61736b"}, "image": {"$bytes": "706e67"}, "description": null, "detail": "interrupted"}}}
+    ],
+    "photo_stopped": [null, null, null],
+    "photo_settle.changes": [
+      {"0": {"$namespace": {"state": "done", "resumed": false, "kind": "edit", "prompt": "задание", "mask": {"$bytes": "6d61736b"}, "image": {"$bytes": "706e67"}, "description": null, "detail": "ok", "seed": 0}}},
+      {"0": {"$namespace": {"state": "done", "resumed": true, "kind": "edit", "prompt": "задание", "mask": {"$bytes": "6d61736b"}, "image": {"$bytes": "706e67"}, "started": 3.0, "detail": "ok", "description": null, "seed": 0}}},
+      {"0": {"$namespace": {"state": "done", "resumed": false, "kind": "edit", "prompt": "задание", "mask": {"$bytes": "6d61736b"}, "image": {"$bytes": "706e67"}, "description": null, "detail": "ok", "seed": 0}}}
+    ],
+    "photo_settle": [null, null, null],
+    "photo_finished.changes": [
+      {"0": {"$namespace": {"state": "done", "resumed": false, "kind": "edit", "prompt": "", "mask": null, "image": null, "description": null, "detail": "ok", "seed": 0, "finished_at": 15.0}}},
+      {"0": {"$namespace": {"state": "done", "resumed": true, "kind": "edit", "prompt": "", "mask": null, "image": null, "started": 3.0, "detail": "ok", "description": null, "seed": 0, "finished_at": 15.0}}},
+      {"0": {"$namespace": {"state": "done", "resumed": false, "kind": "edit", "prompt": "", "mask": null, "image": null, "description": null, "detail": "ok", "seed": 0, "finished_at": 15.0}}}
+    ],
+    "photo_finished": [null, null, null]
+  },
+  "test_sequence_and_gateway_failures": {
+    "video_sequence.changes": [{"0": {"$namespace": {"sequence_seconds": 20, "seconds": 5}}}],
+    "video_sequence": [null],
+    "video_refusal": [
+      {"$tuple": [400, {"code": "gateway", "message": "отказ"}]},
+      {"$tuple": [409, {"code": "gateway", "message": "отказ"}]},
+      {"$tuple": [429, {"code": "gateway", "message": "очередь роликов полна — дождитесь готовых: код 429"}]},
+      {"$tuple": [504, {"code": "gateway", "message": "отказ"}]},
+      {"$tuple": [502, {"code": "gateway", "message": "отказ"}]}
+    ]
+  }
+}

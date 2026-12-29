@@ -1,0 +1,93 @@
+{
+  "test_socket_handshake_pings_and_callback_refusal": {
+    "owui_socket_action": [
+      {"$tuple": ["ignore", null]},
+      {"$tuple": ["ignore", null]},
+      {"$tuple": ["ping", null]},
+      {"$tuple": ["ping", null]},
+      {"$tuple": ["connected", null]},
+      {"$tuple": ["ignore", null]},
+      {"$tuple": ["connected", "a"]},
+      {"$tuple": ["ignore", null]},
+      {"$tuple": ["drop", null]},
+      {"$tuple": ["drop", null]},
+      {"$tuple": ["drop", null]},
+      {"$tuple": ["drop", null]},
+      {"$tuple": ["drop", null]},
+      {"$tuple": ["drop", null]},
+      {"$tuple": ["ignore", null]},
+      {"$tuple": ["events", []]},
+      {"$tuple": ["ignore", null]},
+      {"$tuple": ["refuse", "437[{\"error\": \"\\u043d\\u0435\\u0442\"}]"]},
+      {"$tuple": ["ignore", null]},
+      {"$tuple": ["events", [{"type": "title", "chat_id": "c", "title": "字"}]]}
+    ],
+    "owui_link_failure": [
+      {"$tuple": ["closed", "relogin"]},
+      {"$tuple": ["relogin", "relogin"]},
+      {"$tuple": ["relogin", "relogin"]},
+      {"$tuple": ["relogin", "relogin"]},
+      {"$tuple": ["closed", "not_found"]},
+      {"$tuple": ["closed", "not_found"]},
+      {"$tuple": ["closed", "not_found"]},
+      {"$tuple": ["closed", "not_found"]},
+      {"$tuple": ["closed", "unsupported"]},
+      {"$tuple": ["unsupported", "unsupported"]},
+      {"$tuple": ["unsupported", "unsupported"]},
+      {"$tuple": ["unsupported", "unsupported"]},
+      {"$tuple": ["closed", "busy"]},
+      {"$tuple": ["down", "busy"]},
+      {"$tuple": ["down", "busy"]},
+      {"$tuple": ["down", "busy"]},
+      {"$tuple": ["closed", []]},
+      {"$tuple": ["down", []]},
+      {"$tuple": ["down", []]},
+      {"$tuple": ["down", []]}
+    ]
+  },
+  "test_restart_transfers_state_and_only_settles_old_tasks": {
+    "run": [
+      {"$tuple": [{"$namespace": {"watchers": [], "turns": {}, "started": {}, "inactive": {}, "shown": "up", "since": 1.0}}, {"$namespace": {"watchers": [1], "turns": {"a": "x", "b": "x"}, "since": 1.0, "shown": "up", "started": {"a": 0.0, "b": 1.0}, "inactive": {}}}, {"$map": [[{"$tuple": [2, "x"]}, {"$tuple": [1, 0]}]]}]},
+      {"$tuple": [{"$namespace": {"watchers": [], "turns": {}, "started": {}, "inactive": {}, "shown": "up", "since": 1.0}}, {"$namespace": {"watchers": [1], "turns": {"b": "x"}, "since": 1.0, "shown": "up", "started": {"b": 1.0}, "inactive": {}}}, {"$map": [[{"$tuple": [2, "x"]}, {"$tuple": [1, 0]}]]}]},
+      {"$tuple": [{"$namespace": {"watchers": [], "turns": {}, "started": {}, "inactive": {}, "shown": "up", "since": 1.0}}, {"$namespace": {"watchers": [1], "turns": {"a": "x", "b": "x"}, "since": 1.0, "shown": "up", "started": {"a": 0.0, "b": 1.0}, "inactive": {}}}, {"$map": [[{"$tuple": [2, "x"]}, {"$tuple": [1, 0]}]]}]},
+      {"$tuple": [{"$namespace": {"watchers": [], "turns": {}, "started": {}, "inactive": {}, "shown": "up", "since": 1.0}}, {"$namespace": {"watchers": [1], "turns": {"b": "x"}, "since": 1.0, "shown": "up", "started": {"b": 1.0}, "inactive": {}}}, {"$map": [[{"$tuple": [2, "x"]}, {"$tuple": [1, 0]}]]}]},
+      {"$tuple": [{"$namespace": {"watchers": [], "turns": {}, "started": {}, "inactive": {}, "shown": "up", "since": 1.0}}, {"$namespace": {"watchers": [1], "turns": {"b": "x"}, "since": 1.0, "shown": "up", "started": {"b": 1.0}, "inactive": {}}}, {"$map": [[{"$tuple": [2, "x"]}, {"$tuple": [1, 0]}]]}]},
+      {"$tuple": [{"$namespace": {"watchers": [], "turns": {}, "started": {}, "inactive": {}, "shown": "up", "since": 1.0}}, {"$namespace": {"watchers": [1], "turns": {"b": "x"}, "since": 1.0, "shown": "up", "started": {"b": 1.0}, "inactive": {}}}, {"$map": [[{"$tuple": [2, "x"]}, {"$tuple": [1, 0]}]]}]},
+      {"$tuple": [{"$namespace": {"watchers": [], "turns": {}, "started": {}, "inactive": {}, "shown": "up", "since": 1.0}}, {"$namespace": {"watchers": [1], "turns": {"a": "x", "b": "x"}, "since": 1.0, "shown": "up", "started": {"a": 0.0, "b": 1.0}, "inactive": {}}}, {"$map": [[{"$tuple": [2, "x"]}, {"$tuple": [1, 0]}]]}]},
+      {"$tuple": [{"$namespace": {"watchers": [], "turns": {}, "started": {}, "inactive": {}, "shown": "up", "since": 1.0}}, {"$namespace": {"watchers": [1], "turns": {"a": "x", "b": "x"}, "since": 1.0, "shown": "up", "started": {"a": 0.0, "b": 1.0}, "inactive": {}}}, {"$map": [[{"$tuple": [2, "x"]}, {"$tuple": [1, 0]}]]}]},
+      {"$tuple": [{"$namespace": {"watchers": [], "turns": {}, "started": {}, "inactive": {}, "shown": "up", "since": 1.0}}, {"$namespace": {"watchers": [1], "turns": {"a": "x", "b": "x"}, "since": 1.0, "shown": "up", "started": {"a": 0.0, "b": 1.0}, "inactive": {}}}, {"$map": [[{"$tuple": [2, "x"]}, {"$tuple": [1, 0]}]]}]}
+    ]
+  },
+  "test_freshness_stale_retries_and_upload_ownership": {
+    "owui_cached_token": [null, null, null, null, null, null, null, null, "a", null, null, "a", "b", "b", "b", null, "b", null],
+    "owui_draft_cleanup": [
+      {"$tuple": ["DELETE FROM owui_file_drafts WHERE account_id = ? AND file_id IN (?, ?)", [3, "x", "z"]]},
+      {"$tuple": ["DELETE FROM owui_file_drafts WHERE account_id = ? AND file_id IN (?, ?)", [3, "x", "z"]]},
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      {"$tuple": ["DELETE FROM owui_file_drafts WHERE account_id = ? AND file_id IN (?, ?)", [3, "x", "z"]]}
+    ],
+    "owui_sent": [
+      {"$tuple": [false, null]},
+      {"$tuple": [false, "existing"]},
+      {"$tuple": [true, null]},
+      {"$tuple": [true, "existing"]},
+      {"$tuple": [false, null]},
+      {"$tuple": [false, "existing"]},
+      {"$tuple": [false, null]},
+      {"$tuple": [false, "existing"]},
+      {"$tuple": [false, "ok"]},
+      {"$tuple": [false, "existing"]}
+    ],
+    "owui_signal": [
+      {"$tuple": ["ask", "owui/3/c", "a"]},
+      {"$tuple": ["ask", "owui/3/c", "a"]},
+      {"$tuple": ["ok", "owui/3/c", "a"]},
+      {"$tuple": ["failed", "owui/3/c", "a"]}
+    ]
+  }
+}

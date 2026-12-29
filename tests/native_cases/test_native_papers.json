@@ -1,0 +1,306 @@
+{
+  "test_template_split_runs_and_merge_names": {
+    "template_edits.changes": [{"2": {"$set": ["Дата", "Код", "Пропуск"]}}, {"2": {"$set": ["Дата", "Код", "Пропуск"]}}],
+    "template_edits": [[{"$tuple": [1, 11, "123"]}, {"$tuple": [26, 36, "a\\b|c"]}, {"$tuple": [37, 47, "123"]}], []],
+    "merge_rows": [
+      [{"Код": " .Я:1/?...", "Дата": "9"}, {"Код": "", "Дата": ""}],
+      {"$error": "ValueError", "args": {"$tuple": ["проверьте заголовки и число строк (до 1000)"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["проверьте заголовки и число строк (до 1000)"]}}
+    ],
+    "merge_name": [
+      "Я_1__.docx",
+      "003.docx",
+      "📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆📆.docx"
+    ]
+  },
+  "test_template_assignments_and_duplicates": {
+    "template_values": [
+      {"fields": ["Б", "В", "А", "Г"], "missing": ["В", "Г"], "duplicates": ["А", "Б"]},
+      {"$error": "ValueError", "args": {"$tuple": ["повторяются поля: А, Б"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["заполните поля: В, Г"]}},
+      {"fields": [], "missing": [], "duplicates": []},
+      {"fields": [], "missing": [], "duplicates": []},
+      {"fields": [], "missing": [], "duplicates": []},
+      {"fields": [], "missing": [], "duplicates": []},
+      {"А": "x", "Б": "y"}
+    ]
+  },
+  "test_sheet_reports_ragged_rows_and_budget": {
+    "sheet_reports": [
+      {"reports": {"План": {"columns": ["А", "Б"], "rows": 2, "preview": [{"А": "100", "Б": ""}, {"А": "2", "Б": "1,23"}], "stats": [{"missing": 0, "type": "number", "min": "2", "max": "100", "mean": "51", "median": "51", "sum": "102"}, {"missing": 1, "type": "number", "min": "1.23", "max": "1.23", "mean": "1.23", "median": "1.23", "sum": "1.23"}]}, "Цены": {"columns": ["Сумма"], "rows": 1, "preview": [{"Сумма": "7.4"}], "stats": [{"missing": 0, "type": "number", "min": "7.4", "max": "7.4", "mean": "7.4", "median": "7.4", "sum": "7.4"}]}}},
+      {"$error": "ValueError", "args": {"$tuple": ["слишком большая таблица"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["нет заполненных листов"]}}
+    ]
+  },
+  "test_embedding_order_and_rerank_shape": {
+    "embedding_batch": [
+      [{"$bytes": "2ef9e43e2ef9643f"}, {"$bytes": "f304353ff304353f"}, {"$bytes": "0000803f00000000"}],
+      [{"$bytes": "2ef9e43e2ef9643f"}, {"$bytes": "0000803f00000000"}, {"$bytes": "f304353ff304353f"}],
+      [{"$bytes": "2ef9e43e2ef9643f"}, {"$bytes": "0000803f00000000"}, {"$bytes": "f304353ff304353f"}],
+      {"$error": "ValueError", "args": {"$tuple": ["shape"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["shape"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["shape"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["shape"]}}
+    ],
+    "rerank_scores": [
+      [1.0, 0.5],
+      {"$error": "ValueError", "args": {"$tuple": ["shape"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["shape"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["shape"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["shape"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["shape"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["shape"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["shape"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["shape"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["shape"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["shape"]}}
+    ]
+  },
+  "test_chunk_overlap_and_visible_sources": {
+    "join_chunks": ["A🎯вCD"],
+    "knowledge_dates": [{"a": "2024-02-12", "c": "2024-04-13"}, {"a": "2024-02-12", "b": "2020-01-02", "c": "2024-04-13"}],
+    "hit_references": [[{"doc": "<A> 2024-02-12.PDF", "n": 1, "id": "a"}, {"doc": "<A> 2024-02-12.PDF", "n": 2, "id": "a"}, {"doc": "Б & В.txt", "n": 3, "id": "attachment:x:6b23c0d5f35d1b11f9b683f0b0a617355deb11277d91ae091d399c655b87940d"}]],
+    "knowledge_result.changes": [
+      {"2": [{"doc": "<A> 2024-02-12.PDF", "n": 1, "id": "a", "date": "2024-02-12", "page": "1"}, {"doc": "<A> 2024-02-12.PDF", "n": 2, "id": "a", "date": "2024-02-12", "page": "2"}, {"doc": "Б & В.txt", "n": 3, "id": "attachment:x:6b23c0d5f35d1b11f9b683f0b0a617355deb11277d91ae091d399c655b87940d", "date": "2020-01-02"}]},
+      {}
+    ],
+    "knowledge_result": [
+      {"kind": "knowledge", "query": "Q", "found": 3, "sources": ["<A> 2024-02-12.PDF", "Б & В.txt"], "hits": [{"doc": "<A> 2024-02-12.PDF", "n": 1, "id": "a", "date": "2024-02-12", "page": "1"}, {"doc": "<A> 2024-02-12.PDF", "n": 2, "id": "a", "date": "2024-02-12", "page": "2"}, {"doc": "Б & В.txt", "n": 3, "id": "attachment:x:6b23c0d5f35d1b11f9b683f0b0a617355deb11277d91ae091d399c655b87940d", "date": "2020-01-02"}], "text": "Документ a · часть 1 · 2024-02-12 · стр. 1\n<excerpt source=\"&lt;A&gt; 2024-02-12.PDF\" n=\"1\">\n[стр. 1]A\n</excerpt>\n\nДокумент a · часть 2 · 2024-02-12 · стр. 2\n<excerpt source=\"&lt;A&gt; 2024-02-12.PDF\" n=\"2\">\nB\n</excerpt>\n\nДокумент b · часть 3 · 2020-01-02 · стр. —\n<excerpt source=\"Б &amp; В.txt\" n=\"3\">\nC\n</excerpt>\n"},
+      {"kind": "knowledge", "query": "Q", "found": 0, "sources": [], "hits": [], "text": "—"}
+    ]
+  },
+  "test_lookup_status_counts_pagination_and_maximum": {
+    "record_page": [
+      {"items": [{"date": "2024-02-28", "text": "срок 28.02.2024", "key": "85625060a51a21c8671e50d52e189a779577a40dd74b8d249a0cefac06a761db", "people": [], "objects": [], "done": false, "overdue": true, "days": -2, "id": "a", "name": "A.txt", "base": "Выбор"}, {"date": "2024-02-29", "text": "срок 29.02.2024", "key": "f3c670cb0b30793e167c42fb974b4a01b922a082c8e0c0fa2edf59ddc85a0e66", "people": [], "objects": [], "done": false, "overdue": true, "days": -1, "id": "a", "name": "A.txt", "base": "Выбор"}, {"date": "2024-03-01", "text": "срок 01.03.2024", "key": "9c726ec395e95b5f99c0c816d7665d212c5d1d032e3607bc9ce2878b603f3ae9", "people": [], "objects": [], "done": false, "overdue": false, "days": 0, "id": "b", "name": "A.txt", "base": "Выбор"}, {"date": "2024-03-06", "text": "срок 06.03.2024", "key": "8684bdccdcbfcc43ec1c9f0cf59607a4ab42fc78663e91ae16ee500fceabcc49", "people": [], "objects": [], "done": false, "overdue": false, "days": 5, "id": "a", "name": "A.txt", "base": "Выбор"}, {"date": "2024-03-07", "text": "срок 07.03.2024", "key": "4b88ce6209737030d275884d566a1042f1ffa039dd264206add90ef7622b9ef8", "people": [], "objects": [], "done": false, "overdue": false, "days": 6, "id": "b", "name": "A.txt", "base": "Выбор"}], "total": 5, "week": 3, "overdue": 2, "pending": 1, "candidates": []},
+      {"items": [{"date": "2024-03-01", "text": "срок 01.03.2024", "key": "9c726ec395e95b5f99c0c816d7665d212c5d1d032e3607bc9ce2878b603f3ae9", "people": [], "objects": [], "done": false, "overdue": false, "days": 0, "id": "b", "name": "A.txt", "base": "Выбор"}, {"date": "2024-03-06", "text": "срок 06.03.2024", "key": "8684bdccdcbfcc43ec1c9f0cf59607a4ab42fc78663e91ae16ee500fceabcc49", "people": [], "objects": [], "done": false, "overdue": false, "days": 5, "id": "a", "name": "A.txt", "base": "Выбор"}], "total": 5, "week": 3, "overdue": 1, "pending": 1, "candidates": []},
+      {"items": [{"date": "2024-02-28", "text": "срок 28.02.2024", "key": "85625060a51a21c8671e50d52e189a779577a40dd74b8d249a0cefac06a761db", "people": [], "objects": [], "done": true, "overdue": true, "days": -2, "id": "a", "name": "A.txt", "base": "Выбор"}, {"date": "2024-02-29", "text": "срок 29.02.2024", "key": "f3c670cb0b30793e167c42fb974b4a01b922a082c8e0c0fa2edf59ddc85a0e66", "people": [], "objects": [], "done": false, "overdue": true, "days": -1, "id": "a", "name": "A.txt", "base": "Выбор"}, {"date": "2024-03-01", "text": "срок 01.03.2024", "key": "9c726ec395e95b5f99c0c816d7665d212c5d1d032e3607bc9ce2878b603f3ae9", "people": [], "objects": [], "done": false, "overdue": false, "days": 0, "id": "b", "name": "A.txt", "base": "Выбор"}, {"date": "2024-03-06", "text": "срок 06.03.2024", "key": "8684bdccdcbfcc43ec1c9f0cf59607a4ab42fc78663e91ae16ee500fceabcc49", "people": [], "objects": [], "done": false, "overdue": false, "days": 5, "id": "a", "name": "A.txt", "base": "Выбор"}, {"date": "2024-03-07", "text": "срок 07.03.2024", "key": "4b88ce6209737030d275884d566a1042f1ffa039dd264206add90ef7622b9ef8", "people": [], "objects": [], "done": false, "overdue": false, "days": 6, "id": "b", "name": "A.txt", "base": "Выбор"}], "total": 5, "week": 3, "overdue": 1, "pending": 1, "candidates": []},
+      {"items": [{"date": "2024-03-07", "text": "срок 07.03.2024", "key": "4b88ce6209737030d275884d566a1042f1ffa039dd264206add90ef7622b9ef8", "people": [], "objects": [], "done": false, "overdue": false, "days": 6, "id": "b", "name": "A.txt", "base": "Выбор"}, {"date": "2024-03-06", "text": "срок 06.03.2024", "key": "8684bdccdcbfcc43ec1c9f0cf59607a4ab42fc78663e91ae16ee500fceabcc49", "people": [], "objects": [], "done": false, "overdue": false, "days": 5, "id": "a", "name": "A.txt", "base": "Выбор"}], "total": 5, "week": 3, "overdue": 1, "pending": 1, "candidates": []},
+      {"items": [{"date": "2024-03-07", "text": "срок 07.03.2024", "key": "4b88ce6209737030d275884d566a1042f1ffa039dd264206add90ef7622b9ef8", "people": [], "objects": [], "done": false, "overdue": false, "days": 6, "id": "b", "name": "A.txt", "base": "Выбор"}, {"date": "2024-03-06", "text": "срок 06.03.2024", "key": "8684bdccdcbfcc43ec1c9f0cf59607a4ab42fc78663e91ae16ee500fceabcc49", "people": [], "objects": [], "done": false, "overdue": false, "days": 5, "id": "a", "name": "A.txt", "base": "Выбор"}, {"date": "2024-03-01", "text": "срок 01.03.2024", "key": "9c726ec395e95b5f99c0c816d7665d212c5d1d032e3607bc9ce2878b603f3ae9", "people": [], "objects": [], "done": false, "overdue": false, "days": 0, "id": "b", "name": "A.txt", "base": "Выбор"}, {"date": "2024-02-29", "text": "срок 29.02.2024", "key": "f3c670cb0b30793e167c42fb974b4a01b922a082c8e0c0fa2edf59ddc85a0e66", "people": [], "objects": [], "done": false, "overdue": true, "days": -1, "id": "a", "name": "A.txt", "base": "Выбор"}, {"date": "2024-02-28", "text": "срок 28.02.2024", "key": "85625060a51a21c8671e50d52e189a779577a40dd74b8d249a0cefac06a761db", "people": [], "objects": [], "done": true, "overdue": true, "days": -2, "id": "a", "name": "A.txt", "base": "Выбор"}], "total": 5, "week": 3, "overdue": 1, "pending": 1, "candidates": []},
+      {"items": [{"date": "2024-03-01", "text": "срок 01.03.2024", "key": "9c726ec395e95b5f99c0c816d7665d212c5d1d032e3607bc9ce2878b603f3ae9", "people": [], "objects": [], "done": false, "overdue": false, "days": 0, "id": "b", "name": "A.txt", "base": "Выбор"}, {"date": "2024-03-06", "text": "срок 06.03.2024", "key": "8684bdccdcbfcc43ec1c9f0cf59607a4ab42fc78663e91ae16ee500fceabcc49", "people": [], "objects": [], "done": false, "overdue": false, "days": 5, "id": "a", "name": "A.txt", "base": "Выбор"}], "total": 4, "week": 3, "overdue": 1, "pending": 1, "candidates": []},
+      {"items": [{"date": "2024-02-29", "text": "срок 29.02.2024", "key": "f3c670cb0b30793e167c42fb974b4a01b922a082c8e0c0fa2edf59ddc85a0e66", "people": [], "objects": [], "done": false, "overdue": true, "days": -1, "id": "a", "name": "A.txt", "base": "Выбор"}, {"date": "2024-03-01", "text": "срок 01.03.2024", "key": "9c726ec395e95b5f99c0c816d7665d212c5d1d032e3607bc9ce2878b603f3ae9", "people": [], "objects": [], "done": false, "overdue": false, "days": 0, "id": "b", "name": "A.txt", "base": "Выбор"}, {"date": "2024-03-06", "text": "срок 06.03.2024", "key": "8684bdccdcbfcc43ec1c9f0cf59607a4ab42fc78663e91ae16ee500fceabcc49", "people": [], "objects": [], "done": false, "overdue": false, "days": 5, "id": "a", "name": "A.txt", "base": "Выбор"}, {"date": "2024-03-07", "text": "срок 07.03.2024", "key": "4b88ce6209737030d275884d566a1042f1ffa039dd264206add90ef7622b9ef8", "people": [], "objects": [], "done": false, "overdue": false, "days": 6, "id": "b", "name": "A.txt", "base": "Выбор"}], "total": 4, "week": 3, "overdue": 1, "pending": 1, "candidates": []},
+      {"items": [{"date": "2024-03-06", "text": "срок 06.03.2024", "key": "8684bdccdcbfcc43ec1c9f0cf59607a4ab42fc78663e91ae16ee500fceabcc49", "people": [], "objects": [], "done": false, "overdue": false, "days": 5, "id": "a", "name": "A.txt", "base": "Выбор"}, {"date": "2024-03-01", "text": "срок 01.03.2024", "key": "9c726ec395e95b5f99c0c816d7665d212c5d1d032e3607bc9ce2878b603f3ae9", "people": [], "objects": [], "done": false, "overdue": false, "days": 0, "id": "b", "name": "A.txt", "base": "Выбор"}], "total": 4, "week": 3, "overdue": 1, "pending": 1, "candidates": []},
+      {"items": [{"date": "2024-03-07", "text": "срок 07.03.2024", "key": "4b88ce6209737030d275884d566a1042f1ffa039dd264206add90ef7622b9ef8", "people": [], "objects": [], "done": false, "overdue": false, "days": 6, "id": "b", "name": "A.txt", "base": "Выбор"}, {"date": "2024-03-06", "text": "срок 06.03.2024", "key": "8684bdccdcbfcc43ec1c9f0cf59607a4ab42fc78663e91ae16ee500fceabcc49", "people": [], "objects": [], "done": false, "overdue": false, "days": 5, "id": "a", "name": "A.txt", "base": "Выбор"}, {"date": "2024-03-01", "text": "срок 01.03.2024", "key": "9c726ec395e95b5f99c0c816d7665d212c5d1d032e3607bc9ce2878b603f3ae9", "people": [], "objects": [], "done": false, "overdue": false, "days": 0, "id": "b", "name": "A.txt", "base": "Выбор"}, {"date": "2024-02-29", "text": "срок 29.02.2024", "key": "f3c670cb0b30793e167c42fb974b4a01b922a082c8e0c0fa2edf59ddc85a0e66", "people": [], "objects": [], "done": false, "overdue": true, "days": -1, "id": "a", "name": "A.txt", "base": "Выбор"}], "total": 4, "week": 3, "overdue": 1, "pending": 1, "candidates": []},
+      {"items": [], "total": 1, "week": 3, "overdue": 1, "pending": 1, "candidates": []},
+      {"items": [{"date": "2024-02-28", "text": "срок 28.02.2024", "key": "85625060a51a21c8671e50d52e189a779577a40dd74b8d249a0cefac06a761db", "people": [], "objects": [], "done": true, "overdue": true, "days": -2, "id": "a", "name": "A.txt", "base": "Выбор"}], "total": 1, "week": 3, "overdue": 1, "pending": 1, "candidates": []},
+      {"items": [], "total": 1, "week": 3, "overdue": 1, "pending": 1, "candidates": []},
+      {"items": [{"date": "2024-02-28", "text": "срок 28.02.2024", "key": "85625060a51a21c8671e50d52e189a779577a40dd74b8d249a0cefac06a761db", "people": [], "objects": [], "done": true, "overdue": true, "days": -2, "id": "a", "name": "A.txt", "base": "Выбор"}], "total": 1, "week": 3, "overdue": 1, "pending": 1, "candidates": []},
+      {"items": [], "total": 1, "week": 3, "overdue": 1, "pending": 1, "candidates": []},
+      {"items": [{"date": "2024-02-29", "text": "срок 29.02.2024", "key": "f3c670cb0b30793e167c42fb974b4a01b922a082c8e0c0fa2edf59ddc85a0e66", "people": [], "objects": [], "done": false, "overdue": true, "days": -1, "id": "a", "name": "A.txt", "base": "Выбор"}], "total": 1, "week": 3, "overdue": 1, "pending": 1, "candidates": []},
+      {"items": [], "total": 1, "week": 3, "overdue": 1, "pending": 1, "candidates": []},
+      {"items": [{"date": "2024-02-29", "text": "срок 29.02.2024", "key": "f3c670cb0b30793e167c42fb974b4a01b922a082c8e0c0fa2edf59ddc85a0e66", "people": [], "objects": [], "done": false, "overdue": true, "days": -1, "id": "a", "name": "A.txt", "base": "Выбор"}], "total": 1, "week": 3, "overdue": 1, "pending": 1, "candidates": []},
+      {"items": [], "total": 0, "week": 0, "overdue": 0, "pending": 0, "candidates": []},
+      {"items": [{"text": "срок 28.02.2024", "location": "1", "key": 1, "date": "2024-02-28", "id": "a", "name": "A.txt", "base": "Выбор"}, {"text": "срок 29.02.2024", "location": "2", "key": 2, "date": "2024-02-28", "id": "a", "name": "A.txt", "base": "Выбор"}], "total": 5, "week": 0, "overdue": 0, "pending": 1, "candidates": []},
+      {"items": [{"count": 2, "candidates": [], "text": "срок 07.03.2024\nсрок 01.03.2024", "date": "2024-03-07", "id": "b", "name": "A.txt", "base": "Выбор"}, {"count": 3, "candidates": [], "text": "срок 28.02.2024\nсрок 29.02.2024\nсрок 06.03.2024", "date": "2024-02-28", "id": "a", "name": "A.txt", "base": "Выбор"}], "total": 2, "week": 0, "overdue": 0, "pending": 1, "candidates": []},
+      {"items": [{"text": "срок 07.03.2024\nсрок 01.03.2024", "people": [], "objects": [], "meetings": [], "candidates": [], "date": "2024-03-07", "id": "b", "name": "A.txt", "base": "Выбор"}, {"text": "срок 07.03.2024\nсрок 01.03.2024", "people": [], "objects": [], "meetings": [], "candidates": [], "date": "2024-03-07", "id": "b", "name": "A.txt", "base": "Выбор"}], "total": 5, "week": 0, "overdue": 0, "pending": 1, "candidates": []},
+      {"items": [{"text": "срок 01.03.2024", "location": "2", "key": 2, "date": "2024-03-07", "id": "b", "name": "A.txt", "base": "Выбор"}, {"text": "срок 07.03.2024", "location": "1", "key": 1, "date": "2024-03-07", "id": "b", "name": "A.txt", "base": "Выбор"}], "total": 5, "week": 0, "overdue": 0, "pending": 1, "candidates": []},
+      {"items": [{"count": 2, "candidates": [], "text": "срок 07.03.2024\nсрок 01.03.2024", "date": "2024-03-07", "id": "b", "name": "A.txt", "base": "Выбор"}, {"count": 3, "candidates": [], "text": "срок 28.02.2024\nсрок 29.02.2024\nсрок 06.03.2024", "date": "2024-02-28", "id": "a", "name": "A.txt", "base": "Выбор"}], "total": 2, "week": 0, "overdue": 0, "pending": 1, "candidates": []},
+      {"items": [{"text": "срок 07.03.2024\nсрок 01.03.2024", "people": [], "objects": [], "meetings": [], "candidates": [], "date": "2024-03-07", "id": "b", "name": "A.txt", "base": "Выбор"}, {"text": "срок 07.03.2024\nсрок 01.03.2024", "people": [], "objects": [], "meetings": [], "candidates": [], "date": "2024-03-07", "id": "b", "name": "A.txt", "base": "Выбор"}], "total": 5, "week": 0, "overdue": 0, "pending": 1, "candidates": []},
+      {"$error": "OverflowError", "args": {"$tuple": ["Слишком много совпадений, уточните запрос"]}}
+    ]
+  },
+  "test_record_export_includes_status_and_escapes_cells": {
+    "record_table": [
+      [["Дата", "База знаний", "Источник", "Текст", "Исполнитель", "Объект", "Статус"], ["≈ 2024-01-02", "A", "B", "<x> & '\"", "Петров, Иванов", "Мир", "Просрочено"]],
+      [["Date", "Knowledge base", "Source", "Text", "Assignee", "Object", "Status"], ["≈ 2024-01-02", "A", "B", "<x> & '\"", "Петров, Иванов", "Мир", "Overdue"]],
+      [["Дата", "База знаний", "Источник", "Текст", "Участники", "Объект"], ["≈ 2024-01-02", "A", "B", "<x> & '\"", "Петров, Иванов", "Мир"]],
+      [["Date", "Knowledge base", "Source", "Text", "Attendees", "Object"], ["≈ 2024-01-02", "A", "B", "<x> & '\"", "Петров, Иванов", "Мир"]]
+    ],
+    "record_html": [
+      "<style>table {}</style><table><tr><th>Дата</th><th>База знаний</th><th>Источник</th><th>Текст</th><th>Исполнитель</th><th>Объект</th><th>Статус</th></tr><tr><td>≈ 2024-01-02</td><td>A</td><td>B</td><td>&lt;x&gt; &amp; &#x27;&quot;</td><td>Петров, Иванов</td><td>Мир</td><td>Просрочено</td></tr></table>",
+      "<style>table {}</style><table><tr><th>Date</th><th>Knowledge base</th><th>Source</th><th>Text</th><th>Assignee</th><th>Object</th><th>Status</th></tr><tr><td>≈ 2024-01-02</td><td>A</td><td>B</td><td>&lt;x&gt; &amp; &#x27;&quot;</td><td>Петров, Иванов</td><td>Мир</td><td>Overdue</td></tr></table>",
+      "<style>table {}</style><table><tr><th>Дата</th><th>База знаний</th><th>Источник</th><th>Текст</th><th>Участники</th><th>Объект</th></tr><tr><td>≈ 2024-01-02</td><td>A</td><td>B</td><td>&lt;x&gt; &amp; &#x27;&quot;</td><td>Петров, Иванов</td><td>Мир</td></tr></table>",
+      "<style>table {}</style><table><tr><th>Date</th><th>Knowledge base</th><th>Source</th><th>Text</th><th>Attendees</th><th>Object</th></tr><tr><td>≈ 2024-01-02</td><td>A</td><td>B</td><td>&lt;x&gt; &amp; &#x27;&quot;</td><td>Петров, Иванов</td><td>Мир</td></tr></table>"
+    ]
+  },
+  "test_exports_translate_only_system_labels[ru]": {
+    "transcript_txt": ["Собеседник 1 · 00:00\nA&B\n\nСобеседник 2 · 1:00:01\nНет текста\n\n1:00:03\nСвой текст\n"],
+    "transcript_word": [{"$sha256": "cb6379bcaa86a662832ea313d588d030cf8fa83cc3044e3edc9127c1665ac699"}],
+    "transcript_captions": ["1\n00:00:00,000 --> 00:00:02,000\nСобеседник 1: A&B\n\n2\n01:00:01,100 --> 01:00:02,000\nСобеседник 2: Нет текста\n\n3\n01:00:03,500 --> 01:00:04,000\nСвой текст\n"],
+    "scan_sections": [[{"$tuple": ["Страница 1", "A", true]}, {"$tuple": ["Страница 2", "", true]}, {"$tuple": ["Страница 3", "[пустая страница]", false]}, {"$tuple": ["Страница 4", "[не распознана: Нет текста]", false]}, {"$tuple": ["Страница 5", "[не распознана]", false]}]],
+    "transcript_stamp": ["00:00", "00:00", "01:05", "2:00:00", "277777777777777777777777777:46:40"]
+  },
+  "test_exports_translate_only_system_labels[en]": {
+    "transcript_txt": ["Speaker 1 · 00:00\nA&B\n\nСобеседник 2 · 1:00:01\n<translated>\n\n1:00:03\nСвой текст\n"],
+    "transcript_word": [{"$sha256": "d05d7f211fed47a5862814b334356e97a7de7b6fa9ecb1af7438885da74ff1f2"}],
+    "transcript_captions": ["1\n00:00:00,000 --> 00:00:02,000\nSpeaker 1: A&B\n\n2\n01:00:01,100 --> 01:00:02,000\nСобеседник 2: <translated>\n\n3\n01:00:03,500 --> 01:00:04,000\nСвой текст\n"],
+    "scan_sections": [[{"$tuple": ["Page 1", "A", true]}, {"$tuple": ["Page 2", "", true]}, {"$tuple": ["Page 3", "[empty page]", false]}, {"$tuple": ["Page 4", "[not recognized: <translated>]", false]}, {"$tuple": ["Page 5", "[not recognized]", false]}]],
+    "transcript_stamp": ["00:00", "00:00", "01:05", "2:00:00", "277777777777777777777777777:46:40"]
+  },
+  "test_scan_pages_and_translation_metadata": {
+    "scan_sample": ["Привет\n\nМир"],
+    "scan_notice": [{"$tuple": [2, true]}],
+    "unread_scan": [null, "failed", "текст не найден"],
+    "glossary_pairs": [[{"$tuple": ["a b", "один два"]}], {"$error": "ValueError", "args": {"$tuple": ["у каждого термина нужен перевод"]}}],
+    "translation_metadata": [
+      {"source": "é", "source_lang": "auto", "target_lang": "ru"},
+      null,
+      {"source": "OK", "source_lang": "ru", "target_lang": "en"},
+      null,
+      null,
+      null
+    ]
+  },
+  "test_subtitles_per_occurrence_timing_and_word_boundaries": {
+    "subtitle_plan": [{"$tuple": [[{"source": "A", "n": 1, "box": "{\"budget\":18}"}, {"source": "B", "n": 3, "box": "{\"budget\":3}"}, {"source": "C", "n": 4, "box": "{\"budget\":0}"}, {"source": "D", "n": 6, "box": "{\"budget\":1}"}], [1, 1, 3, 4, 1, 6]]}],
+    "subtitle_updates": [
+      [{"$tuple": [1, "Сейчас чтобы", false]}, {"$tuple": [2, "В настоящее время для того чтобы", true]}, {"$tuple": [3, "Потому что xв настоящее время", false]}, {"$tuple": [5, "Сейчас чтобы", true]}, {"$tuple": [6, "Если нужно.", false]}],
+      [{"$tuple": [2, "В настоящее время для того чтобы", true]}, {"$tuple": [5, "В настоящее время для того чтобы", true]}]
+    ]
+  },
+  "test_scan_payload_and_partial_markdown": {
+    "scan_request": [
+      {"model": "model", "image": "YWJjZA=="},
+      {"model": "model", "temperature": 0, "max_tokens": 100, "messages": [{"role": "system", "content": ""}, {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,YWJjZA=="}}, {"type": "text", "text": "text"}]}]}
+    ],
+    "translation_request": [
+      {"model": "model", "messages": [{"role": "system", "content": "system"}, {"role": "user", "content": "text"}], "temperature": 0.2, "max_tokens": 300, "chat_template_kwargs": {"enable_thinking": false}},
+      {"model": "model", "messages": [{"role": "system", "content": "system"}, {"role": "user", "content": "text"}]}
+    ],
+    "scan_response": [
+      {"$tuple": ["Done", null]},
+      {"$tuple": ["Done", null]},
+      {"$tuple": ["A", null]},
+      {"$tuple": ["A", null]},
+      {"$tuple": ["абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв", "ответ модели обрезан — страница слишком плотная"]},
+      {"$tuple": ["", "ответ модели обрезан — страница слишком плотная"]},
+      {"$tuple": ["", "модель вернула разметку без текста"]},
+      {"$tuple": ["", "модель вернула разметку без текста"]},
+      {"$tuple": ["", "empty"]},
+      {"$tuple": ["", "empty"]},
+      {"$tuple": ["", "ответ модели обрезан — страница слишком плотная"]},
+      {"$tuple": ["", "ответ модели обрезан — страница слишком плотная"]},
+      {"$tuple": ["", "repeat"]},
+      {"$tuple": ["Повтор одной строки\nПовтор одной строки\nПовтор одной строки\nПовтор одной строки\nПовтор одной строки\nПовтор одной строки\nПовтор одной строки\nПовтор одной строки\nПовтор одной строки\nПовтор одной строки", null]},
+      {"$tuple": ["Done", null]},
+      {"$tuple": ["Done", null]},
+      {"$tuple": ["A", null]},
+      {"$tuple": ["A", null]},
+      {"$tuple": ["абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв абв", "ответ модели обрезан — страница слишком плотная"]},
+      {"$tuple": ["", "ответ модели обрезан — страница слишком плотная"]},
+      {"$tuple": ["", "модель вернула разметку без текста"]},
+      {"$tuple": ["", "модель вернула разметку без текста"]},
+      {"$tuple": ["", "empty"]},
+      {"$tuple": ["", "empty"]},
+      {"$tuple": ["", "ответ модели обрезан — страница слишком плотная"]},
+      {"$tuple": ["", "ответ модели обрезан — страница слишком плотная"]},
+      {"$tuple": ["", "repeat"]},
+      {"$tuple": ["Повтор одной строки\nПовтор одной строки\nПовтор одной строки\nПовтор одной строки\nПовтор одной строки\nПовтор одной строки\nПовтор одной строки\nПовтор одной строки\nПовтор одной строки\nПовтор одной строки", null]},
+      {"$tuple": ["", "ответ шлюза не разбирается"]}
+    ]
+  },
+  "test_translation_stream_deltas_and_precise_stop_reason": {
+    "run": [
+      {"$tuple": [[[], [], [], [], ["⏳"], [], ["небо"]], {"$type": "ValueError"}, {"$tuple": ["модель оборвала ответ"]}]},
+      {"$tuple": [[[], [], [], [], ["⏳"], [], ["небо"], null], "⏳небо"]},
+      {"$tuple": [[[], [], [], [], ["⏳"], [], ["небо"], []], "⏳небо"]},
+      {"$tuple": [[[], [], [], [], ["⏳"], [], ["небо"], [], null], {"$type": "ValueError"}, {"$tuple": ["модель прервала ответ: content_filter"]}]},
+      {"$tuple": [[[], [], [], [], ["⏳"], [], ["небо"], [], null], {"$type": "OverflowError"}, {"$tuple": ["ответ модели обрезан"]}]},
+      {"$tuple": [[[], [], [], [], ["⏳"], [], ["небо"]], {"$type": "ValueError"}, {"$tuple": ["модель прервала ответ: Отказ"]}]},
+      {"$tuple": [[[], [], [], [], ["⏳"], [], ["небо"], []], {"$type": "ValueError"}, {"$tuple": ["модель прервала ответ: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"]}]},
+      {"$tuple": [[[], [], [], [], ["⏳"], [], ["небо"]], {"$type": "ValueError"}, {"$tuple": ["модель прервала ответ: Отказ"]}]}
+    ]
+  },
+  "test_file_rpc_notifications_errors_and_catalog": {
+    "file_catalog": [{"$sha256": "622788d5114e13bd4b1d022db63ae1d5a02ccd39425c942a35003c2bbe5aae73"}],
+    "file_rpc": [
+      {"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "Invalid request"}},
+      {"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "Invalid request"}},
+      {"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "Invalid request"}},
+      {"jsonrpc": "2.0", "id": null, "error": {"code": -32600, "message": "Invalid request"}},
+      {"jsonrpc": "2.0", "id": 0, "error": {"code": -32602, "message": "Invalid params"}},
+      null,
+      {"jsonrpc": "2.0", "id": 0, "error": {"code": -32601, "message": "Method not found"}},
+      {"jsonrpc": "2.0", "id": "42", "result": {"protocolVersion": "2025-06-18", "serverInfo": {"name": "studio-files", "version": "1.0"}, "capabilities": {"tools": {}, "prompts": {}}}},
+      {"jsonrpc": "2.0", "id": "42", "result": {}},
+      {"$sha256": "b8b4aa572527f2848c2f8dedb4b8f029503e6ca3964563eb362decfcde930c49"},
+      {"$tuple": ["42", {"name": "compare"}]},
+      {"jsonrpc": "2.0", "id": "42", "result": {"prompts": [{"name": "compare", "description": "Compare the two supplied files with compare_documents and report the changed passages."}, {"name": "table", "description": "Inspect the supplied workbook with excel_overview. Ask which dimensions to include in excel_analyze."}, {"name": "slides", "description": "Propose a slide outline for approval before calling create_pptx with the agreed Markdown."}]}},
+      {"jsonrpc": "2.0", "id": "42", "result": {"messages": [{"role": "user", "content": {"type": "text", "text": "Compare the two supplied files with compare_documents and report the changed passages."}}]}},
+      {"jsonrpc": "2.0", "id": "42", "error": {"code": -32601, "message": "Method not found"}}
+    ]
+  },
+  "test_file_limits_and_validated_names": {
+    "file_arguments": [
+      {"$tuple": [[{"$tuple": ["документ.txt", {"$bytes": "61"}]}], {}]},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}}
+    ],
+    "file_collection": [
+      {"text": "📄", "files": [{"name": "a.txt", "data": "YQ=="}, {"name": "b.txt", "data": "Yg=="}]},
+      {"$error": "ValueError", "args": {"$tuple": ["распакованные файлы занимают больше 20 МиБ"]}}
+    ],
+    "python_inputs": [
+      {"$tuple": [{"$bytes": "70617373"}, [["a.txt", "YQ=="], ["b.txt", "Yg=="]]]},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}}
+    ],
+    "python_result": [
+      {"$sha256": "ccebae79fc5466229f8bf22a9e08e3aac7560c85b926f50ed38b3705ad6f2ebb"},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}}
+    ]
+  },
+  "test_image_job_and_output_match_request": {
+    "face_job": [
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      "job_4-2"
+    ],
+    "face_output": [
+      "studio-test_0123_.png",
+      "studio-test_0.png",
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}}
+    ]
+  },
+  "test_archive_counts_size_names_and_regular_files_only": {
+    "check_package": [
+      null,
+      {"$error": "ValueError", "args": {"$tuple": ["слишком большой объём распакованных данных"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["слишком большой объём распакованных данных"]}}
+    ],
+    "fb2_entry": [
+      {"$error": "ValueError", "args": {"$tuple": ["ожидается один файл FB2 до 20 МиБ"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["ожидается один файл FB2 до 20 МиБ"]}}
+    ],
+    "zip_entries": [{"$error": "ValueError", "args": {"$tuple": ["архив превышает лимит"]}}],
+    "tar_contents": [
+      [{"$tuple": ["folder/file", {"$bytes": "6f6b"}]}],
+      {"$error": "OverflowError", "args": {"$tuple": ["архив превышает лимит"]}},
+      {"$error": "OverflowError", "args": {"$tuple": ["архив превышает лимит"]}},
+      {"$error": "OverflowError", "args": {"$tuple": ["архив превышает лимит"]}},
+      {"$error": "OverflowError", "args": {"$tuple": ["архив содержит ссылки или специальные файлы"]}}
+    ]
+  },
+  "test_office_xml_preserves_runs_and_table_properties": {
+    "process": [
+      {"$tuple": [[{"$tuple": [1, "Один"]}, {"$tuple": [1, "Два"]}, {"$tuple": [1, " Три"]}], {"$bytes_sha256": "cd81935b2faec30c985651820a0410af6460a3aee462b38580f6163825b1aa77"}]},
+      {"$tuple": [[{"$tuple": [2, "Один Три"]}], {"$bytes_sha256": "6812a27503d315b196f7bcc392c0645ff5fda765c3c1c10bbd45ab76d1a80f02"}]}
+    ],
+    "word_notes": [{"$map": [[{"$tuple": ["comment", "7"]}, "A B"]]}]
+  },
+  "test_xml_book_and_slides": {
+    "slide_sections": [["Слайд 1\nA", "Слайд 2\nB", "Заметки · N"], ["A", "B"]],
+    "csv_sample": ["a b\tc\n x "]
+  },
+  "test_history_page_stops_after_first_unseen_extra_and_preserves_order": {
+    "search_page.changes": [{"1": {"$set": ["old", "one", "three", "two"]}}],
+    "search_page": [{"$tuple": [[{"doc": 1, "item": "one", "section": "chat", "part": "1", "model": "m", "created": 10}, {"doc": 3, "item": "one", "section": "photo", "part": "3", "model": "f", "created": 10}, {"doc": 4, "item": "two", "section": "chat", "part": "4", "model": "m", "created": 10}], true]}],
+    "search_groups": [{"chat": [1, 4], "photo": [3]}, {"chat": ["m", "m"], "photo": ["f"]}],
+    "search_items": [[{"section": "chat", "id": "one", "part": "1", "title": "📄 при…", "snippet": "\u0002x\u0003", "model": "m", "created": 10, "href": "chat/one?m=x", "attachment": "Фото.txt"}, {"section": "photo", "id": "one", "part": "3", "title": "", "snippet": "", "model": "f", "created": 10, "href": "photo?id=one", "attachment": null, "thumbnail_id": "thumb"}, {"section": "chat", "id": "two", "part": "4", "title": "Новый диалог", "snippet": "", "model": "m", "created": 10, "href": "chat/two", "attachment": null}]],
+    "search_nfc": [[{"$tuple": [1, "chat", "one", "a", 1, null, 2, "ё"]}]]
+  }
+}

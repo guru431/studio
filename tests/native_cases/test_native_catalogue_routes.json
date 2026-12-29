@@ -1,0 +1,80 @@
+{
+  "test_catalogue_route_and_account": {
+    "catalogue_origin": [
+      "https://books.example.test",
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}}
+    ],
+    "catalogue_file_route": [
+      "https://books.example.test/book?x=1",
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      "https://cdn.example.test/book",
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}}
+    ],
+    "catalogue_account": ["", "", "", "", "remix_userid=12; remix_userkey=_a-Bc123", "", ""],
+    "catalogue_headers": [
+      {"X-Api-Key": "fixture"},
+      {"X-Api-Key": "fixture"},
+      {"X-Api-Key": "fixture"},
+      {"X-Api-Key": "fixture"},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {"Cookie": "value"}
+    ]
+  },
+  "test_catalogue_result_is_private_scoped_and_expires": {
+    "catalogue_recall": [
+      [{"source": "zlib", "url": "https://books.example.test/a", "_file": "/book/3/abc", "format": "pdf"}],
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      [{"source": "zlib", "url": "https://books.example.test/a", "_file": "/book/3/abc", "format": "pdf"}],
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      [{"private": false}],
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      [{"private": false}],
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}}
+    ],
+    "catalogue_response": [{"results": [{"source": "zlib", "url": "https://books.example.test/a", "format": "pdf"}], "search_id": "tag", "unavailable": [], "quota": 2}],
+    "catalogue_selection": [
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$tuple": ["zlib", "/book/3/abc", "pdf"]},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}}
+    ],
+    "catalogue_unpacked": [
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$bytes": "706466"},
+      {"$error": "ValueError", "args": {"$tuple": []}},
+      {"$error": "ValueError", "args": {"$tuple": []}}
+    ]
+  }
+}

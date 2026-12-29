@@ -1,0 +1,10 @@
+{
+  "test_prompt_revisions_and_required_fields": {
+    "prompt_version": ["current", "00000000", "99999999"],
+    "prompt_history": [{"$tuple": [[], "00000001"]}, {"$tuple": [["00000003", "00000009"], "00000010"]}, {"$tuple": [["99999999"], "100000000"]}]
+  },
+  "test_guide_names_and_sections": {
+    "guide_name": ["Заг", "АБВ", "gui", "", "🚲🛴", "X"],
+    "guide_index": [{"studio": {"sections": [{"id": "s1", "title": "Дубль"}, {"id": "s2", "title": "Дубль"}, {"id": "s3", "title": "Справка"}]}, "servers": [{"sid": 4}, {"sid": 1}]}]
+  }
+}

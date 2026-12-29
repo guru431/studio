@@ -1,0 +1,41 @@
+{
+  "test_readonly_dialogs_hide_details_and_keep_reclamation_marker": {
+    "dialog_list": [{"items": [{"id": "x", "title": "title", "updated": 2, "project_id": "p", "readonly": true, "can_reclaim": true, "last_message_at": 11}, {"id": "x", "title": "title", "updated": 2, "project_id": "p", "readonly": true, "last_message_at": 11}, {"id": "x", "title": "title", "connection_id": 42, "model": "m", "updated": 2, "protected": false, "mcp_model_sid": null, "pinned": false, "project_id": "inbox", "busy": false, "asking": false, "unread": true, "last_message_at": 11}]}]
+  },
+  "test_live_message_parts_and_saved_steps": {
+    "message_parts": [
+      {"$tuple": [[{"name": "a"}], [{"kind": "new", "x": 1}], {"content": "c", "reasoning": "t", "reasoning_sec": 3, "ocr": {}, "wait": 2, "recovery": null, "turn_tokens": 9, "card": "chat"}]},
+      {"$tuple": [[{"id": 1}], [{"kind": "old"}], null]}
+    ]
+  },
+  "test_attachment_plan_and_duplicate_turns": {
+    "pending_scans": [["a", "d"]],
+    "pending_table": [false, true],
+    "draft_files": [["a"], ["a"], null, null],
+    "append_user.changes": [
+      {"0": [{"role": "user", "content": "a"}]},
+      {"0": [{"role": "user", "content": [{"type": "text", "text": "a\n\nb"}, {"type": "image_url", "media_id": "1"}]}]}
+    ],
+    "append_user": [null, null],
+    "turn_check": ["empty", "attachments"],
+    "turn_signature": ["[\" \",[],false]", "[\" \",[],false,\"x\",\"y\",[\"a\"],[null,true]]"]
+  },
+  "test_remap_only_knowledge_links_for_copied_attachments": {
+    "fork_references": [[{"$tuple": ["[{\"kind\": \"knowledge\", \"hits\": [{\"id\": \"attachment:copy:1\"}, {\"id\": \"attachment:b:1\"}, {\"id\": \"attachment:a:2:extra\"}, {\"id\": \"kb:a:2\"}]}, {\"kind\": \"other\", \"hits\": [{\"id\": \"attachment:a:1\"}, {\"id\": \"attachment:b:1\"}, {\"id\": \"attachment:a:2:extra\"}, {\"id\": \"kb:a:2\"}]}]", "new"]}]]
+  },
+  "test_diff_pair_and_budget_limits": {
+    "dialog_diff": [
+      {"change": null, "revisions": []},
+      {"change": null, "revisions": []},
+      {"revisions": [], "change": {"path": "file", "before": "", "after": "abc", "whole": true}},
+      {"revisions": [], "change": {"path": "file", "before": "before", "after": "after", "whole": true}}
+    ],
+    "observed_ratio": [null, null, 3.0, null],
+    "usage_budget": [
+      {"tokens": 10, "used": null, "reached": false},
+      {"tokens": 10, "used": 0, "reached": false},
+      {"tokens": 10, "used": 10, "reached": true},
+      {"tokens": 10, "used": 11, "reached": true}
+    ]
+  }
+}

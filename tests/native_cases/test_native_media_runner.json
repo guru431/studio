@@ -1,0 +1,67 @@
+{
+  "test_worker_tools_commands_services_and_download_reuse": {
+    "worker_tools": [
+      {"ready": false, "versions": {"ffmpeg": "v", "yt-dlp": ""}, "gpu": ["intel"]},
+      {"ready": false, "versions": {"ffmpeg": "v", "yt-dlp": ""}, "gpu": []},
+      {"ready": true, "versions": {"ffmpeg": "a", "yt-dlp": "b"}, "gpu": ["intel"]},
+      {"ready": true, "versions": {"ffmpeg": "a", "yt-dlp": "b"}, "gpu": []}
+    ],
+    "worker_needs": [
+      {"$tuple": ["doctor-download", false, false]},
+      {"$tuple": ["doctor-download", false, false]},
+      {"$tuple": ["doctor-download", false, false]},
+      {"$tuple": ["doctor-download", false, false]},
+      {"$tuple": ["edit", false, false]},
+      {"$tuple": ["edit", false, false]},
+      {"$tuple": ["edit", true, true]},
+      {"$tuple": ["edit", true, true]},
+      {"$tuple": ["doctor-edit", false, false]},
+      {"$tuple": ["doctor-edit", false, false]},
+      {"$tuple": ["doctor-edit", true, true]},
+      {"$tuple": ["doctor-edit", true, true]},
+      {"$tuple": ["download", false, true]},
+      {"$tuple": ["download", false, true]},
+      {"$tuple": ["download", false, true]},
+      {"$tuple": ["download", false, true]}
+    ],
+    "worker_download_commands": [
+      {"$tuple": [[["/bin/bash", "run", "--config", "config", "--subs", "https://example.test/1"], ["/bin/bash", "run", "--config", "config", "--subs", "https://example.test/2"]], {"YTDLP_BIN": "binary"}]},
+      {"$tuple": [[["/bin/bash", "run", "--config", "config", "https://example.test/1"], ["/bin/bash", "run", "--config", "config", "https://example.test/2"]], {"YTDLP_BIN": "binary", "VOT_BIN": "verified"}]}
+    ],
+    "worker_job_services": [{"asr": "http://example.test/studio-asr/0 http://example.test/studio-asr/1", "remote": "http://example.test/studio-remote/0/v1", "asr_key": "fixture", "remote_key": "fixture"}],
+    "worker_reuse": [true, false, false, false]
+  },
+  "test_worker_state_log_limits_and_command_redaction": {
+    "worker_command": [null, "ffmpeg -i input �"],
+    "simulate": [{"$tuple": [{"status": {"command": "run ***", "reason": "space"}, "secrets": ["private"], "youtube_login": true, "log_bytes": 0, "download_error": "extractor"}, {"TEST": "B", "STUDIO_DOWNLOAD_ARCHIVE": "file"}, [{"$tuple": [false, {"$bytes": "d09ad0bed0bcd0b0d0bdd0b4d0b03a2072756e202a2a2a0a"}]}, {"$tuple": [false, {"$bytes": "48545450204572726f72203432390a"}]}, {"$tuple": [false, {"$bytes": "556e61626c6520746f20657874726163740a"}]}, {"$tuple": [true, {"$bytes": "4e6f207370616365206c656674206f6e206465766963650a"}]}, {"$tuple": [false, {"$bytes": "4552524f523a205b796f75747562655d205369676e20696e20746f20636f6e6669726d20796f75277265206e6f74206120626f740a"}]}], {"reason": "youtube_login", "log": "ERROR: [youtube] Sign in to confirm you're not a bot\n"}]}]
+  },
+  "test_media_limits_jobs_and_proxy_selection": {
+    "media_job_page": [{"items": [{"created": 5}, {"created": 4}, {"created": 4, "another": true}]}],
+    "media_job_inputs": [1000, 1000, 1000, 0],
+    "media_source_status": [
+      null,
+      null,
+      null,
+      {"$tuple": [404, "not_found", "Файл не найден"]},
+      {"$tuple": [404, "not_found", "Файл не найден"]},
+      null,
+      {"$tuple": [507, "media_quota", "Хранилище Медиа заполнено. Освободите место и повторите задание."]}
+    ],
+    "media_job_space": [null, {"code": "media_space", "message": "Недостаточно места для обработки медиа", "disk_free": 224, "required": 225}, null],
+    "media_resume_info": [{"cookies": true, "untracked_files": false, "job_id": "next"}, {"cookies": true, "untracked_files": false}],
+    "choose": [
+      {"$tuple": [{"proxy": "personal"}, ""]},
+      {"$tuple": [{"proxy": "configured"}, ""]},
+      {"$tuple": [{"proxy": "direct"}, ""]},
+      {"$tuple": [{"proxy": "custom"}, "fixture"]},
+      {"$tuple": [{"proxy": "custom"}, "fixture"]},
+      {"$tuple": [{"proxy": "custom"}, "fixture"]},
+      {"$tuple": [{"proxy": "direct"}, ""]},
+      {"$tuple": [{"proxy": "direct"}, ""]},
+      {"$tuple": [{"proxy": "direct"}, ""]},
+      {"$tuple": [{"proxy": "configured"}, ""]},
+      {"$tuple": [{"proxy": "configured"}, ""]},
+      {"proxy": "configured"}
+    ]
+  }
+}

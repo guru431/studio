@@ -1,0 +1,38 @@
+{
+  "test_normalized_fragments_and_target_languages": {
+    "translation_languages": [[{"code": "ru", "name": "русский"}, {"code": "en", "name": "английский"}, {"code": "de", "name": "немецкий"}, {"code": "fr", "name": "французский"}, {"code": "es", "name": "испанский"}, {"code": "it", "name": "итальянский"}, {"code": "pt", "name": "португальский"}, {"code": "nl", "name": "нидерландский"}, {"code": "pl", "name": "польский"}, {"code": "cs", "name": "чешский"}, {"code": "uk", "name": "украинский"}, {"code": "be", "name": "белорусский"}, {"code": "kk", "name": "казахский"}, {"code": "uz", "name": "узбекский"}, {"code": "ky", "name": "киргизский"}, {"code": "tg", "name": "таджикский"}, {"code": "az", "name": "азербайджанский"}, {"code": "hy", "name": "армянский"}, {"code": "ka", "name": "грузинский"}, {"code": "tr", "name": "турецкий"}, {"code": "ar", "name": "арабский"}, {"code": "he", "name": "иврит"}, {"code": "fa", "name": "персидский"}, {"code": "hi", "name": "хинди"}, {"code": "zh", "name": "китайский"}, {"code": "ja", "name": "японский"}, {"code": "ko", "name": "корейский"}, {"code": "vi", "name": "вьетнамский"}, {"code": "th", "name": "тайский"}, {"code": "id", "name": "индонезийский"}, {"code": "el", "name": "греческий"}, {"code": "sr", "name": "сербский"}, {"code": "bg", "name": "болгарский"}, {"code": "fi", "name": "финский"}, {"code": "sv", "name": "шведский"}]],
+    "translation_target": ["ru", "en", "ja"],
+    "translation_glossary": [{"tone": "plain", "glossary": [{"term": " AI ", "translation": "ИИ"}, {"term": "straße", "translation": "улица"}, {"term": "слово", "translation": "word"}], "max": 100}],
+    "translation_context": ["", ""]
+  },
+  "test_partial_previews_and_translation_rows": {
+    "translation_rows": [
+      [{"$tuple": ["t", 1, "Пример текста.", " ", null]}, {"$tuple": ["t", 2, "Другой", " ", null]}, {"$tuple": ["t", 3, "фрагмент.", "", null]}],
+      [{"$tuple": ["t", 1, "строка", "\n", "{\"layout\": \".srt\", \"cue\": 1}"]}, {"$tuple": ["t", 2, "word", "\n", "[1, 2, 3, 4]"]}]
+    ],
+    "translation_parts": [[{"n": 1, "sep": "\n", "box": {"layout": ".srt", "cue": 1}, "text": "перевод", "state": "done", "detail": null, "source": "строка"}, {"n": 2, "sep": "\n", "box": [1, 2, 3, 4], "text": "перевод", "state": "done", "detail": null, "source": "word"}, {"n": 3, "sep": "\n", "box": [1, 2, 3, 4], "text": null, "state": "waiting", "detail": null}, {"n": 1, "sep": "\n", "box": {"layout": ".srt", "cue": 1}, "text": "перевод", "state": "done", "detail": null, "source": "строка"}]],
+    "translation_previews": [{"t": {"$tuple": ["строка\nword\n", "перевод\nперевод"]}, "u": {"$tuple": ["строка", "перевод"]}}],
+    "translation_pairs": [[{"$tuple": ["строка", "перевод"]}, {"$tuple": ["word", "перевод"]}]]
+  },
+  "test_mcp_translation_schema_limits": {
+    "translation_mcp": [
+      {"$tuple": [[{"$tuple": ["первое и", " "]}, {"$tuple": ["второе", ""]}], true, "A"]},
+      {"$tuple": [[{"$tuple": ["первое и", " "]}, {"$tuple": ["второе", ""]}], false, "A"]},
+      {"$tuple": [[{"$tuple": ["первое и", " "]}, {"$tuple": ["второе", ""]}], false, "A"]},
+      {"$tuple": [[{"$tuple": ["первое и", " "]}, {"$tuple": ["второе", ""]}], false, "A"]},
+      {"$tuple": [[{"$tuple": ["первое и второе", ""]}], false, ""]},
+      {"$tuple": [[{"$tuple": ["первое и второе", ""]}], false, ""]},
+      {"$tuple": [[{"$tuple": ["первое и второе", ""]}], false, ""]},
+      {"$tuple": [[{"$tuple": ["первое и второе", ""]}], false, ""]},
+      {"$tuple": [[{"$tuple": ["первое и второе", ""]}], false, ""]},
+      {"$tuple": [[{"$tuple": ["первое и второе", ""]}], false, ""]},
+      {"$tuple": [[{"$tuple": ["первое и второе", ""]}], false, ""]}
+    ],
+    "translation_values": [{"instructions": "текст\n\nправила", "source_lang": "ru", "text": "слово", "target_lang": "de", "source_language": "ru", "target_language": "de"}]
+  },
+  "test_pdf_spread_and_layout": {
+    "spread_crop": [{"$tuple": [500, 0, 1001, 524]}, {"$tuple": [0, 0, 500, 524]}],
+    "pdf_details": [{"$sha256": "13c3df606708f32410225617343aa330948975d8f760cdf9b741b8af76da2827"}],
+    "pdf_translation_rect": [{"$tuple": [2, 3, 50, 20, 5.0, 11.5, "много слов"]}]
+  }
+}

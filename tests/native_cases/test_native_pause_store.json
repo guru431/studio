@@ -1,0 +1,5 @@
+{
+  "test_resume_rolls_back_quota_refusal_and_writes_one_receipt": {
+    "_pause": [[{"$tuple": ["p", "c", "a", "ask", "7b2270726976617465223a2022d182d0b5d0bad181d182227d", "7b227175657374696f6e223a2022d0b2d0bed0bfd180d0bed181227d", 10, null, null]}, {"$tuple": ["c", "request", "fb1822252c73f02dd61bb68114079e5dcd4a5a07121fa04c7cc6f4a3aab2a5c9", "u", "a"]}, {"$tuple": ["a", "c", "assistant", "ответ", "streaming", "server", 2, 0, null, null, null, null, null, null, null]}]]
+  }
+}

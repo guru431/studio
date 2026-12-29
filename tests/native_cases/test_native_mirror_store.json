@@ -1,0 +1,14 @@
+{
+  "test_reversed_pairs_and_discovery_inside_caller_transaction": {
+    "discovery": [{"$tuple": [{"copy": 1, "pending": true, "auto": true, "items": [{"id": 2, "destination": 6, "computer": "b", "online": true, "name": "Aa", "folder": "folder", "synced": 3.5, "job": {"state": "done"}}], "exclude": ["x"]}, {"$map": [[{"$tuple": [6, "r", "aa"]}, 7]]}, {"$map": [[{"$tuple": [5, "p"]}, 7], [{"$tuple": [6, "q"]}, 7]]}, {"$map": [[7, [{"grp": 7, "agent": 5, "project": "p", "root": null, "name_key": null, "computer": "a"}, {"grp": 7, "agent": 6, "project": "q", "root": "r", "name_key": "aa", "computer": "b"}]]]}]}]
+  },
+  "test_transfer_keeps_one_selection_through_read_apply_and_history": {
+    "run": [{"$tuple": [{"expected": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a", "updates": {"a": ["file", "1111111111111111111111111111111111111111111111111111111111111111", 5, 0]}, "remove": [], "root": "folder", "name": "docs", "exclude": [".tmp"], "revisions": true}, {"$tuple": [{"a": ["file", "1111111111111111111111111111111111111111111111111111111111111111", 5, 0]}, {"a": ["file", "1111111111111111111111111111111111111111111111111111111111111111", 5, 0]}, {"a": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]}]}]
+  },
+  "test_automatic_work_respects_occupied_devices_and_expired_session": {
+    "run": [
+      {"$map": [[{"$tuple": [1, 3]}, {"state": "running", "auto": true}], [{"$tuple": [1, 4]}, {"state": "running", "auto": true}]]},
+      {"$map": [[{"$tuple": [1, 3]}, {"state": "failed", "auto": true, "error": {"code": "closed", "message": "Срок автоматической сверки истёк"}}], [{"$tuple": [1, 4]}, {"state": "failed", "auto": true, "error": {"code": "closed", "message": "Срок автоматической сверки истёк"}}], [{"$tuple": [1, 5]}, {"state": "failed", "auto": true, "error": {"code": "closed", "message": "Срок автоматической сверки истёк"}}]]}
+    ]
+  }
+}

@@ -1,7 +1,7 @@
 """Подсчёт реальных файлов, включая правила перехода по ссылкам."""
 import os
 
-from studio_native import core, reference
+from studio_native import core
 
 
 def test_worker_volume_counts_hidden_and_hard_linked_files_per_entry(tmp_path):
@@ -15,10 +15,10 @@ def test_worker_volume_counts_hidden_and_hard_linked_files_per_entry(tmp_path):
     (root / "empty").touch()
     (other / "link").hardlink_to(first)
     directories = (root, other, tmp_path / "missing", first)
-    assert core.worker_tree_usage(directories) == reference.worker_tree_usage(directories) == (4, 8)
+    assert core.worker_tree_usage(directories) == (4, 8)
 
 
-def test_worker_volume_matches_pathlib_on_junctions_and_symbolic_links(tmp_path):
+def test_worker_volume_matches_pathlib_on_junctions_and_symbolic_links(golden, tmp_path):
     root, target = tmp_path / "work", tmp_path / "other"
     root.mkdir()
     target.mkdir()
@@ -35,4 +35,4 @@ def test_worker_volume_matches_pathlib_on_junctions_and_symbolic_links(tmp_path)
         (root / "missing").symlink_to(target / "missing")
         assert core.worker_tree_usage((root,)) == (1, 2)
     for directories in ((root,), (link,), (root, link)):
-        assert core.worker_tree_usage(directories) == reference.worker_tree_usage(directories)
+        golden.check("worker_tree_usage", core.worker_tree_usage(directories))

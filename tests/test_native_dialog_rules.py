@@ -1,46 +1,37 @@
-"""Совместимость условий изменения чата, снимков и передачи MCP с эталоном."""
+"""Проверка условий изменения чата, снимков и передачи MCP."""
 from types import SimpleNamespace as Record
 
 import pytest
 
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
-def same(name, *args):
-    expected = getattr(reference, name)(*args)
-    result = getattr(core, name)(*args)
-    assert result == expected, name
-    return result
-
-
-def test_profile_switch_and_validation_precedence():
+def test_profile_switch_and_validation_precedence(golden):
     targets = {"mcp_model_sid": 4, "model": "m"}
     levels = dict(mcp_ok=False, thinking_ok=False, effort_levels=["high"])
     conn = Record(proxied=True, cleaner=False, id=1)
     for model in (None, " ", "name"):
         body = Record(model_fields_set={"model", "effort"}, model=model, connection_id=None,
                       web=True, thinking=False, effort="low")
-        same("dialog_profile_target", body)
+        golden(core.dialog_profile_target, body)
         for enabled in (False, True):
             checks = lambda c: enabled, lambda c, m: False, lambda c: False
             for source in (None, conn, Record(cleaner=True)):
                 for protected in (False, True):
-                    same("dialog_profile_issue", body, {"protected_used": protected}, targets, source,
+                    golden(core.dialog_profile_issue, body, {"protected_used": protected}, targets, source,
                          {"protected": 0}, levels, checks)
             body.web = False
         body.thinking = None
-        same("dialog_profile_issue", body, {}, targets, None, None, levels, checks)
+        assert core.dialog_profile_issue(body, {}, targets, None, None, levels, checks) == 'effort'
     for sid in (None, 4):
-        same("dialog_tool_support", [1], {"mcp_model_sid": sid}, targets, None)
-        same("dialog_pending_model", {"model": "m", "conn_id": 1}, "m", sid, conn)
+        golden(core.dialog_tool_support, [1], {"mcp_model_sid": sid}, targets, None)
+        golden(core.dialog_pending_model, {"model": "m", "conn_id": 1}, "m", sid, conn)
     for edit in (None, {}):
         for keep in (False, True):
-            same("dialog_skill_valid", Record(skill_id="s", edit=edit, skill_keep=keep, regenerate=False))
+            golden(core.dialog_skill_valid, Record(skill_id="s", edit=edit, skill_keep=keep, regenerate=False))
 
 
-def test_turn_metrics_do_not_count_silent_calls():
+def test_turn_metrics_do_not_count_silent_calls(golden):
     def run(api, silent):
         spent = []
         task = Record(usage={"in": 1}, gen_sec=None, applied_parameters={}, _report_tokens=spent.append)
@@ -49,26 +40,25 @@ def test_turn_metrics_do_not_count_silent_calls():
         return task.usage, task.gen_sec, task.applied_parameters, spent, text
 
     for silent in (False, True):
-        assert run(core, silent) == run(reference, silent)
+        golden.check("run", run(core, silent))
     for continuing in (True, False, None):
         for text in ("", "word"):
-            same("dialog_end_round", None, [("id", "n", "{}")], text, continuing, lambda *x: x)
-    same("dialog_tool_batch", [("tool", "{}")], lambda *x: x)
+            golden(core.dialog_end_round, None, [("id", "n", "{}")], text, continuing, lambda *x: x)
+    assert core.dialog_tool_batch([("tool", "{}")], lambda *x: x) == [('', 'tool', '{}')]
 
 
 def test_missing_mcp_finish_reason_does_not_authorize_tool_calls():
-    for api in (core, reference):
-        task = Record(parts=0, rounds=0)
-        calls = [("a", "lookup", "{}")]
-        for continuing, text, expected in ((False, "", None), (False, "  ", None), (True, "", "stop"),
-                                           (False, "text", "stop"), (None, "", "")):
-            _, reason, tools, _ = api.dialog_end_round("", calls, text, continuing, lambda *args: args)
-            assert reason == expected
-            if expected is None:
-                assert api.round_tools(task, True, tools, reason) is None and task.rounds == 0
+    task = Record(parts=0, rounds=0)
+    calls = [("a", "lookup", "{}")]
+    for continuing, text, expected in ((False, "", None), (False, "  ", None), (True, "", "stop"),
+                                       (False, "text", "stop"), (None, "", "")):
+        _, reason, tools, _ = core.dialog_end_round("", calls, text, continuing, lambda *args: args)
+        assert reason == expected
+        if expected is None:
+            assert core.round_tools(task, True, tools, reason) is None and task.rounds == 0
 
 
-def test_item_snapshot_uses_only_public_fields():
+def test_item_snapshot_uses_only_public_fields(golden):
     options = ({"done", "cancelled"}, {"messages": []})
     def media(uid, mid):
         return {"file": mid} if mid else None
@@ -81,26 +71,25 @@ def test_item_snapshot_uses_only_public_fields():
                 "translations": ("source", "text"), "transcripts": []}.get(kind)
         for state in ("done", "cancelled", "queued"):
             row["state"] = state
-            same("dialog_shared_record", kind, [row] if kind == "speech_chats" else row, data, 1, True, media, options)
+            golden(core.dialog_shared_record, kind, [row] if kind == "speech_chats" else row, data, 1, True, media, options)
 
 
-def test_mcp_chunk_receipts_and_tool_access():
-    same("mcp_upload_start", 1, "audio/mpeg", "n")
-    same("mcp_upload_checksum", b"test")
+def test_mcp_chunk_receipts_and_tool_access(golden):
+    assert core.mcp_upload_start(1, "audio/mpeg", "n") == {'size': 1, 'mime_type': 'audio/mpeg', 'storage': 'local', 'name': 'n'}
+    assert core.mcp_upload_checksum(b"test") == b'{"sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}'
     for result in (None, {"id": "a", "received": 4}, {"id": "a", "ready": True}, {"id": "a", "ready": 1}):
         for end in (None, 4):
-            same("mcp_upload_verified", result, "a", end)
+            golden(core.mcp_upload_verified, result, "a", end)
     for protected in (False, True):
         for current in (False, True):
             for preview in (False, True):
-                same("mcp_file_delivery", current, protected, preview, "image/png", {"image/png"})
-        same("mcp_search_allowed", True, {"open_world": True, "confirm": None}, protected)
-    for api in (core, reference):
-        assert api.mcp_search_allowed(True, {"open_world": True, "confirm": None}, False)
-        assert not api.mcp_search_allowed(True, {"open_world": True, "confirm": {}}, False)
-        assert not api.mcp_search_allowed(True, {"open_world": False}, False)
-        with pytest.raises(KeyError):
-            api.mcp_search_allowed(True, {"open_world": True}, False)
+                golden(core.mcp_file_delivery, current, protected, preview, "image/png", {"image/png"})
+        golden(core.mcp_search_allowed, True, {"open_world": True, "confirm": None}, protected)
+    assert core.mcp_search_allowed(True, {"open_world": True, "confirm": None}, False)
+    assert not core.mcp_search_allowed(True, {"open_world": True, "confirm": {}}, False)
+    assert not core.mcp_search_allowed(True, {"open_world": False}, False)
+    with pytest.raises(KeyError):
+        core.mcp_search_allowed(True, {"open_world": True}, False)
     items = [(i, {"open_world": i == "web"}, {}) for i in ("a", "b", "web")]
-    assert same("mcp_section_gate", items, 2, 1, True, {}, lambda u, s, t: t != "b",
+    assert core.mcp_section_gate(items, 2, 1, True, {}, lambda u, s, t: t != "b",
                 lambda tool, rule: tool) == items[:1]

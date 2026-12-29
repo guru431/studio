@@ -1,0 +1,15 @@
+{
+  "test_worker_controls_and_final_publication": {
+    "scenario": [{"$tuple": [{"route": "direct", "progress": 33.3}, "", {"STUDIO_VERIFIED_YTDLP": "new", "STUDIO_YOUTUBE_LOGIN": "c"}, {"STUDIO_VERIFIED_YTDLP": "new"}, {"$tuple": [["file"], {"file": [1, "x"]}, "cancelled", true]}, {"$tuple": [[], {}, "empty", false]}]}]
+  },
+  "test_worker_commands_and_cleanup_paths": {
+    "result": [
+      {"$tuple": [[{"$path": "control/cookies.txt"}, {"$path": "control/config.ini"}, {"$path": "control/yt-dlp"}, {"$path": "control/.ffmpeg-command"}, {"$path": "control/.merge-progress"}], [{"$path": "storage/inputs"}, {"$path": "control/run"}, {"$path": "storage/home"}]]},
+      {"$tuple": [[["python", "-I", "-B", "tool", "1", "input", "output"]], {}]},
+      {"$tuple": [[["/bin/bash", "runner"]], {"mode": "edit"}]},
+      {"$tuple": [[{"$path": "control/cookies.txt"}, {"$path": "control/config.ini"}, {"$path": "control/yt-dlp"}, {"$path": "control/.ffmpeg-command"}], [{"$path": "storage/inputs"}, {"$path": "control/run"}, {"$path": "storage/home"}, {"$path": "storage/output"}]]},
+      {"$tuple": [[["python", "-I", "-B", "tool", "1", "input", "output"]], {}]},
+      {"$tuple": [[["/bin/bash", "runner", "--doctor"]], {"mode": "edit"}]}
+    ]
+  }
+}

@@ -91,6 +91,9 @@ def install(base: Path, home: Path, applications: Path, *, start=True, autostart
         releases = base / "releases"
         releases.mkdir(parents=True, exist_ok=True)
         stage = Path(tempfile.mkdtemp(prefix="release-", dir=releases))
+        builder = SOURCE / "rust/build.py"
+        if runtime_source is None and builder.is_file():
+            subprocess.run([sys.executable, str(builder)], check=True, timeout=660)
         shutil.copytree(SOURCE / "studio_agent", stage / "studio_agent", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         for name in ("studio_agent.pyw", "requirements.txt", "constraints.txt", "install.command", "install_macos.py", "README.md"):
             shutil.copyfile(SOURCE / name, stage / name)

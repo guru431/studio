@@ -6,7 +6,7 @@ import pytest
 
 import media_spool as spool
 import media_worker
-from studio_native import core, reference
+from studio_native import core
 
 
 def test_restart_drops_unfinished_output_and_credentials_only(tmp_path, monkeypatch):
@@ -30,8 +30,7 @@ def test_restart_drops_unfinished_output_and_credentials_only(tmp_path, monkeypa
     assert (work / "partial" / "video.part").is_file()
 
 
-@pytest.mark.parametrize("engine", [reference, core])
-def test_legacy_recovery_before_expiry_and_failed_publish_keeps_files(tmp_path, engine):
+def test_legacy_recovery_before_expiry_and_failed_publish_keeps_files(tmp_path):
     jobs = []
     events = []
     for rank in [3, 1, 2]:
@@ -48,21 +47,20 @@ def test_legacy_recovery_before_expiry_and_failed_publish_keeps_files(tmp_path, 
         snapshots[rank] = True
         return rank != 2
 
-    engine.worker_recover(iter(jobs), True, 101 + spool.TTL, spool, publish, None, None)
+    core.worker_recover(iter(jobs), True, 101 + spool.TTL, spool, publish, None, None)
     assert events == [(42, 1, 0), (42, 2, 1), (42, 3, 2)]
     assert [p.exists() for p in jobs] == [False, False, True]
 
 
-@pytest.mark.parametrize("engine", [reference, core])
-def test_library_rejects_escape_and_keeps_old_indices(tmp_path, engine):
+def test_library_rejects_escape_and_keeps_old_indices(tmp_path):
     output = tmp_path / "output"
     output.mkdir()
     (tmp_path / "outside").write_bytes(b"other")
     (output / "track").write_bytes(b"valid")
     names = ["../outside", "missing", "track"]
     with pytest.raises(FileNotFoundError):
-        engine.library_stage(names, output, tmp_path, False, None)
-    result = engine.library_stage(names, output, tmp_path, True, lambda src, dst: dst.write_bytes(src.read_bytes()))
+        core.library_stage(names, output, tmp_path, False, None)
+    result = core.library_stage(names, output, tmp_path, True, lambda src, dst: dst.write_bytes(src.read_bytes()))
     assert list(result) == [2]
     assert result[2][0] == tmp_path / "2"
-    assert engine.library_measure(result) == {2: (5, (output / "track").stat().st_mtime)}
+    assert core.library_measure(result) == {2: (5, (output / "track").stat().st_mtime)}

@@ -1,0 +1,5 @@
+{
+  "test_link_recipients_and_owner_card": {
+    "project_link_card": [{"id": "id", "name": "Папка", "server": "Studio", "url": null, "expires": 44.5, "remaining": 2, "audience": "selected", "created": 1.5}]
+  }
+}

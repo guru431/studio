@@ -1,0 +1,51 @@
+{
+  "test_repeated_receipt_and_private_overlay": {
+    "receipt_response": [
+      {"repeat": "turn", "turn": null},
+      {"repeat": "steer"},
+      {"repeat": "turn", "turn": null},
+      {"turn": 1, "repeat": "steer"},
+      {"repeat": "turn", "turn": "ход\ud800"},
+      {"repeat": "steer", "turn": "ход\ud800", "more": true}
+    ],
+    "without_overlay": [{"settings": {"keep": 1}, "text": "😀\ud800"}],
+    "bridge_event_line": [
+      "event: settings\ndata: {\"overlay\": \"secret\", \"settings\": {\"overlay\": \"secret\", \"keep\": 1}, \"text\": \"\\ud83d\\ude00\\ud800\"}\n\n",
+      "event: settings\ndata: {\"settings\": {\"keep\": 1}, \"text\": \"\\ud83d\\ude00\\ud800\"}\n\n",
+      "event: snapshot\ndata: {\"overlay\": \"secret\", \"settings\": {\"overlay\": \"secret\", \"keep\": 1}, \"text\": \"\\ud83d\\ude00\\ud800\"}\n\n",
+      "event: snapshot\ndata: {\"settings\": {\"keep\": 1}, \"text\": \"\\ud83d\\ude00\\ud800\"}\n\n",
+      "event: other\ndata: {\"overlay\": \"secret\", \"settings\": {\"overlay\": \"secret\", \"keep\": 1}, \"text\": \"\\ud83d\\ude00\\ud800\"}\n\n",
+      "event: other\ndata: {\"overlay\": \"secret\", \"settings\": {\"overlay\": \"secret\", \"keep\": 1}, \"text\": \"\\ud83d\\ude00\\ud800\"}\n\n"
+    ],
+    "bridge_sse": ["event: snapshot\ndata: {\"overlay\": \"secret\", \"settings\": {\"overlay\": \"secret\", \"keep\": 1}, \"text\": \"\\ud83d\\ude00\\ud800\"}\n\n"]
+  },
+  "test_done_unsent_belongs_to_viewer_and_invalid_events_preserve_termination": {
+    "bridge_event_line": [
+      "event: done\ndata: {\"unsent\": [{\"id\": \"aaaaaaaaaaaaaaaa\", \"text\": \"first\"}]}\n\n",
+      null,
+      "event: done\ndata: {}\n\n",
+      null,
+      "event: done\ndata: {}\n\n"
+    ]
+  },
+  "test_preview_directory_uses_bridge_path_flavor": {
+    "preview_directory": ["art", "", "", null, null, null, "", null, "a/b"]
+  },
+  "test_preview_unicode_offsets_script_escaping_and_external_switch": {
+    "preview_fragment": ["😀\r\n图oneяtwoф"],
+    "preview_document": [
+      "<body>\n</body></html>",
+      "<body><script type=\"application/json\">[[[\"\\u003c/script>\\ud83d\\ude00\"], \"data:image/png;base64,A\"]]</script><script src=\"images.js\"></script>\n</body></html>",
+      "<body>LuCIDE\n<script src=\"icons.js\"></script>\n<script>globalThis.lucide?.createIcons({attrs:{width:16,height:16}});</script>\n</body></html>",
+      "<body>LuCIDE\n<script src=\"icons.js\"></script>\n<script>globalThis.lucide?.createIcons({attrs:{width:16,height:16}});</script><script type=\"application/json\">[[[\"\\u003c/script>\\ud83d\\ude00\"], \"data:image/png;base64,A\"]]</script><script src=\"images.js\"></script>\n</body></html>",
+      "<body>lucİde\n<script src=\"icons.js\"></script>\n<script>globalThis.lucide?.createIcons({attrs:{width:16,height:16}});</script>\n</body></html>",
+      "<body>lucİde\n<script src=\"icons.js\"></script>\n<script>globalThis.lucide?.createIcons({attrs:{width:16,height:16}});</script><script type=\"application/json\">[[[\"\\u003c/script>\\ud83d\\ude00\"], \"data:image/png;base64,A\"]]</script><script src=\"images.js\"></script>\n</body></html>",
+      "<body>lucıde\n<script src=\"icons.js\"></script>\n<script>globalThis.lucide?.createIcons({attrs:{width:16,height:16}});</script>\n</body></html>",
+      "<body>lucıde\n<script src=\"icons.js\"></script>\n<script>globalThis.lucide?.createIcons({attrs:{width:16,height:16}});</script><script type=\"application/json\">[[[\"\\u003c/script>\\ud83d\\ude00\"], \"data:image/png;base64,A\"]]</script><script src=\"images.js\"></script>\n</body></html>"
+    ],
+    "preview_policy": [
+      "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'self' cdn; style-src 'unsafe-inline' cdn fonts; img-src data: blob:; font-src data: cdn fonts; media-src data: blob:; connect-src data: blob:; worker-src blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts",
+      "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 'self'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src data: blob:; worker-src blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts"
+    ]
+  }
+}

@@ -6,7 +6,7 @@ from types import SimpleNamespace as Record
 import pytest
 from fastapi import HTTPException
 
-from studio_native import core, reference
+from studio_native import core
 
 
 QUEUE_KEY = "COALESCE(queued, created)"
@@ -31,7 +31,7 @@ def db():
         yield conn
 
 
-def test_speech_page_keeps_tied_cursor_owner_and_global_queue_order(db):
+def test_speech_page_keeps_tied_cursor_owner_and_global_queue_order(golden, db):
     def render(row, position):
         return dict(id=row["id"], text=row["id"], voice_name="v", media_id=None, state=row["state"],
                     detail=position, parts=[], finished=None)
@@ -39,22 +39,19 @@ def test_speech_page_keeps_tied_cursor_owner_and_global_queue_order(db):
     def page(engine, cursor):
         return engine.speech_chat_page(db, engine.AudioDispatch("*", QUEUE_KEY), 1, cursor, render, {"done"})["items"]
 
-    expected = page(reference, (None, None, 2))
     traced = []
     db.set_trace_callback(traced.append)
     actual = page(core, (None, None, 2))
     db.set_trace_callback(None)
-    assert actual == expected
+    golden.check("result", actual)
     assert [(item["id"], item["detail"]) for item in actual] == [("b", 1), ("a", 2)]
     assert [row[0] for row in actual[1]["revision"]] == ["a1", "a2"]
-    if core is not reference:
-        assert len(traced) == 2  # одна страница и общий порядок всех ожидающих
-    assert page(core, (20, "b", 3)) == page(reference, (20, "b", 3)) == [actual[1], *page(core, (20, None, 1))]
+    assert len(traced) == 2  # одна страница и общий порядок всех ожидающих
+    assert page(core, (20, "b", 3)) == [actual[1], *page(core, (20, None, 1))]
     assert page(core, (10, "c", 1)) == []
 
 
-@pytest.mark.parametrize("engine", [core, reference])
-def test_claim_skips_changed_row_and_restores_its_own_epoch(db, engine):
+def test_claim_skips_changed_row_and_restores_its_own_epoch(db):
     db.executescript("""
         CREATE TABLE transcripts(id, user_id, state, deleted, created, detail, connection_id, model, language,
                                  mcp_source, source_media_id, listen_media_id);
@@ -65,70 +62,67 @@ def test_claim_skips_changed_row_and_restores_its_own_epoch(db, engine):
         CREATE TRIGGER taken BEFORE UPDATE OF state ON transcripts WHEN OLD.id = 'a' AND NEW.state = 'working'
         BEGIN UPDATE transcripts SET state = 'cancelled' WHERE id = 'a'; SELECT RAISE(IGNORE); END;
     """)
-    dispatch = engine.AudioDispatch("*", None)
+    dispatch = core.AudioDispatch("*", None)
     epochs, jobs, launched = {}, {}, []
-    engine.audio_resume_queues(db, dispatch, epochs, lambda uid: (uid, 4), launched.append)
+    core.audio_resume_queues(db, dispatch, epochs, lambda uid: (uid, 4), launched.append)
     assert launched == [1] and epochs == {"a": (1, 4), "b": (1, 4)}
     epochs["b"] = (1, 5)
     times = iter((1., 2.))
     minutes, dub = {"b": "meeting"}, {"b": {"mode": "samples"}}
     engine_args = (lambda uid, cid, *, gate: (uid, cid, gate), HTTPException, Record)
     pending = (db, dispatch, 1, (epochs, jobs), engine_args, (times.__next__, minutes, dub), None)
-    epoch, job = engine.audio_take_next(*pending)
+    epoch, job = core.audio_take_next(*pending)
     assert epoch == (1, 5) and jobs == {"b": job} and not epochs
     assert not minutes and not dub
     assert (job.id, job.stage_at, job.minutes_kind, job.dubbing) == ("b", 2., "meeting", {"mode": "samples"})
     assert job.conn == (1, 9, False) and job.listen_media_id == "b.mp3"
-    assert engine.audio_take_next(*pending) is None
-    engine.audio_store_stage(db, dispatch, job, "new", lambda: 8.)
+    assert core.audio_take_next(*pending) is None
+    core.audio_store_stage(db, dispatch, job, "new", lambda: 8.)
     assert (job.stage, job.stage_at) == ("new", 8.)
     assert [tuple(row) for row in db.execute("SELECT id, state, detail FROM transcripts ORDER BY id")] == [
         ("a", "cancelled", ""), ("b", "working", "new"), ("c", "queued", "")]
 
 
 def test_retry_keeps_saved_source_and_checks_every_recipient_before_writing():
-    for engine in (core, reference):
-        called = []
-        row = dict(state="done", name="name", source_media_id="src", listen_media_id="listen", language="ru",
-                   model="asr", mcp_source='{"server_id": 3}')
-        body = Record(model_fields_set=set())
-        config = ({"done"}, "queued", None)
-        sections = Record(media_source_item=lambda *args: called.append(args),
-                          require_repeat_target=lambda *args: called.append(args))
-        lookup = (sections, None, lambda uid: called.append(uid))
-        checks = (lambda _: False, None, lambda uid, mid: mid == "listen")
-        enqueue = lambda *args, **kwargs: (args, kwargs)
-        result = engine.transcript_repeat_job(None, 1, "id", row, body, config, lookup, (str, None), checks,
-                                              (None, None, enqueue), HTTPException)
-        source = {"server_id": 3}
-        assert called == [(1, "transcribe", source), (1, "transcripts", "id", source, "src", "listen"), 1]
-        assert result == ((1, None, "asr", "name", "src", "ru"), dict(listen="listen", mcp_source=source))
+    called = []
+    row = dict(state="done", name="name", source_media_id="src", listen_media_id="listen", language="ru",
+               model="asr", mcp_source='{"server_id": 3}')
+    body = Record(model_fields_set=set())
+    config = ({"done"}, "queued", None)
+    sections = Record(media_source_item=lambda *args: called.append(args),
+                      require_repeat_target=lambda *args: called.append(args))
+    lookup = (sections, None, lambda uid: called.append(uid))
+    checks = (lambda _: False, None, lambda uid, mid: mid == "listen")
+    enqueue = lambda *args, **kwargs: (args, kwargs)
+    result = core.transcript_repeat_job(None, 1, "id", row, body, config, lookup, (str, None), checks,
+                                          (None, None, enqueue), HTTPException)
+    source = {"server_id": 3}
+    assert called == [(1, "transcribe", source), (1, "transcripts", "id", source, "src", "listen"), 1]
+    assert result == ((1, None, "asr", "name", "src", "ru"), dict(listen="listen", mcp_source=source))
 
 
 def test_audio_finish_ignores_stale_callback_and_cancel_marks_only_first_request():
-    for engine in (core, reference):
-        calls = []
-        task = Record(cancel=lambda: calls.append("cancel"))
-        old = Record(id="a", task=task, by_user=False)
-        new = Record(id="a", task=task, by_user=False)
-        jobs = {"a": new}
-        engine.audio_finish_unstarted(jobs, old, "restart", None)
-        assert jobs["a"] is new
-        assert engine.audio_cancel_tasks([new], None) == [task] and new.by_user
-        assert engine.audio_cancel_tasks([new], None) == [task]
-        engine.audio_finish_unstarted(jobs, new, "restart", lambda *args: calls.append(args))
-        assert not jobs and calls == ["cancel", ("a", "cancelled", "отменено")]
+    calls = []
+    task = Record(cancel=lambda: calls.append("cancel"))
+    old = Record(id="a", task=task, by_user=False)
+    new = Record(id="a", task=task, by_user=False)
+    jobs = {"a": new}
+    core.audio_finish_unstarted(jobs, old, "restart", None)
+    assert jobs["a"] is new
+    assert core.audio_cancel_tasks([new], None) == [task] and new.by_user
+    assert core.audio_cancel_tasks([new], None) == [task]
+    core.audio_finish_unstarted(jobs, new, "restart", lambda *args: calls.append(args))
+    assert not jobs and calls == ["cancel", ("a", "cancelled", "отменено")]
 
 
-@pytest.mark.parametrize("engine", [core, reference])
-def test_retired_voice_samples_use_owner_and_callers_transaction(db, engine):
+def test_retired_voice_samples_use_owner_and_callers_transaction(db):
     db.executescript("""
         CREATE TABLE media(id, user_id, rel_path);
         INSERT INTO media VALUES ('one',1,'a'), ('other',2,'b'), ('busy',1,'c');
     """)
     db.execute("BEGIN")
     recorded = []
-    engine.voice_retire_unused(db, 1, ["one", "other", "busy"], lambda uid, mid: mid == "busy",
+    core.voice_retire_unused(db, 1, ["one", "other", "busy"], lambda uid, mid: mid == "busy",
                                lambda uid, rows: recorded.append((uid, rows)))
     assert recorded == [(1, [("one", "a")])]
     assert {row[0] for row in db.execute("SELECT id FROM media")} == {"other", "busy"}

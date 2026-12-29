@@ -1,0 +1,55 @@
+{
+  "test_snapshot_digest_etag_head_and_conditional_get": {
+    "static_version": ["3ca1086220a4"],
+    "static_entry": [{"$tuple": [{"$bytes": "626f6479"}, "application/octet-stream", "\"230d8358dc8e8890b4c58deeb62912ee2f20357ae92a5cc861b98e68fe31acb5\""]}],
+    "static_reply": [
+      {"$tuple": [200, {"$bytes": "626f6479"}, "application/octet-stream", {"ETag": "\"230d8358dc8e8890b4c58deeb62912ee2f20357ae92a5cc861b98e68fe31acb5\"", "Cache-Control": "public, max-age=31536000, immutable", "Content-Length": "4"}]},
+      {"$tuple": [304, {"$bytes": ""}, null, {"ETag": "\"230d8358dc8e8890b4c58deeb62912ee2f20357ae92a5cc861b98e68fe31acb5\"", "Cache-Control": "public, max-age=31536000, immutable"}]},
+      {"$tuple": [200, {"$bytes": "626f6479"}, "application/octet-stream", {"ETag": "\"230d8358dc8e8890b4c58deeb62912ee2f20357ae92a5cc861b98e68fe31acb5\"", "Cache-Control": "public, max-age=31536000, immutable", "Content-Length": "4"}]},
+      {"$tuple": [200, {"$bytes": ""}, "application/octet-stream", {"ETag": "\"230d8358dc8e8890b4c58deeb62912ee2f20357ae92a5cc861b98e68fe31acb5\"", "Cache-Control": "public, max-age=31536000, immutable", "Content-Length": "4"}]},
+      {"$tuple": [304, {"$bytes": ""}, null, {"ETag": "\"230d8358dc8e8890b4c58deeb62912ee2f20357ae92a5cc861b98e68fe31acb5\"", "Cache-Control": "public, max-age=31536000, immutable"}]},
+      {"$tuple": [200, {"$bytes": ""}, "application/octet-stream", {"ETag": "\"230d8358dc8e8890b4c58deeb62912ee2f20357ae92a5cc861b98e68fe31acb5\"", "Cache-Control": "public, max-age=31536000, immutable", "Content-Length": "4"}]}
+    ],
+    "static_cache": ["immutable", "no-cache", "immutable", "no-cache", "no-store", "no-cache"]
+  },
+  "test_page_tokens_escaping_and_offline_paths": {
+    "render_page": [
+      "v1<link href=\"/static/a.css\"><script src=\"/static/b.js\"></script><link href=\"/static/v/v0/x.css\">&lt;a title=&quot;Привет&quot;&gt;&amp;&#x27; {} [] {{login}}",
+      "v1<link href=\"/static/v/v1/a.css\"><script src=\"/static/v/v1/b.js\"></script><link href=\"/static/v/v0/x.css\">&lt;a title=&quot;Привет&quot;&gt;&amp;&#x27; {} [] {{login}}"
+    ],
+    "page_field": [
+      "v1<link href=\"/static/a.css\"><script src=\"/static/b.js\"></script><link href=\"/static/v/v0/x.css\">&lt;a title=&quot;Привет&quot;&gt;&amp;&#x27; {} [] &lt;a title=&quot;Привет&quot;&gt;&amp;&#x27;",
+      "v1<link href=\"/static/v/v1/a.css\"><script src=\"/static/v/v1/b.js\"></script><link href=\"/static/v/v0/x.css\">&lt;a title=&quot;Привет&quot;&gt;&amp;&#x27; {} [] &lt;a title=&quot;Привет&quot;&gt;&amp;&#x27;"
+    ]
+  },
+  "test_return_path_origin_and_header_precedence": {
+    "login_target": [
+      "/oidc/resume",
+      "/#/code",
+      "/#/chat/1?x=y",
+      "/#/chat/1/2/3/4",
+      "/",
+      "/",
+      "/",
+      "/",
+      "/",
+      "/",
+      "/",
+      "/",
+      "/#/chat?xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "/",
+      "/",
+      "/#/chat?x=3&test=4.5"
+    ],
+    "device_class": [null, "computer", "phone", "phone", null, "phone"],
+    "forwarded_ip": ["fallback", "192.0.2.1", "fallback", "new"],
+    "request_origin": ["https://example.test", "https://alternate.test:8443", null, null]
+  },
+  "test_validation_never_echoes_input_and_preserves_email_priority": {
+    "invalid_request": [
+      {"detail": {"code": "invalid", "message": "неверные данные запроса"}},
+      {"detail": {"code": "attachments", "message": "long"}},
+      {"detail": {"code": "email", "message": "email"}}
+    ]
+  }
+}

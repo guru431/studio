@@ -1,0 +1,119 @@
+{
+  "test_worker_credential_requires_exactly_one_header": {
+    "worker_credential": [
+      {"$bytes": ""},
+      {"$bytes": ""},
+      {"$bytes": ""},
+      {"$bytes": "6162633a646566"},
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "test_service_packet_filters_and_replaces_client_headers": {
+    "service_packet": [
+      {"$tuple": ["asr.example.test", 8443, true, "sha256//AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", 42, true, {"$bytes_sha256": "dac6ac689e02ea8228673d8a876f30e1a563ceae2018602e5e3db311f6760ca3"}]},
+      {"$error": "ValueError", "args": {"$tuple": ["service credential"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["service credential"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["service pin"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["service pin"]}},
+      {"$tuple": ["asr.example.test", 8443, true, "", 42, true, {"$bytes_sha256": "dac6ac689e02ea8228673d8a876f30e1a563ceae2018602e5e3db311f6760ca3"}]},
+      {"$tuple": ["b.test", 80, false, null, 42, true, {"$bytes_sha256": "55f7a2a32ca7785e168ce35a25c130f9f7db26dd8667a8b42042a26d8351812e"}]}
+    ]
+  },
+  "test_forward_packet_and_dns_selection": {
+    "proxy_packet": [
+      {"$tuple": ["example.test", 80, {"$bytes": "474554202f20485454502f312e310d0a486f73743a206578616d706c652e746573740d0a436f6e6e656374696f6e3a20636c6f73650d0a4163636570743a202a2f2a0d0a0d0a"}]},
+      {"$error": "ValueError", "args": {"$tuple": ["service"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["service"]}},
+      {"$tuple": ["example.test", 80, {"$bytes": "474554202f3f613d6220485454502f312e310d0a486f73743a206578616d706c652e746573740d0a436f6e6e656374696f6e3a20636c6f73650d0a4163636570743a202a2f2a0d0a0d0a"}]},
+      {"$error": "ValueError", "args": {"$tuple": ["service"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["service"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["proxy scheme"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["proxy scheme"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["proxy scheme"]}},
+      {"$tuple": ["example.test", 443, null]},
+      {"$tuple": ["example.test", 443, null]},
+      {"$error": "ValueError", "args": {"$tuple": ["service"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["download port"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["service"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["service"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["tunnel"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["tunnel"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["tunnel"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["request"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["request"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["request"]}}
+    ],
+    "broker_ips": [
+      {"$error": "ValueError", "args": {"$tuple": ["address"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["address"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["address"]}},
+      ["192.0.2.1", "::1"],
+      ["192.0.2.1"],
+      ["192.0.2.1"]
+    ]
+  },
+  "test_proxy_negotiation_packets": {
+    "proxy_connect": [
+      {"$bytes": "434f4e4e454354203139322e302e322e313a34343320485454502f312e310d0a486f73743a203139322e302e322e313a3434330d0a0d0a"},
+      {"$bytes": "434f4e4e454354205b323030313a6462383a3a315d3a34343320485454502f312e310d0a486f73743a205b323030313a6462383a3a315d3a3434330d0a0d0a"},
+      {"$bytes": "434f4e4e454354203139322e302e322e313a34343320485454502f312e310d0a486f73743a203139322e302e322e313a3434330d0a50726f78792d417574686f72697a6174696f6e3a2042617369632064584e6c636a707751484e7a0d0a0d0a"},
+      {"$bytes": "434f4e4e454354205b323030313a6462383a3a315d3a34343320485454502f312e310d0a486f73743a205b323030313a6462383a3a315d3a3434330d0a50726f78792d417574686f72697a6174696f6e3a2042617369632064584e6c636a707751484e7a0d0a0d0a"},
+      {"$bytes": "434f4e4e454354203139322e302e322e313a34343320485454502f312e310d0a486f73743a203139322e302e322e313a3434330d0a50726f78792d417574686f72697a6174696f6e3a204261736963204f7447500d0a0d0a"},
+      {"$bytes": "434f4e4e454354205b323030313a6462383a3a315d3a34343320485454502f312e310d0a486f73743a205b323030313a6462383a3a315d3a3434330d0a50726f78792d417574686f72697a6174696f6e3a204261736963204f7447500d0a0d0a"},
+      {"$bytes": "434f4e4e454354203139322e302e322e313a34343320485454502f312e310d0a486f73743a203139322e302e322e313a3434330d0a50726f78792d417574686f72697a6174696f6e3a20426173696320654142344f673d3d0d0a0d0a"},
+      {"$bytes": "434f4e4e454354205b323030313a6462383a3a315d3a34343320485454502f312e310d0a486f73743a205b323030313a6462383a3a315d3a3434330d0a50726f78792d417574686f72697a6174696f6e3a20426173696320654142344f673d3d0d0a0d0a"},
+      {"$bytes_sha256": "3f775c42fbab417143320a6050774721ded9bca239be940973f7b5b28093d4d7"},
+      {"$bytes_sha256": "4355ba7a66a7914ceffdd5e8d664c16739206e55ca56c81c1683dbd7be64d851"}
+    ],
+    "socks_packets": [
+      {"$tuple": [{"$bytes": "040101bbc000020100"}, null, null]},
+      {"$tuple": [{"$bytes": "050100"}, null, {"$bytes": "05010001c000020101bb"}]},
+      {"$tuple": [{"$bytes": "050100"}, null, {"$bytes": "05010001c000020101bb"}]},
+      {"$error": "ValueError", "args": {"$tuple": ["SOCKS4 destination"]}},
+      {"$tuple": [{"$bytes": "050100"}, null, {"$bytes": "0501000420010db800000000000000000000000101bb"}]},
+      {"$tuple": [{"$bytes": "050100"}, null, {"$bytes": "0501000420010db800000000000000000000000101bb"}]},
+      {"$tuple": [{"$bytes": "040101bbc00002017573657200"}, null, null]},
+      {"$tuple": [{"$bytes": "050102"}, {"$bytes": "0104757365720470407373"}, {"$bytes": "05010001c000020101bb"}]},
+      {"$tuple": [{"$bytes": "050102"}, {"$bytes": "0104757365720470407373"}, {"$bytes": "05010001c000020101bb"}]},
+      {"$error": "ValueError", "args": {"$tuple": ["SOCKS4 destination"]}},
+      {"$tuple": [{"$bytes": "050102"}, {"$bytes": "0104757365720470407373"}, {"$bytes": "0501000420010db800000000000000000000000101bb"}]},
+      {"$tuple": [{"$bytes": "050102"}, {"$bytes": "0104757365720470407373"}, {"$bytes": "0501000420010db800000000000000000000000101bb"}]},
+      {"$tuple": [{"$bytes": "040101bbc000020100"}, null, null]},
+      {"$tuple": [{"$bytes": "050102"}, {"$bytes": "010002d18f"}, {"$bytes": "05010001c000020101bb"}]},
+      {"$tuple": [{"$bytes": "050102"}, {"$bytes": "010002d18f"}, {"$bytes": "05010001c000020101bb"}]},
+      {"$error": "ValueError", "args": {"$tuple": ["SOCKS4 destination"]}},
+      {"$tuple": [{"$bytes": "050102"}, {"$bytes": "010002d18f"}, {"$bytes": "0501000420010db800000000000000000000000101bb"}]},
+      {"$tuple": [{"$bytes": "050102"}, {"$bytes": "010002d18f"}, {"$bytes": "0501000420010db800000000000000000000000101bb"}]},
+      {"$error": "ValueError", "args": {"$tuple": ["SOCKS4 destination"]}},
+      {"$tuple": [{"$bytes": "050102"}, {"$bytes": "010378007800"}, {"$bytes": "05010001c000020101bb"}]},
+      {"$tuple": [{"$bytes": "050102"}, {"$bytes": "010378007800"}, {"$bytes": "05010001c000020101bb"}]},
+      {"$error": "ValueError", "args": {"$tuple": ["SOCKS4 destination"]}},
+      {"$tuple": [{"$bytes": "050102"}, {"$bytes": "010378007800"}, {"$bytes": "0501000420010db800000000000000000000000101bb"}]},
+      {"$tuple": [{"$bytes": "050102"}, {"$bytes": "010378007800"}, {"$bytes": "0501000420010db800000000000000000000000101bb"}]},
+      {"$tuple": [{"$bytes_sha256": "e0b355b9c8a0c6725f867be2bf22f3d6d6e655f2cee6946563eb96904e13ee61"}, null, null]},
+      {"$error": "ValueError", "args": {"$tuple": ["bytes must be in range(0, 256)"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["bytes must be in range(0, 256)"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["SOCKS4 destination"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["bytes must be in range(0, 256)"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["bytes must be in range(0, 256)"]}}
+    ],
+    "socks_reply": [
+      4,
+      null,
+      16,
+      {"$error": "ValueError", "args": {"$tuple": ["SOCKS5 address"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["SOCKS5 connection"]}}
+    ]
+  }
+}

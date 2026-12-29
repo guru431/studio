@@ -1,0 +1,15 @@
+{
+  "test_broker_headers_are_classified_before_delivery_and_credentials_checked": {
+    "broker_forward": [{"$tuple": ["example.test", 80, {"$bytes": "474554202f613f623d6320485454502f312e310d0a486f73743a206578616d706c652e746573740d0a436f6e6e656374696f6e3a20636c6f73650d0a0d0a"}]}],
+    "broker_socks": [
+      {"$tuple": [[{"$tuple": [{"$bytes": "040101bbc000020500"}, 8, {"$bytes": "005a"}, "SOCKS4 proxy"]}], null]},
+      {"$tuple": [[{"$tuple": [{"$bytes": "050100"}, 2, {"$bytes": "0500"}, "SOCKS5 proxy"]}], {"$bytes": "05010001c000020501bb"}]},
+      {"$tuple": [[{"$tuple": [{"$bytes": "050100"}, 2, {"$bytes": "0500"}, "SOCKS5 proxy"]}], {"$bytes": "05010001c000020501bb"}]}
+    ],
+    "media_cookie_query": [
+      {"$tuple": ["INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", {"$tuple": ["youtube_cookies:17", {"$bytes": "7365616c6564"}]}]},
+      {"$tuple": ["DELETE FROM settings WHERE key=?", {"$tuple": ["youtube_cookies:17"]}]},
+      {"$tuple": ["SELECT value FROM settings WHERE key=?", {"$tuple": ["youtube_cookies:17"]}]}
+    ]
+  }
+}

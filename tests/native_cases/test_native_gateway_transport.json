@@ -1,0 +1,5 @@
+{
+  "test_public_ip_uses_global_classification_and_excludes_translation": {
+    "gateway_public_ip": [false, false, false, false, false, false, false, false, false, false, true, true, true]
+  }
+}

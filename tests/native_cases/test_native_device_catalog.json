@@ -1,0 +1,69 @@
+{
+  "test_enrollment_unicode_codes_and_rotation": {
+    "enrollment_fields": [
+      {"$tuple": ["учётка", " abc ", "Телефон 🐱", "00000000000000000000000000000000", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid", "неверные данные запроса"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid", "неверные данные запроса"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["name", "имя компьютера — от 1 до 64 знаков без управляющих"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["name", "имя компьютера — от 1 до 64 знаков без управляющих"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["name", "имя компьютера — от 1 до 64 знаков без управляющих"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["name", "имя компьютера — от 1 до 64 знаков без управляющих"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["name", "имя компьютера — от 1 до 64 знаков без управляющих"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["name", "имя компьютера — от 1 до 64 знаков без управляющих"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["name", "имя компьютера — от 1 до 64 знаков без управляющих"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["name", "имя компьютера — от 1 до 64 знаков без управляющих"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid", "неверный код входа"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid", "неверный код входа"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid", "неверный код входа"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid", "неверный код входа"]}},
+      {"$tuple": ["учётка", " abc ", "Телефон 🐱", "00000000000000000000000000000000", null]},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid", "неверный отпечаток ключа"]}},
+      {"$tuple": ["учётка", " abc ", "Телефон 🐱", "00000000000000000000000000000000", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"]},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid", "неверный отпечаток ключа"]}},
+      {"$tuple": ["учётка", " abc ", "Телефон 🐱", "00000000000000000000000000000000", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid", "неверный отпечаток ключа"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["invalid", "неверные данные запроса"]}}
+    ]
+  },
+  "test_device_owner_phone_and_shared_settings": {
+    "device_details": [
+      {"projects_root": "example", "has_pin": true, "deepseek": {"models": [1], "settings": {"profile": "desktop"}}, "antigravity_usage": true, "studio": {"models": []}, "studio_install": "ready", "studio_verified": {"model": "x"}},
+      {"projects_root": "example", "has_pin": true, "deepseek": {"models": [1], "settings": {"profile": "desktop"}}, "antigravity_usage": true, "studio": {"models": []}, "studio_install": "ready", "studio_warning": "network"},
+      {"projects_root": "example", "has_pin": true, "deepseek": {"models": [1], "settings": {"profile": "desktop"}}, "antigravity_usage": true, "studio": {"models": []}, "latest_version": "0.3.0", "desktop_touch": true, "studio_runtime": "android", "android_system": false},
+      {"projects_root": "", "has_pin": false, "deepseek": {"models": [1]}, "shared": true, "agent_update": false, "agent_update_cancel": false, "computer_info": false, "software_versions": false, "self_check": false, "agent_log": false, "desktop": false, "terminal": false, "subscription_usage": false, "usage_reset": false, "claude_usage_reset": false, "opencode_usage": false, "deepseek_usage": false, "worktrees": false, "project_create": false, "chat_manage": false},
+      {"projects_root": "", "has_pin": false, "deepseek": {"models": [1]}, "studio": {"models": []}, "shared": true, "agent_update": false, "agent_update_cancel": false, "computer_info": false, "software_versions": false, "self_check": false, "agent_log": false, "desktop": false, "terminal": false, "subscription_usage": false, "usage_reset": false, "claude_usage_reset": false, "opencode_usage": false, "deepseek_usage": false, "worktrees": false, "project_create": false, "chat_manage": false}
+    ]
+  },
+  "test_device_event_filter_bindings_and_limits": {
+    "device_event_filter": [
+      {"$tuple": ["", {"$tuple": []}]},
+      {"$tuple": [" AND id < ?", {"$tuple": [42]}]},
+      {"$tuple": [" AND kind IN (?)", {"$tuple": ["login"]}]},
+      {"$tuple": [" AND id < ? AND kind IN (?)", {"$tuple": [42, "login"]}]},
+      {"$tuple": [" AND kind IN (?,?)", {"$tuple": ["pin_ok", "pin_fail"]}]},
+      {"$tuple": [" AND id < ? AND kind IN (?,?)", {"$tuple": [42, "pin_ok", "pin_fail"]}]},
+      {"$error": "ValueError", "args": {"$tuple": ["kinds"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["kinds"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["kinds"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["kinds"]}},
+      {"$tuple": [" AND kind IN (?)", {"$tuple": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}]},
+      {"$tuple": [" AND id < ? AND kind IN (?)", {"$tuple": [42, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}]},
+      {"$error": "ValueError", "args": {"$tuple": ["kinds"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["kinds"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["kinds"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["kinds"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["kinds"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["kinds"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["kinds"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["kinds"]}}
+    ]
+  },
+  "test_catalog_update_checks_frame_before_mutating_hello": {
+    "refresh": [
+      {"$tuple": [{"claude_installed": true, "antigravity": {"models": [2]}, "models": [1], "efforts": ["high"]}, [{"claude_installed": false, "antigravity": {"models": [2]}, "t": "hello", "v": 1, "models": [1], "efforts": ["high"]}]]},
+      {"$tuple": [{"claude_installed": false, "antigravity": {"models": [2]}, "codex": {"models": [3]}}, [{"claude_installed": false, "antigravity": {"models": [2]}, "t": "hello", "v": 1, "codex": {"models": [3]}}]]},
+      {"$tuple": [{"claude_installed": false}, []]},
+      {"$tuple": [{"claude_installed": false, "antigravity": {"models": [2]}}, [{"claude_installed": false, "antigravity": {"models": [2]}, "t": "hello", "v": 1, "opencode": null}]]}
+    ]
+  }
+}

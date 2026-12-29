@@ -1,0 +1,8 @@
+{
+  "test_recycle_items_group_by_kind_chat_and_exact_timestamp": {
+    "recycle_items": [[{"kind": "speeches", "section": "speech", "id": "d", "title": "🙂 е…", "deleted": 1.251, "bytes": 2}, {"kind": "speeches", "section": "speech", "id": "a", "title": "Озвучка", "deleted": 1.25, "bytes": 9223372036854775808, "title_default": true}, {"kind": "chats", "section": "chat", "id": "c", "title": "  А\nБ  ", "deleted": 1.25, "bytes": 0}, {"kind": "images", "section": "photo", "id": "i", "title": "🙂🙂🙂🙂", "deleted": 1.25, "bytes": 9}]]
+  },
+  "test_recycle_storage_global_limit_and_section_totals": {
+    "recycle_storage": [{"heaviest": [{"kind": "mcp_photo", "section": "photo", "id": "b", "title": "а b", "bytes": 6}, {"kind": "chats", "section": "chat", "id": "a", "title": "Диалог", "bytes": 4}], "trash": {"chat": {"count": 1, "bytes": 0}, "photo": {"count": 3, "bytes": 9223372036854775808}}, "failed": {"video": 3}}]
+  }
+}

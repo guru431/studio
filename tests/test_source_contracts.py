@@ -2,10 +2,12 @@
 import ast
 from functools import cache
 from graphlib import TopologicalSorter
+import importlib.util
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -73,22 +75,25 @@ def test_source_runs_on_the_supported_python(directory, minor):
                                     and part.value.id in {"list", "tuple", "dict", "set", "frozenset", "type"}), path.name
 
 
-def test_reference_api_has_no_shadowed_imports():
-    # Keep the no-extension build unambiguous too. dir() cannot detect duplicate imports.
-    tree = ast.parse((APP / "studio_native" / "reference.py").read_bytes())
-    owners = {}
-    for node in tree.body:
-        if isinstance(node, ast.ImportFrom) and node.level:
-            for alias in node.names:
-                name = alias.asname or alias.name
-                assert name not in owners, (name, owners.get(name), node.module)
-                owners[name] = node.module
+@pytest.mark.parametrize("library", [None, "API = 12"])
+def test_native_loader_rejects_missing_or_incompatible_core(tmp_path, monkeypatch, library):
+    loader = shutil.copy(APP / "studio_native" / "__init__.py", tmp_path)
+    if library:
+        (tmp_path / "_core.py").write_text(library, encoding="utf-8")
+    spec = importlib.util.spec_from_file_location("test_studio_native", loader)
+    package = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, package)
+    try:
+        with pytest.raises(ImportError, match=r"app/studio_native/build\.py"):
+            spec.loader.exec_module(package)
+    finally:
+        sys.modules.pop(spec.name + "._core", None)
 
 
 def test_live_sql_inserts_name_the_columns():
     positional = re.compile(r"\bINSERT(?: OR \w+)? INTO \w+\s+(?:VALUES|SELECT)\b", re.I)
     native = APP / "studio_native"
-    sources = [*APP.glob("*.py"), *native.glob("reference*.py"), *(native / "src").rglob("*.rs")]
+    sources = [*APP.glob("*.py"), *(native / "src").rglob("*.rs")]
     for path in sources:
         if path.name != "db_migrations.py":
             assert not positional.search(path.read_text(encoding="utf-8")), path.name

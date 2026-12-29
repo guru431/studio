@@ -1,0 +1,56 @@
+{
+  "test_section_arguments_and_upload_order": {
+    "mcp_upload_plan": [[{"$tuple": ["artifact_id", 1, true]}], [], [], [{"$tuple": ["other", 1, false]}]],
+    "mcp_run_files": [null, "mask", null, null, "mask", "mask", "files", "files"]
+  },
+  "test_job_and_gallery_bindings_preserve_other_results": {
+    "mcp_history_start": [
+      {"$tuple": ["INSERT INTO mcp_section_jobs(id, user_id, section, server_id, server, tool, model, prompt, created, stamp, remote_id, status, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", ["j", 2, "transcribe", 3, "s", "t", "m", "текст", 5, "sig", null, "saving", "{\"v\": \"\\ud83d\\ude42\"}"]]},
+      {"$tuple": ["INSERT INTO mcp_section_jobs(id, user_id, section, server_id, server, tool, model, prompt, created, stamp, remote_id, status, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", ["j", 2, "photo", 3, "s", "t", "m", "текст", 5, "sig", null, "saving", "{\"v\": \"\\ud83d\\ude42\"}"]]},
+      {"$tuple": ["INSERT INTO mcp_section_jobs(id, user_id, section, server_id, server, tool, model, prompt, created, stamp, remote_id, status, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", ["j", 2, "video", 3, "s", "t", "m", "текст", 5, "sig", null, "saving", "{\"v\": \"\\ud83d\\ude42\"}"]]},
+      {"$tuple": ["INSERT INTO mcp_section_jobs(id, user_id, section, server_id, server, tool, model, prompt, created, stamp, remote_id, status, result) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", ["j", 2, "translate", 3, "s", "t", "m", "текст", 5, "sig", null, "saving", "{\"v\": \"\\ud83d\\ude42\"}"]]}
+    ],
+    "mcp_history_item_query": [
+      {"$tuple": ["SELECT * FROM mcp_section_jobs j WHERE user_id = ? AND section = ? AND id = ? AND NOT EXISTS (SELECT 1 FROM transcripts t WHERE t.id = j.id AND t.user_id = j.user_id AND t.deleted IS NOT NULL)", {"$tuple": [2, "transcribe", "j"]}]},
+      {"$tuple": ["SELECT * FROM mcp_section_jobs j WHERE user_id = ? AND section = ? AND id = ?", {"$tuple": [2, "photo", "j"]}]},
+      {"$tuple": ["SELECT * FROM mcp_section_jobs j WHERE user_id = ? AND section = ? AND id = ?", {"$tuple": [2, "video", "j"]}]},
+      {"$tuple": ["SELECT * FROM mcp_section_jobs j WHERE user_id = ? AND section = ? AND id = ?", {"$tuple": [2, "translate", "j"]}]}
+    ],
+    "mcp_history_delete": [
+      [{"$tuple": ["DELETE FROM mcp_section_jobs WHERE id = ?", {"$tuple": ["j"]}]}],
+      [{"$tuple": ["DELETE FROM chat_shares WHERE user_id = ? AND item_kind = ? AND item_id IN (SELECT media_id FROM mcp_section_files WHERE job_id = ?)", {"$tuple": [2, "images", "j"]}]}, {"$tuple": ["DELETE FROM mcp_section_jobs WHERE id = ?", {"$tuple": ["j"]}]}],
+      [{"$tuple": ["DELETE FROM chat_shares WHERE user_id = ? AND item_kind = ? AND item_id IN (SELECT media_id FROM mcp_section_files WHERE job_id = ?)", {"$tuple": [2, "videos", "j"]}]}, {"$tuple": ["DELETE FROM mcp_section_jobs WHERE id = ?", {"$tuple": ["j"]}]}],
+      [{"$tuple": ["DELETE FROM mcp_section_jobs WHERE id = ?", {"$tuple": ["j"]}]}]
+    ],
+    "mcp_gallery_delete": [
+      {"$tuple": [[{"$tuple": ["DELETE FROM mcp_gallery_trash WHERE id = ? AND user_id = ?", {"$tuple": ["i", 2]}]}, {"$tuple": ["DELETE FROM mcp_section_files WHERE job_id = ? AND user_id = ? AND media_id = ?", {"$tuple": ["j", 2, "m"]}]}], {"$tuple": ["SELECT result FROM mcp_section_jobs WHERE id = ? AND EXISTS (SELECT 1 FROM mcp_section_files WHERE job_id = ? AND media_id IS NOT ? AND media_id IS NOT ?)", {"$tuple": ["j", "j", "s", null]}]}]},
+      {"$tuple": [[{"$tuple": ["DELETE FROM mcp_gallery_trash WHERE id = ? AND user_id = ?", {"$tuple": ["i", 2]}]}, {"$tuple": ["DELETE FROM chat_shares WHERE user_id = ? AND item_kind = ? AND item_id = ?", {"$tuple": [2, "images", "m"]}]}, {"$tuple": ["DELETE FROM mcp_section_files WHERE job_id = ? AND user_id = ? AND media_id = ?", {"$tuple": ["j", 2, "m"]}]}], {"$tuple": ["SELECT result FROM mcp_section_jobs WHERE id = ? AND EXISTS (SELECT 1 FROM mcp_section_files WHERE job_id = ? AND media_id IS NOT ? AND media_id IS NOT ?)", {"$tuple": ["j", "j", "s", null]}]}]}
+    ],
+    "mcp_gallery_update": [
+      {"$tuple": ["DELETE FROM mcp_section_jobs WHERE id = ?", {"$tuple": ["j"]}]},
+      null,
+      {"$tuple": ["UPDATE mcp_section_jobs SET result = ? WHERE id = ?", {"$tuple": ["{\"files\": [{\"url\": \"тест\"}]}", "j"]}]}
+    ]
+  },
+  "test_download_failures_budget_and_ticket_issuance": {
+    "run": [
+      {"$tuple": [53, ["a", "b"], [{"mime": "image/png", "name": "тест", "url": "/api/media/a"}, {"mime": "audio/mp3", "name": "音", "url": "/api/media/b"}], [{"id": "x", "mime": "image/png", "name": "item"}], true, "image/"]},
+      {"$tuple": [53, ["a", "b"], [{"mime": "image/png", "name": "тест", "url": "/api/media/a"}, {"mime": "audio/mp3", "name": "音", "url": "/api/media/b"}], [], true, "image/"]},
+      {"$tuple": [53, ["a", "b"], [{"mime": "image/png", "name": "тест", "url": "/api/media/a"}, {"mime": "audio/mp3", "name": "音", "url": "/api/media/b"}], [{"id": "y", "mime": "video/mp4", "name": "item"}], true, "video/"]},
+      {"$tuple": [53, ["a", "b"], [{"mime": "image/png", "name": "тест", "url": "/api/media/a"}, {"mime": "audio/mp3", "name": "音", "url": "/api/media/b"}], [], true, "video/"]},
+      {"$tuple": [53, ["a", "b"], [{"mime": "image/png", "name": "тест", "url": "/api/media/a"}, {"mime": "audio/mp3", "name": "音", "url": "/api/media/b"}], [], true, null]},
+      {"$tuple": [53, ["a", "b"], [{"mime": "image/png", "name": "тест", "url": "/api/media/a"}, {"mime": "audio/mp3", "name": "音", "url": "/api/media/b"}], [], true, null]}
+    ],
+    "mcp_segment_speakers": [false, false, true]
+  },
+  "test_transfer_policy_and_cache": {
+    "mcp_transfer_candidates": [{"$tuple": [{"$tuple": ["SELECT a.id, a.name, a.media_id, a.message_id, m.mime, m.size FROM attachments a JOIN messages g ON g.id = a.message_id JOIN media m ON m.id = a.media_id AND m.user_id = a.user_id WHERE g.chat_id = ? AND a.user_id = ? AND a.cleaner_used = 0 AND g.role = 'user' ORDER BY a.created DESC, a.rowid DESC", {"$tuple": ["c", 1]}]}, {"$tuple": ["SELECT c.id, c.name, c.media_id, c.mime, c.size FROM chat_media c JOIN media m ON m.id = c.media_id AND m.user_id = c.user_id WHERE c.chat_id = ? AND c.user_id = ? AND c.deleted IS NULL ORDER BY c.created DESC, c.rowid DESC LIMIT ?", {"$tuple": ["c", 1, 3]}]}]}],
+    "mcp_transfer_query": [
+      {"$tuple": ["SELECT artifact_id, path FROM mcp_uploads WHERE attachment_id = ? AND server_id = ? AND stamp = ? AND created > ?", {"$tuple": ["f", 1, "s", 1]}]},
+      {"$tuple": ["INSERT OR REPLACE INTO mcp_uploads(attachment_id, server_id, artifact_id, path, stamp, created) VALUES (?, ?, ?, ?, ?, ?)", {"$tuple": ["f", 1, "x", "p", "s", 1]}]},
+      {"$tuple": ["SELECT artifact_id, path FROM mcp_media_uploads WHERE chat_media_id = ? AND server_id = ? AND stamp = ? AND created > ?", {"$tuple": ["f", 1, "s", 1]}]},
+      {"$tuple": ["INSERT OR REPLACE INTO mcp_media_uploads(chat_media_id, server_id, artifact_id, path, stamp, created) VALUES (?, ?, ?, ?, ?, ?)", {"$tuple": ["f", 1, "x", "p", "s", 1]}]}
+    ],
+    "mcp_transfer_tools": [false]
+  }
+}

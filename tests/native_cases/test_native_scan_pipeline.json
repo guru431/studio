@@ -1,0 +1,27 @@
+{
+  "test_scan_page_plans_and_partial_results": {
+    "document_stage": ["жду карту · 1:05", "готовлю"],
+    "scan_page_ref": [
+      {"$tuple": [11, false]},
+      {"$tuple": [11, false]},
+      {"$tuple": [11, false]},
+      {"$tuple": [null, false]},
+      {"$tuple": [null, true]},
+      {"$tuple": [null, false]}
+    ],
+    "scan_attempt": [{"$tuple": ["", "short", 2]}, {"$tuple": [null, "error", 2]}, {"$tuple": ["word", "short", 2]}, {"$tuple": ["word", "part", 2]}],
+    "error_args": [
+      {"$tuple": ["нет"]},
+      {"$tuple": ["ответ модели обрезан — страница слишком плотная"]},
+      {"$tuple": ["текст страницы пуст"]},
+      {"$tuple": ["текст страницы длиннее 1 000 знаков"]}
+    ]
+  },
+  "test_tiff_selected_pages_and_accumulated_limit": {
+    "scan_tiff": ["pixels", "size", [{"$tuple": ["x.tiff.1.png", {"$bytes": "000000000000000000000000000000000000000000000000000000000000000000000000"}]}]],
+    "scan_uploads": [[{"$tuple": ["x.pdf", {"$bytes": "706466"}, "application/pdf"]}], [{"$tuple": ["x.pdf", {"$bytes": "706466"}, "image/png"]}]]
+  },
+  "test_reader_prefers_first_proxied_non_s06": {
+    "photo_reader": [{"$tuple": [{"$namespace": {"s06": false, "proxied": true}}, "b"]}, {"$tuple": [{"$namespace": {"s06": false, "proxied": false}}, "a"]}]
+  }
+}

@@ -1,0 +1,5 @@
+{
+  "test_result_delivery_and_upload_recheck_every_permission": {
+    "_files": [[{"$tuple": ["preview", "pic", {"local_media": "pic", "mime": "image/png"}, {"id": 3, "enabled": true, "secret_enc": "second", "protected": true}, "generate"]}, {"$tuple": ["inline", "pic", {"local_media": "pic", "mime": "image/png"}, {"id": 3, "enabled": true, "secret_enc": "second", "protected": true}, "generate"]}]]
+  }
+}

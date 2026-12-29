@@ -1,0 +1,8 @@
+{
+  "test_rewrite_touches_only_expected_xml_and_preserves_binary": {
+    "rewrite": [{"word/document.xml": {"$bytes_sha256": "b9adcee7b18560198cc43ab4f5b95597104bdf2cd1b2a5303f8ea664cf5e774f"}, "word/media/image.png": {"$bytes": "00ff0a"}}]
+  },
+  "test_worksheet_diagram_and_slide_with_illustration": {
+    "illustration": [{"$tuple": [[{"$tuple": ["поле", "a"]}], "s", {"$type": "PieChart"}, 12192000, 6858000, "Title", 1950720, 4389120, 8351520, 1600200]}]
+  }
+}

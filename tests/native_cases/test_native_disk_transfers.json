@@ -1,0 +1,34 @@
+{
+  "test_settings_hide_secrets_and_reject_invalid_logins": {
+    "disk_login": ["имя", null, null, null, null, null, null, "юзер"],
+    "disk_accounts": [[{"id": 1, "login": "Straße"}], [{"id": 1, "login": "Straße", "connection": "tag"}]],
+    "disk_duplicate": [true, false, true, false],
+    "disk_settings": [
+      {"login": "Straße", "configured": true, "accounts": [{"id": 1, "login": "Straße"}]},
+      {"login": "", "configured": false, "accounts": []},
+      {"configured": true, "connection": "tag", "accounts": [{"id": 1, "login": "Straße", "connection": "tag"}], "upload_max": 100},
+      {"configured": false, "connection": "", "accounts": [], "upload_max": 100}
+    ],
+    "disk_destination": [
+      null,
+      null,
+      null,
+      {"Destination": "/a/b", "Overwrite": "F"},
+      {"Destination": "/%D1%80%D0%B5%D1%81%D1%83%D1%80%D1%81%D1%8B/%25/a/", "Overwrite": "F"},
+      {"Destination": "/%D1%80%D0%B5%D1%81%D1%83%D1%80%D1%81%D1%8B/%25/a", "Overwrite": "F"}
+    ]
+  },
+  "test_archive_lifetime_and_sse": {
+    "run": [{"$tuple": [{"$tuple": ["3", "4"]}, {"state": "error", "message": "Скачивание прервано"}, {"state": "done", "message": ""}, 12]}],
+    "disk_upload_event": [
+      "event: progress\ndata: 0\n\n",
+      "event: progress\ndata: 21\n\n",
+      "event: progress\ndata: 99\n\n",
+      "event: done\ndata: 100\n\n",
+      "event: error\ndata: {\"code\": \"error\", \"message\": \"\\u0421\\u0431\\u043e\\u0439\"}\n\n"
+    ]
+  },
+  "test_non_seekable_zip_emits_entries_then_central_directory": {
+    "write": [{"$tuple": [{"$bytes": "504b0304140008080000000021000000000000000000000000000b000000d09fd0b0d0bfd0bad0b02f504b0708000000000000000000000000"}, {"$bytes": "504b03042d00080800000000210000000000ffffffffffffffff0f001400d09fd0b0d0bfd0bad0b02f66696c650100100000000000000000000000000000000000636f6e74656e74"}, {"$bytes_sha256": "bfea3cea84c7f4ed87bc8816d50ee3dc897f5fab78f4a425d28c3ecc801f55c5"}]}]
+  }
+}

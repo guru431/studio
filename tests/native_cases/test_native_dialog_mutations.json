@@ -1,0 +1,48 @@
+{
+  "test_draft_order_missing_rows_and_estimate": {
+    "draft_query": [
+      {"$tuple": ["WITH chosen(pos, aid) AS (VALUES (?,?),(?,?),(?,?),(?,?),(?,?),(?,?)) SELECT a.* FROM chosen LEFT JOIN attachments a ON a.id = chosen.aid AND a.user_id = ? AND a.message_id IS NULL ORDER BY chosen.pos", [0, "b", 1, "c", 2, "a", 3, "missing", 4, "d", 5, "e", 1]]},
+      {"$tuple": ["WITH chosen(pos, aid) AS (VALUES (?,?),(?,?),(?,?),(?,?),(?,?),(?,?)) SELECT a.* FROM chosen JOIN attachments a ON a.id = chosen.aid AND a.user_id = ? AND a.message_id IS NULL WHERE a.kind != 'document' OR a.text IS NOT NULL ORDER BY chosen.pos", [0, "b", 1, "c", 2, "a", 3, "missing", 4, "d", 5, "e", 1]]}
+    ],
+    "chat_photo_header": [false, false, true, true, true],
+    "cleaner_documents": [null, [{"kind": "document", "text": ""}], [{"kind": "document", "text": "пример"}]]
+  },
+  "test_dialog_query_bindings_and_update_order": {
+    "dialog_last_query": [
+      {"$tuple": ["SELECT id FROM messages WHERE chat_id = ? AND unchosen = 0 AND role = 'user' ORDER BY created DESC, rowid DESC LIMIT 1", ["c"]]},
+      {"$tuple": ["SELECT id FROM messages WHERE chat_id = ? AND unchosen = 0 ORDER BY created DESC, rowid DESC LIMIT 1", ["c"]]}
+    ],
+    "dialog_history_query": [
+      {"$tuple": ["SELECT * FROM messages WHERE chat_id = ? ORDER BY created, rowid", ["c"]]},
+      {"$tuple": ["SELECT * FROM messages WHERE chat_id = ? AND unchosen = 0 ORDER BY created, rowid", ["c"]]}
+    ],
+    "dialog_skill_query": [
+      {"$tuple": ["SELECT id, content, skill FROM messages WHERE chat_id = ? AND unchosen = 0 AND skill IS NOT NULL AND (created, rowid) <= (?, ?) ORDER BY created DESC, rowid DESC LIMIT 1", ["c", 2.5, 3]]},
+      {"$tuple": ["SELECT id, content, skill FROM messages WHERE chat_id = ? AND unchosen = 0 AND skill IS NOT NULL ORDER BY created DESC, rowid DESC LIMIT 1", ["c"]]}
+    ],
+    "dialog_delete_query": [
+      {"$tuple": ["DELETE FROM messages WHERE chat_id = ? AND (created, rowid) >= (?, ?) AND (created, rowid) < (?, ?)", ["c", 2.5, 3, 2.5, 7]]},
+      {"$tuple": ["DELETE FROM messages WHERE chat_id = ? AND (created, rowid) >= (?, ?)", ["c", 2.5, 3]]}
+    ],
+    "dialog_user_writes": [
+      [{"$tuple": ["DELETE FROM messages WHERE chat_id = ? AND (created, rowid) > (?, ?)", {"$tuple": ["c", 2.5, 3]}]}, {"$tuple": ["DELETE FROM attachments WHERE message_id = ? AND id = ?", {"$tuple": ["u", "1"]}]}, {"$tuple": ["DELETE FROM attachments WHERE message_id = ? AND id = ?", {"$tuple": ["u", "3"]}]}, {"$tuple": ["UPDATE messages SET content = ?, skill = ?, via = ?, model = ? WHERE id = ?", {"$tuple": ["text", null, "browser", "м", "u"]}]}],
+      [{"$tuple": ["DELETE FROM messages WHERE chat_id = ? AND unchosen = 1", {"$tuple": ["c"]}]}, {"$tuple": ["INSERT INTO messages(id, chat_id, role, content, skill, status, via, model, created) VALUES (?, ?, 'user', ?, ?, 'done', ?, ?, ?)", {"$tuple": ["u", "c", "text", null, "browser", "м", 2.5]}]}]
+    ],
+    "dialog_answer_writes": [
+      [{"$tuple": ["INSERT INTO messages(id, chat_id, role, content, status, via, model, created, alive_at, transcript_consent) VALUES (?, ?, 'assistant', '', 'streaming', ?, ?, ?, ?, ?)", {"$tuple": ["a", "c", "server", "m", 2.5, 2.5, null]}]}, {"$tuple": ["UPDATE chats SET title = ?, updated = ?, protected_used = max(protected_used, ?), web = CASE WHEN protected_used OR ? THEN 0 ELSE web END WHERE id = ?", {"$tuple": ["title", 2.5, true, true, "c"]}]}, {"$tuple": ["INSERT INTO chat_turn_requests(chat_id,request_id,fingerprint,user_message_id,assistant_message_id) VALUES (?, ?, ?, ?, ?)", {"$tuple": ["c", "request", "hash", "u", "a"]}]}],
+      [{"$tuple": ["INSERT INTO messages(id, chat_id, role, content, status, via, model, created, alive_at, transcript_consent) VALUES (?, ?, 'assistant', '', 'streaming', ?, ?, ?, ?, ?)", {"$tuple": ["a", "c", "server", "m", 2.5, 2.5, null]}]}, {"$tuple": ["UPDATE chats SET title = ?, updated = ?, protected_used = max(protected_used, ?), web = CASE WHEN protected_used OR ? THEN 0 ELSE web END WHERE id = ?", {"$tuple": ["title", 2.5, false, false, "c"]}]}]
+    ],
+    "dialog_variant_writes": [[{"$tuple": ["DELETE FROM messages WHERE chat_id = ? AND role = 'assistant' AND content = '' AND (created, rowid) > (?, ?)", {"$tuple": ["c", 2.5, 3]}]}, {"$tuple": ["UPDATE messages SET unchosen = 1 WHERE chat_id = ? AND role = 'assistant' AND (created, rowid) > (?, ?)", {"$tuple": ["c", 2.5, 3]}]}]],
+    "dialog_consent_query": [{"$tuple": ["c510e29f522406b815c705c59e043d5edd102d2e5eb3d8e7527fe989a26fd424", {"$tuple": ["SELECT 1 FROM messages WHERE chat_id = ? AND role = 'assistant' AND model = ? AND transcript_consent = ? AND (created, rowid) > (?, ?) LIMIT 1", {"$tuple": ["c", "m", "c510e29f522406b815c705c59e043d5edd102d2e5eb3d8e7527fe989a26fd424", 2.5, 3]}]}]}],
+    "dialog_finish_query": [{"$tuple": ["UPDATE messages SET content = ?, status = ?, reasoning = ?, reasoning_sec = ?, error = ?, usage = ?, gen_ms = ?, total_ms = ?, applied_parameters = ? WHERE id = ? AND status = 'streaming'", {"$tuple": ["", "stopped", null, null, null, null, null, 1, "{\"name\": \"\\u5b57\"}", "a"]}]}],
+    "dialog_patch_query": [{"$tuple": ["UPDATE chats SET title = ?, pinned = ?, mcp_off = ?, role_id = ? WHERE id = ?", ["test", 1, "[]", null, "c"]]}]
+  },
+  "test_move_preserves_protected_chats_and_stop_filters_tasks": {
+    "dialog_move_query": [
+      {"$tuple": [{"moved": 3, "kept": 0}, {"$tuple": ["UPDATE chats SET connection_id = ?, model = ? WHERE user_id = ? AND id IN (?,?,?)", [1, "model", 1, "a", "b", "c"]]}]},
+      {"$tuple": [{"moved": 2, "kept": 1}, {"$tuple": ["UPDATE chats SET connection_id = ?, model = ? WHERE user_id = ? AND id IN (?,?)", [1, "model", 1, "a", "b"]]}]},
+      {"$tuple": [{"moved": 2, "kept": 1}, {"$tuple": ["UPDATE chats SET connection_id = ?, model = ? WHERE user_id = ? AND id IN (?,?)", [1, "model", 1, "a", "c"]]}]},
+      {"$tuple": [{"moved": 1, "kept": 2}, {"$tuple": ["UPDATE chats SET connection_id = ?, model = ? WHERE user_id = ? AND id IN (?)", [1, "model", 1, "a"]]}]}
+    ]
+  }
+}

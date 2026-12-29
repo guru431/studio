@@ -1,0 +1,5 @@
+{
+  "test_persistent_session_and_short_lived_token": {
+    "_accounts": [[{"owui_user_id": "person", "name": "sample", "email": "sample@example.test"}, {"$tuple": [1, 1, "sample", "https://example.test", {"$bytes": "7b226f7775695f757365725f6964223a2022706572736f6e222c20226e616d65223a202273616d706c65222c2022656d61696c223a202273616d706c65406578616d706c652e74657374227d"}, {"$bytes": "7b2273657373696f6e5f6964223a20226964222c2022726566726573685f746f6b656e223a20226e657874222c202270656e64696e675f726571756573745f6964223a206e756c6c7d"}, null, "ok", "1", 5, 12]}]]
+  }
+}

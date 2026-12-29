@@ -3,11 +3,7 @@ from contextlib import closing
 import sqlite3
 from types import SimpleNamespace
 
-import pytest
-
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
 def _files(api):
@@ -58,7 +54,7 @@ def _files(api):
         assert api.mcp_locate_result(*locator, False, {"image/png"}, checks) is None
 
 
-def test_result_delivery_and_upload_recheck_every_permission():
+def test_result_delivery_and_upload_recheck_every_permission(golden):
     values = list(_files(core))
-    assert values == list(_files(reference))
+    golden.check("_files", values)
     assert [r[0] for r in values] == ["preview", "inline"]

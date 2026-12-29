@@ -1,0 +1,50 @@
+{
+  "test_compaction_selection_forced_retry_and_changed_history": {
+    "run": [
+      [{"$tuple": [false, null]}, {"$tuple": [null, null, false]}, {"$tuple": [false, null]}, {"$tuple": [null, null, false]}, {"$tuple": [true, null]}, {"$tuple": [null, null, false]}, {"$tuple": [true, null]}, {"$tuple": [null, null, false]}, {"$tuple": [false, null]}, {"$tuple": [null, null, false]}, {"$tuple": [false, null]}, {"$tuple": [null, null, false]}],
+      {"$sha256": "97a701aec0c2c89e7a5de0270fec7443c43c1125e243da13a9dc6d03d3a98690"},
+      [{"$tuple": [false, null]}, {"$tuple": [null, null, true]}, {"$tuple": [false, null]}, {"$tuple": [null, null, true]}, {"$tuple": [false, null]}, {"$tuple": [null, null, true]}, {"$tuple": [false, null]}, {"$tuple": [null, null, true]}, {"$tuple": [false, null]}, {"$tuple": [null, null, true]}, {"$tuple": [false, null]}, {"$tuple": [null, null, true]}],
+      [{"$tuple": [false, null]}, {"$tuple": [null, null, true]}, {"$tuple": [false, null]}, {"$tuple": [null, null, true]}, {"$tuple": [false, null]}, {"$tuple": [null, null, true]}, {"$tuple": [false, null]}, {"$tuple": [null, null, true]}, {"$tuple": [false, null]}, {"$tuple": [null, null, true]}, {"$tuple": [false, null]}, {"$tuple": [null, null, true]}],
+      {"$sha256": "03975ed6fac8d13b5fd742f2e36db1c5fc2c3577ce9877cbe82dd227e4dd40b6"},
+      {"$sha256": "03975ed6fac8d13b5fd742f2e36db1c5fc2c3577ce9877cbe82dd227e4dd40b6"},
+      {"$sha256": "41aa010879171c4c6cbbe8c3661945ccdded2a1a46536f85278ec8990f4f3f34"},
+      {"$sha256": "41aa010879171c4c6cbbe8c3661945ccdded2a1a46536f85278ec8990f4f3f34"}
+    ]
+  },
+  "test_tool_calls_overflow_and_confirmation_identity": {
+    "turn_request_messages": [
+      [{"role": "system", "content": "base\n\nУ тебя есть доступ к интернету через инструменты: web_search. Если пользователь просит найти что-то в интернете, прочитать ссылку или ролик YouTube или нужны свежие данные — вызови инструмент, а не отвечай по памяти. Говори, что нашёл что-то в интернете, только если инструмент в этом ответе вернул результат; если вернул ошибку — так и скажи и не выдумывай данные.\n\nMCP"}],
+      [{"role": "system", "content": "base"}]
+    ],
+    "turn_mcp_action": [
+      {"$tuple": [{"kind": "mcp", "label": "srv · tool"}, null, null]},
+      {"$tuple": [null, null, {"$tuple": ["srv", "tool"]}]},
+      {"$tuple": [null, null, {"$tuple": ["srv", "tool"]}]},
+      {"$tuple": [{"kind": "mcp", "label": "srv · tool"}, {"kind": "mcp", "server": "srv", "tool": "tool", "error": "не больше 4 вызовов за раз"}, null]},
+      {"$tuple": [{"kind": "mcp", "label": "srv · tool"}, {"kind": "mcp", "server": "srv", "tool": "tool", "error": "не больше 4 вызовов за раз"}, null]},
+      {"$tuple": [{"kind": "mcp", "label": "srv · tool"}, {"kind": "mcp", "server": "srv", "tool": "tool", "error": "не больше 4 вызовов за раз"}, null]}
+    ],
+    "turn_builtin_action": [
+      {"$tuple": [{"kind": "ask", "label": "ask_user"}, null]},
+      {"$tuple": [{"kind": "ask", "label": "ask_user"}, {"kind": "ask", "error": "не больше 4 вызовов за раз"}]}
+    ],
+    "turn_web_action": [
+      {"$tuple": [null, {"kind": "unknown", "error": "модель вызвала инструмент, которого у неё нет"}]},
+      {"$tuple": [{"kind": "search", "label": ""}, null]},
+      {"$tuple": [null, {"kind": "unknown", "error": "не больше 4 вызовов за раз"}]},
+      {"$tuple": [null, {"kind": "search", "error": "не больше 4 вызовов за раз"}]}
+    ],
+    "turn_fit_result": [
+      {"$sha256": "1d7c5bac70f357b770098764328d9a091340852c7b95f2af6a5efff08a892967"},
+      {"error": "не помещается в контекст модели"},
+      {"error": "не помещается в контекст модели"}
+    ],
+    "turn_retain_queries": [{"$tuple": [{"$tuple": ["SELECT a.name, a.text FROM attachments a JOIN messages m ON m.id=a.message_id WHERE m.chat_id=? AND a.user_id=? AND m.role='user' AND m.unchosen=0 AND m.status IN ('done','stopped') AND a.kind='document' AND a.source_transcript_id IS NULL AND a.cleaner_used=0 AND a.chars BETWEEN 1 AND 1024 AND length(a.text) BETWEEN 1 AND 1024", {"$tuple": ["c", 1]}]}, {"$tuple": ["SELECT content, skill FROM messages WHERE chat_id=? AND role='user' AND unchosen=0 AND status IN ('done','stopped') ORDER BY created, rowid LIMIT 1", {"$tuple": ["c"]}]}]}]
+  },
+  "test_scans_checkpoint_and_chat_stream_timing": {
+    "run": [[{"$tuple": [13, false, [{"$tuple": ["ocr", {"page": 1, "pages": 2}]}]]}, null, {"$tuple": [13, true, [{"$tuple": ["ocr", {"page": 1, "pages": 2}]}]]}, {"$tuple": ["UPDATE messages SET content = ?, reasoning = ?, reasoning_sec = ? WHERE id = ? AND status = 'streaming'", {"$tuple": ["t", null, null, "m"]}]}, {"$tuple": ["event: delta\ndata: {\"text\": \"🙂\"}\n\n", false]}, null, {"$tuple": ["event: delta\ndata: {\"text\": \"文\"}\n\n", false]}, null, {"$tuple": ["event: done\ndata: {}\n\n", true]}]]
+  },
+  "test_cleaner_replacement_clipping_and_final_error": {
+    "run": [[{"$tuple": [{"$tuple": ["x", null]}, "🙂", [{"$tuple": ["replace", {"text": "🙂"}]}, "🙂"]]}, {"$tuple": [{"$tuple": [null, "Ответ Cleaner оборвался"]}, "🙂", [{"$tuple": ["replace", {"text": "🙂"}]}, "🙂"]]}, {"$tuple": [{"$tuple": [null, "Ответ слишком длинный"]}, "abc…", [{"$tuple": ["replace", {"text": "🙂"}]}, "🙂"]]}, {"$tuple": [null, "abc…"]}, {"$tuple": ["ответ обрезан пределом длины модели", "abc…\n\n[ответ обрезан пределом длины модели]"]}, {"$tuple": ["модель оборвала ответ: поток кончился без признака конца", "abc…\n\n[ответ обрезан пределом длины модели]"]}]]
+  }
+}

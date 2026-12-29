@@ -1,0 +1,64 @@
+{
+  "test_download_addresses_and_proxy_redaction": {
+    "download_url": [
+      {"$tuple": ["https", "example.org:8080", "/", "", ""]},
+      {"$tuple": ["http", "пример.рф:80", "/", "", "описание"]},
+      {"$tuple": ["https", "[::1]:443", "", "", ""]},
+      {"$error": "ValueError", "args": {"$tuple": ["HTTP(S) URL"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["Port out of range 0-65535"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["URL"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["URL"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["URL"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["HTTP(S) URL"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["HTTP(S) URL"]}}
+    ],
+    "download_proxy": [
+      {"$tuple": ["https", "user:sample@example.org:8080", "", "", ""]},
+      {"$tuple": ["socks5h", "user:sample@[::1]:1080", "", "", ""]},
+      {"$tuple": ["http", "example.org", "", "", ""]},
+      {"$error": "ValueError", "args": {"$tuple": ["proxy"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["proxy"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["proxy"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["proxy"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["Port out of range 0-65535"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["proxy"]}}
+    ],
+    "proxy_address": ["https://example.org:8080", "socks5h://[::1]:1080", "http://example.org"]
+  },
+  "test_only_youtube_cookie_records_are_saved": {
+    "download_cookies": ["# Netscape HTTP Cookie File\n#HttpOnly_.YOUTUBE.COM\tTRUE\t/\tTRUE\t0\tname\tпример\nm.youtube.com\tFALSE\t/sub\tTRUE\t123\tname\t\n"]
+  },
+  "test_broker_service_allow_list": {
+    "service_route": [
+      {"$tuple": ["asr", "/speech/transcriptions", "https://c.example.org"]},
+      {"$tuple": ["remote", "/capabilities", "https://b.example.org"]},
+      {"$tuple": ["remote", "/jobs/a-B1/outputs/z", "https://a.example.org"]},
+      {"$error": "ValueError", "args": {"$tuple": ["service path"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["service path"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["service path"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["service path"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["service route"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["service route"]}}
+    ]
+  },
+  "test_service_and_proxy_header_contracts": {
+    "service_headers": [
+      {"$error": "ValueError", "args": {"$tuple": ["service header"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["service header"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["service header"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["service length"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["service length"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["service length"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["service length"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["service length"]}}
+    ],
+    "broker_request": [
+      {"$error": "ValueError", "args": {"$tuple": ["header"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["header"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["header"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["header"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["header"]}},
+      {"$error": "ValueError", "args": {"$tuple": ["header"]}}
+    ]
+  }
+}

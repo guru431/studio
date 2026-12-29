@@ -2,11 +2,7 @@
 from contextlib import closing
 import sqlite3
 
-import pytest
-
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
 def _store(api):
@@ -75,5 +71,5 @@ def _store(api):
             yield [tuple(r) for r in db.execute(f"SELECT * FROM {table} ORDER BY rowid")]
 
 
-def test_catalog_visibility_memory_and_source_replacement():
-    assert list(_store(core)) == list(_store(reference))
+def test_catalog_visibility_memory_and_source_replacement(golden):
+    golden.check("_store", list(_store(core)))

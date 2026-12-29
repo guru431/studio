@@ -2,23 +2,19 @@
 from contextlib import closing
 import sqlite3
 
-import pytest
-
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
-def test_tree_and_index_queries():
+def test_tree_and_index_queries(golden):
     for indexed in (True, False):
-        assert core.project_tree_query("p", None, 4, indexed) == reference.project_tree_query("p", None, 4, indexed)
+        golden.check("project_tree_query", core.project_tree_query("p", None, 4, indexed))
         for match in (None, "слово"):
             args = "p", "слово", match, 7, indexed
-            assert core.project_search_queries(*args) == reference.project_search_queries(*args)
+            golden.check("project_search_queries", core.project_search_queries(*args))
     for row in (None, dict(id="f", seq=1, media_id="m", user_id=2)):
         for text in (None, "", "вложение"):
             args = row, text, lambda uid, mid: uid == 2, lambda: 10
-            assert core.project_index_write(*args) == reference.project_index_write(*args)
+            golden.check("project_index_write", core.project_index_write(*args))
 
 
 def _tree(api):
@@ -65,7 +61,7 @@ def _tree(api):
                 [tuple(r) for r in db.execute("SELECT * FROM chat_project_mcp_sources ORDER BY file_id")])
 
 
-def test_restored_paths_file_origin_and_reparent():
+def test_restored_paths_file_origin_and_reparent(golden):
     saved = _tree(core)
-    assert saved == _tree(reference)
+    golden.check("_tree", saved)
     assert saved[1] == [("a", 3), ("c", 42)]

@@ -1,0 +1,34 @@
+{
+  "test_document_plan_and_markdown": {
+    "reply_markdown": ["�😀�\n\r��"],
+    "reply_documents": [{"$tuple": [[{"$tuple": ["pdf", "отчёт"]}], {"$set": ["docx"]}]}, {"$tuple": [[], {"$set": []}]}],
+    "reply_documents_step": [{"kind": "document", "documents": 1, "text": "Под ответом доступны вложения: отчёт.pdf. Для завершения запроса подготовь ещё: docx"}]
+  },
+  "test_native_actions_and_history_disclosure": {
+    "project_commands": [{"$set": ["list_jobs"]}, {"$set": ["list_jobs"]}, {"$set": []}, {"$set": []}, {"$set": []}, {"$set": []}],
+    "library_command": [false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false],
+    "job_tool_request": [{"$tuple": [10, ""]}, {"$tuple": [50, "test"]}],
+    "job_tool_rows": [[{"id": "1", "section": null, "state": "done", "started": null, "finished": null}]]
+  },
+  "test_parts_and_knowledge_result": {
+    "tool_positions": [[3, 3, 4, 4]],
+    "part_rejected": [
+      {"kind": "part", "title": "", "state": "error", "error": "error"},
+      {"kind": "part", "title": "", "state": "error", "error": "error"},
+      {"kind": "part", "title": "", "state": "error", "error": "error"},
+      {"kind": "part", "title": "Длинн", "state": "error", "error": "error"}
+    ],
+    "knowledge_tool_result": [
+      {"kind": "knowledge", "query": "вопрос", "found": 2, "sources": ["X"], "hits": [], "text": "<excerpt source=\"X\" n=\"0\">\nquote\n</excerpt>\n<excerpt source=\"X\" n=\"1\">\nquote\n</excerpt>\nДокумент 0 · часть 0\nДокумент 1 · часть 1\n"},
+      {"kind": "knowledge", "query": "пусто", "found": 0, "sources": [], "hits": [], "text": "нет"}
+    ]
+  },
+  "test_skill_prefix_and_summary_positions": {
+    "skill_parts": [true, false, false, false, false, false],
+    "skill_prefix": [{"$tuple": ["x", "😀я"]}, null, {"$tuple": ["x", "😀"]}, null, null, null],
+    "saved_summary": [{"$tuple": ["done", 0]}, {"$tuple": ["done", 1]}, null],
+    "summary_fits": [false, true],
+    "answered_cache.changes": [{"0": {"z": {"$tuple": [1, "c", 2.0, "done"]}}}],
+    "answered_cache": [null]
+  }
+}

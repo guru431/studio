@@ -1,0 +1,38 @@
+{
+  "test_turn_and_browser_parameters": {
+    "turn_parameters": [
+      {"$tuple": [{"temperature": 0.2, "reasoning_effort": "low"}, {"temperature": 0.2}]},
+      {"$tuple": [{"temperature": 0.2, "reasoning_effort": "low"}, {"temperature": 0.2, "reasoning_effort": null}]}
+    ],
+    "browser_turn": [
+      {"user_message_id": "u", "assistant_message_id": "a", "url": "url", "model": "m", "messages": [], "params": {"temperature": 0.2}, "sampling": ["temperature", "reasoning_effort"], "thinking": false},
+      {"user_message_id": "u", "assistant_message_id": "a", "url": "url", "model": "m", "messages": [], "params": {"temperature": 0.2, "reasoning_effort": null}, "sampling": ["temperature", "reasoning_effort"], "thinking": false}
+    ],
+    "browser_answer_fields": [{"error": "причина", "usage": {"in": 12}, "gen_ms": null, "total_ms": 300, "applied_parameters": null}],
+    "browser_answer": ["saved", "new", "conflict"]
+  },
+  "test_dialog_patches_and_views": {
+    "dialog_patch_fields": [{}, {"title": null, "pinned": 0}, {"title": "имя"}],
+    "dialog_profile_fields": [{}, {"web": 0, "thinking": 1}, {"effort": null, "sampling": "{\"temperature\":0.8}", "role_id": null}],
+    "dialog_model_changed": [true, false],
+    "dialog_source_flags": [
+      {"connection_id": null, "closed_connection_id": 5, "local": false, "dropped": false, "cleaner": false, "routed": false, "transcript_consent_free": true, "web": true, "proxied": false},
+      {"connection_id": 5, "closed_connection_id": null, "local": false, "dropped": false, "cleaner": false, "routed": false, "transcript_consent_free": true, "web": true, "proxied": true}
+    ],
+    "dialog_page_view": [{"chat": {}, "media": [], "file_count": 0, "knowledge": [], "summary": null}],
+    "turn_history_policy": ["cleaner", "attachments"]
+  },
+  "test_pending_state_and_browser_options": {
+    "pending_answer": [null, null, "ок"],
+    "pending_signature": ["21c586aa15c178537f185e847a7ba1cdaea0c3736a7683d78067261cc47b6551"],
+    "pending_resume_fields": [
+      {"messages": [], "content": "ok", "steps": [1], "reasoning": "", "reasoning_sec": 0.0, "usage": {"in": 2}, "gen_sec": null, "spent_ms": 9, "resume": {"kind": "ask", "action": "answer", "answer": "да", "messages": [], "steps": [1]}},
+      {"messages": [], "content": "ok", "steps": [1], "reasoning": "", "reasoning_sec": 0.0, "usage": {"in": 2}, "gen_sec": 0.0, "spent_ms": 9, "resume": {"kind": "ask", "action": "answer", "answer": "да", "messages": [], "steps": [1]}},
+      {"messages": [], "content": "ok", "steps": [1], "reasoning": "", "reasoning_sec": 0.0, "usage": {"in": 2}, "gen_sec": 1.309, "spent_ms": 9, "resume": {"kind": "ask", "action": "answer", "answer": "да", "messages": [], "steps": [1]}}
+    ]
+  },
+  "test_labels_and_limits": {
+    "chat_prompt_date": ["Сегодня w, 27 m 2026 года (Москва).", "Сегодня w, 27 m 2026 года (Asia/Tbilisi)."],
+    "chat_tool_rounds": [7, 1, 7, 7, 25, 3]
+  }
+}

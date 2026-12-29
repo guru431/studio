@@ -1,0 +1,38 @@
+{
+  "test_settings_and_visible_fields": {
+    "knowledge_settings": [
+      {"$tuple": [{"connection_id": 8, "embed_model": "one", "rerank_model": "b"}, false]},
+      {"$tuple": [{"connection_id": 8, "embed_model": "two", "rerank_model": null}, true]},
+      {"$tuple": [{"connection_id": 9, "embed_model": "one", "rerank_model": null}, true]}
+    ],
+    "knowledge_base": [
+      {"id": "1", "name": "📚", "shared": true, "created": 3, "documents": [{"id": "1", "name": "📚", "chars": 2, "state": "done", "created": 3}], "groups": [3, 9]},
+      {"id": "1", "name": "📚", "shared": true, "created": 3, "documents": [{"id": "1", "name": "📚", "chars": 2, "state": "done", "created": 3}]}
+    ]
+  },
+  "test_mask_markers_follow_hidden_columns_and_inline_values": {
+    "knowledge_mask": [
+      {"$tuple": ["A [1] Имя\tPassword\nA [2] Пароль: ⟦•••• 2⟧\t⟦•••• 1⟧", ["второй", "первый"]]},
+      {"$tuple": ["PASSWORD: ⟦•••• 1⟧\nпароль =⟦•••• 2⟧", ["x", "z"]]},
+      {"$tuple": ["xpassword: x password=⟦•••• 1⟧", ["y"]]},
+      {"$tuple": ["_ПАРОЛЬ:нет", []]},
+      {"$tuple": ["paſſword :  ⟦•••• 1⟧", ["✨"]]},
+      {"$tuple": ["Йпароль:⟦•••• 1⟧\tпароль:\t⟦•••• 2⟧", ["да", "да"]]},
+      {"$tuple": ["password:\t ⟦•••• 1⟧\r\nпароль:⟦•••• 2⟧\n", [" ", " "]]},
+      {"$tuple": ["password:\t\t\n", []]},
+      {"$tuple": ["пароль:", []]}
+    ]
+  },
+  "test_partial_results_keep_rank_and_check_visibility_after_recent_limit": {
+    "knowledge_candidates": [[{"$tuple": [{"id": 7, "doc_id": "j", "n": 2, "text": "В"}, 0.6]}, {"$tuple": [{"id": 1, "doc_id": "j", "n": 3, "text": "А"}, 0.4]}, {"$tuple": [{"id": 4, "doc_id": "i", "n": 4, "text": "Б"}, 0.3]}]],
+    "knowledge_hits": [
+      [{"$Hit": {"doc_name": "Файл <1>", "n": 4, "text": "Б", "score": 0.9, "doc_id": "i"}}, {"$Hit": {"doc_name": "Файл &2", "n": 2, "text": "В", "score": -0.0, "doc_id": "j"}}, {"$Hit": {"doc_name": "Файл &2", "n": 3, "text": "А", "score": 0.0, "doc_id": "j"}}],
+      [{"$Hit": {"doc_name": "Файл &2", "n": 2, "text": "В", "score": 0.6, "doc_id": "j"}}, {"$Hit": {"doc_name": "Файл &2", "n": 3, "text": "А", "score": 0.4, "doc_id": "j"}}]
+    ],
+    "knowledge_subset": [[]],
+    "knowledge_snippets": [
+      "<knowledge>\n<excerpt source=\"Файл &lt;1&gt;\" n=\"4\">\nБ\n</excerpt>\n<excerpt source=\"Файл &amp;2\" n=\"2\">\nВ\n</excerpt>\n<excerpt source=\"Файл &amp;2\" n=\"3\">\nА\n</excerpt>\n</knowledge>\n\n",
+      "[кусок 2]\nВ\n\n[кусок 3]\nА\n\n[кусок 4]\nБ"
+    ]
+  }
+}

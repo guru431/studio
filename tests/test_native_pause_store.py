@@ -3,11 +3,7 @@ from contextlib import closing
 import sqlite3
 from types import SimpleNamespace
 
-import pytest
-
-from studio_native import core, reference
-
-pytestmark = pytest.mark.skipif(core is reference, reason="Сначала запустите app/studio_native/build.py")
+from studio_native import core
 
 
 def _pause(api):
@@ -51,5 +47,5 @@ def _pause(api):
         yield tuple(db.execute("SELECT * FROM messages WHERE id='a'").fetchone())
 
 
-def test_resume_rolls_back_quota_refusal_and_writes_one_receipt():
-    assert list(_pause(core)) == list(_pause(reference))
+def test_resume_rolls_back_quota_refusal_and_writes_one_receipt(golden):
+    golden.check("_pause", list(_pause(core)))

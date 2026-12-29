@@ -5,10 +5,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from studio_native import core, reference
+from studio_native import core
 
 
-def test_mp3_tag_skipped_and_files_have_matching_parameters(tmp_path):
+def test_mp3_tag_skipped_and_files_have_matching_parameters(golden, tmp_path):
     mono = bytes.fromhex("ff fb 90 c0")
     stereo = bytes.fromhex("ff fb 90 00")
     first = tmp_path / "сводка.mp3"
@@ -19,14 +19,13 @@ def test_mp3_tag_skipped_and_files_have_matching_parameters(tmp_path):
     other.write_bytes(stereo)
     missing = tmp_path / "missing.mp3"
     for path in (first, tagged, other, missing):
-        assert core.audio_mp3_file(path) == reference.audio_mp3_file(path)
+        golden.check("audio_mp3_file", core.audio_mp3_file(path))
     for paths in ([], [first], [first, tagged], [first, other], [missing, first]):
-        assert core.audio_mp3_files(paths) == reference.audio_mp3_files(paths)
+        golden.check("audio_mp3_files", core.audio_mp3_files(paths))
     assert core.audio_mp3_files([first, tagged]) and not core.audio_mp3_files([first, other])
 
 
-@pytest.mark.parametrize("engine", [reference, core])
-def test_approved_program_rechecks_size_and_bytes_of_read_only_artifact(tmp_path, engine):
+def test_approved_program_rechecks_size_and_bytes_of_read_only_artifact(tmp_path):
     payload = b"fixture" * 80000
     digest = hashlib.sha256(payload).hexdigest()
     (tmp_path / "current.sha256").write_text(digest, encoding="ascii")
@@ -71,11 +70,11 @@ def test_approved_program_rechecks_size_and_bytes_of_read_only_artifact(tmp_path
     def executable(file):
         return Path(file) == program
 
-    assert engine.approved_program(Artifact(tmp_path), executable) == str(program)
+    assert core.approved_program(Artifact(tmp_path), executable) == str(program)
     Artifact.extra = -1
     with pytest.raises(ValueError):
-        engine.approved_program(Artifact(tmp_path), executable)
+        core.approved_program(Artifact(tmp_path), executable)
     Artifact.extra = 0
     program.write_bytes(payload[::-1])
     with pytest.raises(ValueError):
-        engine.approved_program(Artifact(tmp_path), executable)
+        core.approved_program(Artifact(tmp_path), executable)

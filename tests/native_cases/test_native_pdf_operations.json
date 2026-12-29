@@ -1,0 +1,21 @@
+{
+  "test_read_write_and_errors": {
+    "_edit": [
+      {"$tuple": [2, "Тест", {"pages": 2, "size": 562, "text_pages": 1, "scan_pages": 1, "other_pages": 0, "width_mm": 52.9, "height_mm": 35.3, "metadata": {"/Producer": "pypdf"}}, {"$tuple": [50.00000000000001, 150.0]}, [{"$tuple": [0.0, 0.0, 50.00000000000001, 150.0]}, {"$tuple": [50.00000000000001, 0.0, 100.00000000000001, 150.0]}], [{"$tuple": [90, 150.0]}, {"$tuple": [0, 130.0]}, {"$tuple": [90, 150.0]}, {"$tuple": [0, 130.0]}]]},
+      {"$tuple": [2, "Тест", {"pages": 2, "size": 562, "text_pages": 1, "scan_pages": 1, "other_pages": 0, "width_mm": 52.9, "height_mm": 35.3, "metadata": {"/Producer": "pypdf"}}, {"$tuple": [50.00000000000001, 150.0]}, [{"$tuple": [0.0, 0.0, 50.00000000000001, 150.0]}, {"$tuple": [50.00000000000001, 0.0, 100.00000000000001, 150.0]}], [{"$tuple": [0, 130.0]}]]},
+      {"$tuple": [2, "Тест", {"pages": 2, "size": 562, "text_pages": 1, "scan_pages": 1, "other_pages": 0, "width_mm": 52.9, "height_mm": 35.3, "metadata": {"/Producer": "pypdf"}}, {"$tuple": [50.00000000000001, 150.0]}, [{"$tuple": [0.0, 0.0, 50.00000000000001, 150.0]}, {"$tuple": [50.00000000000001, 0.0, 100.00000000000001, 150.0]}], [{"$tuple": [180, 150.0]}, {"$tuple": [0, 130.0]}]]},
+      {"$tuple": [2, "Тест", {"pages": 2, "size": 562, "text_pages": 1, "scan_pages": 1, "other_pages": 0, "width_mm": 52.9, "height_mm": 35.3, "metadata": {"/Producer": "pypdf"}}, {"$tuple": [50.00000000000001, 150.0]}, [{"$tuple": [0.0, 0.0, 50.00000000000001, 150.0]}, {"$tuple": [50.00000000000001, 0.0, 100.00000000000001, 150.0]}], [{"$tuple": [90, 150.0]}, {"$tuple": [0, 130.0]}]]}
+    ]
+  },
+  "test_odd_crop_order": {
+    "pdf_halves": [
+      [{"$tuple": [{"$bytes": "89504e470d0a1a0a0000000d4948445200000029000000180802000000e82443a90000003a49444154789cedcdb11100300c023187fd772645ce2bf045d0023ab607222a9ede0421ebd33b4fc0b97ae7093857ef3c01e7ea9d27e09ccfef0bdbd3032dd134323d0000000049454e44ae426082"}, "r"]}, {"$tuple": [{"$bytes": "89504e470d0a1a0a0000000d494844520000002800000018080200000007e628970000003849444154789cedcdb10100200cc3b0e2ff7f86390fb803d1033a7776b0f44e630d5e951a6bf0aad4588357a5c61abc2a35d6e055f379fc0067f5012fdc09f1790000000049454e44ae426082"}, "l"]}],
+      [{"$tuple": [{"$bytes": "89504e470d0a1a0a0000000d494844520000002800000018080200000007e628970000003849444154789cedcdb10100200cc3b0e2ff7f86390fb803d1033a7776b0f44e630d5e951a6bf0aad4588357a5c61abc2a35d6e055f379fc0067f5012fdc09f1790000000049454e44ae426082"}, "l"]}, {"$tuple": [{"$bytes": "89504e470d0a1a0a0000000d4948445200000029000000180802000000e82443a90000003a49444154789cedcdb11100300c023187fd772645ce2bf045d0023ab607222a9ede0421ebd33b4fc0b97ae7093857ef3c01e7ea9d27e09ccfef0bdbd3032dd134323d0000000049454e44ae426082"}, "r"]}]
+    ],
+    "pdf_thumbnail": [
+      "iVBORw0KGgoAAAANSUhEUgAAACkAAAAYCAIAAADoJEOpAAAAOklEQVR4nO3NsREAMAwCMYf9dyZFzivwRdACOrYHIiqe3gQh69M7T8C5eucJOFfvPAHn6p0n4JzP7wvb0wMt0TQyPQAAAABJRU5ErkJggg==",
+      "iVBORw0KGgoAAAANSUhEUgAAACgAAAAYCAIAAAAH5iiXAAAAOElEQVR4nO3NsQEAIAzDsOL/f4Y5D7gD0QM6d3aw9E5jDV6VGmvwqtRYg1elxhq8KjXW4FXzefwAZ/UBL9wJ8XkAAAAASUVORK5CYII=",
+      "iVBORw0KGgoAAAANSUhEUgAAAFEAAAAYCAIAAAANuobFAAAAQUlEQVR4nOXOMQEAMAyEQIp/z6mMHzgD8I6Rm5WlR3qkR3qkR3qkR3qkR3qkR3qkR3qkR3qkR3qkR3qkR3pcDwx8pkEDLQik08gAAAAASUVORK5CYII="
+    ]
+  }
+}

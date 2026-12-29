@@ -1,0 +1,15 @@
+{
+  "test_stream_usage_emission_thought_limit_and_checkpoint": {
+    "_events": [["save", "cut", "skip", "заметка", {"$tuple": ["m", "streaming", "абв", null, null, "[{\"kind\": \"note\", \"note\": \"тест\"}]"]}, [{"$tuple": ["usage", {"tokens": 6}]}, {"$tuple": ["usage", {"tokens": 7}]}, {"$tuple": ["think", "раз"]}, {"$tuple": ["save", null]}, {"$tuple": ["think", "д…"]}, {"$tuple": ["save", null]}, {"$tuple": ["delta", "а"]}, {"$tuple": ["delta", "б"]}, {"$tuple": ["delta", "в"]}, {"$tuple": ["delta", "г"]}]]]
+  },
+  "test_mcp_reasoning_tool_calls_abort_and_legacy_completion": {
+    "_response": [
+      {"$tuple": [{"$tuple": ["стоп", null, [], "ответ"]}, {"in": 2, "out": 3}, 4.0, [{"in": 2, "out": 3}, "шаг", "end", "ответ"]]},
+      {"$tuple": [{"$tuple": [null, "stop", [{"$tuple": ["a", "f", "{}"]}], "ответ"]}, {"in": 2, "out": 3}, 4.0, [{"in": 2, "out": 3}, "шаг", "end", "ответ"]]},
+      {"$tuple": [{"$tuple": [null, "tool_calls", [{"$tuple": ["a", "f", "{}"]}], "ответ"]}, {"in": 2, "out": 3}, 4.0, [{"in": 2, "out": 3}, "шаг", "end", "ответ"]]},
+      {"$tuple": [{"$tuple": ["стоп", null, [], "ответ"]}, {"in": 2, "out": 3}, 4.0, [{"in": 2, "out": 3}]]},
+      {"$tuple": [{"$tuple": [null, "stop", [{"$tuple": ["a", "f", "{}"]}], "ответ"]}, {"in": 2, "out": 3}, 4.0, [{"in": 2, "out": 3}]]},
+      {"$tuple": [{"$tuple": [null, "tool_calls", [{"$tuple": ["a", "f", "{}"]}], "ответ"]}, {"in": 2, "out": 3}, 4.0, [{"in": 2, "out": 3}]]}
+    ]
+  }
+}
