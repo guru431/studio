@@ -315,7 +315,7 @@ SQLite `/var/lib/studio/studio.db` находится на локальном д
 
 Агенты — `code-activity.js`, `code-autocomplete.js`, `code-changes.js`, `code-chat-images.js`, `code-chat-manage.js`, `code-commands.js`, `code-computer.js`, `code-context.js`, `code-diagnostics.js`, `code-diff.js`, `code-followups.js`, `code-options.js`, `code-panel-split.js`, `code-progress.js`, `code-project-create.js`, `code-prompts.js`, `code-sessions.js`, `code-software.js`, `code-task-notice.js`, `code-usage.js`, `code-visualization-images.js`, `code-window.js`.
 
-Обработка файлов и медиа — `document-actions.js`, `table-analysis.js`, `media-folders.js`, `speech-feed.js`, `tool-media.js`, `translate-glossary.js`, `translate-photo.js`, `translate.js`, `voice-editor.js`.
+Обработка файлов и медиа — `document-actions.js`, `knowledge-compare.js` (сверка фраз в документах), `table-analysis.js`, `media-folders.js`, `speech-feed.js`, `tool-media.js`, `translate-glossary.js`, `translate-photo.js`, `translate.js`, `voice-editor.js`.
 
 Проекты — `project-file-uploads.js`, `project-members.js`, `project-mirrors.js`, `project-pin.js`, `project-popover.js`.
 

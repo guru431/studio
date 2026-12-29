@@ -73,6 +73,49 @@ def test_knowledge_base_in_settings_and_chip_in_chat(browser, live, width):
     assert not problems(r), r.get("log")
 
 
+@pytest.mark.parametrize("width", [320, 1280])
+def test_compare_phrases_counts_lines_and_reopens_a_masked_source(browser, live, width):
+    login = f"kb-compare-{width}"
+    live.add_user(login)
+    seed = r"""(async () => {
+      const {api} = API_MODULE;
+      const kb = await api('POST', '/api/knowledge', {name:'Акты'});
+      for (const [file, text] of [['one.txt', 'Начало\nЁлка ёлка\nКонец\nПароль: закрытое'],
+                                  ['two.txt', 'елка\nЕлка\nКонец\nПринято']]) {
+        await api('POST', '/api/knowledge/'+kb.id+'/documents', new Blob([text]),
+          {headers:{'x-studio-name':file}});
+      }
+      return true;
+    })()""".replace("API_MODULE", API)
+    test = browser.drive(live.url + "/", [*signin(login), ("wait", READY), ("eval", "seed", seed),
+        *go("settings/chat"), ("wait", "document.querySelector('#kb-compare-open:not([hidden])')"),
+        ("click", "#kb-compare-open"), ("wait", "document.querySelectorAll('#kb-compare .check input').length === 2"),
+        set_value("#kb-compare input[type=search]", "one.txt"), ("click", "#kb-compare .row .btn"),
+        ("eval", "one", "document.querySelectorAll('#kb-compare input:checked').length"),
+        set_value("#kb-compare input[type=search]", ""), ("click", "#kb-compare .row .btn"),
+        set_value("#kb-compare textarea", "ЕЛКА\nпринято\nЁлка"), ("click", "#kb-compare-run"),
+        ("wait", "document.querySelectorAll('#kb-compare tbody tr').length === 2"),
+        ("eval", "matrix", """[...document.querySelectorAll('#kb-compare tbody tr')].map(row =>
+          [...row.querySelectorAll('td')].map(t=>t.textContent).join(',')).sort()"""),
+        ("click", "#kb-compare .row .check input"),
+        ("eval", "missing", "document.querySelectorAll('#kb-compare tbody tr:not([hidden])').length"),
+        ("eval", "fit", "document.querySelector('#kb-compare').scrollWidth <= document.querySelector('#kb-compare').clientWidth"),
+        ("click", "#kb-compare tbody tr:not([hidden]) button"), ("wait", "document.querySelector('#kb-record pre')"),
+        ("eval", "lines", "document.querySelector('#kb-record pre').textContent"),
+        ("click", "#kb-record .check input"), ("eval", "nearby", "document.querySelector('#kb-record pre').textContent"),
+        set_value("#kb-record input[type=search]", "закрытое"),
+        ("eval", "masked", "document.querySelector('#kb-record pre').textContent"),
+        ("eval", "page", NO_OVERFLOW)], width=width, mobile=width == 320)
+    assert not test.get("failed") and not problems(test), test
+    values = test["values"]
+    assert values["one"] == 1 and values["matrix"] == ["1,0", "2,1"] and values["missing"] == 1
+    assert values["lines"] == "Ёлка ёлка"
+    assert values["nearby"] == "1 · Начало\n2 · Ёлка ёлка\n3 · Конец"
+    assert values["masked"] == "Совпадений нет"
+    assert values["fit"] and values["page"]
+    assert not any("/show/" in url for url in test["sent"])
+
+
 def test_admin_source_and_shared_base(browser, live):
     """Панель: источник — только общие подключения (без них — «поиск по словам»), общая база создаётся формой."""
     live.add_user("kb-admin", is_admin=True)

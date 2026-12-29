@@ -95,7 +95,13 @@ In Agents the menu also includes skills from the project folder. Buttons in an e
 
 The model receives relevant excerpts. If an answer is missing, check that the scan has readable text and narrow the file name, dates or query. Built-in tools can find mentions and people mentioned together without asking a model to summarize them.
 
+### Check documents
+
+In knowledge base settings, select **Check documents**. Choose up to 12 files and enter up to eight phrases, one per line. Select **Check** to see how many lines contain each phrase. Filter for **Only documents missing phrases**. Select a count and turn on **Include surrounding lines** to read the context. Matching ignores case, leaves masked fields hidden and runs without a model.
+
 ### Track an assignment
+
+Choose **Next 7 days** for open tasks due this week starting today or **Overdue** for missed deadlines. Run the search. For meetings, you can select the last 7 or 30 days.
 
 Under **Knowledge base**, choose meetings or deadlines. Filter by period, assignee and status. Limit matches to the assignment line to avoid unrelated text. Mark an item complete or reopen it. Personal marks are private. Administrators manage shared marks. Excel and PDF downloads contain the first page of the filtered results, up to 100 rows.
 
@@ -355,6 +361,8 @@ In the viewer, retry to generate again or return the frame and settings to the i
 
 ::image sound Choose Names to label speakers. Edit corrects the text or speaker of an individual line.
 
+Use **Find in transcript** and narrow the results by speaker or edited turns. Enter and Shift+Enter move between matches. **Follow speech** scrolls to the visible turn during playback. Listen to samples in **Names** before assigning a name.
+
 ### Review and hand off
 
 Save edits before downloading. Check names, amounts, deadlines and speaker changes. Reset edits to restore the machine transcript. **Download** offers TXT, DOCX and SRT subtitles. Look for automatically prepared minutes with the transcript.
@@ -503,6 +511,8 @@ For ntfy, supply an HTTPS server, topic and optional token. Save and subscribe i
 ## search Search and history
 
 ### Pick a search scope
+
+Select **Exact phrase** to search for consecutive words. **Pin search** keeps your query, filters and dates in this tab until it reloads or locks. Select a pinned search for fresh results. **Reset all** clears the fields and keeps your pins.
 
 - The magnifying glass in the Studio bar searches history. Enter word prefixes and filter by section, model and date. Filters work on their own. All search terms must match. Try “walk” instead of “walks”.
 - Results include titles, conversations, documents, image and video prompts, corrected transcripts, original texts and translations. For long documents the index covers up to the first 200,000 characters. Locked sections are hidden.

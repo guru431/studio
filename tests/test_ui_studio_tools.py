@@ -110,6 +110,49 @@ def test_project_link_password_and_file_in_public_view(browser, live, cdp_proces
     assert not got.get("failed") and got["values"]["body"] == "sample", got
 
 
+def test_record_ranges_and_deadline_counts_use_the_account_day(browser, live, monkeypatch):
+    import clock
+    from datetime import datetime
+    from test_ui_browser import live_sql
+
+    login = "record-period"
+    uid = live.add_user(login)
+    live_sql(live, "UPDATE users SET timezone = 'America/New_York' WHERE id = ?", (uid,))
+    stamp = datetime.fromisoformat('2026-03-09T02:30:00+00:00').timestamp()
+    monkeypatch.setattr(clock, 'NOW', lambda: stamp)
+    seed = r"""(async () => {
+      Date.now = () => Date.parse('2026-03-09T02:30:00Z');
+      const {api} = API_MODULE;
+      const kb = await api('POST', '/api/knowledge', {name:'Tasks'});
+      const text = 'Срок 2026-03-07\nСрок 2026-03-08\nСрок 2026-03-14\nСрок 2026-03-15';
+      await api('POST', '/api/knowledge/'+kb.id+'/documents', new Blob([text]),{headers:{'x-studio-name':'notes.txt'}});
+      return true;
+    })()""".replace("API_MODULE", API)
+    dates = "[...document.querySelectorAll('#studio-tools input[type=date]')].map(e=>e.value)"
+    summary = "document.querySelector('.tool-result > .muted').textContent"
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), ("eval", "seed", seed),
+        ("click", "#myfiles-open"), ("click", "#myfiles-tools"), set_value("#tool-operation", "meetings"),
+        ("click", ".record-periods [data-period='7']"), ("eval", "past", dates),
+        set_value("#tool-operation", "deadlines"), ("click", ".record-periods [data-period='7']"),
+        ("eval", "ahead", dates), set_value("#studio-tools input[type=number][value='100']", "1"),
+        ("click", "#tool-run"), ("wait", "document.querySelector('.tool-records .check')"),
+        ("eval", "before", summary), ("click", ".tool-records .check input"),
+        ("wait", "!document.querySelector('.tool-records .check input').disabled"),
+        ("eval", "after", summary), ("click", ".tool-result > button"),
+        ("wait", "document.querySelector('.tool-result > button').hidden"),
+        ("eval", "page", "document.querySelector('.tool-records').textContent"),
+        ("click", ".record-periods [data-period='overdue']"),
+        ("click", "#tool-run"), ("wait", "document.querySelector('.tool-records .check')"),
+        ("eval", "late", "document.querySelector('.tool-records').textContent")], width=320, mobile=True)
+    assert not result.get("failed") and not problems(result), result
+    values = result["values"]
+    assert values["past"] == ["2026-03-02", "2026-03-08"]
+    assert values["ahead"] == ["2026-03-08", "2026-03-14"]
+    assert "За 7 дней · 2" in values["before"] and "За 7 дней · 1" in values["after"]
+    assert "2026-03-08" in values["page"] and "2026-03-14" in values["page"]
+    assert "2026-03-07" in values["late"] and "2026-03-08" not in values["late"]
+
+
 def test_meeting_table_opens_source_and_temporarily_reveals_a_field(browser, live):
     login = "tools-records"
     live.add_user(login)

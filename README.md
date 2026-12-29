@@ -43,7 +43,7 @@ A new chat offers **98 actions in 16 groups**. Search by task or file type, atta
 | Notes or a transcript | Fill a DOCX template, extract decisions or turn headings into PowerPoint slides. |
 | A spreadsheet | Summarize selected columns, chart groups or merge rows into a Word template. |
 | An email or archive | Read EML or MSG, extract attachments and save the folder structure in a project. |
-| A knowledge base | Trace a claim to its page or spreadsheet row, find related mentions and export meetings or deadlines to XLSX or PDF. |
+| A knowledge base | Check up to 12 documents for eight phrases, spot omissions and read matching lines in context. Find related mentions and export meetings or deadlines to XLSX or PDF. |
 | A video or subtitle file | Check subtitle timing, translate SRT or VTT and dub a clip line by line in the background. Download the MP4 and both subtitle tracks. |
 | A folder of files | Search by pattern, write text, package selected files as a ZIP and retrieve job results. |
 

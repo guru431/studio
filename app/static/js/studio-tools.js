@@ -6,6 +6,7 @@ import { button, el, field, openDialog, words } from './ui.js';
 import { language, tr } from './i18n.js';
 import { computer, printFile, printText, records } from './document-actions.js';
 import { mediaTask, faceEditor } from './tool-media.js';
+import { calendarRange } from './time.js';
 
 const knowledgeTasks = [
   [tr("Досье с источниками"),
@@ -212,6 +213,29 @@ const hints = {
 const BASE = '/api/my-files/tools';
 const small = (title, run) => button(title, { type: 'button', class: 'btn btn-sm' }, run);
 
+function recordPeriods(inputs, deadlines) {
+  const choose = (label, days, status) => {
+    const option = small(label, () => {
+      const range = days && calendarRange(days, undefined, deadlines);
+      inputs.start.value = range?.since || '';
+      inputs.end.value = range?.until || '';
+      if (deadlines) {
+        inputs.days.value = '';
+        inputs.status.value = status;
+      }
+      inputs.start.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    option.dataset.period = status === 'overdue' ? status : days;
+    return option;
+  };
+  return el('div', { class: 'row record-periods' },
+    deadlines ? choose(tr("Просрочено"), 0, 'overdue') : null,
+    choose(tr("Сегодня"), 1, 'open'),
+    choose(deadlines ? tr("Ближайшие 7 дней") : tr("Последние 7 дней"), 7, 'open'),
+    choose(deadlines ? tr("Ближайшие 30 дней") : tr("Последние 30 дней"), 30, 'open'),
+    choose(deadlines ? tr("Все сроки") : tr("Все даты"), 0, 'all'));
+}
+
 function control(key) {
   if (key === 'voice_language') return el('select', { class: 'input' },
     ...Object.entries({ auto: tr("Авто"), ru: 'Русский', en: 'English', zh: '中文', ja: '日本語', ko: '한국어',
@@ -353,6 +377,9 @@ export function studioTools(host, { attach, start = 'slides', restricted = false
         : name === 'when' ? (key === 'calendar' ? tr("Или месяц и год, например март 2026") : tr("Или сегодня, завтра"))
         : name === 'sheet' && key === 'table' ? tr("Имя нового листа") : name === 'start' && key === 'rates' ? tr("На дату или с даты")
         : name === 'text' && key === 'fill' ? tr("Черновик протокола") : labels[name] || name.toUpperCase();
+      if (name === 'start' && (key === 'deadlines' || key === 'meetings')) {
+        fields.append(recordPeriods(inputs, key === 'deadlines'));
+      }
       fields.append(field(label, input));
     }
     if (inputs.text) inputs.text.value = text;

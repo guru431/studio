@@ -62,7 +62,7 @@ import { modelChoiceOptions, modelLabel, sourceOptions } from './models.js';
 import { picker } from './picker.js';
 import { SPEECH_LANGUAGES, recordingName } from './mic.js';
 import { SCREEN_STOPS, discard, meeting, pendingRecordings, restore, startMeeting } from './recorder.js';
-import { el, field, openDialog, renameDialog, withCard, words } from './ui.js';
+import { button, el, field, openDialog, renameDialog, withCard, words } from './ui.js';
 import { groupHeader } from './section-tabs.js';
 
 const POLL_MS = 3000;
@@ -214,6 +214,80 @@ const speakerLabels = segments => [...new Set(segments.map(s => s.original_label
 /** Текст расшифровки — как выгрузка .txt. */
 export function asText(segments) {
   return segments.map((s) => `${s.speaker ? `${speakerName(s)} · ` : ''}${clock(s.start)}\n${turnText(s)}\n`).join('\n');
+}
+
+function findTurns(segments, turns, audio) {
+  const prompt = tr("Найти в расшифровке");
+  const text = el('input', { class: 'input', id: 'tr-find', type: 'search', autocomplete: 'off', maxlength: 200,
+    placeholder: prompt, 'aria-label': prompt });
+  const speakers = new Map();
+  for (const s of segments) {
+    if (!s.label) continue;
+    if (!speakers.has(s.label)) speakers.set(s.label, { name: speakerName(s), count: 0 });
+    speakers.get(s.label).count++;
+  }
+  const who = el('select', { class: 'input', id: 'tr-find-who', 'aria-label': tr("По собеседнику") },
+    el('option', { value: '' }, tr("Все собеседники")), ...[...speakers].map(([label, row]) =>
+      el('option', { value: label }, `${row.name} · ${row.count}`)));
+  const changed = el('input', { type: 'checkbox', id: 'tr-find-edited' });
+  const status = el('span', { class: 'muted small', role: 'status' });
+  const prev = button(tr("Предыдущая"), { class: 'btn btn-sm' }, () => move(-1));
+  const next = button(tr("Следующая"), { class: 'btn btn-sm' }, () => move(1));
+  const reset = button(tr("Сбросить фильтры"), { class: 'btn-link' }, () => {
+    text.value = who.value = '';
+    changed.checked = false;
+    update();
+  });
+  const controls = el('div', { class: 'tr-find' }, text, speakers.size ? who : null,
+    segments.some(s => s.edited || s.original_label)
+      ? el('label', { class: 'check' }, changed, tr("Только изменённые")) : null,
+    el('div', { class: 'tr-moves' }, prev, next, status, reset));
+  const rows = [...turns.children];
+  let matches = rows, at = -1;
+  function move(step) {
+    if (!matches.length) return;
+    matches[at]?.classList.remove('tr-found');
+    at = ((at < 0 && step < 0 ? 0 : at) + step + matches.length) % matches.length;
+    const node = matches[at];
+    node.classList.add('tr-found');
+    (node.querySelector('mark') || node).scrollIntoView({ block: 'center' });
+    status.textContent = tr("Реплика {0} из {1}", at + 1, matches.length);
+  }
+  function update() {
+    const term = text.value.trim();
+    const pattern = term && new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[ёе]/gi, '[её]'), 'iu');
+    matches[at]?.classList.remove('tr-found');
+    at = -1;
+    matches = [];
+    rows.forEach((node, i) => {
+      const s = segments[i];
+      const line = node.querySelector('.tr-text');
+      const value = turnText(s);
+      const hit = pattern && pattern.exec(value);
+      node.hidden = !!((term && !hit) || (who.value && s.label !== who.value)
+        || (changed.checked && !(s.edited || s.original_label)));
+      if (line.firstElementChild) line.textContent = value;
+      if (node.hidden) return;
+      matches.push(node);
+      if (hit) line.replaceChildren(value.slice(0, hit.index), el('mark', {}, hit[0]), value.slice(hit.index + hit[0].length));
+    });
+    status.textContent = matches.length ? tr("Реплик: {0}", matches.length) : tr("Совпадений нет");
+    prev.disabled = next.disabled = !matches.length;
+    reset.hidden = !text.value && !who.value && !changed.checked;
+  }
+  text.oninput = who.onchange = changed.onchange = update;
+  text.onkeydown = event => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      move(event.shiftKey ? -1 : 1);
+    }
+  };
+  if (audio) {
+    const follow = el('input', { type: 'checkbox', id: 'tr-follow' });
+    controls.append(el('label', { class: 'check' }, follow, tr("Следить за речью")));
+  }
+  update();
+  return controls;
 }
 
 function build(view, ctx) {
@@ -519,10 +593,51 @@ function build(view, ctx) {
       list: suggestions.id, placeholder: serverMessage(label), 'aria-label': tr("Имя: {0}", serverMessage(label)),
       value: item.names[label] || '' }));
     const fail = el('p', { class: 'error' });
+    const same = el('p', { class: 'muted small', role: 'status' });
+    function checkNames() {
+      const names = inputs.map(input => input.value.trim().toLowerCase()).filter(Boolean);
+      same.textContent = names.length !== new Set(names).size
+        ? tr("Одно имя у нескольких голосов. Проверьте примеры, если это разные люди.") : '';
+    }
+    inputs.forEach(input => { input.oninput = checkNames; });
+    checkNames();
+    const voices = new Map(labels.map(label => [label, []]));
+    for (const segment of item.segments) {
+      const clips = voices.get(segment.label);
+      if (clips?.length < 3 && !segment.system) clips.push(segment);
+    }
+    let preview = null;
+    function listen(segment) {
+      const player = audio;
+      preview?.();
+      const stopAt = Math.min(segment.start + 12, segment.end > segment.start ? segment.end : Infinity);
+      const progress = () => { if (player.currentTime >= stopAt) stop(); };
+      const stop = () => {
+        player.removeEventListener('timeupdate', progress);
+        player.pause();
+        preview = null;
+        pause.hidden = true;
+      };
+      preview = stop;
+      pause.hidden = false;
+      player.addEventListener('timeupdate', progress);
+      seek(segment.start, true);
+    }
+    const pause = button(tr("Пауза"), { class: 'btn btn-sm', hidden: true }, () => preview?.());
+    const samples = label => {
+      const examples = voices.get(label);
+      if (!examples.length) return null;
+      return el('details', { class: 'tr-example' }, el('summary', {}, tr("Примеры реплик")),
+        ...examples.map(s => el('p', {}, audio
+          ? button(clock(s.start), { class: 'btn btn-sm', 'aria-label': tr("Слушать с {0}", clock(s.start)) },
+            () => listen(s)) : clock(s.start), ' ', s.text.length > 180 ? s.text.slice(0, 180) + '…' : s.text)));
+    };
     const save = el('button', { type: 'button', class: 'btn btn-accent', id: 'tr-names-save' }, tr("Сохранить"));
-    const dialog = openDialog(root, { id: 'tr-names-dialog', title: tr("Имена собеседников"), actions: [save],
-      body: [...labels.map((label, i) => el('label', { class: 'tr-name-row' }, el('span', {}, `${serverMessage(label)} →`), inputs[i])),
-        suggestions, fail] });
+    const dialog = openDialog(root, { id: 'tr-names-dialog', lockSection: 'transcribe', title: tr("Имена собеседников"), actions: [pause, save],
+      body: [...labels.flatMap((label, i) => [
+        el('label', { class: 'tr-name-row' }, el('span', {}, `${serverMessage(label)} →`), inputs[i]), samples(label)]),
+        suggestions, same, fail] });
+    dialog.addEventListener('close', () => preview?.());
     api('GET', '/api/transcripts/speaker-names').then(({ items }) => {
       if (dialog.open) suggestions.replaceChildren(...items.map((value) => el('option', { value })));
     }).catch(() => {});
@@ -701,8 +816,11 @@ function build(view, ctx) {
       segments.forEach((s, i) => { if (s.start <= audio.currentTime) at = i; });
     }
     for (const node of body.querySelectorAll('.tr-turn')) {
-      if (Number(node.dataset.index) === at) node.setAttribute('aria-current', 'true');
-      else node.removeAttribute('aria-current');
+      if (Number(node.dataset.index) !== at) node.removeAttribute('aria-current');
+      else if (!node.hasAttribute('aria-current')) {
+        node.setAttribute('aria-current', 'true');
+        if (!node.hidden && body.querySelector('#tr-follow:checked')) node.scrollIntoView({ block: 'center' });
+      }
     }
   }
 
@@ -884,7 +1002,9 @@ function build(view, ctx) {
     nodes.push(...playerOf(item));
     if (item.segments) {
       const labels = speakerLabels(item.segments);
-      nodes.push(el('div', { class: 'tr-turns' }, ...item.segments.map((s, i) => turnNode(s, i, labels, item.names))));
+      const turns = el('div', { class: 'tr-turns' }, ...item.segments.map((s, i) => turnNode(s, i, labels, item.names)));
+      if (!editing && item.segments.length) nodes.push(findTurns(item.segments, turns, audio));
+      nodes.push(turns);
       if (item.files?.length) nodes.push(el('div', { class: 'mcp-files' }, ...item.files.map(file =>
         el('a', { href: `/api/media/${encodeURIComponent(file.id)}?download=1`, download: file.name }, file.name))));
       if (editing) {

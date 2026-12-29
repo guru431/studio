@@ -10,7 +10,7 @@ import { api } from './api.js';
 import { icon } from './icons.js';
 import { accessPicker } from './mcp-settings.js';
 import { popupPanel } from './menu.js';
-import { documentButton } from './document-actions.js';
+import { compareKnowledge, documentButton } from './document-actions.js';
 import { button, el, field, openDialog, words } from './ui.js';
 
 const ACCEPT = ['.pdf', '.docx', '.xlsx', '.pptx', '.epub', '.fb2', '.eml', '.msg', '.srt', '.txt', '.md', '.csv', '.tsv', '.json', '.jsonl', '.xml', '.yaml', '.yml', '.toml',
@@ -102,6 +102,8 @@ function createForm(id, onCreate) {
 /** «Настройки» → «Чат»: свои базы и открытые учётке общие. */
 export function knowledgeBlock() {
   const list = el('div', { id: 'kb-list' });
+  const compare = button(tr("Сверить документы"), { id: 'kb-compare-open', class: 'btn btn-sm', hidden: true },
+    () => compareKnowledge(root));
   const note = el('p', { class: 'status', id: 'kb-status', 'aria-live': 'polite' });
   const root = el('section', { class: 'block', id: 'knowledge-settings' }, el('h2', {}, tr("Базы знаний")),
     el('p', { class: 'muted' }, tr("Документы для поиска в чате: выберите базы чипом «Знания» в поле ввода. Удалённое лежит в корзине 14 дней.")));
@@ -119,6 +121,7 @@ export function knowledgeBlock() {
   async function reload() {
     try {
       const { items } = await api('GET', '/api/knowledge');
+      compare.hidden = !items.some(base => base.documents.length);
       list.replaceChildren(...items.map(baseNode));
       if (!items.length) list.append(el('p', { class: 'muted' }, tr("Баз знаний пока нет")));
     } catch (err) {
@@ -133,7 +136,7 @@ export function knowledgeBlock() {
     } catch (err) {
       say(note, words(err), 'error');
     }
-  }), list, note);
+  }), compare, list, note);
   queueMicrotask(reload);
   return root;
 }

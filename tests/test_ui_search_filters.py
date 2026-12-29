@@ -40,3 +40,29 @@ def test_fast_search_dates_use_the_accounts_day_and_work_with_quotes(browser, li
     assert result["values"]["reset"] == ["", "", ""]
     assert result["values"]["cleared"]
     assert not problems(result), problems(result)
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_pin_restores_a_phrase_and_section_but_lock_forgets_it(browser, live, width):
+    login = f"pinned-{width}"
+    uid = live.add_user(login)
+    for key, prompt in [("together", "белый кот"), ("apart", "белый пушистый кот")]:
+        live_sql(live, "INSERT INTO images(id, user_id, kind, model, prompt, size, seed, state, detail, created)"
+                       " VALUES (?, ?, 'generation', 'flux', ?, '1024x1024', 1, 'done', '', ?)",
+                 (login + key, uid, prompt, 1800000000))
+    result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("search"),
+        ("wait", "document.querySelector('#search-q')"), ("click", ".search-chips [data-section=photo]"),
+        set_value("#search-q", "белый кот"), ("wait", search_ready(2)), ("click", "#search-exact"),
+        ("wait", search_ready(1)), set_value("#search-since", "2026-01-01"), ("wait", search_ready(1)),
+        ("click", "#search-pin"), ("click", "#search-clear"),
+        ("wait", "document.querySelector('#search-results').dataset.state === 'idle'"),
+        *go("settings"), ("wait", "document.querySelector('.settings-nav')"), *go("search"),
+        ("click", "#search-pins summary"), ("click", "#search-pins .btn"), ("wait", search_ready(1)),
+        ("eval", "restored", """[document.querySelector('#search-q').value,document.querySelector('#search-since').value,
+          document.querySelector('.search-chips [aria-pressed=true]').dataset.section,location.hash]"""),
+        ("eval", "forgot", """(() => {document.dispatchEvent(new CustomEvent('studio-sections-locked',{detail:{sections:['photo']}}));
+          return document.querySelector('#search-pins').hidden && !document.querySelector('#search-pins .btn');})()""")],
+        width=width, mobile=width == 320)
+    assert not result.get("failed") and not problems(result), result
+    assert result["values"]["restored"] == ['"белый кот"', '2026-01-01', 'photo', '#/search']
+    assert result["values"]["forgot"]

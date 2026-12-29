@@ -28,7 +28,7 @@ import { fieldBox } from './field.js';
 import { HREF } from './jobs.js';
 import { svg } from './icons.js';
 import { historyPairs, NAMES } from './sections-meta.js';
-import { el, words } from './ui.js';
+import { button, el, words } from './ui.js';
 import { modelLabel } from './models.js';
 
 export const SEARCH_PAUSE_MS = 300;
@@ -52,17 +52,25 @@ const HAS_WORD = /[\p{L}\p{N}]/u;
 /** Строка диалога ведёт к своему сообщению: в адресе — только id (`?m=`), не слова поиска. */
 const MESSAGE_HREF = /^chat\/[\w-]+\?m=[\w-]+$/;
 
-const memory = { q: '', section: '', model: '', since: '', until: '' };
+const emptySearch = { q: '', section: '', model: '', since: '', until: '' };
+const memory = { ...emptySearch };
+const pinned = new Map();  // Только условия, без результатов и обращений к компьютерам.
 /** Последний ответ «Агентов» и запись истории (метка `entry` роутера), где он получен: возврат из чата «Назад» на ту же
  * запись не ищет заново; новое открытие поиска — новая запись — ищет (новые чаты по тому же слову). */
 const codeFound = { q: '', groups: null, entry: null };
 let returnTo = null;
 let screen = null;
-document.addEventListener('studio-locked', () => { returnTo = null; codeFound.groups = null; });
-// срок частичной защиты истёк (lock.js): выдача с кусками закрытых разделов уходит, тот же запрос — заново
-document.addEventListener('studio-sections-locked', () => {
+function clearPrivateSearches() {
   returnTo = null;
   codeFound.groups = null;
+  pinned.clear();
+  screen?.paintPins();
+}
+document.addEventListener('studio-locked', clearPrivateSearches);
+document.addEventListener('studio-signed-out', clearPrivateSearches);
+// срок частичной защиты истёк (lock.js): выдача с кусками закрытых разделов уходит, тот же запрос — заново
+document.addEventListener('studio-sections-locked', () => {
+  clearPrivateSearches();
   if (screen) screen.forget();
 });
 
@@ -151,6 +159,24 @@ function mountScreen(view, ctx) {
     ...PERIODS.map(([days, label]) => el('button', { type: 'button', class: 'chip',
       'data-days': days, 'aria-pressed': 'false' }, label)));
   const reset = el('button', { type: 'button', id: 'search-reset', class: 'btn-link' }, tr("сбросить"));
+  const quoted = () => /^"[^"]+"$/.test(q.value.trim());
+  const exact = button(tr("Точная фраза"), { class: 'chip', id: 'search-exact' }, () => {
+    const text = q.value.trim();
+    q.value = memory.q = quoted() ? text.slice(1, -1) : `"${text}"`;
+    run();
+  });
+  const saved = el('details', { id: 'search-pins' });
+  const pin = button(tr("Закрепить поиск"), { class: 'btn-link', id: 'search-pin' }, () => {
+    const key = JSON.stringify(memory);
+    if (pinned.has(key)) pinned.delete(key);
+    else {
+      pinned.set(key, { ...memory });
+      saved.open = true;
+    }
+    paintPins();
+  });
+  const clear = button(tr("Сбросить всё"), { class: 'btn-link', id: 'search-clear' }, () => restoreSearch(emptySearch));
+  periods.append(exact, pin, clear);
   const status = el('p', { id: 'search-status', class: 'muted small', 'aria-live': 'polite' });
   const results = el('div', { id: 'search-results', 'data-state': 'idle' });
   const moreBtn = el('button', { type: 'button', id: 'search-more', class: 'btn', hidden: true }, tr("Показать ещё"));
@@ -159,11 +185,48 @@ function mountScreen(view, ctx) {
     el('label', { for: until.id }, tr("по")), until, reset);
   view.append(el('header', { class: 'head' }, el('h1', {}, NAMES.search)),
     el('div', { class: 'page search-page' },
-      field.box, field.error, chips, filters, periods,
+      field.box, field.error, chips, filters, periods, saved,
       status, results, moreBtn));
   let stopped = false;
   let codeBusy = false;        // поиск «Агентов» в пути: следующий — после него (мост держит один поиск)
   let codeAgain = false;
+
+  function actions() {
+    const value = q.value.trim();
+    exact.hidden = !HAS_WORD.test(value) || (!quoted() && (value.includes('"') || value.length + 2 > q.maxLength));
+    exact.setAttribute('aria-pressed', String(quoted()));
+    pin.textContent = pinned.has(JSON.stringify(memory)) ? tr("Открепить") : tr("Закрепить поиск");
+    pin.hidden = !(HAS_WORD.test(value) || memory.section || memory.model || memory.since || memory.until)
+      || !!(memory.since && memory.until && memory.since > memory.until);
+    clear.hidden = !Object.values(memory).some(Boolean);
+  }
+  function paintPins() {
+    actions();
+    saved.hidden = !pinned.size;
+    saved.replaceChildren(el('summary', {}, tr("Закреплённые запросы ({0})", pinned.size)),
+      el('p', { class: 'muted small' }, tr("Только в этой вкладке до перезагрузки или блокировки. Даты сохраняются как выбраны.")));
+    for (const [key, search] of pinned) {
+      const label = [search.q, NAMES[search.section], search.model && modelLabel(search.model),
+        search.since && tr("с") + ' ' + search.since, search.until && tr("по") + ' ' + search.until].filter(Boolean).join(' · ');
+      const apply = button(label, { class: 'btn btn-sm' }, () => {
+        saved.open = false;
+        restoreSearch(search);
+      });
+      const remove = button(tr("Открепить"), { class: 'btn-link', 'aria-label': tr("Открепить запрос {0}", label) },
+        () => { pinned.delete(key); paintPins(); });
+      saved.append(el('div', { class: 'row' }, apply, remove));
+    }
+  }
+  function restoreSearch(search) {
+    Object.assign(memory, search);
+    q.value = memory.q;
+    since.value = memory.since;
+    until.value = memory.until;
+    for (const chip of chips.children) chip.setAttribute('aria-pressed', String(chip.dataset.section === memory.section));
+    paintModels();
+    paintPeriods();
+    run();
+  }
 
   function paintCode(groups) {
     const total = groups.reduce((n, g) => n + g.items.length, 0);
@@ -256,7 +319,7 @@ function mountScreen(view, ctx) {
   }
 
   function paintPeriods() {
-    for (const b of periods.children) {
+    for (const b of periods.querySelectorAll('[data-days]')) {
       const range = calendarRange(Number(b.dataset.days));
       b.setAttribute('aria-pressed', String(range.since === memory.since && range.until === memory.until));
     }
@@ -280,6 +343,7 @@ function mountScreen(view, ctx) {
 
   async function run(append = false, restore = null) {
     clearTimeout(timer);
+    actions();
     filters.hidden = periods.hidden = memory.section === 'code';
     if (memory.section === 'code') {
       asked += 1;
@@ -361,6 +425,7 @@ function mountScreen(view, ctx) {
 
   q.addEventListener('input', () => {
     memory.q = q.value;
+    actions();
     if (returnTo?.key !== JSON.stringify(wanted())) returnTo = null;
     later();
   });
@@ -399,6 +464,7 @@ function mountScreen(view, ctx) {
   reset.addEventListener('click', () => setPeriod('', ''));
   moreBtn.addEventListener('click', () => run(true));
 
+  paintPins();
   paintModels();
   paintPeriods();
   api('GET', '/api/search/models').then((out) => {
@@ -411,6 +477,7 @@ function mountScreen(view, ctx) {
   if (!restore && matchMedia('(hover: hover)').matches) q.focus();
   return {
     results,
+    paintPins,
     stop() { clearTimeout(timer); asked += 1; stopped = true; },
     forget() {
       items = [];

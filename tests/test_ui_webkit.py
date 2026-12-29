@@ -1416,6 +1416,66 @@ def test_code_chat_tabs_files_and_git_show_their_content(iphone, tmp_path):
 
 
 @pytest.mark.parametrize('size', [(320, 740), (1280, 800)])
+def test_english_review_controls_accept_taps_in_webkit(webkit, live, size):
+    import json
+    from conftest import T0
+    from test_ui_browser import live_sql
+
+    width, height = size
+    login = f"webkit-review-{width}"
+    uid = live.add_user(login)
+    tid = f"{uid:032x}"
+    result = json.dumps({"segments": [{"start": i, "end": i + 1, "speaker": "Собеседник 1",
+                                      "text": f"Minutes {i}."} for i in range(25)]})
+    live_sql(live, "INSERT INTO transcripts(id,user_id,model,name,source_media_id,state,detail,created,legacy_result)"
+             " VALUES (?,?,'whisperx','Minutes','','done','',?,?)", (tid, uid, T0, result))
+    signed = httpx.post(live.url + "/login", data={"login": login, "password": "password-123"})
+    assert signed.status_code == 303
+    cookie = "; ".join(f"{key}={value}" for key, value in signed.cookies.items())
+    with webkit.new_context(viewport={"width": width, "height": height}, has_touch=True, is_mobile=width < 600,
+                            extra_http_headers={"Cookie": cookie}) as context:
+        page = context.new_page()
+        errors = document_errors(page)
+        page.set_default_timeout(10000)
+        page.add_init_script("localStorage.setItem('studio-language','en')")
+        page.goto(live.url + "/#/search")
+        page.locator("#search-q").fill("Minutes")
+        page.locator("#search-exact").tap()
+        page.locator("#search-pin").tap()
+        page.locator("#search-clear").tap()
+        page.locator("#search-pins .btn").tap()
+        pw.expect(page.locator("#search-q")).to_have_value('"Minutes"')
+        fits(page)
+        page.goto(live.url + "/#/transcribe?id=" + tid)
+        page.locator("#tr-find").fill("Minutes")
+        page.get_by_role("button", name="Previous", exact=True).tap()
+        pw.expect(page.locator(".tr-found .tr-text")).to_have_text("Minutes 24.")
+        pw.expect(page.locator(".tr-found")).to_be_in_viewport()
+        assert page.locator(".tr-content").evaluate("e => e.scrollWidth <= e.clientWidth")
+        fits(page)
+        page.evaluate("""async () => {
+          const {api} = await import('/static/js/api.js');
+          const kb = await api('POST','/api/knowledge',{name:'Minutes'});
+          await api('POST','/api/knowledge/'+kb.id+'/documents',new Blob(['One\\nTwo']),
+            {headers:{'x-studio-name':'minutes.txt'}});
+        }""")
+        page.goto(live.url + "/#/settings/chat")
+        page.locator("#kb-compare-open").tap()
+        page.locator("#kb-compare .project-file-picker input").tap()
+        page.locator("#kb-compare textarea").fill("One\nTwo")
+        page.locator("#kb-compare-run").tap()
+        page.locator("#kb-compare tbody button").last.tap()
+        pw.expect(page.locator("#kb-record pre")).to_have_text("Two")
+        page.locator("#kb-record .check input").tap()
+        pw.expect(page.locator("#kb-record pre")).to_contain_text("One")
+        for dialog in ["#kb-record", "#kb-compare"]:
+            assert page.locator(dialog).evaluate("e => e.scrollWidth <= e.clientWidth")
+            page.locator(dialog + " > .actions .dialog-close").tap()
+        fits(page)
+        assert not errors
+
+
+@pytest.mark.parametrize('size', [(320, 740), (1280, 800)])
 def test_search_opens_a_long_chat_at_the_found_message_in_webkit(webkit, live, size):
     """Переход из поиска к сообщению в WebKit. Привязки прокрутки (overflow-anchor) нет у Safari до 18 — она
     выключена и здесь: длинные ответы выше, дорисованные кадрами после перехода, увели бы сообщение вниз, а

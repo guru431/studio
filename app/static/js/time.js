@@ -50,9 +50,9 @@ export function calendarDay(stamp) {
   return { ...parts, number: Date.UTC(parts.year, parts.month - 1, parts.day) / DAY_MS };
 }
 
-/** Включительный период из календарных дат, оканчивающийся днём пояса учётки. */
-export function calendarRange(days, stamp = Date.now() / 1000) {
-  const last = calendarDay(stamp).number;
+/** Период до сегодняшнего дня включительно, а для предстоящих сроков — начиная с него. */
+export function calendarRange(days, stamp = Date.now() / 1000, forward = false) {
+  const last = calendarDay(stamp).number + (forward ? days - 1 : 0);
   const iso = (day) => new Date(day * DAY_MS).toISOString().slice(0, 10);
   return { since: iso(last - days + 1), until: iso(last) };
 }

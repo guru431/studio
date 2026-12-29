@@ -5,7 +5,8 @@ import httpx
 import pytest
 
 from conftest import T0
-from test_ui_browser import READY, NO_OVERFLOW, add_gateway, go, problems, set_value, signin, browser, live, live_sql  # noqa: F401
+from test_ui_browser import (READY, NO_OVERFLOW, add_gateway, go, problems, set_value, signin, browser,  # noqa: F401
+                             live, live_sql, transcribed)
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
@@ -39,6 +40,35 @@ def test_sound_renders_old_and_new_transcripts_in_the_same_history(browser, live
     assert not run.get("failed") and not problems(run), run
     assert run["values"]["entries"] == ["Новая запись", "Старая запись"]
     assert run["values"]["single"] and run["values"]["fit"]
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_review_by_speaker_phrase_and_edits_keeps_the_original_audio_index(browser, live, width):
+    login = f"tr-find-{width}"
+    live.add_user(login)
+    shown = "[...document.querySelectorAll('.tr-turn:not([hidden])')].map(row=>row.dataset.index)"
+    run = browser.drive(live.url + "/", [*transcribed(login),
+        set_value("#tr-find", "день."), ("eval", "matched", shown),
+        ("eval", "hit", "document.querySelector('.tr-turn mark')?.textContent"),
+        ("click", ".tr-moves .btn"),
+        ("eval", "turn", "document.querySelector('.tr-found').dataset.index"),
+        set_value("#tr-find-who", "Собеседник 1"), ("eval", "none", shown),
+        ("click", ".tr-moves .btn-link"), ("eval", "all", shown),
+        ("click", "#tr-names"), ("click", ".tr-example summary"),
+        ("eval", "samples", "document.querySelector('.tr-example p').textContent"),
+        ("click", ".tr-example p button"), ("wait", "!document.querySelector('audio.tr-audio').paused"),
+        ("click", "#tr-names-dialog .dialog-close"), ("click", "#tr-edit"),
+        ("wait", "document.querySelector('audio.tr-audio').paused"),
+        set_value(".tr-turn[data-index='1'] .tr-edit-text", "Ёж [тест]."), ("click", "#tr-save"),
+        ("wait", "document.querySelector('#tr-find-edited')"), ("click", "#tr-find-edited"),
+        ("eval", "edits", shown), set_value("#tr-find", "еж ["), ("click", ".tr-turn:not([hidden]) .tr-seek"),
+        ("wait", "document.querySelector('.tr-turn[aria-current=true]')?.dataset.index === '1'"),
+        ("eval", "fits", NO_OVERFLOW)], width=width, mobile=width == 320)
+    assert not run.get("failed") and not problems(run), run
+    v = run["values"]
+    assert v["matched"] == v["edits"] == ["1"] and v["hit"] == "день." and v["turn"] == "1"
+    assert v["none"] == [] and v["all"] == ["0", "1"]
+    assert "Здравствуйте." in v["samples"] and v["fits"]
 
 
 #: загрузка не уходит в сеть: заголовки XHR записи — в window.sent

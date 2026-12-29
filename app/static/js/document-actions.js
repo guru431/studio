@@ -1,4 +1,5 @@
 import { indexedWorkbook } from './table-analysis.js';
+import { compareDialog, sourceLines } from './knowledge-compare.js';
 import { api } from './api.js';
 import { tr } from './i18n.js';
 import { button, computerPin, el, field, openDialog, words } from './ui.js';
@@ -86,13 +87,20 @@ export function evidence(text, id) {
   return node;
 }
 
+export function compareKnowledge(host) {
+  compareDialog(host, (doc, phrase) => documentButton(doc.id, doc.name, 'kb-source', phrase));
+}
+
 export function knowledgeDocuments(host, { id, title }) {
   const search = el('input', { type: 'search', class: 'input' });
   const list = el('div', { class: 'project-file-picker', role: 'status' }, '…');
-  const dialog = openDialog(host, { id: 'quick-knowledge', title,
+  const dialog = openDialog(host, { id: 'quick-knowledge', title, lockSection: 'chat',
     body: [field(tr("Поиск по базе и названию документа"), search), list], cancelText: tr("Закрыть") });
   api('GET', '/api/knowledge').then(({ items }) => {
     if (!dialog.open) return;
+    if (id === 'kb-source' && items.some(base => base.documents.length)) {
+      list.before(action(tr("Сверить документы"), () => compareKnowledge(dialog)));
+    }
     function paint() {
       const query = search.value.toLowerCase().trim();
       const rows = [];
@@ -108,7 +116,7 @@ export function knowledgeDocuments(host, { id, title }) {
   }).catch(e => { list.textContent = words(e); });
 }
 
-export function documentButton(id, label = tr("Весь документ"), mode = '') {
+export function documentButton(id, label = tr("Весь документ"), mode = '', phrase = '') {
   return action(label, async (event) => {
     const box = el('div', { role: 'status' }, '…');
     const dialog = openDialog(event.currentTarget.parentElement, { id: 'kb-record', lockSection: 'chat', title: label, body: [box], cancelText: tr("Закрыть") });
@@ -122,18 +130,21 @@ export function documentButton(id, label = tr("Весь документ"), mode
       if (mode === 'kb-password' && !result.masked) box.append(el('p', {}, tr("Скрытых полей в документе нет.")));
       if (result.masked) box.append(el('p', {}, tr("Значения скрыты. Нажмите на плашку, чтобы увидеть на 120 секунд.")));
       if (result.name.toLowerCase().endsWith('.xlsx') && !['kb-file', 'kb-password'].includes(mode)) indexedWorkbook(box, path);
-      if (mode === 'kb-source') {
-        const find = el('input', { type: 'search', class: 'input' });
+      if (!['kb-file', 'kb-password'].includes(mode)) {
+        const find = el('input', { type: 'search', class: 'input', autocomplete: 'off', value: phrase });
+        const nearby = el('input', { type: 'checkbox' });
+        const count = el('span', { class: 'muted small' });
         const excerpt = el('div');
-        find.oninput = () => {
-          const term = find.value.trim().toLowerCase();
-          const text = term ? result.text.split('\n').filter(line => line.toLowerCase().includes(term)).join('\n') : result.text;
+        nearby.onchange = find.oninput = () => {
+          const { text, hits } = sourceLines(result.text, find.value, nearby.checked);
+          count.textContent = find.value.trim() ? tr("Строк с совпадениями: {0}", hits) : '';
           excerpt.replaceChildren(evidence(text || tr("Совпадений нет"), id));
         };
-        box.append(field(tr("Найти строки в источнике"), find), excerpt);
+        box.append(field(tr("Найти строки в источнике"), find),
+          el('div', { class: 'row' }, el('label', { class: 'check' }, nearby, tr("Соседние строки")), count), excerpt);
         find.oninput();
-      } else if (mode !== 'kb-file') {
-        const text = mode === 'kb-password' ? result.text.split('\n').filter(line => line.includes('⟦••••')).join('\n') : result.text;
+      } else if (mode === 'kb-password') {
+        const text = result.text.split('\n').filter(line => line.includes('⟦••••')).join('\n');
         if (text) box.append(evidence(text, id));
       }
     } catch (e) { box.textContent = words(e); }
@@ -145,6 +156,11 @@ export function records(host, mode, params) {
   const summary = el('div', { class: 'muted small' });
   const network = el('div');
   const edges = new Map();
+  let totals;
+  function summaryCounts() {
+    summary.textContent = [tr("За 7 дней") + ' · ' + totals.week, tr("Просрочено") + ' · ' + totals.overdue,
+      tr("Не разобрано документов") + ' · ' + totals.pending].join(' / ');
+  }
   function follow(value) {
     host.replaceChildren();
     records(host, mode, { ...params, query: value }).catch(e => { host.textContent = words(e); });
@@ -176,17 +192,28 @@ export function records(host, mode, params) {
     box.append(el('div', { class: 'tool-table', tabindex: 0 }, el('table', {},
       el('thead', {}, el('tr', {}, ...header.map(name => el('th', {}, name)))), list)));
   }
+  // При смене статуса оставляем строки на месте. Сервер применяет фильтр до
+  // пропуска строк, поэтому учитываем только оставшиеся в том же отборе.
+  function offsetOfList() {
+    if (mode !== 'deadlines' || !params.status || params.status === 'all') return list.childElementCount;
+    return list.querySelectorAll(params.status === 'done' ? '.check input:checked' : '.check input:not(:checked)').length;
+  }
   const more = action(tr("Ещё"), async () => {
-    try { await load(list.childElementCount); }
+    try { await load(offsetOfList()); }
     catch (e) { more.disabled = false; more.textContent = words(e); }
   });
   async function load(offset) {
     more.disabled = true;
-    const data = await api('POST', '/api/knowledge/records', { mode, stable_order: mode === 'deadlines', ...params, offset });
+    if (mode === 'deadlines') box.inert = true;
+    let data;
+    try {
+      data = await api('POST', '/api/knowledge/records', { mode, stable_order: mode === 'deadlines', ...params, offset });
+    } finally { box.inert = false; }
+    if (mode === 'deadlines') {
+      totals = { week: data.week, overdue: data.overdue, pending: data.pending };
+      summaryCounts();
+    }
     if (!offset) {
-      if (mode === 'deadlines') summary.textContent = [
-        tr("За 7 дней") + ' · ' + data.week, tr("Просрочено") + ' · ' + data.overdue,
-        tr("Не разобрано документов") + ' · ' + data.pending].join(' / ');
       if (mode === 'person' || mode === 'connections') {
         summary.append(el('p', {}, tr("Совпадений") + ' · ' + data.total));
         if (data.candidates?.length > 1) summary.append(el('p', {}, tr("Возможны однофамильцы") + ' · ' + data.candidates.join(', ')));
@@ -219,19 +246,27 @@ export function records(host, mode, params) {
         paint();
         check.onchange = async () => {
           check.disabled = true;
+          more.disabled = true;
           try {
             await api('PUT', `/api/knowledge/documents/${item.id}/deadline`, { key: item.key, done: check.checked, shared: !!params.shared });
+            const delta = check.checked ? -1 : 1;
+            if (item.days < 0) totals.overdue += delta;
+            else if (item.days < 7) totals.week += delta;
+            summaryCounts();
             paint();
           } catch (err) { check.checked = !check.checked; status.textContent = words(err); }
-          finally { check.disabled = false; }
+          finally {
+            check.disabled = false;
+            more.disabled = !!box.querySelector('.check input:disabled');
+          }
         };
         row.append(el('label', { class: 'check' }, check, status));
       }
       box.append(row);
     }
-    more.hidden = list.childElementCount >= data.total;
+    more.hidden = offsetOfList() >= data.total;
     more.disabled = false;
-    if (!data.total) {
+    if (!data.total && !list.childElementCount) {
       list.replaceChildren();
       box.append(el('p', {}, tr("Совпадений нет")));
     }
