@@ -69,17 +69,6 @@
       {"$bytes_sha256": "2deb0bd2129a9d3aed91e3cff58b3993752be549642890a3e853ec1065f9b617"},
       {"$bytes_sha256": "fbbab289f7f94b25736c58be46a994c441fd02552cc6022352e3d86d2fab7c83"},
       {"$bytes_sha256": "fbbab289f7f94b25736c58be46a994c441fd02552cc6022352e3d86d2fab7c83"},
-      {"$error": "Error", "args": {"$tuple": ["Only base64 data is allowed"]}},
-      {"$error": "Error", "args": {"$tuple": ["Leading padding not allowed"]}},
-      {"$error": "Error", "args": {"$tuple": ["Invalid base64-encoded string: number of data characters (1) cannot be 1 more than a multiple of 4"]}},
-      {"$error": "Error", "args": {"$tuple": ["Incorrect padding"]}},
-      {"$error": "Error", "args": {"$tuple": ["Excess data after padding"]}},
-      {"$error": "Error", "args": {"$tuple": ["Excess padding not allowed"]}},
-      {"$error": "Error", "args": {"$tuple": ["Excess padding not allowed"]}},
-      {"$error": "Error", "args": {"$tuple": ["Only base64 data is allowed"]}},
-      {"$error": "ValueError", "args": {"$tuple": ["string argument should contain only ASCII characters"]}},
-      {"$error": "ValueError", "args": {"$tuple": ["string argument should contain only ASCII characters"]}},
-      {"$error": "Error", "args": {"$tuple": ["Discontinuous padding not allowed"]}},
       {"$bytes": "66"},
       {"$bytes": "666f"}
     ]

@@ -1,4 +1,5 @@
 """Сверка серверного ядра. Проверяем и изменения входного состояния."""
+from base64 import b64decode
 from itertools import product
 import ntpath
 import posixpath
@@ -21,8 +22,21 @@ def test_binary_strict_padding_and_slices(golden):
         encoded = apply(golden, core.base64_text, data)[0]
         assert apply(golden, core.base64_data, encoded)[0] == data
         assert apply(golden, core.base64_data, encoded.encode())[0] == data
-    for value in ("!", "=", "a", "AAA", "AAA=A", "AA===", "AAAA=", "a\nb=", "Ж", "ЖЖЖЖ", "AA=A", "Zh==", "Zm9="):
+    for value in ("Zh==", "Zm9="):
         apply(golden, core.base64_data, value)
+
+
+@pytest.mark.parametrize("value", ("!", "=", "a", "AAA", "AAA=A", "AA===", "AAAA=", "a\nb=", "Ж", "ЖЖЖЖ", "AA=A"))
+def test_binary_invalid_input_agrees_with_python(value):
+    # Версии CPython различаются в обработке лишних '=' и текстах ошибок.
+    try:
+        expected = b64decode(value, validate=True)
+    except ValueError as error:
+        with pytest.raises(type(error)) as actual:
+            core.base64_data(value)
+        assert type(actual.value) is type(error) and actual.value.args == error.args
+    else:
+        assert core.base64_data(value) == expected
 
 
 def test_cli_request_parts_discards_and_quota(golden):
