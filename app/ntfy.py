@@ -49,11 +49,6 @@ def session_lang(digest: str) -> str:
     return core.notify_language(state.DB, digest, LANGS[0])
 
 
-def session_langs(digest: str) -> list[str]:
-    """Языки уведомлений сессии (push и ntfy) для сверки страницей при запуске (`/api/me.notify_langs`)."""
-    return core.notify_languages(state.DB, digest)
-
-
 def set_session_lang(digest: str, lang: str) -> None:
     """Язык интерфейса устройства сменился — уведомления сессии на нём (`PATCH /api/me` `notify_lang`)."""
     core.notify_set_language(state.DB, digest, lang)

@@ -140,10 +140,6 @@ async def read_recording(audio: Path) -> bytes:
                 pass
 
 
-def separates_speakers(conn, model: str) -> bool:
-    return core.diarizes(conn.kind, conn.s06, model, model_options.get(conn, "transcribe", model))
-
-
 async def _recognize(conn, model, data, mime, name, language, *, dictation):
     option = model_options.get(conn, "dictation" if dictation else "transcribe", model)
     try:

@@ -521,11 +521,6 @@ async def _archive_ready(user_id: int, ids: list[str]) -> list:
     return rows
 
 
-def _entry_names(rows) -> list[str]:
-    """download_name строк; совпавшие (без учёта регистра — Windows) — `-2`, `-3` перед расширением."""
-    return core.media_names(rows)
-
-
 def open_summed(file: Path, chunk: int = CHUNK, sha: bool = False, *, opener=None):
     """Файл открытым, CRC-32, размер и sha256 (`sha`, иначе None) — первым проходом: заголовок записи ZIP
     уходит раньше её данных. Данные вызывающий читает с того же дескриптора (он уже в начале) и сам

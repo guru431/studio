@@ -307,6 +307,37 @@ def test_fork_from_open_menu_survives_history_refresh(engine, live, width):
         assert page.url.rsplit('/', 1)[-1] != chat
 
 
+@pytest.mark.parametrize('width', [320, 390, 1280])
+def test_voice_hint_keeps_speech_field_under_finger(engine, live, width):
+    """Пользователь нацелился на поле до загрузки голосов, а коснулся экрана после неё."""
+    cookie = cookie_for(live, f'voice-hint-{engine.browser_type.name}-{width}')
+    context, page = shell(engine, live, cookie, width=width, height=760, touch=True, service_workers='block')
+    with context:
+        page.evaluate(add_gateway()[2])
+        field = page.locator('#speech-text')
+        initial = []
+
+        def load_voices(route):
+            initial.append(field.bounding_box())
+            route.continue_()
+
+        page.route('**/api/voices', load_voices)
+        page.evaluate("location.hash = '#/speech'")
+        page.locator('#speech-voice-hint').wait_for()
+        box, = initial
+        x, y = box['x'] + box['width'] / 2, box['y'] + box['height'] / 2
+        assert page.evaluate('([x,y]) => document.elementFromPoint(x,y)?.id', [x, y]) == 'speech-text'
+        page.touchscreen.tap(x, y)
+        pw.expect(field).to_be_focused()
+        page.keyboard.insert_text('кот')
+        count = page.locator('#speech-count')
+        pw.expect(field).to_have_value('кот')
+        pw.expect(count).to_have_text('3 / 200 000')
+        page.locator('#speech-composer .field-clear').tap()
+        pw.expect(field).to_have_value('')
+        pw.expect(count).to_have_text('0 / 200 000')
+
+
 @pytest.mark.parametrize('width', [320, 393, 1280])
 def test_main_composers_share_styles_and_remain_below_scrolling_content(engine, live, width, tmp_path):
     login = f'composer-{engine.browser_type.name}-{width}'

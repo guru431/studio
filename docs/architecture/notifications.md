@@ -177,9 +177,11 @@
 - Страница передаёт `lang` в `POST /api/me/push` (`settings.js`, досылка `push-sync.js`) и `PUT /api/me/ntfy`
   (`ntfy-settings.js`). Без `lang` (служебный работник при `pushsubscriptionchange`, вкладка прежней выкладки)
   сохраняется прежний язык сессии — `ntfy.session_lang`, иначе русский.
-- Смена языка перезагружает страницу; при запуске `push-sync.js` сравнивает `/api/me.notify_langs` (языки push и ntfy
-  этой сессии, `ntfy.session_langs`) с языком устройства и при расхождении шлёт `PATCH /api/me` `notify_lang` —
-  `ntfy.set_session_lang` меняет обе строки только этой сессии. Новых маршрутов нет.
+- Языки push и ntfy текущей сессии для `/api/me.notify_langs` собирает `account_profile._me` →
+  [`owner_dashboard`](../../app/studio_native/src/owner_dashboard.rs) →
+  [`notify_languages`](../../app/studio_native/src/notification_store.rs). Смена языка перезагружает страницу.
+  При запуске `push-sync.js` сравнивает языки с языком устройства и при расхождении шлёт `PATCH /api/me` с полем
+  `notify_lang`. Функция `ntfy.set_session_lang` меняет обе строки только этой сессии.
 - Тексты — `{язык: текст}` рядом на сервере: `push.TITLES` (английское имя «Агентов» — из `en.js`), `push.STUDIO`,
   `push.JOB_NOTICES`, `bridge.ASK_WORDS`, `bridge.DONE_WORDS`, уведомления копии базы (`admin.CHECK_NOTICE`…),
   отзыв ссылки «Поделиться», проверка ntfy (`ntfy.TEST_NOTICE`). `ntfy.pick` выбирает текст по `lang` каждой подписки

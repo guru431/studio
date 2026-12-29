@@ -270,6 +270,7 @@ def test_one_line_fields_keep_their_height_and_clear_sends_input(browser, live, 
     tall = """(() => { const f = document.querySelector('#chat-input'); f.value = 'кот '.repeat(80);
       f.dispatchEvent(new Event('input', { bubbles: true })); return Math.round(f.getBoundingClientRect().height); })()"""
     chat_height = "Math.round(document.querySelector('#chat-input').getBoundingClientRect().height)"
+    speech = f"[document.querySelector('#speech-text').value, {text_of('#speech-count')}]"
     state = "document.querySelector('#search-results').dataset.state"
     r = browser.drive(live.url + "/", [*photo_screen(login),
         *geo_steps("photo", "#photo-prompt", "#photo-composer"),
@@ -278,9 +279,9 @@ def test_one_line_fields_keep_their_height_and_clear_sends_input(browser, live, 
         ("eval", "chatTall", tall), ("click", "#composer .field-clear"), ("eval", "chatBack", chat_height),
         *go("video"), ("wait", "document.querySelector('#video-prompt')"),
         *geo_steps("video", "#video-prompt", "#video-composer"),
-        *go("speech"), ("wait", "document.querySelector('#speech-text')"),
-        ("type", "#speech-text", "кот"), ("eval", "speechTyped", text_of("#speech-count")),
-        ("click", "#speech-composer .field-clear"), ("eval", "speechCleared", text_of("#speech-count")),
+        *go("speech"), ("wait", "document.querySelector('#speech-add-voice:not([hidden])')"),
+        ("type", "#speech-text", "кот"), ("eval", "speechTyped", speech),
+        ("click", "#speech-composer .field-clear"), ("eval", "speechCleared", speech),
         *go("search"), ("wait", "document.querySelector('#search-q')"),
         ("type", "#search-q", "кот"), ("wait", f"{state} === 'ready'"),
         ("click", ".search-page .field-clear"), ("wait", f"{state} === 'idle'"),
@@ -298,7 +299,8 @@ def test_one_line_fields_keep_their_height_and_clear_sends_input(browser, live, 
         assert abs(typed[0] - empty[0]) <= 1 and cleared[0] == empty[0], (name, empty, typed, cleared)
         assert empty[1:4] == [idle, True, True] and typed[1:4] == [tools, True, True], (name, empty, typed)
     assert v["chatTall"] > v["chat-empty"][4] + 20 and abs(v["chatBack"] - v["chat-empty"][4]) <= 1, (v["chatTall"], v["chatBack"])
-    assert v["speechTyped"] == "3 / 200 000" and v["speechCleared"] == "0 / 200 000"
+    assert v["speechTyped"] == ["кот", "3 / 200 000"]
+    assert v["speechCleared"] == ["", "0 / 200 000"]
     assert v["searchCleared"] == "" and not v["overflow"]
     assert not problems(r), problems(r)
 

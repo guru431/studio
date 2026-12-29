@@ -52,10 +52,5 @@ def next_user_id(conn: sqlite3.Connection) -> int:
     return core.next_account_id(conn, USER_SEQ)
 
 
-def retire_user_id(conn: sqlite3.Connection, uid: int) -> None:
-    """Перед удалением учётки: её id больше не выдаётся (`next_user_id`)."""
-    core.retire_account_id(conn, USER_SEQ, uid)
-
-
 def migrate(conn: sqlite3.Connection) -> None:
     core.migrate_database(conn, VERSION, SCHEMA, STEPS)

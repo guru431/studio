@@ -869,6 +869,8 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 .sp-voice:empty { display: none; }
 #speech-count { display: flex; align-items: center; min-height: var(--h-icon); }
 .sp-voice-hint { margin: 0; }
+/* Подсказка о первом голосе приходит после загрузки списка. Над полем она не сдвигает его из-под пальца. */
+.composer:has(#speech-add-voice:not([hidden])) > .sp-voice-hint { order: -1; }
 /* голос сервиса — поле в рамке чипа (.ctl-chip): высота поля задана, и 16 px на касании (iOS) не растят чип */
 .sp-voice-field { cursor: text; }
 .sp-voice-field input { width: 12ch; min-width: 0; height: calc(var(--ctl-h) - 2 * var(--ctl-pad-y) - 2px); padding: 0; border: 0;

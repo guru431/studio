@@ -108,10 +108,6 @@ def enabled(uid: int) -> bool:
     return core.authenticator_available(current, HTTPException)
 
 
-def backup_left(uid: int) -> int:
-    return core.authenticator_remaining(state.DB, uid)
-
-
 def _backup_digest(uid: int, code: str) -> str:
     """HMAC ключом данных, как код привязки моста: из копии базы без ключа код не подобрать."""
     return hmac.digest(security.derivation_seed().encode(), f"totp-backup:{uid}:{code}".encode(), "sha256").hex()

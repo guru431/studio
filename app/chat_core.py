@@ -242,14 +242,6 @@ def _summary_head(summary: str, skill: "str | None") -> str:
     return core.chat_summary_head(summary, skill, SUMMARY_BLOCK)
 
 
-def _history_head(chat_id: str, rows, upto: str) -> "tuple[str, str, int, tuple[str, str] | None] | None":
-    """Пересказ, который действует в запросе до `upto`: строка `summary_upto` среди `rows` и раньше `upto` (`upto`
-    нет — раньше конца). Итог — (шапка `_summary_head`, пересказ, номер строки summary_upto, навык шапки (id, текст)
-    или None) или None. Навык шапки — свойство пересказа: последний навык не позже `summary_upto` (его текст сжатие
-    не пересказало); навык, вызванный после границы, шапку не меняет (начало запроса неизменно, п. 34)."""
-    return core.dialog_summary_prefix(state.DB, chat_id, rows, upto, SUMMARY_BLOCK)
-
-
 def _for_summary(chat_id: str, upto: str, turns: list[dict], ids: list, *,
                  keep_skill: bool = False) -> tuple[list[dict], str, "str | None"]:
     """Сообщения запроса до `upto` для пересказа: без шапки действующего пересказа и без текста последнего навыка
@@ -279,8 +271,9 @@ def compose(chat_id: str, upto: str, model: "str | None" = None,
     запирало бы диалог; «Ответить заново» убирает ответ-ошибку (`_new_variant`) и шлёт их, другая модель — тоже. Синхронно и без
     файлов (идёт в транзакции хода): картинки — частями с id media, данные — fill_photos после COMMIT. Большие
     вложения — выдержками `excerpts` (_content, knowledge.for_turn). Результаты инструментов — выжимкой
-    `_for_history`. Действующий пересказ (`_history_head`) заменяет строки по `summary_upto` включительно шапкой в
-    начале первого сообщения. `ids` получает на каждое сообщение итога список id строк, из которых оно собрано."""
+    `_for_history`. Шапку действующего пересказа получаем через `_turn_history` → `dialog_turn_snapshot` →
+    `dialog_summary_prefix`. Она заменяет строки по `summary_upto` включительно и открывает первое сообщение.
+    `ids` получает на каждое сообщение итога список id строк, из которых оно собрано."""
     return _turn_history(chat_id, upto, model, max_images).compose(replacement, excerpts, ids)
 
 

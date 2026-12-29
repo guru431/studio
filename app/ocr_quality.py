@@ -28,11 +28,6 @@ def visible_chars(markdown: str) -> int:
     return core.visible_chars(markdown)
 
 
-def short_read(text: str, glyphs: int) -> bool:
-    # Сигнал сильного недобора, как в Translate. По растру нельзя подтвердить полноту текста.
-    return core.scan_short(text, glyphs, MIN_GLYPHS)
-
-
 def extends(original: str, candidate: str) -> bool:
     """Дополнительный результат сохраняет все исходные строки дословно и в том же порядке."""
     return core.extends_ocr(original, candidate)

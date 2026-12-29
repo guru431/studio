@@ -29,11 +29,6 @@ def by_name(model_id: str) -> tuple[str, ...]:
     return core.named_capabilities(model_id, NAME_RULES)
 
 
-def from_metadata(raw: dict) -> "tuple[str, ...] | None":
-    """`image` на входе — смотрит фото, на выходе — рисует; None — метаданных о модальностях нет."""
-    return core.metadata_capabilities(raw)
-
-
 def model_entry(raw) -> "dict | None":
     """Модель из ответа `/models`: id, context_length (`connections.context_size`), возможности по метаданным или по имени."""
     return core.model_entry(raw, ID_MAX, connections.CONTEXT_FIELDS, NAME_RULES)

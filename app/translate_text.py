@@ -256,10 +256,6 @@ async def detect(conn, model: str, text: str, remote: "str | None" = None) -> "s
     return core.translation_detected(upstream.json_body(r), LANGS)
 
 
-def subtitle_instructions(lang):
-    return core.translation_subtitle_hint(lang, prompt_catalog.render)
-
-
 def chunk_prompt(text, source, target, glossary, context, tone, blocks, subtitle, override):
     return core.translation_system(text, (source, target), glossary, context, (tone, blocks, subtitle, override),
                                    (LANGS, PROMPT, PROMPT_RULES), prompt_catalog.render)
