@@ -7,6 +7,7 @@ import os
 import threading
 import tempfile
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -42,7 +43,18 @@ def project(home, marked):
 
 
 @pytest.fixture
-def provider(project):
+def checkpoint():
+    start = time.monotonic()
+
+    def report(stage):
+        # pytest покажет при сбое только этапы и секунды от старта, без содержимого сообщений.
+        print(f'{time.monotonic() - start:.3f} с — {stage}')
+
+    return report
+
+
+@pytest.fixture
+def provider(project, checkpoint):
     release = threading.Event()
     background_finished = threading.Event()
     main_calls = []
@@ -78,6 +90,7 @@ def provider(project):
                     return
             elif main:
                 main_calls.append('steer-probe-second' in json.dumps(data.get('messages', [])))
+                checkpoint(f'запрос родителя {len(main_calls)}')
                 if 'monitor-finished-probe-main' in words and len(main_calls) == 2:
                     if not background_finished.wait(10):
                         self.send_error(504)
@@ -121,7 +134,12 @@ def provider(project):
                 self.wfile.write(('event: ' + frame['type'] + '\ndata: ' + json.dumps(frame) + '\n\n').encode())
             self.wfile.flush()
 
-    server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+    class Server(ThreadingHTTPServer):
+        # До первого ввода CLI одновременно запрашивает count_tokens для десятков инструментов.
+        # С очередью из пяти подключений на Windows часть запросов ждёт повторного соединения.
+        request_queue_size = 64
+
+    server = Server(('127.0.0.1', 0), Handler)
     worker = threading.Thread(target=server.serve_forever, daemon=True)
     worker.start()
     try:
@@ -135,7 +153,8 @@ def provider(project):
 
 
 @pytest.mark.parametrize('mode', ['workflow', 'shell', 'shell-consumed', 'monitor', 'monitor-finished'])
-async def test_native_background_work_keeps_its_children_alive_after_parent_result(home, project, provider, monkeypatch, mode):
+async def test_native_background_work_keeps_its_children_alive_after_parent_result(
+        home, project, provider, monkeypatch, mode, checkpoint):
     address, release, main_calls, background_finished = provider
     config = home / 'claude'
     config.mkdir()
@@ -146,12 +165,15 @@ async def test_native_background_work_keeps_its_children_alive_after_parent_resu
     (project / 'shell_probe.py').write_text(script, encoding='utf-8')
     if mode == 'monitor-finished':
         (project / 'release').touch()
-    parent_result = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    query_sent = loop.create_future()
+    parent_result = loop.create_future()
     children_started = asyncio.Event()
     sent = []
 
     class Client(ClaudeSDKClient):
         def __init__(self, *, options):
+            checkpoint('запуск CLI')
             options.setting_sources = []
             options.allowed_tools = ['Workflow', 'Read', 'Bash', 'Monitor']
             options.can_use_tool = None
@@ -162,13 +184,22 @@ async def test_native_background_work_keeps_its_children_alive_after_parent_resu
             super().__init__(options=options)
 
         async def receive_response(self):
+            # Runner начинает чтение только после connect, подсчёта токенов и отправки ввода.
+            if not query_sent.done():
+                checkpoint('ввод отправлен')
+                query_sent.set_result(None)
             async for message in super().receive_response():
                 if getattr(message, 'subtype', '').startswith('task_'):
-                    if message.data.get('status') in ('completed', 'failed', 'stopped') or message.data.get('patch', {}).get('status') in ('completed', 'failed', 'stopped'):
+                    terminal = ('completed', 'failed', 'stopped')
+                    if not background_finished.is_set() and (message.data.get('status') in terminal
+                                                             or message.data.get('patch', {}).get('status') in terminal):
+                        checkpoint('фоновая задача завершена')
                         background_finished.set()
-                yield message
                 if isinstance(message, ResultMessage):
-                    parent_result.set()
+                    checkpoint('получен ResultMessage')
+                yield message
+                if isinstance(message, ResultMessage) and not parent_result.done():
+                    parent_result.set_result(background_finished.is_set())
 
     def emit(frame):
         sent.append(frame)
@@ -179,20 +210,35 @@ async def test_native_background_work_keeps_its_children_alive_after_parent_resu
     runner = Runner(emit, choices=store.Choices(home), cli_path=Path(cli_path) if cli_path else None, factory=Client)
     runner.start(project, PID, CHAT, f'{mode}-probe-main', 'claude-sonnet-5-5', None)
     turn = runner._turns[CHAT]
+    deadline = loop.time() + 50  # оставляем 10 с на освобождение CLI до общего тайм-аута pytest
+
+    def remaining(seconds):
+        return min(seconds, deadline - loop.time())
+
     try:
-        await asyncio.wait_for(parent_result.wait(), 20)
+        for signal, stage, timeout in ((query_sent, 'отправки ввода', 30), (parent_result, 'ответа родителя', 20)):
+            done, _ = await asyncio.wait((signal, turn.task), timeout=remaining(timeout), return_when=asyncio.FIRST_COMPLETED)
+            if signal in done:
+                continue
+            if turn.task in done:
+                await turn.task
+                pytest.fail(f'Ход завершился до {stage}')
+            pytest.fail(f'Не дождались {stage} за {timeout} с')
+        if mode.startswith('monitor'):
+            finished_before_result = parent_result.result()
+            assert finished_before_result == (mode == 'monitor-finished')
         if mode == 'shell-consumed':
-            await asyncio.wait_for(asyncio.shield(turn.task), 20)
+            await asyncio.wait_for(asyncio.shield(turn.task), remaining(20))
             assert sent[-1]['e']['status'] == 'done' and len(main_calls) == 2
             assert background_finished.is_set() and not turn.background_notices
             return
         if mode == 'workflow':
-            await asyncio.wait_for(children_started.wait(), 10)
+            await asyncio.wait_for(children_started.wait(), remaining(10))
         assert CHAT in runner.live() and turn.waiting and not turn.finishing
         assert not any(f['e']['k'] == 'done' for f in sent)
         release.set()
         (project / 'release').touch()
-        await asyncio.wait_for(asyncio.shield(turn.task), 20)
+        await asyncio.wait_for(asyncio.shield(turn.task), remaining(20))
         assert sent[-1]['e']['status'] == 'done' and len(main_calls) >= 3
         if mode.startswith('monitor'):
             assert any(f['e']['k'] == 'result' and f['e']['id'] == 'toolu_monitor_followup' and not f['e']['error']
