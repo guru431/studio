@@ -98,7 +98,7 @@ fn backup_listing<'py>(
 }
 
 #[pyfunction]
-fn backup_complete(out: &Dict<'_>, elapsed: &Value<'_>) -> PyResult<()> {
+pub(super) fn backup_complete(out: &Dict<'_>, elapsed: &Value<'_>) -> PyResult<()> {
     let ok = !out.as_any().get_item("problems")?.is_truthy()?
         && !out.as_any().get_item("skipped")?.is_truthy()?;
     out.set_item("ok", ok)?;

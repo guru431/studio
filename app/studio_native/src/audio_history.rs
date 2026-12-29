@@ -222,7 +222,7 @@ fn transcript_playback<'py>(
 }
 
 #[pyfunction]
-fn transcript_detach(
+pub(super) fn transcript_detach(
     db: &Obj<'_>,
     uid: &Obj<'_>,
     tid: &Obj<'_>,

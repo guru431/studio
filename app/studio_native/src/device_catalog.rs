@@ -22,7 +22,7 @@ pub(super) fn hex_id(value: &Value<'_>, size: usize) -> bool {
 }
 
 #[pyfunction]
-fn enrollment_fields<'py>(
+pub(super) fn enrollment_fields<'py>(
     data: &Value<'py>,
     maximum: usize,
     rotate: bool,

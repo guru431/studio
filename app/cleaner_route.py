@@ -133,8 +133,7 @@ def public_settings() -> dict:
 
 
 def configured() -> bool:
-    config = settings()
-    return bool(config["base_url"] and config["key"])
+    return core.cleaner_ready(settings())
 
 
 def forced() -> bool:
@@ -155,7 +154,7 @@ def web_allowed(conn: "connections.Connection | None") -> bool:
     """«Интернет» (`web.tools_for`) и веб-инструменты MCP (пометка «интернет», `mcp_client.Tools`) хода подключения
     `conn`: при флажке `web_only` — только если ход идёт через Cleaner (`Connection.routed`); вне чата пути через
     Cleaner нет (`conn` None) — нет и веба."""
-    return not web_only() or (conn is not None and conn.routed)
+    return core.cleaner_web_access(web_only(), conn)
 
 
 def is_external(conn: "connections.Connection") -> bool:
@@ -192,12 +191,10 @@ def forced_refusal(conn: "connections.Connection", section: str, model: str) -> 
     `sections.is_local`): Cleaner ходит только на публичные адреса, а srvllm — частный. Внешнее подключение в чате и
     переводе идёт через Cleaner (`routes`); внешний шлюз s06 или srvllm через Cleaner не провести — отказ при любой
     модели; внутреннее — как обычно."""
-    if not forced():
-        return None
     import sections                           # цикл: sections → connections → cleaner_route
-    issue = core.forced_cleaner_issue(conn, section, model, section in sections.CLEANER,
-                                      is_external(conn), routes, sections.is_local)
-    return {"section": FORCED_SECTION, "gateway": FORCED_GATEWAY, "srvllm": FORCED_SRVLLM}.get(issue)
+    return core.cleaner_forced_message(
+        conn, section, model, forced(), sections.CLEANER, (is_external, routes, sections.is_local),
+        {"section": FORCED_SECTION, "gateway": FORCED_GATEWAY, "srvllm": FORCED_SRVLLM})
 
 
 #: диалог через Cleaner: «Прочитать», голосовой ввод и «Разговор» внешней моделью речи отдали бы ей восстановленный
@@ -217,12 +214,7 @@ def chat_connection(user_id: int, chat_id: str) -> "int | None":
 def dialog_routed(user_id: int, connection_id: "int | None") -> bool:
     import connections
 
-    if connection_id is None:
-        return False
-    try:
-        return connections.get(user_id, connection_id, gate=False).routed
-    except HTTPException:
-        return False
+    return core.cleaner_dialog_route(user_id, connection_id, connections.get, HTTPException)
 
 
 def attachment_routed(attachment_id: str) -> bool:
@@ -242,16 +234,12 @@ OCR_PRIVATE = "для распознавания файла с Cleaner выбе�
 
 
 def refuse_ocr(conn: "connections.Connection", protected: bool) -> None:
-    refuse_forced(conn, "ocr", "")
-    if protected and is_external(conn):
-        raise HTTPException(409, {"code": "cleaner_ocr", "message": OCR_PRIVATE})
+    core.cleaner_check_delivery(conn, "ocr", "", protected, (forced_refusal, is_external), OCR_PRIVATE, HTTPException)
 
 
 def refuse_forced(conn: "connections.Connection", section: str, model: str) -> None:
     """409 `cleaner_forced` словами `forced_refusal`, если принудительный режим этот запрос не пускает."""
-    message = forced_refusal(conn, section, model)
-    if message is not None:
-        raise HTTPException(409, {"code": "cleaner_forced", "message": message})
+    core.cleaner_check_delivery(conn, section, model, False, (forced_refusal, is_external), OCR_PRIVATE, HTTPException)
 
 
 def _bad(code: str, message: str) -> HTTPException:
@@ -260,14 +248,10 @@ def _bad(code: str, message: str) -> HTTPException:
 
 def _address(text: str) -> str:
     """Адрес Cleaner: http(s)://хост[:порт] без `/`, пути и логина; пустой — Cleaner не задан. Только из списка."""
-    raw = text.strip().rstrip("/")
-    if not raw:
-        return ""
-    if issue := core.endpoint_problem(raw, upstream._parse(raw), upstream.DEFAULT_PORTS, True):
-        raise _bad(*issue)
-    if not upstream.is_allowed(raw):
-        raise _bad("server", "адрес Cleaner должен быть в списке разрешённых адресов")
-    return raw
+    try:
+        return core.cleaner_address(text, upstream)
+    except ValueError as exc:
+        raise _bad(*exc.args) from None
 
 
 def _key(text: str) -> str:
@@ -278,22 +262,14 @@ def _key(text: str) -> str:
 
 
 def save_settings(body: SettingsIn) -> dict:
-    previous = settings()
-    base_url = _address(body.base_url)
-    submitted = _key(body.key) if body.key and body.key.strip() else None
-    config, issue = core.cleaner_changed_settings(previous, base_url, submitted, body.forced, body.web)
-    if issue == "address":
-        raise _bad("cleaner", "Для другого адреса введите служебный ключ Cleaner заново")
-    if issue == "forced":
-        raise _bad("cleaner", "принудительный режим требует адрес и служебный ключ Cleaner")
-    if issue == "web":
-        raise _bad("cleaner", "веб только через Cleaner требует адрес и служебный ключ Cleaner")
-    key = config["key"]
-    core.cleaner_store_settings(state.DB, config, previous, SETTINGS_KEY, POLICY_KEY, security.encrypt)
+    try:
+        moved, changed, enforce, web = core.cleaner_apply_settings(
+            state.DB, body, settings(), (SETTINGS_KEY, POLICY_KEY), (_address, _key, security.encrypt))
+    except ValueError as exc:
+        raise _bad("cleaner", str(exc)) from None
     log.info("cleaner: настройки сохранены: адрес %s, ключ %s, принудительный режим %s, веб только через Cleaner %s",
-             "изменён" if base_url != previous["base_url"] else "прежний",
-             "изменён" if key != previous["key"] else "прежний", "включён" if config["forced"] else "выключен",
-             "включён" if config["web"] else "выключен")
+             "изменён" if moved else "прежний", "изменён" if changed else "прежний",
+             "включён" if enforce else "выключен", "включён" if web else "выключен")
     return public_settings()
 
 
@@ -307,7 +283,7 @@ async def check() -> dict:
     if config["reenter"]:
         raise HTTPException(503, {"code": "cleaner_reenter",
                                   "message": "Ключ сервера сменился: введите настройки Cleaner заново"})
-    if not (config["base_url"] and config["key"]):
+    if not core.cleaner_ready(config):
         raise _unset()
     try:
         response = await upstream.request(_gateway(config["base_url"]), "GET", config["base_url"] + CHECK_PATH, keyless=True,
@@ -317,17 +293,13 @@ async def check() -> dict:
     except httpx.HTTPError:
         log.warning("cleaner check: unreachable")
         raise HTTPException(502, {"code": "cleaner", "message": "Cleaner недоступен"}) from None
-    if response.status_code == 403 and (refusal(response) or ("",))[0] == "client_role":
-        raise HTTPException(502, {"code": "cleaner_role", "message": ROLE})
-    if response.status_code in (401, 403):
-        raise HTTPException(502, {"code": "cleaner", "message": "Cleaner не принял служебный ключ"})
-    if not response.is_success:
-        log.warning("cleaner check: code %d", response.status_code)
-        raise HTTPException(502, {"code": "cleaner", "message": upstream.message(response)
-                                  or f"Cleaner ответил кодом {response.status_code}"})
-    body = upstream.json_body(response)
-    checks = body.get("checks")
-    return {"ok": body.get("ok") is True, "checks": checks if isinstance(checks, list) else []}
+    try:
+        return core.cleaner_self_check(response, upstream, refusal, ROLE)
+    except ValueError as exc:
+        if response.status_code not in (401, 403):
+            log.warning("cleaner check: code %d", response.status_code)
+        code, message = exc.args
+        raise HTTPException(502, {"code": code, "message": message}) from None
 
 
 # ---- запросы к шлюзу: контекст, ход, отказы словами ----------------------------------
@@ -359,7 +331,7 @@ def _gateway(base_url: str) -> "connections.Connection":
 def _config() -> dict:
     """Адрес и служебный ключ для запроса пользователя; не заданы (или не расшифровались) — отказ, данные не уходят."""
     config = settings()
-    if not (config["base_url"] and config["key"]):
+    if not core.cleaner_ready(config):
         raise HTTPException(503, {"code": "cleaner_unset", "message": UNSET})
     return config
 
@@ -383,8 +355,7 @@ def headers(conn: "connections.Connection", remote: str, hold: Iterable[str] = (
 
 
 def _target(conn, path: str, remote: "str | None", hold: Iterable[str]) -> tuple:
-    config = _config()
-    return _gateway(config["base_url"]), config["base_url"] + AGENT_PATH + path, _headers(config, conn, remote, hold)
+    return core.cleaner_request_target(_config(), conn, AGENT_PATH, path, remote, hold, (_gateway, _headers))
 
 
 @asynccontextmanager
@@ -416,16 +387,12 @@ def words(response: httpx.Response) -> str:
 def failure(response: httpx.Response, conn: "connections.Connection") -> str:
     """Отказ ответа шлюза словами: сам Cleaner — `words`, ошибка провайдера, которую шлюз передал как есть, — как у
     обычного подключения (`upstream.gateway_error`)."""
-    return words(response) if refusal(response) is not None else upstream.gateway_error(response, conn)
+    return core.cleaner_failure_words(response, conn, upstream, ROLE, KEY_REFUSED)
 
 
 def down(e: httpx.HTTPError, seconds: "int | float") -> str:
     """Нет связи с Cleaner словами: данные не отправлены."""
-    if isinstance(e, httpx.TimeoutException):
-        return f"Cleaner не ответил за {seconds:g} с"
-    if isinstance(e, httpx.ConnectError):
-        return DOWN
-    return f"связь с Cleaner оборвалась: {type(e).__name__}"
+    return core.cleaner_network_error(e, seconds, httpx, DOWN)
 
 
 def unreachable(e: upstream.UpstreamRefused, conn: "connections.Connection") -> str:
@@ -469,16 +436,11 @@ async def _create(config: dict) -> str:
         raise HTTPException(502, {"code": "cleaner", "message": DOWN}) from None
     if not response.is_success:
         log.info("cleaner: контекст не создан — код %d", response.status_code)
-        # `/api/v1/chats` отвечает простым `detail` без `code`: 401 — служебный ключ, 403 — владелец без роли
-        if response.status_code == 401:
-            raise HTTPException(502, {"code": "cleaner_key", "message": KEY_REFUSED})
-        if response.status_code == 403:
-            raise HTTPException(502, {"code": "cleaner_role", "message": ROLE})
-        raise HTTPException(502, {"code": "cleaner", "message": words(response)})
-    remote = upstream.json_body(response).get("id")
-    if not core.cleaner_identifier(remote, 128):
-        raise HTTPException(502, {"code": "cleaner", "message": BAD_ID})
-    return remote
+    try:
+        return core.cleaner_created_context(response, upstream.json_body, words, (KEY_REFUSED, ROLE, BAD_ID))
+    except ValueError as exc:
+        code, message = exc.args
+        raise HTTPException(502, {"code": code, "message": message}) from None
 
 
 async def context(conn: "connections.Connection", resource: str, item_id: str) -> str:
@@ -529,17 +491,12 @@ async def sent(value: str, *, admin: bool = False) -> dict:
     сообщения со стороны провайдера — с заменами, число инструментов, замены по типам. Только служебным ключом, без
     ключа и адреса провайдера. Ответ общего подключения не администратору — без системной части.
     Cleaner запроса не знает (404: журнал или контекст удалён) — 410 `journal_gone`."""
-    parsed = core.cleaner_journal(value, SHARED_MARK)
-    if parsed is None:
+    target = core.cleaner_journal_target(value, SHARED_MARK, admin, settings, SENT_PATH, KEY_HEADER, _unset)
+    if target is None:
         raise HTTPException(410, {"code": "journal_gone", "message": JOURNAL_GONE})
-    remote, rid, shared = parsed
-    config = settings()
-    if not (config["base_url"] and config["key"]):
-        raise _unset()
+    base, url, fields, redact = target
     try:
-        response = await upstream.request(_gateway(config["base_url"]), "GET",
-                                          config["base_url"] + SENT_PATH.format(chat=remote, request=rid),
-                                          keyless=True, headers={KEY_HEADER: config["key"]}, timeout=CONTEXT_TIMEOUT)
+        response = await upstream.request(_gateway(base), "GET", url, keyless=True, headers=fields, timeout=CONTEXT_TIMEOUT)
     except upstream.UpstreamRefused:
         raise HTTPException(502, {"code": "cleaner", "message": "адрес Cleaner убран из списка разрешённых"}) from None
     except httpx.HTTPError:
@@ -550,8 +507,7 @@ async def sent(value: str, *, admin: bool = False) -> dict:
     if not response.is_success:
         log.info("cleaner sent: code %d", response.status_code)
         raise HTTPException(502, {"code": "cleaner", "message": words(response)})
-    body = upstream.json_body(response)
-    return core.cleaner_view(body, shared and not admin)
+    return core.cleaner_view(upstream.json_body(response), redact)
 
 
 def forget(conn: "connections.Connection", resource: str, item_id: str) -> None:

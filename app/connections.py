@@ -85,9 +85,7 @@ def _few_sections(wanted: list[str] | None) -> list[str] | None:
     # Модуль разделов использует Connection. Его реестр нужен только при работе с данными.
     import sections
 
-    if wanted is not None and len(wanted) > len(sections.SECTIONS):
-        raise ValueError("разделов больше, чем их есть")
-    return wanted
+    return core.provider_requested_count(wanted, sections.SECTIONS)
 
 
 class ConnIn(BaseModel):
@@ -127,9 +125,8 @@ def admin_controls(user_id: int | None) -> bool:
 def _from_row(row, user_id: int | None) -> Connection:
     import sections
 
-    conn = core.connection_record(row, user_id, sections.SECTIONS, upstream.is_allowed(row["base_url"]), Connection)
-    # подключение через Cleaner — всегда через сервер, даже если адреса провайдера нет в списке
-    return replace(conn, routed=True, proxied=True) if cleaner_route.routes(conn) else conn
+    return core.provider_route_record(row, user_id, sections.SECTIONS, Connection, upstream.is_allowed,
+                                      cleaner_route.routes, replace)
 
 
 _COLS = ("id, user_id, name, kind, base_url, server_only, cleaner, s06, via_cleaner, model_options, local_models,"
@@ -139,10 +136,7 @@ _COLS = ("id, user_id, name, kind, base_url, server_only, cleaner, s06, via_clea
 def _gate(user_id: int | None, gate: bool) -> tuple[str, tuple]:
     """Общее подключение, закрытое учётке группами доступа (access.py), — как отсутствующее. Без фильтра
     (`gate=False`) — только фоновые пути работы, принятой до смены правил (снимок задания, release карты)."""
-    if user_id is None or not gate:
-        return "", ()
-    clause, args = access.shared_filter(user_id, "connection", "connections.id")
-    return f" AND {clause}", args
+    return core.provider_filter(user_id, gate, access.shared_filter)
 
 
 def list_for(user_id: int | None, *, gate: bool = True) -> list[Connection]:
@@ -168,10 +162,7 @@ def chat_recipient(conn: Connection, model: str) -> tuple:
 
 def current_model_endpoint(conn: Connection) -> bool:
     """Снимок всё ещё на месте после ожидания ответа шлюза."""
-    try:
-        return model_endpoint(get(conn.user_id, conn.id, gate=False)) == model_endpoint(conn)
-    except HTTPException:
-        return False
+    return core.provider_destination_current(conn, get, HTTPException)
 
 
 def token(conn: Connection, *, route: bool = True) -> str:
@@ -181,15 +172,8 @@ def token(conn: Connection, *, route: bool = True) -> str:
     Cleaner (`cleaner_route.routes`) сейчас не тот, что в снимке (`routed`), или флажок администратора включён, а
     подключение внешнее и не через Cleaner (внешний шлюз s06 или srvllm), — ConnectionChanged(route): работа,
     начатая до флажка, дальше не идёт. `route=False` — только подсказка ключа карточки (`out`), запроса нет."""
-    changed, encrypted = core.provider_key(
-        state.DB, conn, _address, route, cleaner_route.routes, cleaner_route.forced, cleaner_route.is_external,
-    )
-    if changed:
-        raise upstream.ConnectionChanged(conn, deleted=changed == "deleted", route=changed == "route")
-    try:
-        return security.decrypt(encrypted)
-    except InvalidToken:
-        raise upstream.UpstreamRefused(f"подключение {conn.id}: токен не расшифрован", "token") from None
+    return core.provider_secret_for_request(state.DB, conn, _address, route, cleaner_route,
+                                            (security.decrypt, InvalidToken), upstream)
 
 
 def _api(conn: Connection) -> str:
@@ -219,14 +203,13 @@ def slot_url(conn: Connection, path: str) -> str:
 
 def _direct_ok(base_url: str) -> bool:
     """Прямое подключение браузер откроет: https или петля."""
-    url = httpx.URL(base_url)
-    return url.scheme == "https" or url.host in LOCAL_HOSTS
+    return core.provider_browser_allowed(base_url, httpx.URL, LOCAL_HOSTS)
 
 
 def dropped(conn: Connection) -> bool:
     """Не через сервер, но и не прямое: адрес убрали из списка, а токен вводили для сервера (или это
     srvllm, или адрес без https) — браузеру его не выдать, серверу туда нельзя."""
-    return not conn.proxied and (conn.server_only or conn.kind == "srvllm" or conn.s06 or not _direct_ok(conn.base_url))
+    return core.provider_dropped(conn, _direct_ok)
 
 
 def passport_of(conn: Connection) -> dict | None:
@@ -284,26 +267,19 @@ def check_token(text: str) -> str:
 
 def check_base_url(kind: str, text: str) -> str:
     """Адрес без хвостового `/`; отказ 422, если подключение такого вида туда нельзя."""
-    raw = text.strip().rstrip("/")
-    url = upstream._parse(raw)
-    if issue := core.endpoint_problem(raw, url, upstream.DEFAULT_PORTS, False):
-        raise _bad(*issue)
-    listed = upstream.is_allowed(raw)
-    if issue := core.provider_problem(kind, url, listed, listed and upstream.named(url), PROXIED_PATHS, LOCAL_HOSTS):
-        raise _bad(*issue)
-    return raw
+    try:
+        return core.provider_endpoint(kind, text, upstream, PROXIED_PATHS, LOCAL_HOSTS)
+    except ValueError as exc:
+        raise _bad(*exc.args) from None
 
 
 def check_sections(kind: str, wanted: list[str], s06: bool = False) -> list[str]:
     import sections
 
-    if kind not in KINDS:
-        raise _bad("kind", "вид подключения — openai или srvllm")
-    supported = NATIVE_SECTIONS if s06 else KINDS[kind]
     try:
-        return core.connection_sections(wanted, supported, sections.SECTIONS)
+        return core.provider_section_request(kind, wanted, s06, KINDS, NATIVE_SECTIONS, sections.SECTIONS)
     except ValueError as exc:
-        raise _bad("sections", str(exc)) from None
+        raise _bad(*exc.args) from None
 
 
 # ---- общие действия (профиль и панель администратора) ------------------------
@@ -334,15 +310,14 @@ def create(user_id: int | None, body: ConnIn) -> dict:
 
 def _address(base_url: str) -> tuple:
     """Куда на самом деле идёт запрос: схема, хост, порт (с умолчанием) и путь."""
-    url = httpx.URL(base_url)
-    return url.scheme, url.host, url.port or upstream.DEFAULT_PORTS.get(url.scheme), url.path
+    return core.provider_address(base_url, httpx.URL, upstream.DEFAULT_PORTS)
 
 
 def _check_cleaner(kind: str, base_url: str, wanted: list[str]) -> None:
     import sections
 
-    if issue := core.gateway_problem(kind, True, False, upstream.is_allowed(base_url), httpx.URL(base_url).path,
-                                     bool(set(wanted) - set(sections.CLEANER))):
+    if issue := core.provider_gateway_issue(kind, base_url, True, False, wanted, sections.CLEANER,
+                                            (upstream.is_allowed, httpx.URL)):
         raise _bad(*issue)
 
 
@@ -350,13 +325,13 @@ def _check_via_cleaner(kind: str, base_url: str, cleaner: bool, s06: bool, wante
     """Переключатель «Через Cleaner»: только внешнее подключение вида openai и только чат и перевод."""
     import sections
 
-    external = kind == "openai" and not cleaner and not s06 and cleaner_route.is_external_url(base_url)
-    if issue := core.via_problem(kind, cleaner, s06, external, bool(set(wanted) - set(sections.CLEANER))):
+    if issue := core.provider_routing_issue(kind, base_url, cleaner, s06, wanted, sections.CLEANER,
+                                            cleaner_route.is_external_url):
         raise _bad(*issue)
 
 
 def _check_s06(kind: str, base_url: str, cleaner: bool) -> None:
-    if issue := core.gateway_problem(kind, cleaner, True, upstream.is_allowed(base_url), httpx.URL(base_url).path, False):
+    if issue := core.provider_gateway_issue(kind, base_url, cleaner, True, (), (), (upstream.is_allowed, httpx.URL)):
         raise _bad(*issue)
 
 
@@ -416,10 +391,7 @@ def refused(conn: Connection, e: upstream.UpstreamRefused) -> HTTPException:
 
 def check_reachable(conn: Connection) -> None:
     """Подключение, убранное из списка, — 409 `refused` этими словами; прямое — 409 `direct`."""
-    if dropped(conn):
-        raise refused(conn, upstream.UpstreamRefused(f"подключение {conn.id}: адрес не из списка администратора"))
-    if not conn.proxied:
-        raise HTTPException(409, {"code": "direct", "message": "список моделей прямого подключения берёт браузер"})
+    core.provider_model_access(conn, dropped, refused, upstream.UpstreamRefused, HTTPException)
 
 
 async def fetch_models(conn: Connection, *, slot: bool = False) -> list[dict]:
@@ -436,9 +408,7 @@ async def fetch_models(conn: Connection, *, slot: bool = False) -> list[dict]:
         raise refused(conn, e) from None
     except httpx.HTTPError:
         raise HTTPException(502, {"code": "upstream", "message": f"нет связи с подключением «{conn.name}»"}) from None
-    if not r.is_success:
-        raise HTTPException(502, {"code": "upstream", "message": upstream.gateway_error(r, conn)})
-    data = upstream.json_body(r).get("data")
+    data = core.provider_model_data(conn, r, upstream, HTTPException)
     return await catalogue_items(conn, data) if not slot else model_items(data)
 
 
@@ -481,11 +451,10 @@ async def get_token(conn_id: int, request: Request):
     conn = get(_uid(request), conn_id)
     # server_only, srvllm и адрес, который браузер сам не откроет, — тоже отказ: такое подключение
     # было через сервер, пока адрес не убрали из списка, и его токен браузеру не предназначался
-    if conn.shared or conn.server_only or conn.proxied or conn.kind == "srvllm" or conn.s06 or not _direct_ok(conn.base_url):
-        raise HTTPException(403, {"code": "proxied", "message": "токен подключения через сервер не выдаётся"})
-    # адреса — вместе с токеном: браузер несёт его только туда, а не по списку, который мог устареть
     try:
-        secret = token(conn)
+        result = core.provider_direct_token(conn, _direct_ok, token, (chat_url, models_url))
     except upstream.UpstreamRefused as e:
         raise refused(conn, e) from None
-    return {"token": secret, "chat_url": chat_url(conn), "models_url": models_url(conn)}
+    if result is None:
+        raise HTTPException(403, {"code": "proxied", "message": "токен подключения через сервер не выдаётся"})
+    return result

@@ -150,8 +150,25 @@ def speech_history(conn, repeat):
     compare("speech chats 5 queued", repeat, page)
 
 
+def shared_workspace(repeat):
+    with closing(db.connect(":memory:")) as conn:
+        db.migrate(conn)
+        conn.executemany("INSERT INTO users(id, login, name, pw_hash, created) VALUES (?, ?, 'Test', 'x', 1)",
+                         [(1, "member"), (2, "owner")])
+        conn.execute("INSERT INTO agents(id, user_id, name, key_hash, created) VALUES (1, 2, 'Test', 'x', 1)")
+        for start, size in ((1, 1), (2, 100)):
+            projects = [(f"{n:016x}", n) for n in range(start, size + 1)]
+            conn.executemany("INSERT INTO project_members(agent_id, project, user_id, created) VALUES (1, ?, 1, ?)",
+                             projects)
+            conn.executemany("INSERT INTO code_member_tabs(user_id, agent_id, project, touched) VALUES (1, 1, ?, ?)",
+                             projects)
+            compare(f"workspace / {size} shared", repeat, lambda engine: engine.workspace_snapshot(conn, 1, 10))
+
+
 def server_tasks(repeat):
     import upload_parts
+
+    shared_workspace(repeat)
 
     fields = b"login=%D0%90%D0%91&password=sample%2Bfield&next=chat%2F123"
     compare("login fields 1000", repeat, lambda engine: [engine.login_fields(fields) for _ in range(1000)])

@@ -167,7 +167,7 @@ pub(crate) fn dialog_variant_choice<'py>(
 }
 
 #[pyfunction]
-fn dialog_web_controls(
+pub(super) fn dialog_web_controls(
     out: &Dict<'_>,
     controls: &Value<'_>,
     item: &Value<'_>,
@@ -186,7 +186,7 @@ fn dialog_web_controls(
 }
 
 #[pyfunction]
-fn dialog_controls<'py>(
+pub(super) fn dialog_controls<'py>(
     out: &Dict<'py>,
     row: &Value<'py>,
     controls: &Value<'py>,

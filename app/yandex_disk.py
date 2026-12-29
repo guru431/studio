@@ -290,9 +290,9 @@ async def item_action(request: Request):
     row, authn = selected_connection(request)
     headers = core.disk_transfer_headers(body, parts, path_parts, child_path, fail)
     status, tree = await properties(authn, parts, folder=body.folder)
-    core.disk_assert_item(status, tree, parts, body.folder, HTTPException)
-    check_connection(request, row)
-    status, _ = await dav(authn, body.action.upper(), url_path(parts, folder=body.folder), headers=headers)
+    method, path = core.disk_action_request(body, status, tree, parts, (request, row, check_connection),
+                                            url_path, HTTPException)
+    status, _ = await dav(authn, method, path, headers=headers)
     check_status(status, (200, 201, 204))
 
 
@@ -300,9 +300,7 @@ async def item_action(request: Request):
 async def export_list(request: Request):
     body = await read_model(request, MediaSelection)
     row, _ = selected_connection(request)
-    root = media_spool.root()
-    if root is None:
-        fail(503, "media_worker", "Обработчик медиа на сервере недоступен")
+    root = core.disk_check_library(media_spool.root, fail)
     entries = await asyncio.to_thread(media_library.read, root, member(request))
     items = core.disk_export_selection(entries, body.ids, media_library, HTTPException)
     check_connection(request, row)
@@ -317,10 +315,7 @@ async def _archive_plan(request, row, authn, parent, items):
     plan = core.DiskArchive(items, children, len(parent), ARCHIVE_ITEMS, ARCHIVE_DEPTH, ARCHIVE_BYTES, PATH_MAX)
     children = []
     while True:
-        try:
-            parts = plan.next_folder(children)
-        except ValueError as exc:
-            fail(*core.disk_archive_error(exc, False))
+        parts = core.disk_next_folder(plan, children, fail)
         if parts is None:
             return plan.plan
         children = (await listing(request, row, authn, parts))["items"]
@@ -331,22 +326,17 @@ async def prepare_download(request: Request):
     body = await read_model(request, Downloads, 64 * 1024)
     row, authn = selected_connection(request)
     parent = path_parts(body.path)
-    try:
-        items = core.disk_selection(parent, body.items, PATH_MAX)
-    except ValueError as exc:
-        fail(*core.disk_archive_error(exc, True))
-    if core.disk_archive_needed(items):
+    items, archive = core.disk_download_items(parent, body.items, PATH_MAX, fail)
+    if archive:
         try:
             async with asyncio.timeout(120):
                 items = await _archive_plan(request, row, authn, parent, items)
         except TimeoutError:
             fail(504, "yandex_disk_timeout", "Подготовка архива заняла слишком много времени")
         check_connection(request, row)
-    uid, now = member(request), clock.NOW()
-    token = secrets.token_urlsafe(18)
-    held = Download(now, uid, row["id"], connection_id(row["secret_enc"]), items)
-    core.disk_issue(DOWNLOADS, token, held, media.ARCHIVE_TTL_SEC, media.ARCHIVE_KEEP)
-    return {"id": token}
+    return core.disk_store_download(DOWNLOADS, member(request), row, items, clock.NOW(),
+                                    (Download, secrets.token_urlsafe, connection_id),
+                                    (media.ARCHIVE_TTL_SEC, media.ARCHIVE_KEEP))
 
 
 async def disk_bytes(request, row, authn, parts):
@@ -395,10 +385,8 @@ async def download_status(token: str, request: Request):
 @router.get(MEDIA + "/downloads/{token}")
 async def download(token: str, request: Request):
     held, row = _download(request, token)
-    items = held.items
-    authn = account_auth(row)
-    single, name = held.begin(clock.NOW())
-    stream = disk_bytes(request, row, authn, items[0][0]) if single else disk_archive(request, row, authn, items)
+    stream, (mime, headers) = core.disk_stream_plan(held, row, request, account_auth, clock.NOW,
+                                                   (disk_bytes, disk_archive))
     try:
         first = await anext(stream, b"")
     except asyncio.CancelledError:
@@ -425,7 +413,6 @@ async def download(token: str, request: Request):
             held.finish(clock.NOW())
             await stream.aclose()
 
-    mime, headers = core.disk_download_headers(name, single)
     return StreamingResponse(content(), media_type=mime, headers=headers)
 
 
@@ -450,9 +437,8 @@ async def create_folder(request: Request):
         check_connection(request, row)
         found, tree = await properties(authn, parts, folder=True)
         if found == 207 and parts in collections(tree):
-            return {"created": False} if body.report else Response(status_code=204)
-    check_status(status, (201,))
-    return {"created": True} if body.report else Response(status_code=204)
+            return core.disk_folder_created(None, body.report, Response, HTTPException)
+    return core.disk_folder_created(status, body.report, Response, HTTPException)
 
 
 @router.patch(MEDIA + "/folders", status_code=204)
@@ -462,25 +448,18 @@ async def rename_folder(request: Request):
     target = child_path(parts[:-1], body.name)
     row, authn = selected_connection(request)
     status, tree = await properties(authn, parts, folder=True)
-    check_status(status, (207,))
-    if parts not in collections(tree):
-        fail(404, "yandex_disk_missing", "Папка на Яндекс Диске не найдена")
-    if parts == target:
+    move = core.disk_move_folder(status, tree, parts, target, (request, row, check_connection), url_path, HTTPException)
+    if move is None:
         return
-    check_connection(request, row)
-    status, _ = await dav(authn, "MOVE", url_path(parts, folder=True),
-                          headers={"Destination": url_path(target, folder=True), "Overwrite": "F"})
+    path, headers = move
+    status, _ = await dav(authn, "MOVE", path, headers=headers)
     check_status(status, (201, 204))
 
 
 async def stage(request, stream):
     budget = core.TransferBudget(UPLOAD_MAX, media_spool.DISK_FLOOR)
     async for chunk in request.stream():
-        if not budget.accept(chunk):
-            fail(413, "yandex_disk_size", "Файл слишком большой для загрузки на Яндекс Диск")
-        if chunk:
-            if not budget.fits(shutil.disk_usage(state.CFG.tmp_dir).free):
-                fail(507, "yandex_disk_storage", "На сервере Studio недостаточно места для загрузки")
+        if core.disk_stage_chunk(budget, chunk, state.CFG.tmp_dir, shutil.disk_usage, fail):
             await asyncio.to_thread(stream.write, chunk)
     stream.seek(0)
     return budget.size
@@ -488,17 +467,13 @@ async def stage(request, stream):
 
 async def chunks(stream, request, progress):
     while data := await async_file.file_io(stream.read, CHUNK):
-        if not lock_policy.stream_live(request.state.digest, request.state.user.id, {"media"}):
-            fail(423, "locked", "Раздел заблокирован")
-        if progress is not None:
-            progress[0] += len(data)
+        core.disk_stream_chunk(request, progress, len(data), lock_policy.stream_live, fail)
         yield data
 
 
 @contextmanager
 def upload_slot(uid):
-    if not core.disk_upload_slot(UPLOADS, uid):
-        fail(429, "yandex_disk_busy", "Дождитесь завершения текущей выгрузки на Яндекс Диск")
+    core.disk_begin_upload(UPLOADS, uid, fail)
     try:
         yield
     finally:
@@ -513,8 +488,8 @@ async def check_destination(request, row, authn, parts):
 
 async def put_stream(request, row, authn, parts, stream, size, *, wait=UPLOAD_SEC, progress=None):
     check_connection(request, row)
-    status, _ = await dav(authn, "PUT", url_path(parts), wait=wait, content=chunks(stream, request, progress) if size else b"",
-                          headers=core.disk_put_headers(size))
+    path, content, headers = core.disk_upload_request(request, stream, progress, size, parts, (url_path, chunks))
+    status, _ = await dav(authn, "PUT", path, wait=wait, content=content, headers=headers)
     check_status(status, (201, 204))
 
 
@@ -524,9 +499,7 @@ async def export_file(request: Request):
     row, authn = selected_connection(request)
     parts = path_parts(body.path, empty=False)
     uid = request.state.user.id
-    root = media_spool.root()
-    if root is None:
-        fail(503, "media_worker", "Обработчик медиа на сервере недоступен")
+    root = core.disk_check_library(media_spool.root, fail)
     try:
         target, _ = await asyncio.to_thread(media_library.asset, root, uid, body.id)
         size = (await asyncio.to_thread(target.stat)).st_size

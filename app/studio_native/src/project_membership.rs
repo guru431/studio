@@ -93,7 +93,7 @@ fn owner_grants<'py>(db: &Obj<'py>, owner: i64) -> PyResult<List<'py>> {
 }
 
 #[pyfunction]
-fn member_assign<'py>(
+pub(super) fn member_assign<'py>(
     db: &Obj<'py>,
     owner: i64,
     aid: i64,

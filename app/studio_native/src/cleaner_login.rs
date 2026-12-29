@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 type Decision<'py> = (Option<Obj<'py>>, Option<&'static str>);
 
 #[pyfunction]
-fn cleaner_authorize<'py>(
+pub(super) fn cleaner_authorize<'py>(
     cookie: &Obj<'py>,
     resumed: bool,
     silent: bool,

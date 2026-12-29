@@ -190,8 +190,7 @@ def _chat_files(uid, pid, *, after="", mid="", limit=PAGE, sort: my_files.FileSo
 
 
 def _visible(uid, mid):
-    closed = lock_policy.RESTRICTED.get() if lock_policy.RESTRICTED_UID.get() in (None, uid) else ()
-    return not closed or not (lock_policy.media_sections(uid, mid) & closed)
+    return core.dialog_project_visible(uid, mid, lock_policy)
 
 
 protected_media = protected_policy.media_is_protected
@@ -441,9 +440,7 @@ async def add_from_section(pid: str, body: SourceIn, request: Request):
 
 
 def _require_deletable(uid, row):
-    mid = row["media_id"]
-    if mid and not _readable(uid, row["user_id"], mid):
-        lock_policy.require_media(row["user_id"], mid)
+    if not core.dialog_project_deletable(uid, row, _readable, lock_policy.require_media):
         raise _error(404, "gone", "файл не найден")
 
 
@@ -465,8 +462,7 @@ async def retention(pid: str, item_id: str, body: Retention, request: Request):
     operations.check(uid)
     chat_projects.require(uid, pid)
     row = _entry(pid, item_id)
-    mid = row["media_id"]
-    if not mid or row["user_id"] != uid or protected_media(uid, mid) or not _visible(uid, mid):
+    if not core.dialog_preserve_file(uid, row, protected_media, _visible):
         raise _error(404, "gone", "файл не найден")
     if body.permanent_copy:
         title = _available_name(pid, row["parent_id"], row["name"])
@@ -526,14 +522,8 @@ async def remove_selection(pid: str, body: SelectionIn, request: Request):
 @router.delete("/{item_id}", status_code=204)
 async def remove(pid: str, item_id: str, request: Request):
     uid = request.state.user.id
-    operations.check(uid)
-    chat_projects.access(uid, pid, write=True)
-    row = _entry(pid, item_id)
-    _require_deletable(uid, row)
-    mid = row["media_id"]
-    if mid is None and core.dialog_has_children(state.DB, item_id):
-        raise _error(409, "not_empty", "сначала удалите содержимое папки")
-    _trash(uid, pid, [row])
+    handlers = operations.check, chat_projects.access, _entry, _require_deletable, _trash, _error
+    core.dialog_remove_file(state.DB, uid, pid, item_id, handlers)
 
 
 def _asset(uid: int, pid: str, item_id: str):
@@ -559,27 +549,17 @@ async def preview(pid: str, item_id: str, request: Request, page: int | None = Q
 async def translation_source(pid: str, body: ProjectPath, request: Request):
     """Select an owned, unprotected file for the translation form without putting its path in the URL."""
     uid = request.state.user.id
-    if "translate" in lock_policy.RESTRICTED.get():
-        raise _error(423, "screen_locked", "студия заперта")
-    chat_projects.access(uid, pid)
-    parent = core.project_path_id(state.DB, uid, pid, body.path, DEPTH_MAX, _name)
-    if parent is None:
-        raise _error(404, "gone", "файл не найден")
-    _, mid, name, _ = _asset(uid, pid, parent)
-    if protected_media(uid, mid):
-        raise _error(409, "protected", my_files.PROTECTED)
+    checks = lock_policy.RESTRICTED.get, chat_projects.access, _name, _asset, protected_media
+    parent, mid, name = core.dialog_translation_file(state.DB, uid, pid, body.path, DEPTH_MAX, checks,
+                                                     (_error, my_files.PROTECTED))
     path = media.path(uid, mid)
     try:
         data = await asyncio.to_thread(core.dialog_file_read, path, documents.DOC_MAX + 1)
     except OSError:
         raise HTTPException(503, forms.STORAGE) from None
     auth.recheck(request)
-    if "translate" in lock_policy.RESTRICTED.get():
-        raise _error(423, "screen_locked", "студия заперта")
-    if _asset(uid, pid, parent)[1] != mid or protected_media(uid, mid):
-        raise _error(404, "gone", "файл не найден")
-    if len(data) > documents.DOC_MAX:
-        raise _error(413, "too_large", "файл больше 20 МиБ")
+    verify = lock_policy.RESTRICTED.get, _asset, protected_media, _error
+    core.dialog_translation_verify(uid, pid, parent, mid, data, documents.DOC_MAX, verify)
     return Response(data, media_type="application/octet-stream", headers={
         "Cache-Control": "no-store", "Content-Disposition": media.disposition(name)})
 
@@ -596,12 +576,8 @@ def _archive_asset(assets, row, mid):
 
 def _archive_rows(uid, pid, assets, rows, *, selected=False):
     def asset(row, mid, strict):
-        lock_policy.require_media(row["user_id"], mid)
-        if _readable(uid, row["user_id"], mid):
-            return _archive_asset(assets, row, mid)
-        if strict:
-            raise _error(404, "gone", "файл или папка не найдены")
-        return None
+        checks = lock_policy.require_media, _readable, _archive_asset, _error
+        return core.dialog_archive_asset(uid, assets, row, mid, strict, checks)
 
     return core.project_zip_tree(rows, lambda parent: _children(pid, parent), asset, selected)
 
@@ -616,17 +592,10 @@ async def download_zip(pid: str, request: Request, parent: str | None = None,
                        item: list[str] | None = Query(default=None), check: bool = False):
     uid = request.state.user.id
     project = chat_projects.access(uid, pid)
-    assets = {}
-    if item:
-        if parent == CHAT_FILES:
-            checks = _chat_files, lock_policy.require_media, _archive_asset, _error
-            entries = core.project_zip_selection(uid, pid, item, assets, (SELECTION_MAX, NAME_MAX), checks)
-        else:
-            entries = _archive_rows(uid, pid, assets, _selection(pid, item), selected=True)
-        title = project["name"]
-    else:
-        entries = _archive_entries(uid, pid, parent, assets)
-        title = _entry(pid, parent)["name"] if parent and parent != CHAT_FILES else project["name"]
+    limits = CHAT_FILES, SELECTION_MAX, NAME_MAX
+    handlers = _archive_entries, _entry, _archive_rows, _selection
+    checks = _chat_files, lock_policy.require_media, _archive_asset, _error
+    entries, assets, title = core.dialog_project_archive(uid, pid, project, (parent, item), limits, handlers, checks)
     if assets:
         try:
             await asyncio.to_thread(core.dialog_archive_check, list(assets))

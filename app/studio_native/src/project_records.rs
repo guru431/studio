@@ -18,12 +18,17 @@ type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
 fn workspace_load<'py>(db: &Obj<'py>, uid: i64, allowed: &Obj<'py>) -> PyResult<Dict<'py>> {
+    let (place, rows) = workspace_rows(db, uid)?;
+    workspace_doc(&place, &rows, allowed)
+}
+
+pub(super) fn workspace_rows<'py>(db: &Obj<'py>, uid: i64) -> PyResult<(Obj<'py>, Obj<'py>)> {
     let place = db.one("SELECT panel_id, agent_id, project, view, pinned_projects FROM code_place WHERE user_id = ?", (uid,))?;
     let rows = db.run(
         "SELECT agent_id, project, tabs, active, touched, rowid AS position FROM code_tabs WHERE user_id = ? \
          UNION ALL SELECT agent_id, project, tabs, active, touched, rowid FROM code_member_tabs \
          WHERE user_id = ? ORDER BY touched DESC, position DESC", (uid, uid))?;
-    workspace_doc(&place, &rows, allowed)
+    Ok((place, rows))
 }
 
 #[pyfunction]

@@ -167,7 +167,7 @@ pub(super) fn agent_rights(
 }
 
 #[pyfunction]
-fn agent_turn_plan<'py>(
+pub(super) fn agent_turn_plan<'py>(
     op: &str,
     body: &Value<'py>,
     settings: &Dict<'py>,

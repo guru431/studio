@@ -189,10 +189,7 @@ def _busy() -> HTTPException:
 
 def kick(user_id: int) -> None:
     """Раннер очереди пользователя, если его нет (п. 7)."""
-    task = RUNNERS.get(user_id)
-    if task is None or task.done():
-        task = RUNNERS[user_id] = asyncio.create_task(_runner(user_id))
-        task.add_done_callback(lambda t: RUNNERS.pop(user_id) if RUNNERS.get(user_id) is t else None)
+    core.media_start_runner(RUNNERS, user_id, _runner, asyncio.create_task, True)
 
 
 async def _runner(user_id: int) -> None:
@@ -278,16 +275,11 @@ async def _save_playback(uid: int, path, name: str) -> str:
     stopped = False
     reading = None
 
-    def read(offset):
-        with path.open("rb") as f:
-            f.seek(offset)
-            return f.read(1 << 20)
-
     async def chunks():
         nonlocal reading
         offset = 0
         while not stopped:
-            reading = asyncio.create_task(asyncio.to_thread(read, offset))
+            reading = asyncio.create_task(asyncio.to_thread(core.recording_playback_block, path, offset))
             block = await asyncio.shield(reading)
             if not block:
                 return
@@ -316,10 +308,7 @@ async def run(job: Job) -> None:
     new_copy = None
     try:
         try:
-            try:
-                source = media.path(job.user_id, job.listen_media_id or job.source_media_id)
-            except HTTPException:
-                raise JobError("запись удалена") from None
+            source = core.recording_source(job, media.path, HTTPException, JobError)
             duration = await audio.probe(source)
             core.transcript_duration(state.DB, duration, job.id)
             if job.dubbing:
@@ -377,11 +366,8 @@ async def run(job: Job) -> None:
     finally:
         try:
             await audio.remove_temp(tmp, whole)
-            if new_copy is not None and outcome[0] != "done":
-                await media.delete_async(job.user_id, new_copy)
-            if outcome[0] != "done":
-                for mid in job.files:
-                    await media.delete_async(job.user_id, mid)
+            for mid in core.recording_discard(outcome[0] == "done", new_copy, job.files):
+                await media.delete_async(job.user_id, mid)
         except asyncio.CancelledError:
             pass
         finally:
@@ -488,9 +474,7 @@ def _source(uid, selection, connection_id=None, model=None):
 
 
 def _mcp_language(value):
-    if len(value or "") > 200:
-        raise _bad("слишком длинный код языка распознавания")
-    return value or None
+    return core.recording_mcp_language(value, _bad)
 
 
 @router.post("", status_code=202)
@@ -502,11 +486,8 @@ async def upload(request: Request):
     conn, model, mcp_source = _source(uid, selection, connection_id, chosen_model)
     if _full_queue(uid):
         raise _busy()
-    name, mime, length, kind = core.transcript_file_info(request.headers, NAME_MAX, forms.AUDIO_EXT)
-    if mime is None:
-        raise HTTPException(415, {"code": "format", "message": forms.NOT_AUDIO})
-    if kind and (kind not in minutes.FORMS or selection):
-        raise HTTPException(422, {"code": "minutes", "message": "Проверьте текст и форму протокола"})
+    name, mime, length, kind = core.recording_upload_fields(request.headers, NAME_MAX, forms, minutes.FORMS,
+                                                            selection, HTTPException)
     result = await enqueue_stream(request, request.stream(), name, mime, conn, model, language, length=length,
                                   mcp_source=mcp_source)
     if kind:
@@ -517,20 +498,8 @@ async def upload(request: Request):
 async def enqueue_stream(request, stream, name, mime, conn, model, language, *, length=None, mcp_source=None):
     """Queue a recording from a browser upload or an owned server-side media result."""
     uid = request.state.user.id
-    if core.dub_locked(lock_policy.RESTRICTED.get(), False):
-        raise HTTPException(423, {"code": "screen_locked", "message": "студия заперта"})
-    if _full_queue(uid):
-        raise _busy()
-    dub = None
-    try:
-        selected = core.dub_upload(request.headers, bool(mcp_source))
-    except ValueError:
-        raise _bad("Проверьте параметры озвучки видео") from None
-    if selected:
-        import video_dub
-        dub = video_dub.plan(uid, *selected, submitting=True)
-        if (conn.id, model, conn.base_url) != dub["sources"]["transcribe"]:
-            raise _bad("Проверьте параметры озвучки видео")
+    dub = core.recording_upload_plan(uid, lock_policy.RESTRICTED.get(), request.headers, (conn, model, mcp_source),
+                                     (_full_queue, _busy), _bad, HTTPException)
     too_big = {"code": "too_big", "message": "запись больше 1 ГиБ"}
     if length is not None and length > UPLOAD_MAX:
         raise HTTPException(413, too_big)
@@ -619,10 +588,7 @@ async def result_of(user_id: int, row) -> dict:
 
 
 def _done(user_id: int, tid: str):
-    row = _row(user_id, tid)
-    if not _ready(row):
-        raise HTTPException(409, {"code": "running", "message": "расшифровка ещё не готова"})
-    return row
+    return core.recording_done(_row(user_id, tid), HTTPException)
 
 
 _ready = core.transcript_ready
@@ -689,12 +655,9 @@ async def patch_transcript(tid: str, body: EditIn, request: Request):
             _rename(uid, tid, body.name)
         return await _full(uid, _row(uid, tid))
     result = await result_of(uid, _done(uid, tid))
-    checked = _checked(body, result["segments"])
-    row = _done(uid, tid)                            # после чтения файла: свежие правки, без await до UPDATE
-    if body.name is not None:
-        _rename(uid, tid, body.name)
-    segments, stored, text = core.transcript_patch(row, result["segments"], checked, MARKER_PREFIX, MARKER_SUFFIX)
-    core.transcript_apply_edits(state.DB, stored, text, tid)
+    # Свежие правки после чтения файла, без await до UPDATE.
+    segments = core.recording_edit(state.DB, uid, tid, body, result["segments"], (_checked, _done, _rename),
+                                   (MARKER_PREFIX, MARKER_SUFFIX))
     log.info("расшифровка %s: правка", tid[:8])
     return _out(_row(uid, tid), segments)
 
@@ -747,18 +710,16 @@ async def delete_source(tid: str, request: Request):
     playback = core.transcript_playback(state.DB, uid, row)
     if playback is None:
         raise HTTPException(404, media.GONE)
-    listen, size = playback
+    listen, _ = playback
     try:
         info = await asyncio.to_thread(media.path(uid, listen).stat)
     except FileNotFoundError:
         raise HTTPException(404, media.GONE) from None
     except OSError:
         raise HTTPException(503, {"code": "storage", "message": forms.STORAGE}) from None
-    if info.st_size <= 0 or info.st_size != size:
-        raise HTTPException(404, media.GONE)
-    operations.check(uid)
-    source = _done(uid, tid)["source_media_id"]
-    if core.transcript_detach(state.DB, uid, tid, source, listen, media.referenced):
+    source = core.recording_remove_source(state.DB, uid, tid, playback, info, (operations.check, _done, media),
+                                          HTTPException)
+    if source is not None:
         await media.delete_async(uid, source)
     return Response(status_code=204)
 
@@ -787,11 +748,7 @@ async def to_chat(tid: str, request: Request):
     row = _done(uid, tid)
     mcp_sections.require_media_share(row)
     segments = view(row, await result_of(uid, row))
-    attachment = core.transcript_attachment(row, exports.txt(segments), documents.TEXT_MAX_CHARS)
-    if attachment is None:
-        raise HTTPException(413, {"code": "too_big", "message": (
-            f"расшифровка длиннее {documents.TEXT_MAX_CHARS:,} знаков — в чат её не передать".replace(",", " "))})
-    name, text = attachment
+    name, text = core.recording_to_chat(row, exports.txt(segments), documents.TEXT_MAX_CHARS, HTTPException)
     try:
         media_id = await media.save_async(uid, text.encode("utf-8"), "text/plain", name)
     except media.StorageError as e:
@@ -812,11 +769,5 @@ async def export(tid: str, request: Request, format: str = Query(..., pattern="^
     row = _done(uid, tid)
     result = await result_of(uid, row)
     segments = view(row, result)
-    stem = _stem(row["name"])
-    if format == "docx":
-        body = exports.docx(segments, stem, lang)
-    else:
-        body = (exports.txt(segments, lang) if format == "txt"
-                else exports.srt(segments, result.get("raw"), lang)).encode("utf-8")
-    return Response(body, media_type=exports.TYPES[format],
-                    headers={"Content-Disposition": media.disposition(f"{stem}.{format}"), "Cache-Control": "no-store"})
+    body, mime, headers = core.recording_export(row, result, segments, format, lang, exports, media.disposition)
+    return Response(body, media_type=mime, headers=headers)

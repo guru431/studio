@@ -176,22 +176,15 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
     row = chat_core._chat_row(uid, chat_id)
     if (receipt := _receipt(chat_id, pending_id, body)) is not None:
         return receipt
-    pending = core.dialog_pending_card(state.DB, pending_id, chat_id)
-    status = core.pending_status(pending, body.action, ACTIONS, clock.NOW, PENDING_TTL_SEC)
-    if status == "invalid":
+    rules = ACTIONS, clock.NOW, PENDING_TTL_SEC
+    result = core.turn_pending_input(state.DB, pending_id, chat_id, body, rules, (_expire, _payload))
+    if result == "invalid":
         raise HTTPException(422, {"code": "invalid", "message": "такой ответ этой карточке не подходит"})
-    if status != "open":
-        if status == "expired":
-            _expire(pending)
+    if result == "choice":
+        raise HTTPException(422, {"code": "invalid", "message": "выберите один из вариантов"})
+    if result is None:
         raise _gone()
-    payload = _payload(pending)
-    if payload is None:
-        raise _gone()
-    answer = None
-    if body.action == "answer":
-        answer = core.pending_answer(payload["view"], body.answer)
-        if answer is None:
-            raise HTTPException(422, {"code": "invalid", "message": "выберите один из вариантов"})
+    pending, payload, answer = result
     chat_core._busy(chat_id)
     conn = chat_records._chat_connection(uid, row["connection_id"])
     model = row["model"]
@@ -220,17 +213,9 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
     # без await до COMMIT: второй ответ и новый ход не вклинятся
     with state.transaction(nested=False):
         fresh = chat_core._chat_row(uid, chat_id)
-        if core.dialog_model_changed(fresh, row, False):
+        checks = chat_records._chat_pair, connections.token, upstream.ConnectionChanged, upstream.UpstreamRefused
+        if not core.turn_pending_current(uid, fresh, row, conn, checks):
             raise _changed()
-        if conn is not None:
-            if conn.shared:
-                chat_records._chat_pair(uid, conn.id, model)
-            try:
-                connections.token(conn)
-            except upstream.ConnectionChanged:
-                raise _changed() from None
-            except upstream.UpstreamRefused:
-                pass                                 # ключ не расшифровался — скажет запрос к модели
         reopened = core.pending_reopen(state.DB, uid, chat_id, pending, body, RESOLVE,
                                        (clock.NOW, chat_core._busy, chat_limits.USER_STREAMS))
         if reopened is None:

@@ -27,7 +27,7 @@ fn account_dismiss_reset<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn account_disable<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<()> {
+pub(super) fn account_disable<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<()> {
     db.run("UPDATE users SET disabled = 1 WHERE id = ?", (uid,))?;
     Ok(())
 }
@@ -51,7 +51,7 @@ fn account_last_admin<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> 
 }
 
 #[pyfunction]
-fn account_active_login<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn account_active_login<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT login FROM users WHERE id = ? AND disabled = 0",
         (uid,),
@@ -59,7 +59,7 @@ fn account_active_login<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>
 }
 
 #[pyfunction]
-fn account_share_token<'py>(
+pub(super) fn account_share_token<'py>(
     db: &Obj<'py>,
     share_id: &Obj<'py>,
     uid: &Obj<'py>,
@@ -73,7 +73,7 @@ fn account_share_token<'py>(
 }
 
 #[pyfunction]
-fn account_remove_share<'py>(
+pub(super) fn account_remove_share<'py>(
     db: &Obj<'py>,
     share_id: &Obj<'py>,
     uid: &Obj<'py>,
@@ -98,13 +98,13 @@ fn account_link_count<'py>(
 }
 
 #[pyfunction]
-fn account_exa_key<'py>(db: &Obj<'py>, key: &Obj<'py>, uid: &Obj<'py>) -> PyResult<()> {
+pub(super) fn account_exa_key<'py>(db: &Obj<'py>, key: &Obj<'py>, uid: &Obj<'py>) -> PyResult<()> {
     db.run("UPDATE users SET exa_key = ? WHERE id = ?", (key, uid))?;
     Ok(())
 }
 
 #[pyfunction]
-fn account_queued_deletions<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn account_queued_deletions<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT COUNT(*) FROM cleaner_deletions WHERE user_id = ?",
         (uid,),
@@ -119,7 +119,7 @@ fn account_directory_guid<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'p
 }
 
 #[pyfunction]
-fn admin_cli_result<'py>(
+pub(super) fn admin_cli_result<'py>(
     db: &Obj<'py>,
     kind: &Obj<'py>,
     now: &Obj<'py>,
@@ -133,7 +133,7 @@ fn admin_cli_result<'py>(
 }
 
 #[pyfunction]
-fn admin_save_allowlist<'py>(
+pub(super) fn admin_save_allowlist<'py>(
     db: &Obj<'py>,
     entries: &Obj<'py>,
     comments: &Obj<'py>,
@@ -175,7 +175,7 @@ fn admin_cli_checks<'py>(db: &Obj<'py>) -> PyResult<Bound<'py, PyDict>> {
 }
 
 #[pyfunction]
-fn admin_directory_row<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn admin_directory_row<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT ldap_guid FROM users WHERE id=?", (uid,))
 }
 

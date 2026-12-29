@@ -202,7 +202,7 @@ pub(crate) fn translation_prompt(
 }
 
 #[pyfunction]
-fn translation_export(
+pub(super) fn translation_export(
     row: &Value<'_>,
     stem: &str,
     fmt: &str,

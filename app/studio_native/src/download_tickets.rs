@@ -138,7 +138,7 @@ fn personal_download<'py>(
 }
 
 #[pyfunction]
-fn personal_upload_headers<'py>(
+pub(super) fn personal_upload_headers<'py>(
     path: &str,
     range: &Value<'py>,
     headers: &Value<'py>,
@@ -154,7 +154,7 @@ fn personal_upload_headers<'py>(
 }
 
 #[pyfunction]
-fn mcp_stream_headers<'py>(
+pub(super) fn mcp_stream_headers<'py>(
     status: u16,
     headers: &Value<'py>,
     maximum: Option<u64>,

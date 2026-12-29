@@ -35,9 +35,10 @@ async def request(source, route, *, params=None, form=None, limit=4 << 20, cooki
     method, url, options = core.catalogue_connection(source, route, cookie, download, (form, params),
                                                        (os.environ, origin, file_route))
     async with reference_routes.stream(source, method, url, conn=CATALOG, **options) as res:
-        if (next_url := core.catalogue_redirect(url, res, download, redirects)) is not None:
-            return await request(source, next_url, download=True, limit=limit, redirects=redirects-1)
-        res.raise_for_status()
+        redirect = core.catalogue_response_route(url, res, download, redirects, limit)
+        if redirect is not None:
+            target, follow = redirect
+            return await request(source, target, **follow)
         result = core.BoundedBody(limit)
         async for part in res.aiter_bytes():
             if not result.append(part):
@@ -76,12 +77,12 @@ def recall(uid, code, torrent=None):
 
 
 async def lookup(uid, q, torrent):
-    if q.search_id:
-        rows = recall(uid, q.search_id, torrent)
-        return core.catalogue_response(rows, q.search_id, [], None)
-    query, sources = core.catalogue_targets(q, torrent, BOOKS, os.getenv("STUDIO_JACKETT_TRACKERS", ""))
-    tasks = [torrents(s, query, q.category) if torrent else books(s, query, q.book_format, uid) for s in sources]
-    found = await asyncio.gather(*tasks, return_exceptions=True)
+    enabled = os.getenv("STUDIO_JACKETT_TRACKERS", "")
+    known, sources, tasks = core.catalogue_search_plan(uid, q, torrent, BOOKS, enabled, recall)
+    if known is not None:
+        return known
+    search = torrents if torrent else books
+    found = await asyncio.gather(*(search(*args) for args in tasks), return_exceptions=True)
     return core.catalogue_results(uid, sources, found, q.limit, remember)
 
 
@@ -105,10 +106,5 @@ async def download(uid, code, number):
         raw = await request(source, path, **options)
         key = core.catalogue_download_link(source, key, fmt, raw, file_route)
     raw = await request(source, key, limit=documents.DOC_MAX, download=True)
-    if raw.startswith(b"PK") and fmt not in ("epub", "docx"):
-        import office_tools
-        entries = await asyncio.to_thread(office_tools.unpack, "book.zip", raw)
-        raw = core.catalogue_unpacked(entries, fmt)
-    if not core.book_content(fmt, raw):
-        raise ValueError()
-    return fmt, raw
+    import office_tools
+    return await asyncio.to_thread(core.catalogue_checked_file, fmt, raw, office_tools.unpack)

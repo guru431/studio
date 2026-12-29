@@ -45,7 +45,7 @@ fn library_account_skills<'py>(
 }
 
 #[pyfunction]
-fn library_account_role<'py>(
+pub(super) fn library_account_role<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     id: &Obj<'py>,
@@ -63,7 +63,7 @@ fn library_account_role<'py>(
 }
 
 #[pyfunction]
-fn library_account_skill<'py>(
+pub(super) fn library_account_skill<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     id: &Obj<'py>,
@@ -81,7 +81,7 @@ fn library_account_skill<'py>(
 }
 
 #[pyfunction]
-fn library_edit_role<'py>(
+pub(super) fn library_edit_role<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     name: Obj<'py>,
@@ -95,7 +95,7 @@ fn library_edit_role<'py>(
 }
 
 #[pyfunction]
-fn library_edit_skill<'py>(
+pub(super) fn library_edit_skill<'py>(
     db: &Obj<'py>,
     body: &Obj<'py>,
     id: &Obj<'py>,

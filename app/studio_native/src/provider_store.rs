@@ -187,7 +187,7 @@ fn provider_default<'py>(
 }
 
 #[pyfunction]
-fn provider_preset<'py>(
+pub(super) fn provider_preset<'py>(
     db: &Obj<'py>,
     uid: i64,
     section: &str,

@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 
-fn version_files(root: &Path, name: &str) -> Vec<String> {
+pub(super) fn version_files(root: &Path, name: &str) -> Vec<String> {
     let Ok(files) = fs::read_dir(root) else {
         return Vec::new();
     };
@@ -86,7 +86,7 @@ fn read_version(path: &Path, optional: bool) -> PyResult<Option<String>> {
 }
 
 #[pyfunction]
-fn prompt_read<'py>(
+pub(super) fn prompt_read<'py>(
     name: &str,
     version: &Value<'py>,
     rules: &Dict<'py>,
@@ -171,7 +171,7 @@ fn publish(root: &Path, name: &str, revision: &str, content: &[u8], nonce: &str)
 }
 
 #[pyfunction]
-fn prompt_publish(
+pub(super) fn prompt_publish(
     root: PathBuf,
     name: &str,
     revision: &str,

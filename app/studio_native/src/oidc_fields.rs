@@ -46,7 +46,7 @@ fn verifier(s: &str) -> bool {
 }
 
 #[pyfunction]
-fn oidc_request(
+pub(super) fn oidc_request(
     pairs: Vec<(String, String)>,
     client: &str,
     redirect: &str,
@@ -101,7 +101,7 @@ pub(super) fn grant_issue(form: &Params, client: &str, redirect: &str) -> Option
 }
 
 #[pyfunction]
-fn oidc_bearer(headers: Vec<String>) -> Option<String> {
+pub(super) fn oidc_bearer(headers: Vec<String>) -> Option<String> {
     let [header] = headers.as_slice() else {
         return None;
     };
@@ -117,7 +117,7 @@ pub(super) fn oidc_ticket(payload: &Bound<'_, PyAny>, prefix: &str) -> Option<St
 }
 
 #[pyfunction]
-fn oidc_profile<'py>(
+pub(super) fn oidc_profile<'py>(
     source: &Bound<'py, PyAny>,
     access: Option<&str>,
 ) -> PyResult<Bound<'py, PyDict>> {

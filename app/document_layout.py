@@ -1,6 +1,4 @@
 """Stable translation units for Office, text PDFs and subtitles."""
-from io import BytesIO
-from pathlib import Path
 import textwrap
 import html
 
@@ -63,24 +61,9 @@ def fill(data, fields, *, preview=False):
 def pdf(data, translate, editor):
     import pypdfium2 as pdfium
     import ocr_render
-    from reportlab.pdfgen.canvas import Canvas
-    from reportlab.pdfbase import pdfmetrics
-    from reportlab.pdfbase.ttfonts import TTFont
-    from reportlab.lib.utils import ImageReader
-    out = BytesIO()
+    fonts = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "C:/Windows/Fonts/arial.ttf"
     with ocr_render.PDFIUM, pdfium.PdfDocument(data) as doc:
-        if translate:
-            font = next((p for p in ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "C:/Windows/Fonts/arial.ttf")
-                         if Path(p).is_file()), "Vera.ttf")
-            pdfmetrics.registerFont(TTFont("Studio", font))
-            canvas = Canvas(out)
-        try:
-            core.pdf_layout_pages(doc, editor, canvas if translate else None, ImageReader, pdfmetrics.stringWidth)
-        except documents.DocumentError:
-            raise
-        except ValueError as exc:
-            raise documents.DocumentError(str(exc)) from None
-    return out.getvalue()
+        return core.pdf_layout_document(doc, editor, translate, fonts, documents.DocumentError)
 
 
 def layout(suffix, data, translations=None, *, bilingual=False, rich=True):

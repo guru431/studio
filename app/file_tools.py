@@ -65,37 +65,21 @@ async def execute_files(action, request, data, opts):
             raise ValueError()
         async with SLOTS:
             auth.recheck(request)
-            suffix = PurePosixPath(data[0][0].lower()).suffix
             if action in ("voice-sample", "face-service"):
                 return download(*await sample_tools.run(request, action, data, opts))
             if action == "python":
                 outputs, text = await python_tool.run(data, opts)
                 auth.recheck(request)
                 return await asyncio.to_thread(collection, outputs, text) if outputs else {"text": text}
-            plan = core.file_preparations(action, data, opts, office_preview.PAIRS, office_preview.READ_AS, PurePosixPath)
-            if plan:
-                for i, name, filename, ext, target in plan:
-                    raw = data[i][1]
-                    if filename != name:
-                        data[i] = (filename, raw)
-                    if target == "djvu_layer":
-                        layer = await office_preview.convert(raw, ext, ".txt")
-                        if layer.strip():
-                            pages = await office_preview.convert(raw, ext, ".images.pdf")
-                            data = [("book.pdf", pages), ("source.txt", layer)]
-                            action = "djvu_layer"
-                            break
-                    elif target == "fb2":
-                        if document_worker.enabled():
-                            raw = await asyncio.to_thread(document_worker.run, "fb2", [(name, raw)])
-                        else:
-                            raw = await asyncio.to_thread(office.fb2_book, raw)
-                        data[i] = ("source.fb2", raw)
-                    elif target:
-                        data[i] = ("source" + target, await office_preview.convert(raw, ext, target))
-                suffix = PurePosixPath(data[0][0].lower()).suffix
-            if action == "unpack" and suffix == ".7z":
-                data[0] = ("files.tar", await office_preview.convert(data[0][1], suffix, ".tar"))
+            plan = core.FileConversion(action, data, opts, office_preview.PAIRS, office_preview.READ_AS, PurePosixPath)
+            converted = None
+            while step := plan.step(data, converted):
+                raw, source, target = step
+                if target == "fb2":
+                    converted = await asyncio.to_thread(core.file_prepare_fb2, source, raw, document_worker, office)
+                else:
+                    converted = await office_preview.convert(raw, source, target)
+            action, suffix = plan.action, plan.suffix
             if document_worker.enabled():
                 result = await asyncio.to_thread(document_worker.run, "files", data, action, opts)
             else:
@@ -108,13 +92,7 @@ async def execute_files(action, request, data, opts):
             if action == "searchable":
                 target = core.file_conversion_target(action, opts, office_preview.OCR_LANGS)
                 body = await office_preview.convert(data[0][1], ".pdf", target)
-                try:
-                    txt = await asyncio.to_thread(documents.extract, "scan.pdf", body)
-                except documents.DocumentError as e:
-                    if str(e) != documents.SCAN:
-                        raise
-                    txt = ""
-                result = collection([("searchable.pdf", body), ("searchable.txt", txt.encode())])
+                result = await asyncio.to_thread(core.file_searchable_output, body, documents, collection)
             elif result is None:
                 target = core.file_conversion_target(action, opts, office_preview.OCR_LANGS)
                 result = download("document" + target, await office_preview.convert(data[0][1], suffix, target))

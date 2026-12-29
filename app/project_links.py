@@ -44,27 +44,13 @@ def url(request, token):
 
 
 def entries(row):
-    uid, pid = row["user_id"], row["project_id"]
-
-    def visible(items):
-        return core.project_visible_items(items, uid, files.protected_media, files._readable)
-
-    root = files._entry(pid, row["item_id"])
-    result = core.project_link_entries(visible([root]), lambda parent: visible(files._children(pid, parent)))
-    if row["media_id"] and not result:
-        raise my_files._gone()
-    return result
+    return core.shared_tree(row, files, my_files._gone)
 
 
 @router.post("/project-links")
 async def create(body: Link, request: Request):
     uid = request.state.user.id
-    if body.password and len(body.password) < security.PASSWORD_MIN:
-        raise HTTPException(422, {"code": "password", "message": "Пароль ссылки должен содержать не менее 8 символов"})
-    names = None
-    if body.audience == "selected":
-        names = core.project_link_logins(body.logins)
-        email_accounts.limit_recipients(request, max(1, len(names)))
+    names = core.shared_audience(body, request, security.PASSWORD_MIN, email_accounts.limit_recipients, HTTPException)
     password = await asyncio.to_thread(security.hash_password, body.password) if body.password else None
     auth.recheck(request)
     try:
@@ -97,12 +83,8 @@ def live(request, *, token=None, lid=None, streaming=False):
 
 async def verified(body, request):
     row = live(request, token=body.token)
-    if row["password_hash"]:
-        if not body.password:
-            email_accounts.refund("file_link", my_files._ip(request))
-            raise HTTPException(403, {"code": "password", "message": "Нужен пароль ссылки"}, headers=chat_shares.PUBLIC_HEADERS)
-        lid = row["id"]
-        email_accounts.throttle("project-link-password", lid, chat_shares.PIN_FAILS, chat_shares.LOCK_SEC)
+    lid = core.shared_password(row, body, request, email_accounts, chat_shares, my_files._ip, HTTPException)
+    if lid is not None:
         if not await asyncio.to_thread(security.verify_password, body.password, row["password_hash"]):
             live(request, token=body.token)
             if core.delivery_password_failure(state.DB, row, request, auth.client_ip, security_log.record, chat_shares.FAILS_MAX):
@@ -129,9 +111,7 @@ def _choice(row, item):
 
 async def download(request, lid, item, session_digest=None):
     row = live(request, lid=lid)
-    if row["audience"] != "public" and session_digest != security.digest(request.cookies.get(auth.COOKIE, "")):
-        raise my_files._gone()
-    choice = _choice(row, item)
+    choice = core.shared_file(request, row, item, session_digest, auth.COOKIE, (security.digest, _choice, my_files._gone))
     name, mid = choice
     def still_available():
         try:

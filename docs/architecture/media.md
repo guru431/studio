@@ -376,6 +376,6 @@ OCRmyPDF для экспорта в PDF/A-2. См. также [права и д�
   его снова (`photo.js` `reopenText`): описание — окном «Описать» (миниатюра — фото истории `source_media_id`, фото с
   устройства не показать), перевод — «EN» с часами; текст — обычным опросом `…/descriptions|translations/<id>` и
   подтверждением DELETE, в базу и журнал — ничего. В «В работе» они — строки «Описание фото» / «Перевод промпта»
-  (`jobs._photo_text`, адрес `photo`, отмена — `POST /api/images/<id>/cancel`). 409 `busy` `images.ensure_idle`
+  ([лента заданий](../../app/studio_native/src/board_sections.rs), адрес `photo`, отмена — `POST /api/images/<id>/cancel`). 409 `busy` `images.ensure_idle`
   несёт `id` и `kind` идущего задания: при `description`/`translation` (начато в другой вкладке, пока раздел открыт)
   страница показывает строку `#photo-orphan` с «Отменить» и опрашивает его статус до конца, иначе перечитывает ленту.

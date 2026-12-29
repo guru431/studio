@@ -22,7 +22,7 @@ fn provider_admin(db: &Obj<'_>, uid: &Obj<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn provider_key<'py>(
+pub(super) fn provider_key<'py>(
     db: &Obj<'py>,
     conn: &Obj<'py>,
     address: &Obj<'py>,

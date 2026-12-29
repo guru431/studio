@@ -17,7 +17,7 @@ fn document_stage(stage: &str, elapsed: f64) -> String {
 }
 
 #[pyfunction]
-fn photo_reader<'py>(links: &Value<'py>, reader: &Value<'py>) -> PyResult<Value<'py>> {
+pub(super) fn photo_reader<'py>(links: &Value<'py>, reader: &Value<'py>) -> PyResult<Value<'py>> {
     if reader.is_none() || !reader.get_item(0)?.getattr("s06")?.is_truthy()? {
         return Ok(reader.clone());
     }
@@ -47,7 +47,7 @@ fn photo_reader<'py>(links: &Value<'py>, reader: &Value<'py>) -> PyResult<Value<
 }
 
 #[pyfunction]
-fn scan_tiff<'py>(
+pub(super) fn scan_tiff<'py>(
     image: &Value<'py>,
     pages: &Value<'py>,
     name: &str,

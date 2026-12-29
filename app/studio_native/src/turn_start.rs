@@ -153,7 +153,7 @@ fn turn_profile_settings<'py>(
 }
 
 #[pyfunction]
-fn turn_source_tools<'py>(
+pub(super) fn turn_source_tools<'py>(
     uid: &Obj<'py>,
     row: &Obj<'py>,
     conn: &Obj<'py>,

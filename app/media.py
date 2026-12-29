@@ -30,7 +30,6 @@ import re
 import secrets
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 from typing import AsyncIterator
 from zoneinfo import ZoneInfo
@@ -110,10 +109,6 @@ def _plan(user_id: int, mime: str) -> tuple[str, str]:
 _tmp = core.media_temporary
 
 
-def _discard(*paths: Path) -> None:
-    core.media_discard(paths)
-
-
 def _thumbnail(data: bytes) -> bytes | None:
     """WebP с длинной стороной ≤ THUMB_SIDE; не картинка — None (файл сохранится без превью)."""
     return core.photo_preview_webp(data, THUMB_SIDE)
@@ -123,16 +118,8 @@ def _insert(media_id: str, user_id: int, rel: str, mime: str, size: int, has_thu
             download_name: str) -> None:
     """Строка media и снятие её пути с очереди удаления — одной транзакцией. Не встала — путь
     остаётся в очереди (у save — встаёт в неё): файлы удаляет не цикл событий, а проход очереди."""
-    entered = False
-    try:
-        with state.transaction(nested=False):
-            entered = True
-            operations.check(user_id)
-            core.media_assign(state.DB, media_id, user_id, rel, (mime, size, has_thumb, download_name), clock.NOW())
-    except BaseException:
-        if entered:
-            queue(user_id, [(media_id, rel)])
-        raise
+    core.media_commit_record(state.DB, state.transaction(nested=False), (media_id, user_id, rel),
+                             (mime, size, has_thumb, download_name), (operations.check, clock.NOW, queue))
 
 
 async def _insert_or_purge(media_id: str, user_id: int, rel: str, *row) -> str:
@@ -147,10 +134,7 @@ async def _insert_or_purge(media_id: str, user_id: int, rel: str, *row) -> str:
 
 def _release_when_done(media_id: str, task: asyncio.Future) -> None:
     """Снять путь с SAVING, когда запись в потоке кончится (сейчас или после отмены и срока)."""
-    if task.done():
-        SAVING.discard(media_id)
-    else:
-        task.add_done_callback(lambda _: SAVING.discard(media_id))
+    core.media_release_writer(SAVING, media_id, task)
 
 
 def _storage_failed(user_id: int, e: OSError) -> StorageError:
@@ -175,15 +159,8 @@ def write(user_id: int, data: bytes, mime: str, download_name: str, *, thumb: bo
     """Файл и превью (Pillow и запись на шару) без базы — можно в asyncio.to_thread. База — нет:
     одно соединение SQLite общее, вставка из потока попала бы в чужую транзакцию запроса.
     plan — (id, rel_path) из _plan, уже поставленный в очередь удаления (save_async)."""
-    media_id, rel = plan or _plan(user_id, mime)
-    full = state.CFG.media_dir / rel
-    small = _thumbnail(data) if thumb else None
-    parts = core.media_parts(full, media_id, data, small)
-    try:
-        core.media_save_parts(full.parent, parts, os.replace)
-    except OSError as e:
-        raise _storage_failed(user_id, e) from None
-    return Written(media_id, user_id, rel, mime, len(data), small is not None, download_name)
+    return core.media_write_record(user_id, data, (mime, download_name, thumb), plan, state.CFG.media_dir,
+                                   (_plan, _thumbnail, os.replace, _storage_failed), Written)
 
 
 def insert(written: Written) -> str:
@@ -203,12 +180,9 @@ async def save_async(user_id: int, data: bytes, mime: str, download_name: str, *
     SAVE_TIMEOUT_SEC поток не останавливают, и он допишет файлы, до строки которых дело уже не
     дойдёт: поэтому путь заранее стоит в очереди удаления (снимает его insert), а проход purge его
     не трогает, пока поток пишет."""
-    plan = _plan(user_id, mime)
-    queue(user_id, [plan])
-    SAVING.add(plan[0])
+    plan = core.media_begin_write(user_id, mime, SAVING, _plan, queue)
     task = asyncio.ensure_future(asyncio.to_thread(write, user_id, data, mime, download_name, thumb=thumb, plan=plan))
-    WRITERS.add(task)
-    task.add_done_callback(WRITERS.discard)
+    core.media_track_writer(WRITERS, task)
     try:
         written = await asyncio.wait_for(asyncio.shield(task), SAVE_TIMEOUT_SEC)
     except TimeoutError:
@@ -222,12 +196,7 @@ async def save_async(user_id: int, data: bytes, mime: str, download_name: str, *
 
 def _drop(out, *paths: Path) -> None:
     """Закрыть недописанный файл и убрать его — в потоке: close ждёт идущую запись."""
-    if out is not None:
-        try:
-            out.close()
-        except OSError:
-            pass
-    _discard(*paths)
+    core.media_drop_stream(out, paths)
 
 
 async def _stream(full: Path, chunks: AsyncIterator[bytes], max_bytes: int, stalled: asyncio.Future) -> int:
@@ -276,13 +245,10 @@ async def save_stream(user_id: int, chunks: AsyncIterator[bytes], mime: str, dow
     save_async): запись — одной задачей (_stream) под защитой от отмены. Отмена ожидания и шаг
     дольше SAVE_TIMEOUT_SEC отменяют задачу: она доделывает шаг в потоке, убирает свои файлы и
     только тогда снимает путь с SAVING."""
-    media_id, rel = _plan(user_id, mime)
-    queue(user_id, [(media_id, rel)])
-    SAVING.add(media_id)
+    media_id, rel = core.media_begin_write(user_id, mime, SAVING, _plan, queue)
     stalled = asyncio.get_running_loop().create_future()
     task = asyncio.ensure_future(_stream(state.CFG.media_dir / rel, chunks, max_bytes, stalled))
-    WRITERS.add(task)
-    task.add_done_callback(WRITERS.discard)
+    core.media_track_writer(WRITERS, task)
     try:
         await asyncio.wait({task, stalled}, return_when=asyncio.FIRST_COMPLETED)
         if not task.done():
@@ -315,8 +281,7 @@ def path(user_id: int, media_id: str, thumb: bool = False) -> Path:
 def _remove(media_id: str, rel_path: str) -> None:
     """Файл и превью, и их временные (запись оборвалась); нет файла — не ошибка, прочая OSError —
     наружу. Без базы — для asyncio.to_thread."""
-    for p in core.media_cleanup_paths(state.CFG.media_dir, media_id, rel_path):
-        p.unlink(missing_ok=True)
+    core.media_remove_record_files(state.CFG.media_dir, media_id, rel_path)
 
 
 def remove_files(rows) -> list:
@@ -445,13 +410,11 @@ ORPHAN_BATCH = 1000
 
 def orphans() -> dict | None:
     """Итог последнего прохода `{at, found}` (для панели; found null — пропущен) или None — прохода ещё не было."""
-    row = core.service_setting(state.DB, "orphans")
-    return core.json_decode(row["value"]) if row else None
+    return core.cleanup_report(state.DB, "orphans")
 
 
 def orphans_due() -> bool:
-    last = orphans()
-    return last is None or clock.NOW() - last["at"] >= ORPHAN_EVERY_SEC
+    return core.cleanup_due(orphans(), clock.NOW, ORPHAN_EVERY_SEC)
 
 
 async def sweep_orphans() -> int | None:
@@ -498,8 +461,7 @@ async def delete_async(user_id: int, media_id: str, *, video_attempt: str | None
     try:
         await asyncio.wait_for(asyncio.shield(task), DELETE_WAIT_SEC)
     except TimeoutError:
-        REMOVING.add(task)
-        task.add_done_callback(REMOVING.discard)
+        core.media_track_writer(REMOVING, task)
         log.warning("удаление файлов: хранилище не ответило за %d с — доудалит очередь", DELETE_WAIT_SEC)
 
 
@@ -547,9 +509,7 @@ async def _archive_ready(user_id: int, ids: list[str]) -> list:
     """Строки архива; ни одной — 404, шара не отвечает (stat первого файла) или не смонтирована (нет
     первого файла и каталога шары) — 503."""
     rows = _archive_rows(user_id, ids)
-    if not rows:
-        raise HTTPException(404, GONE)
-    protected_policy.require_media(user_id, False, *(r["id"] for r in rows))
+    core.media_archive_access(user_id, rows, protected_policy.require_media, HTTPException, GONE)
     try:
         try:
             await asyncio.to_thread((state.CFG.media_dir / rows[0]["rel_path"]).stat)
@@ -573,10 +533,9 @@ def open_summed(file: Path, chunk: int = CHUNK, sha: bool = False, *, opener=Non
     открытый файл на Linux читается. Общий у архива выделенного (_zip) и выгрузки истории (takeout.py)."""
     with contextlib.ExitStack() as stack:
         f = stack.enter_context(opener(file) if opener else open(file, "rb"))
-        crc, size, digest = core.stream_zip_sums(f, chunk, sha)
-        f.seek(0)
+        result = core.media_seek_archive(f, chunk, sha)
         stack.pop_all()                                    # сбой до этого места — файл закрыт
-    return f, crc, size, digest
+    return result
 
 
 def user_zone(user_id: int) -> ZoneInfo:
@@ -631,11 +590,9 @@ def _zip_chunks(entries: list[tuple[str, Path | None, float]], zone: ZoneInfo, *
 async def create_archive(body: ArchiveIn, request: Request):
     """Список выделенного → токен архива. Список едет телом, а не строкой запроса: строка упирается
     в предел Apache (8190 знаков) и пишется в его журнал."""
-    ids = core.archive_ids(body.media_ids, ARCHIVE_MAX)
-    if ids is None:
-        raise HTTPException(400, {"code": "invalid", "message": "неверный список файлов"})
-    uid, now = request.state.user.id, clock.NOW()
-    core.media_archive_expire(ARCHIVES, now, ARCHIVE_TTL_SEC)
+    uid = request.state.user.id
+    ids, now = core.media_archive_request(body.media_ids, ARCHIVE_MAX, ARCHIVES, clock.NOW, ARCHIVE_TTL_SEC,
+                                          HTTPException)
     rows = await _archive_ready(uid, ids)
     token = secrets.token_urlsafe(18)
     return core.media_archive_create(ARCHIVES, uid, token, rows, now, ARCHIVE_KEEP)
@@ -644,31 +601,23 @@ async def create_archive(body: ArchiveIn, request: Request):
 @router.get("/media/archives/{token}")
 async def get_archive(token: str, request: Request):
     uid = request.state.user.id
-    held = core.media_archive_get(ARCHIVES, uid, token, clock.NOW(), ARCHIVE_TTL_SEC)
-    if held is None:
-        raise HTTPException(404, GONE)
+    held = core.media_archive_lookup(ARCHIVES, uid, token, clock.NOW(), ARCHIVE_TTL_SEC, HTTPException, GONE)
     rows = await _archive_ready(uid, held)
     log.info("archive: %d файлов", len(rows))
-    entries, assets = core.media_archive_entries(rows, state.CFG.media_dir)
-    zone = user_zone(uid)
-    day = datetime.fromtimestamp(clock.NOW(), zone).strftime("%Y-%m-%d")
+    entries, assets, zone, headers = core.media_archive_plan(rows, state.CFG.media_dir, uid, user_zone, clock.NOW)
 
     async def stream():
         chunks = _zip_chunks(entries, zone)
         try:
             async for path, block in iterate_in_threadpool(chunks):
                 # У центрального каталога общий блок с именами всех файлов.
-                ids = held if path is None else assets[path]
-                if (not lock_policy.stream_live(request.state.digest, uid)
-                        or protected_policy.any_protected_media(uid, ids)):
-                    raise StorageError("доступ к файлу архива изменился")
+                core.media_archive_live(request.state.digest, uid, path, assets, held,
+                                        (lock_policy.stream_live, protected_policy.any_protected_media), StorageError)
                 yield block
         finally:
             await asyncio.to_thread(chunks.close)
 
-    return StreamingResponse(stream(), media_type="application/zip",
-                             headers={"Content-Disposition": disposition(f"studio-{day}.zip"),
-                                      "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+    return StreamingResponse(stream(), media_type="application/zip", headers=headers)
 
 
 @router.get("/media/{media_id}")
@@ -687,19 +636,17 @@ async def serve(uid: int, media_id: str, request: Request, *, thumb: str = "", d
     except OSError:
         log.warning("media %s: хранилище недоступно", row["id"])
         raise HTTPException(503, {"code": "storage", "message": "хранилище недоступно"}) from None
-    mime = core.media_delivery_mime(row, file.name, attachment)
+    mime, headers = core.media_file_response(row, filename, attachment, download == "1", cache, file.name)
     if live is None:
-        viewer = request.state.user.id
-        sections = lock_policy.media_sections(uid, media_id) if uid == viewer else {"chat"}
+        viewer, sections = core.media_viewer_access(uid, media_id, request, lock_policy.media_sections)
         def live():
             return lock_policy.stream_live(request.state.digest, viewer, sections)
-    headers = core.media_headers(row, filename, download == "1", cache)
     return ranged_file(file, size, mime, request, headers, live)
 
 
 def ranged_file(file, size, mime, request, headers, live, *, opener=None):
-    status, start, length, fields = core.media_range(request.headers.get("range"), size)
+    status, start, length, fields = core.media_transfer_plan(request, size, headers)
     if status == 416:
-        return Response(status_code=status, headers=headers | fields)
+        return Response(status_code=status, headers=fields)
     return StreamingResponse(checked_chunks(_read(file, start, length, opener), live), status_code=status,
-                             media_type=mime, headers=headers | fields)
+                             media_type=mime, headers=fields)

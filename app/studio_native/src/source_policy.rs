@@ -32,7 +32,7 @@ pub(super) fn protected_record_sql(table: &str) -> String {
 }
 
 #[pyfunction]
-fn protected_media_sql(refs: &Bound<'_, PyDict>) -> PyResult<String> {
+pub(super) fn protected_media_sql(refs: &Bound<'_, PyDict>) -> PyResult<String> {
     let mut parts = Vec::new();
     for (table, columns) in refs {
         let table = table.extract::<&str>()?;

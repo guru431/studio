@@ -73,7 +73,7 @@ fn voice_commit_batch<'py>(
 }
 
 #[pyfunction]
-fn voice_save_recording<'py>(
+pub(super) fn voice_save_recording<'py>(
     db: &Obj<'py>,
     uid: i64,
     voice: &Obj<'py>,

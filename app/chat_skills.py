@@ -45,10 +45,4 @@ def human(row) -> str:
 
 def preview(uid: int, text: str, skill_id: "str | None") -> str:
     """Текст сообщения для оценки заполнения контекста: с текстом навыка `skill_id`; незнакомый навык — `text`."""
-    if skill_id is None:
-        return text
-    try:
-        found = skills.get(uid, skill_id)
-    except HTTPException:
-        return text
-    return core.skill_text(found["text"], text) if found["scope"] in skills.SCOPES["chat"] else text
+    return core.dialog_skill_preview(uid, text, skill_id, skills, HTTPException)

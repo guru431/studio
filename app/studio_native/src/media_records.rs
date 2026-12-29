@@ -101,7 +101,7 @@ pub(super) fn media_orphan_batch<'py>(
 }
 
 #[pyfunction]
-fn media_archive_expire(archives: &Dict<'_>, now: f64, ttl: f64) -> PyResult<()> {
+pub(super) fn media_archive_expire(archives: &Dict<'_>, now: f64, ttl: f64) -> PyResult<()> {
     let mut expired = Vec::new();
     for (key, value) in archives {
         if now - value.get_item(2)?.extract::<f64>()? > ttl {
@@ -144,7 +144,7 @@ fn media_archive_create<'py>(
 }
 
 #[pyfunction]
-fn media_archive_get<'py>(
+pub(super) fn media_archive_get<'py>(
     archives: &Dict<'py>,
     uid: &Value<'py>,
     token: &Value<'py>,
@@ -160,7 +160,7 @@ fn media_archive_get<'py>(
 }
 
 #[pyfunction]
-fn media_archive_entries<'py>(
+pub(super) fn media_archive_entries<'py>(
     rows: &List<'py>,
     directory: &Value<'py>,
 ) -> PyResult<(List<'py>, Dict<'py>)> {
@@ -210,7 +210,7 @@ pub(super) fn library_item<'py>(
 }
 
 #[pyfunction]
-fn library_destination<'py>(
+pub(super) fn library_destination<'py>(
     job: &Dict<'py>,
     legacy: bool,
 ) -> PyResult<(String, Option<Value<'py>>)> {

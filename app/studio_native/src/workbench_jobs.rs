@@ -327,7 +327,7 @@ pub(super) fn media_result_file<'py>(
 }
 
 #[pyfunction]
-fn media_chat_save<'py>(
+pub(super) fn media_chat_save<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,

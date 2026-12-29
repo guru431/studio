@@ -19,7 +19,7 @@ type Device<'py> = (
 );
 
 #[pyfunction]
-fn session_gate<'py>(
+pub(super) fn session_gate<'py>(
     request: &Obj<'py>,
     uid: &Obj<'py>,
     csrf: &Obj<'py>,
@@ -124,7 +124,7 @@ fn passkey_assert<'py>(
 }
 
 #[pyfunction]
-fn passkey_register<'py>(
+pub(super) fn passkey_register<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     id: &Obj<'py>,

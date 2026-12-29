@@ -59,11 +59,7 @@ CACHE: dict[tuple, Catalog] = {}
 
 
 def _key(session) -> tuple:
-    if session.owner_id is None and session.uid is not None:
-        user = access.studio_user(session.uid, session.sid)
-    else:
-        user = session.uid
-    return session.sid, stamp(session.stamp), user
+    return core.mcp_cache_key(session, access.studio_user, stamp)
 
 
 STAMP_ALIAS_PREFIX = "mcp_stamp_rotation:"
@@ -83,11 +79,9 @@ async def catalog(session, timeout, *, refresh=False) -> Catalog:
     REFRESH_MIN_SEC. Отказ (HTTPException) и истёкший срок (TimeoutError) списка инструментов уходят вызывающему
     и не кэшируются; подсказки — по возможности: их отказ или срок оставляют каталог без подсказок."""
     key = _key(session)
-    found = CACHE.get(key)
+    found = core.mcp_cache_lookup(CACHE, key, clock.NOW, REFRESH_MIN_SEC if refresh else CATALOG_TTL_SEC)
     if found is not None:
-        age = clock.NOW() - found.at
-        if age < (REFRESH_MIN_SEC if refresh else CATALOG_TTL_SEC):
-            return found
+        return found
     async with asyncio.timeout(timeout) as limit:
         tools = await session.tools()
     prompts = []

@@ -252,7 +252,7 @@ fn owui_track(
 }
 
 #[pyfunction]
-fn owui_untrack(link: &Value<'_>, mid: &Value<'_>) -> PyResult<()> {
+pub(super) fn owui_untrack(link: &Value<'_>, mid: &Value<'_>) -> PyResult<()> {
     let py = link.py();
     if !link.is_none()
         && !link

@@ -15,8 +15,4 @@ def describe(user_agent: str | None) -> tuple[str | None, str | None, str | None
 
 def remember(digest: str, user_agent: str | None, ip: str, device: str | None = None) -> None:
     """Вход и heartbeat обновляют только собственную строку. Неизменившаяся строка не переписывается."""
-    try:
-        address = str(ipaddress.ip_address(ip))
-    except ValueError:
-        address = None
-    core.session_remember(state.DB, digest, user_agent, address, device)
+    core.service_session_device(state.DB, digest, user_agent, ip, device, ipaddress.ip_address)

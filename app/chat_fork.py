@@ -83,13 +83,7 @@ def new_dialog(uid: int, row, *, title: "str | None" = None) -> str:
 
 def _through_cleaner(uid: int, conn_id: "int | None") -> bool:
     """Подключение диалога — Cleaner: предпросмотр (`cleaner`) или шлюз (`routed`); и закрытое группами доступа."""
-    if conn_id is None:
-        return False
-    try:
-        conn = connections.get(uid, conn_id, gate=False)
-    except HTTPException:                            # подключение удалено
-        return False
-    return conn.cleaner or conn.routed
+    return core.dialog_fork_cleaner(uid, conn_id, connections.get, HTTPException)
 
 
 @router.post("/chats/{chat_id}/fork", status_code=201)

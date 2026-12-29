@@ -250,7 +250,10 @@ fn reply_word_body(document: &Value<'_>, nodes: &List<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn reply_remaining_formats<'py>(missing: &Value<'py>, names: &Value<'py>) -> PyResult<Value<'py>> {
+pub(super) fn reply_remaining_formats<'py>(
+    missing: &Value<'py>,
+    names: &Value<'py>,
+) -> PyResult<Value<'py>> {
     let result = missing.call_method0("copy")?;
     for row in names.try_iter()? {
         let name = row?.get_item(0)?;

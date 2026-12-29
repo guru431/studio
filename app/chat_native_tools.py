@@ -81,10 +81,9 @@ async def call(task, action, args):
         if action == "list_files":
             rows = core.project_listing(entries(uid, pid), args.get("mask", "*"), args.get("path", "").strip("/"))
             return step | {"text": core.json_encode(rows, ensure_ascii=False)}
+        plan = core.dialog_project_command(task, pid, action, args, chat_documents._request_text, files._name, selected)
         if action in ("book_file", "torrent_file"):
-            code, number = args["search_id"], args["row"]
-            if not task._web_on() or not core.library_command(chat_documents._request_text(task), action, code, number):
-                raise ValueError()
+            code, number = plan
             if action == "torrent_file":
                 magnet, data = await library_search.torrent(uid, code, number)
                 if magnet:
@@ -94,18 +93,12 @@ async def call(task, action, args):
                 fmt, data = await library_search.download(uid, code, number)
                 name, mime = "book." + fmt, "application/octet-stream"
         elif action == "kb_file":
-            ident = args["document_id"]
-            if not core.project_document_id(ident, chat_documents._request_text(task)):
-                raise ValueError()
-            doc, data = await knowledge_records.read_original(uid, ident)
+            doc, data = await knowledge_records.read_original(uid, plan)
             name, mime = doc["name"], "application/octet-stream"
         else:
-            name, paths = core.project_command_file(action, args, files._name)
-            sources = selected(task, pid, paths) if paths or action == "pack_archive" else {}
-            data_files = []
-            for label, mid in sources.items():
-                raw = await asyncio.to_thread(media.path(uid, mid).read_bytes)
-                data_files.append((label, raw))
+            name, _, sources = plan
+            inputs = [(label, media.path(uid, mid)) for label, mid in sources.items()]
+            data_files = await asyncio.to_thread(core.dialog_command_inputs, inputs) if inputs else []
             if action == "pack_archive":
                 data = await asyncio.to_thread(office_tools.packed, data_files)
                 mime = "application/zip"
@@ -114,14 +107,8 @@ async def call(task, action, args):
                 mime = "text/plain"
 
         def still_allowed():
-            if pid != project(task):
-                return False
-            if action in ("book_file", "torrent_file"):
-                return bool(task._web_on() and library_search.recall(uid, code))
-            if action == "kb_file":
-                knowledge_records.document(uid, ident)
-                return True
-            return not sources or sources == selected(task, pid, paths)
+            checks = project, library_search.recall, knowledge_records.document, selected
+            return core.dialog_project_verify(task, pid, action, plan, checks)
 
         names = await files.store_attachments(uid, task.chat_id, task.message_id, [(name, mime, data)],
                                               limit=chat_documents.MAX_FILES, finalize=still_allowed)

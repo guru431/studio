@@ -26,17 +26,8 @@ class CleanerOidc:
 
 
 def _cleaner_oidc(origin: str) -> CleanerOidc | None:
-    fields = core.service_oidc_fields(os.environ, OIDC_ENV, origin, urlsplit)
-    if fields is None:
-        return None
-    issuer, redirect, secret, pem = fields
-    try:
-        key = load_pem_private_key(b64decode(pem, validate=True), password=None)
-    except (ValueError, TypeError, UnsupportedAlgorithm):
-        raise RuntimeError("STUDIO_CLEANER_OIDC_SIGNING_KEY — нужен PEM RSA в Base64") from None
-    if not isinstance(key, RSAPrivateKey) or key.key_size not in (2048, 3072, 4096):
-        raise RuntimeError("STUDIO_CLEANER_OIDC_SIGNING_KEY — нужен ключ RSA 2048, 3072 или 4096 бит")
-    return CleanerOidc(issuer, redirect, secret, key)
+    return core.service_oidc_config(os.environ, OIDC_ENV, origin, urlsplit, CleanerOidc,
+                                    (b64decode, load_pem_private_key, UnsupportedAlgorithm, RSAPrivateKey))
 
 
 @dataclass(frozen=True)
@@ -66,5 +57,4 @@ def _validate_key(key: str) -> None:
 
 
 def load() -> Config:
-    values = core.service_config_fields(os.environ, REQUIRED, _validate_key, Path, Config.hairpin_ip)
-    return Config(**values, cleaner_oidc=_cleaner_oidc(values["origin"]))
+    return core.service_configuration(os.environ, REQUIRED, _validate_key, Path, Config, _cleaner_oidc)

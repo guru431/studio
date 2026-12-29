@@ -8,7 +8,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn cleaner_ticket_space(
+pub(super) fn cleaner_ticket_space(
     tickets: &Dict<'_>,
     preview: &Value<'_>,
     now: &Value<'_>,
@@ -165,7 +165,10 @@ pub(crate) fn cleaner_identifier(value: &Value<'_>, maximum: usize) -> bool {
 }
 
 #[pyfunction]
-fn cleaner_journal<'a>(value: &'a str, shared: &str) -> Option<(&'a str, &'a str, bool)> {
+pub(super) fn cleaner_journal<'a>(
+    value: &'a str,
+    shared: &str,
+) -> Option<(&'a str, &'a str, bool)> {
     let mut parts = value.split('/');
     let remote = parts.next()?;
     let rid = parts.next()?;
@@ -181,7 +184,7 @@ fn cleaner_journal<'a>(value: &'a str, shared: &str) -> Option<(&'a str, &'a str
 }
 
 #[pyfunction]
-fn cleaner_changed_settings<'py>(
+pub(super) fn cleaner_changed_settings<'py>(
     previous: &Value<'py>,
     base: &Value<'py>,
     submitted: &Value<'py>,

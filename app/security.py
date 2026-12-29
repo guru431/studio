@@ -21,25 +21,15 @@ def _scrypt(pw: str, salt: bytes, n: int, r: int, p: int) -> bytes:
 
 
 def hash_password(pw: str) -> str:
-    salt = secrets.token_bytes(16)
-    b64 = base64.b64encode
-    return f"scrypt${_N}${_R}${_P}${b64(salt).decode()}${b64(_scrypt(pw, salt, _N, _R, _P)).decode()}"
+    return core.service_password_record(pw, (_N, _R, _P), secrets.token_bytes(16), _scrypt)
 
 
 def needs_rehash(stored: str) -> bool:
-    algo, n, *_ = stored.split("$")
-    return algo == "scrypt" and int(n) < _N
+    return core.service_password_upgrade(stored, _N)
 
 
 def verify_password(pw: str, stored: str) -> bool:
-    try:
-        algo, n, r, p, salt, want = stored.split("$")
-        if algo != "scrypt":
-            return False
-        got = _scrypt(pw, base64.b64decode(salt), int(n), int(r), int(p))
-        return hmac.compare_digest(got, base64.b64decode(want))
-    except ValueError:
-        return False
+    return core.service_password_matches(pw, stored, _scrypt, hmac.compare_digest, base64.b64decode)
 
 
 # Хеш неизвестного пароля: вход с несуществующим логином тратит то же время на проверку.
@@ -56,8 +46,7 @@ def decrypt(blob: bytes) -> str:
 
 def derivation_seed() -> str:
     """Keep durable identifiers and HMACs independent of later encryption-key rotations."""
-    row = core.service_setting(state.DB, DERIVATION_SEED_KEY)
-    return decrypt(row[0]) if row is not None else state.CFG.data_key
+    return core.service_identifier_seed(state.DB, DERIVATION_SEED_KEY, decrypt, state.CFG)
 
 
 def new_token() -> str:

@@ -22,7 +22,7 @@ type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Four<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn dialog_message_files<'py>(
+pub(super) fn dialog_message_files<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     page: &Obj<'py>,
@@ -34,7 +34,7 @@ fn dialog_message_files<'py>(
 }
 
 #[pyfunction]
-fn dialog_messages_in_order<'py>(
+pub(super) fn dialog_messages_in_order<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     variants: bool,

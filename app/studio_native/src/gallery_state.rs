@@ -129,7 +129,7 @@ fn photo_tasks<'py>(
 }
 
 #[pyfunction]
-fn photo_accept_text(
+pub(super) fn photo_accept_text(
     job: &Value<'_>,
     body: &Dict<'_>,
     words: &Dict<'_>,
@@ -238,7 +238,7 @@ pub(super) fn video_ancestors<'py>(rows: &Value<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn video_mcp_chain(out: &Dict<'_>, annotated: &List<'_>) -> PyResult<()> {
+pub(super) fn video_mcp_chain(out: &Dict<'_>, annotated: &List<'_>) -> PyResult<()> {
     let row = out.as_any();
     let step = video_step(
         &row.get_item("id")?,

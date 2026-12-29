@@ -64,28 +64,23 @@ async def call(request, name, args):
 
 @router.post("/mcp")
 async def mcp(request: Request):
-    if os.getenv("STUDIO_AITOOLS_MCP") != "1":
-        raise HTTPException(404)
-    if request.headers.get("origin", "").rstrip("/") not in ("", state.CFG.origin.rstrip("/")):
-        raise HTTPException(403)
+    issue = core.file_rpc_access(os.getenv("STUDIO_AITOOLS_MCP"), request.headers.get("origin", ""), state.CFG.origin)
+    if issue is not None:
+        raise HTTPException(issue)
     raw = await forms.read_body(request, 30 << 20)
     auth.recheck(request)
-    response = core.file_rpc_input(raw, PROTOCOL, PROMPTS, catalog)
-    if response is None:
-        return Response(status_code=202)
-    if isinstance(response, dict):
-        if "result" in response:
-            auth.recheck(request)
+    response, invocation = core.file_rpc_request(raw, PROTOCOL, PROMPTS, catalog, request, auth.recheck, Response)
+    if invocation is None:
         return response
-    ident, args = response
+    ident, name, arguments = invocation
     try:
-        value = await call(request, args["name"], args.get("arguments"))
+        value = await call(request, name, arguments)
     except (ValueError, KeyError, TypeError, RecursionError):
         return core.file_rpc_result(ident, None, failed=False, invalid=True)
     except HTTPException as exc:
-        if exc.status_code in (401, 403, 423, 428):
+        response = core.file_rpc_failure(ident, exc)
+        if response is None:
             raise
-        response = core.file_rpc_result(ident, None, failed=True, invalid=False)
     else:
         response = core.file_rpc_result(ident, value, failed=False, invalid=False)
     auth.recheck(request)

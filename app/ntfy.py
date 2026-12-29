@@ -64,13 +64,12 @@ def check_server(value: str) -> str:
     import upstream
 
     try:
-        url = httpx.URL(value.strip().rstrip("/"))
-        valid = core.ntfy_origin(url) and upstream.is_allowed(url)
+        url = core.ntfy_server(value, httpx.URL, upstream.is_allowed)
     except (httpx.InvalidURL, UnicodeError, ValueError):
-        valid = False
-    if not valid:
+        url = None
+    if url is None:
         raise HTTPException(422, {"code": "ntfy_server", "message": "укажите HTTPS-сервер ntfy из списка администратора, без пути"})
-    return str(url).rstrip("/")
+    return url
 
 
 def settings(user_id: int, digest: str) -> dict:
@@ -90,13 +89,9 @@ def save(user_id: int, digest: str, body: Settings) -> dict:
 async def _send(row, body: str | dict[str, str], href: str, title: str | dict[str, str]) -> None:
     import upstream
 
-    headers = {}
     try:
-        if row["token_enc"] is not None:
-            headers["Authorization"] = f"Bearer {security.decrypt(row['token_enc'])}"
-        click = state.CFG.origin.rstrip("/") + "/#/" + href
-        fields = core.ntfy_fields(title, body, row["lang"], LANGS[0], row["topic"], click)
-        response = await upstream.request(SimpleNamespace(id=row["user_id"]), "POST", row["server"] + "/", keyless=True,
+        url, headers, fields = core.ntfy_request(row, title, body, state.CFG.origin, href, LANGS[0], security.decrypt)
+        response = await upstream.request(SimpleNamespace(id=row["user_id"]), "POST", url, keyless=True,
                                           headers=headers, timeout=10, json=fields)
     except InvalidToken:
         raise HTTPException(409, {"code": "ntfy_token", "message": "токен ntfy не удалось расшифровать — введите его заново"}) from None
@@ -117,11 +112,8 @@ async def notify(user_id: int, body: str | dict[str, str], href: str, *, title: 
     if targets is None:
         raise HTTPException(409, {"code": "ntfy_settings", "message": "сначала сохраните настройки ntfy на этом устройстве"})
     results = await asyncio.gather(*(_send(row, body, href, title) for row in targets), return_exceptions=True)
-    for result in results:
-        if isinstance(result, Exception):
-            if test:
-                raise result
-            log.warning("пользователь %d: ntfy сбой (%s)", user_id, type(result).__name__)
+    for _, name in core.notification_failures(results, test):
+        log.warning("пользователь %d: ntfy сбой (%s)", user_id, name)
 
 
 @router.get("")

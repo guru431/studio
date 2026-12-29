@@ -109,7 +109,7 @@ fn mime_entry<'py>(part: &Value<'py>) -> PyResult<Option<Value<'py>>> {
 }
 
 #[pyfunction]
-fn picture_history<'py>(
+pub(super) fn picture_history<'py>(
     picture: &Value<'py>,
     maximum: u64,
     history: u64,

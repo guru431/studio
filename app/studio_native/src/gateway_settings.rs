@@ -26,7 +26,11 @@ fn gateway_allowed(parsed: &Value<'_>, ports: &Dict<'_>, allowlist: &Value<'_>) 
 }
 
 #[pyfunction]
-fn gateway_same_origin(base: &Value<'_>, parsed: &Value<'_>, ports: &Dict<'_>) -> PyResult<bool> {
+pub(super) fn gateway_same_origin(
+    base: &Value<'_>,
+    parsed: &Value<'_>,
+    ports: &Dict<'_>,
+) -> PyResult<bool> {
     if base.is_none() || parsed.is_none() {
         return Ok(false);
     }
@@ -56,7 +60,7 @@ fn copy_map<'py>(options: &Dict<'py>, key: &str) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn gateway_options<'py>(
+pub(super) fn gateway_options<'py>(
     parsed: &Value<'py>,
     options: &Dict<'py>,
     ports: &Dict<'py>,
@@ -123,7 +127,7 @@ pub(super) fn profile_write<'py>(
 }
 
 #[pyfunction]
-fn ldap_environment<'py>(
+pub(super) fn ldap_environment<'py>(
     address: &Value<'py>,
     base: &Value<'py>,
     group: &Value<'py>,
@@ -145,7 +149,7 @@ fn ldap_environment<'py>(
 }
 
 #[pyfunction]
-fn ldap_reuse(config: &Value<'_>, old: &Dict<'_>, reenter: bool) -> PyResult<bool> {
+pub(super) fn ldap_reuse(config: &Value<'_>, old: &Dict<'_>, reenter: bool) -> PyResult<bool> {
     if reenter {
         return Ok(false);
     }
@@ -161,7 +165,7 @@ fn ldap_reuse(config: &Value<'_>, old: &Dict<'_>, reenter: bool) -> PyResult<boo
 }
 
 #[pyfunction]
-fn ldap_location_found(result: &Value<'_>, entries: &Value<'_>) -> PyResult<bool> {
+pub(super) fn ldap_location_found(result: &Value<'_>, entries: &Value<'_>) -> PyResult<bool> {
     Ok(result.get_item("result")?.eq(0)?
         && entries.len()? == 1
         && entries

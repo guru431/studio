@@ -10,7 +10,7 @@ type Scope<'py> = (bool, Obj<'py>, (Option<f64>, Option<f64>));
 type Display<'py> = (Dict<'py>, Dict<'py>, Obj<'py>, Obj<'py>, Obj<'py>, usize);
 
 #[pyfunction]
-fn history_find<'py>(
+pub(super) fn history_find<'py>(
     db: &Obj<'py>,
     uid: i64,
     body: &Obj<'py>,

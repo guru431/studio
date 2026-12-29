@@ -118,7 +118,7 @@ fn knowledge_store_document<'py>(
 }
 
 #[pyfunction]
-fn knowledge_check_index<'py>(
+pub(super) fn knowledge_check_index<'py>(
     db: &Obj<'py>,
     doc: &Obj<'py>,
     size: usize,

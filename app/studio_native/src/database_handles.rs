@@ -112,7 +112,11 @@ fn database_integrity(db: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn database_snapshot(source: &Obj<'_>, destination: &Obj<'_>, schema: Option<i64>) -> PyResult<()> {
+pub(super) fn database_snapshot(
+    source: &Obj<'_>,
+    destination: &Obj<'_>,
+    schema: Option<i64>,
+) -> PyResult<()> {
     source.call_method1("backup", (destination,))?;
     // The exported database is a single file, independent of the WAL and shared memory.
     destination.run("PRAGMA journal_mode=DELETE", ())?;
@@ -129,7 +133,11 @@ fn database_snapshot(source: &Obj<'_>, destination: &Obj<'_>, schema: Option<i64
 }
 
 #[pyfunction]
-fn operator_update_admin<'py>(db: &Obj<'py>, uid: i64, reset: &Obj<'py>) -> PyResult<bool> {
+pub(super) fn operator_update_admin<'py>(
+    db: &Obj<'py>,
+    uid: i64,
+    reset: &Obj<'py>,
+) -> PyResult<bool> {
     db.run("BEGIN", ())?;
     let result = operator_promote(db, uid, reset).and_then(|promoted| {
         if promoted {

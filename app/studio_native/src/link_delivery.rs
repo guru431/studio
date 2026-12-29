@@ -35,7 +35,11 @@ fn file_request_headers<'py>(
 }
 
 #[pyfunction]
-fn file_source_valid(item: &Value<'_>, stamp: &Value<'_>, url: &Value<'_>) -> PyResult<bool> {
+pub(super) fn file_source_valid(
+    item: &Value<'_>,
+    stamp: &Value<'_>,
+    url: &Value<'_>,
+) -> PyResult<bool> {
     Ok(item.get_item("enabled")?.is_truthy()?
         && !item.get_item("protected")?.is_truthy()?
         && item.get_item("secret_enc")?.eq(stamp)?
@@ -102,7 +106,7 @@ fn file_link_cards<'py>(
 }
 
 #[pyfunction]
-fn file_link_slot(
+pub(super) fn file_link_slot(
     ids: &Bound<'_, PySet>,
     ips: &Bound<'_, PySet>,
     lid: &Value<'_>,

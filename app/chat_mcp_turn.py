@@ -33,37 +33,24 @@ async def create_mcp_turn(uid, row, body, request):
     if receipt := core._turn_receipt(chat_id, body.request_id, body):
         return {"replayed": True, **receipt}
     core._busy(chat_id)
-    history = core._attachments(chat_id)
-    edit = core._edit_target(chat_id, body)
-    if edit is not None:
-        history[edit["id"]] = core._edit_files(body.edit, history)
-    core._check_mcp_history(model_tool, history)
-    endpoint = core._mcp_chat_endpoint(item)
-    controls = mcp_sections.chat_controls(model_tool)
-    protected = bool(row["protected_used"] or item["protected"])
-    kinds, mcp_ids = native.turn_source_tools(uid, row, None, controls["mcp_ok"], protected,
-                                              web.tools_for, mcp_sources.dialog_servers)
-    atts = [] if body.regenerate else core._free_attachments(uid, body.attachment_ids, protected=protected)
-    saved = history.get(edit["id"], []) if edit is not None else []
-    core._validate_turn(body, atts, saved)
+    handlers = mcp_sections.chat_controls, web.tools_for, mcp_sources.dialog_servers
+    edit, atts, attached, endpoint, protected, kinds, mcp_ids = native.turn_mcp_uploads(
+        uid, row, body, item, model_tool, core, handlers)
     if native.dialog_stream_limit(state.DB, uid, core.USER_STREAMS):
         raise HTTPException(429, {"code": "streams", "message": "Дождитесь завершения ответов в других диалогах"})
     operations.check(uid)
-    scans = core._pending_scans(uid, chat_id, atts, edit, body.edit) if atts or history else []
+    scans = core._pending_scans(uid, chat_id, atts, edit, body.edit) if attached else []
     now, answer_id = clock.NOW(), uuid.uuid4().hex
     with state.transaction(nested=False):
         content, mark = chat_skills.apply(uid, body, edit)    # навык — в начале сообщения
         chat_pending.supersede(chat_id)
-        if body.regenerate:
-            user_mid = core._new_variant(chat_id)
-        else:
-            user_mid = core._write_user(chat_id, body, edit, content, mark, "server", model, now, atts)
-        consent = None
-        if atts or history:
-            ask, consent = core._transcript_consent(chat_id, endpoint, model, confirmed=body.external_ok)
-            if ask:
-                raise HTTPException(409, {"code": "external",
-                                          "message": f"Расшифровка уйдёт в MCP «{item['name']}» — подтвердите"})
+        writers = core._write_user, core._new_variant, None, core._transcript_consent
+        accepted = native.turn_accept_user(state.DB, chat_id, body, (edit, content, mark, atts),
+                                           (None, "server", model, now), (attached, endpoint), writers)
+        if accepted is None:
+            raise HTTPException(409, {"code": "external",
+                                      "message": f"Расшифровка уйдёт в MCP «{item['name']}» — подтвердите"})
+        user_mid, consent = accepted
         system = chat_system.base(uid, None, core._role(uid, row["role_id"]), row["project_id"])
         core._web_consent(chat_id, row, body.web_ok, now, kinds, mcp_ids)
         context = knowledge, core._max_images, core._excerpt_plan, core._can_summarize

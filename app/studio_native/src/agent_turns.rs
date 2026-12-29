@@ -208,7 +208,7 @@ pub(super) fn restore_turn(
 }
 
 #[pyfunction]
-fn sync_intent<'py>(
+pub(super) fn sync_intent<'py>(
     records: &Dict<'py>,
     kind: &Value<'py>,
     aid: &Value<'py>,

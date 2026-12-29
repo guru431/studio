@@ -126,23 +126,19 @@ def request_params(conn: connections.Connection, model: "str | None" = None) -> 
 
 def effort_ok(conn: connections.Connection) -> bool:
     """Уровень рассуждения выбирается: профиль провайдера в EFFORT_PROVIDERS, не Cleaner и не через Cleaner."""
-    return not conn.cleaner and not conn.routed and capabilities.profile(conn) in EFFORT_PROVIDERS
+    return core.provider_effort_enabled(conn, capabilities.profile, EFFORT_PROVIDERS)
 
 
 def effort_params(conn: connections.Connection, level: "str | None") -> dict:
     """Уровень диалога для тела `chat/completions`: `openai` — `reasoning_effort`, `openrouter` — `reasoning.effort`;
     без уровня или без `effort_ok` — {}."""
-    if level is None or not effort_ok(conn):
-        return {}
-    return core.effort_params(capabilities.profile(conn), level)
+    return core.provider_effort_fields(conn, level, capabilities.profile, EFFORT_PROVIDERS)
 
 
 def thinking_mode(conn: connections.Connection, model: str, *, local: bool = False) -> str:
     """Only return a switch for protocols and model families with a usable off setting."""
-    if conn.cleaner:
-        return ""
-    local = local or conn.base_url == getattr(state.CFG, "spark_chat_url", None)
-    return core.thinking_mode(model, httpx.URL(conn.base_url).host, capabilities.profile(conn), conn.s06, local)
+    return core.provider_thinking_mode(conn, model, local, getattr(state.CFG, "spark_chat_url", None),
+                                       httpx.URL, capabilities.profile)
 
 
 def thinking_params(mode: str, enabled: bool, level: "str | None") -> dict:

@@ -12,7 +12,7 @@ use pyo3::types::{PyDict, PyInt, PySet, PyTuple};
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn service_config_fields<'py>(
+pub(super) fn service_config_fields<'py>(
     env: &Obj<'py>,
     required: Vec<String>,
     validate: &Obj<'py>,
@@ -72,7 +72,7 @@ fn https_endpoint(text: &str, path: &str, split: &Obj<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn service_oidc_fields<'py>(
+pub(super) fn service_oidc_fields<'py>(
     env: &Obj<'py>,
     names: (&str, &str, &str),
     origin: &str,

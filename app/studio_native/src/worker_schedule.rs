@@ -135,7 +135,7 @@ fn worker_progress(
 }
 
 #[pyfunction]
-fn worker_publication<'py>(
+pub(super) fn worker_publication<'py>(
     job: &Value<'py>,
     data: &Dict<'py>,
     outputs: &Value<'py>,

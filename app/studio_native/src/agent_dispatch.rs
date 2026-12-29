@@ -200,7 +200,7 @@ pub(super) fn bridge_engine(
 }
 
 #[pyfunction]
-fn engine_error(hello: &Value<'_>, engine: &str) -> PyResult<Option<String>> {
+pub(super) fn engine_error(hello: &Value<'_>, engine: &str) -> PyResult<Option<String>> {
     if engine == "studio"
         && !at(hello, &["studio"]).is_some_and(|v| v.is(PyBool::new(hello.py(), true)))
     {

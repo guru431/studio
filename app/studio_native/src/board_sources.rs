@@ -43,7 +43,7 @@ fn board_accounts<'py>(
 }
 
 #[pyfunction]
-fn board_history_rows<'py>(
+pub(super) fn board_history_rows<'py>(
     db: &Obj<'py>,
     source: (&str, &str),
     uid: &Obj<'py>,
@@ -58,7 +58,7 @@ fn board_history_rows<'py>(
 }
 
 #[pyfunction]
-fn board_speech<'py>(
+pub(super) fn board_speech<'py>(
     db: &Obj<'py>,
     uid: i64,
     going: &List<'py>,
@@ -77,7 +77,7 @@ fn board_speech<'py>(
 }
 
 #[pyfunction]
-fn board_gallery<'py>(
+pub(super) fn board_gallery<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     after: &Obj<'py>,
@@ -103,7 +103,7 @@ fn board_gallery<'py>(
 }
 
 #[pyfunction]
-fn board_answers<'py>(
+pub(super) fn board_answers<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     after: f64,

@@ -212,7 +212,7 @@ pub(crate) fn pdf_overlay(
 }
 
 #[pyfunction]
-fn pdf_bitmap<'py>(
+pub(super) fn pdf_bitmap<'py>(
     pdf: &Value<'py>,
     index: &Value<'py>,
     dpi: f64,
@@ -238,7 +238,7 @@ fn pdf_bitmap<'py>(
 }
 
 #[pyfunction]
-fn pdf_layout_pages(
+pub(super) fn pdf_layout_pages(
     doc: &Value<'_>,
     editor: &Value<'_>,
     canvas: &Value<'_>,

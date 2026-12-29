@@ -61,11 +61,7 @@ def _down(e: httpx.HTTPError, seconds: int = CHECK_TIMEOUT_SEC) -> str:
 
 
 def refused_words(e: upstream.UpstreamRefused, conn) -> str:
-    if isinstance(e, upstream.ConnectionChanged):
-        return "подключение удалено — откройте заново" if e.deleted else "подключение изменено — откройте заново"
-    if conn.routed:                                      # отказ адресу самого Cleaner
-        return cleaner_route.unreachable(e, conn)
-    return upstream.refused_words(e, conn)
+    return core.provider_failure_message(e, conn, upstream, cleaner_route.unreachable)
 
 
 #: 401 и 403 — своими словами, без текста сервиса: бывает, что он повторяет часть ключа
@@ -128,8 +124,7 @@ def _listed(row: dict, r: "httpx.Response | None") -> "list[dict] | None":
 
 
 def _urls(conn) -> list[str]:
-    slot = connections.slot_url(conn, "/models") if conn.kind == "srvllm" else None
-    return core.probe_urls(connections.models_url(conn), slot, slot is None and capabilities.profile(conn) == "openrouter")
+    return core.provider_probe_urls(conn, connections.slot_url, connections.models_url, capabilities.profile)
 
 
 def passport(conn, source: str, routes: list[dict], models: list[dict], probes: dict) -> dict:
@@ -149,7 +144,7 @@ def found_of(conn, slot_ids: "list[str] | None", listed: "list[str] | None") -> 
 def _probes(snap: tuple) -> dict:
     """Пробы паспорта — читаются перед самой записью (после ожиданий): проба, кончившаяся во время
     проверки, не теряется."""
-    return (connections.passport_at(snap) or {}).get("probes") or {}
+    return core.provider_previous_probes(snap, connections.passport_at)
 
 
 async def check(conn) -> dict:
@@ -158,7 +153,7 @@ async def check(conn) -> dict:
     snap = connections.snapshot(conn)
     if connections.dropped(conn):
         words = refused_words(upstream.UpstreamRefused("убран"), conn)
-        routes = [core.probe_route(httpx.URL(u).path, None, None, None, words) for u in _urls(conn)]
+        routes = core.provider_unreachable_routes(_urls(conn), httpx.URL, words)
         return _save(conn, snap, passport(conn, "server", routes, [], _probes(snap)), {})
     if not conn.proxied:
         raise HTTPException(409, {"code": "direct", "message": "прямое подключение проверяет браузер"})
@@ -207,7 +202,7 @@ def _save(conn, snap: tuple, built: dict, found: dict) -> dict:
 # ---- пробный ответ -----------------------------------------------------------------
 
 def _chat_models(conn) -> list[str]:
-    return next((list(l.models) for l in sections.links(conn.user_id, "chat") if l.connection.id == conn.id), [])
+    return core.provider_probe_models(conn, sections.links(conn.user_id, "chat"))
 
 
 def _checked_model(conn, model: str) -> None:
@@ -222,25 +217,20 @@ def _with_probes(conn, snap: tuple, source: str, fresh: dict) -> dict:
 
 
 def _refusal(r: httpx.Response) -> str:
-    reason = None if r.status_code in KEY_WORDS else upstream.message(r)
-    return core.probe_refused(r.status_code, KEY_WORDS, reason)
+    return core.provider_probe_refusal(r, KEY_WORDS, upstream.message)
 
 
 async def probe(conn, model: str) -> dict:
     """`chat/completions` одним коротким сообщением — единственная тратящая проба, по отдельной кнопке.
     У srvllm её нет: роль local-gemma-abl заняла бы карту арендой, а release проверка не делает."""
-    if conn.kind == "srvllm":
-        raise HTTPException(409, {"code": "srvllm", "message": "у шлюза srvllm пробного ответа нет: он занял бы карту"})
-    if conn.cleaner:
-        raise HTTPException(409, {"code": "cleaner", "message": "Пробный ответ Cleaner — через предпросмотр в чате"})
-    if connections.dropped(conn):
+    try:
+        allowed = core.provider_probe_gate(conn, model, connections.dropped, sections.is_local,
+                                           cleaner_route.refuse_forced, _checked_model)
+    except ValueError as exc:
+        code, message = exc.args
+        raise HTTPException(409, {"code": code, "message": message}) from None
+    if not allowed:
         raise connections.refused(conn, upstream.UpstreamRefused("убран"))
-    if not conn.proxied:
-        raise HTTPException(409, {"code": "direct", "message": "пробный ответ прямого подключения отправляет браузер"})
-    if sections.is_local(conn, model):
-        raise HTTPException(409, {"code": "srvllm", "message": "пробный ответ локальной модели занял бы карту"})
-    cleaner_route.refuse_forced(conn, "chat", model)
-    _checked_model(conn, model)
     snap = connections.snapshot(conn)
     # параметры профиля — кроме предела ответа: проба короткая всегда
     params, body = core.probe_request(profiles.request_params(conn, model), model_options.api_id(conn, "chat", model),
@@ -272,13 +262,12 @@ async def probe(conn, model: str) -> dict:
     else:
         result = core.provider_probe_answer(r, conn, params, _ms(start), WORDS_MAX,
                                             (cleaner_route, profiles.refusal, _refusal))
-    result |= {"at": clock.NOW(), "source": "server"}
-    built = _with_probes(conn, snap, "server", {model: result})
-    if not connections.save_passport(snap, built):
+    report = core.provider_record_probe(conn, snap, model, result, clock.NOW, _with_probes, connections.save_passport)
+    if report is None:
         raise _changed()
     log.info("пользователь %d: подключение %d — пробный ответ %s", conn.user_id, conn.id,
              "ok" if result["ok"] else "отказ")
-    return {"passport": built, "probe": result}
+    return report
 
 
 # ---- паспорт браузера --------------------------------------------------------------
@@ -339,18 +328,14 @@ class ProbeBody(BaseModel):
 def put_passport(conn, body: PassportIn) -> dict:
     """Проверка браузером — только у прямого подключения: подключение через сервер (или убранное из
     списка) браузер «проверенным» не сделает. Присланное — `source: browser`."""
-    if conn.proxied or connections.dropped(conn):
+    result, report = core.provider_submit_report(
+        conn, body, connections, _model_rules(), (_checked_model, clock.NOW, capabilities.profile, found_of))
+    if result == "server":
         raise HTTPException(409, {"code": "server", "message": "это подключение проверяет сервер"})
-    for model in body.probes or {}:
-        _checked_model(conn, model)
-    fresh = core.probe_snapshot(body.probes, clock.NOW)
-    snap = connections.snapshot(conn)
-    built, found, result = core.provider_browser_report(
-        conn, body, connections.passport_at(snap), fresh, _model_rules(), (clock.NOW, capabilities.profile, found_of))
-    if not connections.save_passport(snap, built):
+    if result == "changed":
         raise _changed()
     log.info("пользователь %d: подключение %d — проверка браузером %s", conn.user_id, conn.id, result)
-    return {"passport": built, "found": found}
+    return report
 
 
 def _uid(request: Request) -> int:

@@ -157,7 +157,7 @@ fn agent_create_chat<'py>(
 }
 
 #[pyfunction]
-fn agent_turn_files<'py>(
+pub(super) fn agent_turn_files<'py>(
     images: &List<'py>,
     items: &List<'py>,
     limit: usize,

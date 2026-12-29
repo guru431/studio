@@ -180,45 +180,19 @@ def todo_items(arguments: str) -> "list[dict] | None":
 
 def _todo(task, call) -> dict:
     """План ответа: в `messages.todo` идущего ответа и событием SSE `todo {items}` (блок плана над ответом)."""
-    items = todo_items(call.arguments)
-    if items is None:
-        return {"kind": "todo", "error": TODO_BAD}
-    core.dialog_update_todo(state.DB, core.json_encode(items, ensure_ascii=False), task.message_id)
-    task.fresh = True
-    task.put("todo", {"items": items})
-    return {"kind": "todo", "text": TODO_SAVED.format(len(items))}
+    return core.dialog_todo_action(state.DB, task, todo_items(call.arguments), TODO_BAD, TODO_SAVED)
 
 
 async def _memory(task, call) -> dict:
     """`memory_save` / `memory_forget`: только при `users.memory_on`; `memory_save` после защищённого источника —
     MEMORY_PROTECTED. Шаг текста записи не хранит (память — шифром),
     `memory_forget` принимает номер из блока — первые знаки id своей записи."""
-    action = "save" if call.name == "memory_save" else "forget"
-    scope = chat_projects.scope(task.user_id, task.chat_id)
-    if not memory.enabled(task.user_id, scope):
-        return {"kind": "memory", "action": action, "error": MEMORY_OFF}
-    args = _args(call.arguments) or {}
-    if action == "save":
-        if task.protected or protected_policy.dialog(task.user_id, task.chat_id):
-            return {"kind": "memory", "action": action, "error": MEMORY_PROTECTED}
-        text = core.turn_memory_text(args, memory.ITEM_MAX)
-        if text is None:
-            return {"kind": "memory", "action": action, "error": memory.INVALID["message"]}
-        if call is not task.confirmed:
-            await chat_pending.pause(task, "confirm", call, {"memory_text": text.strip()})
-            return {}
-        try:
-            memory.save(task.user_id, text, scope)
-        except HTTPException as exc:
-            return {"kind": "memory", "action": action, "error": exc.detail["message"]}
-        return {"kind": "memory", "action": action, "text": MEMORY_SAVED}
-    ids = memory.entry_ids(task.user_id, scope)
-    if not ids:
-        return core.turn_memory_refusal(True, memory.EMPTY, MEMORY_GONE)
-    found = core.memory_target(ids, args.get("id"))
-    if found is None or not memory.forget(task.user_id, found, scope):
-        return core.turn_memory_refusal(False, memory.EMPTY, MEMORY_GONE)
-    return {"kind": "memory", "action": action, "text": MEMORY_FORGOTTEN}
+    checks = chat_projects.scope, protected_policy.dialog, _args, HTTPException
+    labels = MEMORY_OFF, MEMORY_PROTECTED, MEMORY_SAVED, MEMORY_GONE, MEMORY_FORGOTTEN
+    step, view = core.dialog_memory_action(task, call, memory, checks, labels)
+    if view is not None:
+        await chat_pending.pause(task, "confirm", call, view)
+    return step
 
 
 def _knowledge_spec(task) -> dict:
@@ -232,13 +206,7 @@ async def _knowledge(task, call) -> dict:
     if parsed is None:
         return {"kind": "knowledge", "error": KNOWLEDGE_ARGS}
     query, ids, filtered = parsed
-    if ids:
-        scope = {"kb_ids": ids}
-    else:
-        chosen = knowledge.chat_kbs(task.user_id, task.chat_id)
-        scope = {"kb_ids": chosen or [b["id"] for b in knowledge.bases(task.user_id)],
-                 "attachment_ids": list(knowledge.big_attachments(task.chat_id))}
-    internal = protected_policy.dialog(task.user_id, task.chat_id) or bool(task.conn and task.conn.routed)
+    scope, internal = core.knowledge_search_scope(task, ids, knowledge, protected_policy.dialog)
     if filtered:
         import knowledge_records
         try:

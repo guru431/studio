@@ -85,7 +85,7 @@ pub(crate) fn lookup_route(mode: &str) -> PyResult<(bool, bool)> {
 }
 
 #[pyfunction]
-fn authenticator_input(value: &str, digits: usize, alphabet: &str) -> (String, bool) {
+pub(super) fn authenticator_input(value: &str, digits: usize, alphabet: &str) -> (String, bool) {
     let code = value
         .chars()
         .filter(|&ch| ch != '-' && !space(ch))

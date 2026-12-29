@@ -68,7 +68,7 @@ fn password_length(
 }
 
 #[pyfunction]
-fn login_delay(fails: u64, limit: u64, cap: u64) -> u64 {
+pub(super) fn login_delay(fails: u64, limit: u64, cap: u64) -> u64 {
     if fails <= limit {
         0
     } else {

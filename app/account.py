@@ -95,9 +95,7 @@ async def delete_user_data(uid: int, *, allow_disabled: bool = False) -> int:
     operations.check(uid, allow_disabled=allow_disabled)
     keep_active_admin(uid)
     with operations.barrier(uid):
-        core.account_disable(state.DB, uid)
-        auth.forget_sessions(uid, auth.end_sessions(uid))
-        email_accounts.revoke_invited_by(uid)
+        core.owner_deactivate(state.DB, uid, auth, email_accounts.revoke_invited_by)
         await lifecycle.disconnect(uid)
         await history.delete_all(uid)
         import ocr
@@ -114,23 +112,19 @@ async def delete_user_data(uid: int, *, allow_disabled: bool = False) -> int:
 async def delete_own_account(body: DeleteAccount, request: Request):
     uid = request.state.user.id
     await auth.confirm_password(uid, body.password, "удаление учётки", digest=request.state.digest)
-    row = core.account_active_login(state.DB, uid)
-    if row is None or body.login != row["login"]:
+    if not core.owner_matches_login(state.DB, uid, body.login):
         raise HTTPException(409, {"code": "login", "message": "Введите точный логин учётки."})
     pending = await delete_user_data(uid)
     log.info("пользователь %d: учётка удалена, файлов в очереди %d", uid, pending)
     response = JSONResponse({"pending_files": pending}, headers={"Clear-Site-Data": auth.CLEAR_CACHE})
-    auth.clear_file_cookie(response)
-    response.delete_cookie(auth.COOKIE, path="/", secure=True, httponly=True, samesite="lax")
-    return response
+    return core.owner_clear_browser(response, auth)
 
 
 def _session_digest(uid: int, sid: str) -> str:
-    if HANDLE.fullmatch(sid):
-        digest = core.account_session_key(state.DB, uid, clock.NOW(), sid, security_log.handle)
-        if digest is not None:
-            return digest
-    raise HTTPException(404, {"code": "not_found", "message": "такой сессии нет — она уже завершена"})
+    digest = core.owner_session_digest(state.DB, uid, sid, HANDLE, clock.NOW, security_log.handle)
+    if digest is None:
+        raise HTTPException(404, {"code": "not_found", "message": "такой сессии нет — она уже завершена"})
+    return digest
 
 
 @router.get("/sessions")
@@ -149,25 +143,18 @@ async def rename_session(sid: str, body: SessionLabel, request: Request):
 
 @router.delete("/sessions/{sid}", status_code=204)
 async def end_session(sid: str, request: Request):
-    uid, current = request.state.user.id, request.state.digest
-    if sid == security_log.handle(current):
+    if not core.owner_end_session(request, sid, _session_digest, auth, security_log):
         raise HTTPException(409, {"code": "current", "message": "эту сессию закрывает «Выйти»"})
-    digest = _session_digest(uid, sid)
-    auth.end_session(digest)
-    security_log.record(uid, "session_end", detail=sid, digest=current, ip=auth.client_ip(request))
-    log.info("пользователь %d: сессия завершена", uid)
+    log.info("пользователь %d: сессия завершена", request.state.user.id)
     return Response(status_code=204)
 
 
 @router.delete("/sessions")
 async def end_other_sessions(request: Request):
-    uid, current = request.state.user.id, request.state.digest
-    digests = auth.end_sessions(uid, keep_digest=current)
-    auth.forget_sessions(uid, digests)
-    if digests:
-        security_log.record(uid, "sessions_end", digest=current, ip=auth.client_ip(request))
-        log.info("пользователь %d: завершено других сессий %d", uid, len(digests))
-    return {"ended": len(digests)}
+    count = core.owner_close_others(request, auth, security_log.record)
+    if count:
+        log.info("пользователь %d: завершено других сессий %d", request.state.user.id, count)
+    return {"ended": count}
 
 
 @router.post("/emergency", status_code=204)
@@ -180,25 +167,15 @@ async def emergency(body: Emergency, request: Request):
                         ip=auth.client_ip(request))
     with state.transaction(immediate=True, nested=False):
         # выдачи проектов её компьютеров — всегда: украденная сессия могла выдать доступ своей учётке
-        grants = project_access.granted(uid)
-        project_access.drop(grants)
-        chat_projects.revoke_all(uid)
-        # и почтовые ссылки и коды (смена почты, восстановление, код входа): чужой, знающий пароль, мог их запросить;
-        # и ссылки на файлы «Моих файлов» — уже открытый по ним файл закрывает проверка строки на каждом запросе
-        digests, revoked = core.account_emergency(state.DB, uid, body.agents)
-    ip = auth.client_ip(request)
-    for agent in revoked:
-        bridge.record(uid, agent["id"], agent["name"], "revoke", device="аварийный выход", ip=ip)
-    project_access.wake(grants)
-    auth.forget_sessions(uid, digests)
+        grants, digests, revoked = core.owner_emergency(state.DB, uid, body.agents, project_access, chat_projects.revoke_all)
+    core.owner_end_access(uid, auth.client_ip(request), grants, digests, revoked,
+                          (bridge.record, project_access.wake, auth.forget_sessions))
     for agent in revoked:
         await bridge.drop(agent["id"])
     log.info("пользователь %d: аварийный выход, сессий %d, компьютеров %d, выдач проектов %d",
              uid, len(digests), len(revoked), len(grants))
     response = Response(status_code=204, headers={"Clear-Site-Data": auth.CLEAR_CACHE})
-    auth.clear_file_cookie(response)
-    response.delete_cookie(auth.COOKIE, path="/", secure=True, httponly=True, samesite="lax")
-    return response
+    return core.owner_clear_browser(response, auth)
 
 
 async def _project_names(request: Request, aids) -> dict:
@@ -219,12 +196,7 @@ async def _project_names(request: Request, aids) -> dict:
 
 def _label(blob) -> "str | None":
     """Название чата «Агентов» у ссылки (`chat_shares.label`, шаг 53); до шага или после смены ключа — нет."""
-    if blob is None:
-        return None
-    try:
-        return security.decrypt(blob)
-    except InvalidToken:
-        return None
+    return core.owner_share_label(blob, security.decrypt, InvalidToken)
 
 
 def _file_links(uid) -> int:
@@ -267,27 +239,22 @@ async def leave_shared(aid: int, request: Request):
 async def share_link(share_id: str, request: Request):
     """«Копировать ссылку» из общего списка: адрес расшифровывается только владельцу живой ссылки; ответ — `no-store`,
     в журнал — ничего. Сменили `STUDIO_DATA_KEY` — адреса не восстановить (409 `share_key`), создать новую."""
-    row = core.account_share_token(state.DB, share_id, request.state.user.id, clock.NOW())
-    if row is None:
-        raise HTTPException(404, {"code": "not_found", "message": "такой ссылки нет — она отключена или истекла"})
-    try:
-        token = security.decrypt(row["token_enc"])
-    except InvalidToken:
-        raise HTTPException(409, {"code": "share_key", "message": "адрес этой ссылки не восстановить — создайте новую"}) from None
     from chat_shares import share_url
 
-    return JSONResponse({"url": share_url(request, token)}, headers={"Cache-Control": "no-store"})
+    try:
+        result = core.owner_share_address(state.DB, share_id, request, clock.NOW(), security.decrypt, share_url)
+    except InvalidToken:
+        raise HTTPException(409, {"code": "share_key", "message": "адрес этой ссылки не восстановить — создайте новую"}) from None
+    if result is None:
+        raise HTTPException(404, {"code": "not_found", "message": "такой ссылки нет — она отключена или истекла"})
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 @router.delete("/access/shares/{share_id}", status_code=204)
 async def revoke_share(share_id: str, request: Request):
     """Отключить свою ссылку «Поделиться» из общего списка: и ту, чей чат или компьютер сейчас не открыть."""
-    uid = request.state.user.id
     import chat_shares
-    row = core.account_remove_share(state.DB, share_id, uid)
-    if row is not None:
-        security_log.record(uid, "share_revoke", detail=chat_shares._detail(row["agent_id"], row["item_kind"]),
-                            digest=request.state.digest, ip=auth.client_ip(request))
+    core.owner_revoke_share(state.DB, share_id, request, (security_log.record, chat_shares._detail, auth.client_ip))
     return Response(status_code=204)
 
 
@@ -297,15 +264,11 @@ async def revoke_access(request: Request):
     ссылки на файлы «Моих файлов» (открытый по ним файл закрывает проверка строки на каждом запросе `/f/file`)."""
     uid = request.state.user.id
     with state.transaction(immediate=True, nested=False):
-        grants = project_access.granted(uid)
-        project_access.drop(grants)
-        chat_grants = chat_projects.revoke_all(uid)
-        shares, files = core.account_revoke_links(state.DB, uid, _file_links)
-    project_access.notify_revoked(request, grants)
-    for event, detail in core.revoked_notices(chat_grants, shares, files):
-        security_log.record(uid, event, detail=detail, digest=request.state.digest, ip=auth.client_ip(request))
-    log.info("пользователь %d: отозваны все ссылки «Поделиться» — %d, ссылки на файлы — %d", uid, shares, files)
-    return {"members": len(grants) + chat_grants, "shares": shares, "file_links": files}
+        changes = core.owner_revoke_everything(state.DB, uid, project_access, chat_projects.revoke_all, _file_links)
+    result = core.owner_revocation_report(request, changes, (project_access.notify_revoked, security_log.record, auth.client_ip))
+    log.info("пользователь %d: отозваны все ссылки «Поделиться» — %d, ссылки на файлы — %d",
+             uid, result["shares"], result["file_links"])
+    return result
 
 
 @router.delete("/password-reset", status_code=204)

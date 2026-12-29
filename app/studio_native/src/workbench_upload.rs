@@ -114,7 +114,7 @@ fn media_signal_stop(
 }
 
 #[pyfunction]
-fn media_retry_folder<'py>(
+pub(super) fn media_retry_folder<'py>(
     folder: &V<'py>,
     request: &V<'py>,
     spool: &V<'py>,
@@ -210,7 +210,7 @@ fn media_upload_chunk(
 }
 
 #[pyfunction]
-fn media_finish_upload(
+pub(super) fn media_finish_upload(
     path: &V<'_>,
     temp: &V<'_>,
     target: &V<'_>,

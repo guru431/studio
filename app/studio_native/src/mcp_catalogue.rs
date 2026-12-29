@@ -164,7 +164,7 @@ fn mcp_empty_card<'py>(source: &Dict<'py>, message: &Value<'py>) -> PyResult<Dic
 }
 
 #[pyfunction]
-fn mcp_full_card<'py>(
+pub(super) fn mcp_full_card<'py>(
     source: &Dict<'py>,
     found: &Value<'py>,
     tools: &Value<'py>,

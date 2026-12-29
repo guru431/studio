@@ -325,7 +325,10 @@ pub(super) fn mirror_same_address(row: &Value<'_>, latest: &Value<'_>) -> PyResu
 }
 
 #[pyfunction]
-fn mirror_destination<'py>(target: &Value<'py>, metadata: bool) -> PyResult<(Value<'py>, bool)> {
+pub(super) fn mirror_destination<'py>(
+    target: &Value<'py>,
+    metadata: bool,
+) -> PyResult<(Value<'py>, bool)> {
     let invalid = || PyValueError::new_err("folder");
     let folder = at(target, &["folder"])
         .filter(|s| s.is_instance_of::<PyString>())

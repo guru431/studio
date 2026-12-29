@@ -83,13 +83,9 @@ def _policy(token):
 
 async def start_broker():
     global BROKER
-    root = spool.root()
-    if root is None:
+    socket = core.workbench_broker_socket(spool.root(), stat.S_ISSOCK)
+    if socket is None:
         return None
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    socket = root / "egress.sock"
-    if socket.exists() and stat.S_ISSOCK(socket.stat().st_mode):
-        socket.unlink()
     broker = media_broker.Broker(socket, _policy, job_allowed=_job_allowed)
     await broker.start()
     BROKER = broker
@@ -148,12 +144,7 @@ async def delete_preset(preset_id: str, request: Request):
 
 
 async def capabilities():
-    path = spool.root()
-    worker = spool.read(path / "worker.json", {}) if path else {}
-    settings = config()
-    proxy = media_proxy.server()
-    return core.media_capabilities(worker, settings, proxy is not None, media_proxy.address(proxy.url) if proxy else None,
-                                   spool.UPLOAD_MAX, time.time())
+    return core.workbench_capabilities(spool, config, media_proxy, time.time)
 
 
 @router.get("")
@@ -231,11 +222,7 @@ async def browse(request: Request, parent: str = "", source: list[str] = Query(d
 @router.post("/library")
 async def change_library(request: Request, body: LibraryChange):
     uid = request.state.user.id
-    operations.check(uid)
-    try:
-        name = core.library_change_name(body.action, body.name, body.ids)
-    except ValueError as exc:
-        fail(*exc.args)
+    name = core.workbench_change(body, uid, operations.check, fail)
     try:
         ident = await asyncio.to_thread(library.change, library_root(), uid, body.action, body.ids,
                                         body.parent, name)
@@ -265,9 +252,7 @@ async def download_asset(ident: str, request: Request, preview: bool = False):
         target, name = await asyncio.to_thread(library.asset, library_root(), request.state.user.id, ident)
     except KeyError:
         fail(404, "not_found", "Файл не найден")
-    fields = core.library_response(name, preview, LIBRARY_PREVIEW_TYPES)
-    if fields is None:
-        fail(415, "preview", "Предпросмотр недоступен")
+    fields = core.workbench_file_response(name, preview, LIBRARY_PREVIEW_TYPES, fail)
     return FileResponse(target, **fields)
 
 
@@ -283,20 +268,12 @@ async def list_jobs(request: Request):
 @router.get("/updates/{kind}")
 async def updates(kind: Literal["download", "edit"]):
     _, worker = root()
-    tool = "yt-dlp" if kind == "download" else "ffmpeg"
-    if cached := core.media_release_cache(RELEASES, worker, tool, clock.NOW(), None):
+    tool, url, cached = core.workbench_release_check(RELEASES, worker, kind, clock.NOW())
+    if cached:
         return cached
     try:
-        if tool == "yt-dlp":
-            response = await state.HTTP.get("https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest",
-                                            timeout=8, follow_redirects=False)
-            response.raise_for_status()
-            latest = core.json_decode(response.content)["tag_name"]
-        else:
-            response = await state.HTTP.get("https://ffmpeg.org/download.html", timeout=8, follow_redirects=False)
-            response.raise_for_status()
-            latest = response.text
-        latest = core.media_release(latest, tool == "ffmpeg")
+        response = await state.HTTP.get(url, timeout=8, follow_redirects=False)
+        latest = core.workbench_release_reply(response, tool)
     except (httpx.HTTPError, KeyError, TypeError, ValueError):
         fail(502, "media_updates", "Не удалось проверить обновления")
     return core.media_release_cache(RELEASES, worker, tool, clock.NOW(), latest)
@@ -305,11 +282,8 @@ async def updates(kind: Literal["download", "edit"]):
 async def check_library(request, path, sources=()):
     uid = request.state.user.id
     entries = await asyncio.to_thread(library.read, path, uid)
-    auth.recheck(request)
-    operations.check(uid)
-    if error := core.media_source_status(entries, sources, library.usage(entries)["free"]):
-        fail(*error)
-    return entries
+    return core.workbench_library_access(request, uid, entries, sources, (auth.recheck, operations.check, library.usage),
+                                         fail)
 
 
 def check_queue(path, uid, inputs=0):
@@ -341,21 +315,10 @@ async def new_job(body: NewJob, request: Request):
     operations.check(uid)
     path, worker = root()
     settings = config()
-    if error := core.media_unavailable(body, worker, settings):
-        fail(*error)
-    if body.destination:
-        relative(body.destination)
-    if body.kind in {"download", "edit"}:
+    if core.workbench_check_job(body, worker, settings, relative, fail):
         await check_library(request, path, body.sources)
     check_queue(path, uid, core.media_job_inputs(body, spool.UPLOAD_MAX))
-    job = body.model_dump(mode="json")
-    try:
-        proxy_url = core.media_stage_job(job, uid, time.time(), request.headers.get("x-studio-confirmed") == "1",
-                                         os.environ, media_proxy.personal_sealed, media_proxy.server)
-    except ValueError as exc:
-        fail(*exc.args)
-    if proxy_url:
-        job["proxy_sealed"] = security.encrypt(proxy_url).decode("ascii")
+    job = core.workbench_manifest(uid, body, request.headers, time.time, os.environ, (media_proxy, security.encrypt), fail)
     return stage(path / uuid.uuid4().hex, job)
 
 
@@ -364,14 +327,12 @@ async def resume(ident: str, body: ResumeDownload, request: Request):
     uid = request.state.user.id
     operations.check(uid)
     path, original = owned(request, ident)
-    if not original.get("download") or spool.status(path).get("state") not in spool.INTERRUPTED:
-        fail(409, "media_state", "Это задание нельзя продолжить")
+    core.workbench_retry_check(path, original, spool, fail)
     parent, worker = root()
     entries = await check_library(request, parent)
     # Recheck ownership after the yield and give repeated requests the same continuation.
-    path, original = owned(request, ident)
-    folder = continuation(path)
-    next_job = core.media_retry_folder(folder, request, spool, owned, HTTPException)
+    path, original, folder, next_job = core.workbench_continuation(
+        request, ident, owned, continuation, spool, HTTPException)
     if next_job is not None:
         return await asyncio.to_thread(describe, folder, next_job, details=True)
     limits(original["download"], request.headers.get("x-studio-confirmed") == "1")
@@ -381,8 +342,7 @@ async def resume(ident: str, body: ResumeDownload, request: Request):
 
 
 def uploading(path):
-    if spool.status(path).get("state") != "uploading" or path in STAGED:
-        fail(409, "media_state", "Файлы этого задания уже приняты или загружаются")
+    core.workbench_upload_check(path, STAGED, spool.status, fail)
 
 
 @router.put("/jobs/{ident}/input", status_code=204)
@@ -404,11 +364,8 @@ async def upload(ident: str, request: Request):
                 if chunk:
                     await asyncio.to_thread(stream.write, chunk)
                     os.utime(path / "status.json", None)
-        if budget.size == 0:
-            fail(422, "media_input", "Пустой файл")
-        auth.recheck(request)
-        operations.check(uid)
-        core.media_finish_upload(path, temp, target, os.utime, HTTPException)
+        core.workbench_finish_input(request, uid, budget.size, (path, temp, target),
+                                    (auth.recheck, operations.check, os.utime), fail, HTTPException)
     except OSError as error:
         if error.errno in spool.SPACE_ERRORS:
             fail(507, "media_space", "Недостаточно места для обработки медиа")
@@ -443,10 +400,7 @@ async def stop(ident: str, request: Request, uploading_only: bool = False):
 @router.get("/jobs/{ident}/result")
 async def result(ident: str, request: Request, file: int | None = None, changed: bool = False):
     path, job = owned(request, ident)
-    info = spool.status(path)
-    if info.get("state") not in {"done", "failed", "cancelled"}:
-        fail(409, "media_state", "Задание ещё выполняется")
-    names = spool.read(path / "files.json", [])
+    names = core.workbench_results(path, spool, False, fail)
     if file is None and names:
         changes = spool.read(path / "changes.json", []) if changed else []
         assets = spool.read(path / "assets.json")
@@ -487,9 +441,7 @@ async def result_bytes(path):
 
 def finished_file(request, ident, file):
     path, _ = owned(request, ident)
-    if spool.status(path).get("state") != "done":
-        fail(409, "media_state", "Результат ещё не готов")
-    return result_asset(path, spool.read(path / "files.json", []), file)
+    return result_asset(path, core.workbench_results(path, spool, True, fail), file)
 
 
 @router.post("/jobs/{ident}/result/{file}/send", status_code=201)
@@ -497,13 +449,8 @@ async def send_result(ident: str, file: int, body: ResultDestination, request: R
     target, raw_name = finished_file(request, ident, file)
     uid = request.state.user.id
     operations.check(uid)
-    if body.kind == "chat":
-        chat._chat_row(uid, body.id)
-    else:
-        chat_projects.access(uid, body.id, write=True)
-    name = chat_project_files._source_name(raw_name)
-    kind = my_files.preview_kind(name)
-    mime = transcribe_type(name) or (kind if kind in my_files.PREVIEW_MEDIA.values() else "application/octet-stream")
+    name, mime = core.workbench_destination(uid, body, raw_name, (chat._chat_row, chat_projects.access),
+                                             chat_project_files, my_files, transcribe_type)
     try:
         mid = await media.save_stream(uid, result_bytes(target), mime, name, chat_project_files.UPLOAD_MAX)
     except FileNotFoundError:
@@ -515,15 +462,8 @@ async def send_result(ident: str, file: int, body: ResultDestination, request: R
     try:
         auth.recheck(request)
         operations.check(uid)
-        if body.kind == "project":
-            chat_projects.access(uid, body.id, write=True)
-            name = chat_project_files._available_name(body.id, None, name)
-            return chat_project_files._insert(uid, body.id, None, name, mid) | {"name": name, "media_id": mid}
-        chat._chat_row(uid, body.id)
-        item = core.media_chat_save(state.DB, uid, body.id, mid, (name, mime), uuid.uuid4, clock.NOW)
-        if item is None:
-            fail(404, "not_found", "Файл не найден")
-        return item
+        return core.workbench_deliver(state.DB, uid, body, (mid, name, mime), (chat._chat_row, chat_projects.access, fail),
+                                      chat_project_files, (uuid.uuid4, clock.NOW))
     except BaseException:
         await media.delete_async(uid, mid)
         raise
@@ -532,16 +472,8 @@ async def send_result(ident: str, file: int, body: ResultDestination, request: R
 @router.post("/jobs/{ident}/result/{file}/transcribe", status_code=202)
 async def transcribe(ident: str, file: int, request: Request):
     target, filename = finished_file(request, ident, file)
-    mime = transcribe_type(filename)
-    if mime is None:
-        fail(415, "format", forms.NOT_AUDIO)
-    try:
-        length = target.stat().st_size
-    except FileNotFoundError:
-        fail(404, "not_found", "Файл не найден")
-    name = transcripts._name(quote(filename))
-    conn, model, _ = transcripts._source(request.state.user.id, None)
-    language = transcripts._language(request.headers.get("x-studio-language")) if request.headers.get("x-studio-dub") else None
+    name, mime, conn, model, language, length = core.workbench_recording(
+        request, target, filename, (transcribe_type, quote, transcripts), fail, forms.NOT_AUDIO)
     return await transcripts.enqueue_stream(request, result_bytes(target), name, mime, conn, model, language,
                                             length=length)
 

@@ -122,7 +122,7 @@ fn publish_rotation(
 }
 
 #[pyfunction]
-fn remove_verification(py: Python<'_>, tmp: PathBuf) -> PyResult<()> {
+pub(super) fn remove_verification(py: Python<'_>, tmp: PathBuf) -> PyResult<()> {
     py.detach(move || -> io::Result<()> {
         for suffix in ["", "-journal", "-wal", "-shm"] {
             let mut path = tmp.as_os_str().to_owned();
@@ -139,7 +139,7 @@ fn remove_verification(py: Python<'_>, tmp: PathBuf) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn rehearsal_records<'py>(
+pub(super) fn rehearsal_records<'py>(
     db: &Obj<'py>,
     uid: i64,
     login: &str,

@@ -76,9 +76,7 @@ class ScreenLock(BaseModel):
     @field_validator("timeout")
     @classmethod
     def valid_timeout(cls, value):
-        if value is None:
-            raise ValueError("укажите время ожидания")
-        return value
+        return core.session_lock_timeout(value)
 
 
 class KeyPassword(BaseModel):
@@ -127,10 +125,10 @@ def _forget_code(request: Request) -> None:
 
 def _rp(request: Request) -> tuple[str, str]:
     """(RP ID, origin): хост и адрес одного из разрешённых доменов Studio."""
-    origin = auth.request_origin(request)
-    if origin is None:
+    target = core.session_passkey_origin(request, auth.request_origin, urlparse)
+    if target is None:
         raise HTTPException(400, {"code": "origin", "message": "Адрес Студии не разрешён для ключа входа"})
-    return urlparse(origin).hostname, origin
+    return target
 
 
 def _issue(digest: str, kind: str, origin: str) -> bytes:
@@ -208,9 +206,7 @@ async def open_with_password(body: Password, request: Request):
             _journal(request, "unlock_fail", "password")
         raise
     core.screen_reset_failures(state.DB, uid)    # PIN снова работает везде
-    _unlocked(request, clock.NOW())
-    _forget_code(request)
-    _journal(request, "unlock", "password")
+    core.session_unlocked(request, "password", clock.NOW, _unlocked, _forget_code, _journal)
     log.info("пользователь %d: открыто (пароль)", uid)
     return Response(status_code=204)
 
@@ -233,9 +229,7 @@ async def open_with_pin(body: Pin, request: Request):
     if right:
         updated = await asyncio.to_thread(security.hash_password, body.pin) if security.needs_rehash(stored) else stored
     if right and core.screen_upgrade_pin(state.DB, updated, uid, stored) == 1:
-        _unlocked(request, clock.NOW())
-        _forget_code(request)
-        _journal(request, "unlock", "pin")
+        core.session_unlocked(request, "pin", clock.NOW, _unlocked, _forget_code, _journal)
         log.info("пользователь %d: открыто (PIN)", uid)
         return Response(status_code=204)
     log.warning("пользователь %d: PIN неверен", uid)
@@ -254,7 +248,7 @@ async def set_screen_lock(body: ScreenLock, request: Request):
     current = lock_policy.session(request.state.digest)
     if current is None:
         raise HTTPException(401, {"code": "login", "message": "нужен вход"})
-    if current["screen_lock"] and (not body.enabled or ({"sections", "timeout"} & body.model_fields_set)):
+    if core.session_protect_change(current, body):
         await auth.confirm_password(uid, body.password or "", "настройка блокировки", digest=request.state.digest)
     result, event = core.screen_change(state.DB, uid, current, body)
     if event:
@@ -323,24 +317,20 @@ async def add_passkey(body: NewKey, request: Request):
     rp_id, origin = _rp(request)
     challenge = _take(request.state.digest, "register", origin)
     try:
-        if challenge is None:
-            raise ValueError("нет вызова")
-        verified = webauthn.verify_registration_response(
-            credential=body.credential, expected_challenge=challenge, expected_rp_id=rp_id, expected_origin=origin,
-            require_user_verification=True)
+        verified = core.passkey_verify_registration(body.credential, challenge, rp_id, origin,
+                                                    webauthn.verify_registration_response)
     except Exception as e:       # ответ устройства — данные клиента: любой сбой разбора — отказ, а не 500
         # Сообщение библиотеки может содержать origin.
         log.warning("пользователь %d: ключ не добавлен (%s)", uid, type(e).__name__)
         raise HTTPException(400, REFUSED_KEY) from None
-    key_id = bytes_to_base64url(verified.credential_id)
-    now = clock.NOW()
     try:
-        core.passkey_register(state.DB, uid, key_id, verified, body, TRANSPORTS, (now, rp_id))
+        result = core.passkey_save_registration(state.DB, uid, verified, body, TRANSPORTS, rp_id,
+                                                (bytes_to_base64url, clock.NOW, _handle))
     except sqlite3.IntegrityError:
         raise HTTPException(409, {"code": "exists", "message": "этот ключ уже добавлен"}) from None
     _journal(request, "passkey_add")
     log.info("пользователь %d: ключ добавлен", uid)
-    return {"id": _handle(key_id), "name": body.name, "created": now, "used": None}
+    return result
 
 
 @router.get("/passkeys")
@@ -415,8 +405,6 @@ async def open_with_passkey(body: Answer, request: Request):
         log.warning("пользователь %d: ключ не подошёл (%s)", uid, type(e).__name__)
         _journal(request, "unlock_fail", "passkey")
         raise HTTPException(403, REFUSED_OPEN) from None
-    _unlocked(request, clock.NOW())
-    _forget_code(request)
-    _journal(request, "unlock", "passkey")
+    core.session_unlocked(request, "passkey", clock.NOW, _unlocked, _forget_code, _journal)
     log.info("пользователь %d: открыто (passkey)", uid)
     return Response(status_code=204)

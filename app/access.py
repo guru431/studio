@@ -71,29 +71,20 @@ def is_admin(uid: int) -> bool:
     return core.access_admin(state.DB, uid)
 
 
-#: правило строки открыто учётке: нет правила или учётка — участник одной из его групп
-def _open(uid: int, kind: str, item_id: int, tool: str | None = None) -> bool:
-    return core.access_open(state.DB, uid, kind, item_id, tool)
-
-
 def allowed(uid: int | None, kind: str, item_id: int) -> bool:
     """Общее подключение или сервер MCP доступен учётке; личным строкам правил не бывает — True."""
-    return uid is None or is_admin(uid) or _open(uid, kind, item_id)
+    return core.access_permitted(state.DB, uid, kind, item_id, None, is_admin)
 
 
 def tool_allowed(uid: int | None, sid: int, tool: str) -> bool:
     """Инструмент сервера MCP: доступ к серверу и правило инструмента (без правила — как сервер)."""
-    if uid is None or is_admin(uid):
-        return True
-    return _open(uid, "mcp", sid, tool)
+    return core.access_permitted(state.DB, uid, "mcp", sid, tool, is_admin)
 
 
 def shared_filter(uid: int | None, kind: str, column: str) -> tuple[str, tuple]:
     """SQL-условие для WHERE: строка с id `column` (выражение из кода, не из запроса) личная или общая с доступом
     учётки. Администратор и `uid None` — без ограничений."""
-    if uid is None or is_admin(uid):
-        return "1", ()
-    return core.access_predicate(uid, kind, column)
+    return core.access_shared_filter(uid, kind, column, is_admin)
 
 
 def studio_user(uid: int, sid: int) -> str:

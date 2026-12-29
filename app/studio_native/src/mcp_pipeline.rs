@@ -14,7 +14,7 @@ type List<'py> = Bound<'py, PyList>;
 type Audio<'py> = (Bound<'py, PyBytes>, Value<'py>);
 
 #[pyfunction]
-fn mcp_clean_text(value: &Value<'_>, limit: usize) -> PyResult<String> {
+pub(super) fn mcp_clean_text(value: &Value<'_>, limit: usize) -> PyResult<String> {
     clean(Some(value.clone()), limit)
 }
 

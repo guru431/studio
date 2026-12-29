@@ -68,7 +68,7 @@ fn html_tree<'py>(raw: &Value<'py>, encoding: Option<&str>) -> PyResult<Value<'p
 }
 
 #[pyfunction]
-fn web_content<'py>(
+pub(super) fn web_content<'py>(
     raw: &Value<'py>,
     kind: &str,
     encoding: Option<&str>,
@@ -83,7 +83,7 @@ fn web_content<'py>(
 }
 
 #[pyfunction]
-fn web_redirect(
+pub(super) fn web_redirect(
     url: &str,
     status: i32,
     headers: &Value<'_>,
@@ -247,7 +247,7 @@ fn catalogue_download_link<'py>(
 }
 
 #[pyfunction]
-fn catalogue_targets<'py>(
+pub(super) fn catalogue_targets<'py>(
     q: &Value<'py>,
     torrent: bool,
     books: &Value<'py>,

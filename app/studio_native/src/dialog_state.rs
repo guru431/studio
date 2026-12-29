@@ -12,7 +12,11 @@ use pyo3::types::{PyDict, PyList, PySet};
 type Head<'py> = (Obj<'py>, Obj<'py>, usize, Option<(Obj<'py>, Obj<'py>)>);
 
 #[pyfunction]
-fn dialog_current<'py>(db: &Obj<'py>, chat: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn dialog_current<'py>(
+    db: &Obj<'py>,
+    chat: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT * FROM chats WHERE id = ? AND user_id = ? AND deleted IS NULL",
         (chat, uid),
@@ -145,7 +149,7 @@ fn dialog_create<'py>(
 }
 
 #[pyfunction]
-fn dialog_last_user<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn dialog_last_user<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT id, created, rowid, content FROM messages WHERE chat_id = ? AND role = 'user' ORDER \
         BY created DESC, rowid DESC LIMIT 1",
@@ -233,7 +237,7 @@ fn dialog_seen<'py>(
 }
 
 #[pyfunction]
-fn dialog_timezone<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn dialog_timezone<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT timezone FROM users WHERE id = ?", (uid,))
 }
 

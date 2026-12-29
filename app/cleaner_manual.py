@@ -93,20 +93,12 @@ def _automatic_address() -> str:
 
 
 def workspace_origin() -> str:
-    cfg = state.CFG.cleaner_oidc
-    address = _automatic_address()
-    if not address or httpx.URL(address) == httpx.URL(cfg.issuer) or not upstream.is_allowed(address):
-        return ""
-    return address
+    return core.cleaner_workspace_address(state.CFG.cleaner_oidc, _automatic_address(), httpx.URL, upstream.is_allowed)
 
 
 def _studio_token(request: Request, address: str) -> str:
-    if address != _automatic_address() or not upstream.is_allowed(address):
-        raise cleaner_client.refused("Настройте доверенный адрес Cleaner для входа через Studio")
-    token = cleaner_oidc.manual_access(request.state.digest)
-    if token is None:
-        raise cleaner_client.refused("Откройте сессию Studio заново", 401)
-    return token
+    return core.cleaner_studio_token(request, address, _automatic_address(), upstream.is_allowed,
+                                     cleaner_oidc.manual_access, cleaner_client.refused)
 
 
 def _access_status(uid: int) -> dict:
@@ -140,18 +132,17 @@ async def _call(uid: int, base_url: str, key: str, method: str, path: str, **kwa
                                      auth_message=auth_message, preserve_missing=True, **kwargs)
 
 
+def _credentials(request, uid):
+    credentials = core.cleaner_manual_credentials(request, uid, _automatic_address(), (_studio_token, _active, _secret))
+    if credentials is None:
+        raise cleaner_client.refused("Подключите ручную очистку Cleaner в настройках")
+    return credentials
+
+
 async def _current_call(request: Request, method: str, path: str, **kwargs) -> tuple[str, dict]:
     uid = request.state.user.id
     operations.check(uid)
-    address = _automatic_address()
-    access = None
-    if address:
-        token = _studio_token(request, address)
-    else:
-        access = _active(uid)
-        if access is None:
-            raise cleaner_client.refused("Подключите ручную очистку Cleaner в настройках")
-        address, token = access["base_url"], _secret(access)
+    address, token, access = _credentials(request, uid)
     result = await _call(uid, address, token, method, path, **kwargs)
     operations.check(uid)
     if access is not None and access != _active(uid):
@@ -197,14 +188,7 @@ async def workspace(request: Request, response: Response):
 async def save_access(body: AccessIn, request: Request):
     uid = request.state.user.id
     operations.check(uid)
-    address = connections.check_base_url("openai", body.base_url)
-    connections._check_cleaner("openai", address, [])
-    address = str(httpx.URL(address)).rstrip("/")
-    current = _active(uid)
-    if body.key.strip() or current is None or current["base_url"] != address:
-        key = connections.check_token(body.key)
-    else:
-        key = _secret(current)
+    address, key, current = core.cleaner_manual_settings(uid, body, connections, httpx.URL, _active, _secret)
     result = await _call(uid, address, key, "GET", "/access")
     auth.recheck(request)
     owner = core.cleaner_manual_owner(result)
@@ -253,23 +237,10 @@ async def create(request: Request, dialog: NewDialog | None = None):
         await _current_call(request, "PUT", "/chats", json={"id": identifier, "title": dialog.title})
         return {"id": identifier}
     created = clock.NOW()
-    body = {"id": identifier}
-    base_url = _automatic_address()
-    if base_url:
-        token = _studio_token(request, base_url)
-        deletion = "sd1_" + security.new_token()
-        encrypted = security.encrypt(deletion)
-        body["cleanup_digest"] = security.digest(deletion)
-        connection_id = _STUDIO_CONNECTION
-    else:
-        access = _active(uid)
-        if access is None:
-            raise cleaner_client.refused("Подключите ручную очистку Cleaner в настройках")
-        token = _secret(access)
-        base_url = access["base_url"]
-        encrypted = access["token_enc"]
-        connection_id = -access["id"]
-    core.cleaner_begin_manual(state.DB, identifier, uid, connection_id, (base_url, encrypted), created)
+    credentials = _credentials(request, uid)
+    base_url, token, _ = credentials
+    body, encrypted = core.cleaner_manual_draft(state.DB, identifier, uid, created, credentials,
+                                                _STUDIO_CONNECTION, security)
     try:
         await _call(uid, base_url, token, "PUT", "/chats", json=body)
         operations.check(uid)

@@ -74,10 +74,7 @@ async def call(session, method, path, *, content=None, timeout=mcp.TIMEOUT, head
                content_type="application/octet-stream", reply_max=REPLY_MAX):
     """Маршрут контракта на сервере: (код HTTP, разобранный JSON или None). Тело ответа — не больше `reply_max`;
     `headers` — заголовки маршрута поверх заголовков сервера (my_files: `X-Studio-Path`, `Content-Range`)."""
-    headers = {**session.headers(rpc=False), **(headers or {})}
-    headers["Accept"] = "application/json"
-    if content is not None:
-        headers["Content-Type"] = content_type
+    headers = core.mcp_contract_headers(session, headers, content, content_type)
     data = core.BoundedBody(reply_max)
     try:
         async with asyncio.timeout(timeout):
@@ -173,7 +170,7 @@ async def delete_user_file(sid: int, key: str, request: Request):
 
 def _user(session):
     """Чьё состояние: общий сервер различает учётки по `X-Studio-User`, личный принадлежит своей учётке."""
-    return access.studio_user(session.uid, session.sid) if session.owner_id is None else f"user:{session.uid}"
+    return core.mcp_user_scope(session, access.studio_user)
 
 
 def _state(body):
@@ -184,9 +181,9 @@ async def _status_of(item, uid):
     session = mcp.Session(item, uid=uid)
     try:
         key = (item["id"], _user(session))
-        hit = STATUS.get(key)
-        if hit is not None and clock.NOW() - hit[0] < STATUS_TTL_SEC:
-            return hit[1]
+        hit = core.mcp_status_cached(STATUS, key, clock.NOW, STATUS_TTL_SEC)
+        if hit is not None:
+            return hit
         try:
             if not (await server_features(session)).status:
                 return None
@@ -200,9 +197,7 @@ async def _status_of(item, uid):
             value = _state(body) if code == 200 else None
         except HTTPException:
             value = None
-        value = value or {"state": "down", "queue": 0, "message": STATUS_FAILED}
-        core.mcp_cache_put(STATUS, key, (clock.NOW(), value), STATUS_KEEP)
-        return value
+        return core.mcp_status_save(STATUS, key, value, clock.NOW, STATUS_KEEP, STATUS_FAILED)
     finally:
         await session.close()
 
@@ -213,7 +208,7 @@ async def status(request: Request):
     uid = request.state.user.id
     items = mcp.servers(uid, enabled_only=True)
     found = await asyncio.gather(*(_status_of(item, uid) for item in items))
-    return {str(item["id"]): value for item, value in zip(items, found) if value is not None}
+    return core.mcp_status_list(items, found)
 
 
 JOB_ID = re.compile(r"job_[a-f0-9]{32}")

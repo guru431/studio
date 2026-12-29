@@ -64,50 +64,31 @@ def pdf_scan_pages(data: bytes) -> list[tuple[str, bool]]:
     Страница без текста и без картинки (чистый оборот) требует распознавания, только если в PDF нет ни текста,
     ни страниц-сканов (текст кривыми): иначе она пустая сразу, и текстовый PDF не становится документом «Сканов»."""
     import document_worker
-    if document_worker.enabled():
-        return [tuple(page) for page in document_worker.run("pdf_scan_pages", [("source.pdf", data)])]
-    return documents.pdf_pages(data, threshold=LAYER_MIN_CHARS, scans=True)
+    return core.document_pdf_layers(data, True, document_worker, documents.pdf_pages, LAYER_MIN_CHARS)
 
 
 def pdf_layer_pages(data: bytes) -> list[tuple[str, bool]]:
     """(текст слоя, похожа ли на скан — `is_scan`) каждой страницы PDF — без распознавания: пустую страницу
     рендером не отличить, она не скан. Отказы — как у pdf_scan_pages."""
     import document_worker
-    if document_worker.enabled():
-        return [tuple(page) for page in document_worker.run("pdf_layer_pages", [("source.pdf", data)])]
-    return documents.pdf_pages(data, threshold=LAYER_MIN_CHARS)
+    return core.document_pdf_layers(data, False, document_worker, documents.pdf_pages, LAYER_MIN_CHARS)
 
 
 # ---- PDF ---------------------------------------------------------------------
 
 def _open(data: bytes) -> pypdfium2.PdfDocument:
-    try:
-        return pypdfium2.PdfDocument(data)
-    except pypdfium2.PdfiumError as e:
-        raise ScanError(PASSWORD if e.err_code == pdfium_c.FPDF_ERR_PASSWORD else BROKEN) from None
+    return core.pdf_open_scan(data, pypdfium2, pdfium_c.FPDF_ERR_PASSWORD, ScanError, (PASSWORD, BROKEN))
 
 
 def pdf_page_count(data: bytes) -> int:
     with PDFIUM:
-        pdf = _open(data)
-        try:
-            return len(pdf)
-        finally:
-            pdf.close()
+        return core.pdf_count_scan(data, _open)
 
 
 def render_page(data: bytes, index: int, dpi: int = RENDER_DPI) -> bytes:
     """PNG страницы (с 0), длинная сторона не больше MAX_SIDE."""
     with PDFIUM:
-        pdf = _open(data)
-        try:
-            image = core.pdf_bitmap(pdf, index, dpi, MAX_SIDE)
-            if image is None:
-                raise ScanError(BROKEN)
-        except pypdfium2.PdfiumError:
-            raise ScanError(BROKEN) from None
-        finally:
-            pdf.close()
+        image = core.pdf_read_bitmap(data, index, dpi, MAX_SIDE, _open, (pypdfium2.PdfiumError, ScanError), BROKEN)
     return core.scan_thumbnail(image, MAX_SIDE)                 # округление масштаба не даст 2201
 
 

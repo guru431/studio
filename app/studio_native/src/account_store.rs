@@ -28,7 +28,7 @@ fn account_session_list<'py>(
 }
 
 #[pyfunction]
-fn account_session_key<'py>(
+pub(super) fn account_session_key<'py>(
     db: &Obj<'py>,
     uid: i64,
     now: f64,
@@ -49,7 +49,7 @@ fn account_session_key<'py>(
 }
 
 #[pyfunction]
-fn account_emergency<'py>(
+pub(super) fn account_emergency<'py>(
     db: &Obj<'py>,
     uid: i64,
     agents: bool,

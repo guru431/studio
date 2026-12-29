@@ -29,7 +29,7 @@ fn translation_set_origin<'py>(
 }
 
 #[pyfunction]
-fn translation_target_language<'py>(
+pub(super) fn translation_target_language<'py>(
     db: &Obj<'py>,
     language: &Obj<'py>,
     translation: &Obj<'py>,
@@ -61,7 +61,10 @@ fn translation_waiting_parts<'py>(db: &Obj<'py>, translation: &Obj<'py>) -> PyRe
 }
 
 #[pyfunction]
-fn translation_first_box<'py>(db: &Obj<'py>, translation: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn translation_first_box<'py>(
+    db: &Obj<'py>,
+    translation: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT box FROM translation_parts WHERE translation_id=? AND n=1",
         (translation,),
@@ -90,7 +93,10 @@ fn translation_scan_progress<'py>(
 }
 
 #[pyfunction]
-fn translation_source_boxes<'py>(db: &Obj<'py>, translation: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn translation_source_boxes<'py>(
+    db: &Obj<'py>,
+    translation: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.run("SELECT source, box FROM translation_parts WHERE translation_id = ? AND box IS NOT NULL ORDER \
         BY n", (translation,))
 }
@@ -105,7 +111,10 @@ fn translation_export_pairs<'py>(db: &Obj<'py>, translation: &Obj<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn translation_repeat_source<'py>(db: &Obj<'py>, translation: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn translation_repeat_source<'py>(
+    db: &Obj<'py>,
+    translation: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT source FROM translations WHERE id = ?",
         (translation,),

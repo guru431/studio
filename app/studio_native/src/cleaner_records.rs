@@ -127,7 +127,7 @@ fn cleaner_manual_info<'py>(
 }
 
 #[pyfunction]
-fn cleaner_begin_manual<'py>(
+pub(super) fn cleaner_begin_manual<'py>(
     db: &Obj<'py>,
     id: &Obj<'py>,
     uid: &Obj<'py>,

@@ -72,7 +72,7 @@ fn watermark(label: &str) -> String {
 }
 
 #[pyfunction]
-fn minutes_document<'py>(
+pub(super) fn minutes_document<'py>(
     text: &str,
     kind: &str,
     mark: &str,

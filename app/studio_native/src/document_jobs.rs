@@ -15,7 +15,10 @@ type List<'py> = Bound<'py, PyList>;
 type Change<'py> = (&'static str, List<'py>);
 
 #[pyfunction]
-fn scan_model<'py>(links: &Value<'py>, ident: &Value<'py>) -> PyResult<Option<Value<'py>>> {
+pub(super) fn scan_model<'py>(
+    links: &Value<'py>,
+    ident: &Value<'py>,
+) -> PyResult<Option<Value<'py>>> {
     for item in links.try_iter()? {
         let item = item?;
         if item.getattr("connection")?.getattr("id")?.eq(ident)? {
@@ -31,7 +34,7 @@ fn scan_model<'py>(links: &Value<'py>, ident: &Value<'py>) -> PyResult<Option<Va
 }
 
 #[pyfunction]
-fn scan_payload<'py>(
+pub(super) fn scan_payload<'py>(
     model: &str,
     png: &Value<'py>,
     prompt: &str,
@@ -286,7 +289,7 @@ fn translation_choices(
 }
 
 #[pyfunction]
-fn translation_scan_failure(
+pub(super) fn translation_scan_failure(
     count: usize,
     total: usize,
     unavailable: &str,

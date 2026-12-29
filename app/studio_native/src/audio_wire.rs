@@ -191,7 +191,7 @@ fn sample_target(action: &str, opts: &Dict<'_>) -> PyResult<Option<&'static str>
 }
 
 #[pyfunction]
-fn speech_audio_valid(content: &Value<'_>, headers: &Value<'_>) -> PyResult<bool> {
+pub(super) fn speech_audio_valid(content: &Value<'_>, headers: &Value<'_>) -> PyResult<bool> {
     Ok(content.is_truthy()?
         && !headers
             .call_method1("get", ("content-type", ""))?
@@ -219,7 +219,7 @@ pub(super) fn dub_target_matches(
 }
 
 #[pyfunction]
-fn asr_release(
+pub(super) fn asr_release(
     conn: &Value<'_>,
     model: &Value<'_>,
     options: &Value<'_>,

@@ -55,13 +55,7 @@ class _ImageReferences(HTMLParser):
         self.tags: list[tuple[int, int, int, str]] = []
 
     def handle_starttag(self, tag, attrs):
-        if tag not in ("img", "a") or len(self.tags) >= MAX_IMAGE_TAGS:
-            return
-        original = self.get_starttag_text()
-        replacement = self.references.rewrite(tag, attrs, original)
-        if replacement is None:
-            return
-        self.tags.append((*self.getpos(), len(original), replacement))
+        core.workspace_image_tag(self, tag, attrs, MAX_IMAGE_TAGS)
 
 
 def relative_images(fragment: str, source: str, project_dir: str, path_max: int) -> tuple[str, dict[str, list[str]]]:

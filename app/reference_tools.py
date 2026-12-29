@@ -118,20 +118,15 @@ async def library(q, torrents):
 
 
 def statement(data):
-    rows = core.statement_rows(data)
-    if not rows:
-        error("В ответе нет операций")
-    return office_tools.spreadsheet(rows)
+    return core.reference_statement(data, office_tools.spreadsheet, error)
 
 
 async def mts(action, q, request):
-    admin_only = action in mts_tools.ADMIN
-    if admin_only:
-        auth.require_admin(request)
-    local = mts_tools.directory(action, q.query)
+    checks = period, upstream.is_allowed, error
+    local, plan = core.reference_mobile(action, q, request, MTS, mts_tools, auth.require_admin, checks)
     if local is not None:
         return local
-    numbers, requests, credential = core.reference_phone_requests(action, q, MTS, (period, upstream.is_allowed, error))
+    numbers, requests, credential, admin_only = plan
     try:
         results = core.MtsBatch(action, numbers, admin_only, q.excel)
         for route, params, body in requests:
@@ -152,19 +147,16 @@ async def lookup(action: str, q: Query, request: Request):
     try:
         async with asyncio.timeout(135), SLOTS:
             auth.recheck(request)
-            categories = library_search.allowed_categories() if action == "torrents" else None
-            route, arg = core.reference_action(action, q, categories, os.getenv("STUDIO_TORRENT_MAX", ""))
+            checks = library_search.allowed_categories, relative_period, error
+            route, arg = core.reference_dispatch(action, q, request, os.getenv("STUDIO_TORRENT_MAX", ""), checks)
             if route == "mts":
                 return await mts(arg, q, request)
             if route in ("rates", "calendar"):
-                relative_period(route, q, request.state.user.id)
                 return await (rates(q) if route == "rates" else calendar(q))
             if route == "playlist":
                 return await web.playlist(q.query)
             if route == "youtube":
                 return await web.youtube(q.query, **arg)
-            if route == "denied":
-                error("Категория не разрешена для поиска", 403)
             if route in ("catalogue-book", "catalogue"):
                 try:
                     if route == "catalogue-book":

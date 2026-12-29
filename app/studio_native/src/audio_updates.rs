@@ -3,7 +3,7 @@ use crate::sqlite::{Db, Obj};
 use pyo3::prelude::*;
 
 #[pyfunction]
-fn speech_move_chat<'py>(
+pub(super) fn speech_move_chat<'py>(
     db: &Obj<'py>,
     now: &Obj<'py>,
     uid: &Obj<'py>,
@@ -36,7 +36,7 @@ fn transcript_rename<'py>(db: &Obj<'py>, name: &Obj<'py>, transcript: &Obj<'py>)
 }
 
 #[pyfunction]
-fn transcript_apply_edits<'py>(
+pub(super) fn transcript_apply_edits<'py>(
     db: &Obj<'py>,
     edits: &Obj<'py>,
     text: &Obj<'py>,

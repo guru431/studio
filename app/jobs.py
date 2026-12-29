@@ -101,76 +101,6 @@ def _card(item: dict, section: str, job_id: str) -> None:
         item["card"] = queue
 
 
-def _rows(table: str, uid: int, running: tuple, after: float, columns: str = "*",
-          hidden: tuple[str, tuple] = ("", ())) -> tuple[list, list]:
-    """Идущие и готовые после `after` строки таблицы истории пользователя; `hidden` — подзапрос id, которых
-    не показывать, и его аргументы (`lock_policy.hidden_scans`). Записи корзины (`deleted`) — мимо."""
-    return core.board_history_rows(state.DB, (table, columns), uid, running, TERMINAL, hidden, (after, FINISHED_MAX))
-
-
-def _panels(section, rows, jobs, unread=()):
-    return core.job_panels(section, rows, jobs, (STATES, CANCEL[section], MODEL_NAMES), _card,
-                           transcripts.waiting, (unread, push.JOB_NOTICES["scans"][2]["ru"]))
-
-
-def _photo(uid: int, after: float) -> list:
-    going, done = _rows("images", uid, RUNNING["images"], after)
-    return _panels("photo", going + done, images.JOBS)
-
-
-def _photo_text(uid: int, after: float) -> list:
-    """Описания и переводы промпта — из памяти `images.JOBS` (в истории их нет, текст сюда не идёт): идущие — с
-    «Отменить», кончившиеся после `after` — пока задание помнится. «Открыть» — раздел: он сам покажет окно задания
-    (`images.current_text`)."""
-    return core.job_descriptions(uid, images.JOBS.values(), images.TEXT_KINDS, after,
-                                 TEXT_TITLES, STATES, CANCEL["photo"], _card)
-
-
-def _video(uid: int, after: float) -> list:
-    going, done = _rows("videos", uid, RUNNING["videos"], after)
-    return _panels("video", going + done, videos.TRANSFERS)
-
-
-def _mcp_gallery(uid: int, after: float) -> list:
-    return core.board_gallery(state.DB, uid, after, images.MCP_PHOTOS, videos.MCP_VIDEOS, mcp_sections.ACTIVE, CANCEL)
-
-
-def _transcribe(uid: int, after: float) -> list:
-    going, done = _rows("transcripts", uid, RUNNING["transcripts"], after)
-    return _panels("transcribe", going + done, transcripts.JOBS)
-
-
-def _ocr(uid: int, after: float, hidden: set) -> list:
-    # сканы закрытых чата и перевода — одним подзапросом, как у ленты «Сканов» и поиска (опрос частый); сканы перевода
-    # и отправленного хода (`ocr.SERVED`) — тоже: строка у них одна — перевода или ответа
-    skip = core.job_scans(lock_policy.hidden_scans(uid, hidden), uid, ocr.SERVED)
-    going, done = _rows("scans", uid, RUNNING["scans"], after, hidden=skip)
-    unread = push.unread_scans(row["id"] for row in done if row["state"] == "done")
-    return _panels("ocr", going + done, ocr.JOBS, unread)
-
-
-def _translate(uid: int, after: float, hidden: set) -> list:
-    # без исходника и перевода: до 300 000 знаков каждой записи на каждый опрос
-    going, done = _rows("translations", uid, RUNNING["translations"], after, "id, name, state, detail, created, finished",
-                        lock_policy.hidden_translations(uid, hidden))
-    return _panels("translate", going + done, translate.JOBS)
-
-
-def _speech(uid: int, after: float) -> list:
-    """Строка на чат озвучки (части длинного текста — записи одного чата), id — id чата (строки прежнего кода без
-    чата — своя): идущий — по идущей или первой ждущей записи, готовый — когда в чате ничего не ждёт и не идёт, по
-    последней кончившейся; запись чата, не получившаяся за JOBS_RECENT_SEC, делает готовый чат ошибкой (как push)."""
-    columns = f"id, user_id, chat_id, created, queued, state, detail, finished, substr(text, 1, {SPEECH_TITLE + 1}) AS text"
-    going, done = _rows("speeches", uid, RUNNING["speeches"], after, columns)
-    return core.board_speech(state.DB, uid, going, done, SPEECH_TITLE, clock.NOW() - JOBS_RECENT_SEC,
-                             (speeches.JOBS, speeches.waiting, _item))
-
-
-def _chat_done(uid: int, after: float) -> list:
-    """Кончившиеся после `after` ответы через сервер (`chat.ANSWERED`), чьи диалог и сообщение ещё есть."""
-    return core.board_answers(state.DB, uid, after, chat.ANSWERED, chat.STREAMS, _card)
-
-
 def _chat(uid: int) -> list:
     """Идущие ответы через сервер своих диалогов (частичный индекс `messages_streaming`)."""
     rows = core.board_active_chats(state.DB, uid)
@@ -212,16 +142,9 @@ async def job_history(query: HistoryQuery, request: Request):
         import media_workbench
         folder, job = media_workbench.owned(request, query.id)
         info = await asyncio.to_thread(media_workbench.describe, folder, job, details=True)
-        for row in rows:
-            if row["section"] == "media":
-                row.update(core.media_details(info))
+        core.board_history_details(rows, info)
     auth.recheck(request)
-    hidden = lock_policy.hidden(digest)
-    page = core.activity_page(rows, queues, hidden, 12)
-    if query.id:
-        for row in page["items"]:
-            _history_result(uid, row)
-    return page
+    return core.board_history_page(rows, queues, lock_policy.hidden(digest), 12, uid, bool(query.id), _history_result)
 
 
 @router.get("")
@@ -234,9 +157,11 @@ async def list_jobs(request: Request, since: "float | None" = None, visible: "bo
         push.screen(request.state.digest, visible)
     window_start, after = core.job_window(now, seen, since, JOBS_RECENT_SEC, JOBS_VISIT_MAX_SEC)
     hidden = lock_policy.hidden(request.state.digest)
-    items = (_photo(uid, after) + _photo_text(uid, after) + _video(uid, after) + _mcp_gallery(uid, after)
-             + _transcribe(uid, after) + _ocr(uid, after, hidden)
-             + _translate(uid, after, hidden) + _speech(uid, after) + ([] if "chat" in hidden else _chat_done(uid, after)))
+    items = core.board_sections(
+        state.DB, uid, after, hidden, (STATES, CANCEL, MODEL_NAMES, TEXT_TITLES, RUNNING),
+        (images, videos, transcripts, ocr, translate, speeches, chat),
+        (lock_policy, push, mcp_sections.ACTIVE, _card, _item, clock.NOW),
+        (TERMINAL, FINISHED_MAX, SPEECH_TITLE, JOBS_RECENT_SEC))
     if "media" not in hidden:
         items.extend(await asyncio.to_thread(_workbench_items, uid, after))
         hidden = lock_policy.hidden(request.state.digest)

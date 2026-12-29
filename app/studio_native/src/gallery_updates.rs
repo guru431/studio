@@ -3,7 +3,11 @@ use crate::sqlite::{Db, Obj};
 use pyo3::prelude::*;
 
 #[pyfunction]
-fn photo_move_to_trash<'py>(db: &Obj<'py>, now: &Obj<'py>, image: &Obj<'py>) -> PyResult<()> {
+pub(super) fn photo_move_to_trash<'py>(
+    db: &Obj<'py>,
+    now: &Obj<'py>,
+    image: &Obj<'py>,
+) -> PyResult<()> {
     db.run("UPDATE images SET deleted = ? WHERE id = ?", (now, image))?;
     Ok(())
 }

@@ -54,35 +54,15 @@ class SettingsIn(BaseModel):
 
 
 def configuration() -> tuple[dict, bool]:
-    row = core.service_setting(state.DB, "ldap") if state.DB is not None else None
-    if row is not None:
-        try:
-            config = core.json_decode(security.decrypt(row[0]))
-        except (InvalidToken, ValueError):
-            return {}, True
-        return (config, False) if isinstance(config, dict) else ({}, True)
-    config, reenter = core.ldap_environment(*(os.environ.get(f"STUDIO_LDAP_{key}", "") for key in
-                                              ("URL", "BASE_DN", "GROUP_DN", "BIND_DN", "CA_PEM_B64")))
-    config["bind_password"] = os.environ.get("STUDIO_LDAP_BIND_PASSWORD", "")
-    return config, reenter
+    return core.directory_config(state.DB, os.environ, security.decrypt, InvalidToken)
 
 
 def public_settings() -> dict:
-    config, reenter = configuration()
-    fields = config.copy()
-    fields.pop("admin_password", None)
-    password_set = bool(fields.pop("bind_password", ""))
-    return core.ldap_public(fields, password_set, reenter)
+    return core.directory_view(*configuration())
 
 
 def prepare(body: SettingsIn, previous: tuple[dict, bool]) -> dict:
-    old, reenter = previous
-    config = core.ldap_fields(body.model_dump(exclude={"admin_password", "bind_password"}))
-    password = body.bind_password
-    if password is None:
-        password = old.get("bind_password", "") if core.ldap_reuse(config, old, reenter) else ""
-    config["bind_password"] = password
-    return config
+    return core.directory_prepare(body, previous)
 
 
 def _connection_settings(config: dict) -> Settings:
@@ -90,13 +70,7 @@ def _connection_settings(config: dict) -> Settings:
 
 
 def settings() -> Settings:
-    config, reenter = configuration()
-    if reenter or not config.get("enabled"):
-        raise Unavailable()
-    try:
-        return _connection_settings(config)
-    except ValueError:
-        raise Unavailable() from None
+    return core.directory_settings_active(configuration(), _connection_settings, Unavailable)
 
 
 def configured() -> bool:
@@ -119,25 +93,16 @@ async def query(action, *args):
 def check(config: dict) -> None:
     cfg = _connection_settings(config)
     with _service(cfg) as conn:
-        for dn, selector in ((cfg.base, "(objectClass=*)"), (cfg.group, "(objectClass=group)")):
-            conn.search(dn, selector, search_scope=BASE, attributes=[NO_ATTRIBUTES], size_limit=1,
-                        time_limit=NETWORK_SEC, controls=[build_control(DOMAIN_SCOPE, True, None)])
-            if not core.ldap_location_found(conn.result, conn.response):
-                raise Unavailable()
+        if not core.directory_locations(conn, cfg, NETWORK_SEC, BASE, NO_ATTRIBUTES, (build_control, DOMAIN_SCOPE)):
+            raise Unavailable()
 
 
 @contextmanager
 def _connection(cfg: Settings, dn: str, password: str):
-    tls = Tls(validate=ssl.CERT_REQUIRED, ca_certs_data=cfg.ca_pem, sni=cfg.host)
-    server = Server(cfg.host, port=cfg.port, use_ssl=cfg.ldaps, tls=tls, get_info=NONE,
-                    connect_timeout=NETWORK_SEC)
-    conn = Connection(server, user=dn, password=password, authentication=SIMPLE, auto_referrals=False,
-                      receive_timeout=NETWORK_SEC, raise_exceptions=True)
+    conn = core.directory_transport(cfg, dn, password, NETWORK_SEC, (ssl.CERT_REQUIRED, NONE, SIMPLE),
+                                    (Tls, Server, Connection))
     try:
-        conn.open(read_server_info=False)
-        if not cfg.ldaps and not conn.start_tls(read_server_info=False):
-            raise Unavailable()
-        if not conn.bind(read_server_info=False):
+        if not core.directory_bind(conn, cfg.ldaps):
             raise Unavailable()
         yield conn
     finally:
@@ -155,23 +120,16 @@ def _service(cfg: Settings):
 
 
 def _search(conn: Connection, cfg: Settings, selector: str, limit: int) -> set[str]:
-    filters = core.ldap_filter(cfg.group, selector)
-    conn.search(cfg.base, filters, attributes=["objectGUID"], size_limit=limit, time_limit=NETWORK_SEC,
-                controls=[build_control(DOMAIN_SCOPE, True, None)])
-    # ldap3 can return False even with result=success when the result has zero entries.
-    if conn.result["result"] != 0:
+    found = core.directory_find(conn, cfg, selector, limit, NETWORK_SEC, (build_control, DOMAIN_SCOPE))
+    if found is None:
         raise Unavailable()
-    try:
-        return core.ldap_identities(conn.response)
-    except ValueError:
-        raise Unavailable() from None
+    return found
 
 
 def find_user(cfg: Settings, login: str) -> str | None:
     """Resolve one eligible directory identity for an administrator's explicit binding."""
     with _service(cfg) as conn:
-        found = _search(conn, cfg, core.ldap_login(login), 2)
-    return next(iter(found)) if len(found) == 1 else None
+        return core.directory_identity_lookup(conn, cfg, login, _search)
 
 
 def verify(cfg: Settings, guid: str, password: str) -> bool:
@@ -192,11 +150,8 @@ def verify(cfg: Settings, guid: str, password: str) -> bool:
 
 
 def eligible(cfg: Settings, guids: list[str]) -> set[str]:
-    allowed = set()
     with _service(cfg) as conn:
-        for selector, size in core.ldap_batches(guids):
-            allowed.update(_search(conn, cfg, selector, size))
-    return allowed
+        return core.directory_eligible(conn, cfg, guids, _search)
 
 
 def linked_active():

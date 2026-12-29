@@ -133,12 +133,9 @@ def _gone(what: str = "такого диалога нет") -> HTTPException:
 
 def _chat_row(user_id: int, chat_id: str, *, write=True):
     """Свой диалог не из корзины (`deleted`), иначе 404."""
-    chat_projects.expire(clock.NOW())
-    row = core.dialog_current(state.DB, chat_id, user_id)
+    row = core.turn_current_dialog(state.DB, user_id, chat_id, write, chat_projects, clock.NOW)
     if row is None:
         raise _gone()
-    if row["project_id"]:
-        chat_projects.access(user_id, row["project_id"], write=write)
     return row
 
 
@@ -201,20 +198,13 @@ def _cap_images(messages: list[dict], limit: int) -> None:
 def _max_images(conn: "Connection | None", model: str) -> int:
     """Картинок на запрос хода: подключение через Cleaner — ни одной (NO_IMAGES: картинки истории — пометкой
     CLEANER_DROPPED), иначе предел профиля модели (`profiles.max_images`)."""
-    if conn is None:
-        return profiles.DEFAULT_MAX_IMAGES
-    return NO_IMAGES if conn.routed else profiles.max_images(conn, model)
+    return core.dialog_image_limit(conn, model, profiles, NO_IMAGES)
 
 
 def _sees_images(conn: "Connection | None", model: str) -> bool:
     """Модель хода принимает изображения из результатов инструментов: не через Cleaner (картинки он не очищает) и
     `vision` задаёт профиль модели или паспорт подключения."""
-    if conn is None or conn.cleaner or conn.routed:
-        return False
-    configured = model_options.get(conn, "chat", model).get("capabilities")
-    if configured is not None:
-        return "vision" in configured
-    return core.model_vision(connections.passport_of(conn), model)
+    return core.dialog_model_vision(conn, model, model_options.get, connections.passport_of)
 
 
 def _refused_turns(rows, model: "str | None", *, oversized_text=None) -> set[str]:
@@ -268,9 +258,7 @@ def _for_summary(chat_id: str, upto: str, turns: list[dict], ids: list, *,
     Навык прежней шапки остаётся в новой, пока он последний внутри границы; иначе его текст идёт в расшифровку
     первым сообщением — его пересказывают, как другие ранние навыки. `keep_skill` — последний навык тоже
     пересказывается («Новый диалог с итогом»: у наследника шапки нет, навык живёт только в итоге)."""
-    applied = _history_head(chat_id, _messages(chat_id), upto)
-    skill = None if keep_skill else _last_skill(chat_id, ids[-1][-1] if ids and ids[-1] else upto)
-    return core.summary_turns(turns, ids, applied, skill)
+    return core.dialog_summary_history(state.DB, chat_id, upto, turns, ids, keep_skill, SUMMARY_BLOCK)
 
 
 def _touch_summary(chat_id: str, created: float, rowid: int) -> None:

@@ -155,11 +155,7 @@ def _mcp_video(uid, video_id, *, job=False):
 
 
 def _mcp_video_out(row, *, with_chain=True):
-    source_chain = chains.of_source(row["user_id"], row["source_media_id"])
-    out = core.mcp_video_view(row, len(source_chain) + 1, clock.NOW(), ACTIVE, with_chain)
-    if with_chain:
-        core.video_mcp_chain(out, chains.annotate(row["user_id"], source_chain))
-    return out
+    return core.video_remote_view(row, with_chain, ACTIVE, clock.NOW, chains)
 
 
 def _settle(video_id: str, state_: str, detail: str, media_id: "str | None" = None) -> bool:
@@ -171,11 +167,8 @@ def _settle(video_id: str, state_: str, detail: str, media_id: "str | None" = No
 
 
 def _connection(row, *, gate: bool = False) -> "Connection | None":
-    try:
-        # ролик принят до смены правил доступа — наблюдатель доводит его и без доступа к общему подключению
-        return connections.get(row["user_id"], row["connection_id"], gate=gate)
-    except HTTPException:                         # подключение удалили из профиля
-        return None
+    # Принятый до смены правил доступа ролик наблюдатель доводит и без доступа к общему подключению.
+    return core.video_connection(row, gate, connections.get, HTTPException)
 
 
 # ---- шлюз ------------------------------------------------------------------
@@ -261,8 +254,7 @@ async def _listing(conn: Connection) -> "list | None":
         r = await upstream.request(conn, "GET", connections.slot_url(conn, "/videos"), timeout=ADOPT_TIMEOUT_SEC)
     except (httpx.HTTPError, upstream.UpstreamRefused):
         return None
-    data = upstream.json_body(r).get("data") if r.is_success else None
-    return data if isinstance(data, list) else None
+    return core.video_gateway_list(r, upstream.json_body)
 
 
 async def _adopt(conn: Connection, form: dict, since: float) -> "dict | None":
@@ -287,13 +279,7 @@ async def _forget(user_id: int, media_id: str) -> None:
 
 def prepare_frame(data, body):
     """Adapt the first frame locally with no additional upload to a model."""
-    from io import BytesIO
-    from PIL import Image, ImageFilter, ImageOps
-
-    with Image.open(BytesIO(data), formats=("PNG", "JPEG", "WEBP")) as img:
-        source = img.convert("RGB")
-    return core.video_prepare_frame(data, source, body, ImageOps, ImageFilter.GaussianBlur, prompt_catalog.render,
-                                    UploadError)
+    return core.video_input_frame(data, body, prompt_catalog.render, UploadError)
 
 
 @router.post("", status_code=201)
@@ -307,17 +293,9 @@ async def create_video(request: Request):
         # Поля браузера приводятся к переносу строк textarea. Пустые значения оставляют умолчания.
         source_id, fields = core.video_request(fields)
         body = VideoIn.model_validate(fields)
-        conn, body.model = sections.resolve(uid, "video", body.connection_id, body.model)
-        if body.sequence_seconds:
-            try:
-                core.video_sequence(body, model_options.get(conn, "video", body.model))
-            except ValueError as exc:
-                raise UploadError(str(exc)) from None
-        _profile(conn, body)
+        conn = core.video_model_request(uid, body, sections.resolve, model_options.get, _profile, UploadError)
         image = await forms.photo(uid, upload, source_id, VIDEO_PIXELS)
-        if body.orientation != "source" or body.refine_motion:
-            if source_id and body.orientation != "source" and protected_policy.media_is_protected(uid, source_id):
-                raise UploadError("Нельзя менять ориентацию защищённого источника")
+        if core.video_edit_frame(uid, source_id, body, protected_policy.media_is_protected, UploadError):
             image, body.prompt = await asyncio.to_thread(prepare_frame, image, body)
             if body.orientation != "source":
                 upload = image
@@ -397,12 +375,7 @@ async def _submit(uid, conn, form, image, started, chosen):
         lost = isinstance(e, httpx.HTTPError) and not isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout,
                                                                       httpx.PoolTimeout))
     else:
-        answer = upstream.json_body(r)
-        if not r.is_success:
-            failure = _refusal(r, conn)
-            lost = r.status_code in (502, 504)          # отказ прокси перед переводчиком
-        elif not core.video_identifier(answer.get("id")):
-            failure = HTTPException(502, {"code": "gateway", "message": "шлюз вернул ролик без id"})
+        answer, failure, lost = core.video_submit_reply(r, conn, upstream.json_body, _refusal, HTTPException)
     if lost:
         # seed пользователя в общем списке шлюза ничего не доказывает: ищем только по seed студии
         if chosen and (found := await _adopt(conn, form, started)) is not None:
@@ -462,13 +435,7 @@ async def repeat_video(video_id: str, request: Request):
 
 
 async def _repeat_mcp(uid, row, repeat):
-    source = mcp_sections.FileIn(media_id=row["source_media_id"]) if row["source_media_id"] else repeat.source
-    if row["status"] in mcp_sections.GALLERY_ACTIVE or source is None:
-        raise HTTPException(409, {"code": "source", "message": "Для повтора выберите исходное фото"})
-    seconds = None if row["video"] else _mcp_video_out(row, with_chain=False)["seconds"]
-    arguments = core.video_arguments(row, seconds)
-    body = mcp_sections.RunIn(tool=row["tool"], arguments=arguments, record=True,
-                             files={"artifact_id": source})
+    body = core.video_repeat_request(row, repeat, mcp_sections, _mcp_video_out, HTTPException)
     items, message = [], None
     for _ in range(repeat.count):
         try:
@@ -509,8 +476,7 @@ async def video_status(video_id: str, request: Request):
 
 
 def share_row(uid, video_id):
-    remote = _mcp_video(uid, video_id)
-    return _mcp_video_out(remote, with_chain=False) if remote is not None else _row(uid, video_id)
+    return core.media_share_row(uid, video_id, _mcp_video, _mcp_video_out, _row, True)
 
 
 @router.post("/{video_id}/cancel")
@@ -698,15 +664,11 @@ async def _advance(row, conn, current):
         frame = await asyncio.to_thread(image.read_bytes)
         if not frame.startswith(b"\x89PNG"):
             raise ValueError()
-        live = _row(uid, vid)
-        if live["state"] not in ACTIVE or live["media_id"] != combined:
+        followup = core.video_followup(uid, row, conn, combined, ACTIVE,
+                                       (_row, operations.check, _video_connection, _form_of), protected_policy)
+        if followup is None:
             return
-        operations.check(uid)
-        active = _video_connection(uid, row["connection_id"], row["model"])
-        if active.base_url != conn.base_url:
-            raise ValueError()
-        protected_policy.require_media(uid, protected_policy.api_model_trusted(active), row["source_media_id"])
-        form = _form_of(live, active)
+        active, form = followup
         answer, failure = await _submit(uid, active, form, frame, clock.NOW(), True)
         if failure is not None:
             raise failure
@@ -812,12 +774,7 @@ def start_pass() -> "list[asyncio.Task]":
     # строка без id шлюза — отправка (SENDING): чужая забота, пока её запрос может идти
     groups = core.video_poll_groups(state.DB, BOOT, now, SEND_STALE_SEC, WHERE_ACTIVE, (PAUSED, WATCHING, _TURNS),
                                     POLL_MAX)
-    started = []
-    for conn_id, group in groups:
-        task = WATCHING[conn_id] = asyncio.create_task(_poll_rows(group))
-        task.add_done_callback(lambda t, key=conn_id: WATCHING.pop(key) if WATCHING.get(key) is t else None)
-        started.append(task)
-    return started
+    return core.video_start_tasks(groups, WATCHING, asyncio.create_task, _poll_rows)
 
 
 async def poll_once() -> None:

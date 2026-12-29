@@ -42,7 +42,7 @@ fn notify_unsubscribe<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult<Obj<'py
 }
 
 #[pyfunction]
-fn notify_clear_subscriptions<'py>(db: &Obj<'py>) -> PyResult<()> {
+pub(super) fn notify_clear_subscriptions<'py>(db: &Obj<'py>) -> PyResult<()> {
     db.run("DELETE FROM push_subs", ())?;
     Ok(())
 }
@@ -54,7 +54,7 @@ fn notify_expire_endpoint<'py>(db: &Obj<'py>, endpoint: &Obj<'py>) -> PyResult<(
 }
 
 #[pyfunction]
-fn notify_endpoint<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn notify_endpoint<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT endpoint FROM push_subs WHERE digest = ?", (digest,))
 }
 

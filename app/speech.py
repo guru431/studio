@@ -79,17 +79,15 @@ async def limits(conn, model: str) -> Limits:
     LIMITS_TTL_SEC и на «нет маршрута»); внешний сервис, нет маршрута, неверный ответ — `transcripts.DURATION_MAX`.
     Сбой сети не кэшируется."""
     import transcripts                       # transcripts импортирует speech
-    fallback = Limits(transcripts.DURATION_MAX)
-    configured = model_options.get(conn, "transcribe", model).get("max_audio_seconds")
-    key, cached = core.speech_cached_limits(conn, configured, LIMITS, clock.NOW(), LIMITS_TTL_SEC, Limits, fallback)
+    key, cached, fallback = core.speech_limit_lookup(
+        conn, model, model_options.get, LIMITS, (clock.NOW, LIMITS_TTL_SEC), Limits, transcripts.DURATION_MAX)
     if cached is not None:
         return cached
     try:
         r = await upstream.request(conn, "GET", f"{conn.base_url}/speech/limits", timeout=LIMITS_TIMEOUT_SEC)
     except (httpx.HTTPError, upstream.UpstreamRefused):
         return fallback
-    body = upstream.json_body(r) if r.status_code == 200 else None
-    return core.speech_store_limits(LIMITS, key, r.status_code, body, LIMITS_MIN_SEC, Limits, fallback, clock.NOW())
+    return core.speech_limit_result(LIMITS, key, r, upstream.json_body, LIMITS_MIN_SEC, (Limits, fallback), clock.NOW)
 
 
 def tool_limits(tool: dict) -> "Limits | None":
@@ -112,11 +110,7 @@ async def _post(conn, url: str, timeout: float, **kw) -> httpx.Response:
         raise SpeechError(f"служба речи недоступна: {type(e).__name__}") from None
     except upstream.UpstreamRefused as e:
         raise SpeechError(upstream.refused_words(e, conn)) from None
-    if r.status_code == 503:
-        raise Busy(upstream.message(r) or "карта занята")
-    if r.status_code != 200:
-        raise (BadRequest if r.status_code == 400 else SpeechError)(upstream.gateway_error(r, conn))
-    return r
+    return core.speech_gateway_reply(r, conn, upstream, (Busy, BadRequest, SpeechError))
 
 
 def _segments(body: dict) -> list[Segment]:
@@ -180,7 +174,7 @@ async def dictate(conn, model: str, data: bytes, mime: str, name: str, language:
 
 
 def preset_voices(conn, model: str) -> dict[str, str]:
-    return model_options.get(conn, "speech", model).get("voices", {}) if conn.kind == "openai" and not conn.s06 else {}
+    return core.speech_preset_list(conn, model, model_options.get)
 
 
 async def say(conn, model: str, text: str, voice, language: "str | None" = None) -> tuple[bytes, str]:
@@ -194,9 +188,7 @@ async def say(conn, model: str, text: str, voice, language: "str | None" = None)
     except ValueError as exc:
         raise SpeechError(str(exc)) from None
     r = await _post(conn, url, timeout, **request)
-    if not core.speech_audio_valid(r.content, r.headers):
-        raise SpeechError("служба озвучки не вернула звук")
-    return r.content, mime
+    return core.speech_sound(r, mime, SpeechError)
 
 
 async def free_card(conn) -> None:

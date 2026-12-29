@@ -72,12 +72,7 @@ def _entry(url: httpx.URL) -> str | None:
 
 
 def _parse(url) -> httpx.URL | None:
-    try:
-        parsed = httpx.URL(url)
-        parsed.host                  # имя IDNA httpx разбирает лениво: отказ — здесь, а не дальше
-        return parsed
-    except (httpx.InvalidURL, UnicodeError, ValueError, TypeError):   # IDNAError — это UnicodeError
-        return None
+    return core.gateway_parse_url(url, httpx.URL, httpx.InvalidURL)
 
 
 def named(url: httpx.URL) -> bool:
@@ -101,10 +96,7 @@ async def _resolve(host: str, port: int) -> list[str]:
 RESOLVE = _resolve
 
 def _listed(conn, url) -> httpx.URL:
-    parsed = _parse(url)
-    if parsed is None or not is_allowed(parsed):
-        raise UpstreamRefused(f"подключение {conn.id}: адрес не из списка администратора")
-    return parsed
+    return core.gateway_listed_url(conn, url, _parse, is_allowed, UpstreamRefused)
 
 
 def _host_header(url: httpx.URL) -> str:
@@ -113,30 +105,21 @@ def _host_header(url: httpx.URL) -> str:
 
 async def _pinned(conn, url: httpx.URL) -> httpx.URL:
     """Адрес имени, проверенный сейчас: соединение идёт на него, SNI и `Host` — имя."""
-    addresses = await RESOLVE(url.raw_host.decode("ascii"), url.port or DEFAULT_PORTS[url.scheme])
-    if not addresses or not all(public_ip(a) for a in addresses):
-        raise UpstreamRefused(f"подключение {conn.id}: имя разрешается во внутренний адрес", "internal")
-    return url.copy_with(host=addresses[0])
+    addresses = await RESOLVE(*core.gateway_resolve_target(url, DEFAULT_PORTS))
+    return core.gateway_pin_url(conn, url, addresses, public_ip, UpstreamRefused)
 
 
 def _cleaner_only(conn, url) -> None:
     """Предохранитель последней линии: подключение через Cleaner (`routed`) — только на адрес Cleaner из настроек
     (схема, хост, порт). Любой путь кода, что по ошибке понесёт ему адрес провайдера, получает отказ до ввода-вывода."""
-    if not getattr(conn, "routed", False):
-        return
     import cleaner_route                       # цикл: cleaner_route → connections → upstream
-    base, parsed = _parse(cleaner_route.settings()["base_url"] or None), _parse(url)
-    if not core.gateway_same_origin(base, parsed, DEFAULT_PORTS):
-        raise UpstreamRefused(f"подключение {conn.id}: идёт только через Cleaner", "cleaner")
+    core.gateway_cleaner_guard(conn, url, cleaner_route.settings, _parse, DEFAULT_PORTS, UpstreamRefused)
 
 
 async def _prepare(conn, url, kw: dict, keyless: bool = False, auth: str | None = None) -> tuple[httpx.URL, dict]:
-    _cleaner_only(conn, url)
-    parsed = _listed(conn, url)
-    pin, kw = core.gateway_options(parsed, kw, DEFAULT_PORTS)
-    if not keyless:
-        import connections
-        kw["headers"]["Authorization"] = auth if auth is not None else f"Bearer {connections.token(conn)}"
+    import connections
+    parsed, pin, kw = core.gateway_http_plan(conn, url, kw, keyless, auth, DEFAULT_PORTS,
+                                             (_cleaner_only, _listed, connections.token))
     if pin:
         parsed = await _pinned(conn, parsed)
     return parsed, kw
@@ -144,9 +127,7 @@ async def _prepare(conn, url, kw: dict, keyless: bool = False, auth: str | None 
 
 def _client(conn) -> httpx.AsyncClient:
     """Клиент запроса: доверенный сертификат учётки — свой клиент, иначе Cleaner или общий."""
-    if getattr(conn, "cert_pem", None):
-        return state.pinned_http(conn.cert_pem)
-    return state.CLEANER_HTTP if getattr(conn, "cleaner", False) else state.HTTP
+    return core.gateway_select_client(conn, state)
 
 
 async def request(conn, method: str, url: str, *, keyless: bool = False, auth: str | None = None,
@@ -175,21 +156,13 @@ def pinned_context(pem: str) -> ssl.SSLContext:
     по IP часто без нужного SAN; частичная цепочка — сертификат сервера сам себе якорь. Без `VERIFY_X509_STRICT`:
     когда якорь — ровно этот сертификат, строгость RFC 5280 ничего не добавляет, а иной самоподписанный сертификат
     (`keyCertSign` без `CA:TRUE`) отвергался бы при совпавшем отпечатке."""
-    context = ssl.create_default_context(cadata=pem)
-    context.check_hostname = False
-    context.verify_flags |= ssl.VERIFY_X509_PARTIAL_CHAIN
-    context.verify_flags &= ~ssl.VERIFY_X509_STRICT
-    return context
+    return core.gateway_pinned_context(pem, ssl)
 
 
 async def fetch_certificate(conn, url: str) -> bytes:
     """DER сертификата https-сервера рукопожатием без проверки — показать отпечаток владельцу. Адрес — по тем
     же правилам списка и имени (отказ до всякого ввода-вывода); данные по соединению не идут."""
-    _cleaner_only(conn, url)
-    parsed = _listed(conn, url)
-    if parsed.scheme != "https":
-        raise ValueError("сертификат есть только у https")
-    name = parsed.raw_host.decode("ascii") if named(parsed) else None
+    parsed, name, _ = core.gateway_socket_plan(conn, url, True, (_cleaner_only, _listed, named, _host_header))
     if name:
         parsed = await _pinned(conn, parsed)
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -218,19 +191,11 @@ class WsTarget:
 async def ws_target(conn, url: str) -> WsTarget:
     """Цель `ws://`/`wss://` для `http://`/`https://` адреса — по тем же правилам списка и имени, что у
     запросов; `wss` — с доверенным сертификатом учётки или системными корнями."""
-    _cleaner_only(conn, url)
-    parsed = _listed(conn, url)
-    name = parsed.raw_host.decode("ascii") if named(parsed) else None
-    host_header = _host_header(parsed)
+    parsed, name, host_header = core.gateway_socket_plan(conn, url, False, (_cleaner_only, _listed, named, _host_header))
     if name:
         parsed = await _pinned(conn, parsed)
-    context = None
-    if parsed.scheme == "https":
-        pem = getattr(conn, "cert_pem", None)
-        context = pinned_context(pem) if pem else ssl.create_default_context()
-    path = parsed.raw_path.decode("ascii")
-    return WsTarget(host=parsed.host, port=parsed.port or DEFAULT_PORTS[parsed.scheme], path=path, ssl=context,
-                    server_hostname=name, host_header=host_header)
+    return core.gateway_ws_target(conn, parsed, name, host_header, DEFAULT_PORTS,
+                                  (pinned_context, ssl.create_default_context, WsTarget))
 
 
 # ---- отказы шлюза ------------------------------------------------------------

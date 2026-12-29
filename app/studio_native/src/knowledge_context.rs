@@ -231,7 +231,7 @@ fn knowledge_vector_access(
 }
 
 #[pyfunction]
-fn knowledge_source_ready(
+pub(super) fn knowledge_source_ready(
     conn: &Value<'_>,
     internal: &Value<'_>,
     blocked: &Value<'_>,

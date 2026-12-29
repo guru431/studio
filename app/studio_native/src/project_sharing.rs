@@ -190,7 +190,7 @@ pub(super) fn dialog_folder_match<'py>(
 }
 
 #[pyfunction]
-fn dialog_has_children<'py>(db: &Obj<'py>, item: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn dialog_has_children<'py>(db: &Obj<'py>, item: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT 1 FROM chat_project_files WHERE parent_id = ? LIMIT 1",
         (item,),

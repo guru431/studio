@@ -3,7 +3,11 @@ use crate::sqlite::{Db, Obj};
 use pyo3::prelude::*;
 
 #[pyfunction]
-fn service_put_setting<'py>(db: &Obj<'py>, key: &Obj<'py>, value: &Obj<'py>) -> PyResult<()> {
+pub(super) fn service_put_setting<'py>(
+    db: &Obj<'py>,
+    key: &Obj<'py>,
+    value: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = \
         excluded.value",
@@ -13,7 +17,11 @@ fn service_put_setting<'py>(db: &Obj<'py>, key: &Obj<'py>, value: &Obj<'py>) -> 
 }
 
 #[pyfunction]
-fn service_init_setting<'py>(db: &Obj<'py>, key: &Obj<'py>, value: &Obj<'py>) -> PyResult<()> {
+pub(super) fn service_init_setting<'py>(
+    db: &Obj<'py>,
+    key: &Obj<'py>,
+    value: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "INSERT OR IGNORE INTO settings(key, value) VALUES(?, ?)",
         (key, value),
@@ -22,7 +30,7 @@ fn service_init_setting<'py>(db: &Obj<'py>, key: &Obj<'py>, value: &Obj<'py>) ->
 }
 
 #[pyfunction]
-fn operator_account<'py>(db: &Obj<'py>, login: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn operator_account<'py>(db: &Obj<'py>, login: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT id, pw_hash, ldap_guid FROM users WHERE login = ?",
         (login,),
@@ -30,7 +38,7 @@ fn operator_account<'py>(db: &Obj<'py>, login: &Obj<'py>) -> PyResult<Obj<'py>> 
 }
 
 #[pyfunction]
-fn operator_create<'py>(
+pub(super) fn operator_create<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     login: &Obj<'py>,
@@ -45,7 +53,7 @@ fn operator_create<'py>(
 }
 
 #[pyfunction]
-fn service_setting<'py>(db: &Obj<'py>, key: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn service_setting<'py>(db: &Obj<'py>, key: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT value FROM settings WHERE key = ?", (key,))
 }
 

@@ -420,10 +420,11 @@ def create(uid: int, body: SkillIn, lang: str = "ru") -> dict:
 
 
 def replace(uid: int, skill_id: str, body: SkillIn) -> dict:
-    get(uid, skill_id)
-    core.library_edit_skill(state.DB, body, skill_id, uid, clock.NOW())
+    skill = core.dialog_update_skill(state.DB, uid, skill_id, body, clock.NOW)
+    if skill is None:
+        raise HTTPException(404, GONE)
     log.info("навык %s изменён", skill_id[:8])
-    return get(uid, skill_id)
+    return skill
 
 
 def reorder(uid: int, ids: list[str], lang: str = "ru") -> list[dict]:

@@ -24,10 +24,7 @@
 - Только `user_id` сессии. Журнал — «search: N», без слов и фильтров.
 """
 import logging
-import unicodedata
-from datetime import datetime, timedelta
 from typing import Any, Literal
-from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -107,23 +104,6 @@ class SearchIn(BaseModel):
     project_id: "str | None" = Field(None, min_length=1, max_length=64)
 
 
-def _match(q: str) -> str:
-    """Литеральные фразы и префиксы из слов; синтаксис FTS5 из запроса сюда не проходит."""
-    return core.fts_query(unicodedata.normalize("NFC", q), WORDS_MAX, False)
-
-
-def _day(value: str) -> datetime:
-    """День запроса; годы — YEARS: за краями timestamp() и «+1 день» — OverflowError (Linux) или OSError
-    (Windows), то есть 500."""
-    try:
-        day = datetime.strptime(value, "%Y-%m-%d")
-    except ValueError:
-        raise HTTPException(422, {"code": "invalid", "message": "неверные данные запроса"}) from None
-    if not YEARS[0] <= day.year <= YEARS[1]:
-        raise HTTPException(422, {"code": "invalid", "message": DAYS_WORDS})
-    return day
-
-
 def reindex(conn) -> None:
     """Ремонт индекса: FTS5 заново из search_docs с той же заменой «ё», что у триггеров (db.YO), одной
     транзакцией. Штатный 'rebuild' — никогда: он берёт тело как есть, и «елка» перестаёт находить «Ёлку».
@@ -157,29 +137,12 @@ def compose_once(conn) -> int:
 
 @router.post("", response_model=dict[str, Any])
 async def find(body: SearchIn, request: Request):
-    uid = request.state.user.id
-    match = _match(body.q)
-    project_access = False
-    if body.project_id is not None:
-        project = chat_projects.access(uid, body.project_id)
-        if not match:
-            return {"items": [], "more": False}
-        project_access = project["role"] != "viewer"
-    elif not match and not (body.section or body.model or body.since or body.until):
-        raise HTTPException(400, EMPTY)
-    hidden = sorted(lock_policy.hidden(request.state.digest))
-    if body.since and body.until and body.since > body.until:
-        raise HTTPException(422, {"code": "invalid", "message": "Конечная дата должна быть не раньше начальной."})
-    start = end = None
-    if body.since or body.until:
-        zone = ZoneInfo(core.account_timezone(state.DB, uid))
-        if body.since:
-            start = _day(body.since).replace(tzinfo=zone).timestamp()
-        if body.until:
-            end = (_day(body.until).replace(tzinfo=zone) + timedelta(days=1)).timestamp()
-    scope = project_access, hidden, (start, end)
+    rules = WORDS_MAX, YEARS, DAYS_WORDS, EMPTY
+    access = chat_projects.access, lock_policy.hidden, HTTPException
     display = TITLES, THUMBNAILS, lock_policy.media_sections, MARK, SNIPPET_TOKENS, TITLE_MAX
-    result = core.history_find(state.DB, uid, body, match, scope, (KNOWN, TRASHED, UNCHOSEN), display)
+    result = core.search_request(state.DB, request, body, rules, access, (KNOWN, TRASHED, UNCHOSEN), display)
+    if result is None:
+        return {"items": [], "more": False}
     log.info("search: %d", len(result["items"]))
     return result
 

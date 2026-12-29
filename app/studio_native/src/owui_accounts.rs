@@ -234,7 +234,11 @@ fn owui_cert_set<'py>(
 }
 
 #[pyfunction]
-fn owui_remove_account<'py>(db: &Obj<'py>, aid: &Obj<'py>, uid: &Obj<'py>) -> PyResult<()> {
+pub(super) fn owui_remove_account<'py>(
+    db: &Obj<'py>,
+    aid: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "DELETE FROM owui_accounts WHERE id = ? AND user_id = ?",
         (aid, uid),

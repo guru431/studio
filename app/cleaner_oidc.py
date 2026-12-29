@@ -52,10 +52,6 @@ def _b64(data: bytes) -> str:
     return core.url64(data)
 
 
-def _number(value: int) -> str:
-    return _b64(value.to_bytes((value.bit_length() + 7) // 8, "big"))
-
-
 def _kid(cfg: CleanerOidc) -> str:
     public = cfg.signing_key.public_key().public_bytes(
         serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo,
@@ -65,10 +61,6 @@ def _kid(cfg: CleanerOidc) -> str:
 
 def _client_binding(cfg: CleanerOidc) -> str:
     return security.digest("\0".join((cfg.issuer, cfg.redirect_uri, cfg.secret)))
-
-
-def _manual_binding(cfg: CleanerOidc) -> str:
-    return "manual:" + _client_binding(cfg)
 
 
 def _issue_grant(session_digest: str, prefix: str, scope: str) -> tuple[CleanerOidc, str] | None:
@@ -96,20 +88,10 @@ def manual_access(session_digest: str) -> str | None:
     return f"{token}.{proof}"
 
 
-def _part(value: dict) -> str:
-    return _b64(core.json_bytes(value, compact=True))
-
-
 def _id_token(cfg: CleanerOidc, source, nonce: str, access: str, now: int) -> str:
-    header = _part({"alg": "RS256", "kid": _kid(cfg), "typ": "JWT"})
-    payload = _part({
-        "iss": cfg.issuer, "aud": CLIENT_ID, "sub": source["subject"], "nonce": nonce,
-        "iat": now, "exp": now + ID_TOKEN_AGE, "preferred_username": source["login"],
-        "at_hash": _b64(core.sha256_bytes(access.encode("ascii"))[:16]),
-    })
-    signing_input = f"{header}.{payload}".encode("ascii")
-    signature = cfg.signing_key.sign(signing_input, padding.PKCS1v15(), hashes.SHA256())
-    return f"{header}.{payload}.{_b64(signature)}"
+    signing = core.cleaner_signing_input(cfg, source, nonce, access, now, (_kid(cfg), CLIENT_ID, ID_TOKEN_AGE))
+    signature = cfg.signing_key.sign(signing.encode("ascii"), padding.PKCS1v15(), hashes.SHA256())
+    return f"{signing}.{_b64(signature)}"
 
 
 @router.get("/.well-known/openid-configuration")
@@ -126,32 +108,23 @@ async def jwks():
     if cfg is None:
         return _error("not_configured", 404)
     numbers = cfg.signing_key.public_key().public_numbers()
-    return JSONResponse({"keys": [{
-        "kty": "RSA", "use": "sig", "alg": "RS256", "kid": _kid(cfg), "n": _number(numbers.n), "e": _number(numbers.e),
-    }]}, headers=HEADERS)
+    return JSONResponse(core.cleaner_jwks(numbers, _kid(cfg)), headers=HEADERS)
 
 
 def pending(request: Request) -> Flow | None:
     cfg = _settings()
     token = request.cookies.get(CONTINUATION, "")
-    if cfg is None or not token or len(token) > 2048:
-        return None
     try:
-        plaintext = Fernet(state.CFG.data_key).decrypt_at_time(
-            token.encode("ascii"), ttl=CONTINUATION_AGE, current_time=int(clock.NOW()),
-        )
-        return core.oidc_pending(cfg, plaintext, Flow)
+        return core.cleaner_pending_flow(cfg, token, CONTINUATION_AGE, clock.NOW, state.CFG.data_key, (Fernet, Flow))
     except (InvalidToken, UnicodeError, ValueError, TypeError):
         return None
 
 
 def _continue_at(cfg: CleanerOidc, flow: Flow, target: str) -> RedirectResponse:
-    payload = core.oidc_continuation(cfg, flow)
-    value = Fernet(state.CFG.data_key).encrypt_at_time(payload, int(clock.NOW())).decode("ascii")
+    cookie = core.cleaner_continuation_cookie(cfg, flow, Fernet(state.CFG.data_key), clock.NOW,
+                                              CONTINUATION, CONTINUATION_AGE)
     response = RedirectResponse(target, status_code=303, headers=HEADERS)
-    response.set_cookie(
-        CONTINUATION, value, max_age=CONTINUATION_AGE, path="/", secure=True, httponly=True, samesite="lax",
-    )
+    response.set_cookie(**cookie)
     return response
 
 
@@ -165,10 +138,10 @@ def _return(cfg: CleanerOidc, valid_state: str, *, resumed: bool = False, **para
 
 def _authorize(cfg: CleanerOidc, request: Request, flow: Flow, *, resumed: bool = False,
                silent: bool = False):
-    session_digest, action = core.cleaner_authorize(
-        request.cookies.get(auth.COOKIE), resumed, silent, auth.session_user,
-        email_accounts.has_email, security.digest, lock_policy.locked,
-    )
+    action, code = core.cleaner_login_action(
+        state.DB, cfg, flow, request.cookies.get(auth.COOKIE), (resumed, silent, CODE_AGE),
+        (auth.session_user, email_accounts.has_email, security.digest, lock_policy.locked),
+        (clock.NOW, security.new_token, security.digest, _client_binding))
     if action == "login":
         return _continue_at(cfg, flow, "/login?continue=cleaner")
     if action == "unlock":
@@ -178,9 +151,6 @@ def _authorize(cfg: CleanerOidc, request: Request, flow: Flow, *, resumed: bool 
         return _continue_at(cfg, flow, target)
     if action is not None:
         return _return(cfg, flow.state, resumed=resumed, error=action)
-    now = clock.NOW()
-    code = security.new_token()
-    core.oidc_store_code(state.DB, security.digest(code), session_digest, _client_binding(cfg), flow, now, CODE_AGE)
     return _return(cfg, flow.state, resumed=resumed, code=code)
 
 
@@ -189,16 +159,12 @@ async def authorize(request: Request):
     cfg = _settings()
     if cfg is None:
         return _error("not_configured", 404)
-    if len(request.scope["query_string"]) > 2048:
-        return _error("invalid_request")
-    params = request.query_params
-    valid_state, issue = core.oidc_request(params.multi_items(), CLIENT_ID, cfg.redirect_uri)
+    valid_state, issue, flow, silent = core.cleaner_login_request(request, cfg, CLIENT_ID, Flow)
     if valid_state is None:
         return _error(issue)
     if issue is not None:
         return _return(cfg, valid_state, error=issue)
-    flow = Flow(valid_state, params["nonce"], params["code_challenge"])
-    return _authorize(cfg, request, flow, silent=params.get("prompt") == "none")
+    return _authorize(cfg, request, flow, silent=silent)
 
 
 @router.get(RESUME_PATH)
@@ -210,8 +176,7 @@ async def resume(request: Request):
 
 
 def _authenticated(cfg: CleanerOidc, request: Request) -> bool:
-    credentials = core.oidc_basic(request.headers.getlist("authorization"))
-    return credentials is not None and hmac.compare_digest(credentials, f"{CLIENT_ID}:{cfg.secret}".encode("ascii"))
+    return core.cleaner_client_auth(request.headers, CLIENT_ID, cfg.secret, hmac.compare_digest)
 
 
 def _exchange(cfg: CleanerOidc, code: str, verifier: str) -> dict | None:
@@ -228,16 +193,11 @@ async def token(request: Request):
         return _error("not_configured", 404)
     if not _authenticated(cfg, request):
         return _error("invalid_client", 401, **{"WWW-Authenticate": 'Basic realm="Cleaner"'})
-    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/x-www-form-urlencoded":
+    if not core.cleaner_accepts_body(request.headers, "application/x-www-form-urlencoded"):
         return _error("invalid_request")
     body = await auth.small_body(request, 2048)
-    if body is None:
-        return _error("invalid_request")
-    issue, code, verifier = core.oidc_form(body, CLIENT_ID, cfg.redirect_uri)
-    if issue:
-        return _error(issue)
-    result = _exchange(cfg, code, verifier)
-    return JSONResponse(result, headers=HEADERS) if result else _error("invalid_grant")
+    issue, result = core.cleaner_token_result(body, cfg, CLIENT_ID, _exchange)
+    return _error(issue) if issue else JSONResponse(result, headers=HEADERS)
 
 
 @router.api_route("/oidc/userinfo", methods=["GET", "POST"])
@@ -245,63 +205,35 @@ async def userinfo(request: Request):
     cfg = _settings()
     if cfg is None:
         return _error("not_configured", 404)
-    if access := core.oidc_bearer(request.headers.getlist("authorization")):
-        now = clock.NOW()
-        subject = core.oidc_token_subject(state.DB, security.digest(access), _client_binding(cfg), now, lock_policy.locked)
-        if subject is not None:
-            return JSONResponse(subject, headers=HEADERS)
+    subject = core.cleaner_user_subject(state.DB, cfg, request.headers, clock.NOW,
+                                        (security.digest, _client_binding, lock_policy.locked))
+    if subject is not None:
+        return JSONResponse(subject, headers=HEADERS)
     return _error("invalid_token", 401, **{"WWW-Authenticate": 'Bearer error="invalid_token"'})
+
+
+async def _redeem(request: Request, prefix: str, *, workspace: bool):
+    cfg = _settings()
+    if cfg is None:
+        return _error("not_configured", 404)
+    if not _authenticated(cfg, request):
+        return _error("invalid_client", 401)
+    if not core.cleaner_accepts_body(request.headers, "application/json"):
+        return _error("invalid_request")
+    body = await auth.small_body(request, 128)
+    issue, profile = core.cleaner_redeem_ticket(
+        state.DB, cfg, body, prefix, workspace, ACCESS_TOKEN_AGE,
+        (clock.NOW, _client_binding, security.digest, lock_policy.locked, hmac.digest))
+    if issue:
+        return _error(issue, 401 if issue == "invalid_token" else 400)
+    return JSONResponse(profile, headers=HEADERS)
 
 
 @router.post("/oidc/workspace-token")
 async def workspace_token(request: Request):
-    cfg = _settings()
-    if cfg is None:
-        return _error("not_configured", 404)
-    if not _authenticated(cfg, request):
-        return _error("invalid_client", 401)
-    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
-        return _error("invalid_request")
-    body = await auth.small_body(request, 128)
-    try:
-        token = core.oidc_ticket_body(body, WORKSPACE_TOKEN_PREFIX)
-    except (ValueError, UnicodeError):
-        return _error("invalid_request")
-    if token is None:
-        return _error("invalid_token", 401)
-    now = clock.NOW()
-    binding = _client_binding(cfg)
-    owner = core.oidc_grant_owner(state.DB, security.digest(token), "workspace-grant:" + binding,
-                                  now, True, lock_policy.locked)
-    if owner is not None:
-        digest, source = owner
-        # A fresh launch from the same Studio session can reuse the isolated Cleaner browser session.
-        material = f"cleaner-workspace\0{binding}\0{digest}".encode("ascii")
-        access = _b64(hmac.digest(cfg.secret.encode("ascii"), material, "sha256"))
-        core.cleaner_renew_workspace(state.DB, security.digest(access), digest, binding, source, now, ACCESS_TOKEN_AGE)
-        return JSONResponse(core.oidc_profile(source, access), headers=HEADERS)
-    return _error("invalid_token", 401)
+    return await _redeem(request, WORKSPACE_TOKEN_PREFIX, workspace=True)
 
 
 @router.post("/oidc/manual-userinfo")
 async def manual_userinfo(request: Request):
-    cfg = _settings()
-    if cfg is None:
-        return _error("not_configured", 404)
-    if not _authenticated(cfg, request):
-        return _error("invalid_client", 401)
-    if request.headers.get("content-type", "").partition(";")[0].strip().lower() != "application/json":
-        return _error("invalid_request")
-    body = await auth.small_body(request, 128)
-    try:
-        token = core.oidc_ticket_body(body, MANUAL_TOKEN_PREFIX)
-    except (ValueError, UnicodeError):
-        return _error("invalid_request")
-    if token is None:
-        return _error("invalid_token", 401)
-    now = clock.NOW()
-    owner = core.oidc_grant_owner(state.DB, security.digest(token), _manual_binding(cfg), now, False, lock_policy.locked)
-    if owner is not None:
-        _, source = owner
-        return JSONResponse(core.oidc_profile(source, None), headers=HEADERS)
-    return _error("invalid_token", 401)
+    return await _redeem(request, MANUAL_TOKEN_PREFIX, workspace=False)

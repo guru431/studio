@@ -95,14 +95,8 @@ def save_settings(config: dict, previous: dict):
 
 @contextmanager
 def _connection(config):
-    host, mode = config["host"], config["tls"]
-    if not host or mode not in SMTPMode:
-        raise ValueError("mail configuration")
-    port = config["port"]
-    transport = smtplib.SMTP_SSL if mode == SMTPMode.SSL else smtplib.SMTP
-    connect_ip = config.get("connect_ip", "")
+    host, port, mode, transport, connect_ip = core.smtp_transport(config, SMTPMode, smtplib, ipaddress.ip_address)
     if connect_ip:
-        connect_ip = str(ipaddress.ip_address(connect_ip))
         # Меняется только адрес TCP: SMTP._host остаётся исходным именем для проверки TLS и SNI.
         class RoutedSMTP(transport):
             def _get_socket(self, host, port, timeout):
@@ -120,11 +114,7 @@ def _connection(config):
 
 def _send(recipient: str, subject: str, body: str, config=None) -> None:
     config = config if config is not None else _environment()
-    if not configured(config):
-        raise ValueError("mail configuration")
-    message = EmailMessage()
-    message["From"], message["To"], message["Subject"] = config["sender"], recipient, subject
-    message.set_content(body)
+    message = core.smtp_message(config, SMTPMode, EmailMessage, recipient, subject, body)
     with _connection(config) as smtp:
         smtp.send_message(message)
 
@@ -134,7 +124,7 @@ UNSET_MESSAGE = "Почта не настроена — Настройки → S
 
 
 def configured(config) -> bool:
-    return bool(config.get("host") and config.get("sender")) and config.get("tls") in SMTPMode
+    return core.smtp_configured(config, SMTPMode)
 
 
 def unset() -> HTTPException:

@@ -27,7 +27,7 @@ fn entry(name: &str, kind: &Obj<'_>, row: &Obj<'_>) -> PyResult<Entry> {
 }
 
 #[pyfunction]
-fn recycle_listing<'py>(
+pub(super) fn recycle_listing<'py>(
     db: &Obj<'py>,
     uid: i64,
     hidden: &Obj<'py>,

@@ -29,7 +29,7 @@ fn mail_reserve<'py>(
 }
 
 #[pyfunction]
-fn mail_token_record<'py>(
+pub(super) fn mail_token_record<'py>(
     db: &Obj<'py>,
     key: &Obj<'py>,
     kind: &str,
@@ -193,7 +193,7 @@ fn authenticator_enable<'py>(
 }
 
 #[pyfunction]
-fn authenticator_advance<'py>(
+pub(super) fn authenticator_advance<'py>(
     db: &Obj<'py>,
     uid: i64,
     secret: &Obj<'py>,

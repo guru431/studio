@@ -131,7 +131,7 @@ fn project_tool_children<'py>(
 }
 
 #[pyfunction]
-fn project_command_file<'py>(
+pub(super) fn project_command_file<'py>(
     action: &str,
     args: &Dict<'py>,
     normalize: &Value<'py>,
@@ -190,7 +190,7 @@ fn project_command_text<'py>(
 }
 
 #[pyfunction]
-fn project_document_id(id: &Value<'_>, request: &Value<'_>) -> PyResult<bool> {
+pub(super) fn project_document_id(id: &Value<'_>, request: &Value<'_>) -> PyResult<bool> {
     let Ok(s) = id.extract::<&str>() else {
         return Ok(false);
     };
@@ -266,7 +266,7 @@ fn isolated_python_env<'py>(env: &Value<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn file_preparations<'py>(
+pub(super) fn file_preparations<'py>(
     action: &str,
     data: &List<'py>,
     opts: &Dict<'py>,

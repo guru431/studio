@@ -149,16 +149,8 @@ def vapid_key() -> ec.EllipticCurvePrivateKey:
     global KEY
     if KEY is not None:
         return KEY
-    row = core.service_setting(state.DB, "vapid")
-    if row is None:
-        KEY = _new_key()
-        return KEY
-    try:
-        raw = unb64u(security.decrypt(row[0].encode("ascii")))
-        KEY = ec.derive_private_key(int.from_bytes(raw, "big"), ec.SECP256R1())
-    except (InvalidToken, ValueError):
-        KEY = _new_key()
-        core.notify_clear_subscriptions(state.DB)
+    KEY, replaced = core.push_vapid_key(state.DB, security.decrypt, InvalidToken, _new_key, ec)
+    if replaced:
         log.warning("push: ключ VAPID заменён, подписки сброшены")
     return KEY
 
@@ -167,18 +159,11 @@ def public_key() -> str:
     return b64u(_point(vapid_key().public_key()))
 
 
-def _json64(obj: dict) -> str:
-    return b64u(core.json_bytes(obj, compact=True))
-
-
 def vapid_header(endpoint: str) -> str:
     """`Authorization` запроса к службе push: JWT ES256 (RFC 8292) и открытый ключ."""
-    parts = urlsplit(endpoint)
-    signing = (_json64({"typ": "JWT", "alg": "ES256"}) + "."
-               + _json64({"aud": f"{parts.scheme}://{parts.hostname}", "exp": int(clock.NOW()) + JWT_SEC,
-                          "sub": state.CFG.origin}))
+    signing = core.push_signing_input(urlsplit(endpoint), clock.NOW(), JWT_SEC, state.CFG.origin)
     r, s = decode_dss_signature(vapid_key().sign(signing.encode(), ec.ECDSA(hashes.SHA256())))
-    return f"vapid t={signing}.{b64u(r.to_bytes(32, 'big') + s.to_bytes(32, 'big'))}, k={public_key()}"
+    return core.push_authorization(signing, r, s, public_key())
 
 
 # ---- отправка ------------------------------------------------------------------
@@ -202,11 +187,9 @@ async def notify(user_id: int, body: str | dict[str, str], href: str, tag: str, 
         payload = core.notify_payload(state.DB, row, clock.NOW, (title, body), ntfy.LANGS[0], href, tag)
         if payload is None:
             continue
-        endpoint = row["endpoint"]
-        headers = core.push_headers(TTL_SEC, vapid_header(endpoint))
         try:
-            r = await state.HTTP.post(endpoint, content=encrypt(payload, unb64u(row["p256dh"]), unb64u(row["auth"])),
-                                      headers=headers)
+            endpoint, headers, content = core.push_request(row, payload, TTL_SEC, vapid_header, encrypt)
+            r = await state.HTTP.post(endpoint, content=content, headers=headers)
         except httpx.HTTPError:
             log.warning("push: сбой сети")
             continue
@@ -243,9 +226,8 @@ def notify_later(user_id: int, body: str | dict[str, str], href: str, tag: str, 
     async def run():
         results = await asyncio.gather(notify(user_id, body, href, tag, title=title, skip=skip),
                                        ntfy.notify(user_id, body, href, title=title, skip=skip), return_exceptions=True)
-        for channel, result in zip(("push", "ntfy"), results):
-            if isinstance(result, Exception):  # сбой одного канала не мешает другому, без текста/адреса в журнале
-                log.warning("%s: сбой (%s)", channel, type(result).__name__)
+        for index, name in core.notification_failures(results, False):
+            log.warning("%s: сбой (%s)", ("push", "ntfy")[index], name)
     task = asyncio.get_running_loop().create_task(run())
     TASKS.add(task)
     task.add_done_callback(TASKS.discard)
@@ -296,14 +278,7 @@ class Subscription(BaseModel):
 
 
 def _keys(keys: Keys) -> tuple[bytes, bytes] | None:
-    try:
-        p256dh, auth = unb64u(keys.p256dh), unb64u(keys.auth)
-        if len(p256dh) != 65 or p256dh[0] != 4 or len(auth) != 16:
-            return None
-        ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), p256dh)   # точка на кривой (RFC 8291, 7)
-    except ValueError:
-        return None
-    return p256dh, auth
+    return core.push_subscription_keys(keys, ec)
 
 
 def endpoint_mark(endpoint: str) -> str:
@@ -315,24 +290,18 @@ def endpoint_mark(endpoint: str) -> str:
 async def get_push(request: Request):
     """`endpoint` — признак адреса подписки этой сессии (или null): страница сверяет его с подпиской браузера и после
     отпирания отправляет новую, если служебный работник не смог (pushsubscriptionchange под блокировкой)."""
-    row = core.notify_endpoint(state.DB, request.state.digest)
-    return {"key": public_key(), "subscribed": row is not None,
-            "endpoint": endpoint_mark(row["endpoint"]) if row else None}
+    return core.push_current_device(state.DB, request.state.digest, public_key, endpoint_mark)
 
 
 @router.post("/me/push", status_code=204)
 async def subscribe(body: Subscription, request: Request):
-    if not allowed(body.endpoint):
-        raise HTTPException(422, {"code": "endpoint", "message": "адрес не известной службы push"})
-    keys = _keys(body.keys)
-    if keys is None:
-        raise HTTPException(422, {"code": "keys", "message": "неверные ключи подписки"})
     uid = request.state.user.id
-    vapid_key()                          # ключ — до строки: замена ключа стёрла бы и эту подписку
-    lang = body.lang or ntfy.session_lang(request.state.digest)     # до удаления прежней подписки сессии
-    # у сессии (браузера) подписка одна: новая заменяет прежнюю, а не копится рядом мёртвым адресом
-    encoded = b64u(keys[0]), b64u(keys[1])
-    core.notify_subscribe(state.DB, uid, request.state.digest, body.endpoint, encoded, clock.NOW(), lang)
+    error = core.push_register(state.DB, uid, request.state.digest, body, (allowed, _keys),
+                               (vapid_key, ntfy.session_lang, clock.NOW))
+    if error == "endpoint":
+        raise HTTPException(422, {"code": "endpoint", "message": "адрес не известной службы push"})
+    if error == "keys":
+        raise HTTPException(422, {"code": "keys", "message": "неверные ключи подписки"})
     log.info("пользователь %d: подписка push", uid)
     return Response(status_code=204)
 

@@ -43,23 +43,13 @@ def main():
         media_sandbox.restrict(Path.cwd(), media_tools=False, office=False, document_code=Path(__file__).parent)
         resource.setrlimit(resource.RLIMIT_AS, (768 << 20, 768 << 20))
         resource.setrlimit(resource.RLIMIT_CPU, (25, 30))
-    from importlib import import_module
     import documents
     from starlette.responses import Response
 
     from studio_native import core
 
     stream = sys.stdin.buffer
-    kind, args = core.document_job_input(stream.readline(), stream.read)
-    try:
-        module, handler = core.document_handler(kind)
-        provider = documents if module == "documents" else import_module(module)
-        result = getattr(provider, handler)(*args)
-        header, data = core.document_job_output(kind, result, Response)
-    except Exception as error:
-        if not hasattr(error, "status"):
-            raise
-        header, data = core.document_job_output("error", error, Response)
+    header, data = core.document_child_request(stream, documents, Response)
     sys.stdout.buffer.write(header)
     sys.stdout.buffer.write(data)
 

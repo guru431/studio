@@ -74,12 +74,7 @@ class MePatch(BaseModel):
     @field_validator("timezone")
     @classmethod
     def _timezone(cls, value):
-        if value is not None:
-            try:
-                ZoneInfo(value)
-            except (ZoneInfoNotFoundError, ValueError):
-                raise ValueError("unknown timezone") from None
-        return value
+        return core.owner_timezone(value, ZoneInfo, ZoneInfoNotFoundError)
 
     @field_validator("code_defaults")
     @classmethod
@@ -88,9 +83,7 @@ class MePatch(BaseModel):
         import claude_code
         import studio_cli
 
-        models = {**dict.fromkeys(bridge.ACP_CATALOGS, bridge.OPENCODE_MODEL_ID), "deepseek": bridge.DEEPSEEK_MODEL_ID}
-        return core.agent_choices(value, models, bridge.MODEL_ID, studio_cli.EFFORTS, bridge.CODEX_EFFORTS,
-                                  claude_code.ACCESS)
+        return core.owner_agent_defaults(value, bridge, studio_cli.EFFORTS, claude_code.ACCESS)
 
 
 class ExaKey(BaseModel):
@@ -169,10 +162,9 @@ async def put_exa_key(body: ExaKey, request: Request):
     """Ключ Exa — шифром; запросом к Exa не проверяется (тратил бы баланс): неверный скажет первый поиск."""
     uid = request.state.user.id
     try:
-        key = core.profile_exa_key(body.key, EXA_KEY_MAX)
+        core.owner_search_key(state.DB, uid, body.key, EXA_KEY_MAX, security.encrypt)
     except ValueError as exc:
         raise HTTPException(422, {"code": "exa_key", "message": str(exc)}) from None
-    core.account_exa_key(state.DB, security.encrypt(key), uid)
     log.info("пользователь %d: ключ Exa сохранён", uid)
     return Response(status_code=204)
 
@@ -191,15 +183,10 @@ async def get_storage(request: Request):
     """«Хранилище» в «Прочем»: свои файлы по видам и сколько их путей ждут в очереди удаления (с какого
     времени) — из базы, без путей и имён; шару не трогает. Квот и автоудаления нет."""
     uid = request.state.user.id
-    files, since = media.waiting(uid)
-    result = {**media.usage(uid), "pending": {"files": files, "since": since}}
-    pending = core.account_queued_deletions(state.DB, uid)
-    if pending:
-        result["cleaner_pending"] = pending
-        result["cleaner_stalled"] = cleaner_client.stalled(uid)
-    # «Мои файлы» на серверах MCP: объём личной папки на каждом (my_files.storage; недоступный — без строки)
-    return {**result, **trash.storage(uid, lock_policy.hidden(request.state.digest)),
-            "mcp_files": await my_files.storage(uid)}
+    result = core.owner_storage(state.DB, uid, request.state.digest, media, cleaner_client.stalled,
+                                lock_policy.hidden, trash.storage)
+    result["mcp_files"] = await my_files.storage(uid)
+    return result
 
 
 class FailedSections(BaseModel):
@@ -229,8 +216,6 @@ async def delete_history(body: trash.Confirm, request: Request):
     выключения блокировки). pending_files — сколько файлов на шаре ещё ждут удаления (она была недоступна): страница
     так и скажет. Clear-Site-Data: "cache" — картинки и ролики не остаются в HTTP-кэше этого браузера до суток."""
     await auth.confirm_password(request.state.user.id, body.password, "удаление истории", digest=request.state.digest)
-    result = {"pending_files": await history.delete_all(request.state.user.id, authorize=lambda: auth.recheck(request))}
-    pending = core.account_queued_deletions(state.DB, request.state.user.id)
-    if pending:
-        result["cleaner_pending"] = pending
+    files = await history.delete_all(request.state.user.id, authorize=lambda: auth.recheck(request))
+    result = core.owner_history_result(state.DB, request.state.user.id, files)
     return JSONResponse(result, headers={"Clear-Site-Data": auth.CLEAR_CACHE})

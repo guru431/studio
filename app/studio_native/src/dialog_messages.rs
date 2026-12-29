@@ -26,7 +26,7 @@ fn dialog_message<'py>(db: &Obj<'py>, message: &Obj<'py>, chat: &Obj<'py>) -> Py
 }
 
 #[pyfunction]
-fn dialog_expire_browser<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<()> {
+pub(super) fn dialog_expire_browser<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<()> {
     db.run(
         "UPDATE messages SET status = 'error' WHERE chat_id = ? AND via = 'browser' AND status = \
         'streaming'",
@@ -159,7 +159,7 @@ fn dialog_browser_heartbeat<'py>(
 }
 
 #[pyfunction]
-fn dialog_pending_card<'py>(
+pub(super) fn dialog_pending_card<'py>(
     db: &Obj<'py>,
     pending: &Obj<'py>,
     chat: &Obj<'py>,
@@ -179,7 +179,7 @@ fn dialog_visible<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn dialog_document_titles<'py>(
+pub(super) fn dialog_document_titles<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     message: &Obj<'py>,
@@ -212,7 +212,11 @@ fn dialog_recent_skill<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Obj<'py>
 }
 
 #[pyfunction]
-fn dialog_update_todo<'py>(db: &Obj<'py>, todo: &Obj<'py>, message: &Obj<'py>) -> PyResult<()> {
+pub(super) fn dialog_update_todo<'py>(
+    db: &Obj<'py>,
+    todo: &Obj<'py>,
+    message: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "UPDATE messages SET todo = ? WHERE id = ? AND status = 'streaming'",
         (todo, message),
@@ -221,7 +225,7 @@ fn dialog_update_todo<'py>(db: &Obj<'py>, todo: &Obj<'py>, message: &Obj<'py>) -
 }
 
 #[pyfunction]
-fn dialog_has_answer<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn dialog_has_answer<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT 1 FROM messages WHERE chat_id = ? AND role = 'assistant' AND unchosen = 0 AND status \
         IN ('done', 'stopped') AND content <> '' LIMIT 1",
@@ -230,7 +234,7 @@ fn dialog_has_answer<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Obj<'py>> 
 }
 
 #[pyfunction]
-fn dialog_latest_choice<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn dialog_latest_choice<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT id FROM messages WHERE chat_id = ? AND unchosen = 0 ORDER BY created DESC, rowid \
         DESC LIMIT 1",
@@ -271,7 +275,7 @@ fn dialog_recover_streams<'py>(db: &Obj<'py>, interrupted: &Obj<'py>) -> PyResul
 }
 
 #[pyfunction]
-fn dialog_before_turn<'py>(
+pub(super) fn dialog_before_turn<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     created: &Obj<'py>,

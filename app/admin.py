@@ -84,12 +84,8 @@ async def check_studio_cli(request: Request, kind: Literal["text", "tools", "vis
     if kind == "vision" and not studio_cli.vision():
         raise HTTPException(409, {"code": "unsupported", "message": "Сначала включите анализ изображений Android"})
     result = await studio_cli_api.probe(uid, kind)
-    auth.recheck(request)
-    auth.require_admin(request)
-    studio_cli.require(uid)
-    if not result or result.get("warning") == "changed":
+    if not core.admin_finish_probe(state.DB, request, uid, kind, result, (auth, studio_cli.require, clock.NOW)):
         raise HTTPException(409, {"code": "conflict", "message": "Настройки изменились"})
-    core.admin_cli_result(state.DB, kind, clock.NOW(), int("model" in result))
     return await studio_cli_checks()
 
 
@@ -164,9 +160,8 @@ async def apply_https(request: Request):
 
 
 def require_local_admin(request: Request) -> auth.User:
-    user = auth.require_admin(request)
-    row = core.admin_directory_row(state.DB, user.id)
-    if row is None or row[0] is not None:
+    user = core.admin_local_user(state.DB, request, auth.require_admin)
+    if user is None:
         raise HTTPException(403, {"code": "ldap_local_admin", "message": "Подключение LDAP настраивает локальный администратор"})
     return user
 
@@ -269,16 +264,11 @@ async def create_user():
 @router.post("/users/{uid}/password-link", status_code=204)
 async def send_password_link(uid: int, request: Request):
     user = _user_out(uid)
-    if user["ldap"]:
-        raise HTTPException(409, {"code": "ldap_password", "message": "Пароль этой учётной записи меняется в Active Directory"})
-    if uid == request.state.user.id:
-        raise HTTPException(409, {"code": "self", "message": "свой пароль меняют в «Настройках» → «Защита»"})
-    if user["disabled"] or not user["email"]:
-        raise HTTPException(409, {"code": "email", "message": "Нужна активная учётка с подтверждённой почтой."})
-    if not account_mail.configured(account_mail.settings()):
-        raise account_mail.unset()
-    email_accounts.throttle("forgot-user", str(uid), 5, 900)
-    token = email_accounts.new_token(uid, "reset", user["email"], email_accounts.RESET_SEC)
+    try:
+        token = core.admin_password_link(user, uid, request.state.user.id, account_mail, email_accounts)
+    except ValueError as exc:
+        code, message = exc.args
+        raise HTTPException(409, {"code": code, "message": message}) from None
     try:
         await email_accounts.recovery_mail(token, user["email"], auth.request_origin(request), admin=True)
         auth.recheck(request)
@@ -307,12 +297,10 @@ async def link_ldap(uid: int, body: LdapLink, request: Request, admin: auth.User
     auth.require_admin(request)
     try:
         with state.transaction(nested=False):
-            account.keep_active_admin(uid)
-            # У связанной учётки уникальная метка для токенов вместо локального пароля.
-            digests = core.admin_bind_ldap(state.DB, uid, guid, "ldap:" + security.new_token())
+            digests = core.admin_directory_binding(state.DB, uid, guid, account.keep_active_admin,
+                                                    security.new_token, security_log.record)
             if digests is None:
                 raise HTTPException(409, {"code": "ldap_linked", "message": "Учётная запись уже связана с LDAP или удалена"})
-            security_log.record(uid, "ldap_link")
     except sqlite3.IntegrityError:
         raise HTTPException(409, {"code": "ldap_linked", "message": "У этой учётной записи AD уже есть привязка"}) from None
     auth.forget_sessions(uid, digests)
@@ -326,26 +314,17 @@ async def patch_user_route(uid: int, body: UserPatch, request: Request, admin: a
 
 async def patch_user(uid: int, body: UserPatch, admin: auth.User, *, request: Request | None = None):
     user = _user_out(uid)                                      # нет такого — 404 до всяких проверок
-    if body.disabled or body.is_admin is False:
-        _self(admin, uid)
-    if body.password is not None and uid == admin.id:
-        # свой — только с текущим (POST /api/me/password): иначе получивший телефон открытым на минуту
-        # сменил бы пароль и потом открывал бы запертую студию сам (спека screen-lock, раздел 4)
-        raise HTTPException(409, {"code": "self", "message": "свой пароль меняют в «Настройках» → «Защита»"})
     try:
-        changes = core.admin_patch(body.login, body.name, body.is_admin, body.disabled, auth.LOGIN_RE)
+        changes, verify_directory = core.admin_prepare_change(
+            uid, user, admin, body, auth.LOGIN_RE, _self, auth.validate_new_password)
     except ValueError as exc:
-        if str(exc) == "login":
-            raise HTTPException(422, {"code": "login", "message": "логин — 2–32 знака: латиница, цифры, . _ -"}) from None
-        raise HTTPException(422, {"code": "name", "message": "нужно имя"}) from None
+        status, code, message = exc.args
+        raise HTTPException(status, {"code": code, "message": message}) from None
     if body.password is not None:
-        if user["ldap"]:
-            raise HTTPException(409, {"code": "ldap_password", "message": "Пароль этой учётной записи меняется в Active Directory"})
-        auth.validate_new_password(body.password)
         changes["pw_hash"] = await asyncio.to_thread(security.hash_password, body.password)
         # владелец после входа увидит совет проверить сессии и сделать аварийный выход (account.py)
         changes["password_reset"] = clock.NOW()
-    if body.disabled is False and user["disabled"] and user["ldap"]:
+    if verify_directory:
         guid = core.account_directory_guid(state.DB, uid)
         try:
             allowed = await ldap_auth.query(ldap_auth.eligible, [guid])
@@ -403,16 +382,10 @@ PROBE: "concurrent.futures.Future | None" = None
 def _probe(media_dir: Path) -> tuple[int, int, int | None, float | None]:
     """В потоке: место на шаре и копии базы (manage.backup). Каталога медиа нет (шара не
     смонтирована) — OSError наружу; каталога копий нет — копий нет; список не прочитался — неизвестно."""
-    disk = shutil.disk_usage(media_dir)
-    try:
-        count, name = core.snapshot_directory(media_dir / "backup", manage.BACKUP_GLOB, False)
-        newest = (media_dir / "backup" / name).stat().st_mtime if name else None
-    except FileNotFoundError:
-        count, newest = 0, None
-    except OSError as e:
-        log.warning("хранилище: список копий базы не прочитан (%s)", type(e).__name__)
-        return disk.free, disk.total, None, None
-    return disk.free, disk.total, count, newest
+    result, error = core.admin_storage_probe(media_dir, manage.BACKUP_GLOB, shutil.disk_usage)
+    if error:
+        log.warning("хранилище: список копий базы не прочитан (%s)", error)
+    return result
 
 
 def _daemon(name: str, fn, *args) -> concurrent.futures.Future:
@@ -504,9 +477,7 @@ async def service_status():
 def _record_panel_check(done: concurrent.futures.Future) -> None:
     """Итог проверки из панели — последним итогом; администратор видит его сам, уведомлять не о чем.
     Отказ самой проверки (CHECK_FAILED) — без чисел, не записывается."""
-    result = None if done.cancelled() or done.exception() else done.result()
-    if result is not None and result is not CHECK_FAILED:
-        manage.record_check(state.DB, result, notified=True)
+    core.admin_record_check(state.DB, done, CHECK_FAILED, manage.record_check)
 
 
 #: как часто служба смотрит итоги копирования и проверки, записанные другим процессом
@@ -641,27 +612,18 @@ def _allowlist_comments() -> dict[str, str]:
 
 @router.get("/allowlist")
 async def get_allowlist():
-    entries = upstream.allowlist()
-    comments = _allowlist_comments()
-    return {"entries": entries, "comments": {entry: comments[entry] for entry in entries if entry in comments}}
+    return core.admin_listed_addresses(upstream.allowlist(), _allowlist_comments())
 
 
 @router.put("/allowlist")
 async def put_allowlist(body: Allowlist, admin: auth.User = Depends(auth.require_admin)):
-    if body.expected_entries is not None and body.expected_entries != upstream.allowlist():
+    try:
+        result = core.admin_update_addresses(state.DB, body, upstream, _allowlist_comments)
+    except ValueError as exc:
+        raise HTTPException(422, {"code": "entry", "message": f"«{exc}» — не IP:порт и не имя:порт"
+                                                              " (имя — только для https)"}) from None
+    if result is None:
         raise HTTPException(409, {"code": "allowlist_changed", "message": "Список адресов изменился. Откройте раздел заново"})
-    parsed = []
-    supplied = _allowlist_comments() if body.comments is None else body.comments
-    for text in body.entries:
-        try:
-            entry = upstream.parse_entry(text)
-        except ValueError:
-            raise HTTPException(422, {"code": "entry", "message": f"«{text[:100]}» — не IP:порт и не имя:порт"
-                                                                  " (имя — только для https)"}) from None
-        parsed.append((text, entry))
-    result = core.admin_allowlist(parsed, supplied)
-    core.admin_save_allowlist(state.DB, core.json_encode(result["entries"]),
-                              core.json_encode(result["comments"]))
     log.info("администратор %d: список разрешённых адресов — %d записей", admin.id, len(result["entries"]))
     return result
 
@@ -931,7 +893,7 @@ async def get_mcp_access(sid: int):
 @router.put("/shared/mcp/{sid}/access")
 async def put_mcp_access(sid: int, body: McpAccessIn):
     # имя инструмента — как у MCP; неизвестное серверу сейчас допускается: инструмент мог временно пропасть
-    if any(not mcp_client.NAME.fullmatch(tool) for tool in body.tools):
+    if not core.admin_valid_tools(body.tools, mcp_client.NAME):
         raise HTTPException(422, {"code": "tool", "message": "неверное имя инструмента MCP"})
     with sections.transaction():                                   # доступ к серверу и инструментам — вместе
         access.set_rule("mcp", sid, body.groups)
@@ -1023,7 +985,7 @@ async def get_mcp_policy(sid: int):
 @router.put("/shared/mcp/{sid}/policy")
 async def put_mcp_policy(sid: int, body: McpPolicyIn):
     mcp_client.row(None, sid, own=True)
-    if any(not mcp_client.NAME.fullmatch(tool) for tool in body.tools):
+    if not core.admin_valid_tools(body.tools, mcp_client.NAME):
         raise HTTPException(422, {"code": "tool", "message": "неверное имя инструмента MCP"})
     with sections.transaction():
         count = core.admin_replace_policy(state.DB, sid, body.tools)

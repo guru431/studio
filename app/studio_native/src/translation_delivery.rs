@@ -136,7 +136,11 @@ fn translation_system<'py>(
 }
 
 #[pyfunction]
-fn translation_destination(row: &Value<'_>, origin: &str, auto: &str) -> PyResult<String> {
+pub(super) fn translation_destination(
+    row: &Value<'_>,
+    origin: &str,
+    auto: &str,
+) -> PyResult<String> {
     let result = row.get_item("result_lang")?;
     if !result.is_none() {
         return result.extract();
@@ -188,7 +192,11 @@ fn translation_mcp_error<'py>(detail: &Value<'py>, scan: bool) -> PyResult<Value
 }
 
 #[pyfunction]
-fn translation_free_recent(job: &Value<'_>, elapsed: f64, maximum: f64) -> PyResult<bool> {
+pub(super) fn translation_free_recent(
+    job: &Value<'_>,
+    elapsed: f64,
+    maximum: f64,
+) -> PyResult<bool> {
     let conn = job.getattr("conn")?;
     if conn.is_none() {
         return Ok(false);
@@ -218,7 +226,7 @@ fn translation_upload_name(name: &str, ext: &str, photo: bool) -> (String, Optio
 }
 
 #[pyfunction]
-fn translation_body_kind<'py>(
+pub(super) fn translation_body_kind<'py>(
     name: &Value<'py>,
     accepted: &Value<'py>,
 ) -> PyResult<Option<(String, String)>> {

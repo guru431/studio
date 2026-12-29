@@ -175,7 +175,7 @@ pub(crate) fn share_visitor_query<'py>(
 }
 
 #[pyfunction]
-fn pending_status(
+pub(super) fn pending_status(
     pending: &Value<'_>,
     action: &Value<'_>,
     actions: &Dict<'_>,

@@ -226,7 +226,7 @@ fn mirror_is_busy<'py>(row: &Obj<'py>, transfers: &Dict<'py>, jobs: &Dict<'py>) 
 }
 
 #[pyfunction]
-fn mirror_transfer_policy<'py>(
+pub(super) fn mirror_transfer_policy<'py>(
     agents: &Obj<'py>,
     exclude: &Obj<'py>,
     patterns: &Obj<'py>,
@@ -262,7 +262,7 @@ fn mirror_validate_policy<'py>(
 }
 
 #[pyfunction]
-fn mirror_target_id<'py>(target: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
+pub(super) fn mirror_target_id<'py>(target: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
     let pid = target.call_method1("get", ("pid",))?;
     Ok(hex_id(&pid, 16).then_some(pid))
 }

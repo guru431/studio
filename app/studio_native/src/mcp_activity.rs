@@ -128,7 +128,11 @@ fn mcp_file_reference<'py>(db: &Obj<'py>, chat: &Obj<'py>, media: &Obj<'py>) -> 
 }
 
 #[pyfunction]
-fn mcp_file_permission<'py>(db: &Obj<'py>, data: &Obj<'py>, chat: &Obj<'py>) -> PyResult<()> {
+pub(super) fn mcp_file_permission<'py>(
+    db: &Obj<'py>,
+    data: &Obj<'py>,
+    chat: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "UPDATE chats SET mcp_file_consent = ? WHERE id = ?",
         (data, chat),
@@ -172,7 +176,7 @@ fn mcp_cancel_pending<'py>(db: &Obj<'py>, now: &Obj<'py>, uid: &Obj<'py>) -> PyR
 }
 
 #[pyfunction]
-fn mcp_active_owner<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn mcp_active_owner<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT 1 FROM users WHERE id=? AND disabled=0", (uid,))
 }
 

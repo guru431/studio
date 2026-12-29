@@ -89,15 +89,11 @@ def _spread(source, reader, right_first, picks):
 
 def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angle: int,
           right_first: bool, preview=False, dpi=300, details=False, quality="lossless", max_chars=0, single_png=False) -> dict | tuple[bytes, str]:
-    batch = core.pdf_batch(
-        operation, files, pages, (PAGES_MAX, OUTPUT_MAX), _merge_input, PdfToolError,
+    return core.pdf_dispatch(
+        operation, files, pages, (PAGES_MAX, OUTPUT_MAX), (_merge_input, _preview if preview else None),
+        (angle, right_first, details, quality, max_chars, dpi, single_png), (_write, _Output, _tables, _spread),
+        (ocr_render.pdf_layer_pages, ocr_render.render_page), PdfToolError,
         (ocr_render.PASSWORD, documents.BROKEN, BAD_PAGES, TOO_MANY))
-    if preview:
-        files, _, _, _, plan = batch
-        return _preview(operation, files, plan, right_first, angle)
-    settings = angle, right_first, details, quality, max_chars, dpi, single_png
-    return core.pdf_execute(operation, batch, settings, (_write, _Output, _tables, _spread),
-                            (ocr_render.pdf_layer_pages, ocr_render.render_page), PdfToolError)
 
 
 async def _process(operation: Operation, files: list[tuple[str, bytes]], *args):

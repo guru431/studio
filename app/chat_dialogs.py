@@ -24,8 +24,8 @@ import uuid
 from typing import Annotated, Any
 from chat_context import _cancel, _stop_unstarted
 from chat_core import (
-    CalculationIn, ChatIn, ChatPatch, ChatsMoveIn, ModelParametersIn, _attachments, _busy, _chat_row,
-    _alive, _chat_streams, _messages,
+    CalculationIn, ChatIn, ChatPatch, ChatsMoveIn, ModelParametersIn, _busy, _chat_row,
+    _alive, _chat_streams,
 )
 from chat_limits import ALIVE_SEC, NO_EFFORT, NO_THINKING, PROTECTED_OUT, PROTECTED_WEB, SCAN_FAILED, STREAMS, SUGGESTIONS_MAX, log
 from chat_records import (
@@ -175,17 +175,8 @@ async def get_chat(chat_id: str, request: Request, limit: Annotated[int | None, 
             row = _chat_row(uid, chat_id)
     # Истечение паузы меняет шаг ответа в messages до чтения самой страницы.
     pending = chat_pending.open_views(chat_id)
-    page = {}
-    if limit is None:
-        rows = _messages(chat_id, variants=True)
-    else:
-        rows, cursor = _page(chat_id, limit, before, since)
-        page = {"before": cursor}
-        if before is None and cursor:
-            page["prior"] = _prior(chat_id, rows[0])
-    atts = _attachments(chat_id, rows if limit is not None else None)
     handlers = ocr.RUNNING, knowledge.big_attachments, stored_preview_kind
-    views = core.dialog_attachment_views(state.DB, uid, chat_id, atts, bool(row["protected_used"]), handlers)
+    page, rows, atts, views = core.dialog_page_files(state.DB, uid, row, (limit, before, since), (_page, _prior), handlers)
     servers = mcp_files.chat_result_servers(uid, row)
     def file_step(step):
         return mcp_files.chat_result(uid, row, step, servers=servers, with_previews=True)
@@ -237,7 +228,8 @@ async def patch_chat(chat_id: str, body: ChatPatch, request: Request, cancel_pen
                 core.dialog_return_to_inbox(state.DB, chat_projects.inbox(uid), chat_id, uid)
         return await _chat_view(uid, _chat_row(uid, chat_id))
     _chat_row(uid, chat_id)
-    sent, changes = body.model_fields_set, core.dialog_patch_fields(body)
+    changes = core.dialog_patch_fields(body)
+    handlers = _chat_pair, protected_policy, mcp_client, _busy, PROTECTED_OUT
     if body.mcp_model_sid is not None:
         row = _chat_row(uid, chat_id)
         conn = _chat_connection(uid, row["connection_id"])
@@ -246,19 +238,9 @@ async def patch_chat(chat_id: str, body: ChatPatch, request: Request, cancel_pen
         await mcp_sections.check_chat_model(uid, body.mcp_model_sid, body.model)
         operations.check(uid)
         current = _chat_row(uid, chat_id)
-        if core.dialog_model_changed(current, row, True):
-            raise mcp_client.refused("Диалог изменился — выберите модель заново", "changed")
-        if current["protected_used"] and not protected_policy.mcp_model_trusted(mcp_client.row(uid, body.mcp_model_sid)):
-            raise mcp_client.refused(PROTECTED_OUT, "protected")
-        _busy(chat_id)
-        changes.update(connection_id=None, model=body.model, mcp_model_sid=body.mcp_model_sid)
+        core.dialog_select_model(uid, row, current, body, changes, None, handlers)
     elif target := core.dialog_profile_target(body):
-        row = _chat_row(uid, chat_id)
-        conn_id, model = target
-        conn, model = _chat_pair(uid, row["connection_id"] if conn_id is None else conn_id, model or row["model"])
-        if row["protected_used"] and not protected_policy.api_model_trusted(conn):
-            raise mcp_client.refused(PROTECTED_OUT, "protected")
-        changes["connection_id"], changes["model"], changes["mcp_model_sid"] = conn.id, model, None
+        core.dialog_select_model(uid, _chat_row(uid, chat_id), None, body, changes, target, handlers)
     row = _chat_row(uid, chat_id)
     destination = dict(row) | changes
     conn = _chat_connection(uid, destination["connection_id"])
@@ -287,16 +269,12 @@ async def patch_chat(chat_id: str, body: ChatPatch, request: Request, cancel_pen
         raise HTTPException(409, {"code": "no_thinking", "message": NO_THINKING})
     if issue == "effort":
         raise HTTPException(409, {"code": "no_effort", "message": NO_EFFORT})
-    if "role_id" in sent and body.role_id is not None and roles.get(uid, body.role_id) is None:
+    checks = roles.get, _chat_row, mcp_client.present, _chat_connection
+    issue = core.dialog_adjust_profile(uid, chat_id, body, changes, checks)
+    if issue == "role":
         raise HTTPException(404, roles.GONE)
-    changes.update(core.dialog_profile_fields(body))
-    if "mcp_ids" in changes or "connection_id" in changes:
-        row = _chat_row(uid, chat_id)
-        ids = body.mcp_ids if body.mcp_ids is not None else mcp_client.present(uid, row["mcp_ids"])
-        cid = changes.get("connection_id", row["connection_id"])
-        conn = _chat_connection(uid, cid)
-        if not core.dialog_tool_support(ids, changes, row, conn):
-            raise mcp_client.refused("MCP доступен для моделей через сервер, кроме Cleaner")
+    if issue == "tools":
+        raise mcp_client.refused("MCP доступен для моделей через сервер, кроме Cleaner")
     if "project_id" in body.model_fields_set:
         operations.check(uid)
         pid = chat_projects.access(uid, body.project_id or chat_projects.inbox(uid), write=True)["id"]

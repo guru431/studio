@@ -216,7 +216,7 @@ fn dialog_attachment_card<'py>(
 }
 
 #[pyfunction]
-fn dialog_artifact_request<'py>(
+pub(super) fn dialog_artifact_request<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     mid: &Obj<'py>,

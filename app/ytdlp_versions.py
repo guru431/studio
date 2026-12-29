@@ -17,10 +17,8 @@ def verified(directory):
 
 
 def active(default, *, refresh=False):
-    if os.getenv("STUDIO_YTDLP_UPDATES") != "1":
-        return default
-    with _lock:
-        return _tool.select(default, refresh, time.monotonic(), INTERVAL, verified, DIRECTORY)
+    return core.workbench_tool(default, refresh, os.getenv("STUDIO_YTDLP_UPDATES"), _lock, _tool,
+                               time.monotonic, (INTERVAL, verified, DIRECTORY))
 
 
 extraction_error = core.extraction_error

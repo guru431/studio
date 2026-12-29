@@ -27,7 +27,6 @@
 """
 import asyncio
 import logging
-import math
 import unicodedata
 import uuid
 from dataclasses import dataclass
@@ -143,10 +142,7 @@ def set_source(body: SourceIn) -> "dict | None":
 
 
 def _shared(conn_id: int):
-    try:
-        return connections.get(None, conn_id)
-    except HTTPException:
-        return None
+    return core.dialog_visible_connection(None, conn_id, connections.get, HTTPException)
 
 
 def _source_blocked(conn) -> bool:
@@ -156,20 +152,12 @@ def _source_blocked(conn) -> bool:
 def _source_conn(*, internal=False) -> "tuple[dict, object] | None":
     """Источник, которым можно пользоваться. Внешний адрес при принудительном Cleaner (или общее подключение с
     переключателем «Через Cleaner») даёт только BM25: Cleaner не проводит эмбеддинги и переранжирование."""
-    src = source()
-    if src is None:
-        return None
-    conn = _shared(src["connection_id"])
-    if not core.knowledge_source_ready(conn, internal, _source_blocked, protected_policy.api_model_trusted):
-        return None
-    return src, conn
+    return core.knowledge_active_source(source(), internal, _shared, _source_blocked, protected_policy.api_model_trusted)
 
 
 def source_off() -> bool:
     """Источник задан, но не используется: он внешний, а Cleaner обязателен (панель предупреждает)."""
-    src = source()
-    conn = _shared(src["connection_id"]) if src is not None else None
-    return conn is not None and _source_blocked(conn)
+    return core.knowledge_disabled_source(source(), _shared, _source_blocked)
 
 
 def vectors_for(conn, *, protected=False) -> bool:
@@ -184,11 +172,8 @@ def _private_attachment(doc_id: str) -> bool:
 
 def _pack(values) -> bytes:
     """Вектор → float32 единичной длины."""
-    if not isinstance(values, list):
-        raise SourceError("shape")
     try:
-        # hypot сохраняет точность и прежнее округление перед упаковкой в float32.
-        return core.pack(values, math.hypot(*values) or 1.0)
+        return core.knowledge_unit_vector(values)
     except (TypeError, ValueError, OverflowError):
         raise SourceError("shape") from None
 
@@ -587,17 +572,8 @@ async def add_document(owner: "int | None", kb_id: str, request: Request) -> dic
     _base(owner, kb_id)
     name, data = await _upload_body(request)
     try:
-        if name.lower().endswith(".pdf"):
-            import document_worker
-            if document_worker.enabled():
-                pages = await asyncio.to_thread(document_worker.run, "kb_pdf", [(name, data)])
-            else:
-                pages = await asyncio.to_thread(documents.pdf_page_texts, data)
-            text = core.knowledge_pdf(pages)
-            if not text:
-                raise documents.DocumentError(documents.SCAN)
-        else:
-            text = await asyncio.to_thread(documents.extract, name, data)
+        import document_worker
+        text = await asyncio.to_thread(core.knowledge_ingest_text, name, data, documents, document_worker)
     except documents.DocumentError as e:
         raise HTTPException(e.status, {"code": "document", "message": str(e)}) from None
     if not text.strip():

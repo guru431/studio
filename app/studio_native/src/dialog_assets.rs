@@ -167,7 +167,7 @@ fn dialog_prior_summary<'py>(
 }
 
 #[pyfunction]
-fn dialog_attachment_views<'py>(
+pub(super) fn dialog_attachment_views<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,

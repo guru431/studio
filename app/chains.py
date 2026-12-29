@@ -26,18 +26,8 @@ def _image_row(user_id: int, media_id: str):
 
 def of_source(user_id: int, media_id: "str | None") -> list[dict]:
     """Цепочка исходника: картинка истории этого пользователя — её цепочка, прочее — шаг `upload`."""
-    def local(mid):
-        row = _image_row(user_id, mid)
-        return of_image(user_id, row) if row is not None else None
-
-    def external(mid):
-        import images
-        remote = images._mcp_photo_row(user_id, mid)
-        if remote and core.chain_visible_server(state.DB, remote["server_id"]):
-            return images._mcp_photo_out(remote)
-        return None
-
-    return core.source_chain(media_id, local, external, MAX_DEPTH)
+    sources = core.GallerySources(state.DB, user_id, of_image)
+    return core.source_chain(media_id, sources.local, sources.remote, MAX_DEPTH)
 
 
 def of_image(user_id: int, row) -> list[dict]:
@@ -56,10 +46,4 @@ def video_counts(user_id: int, rows) -> dict[str, int]:
 def annotate(user_id: int, chain: list[dict]) -> list[dict]:
     """Копия для ответа API: `gone` — картинки или ролика шага больше нет или он в корзине (сборка цепочки
     старой строки корзину читает: промпт шага — часть снимка); `media_id` — только своего живого файла."""
-    def live(kind, ident):
-        if kind == "mcp":
-            import images
-            return images._mcp_photo_row(user_id, ident) is not None
-        return core.gallery_chain_live(state.DB, kind, ident, user_id)
-
-    return core.visible_chain(chain, live)
+    return core.visible_chain(chain, core.GallerySources(state.DB, user_id, of_image).live)

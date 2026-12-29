@@ -13,7 +13,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn worker_tools<'py>(
+pub(super) fn worker_tools<'py>(
     restricted: bool,
     versions: &Dict<'py>,
     scripts: bool,
@@ -191,7 +191,7 @@ pub(super) fn media_job_log(result: &Dict<'_>, kind: &str, data: &[u8]) -> PyRes
 }
 
 #[pyfunction]
-fn media_source_status(
+pub(super) fn media_source_status(
     entries: &Dict<'_>,
     sources: &Value<'_>,
     free: u64,

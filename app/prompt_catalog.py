@@ -1,6 +1,5 @@
 """Versioned server prompt overrides. Only the operator's offline CLI writes to this directory."""
 import argparse
-import difflib
 import os
 from pathlib import Path
 import secrets
@@ -36,10 +35,6 @@ def versions(name):
     return core.prompt_version_files(name, RULES, directory)
 
 
-def _history(name):
-    return core.prompt_history([path.name for path in versions(name)])
-
-
 def read(name, version=None):
     return core.prompt_read(name, version, RULES, directory)
 
@@ -60,14 +55,7 @@ def public():
 
 
 def save(name, value):
-    if value is not None:
-        effective(name, value)
-    root = directory()
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    _, revision = _history(name)
-    content = core.json_bytes(value, ensure_ascii=False)
-    core.prompt_publish(root, name, revision, content, secrets.token_hex(8), RULES)
-    return revision
+    return core.prompt_save(name, value, RULES, directory, Formatter().parse, secrets.token_hex)
 
 
 def main():
@@ -76,28 +64,8 @@ def main():
     parser.add_argument("name", choices=RULES, nargs="?")
     parser.add_argument("version", nargs="?")
     args = parser.parse_args()
-    action, name, version = args.action, args.name, args.version
-    if action == "list":
-        for key, (fields, required) in RULES.items():
-            print(key, core.prompt_fields(fields, required))
-        return
-    if not name or action in ("restore", "diff") and not version:
-        parser.error("specify name and required version")
-    if action == "history":
-        for revision in _history(name)[0]:
-            print(revision)
-    elif action == "show":
-        print(read(name, version) or "")
-    elif action == "diff":
-        old, current = read(name, version) or "", read(name) or ""
-        print("".join(difflib.unified_diff(old.splitlines(True), current.splitlines(True), version, "current")))
-    else:
-        text = None
-        if action == "set":
-            text = sys.stdin.buffer.read(64001).decode("utf-8-sig")
-        elif action == "restore":
-            text = read(name, version)
-        print(save(name, text))
+    for line in core.prompt_command(args, RULES, directory, (save, sys.stdin, parser.error)):
+        print(line)
 
 
 if __name__ == "__main__":

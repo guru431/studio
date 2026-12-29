@@ -85,10 +85,7 @@ class ServerIn(BaseModel):
 
 def _gate(uid):
     """Общий сервер, закрытый учётке группами доступа, — как отсутствующий; `uid None` — управление общим."""
-    if uid is None:
-        return "", ()
-    clause, args = access.shared_filter(uid, "mcp", "mcp_servers.id")
-    return f" AND {clause}", args
+    return core.mcp_shared_clause(uid, access.shared_filter)
 
 
 def row(uid, sid, *, own=False):
@@ -127,8 +124,7 @@ def present(uid, raw):
 
 def _address(url):
     """Куда на самом деле идёт запрос: схема, хост, порт (с умолчанием) и путь."""
-    url = httpx.URL(url)
-    return url.scheme, url.host, url.port or upstream.DEFAULT_PORTS.get(url.scheme), url.path
+    return core.mcp_address_key(httpx.URL(url), upstream.DEFAULT_PORTS)
 
 
 def _values(body, old=None):
@@ -204,18 +200,7 @@ async def review_catalog(sid, actor, expected=None, *, recheck):
     finally:
         await session.close()
     recheck()
-    session.headers()     # каталог должен относиться к действующему адресу и ключу
-    mode, approved, _ = mcp_catalog_policy.rule(sid)
-    if mode == "inherit":
-        raise refused("Сначала выберите политику новых инструментов", "catalog_policy")
-    version = mcp_catalog_policy.version(catalog, mcp_sources.stamp(session.stamp), approved)
-    if expected is not None:
-        if expected != version:
-            raise refused("Каталог инструментов MCP изменился — проверьте его заново", "catalog_changed")
-        mcp_catalog_policy.approve(sid, catalog)
-        approved = catalog
-        mcp_sources.forget(sid)
-    return {"version": version, "approved": approved, "observed": catalog}
+    return core.mcp_review_catalog(session, catalog, expected, mcp_catalog_policy, mcp_sources, refused)
 
 
 @router.get("")
@@ -252,16 +237,10 @@ async def catalog_for(uid, refresh=False):
         session = Session(item, uid=uid)
         try:
             found = await mcp_sources.catalog(session, mcp_sources.LIST_SEC, refresh=refresh)
-            rules, tools = core.mcp_catalog_selection(state.DB, uid, item, found, access.tool_allowed, _hint_settings())
             import mcp_contracts              # здесь, не при загрузке: модуль сам импортирует mcp_client
             import mcp_files                  # здесь, не при загрузке: mcp_files тянет разделы и chat
-            features = mcp_contracts.features(found)
-            contracts = core.mcp_contract_flags(features, tools)
-            chat_files = mcp_files.limit_of(found)          # с потолком mcp_files.MEDIA_MAX, как у загрузки
-            hint = None
-            if chat_files is not None:
-                hint = mcp_sources.effective(mcp_files.upload_tool(found), rules.get(mcp_files.UPLOAD))
-            return core.mcp_full_card(out, found, tools, contracts, chat_files, hint, mcp_sources.INSTRUCTIONS_MAX)
+            handlers = access.tool_allowed, mcp_contracts.features, mcp_files, mcp_sources
+            return core.mcp_catalog_view(state.DB, uid, item, out, found, _hint_settings(), handlers)
         except HTTPException as exc:
             return core.mcp_empty_card(out, exc.detail["message"])
         except TimeoutError:
@@ -337,8 +316,7 @@ class Session:
                   offered_tool=None, confirmed_contract=None, on_call=None):
         if method == "tools/call" and self.owner_id is None and mcp_catalog_policy.rule(self.sid)[0] != "inherit":
             await self._require_tool_contract(params["name"], offered_tool, confirmed_contract)
-        self.seq += 1
-        payload = core.rpc_payload(self.seq, method, params, notification)
+        payload = core.mcp_start_request(self, method, params, notification)
         try:
             require_destination(self.url)
             headers = self.headers()
@@ -347,15 +325,7 @@ class Session:
             async with asyncio.timeout(timeout):
                 async with upstream.stream(SimpleNamespace(id=self.sid), "POST", self.url, keyless=True,
                                            headers=headers, json=payload, timeout=timeout) as response:
-                    if response.status_code == 413:
-                        raise refused("Запрос больше предела сервера MCP", "too_big", 413)
-                    if response.status_code not in (200, 202, 204):
-                        raise refused(f"MCP ответил HTTP {response.status_code}")
-                    if method == "initialize":
-                        session = response.headers.get("mcp-session-id")
-                        if not core.mcp_session_valid(session):
-                            raise refused("MCP вернул неверный идентификатор сессии")
-                        self.session = session
+                    core.mcp_response_header(self, method, response, refused)
                     if notification:
                         return {}
                     reply = core.McpReply(response.headers.get("content-type", ""), max_bytes, RPC_DEPTH_MAX, self.seq)
@@ -384,10 +354,8 @@ class Session:
     async def initialize(self):
         result = await self.rpc("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
                                                 "clientInfo": {"name": "Studio", "version": "1"}})
-        handshake = core.rpc_initialized(result, ("2024-11-05", "2025-03-26", PROTOCOL))
-        if handshake is None:
+        if not core.mcp_session_handshake(self, result, PROTOCOL):
             raise refused("Версия протокола MCP не поддерживается")
-        self.version, self.instructions, self.capabilities = handshake
         try:
             await self.rpc("notifications/initialized", notification=True)
         except HTTPException:
@@ -419,15 +387,7 @@ class Session:
         return self._observe_tools(tools)
 
     def _observe_tools(self, tools):
-        if self.owner_id is None and mcp_catalog_policy.rule(self.sid)[0] != "inherit":
-            self.headers()
-            try:
-                catalog = mcp_catalog_policy.inventory(tools)
-            except (ValueError, RecursionError):
-                raise refused("MCP вернул неверный контракт инструментов", "catalog_changed") from None
-            if mcp_catalog_policy.observe(self.sid, catalog):
-                mcp_sources.forget(self.sid)
-        return tools
+        return core.mcp_observe_tools(self, tools, mcp_catalog_policy, mcp_sources.forget, refused)
 
     async def _require_tool_contract(self, name, offered, confirmed):
         try:
@@ -619,10 +579,7 @@ class Tools:
     def _offered(item, tool, rules, web):
         """Пометки инструмента и решение, предлагать ли его ходу: веб-инструмент — только при «Интернете».
         «С подтверждением» предлагается всегда: вызов ждёт «Запустить» (`chat_pending`, `confirm_hint`)."""
-        hint = mcp_sources.effective(tool, rules.get(tool["name"]) if item["user_id"] is None else None)
-        if hint["open_world"] and not web:
-            return hint, WEB_OFF
-        return hint, None
+        return core.mcp_offer_status(item, tool, rules, web, mcp_sources.effective, WEB_OFF)
 
     def reached_protected(self):
         """Ход послал вызов защищённому серверу — с любым итогом: ответ-ошибка тоже несёт его данные; отказ студии
@@ -660,36 +617,18 @@ class Tools:
         off, on = mcp_sources.tool_state(chat["mcp_tools_off"])
         import profiles                       # здесь, не при загрузке: profiles тянет разделы
         import sections
-        cap = profiles.max_tools(self.conn, self.model) if self.conn is not None else MAX_TOOLS
-        local = self.conn is not None and self.model is not None and sections.is_local(self.conn, self.model)
-        described = LOCAL_DESCRIPTION_MAX if local else DESCRIPTION_MAX
-        if web is None:
-            web = bool(chat["web"]) and not chat["protected_used"]   # после защищённого источника — без веб-инструментов
-        web = web and cleaner_route.web_allowed(self.conn)          # флажок «Веб только через Cleaner»
-        items = core.mcp_enabled_sources(servers(self.uid, enabled_only=True), self.ids, self._allowed_source, chat)
-        self.sessions = [Session(item, uid=self.uid) for item in items]
-        found = await asyncio.gather(*(self._list(session, DISCOVER_SEC if item["id"] in self.explicit
-                                                  else mcp_sources.DEFAULT_WAIT_SEC)
-                                       for item, session in zip(items, self.sessions)))
+        limits = MAX_TOOLS, LOCAL_DESCRIPTION_MAX, DESCRIPTION_MAX
+        lookups = profiles.max_tools, sections.is_local, cleaner_route.web_allowed, servers
+        items, waits, web, cap, described = core.mcp_discovery_plan(
+            self, chat, web, limits, lookups, Session, (DISCOVER_SEC, mcp_sources.DEFAULT_WAIT_SEC))
+        found = await asyncio.gather(*(self._list(session, wait) for session, wait in zip(self.sessions, waits)))
         core.mcp_install_offers(state.DB, self, items, found, (off, on, UPLOAD, bool(web)),
                                 (cap, described, SERVER_PART, CALL_MAX), (access.tool_allowed, _hint_settings(), MAX_TOOLS, TRIMMED))
 
     def _check_call(self, session, tool, spec, unified_search):
         checks = mcp_sources, access.tool_allowed, row, cleaner_route.web_allowed
-        selected = core.mcp_call_access(self, session, tool, spec, unified_search, checks)
-        if selected == "server":
-            raise refused("MCP выключен в этом диалоге")
-        if selected == "off":
-            raise refused(TOOL_OFF)
-        if selected == "denied":
-            raise refused("Нет доступа к инструменту MCP")
-        if selected == "protected":
-            raise refused("Инструмент несовместим с защищённым источником", "protected")
-        if selected == "web":
-            raise refused(WEB_OFF)
-        if selected == "search":
-            raise refused("MCP недоступен для автоматического поиска")
-        return selected
+        request = session, tool, spec, unified_search
+        return core.mcp_check_invocation(self, request, checks, refused, TOOL_OFF, WEB_OFF)
 
     async def call(self, name, arguments, *, unified_search=False, confirmed_contract=None):
         """Вызов инструмента. Перед ним — заново: сервер в действующем наборе диалога, инструмент не выключен,

@@ -48,7 +48,7 @@ from code_files import (
     check_path, project_skills,
 )
 from code_transport import (
-    ACCESS, CHECK_SEC, IMAGE_MAX, MEMBER, ODD, PATH_MAX, PDFS, PDF_TTL_SEC, PID_RE, PING_SEC, PIN_MAX,
+    ACCESS, CHECK_SEC, IMAGE_MAX, MEMBER, ODD, PATH_MAX, PDFS, PDF_TTL_SEC, PING_SEC, PIN_MAX,
     RECEIPTS, RECEIPTS_MAX, RECEIPT_SEC, SSE_HEADERS, _BridgeJSON, _Watch, _event, _events,
     _expire_receipts, _first, _prior, _refuse, _relay, _session_open, _time, _turn_back, ask,
     chat_engine, check_chat, check_pid, open_without_pin, own_agent, require_capability,

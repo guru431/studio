@@ -12,7 +12,7 @@ fn end_access<'py>(db: &Obj<'py>, uid: i64) -> PyResult<Vec<Obj<'py>>> {
 }
 
 #[pyfunction]
-fn admin_bind_ldap<'py>(
+pub(super) fn admin_bind_ldap<'py>(
     db: &Obj<'py>,
     uid: i64,
     guid: &Obj<'py>,
@@ -105,7 +105,11 @@ fn admin_revoke_ldap<'py>(
 }
 
 #[pyfunction]
-fn account_revoke_links(db: &Obj<'_>, uid: i64, count_files: &Obj<'_>) -> PyResult<(i64, i64)> {
+pub(super) fn account_revoke_links(
+    db: &Obj<'_>,
+    uid: i64,
+    count_files: &Obj<'_>,
+) -> PyResult<(i64, i64)> {
     let shares = db
         .run(
             "DELETE FROM chat_shares WHERE user_id = ? OR agent_id IN \

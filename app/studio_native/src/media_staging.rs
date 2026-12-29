@@ -249,7 +249,7 @@ fn selection<'py>(entries: &Dict<'py>, ids: &Value<'py>) -> PyResult<(Dict<'py>,
 }
 
 #[pyfunction]
-fn library_edit<'py>(
+pub(super) fn library_edit<'py>(
     entries: &Dict<'py>,
     action: &str,
     ids: &Value<'py>,

@@ -90,7 +90,7 @@ fn session_forget<'py>(
 }
 
 #[pyfunction]
-fn session_remember<'py>(
+pub(super) fn session_remember<'py>(
     db: &Obj<'py>,
     digest: &Obj<'py>,
     user_agent: Option<&str>,

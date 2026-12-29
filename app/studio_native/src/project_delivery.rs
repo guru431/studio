@@ -49,7 +49,7 @@ fn agent_apk_release(
 }
 
 #[pyfunction]
-fn project_upload_options<'py>(headers: &Obj<'py>, size: u64) -> PyResult<Dict<'py>> {
+pub(super) fn project_upload_options<'py>(headers: &Obj<'py>, size: u64) -> PyResult<Dict<'py>> {
     let py = headers.py();
     let replace = headers.call_method1("get", ("x-studio-replace",))?;
     let (parts, timeout) = if headers.contains("x-studio-transfer")? {
@@ -65,7 +65,7 @@ fn project_upload_options<'py>(headers: &Obj<'py>, size: u64) -> PyResult<Dict<'
 }
 
 #[pyfunction]
-fn project_verified_image<'py>(
+pub(super) fn project_verified_image<'py>(
     raw: &Obj<'py>,
     maximum: Option<usize>,
     opener: &Obj<'py>,

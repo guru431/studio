@@ -138,7 +138,7 @@ pub(super) fn media_idle_uploads(
 }
 
 #[pyfunction]
-fn media_stage_job<'py>(
+pub(super) fn media_stage_job<'py>(
     job: &Dict<'py>,
     uid: &Value<'py>,
     now: &Value<'py>,

@@ -288,11 +288,8 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
     if not model:
         raise HTTPException(409, {"code": "no_model", "message": "выберите модель диалога"})
     _admit(uid, conn, model, row["mcp_ids"])          # те же допуски у «Сжать сейчас» — до записи хода
-    edit = _edit_target(chat_id, body)
-    atts = [] if body.regenerate else _free_attachments(uid, body.attachment_ids, protected=row["protected_used"],
-                                                        through_cleaner=conn.cleaner or conn.routed)
-    saved = _edit_files(body.edit, _attachments(chat_id)) if edit is not None else []
-    _validate_turn(body, atts, saved, routed=conn.routed)
+    handlers = _edit_target, _free_attachments, _edit_files, _attachments, _validate_turn
+    edit, atts = core.turn_dialog_uploads(uid, row, conn, body, handlers)
     # контекст Cleaner диалога — до записи хода: Cleaner недоступен или не настроен — отказ, история не меняется
     remote = await cleaner_route.context(conn, "chat", chat_id) if conn.routed else None
     limit = await chat_context.model_window(conn, model, sending=True)
@@ -308,22 +305,11 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
     if receipt is not None:
         return {"replayed": True, **receipt}
     _busy(chat_id)                                   # пока ждали список моделей, мог начаться другой ход
-    if conn.shared:
-        fresh = _chat_row(uid, chat_id)
-        if fresh["connection_id"] != conn.id or fresh["model"] != row["model"]:
-            raise HTTPException(409, {"code": "changed", "message": "Модель диалога изменилась — отправьте запрос заново"})
-        _chat_pair(uid, conn.id, model)
-    preview = None
-    if conn.cleaner:
-        fresh = _chat_row(uid, chat_id)
-        if fresh["connection_id"] != conn.id or fresh["model"] != model:
-            raise cleaner.refused("Модель диалога изменилась: проверьте запрос ещё раз")
-        messages = _cleaner_messages(uid, chat_id, body, atts, model, conn)
-        preview = cleaner.take(body.cleaner_ticket, conn, chat_id, model, messages)
-        if preview.route == "local":
-            model = preview.local_model
-            limit = model_options.get(conn, "chat", model).get("context_window")
-    via = "server" if conn.proxied else "browser"
+    handlers = _chat_row, _chat_pair, _cleaner_messages, cleaner, model_options.get
+    route = core.turn_current_route(uid, chat_id, body, atts, (conn, model, limit), handlers)
+    if route is None:
+        raise HTTPException(409, {"code": "changed", "message": "Модель диалога изменилась — отправьте запрос заново"})
+    preview, model, limit, via = route
     # скан ещё распознаётся: ход через сервер подождёт его в StreamTask, прямой — ждёт страница
     scans = _pending_scans(uid, chat_id, atts, edit, body.edit)
     if scans and via == "browser":
@@ -335,17 +321,15 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
         # инструменты «Интернета» этого хода — по кнопке, какой она стала к ходу (`row` прочитан до await
         # model_window); прямому подключению — никаких. Ключ Exa не расшифровался — шаги поиска скажут это (web.NO_KEY)
         fresh = _chat_row(uid, chat_id)
-        if core.dialog_model_changed(fresh, row, False) or _chat_connection(uid, fresh["connection_id"]) != conn:
+        checks = _chat_connection, _admit, protected_policy.api_model_trusted, _free_attachments, _edit_target
+        current = core.turn_verify_request(uid, row, fresh, conn, body, atts, checks)
+        if current == "changed":
             raise HTTPException(409, {"code": "changed", "message": "Подключение изменилось — повторите запрос"})
-        _admit(uid, conn, fresh["model"], fresh["mcp_ids"])
-        if fresh["protected_used"] and not protected_policy.api_model_trusted(conn):
+        if current == "protected":
             raise mcp_client.refused(PROTECTED_OUT, "protected")
-        if atts:
-            atts = _free_attachments(uid, body.attachment_ids, protected=fresh["protected_used"],
-                                     through_cleaner=conn.cleaner or conn.routed)
-        edit = _edit_target(chat_id, body)
-        if edit is not None and (fresh["connection_id"] != row["connection_id"] or fresh["model"] != row["model"]):
+        if current == "edit_stale":
             raise HTTPException(409, {"code": "edit_stale", "message": "диалог изменился — откройте сообщение заново"})
+        edit, atts = current
         content, mark = chat_skills.apply(uid, body, edit)    # навык — в начале сообщения; отказ — до записи
         chat_pending.supersede(chat_id)              # открытая пауза ответа больше не ждёт
         # куски 1–3 системного сообщения и параметры профиля — снимок на начало хода; профиль общего подключения
@@ -355,19 +339,12 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
         kinds, mcp_ids = core.turn_source_tools(uid, fresh, conn, True, fresh["protected_used"],
                                                web.tools_for, mcp_sources.dialog_servers)
         mcp_explicit = mcp_client.present(uid, fresh["mcp_ids"])
-        # ответ прямого подключения, который так и не сохранили (вкладку закрыли), — не вечная загрузка;
-        # живой ответ сюда не доходит: его ждёт _busy
-        core.dialog_expire_browser(state.DB, chat_id)
-        # Новый ход оставляет выбранный вариант. Правка удаляет хвост и переиспользует сообщение.
-        if not body.regenerate:
-            user_mid = _write_user(chat_id, body, edit, content, mark, via, model, now, atts)
-        # При повторе прежний ответ ещё на месте. Новый наследует согласие для того же получателя.
-        ask, consent = ((False, None) if free else _transcript_consent(
-            chat_id, connections.chat_recipient(conn, model), model, confirmed=body.external_ok))
-        if ask:
+        writers = _write_user, _new_variant, connections.chat_recipient, _transcript_consent
+        accepted = core.turn_accept_user(state.DB, chat_id, body, (edit, content, mark, atts),
+                                         (conn, via, model, now), (not free, None), writers)
+        if accepted is None:
             raise _external(conn)
-        if body.regenerate:
-            user_mid = _new_variant(chat_id)
+        user_mid, consent = accepted
         # Exa получает запросы, составленные моделью из всей истории (6.10): расшифровка новее подтверждения —
         # только с `web_ok`; подтверждение — `now`, им покрыта и расшифровка этого хода (created = now)
         _web_consent(chat_id, fresh, body.web_ok, now, kinds, mcp_ids)

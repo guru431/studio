@@ -130,7 +130,11 @@ impl PreviewImages {
 }
 
 #[pyfunction]
-fn package_info<'py>(archive: &Value<'py>, digest: &str, size: u64) -> PyResult<Dict<'py>> {
+pub(super) fn package_info<'py>(
+    archive: &Value<'py>,
+    digest: &str,
+    size: u64,
+) -> PyResult<Dict<'py>> {
     let wrapped = "studio-agent/studio_agent/__init__.py";
     let name = if archive.call_method0("namelist")?.contains(wrapped)? {
         wrapped

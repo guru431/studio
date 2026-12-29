@@ -26,13 +26,10 @@ async def _fetch(url: str, *, torrent=False) -> tuple[bytes, str, str | None]:
                 try:
                     async with client.stream("GET", original.copy_with(host=ip), headers=headers,
                                              extensions=extensions) as reply:
-                        redirect = core.web_redirect(url, reply.status_code, reply.headers, REDIRECTS)
+                        redirect, kind = core.web_page_response(url, reply, REDIRECTS, torrent)
                         if redirect is not None:
                             url = redirect
                             break
-                        reply.raise_for_status()
-                        kind = core.page_content_type(reply.headers.get("content-type", ""),
-                                                      reply.headers.get("content-encoding", "identity"), torrent)
                         data = core.BoundedBody(MAX_BYTES)
                         async for chunk in reply.aiter_raw():
                             if not data.append(chunk):
@@ -48,20 +45,15 @@ async def _fetch(url: str, *, torrent=False) -> tuple[bytes, str, str | None]:
 def _extract(raw: bytes, kind: str, encoding: str | None) -> tuple[str, str]:
     if kind == "application/pdf":
         import documents
-        try:
-            return "", documents.extract("source.pdf", raw)
-        except documents.DocumentError:
-            raise ValueError("pdf") from None
-    return core.web_content(raw, kind, encoding, IGNORED)
+    else:
+        documents = None
+    return core.web_page_document(raw, kind, encoding, IGNORED, documents)
 
 
 async def read(url: str) -> tuple[str, str]:
     try:
         async with asyncio.timeout(TIMEOUT):
             raw, kind, encoding = await _fetch(url)
-        title, text = await asyncio.to_thread(_extract, raw, kind, encoding)
-        if not text.strip():
-            raise ValueError("empty")
-        return title, text
+        return await asyncio.to_thread(_extract, raw, kind, encoding)
     except (TimeoutError, ValueError, LookupError, OSError, ParserError, httpx.HTTPError):
         raise ValueError("страница недоступна для чтения") from None

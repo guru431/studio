@@ -50,10 +50,7 @@ def environment(root):
             os._exit(1)
         os._exit(0)
     _, outcome = os.waitpid(pid, 0)
-    versions = {"ffmpeg": version("ffmpeg", "-version"), "yt-dlp": version("yt-dlp", "--version"),
-                "deno": version("deno", "--version"), "vot": version("vot-cli-live", "--version")}
-    scripts = (TOOLS / "ffmpeg" / FFMPEG).is_file() and (TOOLS / "yt-dlp" / YTDLP).is_file()
-    return core.worker_tools(not outcome, versions, scripts, Path("/dev/dri/renderD128").exists())
+    return core.worker_probe_tools(not outcome, version, TOOLS, (FFMPEG, YTDLP), Path("/dev/dri/renderD128"))
 
 
 def download_plan(path, opts, proxy, *, available=spool.LIBRARY_MAX, ytdlp_bin="/usr/local/bin/yt-dlp"):
@@ -85,19 +82,13 @@ def archive_limits():
 
 
 def track_plan(path, opts, ffmpeg):
-    run = path / "run"
-    path = spool.work(path)
-    inputs = sorted(spool.files(path / "inputs"))
     tools = Path(__file__).with_name("media_unpack.py"), sys.executable, shutil.copyfile, archive_limits, spool.DISK_FLOOR
-    return core.worker_track_plan(run, path / "output", inputs, opts, ffmpeg, tools)
+    return core.worker_tracks(path, opts, ffmpeg, spool, tools)
 
 
 def edit_plan(path, opts, services, *, ffmpeg_bin="/usr/bin/ffmpeg"):
-    if opts and opts.get("operation"):
-        return track_plan(path, opts, ffmpeg_bin)
-    run_dir = path / "run"
-    shutil.copytree(TOOLS / "ffmpeg", run_dir)
-    return core.worker_edit_plan(run_dir, spool.work(path) if opts else None, opts, services, ffmpeg_bin, FFMPEG)
+    return core.worker_edit_setup(path, opts, services, ffmpeg_bin, track_plan, (TOOLS, FFMPEG),
+                                  (shutil.copytree, spool.work))
 
 
 async def proxy_socket(path):
@@ -160,23 +151,14 @@ async def job_allowed(path):
 
 
 def output_paths(path):
-    output = spool.work(path) / "output"
-    root = output.resolve()
-    return core.output_files((file, file.relative_to(output).parts) for file in spool.files(output)
-                             if file.resolve().is_relative_to(root))
+    return core.worker_outputs(path, spool)
 
 
 def prepare_sources(path, job):
-    if not job.get("sources"):
-        return
-    root, uid = path.parent, job["owner"]
-    entries = library.read(root, uid)
-    inputs = spool.work(path) / "inputs"
-
     def copy(source, target):
         return core.worker_input_file(source, target, path / "cancel", shutil.disk_usage, spool.DISK_FLOOR)
 
-    core.worker_copy_sources(job, entries, inputs, root, library, copy)
+    core.worker_stage_sources(path, job, spool, library, copy)
 
 
 class Job:
@@ -277,9 +259,8 @@ class Job:
                 commands, extra = core.worker_edit_commands(
                     self, opts, services, edit_plan, lambda: min(spool.files(self.data / "inputs")).name)
             else:
-                commands, extra = [["/bin/bash", str(TOOLS / "yt-dlp" / YTDLP), "--doctor"]], {}
-            (path / "run").mkdir(mode=0o700, exist_ok=True)
-            with (path / "log.txt").open("xb") as stream:
+                commands, extra = core.worker_doctor(TOOLS, YTDLP)
+            with core.worker_process_log(path) as stream:
                 for index, command in enumerate(commands):
                     command_env = core.worker_command_env(self, data, kind, env, extra, archives, index)
                     if command_env is None:
@@ -302,14 +283,8 @@ class Job:
                     if not advance:
                         break
                     self.save()
-        except library.Full:
-            reason = "space"
-        except (KeyError, FileNotFoundError):
-            reason = "missing"
-        except OSError as exc:
-            reason = "space" if exc.errno in spool.SPACE_ERRORS else "worker"
-        except (ValueError, subprocess.SubprocessError):
-            failed, reason = True, "worker"
+        except (library.Full, KeyError, OSError, ValueError, subprocess.SubprocessError) as exc:
+            failed, reason = core.worker_problem(exc, failed, library.Full, spool.SPACE_ERRORS)
         finally:
             if broker is not None:
                 broker.close()
@@ -324,9 +299,7 @@ class Job:
         if keep_parts and not (path / "purge").exists():
             await asyncio.to_thread(partial_files, self.data / "output", self.data / "partial", path, spool.OUTPUT_MAX)
         # Only yt-dlp's confirmed after_move results survive an interrupted playlist.
-        output = self.data / "output"
-        relative = ((file, file.relative_to(output).as_posix()) for file in outputs)
-        files, downloads, reason, publish = core.worker_publication(self, data, relative, failed, reason, archives)
+        files, downloads, reason, publish = core.worker_output_records(self, data, outputs, failed, reason, archives)
         if publish:
             try:
                 if not await asyncio.to_thread(library.publish, path, data, files, downloads=downloads):
@@ -391,11 +364,8 @@ async def main():
                         continue
                     if selected is not None:
                         verdict = await job_allowed(selected)
-                        if verdict is True and not (selected / "cancel").exists():
+                        if core.worker_confirm_start(selected, verdict):
                             task = asyncio.create_task(Job(selected).process())
-                        elif verdict is False:
-                            with contextlib.suppress(FileNotFoundError):
-                                (selected / "cancel").touch()
             spool.write(root / "worker.json", {**env, "seen": time.time()})
             await asyncio.sleep(1)
     finally:

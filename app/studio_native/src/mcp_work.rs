@@ -16,7 +16,7 @@ fn without_text<'py>(args: &Dict<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn mcp_run_size(
+pub(super) fn mcp_run_size(
     section: &str,
     record: bool,
     arguments: &Dict<'_>,
@@ -478,7 +478,7 @@ pub(super) fn transfer_tools<'py>(
 }
 
 #[pyfunction]
-fn mcp_attachment_consent<'py>(
+pub(super) fn mcp_attachment_consent<'py>(
     consent: &Dict<'py>,
     sid: &Value<'py>,
     stamp: &str,

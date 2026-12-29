@@ -42,7 +42,7 @@ fn unquote(value: &str, strict: bool) -> Option<String> {
 }
 
 #[pyfunction]
-fn login_fields(body: &[u8]) -> (String, String, String) {
+pub(super) fn login_fields(body: &[u8]) -> (String, String, String) {
     let mut values = [None, None, None];
     // Как parse_qs с умолчаниями: первое непустое значение, затем strip только у логина.
     for field in String::from_utf8_lossy(body).split('&') {
@@ -99,7 +99,7 @@ fn strict_fields(body: &[u8]) -> Option<HashMap<String, Vec<String>>> {
 }
 
 #[pyfunction]
-fn oidc_form(
+pub(super) fn oidc_form(
     body: &[u8],
     client: &str,
     redirect: &str,
@@ -115,7 +115,7 @@ fn oidc_form(
 }
 
 #[pyfunction]
-fn oidc_ticket_body(body: &Value<'_>, prefix: &str) -> PyResult<Option<String>> {
+pub(super) fn oidc_ticket_body(body: &Value<'_>, prefix: &str) -> PyResult<Option<String>> {
     if body.is_none() {
         return Ok(None);
     }

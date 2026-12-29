@@ -38,7 +38,7 @@ fn owui_socket_action<'py>(
 }
 
 #[pyfunction]
-fn owui_link_failure<'py>(
+pub(super) fn owui_link_failure<'py>(
     status: u16,
     detail: &Value<'py>,
 ) -> PyResult<(&'static str, Option<Value<'py>>)> {
@@ -86,7 +86,7 @@ fn owui_resume_tasks(
 }
 
 #[pyfunction]
-fn owui_transfer_link(previous: &Value<'_>, replacement: &Value<'_>) -> PyResult<()> {
+pub(super) fn owui_transfer_link(previous: &Value<'_>, replacement: &Value<'_>) -> PyResult<()> {
     for key in ["watchers", "turns", "since", "shown", "started", "inactive"] {
         replacement.setattr(key, previous.getattr(key)?)?;
     }
@@ -97,7 +97,7 @@ fn owui_transfer_link(previous: &Value<'_>, replacement: &Value<'_>) -> PyResult
 }
 
 #[pyfunction]
-fn owui_drop_waiting(waiting: &Dict<'_>, aid: &Value<'_>) -> PyResult<()> {
+pub(super) fn owui_drop_waiting(waiting: &Dict<'_>, aid: &Value<'_>) -> PyResult<()> {
     let mut keys = Vec::new();
     for (key, _) in waiting {
         if key.get_item(0)?.eq(aid)? {
@@ -176,7 +176,7 @@ pub(crate) fn owui_sent<'py>(
 }
 
 #[pyfunction]
-fn owui_signal<'py>(
+pub(super) fn owui_signal<'py>(
     account: &Value<'py>,
     event: &Value<'py>,
     notice: &Value<'py>,

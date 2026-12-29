@@ -12,7 +12,7 @@ import tempfile
 from weakref import WeakValueDictionary
 import time
 import uuid
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 import media_spool as spool
 from studio_native import core
@@ -35,8 +35,7 @@ def directory(root, uid):
 
 def file_path(root, uid, ident):
     # Files published before a data mount was configured remain readable in place.
-    local = directory(root, uid) / ident
-    return local if local.is_file() else directory(spool.storage(root), uid) / ident
+    return core.library_file_path(root, uid, ident, directory, spool.storage)
 
 
 def read(root, uid):
@@ -79,11 +78,7 @@ def entry(entries, ident, *, folder=False):
 
 
 def asset(root, uid, ident):
-    item = entry(read(root, uid), ident)
-    target = file_path(root, uid, ident)
-    if not target.is_file():
-        raise KeyError(ident)
-    return target, PurePosixPath(item["path"]).name
+    return core.library_file_asset(root, uid, ident, read, file_path)
 
 
 def source_files(entries, ids):
@@ -101,14 +96,8 @@ def create(entries, name, size, created):
 
 def publish(path, job, names, *, snapshots=None, downloads=None):
     """Commit a batch before dropping staging links. Never copy a previous job."""
-    uid = job["owner"]
-    legacy = snapshots is not None
-    changes = spool.read(path / "changes.json", []) if legacy else []
-    destination, history = core.library_destination(job, legacy)
-    created = job["created"]
-    output = spool.work(path) / "output"
-    folder = directory(spool.storage(path.parent), uid)
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    uid, legacy, changes, destination, history, created, output, folder = core.library_prepare_publication(
+        path, job, snapshots, spool, directory)
     with tempfile.TemporaryDirectory(dir=folder, prefix=".publish-") as temp:
         def copy(source, target):
             core.library_link(source, target, folder, spool.DISK_FLOOR, (os.link, shutil.disk_usage, shutil.copyfile),
@@ -122,10 +111,7 @@ def publish(path, job, names, *, snapshots=None, downloads=None):
                 (spool.read, spool.write, os.replace), (create, Full, Conflict), spool.LIBRARY_MAX)
             if status is not None:
                 return status
-    if legacy:
-        snapshots[history] = dict(zip(names, ids))
-    shutil.rmtree(output, ignore_errors=True)
-    return True
+    return core.library_finish_publication(snapshots, history, names, ids, output, shutil.rmtree)
 
 
 def selected(entries, ids):
@@ -138,12 +124,7 @@ def selected(entries, ids):
 
 def change(root, uid, action, ids=(), parent="", name=""):
     with writing(root, uid) as (_, entries):
-        try:
-            return core.library_edit(entries, action, ids, parent, name, time.time, create)
-        except ValueError:
-            if action not in ("mkdir", "move", "delete"):
-                raise
-            raise Conflict() from None
+        return core.library_change_entries(entries, action, ids, parent, name, (time.time, create, Conflict))
 
 
 def purge(root, uid):

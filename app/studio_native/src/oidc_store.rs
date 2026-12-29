@@ -40,7 +40,7 @@ pub(super) fn oidc_store_grant<'py>(
 }
 
 #[pyfunction]
-fn oidc_store_code<'py>(
+pub(super) fn oidc_store_code<'py>(
     db: &Obj<'py>,
     digest: &Obj<'py>,
     session: &Obj<'py>,
@@ -105,7 +105,7 @@ pub(super) fn oidc_store_access<'py>(
 }
 
 #[pyfunction]
-fn oidc_token_subject<'py>(
+pub(super) fn oidc_token_subject<'py>(
     db: &Obj<'py>,
     digest: &Obj<'py>,
     binding: &str,
@@ -126,7 +126,7 @@ fn oidc_token_subject<'py>(
 }
 
 #[pyfunction]
-fn oidc_grant_owner<'py>(
+pub(super) fn oidc_grant_owner<'py>(
     db: &Obj<'py>,
     digest: &Obj<'py>,
     binding: &Obj<'py>,

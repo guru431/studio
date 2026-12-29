@@ -125,7 +125,7 @@ fn bridge_request_read<'py>(
 }
 
 #[pyfunction]
-fn bridge_chat_engine<'py>(
+pub(super) fn bridge_chat_engine<'py>(
     db: &Obj<'py>,
     selected: &Obj<'py>,
     project: &Obj<'py>,

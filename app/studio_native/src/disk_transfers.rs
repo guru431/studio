@@ -100,7 +100,7 @@ pub(super) fn disk_destination(
 }
 
 #[pyclass]
-struct DiskDownload {
+pub(super) struct DiskDownload {
     #[pyo3(get)]
     created: f64,
     #[pyo3(get)]
@@ -173,7 +173,7 @@ impl DiskDownload {
 }
 
 #[pyfunction]
-fn disk_issue(
+pub(super) fn disk_issue(
     downloads: &Dict<'_>,
     token: &str,
     download: &Bound<'_, DiskDownload>,

@@ -87,7 +87,7 @@ fn dialog_profile_issue(
 }
 
 #[pyfunction]
-fn dialog_tool_support(
+pub(super) fn dialog_tool_support(
     ids: &Value<'_>,
     changes: &Dict<'_>,
     row: &Value<'_>,
@@ -112,7 +112,7 @@ fn dialog_skill_valid(body: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn dialog_pending_model(
+pub(super) fn dialog_pending_model(
     payload: &Value<'_>,
     model: &Value<'_>,
     sid: &Value<'_>,
@@ -297,7 +297,11 @@ fn mcp_upload_start<'py>(
 }
 
 #[pyfunction]
-fn mcp_upload_verified(part: &Value<'_>, aid: &Value<'_>, end: &Value<'_>) -> PyResult<bool> {
+pub(super) fn mcp_upload_verified(
+    part: &Value<'_>,
+    aid: &Value<'_>,
+    end: &Value<'_>,
+) -> PyResult<bool> {
     if !part.is_instance_of::<PyDict>() || !part.call_method1("get", ("id",))?.eq(aid)? {
         return Ok(false);
     }

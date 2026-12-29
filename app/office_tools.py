@@ -1,5 +1,4 @@
 """Document readers and exports. All archive processing is in memory."""
-import csv
 from io import BytesIO
 import tarfile
 from zipfile import ZipFile
@@ -18,9 +17,7 @@ class Package(ZipFile):
     remaining = MAX_EXPANDED
 
     def read(self, name):
-        raw = documents.zip_read_limited(self, name, self.remaining)
-        self.remaining -= len(raw)
-        return raw
+        return core.office_read_budget(self, name, documents.zip_read_limited)
 
 
 def workbook_data(data):
@@ -53,12 +50,8 @@ def unpack(name, data):
 
 def sheet_rows(data, sheet="", *, all_sheets=False, check_formulas=False, formatted=False):
     from openpyxl import load_workbook
-    data = workbook_data(data)
-    book = load_workbook(BytesIO(data), read_only=True, data_only=True, keep_links=False)
-    formulas = None
+    book, formulas = core.office_sheet_books(workbook_data(data), check_formulas, load_workbook)
     try:
-        if check_formulas:
-            formulas = load_workbook(BytesIO(data), read_only=True, keep_links=False)
         yield from core.WorkbookRows(book, formulas, sheet, all_sheets, formatted, MAX_CELLS, documents.DocumentError)
     finally:
         book.close()
@@ -76,12 +69,7 @@ def spreadsheet(rows, *, chart=False, first_value=2, title="", settings=None):
 
 
 def text_rows(text, delimiter=""):
-    try:
-        return core.text_rows(text, delimiter if isinstance(delimiter, str) else "", csv.field_size_limit())
-    except csv.Error:
-        raise documents.DocumentError("проверьте разделитель и число столбцов в каждой строке") from None
-    except ValueError as exc:
-        raise documents.DocumentError(str(exc)) from None
+    return core.office_csv_rows(text, delimiter, documents.DocumentError)
 
 
 def slides(text, heading="", images=()):

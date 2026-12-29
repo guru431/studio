@@ -28,16 +28,10 @@ def _layer_text(layer: list[tuple[str, bool]], reader) -> str:
     только часть страниц, — отказ 422 `scan`, как у переводчика: иначе модель молча получила бы документ без
     них. Пустая страница без картинки — не скан."""
     try:
-        wanted, text = core.chat_layer(layer, documents.TEXT_MAX_CHARS)
+        text, words = core.dialog_layer_output(layer, reader, documents.TEXT_MAX_CHARS, sections.unlisted, NO_OCR, SOME_SCANS)
     except ValueError:
         raise documents.DocumentError(documents.TOO_LONG) from None
-    if wanted:
-        if wanted == len(layer):
-            words = NO_OCR if reader is None else sections.unlisted(reader[0])
-        else:
-            words = SOME_SCANS.format(wanted, len(layer)) + (
-                " — подключите «Сканы» в настройках" if reader is None
-                else f"; {sections.unlisted(reader[0])}")
+    if words is not None:
         raise HTTPException(422, {"code": "scan", "message": words})
     if not text:
         raise documents.DocumentError(documents.SCAN)
@@ -86,9 +80,7 @@ async def upload_attachment(request: Request):
     except UploadError as e:
         raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
     if scan is not None:
-        if chat_id is not None:
-            protected |= cleaner_route.dialog_routed(uid, cleaner_route.chat_connection(uid, chat_id))
-        cleaner_route.refuse_ocr(reader[0], protected or chat_id is None)
+        protected = core.dialog_scan_route(uid, chat_id, reader, protected, cleaner_route)
     operations.check(uid)
     try:
         media_id = await media.save_async(uid, body, mime, download, thumb=kind == "image")
@@ -97,19 +89,14 @@ async def upload_attachment(request: Request):
     att_id = uuid.uuid4().hex
     out = core.dialog_add_upload(state.DB, uid, att_id, (kind, name, media_id), text, clock.NOW(), protected)
     if scan is not None:
-        conn, model = reader
         try:
-            if chat_id is not None and not protected:
-                protected = cleaner_route.dialog_routed(uid, cleaner_route.chat_connection(uid, chat_id))
-                if protected:
-                    core.dialog_flag_upload(state.DB, att_id)
-            sid = ocr.create(uid, conn, model, name, origin="chat", source_media_id=media_id, pages=scan,
-                             attachment_id=att_id)
+            upload = att_id, media_id, name, scan
+            out["ocr"] = core.dialog_create_scan(state.DB, uid, (chat_id, protected), reader, upload, ocr, cleaner_route)
         except HTTPException:                        # скан не поставлен в очередь — вложения нет
             await _drop_attachments([{"id": att_id, "user_id": uid, "media_id": media_id}])
             raise
         ocr.kick(uid)
-        out["ocr"] = {"id": sid, "pages": sum(p["state"] == "waiting" for p in scan)}
+        sid = out["ocr"]["id"]
         log.info("вложение %s: скан, %d стр. на распознавание (%s)", att_id[:8], out["ocr"]["pages"], sid[:8])
     else:
         log.info("вложение %s: %s, %d знаков", att_id[:8], kind, out["chars"])

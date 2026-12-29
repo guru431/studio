@@ -23,7 +23,7 @@ fn probe_down(timeout: bool, connect: bool, error: &str, seconds: u64) -> String
 }
 
 #[pyfunction]
-fn probe_urls(models: String, slot: Option<String>, openrouter: bool) -> Vec<String> {
+pub(super) fn probe_urls(models: String, slot: Option<String>, openrouter: bool) -> Vec<String> {
     let next = slot.or_else(|| {
         openrouter.then(|| format!("{}/key", models.strip_suffix("/models").unwrap_or(&models)))
     });
@@ -33,7 +33,7 @@ fn probe_urls(models: String, slot: Option<String>, openrouter: bool) -> Vec<Str
 }
 
 #[pyfunction]
-fn probe_route<'py>(
+pub(super) fn probe_route<'py>(
     py: Python<'py>,
     path: &str,
     ms: Option<u64>,
@@ -88,7 +88,11 @@ pub(super) fn probe_discovery<'py>(
 }
 
 #[pyfunction]
-fn probe_refused(status: u16, keys: &Dict<'_>, reason: Option<&str>) -> PyResult<String> {
+pub(super) fn probe_refused(
+    status: u16,
+    keys: &Dict<'_>,
+    reason: Option<&str>,
+) -> PyResult<String> {
     if let Some(words) = keys.get_item(status)? {
         return Ok(format!("не ответила: ключ {words}"));
     }

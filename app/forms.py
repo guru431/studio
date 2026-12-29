@@ -6,7 +6,6 @@
 Базы не касается ничего, кроме `history_file` (строка media — с цикла событий); Pillow и файлы —
 в asyncio.to_thread."""
 import asyncio
-import io
 import re
 from pathlib import Path
 
@@ -53,9 +52,7 @@ def decode(raw: bytes, content_type: str, *, with_mask: bool = False,
 
 
 def _load(file: Path, limit: int) -> bytes:
-    if file.stat().st_size > limit:
-        raise UploadError(f"фото должно быть непустым и не больше {limit // (1024 * 1024)} МиБ", 413)
-    return file.read_bytes()
+    return core.history_picture_file(file, limit, UploadError)
 
 
 def _fit_history(raw: bytes, max_pixels: int) -> bytes:
@@ -63,14 +60,7 @@ def _fit_history(raw: bytes, max_pixels: int) -> bytes:
     (≤2048 по стороне и ≤2 Мп, тем же thumbnail и с поворотом по EXIF): её предел — копии модуля
     переводчика, он не меняется, а уменьшенное ею же она оставляет как есть. Прочее — как есть: отказ
     скажет normalize_image. Для asyncio.to_thread."""
-    try:
-        with Image.open(io.BytesIO(raw)) as picture:
-            image = core.picture_history(picture, max_pixels, HISTORY_PIXELS, ImageOps.exif_transpose)
-            if image is None:
-                return raw
-    except (OSError, ValueError, Image.DecompressionBombError):
-        return raw
-    return core.picture_encoded(image, "PNG", {"compress_level": 1})
+    return core.history_picture_fit(raw, max_pixels, HISTORY_PIXELS, Image, ImageOps.exif_transpose)
 
 
 async def history_file(user_id: int, media_id: str, limit: int = MAX_UPLOAD) -> bytes:

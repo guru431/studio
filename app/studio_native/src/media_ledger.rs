@@ -17,7 +17,7 @@ const QUEUE: &str =
     "INSERT OR IGNORE INTO purge(media_id, user_id, rel_path, queued) VALUES (?, ?, ?, ?)";
 
 #[pyfunction]
-fn media_assign(
+pub(super) fn media_assign(
     db: &Obj<'_>,
     mid: &Obj<'_>,
     uid: &Obj<'_>,
@@ -240,7 +240,7 @@ fn file_link_revocation(
 }
 
 #[pyfunction]
-fn file_link_find<'py>(
+pub(super) fn file_link_find<'py>(
     db: &Obj<'py>,
     token: bool,
     value: &Obj<'py>,

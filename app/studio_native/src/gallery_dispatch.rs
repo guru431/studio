@@ -131,7 +131,12 @@ fn gallery_video_detail(
 }
 
 #[pyfunction]
-fn gallery_chain_live<'py>(db: &Obj<'py>, kind: &str, id: Obj<'py>, uid: i64) -> PyResult<bool> {
+pub(super) fn gallery_chain_live<'py>(
+    db: &Obj<'py>,
+    kind: &str,
+    id: Obj<'py>,
+    uid: i64,
+) -> PyResult<bool> {
     let (sql, args) = gallery_chain_query(kind, id, uid)?;
     Ok(!db.one(sql, args)?.is_none())
 }

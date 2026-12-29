@@ -7,11 +7,10 @@ import clock
 import code_transport
 import code_visualizations
 from studio_native import core
-import io
 import media
 import ocr_render
 import project_access
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 from code_transport import (
     BAD_BODY, DiscoveryQuery, ODD, PATH_MAX, PDFS, PDF_RENDERS, _forget_pdf, _refuse, _relay,
     _warn, own_agent, require_capability,
@@ -231,12 +230,7 @@ def check_path(path: object) -> str:
 
 
 def _preview_text(data: dict, maximum: int, too_large: str) -> str:
-    try:
-        return core.project_preview_text(data, maximum, False)
-    except ValueError:
-        raise _refuse(502, "bridge", ODD) from None
-    except OverflowError:
-        raise _refuse(413, "too_large", too_large) from None
+    return core.workspace_read_text(data, maximum, too_large, _refuse, ODD)
 
 
 def _strings(data: dict, *names: str) -> dict:
@@ -296,16 +290,7 @@ async def file_upload(aid: int, pid: str, request: Request):
         raise _refuse(422, "path", BAD_PATH) from None
     require_capability(aid, "file_upload")
     raw = await auth.small_body(request, RAW_MAX)
-    if raw is None:
-        raise _refuse(413, "too_large", TOO_LARGE_RAW)
-    if "x-studio-transfer" in request.headers:
-        require_capability(aid, "file_upload_parts")
-    try:
-        options = core.project_upload_options(request.headers, len(raw))
-    except ValueError:
-        raise _refuse(422, "invalid", BAD_BODY) from None
-    if "transfer" in options and own_agent(request, aid)["user_id"] != request.state.user.id:
-        raise _refuse(422, "invalid", BAD_BODY)
+    options = core.workspace_upload(request, aid, raw, require_capability, own_agent, _refuse, (TOO_LARGE_RAW, BAD_BODY))
     await code_transport.ask(request, aid, "file_upload", project=pid, path=path, data=core.base64_text(raw), **options)
     _forget_pdf(request.state.user.id, bridge.tag(request.state.digest))
     return Response(status_code=204)
@@ -332,18 +317,9 @@ async def export_pdf(aid: int, pid: str, request: Request):
     import chat_exports
 
     code_transport.project_request(request, aid, pid, edit=True)
-    mime = request.headers.get("content-type", "").partition(";")[0].strip().lower()
-    if mime not in ("text/plain", "text/markdown"):
-        raise _refuse(415, "invalid", BAD_BODY)
+    markdown = core.workspace_pdf_mime(request.headers.get("content-type", ""), _refuse, BAD_BODY)
     raw = await auth.small_body(request, FILE_MAX)
-    if raw is None:
-        raise _refuse(413, "too_large", TOO_LARGE)
-    try:
-        text = core.project_pdf_text(raw)
-    except ValueError as exc:
-        if str(exc) == "empty":
-            raise _refuse(422, "empty", "Нет текста для экспорта в PDF") from None
-        raise _refuse(422, "invalid", BAD_BODY) from None
+    text = core.workspace_pdf_source(raw, _refuse, TOO_LARGE, BAD_BODY)
 
     async def check():
         projects = await code_transport.ask(request, aid, "projects", project=pid)
@@ -353,7 +329,7 @@ async def export_pdf(aid: int, pid: str, request: Request):
 
     await check()
     async with chat_exports.pdf_slot(request.state.user.id):
-        document = await asyncio.to_thread(chat_exports.file_pdf_html, text, markdown=mime == "text/markdown")
+        document = await asyncio.to_thread(chat_exports.file_pdf_html, text, markdown=markdown)
         pdf = await chat_exports.render_pdf_async(document)
     await check()
     return Response(pdf, media_type="application/pdf", headers={
@@ -474,40 +450,15 @@ async def save(aid: int, pid: str, request: Request):
 def _raw_bytes(data: dict) -> bytes:
     """Файл из ответа `raw`: не больше RAW_MAX (предел протокола держит и мост) — иначе 413 `too_large`. Зовётся
     в потоке (`_pdf_load` / `_image_bytes`): раскодировать до 14 МиБ base64 — десятки миллисекунд."""
-    try:
-        return core.bridge_bytes(data, RAW_MAX)
-    except OverflowError:
-        raise _refuse(413, "too_large", TOO_LARGE_RAW) from None
-    except ValueError:
-        raise _refuse(502, "bridge", ODD) from None
+    return core.workspace_raw(data, RAW_MAX, TOO_LARGE_RAW, _refuse, ODD)
 
 
 def _image_payload(data, *, inline=False):
-    try:
-        return core.project_image_payload(data, inline, code_transport.IMAGE_MAX)
-    except OverflowError:
-        raise _refuse(413, 'too_large', 'Изображение больше 10 МиБ') from None
-    except ValueError:
-        raise _refuse(502, 'bridge', ODD) from None
+    return core.workspace_picture(data, inline, code_transport.IMAGE_MAX, _refuse, ODD)
 
 
 def _image_bytes(data: dict, *, max_bytes: int | None = None) -> tuple[bytes, str]:
-    raw = _raw_bytes(data)
-    try:
-        mime = core.project_verified_image(raw, max_bytes, Image.open, io.BytesIO)
-        if mime is None:
-            raise _refuse(415, 'not_image', 'Формат изображения не поддерживается')
-    except OverflowError as error:
-        if str(error) == 'bytes':
-            raise _refuse(413, 'too_large', 'Изображение больше 10 МиБ') from None
-        raise _refuse(413, 'too_large', 'Изображение больше 16 мегапикселей') from None
-    except (Image.DecompressionBombError, Image.DecompressionBombWarning):
-        # больше MAX_IMAGE_PIXELS Pillow, то есть и 16 Мп; предупреждение — ошибка, если фильтр
-        # catch_warnings копии image_upload остался на процесс от перекрывшихся потоков
-        raise _refuse(413, 'too_large', 'Изображение больше 16 мегапикселей') from None
-    except (UnidentifiedImageError, OSError, ValueError, SyntaxError):
-        raise _refuse(415, 'not_image', 'Изображение не читается') from None
-    return raw, mime
+    return core.workspace_image(_raw_bytes(data), max_bytes, Image, _refuse)
 
 
 @router.post('/agents/{aid}/projects/{pid}/image')

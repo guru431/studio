@@ -101,9 +101,7 @@ def is_local(conn: "connections.Connection", model: str, section: str = "chat") 
 
 def transcript_local_models(conn: "connections.Connection", models: Iterable[str]) -> list[str]:
     """Модели для передачи расшифровки по внутренним IP шлюзов s06, srvllm и настроенного API Spark."""
-    spark = conn.kind == "openai" and conn.base_url == state.CFG.spark_chat_url
-    local = core.transcript_choices(conn, models, spark)
-    return local if local and not cleaner_route.is_external(conn) else []
+    return core.provider_local_models(conn, models, state.CFG.spark_chat_url, cleaner_route.is_external)
 
 
 def _snapshot(user_id):
@@ -114,8 +112,7 @@ def _snapshot(user_id):
 def capabilities(user_id: int) -> dict[str, bool]:
     """Раздел готов: есть умолчание, а у раздела только через сервер — его адрес в списке; у чата — адрес не
     убран из списка (`connections.dropped`: ни сервер, ни браузер туда не пойдут)."""
-    choices = ((section, chosen) for section, _, chosen in _snapshot(user_id))
-    return core.section_ready(choices, SERVER_ONLY, connections.dropped)
+    return core.provider_readiness(_snapshot(user_id), SERVER_ONLY, connections.dropped)
 
 
 def resolve(user_id: int, section: str, connection_id: "int | None",
@@ -129,13 +126,10 @@ def resolve(user_id: int, section: str, connection_id: "int | None",
     available = links(user_id, section, gate=gate)
     chosen = default(user_id, section, available)
     try:
-        conn, model = core.section_resolve(available, chosen, connection_id, model, NAMES[section])
+        return core.provider_model(section, available, chosen, connection_id, model, (NAMES, SERVER_ONLY),
+                                   (connections.dropped, unlisted, cleaner_route.refuse_forced))
     except ValueError as exc:
         raise _bad(*exc.args) from None
-    if (section in SERVER_ONLY and not conn.proxied) or connections.dropped(conn):
-        raise _bad("server", unlisted(conn), 409)
-    cleaner_route.refuse_forced(conn, section, model)       # принудительный Cleaner: 409 `cleaner_forced`
-    return conn, model
 
 
 def unlisted(conn: "connections.Connection") -> str:
@@ -152,16 +146,13 @@ def _link_row(user_id: int | None, section: str, conn_id: int):
 def accepts(conn: "connections.Connection") -> list[str]:
     """Разделы, которые подключение принимает по виду (Cleaner и подключение через Cleaner — только CLEANER, s06 — S06_CATALOG, иначе
     `connections.KINDS`); список разрешённых — отдельно (SERVER_ONLY). Страница по нему строит выбор «+ Адрес для раздела»."""
-    kinds = connections.NATIVE_SECTIONS if conn.s06 else connections.KINDS[conn.kind]
-    return core.accepted_sections(SECTIONS, kinds, conn.cleaner or conn.routed, CLEANER)
+    return core.provider_supported_sections(conn, SECTIONS, connections.NATIVE_SECTIONS, connections.KINDS, CLEANER)
 
 
 def check_link(conn: "connections.Connection", section: str) -> None:
     """Может ли подключение участвовать в разделе: принудительный Cleaner (внешнее — только чат и перевод, 409
     `cleaner_forced`), вид (`accepts`) и, для раздела только через сервер, список."""
-    if section not in CLEANER:                  # роль srvllm связь не выбирает: её отказ — при запросе (`resolve`)
-        cleaner_route.refuse_forced(conn, section, "")
-    if issue := core.section_denial(conn, section, accepts(conn), NAMES, SERVER_ONLY):
+    if issue := core.provider_link_issue(conn, section, CLEANER, NAMES, SERVER_ONLY, cleaner_route.refuse_forced, accepts):
         raise _bad(*issue)
 
 
@@ -204,11 +195,10 @@ def set_models(user_id: int | None, section: str, conn_id: int, models: list[str
 def set_default(user_id: int, section: str, conn_id: int, model: str) -> None:
     check_section(section)
     conn = connections.get(user_id, conn_id)
-    if conn.shared and connections.dropped(conn):
-        raise _bad("server", unlisted(conn), 409)
-    row = _link_row(conn.owner_id, section, conn_id)
-    if row is None or model not in core.json_decode(row["models"]):
-        raise _bad("model", "по умолчанию — только отмеченная модель")
+    try:
+        core.provider_default_check(state.DB, conn, section, model, connections.dropped, unlisted)
+    except ValueError as exc:
+        raise _bad(*exc.args) from None
     with transaction():
         core.provider_default(state.DB, user_id, section, conn_id, model, LEGACY)
     log.info("пользователь %d: раздел %s — умолчание у подключения %d", user_id, section, conn_id)
@@ -216,14 +206,8 @@ def set_default(user_id: int, section: str, conn_id: int, model: str) -> None:
 
 def set_sections(user_id: int | None, conn_id: int, wanted: list[str]) -> None:
     """Связи подключения — ровно эти разделы (поле `sections` прежнего API подключений)."""
-    for section in wanted:
-        check_section(section)
-    removed, added = core.section_changes(SECTIONS, set(sections_of(user_id, conn_id)), wanted)
     with transaction():
-        for section in removed:
-            unlink(user_id, section, conn_id)
-        for section in added:
-            link(user_id, section, conn_id)
+        core.provider_relink(user_id, conn_id, wanted, SECTIONS, check_section, sections_of, (unlink, link))
 
 
 def settle_all(user_id: int) -> None:
@@ -274,16 +258,11 @@ def set_model_options(user_id: int | None, section: str, conn_id: int, body: Mod
     conn = connections.get(user_id, conn_id, own=True)
     if _link_row(user_id, section, conn_id) is None:
         raise _bad("link", "подключения нет в этом разделе", 404)
-    if conn.cleaner or conn.routed:
-        raise _bad("kind", "параметры моделей задаются в Cleaner")
-    model, = _clean([body.model])
-    fields = body.options.model_dump(exclude_defaults=True) if body.options is not None else None
     try:
-        all_options = core.edit_model(conn, section, model, fields, MODELS_MAX,
-                                      connections.admin_controls(user_id), cleaner_route.is_external)
+        core.provider_edit_options(state.DB, conn, section, body, MODELS_MAX,
+                                   (_clean, connections.admin_controls, cleaner_route.is_external))
     except ValueError as exc:
-        raise _bad("model", *exc.args) from None
-    core.linked_model_options(state.DB, core.json_encode(all_options, ensure_ascii=False), conn_id)
+        raise _bad(*exc.args) from None
 
 
 class DefaultIn(BaseModel):
@@ -292,18 +271,11 @@ class DefaultIn(BaseModel):
 
 
 def catalog(conn: "connections.Connection", section: str) -> list[str] | None:
-    if conn.s06 and section in ("chat", "translate"):
-        return None   # migrated locality metadata is not the provider's catalog
-    options = model_options.for_section(conn, section)
-    return core.section_catalog(options, options) or None
+    return core.provider_catalog(conn, section, model_options.for_section)
 
 
 def discovered(conn: "connections.Connection", section: str, ids: list[str]) -> list[str]:
-    options = model_options.for_section(conn, section)
-    if conn.kind == "srvllm" and section in ("photo", "video"):
-        sibling = "video" if section == "photo" else "photo"
-        ids = core.slot_models(ids, options, model_options.for_section(conn, sibling))
-    return core.section_catalog(options, model_options.discovered(conn, section, ids))
+    return core.provider_discovered(conn, section, ids, model_options.for_section, model_options.discovered)
 
 
 def _link_out(user_id: int | None, section: str, link: Link, passport: bool) -> dict:
@@ -321,13 +293,11 @@ def section_out(user_id: int | None, section: str, passport: bool = True) -> dic
     """passport=False — панель администратора: паспорт подключения туда не идёт."""
     available = links(user_id, section)
     chosen = default(user_id, section, available)
-    return core.section_overview(section, NAMES, [_link_out(user_id, section, link, passport) for link in available], chosen)
+    return core.provider_section_card(user_id, section, available, chosen, passport, NAMES, _link_out)
 
 
 def all_out(user_id: int | None, passport: bool = True) -> dict:
-    items = [core.section_overview(section, NAMES, [_link_out(user_id, section, link, passport) for link in available], chosen)
-             for section, available, chosen in _snapshot(user_id)]
-    return {"sections": items, "cleaner_sections": list(CLEANER) if cleaner_route.configured() else []}
+    return core.provider_summary(user_id, _snapshot(user_id), passport, NAMES, _link_out, CLEANER, cleaner_route.configured)
 
 
 async def found(user_id: int | None, section: str, conn_id: int) -> dict:

@@ -32,17 +32,6 @@ refusals = 0
 Incoming = core.CliIncoming
 
 
-def _probe_body(kind, model):
-    encoded = None
-    if kind == "vision":
-        import io
-        from PIL import Image
-        image = io.BytesIO()
-        Image.new("RGB", (64, 64), "blue").save(image, format="PNG")
-        encoded = core.base64_text(image.getvalue())
-    return core.cli_probe(kind, model, encoded)
-
-
 async def probe(uid, kind=None):
     """Запрос самого моста. Сервер сам задаёт его содержимое и предел ответа."""
     if not studio_cli.allowed(uid):
@@ -56,7 +45,7 @@ async def probe(uid, kind=None):
         response = await upstream.request(
             SimpleNamespace(id="studio_cli"), "POST", config.api_url + PATHS[0],
             headers={"anthropic-version": "2023-06-01"}, auth="Bearer " + security.decrypt(row["token_enc"]),
-            json=_probe_body(kind, model), timeout=timeout)
+            json=core.cli_probe_body(kind, model), timeout=timeout)
         if not studio_cli.allowed(uid):
             return None
         return core.cli_check_probe(state.DB, response, kind, target, studio_cli.vision)

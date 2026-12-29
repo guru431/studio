@@ -67,14 +67,14 @@ fn bridge_user_links<'py>(links: &Dict<'py>, uid: &Obj<'py>) -> PyResult<Vec<Obj
 }
 
 #[pyfunction]
-fn bridge_email_codes<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<bool> {
+pub(super) fn bridge_email_codes<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<bool> {
     db.one("SELECT email_codes FROM users WHERE id=?", (uid,))?
         .get_item(0)?
         .is_truthy()
 }
 
 #[pyfunction]
-fn bridge_rotate_key<'py>(
+pub(super) fn bridge_rotate_key<'py>(
     db: &Obj<'py>,
     uid: i64,
     device: &Obj<'py>,
@@ -93,7 +93,7 @@ fn bridge_rotate_key<'py>(
 }
 
 #[pyfunction]
-fn bridge_enroll_device<'py>(
+pub(super) fn bridge_enroll_device<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     name: &Obj<'py>,

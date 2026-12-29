@@ -103,7 +103,7 @@ pub(super) fn mcp_connection_values<'py>(
 }
 
 #[pyfunction]
-fn mcp_session_valid(session: &Value<'_>) -> bool {
+pub(super) fn mcp_session_valid(session: &Value<'_>) -> bool {
     session.is_none()
         || session
             .extract::<&str>()
@@ -299,7 +299,7 @@ pub(crate) fn mcp_section_tools<'py>(
 }
 
 #[pyfunction]
-fn mcp_cache_put(
+pub(super) fn mcp_cache_put(
     cache: &Dict<'_>,
     key: &Value<'_>,
     value: &Value<'_>,

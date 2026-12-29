@@ -390,7 +390,7 @@ fn turn_counts<'py>(link: &Obj<'py>, bridge: &Obj<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn device_turn_count<'py>(
+pub(super) fn device_turn_count<'py>(
     link: &Obj<'py>,
     bridge: &Obj<'py>,
     images: &Obj<'py>,

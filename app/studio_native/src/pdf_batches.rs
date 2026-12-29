@@ -13,7 +13,7 @@ type List<'py> = Bound<'py, PyList>;
 type Batch<'py> = (List<'py>, List<'py>, usize, String, Bound<'py, PyDict>);
 
 #[pyfunction]
-fn pdf_batch<'py>(
+pub(super) fn pdf_batch<'py>(
     operation: &str,
     files: &List<'py>,
     pages: &str,

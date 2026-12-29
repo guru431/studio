@@ -347,7 +347,7 @@ type Batch<'py> = (List<'py>, List<'py>, usize, String, Dict<'py>);
 type Settings<'a> = (i32, bool, bool, &'a str, usize, i64, bool);
 
 #[pyfunction]
-fn pdf_execute<'py>(
+pub(super) fn pdf_execute<'py>(
     operation: &str,
     batch: Batch<'py>,
     settings: Settings<'_>,

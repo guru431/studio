@@ -195,9 +195,7 @@ KINDS: dict[str, Kind] = {
 
 
 def _kind(name: str) -> Kind:
-    if name not in KINDS:
-        raise HTTPException(404, GONE)
-    return KINDS[name]
+    return core.recycle_kind(KINDS, name, HTTPException, GONE)
 
 
 def _members(kind: Kind, uid: int, item_id: str, live: str = "") -> list[str]:
@@ -210,23 +208,16 @@ def _members(kind: Kind, uid: int, item_id: str, live: str = "") -> list[str]:
 async def list_trash(request: Request, details: bool = False):
     """Группа (`Kind.group`) — одна строка: id и название первой записи, объём — всех."""
     hidden = lock_policy.hidden(request.state.digest)
-    items = core.recycle_listing(state.DB, request.state.user.id, hidden, KINDS, HEAD)
-    return {"items": items, "days": TRASH_SEC // 86400} if details else items
+    return core.recycle_page(state.DB, request.state.user.id, hidden, KINDS, HEAD, details, TRASH_SEC)
 
 
 @router.post("/{kind}/{item_id}/restore", status_code=204)
 async def restore(kind: str, item_id: str, request: Request):
     uid, found = request.state.user.id, _kind(kind)
-    operations.check(uid)
-    ids = _members(found, uid, item_id, found.live)
-    if not ids:
-        raise HTTPException(404, GONE)
-    if kind == "chats":
-        project_id = core.recycle_dialog_project(state.DB, item_id, uid)
-        if project_id:
-            chat_projects.access(uid, project_id, write=True)
-    core.recycle_reinstate(state.DB, found, uid, ids, search.reindex_item)
-    log.info("корзина: %s %s возвращено, строк %d", kind, item_id[:8], len(ids))
+    count = core.recycle_restore_item(state.DB, uid, kind, found, item_id,
+                                      (operations.check, _members, chat_projects.access, search.reindex_item),
+                                      (HTTPException, GONE))
+    log.info("корзина: %s %s возвращено, строк %d", kind, item_id[:8], count)
     return Response(status_code=204)
 
 
@@ -238,13 +229,10 @@ class Confirm(BaseModel):
 @router.delete("/{kind}/{item_id}", status_code=204)
 async def delete_forever(kind: str, item_id: str, request: Request, body: Confirm | None = None):
     uid, found = request.state.user.id, _kind(kind)
-    confirmed = set(_members(found, uid, item_id))
-    if not confirmed:
-        raise HTTPException(404, GONE)
+    confirmed = core.recycle_confirmed_group(found, uid, item_id, _members, HTTPException, GONE)
     await auth.confirm_password(uid, body.password if body else "", "удаление записи корзины",
                                 digest=request.state.digest)
-    operations.check(uid)
-    ids = [member for member in _members(found, uid, item_id) if member in confirmed]
+    ids = core.recycle_after_confirmation(found, uid, item_id, confirmed, operations.check, _members)
     for _, one, _ in core.RecycleBatch(state.DB, found, kind, uid, only=ids):
         await found.purge(uid, one)
     log.info("корзина: %s %s удалено навсегда, строк %d", kind, item_id[:8], len(ids))
@@ -268,8 +256,9 @@ async def empty(body: Confirm, request: Request):
                 done.add(key)
             except HTTPException:
                 left.add(key)
-    log.info("пользователь %d: корзина очищена — %d, осталось %d", uid, len(done - left), len(left))
-    return {"purged": len(done - left), **({"left": len(left)} if left else {})}
+    result = core.recycle_outcome(done, left)
+    log.info("пользователь %d: корзина очищена — %d, осталось %d", uid, result["purged"], len(left))
+    return result
 
 
 # ---- «Хранилище» ----------------------------------------------------------------
@@ -313,13 +302,11 @@ def move_failed(user_id: int, sections: list[str]) -> int:
 # ---- уборка ---------------------------------------------------------------------
 
 def last_purge() -> "dict | None":
-    row = core.service_setting(state.DB, PURGE_KEY)
-    return core.json_decode(row["value"]) if row else None
+    return core.cleanup_report(state.DB, PURGE_KEY)
 
 
 def purge_due_now() -> bool:
-    last = last_purge()
-    return last is None or clock.NOW() - last["at"] >= PURGE_EVERY_SEC
+    return core.cleanup_due(last_purge(), clock.NOW, PURGE_EVERY_SEC)
 
 
 async def purge_expired() -> int:
@@ -337,9 +324,7 @@ async def purge_expired() -> int:
             except Exception as e:                   # noqa: BLE001 — уборка не должна вставать
                 log.warning("корзина: %s %s — не удалено (%s)", name, ident[:8], type(e).__name__)
     import chat_project_files
-    done += chat_project_files.purge_expired(edge)
-    core.recycle_daily_usage(state.DB, clock.NOW() - 4 * 86400)
-    core.recycle_record_purge(state.DB, PURGE_KEY, core.json_encode({"at": clock.NOW(), "purged": done}))
+    done = core.recycle_complete(state.DB, edge, done, chat_project_files.purge_expired, clock.NOW, PURGE_KEY)
     if done:
         log.info("корзина: удалено по сроку — %d", done)
     return done

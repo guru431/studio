@@ -12,7 +12,7 @@ fn version(db: &Obj<'_>) -> PyResult<i64> {
 }
 
 #[pyfunction]
-fn backup_prepare<'py>(
+pub(super) fn backup_prepare<'py>(
     db: &Obj<'py>,
     out: &Dict<'py>,
     current: i64,
@@ -58,19 +58,26 @@ fn backup_check_fields<'py>(
     fields: &Obj<'py>,
     readable: &Obj<'py>,
 ) -> PyResult<()> {
+    check_fields(db, out, fields, |blob| readable.call1((blob,))?.is_truthy())
+}
+
+pub(super) fn check_fields<'py>(
+    db: &Obj<'py>,
+    out: &Dict<'py>,
+    fields: &Obj<'py>,
+    readable: impl Fn(Obj<'py>) -> PyResult<bool>,
+) -> PyResult<()> {
     for spec in fields.try_iter()? {
         let (name, words, sql): (String, String, String) = spec?.extract()?;
         let rows = db.run(&sql, ())?;
-        let checks = rows
-            .try_iter()?
-            .map(|row| readable.call1((row?.get_item(0)?,))?.is_truthy());
+        let checks = rows.try_iter()?.map(|row| readable(row?.get_item(0)?));
         crate::backup_checks::count_secrets(out, &name, &words, checks)?;
     }
     Ok(())
 }
 
 #[pyfunction]
-fn backup_check_files<'py>(
+pub(super) fn backup_check_files<'py>(
     db: &Obj<'py>,
     out: &Dict<'py>,
     folder: &Obj<'py>,
@@ -121,7 +128,7 @@ fn backup_check_files<'py>(
 }
 
 #[pyfunction]
-fn backup_rotate_fields<'py>(
+pub(super) fn backup_rotate_fields<'py>(
     db: &Obj<'py>,
     current: i64,
     prefix: &str,

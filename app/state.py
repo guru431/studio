@@ -27,11 +27,7 @@ def make_http() -> httpx.AsyncClient:
 
 
 def make_cleaner_http() -> httpx.AsyncClient:
-    if CFG.cleaner_ca is None:
-        return HTTP
-    context = ssl.create_default_context()
-    context.load_verify_locations(cafile=CFG.cleaner_ca)
-    return _http(context)
+    return core.gateway_cleaner_client(CFG.cleaner_ca, HTTP, ssl.create_default_context, _http)
 
 
 #: клиенты доверенных сертификатов учёток: sha256 PEM → клиент; не больше PINNED_MAX, давний закрывается
@@ -84,5 +80,4 @@ def _http(verify=True) -> httpx.AsyncClient:
     # Клиент один на всех пользователей: cookie ответов он не хранит (пустой список доменов политики),
     # иначе cookie сервиса из запроса одного пользователя уходила бы с запросами других к тому же хосту.
     # Банка — самим CookieJar: httpx.Cookies(...) скопировал бы cookie в новую банку без этой политики.
-    jar = CookieJar(policy=DefaultCookiePolicy(allowed_domains=[]))
-    return httpx.AsyncClient(timeout=30, trust_env=False, cookies=jar, verify=verify)
+    return core.gateway_http_client(verify, httpx.AsyncClient, CookieJar, DefaultCookiePolicy)

@@ -269,9 +269,7 @@ def _json(value) -> bytes:
 
 def _pack(value) -> tuple[bytes, int, str]:
     """Байты записи (JSON или готовые), CRC-32 и sha256 — в потоке: данные — уже словари, базы здесь нет."""
-    data = value if isinstance(value, bytes) else _json(value)
-    crc, _, digest = core.zip_sums((data,), True)
-    return data, crc, digest
+    return core.archive_pack(value, _json)
 
 
 def _release(user_id: int, mark: object) -> None:
@@ -292,10 +290,6 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
         if session_digest is None:
             return
         if not lock_policy.stream_live(session_digest, user_id):
-            raise _Revoked()
-
-    def check_media(ids):
-        if any(chat_project_files.protected_media(user_id, mid) for mid in ids):
             raise _Revoked()
 
     async def record(name: str, value, listed: bool = True, chat_id: str | None = None,
@@ -327,46 +321,21 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
         async for piece in record("settings.json", settings):
             yield piece
         del settings
-        if "chat" in sections:
-            for project in _chat_projects(user_id, files):
-                async for piece in record(f"projects/{project['id']}.json", project):
-                    yield piece
-            ids = core.archive_dialog_ids(state.DB, user_id)
-            for chat_id in files.chats(ids):
-                chat = _chat(user_id, chat_id, files)
-                if chat is not None:
-                    async for piece in record(files.chat(chat_id), chat, chat_id=chat_id):
-                        yield piece
-        for section, (name, collect) in TABLES.items():
-            if section in sections:
-                files.start(name)
-                for n, page in enumerate(_pages(name, user_id), 1):
-                    items = collect(user_id, page, files)
-                    section_table = name if name in _LIVE_MCP_RECORDS else None
-                    async for piece in record(files.page(name, n, len(items)), items, section_table=section_table):
-                        yield piece
-        for section, (name, query, collect, columns) in MCP_GALLERIES.items():
-            if section not in sections:
-                continue
-            files.start(name)
-            for n, page in enumerate(_mcp_pages(user_id, query), 1):
-                items, sources = core.takeout_gallery(page, files, collect, columns)
-                async for piece in record(files.page(name, n, len(items)), items, source_ids=sources):
-                    yield piece
-        if "code" in sections:
-            async for piece in record("code_chats/workspace.json", workspace.doc(user_id)):
+        records = core.ArchiveRecords(state.DB, user_id, sections, files, (TABLES, MCP_GALLERIES, _LIVE_MCP_RECORDS),
+                                      (_chat_projects, _chat, _pages, _mcp_pages, workspace.doc))
+        for name, value, chat_id, ids, table in records:
+            async for piece in record(name, value, chat_id=chat_id, source_ids=ids, section_table=table):
                 yield piece
+            del value
         try:
             for row in rows:
-                if chat_project_files.protected_media(user_id, row["id"]):
-                    continue
-                alive = core.archive_media_location(state.DB, row["id"], user_id)
-                if alive is None:                              # строка ушла во время выгрузки
-                    files.absent(row["id"])
+                source = core.archive_source(state.DB, user_id, files, row, state.CFG.media_dir,
+                                             chat_project_files.protected_media)
+                if source is None:
                     continue
                 try:
                     f, crc, size, digest = await async_file.file_io(
-                        media.open_summed, state.CFG.media_dir / alive["rel_path"], CHUNK, True, dispose=async_file.discard_summed)
+                        media.open_summed, source, CHUNK, True, dispose=async_file.discard_summed)
                 except FileNotFoundError:
                     # каталога шары нет (отмонтировали) — OSError и обрыв, а не «missing» у всех остальных
                     await asyncio.to_thread(state.CFG.media_dir.stat)
@@ -374,18 +343,18 @@ async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: obj
                     continue
                 try:
                     check_session()
-                    if chat_project_files.protected_media(user_id, row["id"]):
+                    header = core.archive_file_header(user_id, files, row, paths, out, (crc, size),
+                                                      chat_project_files.protected_media)
+                    if header is None:
                         continue
-                    if size != row["size"]:
-                        files.absent(row["id"])
-                        continue
-                    yield out.entry(paths[row["id"]], row["created"], crc, size)
+                    yield header
                     left = size
                     while left > 0:
                         check_session()
                         block = await async_file.file_io(f.read, min(CHUNK, left))
                         check_session()
-                        check_media((row["id"],))
+                        if chat_project_files.protected_media(user_id, row["id"]):
+                            raise _Revoked()
                         if not block:
                             raise OSError("файл стал короче")
                         left -= len(block)

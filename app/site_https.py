@@ -41,14 +41,7 @@ class Upload(BaseModel):
 
 
 def status():
-    if state.CFG.managed_https:
-        try:
-            value = core.json_decode((HOST_DIR / "status.json").read_bytes())
-            if isinstance(value, dict):
-                return value
-        except (OSError, ValueError):
-            pass
-    return {}
+    return core.service_https_status(state.CFG.managed_https, HOST_DIR)
 
 
 def origin() -> str:
@@ -66,7 +59,7 @@ async def _apply(payload):
     try:
         async with asyncio.timeout(40):
             reader, writer = await asyncio.open_unix_connection(HOST_DIR / "apply.sock", limit=4096)
-            writer.write(core.json_bytes(payload, compact=True, ensure_ascii=False) + b"\n")
+            writer.write(core.service_https_message(payload))
             await writer.drain()
             return core.json_decode(await reader.readline())
     except (OSError, ValueError, TimeoutError, NotImplementedError):
@@ -93,7 +86,7 @@ async def apply(request: Request):
     auth.recheck(request)
     auth.require_admin(request)
     reply = await _apply(payload)
-    if reply.get("ok") is not True:
-        code, detail = core.https_error(reply.get("error", "unavailable"), MESSAGES)
+    if issue := core.service_https_failure(reply, MESSAGES):
+        code, detail = issue
         raise HTTPException(code, detail)
     return settings()

@@ -177,7 +177,7 @@ impl LayoutEditor {
 }
 
 #[pyfunction]
-fn translation_layer(layer: Vec<(String, bool)>) -> (usize, String) {
+pub(super) fn translation_layer(layer: Vec<(String, bool)>) -> (usize, String) {
     let wanted = layer.iter().filter(|(_, scan)| *scan).count();
     let mut text = String::new();
     if wanted == 0 {

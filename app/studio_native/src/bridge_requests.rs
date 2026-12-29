@@ -149,7 +149,7 @@ pub(super) fn agent_request_start(
 }
 
 #[pyfunction]
-fn agent_request_result<'py>(
+pub(super) fn agent_request_result<'py>(
     data: &Dict<'py>,
     op: &str,
     catalog: bool,

@@ -100,22 +100,18 @@ class _Dropped(Exception):
 class Link:
     """Соединение учётки: наблюдатели, идущие ответы, задача подключения."""
 
+    watchers: list[asyncio.Queue]
+    turns: dict[str, str]        # id ответа → id чата
+    sid: str | None
+    shown: str | None
+    transport: Transport | None
+    sent_token: str | None
+    refusal: tuple[int, dict]
+    settled: asyncio.Event       # итог попытки подключения
+    wake: asyncio.Event          # прервать паузу
+
     def __init__(self, acc):
-        self.acc = acc
-        self.watchers: list[asyncio.Queue] = []
-        self.turns: dict[str, str] = {}        # id ответа → id чата: ответ из Студии идёт
-        self.started = {}
-        self.inactive = {}
-        self.since = clock.NOW()               # с какого момента нет причин держать соединение
-        self.state = "connecting"              # connecting | up | down | unsupported | relogin | closed
-        self.shown: str | None = None          # последнее `link`, отправленное наблюдателям
-        self.sid: str | None = None
-        self.refusal: tuple[int, dict] = (503, OFFLINE)
-        self.transport: Transport | None = None
-        self.sent_token: str | None = None
-        self.silence = SILENCE_SEC
-        self.settled = asyncio.Event()         # срабатывает в конце каждой попытки (и в конце работы)
-        self.wake = asyncio.Event()            # не ждать паузу: соединение нужно сейчас
+        core.owui_start_link(self, acc, clock.NOW(), OFFLINE, SILENCE_SEC, asyncio.Event)
         self.task = asyncio.create_task(self._run())
 
     # ---- причины ----
@@ -138,10 +134,7 @@ class Link:
         core.owui_publish(self.watchers, event, asyncio.QueueFull)
 
     def _set(self, value: str) -> None:
-        self.state = value
-        if event := core.owui_link_update(value, self.shown):
-            self.shown = event["state"]
-            self.publish(event)
+        core.owui_switch_link(self, value)
 
     # ---- работа ----
 
@@ -158,13 +151,9 @@ class Link:
                         log.info("owui %d: соединение закрыто по простою", self.acc.id)
                         return
                 except HTTPException as e:
-                    stage, code = core.owui_link_failure(e.status_code, e.detail)
-                    self.refusal = (e.status_code, e.detail)
+                    stage, code = core.owui_refuse_link(self, e, CLOSED_WATCH)
                     if stage == "closed":
-                        for watcher in self.watchers:
-                            core.owui_watcher_close(watcher, CLOSED_WATCH)
                         return
-                    self._set(stage)
                     if stage == "relogin":
                         log.info("owui %d: соединение закрыто — нужен вход заново", self.acc.id)
                         return
@@ -181,8 +170,7 @@ class Link:
                 finally:
                     self.sid = None
                     await self._close_transport()
-                    settled, self.settled = self.settled, asyncio.Event()
-                    settled.set()
+                    core.owui_settled(self, asyncio.Event)
                 if self._idle():
                     log.info("owui %d: соединение закрыто по простою", self.acc.id)
                     return
@@ -238,9 +226,10 @@ class Link:
             target = await upstream.ws_target(acc, acc.base_url + SOCKET_PATH)
             self.transport = await CONNECT(target, {"User-Agent": USER_AGENT})
         opening = await self._recv(CONNECT_WAIT_SEC)
-        if not opening.startswith("0"):
+        silence = core.owui_open_frame(opening, MIN_SILENCE_SEC, MAX_SILENCE_SEC, SILENCE_SEC)
+        if silence is None:
             raise _Dropped("open")
-        self.silence = core.owui_silence(opening[1:], MIN_SILENCE_SEC, MAX_SILENCE_SEC, SILENCE_SEC)
+        self.silence = silence
         await self.transport.send(core.owui_wire_token(token, False))
         while True:
             frame = await self._recv(CONNECT_WAIT_SEC)
@@ -263,8 +252,7 @@ class Link:
             self._released()
         self._set("up")
         log.info("owui %d: соединение установлено", acc.id)
-        settled, self.settled = self.settled, asyncio.Event()
-        settled.set()
+        core.owui_settled(self, asyncio.Event)
 
     async def _pump(self) -> bool:
         """Кадры сервера до обрыва (исключение) или простоя (`True`)."""
@@ -277,9 +265,7 @@ class Link:
                 await self.transport.send(data)
                 log.info("owui %d: отказ обратному вызову", self.acc.id)
             elif action == "events":
-                for event in data:
-                    self._release(event)
-                    self.publish(event)
+                core.owui_publish_events(self, data)
             elif action == "drop":
                 raise _Dropped("closed")
             await self._rejoin()
@@ -300,15 +286,7 @@ class Link:
     def _release(self, event: dict) -> None:
         """Ответ из Студии кончился (итог, ошибка, пауза или конец ответа в чате) — он больше не держит сокет.
         Итог, ошибка и пауза такого ответа — push владельцу (вне экрана, без текста ответа и вопроса модели)."""
-        now = clock.NOW()
-        core.owui_waiting(WAITING, event, self.acc.id, self.acc.user_id, now)
-        released, notice = core.owui_settle(event, self.turns, self.started, self.inactive, now)
-        if not released:
-            return
-        if notice:
-            signal = core.owui_signal(self.acc.id, event, notice, push.DECISION_NOTICE, push.CHAT_NOTICES)
-            push.notify_later(self.acc.user_id, *signal, title=push.OWUI_TITLE, quiet=True, kind=notice)
-        self._released()
+        core.owui_release_event(self, WAITING, event, clock.NOW(), push)
 
     async def close(self) -> None:
         if not self.task.done():
@@ -346,12 +324,10 @@ async def ensure(acc) -> str:
     """`sid` живого сокета учётки (для `session_id` отправки); нет — поднять, ждать не дольше `CONNECT_WAIT_SEC`.
     Отказы: 409 `relogin`, 422 `unsupported`, 503 `owui_offline` и прочие отказы `owui.call`."""
     link = _link(acc)
-    link.since = max(link.since, clock.NOW())         # отправка идёт: не закрывать по простою до `track`
-    if link.state == "up" and link.sid:
-        return link.sid
-    if link.state != "relogin":
-        settled = link.settled
-        link.hurry()
+    sid, settled = core.owui_await_link(link, clock.NOW())
+    if sid is not None:
+        return sid
+    if settled is not None:
         try:
             await asyncio.wait_for(settled.wait(), CONNECT_WAIT_SEC)
         except TimeoutError:
@@ -370,9 +346,7 @@ def track(acc, chat_id: str, message_id: str) -> None:
 def rekey(aid: int, message_id: str, chat_id: str) -> None:
     """Ответ из Студии узнал свой чат (новый чат — из ответа POST). Ответ, чей итог, ошибка или пауза пришли раньше
     ответа POST, уже снят `_release` — его не возвращать: иначе он держал бы соединение до следующего ответа в чате."""
-    link = LINKS.get(aid)
-    if link is not None and core.owui_rekey(link.turns, link.started, link.inactive, message_id, chat_id):
-        untrack(aid, message_id)
+    core.owui_set_chat(LINKS.get(aid), message_id, chat_id)
 
 
 def untrack(aid: int, message_id: str) -> None:
@@ -386,21 +360,16 @@ def forget_chat(aid, chat_id):
 
 async def drop_account(aid: int) -> None:
     """Закрыть соединение учётки (удаление учётки, учётка Студии удалена или отключена)."""
-    core.owui_drop_waiting(WAITING, aid)
-    link = LINKS.pop(aid, None)
+    link = core.owui_detach_link(LINKS, WAITING, aid)
     if link is not None:
         await link.close()
 
 
 async def restart_account(acc) -> None:
     """Переподключить сокет после принятия сертификата с теми же подписчиками и ходами."""
-    previous = LINKS.get(acc.id)
-    if previous is None:
-        return
-    replacement = LINKS[acc.id] = Link(acc)
-    core.owui_transfer_link(previous, replacement)
-    replacement._set("down")
-    await previous.close()
+    previous = core.owui_replace_link(LINKS, acc, Link)
+    if previous is not None:
+        await previous.close()
 
 
 async def stop() -> None:

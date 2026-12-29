@@ -114,15 +114,5 @@ async def file_change(chat_id: str, mid: str, request: Request, before: str | No
         lock_policy.require_media(uid, item["mid"])
         paths.append(media.path(uid, item["mid"]))
 
-    def source(path):
-        with path.open("rb") as file:
-            chunk = file.read(DIFF_BYTES + 1)
-        if len(chunk) > DIFF_BYTES:
-            return None
-        return chunk.decode("utf-8-sig")
-
-    try:
-        texts = await asyncio.to_thread(lambda: [source(path) for path in paths])
-    except (OSError, UnicodeDecodeError):
-        texts = None
+    texts = await asyncio.to_thread(core.dialog_diff_read, paths, DIFF_BYTES)
     return core.dialog_diff(name, revisions, texts)

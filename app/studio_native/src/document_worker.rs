@@ -15,7 +15,7 @@ type List<'py> = Bound<'py, PyList>;
 type Tuple<'py> = Bound<'py, PyTuple>;
 
 #[pyfunction]
-fn document_job_input<'py>(
+pub(super) fn document_job_input<'py>(
     header: &Value<'py>,
     read: &Value<'py>,
 ) -> PyResult<(String, Tuple<'py>)> {
@@ -49,7 +49,7 @@ fn document_job_input<'py>(
 }
 
 #[pyfunction]
-fn document_job_output<'py>(
+pub(super) fn document_job_output<'py>(
     kind: &str,
     result: &Value<'py>,
     response: &Value<'py>,

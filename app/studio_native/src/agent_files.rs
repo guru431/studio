@@ -131,7 +131,7 @@ pub(super) fn project_upload_part<'py>(
 }
 
 #[pyfunction]
-fn project_pdf_text(raw: &[u8]) -> PyResult<&str> {
+pub(super) fn project_pdf_text(raw: &[u8]) -> PyResult<&str> {
     let text = std::str::from_utf8(raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw))
         .map_err(|_| invalid())?;
     if trim(text).is_empty() {
@@ -141,7 +141,7 @@ fn project_pdf_text(raw: &[u8]) -> PyResult<&str> {
 }
 
 #[pyfunction]
-fn project_preview_text<'py>(
+pub(super) fn project_preview_text<'py>(
     data: &Value<'py>,
     maximum: usize,
     skill: bool,
@@ -189,7 +189,7 @@ fn visualization_directory<'py>(projects: &Value<'py>, pid: &str) -> PyResult<Va
 }
 
 #[pyfunction]
-fn project_image_payload<'py>(
+pub(super) fn project_image_payload<'py>(
     data: &Dict<'py>,
     inline: bool,
     maximum: usize,

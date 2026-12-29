@@ -111,14 +111,13 @@ async def renew(acc, *, force: bool = False, stale: str | None = None) -> str:
                 json=payload)
         except httpx.HTTPError:
             raise Unavailable(None) from None
-        if response.status_code == 401:
+        status, token = core.owui_refreshed(state.DB, acc.id, session_id, response, upstream.json_body,
+                                           (Secret, save, clock.NOW), (TOKENS, TOKEN_SEC))
+        if status == "rejected":
             raise relogin(acc.id, "сессия отвергнута")
-        body = upstream.json_body(response)
-        if not core.owui_session_valid(response.status_code, body, False):
+        if status == "unavailable":
             log.warning("owui %s: обновление отвечено кодом %s", acc.id, response.status_code)
             raise Unavailable(response.status_code)
-        token = core.owui_complete_refresh(state.DB, acc.id, session_id, body,
-                                           (Secret, save, clock.NOW), (TOKENS, TOKEN_SEC))
         if token is None:
             raise Relogin
         return token

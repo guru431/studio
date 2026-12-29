@@ -64,12 +64,7 @@ def _web_consent(chat_id, row, confirmed, now, kinds, mcp_ids):
 def _chat_connection(user_id: int, conn_id: "int | None") -> "Connection | None":
     """Подключение диалога, видимое учётке; None — не выбрано, удалено или общее закрыто группами доступа
     (access.py). Закрытое выглядит как удалённое, но строка диалога его хранит: доступ вернули — диалог снова на нём."""
-    if conn_id is None:
-        return None
-    try:
-        return connections.get(user_id, conn_id)
-    except HTTPException:
-        return None
+    return core.dialog_visible_connection(user_id, conn_id, connections.get, HTTPException)
 
 
 async def _chat_view(user_id: int, row) -> dict:
@@ -93,31 +88,14 @@ async def _chat_view(user_id: int, row) -> dict:
         if item is not None and row["mcp_model_sid"] != item["id"]:
             item = model_tool = None
     conn = _chat_connection(user_id, row["connection_id"])
-    model = row["model"] or ""
-    out = core.dialog_source_flags(_chat_out(row), row, conn, conn is not None and sections.is_local(conn, model),
-                                   conn is not None and connections.dropped(conn), conn is not None and _consent_free(conn, model))
-    endpoint = connections.chat_recipient(conn, model) if conn is not None else None
-    if row["mcp_model_sid"] is not None:
-        out["mcp_attachments"] = mcp_sections.chat_attachments(model_tool)
-        try:
-            endpoint = _mcp_chat_endpoint(mcp_client.row(user_id, row["mcp_model_sid"]))
-        except HTTPException:
-            endpoint = None
-    out["external"] = (endpoint is not None and not out["transcript_consent_free"]
-                       and _transcript_consent(row["id"], endpoint, model)[0])
-    controls = mcp_sections.chat_controls(model_tool)
-    core.dialog_web_controls(out, controls, item, conn, web.tools_for)
-    thinking = _thinking_mode(conn, model) if conn is not None else controls["thinking_ok"]
-    levels = list(profiles.EFFORTS) if conn is not None and profiles.effort_ok(conn) else controls["effort_levels"]
-    ids = mcp_sources.dialog_servers(user_id, row, conn)
-    settings = core.dialog_settings(row, thinking, levels, ids, mcp_sources.ON)
-    consent = mcp_files.consent_state(user_id, row)
-    return core.dialog_controls(out, row, controls, settings, consent, _role(user_id, row["role_id"]), _needs_web_consent)
+    providers = sections, connections, mcp_client, mcp_sections, mcp_sources, profiles, web.tools_for
+    checks = (_consent_free, _mcp_chat_endpoint, _transcript_consent, _thinking_mode,
+              mcp_files.consent_state, _role, _needs_web_consent, HTTPException)
+    return core.dialog_model_controls(user_id, row, conn, _chat_out(row), (item, model_tool), providers, checks)
 
 
 def _thinking_mode(conn, model):
-    return profiles.thinking_mode(conn, model_options.api_id(conn, "chat", model),
-                                  local=sections.is_local(conn, model)) if conn is not None and model else ""
+    return core.dialog_reasoning_mode(conn, model, profiles.thinking_mode, model_options.api_id, sections.is_local)
 
 
 def reasoning_options(conn, model, row, tool=None):
@@ -138,18 +116,14 @@ def _admit(user_id: int, conn: Connection, model: str, mcp_ids: "str | None" = N
     """Допуски подключения до вызова модели — общие для хода и «Сжать сейчас» (история уходит модели в обоих):
     адрес убран из списка — 409 `server`; облачная роль srvllm при принудительном Cleaner — 409 `cleaner_forced`
     (`cleaner_route.refuse_forced`); общее подключение — модель отмечена для учётки (`_chat_pair`, иначе 422)."""
-    if connections.dropped(conn):                    # ни сервер, ни браузер туда не пойдут
+    handlers = connections.dropped, mcp_client, cleaner_route.refuse_forced, _chat_pair
+    if not core.dialog_model_admit(user_id, conn, model, mcp_ids, handlers):
         raise HTTPException(409, {"code": "server", "message": sections.unlisted(conn)})
-    if mcp_ids is not None and (not conn.proxied or conn.cleaner) and mcp_client.present(user_id, mcp_ids):
-        raise mcp_client.refused("MCP доступен для моделей через сервер, кроме Cleaner")
-    cleaner_route.refuse_forced(conn, "chat", model)
-    if conn.shared:
-        _chat_pair(user_id, conn.id, model)
 
 
 def _consent_free(conn: Connection, model: str) -> bool:
     """Расшифровку можно передать внутреннему API модели или через Cleaner без отдельного подтверждения."""
-    return conn.cleaner or conn.routed or bool(sections.transcript_local_models(conn, (model,)))
+    return core.dialog_consent_exempt(conn, model, sections.transcript_local_models)
 
 
 def _mark_routed(conn: Connection, chat_id: str) -> None:
@@ -218,27 +192,20 @@ async def _finish_answer(uid, message_id, chat_id, content, status, *thought, gu
             guard()
         return _finish(message_id, chat_id, content, status, *thought, **fields)
 
-    if status != "done":
+    request_text = core.dialog_artifact_source(state.DB, uid, chat_id, message_id, (status, content),
+                                               _chat_row, HTTPException)
+    if request_text is None:
         return finish()
-    try:
-        row = _chat_row(uid, chat_id)
-    except HTTPException as exc:
-        if exc.status_code in (403, 404):
-            return finish()
-        raise
-    if row["protected_used"] or row["project_id"] is None:
-        return finish()
-    request_text = core.dialog_artifact_request(state.DB, chat_id, message_id, content)
     rendered = await asyncio.to_thread(chat_artifacts.collect, content, request_text)
     if not rendered:
         return finish()
     try:
-        count = ready_attachment_count(uid, chat_id, message_id)
-        remaining = max(0, chat_artifacts.MAX_FILES - count)
-        if not remaining:
+        selected = core.dialog_artifact_limit(uid, chat_id, message_id, rendered, chat_artifacts.MAX_FILES,
+                                              ready_attachment_count)
+        if not selected:
             return finish()
         async with asyncio.timeout(media.SAVE_TIMEOUT_SEC):
-            await store_attachments(uid, chat_id, message_id, rendered[:remaining],
+            await store_attachments(uid, chat_id, message_id, selected,
                                     limit=chat_artifacts.MAX_FILES, finalize=finish)
     except HTTPException as exc:
         if isinstance(exc.detail, dict) and exc.detail.get("code") in ("state", "gone", "protected"):

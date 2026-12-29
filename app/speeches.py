@@ -187,11 +187,7 @@ def _batch(rows):
 
 
 def _out(row, position=None) -> dict:
-    out = core.speech_card(row, JOBS.get(row["id"]), position, QUEUED, waiting)
-    if row["mcp_source"]:
-        import mcp_sections
-        out["mcp"] = mcp_sections.public_media_source(row["mcp_source"])
-    return card.mark(out, "speech", row)
+    return core.speech_public_card(row, JOBS, position, QUEUED, waiting, card.mark)
 
 
 def _store(job: Job, label=None) -> None:
@@ -207,11 +203,7 @@ def _settle(sid: str, state_: str, detail: str, extra: dict) -> "tuple[bool, str
 def _finish(sid: str, state_: str, detail: str, **extra) -> "str | None":
     """Итог задания; уведомление — одно на чат (`_notify`). Возвращает id прежнего mp3, который зовущий удаляет
     (`_drop`)."""
-    changed, dropped = _settle(sid, state_, detail, extra)
-    EPOCHS.pop(sid, None)
-    if changed:
-        _notify(sid, state_)
-    return dropped
+    return core.speech_publish(sid, state_, detail, extra, _settle, EPOCHS, _notify)
 
 
 def _notify(sid: str, state_: str) -> None:
@@ -234,10 +226,7 @@ def _full_queue(user_id: int, chat_id: "str | None" = None) -> bool:
 
 def kick(user_id: int) -> None:
     """Раннер очереди пользователя, если его нет."""
-    task = RUNNERS.get(user_id)
-    if task is None or task.done():
-        task = RUNNERS[user_id] = asyncio.create_task(_runner(user_id))
-        task.add_done_callback(lambda t: RUNNERS.pop(user_id) if RUNNERS.get(user_id) is t else None)
+    core.media_start_runner(RUNNERS, user_id, _runner, asyncio.create_task, True)
 
 
 async def _runner(user_id: int) -> None:
@@ -327,8 +316,7 @@ async def run(job: Job) -> None:
                     label = core.speech_piece(job, n, len(pieces))
                     _store(job)
                     data, mime = await say(piece, label)
-                    part = audio.temp(".wav" if mime == "audio/wav" else ".mp3")
-                    job.files.append(part)
+                    part = core.speech_allocate_part(job, mime, audio.temp)
                     await audio.file_io(part.write_bytes, data)
                     job.ready = n
             out = audio.temp(".mp3")
@@ -405,7 +393,7 @@ async def stop() -> None:
 
 def part_max(conn) -> int:
     """Предел текста одной записи: у шлюза — TEXT_MAX, у внешнего сервиса — EXTERNAL_MAX."""
-    return TEXT_MAX if conn.kind == "srvllm" else EXTERNAL_MAX
+    return core.speech_part_limit(conn, TEXT_MAX, EXTERNAL_MAX)
 
 
 def _text_of(raw: str, limit: int) -> str:
@@ -417,9 +405,7 @@ def _voice_name(uid: int, conn, model: str, voice: str) -> str:
 
 
 def _room(uid: int, chat_id: "str | None") -> None:
-    if _full_queue(uid, chat_id):
-        raise HTTPException(409, {"code": "busy", "message": (
-            f"в очереди уже {QUEUE_MAX} озвучек — дождитесь их или отмените")})
+    core.speech_check_room(uid, chat_id, _full_queue, QUEUE_MAX, HTTPException)
 
 
 async def _input(uid: int, body: SpeechIn, chat_id: "str | None", request: Request, *, long: bool):
@@ -479,9 +465,7 @@ def _read_voice(uid: int, conn, model: str) -> tuple[str, str]:
 
 def _read_language(conn, text: str) -> "str | None":
     """Шлюз озвучивает чтение по преобладающим буквам текста (русский и английский); внешний API язык не принимает."""
-    if conn.kind != "srvllm":
-        return None
-    return core.speech_language(text)
+    return core.speech_read_language(conn, text)
 
 
 def _default_source(uid: int, code: str, message: str, *, restriction: dict | None = None):
@@ -501,11 +485,7 @@ def _unprotected_dialog(uid: int, origin_id: str) -> None:
 
 
 def _connection_routed(uid: int, connection_id: int) -> bool:
-    try:
-        connection = connections.get(uid, connection_id, gate=False)
-    except HTTPException:
-        return False
-    return connection.cleaner or connection.routed
+    return core.speech_routed(uid, connection_id, connections.get, HTTPException)
 
 
 def read_restriction(uid: int, origin: Origin) -> dict | None:
@@ -525,13 +505,8 @@ async def read(body: ReadIn, request: Request):
     auth.recheck(request)
     operations.check(uid)
     restriction = read_restriction(uid, body.origin)
-    conn, model = _default_source(uid, "read_mcp", "озвучка — инструментом MCP раздела «Аудио»",
-                                  restriction=restriction)
-    if restriction and cleaner_route.is_external(conn):
-        raise HTTPException(409, restriction)
-    voice, name = _read_voice(uid, conn, model)
-    _room(uid, None)
-    sid = _enqueue(uid, conn, model, voice, name, _read_language(conn, text), text)
+    sid = core.speech_begin_read(uid, text, restriction, (_default_source, cleaner_route.is_external, _read_voice),
+                                 (_room, _enqueue), HTTPException)
     log.info("озвучка %s: «Прочитать» из %s", sid[:8], body.origin.kind)
     return {"chat_id": sid}
 
@@ -543,14 +518,8 @@ async def say(body: SayIn, request: Request):
     uid = request.state.user.id
     text = _text_of(await asyncio.to_thread(exports.md_plain, body.text), SAY_MAX)
     auth.recheck(request)
-    conn, model = _default_source(uid, "say_mcp", "для «Разговора» нужен источник озвучки через API")
-    if body.chat_id is not None and not protected_policy.api_model_trusted(conn):
-        _unprotected_dialog(uid, body.chat_id)
-    cleaner_route.refuse_dialog_speech(uid, body.connection_id, conn, chat_id=body.chat_id)
-    voice, _ = _read_voice(uid, conn, model)
-    if uid in SAYING:
-        raise HTTPException(429, {"code": "busy", "message": "предыдущая фраза ещё озвучивается"})
-    SAYING.add(uid)
+    conn, model, voice = core.speech_begin_saying(uid, body, SAYING, (_default_source, _unprotected_dialog, _read_voice),
+                                                  protected_policy, cleaner_route, HTTPException)
 
     async def run():
         if conn.kind != "srvllm":
@@ -618,12 +587,7 @@ async def chat_audio(cid: str, request: Request):
     (`TempFileResponse`); диапазоны — у FileResponse."""
     uid = request.state.user.id
     rows = _chat_rows(uid, cid)
-    ready = core.speech_ready(rows)
-    if not ready:
-        raise HTTPException(409, {"code": "not_ready", "message": "в чате ещё нет готовых озвучек"})
-    if uid in GLUING:
-        raise HTTPException(429, {"code": "busy", "message": "предыдущий mp3 чата ещё собирается"})
-    GLUING.add(uid)
+    ready = core.speech_begin_join(uid, rows, GLUING, HTTPException)
     out = None
     try:
         parts = [media.path(uid, mid) for mid in ready]
@@ -664,10 +628,8 @@ async def delete_chat(cid: str, request: Request):
     идущая — 409."""
     uid = request.state.user.id
     rows = _chat_rows(uid, cid)
-    if core.speech_blocked(rows, TERMINAL):
-        raise HTTPException(409, {"code": "running", "message": "сначала отмените идущие озвучки чата"})
-    _drop_waiting(uid, chat_id=cid)                 # без await до отметки: раннер не возьмёт их в работу
-    core.speech_move_chat(state.DB, clock.NOW(), uid, cid)
+    # Без await до отметки, чтобы раннер не взял записи в работу.
+    core.speech_trash_chat(state.DB, uid, cid, rows, TERMINAL, (_drop_waiting, clock.NOW), HTTPException)
     log.info("чат озвучки %s: в корзине, записей %d", cid[:8], len(rows))
     return Response(status_code=204)
 
@@ -703,19 +665,12 @@ class AudioExport(BaseModel):
 async def export_speech(sid: str, body: AudioExport, request: Request):
     uid = request.state.user.id
     row = _row(uid, sid)
-    mid = row["media_id"]
-    if not mid or protected_policy.media_is_protected(uid, mid):
-        raise HTTPException(409, {"code": "not_ready", "message": "выгрузка озвучки недоступна"})
-    if uid in GLUING:
-        raise HTTPException(429, {"code": "busy", "message": "предыдущий mp3 чата ещё собирается"})
-    source = media.path(uid, mid)
-    dest = audio.temp("." + body.format)
-    GLUING.add(uid)
+    mid, source, dest = core.speech_begin_export(uid, row, body.format, GLUING,
+                                                 (protected_policy.media_is_protected, media.path, audio.temp), HTTPException)
     try:
         await audio._operate("speech-" + body.format, [source], dest, speed=body.speed)
         auth.recheck(request)
-        if _row(uid, sid)["media_id"] != mid or protected_policy.media_is_protected(uid, mid):
-            raise HTTPException(409, {"code": "changed", "message": "выгрузка озвучки недоступна"})
+        core.speech_export_check(uid, _row(uid, sid), mid, protected_policy.media_is_protected, HTTPException)
         headers = core.speech_download_headers(body.filename, NAME_CHARS, body.format)
         return TempFileResponse(dest, media_type=audio.EXPORTS[body.format][1], headers=headers)
     except BaseException as e:

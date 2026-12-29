@@ -213,12 +213,11 @@ def create(uid: int, name: str, text: str) -> dict:
 
 
 def update(uid: int, role_id: str, name: "str | None", text: "str | None") -> dict:
-    role = get(uid, role_id)
+    role = core.dialog_update_role(state.DB, uid, role_id, name, text, clock.NOW)
     if role is None:
         raise HTTPException(404, GONE)
-    core.library_edit_role(state.DB, role, name, text, clock.NOW(), role_id, False)
     log.info("роль %s изменена", role_id[:8])
-    return get(uid, role_id)
+    return role
 
 
 def delete(uid: int, role_id: str) -> None:

@@ -177,7 +177,7 @@ fn provider_get<'py>(
 }
 
 #[pyfunction]
-fn cleaner_renew_workspace<'py>(
+pub(super) fn cleaner_renew_workspace<'py>(
     db: &Obj<'py>,
     token: &Obj<'py>,
     session: &Obj<'py>,

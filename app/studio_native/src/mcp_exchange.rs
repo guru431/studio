@@ -145,7 +145,7 @@ pub(crate) fn mcp_reached_query<'py>(reached: &Value<'py>) -> PyResult<Option<Qu
 }
 
 #[pyfunction]
-fn mcp_enabled_sources<'py>(
+pub(super) fn mcp_enabled_sources<'py>(
     servers: &Value<'py>,
     ids: &Value<'py>,
     allowed: &Value<'py>,

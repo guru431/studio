@@ -13,7 +13,7 @@
 """
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field, StrictInt, model_validator
 
 import claude_code
@@ -50,15 +50,8 @@ class Action(BaseModel):
 
 def doc(user_id: int) -> dict:
     """Документ рабочего места: `panel`, `place` (компьютер отозван — `null`), проекты по убыванию `touched`."""
-    def allowed(aid, pid=None):
-        if aid is None:
-            return False
-        try:
-            project_access.agent(user_id, aid, pid, shared=True)
-            return True
-        except HTTPException:
-            return False
-    return core.workspace_load(state.DB, user_id, allowed)
+    project_access.expire()
+    return core.workspace_snapshot(state.DB, user_id, clock.NOW())
 
 
 def drop_chat(aid: int, pid: str, chat: str) -> None:

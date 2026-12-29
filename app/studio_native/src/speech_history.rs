@@ -182,7 +182,7 @@ fn speech_part<'py>(
 type Cached<'py> = (Option<Value<'py>>, Option<Value<'py>>);
 
 #[pyfunction]
-fn speech_cached_limits<'py>(
+pub(super) fn speech_cached_limits<'py>(
     conn: &Value<'py>,
     configured: &Value<'py>,
     cache: &Dict<'py>,
@@ -210,7 +210,7 @@ fn speech_cached_limits<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn speech_store_limits<'py>(
+pub(super) fn speech_store_limits<'py>(
     cache: &Dict<'py>,
     key: &Value<'py>,
     status: u16,
@@ -255,7 +255,7 @@ fn transcript_headers<'py>(headers: &Value<'py>) -> PyResult<HeaderFields<'py>> 
 type TranscriptInput<'py> = (String, Option<String>, Option<u64>, Value<'py>);
 
 #[pyfunction]
-fn transcript_file_info<'py>(
+pub(super) fn transcript_file_info<'py>(
     headers: &Value<'py>,
     maximum: usize,
     extensions: &Dict<'py>,
@@ -275,7 +275,7 @@ fn transcript_file_info<'py>(
 }
 
 #[pyfunction]
-fn transcript_patch<'py>(
+pub(super) fn transcript_patch<'py>(
     row: &Value<'py>,
     segments: &List<'py>,
     checked: &Dict<'py>,

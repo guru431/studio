@@ -49,7 +49,11 @@ fn ntfy_issue(status: u16) -> Option<&'static str> {
 }
 
 #[pyfunction]
-fn push_headers<'py>(py: Python<'py>, ttl: u64, authorization: &str) -> PyResult<Dict<'py>> {
+pub(super) fn push_headers<'py>(
+    py: Python<'py>,
+    ttl: u64,
+    authorization: &str,
+) -> PyResult<Dict<'py>> {
     Ok(
         obj!(py,"TTL"=>ttl.to_string(),"Urgency"=>"high","Content-Encoding"=>"aes128gcm",
             "Content-Type"=>"application/octet-stream","Authorization"=>authorization),
@@ -157,7 +161,7 @@ fn mail_invite_body(links: Vec<String>) -> String {
 }
 
 #[pyfunction]
-fn mail_public_fields(data: &Value<'_>) -> bool {
+pub(super) fn mail_public_fields(data: &Value<'_>) -> bool {
     data.cast::<PyDict>()
         .is_ok_and(|d| d.iter().all(|(_, v)| v.is_instance_of::<PyString>()))
 }
@@ -186,7 +190,7 @@ pub(super) fn session_cards<'py>(
 }
 
 #[pyfunction]
-fn profile_exa_key(raw: &str, maximum: usize) -> PyResult<&str> {
+pub(super) fn profile_exa_key(raw: &str, maximum: usize) -> PyResult<&str> {
     let key = trim(raw);
     if !(1..=maximum).contains(&key.chars().count()) {
         return Err(PyValueError::new_err(format!(

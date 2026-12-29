@@ -220,7 +220,7 @@ fn turn_parts_extend(task: &Value<'_>, total: f64, ordinary: f64) -> PyResult<()
 }
 
 #[pyfunction]
-fn turn_part_start<'py>(
+pub(super) fn turn_part_start<'py>(
     task: &Value<'py>,
     title: &Value<'py>,
     total: f64,
@@ -306,7 +306,10 @@ fn turn_part_error<'py>(
 }
 
 #[pyfunction]
-fn turn_memory_text<'py>(args: &Dict<'py>, maximum: usize) -> PyResult<Option<Value<'py>>> {
+pub(super) fn turn_memory_text<'py>(
+    args: &Dict<'py>,
+    maximum: usize,
+) -> PyResult<Option<Value<'py>>> {
     if let Some(value) = args
         .get_item("text")?
         .filter(|v| v.is_instance_of::<PyString>())
@@ -320,7 +323,7 @@ fn turn_memory_text<'py>(args: &Dict<'py>, maximum: usize) -> PyResult<Option<Va
 }
 
 #[pyfunction]
-fn turn_memory_refusal<'py>(
+pub(super) fn turn_memory_refusal<'py>(
     empty: bool,
     absent: &Value<'py>,
     missing: &Value<'py>,

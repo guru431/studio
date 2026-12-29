@@ -132,7 +132,7 @@ pub(super) fn project_results<'py>(
 }
 
 #[pyfunction]
-fn project_path_id<'py>(
+pub(super) fn project_path_id<'py>(
     db: &Value<'py>,
     uid: i64,
     pid: &Value<'py>,

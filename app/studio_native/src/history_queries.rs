@@ -18,7 +18,7 @@ pub(super) fn lock_expired(row: &Value<'_>, now: f64, grace: f64) -> PyResult<bo
 }
 
 #[pyfunction]
-fn lock_selection(values: Vec<String>, sections: Vec<String>) -> HashSet<String> {
+pub(super) fn lock_selection(values: Vec<String>, sections: Vec<String>) -> HashSet<String> {
     if values.iter().any(|v| v == "*") {
         sections
     } else {

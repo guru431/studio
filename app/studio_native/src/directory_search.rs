@@ -231,7 +231,7 @@ fn read_vtt(path: PathBuf, timed: bool) -> std::io::Result<Option<String>> {
 }
 
 #[pyfunction]
-fn web_video_subtitles<'py>(
+pub(super) fn web_video_subtitles<'py>(
     path: PathBuf,
     info: &Obj<'py>,
     identity: (&str, &str, &str),
@@ -423,7 +423,7 @@ fn reference_rate_series<'py>(
 }
 
 #[pyfunction]
-fn reference_phone_requests<'py>(
+pub(super) fn reference_phone_requests<'py>(
     action: &str,
     query: &Obj<'py>,
     base: &str,

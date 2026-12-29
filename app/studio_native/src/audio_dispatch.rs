@@ -221,7 +221,7 @@ fn speech_current_part<'py>(job: &Value<'py>, index: &Value<'py>) -> PyResult<Op
 }
 
 #[pyfunction]
-fn speech_blocked(rows: &Value<'_>, terminal: &Value<'_>) -> PyResult<bool> {
+pub(super) fn speech_blocked(rows: &Value<'_>, terminal: &Value<'_>) -> PyResult<bool> {
     for row in rows.try_iter()? {
         let state = row?.get_item("state")?;
         if !terminal.contains(&state)? && !state.eq("queued")? {

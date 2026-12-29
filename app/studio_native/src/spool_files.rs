@@ -194,7 +194,7 @@ fn worker_copy_parts(
 }
 
 #[pyfunction]
-fn worker_copy_sources(
+pub(super) fn worker_copy_sources(
     job: &Value<'_>,
     entries: &Bound<'_, PyDict>,
     inputs: &Value<'_>,

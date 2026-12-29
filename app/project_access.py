@@ -106,9 +106,7 @@ async def members(aid: int, pid: str, request: Request):
 def _journal(request: Request, row, kind: str) -> None:
     """Выдача и отзыв — в журнал безопасности владельца и в историю подключений компьютера: украденная сессия не
     выдаст доступ молча. Только виды и id — ни логинов, ни проектов."""
-    ip = auth.client_ip(request)
-    security_log.record(request.state.user.id, "project_member_" + kind, digest=request.state.digest, ip=ip)
-    bridge.record(request.state.user.id, row["id"], row["name"], "member_" + kind, device=bridge.device(request), ip=ip)
+    core.workspace_member_event(request, row, kind, (auth.client_ip, security_log.record, bridge))
 
 
 def drop(grants) -> None:
@@ -158,27 +156,18 @@ def leave(request: Request, aid: int) -> int:
     uid = request.state.user.id
     with state.transaction(immediate=True, nested=False):
         row, grants = core.project_leave_grants(state.DB, aid, uid)
-    if not grants:
-        raise HTTPException(404, {"code": "not_found", "message": "нет такого компьютера", "computer": True})
-    wake(grants)
-    security_log.record(uid, "project_leave", digest=request.state.digest, ip=auth.client_ip(request))
-    bridge.record(row["user_id"], aid, row["name"], "member_remove", device=claude_code.MEMBER)
-    log.info("пользователь %d: покинул совместные проекты компьютера %d — %d", uid, aid, len(grants))
-    return len(grants)
+    count = core.workspace_member_left(request, aid, row, grants, (wake, auth.client_ip, security_log.record, bridge),
+                                       claude_code.MEMBER, HTTPException)
+    log.info("пользователь %d: покинул совместные проекты компьютера %d — %d", uid, aid, count)
+    return count
 
 
 @router.post("", status_code=201)
 async def add_member(aid: int, pid: str, body: Member, request: Request):
     await _check(request, aid, pid)
-    link = bridge.LINKS.get(aid)
-    if link is None or not link.hello.get("project_sharing"):
-        raise HTTPException(409, {"code": "unsupported", "message": "обновите мост на компьютере до 0.19.0 для совместной работы"})
     import email_accounts
-    email_accounts.limit_recipients(request)
-    result = core.member_assign(state.DB, request.state.user.id, aid, pid, body, TERMS, (clock.NOW, expire))
-    if result is None:
-        raise HTTPException(422, {"code": "member", "message": "укажите логин или email другого активного пользователя Студии"})
-    member, created = result
+    member, created = core.workspace_member_add(state.DB, request, (aid, pid), body, TERMS, bridge.LINKS,
+                                                (email_accounts.limit_recipients, clock.NOW, expire, HTTPException))
     if created:
         _journal(request, owner(request, aid), "add")
         log.info("пользователь %d: выдан доступ участнику %d к проекту компьютера %d",

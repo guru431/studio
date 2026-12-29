@@ -33,10 +33,7 @@ def connection(job, kind):
 
 
 def timed_cues(segments, duration):
-    cues = core.dub_cues(segments, duration, MAX_CUES)
-    if not cues:
-        raise audio.AudioError("Разделите запись на фрагменты до 80 реплик")
-    return cues
+    return core.dubbing_cues(segments, duration, MAX_CUES, audio.AudioError)
 
 
 async def _when_available(job, section, run):
@@ -53,27 +50,17 @@ async def _when_available(job, section, run):
 
 async def translated(job, cues):
     glossary, tone = translate.preferences(job.user_id)
-    texts = []
-    for lines in core.dub_batches(cues):
-        if job.language == "ru":
-            texts.extend(lines)
-            continue
-        async def convert(text, blocks):
-            return await _when_available(job, "translate", lambda conn, model: translate_text.chunk(
-                conn, model, text, job.language or translate_text.AUTO, "ru", lambda _: None,
-                blocks=blocks, subtitle=True, glossary=glossary, tone=tone))
-        answer = await convert(translate_text.numbered(lines), True)
-        group = translate_text.parse_numbered(answer, len(lines))
-        if not group:
-            group = []
-            for line in lines:
-                group.append(await convert(line, False))
-        texts.extend(group)
+    groups = core.DubbingText(cues, job.language)
+    while current := groups.current():
+        text, blocks = current
+        answer = await _when_available(job, "translate", lambda conn, model: translate_text.chunk(
+            conn, model, text, job.language or translate_text.AUTO, "ru", lambda _: None,
+            blocks=blocks, subtitle=True, glossary=glossary, tone=tone))
+        groups.append(answer)
+    texts = groups.finish()
     result = []
     for (a, b, _), text in zip(cues, texts, strict=True):
-        text, task, shortening = core.dub_translation(text, b - a, speeches.SAY_MAX, prompt_catalog.render)
-        if not text:
-            raise audio.AudioError("Разделите запись на фрагменты до 80 реплик")
+        text, task, shortening = core.dubbing_line(text, b - a, speeches.SAY_MAX, prompt_catalog.render, audio.AudioError)
         if task is not None:
             compact = await _when_available(job, "translate", lambda conn, model: translate_text.chunk(
                 conn, model, task, "ru", "ru", lambda _: None, system_override=shortening))
@@ -115,11 +102,7 @@ async def synthesis(job, src, original, translated_cues, temporary, stage):
         path = temporary(".wav" if mime == "audio/wav" else ".mp3")
         await audio.file_io(path.write_bytes, raw)
         length = await audio.probe(path)
-        timing = core.dub_timing(start, end, next_start, length)
-        if timing is None:
-            raise audio.AudioError()
-        timings.append(timing)
-        sounds.append(path)
+        core.dubbing_add_sound(sounds, timings, path, (start, end, next_start), length, audio.AudioError)
     return sounds, timings
 
 
@@ -170,8 +153,8 @@ async def create(job, source, compressed, segments, duration, store):
         marked, downloads = core.dub_captions(russian, original)
         await audio.file_io(subtitles.write_text, marked, "utf-8")
         output = temporary(".mp4")
-        await audio._operate("dub", [source, subtitles, *sounds], output,
-                             **core.dub_parameters(duration, job.dubbing, use_vot, times))
+        inputs, options = core.dubbing_output(source, subtitles, sounds, duration, job.dubbing, use_vot, times)
+        await audio._operate("dub", inputs, output, **options)
         job.files.append(await media.save_stream(job.user_id, chunks(output), "video/mp4", "voiceover.mp4", 1 << 30))
         for name, data in downloads:
             job.files.append(await media.save_async(job.user_id, data, "text/plain", name))

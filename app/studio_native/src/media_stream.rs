@@ -84,7 +84,7 @@ fn media_temporary<'py>(target: &Value<'py>) -> PyResult<Value<'py>> {
 }
 
 #[pyfunction]
-fn media_parts<'py>(
+pub(super) fn media_parts<'py>(
     full: &Value<'py>,
     ident: &str,
     data: &Value<'py>,
@@ -100,7 +100,7 @@ fn media_parts<'py>(
 }
 
 #[pyfunction]
-fn media_cleanup_paths<'py>(
+pub(super) fn media_cleanup_paths<'py>(
     directory: &Value<'py>,
     ident: &str,
     rel_path: &Value<'py>,
@@ -165,7 +165,11 @@ pub(super) fn media_usage_query<'py>(
 }
 
 #[pyfunction]
-fn media_delivery_mime(row: &Value<'_>, name: &str, attachment: bool) -> PyResult<String> {
+pub(super) fn media_delivery_mime(
+    row: &Value<'_>,
+    name: &str,
+    attachment: bool,
+) -> PyResult<String> {
     if attachment {
         Ok("application/octet-stream".to_owned())
     } else if name.ends_with(".thumb.webp") {

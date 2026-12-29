@@ -39,9 +39,9 @@ class CardBusy(Exception):
 
 
 async def _recognize(conn, model: str, data: bytes, mime: str, name: str, language: "str | None") -> str:
-    if not core.asr_release(conn, model, model_options.get, True):
+    deadline = core.dictation_deadline(conn, model, model_options.get, clock.NOW, BUDGET_SEC)
+    if deadline is None:
         return await speech.dictate(conn, model, data, mime, name, language)
-    deadline = clock.NOW() + BUDGET_SEC
     while True:
         await speech.free_card(conn)                          # и перед повтором: кончившуюся генерацию картинок
         try:
@@ -62,10 +62,7 @@ async def dictate(request: Request):
     except UploadError as e:
         raise HTTPException(*core.audio_input_error(e)) from None
     del raw
-    try:
-        language, dialog, chat_id = core.dictation_fields(fields, speech.LANGUAGES)
-    except ValueError as exc:
-        raise HTTPException(422, {"code": "input", "message": str(exc)}) from None
+    language, dialog, chat_id = core.dictation_input(fields, speech.LANGUAGES, HTTPException)
     return {"text": await recognize(uid, data, mime, name, language, dialog=dialog, chat_id=chat_id)}
 
 
@@ -73,8 +70,7 @@ async def recognize(uid: int, data: bytes, mime: str, name: str, language: "str 
                     dialog: "int | None" = None, chat_id: "str | None" = None) -> str:
     """Распознать запись моделью голосового ввода, с теми же сроком и отказами для образца голоса. `dialog` —
     подключение диалога, в чьё поле идёт текст: через Cleaner — внешняя модель отказывает до отправки звука."""
-    conn, model = sections.resolve(uid, "dictation", None, None)
-    cleaner_route.refuse_dialog_speech(uid, dialog, conn, chat_id=chat_id)
+    conn, model = core.dictation_source(uid, dialog, chat_id, sections.resolve, cleaner_route.refuse_dialog_speech)
     try:
         text = await asyncio.wait_for(_recognize(conn, model, data, mime, name, language), BUDGET_SEC)
     except TimeoutError:

@@ -101,7 +101,7 @@ fn worker_download_plan<'py>(
 }
 
 #[pyfunction]
-fn worker_track_plan<'py>(
+pub(super) fn worker_track_plan<'py>(
     run: &Value<'py>,
     output: &Value<'py>,
     inputs: &List<'py>,
@@ -174,7 +174,7 @@ fn worker_track_plan<'py>(
 }
 
 #[pyfunction]
-fn worker_edit_plan<'py>(
+pub(super) fn worker_edit_plan<'py>(
     run: &Value<'py>,
     work: &Value<'py>,
     opts: &Value<'py>,

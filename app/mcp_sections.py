@@ -85,9 +85,7 @@ TRANSCRIBE_PART_MAX = 45 * 60  # 32 kbit/s fits the inline file budget even with
 
 
 def section_tools(section: str) -> set[str]:
-    if section not in TOOLS:
-        raise mcp.refused("Такого раздела MCP нет", "not_found", 404)
-    return TOOLS[section]
+    return core.mcp_section_names(section, TOOLS, mcp.refused)
 
 
 def clean_text(value, limit=60_000):
@@ -288,16 +286,9 @@ def chat_reply(data: dict) -> tuple[str, str | None, dict, dict]:
 async def ask_chat(uid, sid, model, messages, *, target, tool, options, continuing=False, accepted=None):
     require_chat_policy()
     item = mcp.row(uid, sid)
-    if target != (item["url"], mcp_sources.stamp(item["secret_enc"])):
-        raise mcp.refused("Подключение MCP изменилось — отправьте запрос заново", "changed")
-    chosen = model_selection(sid, "chat")
-    if chosen is not None and model not in chosen:
-        raise mcp.refused("Эта модель MCP недоступна для чата. Выберите другую модель.")
-    if len(messages) > chat_message_limit(tool):
-        raise mcp.refused("Контекст превышает предел модели MCP. Продолжите в новом диалоге", "too_large", 413)
-    messages = fit_chat_text(messages, chat_text_layout(tool))
-    if not core.mcp_image_budget(messages, CHAT_IMAGE_URL_MAX, CHAT_IMAGE_TOTAL_MAX):
-        raise mcp.refused("Фото превышают предел модели MCP", "too_large", 413)
+    core.mcp_model_recipient(sid, item, target, model, (mcp_sources.stamp, model_selection, mcp.refused))
+    limits = CHAT_MAX_MESSAGES, CHAT_IMAGE_URL_MAX, CHAT_IMAGE_TOTAL_MAX
+    messages = core.mcp_model_messages(tool, messages, limits, mcp.refused)
     overrides = core.mcp_chat_options(tool, model, options, chat_sampling(tool), continuing, CHAT_MAX_OUTPUT,
                                       (LIMIT_MAX, ENUM_MAX, ENUM_TEXT))
     check_bounds(tool, overrides)
@@ -307,8 +298,7 @@ async def ask_chat(uid, sid, model, messages, *, target, tool, options, continui
         await session.initialize()
         require_chat_policy()
         current = mcp.row(uid, sid)
-        if (not current["enabled"] or not access.tool_allowed(uid, sid, "llm_ask")
-                or current["secret_enc"] != item["secret_enc"] or current["url"] != item["url"]):
+        if not core.mcp_model_current(uid, sid, current, item, access.tool_allowed):
             raise mcp.refused("Инструмент MCP недоступен")
         result = await call(session, "llm_ask", {"model": model, "messages": messages, "wait_seconds": 2, **overrides})
         if accepted is not None:
@@ -335,8 +325,7 @@ async def ask_chat(uid, sid, model, messages, *, target, tool, options, continui
             try:
                 async with asyncio.timeout(DISCOVERY_TIMEOUT):
                     current = mcp.row(uid, sid)
-                    if (current["enabled"] and target == (current["url"], mcp_sources.stamp(current["secret_enc"]))
-                            and access.tool_allowed(uid, sid, "job_cancel")):
+                    if core.mcp_cancel_allowed(uid, sid, current, target, mcp_sources.stamp, access.tool_allowed):
                         catalog = await mcp_sources.catalog(session, DISCOVERY_TIMEOUT)
                         if core.mcp_entry(catalog.tools, "name", "job_cancel", False) is not None:
                             await call(session, "job_cancel", {"job_id": job_id}, timeout=DISCOVERY_TIMEOUT)
@@ -460,15 +449,8 @@ class MediaSource(BaseModel):
 
 
 def media_source_header(request):
-    value = request.headers.get("x-studio-mcp")
-    if value is None:
-        return None
-    try:
-        if len(value) <= PARAMS_MAX:
-            return MediaSource.model_validate_json(unquote(value))
-    except ValidationError:
-        pass
-    raise mcp.refused("Неверные параметры инструмента MCP", "invalid", 422)
+    return core.mcp_media_header(request.headers.get("x-studio-mcp"), PARAMS_MAX, unquote,
+                                 MediaSource.model_validate_json, ValidationError, mcp.refused)
 
 
 def media_source_item(uid, section, source):
@@ -526,12 +508,8 @@ def redeem(request, section, encoded, kind):
 
 async def call(session, name, args, *, timeout=mcp.TIMEOUT, section_tool=False, allow=None):
     def check_section_tool():
-        if allow is not None and not allow():
-            raise mcp.refused("Подключение или права MCP изменились")
-        if section_tool and not access.tool_allowed(session.uid, session.sid, name):
-            raise mcp.refused("Нет доступа к инструменту MCP")
-        if section_tool and mcp.row(session.uid, session.sid)["protected"] and mcp.has_url(args):
-            raise mcp.refused(mcp.URL_REFUSED, "protected")
+        core.mcp_section_invocation(session, name, args, section_tool, allow, access.tool_allowed, mcp)
+
     result = await session.rpc("tools/call", {"name": name, "arguments": args}, max_bytes=RESULT_MAX, timeout=timeout,
                                on_call=check_section_tool if section_tool or allow is not None else None)
     if error := core.mcp_tool_error(name, result):
@@ -687,13 +665,8 @@ async def media_result(uid, section, source, session, tool, listed, args):
 
 
 async def transcript_segments(session, result):
-    data = result.get("structuredContent")
-    text = (result_text(data) if isinstance(data, dict) else "") or first_text(result, RESULT_MAX)
-    raw = speech._segments({"segments": data.get("segments")} if isinstance(data, dict) else {})
-    if raw:
-        return [speech.Segment(s.start, s.end, s.speaker, clean_text(s.text, RESULT_MAX)) for s in raw]
-    parsed = speech.segments_from_srt(text) or speech.segments_from_labeled(text)
-    if not parsed and isinstance(data, dict):
+    data, text, parsed = core.mcp_transcript_source(result, speech, RESULT_MAX)
+    if not parsed and data is not None:
         parsed = speech.segments_from_srt(await _srt_file(session, data))
     return parsed or speech._segments({"text": clean_text(text, RESULT_MAX)})
 
@@ -785,49 +758,29 @@ async def upload_artifact_chunks(session, data, mime, name, allow_transfer=None)
     total = len(data)
     args = core.mcp_upload_start(total, mime, name)
     plan = await call(session, ARTIFACT_PREPARE_UPLOAD, args, allow=allow_transfer)
-    aid = uploaded_artifact(plan)["id"]
-    offered = plan["structuredContent"].get("chunk_size")
-    ranges = core.mcp_upload_ranges(total, offered, ARTIFACT_UPLOAD_CHUNK)
-    if ranges is None:
-        raise mcp.refused("MCP вернул неверные параметры загрузки")
+    aid, ranges = core.mcp_chunk_plan(plan, total, ARTIFACT_UPLOAD_CHUNK, uploaded_artifact, mcp.refused)
     for start, end, content_range, extra_timeout in ranges:
         if allow_transfer is not None and not allow_transfer():
             raise mcp.refused("Подключение или права MCP изменились")
         code, part = await http_call(session, "PATCH", f"/artifacts/{aid}/content", content=data[start:end],
                                      headers={"Content-Range": content_range}, timeout=mcp.TIMEOUT + extra_timeout)
-        if code != 200:
-            raise _failed(code, part)
-        if not core.mcp_upload_verified(part, aid, end):
-            raise mcp.refused("MCP не подтвердил загрузку файла")
+        core.mcp_chunk_receipt(code, part, aid, end, _failed, mcp.refused)
     checksum = core.mcp_upload_checksum(data)
     if allow_transfer is not None and not allow_transfer():
         raise mcp.refused("Подключение или права MCP изменились")
     code, done = await http_call(session, "POST", f"/artifacts/{aid}/complete", content=checksum,
                                  content_type="application/json")
-    if code != 200:
-        raise _failed(code, done)
-    if not core.mcp_upload_verified(done, aid, None):
-        raise mcp.refused("MCP не подтвердил загрузку файла")
+    core.mcp_chunk_receipt(code, done, aid, None, _failed, mcp.refused)
     return uploaded_artifact({"structuredContent": done})
 
 
 def upload_bytes(file):
-    try:
-        data = core.base64_data(file.data or "")
-    except (ValueError, UnicodeError):
-        raise mcp.refused("Неверные данные файла MCP", "invalid", 422) from None
-    if not data or len(data) > UPLOAD_MAX:
-        raise mcp.refused(f"Файл MCP должен быть непустым и не больше {UPLOAD_MAX >> 20} МиБ", "too_big", 413)
-    return data
+    return core.mcp_checked_bytes(file.data, UPLOAD_MAX, mcp.refused)
 
 
 async def prepare_upload(session, kind, file, *, named=False, original_size=False):
-    name = file.name.strip() if named and isinstance(file.name, str) and file.name.strip() else None
+    name = core.mcp_prepare_file(session, kind, file, named, mcp, protected_policy)
     if file.media_id is not None:
-        item = mcp.row(session.uid, session.sid)
-        protected_policy.require_media(session.uid, protected_policy.mcp_model_trusted(item), file.media_id)
-        if kind != "image" or file.data is not None:
-            raise mcp.refused("Выберите одно исходное фото", "invalid", 422)
         try:
             if original_size:
                 raw = await forms.history_file(session.uid, file.media_id)
@@ -918,32 +871,17 @@ async def run(section: str, sid: int, request: Request):
 
 
 def _check_read_source(uid: int, origin: speeches.Origin, url: str) -> None:
-    restriction = speeches.read_restriction(uid, origin)
-    if restriction and cleaner_route.is_external_url(url):
-        raise HTTPException(409, restriction)
+    issue = core.mcp_read_restriction(uid, origin, url, speeches.read_restriction, cleaner_route.is_external_url)
+    if issue is not None:
+        raise HTTPException(409, issue)
 
 
 async def run_tool(section: str, sid: int, uid: int, body: RunIn, *, stamp=None):
     names = section_tools(section)
     item = mcp.row(uid, sid)
-    mcp.require_destination(item["url"])
-    if stamp is not None and stamp != mcp_sources.stamp(item["secret_enc"]):
-        raise mcp.refused("Подключение или права MCP изменились")
-    if body.origin is not None:
-        if section != "speech" or body.record or body.files or body.voice_id:
-            raise mcp.refused("Неверные параметры инструмента MCP", "invalid", 422)
-        _check_read_source(uid, body.origin, item["url"])
-    try:
-        measured = core.mcp_run_size(section, body.record, body.arguments, speeches.LONG_MAX)
-    except (ValueError, RecursionError):
-        raise mcp.refused("Неверные параметры инструмента MCP", "invalid", 422) from None
-    if measured is None:
-        raise mcp.refused("Текст озвучки больше 200 000 знаков", "too_big", 413)
-    long_speech, size = measured
-    if body.tool not in names or size > PARAMS_MAX or not access.tool_allowed(uid, sid, body.tool):
-        raise mcp.refused("Инструмент недоступен в этом разделе MCP", "invalid", 422)
-    if item["protected"] and mcp.has_url(body.arguments):
-        raise mcp.refused(mcp.URL_REFUSED, "protected")
+    handlers = mcp, mcp_sources.stamp, _check_read_source, access.tool_allowed
+    long_speech = core.mcp_section_request(section, (uid, sid, item), body, names, stamp,
+                                           (speeches.LONG_MAX, PARAMS_MAX), handlers)
     session = mcp.Session(item, uid=uid)
     gallery_source = gallery_mask = None
     new_gallery_files = []
@@ -1222,25 +1160,14 @@ def stop_user(uid):
 
 
 async def refresh_history(row):
-    rid, uid, sid = row["id"], row["user_id"], row["server_id"]
+    rid, uid = row["id"], row["user_id"]
     if rid in HISTORY_ACTIVE:
         return
     HISTORY_ACTIVE.add(rid)
     try:
-        if not core.mcp_active_owner(state.DB, uid):
-            stop_user(uid)
-            return
-        if clock.NOW() - row["created"] > HISTORY_MAX_WAIT:
-            end_history(rid, "failed", "Истекло время ожидания задания MCP")
-            return
-        try:
-            item = mcp.row(uid, sid)
-            mcp.require_destination(item["url"])
-            if (not item["enabled"] or row["stamp"] != mcp_sources.stamp(item["secret_enc"])
-                    or not access.tool_allowed(uid, sid, row["tool"])):
-                raise mcp.refused("Подключение или права MCP изменились")
-        except HTTPException:
-            end_history(rid, "failed", "Подключение или права MCP изменились")
+        checks = mcp, mcp_sources.stamp, access.tool_allowed, HTTPException
+        item = core.mcp_history_target(state.DB, row, clock.NOW, HISTORY_MAX_WAIT, checks, (stop_user, end_history))
+        if item is None:
             return
         session = mcp.Session(item, uid=uid)
         try:

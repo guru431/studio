@@ -216,9 +216,7 @@ async def _export(uid, body, items):
 
 def _lookup(conn, uid, bases, body, today):
     def read_text(doc_id, state):
-        if state in ("ready", "done") or knowledge.complete_text(doc_id, conn):
-            return contents(doc_id, conn)
-        return None
+        return core.knowledge_indexed_text(conn, doc_id, state, knowledge.CHUNK_CHARS, knowledge.OVERLAP)
 
     try:
         return core.knowledge_record_page(conn, uid, bases, body, today, read_text, MAX_MATCHES)

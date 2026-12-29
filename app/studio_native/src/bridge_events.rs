@@ -169,7 +169,7 @@ pub(super) fn bridge_phone_turn<'py>(
 }
 
 #[pyfunction]
-fn bridge_recover_batch<'py>(
+pub(super) fn bridge_recover_batch<'py>(
     link: &Obj<'py>,
     items: &Obj<'py>,
     cards: &Dict<'py>,

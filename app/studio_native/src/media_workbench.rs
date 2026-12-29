@@ -29,7 +29,7 @@ fn library_source_list<'py>(files: &Dict<'py>, maximum: usize) -> PyResult<Dict<
 }
 
 #[pyfunction]
-fn library_change_name<'py>(
+pub(super) fn library_change_name<'py>(
     action: &str,
     name: &Value<'py>,
     ids: &Value<'py>,
@@ -50,7 +50,7 @@ fn library_change_name<'py>(
 }
 
 #[pyfunction]
-fn library_response<'py>(
+pub(super) fn library_response<'py>(
     name: &str,
     preview: bool,
     types: &Dict<'py>,
@@ -204,7 +204,7 @@ pub(super) fn media_result_name_at(
 }
 
 #[pyfunction]
-fn media_release_cache<'py>(
+pub(super) fn media_release_cache<'py>(
     cache: &Dict<'py>,
     worker: &Value<'py>,
     tool: &str,

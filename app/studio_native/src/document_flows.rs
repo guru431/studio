@@ -69,7 +69,7 @@ fn document_layout<'py>(
 }
 
 #[pyfunction]
-fn scan_gateway_mode(
+pub(super) fn scan_gateway_mode(
     prompt: &str,
     compact: bool,
     prompts: (&str, &str),
@@ -86,7 +86,7 @@ fn scan_gateway_mode(
 }
 
 #[pyfunction]
-fn scan_gateway_answer<'py>(
+pub(super) fn scan_gateway_answer<'py>(
     data: &Value<'py>,
     compact: bool,
     markdown: bool,
@@ -116,7 +116,7 @@ fn scan_detail<'py>(card: &Dict<'py>, pages: &List<'py>) -> PyResult<Dict<'py>> 
 }
 
 #[pyfunction]
-fn scan_retry_engine(body: &Value<'_>, error: &Value<'_>) -> PyResult<bool> {
+pub(super) fn scan_retry_engine(body: &Value<'_>, error: &Value<'_>) -> PyResult<bool> {
     let selected = !body.getattr("connection_id")?.is_none()
         || body.getattr("model")?.is_truthy()?
         || body.getattr("mcp")?.is_truthy()?;
@@ -141,7 +141,7 @@ pub(super) fn document_mcp_model<'py>(source: &Value<'py>) -> PyResult<Value<'py
 }
 
 #[pyfunction]
-fn translation_photo_parts<'py>(
+pub(super) fn translation_photo_parts<'py>(
     tid: &Value<'py>,
     content: &str,
     dimensions: (u32, f64, f64),
@@ -159,7 +159,7 @@ fn translation_photo_parts<'py>(
 }
 
 #[pyfunction]
-fn translation_repeat_params<'py>(
+pub(super) fn translation_repeat_params<'py>(
     row: &Value<'py>,
     body: &Value<'py>,
     mcp: &Value<'py>,

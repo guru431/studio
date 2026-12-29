@@ -254,7 +254,7 @@ fn pending_tool_key<'py>(
 }
 
 #[pyfunction]
-fn forced_cleaner_issue(
+pub(super) fn forced_cleaner_issue(
     conn: &Value<'_>,
     section: &Value<'_>,
     model: &Value<'_>,

@@ -14,7 +14,7 @@ fn connection_secret(text: &str) -> Option<&str> {
 }
 
 #[pyfunction]
-fn endpoint_problem(
+pub(super) fn endpoint_problem(
     raw: &str,
     url: &Value<'_>,
     ports: &Value<'_>,
@@ -40,7 +40,7 @@ fn endpoint_problem(
 }
 
 #[pyfunction]
-fn provider_problem(
+pub(super) fn provider_problem(
     kind: &str,
     url: &Value<'_>,
     listed: bool,
@@ -81,7 +81,7 @@ fn provider_problem(
 }
 
 #[pyfunction]
-fn gateway_problem(
+pub(super) fn gateway_problem(
     kind: &str,
     cleaner: bool,
     s06: bool,
@@ -120,7 +120,13 @@ fn gateway_problem(
 }
 
 #[pyfunction]
-fn via_problem(kind: &str, cleaner: bool, s06: bool, external: bool, unsupported: bool) -> Problem {
+pub(super) fn via_problem(
+    kind: &str,
+    cleaner: bool,
+    s06: bool,
+    external: bool,
+    unsupported: bool,
+) -> Problem {
     if kind != "openai" || cleaner || s06 || !external {
         Some((
             "via_cleaner",
@@ -199,7 +205,7 @@ pub(super) fn connection_effects(
 }
 
 #[pyfunction]
-fn section_changes(
+pub(super) fn section_changes(
     sections: Vec<String>,
     have: &Value<'_>,
     wanted: &Value<'_>,
@@ -216,7 +222,7 @@ fn section_changes(
 }
 
 #[pyfunction]
-fn section_overview<'py>(
+pub(super) fn section_overview<'py>(
     section: &str,
     names: &Dict<'py>,
     links: &Bound<'py, PyList>,
@@ -277,7 +283,7 @@ fn cleaner_public<'py>(config: &Dict<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn ntfy_origin(url: &Value<'_>) -> PyResult<bool> {
+pub(super) fn ntfy_origin(url: &Value<'_>) -> PyResult<bool> {
     Ok(url.getattr("scheme")?.eq("https")?
         && url.getattr("host")?.is_truthy()?
         && !url.getattr("userinfo")?.is_truthy()?

@@ -51,7 +51,7 @@ fn filter_value(value: &str) -> String {
 }
 
 #[pyfunction]
-fn ldap_filter(group: &str, selector: &str) -> String {
+pub(super) fn ldap_filter(group: &str, selector: &str) -> String {
     format!(
         "(&(objectCategory=person)(objectClass=user)(!(userAccountControl:1.2.840.113556.1.4.803:=2))\
         (memberOf:1.2.840.113556.1.4.1941:={}){selector})",
@@ -60,7 +60,7 @@ fn ldap_filter(group: &str, selector: &str) -> String {
 }
 
 #[pyfunction]
-fn ldap_login(login: &str) -> String {
+pub(super) fn ldap_login(login: &str) -> String {
     let attr = if login.contains('@') {
         "userPrincipalName"
     } else {
@@ -106,7 +106,7 @@ fn ldap_guid_filter(py: Python<'_>, guid: &str) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn ldap_batches(py: Python<'_>, guids: Vec<String>) -> PyResult<Vec<(String, usize)>> {
+pub(super) fn ldap_batches(py: Python<'_>, guids: Vec<String>) -> PyResult<Vec<(String, usize)>> {
     guids
         .chunks(100)
         .map(|batch| {
@@ -121,7 +121,7 @@ fn ldap_batches(py: Python<'_>, guids: Vec<String>) -> PyResult<Vec<(String, usi
 }
 
 #[pyfunction]
-fn ldap_identities<'py>(entries: &Value<'py>) -> PyResult<Bound<'py, PySet>> {
+pub(super) fn ldap_identities<'py>(entries: &Value<'py>) -> PyResult<Bound<'py, PySet>> {
     let invalid = || PyValueError::new_err(());
     let result = PySet::empty(entries.py())?;
     for entry in entries.try_iter()? {
@@ -164,7 +164,9 @@ fn ldap_removed<'py>(rows: &Value<'py>, allowed: &Value<'py>) -> PyResult<Bound<
 }
 
 #[pyfunction]
-fn oidc_basic<'py>(headers: &Bound<'py, PyList>) -> PyResult<Option<Bound<'py, PyBytes>>> {
+pub(super) fn oidc_basic<'py>(
+    headers: &Bound<'py, PyList>,
+) -> PyResult<Option<Bound<'py, PyBytes>>> {
     if headers.len() != 1 {
         return Ok(None);
     }
@@ -190,7 +192,7 @@ fn oidc_basic<'py>(headers: &Bound<'py, PyList>) -> PyResult<Option<Bound<'py, P
 }
 
 #[pyfunction]
-fn oidc_continuation<'py>(cfg: &Value<'py>, flow: &Value<'py>) -> PyResult<Value<'py>> {
+pub(super) fn oidc_continuation<'py>(cfg: &Value<'py>, flow: &Value<'py>) -> PyResult<Value<'py>> {
     let fields = (
         "cleaner-oidc",
         cfg.getattr("issuer")?,
@@ -204,7 +206,7 @@ fn oidc_continuation<'py>(cfg: &Value<'py>, flow: &Value<'py>) -> PyResult<Value
 }
 
 #[pyfunction]
-fn oidc_pending<'py>(
+pub(super) fn oidc_pending<'py>(
     cfg: &Value<'py>,
     plaintext: &Value<'py>,
     flow: &Value<'py>,

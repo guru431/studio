@@ -186,14 +186,9 @@ LINES_FAILED: dict[str, str] = {}
 
 async def recognize(conn, png: bytes, prompt: str = PROMPT, *, model: str | None = None) -> str:
     """Ответ модели на страницу: с PROMPT — Markdown, со своим указанием (`translate_spot`) — его формат."""
-    markdown, timeout = core.scan_gateway_mode(prompt, conn.s06, (PROMPT, RETRY_PROMPT),
-                                                (PAGE_TIMEOUT_SEC, S06_PAGE_TIMEOUT_SEC), OcrError)
-    if model is None:
-        model = core.scan_model(sections.links(conn.user_id, "ocr"), conn.id)
-        if model is None:
-            raise OcrError("выберите модель сканов")
-    model = model_options.api_id(conn, "ocr", model)
-    body = core.scan_payload(model, png, prompt, PROMPT, prompt_catalog.render, MAX_TOKENS, conn.s06)
+    markdown, timeout, body = core.scan_gateway_request(
+        conn, png, prompt, model, (PROMPT, RETRY_PROMPT), ((PAGE_TIMEOUT_SEC, S06_PAGE_TIMEOUT_SEC), MAX_TOKENS),
+        (sections.links, model_options.api_id, prompt_catalog.render), OcrError)
     try:
         r = await upstream.request(conn, "POST", f"{conn.base_url}/pages/ocr", timeout=timeout, json=body)
     except httpx.TimeoutException:
@@ -202,11 +197,8 @@ async def recognize(conn, png: bytes, prompt: str = PROMPT, *, model: str | None
         raise OcrError(f"распознавание недоступно: {type(e).__name__}") from None
     except upstream.UpstreamRefused as e:
         raise OcrError(upstream.refused_words(e, conn)) from None
-    if r.status_code == 503:
-        raise Busy(upstream.message(r) or "карта занята")
-    if r.status_code != 200:
-        raise OcrError(upstream.gateway_error(r, conn))
-    return core.scan_gateway_answer(upstream.json_body(r), conn.s06, markdown, EMPTY, ocr_quality.REPEAT, PageFailed)
+    return core.scan_gateway_reply(r, conn, markdown, upstream, (EMPTY, ocr_quality.REPEAT),
+                                   (Busy, OcrError, PageFailed))
 
 
 async def release(conn, busy=None) -> bool:
@@ -300,16 +292,12 @@ def create(user_id: int, conn, model: str, name: str, *, origin: str, source_med
            pages: list[dict], attachment_id: "str | None" = None, mcp_source=None) -> str:
     """Документ в очередь пользователя (раннер — `kick`). `pages`: `{"n", "state": "waiting"|"layer",
     "media_id", "text"}`. Ждущих уже QUEUE_MAX — 409 busy."""
-    operations.check(user_id)
-    if mcp_source is None:
-        cleaner_route.refuse_ocr(conn, attachment_id is not None and cleaner_route.attachment_routed(attachment_id))
-    _check_queue(user_id)
+    core.scan_admit(user_id, conn, mcp_source, attachment_id, operations, cleaner_route, _check_queue)
     sid, now = uuid.uuid4().hex, clock.NOW()
     with state.transaction(nested=False):
         core.scan_create(state.DB, (sid, user_id, QUEUED, now), (conn, model, mcp_source),
                          (name, source_media_id, origin, attachment_id), pages)
-    JOBS[sid] = Job(id=sid, user_id=user_id, conn=conn, mcp_source=mcp_source, stage_at=now,
-                    epoch=operations.capture(user_id))
+    core.scan_track(JOBS, Job, sid, user_id, (conn, mcp_source), now, operations.capture)
     log.info("распознавание %s: в очереди, %d стр.", sid[:8], len(pages))
     return sid
 
@@ -325,16 +313,12 @@ def retry(user_id: int, scan_id: str, page: "int | None" = None) -> None:
     прежний. У документа из чата текст вложения до итога пуст — ход ждёт документ, как при первой загрузке;
     итог пересобирает его (`attachment_text`). Идёт — 409 `running`, нечего — 409 `nothing`, подключения нет —
     409 `no_connection`, очередь полна — 409 `busy`."""
-    row, pages = core.scan_retry_input(state.DB, user_id, scan_id, page, TERMINAL, HTTPException)
-    conn, source = _saved_source(user_id, row)
-    if conn is not None:
-        cleaner_route.refuse_ocr(conn, _private_scan(scan_id))
-    operations.check(user_id)
-    _check_queue(user_id)
+    row, pages, conn, source = core.scan_retry_plan(
+        state.DB, user_id, scan_id, page, TERMINAL, (_saved_source, _private_scan, cleaner_route.refuse_ocr),
+        (operations.check, _check_queue), HTTPException)
     with state.transaction(nested=False):
         core.scan_requeue(state.DB, scan_id, pages, row, QUEUED)
-    JOBS[scan_id] = Job(id=scan_id, user_id=user_id, conn=conn, mcp_source=source, stage_at=clock.NOW(),
-                        epoch=operations.capture(user_id))
+    core.scan_track(JOBS, Job, scan_id, user_id, (conn, source), clock.NOW(), operations.capture)
     log.info("распознавание %s: заново, %d стр.", scan_id[:8], len(pages))
 
 
@@ -377,9 +361,7 @@ def find_lines(user_id: int, scan_id: str) -> bool:
 
 def kick(user_id: int) -> None:
     """Раннер пользователя, если его нет (с цикла событий)."""
-    task = RUNNERS.get(user_id)
-    if task is None or task.done():
-        RUNNERS[user_id] = asyncio.create_task(_runner(user_id))
+    core.media_start_runner(RUNNERS, user_id, _runner, asyncio.create_task, False)
 
 
 def detail(job: Job) -> str:
@@ -630,8 +612,8 @@ async def _settle() -> None:
     for url, conn in list(LEASED.items()):
         if _scanning():                              # начался документ — слот его
             return
-        if await release(conn, _scanning) and LEASED.get(url) is conn and not _scanning():
-            del LEASED[url]
+        if await release(conn, _scanning):
+            core.scan_finish_lease(LEASED, url, conn, _scanning)
 
 
 def _scanning() -> bool:
@@ -755,13 +737,9 @@ async def _runner(user_id: int) -> None:
     lock_policy.RESTRICTED.set(frozenset())
     try:
         while True:
-            row = core.document_next_job(state.DB, user_id, None)
-            if row is None:
+            job = core.document_take_job(state.DB, user_id, None, JOBS, _finish, INTERRUPTED)
+            if job is None:
                 return
-            job = JOBS.get(row["id"])
-            if job is None:                          # снимка подключения нет — такого быть не должно
-                _finish(row["id"], "error", INTERRUPTED)
-                continue
             # под эпохой документа, а не запроса, запустившего раннер: живой раннер берёт и поставленные после
             # очистки истории
             with operations.restore(job.epoch or operations.snapshot(user_id)):
@@ -774,15 +752,12 @@ async def _runner(user_id: int) -> None:
 async def request_cancel(user_id: int, scan_id: str) -> str:
     """«Отменить»: ждущий — сразу `cancelled`; идущий — `cancelling` (раннер дождётся страницы). Итог — state."""
     row = core.scan_cancel_state(state.DB, scan_id, user_id)
-    if row is None:
-        raise HTTPException(404, {"code": "gone", "message": "такого документа нет"})
-    if row["state"] == "queued":
-        _finish(scan_id, "cancelled", CANCELLED)
-        JOBS.pop(scan_id, None)
+    result, queued, _ = core.document_cancel_request(
+        state.DB, scan_id, row, JOBS, _finish, (CANCELLED, CANCELLING), False, HTTPException)
+    if queued:
         log.info("распознавание %s: отменено в очереди", scan_id[:8])
         settle_later()
-        return "cancelled"
-    return core.document_interrupt(state.DB, scan_id, JOBS.get(scan_id), row["state"], CANCELLING, False)
+    return result
 
 
 def recover() -> None:
@@ -800,11 +775,7 @@ def recover() -> None:
 def lease_lost(user_id: int, connection_id: int) -> None:
     """Распознавание прервано перезапуском (и снимок перевода, `translate.recover`): слот его шлюза, возможно,
     взят — в LEASED, release — `_settle` после старта. Подключения нет — аренда кончится сама."""
-    try:
-        conn = connections.get(user_id, connection_id, gate=False)     # release карты — и без доступа к общему
-    except HTTPException:
-        return
-    LEASED[conn.base_url] = conn
+    core.scan_restore_lease(LEASED, user_id, connection_id, connections.get, HTTPException)
 
 
 def resume_queued() -> None:
@@ -878,8 +849,7 @@ def _page_list(sid: str) -> list[dict]:
     return core.scan_items(core.scan_page_records(state.DB, sid))
 
 
-def _stem(name: str) -> str:
-    return name.rsplit(".", 1)[0] if "." in name else name
+_stem = core.document_stem
 
 
 class _Range(ocr_render.ScanError):
@@ -896,26 +866,14 @@ def _inspect(files: list[tuple[str, bytes]], first: "int | None" = None,
     """Состав загрузки (в потоке): один PDF — (номера его страниц, []), только фото — (номера фото, их форматы
     Pillow). PDF — все страницы или диапазон `first`…`last` (номера исходника с 1, не больше PAGES_MAX страниц;
     одна граница — другая по краю документа); у фото диапазон не действует. Иначе — ScanError словами."""
-    def selection(count, tiff=False):
-        try:
-            return core.scan_numbers(count, first, last, selected, tiff, ocr_render.PAGES_MAX)
-        except ValueError as exc:
-            message = TOO_MANY_PAGES if str(exc) == "many" else BAD_RANGE.format(count)
-            raise _Range(message, count) from None
+    bounds, messages = (first, last, selected), (TOO_MANY_PAGES, BAD_RANGE)
+
+    def selection(count):
+        return core.scan_selection(count, bounds, False, ocr_render.PAGES_MAX, _Range, messages)
 
     kind = core.scan_input(files)
     if kind == "tiff":
-        import io
-        from PIL import Image, ImageOps
-        try:
-            with Image.open(io.BytesIO(files[0][1]), formats=("TIFF",)) as image:
-                pages = selection(image.n_frames, tiff=True)
-                limits = ocr_render.image_upload.VIDEO_PIXELS, ocr_render.MAX_SIDE, documents.DOC_MAX
-                converted = core.scan_tiff(image, pages, files[0][0], limits, ImageOps.exif_transpose, ocr_render._png)
-                return core.scan_tiff_files(files, converted, pages, ocr_render.ScanError,
-                                            (ocr_render.PHOTO_TOO_BIG, TOO_MANY_PAGES))
-        except (OSError, EOFError, Image.DecompressionBombError):
-            raise ocr_render.ScanError(ocr_render.BROKEN) from None
+        return core.scan_tiff_input(files, bounds, ocr_render, documents.DOC_MAX, _Range, messages)
     return core.scan_file_pages(kind, files, selection, ocr_render.pdf_page_count, ocr_render.check_photo,
                                 ocr_render.ScanError, (FORMAT, ocr_render.BROKEN))
 
@@ -960,18 +918,14 @@ async def upload(request: Request):
     except HTTPException:
         await _drop(uid, saved)
         raise
-    if not all(media.alive(uid, m) for m in saved):          # история стёрта, пока шла запись
-        await _drop(uid, saved)
-        raise HTTPException(409, {"code": "gone", "message": "файл удалён во время загрузки"})
-    pages = core.scan_waiting(numbers, saved if formats else None)
     try:
-        sid = create(uid, conn, model, files[0][0], origin="section",
-                     source_media_id=None if formats else saved[0], pages=pages, mcp_source=mcp_source)
-    except HTTPException:                                    # очередь полна
+        sid, count = core.scan_accept_upload(uid, (conn, model, mcp_source), files[0][0], (numbers, saved, formats),
+                                             media.alive, create, HTTPException)
+    except HTTPException:                            # очередь полна или история стёрта во время записи
         await _drop(uid, saved)
         raise
     kick(uid)
-    log.info("ocr %s: принят, %d стр.", sid[:8], len(pages))
+    log.info("ocr %s: принят, %d стр.", sid[:8], count)
     return _out(_row(uid, sid))
 
 
@@ -1090,16 +1044,10 @@ async def retry_scan(sid: str, body: RetryIn, request: Request):
     `connection_id`/`model` (`sections.resolve`) другого движка, чем у документа, — новый документ (`again`): ответ —
     он; тот же движок — как без них. Страницу повторяют только движком документа."""
     uid = request.state.user.id
-    row = _row(uid, sid)
-    if core.scan_retry_engine(body, HTTPException):
-        conn, model, source = _source(uid, body.mcp, body.connection_id, body.model)
-        if source or (conn.id, model) != (row["connection_id"], row["model"]):
-            sid = again(uid, sid, conn, model, mcp_source=source)
-            kick(uid)
-            log.info("ocr %s: заново другим движком", sid[:8])
-            return _out(_row(uid, sid))
-    retry(uid, sid, body.page)
+    sid, changed = core.scan_retry_request(uid, sid, _row(uid, sid), body, (_source, again, retry), HTTPException)
     kick(uid)
+    if changed:
+        log.info("ocr %s: заново другим движком", sid[:8])
     return _out(_row(uid, sid))
 
 
@@ -1213,7 +1161,7 @@ async def layer_state(sid: str, request: Request):
     """Выгрузка pdf готова без карты (`ready`); `error` — отказ последнего поиска строк словами."""
     uid = request.state.user.id
     row = _row(uid, sid)
-    return {"ready": row["state"] in TERMINAL and _lines_conn(uid, row) is None, "error": LINES_FAILED.get(sid)}
+    return core.scan_layer_status(uid, sid, row, TERMINAL, _lines_conn, LINES_FAILED)
 
 
 @router.post("/{sid}/attachments", status_code=201)

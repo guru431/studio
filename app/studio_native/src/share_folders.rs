@@ -9,6 +9,13 @@ type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
 pub fn project_link_entries<'py>(roots: &Value<'py>, children: &Value<'py>) -> PyResult<Dict<'py>> {
+    walk_entries(roots, |key| children.call1((key,)))
+}
+
+pub(super) fn walk_entries<'py>(
+    roots: &Value<'py>,
+    children: impl Fn(Value<'py>) -> PyResult<Value<'py>>,
+) -> PyResult<Dict<'py>> {
     let result = PyDict::new(roots.py());
     let folders = PySet::empty(roots.py())?;
     let mut path = String::new();
@@ -38,7 +45,7 @@ pub fn project_link_entries<'py>(roots: &Value<'py>, children: &Value<'py>) -> P
             if stack.len() > 1 {
                 path.push('/');
             }
-            stack.push((children.call1((key,))?.try_iter()?, path.len()));
+            stack.push((children(key)?.try_iter()?, path.len()));
         }
     }
     Ok(result)

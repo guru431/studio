@@ -140,7 +140,7 @@ pub(super) fn count_secrets(
 }
 
 #[pyfunction]
-fn backup_space(out: &Dict<'_>, size: u64, free: u64, reserve: u64) -> PyResult<bool> {
+pub(super) fn backup_space(out: &Dict<'_>, size: u64, free: u64, reserve: u64) -> PyResult<bool> {
     if free < size || free - size < reserve.max(size / 10) {
         issue(out, "мало места на диске базы: копию проверить негде")?;
         return Ok(false);

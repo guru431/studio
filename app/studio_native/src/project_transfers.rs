@@ -421,7 +421,7 @@ fn project_archive_source<'py>(
 }
 
 #[pyfunction]
-fn project_zip_selection<'py>(
+pub(super) fn project_zip_selection<'py>(
     uid: &Obj<'py>,
     pid: &Obj<'py>,
     ids: &Obj<'py>,

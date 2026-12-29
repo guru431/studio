@@ -60,7 +60,7 @@ fn scan_private(
 }
 
 #[pyfunction]
-fn scan_retry_input<'py>(
+pub(super) fn scan_retry_input<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     sid: &Obj<'py>,
@@ -324,7 +324,7 @@ fn document_stop_waiting(
 }
 
 #[pyfunction]
-fn document_interrupt(
+pub(super) fn document_interrupt(
     db: &Obj<'_>,
     ident: &Obj<'_>,
     job: &Obj<'_>,

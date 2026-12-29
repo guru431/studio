@@ -304,10 +304,7 @@ async def replace_sample(voice_id: str, sample_id: str, request: Request):
 
 async def _save_sample(voice_id: str, request: Request, sample_id: str | None = None):
     uid = request.state.user.id
-    voice = _row(uid, voice_id)
-    previous = _sample_row(uid, voice_id, sample_id) if sample_id else None
-    if previous is None and voice["sample_count"] >= SAMPLES_MAX:
-        raise _bad("samples", f"у голоса не больше {SAMPLES_MAX} образцов")
+    previous = core.voice_previous_sample(uid, voice_id, sample_id, (_row, _sample_row), SAMPLES_MAX, _bad)
     fields, data, mime = await _form(request)
     text = _text(fields.get("text", ""))
     wav, duration = await _sample(uid, fields, data, mime)
@@ -320,12 +317,9 @@ async def _save_sample(voice_id: str, request: Request, sample_id: str | None = 
     try:
         with state.transaction(nested=False):
             operations.check(uid)
-            sample_id = core.voice_save_recording(state.DB, uid, voice_id, (sample_id, mid, text, duration), previous,
-                                                  (_row, _sample_row, _select), (SAMPLES_MAX, clock.NOW, uuid.uuid4))
-            if sample_id is None:
-                if previous is not None:
-                    raise HTTPException(409, {"code": "changed", "message": "образец изменён — откройте голос ещё раз"})
-                raise _bad("samples", f"у голоса не больше {SAMPLES_MAX} образцов")
+            sample_id = core.voice_commit_sample(
+                state.DB, uid, voice_id, (sample_id, mid, text, duration), previous,
+                (_row, _sample_row, _select), (SAMPLES_MAX, clock.NOW, uuid.uuid4), (_bad, HTTPException))
     except BaseException:
         await media.delete_async(uid, mid)
         raise
@@ -389,11 +383,7 @@ class ProbeIn(BaseModel):
 def _probe_model(uid: int, body: ProbeIn):
     """Выбранные подключение и модель «Озвучки»; без выбора — умолчание раздела, а если оно не шлюз srvllm —
     первая отмеченная модель шлюза (голос по образцу есть только у него)."""
-    if body.connection_id is not None or body.model:
-        return sections.resolve(uid, "speech", body.connection_id, body.model)
-    chosen = sections.default(uid, "speech")
-    connection_id, model = core.voice_gateway(chosen, lambda: sections.links(uid, "speech"))
-    return sections.resolve(uid, "speech", connection_id, model)
+    return core.voice_probe_model(uid, body, sections, lambda: sections.links(uid, "speech"))
 
 
 @router.post("/{voice_id}/probe")
@@ -404,12 +394,7 @@ async def probe(voice_id: str, body: ProbeIn, request: Request):
     шлюз держит запрос дольше PROBE_BUDGET_SEC — 504 словами раньше таймаута Apache; одна проба
     пользователя за раз — иначе 409."""
     uid = request.state.user.id
-    text = core.voice_probe(body.text, PROBE_MAX)
-    if text is None:
-        raise _bad("text", f"фраза пробы — от 1 до {PROBE_MAX} знаков")
-    conn, model = _probe_model(uid, body)
-    if error := core.voice_probe_error(conn, PROBING, uid):
-        raise HTTPException(409, error)
+    conn, model, text = core.voice_probe_request(uid, body, PROBE_MAX, _probe_model, PROBING, _bad, HTTPException)
 
     async def run(reference_):
         if model_options.get(conn, "speech", model).get("release_photo"):

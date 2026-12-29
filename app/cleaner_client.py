@@ -58,14 +58,10 @@ async def call(conn, method, path, *, auth_message: str | None = None, preserve_
         raise connections.refused(conn, exc) from None
     except httpx.HTTPError:
         raise refused("Cleaner недоступен: данные не отправлены облачной модели", 502) from None
-    if not response.is_success:
-        # Authentication errors use our words; no credential or provider response is echoed.
-        message = ((auth_message or upstream.gateway_error(response, conn)) if response.status_code in (401, 403)
-                   else upstream.message(response))
-        status = (404 if preserve_missing and response.status_code == 404
-                  else 502 if response.status_code >= 500 else 409)
-        raise refused(message or "Cleaner отказал: запрос не отправлен", status)
-    return upstream.json_body(response) if response.status_code != 204 else {}
+    try:
+        return core.cleaner_client_result(response, conn, auth_message, preserve_missing, upstream)
+    except ValueError as exc:
+        raise refused(*exc.args) from None
 
 
 async def context(conn, resource: str, item_id: str) -> str:
@@ -99,26 +95,17 @@ async def prepare(conn, resource, item_id, model, messages, rules=(), *, local=F
     path = "local-requests" if local else "requests"
     payload = core.cleaner_payload(model, messages, rules, local)
     shown = await call(conn, "POST", f"/chats/{remote}/{path}", json=payload)
-    if connections.snapshot(conn) != snap:
-        raise refused("Подключение изменилось: проверьте запрос ещё раз")
-    if not isinstance(shown.get("receipt"), str):
-        raise refused("Cleaner вернул неверный предпросмотр", 502)
     try:
-        fields = core.cleaner_preview_fields(shown, local)
+        return core.cleaner_prepare_preview(conn, shown, local, (item_id, snap, model, messages, remote),
+                                            (connections.snapshot, Preview, clock.NOW, TICKET_SECONDS))
     except ValueError as exc:
-        raise refused(str(exc), 502) from None
-    preview = Preview(conn.user_id, item_id, conn, snap, model, messages, remote, shown["receipt"],
-                      clock.NOW() + TICKET_SECONDS)
-    if local:
-        preview.route, preview.local_model = "local", fields["destination"]["model"]
-    return preview, fields
+        raise refused(*exc.args) from None
 
 
 def remember(preview):
-    if not core.cleaner_ticket_space(TICKETS, preview, clock.NOW, USER_TICKETS, TICKETS_MAX):
+    ticket = core.cleaner_add_ticket(TICKETS, preview, clock.NOW, USER_TICKETS, TICKETS_MAX, uuid.uuid4)
+    if ticket is None:
         raise refused("Слишком много открытых предпросмотров: повторите позже", 429)
-    ticket = uuid.uuid4().hex
-    TICKETS[ticket] = preview
     return ticket
 
 
@@ -135,16 +122,18 @@ def take(ticket, conn, item_id, model, messages):
 
 async def events(preview):
     conn, remote = preview.conn, preview.remote_id
-    if connections.snapshot(conn) != preview.snapshot:
+    sending = core.cleaner_send_request(preview, connections.snapshot)
+    if sending is None:
         raise refused("Подключение изменилось: проверьте запрос ещё раз")
-    path = "local-requests" if preview.route == "local" else "requests"
-    answer = await call(conn, "POST", f"/chats/{remote}/{path}/send", json={"receipt": preview.receipt})
-    answer_id = answer.get("item_id")
-    if not isinstance(answer_id, str) or not answer_id.isalnum():
+    path, fields = sending
+    answer = await call(conn, "POST", path, json=fields)
+    endpoint = core.cleaner_events_url(conn, remote, answer)
+    if endpoint is None:
         raise refused("Cleaner вернул неверный ответ", 502)
+    answer_id, url = endpoint
     done = False
     try:
-        async with upstream.stream(conn, "GET", f"{conn.base_url}/api/v1/chats/{remote}/answers/{answer_id}/events",
+        async with upstream.stream(conn, "GET", url,
                                    timeout=httpx.Timeout(1900, connect=15)) as response:
             if not response.is_success:
                 raise refused("Не удалось прочитать ответ Cleaner", 502)

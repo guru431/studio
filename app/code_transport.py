@@ -9,7 +9,6 @@ import code_visualizations
 import lock_policy
 import logging
 import project_access
-import re
 import sqlite3
 import state
 from studio_native import core
@@ -44,7 +43,6 @@ def _relay(data: dict) -> Response:
     ~1000) падала 500 на вложенности, которую пропускает разбор кадра моста."""
     return Response(_encode(data), media_type="application/json")
 
-PID_RE = re.compile(r"[0-9a-f]{16}")
 STATUS = {"closed": 409, "pin": 403, "pin_locked": 403, "pin_needed": 409, "not_found": 404, "outside": 403,
           "stale_frame": 409, "permission_revoked": 403, "phone_locked": 409,
           "too_large": 413, "binary": 415, "conflict": 409, "busy": 409, "running": 409, "idle": 409, "gone": 410,
@@ -76,9 +74,7 @@ ACCESS["studio"] = ACCESS["claude"]
 
 
 def require_engine_feature(aid, engine, feature):
-    link = bridge.LINKS.get(aid)
-    if link is not None and feature not in link.hello.get(engine, {}).get("features", ()):
-        raise _refuse(409, "unsupported", "Этот режим или действие недоступны у выбранного помощника")
+    core.workspace_require_feature(bridge.LINKS.get(aid), engine, feature, _refuse)
 
 
 class DiscoveryQuery(BaseModel):
@@ -157,15 +153,11 @@ def response_ready(request, aid):
 
 
 def check_pid(pid: str) -> str:
-    if PID_RE.fullmatch(pid) is None:
-        raise _refuse(422, "project", "неверный проект")
-    return pid
+    return core.workspace_identifier(pid, True, _refuse)
 
 
 def check_chat(chat: str) -> str:
-    if not core.chat_id(chat):
-        raise _refuse(422, "chat", "неверный чат")
-    return chat
+    return core.workspace_identifier(chat, False, _refuse)
 
 
 def _warn(request: Request, aid: int, op: str, error: HTTPException) -> None:
@@ -194,8 +186,7 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
         try:
             data = await bridge.call(aid, op, bridge.tag(request.state.digest),
                                      **({"timeout": reply_timeout} if reply_timeout is not None else {}), **args)
-            if "studio_turn" in args and link.hello.get("android_v1") and data.get("turn") != args["studio_turn"]:
-                raise _refuse(409, "conflict", "Проверьте принятый ход в истории телефона")
+            core.workspace_check_turn(link, args, data, _refuse)
         except BaseException:
             if "studio_turn" in args:
                 studio_cli.finish(aid, args["studio_turn"])
@@ -205,14 +196,9 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
                 link.metadata_reads -= 1
         # The computer may finish its work after logout, expiry, disable or a screen lock.
         # Keeping that result on the computer does not authorize delivery to this request.
-        try:
-            core.workspace_delivery(request, aid, pid, scope is not None, while_locked, (agent, link, args),
-                                    (_session_open, project_access, studio_cli.require, _refuse, bridge.LINKS))
-        except HTTPException as error:
-            error.accepted = data          # мост просьбу уже принял, отказ касается только выдачи ответа
-            raise
-        identity = request.state.user.id, agent["user_id"], aid
-        return core.agent_request_result(data, op, catalog_read, scope, identity, studio_cli.available, project_access.projects)
+        return core.workspace_received(request, aid, (pid, scope), (op, catalog_read, while_locked),
+                                       (agent, link, args), data,
+                                       (_session_open, project_access, studio_cli, _refuse, HTTPException), bridge.LINKS)
     except bridge.Offline:
         error = _refuse(409, "offline", "компьютер не на связи")
     except TimeoutError:
@@ -227,23 +213,11 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
 
 
 def chat_engine(request: Request, aid: int, chat: str | None = None) -> str:
-    selected = request.query_params.get("engine")
-    if selected is not None and selected not in ACCESS:
-        raise _refuse(422, "engine", "неверный помощник")
-    agent = own_agent(request, aid)
-    try:
-        selected = core.bridge_chat_engine(state.DB, selected, request.path_params.get("pid"), agent, chat)
-    except ValueError as exc:
-        raise _refuse(*exc.args) from None
-    if selected == "studio":
-        studio_cli.require(request.state.user.id, agent["user_id"])
-    return selected
+    return core.workspace_engine(state.DB, request, aid, chat, ACCESS, (own_agent, studio_cli.require, _refuse))
 
 
 def require_engine(aid: int, engine: str) -> None:
-    link = bridge.LINKS.get(aid)
-    if reason := core.engine_error(link.hello if link is not None else None, engine):
-        raise _refuse(409, "unsupported", reason)
+    core.workspace_require_engine(bridge.LINKS.get(aid), engine, _refuse)
 
 
 def _event(request: Request, agent: sqlite3.Row, kind: str) -> None:
@@ -285,9 +259,7 @@ _time = core.event_time
 
 
 def require_capability(aid: int, capability: str):
-    link = bridge.LINKS.get(aid)
-    if link is not None and link.hello.get(capability) is not True:
-        raise _refuse(409, "unsupported", "Обновите мост на компьютере для этой возможности")
+    core.workspace_require_feature(bridge.LINKS.get(aid), None, capability, _refuse)
 
 SSE_HEADERS = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
 

@@ -273,10 +273,10 @@ def _base(text: str) -> str:
 
 def _listed(base: str) -> None:
     """Адрес — в списке разрешённых до всякого запроса: иначе 422 `unlisted` с записью, которую добавить."""
-    if upstream.is_allowed(base):
+    entry = core.owui_listing_issue(base, upstream, httpx.URL)
+    if entry is None:
         return
-    entry = core.owui_host(httpx.URL(base), upstream.DEFAULT_PORTS)
-    if entry in upstream.allowlist():
+    if not entry:
         raise HTTPException(422, HTTPS_ONLY)
     raise HTTPException(422, {"code": "unlisted",
                               "message": f"адреса нет в списке разрешённых — попросите администратора добавить {entry}"})
@@ -290,10 +290,7 @@ def _duplicate(uid: int, base: str, owui_user_id: str, skip: int | None = None) 
 
 def shape_error(acc) -> HTTPException:
     """Open WebUI ответил не той формой: версия в словах — чтобы было видно, с какой Студия не сошлась."""
-    if acc.version:
-        return HTTPException(502, {"code": "owui_shape",
-                                   "message": f"Open WebUI {acc.version} ответил не так, как ожидает Студия"})
-    return HTTPException(502, {"code": "owui_shape", "message": "Open WebUI ответил не так, как ожидает Студия"})
+    return HTTPException(502, core.owui_bad_shape(acc.version))
 
 
 def _untrusted(error: BaseException | None) -> bool:
@@ -302,13 +299,7 @@ def _untrusted(error: BaseException | None) -> bool:
 
 
 def _certificate_info(der: bytes) -> dict:
-    info = {"sha256": _fingerprint(der), "subject": None, "not_after": None}
-    try:
-        cert = x509.load_der_x509_certificate(der)
-        info["subject"], info["not_after"] = cert.subject.rfc4514_string(), int(cert.not_valid_after_utc.timestamp())
-    except ValueError:
-        pass
-    return info
+    return core.owui_certificate_info(der, _fingerprint, x509.load_der_x509_certificate)
 
 
 async def _confirm(acc, sha256: str | None, pinned: str | None = None) -> str:
@@ -321,13 +312,13 @@ async def _confirm(acc, sha256: str | None, pinned: str | None = None) -> str:
         raise HTTPException(422, {"code": "unlisted", "message": upstream.refused_words(e, acc)}) from None
     except (OSError, TimeoutError):
         raise HTTPException(503, OFFLINE) from None
-    if pinned and der == ssl.PEM_cert_to_DER_cert(pinned):
-        log.info("owui %s: закреплённый сертификат не прошёл проверку", acc.id)
-        raise HTTPException(502, PINNED_BROKEN)
-    info = _certificate_info(der)
-    if not sha256 or core.owui_fingerprint(sha256) != core.owui_fingerprint(info["sha256"]):
+    pem, info = core.owui_verify_certificate(der, pinned, sha256, ssl, _certificate_info)
+    if pem is not None:
+        return pem
+    if info is not None:
         raise HTTPException(409, {"code": "certificate", "message": CERT_WORDS, **info})
-    return ssl.DER_cert_to_PEM_cert(der)
+    log.info("owui %s: закреплённый сертификат не прошёл проверку", acc.id)
+    raise HTTPException(502, PINNED_BROKEN)
 
 
 @asynccontextmanager
@@ -346,12 +337,15 @@ async def _errors(acc):
         raise HTTPException(503, OFFLINE) from None
 
 
-def _refused(acc, response: httpx.Response) -> None:
-    if response.status_code == 429:
-        raise HTTPException(429, BUSY)
-    if response.status_code >= 500:
+def _refused(acc, response: httpx.Response, missing: dict | None = None) -> None:
+    issue = core.owui_response_status(response.status_code, missing, (BUSY, OFFLINE, REFUSED))
+    if issue is None:
+        return
+    if issue[0] == 503:
         log.info("owui %s: Open WebUI ответил кодом %d", acc.id, response.status_code)
-        raise HTTPException(503, OFFLINE)
+    elif issue[0] == 422:
+        log.info("owui %d: Open WebUI отклонил запрос (код %d)", acc.id, response.status_code)
+    raise HTTPException(*issue)
 
 
 # ---- запросы к Open WebUI ------------------------------------------------------------------------------------------
@@ -397,11 +391,9 @@ async def _signin(acc, email: str, password: str) -> dict:
     "recover", challenge_token}`; без MFA учётка `pending` входит с `role: "pending"`."""
     response = await upstream.request(acc, "POST", f"{acc.base_url}/api/v1/auths/signin", keyless=True,
                                       timeout=TIMEOUT_SEC, json={"email": email, "password": password})
-    if response.status_code in (400, 401, 403):
+    stage, body = core.owui_login_result(acc, response, _refused, upstream.json_body)
+    if stage == "login":
         raise HTTPException(422, LOGIN)
-    _refused(acc, response)
-    body = upstream.json_body(response)
-    stage = core.owui_signin(response.status_code, body)
     if stage == "pending":
         raise HTTPException(422, PENDING)
     if stage == "mfa":
@@ -528,11 +520,10 @@ async def tree(aid: int, request: Request):
     pinned, folders, chats = await asyncio.gather(
         call(acc, "GET", "/api/v1/chats/pinned"), call(acc, "GET", "/api/v1/folders/"),
         call(acc, "GET", "/api/v1/chats/", params={"page": 1}))
-    return {"pinned": _chats(acc, pinned),
-            # папки выключены на сервере или не разрешены учётке — дерево без них
-            "folders": [] if folders.status_code in (403, 404) else
-            _view(acc, lambda rows: core.owui_lists(rows, True), _ok(acc, folders, list)),
-            "chats": _chats(acc, chats)}
+    def read_folders(account, response):
+        return _view(account, lambda rows: core.owui_lists(rows, True), _ok(account, response, list))
+
+    return core.owui_tree_view(acc, pinned, folders, chats, _chats, read_folders)
 
 
 @router.get("/accounts/{aid}/chats")
@@ -730,12 +721,7 @@ async def file_content(aid: int, fid: str, request: Request):
 
 def _cut_status(acc, response: httpx.Response, missing: dict) -> None:
     """Общие отказы отправки: чата (файла) нет — 404; Open WebUI отверг запрос — 422 `owui_refused`."""
-    if response.status_code in (401, 403, 404):
-        raise HTTPException(404, missing)
-    _refused(acc, response)
-    if response.status_code in (400, 413, 422):
-        log.info("owui %d: Open WebUI отклонил запрос (код %d)", acc.id, response.status_code)
-        raise HTTPException(422, REFUSED)
+    _refused(acc, response, missing)
 
 
 async def _attachment(acc, file_id: str) -> dict:
@@ -781,22 +767,19 @@ async def _send_turn(acc, body: SendIn, chat: str | None, parent: str | None,
     Студии (без него Open WebUI не включает встроенные инструменты), историю Open WebUI берёт из своей базы.
     `files` — прежние документы чата и новые вложения-не-картинки, без повторов (как страница Open WebUI 0.13.4).
     → (id чата, id ответа, в очереди ли)."""
-    model = body.model.strip()
-    text = body.text
-    if not text.strip() and not body.files:
+    fields = core.owui_send_input(body)
+    if fields is None:
         raise HTTPException(422, EMPTY)
+    model, text = fields
     require_delivery()
     sid = await owui_link.ensure(acc)
     config_r, settings_r, models_r, previous, *items = await asyncio.gather(
         call(acc, "GET", "/api/config"), call(acc, "GET", "/api/v1/users/user/settings"),
         call(acc, "GET", "/api/models"), _chat_files(acc, chat, parent),
         *(_attachment(acc, file_id) for file_id in body.files))
-    config = _ok(acc, config_r, dict)
-    _refused(acc, settings_r)
-    settings = upstream.json_body(settings_r) if settings_r.status_code == 200 else {}
-    models = _ok(acc, models_r, dict).get("data")
-    draft = core.owui_send_request(config, models, settings, (model, text, sid, chat, parent), previous, items,
-                                   (uuid.uuid4, clock.NOW, APPROVAL_MODES))
+    draft = core.owui_message_request(
+        acc, (config_r, settings_r, models_r), (model, text, sid, chat, parent), previous, items,
+        (_ok, _refused, upstream.json_body), (uuid.uuid4, clock.NOW, APPROVAL_MODES))
     if draft is None:
         raise HTTPException(422, NO_MODEL)
     answer_id, payload = draft
@@ -884,15 +867,8 @@ async def resolve(aid: int, chat: str, body: ResolveIn, request: Request):
     owui_link.track(acc, chat, message_id)
     try:
         response = await call(acc, "POST", f"/api/v1/chats/{chat}/messages/{message_id}/resolve", json=payload)
-        if response.status_code == 409:
-            owui_link.WAITING.pop((aid, chat), None)
+        if not core.owui_resolved(acc, chat, message_id, response, owui_link, (_cut_status, NO_CHAT), _ok):
             raise HTTPException(409, RESOLVED)
-        _cut_status(acc, response, NO_CHAT)
-        result = _ok(acc, response, dict)
-        if not result.get("task_ids"):                                 # ждут решения другие вызовы — ответ не идёт
-            owui_link.untrack(acc.id, message_id)
-        else:
-            owui_link.WAITING.pop((aid, chat), None)
     except BaseException:
         owui_link.untrack(acc.id, message_id)
         raise
@@ -902,8 +878,7 @@ async def resolve(aid: int, chat: str, body: ResolveIn, request: Request):
 
 async def _upload_body(request: Request) -> bytes:
     too_large = HTTPException(413, TOO_LARGE)
-    length = request.headers.get("content-length", "").strip()
-    if length.isdigit() and int(length) > FILE_MAX:
+    if core.owui_upload_too_large(request.headers, FILE_MAX):
         raise too_large
     raw = core.BoundedBody(FILE_MAX)
     async for piece in request.stream():
@@ -957,10 +932,8 @@ async def upload(aid: int, request: Request):
     require_delivery()
     data = await _upload_body(request)
     require_delivery()
-    name = documents.clean_name(unquote(request.headers.get("x-studio-name", "")))
-    mime, image = core.owui_upload_mime(request.headers.get("content-type", ""))
-    response = await call(acc, "POST", "/api/v1/files/?process=false" if image else "/api/v1/files/",
-                          files={"file": (name, data, mime)}, timeout=UPLOAD_SEC)
+    name, image, path, files = core.owui_upload_request(request.headers, data, unquote, documents.clean_name)
+    response = await call(acc, "POST", path, files=files, timeout=UPLOAD_SEC)
     if response.status_code == 413:
         raise HTTPException(413, TOO_LARGE)
     _cut_status(acc, response, NO_FILE)
@@ -972,11 +945,10 @@ async def upload(aid: int, request: Request):
         deadline, stage = clock.NOW() + FILE_WAIT_SEC, "completed"
         while not image:
             status = await call(acc, "GET", f"/api/v1/files/{file_id}/process/status")
-            _cut_status(acc, status, NO_FILE)
-            stage = _ok(acc, status, dict).get("status")
+            stage = core.owui_processing(acc, status, deadline, clock.NOW, (_cut_status, NO_FILE), _ok)
             if stage in ("completed", "failed"):
                 break
-            if clock.NOW() >= deadline:
+            if stage == "timeout":
                 log.info("owui %d: файл не обработан за %d с", acc.id, FILE_WAIT_SEC)
                 raise HTTPException(504, FILE_SLOW)
             await clock.SLEEP(FILE_POLL_SEC)
@@ -1106,6 +1078,14 @@ async def rename(aid: int, body: LabelIn, request: Request):
     return _out(_row(uid, aid))
 
 
+def _check_login(acc, known, found):
+    conflict = core.owui_login_conflict(acc, known, found, _duplicate)
+    if conflict == "other":
+        raise HTTPException(409, OTHER_USER)
+    if conflict == "exists":
+        raise HTTPException(409, EXISTS)
+
+
 @router.post("/accounts/{aid}/login")
 async def relogin(aid: int, body: LoginIn, request: Request):
     uid = request.state.user.id
@@ -1118,24 +1098,16 @@ async def relogin(aid: int, body: LoginIn, request: Request):
         async with _errors(acc):
             acc = await _config_trusting(acc, None)
             found = await _signin(acc, email, body.password)
-            if known and found["id"] != known:
-                raise HTTPException(409, OTHER_USER)
-            if not known and _duplicate(uid, acc.base_url, found["id"], skip=aid):
-                raise HTTPException(409, EXISTS)
+            _check_login(acc, known, found)
             issue = await _session(acc, found["token"])
     try:
         async with owui_tokens.LOCKS.setdefault(aid, asyncio.Lock()):
             auth.recheck(request)
             operations.check(uid)
             current = _who(_row(uid, aid)).get("owui_user_id")
-            if current and current != found["id"]:
-                raise HTTPException(409, OTHER_USER)
-            if not current and _duplicate(uid, acc.base_url, found["id"], skip=aid):
-                raise HTTPException(409, EXISTS)
-            try:
-                old = owui_tokens.load(aid).session_id
-            except owui_tokens.Relogin:
-                old = None
+            _check_login(acc, current, found)
+            previous = core.owui_optional_secret(owui_tokens, aid)
+            old = previous.session_id if previous is not None else None
             handlers = owui_tokens.Secret, owui_tokens.save, security.encrypt, clock.NOW
             core.owui_restore_session(state.DB, acc, current, found, issue, handlers,
                                       (owui_tokens.TOKENS, owui_tokens.TOKEN_SEC))
@@ -1170,20 +1142,13 @@ async def delete_account(aid: int, request: Request):
     async with owui_tokens.LOCKS.setdefault(aid, asyncio.Lock()):
         auth.recheck(request)
         acc = load(uid, aid)
-        try:
-            secret = owui_tokens.load(aid)
-        except owui_tokens.Relogin:
-            secret = None
-        token = owui_tokens._fresh(aid)
-        owui_tokens.forget(aid)
-        core.owui_remove_account(state.DB, aid, uid)
+        secret, token = core.owui_disconnect(state.DB, owui_tokens, aid, uid)
     await owui_link.drop_account(aid)
     if secret is not None:
         if token is None:
             try:
                 refreshed = await upstream.request(acc, "POST", acc.base_url + "/api/v1/auths/sessions/refresh",
-                    keyless=True, timeout=REVOKE_SEC, json={"refresh_token": secret.refresh_token,
-                    "request_id": secret.pending_request_id or uuid.uuid4().hex})
+                    keyless=True, timeout=REVOKE_SEC, json=core.owui_revoke_refresh(secret, uuid.uuid4))
                 token = upstream.json_body(refreshed).get("token") if refreshed.status_code == 200 else None
             except (httpx.HTTPError, upstream.UpstreamRefused):
                 token = None

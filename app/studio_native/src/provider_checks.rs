@@ -15,7 +15,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PySlice, PyString};
 type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
-type ModelRules = (usize, Vec<String>, Vec<(Vec<String>, Vec<String>)>, usize);
+pub(super) type ModelRules = (usize, Vec<String>, Vec<(Vec<String>, Vec<String>)>, usize);
 type Callbacks<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
@@ -280,7 +280,7 @@ fn provider_probe_answer<'py>(
 }
 
 #[pyfunction]
-fn provider_browser_report<'py>(
+pub(super) fn provider_browser_report<'py>(
     conn: &Obj<'py>,
     body: &Obj<'py>,
     previous: Option<&Dict<'py>>,

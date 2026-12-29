@@ -89,38 +89,23 @@ def code_at(secret: bytes, counter: int) -> str:
 
 def matching_step(secret: bytes, code: str, now: float, after: int = -1) -> int | None:
     """Шаг окна ±WINDOW, чей код совпал и который новее `after` (последнего принятого), иначе None."""
-    current = int(now // STEP)
-    for step in range(current - WINDOW, current + WINDOW + 1):
-        if step > after and hmac.compare_digest(code_at(secret, step), code):
-            return step
-    return None
+    return core.authenticator_match(secret, code, now, after, (STEP, WINDOW), code_at, hmac.compare_digest)
 
 
 def _secret(uid: int) -> bytes | None:
-    row = core.authenticator_record(state.DB, uid)
-    if row is None or row[0] is None:
-        return None
-    try:
-        return base64.b32decode(security.decrypt(row[0])) or None
-    except (InvalidToken, ValueError):
-        return None
+    return core.authenticator_state(state.DB, uid, security.decrypt, base64.b32decode, InvalidToken)[1]
 
 
 def status(uid: int) -> str:
     """'on' | 'off' | 'reenter' (секрет есть, но ключ сервера сменился)."""
-    row = core.authenticator_record(state.DB, uid)
-    if row is None or row[0] is None:
-        return "off"
-    return "on" if _secret(uid) is not None else "reenter"
+    return core.authenticator_state(state.DB, uid, security.decrypt, base64.b32decode, InvalidToken)[0]
 
 
 def enabled(uid: int) -> bool:
     current = status(uid)
     if current == "reenter":
         log.warning("totp: cannot read secret for user %d", uid)
-        raise HTTPException(503, {"code": "totp_unavailable", "message":
-                                  "Настройки аутентификатора недоступны. Обратитесь к администратору."})
-    return current == "on"
+    return core.authenticator_available(current, HTTPException)
 
 
 def backup_left(uid: int) -> int:
@@ -133,42 +118,28 @@ def _backup_digest(uid: int, code: str) -> str:
 
 
 def _accept(uid: int, code: str, ip: str | None) -> bool:
-    code, numeric = core.authenticator_input(code, DIGITS, BACKUP_ALPHABET)
-    secret = _secret(uid)
-    if secret is None:
-        return False
-    if numeric:
-        return core.authenticator_advance(state.DB, uid, secret, code, clock.NOW, matching_step)
-    if code and core.authenticator_redeem(state.DB, uid, _backup_digest(uid, code)):
+    accepted, backup = core.authenticator_accept(state.DB, uid, code, (DIGITS, BACKUP_ALPHABET),
+                                                 (_secret, clock.NOW, matching_step, _backup_digest))
+    if backup:
         security_log.record(uid, "totp_backup_used", ip=ip)
-        return True
-    return False
+    return accepted
 
 
 def verify(uid: int, code: str, source: str, ip: str | None) -> bool:
     """Код приложения или резервный код учётки. Попытка резервируется паузой до проверки, верная — возвращается;
     неверная — `totp_fail` в журнал учётки (подробность — login | bridge). Без await: вызывающий сразу заводит
     сессию или ключ компьютера."""
-    email_accounts.throttle("totp-user", str(uid), FAILS, FAIL_SEC)
-    if _accept(uid, code, ip):
-        email_accounts.refund("totp-user", str(uid))
-        return True
-    security_log.record(uid, "totp_fail", detail=source, ip=ip)
-    _fail_notice(uid)
-    return False
+    return core.authenticator_attempt(uid, code, source, ip, (FAILS, FAIL_SEC), email_accounts,
+                                      (_accept, security_log.record, _fail_notice))
 
 
 def _fail_notice(uid: int) -> None:
     """Неверный код бывает только после верного пароля: подбор не должен идти молча. Владельцу — push `service` и
     письмо (почта и SMTP есть), не чаще раза за окно паузы `FAIL_SEC` (счёт — `email_limits`, переживает перезапуск);
     без кода, адреса и ссылок — подробности в журнале безопасности."""
-    try:
-        email_accounts.throttle("totp-notice", str(uid), 1, FAIL_SEC)
-    except HTTPException:
-        return
-    push.notify_later(uid, FAIL_PUSH, "settings/security", "totp-fail", title=push.STUDIO)
-    email = core.mail_recipient(state.DB, uid)["email"]
-    if not email or not account_mail.configured(account_mail.settings()):
+    email = core.authenticator_notice(state.DB, uid, FAIL_SEC, FAIL_PUSH,
+                                      (email_accounts.throttle, HTTPException, push, account_mail))
+    if email is None:
         return
 
     async def send():
@@ -183,10 +154,7 @@ def _fail_notice(uid: int) -> None:
 
 def challenge(uid: int, request: Request, next_: str) -> str:
     """Вызов входа после верного пароля: токен для cookie браузера, без письма."""
-    email_accounts.throttle("code-user", str(uid), 5, 900)
-    email_accounts.throttle("code-ip", auth.client_ip(request), 20, 900)
-    row = core.mail_recipient(state.DB, uid)
-    return email_accounts.new_token(uid, "totp", row["email"] or "", email_accounts.CODE_SEC, next_=next_)
+    return core.authenticator_issue_challenge(state.DB, uid, request, next_, email_accounts, auth.client_ip)
 
 
 def is_challenge(token: str) -> bool:
@@ -195,22 +163,16 @@ def is_challenge(token: str) -> bool:
 
 def check_challenge(token: str, code: str, ip: str):
     """Строка вызова при верном коде (вызов гаснет); неверный — 400 `wrong_code` с `left`, исчерпан — `expired`."""
-    row = email_accounts.token_row(token, "totp")
-    left = email_accounts.reserve_code_attempt(row["digest"])
-    if not verify(row["user_id"], code, "login", ip):
+    row, left = core.authenticator_verify_challenge(token, code, ip, email_accounts, verify)
+    if row is None:
         if left > 0:
             raise HTTPException(400, {"code": "wrong_code", "message": "Неверный код", "left": left})
         raise email_accounts.invalid_token()
-    email_accounts.delete_token(token)
     return row
 
 
 def _passkey_login(request: Request):
-    token = request.cookies.get(email_accounts.CHALLENGE_COOKIE, "")
-    row = email_accounts.token_row(token, "totp")
-    if not enabled(row["user_id"]):
-        raise email_accounts.invalid_token()
-    return token, row
+    return core.authenticator_passkey_login(request, email_accounts, enabled)
 
 
 @router.post("/account/totp/passkey/options")
@@ -230,15 +192,8 @@ async def use_passkey(request: Request):
     data = await email_accounts.public_data(request)
     email_accounts.throttle("verify-code-ip", auth.client_ip(request), 30, 900)
     token, row = _passkey_login(request)
-    try:
-        credential = core.json_decode(data.get("credential", ""))
-    except (ValueError, RecursionError):
-        credential = None
-    if not isinstance(credential, dict):
+    if not core.authenticator_passkey(request, data, token, row, email_accounts, screenlock.verify_sign_in):
         raise HTTPException(422, {"code": "passkey", "message": "Неверный ответ ключа"})
-    email_accounts.reserve_code_attempt(row["digest"])
-    screenlock.verify_sign_in(request, row["user_id"], row["digest"], credential)
-    email_accounts.delete_token(token)
     return email_accounts.finish_challenge(request, row)
 
 
@@ -257,28 +212,24 @@ async def setup(body: SetupIn, request: Request):
     await auth.confirm_password(uid, body.password, "приложение-аутентификатор", digest=request.state.digest)
     if status(uid) == "on":
         raise HTTPException(409, {"code": "totp_on", "message": "Приложение уже подключено. Сначала отключите его."})
-    secret_b32 = base64.b32encode(secrets.token_bytes(SECRET_BYTES)).decode("ascii")
-    ticket = security.encrypt(core.json_encode(["totp-setup", request.state.digest, secret_b32, clock.NOW()])).decode("ascii")
-    login = core.authenticator_login(state.DB, uid)
-    return Response(core.json_encode({"secret": secret_b32, "uri": _uri(secret_b32, login), "ticket": ticket}),
-                    media_type="application/json", headers={"Cache-Control": "no-store"})
+    result = core.authenticator_setup(state.DB, uid, request.state.digest, SECRET_BYTES,
+                                      (secrets.token_bytes, base64.b32encode, security.encrypt, clock.NOW, _uri))
+    return Response(result, media_type="application/json", headers={"Cache-Control": "no-store"})
 
 
 @router.post("/api/me/totp")
 async def enable(body: EnableIn, request: Request):
     uid = request.state.user.id
     try:
-        purpose, digest, secret_b32, issued = core.json_decode(security.decrypt(body.ticket.encode("ascii")))
-        if purpose != "totp-setup" or digest != request.state.digest or not 0 <= clock.NOW() - issued < SETUP_SEC:
-            raise ValueError
-        secret = base64.b32decode(secret_b32)
+        secret_b32, secret = core.authenticator_ticket(body.ticket, request.state.digest, SETUP_SEC,
+                                                       clock.NOW, security.decrypt, base64.b32decode)
     except (InvalidToken, TypeError, ValueError, UnicodeError):
         raise HTTPException(400, {"code": "expired", "message": "Настройка устарела. Начните заново."}) from None
     code, numeric = core.authenticator_input(body.code, DIGITS, BACKUP_ALPHABET)
     step = matching_step(secret, code, clock.NOW()) if numeric else None
     if step is None:
         raise HTTPException(400, {"code": "wrong_code", "message": "Неверный код"})
-    codes = ["".join(secrets.choice(BACKUP_ALPHABET) for _ in range(10)) for _ in range(BACKUP_COUNT)]
+    codes = core.authenticator_recovery_codes(BACKUP_ALPHABET, BACKUP_COUNT, secrets.choice)
     with state.transaction(immediate=True, nested=False):
         if status(uid) == "on":
             raise HTTPException(409, {"code": "totp_on", "message": "Приложение уже подключено. Сначала отключите его."})

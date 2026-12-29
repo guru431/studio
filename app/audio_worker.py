@@ -21,10 +21,7 @@ _slots = asyncio.Semaphore(SLOTS)
 
 
 def clear(root):
-    directory = root / DIRECTORY
-    if directory.exists():
-        shutil.rmtree(directory)
-    directory.mkdir(mode=0o700, parents=True)
+    core.recording_clear_worker(root / DIRECTORY, shutil.rmtree)
 
 
 def _stage(path, sources):
@@ -84,12 +81,8 @@ async def _serve_job(root, binary, reader):
     ready = False
     try:
         await asyncio.wait((work, disconnected), return_when=asyncio.FIRST_COMPLETED)
-        if disconnected.done():
-            return
-        data = work.result()
-        if len(data) > RESULT_MAX:
-            raise audio.AudioError()
-        ready = True
+        data = core.recording_worker_reply(work, disconnected, RESULT_MAX, audio.AudioError)
+        ready = data is not None
         return data
     finally:
         work.cancel()

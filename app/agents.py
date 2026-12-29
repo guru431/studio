@@ -88,59 +88,20 @@ async def enroll(request: Request):
     if auth.foreign_origin(request):
         raise _refuse(ip, 403, "origin", FOREIGN)
     body = await auth.small_body(request, auth.LOGIN_BODY_MAX)
-    if body is None:
-        raise _refuse(ip, 413, "too_long", "слишком длинный запрос")
-    try:
-        data = core.json_decode(body)
-    except ValueError:
-        data = None
-    rotate = request.url.path == "/api/agent/rotate"
-    try:
-        login, password, agent_name, code, next_hash = core.enrollment_fields(data, NAME_MAX, rotate)
-    except ValueError as exc:
-        raise _refuse(ip, 422, *exc.args) from None
-    name = auth.identity_name(login)
-    device = None
-    if rotate:
-        device = _device(request)
-        if device is None or device["platform"] not in (None, "linux") or device["key_hash"] == next_hash:
-            raise _refuse(ip, 401, "key", "ключ компьютера не принят", "замена ключа")
-    if auth.locked(name, ip):
-        raise _refuse(ip, 429, "locked", "слишком много попыток — подождите 15 минут")
+    name, password, agent_name, code, next_hash, device = core.enrollment_request(
+        request, ip, body, NAME_MAX, auth, _device, _refuse)
     uid = await auth.check_password(name, password, ip, source="bridge")
-    if uid is None:
-        raise _refuse(ip, 401, "login", "неверный логин или пароль")
-    if device is not None and device["user_id"] != uid:
-        raise _refuse(ip, 401, "key", "ключ компьютера не принят", "замена ключа")
-    if not email_accounts.has_email(uid):
-        raise _refuse(ip, 428, "email_required", "Сначала подтвердите почту в браузере Студии")
-    if totp.enabled(uid):                # приложение-аутентификатор — вместо письма, как у входа
-        if not code:
-            raise HTTPException(428, {"code": "totp_code",
-                                      "message": "Введите код приложения-аутентификатора и повторите пароль"})
-        if not totp.verify(uid, code, "bridge", ip):
-            raise _refuse(ip, 400, "wrong_code", "Неверный код приложения-аутентификатора")
-    elif core.bridge_email_codes(state.DB, uid):
-        if not code:
-            await email_accounts.login_code(uid, request, "", "bridge")
-            raise HTTPException(428, {"code": "email_code", "message": "Введите код из письма и повторите пароль"})
-        email_accounts.bridge_code(uid, code, ip=ip)
+    if core.enrollment_needs_email(state.DB, uid, device, ip, code, (email_accounts, totp, _refuse, HTTPException)):
+        await email_accounts.login_code(uid, request, "", "bridge")
+        raise HTTPException(428, {"code": "email_code", "message": "Введите код из письма и повторите пароль"})
+    # Без await между проверкой второго фактора и выдачей ключа.
+    result = core.enrollment_commit(state.DB, uid, ip, device, (name, agent_name, next_hash),
+                                    (bridge, security, clock.NOW, security_log.record), _refuse)
     if device is not None:
-        aid = device["id"]
-        outcome = core.bridge_rotate_key(state.DB, uid, device, next_hash, bridge.LINKS)
-        if outcome == "device_online":
-            raise _refuse(ip, 409, "device_online", "Остановите мост перед заменой ключа", "замена ключа")
-        if outcome == "changed":
-            raise _refuse(ip, 409, "changed", "ключ изменился. Проверьте привязку и повторите", "замена ключа")
-        security_log.record(uid, "agent_key_rotate", device="мост", ip=ip)
-        log.info("компьютер %d: ключ заменён", aid)
-        return JSONResponse({"agent_id": aid}, headers={"Cache-Control": "no-store"})
-    # без await после сверки учётки: ключ получает проверенная живая учётка
-    agent_id, key = core.bridge_enroll_device(state.DB, uid, agent_name, security, clock.NOW)
-    bridge.record(uid, agent_id, agent_name, "enroll", ip=ip)
-    log.info("пользователь %d: компьютер %d привязан", uid, agent_id)
-    return JSONResponse({"agent_id": agent_id, "device_key": key, "login": name}, status_code=201,
-                        headers={"Cache-Control": "no-store"})
+        log.info("компьютер %d: ключ заменён", result["agent_id"])
+    else:
+        log.info("пользователь %d: компьютер %d привязан", uid, result["agent_id"])
+    return JSONResponse(result, status_code=200 if device is not None else 201, headers={"Cache-Control": "no-store"})
 
 
 @router.delete("/api/agent/enroll")
@@ -331,11 +292,7 @@ async def replace(request: Request, aid: int, body: Replace):
     await auth.confirm_password(uid, body.password, "замена компьютера", digest=request.state.digest)
     with state.transaction(immediate=True, nested=False):  # после await — строки заново: их могли отозвать
         old, new = _own_pair(uid, aid, body.new_id, replace=True)
-    device, ip = bridge.device(request), auth.client_ip(request)
-    bridge.record(uid, new["id"], new["name"], "revoke", device=device, ip=ip)
-    bridge.record(uid, aid, old["name"], "revoke", device=device, ip=ip)    # прежний ключ
-    bridge.record(uid, aid, old["name"], "enroll", device=device, ip=ip)    # ключ нового компьютера
-    security_log.record(uid, "agent_replace", digest=request.state.digest, ip=ip)
+    core.enrollment_replaced(request, uid, aid, old, new, (bridge, auth.client_ip, security_log.record))
     log.info("пользователь %d: компьютер %d заменён компьютером %d", uid, aid, new["id"])
     await bridge.drop(aid)
     await bridge.drop(new["id"], bridge.CLOSE_RESTART)

@@ -148,7 +148,7 @@ fn notify_set_language<'py>(db: &Obj<'py>, digest: &Obj<'py>, lang: &Obj<'py>) -
 }
 
 #[pyfunction]
-fn notify_subscribe<'py>(
+pub(super) fn notify_subscribe<'py>(
     db: &Obj<'py>,
     uid: i64,
     digest: &Obj<'py>,

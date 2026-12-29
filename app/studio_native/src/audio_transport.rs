@@ -213,7 +213,7 @@ fn audio_compatible(formats: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn dub_translation(
+pub(super) fn dub_translation(
     text: &str,
     duration: u64,
     limit: usize,
@@ -243,7 +243,7 @@ fn dub_translation(
 }
 
 #[pyfunction]
-fn dub_upload<'py>(headers: &Value<'py>, mcp: bool) -> PyResult<Option<DubUpload<'py>>> {
+pub(super) fn dub_upload<'py>(headers: &Value<'py>, mcp: bool) -> PyResult<Option<DubUpload<'py>>> {
     let py = headers.py();
     let mode = headers.call_method1("get", ("x-studio-dub",))?;
     if !mode.is_truthy()? {
@@ -275,7 +275,7 @@ fn dub_upload<'py>(headers: &Value<'py>, mcp: bool) -> PyResult<Option<DubUpload
 }
 
 #[pyfunction]
-fn dub_parameters<'py>(
+pub(super) fn dub_parameters<'py>(
     duration: f64,
     options: &Value<'py>,
     vot: bool,

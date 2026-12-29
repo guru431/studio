@@ -19,8 +19,7 @@ RESTRICTED_UID = ContextVar("studio_locked_user", default=None)
 
 def require_media(uid: int, media_id: str) -> None:
     """Проверяется и при передаче файла источником в другой, незапертый раздел."""
-    selected = RESTRICTED.get()
-    if selected and RESTRICTED_UID.get() in (None, uid) and media_sections(uid, media_id) & selected:
+    if core.session_media_locked(uid, media_id, RESTRICTED.get(), RESTRICTED_UID.get(), media_sections):
         raise HTTPException(423, {"code": "screen_locked", "message": "студия заперта"})
 
 
@@ -38,15 +37,11 @@ def protected(row, section: str | None) -> bool:
 
 
 def locked(digest: str, section: str | None = None) -> bool:
-    row = session(digest)
-    return expired(row) and protected(row, section)
+    return core.session_lock_policy(session(digest), section, clock.NOW(), HEARTBEAT_GRACE)
 
 
 def hidden(digest: str) -> set[str]:
-    row = session(digest)
-    if not expired(row):
-        return set()
-    return core.lock_selection(core.json_decode(row["screen_lock_sections"]), SECTIONS)
+    return core.session_hidden_sections(session(digest), clock.NOW(), HEARTBEAT_GRACE, SECTIONS)
 
 
 def scan_sections(uid: int, sid: str) -> set[str]:
@@ -109,13 +104,6 @@ OPEN_POST = {"/api/dictation", "/api/search", "/api/help/server"}
 
 
 def blocks(request, uid: int, digest: str) -> bool:
-    row = session(digest)
-    if not expired(row):
-        return False
-    result = core.lock_route(request.url.path, request.method, core.json_decode(row["screen_lock_sections"]),
-                             SECTIONS, CROSS_SECTION_ROUTES, OPEN_GET, OPEN_POST)
-    if isinstance(result, bool):
-        return result
-    kind, identifier = result
-    sections = scan_sections(uid, identifier) if kind == "scan" else media_sections(uid, identifier)
-    return bool(sections & hidden(digest))
+    return core.session_blocks(request, uid, digest, session(digest), expired,
+                               (SECTIONS, CROSS_SECTION_ROUTES, OPEN_GET, OPEN_POST),
+                               (scan_sections, media_sections, hidden))

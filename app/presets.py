@@ -45,14 +45,12 @@ class PresetIn(BaseModel):
 
 
 def items(uid, section):
-    rows = core.provider_presets(state.DB, uid, section)
-    return core.preset_items(rows.fetchall())
+    return core.provider_saved_presets(state.DB, uid, section)
 
 
 def save(uid, section, name, values):
-    params, now = core.json_encode(values, ensure_ascii=False), clock.NOW()
-    # без await от проверки до записи: предел и замена по имени не гоняются с другой вкладкой
-    item = core.provider_preset(state.DB, uid, section, name, (params, now), PRESETS_MAX, lambda: uuid.uuid4().hex)
+    # Без await от проверки до записи: предел и замена по имени не гоняются с другой вкладкой.
+    item = core.provider_write_preset(state.DB, uid, section, name, values, PRESETS_MAX, (clock.NOW, lambda: uuid.uuid4().hex))
     if item is None:
         raise HTTPException(409, {"code": "presets",
                                   "message": f"не больше {PRESETS_MAX} пресетов — удалите ненужные"})

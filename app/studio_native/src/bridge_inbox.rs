@@ -11,7 +11,7 @@ type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn incoming_frame<'py>(
+pub(super) fn incoming_frame<'py>(
     message: &Dict<'py>,
     pending: &Dict<'py>,
     maximum: usize,
@@ -123,7 +123,7 @@ fn queue_event(
 type Notice<'py> = (Value<'py>, Dict<'py>, String, String, &'static str);
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn bridge_notification<'py>(
+pub(super) fn bridge_notification<'py>(
     link: &Value<'py>,
     frame: &Value<'py>,
     notify: bool,

@@ -76,7 +76,7 @@ fn dialog_unread_uploads<'py>(
 }
 
 #[pyfunction]
-fn dialog_flag_upload<'py>(db: &Obj<'py>, attachment: &Obj<'py>) -> PyResult<()> {
+pub(super) fn dialog_flag_upload<'py>(db: &Obj<'py>, attachment: &Obj<'py>) -> PyResult<()> {
     db.run(
         "UPDATE attachments SET cleaner_used = 1 WHERE id = ?",
         (attachment,),

@@ -85,7 +85,7 @@ pub(super) fn project_file_fields<'py>(
 }
 
 #[pyfunction]
-fn project_visible_items<'py>(
+pub(super) fn project_visible_items<'py>(
     items: &Value<'py>,
     owner: &Value<'py>,
     protected: &Value<'py>,

@@ -143,7 +143,7 @@ WAV образца, склейка), `dictation` (голосовой ввод), 
   `GET/POST/PUT/DELETE /api/speeches/chats/{id}/share` (вид `speech_chats`: тексты, голос и mp3 готовых записей;
   идущая запись — 409 `running`), подробно — [sharing-export](sharing-export.md#записи-разделов). Уведомление push и ntfy — одно на чат (`speeches._notify`):
   когда кончилась его последняя ждущая или идущая запись, «не получилась», если не получилась хоть одна
-  (`speeches.FAILED`), метка — id чата; «В работе» (`jobs._speech`) — строка на чат с его id.
+  (`speeches.FAILED`), метка — id чата; «В работе» ([лента заданий](../../app/studio_native/src/board_sections.rs)) — строка на чат с его id.
 - «Прочитать» у ответа чата, результата «Перевода» и текста «Сканов» (`speech-read.js` `readAloud`):
   `POST /api/speeches/read {text, origin: {kind: chat|translate|ocr, id}}` снимает разметку (`exports.md_plain`),
   повторно проверяет сессию и поколение истории после разбора текста, затем берёт умолчание

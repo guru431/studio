@@ -35,7 +35,7 @@ fn owui_base(url: &Value<'_>, ports: &Value<'_>) -> PyResult<Option<String>> {
 }
 
 #[pyfunction]
-fn owui_host(url: &Value<'_>, ports: &Value<'_>) -> PyResult<String> {
+pub(super) fn owui_host(url: &Value<'_>, ports: &Value<'_>) -> PyResult<String> {
     let mut host = url.getattr("host")?.extract::<String>()?;
     if host.contains(':') {
         host = format!("[{host}]");
@@ -60,7 +60,7 @@ pub(super) fn owui_id_valid(value: &Value<'_>, path: bool, upload: bool) -> bool
 }
 
 #[pyfunction]
-fn owui_fingerprint(value: &Value<'_>) -> String {
+pub(super) fn owui_fingerprint(value: &Value<'_>) -> String {
     value
         .cast::<PyString>()
         .map(|s| {
@@ -122,7 +122,7 @@ fn has_text(body: &Dict<'_>, key: &str) -> bool {
 }
 
 #[pyfunction]
-fn owui_signin(status: i32, body: &Dict<'_>) -> &'static str {
+pub(super) fn owui_signin(status: i32, body: &Dict<'_>) -> &'static str {
     if status != 200 {
         return "invalid";
     }
@@ -149,7 +149,7 @@ pub(crate) fn owui_identity<'py>(body: &Dict<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn owui_session_valid(status: i32, body: &Dict<'_>, new: bool) -> bool {
+pub(super) fn owui_session_valid(status: i32, body: &Dict<'_>, new: bool) -> bool {
     status == 200
         && (!new || has_text(body, "session_id"))
         && has_text(body, "token")
@@ -232,7 +232,10 @@ fn owui_file_card<'py>(
 }
 
 #[pyfunction]
-fn owui_link_update<'py>(value: &str, previous: &Value<'py>) -> PyResult<Option<Dict<'py>>> {
+pub(super) fn owui_link_update<'py>(
+    value: &str,
+    previous: &Value<'py>,
+) -> PyResult<Option<Dict<'py>>> {
     let shown = if value == "unsupported" {
         "down"
     } else {
@@ -284,7 +287,7 @@ fn owui_pending_ids<'py>(turns: &Dict<'py>, chat: &Value<'py>) -> PyResult<Bound
 }
 
 #[pyfunction]
-fn owui_rekey(
+pub(super) fn owui_rekey(
     turns: &Dict<'_>,
     started: &Dict<'_>,
     inactive: &Dict<'_>,
@@ -303,7 +306,7 @@ fn owui_rekey(
 }
 
 #[pyfunction]
-fn owui_waiting(
+pub(super) fn owui_waiting(
     waiting: &Dict<'_>,
     event: &Dict<'_>,
     aid: &Value<'_>,

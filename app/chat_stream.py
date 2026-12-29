@@ -42,8 +42,7 @@ import web
 
 
 def _http_message(exc: HTTPException) -> str:
-    detail = exc.detail
-    return str(detail.get("message") or "Ошибка запроса") if isinstance(detail, dict) else str(detail)
+    return core.dialog_gateway_message(exc.detail)
 
 
 @dataclass(eq=False)
@@ -190,10 +189,7 @@ class StreamTask:
 
     def _card_free(self) -> None:
         """Шлюз принял запрос: ожидание карты кончилось — страница прячет плашку (`wait {}`)."""
-        if self.card_wait is not None:
-            self.card_wait = None
-            self.fresh = True
-            self.put("wait", None)
+        core.dialog_card_accepted(self)
 
     async def _wait_card(self) -> "str | None":
         """503 шлюза: событие `wait {seconds}` и пауза RETRY_SEC; итог — слова ошибки (ждём дольше WAIT_MAX_SEC)
@@ -331,24 +327,20 @@ class StreamTask:
                     self._cleaner_request(r)
                 if r.status_code != 200:
                     await r.aread()
-                    own = cleaner_route.refusal(r) if routed else None
-                    if routed and own is None and not (silent or part):    # ошибка провайдера: запрос до него дошёл
-                        self._cleaner_request(r)
-                    if own is not None:                         # отказ самого Cleaner: провайдер запроса не получил
+                    handlers = cleaner_route.refusal, cleaner_route.forget, upstream.deployment_failure, chat_context._usage_refused
+                    status = core.dialog_gateway_status(self, r, routed, silent, part, send_usage, handlers)
+                    if status == "cleaner":
                         chat_limits.log.info("чат %s: ответ %s — ход через Cleaner: код %d", self.chat_id[:8], self.message_id[:8],
                                  r.status_code)
-                        if r.status_code == 404 and own[0] == "chat":       # контекст удалили в Cleaner
-                            cleaner_route.forget(self.conn, "chat", self.chat_id)
-                            self.cleaner_chat = None
                         return cleaner_route.words(r), None, [], ""
-                    if r.status_code == 503 and self._card_gateway() and not upstream.deployment_failure(r):
+                    if status == "busy":
                         return None, chat_limits.BUSY, [], ""
-                    if send_usage and chat_context._usage_refused(r):
+                    if status == "usage":
                         core.refused_usage(chat_limits.NO_USAGE, self.conn.id, recipient, chat_limits.CONTEXT_KEEP)
                         chat_limits.log.info("чат %s: ответ %s — подключение %d не приняло stream_options", self.chat_id[:8],
                                  self.message_id[:8], self.conn.id)
                         return await self._round(payload, offer, builtin_only, silent=silent, part=part)
-                    if r.status_code == 400:
+                    if status == "bad":
                         reason, words, ending = core.round_refusal(self, r.text, offer, builtin_only, profiles, chat_limits)
                         if reason == "length":
                             chat_limits.log.info("чат %s: ответ %s — шлюз отказал по длине контекста", self.chat_id[:8],
@@ -398,14 +390,10 @@ class StreamTask:
                                         (chat_context.note_usage, chat_context.ToolCall, chat_limits.MODEL_ABORTED))
 
     def _short_reasoning(self, payload):
-        if self.conn is not None and self.thinking is not None and sections.is_local(self.conn, self.model):
-            payload["chat_template_kwargs"] = {"enable_thinking": False}
-        return payload
+        return core.dialog_short_reasoning(self, payload, sections.is_local)
 
     def _recovery(self, stage):
-        if self.recovery != stage:
-            self.recovery = stage
-            self.put("recovery", {"stage": stage})
+        core.dialog_recovery_event(self, stage)
 
     def _answer_limit_too_big(self) -> bool:
         return core.turn_output_full(self.params, self.limit, chat_limits.RESERVE_TOKENS)
@@ -629,8 +617,7 @@ class StreamTask:
     def _polls(self, c: "chat_context.ToolCall") -> bool:
         """Инструмент MCP с пометкой опроса (`_meta["studio/poll"]`, `mcp_sources.hints`): статус долгого задания —
         законный повтор, его тот же вызов исполняется снова."""
-        hint = self.mcp.confirm_hint(c.name) if self.mcp else None
-        return bool(hint and hint["poll"])
+        return core.dialog_tool_polls(self.mcp, c)
 
     def _seen_key(self, c: "chat_context.ToolCall") -> str:
         """Ключ вызова для `seen`: sha256 имени и аргументов (JSON с сортировкой ключей). Инструмент MCP — по
@@ -770,11 +757,7 @@ class StreamTask:
         while True:
             if clock.NOW() > self.deadline:
                 return self._cut_time()
-            if self.tools and not self._web_on():         # выключили на последнем вызове круга — круг без tools
-                self.tools = []
-            extra = web.specs(self.tools) + (self.mcp.specs if self.mcp else [])
-            builtin = [] if self.builtin_off else chat_tools.specs(self)
-            specs, first, builtin_only = rounds.offer(self, extra, builtin)
+            specs, first, builtin_only = core.dialog_stream_offer(self, rounds, web.specs, chat_tools.specs)
             offer = bool(specs)
             if error := await self._compact(specs):
                 return error
@@ -811,18 +794,7 @@ class StreamTask:
             if action == "continue":
                 self._continue(text)
                 continue
-            continuing = self.recovery == "continue"
-            self._recovery(None)
-            # вызов текстом — только у локальной модели и никогда через Cleaner: замены получают только структурные
-            if offer and not calls:
-                cleaned, calls = self._fallback_calls(text, ending)
-                if calls:
-                    self.answer.replace_tail(len(text), cleaned)
-                    text, self.fresh = cleaned, True
-                    self.put("replace", {"text": self.content})
-                    self._save()
-            # структурный вызов — при любом признаке конца, кроме обрыва (`length`: вызов мог прийти не весь)
-            before = core.round_tools(self, offer, calls, ending)
+            continuing, calls, text, before = core.dialog_stream_tools(self, offer, calls, text, ending)
             if before is None:
                 break
             error = await self._tools(calls, text)

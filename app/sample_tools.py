@@ -46,12 +46,7 @@ def wav_bytes(raw, *, sample):
 
 
 async def voice(send, files, opts):
-    (_, sample), (_, raw) = files
-    text = documents._plain(raw).strip()
-    try:
-        item = core.speech_sample_fields(text, opts, LANGUAGES)
-    except ValueError as exc:
-        raise documents.DocumentError(str(exc)) from None
+    sample, item = core.sample_voice_fields(files, opts, LANGUAGES, documents)
     sample = await asyncio.to_thread(wav_bytes, sample, sample=True)
     result = await send("/v1/audio/speech/clone", method="POST", limit=24 << 20,
                         json=core.sample_voice_payload(item, sample))
@@ -73,9 +68,7 @@ def changed(picture, original):
 
 async def face(send, files, opts):
     (_, src), (_, dst) = files
-    ident = "studio-" + uuid.uuid4().hex
-    source, target = ident+"-source.png", ident+"-target.png"
-    workflow = graph(source, target, opts, ident)
+    ident, source, target, workflow = core.sample_face_plan(uuid.uuid4, opts, graph)
     pictures = [await asyncio.to_thread(image_upload.normalize_image, data) for data in (src, dst)]
     for name, data in zip((source, target), pictures):
         saved = await send("/upload/image", **core.sample_face_request(name, data))
@@ -84,12 +77,11 @@ async def face(send, files, opts):
     job = await send("/prompt", method="POST", json={"prompt": workflow})
     key = core.face_job(job)
     for _ in range(90):
-        info = (await send("/history/" + key)).get(key)
-        if not info:
+        params = core.sample_face_download(await send("/history/" + key), key, ident)
+        if params is None:
             await clock.SLEEP(1)
             continue
-        filename = core.face_output(info, ident)
-        data = await send("/view", params={"filename": filename, "type": "output"}, raw=True, limit=16 << 20)
+        data = await send("/view", params=params, raw=True, limit=16 << 20)
         return "portrait.png", await asyncio.to_thread(changed, data, pictures[1])
     raise TimeoutError()
 

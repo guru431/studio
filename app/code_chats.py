@@ -117,12 +117,7 @@ class Turn(ChatSettings):
 
 
 def _turn_images(images: list[TurnImage], attachments: list[TurnAttachment]) -> tuple[list[dict], list[dict]]:
-    try:
-        return core.agent_turn_files(images, attachments, code_transport.IMAGE_MAX, IMAGES_MAX)
-    except ValueError as exc:
-        raise _refuse(422, "invalid", str(exc)) from None
-    except OverflowError as exc:
-        raise _refuse(413, "too_large", str(exc)) from None
+    return core.workspace_turn_files(images, attachments, code_transport.IMAGE_MAX, IMAGES_MAX, _refuse)
 
 
 class Answer(BaseModel):
@@ -408,20 +403,11 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
     raw = await auth.small_body(request, TURN_BODY_MAX)
     body, before_decode = core.device_turn_body(raw, aid, bridge, Turn.model_validate, TEXT_MAX, NO_TEXT, _refuse)
     images, attachments = await asyncio.to_thread(_turn_images, body.images, body.attachments)
-    link = bridge.LINKS.get(aid)
-    if link is not before_decode:
-        core.device_turn_count(link, bridge, images, attachments, _refuse)
-    engine = core.workspace_turn_engine(request, (aid, pid, chat), op, body, link,
-                                        (chat_engine, require_capability, _editable_prompt, require_engine, _refuse))
-    opencode_settings = _agent_settings(aid, engine, body, request)
-    scope = request.state.user.id, aid, pid, chat, engine
-    try:
-        key, args = core.agent_turn_plan(op, body, opencode_settings, link.hello if link else None,
-                                         scope, (images, attachments), studio_cli.catalog)
-    except ValueError as exc:
-        issue, reason = exc.args
-        message = {"model": NO_MODEL, "effort": NO_EFFORT}.get(issue, reason)
-        raise _refuse(409 if issue == "unsupported" else 422, issue, message) from None
+    scope, key, args = core.workspace_turn_request(
+        request, (aid, pid, chat), op, body, (images, attachments),
+        (chat_engine, require_capability, _editable_prompt, require_engine, _refuse),
+        (bridge, before_decode, _agent_settings, studio_cli.catalog), (NO_MODEL, NO_EFFORT))
+    engine = scope[-1]
     if (prior := await _prior(key)) is not None:
         return _repeated(request, aid, *prior)
     if op == "steer":

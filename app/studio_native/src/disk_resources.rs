@@ -75,7 +75,7 @@ pub(super) fn disk_upload_path<'py>(
 }
 
 #[pyfunction]
-fn disk_collections<'py>(tree: &Value<'py>) -> PyResult<List<'py>> {
+pub(super) fn disk_collections<'py>(tree: &Value<'py>) -> PyResult<List<'py>> {
     let folders = PyList::empty(tree.py());
     for row in dav_resources(tree)? {
         if dav_kind(row.get_item(1)?.cast::<PyDict>()?)? == Some("folder") {
@@ -233,7 +233,7 @@ pub(super) fn disk_download_token<'py>(
 }
 
 #[pyfunction]
-fn disk_download_headers<'py>(
+pub(super) fn disk_download_headers<'py>(
     py: Python<'py>,
     name: &str,
     single: bool,
@@ -250,7 +250,7 @@ fn disk_download_headers<'py>(
 }
 
 #[pyfunction]
-fn disk_put_headers(py: Python<'_>, size: u64) -> PyResult<Dict<'_>> {
+pub(super) fn disk_put_headers(py: Python<'_>, size: u64) -> PyResult<Dict<'_>> {
     Ok(
         obj!(py,"Content-Length"=>size.to_string(),"Content-Type"=>"application/octet-stream","If-None-Match"=>"*"),
     )

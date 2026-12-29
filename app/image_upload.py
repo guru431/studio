@@ -4,10 +4,9 @@
 на srvllm держит свою. Студия нормализует фото до PNG раньше шлюза, и её пределы не шире
 пределов переводчика — иначе фото, принятое здесь, отказал бы шлюз."""
 import asyncio
-import io
 import warnings
 
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageOps
 
 import upload_parts
 from studio_native import core
@@ -39,34 +38,19 @@ def decode_form(raw, content_type, *, extra_files=None, file_fields=IMAGE_FIELDS
 
 def normalize_image(raw, max_pixels=MAX_PIXELS, *, fit=True):
     """Decode before queueing; strip metadata and apply EXIF orientation."""
-    limit = f"{max_pixels // 1_000_000} Мп"
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            normalized = core.photo_upload(raw, max_pixels, fit, MAX_PIXELS, ImageOps.exif_transpose)
-            if normalized is None:
-                raise UploadError(f"нужен PNG, JPEG или WebP не больше {limit}")
-            return normalized
-    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError,
-            Image.DecompressionBombWarning):
-        raise UploadError(f"не удалось прочитать фото: нужен PNG, JPEG или WebP до {limit}") from None
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Image.DecompressionBombWarning)
+        return core.image_normalized(raw, max_pixels, fit, MAX_PIXELS, ImageOps.exif_transpose, UploadError)
 
 
-def image_size(raw):
-    with Image.open(io.BytesIO(raw)) as image:
-        return image.size
+image_size = core.image_dimensions
 
 
 def prepare_mask(raw, source):
     """A nonempty grayscale PNG matching the normalized source, without resizing."""
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("error", Image.DecompressionBombWarning)
-            return core.photo_upload_mask(raw, source, image_size, UploadError)
-    except (OSError, ValueError, Image.DecompressionBombError, Image.DecompressionBombWarning) as error:
-        if isinstance(error, UploadError):
-            raise
-        raise UploadError("не удалось прочитать маску") from None
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", Image.DecompressionBombWarning)
+        return core.image_mask_input(raw, source, image_size, UploadError)
 
 
 def restrict_edit(source, edited, mask):

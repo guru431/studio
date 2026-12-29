@@ -79,7 +79,7 @@ fn audio_mp3_files(py: Python<'_>, paths: Vec<PathBuf>) -> bool {
 }
 
 #[pyfunction]
-fn video_prepare_frame<'py>(
+pub(super) fn video_prepare_frame<'py>(
     data: &Value<'py>,
     source: &Value<'py>,
     body: &Value<'py>,

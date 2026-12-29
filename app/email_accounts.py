@@ -123,16 +123,9 @@ def mail_ready() -> None:
 
 
 def new_token(uid: int, kind: str, email: str, seconds: int, *, code: str | None = None, next_: str = "") -> str:
-    def create(password):
-        token = security.new_token()
-        digest = security.digest(token)
-        if kind == "bridge" and code:
-            secret = hmac.digest(security.derivation_seed().encode(), (digest + ":" + code).encode(), "sha256").hex()
-        else:
-            secret = security.digest(token + ":" + code) if code else None
-        return token, digest, security.digest(password), secret
-
-    token = core.mail_issue(state.DB, uid, kind, email, (clock.NOW(), seconds), create, lambda: auth.login_target(next_))
+    token = core.mail_issue(state.DB, uid, kind, email, (clock.NOW(), seconds),
+                            lambda password: core.mail_token_values(password, kind, code, security, hmac),
+                            lambda: auth.login_target(next_))
     if token is None:
         raise invalid_token()
     return token
@@ -143,11 +136,9 @@ def invalid_token() -> HTTPException:
 
 
 def token_row(token: str, kind: str):
-    row = core.mail_token_record(state.DB, security.digest(token), kind, clock.NOW, CODE_ATTEMPTS, security.digest)
-    if row is None:
-        raise invalid_token()
     import totp
-    if kind in ("login", "bridge") and totp.enabled(row["user_id"]):   # приложение включили, пока шло письмо
+    row = core.mail_token_lookup(state.DB, token, kind, clock.NOW, CODE_ATTEMPTS, security.digest, totp.enabled)
+    if row is None:
         raise invalid_token()
     return row
 
@@ -170,11 +161,8 @@ async def public_data(request: Request) -> dict:
     raw = await auth.small_body(request, auth.LOGIN_BODY_MAX)
     if raw is None:
         raise HTTPException(413, {"code": "too_long", "message": "Слишком длинный запрос"})
-    try:
-        data = core.json_decode(raw)
-    except ValueError:
-        data = None
-    if not core.mail_public_fields(data):
+    data = core.mail_public_data(raw)
+    if data is None:
         raise HTTPException(422, {"code": "invalid", "message": "Неверные данные запроса"})
     return data
 
@@ -188,16 +176,12 @@ def mail_link(kind: str, token: str, requested_origin: str | None) -> str:
 
 
 async def login_code(uid: int, request: Request, next_: str, kind: str = "login") -> str:
-    row = core.mail_recipient(state.DB, uid)
-    mail_ready()
-    ip = auth.client_ip(request)
-    throttle("code-user", str(uid), 5, 900)
-    throttle("code-ip", ip, 20, 900)
-    code = f"{secrets.randbelow(1000000):06d}"
-    token = new_token(uid, kind, row["email"], CODE_SEC, code=code, next_=next_)
+    email, ip, code, token = core.mail_prepare_challenge(
+        state.DB, uid, request, kind, next_, CODE_SEC,
+        (mail_ready, auth.client_ip, throttle, secrets.randbelow, new_token))
     try:
         try:
-            await account_mail.send(row["email"], "Студия: код входа / Studio: sign-in code",
+            await account_mail.send(email, "Студия: код входа / Studio: sign-in code",
                                     "Код входа действует 10 минут. Никому его не сообщайте.\n"
                                     "The sign-in code is valid for 10 minutes. Do not share it with anyone.\n\n" + code)
         except HTTPException:            # письмо не ушло — попытки вернуть
@@ -212,16 +196,18 @@ async def login_code(uid: int, request: Request, next_: str, kind: str = "login"
     return token
 
 
-def check_code(token: str, code: str, kind: str = "login", *, ip: str | None = None):
-    row = token_row(token, kind)
-    left = reserve_code_attempt(row["digest"])
-    if not hmac.compare_digest(security.digest(token + ":" + code), row["secret_hash"]):
-        security_log.record(row["user_id"], "login_code_fail", detail=kind, ip=ip)
-        if left > 0:            # код ещё жив: набрать снова, а не начинать вход заново
+def _verify_code(row, token, code, kind, ip):
+    left = core.mail_validate_code(state.DB, row, token, code, kind, ip,
+                                   (reserve_code_attempt, security, hmac, security_log.record))
+    if left is not None:
+        if left > 0:
             raise HTTPException(400, {"code": "wrong_code", "message": "Неверный код", "left": left})
         raise invalid_token()
-    if not core.mail_consume(state.DB, row["digest"]):
-        raise invalid_token()
+
+
+def check_code(token: str, code: str, kind: str = "login", *, ip: str | None = None):
+    row = token_row(token, kind)
+    _verify_code(row, token, code, kind, ip)
     return row
 
 
@@ -229,15 +215,7 @@ def bridge_code(uid: int, code: str, *, ip: str | None = None) -> None:
     row = core.mail_bridge_record(state.DB, uid, clock.NOW, CODE_ATTEMPTS, security.digest)
     if row is None:
         raise invalid_token()
-    left = reserve_code_attempt(row["digest"])
-    supplied = hmac.digest(security.derivation_seed().encode(), (row["digest"] + ":" + code).encode(), "sha256").hex()
-    if not hmac.compare_digest(supplied, row["secret_hash"]):
-        security_log.record(uid, "login_code_fail", detail="bridge", ip=ip)
-        if left > 0:
-            raise HTTPException(400, {"code": "wrong_code", "message": "Неверный код", "left": left})
-        raise invalid_token()
-    if not core.mail_consume_bridge(state.DB, uid, row["digest"]):
-        raise invalid_token()
+    _verify_code(row, None, code, "bridge", ip)
 
 
 @router.api_route("/account/{screen}", methods=["GET", "HEAD"])
@@ -401,19 +379,11 @@ async def recovery_mail(token: str, email: str, origin: str | None, *, admin: bo
 @router.post("/account/forgot")
 async def forgot(request: Request, tasks: BackgroundTasks):
     data = await public_data(request)
-    throttle("forgot-ip", auth.client_ip(request), 20, 900)
-    identity = data.get("login", "").strip().lower()
     # Известные и неизвестные учётки получают одинаковый ответ; отправка начинается после ответа.
-    throttle("forgot-identity", identity, 3, 900)
-    row = core.mail_recovery_account(state.DB, identity)
-    if row:
-        try:
-            throttle("forgot-user", str(row["id"]), 5, 900)
-        except HTTPException:
-            pass
-        else:
-            token = new_token(row["id"], "reset", row["email"], RESET_SEC)
-            tasks.add_task(recovery_mail, token, row["email"], auth.request_origin(request))
+    recovery = core.mail_recovery_request(state.DB, data, auth.client_ip(request), RESET_SEC,
+                                          (throttle, HTTPException, new_token))
+    if recovery:
+        tasks.add_task(recovery_mail, *recovery, auth.request_origin(request))
     return {"message": "Если учётная запись найдена, на её почту отправлена ссылка восстановления."}
 
 
@@ -577,10 +547,7 @@ async def login_notice(uid: int, when: float, device: str | None, browser: str |
     row = core.mail_notice_account(state.DB, uid)
     if row is None or not row["email"]:
         return
-    try:
-        moment = datetime.fromtimestamp(when, ZoneInfo(row["timezone"])).strftime("%Y-%m-%d %H:%M ") + row["timezone"]
-    except (ValueError, KeyError):
-        moment = datetime.fromtimestamp(when, ZoneInfo("UTC")).strftime("%Y-%m-%d %H:%M UTC")
+    moment = core.mail_notice_moment(when, row["timezone"], datetime.fromtimestamp, ZoneInfo)
     try:
         await account_mail.send(row["email"], "Студия: новый вход / Studio: new sign-in",
                                 core.mail_login_notice(moment, device, browser, system, ip))

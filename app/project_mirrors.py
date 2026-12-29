@@ -186,25 +186,13 @@ def _where(row):
 
 
 def _exclude(grp, agents):
-    """Постоянные исключения группы: оба моста пары обязаны их понимать — иначе прежний мост назначения увидел бы
-    исключённое как лишнее и удалил бы его в копии. Группы уже нет (последнюю другую копию отвязали, компьютер
-    отозван, пока передача ждала очереди) — 404 `gone`."""
-    try:
-        exclude, patterns = mirror_groups.exclusion_policy(grp)
-    except InvalidToken:
-        raise code._refuse(409, "reenter", REENTER) from None
-    except LookupError:
-        raise _gone() from None
-    try:
-        return core.mirror_transfer_policy(agents, exclude, patterns, EXCLUDE_MAX, (EXCLUDE_CAP, PATTERNS_CAP),
-                                           code.require_capability)
-    except ValueError as exc:
-        raise code._refuse(409, "patterns", str(exc)) from None
+    return core.mirror_check_exclusions(grp, agents, mirror_groups.exclusion_policy, EXCLUDE_MAX,
+                                        (EXCLUDE_CAP, PATTERNS_CAP), code.require_capability,
+                                        (code._refuse, _gone, InvalidToken, REENTER))
 
 
 def _groups(aid):
-    link = bridge.LINKS.get(aid)
-    return bool(link and link.hello.get(GROUPS_CAP) is True)
+    return core.workspace_mirror_support(bridge.LINKS.get(aid), GROUPS_CAP, False)
 
 
 def _reasons(aid):
@@ -260,16 +248,8 @@ async def _listed(request, aid, op, **args):
 def _entries(data, *, missing=False, reasons=None, revisions=None):
     """Список файлов моста. Любой пропуск (`kind == "skip"`, причина — короткая строка) становится обычным `SKIP`:
     будущий мост с новой причиной не ломает сравнение; известная причина из `SKIP_REASONS` — в `reasons[путь]`."""
-    entries = data.get("entries")
-    if entries is None and missing and "entries" in data:
-        return None
-    try:
-        entries = core.mirror_entries(entries, MAX_ENTRIES, code.PATH_MAX, SKIP_REASONS, reasons, revisions)
-    except ValueError:
-        raise code._refuse(502, "bridge", "мост вернул неверный список файлов") from None
-    if ".git" in entries and entries[".git"] != DIR:
-        raise code._refuse(409, "conflict", EXTERNAL_GIT)
-    return entries
+    return core.mirror_scan_result(data, missing, (reasons, revisions), (MAX_ENTRIES, code.PATH_MAX, SKIP_REASONS),
+                                   DIR, EXTERNAL_GIT, code._refuse)
 
 
 def _plan(source, destination, baseline, *, windows=False, held=None, revised=()):
@@ -286,16 +266,7 @@ def _portable(entries, platform, source_platform):
 
 
 def _selection(plan, selected, updates, remove):
-    try:
-        return core.mirror_selection(plan["changes"], selected.keep, selected.overwrite, updates, remove)
-    except ValueError as exc:
-        if str(exc) == "keep":
-            raise code._refuse(422, "invalid", "выбранный файл нельзя оставить в копии") from None
-        if str(exc) == "conflict":
-            raise code._refuse(409, "conflict", "в зеркале есть локальные изменения", local=True) from None
-        if str(exc) == "empty":
-            raise code._refuse(422, "invalid", "в плане не осталось изменений") from None
-        raise
+    return core.mirror_selected_changes(plan, selected, updates, remove, code._refuse)
 
 
 def _source_state(raw, previous, pending):
@@ -314,8 +285,7 @@ def _private_destination(aid, project):
 
 
 def _can_discover(aid):
-    link = bridge.LINKS.get(aid)
-    return bool(link and link.hello.get("project_mirror") and link.hello.get(DISCOVERY_CAP))
+    return core.workspace_mirror_support(bridge.LINKS.get(aid), DISCOVERY_CAP, True)
 
 
 async def _fill(request, row, **ask):
@@ -562,8 +532,7 @@ def _attach(uid, aid, pid, found, body, project, folder):
 async def create(aid: int, pid: str, request: Request):
     _owner(request, aid, pid)
     body = await _body(request, Destination)
-    if body.destination == aid or "/" in body.name or body.name.startswith("."):
-        raise code._refuse(422, "invalid", "выберите другой компьютер и имя папки проекта")
+    core.mirror_new_destination(aid, body, code._refuse)
     current = mirror_groups.find(aid, pid)
     found = None
     if current is None or current["root"] is None:
@@ -577,14 +546,8 @@ async def create(aid: int, pid: str, request: Request):
     metadata_only = _can_discover(body.destination)
     flags = {"metadata_only": True} if metadata_only else {}
     target = await _listed(request, body.destination, "mirror_destination", root=body.root, name=body.name, **flags)
-    project = _pid(target)
-    try:
-        folder, exists = core.mirror_destination(target, metadata_only)
-    except ValueError:
-        raise code._refuse(502, "bridge", BAD_DESTINATION) from None
-    if body.existing and not exists:
-        raise code._refuse(404, "not_found", "найденная папка больше недоступна — обновите поиск")
-    _private_destination(body.destination, project)
+    project, folder = core.mirror_attach_target(target, body, metadata_only, _private_destination, code._refuse,
+                                                BAD_DESTINATION)
     _owner(request, aid, pid)
     try:
         with _transaction():
@@ -691,17 +654,12 @@ async def file_diff(aid: int, pid: str, cid: int, request: Request):
             if error.status_code == 404 and not error.detail.get("computer"):
                 return None
             raise
-        value = result.get("text")
-        if not isinstance(value, str) or len(value) > 128 * 1024:
-            raise code._refuse(413, "too_large", "файл слишком велик для просмотра разницы")
-        return value
+        return core.mirror_diff_text(result, code._refuse)
 
     before, after = await asyncio.gather(
         text(other["agent"], "mirror_text", root=other["root"], name=location["name"]),
         text(aid, "read", project=pid))
-    if before is None and after is None:
-        raise code._refuse(404, "not_found", "файл больше не существует")
-    return {"before": before or "", "after": after or ""}
+    return core.mirror_diff_result(before, after, code._refuse)
 
 
 @router.post("/{cid}/sync", status_code=202)

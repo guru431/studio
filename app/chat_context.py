@@ -135,12 +135,8 @@ async def _cancel(streams: list["StreamTask"]) -> None:
         st.task.cancel()
     await asyncio.gather(*(st.task for st in streams), return_exceptions=True)
     for st in streams:
-        status = "error" if st.shutdown else "stopped"
-        thought, metrics = st.thought_out(), st.metrics()
         try:                                         # сбой одного итога не оставляет прочие (и lifespan) без своих
-            if chat_records._finish(st.message_id, st.chat_id, st.content + (INTERRUPTED if st.shutdown else ""), status, *thought,
-                       **metrics):
-                st.put("done", _ended_with(status, thought[1], metrics))
+            core.dialog_cancelled_stream(st, INTERRUPTED, chat_records._finish, _ended_with)
         except Exception as e:                       # noqa: BLE001
             log.warning("чат %s: ответ %s — итог не записан (%s)", st.chat_id[:8], st.message_id[:8], type(e).__name__)
         finally:
@@ -256,14 +252,7 @@ def spec_tokens(specs: list[dict], ratio: float = DEFAULT_RATIO) -> int:
 
 def _usage_refused(response: httpx.Response) -> bool:
     """Отказ только о параметре метрик, без полей `input` и прочего эха запроса."""
-    if response.status_code not in (400, 422):
-        return False
-    body = upstream.json_body(response)
-    detail = body.get("detail")
-    if isinstance(detail, list):
-        return core.usage_detail(detail, USAGE_MARKS)
-    words = upstream.message(response, body=body) if body else response.text[:300]
-    return bool(words and USAGE_REFUSAL.search(words))
+    return core.dialog_usage_refused(response, upstream, USAGE_MARKS, USAGE_REFUSAL)
 
 
 def _usage_of(raw: dict) -> dict:

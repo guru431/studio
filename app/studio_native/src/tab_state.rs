@@ -12,6 +12,20 @@ pub fn workspace_doc<'py>(
     rows: &Value<'py>,
     allowed: &Value<'py>,
 ) -> PyResult<Dict<'py>> {
+    workspace_view(place, rows, |aid, pid| {
+        if let Some(pid) = pid {
+            allowed.call1((aid, pid))?.is_truthy()
+        } else {
+            allowed.call1((aid,))?.is_truthy()
+        }
+    })
+}
+
+pub(super) fn workspace_view<'py>(
+    place: &Value<'py>,
+    rows: &Value<'py>,
+    allowed: impl Fn(&Value<'py>, Option<&Value<'py>>) -> PyResult<bool>,
+) -> PyResult<Dict<'py>> {
     let py = place.py();
 
     let pins = PyList::empty(py);
@@ -22,20 +36,17 @@ pub fn workspace_doc<'py>(
             crate::agent_json::json_decode(&place.get_item("pinned_projects")?)?.try_iter()?
         {
             let item = item?;
-            if allowed
-                .call1((item.get_item("aid")?, item.get_item("pid")?))?
-                .is_truthy()?
-            {
+            if allowed(&item.get_item("aid")?, Some(&item.get_item("pid")?))? {
                 pins.append(item)?;
             }
         }
         let panel = place.get_item("panel_id")?;
-        if allowed.call1((&panel,))?.is_truthy()? {
+        if allowed(&panel, None)? {
             doc.set_item("panel", panel)?;
         }
         let aid = place.get_item("agent_id")?;
         let pid = place.get_item("project")?;
-        if allowed.call1((&aid, &pid))?.is_truthy()? {
+        if allowed(&aid, Some(&pid))? {
             doc.set_item(
                 "place",
                 obj!(py,"aid"=>aid,"pid"=>pid,"view"=>place.get_item("view")?),
@@ -46,7 +57,7 @@ pub fn workspace_doc<'py>(
         let row = row?;
         let aid = row.get_item("agent_id")?;
         let pid = row.get_item("project")?;
-        if allowed.call1((&aid, &pid))?.is_truthy()? {
+        if allowed(&aid, Some(&pid))? {
             projects.append(obj!(py,"aid"=>aid,"pid"=>pid,"tabs"=>crate::agent_json::json_decode(&row.get_item("tabs")?)?,"active"=>row.get_item("active")?))?;
         }
     }

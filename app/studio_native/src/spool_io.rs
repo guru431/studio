@@ -152,7 +152,7 @@ fn spool_log<'py>(path: &V<'py>, opener: &V<'py>, limit: u64) -> PyResult<V<'py>
 }
 
 #[pyfunction]
-fn media_discard(paths: &V<'_>) -> PyResult<()> {
+pub(super) fn media_discard(paths: &V<'_>) -> PyResult<()> {
     let py = paths.py();
     let flags = obj!(py,"missing_ok"=>true);
     for path in paths.try_iter()? {
@@ -166,7 +166,7 @@ fn media_discard(paths: &V<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn media_save_parts(folder: &V<'_>, parts: &V<'_>, replace: &V<'_>) -> PyResult<()> {
+pub(super) fn media_save_parts(folder: &V<'_>, parts: &V<'_>, replace: &V<'_>) -> PyResult<()> {
     let py = folder.py();
     let write = || -> PyResult<()> {
         folder.call_method(

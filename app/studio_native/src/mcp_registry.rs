@@ -224,7 +224,7 @@ fn catalog<'py>(
 }
 
 #[pyfunction]
-fn mcp_catalog_selection<'py>(
+pub(super) fn mcp_catalog_selection<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     item: &Obj<'py>,
@@ -335,7 +335,7 @@ fn mcp_permitted_source<'py>(
 }
 
 #[pyfunction]
-fn mcp_call_access<'py>(
+pub(super) fn mcp_call_access<'py>(
     state: &Obj<'py>,
     session: &Obj<'py>,
     tool: &Obj<'py>,

@@ -64,9 +64,7 @@ class ExportIn(BaseModel):
 
     @model_validator(mode="after")
     def selection_format(self):
-        if self.selection is not None and self.format != "pdf":
-            raise ValueError("selection requires PDF")
-        return self
+        return core.dialog_export_selection(self)
 
 
 def _parts(snapshot: dict, lang: str) -> list[tuple[str, str]]:
@@ -161,15 +159,7 @@ PAUSE = time.sleep
 
 
 def _remove(root: Path) -> None:
-    for pause in CLEANUP_PAUSES:
-        try:
-            shutil.rmtree(root)
-            return
-        except FileNotFoundError:
-            return
-        except OSError:
-            PAUSE(pause)
-    shutil.rmtree(root, ignore_errors=True)
+    core.dialog_pdf_cleanup(root, CLEANUP_PAUSES, shutil.rmtree, PAUSE)
 
 
 _CANCEL_PDF = ContextVar("cancel_pdf", default=None)
@@ -178,18 +168,13 @@ _CANCEL_PDF = ContextVar("cancel_pdf", default=None)
 def _run_converter(argv, *, timeout, **options):
     cancel = _CANCEL_PDF.get()
     with subprocess.Popen(argv, start_new_session=os.name == "posix", **options) as process:
-        deadline = time.monotonic() + timeout
-        while process.poll() is None:
-            left = deadline - time.monotonic()
-            if left <= 0 or cancel and cancel.is_set():
-                with contextlib.suppress(ProcessLookupError):
-                    if os.name == "posix":
-                        os.killpg(process.pid, signal.SIGKILL)
-                    else:
-                        process.kill()
-                raise subprocess.TimeoutExpired(argv, timeout)
-            with contextlib.suppress(subprocess.TimeoutExpired):
-                process.wait(timeout=min(0.25, left))
+        if not core.dialog_pdf_wait(process, timeout, cancel, time.monotonic):
+            with contextlib.suppress(ProcessLookupError):
+                if os.name == "posix":
+                    os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
+            raise subprocess.TimeoutExpired(argv, timeout)
         return subprocess.CompletedProcess(argv, process.returncode)
 
 
@@ -215,8 +200,7 @@ def render_pdf(text: str, *, selection: bool = False) -> bytes:
         started = clock.NOW()
         try:
             _printable(document)
-            source.write_text(document, encoding="utf-8")
-            source.chmod(0o600)
+            core.dialog_pdf_source(source, document)
             result = _run_converter([sys.executable, str(tool), str(source), str(target)],
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     env=env, timeout=PDF_SECONDS + 30)
@@ -287,9 +271,8 @@ def _export_size():
     try:
         yield
     except HTTPException as exc:
-        if isinstance(exc.detail, dict) and exc.detail.get("code") == "share_size":
-            raise HTTPException(413, {"code": "export_size", "message": "переписка слишком большая для экспорта —"
-                                      " выделите часть и скачайте её PDF"}) from None
+        if detail := core.dialog_export_error(exc.detail):
+            raise HTTPException(413, detail) from None
         raise
 
 
@@ -367,15 +350,11 @@ async def _result(uid: int, sid, stamp, aid, mime, room: int, live):
     """An MCP result file spooled to a local temporary file — (file, crc, size) — with the checks of
     `mcp_files.result_file` (server open to the account and on, address and key unchanged); unavailable, gone on
     the server or larger than `room` — None."""
-    if type(sid) is not int or not isinstance(aid, str) or not mcp_sections.ARTIFACT_ID.fullmatch(aid):
+    rules = mcp_sections.ARTIFACT_ID, mcp_sections.TICKET_MIME
+    source = core.dialog_archive_source(uid, sid, stamp, aid, mime, rules, (mcp_client.row, mcp_sources.stamp, HTTPException))
+    if source is None:
         return None
-    try:
-        server = mcp_client.row(uid, sid)
-    except HTTPException:
-        return None
-    if not server["enabled"] or mcp_sources.stamp(server["secret_enc"]) != stamp:
-        return None
-    mime = mime if mime in mcp_sections.TICKET_MIME else "application/octet-stream"
+    server, mime = source
     spool = tempfile.TemporaryFile(dir=state.CFG.tmp_dir)
     transfer = core.ArchiveTransfer(room)
     try:

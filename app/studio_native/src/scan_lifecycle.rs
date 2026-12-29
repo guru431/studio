@@ -129,7 +129,7 @@ fn scan_file_pages<'py>(
 }
 
 #[pyfunction]
-fn scan_tiff_files<'py>(
+pub(super) fn scan_tiff_files<'py>(
     files: &List<'py>,
     converted: &Value<'py>,
     pages: &Value<'py>,

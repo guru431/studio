@@ -280,7 +280,7 @@ fn disk_validate_connection(
 }
 
 #[pyfunction]
-fn disk_check_status(status: u16, expected: Vec<u16>, error: &V<'_>) -> PyResult<()> {
+pub(super) fn disk_check_status(status: u16, expected: Vec<u16>, error: &V<'_>) -> PyResult<()> {
     if expected.contains(&status) {
         return Ok(());
     }
@@ -339,7 +339,7 @@ fn disk_listing<'py>(
 }
 
 #[pyfunction]
-fn disk_assert_item(
+pub(super) fn disk_assert_item(
     status: u16,
     tree: &V<'_>,
     parts: &V<'_>,

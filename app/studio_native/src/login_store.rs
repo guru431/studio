@@ -127,7 +127,7 @@ fn login_success<'py>(
 }
 
 #[pyfunction]
-fn login_confirm_prepare<'py>(
+pub(super) fn login_confirm_prepare<'py>(
     db: &Obj<'py>,
     uid: i64,
     key: &Bound<'py, PyTuple>,
@@ -143,7 +143,7 @@ fn login_confirm_prepare<'py>(
 }
 
 #[pyfunction]
-fn login_confirm_finish<'py>(
+pub(super) fn login_confirm_finish<'py>(
     db: &Obj<'py>,
     uid: i64,
     digest: &Obj<'py>,

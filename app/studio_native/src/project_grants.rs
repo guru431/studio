@@ -37,7 +37,7 @@ pub(super) fn access_query<'py>(
 }
 
 #[pyfunction]
-fn access_predicate<'py>(
+pub(super) fn access_predicate<'py>(
     uid: &Value<'py>,
     kind: &Value<'py>,
     column: &str,

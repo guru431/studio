@@ -102,12 +102,11 @@ def _mib(size: int) -> int:
 def limit_of(found) -> "int | None":
     """Предел файлов чата сервера с каталогом `found`: `mcp_sources.chat_files`, не больше MEDIA_MAX
     (файл, его base64 и тело JSON — в памяти службы); пометки нет — None."""
-    limit = mcp_sources.chat_files(found)
-    return None if limit is None else min(limit, MEDIA_MAX)
+    return core.mcp_upload_limit(found, MEDIA_MAX)
 
 
 def upload_tool(found) -> dict:
-    return next(t for t in found.tools if isinstance(t, dict) and t.get("name") == UPLOAD)
+    return core.mcp_media_tool(found, UPLOAD)
 
 
 def _consent(row) -> dict:
@@ -252,21 +251,17 @@ _PATH_MIME = {".docx": media.DOCX, ".pdf": "application/pdf", ".md": "text/markd
 
 
 async def _result_response(uid, server, tool, entry, request):
-    if not access.tool_allowed(uid, server["id"], tool):
+    rules = mcp_sections.ARTIFACT_ID, mcp_sections.TICKET_MIME
+    source = core.mcp_result_location(uid, server, tool, entry, rules, (access.tool_allowed, _valid_output))
+    if source is None:
         raise HTTPException(404, {"code": "gone", "message": GONE})
-    if "path" in entry:
-        if not _valid_output(entry["path"], tool):
-            raise HTTPException(404, {"code": "gone", "message": GONE})
+    target, mime = source
+    if mime is None:
         import my_files
         session, _ = await my_files._features(server, uid)
-        return await my_files._stream(session, "/files/content", {"X-Studio-Path": my_files._b64(entry["path"])},
+        return await my_files._stream(session, "/files/content", {"X-Studio-Path": my_files._b64(target)},
                                       request, entry.get("name") or "", my_files._not_found)
-    aid = entry.get("aid")
-    if not isinstance(aid, str) or not mcp_sections.ARTIFACT_ID.fullmatch(aid):
-        raise HTTPException(404, {"code": "gone", "message": GONE})
-    mime = entry.get("mime")
-    mime = mime if mime in mcp_sections.TICKET_MIME else "application/octet-stream"
-    return await mcp_sections.relay(mcp_client.Session(server, uid=uid), aid, mime, request, name=entry.get("name") or "")
+    return await mcp_sections.relay(mcp_client.Session(server, uid=uid), target, mime, request, name=entry.get("name") or "")
 
 
 def _result_key(entry):
@@ -350,16 +345,8 @@ async def set_consent(chat_id: str, body: ConsentIn, request: Request):
     группами или выключенный сервер — 404."""
     uid = request.state.user.id
     row = chat._chat_row(uid, chat_id)
-    item = mcp_client.row(uid, body.server_id)
-    if not item["enabled"]:
-        raise mcp_client.refused("Подключение MCP не найдено", "not_found", 404)
-    if body.allow and cleaner_route.dialog_routed(uid, row["connection_id"]):
-        raise mcp_client.refused("Вложения, защищённые Cleaner, нельзя передавать через MCP", "cleaner_forced")
-    if body.allow and not access.tool_allowed(uid, body.server_id, UPLOAD):
-        raise mcp_client.refused("Нет доступа к инструменту MCP")
-    stamp = mcp_sources.stamp(item["secret_enc"])
-    data = core.mcp_attachment_consent(_consent(row), body.server_id, stamp, body.allow, REFUSED)
-    core.mcp_file_permission(state.DB, data, chat_id)
+    checks = mcp_client, cleaner_route.dialog_routed, access.tool_allowed, mcp_sources.stamp, _consent
+    core.mcp_allow_files(state.DB, uid, row, body, (UPLOAD, REFUSED), checks)
     log.info("чат %s: MCP %d — файлы диалога %s", chat_id[:8], body.server_id, "разрешены" if body.allow else "нет")
     return {"mcp_file_consent": consent_state(uid, chat._chat_row(uid, chat_id))}
 

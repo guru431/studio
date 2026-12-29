@@ -18,7 +18,7 @@ fn recycle_reactivate(db: &Obj<'_>, key: &str, ids: &Obj<'_>) -> PyResult<usize>
 }
 
 #[pyfunction]
-fn recycle_reinstate<'py>(
+pub(super) fn recycle_reinstate<'py>(
     db: &Obj<'py>,
     kind: &Obj<'py>,
     uid: i64,

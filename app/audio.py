@@ -65,10 +65,7 @@ def temp(suffix: str) -> Path:
 
 def clean_tmp() -> None:
     """При старте: каталог временных файлов есть и пуст (прерванные задания оставили своё)."""
-    folder = state.CFG.tmp_dir
-    folder.mkdir(parents=True, exist_ok=True)
-    for f in folder.iterdir():
-        f.unlink(missing_ok=True)
+    core.recording_clean_temp(state.CFG.tmp_dir)
     if (root := media_spool.root()) is not None:
         import audio_worker
         audio_worker.clear(root)
@@ -110,12 +107,7 @@ async def transcode(operation, sources, destination, *, start=None, length=None,
 async def probe(path: Path) -> float:
     """Длительность, с: запись декодируется в никуда, время — из отчёта `-progress`."""
     out = await _operate("probe", [path])
-    seconds = core.probe_seconds(out)
-    if seconds is None:
-        raise AudioError()
-    if seconds <= 0:
-        raise AudioError("в записи нет звука")
-    return seconds
+    return core.recording_probe(out, AudioError)
 
 
 async def compress(src: Path, dst: Path) -> None:
@@ -159,11 +151,4 @@ async def join_mp3(parts: list[Path], dst: Path) -> None:
 
 async def remove_temp(*paths: Path) -> None:
     """Убрать все части, даже если во время уборки пришла ещё одна отмена."""
-    def remove():
-        for path in paths:
-            try:
-                path.unlink(missing_ok=True)
-            except OSError as e:
-                log.warning("звук: временный файл не удалён (%s)", type(e).__name__)
-
-    await file_io(remove)
+    await file_io(core.recording_remove_temp, paths, log)

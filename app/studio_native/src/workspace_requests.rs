@@ -127,7 +127,7 @@ fn workspace_request_scope<'py>(
 }
 
 #[pyfunction]
-fn workspace_delivery<'py>(
+pub(super) fn workspace_delivery<'py>(
     request: &Obj<'py>,
     aid: i64,
     pid: &Obj<'py>,
@@ -347,7 +347,7 @@ fn workspace_edit_prompt<'py>(
 }
 
 #[pyfunction]
-fn workspace_turn_engine<'py>(
+pub(super) fn workspace_turn_engine<'py>(
     request: &Obj<'py>,
     scope: Triple<'py>,
     op: &str,

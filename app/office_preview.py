@@ -108,15 +108,11 @@ async def render(data, suffix, binary, target=".pdf"):
 
 
 async def start(root):
-    launcher = shutil.which("soffice")
-    if not launcher:
-        return None
     # oosplash expects a writable /tmp or /var/tmp. The server binary can put its socket in the job directory.
-    binary = Path(launcher).resolve().with_name("soffice.bin")
-    if not os.access(binary, os.X_OK):
+    converter = core.office_find_converter(root, SOCKET, shutil.which, os.access, os.X_OK)
+    if converter is None:
         return None
-    path = root / SOCKET
-    path.unlink(missing_ok=True)
+    binary, path = converter
     slots = asyncio.Semaphore(1)
 
     async def serve(reader, writer):

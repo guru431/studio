@@ -114,8 +114,7 @@ class User:
 
 def client_ip(request: Request) -> str:
     """Последний элемент X-Forwarded-For — его дописал Apache; начало мог прислать сам клиент."""
-    values = request.headers.getlist("x-forwarded-for")
-    return core.forwarded_ip(values, request.client.host if request.client else "?")
+    return core.session_client_ip(request)
 
 
 # ---- сессии ----------------------------------------------------------------
@@ -171,41 +170,25 @@ def end_session(digest: str) -> int | None:
 
 
 def require_admin(request: Request) -> User:
-    user = getattr(request.state, "user", None)
-    if user is None or not user.is_admin:
+    user = core.session_admin(request)
+    if user is None:
         raise HTTPException(403, {"code": "admin", "message": "только для администратора"})
-    request.state.admin_required = True
     return user
 
 
 async def guard(request: Request, call_next):
     """Все /api/* — только с живой сессией; не-GET — ещё и с заголовком CSRF этой сессии; запертой
     сессии — только запросы блокировки. Порядок: сессия → CSRF → блокировка. OPEN_API — без сессии."""
-    path = request.url.path
-    if path != "/api" and not path.startswith("/api/"):
-        return await call_next(request)
-    if path in OPEN_API:
+    if not core.session_requires_guard(request.url.path, OPEN_API):
         return await call_next(request)
     live = _live(request.cookies.get(COOKIE))
-    if live is None:
-        return JSONResponse({"detail": {"code": "login", "message": "нужен вход"}}, status_code=401)
-    user, csrf, renewed, screen = live
     import email_accounts
-    status, digest = core.session_gate(
-        request, user.id, csrf, screen, (COOKIE, CSRF_HEADER, email_accounts.EMAIL_PATHS, SCREEN_LOCK_PATHS),
-        (hmac.compare_digest, security.digest, email_accounts.has_email, lock_policy.blocks),
-    )
-    if status == 403:
-        return JSONResponse({"detail": {"code": "csrf", "message": "обновите страницу"}}, status_code=403)
-    if status == 428:
-        return JSONResponse({"detail": {"code": "email_required", "message": "Подтвердите почту учётной записи"}},
-                            status_code=428, headers={"Cache-Control": "no-store"})
-    if status == 423:
-        response = JSONResponse({"detail": {"code": "screen_locked", "message": "студия заперта"}}, status_code=423,
-                                headers={"Cache-Control": "no-store"})
-    else:
-        request.state.user, request.state.csrf = user, csrf
-        request.state.locked, request.state.digest = screen, digest
+    status, response, user, digest, renewed = core.session_admit(
+        request, live, (COOKIE, CSRF_HEADER, email_accounts.EMAIL_PATHS, SCREEN_LOCK_PATHS),
+        (hmac.compare_digest, security.digest, email_accounts.has_email, lock_policy.blocks), JSONResponse)
+    if status not in (200, 423):
+        return response
+    if status == 200:
         restriction = lock_policy.RESTRICTED.set(frozenset(lock_policy.hidden(digest)))
         viewer = lock_policy.RESTRICTED_UID.set(user.id)
         try:
@@ -218,11 +201,7 @@ async def guard(request: Request, call_next):
         _set_cookie(response, request.cookies[COOKIE])
     # ответы API (токен прямого подключения, csrf в /api/me, чаты) — не в дисковый кеш браузера;
     # свой заголовок (media: private, max-age) остаётся
-    policy = lock_policy.session(digest)
-    if policy and policy["screen_lock"]:
-        response.headers["Cache-Control"] = "no-store"
-    else:
-        response.headers.setdefault("Cache-Control", "no-store")
+    core.session_cache(response.headers, lock_policy.session(digest))
     return response
 
 
@@ -233,20 +212,12 @@ def recheck(request: HTTPConnection) -> None:
     тела, которые разбирает FastAPI, читаются до зависимостей; чтение тела потоком (`small_body`,
     `forms.read_body`, `documents`, запись расшифровки) зовёт её само. Свежая учётка — в `request.state.user`:
     `require_admin` видит роль из базы. Без сессии `guard` (открытые входы, WebSocket) и для GET — ничего."""
-    digest = getattr(request.state, "digest", None)
-    if digest is None or request.scope.get("method") in ("GET", "HEAD"):
-        return
-    live = _live(request.cookies.get(COOKIE), renew=False)
-    if live is None:
+    status = core.session_revalidate(request, COOKIE, SCREEN_LOCK_PATHS, _live, lock_policy, require_admin)
+    if status == 401:
         raise HTTPException(401, {"code": "login", "message": "нужен вход"})
-    user, _, _, screen = live
-    if screen and request.url.path not in SCREEN_LOCK_PATHS and lock_policy.blocks(request, user.id, digest):
+    if status == 423:
         raise HTTPException(423, {"code": "screen_locked", "message": "студия заперта"},
                             headers={"Cache-Control": "no-store"})
-    request.state.user, request.state.locked = user, screen
-    if getattr(request.state, "admin_required", False):
-        require_admin(request)
-    lock_policy.RESTRICTED.set(frozenset(lock_policy.hidden(digest)) if screen else frozenset())
 
 
 async def recheck_after_body(request: HTTPConnection) -> None:
@@ -261,7 +232,7 @@ def _keys(login: str, ip: str) -> list[tuple]:
 
 
 def locked(login: str, ip: str) -> bool:
-    return any(locked_key(key) for key in _keys(login, ip))
+    return core.session_login_paused(_keys(login, ip), locked_key)
 
 
 def locked_key(key: tuple) -> bool:
@@ -295,24 +266,26 @@ async def confirm_password(uid: int, password: str, what: str, message: str = "�
     ошибками запирает только себя: владелец со своего устройства делает аварийный выход и меняет пароль.
     Возвращает проверенный хеш: действие, которое ждёт ещё раз (смена пароля), сверяет его снова. Пустое поле —
     422 до счёта: забытый пароль не тратит попытку (пять пустых нажатий заперли бы и отпирание паролем)."""
-    if not password:
+    status, fields = core.session_password_start(
+        state.DB, uid, password, digest, PASSWORD_ACCOUNT_FAILS, security.DUMMY_HASH,
+        (locked_key, _password_fails, _bucket, clock.NOW))
+    if status == 422:
         raise HTTPException(422, {"code": "password", "message": "Введите пароль учётки"})
-    key = ("pw", uid, digest)
-    if locked_key(key) or _password_fails(uid) >= PASSWORD_ACCOUNT_FAILS:
+    if status == 429:
         log.warning("пользователь %d: %s — пауза", uid, what)
         raise HTTPException(429, {"code": "locked", "message": "слишком много попыток — подождите 15 минут"})
-    attempt, row = core.login_confirm_prepare(state.DB, uid, key, _bucket, clock.NOW)
-    # учётку удалили после проверки сессии — отказ, как неверному паролю (still_valid её не найдёт)
-    stored = row["pw_hash"] if row else security.DUMMY_HASH
+    key, attempt, row, stored = fields
     try:
         ok = await _verify_password(row, password)
     except ldap_auth.Unavailable:
         core.login_refund(state.DB, (attempt,))
         raise HTTPException(503, {"code": "ldap_unavailable", "message": "Каталог LDAP временно недоступен"}) from None
-    if not ok or not still_valid(uid, stored):
+    status = core.session_password_finish(state.DB, uid, digest, ok, (stored, attempt, key),
+                                          (still_valid, clock.NOW, _bucket))
+    if status == 403:
         log.warning("пользователь %d: %s — неверный пароль", uid, what)
         raise HTTPException(403, {"code": "password", "message": message})
-    if not core.login_confirm_finish(state.DB, uid, digest, attempt, clock.NOW(), key, _bucket):
+    if status == 401:
         raise HTTPException(401, {"code": "login", "message": "нужен вход"})
     return stored
 
@@ -355,8 +328,7 @@ def request_origin(request: Request) -> str | None:
 
 
 def foreign_origin(request: Request) -> bool:
-    origin = request.headers.get("origin")
-    return origin is not None and origin != request_origin(request)
+    return core.session_foreign_origin(request, request_origin)
 
 
 async def small_body(request: Request, limit: int) -> bytes | None:
@@ -373,12 +345,7 @@ async def small_body(request: Request, limit: int) -> bytes | None:
 @router.api_route("/login", methods=["GET", "HEAD"])
 async def login_page(request: Request):
     import cleaner_oidc
-    sso = request.query_params.get("continue") == "cleaner" and cleaner_oidc.pending(request) is not None
-    if session_user(request.cookies.get(COOKIE), renew=False):
-        if sso:
-            return RedirectResponse(cleaner_oidc.RESUME_PATH, status_code=303, headers=cleaner_oidc.HEADERS)
-        return RedirectResponse("/", status_code=303)
-    return _login_page(sso=sso)
+    return core.session_login_page(request, COOKIE, cleaner_oidc, session_user, RedirectResponse, _login_page)
 
 
 @router.post("/login")
@@ -392,11 +359,7 @@ async def login(request: Request):
     if body is None:
         log.warning("вход с %s: тело длиннее %d байт", ip, LOGIN_BODY_MAX)
         return _login_page("Слишком длинный запрос", 413)
-    typed, password, next_ = core.login_fields(body)
-    sso = next_ == cleaner_oidc.LOGIN_NEXT and cleaner_oidc.pending(request) is not None
-    if next_ == cleaner_oidc.LOGIN_NEXT and not sso:
-        next_ = ""
-    name = identity_name(typed.lower())
+    typed, password, next_, sso, name = core.session_login_form(body, request, cleaner_oidc, identity_name)
     if locked(name, ip):
         log.warning("вход с %s: пауза", ip)
         return _login_page("Слишком много попыток — подождите 15 минут", 429, typed, sso=sso)
@@ -407,25 +370,15 @@ async def login(request: Request):
     if uid is not None:               # сессия — без await после сверки
         import email_accounts
         import totp
-        row = core.login_mail_setting(state.DB, uid)
         try:
-            if totp.enabled(uid):        # приложение — вместо письма: вход не зависит от SMTP
-                token = totp.challenge(uid, request, next_)
-                response = RedirectResponse("/account/totp", status_code=303)
-                email_accounts.challenge_cookie(response, token)
-                response.headers["Cache-Control"] = "no-store"
-                return response
+            factor = core.session_factor(state.DB, uid, totp.enabled)
+            if factor:
+                token = (totp.challenge(uid, request, next_) if factor == "totp"
+                         else await email_accounts.login_code(uid, request, next_))
+                return core.session_factor_response("/account/" + factor, token, RedirectResponse,
+                                                    email_accounts.challenge_cookie)
         except HTTPException as err:
             return _login_page(err.detail["message"], err.status_code, typed, sso=sso)
-        if row["email_codes"]:
-            try:
-                token = await email_accounts.login_code(uid, request, next_)
-            except HTTPException as err:
-                return _login_page(err.detail["message"], err.status_code, typed, sso=sso)
-            response = RedirectResponse("/account/code", status_code=303)
-            email_accounts.challenge_cookie(response, token)
-            response.headers["Cache-Control"] = "no-store"
-            return response
         return finish_login(uid, request, next_)
     log.warning("вход с %s: неверно", ip)
     return _login_page("Неверный логин или пароль", 401, typed, sso=sso)
@@ -447,11 +400,8 @@ def finish_login(uid: int, request: Request, next_: str = "", *, as_json: bool =
          email_accounts.notice_due, security_log.record),
     )
     log.info("вход с %s: успешно", ip)
-    target = login_target(next_) if email_accounts.has_email(uid) else "/account/email"
-    response = (JSONResponse({"next": target}, headers={"Cache-Control": "no-store"}) if as_json
-                else RedirectResponse(target, status_code=303, headers={"Cache-Control": "no-store"}))
-    _set_cookie(response, value)
-    clear_file_cookie(response)
+    response = core.session_login_response(uid, next_, as_json, value, (email_accounts.has_email, login_target),
+                                           (JSONResponse, RedirectResponse), (_set_cookie, clear_file_cookie))
     if notice:                       # письмо — после ответа: вход его не ждёт
         response.background = BackgroundTask(email_accounts.login_notice, uid, clock.NOW(), device, browser, system, ip)
     return response
@@ -479,10 +429,9 @@ async def check_password(name: str, password: str, ip: str, source: str = "login
         uid = core.login_success(state.DB, row, updated, _bucket, name, ip, attempts)
         if uid is not None:
             return uid
-    if row is not None and not ok:    # верный пароль, сменённый за время scrypt (`still_valid`), — не неудача
-        security_log.record(row["id"], "login_fail", detail=source, ip=ip)
-    fails = _login_fails(name)
-    if delay := core.login_delay(fails, LOCK_FAILS, DELAY_MAX):
+    delay = core.session_login_failure(row, ok, source, ip, name, (LOCK_FAILS, DELAY_MAX),
+                                       (security_log.record, _login_fails))
+    if delay:
         await clock.SLEEP(delay)
     return None
 
@@ -491,14 +440,5 @@ async def check_password(name: str, password: str, ip: str, source: str = "login
 async def logout(request: Request):
     if foreign_origin(request):
         return _login_page("Запрос пришёл с чужого сайта", 403)
-    value = request.cookies.get(COOKIE)
-    if value:
-        digest = security.digest(value)
-        user_id = end_session(digest)
-        if user_id is not None:
-            security_log.record(user_id, "logout", digest=digest, ip=client_ip(request))
-    response = RedirectResponse("/login", status_code=303)
-    response.delete_cookie(COOKIE, path="/", secure=True, httponly=True, samesite="lax")
-    clear_file_cookie(response)
-    response.headers["Clear-Site-Data"] = CLEAR_CACHE
-    return response
+    return core.session_logout(request, COOKIE, CLEAR_CACHE, (security.digest, end_session, security_log.record, client_ip),
+                               (RedirectResponse, clear_file_cookie))

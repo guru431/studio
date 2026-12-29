@@ -121,9 +121,7 @@ class ShareIn(RefreshIn):
     @field_validator("days")
     @classmethod
     def _days(cls, value):
-        if value is not None and value not in DAYS:
-            raise ValueError("срок ссылки — 1, 7, 30 дней или бессрочно")
-        return value
+        return core.dialog_share_days(value, DAYS)
 
 
 class UnlockIn(BaseModel):
@@ -149,10 +147,7 @@ def _gone():
 
 
 def _owner_open(request: Request, section: str) -> None:
-    if (auth._live(request.cookies.get(auth.COOKIE), renew=False) is None
-            or lock_policy.locked(request.state.digest, section)):
-        raise _refuse(409, "closed", "сеанс Студии закрыт")
-    operations.check(request.state.user.id)
+    core.dialog_share_owner(request, section, auth, lock_policy.locked, operations.check, _refuse)
 
 
 def _expire() -> None:
@@ -183,8 +178,7 @@ def disown() -> int:
 def _own_computer(request: Request, aid: int) -> None:
     """Ссылку на агентский чат создаёт и отзывает только владелец компьютера: участник проекта видит его чаты,
     но публиковать их наружу от своего имени не может (docs/architecture/access.md «Данные и журнал»)."""
-    if claude_code.own_agent(request, aid)["user_id"] != request.state.user.id:
-        raise _refuse(403, "owner_only", "ссылкой на чат проекта делится только владелец компьютера")
+    core.dialog_agent_owner(request, aid, claude_code.own_agent, _refuse)
 
 
 def _owned(request: Request, *, chat_id=None, agent_id=None, project=None, session_id=None, engine=None,
@@ -195,9 +189,7 @@ def _owned(request: Request, *, chat_id=None, agent_id=None, project=None, sessi
 
 def _detail(agent_id, item_kind) -> str:
     """Код подробности журнала: `chat`, `code` или раздел записи (`SECTIONS`)."""
-    if agent_id:
-        return "code"
-    return SECTIONS[item_kind] if item_kind in SECTIONS else "chat"
+    return core.dialog_share_detail(agent_id, item_kind, SECTIONS)
 
 
 _inventory = core.share_inventory
@@ -247,23 +239,16 @@ async def _store(request: Request, body: RefreshIn, snapshot: dict, expected, fi
     elif kind == OWUI:                                             # учётку Open WebUI не удалили, пока читали чат
         owui.load(request.state.user.id, int(source["item_id"].split(":", 1)[0]))
     current = _owned(request, **source)
-    if (current["id"] if current else None) != (expected["id"] if expected else None):
+    data = snapshot, raw, kind == "transcripts"
+    result = core.dialog_share_update(current, expected, refresh, body, data, (security.decrypt, _published, _encode, InvalidToken))
+    if result == "changed":
         raise _refuse(409, "share_changed", "настройки ссылки изменились — откройте окно заново")
-    if refresh and current is None:
+    if result == "gone":
         _gone()
-    if refresh:
-        try:
-            security.decrypt(current["token_enc"])
-            if body.preview or body.expected_snapshot:
-                previous = _published(current)
-        except InvalidToken:
-            raise _refuse(409, "share_gone", "адрес этой ссылки не восстановить — создайте новую") from None
-    if refresh and (body.preview or body.expected_snapshot):
-        version = core.sha256_hex((current["id"] + _encode(previous) + raw).encode())
-        if body.preview:
-            return core.share_comparison(previous, snapshot, version, kind == "transcripts")
-        if version != body.expected_snapshot:
-            raise _refuse(409, "share_changed", "настройки ссылки изменились — откройте окно заново")
+    if result == "invalid":
+        raise _refuse(409, "share_gone", "адрес этой ссылки не восстановить — создайте новую")
+    if result is not None:
+        return result
     # название чата без своей строки в базе Студии — шифром у ссылки («Доступы и ссылки»)
     label = security.encrypt(snapshot["title"]) if source.get("agent_id") or kind == OWUI else None
     token, share_id, now = security.new_token(), uuid.uuid4().hex, clock.NOW()
@@ -367,9 +352,8 @@ OTHER_FOLDER = "Папка этого чата DeepSeek Harness не совпа�
 
 def unreadable(data) -> None:
     """Мост не прочёл историю (`notice`, DeepSeek Harness): пустой снимок не делаем — 409 со словами заметки."""
-    notice = data.get("notice") if isinstance(data, dict) else None
-    if notice in ("unsupported_format", "cwd_mismatch"):
-        raise _refuse(409, "history_unavailable", OTHER_FOLDER if notice == "cwd_mismatch" else UNREADABLE)
+    if notice := core.dialog_share_notice(data, OTHER_FOLDER, UNREADABLE):
+        raise _refuse(409, "history_unavailable", notice)
 
 
 async def agent_snapshot(request: Request, aid: int, pid: str, session_id: str, title: str, *,
@@ -541,12 +525,7 @@ def _public_share(token_hash):
 def _open(row, pin: str) -> "dict | None":
     """В потоке: верен ли PIN и, если да, снимок (scrypt и расшифровка многомегабайтного шифра — мимо цикла
     событий). Снимок не расшифровать (сменили STUDIO_DATA_KEY) — `_refuse`, как отозванную ссылку."""
-    if not security.verify_password(pin, row["pin_hash"]):
-        return None
-    try:
-        return _published(row)
-    except (InvalidToken, ValueError):
-        raise _refuse(404, "share_gone", "ссылка недоступна — попросите владельца создать новую") from None
+    return core.dialog_share_open(row, pin, security.verify_password, _published, InvalidToken, _refuse)
 
 
 def _wrong_pin(request: Request, row, reserved: int) -> None:

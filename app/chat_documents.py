@@ -79,21 +79,11 @@ async def create(task, arguments: str) -> dict:
     step = {"kind": "document"}
     try:
         body = DocumentIn.model_validate_json(arguments)
-        markdown = core.reply_markdown(body.markdown)
-        if not markdown:
-            raise ValueError("empty")
-        if task.protected:
-            return step | {"error": PROTECTED}
-        if chat_artifacts.WEB_FILENAME.search(body.filename):
-            return step | {"error": "Для HTML и SVG верни полный исходник в именованном блоке кода. Studio сохранит файл."}
-        formats, missing = core.reply_documents(_request_text(task), body.filename, body.formats)
-        if not formats:
-            return step | {"error": FORMAT_REQUIRED}
-        if missing:
-            existing = core.dialog_document_titles(state.DB, task.user_id, task.message_id)
-            missing = core.reply_remaining_formats(missing, existing)
-        if ready_attachment_count(task.user_id, task.chat_id, task.message_id) + len(formats) > MAX_FILES:
-            return step | {"error": "Достигнут предел файлов для одного ответа."}
+        checks = _request_text, chat_artifacts.WEB_FILENAME, ready_attachment_count
+        plan = core.dialog_document_plan(state.DB, task, body, MAX_FILES, checks, (PROTECTED, FORMAT_REQUIRED))
+        if isinstance(plan, str):
+            return step | {"error": plan}
+        markdown, formats, missing = plan
         rendered = []
         for suffix, stem in formats:
             if suffix == "pdf":

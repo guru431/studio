@@ -146,7 +146,7 @@ fn owui_begin_refresh<'py>(
 }
 
 #[pyfunction]
-fn owui_complete_refresh<'py>(
+pub(super) fn owui_complete_refresh<'py>(
     db: &Obj<'py>,
     aid: &Obj<'py>,
     session_id: &Obj<'py>,
@@ -212,7 +212,7 @@ fn owui_forget_watchers<'py>(
 }
 
 #[pyfunction]
-fn owui_send_request<'py>(
+pub(super) fn owui_send_request<'py>(
     config: &Obj<'py>,
     models: &Obj<'py>,
     settings: &Obj<'py>,

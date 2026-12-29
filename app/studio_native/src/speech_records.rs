@@ -242,18 +242,18 @@ pub(super) fn transcript_legacy_values<'py>(
 }
 
 #[pyfunction]
-fn transcript_ready(row: &Value<'_>) -> PyResult<bool> {
+pub(super) fn transcript_ready(row: &Value<'_>) -> PyResult<bool> {
     Ok(row.get_item("state")?.eq("done")?
         && (!row.get_item("result_media_id")?.is_none() || row.get_item("legacy")?.is_truthy()?))
 }
 
 #[pyfunction]
-fn transcript_stem(name: &str) -> &str {
+pub(super) fn transcript_stem(name: &str) -> &str {
     name.rsplit_once('.').map_or(name, |(s, _)| s)
 }
 
 #[pyfunction]
-fn transcript_attachment(
+pub(super) fn transcript_attachment(
     row: &Value<'_>,
     body: &str,
     limit: usize,
@@ -289,7 +289,7 @@ pub(super) fn transcript_attachment_view<'py>(
 }
 
 #[pyfunction]
-fn voice_gateway<'py>(
+pub(super) fn voice_gateway<'py>(
     chosen: &Value<'py>,
     links: &Value<'py>,
 ) -> PyResult<(Value<'py>, Value<'py>)> {

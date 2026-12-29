@@ -21,7 +21,6 @@
 import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 import logging
-import math
 import re
 import secrets
 import shutil
@@ -168,9 +167,7 @@ async def _server(request, sid):
 async def _post(session, route, body, reply_max=mcp_contracts.REPLY_MAX, timeout=mcp.TIMEOUT):
     code, reply = await mcp_contracts.call(session, "POST", f"/files/{route}", content=core.json_bytes(body),
                                            content_type="application/json", reply_max=reply_max, timeout=timeout)
-    if code != 200:
-        raise mcp_contracts._failed(code, reply)
-    return reply if isinstance(reply, (dict, list)) else {}
+    return core.personal_post_reply(code, reply, mcp_contracts._failed)
 
 
 file_timestamp = core.file_timestamp
@@ -184,10 +181,7 @@ async def _entry(session, path, *, timeout=mcp.TIMEOUT):
     """Запись файла `path` из списка его папки (имя, размер); нет или папка — 404."""
     parent, _, name = path.rpartition("/")
     reply = await _post(session, "list", {"path": parent}, LIST_MAX, timeout=timeout)
-    entry = core.personal_entry(reply, name, NAME_MAX)
-    if entry is None:
-        raise _not_found("Файла нет на сервере MCP")
-    return entry
+    return core.personal_lookup_entry(reply, name, NAME_MAX, _not_found)
 
 
 # ---- ticket скачивания ---------------------------------------------------------------------------------------
@@ -212,12 +206,9 @@ def _ticket(session, kind, value):
 
 def _redeem(request, sid, encoded):
     uid = request.state.user.id
-    try:
-        item, kind, value = core.personal_redeem_ticket(
-            uid, sid, encoded, (TICKET_MAX, TICKET_SEC), (security.decrypt, clock.NOW, mcp.row, mcp_sources.stamp))
-    except (InvalidToken, TypeError, ValueError, HTTPException):
-        raise _not_found() from None
-    return mcp.Session(item, uid=uid), kind, value
+    return core.personal_ticket_session(
+        uid, sid, encoded, (TICKET_MAX, TICKET_SEC), (security.decrypt, clock.NOW, mcp.row, mcp_sources.stamp),
+        mcp.Session, ((InvalidToken, TypeError, ValueError, HTTPException), _not_found))
 
 
 async def _stream(session, route, extra, request, name, missing, *, inline=None):
@@ -234,15 +225,9 @@ async def _stream(session, route, extra, request, name, missing, *, inline=None)
                 headers=headers, timeout=mcp.TIMEOUT))
         except (httpx.HTTPError, upstream.UpstreamRefused, ValueError):
             raise mcp.refused("Файл MCP недоступен") from None
-        outgoing = core.mcp_stream_headers(response.status_code, response.headers, None)
+        outgoing = core.personal_stream_response(response, name, inline, missing, mcp.refused, media.disposition)
         if response.status_code == 416:
             return Response(status_code=416, headers=outgoing)
-        if response.status_code == 404:
-            raise missing()
-        if outgoing is None:
-            raise mcp.refused("Файл MCP недоступен")
-        if inline is None:
-            outgoing["Content-Disposition"] = media.disposition(name)
 
         async def chunks():
             try:
@@ -394,9 +379,8 @@ async def storage(uid) -> list:
 async def list_files(sid: int, body: PathIn, request: Request, after: str = "", section: str = "",
                      sort: FileSort = "created", direction: SortDirection = "desc"):
     if sid == 0:
-        if body.path or (after and not ID_RE.fullmatch(after)):
-            raise _not_found()
-        return studio_file_entries(request.state.user.id, after, section, sort=sort, direction=direction)
+        return core.personal_local_entries(request.state.user.id, body.path, after, section, (sort, direction),
+                                           (ID_RE, studio_file_entries, _not_found))
     path = _path(body.path, root=True)
     async with _server(request, sid) as (session, _):
         reply = await _post(session, "list", {"path": path}, LIST_MAX)
@@ -408,12 +392,7 @@ async def ticket(sid: int, body: TicketIn, request: Request):
     """Адрес скачивания или предпросмотра файла."""
     path = _path(body.path)
     async with _server(request, sid) as (session, _):
-        if not body.preview:
-            return {"url": _ticket(session, "file", path)}
-        kind = preview_kind(path)
-        if not kind:
-            raise mcp.refused("Для этого формата нет предпросмотра", "invalid", 422)
-        return {"url": _ticket(session, "preview", path), "kind": kind}
+        return core.personal_get_ticket(session, path, body.preview, preview_kind, _ticket, mcp.refused)
 
 
 async def preview_file(session, path, request):
@@ -458,10 +437,8 @@ async def render_document_preview(kind, name, content):
 @router.get("/0/preview/{mid}")
 async def studio_preview(mid: str, request: Request):
     uid = request.state.user.id
-    rows = studio_files(uid, mid=mid, limit=1) if ID_RE.fullmatch(mid) else []
-    if not rows:
-        raise _not_found()
-    return await local_preview(uid, mid, rows[0]["download_name"])
+    name = core.personal_preview_item(uid, mid, ID_RE, studio_files, _not_found)
+    return await local_preview(uid, mid, name)
 
 
 async def _preview_bytes(uid: int, mid: str, limit: int):
@@ -479,17 +456,13 @@ async def _preview_bytes(uid: int, mid: str, limit: int):
 
 async def local_source(uid: int, mid: str):
     content = await _preview_bytes(uid, mid, media.WEB_PREVIEW_MAX)
-    try:
-        return JSONResponse({"text": content.decode("utf-8-sig")}, headers={"Cache-Control": "no-store"})
-    except UnicodeDecodeError:
-        raise mcp.refused("Не удалось открыть предпросмотр файла", "invalid", 422) from None
+    text = core.personal_utf8_preview(content, mcp.refused)
+    return JSONResponse({"text": text}, headers={"Cache-Control": "no-store"})
 
 
 async def local_preview(uid: int, mid: str, name: str, *, kind=None, page=None):
-    kind = kind or preview_kind(name)
-    if kind not in ("pdf", "text", "html", "svg", "office"):
-        raise _not_found()
-    is_web = kind in ("html", "svg")
+    kind, is_web, limit = core.personal_preview_options(
+        name, kind, preview_kind, (media.WEB_PREVIEW_MAX, PREVIEW_MAX), _not_found)
     if kind == "office":
         key, now = (uid, mid), clock.NOW()
         content = core.personal_preview_lookup(OFFICE_CACHE, key, now)
@@ -502,7 +475,7 @@ async def local_preview(uid: int, mid: str, name: str, *, kind=None, page=None):
             core.personal_preview_store(OFFICE_CACHE, key, clock.NOW() + 120, content, 4)
         page = page or 1
     else:
-        content = await _preview_bytes(uid, mid, media.WEB_PREVIEW_MAX if is_web else PREVIEW_MAX)
+        content = await _preview_bytes(uid, mid, limit)
     if page is not None and kind in ("pdf", "office"):
         try:
             pages = await asyncio.to_thread(ocr_render.pdf_page_count, content)
@@ -514,10 +487,7 @@ async def local_preview(uid: int, mid: str, name: str, *, kind=None, page=None):
         return Response(png, media_type="image/png", headers={"X-Studio-Pages": str(pages),
                         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
     if is_web:
-        try:
-            return web_preview(web_document(kind, content.decode("utf-8-sig")))
-        except UnicodeDecodeError:
-            raise mcp.refused("Не удалось открыть предпросмотр файла", "invalid", 422) from None
+        return web_preview(web_document(kind, core.personal_utf8_preview(content, mcp.refused)))
     return await render_document_preview(kind, name, content)
 
 
@@ -540,24 +510,15 @@ async def upload(sid: int, request: Request):
     не больше CHUNK. Кусок дальше принятого — 409 `gap` с `size`, с которого продолжить."""
     path = _path(unquote(request.headers.get("x-studio-name", "")))
     header = request.headers.get("content-range", "")
-    try:
-        length, total = core.personal_range(header, CHUNK)
-    except ValueError as exc:
-        if str(exc) == "limit":
-            raise mcp.refused("Кусок больше предела", "too_big", 413) from None
-        if str(exc) == "range":
-            raise mcp.refused("Неверный Content-Range", "invalid", 422) from None
-        raise mcp.refused("Нужен Content-Range: bytes a-b/total", "invalid", 422) from None
+    length, total = core.personal_request_range(header, CHUNK, mcp.refused)
     data = await forms.read_body(request, CHUNK)
     if len(data) != length:
         raise mcp.refused("Длина куска не совпадает с Content-Range", "invalid", 422)
     async with _server(request, sid) as (session, files):
-        if total > files["max_upload"]:
-            raise mcp.refused("Файл больше предела сервера MCP", "too_big", 413)
-        headers = core.personal_upload_headers(path, header, request.headers)
+        headers, timeout = core.personal_chunk_request(
+            path, header, request.headers, (total, len(data)), files, mcp.TIMEOUT, mcp.refused)
         code, reply = await mcp_contracts.call(
-            session, "PUT", "/files/upload", content=data, headers=headers,
-            timeout=mcp.TIMEOUT + math.ceil(len(data) / (512 << 10)))
+            session, "PUT", "/files/upload", content=data, headers=headers, timeout=timeout)
     return core.personal_upload_reply(code, reply, HTTPException, mcp_contracts._failed)
 
 
@@ -565,7 +526,7 @@ async def upload(sid: int, request: Request):
 async def mkdir(sid: int, body: PathIn, request: Request):
     async with _server(request, sid) as (session, _):
         reply = await _post(session, "mkdir", {"path": _path(body.path)})
-    return {"path": reply.get("path") if isinstance(reply.get("path"), str) else ""}
+    return core.personal_reply_field(reply, "path")
 
 
 @router.post("/{sid}/delete")
@@ -573,7 +534,7 @@ async def delete(sid: int, body: PathIn, request: Request):
     """В корзину сервера: `{id}` записи корзины."""
     async with _server(request, sid) as (session, _):
         reply = await _post(session, "delete", {"path": _path(body.path)})
-    return {"id": reply.get("id") if isinstance(reply.get("id"), str) else ""}
+    return core.personal_reply_field(reply, "id")
 
 
 @router.post("/{sid}/trash")
@@ -587,14 +548,12 @@ async def trash(sid: int, request: Request):
 async def restore(sid: int, body: IdIn, request: Request):
     async with _server(request, sid) as (session, _):
         reply = await _post(session, "restore", {"id": body.id})
-    return {"path": reply.get("path") if isinstance(reply.get("path"), str) else ""}
+    return core.personal_reply_field(reply, "path")
 
 
 @router.post("/{sid}/copy")
 async def permanent_copy(sid: int, body: CopyIn, request: Request):
-    data = {"path": _path(body.path), "destination": _path(body.destination, root=True)}
-    if body.artifact_id:
-        data["artifact_id"] = body.artifact_id
+    data = core.personal_copy_body(body, _path)
     async with _server(request, sid) as (session, _):
         reply = await _post(session, "copy", data, timeout=ZIP_SEC)
         return {"path": _path(reply.get("path"))}
@@ -699,24 +658,17 @@ def _link_source(row):
 
 def _resolve(row):
     """(Session владельца, путь, имя) действующей ссылки."""
-    item = _link_source(row)
-    target = core.personal_link_target(row, item, _plain, mcp_sources.stamp)
-    if target is None:
-        raise _gone()
-    return mcp.Session(item, uid=row["user_id"]), *target
+    return core.personal_link_session(row, _link_source, _plain, mcp_sources.stamp, mcp.Session, _gone)
 
 
 def _require_live_link(lid, session):
-    item = _link_source(core.file_link_find(state.DB, False, lid, clock.NOW()))
-    if not core.file_source_valid(item, session.stamp, session.url):
-        raise _gone()
+    core.personal_live_link(state.DB, lid, session, clock.NOW, _link_source, _gone)
 
 
 @asynccontextmanager
 async def _link_slot(lid, ip):
-    if not core.file_link_slot(LINK_OPEN_IDS, LINK_OPEN_IPS, lid, ip, LINK_OPENS_MAX):
-        raise HTTPException(429, {"code": "file_busy", "message": "Подождите, пока завершится скачивание"},
-                            headers=chat_shares.PUBLIC_HEADERS | {"Retry-After": "2"})
+    core.personal_open_slot((LINK_OPEN_IDS, LINK_OPEN_IPS), lid, ip, LINK_OPENS_MAX,
+                            chat_shares.PUBLIC_HEADERS, HTTPException)
     try:
         yield
     finally:
@@ -732,13 +684,10 @@ async def _link_content(session, path, snapshot=None, *, expected_size=None):
         async with asyncio.timeout(LINK_DOWNLOAD_SEC), upstream.stream(
                 SimpleNamespace(id=session.sid), "GET", mcp_sections.endpoint(session, "/files/content"),
                 keyless=True, headers=headers, timeout=mcp.TIMEOUT) as response:
-            if response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity":
-                raise _gone()
+            core.personal_link_response(response, _gone)
             async for chunk in response.aiter_bytes(LINK_HASH_CHUNK):
-                digest.update(chunk)
-                if snapshot is not None:
-                    if shutil.disk_usage(state.CFG.tmp_dir).free < LINK_DISK_RESERVE + len(chunk):
-                        raise _gone()
+                if core.personal_snapshot_chunk(digest, chunk, snapshot, state.CFG.tmp_dir, LINK_DISK_RESERVE,
+                                                shutil.disk_usage, _gone):
                     await audio.file_io(snapshot.write, chunk)
             return digest.finish()
     except (OSError, TimeoutError, ValueError, httpx.HTTPError, upstream.UpstreamRefused):
@@ -767,14 +716,9 @@ def close_link_snapshots():
 
 @asynccontextmanager
 async def _link_snapshot(session, row, path, key, expires):
-    lid, size = row["id"], row["size"]
-    snapshot = core.personal_take_snapshot(LINK_SNAPSHOTS, key, False)
-    cached = snapshot is not None
-    if not cached:
-        try:
-            snapshot = tempfile.TemporaryFile(dir=state.CFG.tmp_dir)
-        except OSError:
-            raise _gone() from None
+    size = row["size"]
+    snapshot, cached = core.personal_snapshot_file(LINK_SNAPSHOTS, key, tempfile.TemporaryFile, state.CFG.tmp_dir, _gone)
+    digest = None
     verified = False
     try:
         if not cached:
@@ -782,9 +726,7 @@ async def _link_snapshot(session, row, path, key, expires):
                 digest, _ = await _link_content(session, path, snapshot, expected_size=size)
             except HTTPException:
                 raise _gone() from None
-            if digest != _plain(row["content_digest"]):
-                raise _gone()
-        _require_live_link(lid, session)
+        core.personal_snapshot_open(row, cached, digest, _plain, session, _require_live_link, _gone)
         verified = True
         yield snapshot
     finally:
@@ -795,9 +737,7 @@ async def _link_snapshot(session, row, path, key, expires):
 async def _verified(body, request):
     chat_shares._same_origin(request)
     _attempt(request)
-    if not TOKEN_RE.fullmatch(body.token):
-        raise _gone()
-    row = core.file_link_find(state.DB, True, security.digest(body.token), clock.NOW())
+    row = core.personal_link_token(state.DB, body.token, TOKEN_RE, security.digest, clock.NOW, _gone)
     if row is None:
         import project_links
         row, entries = await project_links.verified(body, request)

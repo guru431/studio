@@ -54,11 +54,7 @@ class SelectionHTML(HTMLParser):
 
 
 def selection_html(fragment: str) -> str:
-    parser = SelectionHTML()
-    parser.feed(fragment)
-    parser.close()
     try:
-        body = parser.selection.finish()
+        return core.dialog_selection_document(SelectionHTML(), fragment, CSS)
     except ValueError:
         raise HTTPException(422, {'code': 'selection_empty', 'message': 'сначала выделите текст в чате'}) from None
-    return '<style>' + CSS + '</style><div class="chat-export">' + body + '</div>'

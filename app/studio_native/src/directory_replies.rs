@@ -164,7 +164,7 @@ pub(super) fn catalogue_channel<'py>(
 }
 
 #[pyfunction]
-fn catalogue_redirect<'py>(
+pub(super) fn catalogue_redirect<'py>(
     url: &Value<'py>,
     response: &Value<'py>,
     download: bool,

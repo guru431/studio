@@ -259,11 +259,8 @@ HELLO_CATALOGS = {
 def parse_hello(frame: dict) -> dict:
     """Кадр `hello` (протокол §2.1) → поля, которые студия держит; иначе `ProtocolError`."""
     from agent_release import VERSION
-    try:
-        result = core.bridge_hello(frame, HELLO_FLAGS, HELLO_CATALOGS, ENGINE_FEATURES, DEEPSEEK_SKIPPED, VERSION)
-        return core.bridge_runtime(frame, result, ACP_CATALOGS)
-    except ValueError:
-        raise ProtocolError("hello") from None
+    return core.bridge_handshake(frame, HELLO_FLAGS, HELLO_CATALOGS, ENGINE_FEATURES, DEEPSEEK_SKIPPED,
+                                 ACP_CATALOGS, (VERSION, ProtocolError))
 
 
 def turn_limits(hello: dict) -> dict:
@@ -384,15 +381,16 @@ def _completions(link: Link, frame: dict) -> None:
     возникшие без канала (`status` `permission|question`, `welcome.pending_asks`), — только push, как у живого
     `ask`. Карточка с `known: true` (мост с `hello.open_asks` досылает все открытые при каждом новом канале) —
     о ней push уже был: второго нет."""
-    if LINKS.get(link.agent_id) is not link:
-        return
-    items = frame.get("items")
     callbacks = _phone_turn, code_attention.completed, _push, _after_turn
-    if not core.bridge_recover_batch(link, items, CARDS, (ASK_WORDS, DONE_WORDS), callbacks, clock.NOW,
-                                     (COMPLETIONS_MAX, COMPLETION_AGE_MAX)):
-        log.warning("агент %d: неверные досланные завершения", link.agent_id)
+    result = core.bridge_reconnected(link, frame, (LINKS, CARDS), (ASK_WORDS, DONE_WORDS), callbacks, clock.NOW,
+                                     (COMPLETIONS_MAX, COMPLETION_AGE_MAX))
+    if result is None:
         return
-    log.info("агент %d: досланных завершений %d", link.agent_id, len(items))
+    valid, count = result
+    if valid:
+        log.info("агент %d: досланных завершений %d", link.agent_id, count)
+    else:
+        log.warning("агент %d: неверные досланные завершения", link.agent_id)
 
 
 #: повод push → слова тела (тексты сервера плана)
@@ -429,13 +427,12 @@ def owner_turn(agent_id: int, chat: str, project: str, request: Request | None):
 
 
 def _after_turn(link: Link, frame: dict, *, recovered=False) -> None:
-    studio_cli.finish(link.agent_id, frame.get("turn"), completed=(frame["project"], frame["chat"]))
-    request = core.sync_intent(TURN_REQUESTS, _MirrorTurn, link.agent_id, frame, recovered)
-    if request is None:
-        return
-    import project_mirrors               # он импортирует этот модуль: на загрузке — кольцо
-    project_mirrors.after_turn(request, link.agent_id, frame["project"], _place(link, frame),
-                               expired=recovered and frame["ago"] >= MIRROR_RECONNECT_SEC)
+    action = core.bridge_turn_finished(link, frame, recovered, TURN_REQUESTS, _MirrorTurn,
+                                       (studio_cli.finish, _place), MIRROR_RECONNECT_SEC)
+    if action is not None:
+        import project_mirrors
+        request, pid, place, expired = action
+        project_mirrors.after_turn(request, link.agent_id, pid, place, expired=expired)
 
 
 def _addressee(link: Link, frame: dict) -> int | None:
@@ -453,11 +450,8 @@ def _place(link: Link, frame: dict) -> str:
 def _push(link: Link, frame: dict, *, notify: bool = True) -> None:
     """Карточка или конец хода, которых начавший ход не смотрит, — push ему (спека 6.8); карточка ещё и ждёт
     напоминаний (`CARDS`, `remind`). `notify=False` — только напоминания: о карточке push уже был."""
-    notice = core.bridge_notification(link, frame, notify, (ASK_WORDS, DONE_WORDS),
-                                      (INITIATORS, CARDS, CARDS_MAX), _addressee, watching, clock.NOW)
-    if notice is not None:
-        uid, body, href, tag, kind = notice
-        push.notify_later(uid, body, href, tag, kind=kind)
+    core.bridge_push_event(link, frame, notify, (ASK_WORDS, DONE_WORDS), (INITIATORS, CARDS, CARDS_MAX),
+                           (_addressee, watching, clock.NOW, push.notify_later))
 
 
 def _check_cards(link: Link) -> None:
@@ -603,12 +597,8 @@ async def stop() -> None:
 
 def _frame(message: dict, link: Link) -> "dict | None":
     """Кадр JSON-объектом; большой ответ на просьбу, которой уже нет (срок вышел), — None без разбора."""
-    if message.get("type") == "websocket.disconnect":
-        raise WebSocketDisconnect(message.get("code", 1000))
-    try:
-        frame = core.incoming_frame(message, link.pending, FRAME_MAX, EVENT_FRAME_MAX, VALUES_MAX)
-    except ValueError as exc:
-        raise ProtocolError(str(exc)) from None
+    frame = core.bridge_socket_frame(message, link, (FRAME_MAX, EVENT_FRAME_MAX, VALUES_MAX),
+                                     WebSocketDisconnect, ProtocolError)
     if frame is None:
         log.warning("агент %d: большой ответ без просьбы — пропущен", link.agent_id)
     return frame

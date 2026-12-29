@@ -156,7 +156,7 @@ pub(super) fn disk_account_write<'py>(
 }
 
 #[pyfunction]
-fn disk_archive_error(
+pub(super) fn disk_archive_error(
     error: &Value<'_>,
     selecting: bool,
 ) -> PyResult<(u16, &'static str, &'static str)> {
@@ -199,7 +199,7 @@ fn disk_download_error(held: &Value<'_>, detail: &Value<'_>, cancelled: bool) ->
 }
 
 #[pyfunction]
-fn disk_upload_slot(uploads: &Bound<'_, PySet>, uid: i64) -> PyResult<bool> {
+pub(super) fn disk_upload_slot(uploads: &Bound<'_, PySet>, uid: i64) -> PyResult<bool> {
     if uploads.len() >= 8 || uploads.contains(uid)? {
         return Ok(false);
     }
@@ -218,7 +218,7 @@ fn disk_archive_listing(items: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn disk_archive_needed(items: &Value<'_>) -> PyResult<bool> {
+pub(super) fn disk_archive_needed(items: &Value<'_>) -> PyResult<bool> {
     Ok(items.len()? > 1 || items.get_item(0)?.get_item(1)?.is_truthy()?)
 }
 

@@ -75,39 +75,23 @@ async def _rounds(task) -> "tuple[str | None, str]":
     while True:
         if clock.NOW() > min(task.deadline, task.part_deadline):   # срок вышел между кругами (инструменты, карта)
             return TIME, text
-        if task.tools and not task._web_on():         # выключили посреди ответа — дальше без «Интернета»
-            task.tools = []
-        specs = _specs(task) if rounds < chat_tools.PART_ROUNDS else []
-        task.spec_size = chat.spec_tokens(specs, task.ratio)
-        payload = core.round_request(task, specs, model_options.api_id(task.conn, "chat", task.model),
-                                     sections.is_local, False, None)
+        specs, payload = core.dialog_part_request(task, rounds, chat_tools.PART_ROUNDS, _specs,
+                                                  model_options.api_id, sections.is_local)
         error, ending, calls, text = await task._round(payload, False, part=True)
         if error is not None:
             return error, text
-        if ending is chat.BUSY:                        # 503: тот же круг заново, как у хода
-            if core.round_free_images(task, sections.is_local):
-                await task._free_images()
-                continue
+        action, error, calls, text = core.dialog_part_decision(task, specs, calls, text, ending, chat, sections.is_local)
+        if action == "stop":
+            return error, text
+        if action == "release":
+            await task._free_images()
+        elif action == "wait":
             if (error := await task._wait_card()) is not None:
                 return error, text
-            continue
-        if ending is chat.TOO_LONG:                    # отказ по длине — словами хода, без сжатия
-            return (chat.PARAM_TOO_BIG if task._answer_limit_too_big() else chat.TOO_LONG_WORDS), text
-        if specs and not calls:
-            cleaned, parsed = task._fallback_calls(text, ending)
-            calls = core.offered_calls(specs, parsed)
-            if calls:
-                text = cleaned
-        # Не исполняем структурный вызов при обрыве или отсечении по длине.
-        # Паузы внутри части нет: вопрос и подтверждение отказаны словами (chat_tools.call, NEEDS_CONFIRM)
-        if specs and calls and ending not in (None, "length"):
+        else:
             rounds += 1
             if (error := await task._tools(calls, text)) is not None:
                 return error, text
-            continue
-        if ending is None:
-            return chat.CUT_OFF, text           # те же слова, что у хода
-        return None, text
 
 
 async def run(task, call) -> dict:
@@ -121,14 +105,8 @@ async def run(task, call) -> dict:
     if refusal is not None:
         return chat_tools.part_refusal(call, refusal)
     title, job = parsed
-    step, tool, event = core.turn_part_start(task, title, chat.PARTS_TOTAL_SEC, chat.STREAM_TOTAL_SEC)
+    step, started, saved = core.dialog_part_begin(task, title, chat.PARTS_TOTAL_SEC, chat.STREAM_TOTAL_SEC, clock.NOW)
     n = step["n"]
-    task._step(step)                                  # до подмены: шаг ответа, не шаг внутри части
-    task.fresh = True
-    task.put("tool", tool)
-    task.put("part", event)
-    started = clock.NOW()
-    saved = (task.messages, task.seen, task.spec_size, task.part_deadline)
     try:
         try:
             task.messages = _request(task, title, job)

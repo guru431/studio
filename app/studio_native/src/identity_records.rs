@@ -9,7 +9,7 @@ fn login_failure_count<'py>(db: &Obj<'py>, actor: &Obj<'py>) -> PyResult<Obj<'py
 }
 
 #[pyfunction]
-fn login_mail_setting<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn login_mail_setting<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT email_codes FROM users WHERE id=?", (uid,))
 }
 
@@ -41,18 +41,18 @@ fn mail_set_notice<'py>(db: &Obj<'py>, enabled: &Obj<'py>, uid: &Obj<'py>) -> Py
 }
 
 #[pyfunction]
-fn mail_recipient<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn mail_recipient<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT email FROM users WHERE id = ?", (uid,))
 }
 
 #[pyfunction]
-fn mail_consume<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn mail_consume<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.run("DELETE FROM email_tokens WHERE digest = ?", (digest,))?
         .getattr("rowcount")
 }
 
 #[pyfunction]
-fn mail_consume_bridge<'py>(
+pub(super) fn mail_consume_bridge<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     digest: &Obj<'py>,
@@ -97,7 +97,7 @@ fn mail_active_invitation<'py>(
 }
 
 #[pyfunction]
-fn mail_recovery_account<'py>(db: &Obj<'py>, identity: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn mail_recovery_account<'py>(db: &Obj<'py>, identity: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT id,email FROM users WHERE (login=? OR email=?) AND disabled=0 AND email IS NOT NULL \
         AND ldap_guid IS NULL", (identity, identity))
 }
@@ -120,12 +120,12 @@ fn mail_notice_account<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>>
 }
 
 #[pyfunction]
-fn authenticator_record<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn authenticator_record<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT totp_secret FROM users WHERE id = ?", (uid,))
 }
 
 #[pyfunction]
-fn authenticator_redeem<'py>(
+pub(super) fn authenticator_redeem<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     digest: &Obj<'py>,
@@ -144,7 +144,7 @@ pub(super) fn authenticator_remaining<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyR
 }
 
 #[pyfunction]
-fn authenticator_login<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn authenticator_login<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT login FROM users WHERE id = ?", (uid,))?
         .get_item(0)
 }

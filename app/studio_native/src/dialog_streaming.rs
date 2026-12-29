@@ -68,7 +68,7 @@ fn dialog_can_search<'py>(
 }
 
 #[pyfunction]
-fn dialog_protect<'py>(db: &Obj<'py>, chat: &Obj<'py>, task: &Obj<'py>) -> PyResult<()> {
+pub(super) fn dialog_protect<'py>(db: &Obj<'py>, chat: &Obj<'py>, task: &Obj<'py>) -> PyResult<()> {
     db.run(
         "UPDATE chats SET protected_used = 1, web = 0 WHERE id = ?",
         (chat,),

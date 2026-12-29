@@ -29,7 +29,7 @@ pub(crate) fn round_history(task: &Value<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn round_free_images(task: &Value<'_>, local: &Value<'_>) -> PyResult<bool> {
+pub(super) fn round_free_images(task: &Value<'_>, local: &Value<'_>) -> PyResult<bool> {
     let conn = task.getattr("conn")?;
     let release = !conn.is_none()
         && !task.getattr("freed")?.is_truthy()?
@@ -42,7 +42,7 @@ fn round_free_images(task: &Value<'_>, local: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn round_request<'py>(
+pub(super) fn round_request<'py>(
     task: &Value<'py>,
     specs: &List<'py>,
     model: &Value<'py>,
@@ -167,7 +167,7 @@ impl TurnRounds {
 }
 
 #[pyfunction]
-fn round_tools(
+pub(super) fn round_tools(
     task: &Value<'_>,
     offer: bool,
     calls: &List<'_>,

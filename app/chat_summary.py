@@ -54,11 +54,11 @@ async def _summary_task(uid, row):
     operations.check(uid)
     chat_core._busy(chat_id)
     fresh = chat_core._chat_row(uid, chat_id)
-    current = mcp_client.row(uid, sid)
-    if (fresh["mcp_model_sid"], fresh["model"]) != (sid, model) or chat_records._mcp_chat_endpoint(current) != target:
+    checks = mcp_client.row, chat_records, chat_core._attachments
+    issue = core.dialog_summary_mcp(uid, row, fresh, target, tool, checks)
+    if issue == "changed":
         raise mcp_client.refused("Модель диалога изменилась — повторите сжатие", "changed")
-    chat_records._check_mcp_history(tool, chat_core._attachments(chat_id))
-    if chat_records._transcript_consent(chat_id, target, model)[0]:
+    if issue == "external":
         raise HTTPException(409, {"code": "external", "message": "Подтвердите отправку расшифровки этой модели в чате"})
     if limit is None:
         raise HTTPException(409, {"code": "no_limit", "message": "Предел контекста модели MCP неизвестен"})
@@ -69,31 +69,23 @@ async def _summary_task(uid, row):
 
 async def _api_summary_task(uid, row):
     chat_id = row["id"]
-    conn = chat_records._chat_connection(uid, row["connection_id"])
-    if conn is None:
+    conn = core.dialog_summary_api(uid, row, None, chat_records, connections.chat_recipient)
+    if conn == "no_connection":
         raise HTTPException(409, {"code": "no_connection", "message": "выберите подключение диалога"})
-    if not conn.proxied or conn.cleaner:
+    if conn == "no_compact":
         raise HTTPException(409, NO_COMPACT)
-    model = row["model"]
-    if not model:
+    if conn == "no_model":
         raise HTTPException(409, {"code": "no_model", "message": "выберите модель диалога"})
-    chat_records._admit(uid, conn, model)
-    if not chat_records._consent_free(conn, model) and chat_records._transcript_consent(chat_id, connections.chat_recipient(conn, model), model)[0]:
-        raise chat_records._external(conn)
+    model = row["model"]
     limit = await chat_context.model_window(conn, model, sending=True)
     if limit is None:
         raise HTTPException(409, {"code": "no_limit", "message": "предел контекста модели неизвестен — сжимать не нужно"})
     operations.check(uid)
     chat_core._busy(chat_id)
     fresh = chat_core._chat_row(uid, chat_id)
-    if fresh["connection_id"] != conn.id or fresh["model"] != model:
+    current = core.dialog_summary_api(uid, fresh, (conn, model), chat_records, connections.chat_recipient)
+    if current is None:
         raise HTTPException(409, {"code": "changed", "message": "Модель диалога изменилась — отправьте запрос заново"})
-    current = chat_records._chat_connection(uid, fresh["connection_id"])
-    if current is None or connections.chat_recipient(current, model) != connections.chat_recipient(conn, model):
-        raise HTTPException(409, {"code": "changed", "message": "Модель диалога изменилась — отправьте запрос заново"})
-    chat_records._admit(uid, current, model)
-    if not chat_records._consent_free(current, model) and chat_records._transcript_consent(chat_id, connections.chat_recipient(current, model), model)[0]:
-        raise chat_records._external(current)
     return chat_stream.StreamTask(user_id=uid, chat_id=chat_id, message_id="", conn=current, model=model, messages=[],
                       limit=limit, ratio=chat_core.ratio(current, model), thinking=False if sections.is_local(current, model) else None,
                       listening=False, deadline=clock.NOW() + chat_limits.STREAM_TOTAL_SEC)
@@ -112,17 +104,12 @@ async def summarize_dialog(uid: int, row, upto: str, *, keep_skill: bool = False
     st = await _summary_task(uid, row)
     if request is not None:
         auth.recheck(request)
-    chat_id, model = st.chat_id, st.model
-    ids = []
-    composed = chat_core.compose(chat_id, upto, model, 0, excerpts=knowledge.heads(knowledge.big_attachments(chat_id)), ids=ids)
-    turns, seed, _ = chat_core._for_summary(chat_id, upto, composed, ids, keep_skill=keep_skill)
-    if not turns:
+    chat_id = st.chat_id
+    handlers = chat_core, knowledge, chat_summary_plan._summary_plan, chat_context._too_big, mcp_client.row
+    material = core.dialog_summary_material(state.DB, uid, st, upto, keep_skill, handlers)
+    if material is None:
         raise HTTPException(409, {"code": "nothing", "message": NOTHING_TO_COMPACT})
-    plan = chat_summary_plan._summary_plan(turns, st.limit, st.ratio, mcp_tool=st.mcp_model_tool, seed=seed)
-    if plan is None:
-        raise chat_context._too_big(chat_core.estimate_tokens(turns, st.ratio), st.limit)
-    if st.mcp_model_sid is not None and mcp_client.row(uid, st.mcp_model_sid)["protected"]:
-        core.dialog_protect(state.DB, chat_id, None)
+    plan, seed, turns = material
     chat_limits.COMPACTING.add(chat_id)
     try:
         summary, words = await st._summarize(*plan, seed)
@@ -145,14 +132,13 @@ async def compact_chat(chat_id: str, request: Request):
     uid = request.state.user.id
     row = chat_core._chat_row(uid, chat_id)
     chat_core._busy(chat_id)
-    last = chat_core._last_user(chat_id)
-    before = last and core.dialog_before_turn(state.DB, chat_id, last["created"], last["rowid"])
-    if not before or before["id"] == row["summary_upto"]:
+    before = core.dialog_summary_boundary(state.DB, row)
+    if before is None:
         raise HTTPException(409, {"code": "nothing", "message": NOTHING_TO_COMPACT})
-    summary = await summarize_dialog(uid, row, before["id"], request=request)
+    summary = await summarize_dialog(uid, row, before, request=request)
     operations.check(uid)
     row = chat_core._chat_row(uid, chat_id)
-    if not core.content_summary(state.DB, chat_id, before["id"], summary, clock.NOW):
+    if not core.content_summary(state.DB, chat_id, before, summary, clock.NOW):
         raise HTTPException(409, {"code": "busy", "message": "диалог изменился во время сжатия — сожмите заново"})
-    chat_limits.log.info("чат %s: пересказ сохранён до %s", chat_id[:8], before["id"][:8])
-    return {"summary_upto": before["id"], **await _estimated(uid, row, chat_core.EstimateIn())}
+    chat_limits.log.info("чат %s: пересказ сохранён до %s", chat_id[:8], before[:8])
+    return {"summary_upto": before, **await _estimated(uid, row, chat_core.EstimateIn())}

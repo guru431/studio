@@ -114,7 +114,7 @@ pub(super) fn legacy_links<'py>(rows: &Value<'py>, legacy: &Value<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn edit_model<'py>(
+pub(super) fn edit_model<'py>(
     conn: &Value<'py>,
     section: &str,
     model: &Value<'py>,

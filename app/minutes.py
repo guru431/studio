@@ -1,5 +1,4 @@
 """Extractive minutes. Decisions and tasks are candidate quotations from the original."""
-from io import BytesIO
 
 import documents
 from studio_native import core
@@ -21,13 +20,4 @@ outline = core.minutes_outline
 
 
 def build(text, kind="meeting", mark="none"):
-    from docx import Document
-    from docx.oxml import parse_xml
-
-    report = core.minutes_document(text, kind, mark, FORMS, MARKS, Document, parse_xml)
-    if report is None:
-        raise documents.DocumentError("Проверьте текст и форму протокола")
-    doc, md = report
-    output = BytesIO()
-    doc.save(output)
-    return [("minutes.md", md), ("minutes.docx", output.getvalue())]
+    return core.recording_minutes(text, kind, mark, FORMS, MARKS, documents.DocumentError)

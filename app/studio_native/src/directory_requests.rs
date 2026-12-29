@@ -135,7 +135,7 @@ fn reference_books<'py>(found: &Value<'py>, torrents: bool, limit: usize) -> PyR
 }
 
 #[pyfunction]
-fn reference_action<'py>(
+pub(super) fn reference_action<'py>(
     action: &str,
     q: &Value<'py>,
     categories: &Value<'py>,

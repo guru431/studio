@@ -265,7 +265,7 @@ pub(super) fn voice_restore_allowed(
 }
 
 #[pyfunction]
-fn voice_probe_error<'py>(
+pub(super) fn voice_probe_error<'py>(
     conn: &Value<'py>,
     probing: &Value<'py>,
     uid: i64,

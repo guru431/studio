@@ -136,7 +136,7 @@ pub(super) fn office_mail_text(text: &str, files: &Value<'_>) -> PyResult<String
 
 // Имя модуля и функции выбираются только из закрытого списка обработчиков.
 #[pyfunction]
-fn document_handler(kind: &str) -> PyResult<(&'static str, &'static str)> {
+pub(super) fn document_handler(kind: &str) -> PyResult<(&'static str, &'static str)> {
     match kind {
         "text" => Ok(("documents", "extract")),
         "kb_pdf" => Ok(("documents", "pdf_page_texts")),

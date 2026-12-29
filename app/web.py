@@ -185,7 +185,7 @@ async def _yt(argv: list[str]) -> "tuple[int, bytes, bytes]":
     try:
         binary = await asyncio.to_thread(ytdlp_versions.active, argv[0])
         outcome = await RUN([binary, *argv[1:]], YTDLP_TIMEOUT_SEC)
-        if outcome[0] and ytdlp_versions.extraction_error(outcome[2].decode("utf-8", "replace")):
+        if core.web_video_retry(outcome):
             updated = await asyncio.to_thread(ytdlp_versions.active, argv[0], refresh=True)
             if updated != binary:
                 outcome = await RUN([updated, *argv[1:]], YTDLP_TIMEOUT_SEC)
@@ -220,19 +220,17 @@ async def youtube(url: str, *, info_only=False, timed=False, language="", fallba
             if result is not None:
                 return result
             info, key, auto, command = track
-            code, _out, err = await _yt(command)
+            outcome = await _yt(command)
             path = Path(f"{folder}/{name}.{key}.vtt")
-            if code != 0 or not path.is_file():
-                raise ToolError(_yt_words(err))
             formatter = None
             if timed:
                 import document_layout
                 formatter = document_layout.subtitles
-            return await asyncio.to_thread(core.web_video_subtitles, path, info, (vid, canon, key), auto,
-                                           formatter, (PARAGRAPH_SEC, SUBS_MAX), ToolError)
+            handlers = (PARAGRAPH_SEC, SUBS_MAX), _yt_words, ToolError
+            return await asyncio.to_thread(core.web_video_result, path, outcome, info, (vid, canon, key), auto,
+                                           formatter, handlers)
         finally:
-            for f in folder.glob(f"{name}.*"):
-                f.unlink(missing_ok=True)
+            core.web_video_cleanup(folder, name)
 
 
 # ---- вызов инструмента моделью -----------------------------------------------------------
@@ -374,8 +372,9 @@ async def call(name: str, arguments: str, key: "str | Callable[[], str | None] |
         if kind == "youtube":
             return await youtube(value)
         if kind == "search":
-            preferred = _ddgs_step(value, await asyncio.to_thread(ddgs_search, value))
-            if preferred is None and primary_search is not None and (web_on is None or web_on()):
+            found = await asyncio.to_thread(ddgs_search, value)
+            preferred, retry = core.web_search_fallback(value, found, SEARCH_RESULTS, URL_MAX, primary_search, web_on)
+            if retry:
                 try:
                     preferred = _ddgs_step(value, await primary_search(value))
                 except TimeoutError:

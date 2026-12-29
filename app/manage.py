@@ -112,27 +112,11 @@ def read_pairs(text: str) -> dict[str, str]:
 
 def create_admin(values: dict[str, str]) -> int:
     import email_accounts
-    email = None
-    if values.get("STUDIO_ADMIN_EMAIL"):
-        try:
-            email = email_accounts.email_address(values["STUDIO_ADMIN_EMAIL"])
-        except ValueError:
-            print("нужен корректный STUDIO_ADMIN_EMAIL", file=sys.stderr)
-            return 2
-    login = values.get("STUDIO_ADMIN_LOGIN", "").strip().lower()
-    password = values.get("STUDIO_ADMIN_PASSWORD", "")
-    if not login or not password:
-        print("нужны STUDIO_ADMIN_LOGIN и STUDIO_ADMIN_PASSWORD", file=sys.stderr)
-        return 2
-    if not re.fullmatch(auth.LOGIN_RE, login):
-        print(f"логин должен подходить под {auth.LOGIN_RE}", file=sys.stderr)
-        return 2
-    if len(password) < security.PASSWORD_MIN:
-        print(f"пароль короче {security.PASSWORD_MIN} символов", file=sys.stderr)
-        return 2
     try:
+        login, password, email = core.operator_admin_input(values, auth.LOGIN_RE, security.PASSWORD_MIN,
+                                                           email_accounts.email_address)
         cfg = config.load()
-    except RuntimeError as e:
+    except (ValueError, RuntimeError) as e:
         print(e, file=sys.stderr)
         return 2
     conn = db.connect(cfg.db_path)
@@ -146,17 +130,13 @@ def create_admin(values: dict[str, str]) -> int:
 def set_email(values: dict[str, str]) -> int:
     """Оператор привязывает недостающую почту без смены пароля и отключения устройств."""
     import email_accounts
-    login = values.get("STUDIO_ACCOUNT_LOGIN", "").strip().lower()
     try:
-        email = email_accounts.email_address(values.get("STUDIO_ACCOUNT_EMAIL", ""))
-        cfg = config.load()
-    except (ValueError, RuntimeError):
-        print("нужны корректные STUDIO_ACCOUNT_LOGIN, STUDIO_ACCOUNT_EMAIL и конфигурация", file=sys.stderr)
+        path, login, email, _, _ = core.operator_email_input(
+            values, False, auth.LOGIN_RE, email_accounts.email_address, config.load)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
         return 2
-    if not re.fullmatch(auth.LOGIN_RE, login) or not cfg.db_path.is_file():
-        print("учётка или база не найдена", file=sys.stderr)
-        return 2
-    conn = db.connect(cfg.db_path)
+    conn = db.connect(path)
     try:
         db.migrate(conn)
         try:
@@ -180,24 +160,13 @@ def recover_email(values: dict[str, str]) -> int:
     и от сброса пароля администратором."""
     import email_accounts
     import security_log
-    login = values.get("STUDIO_ACCOUNT_LOGIN", "").strip().lower()
-    codes_off = values.get("STUDIO_EMAIL_CODES", "").strip().lower() == "off"
-    # потерян телефон и резервные коды: сброса приложения в панели нет (как и кодов из письма) — только здесь
-    totp_off = values.get("STUDIO_TOTP", "").strip().lower() == "off"
     try:
-        email = (email_accounts.email_address(values["STUDIO_ACCOUNT_EMAIL"])
-                 if values.get("STUDIO_ACCOUNT_EMAIL", "").strip() else None)
-        cfg = config.load()
-    except (ValueError, RuntimeError):
-        print("нужны корректные STUDIO_ACCOUNT_LOGIN, STUDIO_ACCOUNT_EMAIL и конфигурация", file=sys.stderr)
+        path, login, email, codes_off, totp_off = core.operator_email_input(
+            values, True, auth.LOGIN_RE, email_accounts.email_address, config.load)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
         return 2
-    if email is None and not codes_off and not totp_off:
-        print("нужен STUDIO_ACCOUNT_EMAIL, STUDIO_EMAIL_CODES=off или STUDIO_TOTP=off", file=sys.stderr)
-        return 2
-    if not re.fullmatch(auth.LOGIN_RE, login) or not cfg.db_path.is_file():
-        print("учётка или база не найдена", file=sys.stderr)
-        return 2
-    conn = db.connect(cfg.db_path)
+    conn = db.connect(path)
     before, state.DB = state.DB, conn               # security_log пишет через state.DB
     try:
         db.migrate(conn)
@@ -220,28 +189,14 @@ def recover_email(values: dict[str, str]) -> int:
 
 
 def _ensure_admin(conn, login: str, password: str, email: str | None = None) -> int:
-    row = core.operator_account(conn, login)
-    if row is None:
-        if not email:
-            print("для первого администратора нужен STUDIO_ADMIN_EMAIL", file=sys.stderr)
-            return 2
-        try:
-            core.operator_create(conn, db.next_user_id(conn), login, security.hash_password(password),
-                                 clock.NOW(), email, db.DEFAULT_THEME)
-        except sqlite3.IntegrityError:
-            print("логин или почта уже используются", file=sys.stderr)
-            return 2
-        print(f"администратор {login}: создан")
-        return 0
-    if row["ldap_guid"] is not None:
-        print("выберите отдельный логин локального администратора: эта учётка связана с LDAP", file=sys.stderr)
+    try:
+        ok, message = core.operator_ensure_admin(conn, login, password, email, db, security, clock.NOW)
+    except sqlite3.IntegrityError:
+        print("логин или почта уже используются", file=sys.stderr)
         return 2
-    changed = not security.verify_password(password, row["pw_hash"])
-    reset = (lambda: security.hash_password(password)) if changed else None
-    if not core.operator_update_admin(conn, row["id"], reset):
-        return 2
-    print(f"администратор {login}: " + ("пароль сменён, сессии закрыты" if changed else "уже есть, пароль прежний"))
-    return 0
+    if message:
+        print(message, file=sys.stdout if ok else sys.stderr)
+    return 0 if ok else 2
 
 
 def private_backup(fn):
@@ -268,11 +223,7 @@ def backup() -> int:
     try:
         with _backup_lock(cfg):
             result = _copy_backup(cfg)
-            try:
-                with closing(sqlite3.connect(cfg.db_path, isolation_level=None)) as conn:
-                    _record_result(conn, COPY_KEY, {"ok": result == 0, "at": clock.NOW(), "notified": result == 0})
-            except sqlite3.Error as e:
-                print(f"итог копирования не записан в базу ({type(e).__name__})", file=sys.stderr)
+            core.snapshot_record_copy(cfg, COPY_KEY, result == 0, clock.NOW, sys.stderr)
             return result
     except sqlite3.Error as e:
         print(f"не удалось взять блокировку копии ({type(e).__name__})", file=sys.stderr)
@@ -289,13 +240,7 @@ def _backup_lock(cfg: config.Config):
 
 
 def _backup_folder(cfg: config.Config) -> Path:
-    folder = cfg.media_dir / "backup"
-    if os.environ.get("STUDIO_BACKUP_MOUNT") == "1":
-        fs = subprocess.run(["findmnt", "-n", "-o", "FSTYPE", "--mountpoint", str(folder)],
-                            capture_output=True, text=True)
-        if fs.returncode or fs.stdout.strip() != "cifs":
-            raise OSError("backup CIFS mount unavailable")
-    return folder
+    return core.snapshot_folder(cfg, os.environ.get("STUDIO_BACKUP_MOUNT") == "1", subprocess.run)
 
 
 def _publish_backup(local: Path, target: Path) -> None:
@@ -311,30 +256,7 @@ def _rotate_backups(folder: Path, published: Path) -> None:
 def _copy_backup(cfg: config.Config) -> int:
     day = datetime.fromtimestamp(clock.NOW(), timezone.utc)
     name = f"studio-{day:%Y%m%d}.db"
-    local = cfg.db_path.with_name(f".{name}.part")
-    try:
-        folder = _backup_folder(cfg)
-        # и снимки убитых запусков прежних суток: запуски сериализованы блокировкой, чужого живого снимка нет
-        core.snapshot_parts(cfg.db_path.parent, True, None)
-        with closing(sqlite3.connect(cfg.db_path)) as src, closing(sqlite3.connect(local)) as dst:
-            core.database_snapshot(src, dst, None)
-        _publish_backup(local, folder / name)
-    except (OSError, sqlite3.Error) as e:
-        print(f"копия базы не сделана ({type(e).__name__})", file=sys.stderr)
-        return 1
-    finally:
-        try:
-            local.unlink(missing_ok=True)
-        except OSError as e:
-            print(f"локальный снимок не убран ({type(e).__name__})", file=sys.stderr)
-    print(f"копия базы: {name}")
-    try:
-        _rotate_backups(folder, folder / name)
-        core.snapshot_parts(folder, False, None)
-    except OSError as e:
-        print(f"старые копии не убраны ({type(e).__name__})", file=sys.stderr)
-        return 1
-    return 0
+    return core.snapshot_daily(cfg, name, (_backup_folder, _publish_backup, _rotate_backups), sys.stdout, sys.stderr)
 
 
 @private_backup
@@ -372,20 +294,8 @@ def _newest_backup(folder: Path) -> "Path | None":
 
 def _check_copy(conn: sqlite3.Connection, cfg: config.Config, out: dict, *, check_media=True) -> None:
     """Шаги 2–5 verify_backup на временной копии; итог — в out, провалы — словами в out["problems"]."""
-    if not core.backup_prepare(conn, out, db.VERSION, db.migrate):
-        return
-    key = Fernet(cfg.data_key)
-
-    def readable(blob):
-        try:
-            key.decrypt(blob.encode("utf-8") if isinstance(blob, str) else blob).decode("utf-8")
-        except (InvalidToken, TypeError, UnicodeError):
-            return False
-        return True
-
-    core.backup_check_fields(conn, out, ENCRYPTED_BACKUP_FIELDS, readable)
-    if check_media:
-        core.backup_check_files(conn, out, cfg.media_dir, clock.NOW, VERIFY_FILES_SEC)
+    media = (clock.NOW, VERIFY_FILES_SEC) if check_media else None
+    core.verify_database(conn, cfg, out, (db.VERSION, db.migrate), ENCRYPTED_BACKUP_FIELDS, (Fernet, InvalidToken), media)
 
 
 def _rotation_snapshot(source: Path, target: Path) -> None:
@@ -400,25 +310,10 @@ def _rotated_copy(conn: sqlite3.Connection, cfg: config.Config, new_key: str) ->
 
     before, after = Fernet(cfg.data_key), Fernet(new_key)
 
-    def rotate(blob):
-        raw = before.decrypt(blob.encode("ascii") if isinstance(blob, str) else blob)
-        raw.decode("utf-8")
-        changed = after.encrypt(raw)
-        return changed.decode("ascii") if isinstance(blob, str) else changed
-
-    conn.create_function("rotate_fernet", 1, rotate)
+    conn.create_function("rotate_fernet", 1, core.RotationCipher(before, after))
     with core.WriteTransaction(conn, True, nested=False):
-        core.backup_rotate_fields(conn, db.VERSION, mcp_sources.STAMP_ALIAS_PREFIX,
-                                  _ROTATION_UPDATES, mcp_sources.cipher_stamp)
-        core.service_init_setting(conn, security.DERIVATION_SEED_KEY, after.encrypt(cfg.data_key.encode("ascii")))
-        cleaner = core.service_setting(conn, cleaner_route.SETTINGS_KEY)
-        if cleaner is not None:
-            blob = cleaner[0].encode("ascii") if isinstance(cleaner[0], str) else cleaner[0]
-            settings = core.json_decode(after.decrypt(blob))
-            if not isinstance(settings, dict):
-                raise ValueError("invalid Cleaner settings")
-            policy = cleaner_route._policy_value(blob, {"forced": settings.get("forced", False), "web": settings.get("web", False)})
-            core.service_put_setting(conn, cleaner_route.POLICY_KEY, policy)
+        core.rotate_database(conn, db.VERSION, _ROTATION_UPDATES, mcp_sources,
+                             (security.DERIVATION_SEED_KEY, cfg.data_key), after, cleaner_route)
 
 
 def rotate_data_key(target: Path, values: dict[str, str]) -> int:
@@ -431,13 +326,7 @@ def rotate_data_key(target: Path, values: dict[str, str]) -> int:
     try:
         cfg = config.load()
         Fernet(new_key)
-        same_key = base64.urlsafe_b64decode(new_key) == base64.urlsafe_b64decode(cfg.data_key)
-        if same_key or not cfg.db_path.is_file() or target.exists() or backup.exists():
-            raise ValueError("source or target unavailable")
-        spool = media_spool.root()
-        if spool is not None and any(media_spool.status(path).get("state") in (media_spool.ACTIVE | media_spool.INTERRUPTED)
-                                     and media_spool.read(path / "job.json", {}).get("proxy_sealed")
-                                     for path in media_spool.jobs(spool)):
+        if not core.operator_rotation_ready(cfg, target, backup, new_key, base64.urlsafe_b64decode, media_spool):
             print("Завершите или удалите прерванные задания «Медиа» с разовым прокси перед ротацией", file=sys.stderr)
             return 2
     except (ValueError, RuntimeError, OSError):
@@ -472,37 +361,8 @@ def verify_backup(path: "str | Path | None" = None) -> dict:
     db.VERSION (после отката на прежний код) — `skipped`: не `ok`, но и не провал (без тревоги, код 0).
     Итог — только числа и слова, без путей, логинов и имён: его видит панель (state.CFG — из службы
     или из main)."""
-    cfg, start = state.CFG, clock.NOW()
-    out = core.backup_report(_BACKUP_NAMES, True)
-    try:
-        source = Path(path) if path else _newest_backup(_backup_folder(cfg))
-        # stat — в том же try: между is_file и stat копию убирает уборка backup() или мигает шара
-        info = source.stat() if source is not None and source.is_file() else None
-    except OSError:
-        info = None
-    if info is None:
-        out["problems"].append("копии базы нет" if path else "копий базы нет (или шара недоступна)")
-        return out
-    out.update(backup=source.name, at=info.st_mtime, size=info.st_size)
-    cfg.tmp_dir.mkdir(parents=True, exist_ok=True)
-    # tmp_dir — на диске рабочей базы: копия, забившая его до ENOSPC, уронила бы запись студии до уборки
-    if not core.backup_space(out, info.st_size, shutil.disk_usage(cfg.tmp_dir).free, VERIFY_RESERVE):
-        out["took"] = round(clock.NOW() - start, 1)
-        return out
-    tmp = cfg.tmp_dir / f"verify-{secrets.token_hex(8)}.db"
-    try:
-        shutil.copyfile(source, tmp)
-        conn = sqlite3.connect(tmp, isolation_level=None)
-        try:
-            _check_copy(conn, cfg, out)
-        finally:
-            conn.close()
-    except (OSError, sqlite3.Error) as e:
-        out["problems"].append(f"копию не удалось прочитать ({type(e).__name__})")
-    finally:
-        core.remove_verification(tmp)
-    core.backup_complete(out, clock.NOW() - start)
-    return out
+    files = _backup_folder, _newest_backup, shutil.disk_usage, secrets.token_hex
+    return core.check_snapshot(state.CFG, path, _BACKUP_NAMES, VERIFY_RESERVE, clock.NOW, files, _check_copy)
 
 
 def check_summary(out: dict, *, notified: bool) -> dict:
@@ -517,17 +377,15 @@ def record_check(conn: sqlite3.Connection, out: dict, *, notified: bool = False)
 
 
 def _record_result(conn: sqlite3.Connection, key: str, result: dict) -> None:
-    core.service_put_setting(conn, key, core.json_encode(result))
+    core.snapshot_record(conn, key, result)
 
 
 def last_check(conn: sqlite3.Connection) -> "dict | None":
-    row = core.service_setting(conn, CHECK_KEY)
-    return core.json_decode(row[0]) if row else None
+    return core.snapshot_result(conn, CHECK_KEY)
 
 
 def last_copy(conn: sqlite3.Connection) -> "dict | None":
-    row = core.service_setting(conn, COPY_KEY)
-    return core.json_decode(row[0]) if row else None
+    return core.snapshot_result(conn, COPY_KEY)
 
 
 def verify_command(argv: list[str]) -> int:
@@ -574,8 +432,7 @@ class _RehearsalTransport(httpx.HTTPTransport):
 
 
 def last_rehearsal(conn: sqlite3.Connection) -> dict | None:
-    row = core.service_setting(conn, "restore_rehearsal")
-    return core.json_decode(row[0]) if row else None
+    return core.snapshot_result(conn, "restore_rehearsal")
 
 
 def rehearsal(source: Path, record: Path | None = None) -> int:
@@ -598,15 +455,13 @@ def rehearsal(source: Path, record: Path | None = None) -> int:
             origin = "https://studio.example.com"
             cfg = config.Config(key, copy, media_dir, origin)
             report = core.backup_report(_BACKUP_NAMES, False)
-            login, password, file_id = secrets.token_hex(12), secrets.token_urlsafe(24), secrets.token_hex(16)
+            credentials = secrets.token_hex(12), secrets.token_urlsafe(24), secrets.token_hex(16)
             with closing(db.connect(copy)) as conn:
                 _check_copy(conn, cfg, report, check_media=False)
-                meta.update(schema_from=report.get("schema_from"), schema_to=report.get("schema_to"))
-                if issue := core.rehearsal_issue(report, _BACKUP_NAMES):
-                    meta["stage"] = issue
+                payload = core.rehearsal_prepare(conn, meta, report, _BACKUP_NAMES, credentials,
+                                                 (db.next_user_id, security.hash_password, clock.NOW, media_dir))
+                if payload is None:
                     return 1
-                payload = core.rehearsal_records(conn, db.next_user_id(conn), login, security.hash_password(password),
-                                                 clock.NOW, file_id, media_dir / "rehearsal.txt")
             env, args = core.rehearsal_launch(os.environ, key, copy, media_dir, origin, sys.executable,
                                               Path(__file__).parent, sock)
             meta["stage"] = "startup"
@@ -614,23 +469,8 @@ def rehearsal(source: Path, record: Path | None = None) -> int:
                 try:
                     with httpx.Client(base_url=origin, transport=_RehearsalTransport(uds=str(sock)),
                                       timeout=5, trust_env=False) as client:
-                        deadline = time.monotonic() + 30
-                        while web.poll() is None and time.monotonic() < deadline:
-                            try:
-                                if client.get("/health").json()["status"] == "ok":
-                                    break
-                            except (httpx.HTTPError, ValueError, KeyError):
-                                time.sleep(0.1)
-                        else:
-                            return 1
-                        meta["stage"] = "login"
-                        response = client.post("/login", data={"login": login, "password": password},
-                                               headers={"Origin": origin})
-                        if response.status_code != 303 or auth.COOKIE not in response.cookies:
-                            return 1
-                        meta["stage"] = "file"
-                        file = client.get(f"/api/media/{file_id}")
-                        if file.status_code != 200 or file.content != payload:
+                        if not core.rehearsal_probe(web, client, meta, credentials, (origin, auth.COOKIE, payload),
+                                                    (time.monotonic, time.sleep, httpx.HTTPError)):
                             return 1
                 finally:
                     web.terminate()
@@ -651,53 +491,31 @@ def rehearsal(source: Path, record: Path | None = None) -> int:
 
 
 def main(argv: list[str]) -> int:
-    command = core.manage_operation(argv)
-    if command == "set-email":
-        return set_email(read_pairs(sys.stdin.read()))
-    if command == "recover-email":
-        return recover_email(read_pairs(sys.stdin.read()))
-    if command == "create-admin":
-        return create_admin(read_pairs(sys.stdin.read()))
-    if command == "backup":
-        return backup()
+    try:
+        command, args = core.operator_command(argv, os.environ.get("STUDIO_MEDIA_DIR"), config.load, _newest_backup,
+                                              lambda: read_pairs(sys.stdin.read()))
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 1 if argv[0] == "rehearse-restore" and len(argv) == 3 else 2
+    handlers = {"set-email": set_email, "recover-email": recover_email, "create-admin": create_admin, "backup": backup,
+                "verify-backup": verify_command, "rotate-data-key": rotate_data_key}
+    if command in handlers:
+        return handlers[command](*args)
     if command == "migration-backup":
         try:
             return migration_backup(config.load())
         except (OSError, sqlite3.Error, RuntimeError) as exc:
             print(f"migration backup failed ({type(exc).__name__})", file=sys.stderr)
             return 1
-    if command == "verify-backup":
-        return verify_command(argv[1:])
-    if command == "rehearse-restore" and len(argv) == 2:
-        if argv[1] == "newest":
-            folder = os.environ.get("STUDIO_MEDIA_DIR")
-            if not folder:
-                print("укажите каталог хранилища в STUDIO_MEDIA_DIR", file=sys.stderr)
-                return 2
-            source = _newest_backup(Path(folder) / "backup")
-            return rehearsal(source) if source is not None else 1
-        return rehearsal(Path(argv[1]))
+    if command == "rehearse-restore":
+        return rehearsal(*args) if args[0] is not None else 1
     if command == "record-rehearsal":
         with closing(db.connect(config.load().db_path)) as conn:
-            _record_result(conn, "restore_rehearsal", {"ok": argv[1] == "ok", "at": clock.NOW()})
+            _record_result(conn, "restore_rehearsal", {"ok": args[0], "at": clock.NOW()})
         return 0
-    if command == "rehearse-restore":
-        cfg = config.load()
-        source = _newest_backup(cfg.media_dir / "backup") if argv[1] == "newest" else Path(argv[1])
-        destination = cfg.db_path
-        if source is None or not source.is_file() or not destination.is_file() or source.samefile(destination):
-            print("rehearsal requires a backup separate from STUDIO_DB", file=sys.stderr)
-            return 1
-        return rehearsal(source, record=destination)
-    if command == "rotate-data-key":
-        return rotate_data_key(Path(argv[1]), read_pairs(sys.stdin.read()))
     if command == "reconcile-media":
-        folder = os.environ.get("STUDIO_MEDIA_DIR")
-        if not folder:
-            print("укажите каталог хранилища в STUDIO_MEDIA_DIR", file=sys.stderr)
-            return 2
         try:
-            report = reconcile_media(Path(argv[1]), Path(folder), list_paths=len(argv) == 3)
+            report = reconcile_media(args[0], args[1], list_paths=args[2])
         except (OSError, sqlite3.Error, ValueError, TypeError):
             print("сверка медиа не выполнена: копия или хранилище недоступны либо повреждены", file=sys.stderr)
             return 1

@@ -23,7 +23,7 @@ fn stream_sha256(source: &Value<'_>, chunk: isize) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn stream_zip_sums(
+pub(super) fn stream_zip_sums(
     source: &Value<'_>,
     chunk: isize,
     sha: bool,

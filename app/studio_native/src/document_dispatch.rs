@@ -10,7 +10,11 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 #[pyfunction]
-fn document_next_job<'py>(db: &Obj<'py>, uid: i64, lane: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn document_next_job<'py>(
+    db: &Obj<'py>,
+    uid: i64,
+    lane: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     if lane.is_none() {
         let (sql, args) = scan_queue_query(uid, false);
         db.one(sql, args)
@@ -21,7 +25,7 @@ fn document_next_job<'py>(db: &Obj<'py>, uid: i64, lane: &Obj<'py>) -> PyResult<
 }
 
 #[pyfunction]
-fn document_start_job<'py>(
+pub(super) fn document_start_job<'py>(
     db: &Obj<'py>,
     job: &Obj<'py>,
     translation: bool,

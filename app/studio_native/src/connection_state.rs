@@ -13,7 +13,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Pair<'py> = (Value<'py>, Value<'py>);
 
 #[pyfunction]
-fn connection_record<'py>(
+pub(super) fn connection_record<'py>(
     row: &Value<'py>,
     owner: &Value<'py>,
     sections: &Value<'py>,
@@ -53,7 +53,7 @@ fn endpoint<'py>(conn: &Value<'py>) -> PyResult<Vec<Value<'py>>> {
 }
 
 #[pyfunction]
-fn connection_recipient<'py>(
+pub(super) fn connection_recipient<'py>(
     conn: &Value<'py>,
     model: &Value<'py>,
 ) -> PyResult<Bound<'py, PyTuple>> {
@@ -179,7 +179,7 @@ pub(super) fn connection_display(
 }
 
 #[pyfunction]
-fn section_resolve<'py>(
+pub(super) fn section_resolve<'py>(
     available: &Value<'py>,
     chosen: Option<Pair<'py>>,
     connection_id: &Value<'py>,

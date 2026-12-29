@@ -38,7 +38,7 @@ pub(super) fn job_selection<'py>(
 }
 
 #[pyfunction]
-fn job_scans<'py>(
+pub(super) fn job_scans<'py>(
     hidden: (String, Tuple<'py>),
     uid: &Value<'py>,
     served: &str,
@@ -57,7 +57,7 @@ fn job_scans<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn job_descriptions<'py>(
+pub(super) fn job_descriptions<'py>(
     uid: i64,
     jobs: &Value<'py>,
     kinds: &Value<'py>,

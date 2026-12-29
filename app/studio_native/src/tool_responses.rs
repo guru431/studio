@@ -44,7 +44,7 @@ fn error<'py>(
 }
 
 #[pyfunction]
-fn file_rpc_input<'py>(
+pub(super) fn file_rpc_input<'py>(
     raw: &Value<'py>,
     protocol: &str,
     prompts: &Dict<'py>,
@@ -111,7 +111,7 @@ fn file_rpc_download<'py>(
 }
 
 #[pyfunction]
-fn file_rpc_result<'py>(
+pub(super) fn file_rpc_result<'py>(
     ident: &Value<'py>,
     value: &Value<'py>,
     failed: bool,

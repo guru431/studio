@@ -3,7 +3,7 @@ use crate::sqlite::{Db, Obj};
 use pyo3::prelude::*;
 
 #[pyfunction]
-fn chain_source_image<'py>(
+pub(super) fn chain_source_image<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     media_id: &Obj<'py>,
@@ -15,7 +15,7 @@ fn chain_source_image<'py>(
 }
 
 #[pyfunction]
-fn chain_visible_server<'py>(db: &Obj<'py>, sid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn chain_visible_server<'py>(db: &Obj<'py>, sid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT 1 FROM mcp_servers WHERE id = ? AND protected = 0",
         (sid,),
@@ -30,7 +30,11 @@ fn board_active_chats<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> 
 }
 
 #[pyfunction]
-fn provider_presets<'py>(db: &Obj<'py>, uid: &Obj<'py>, section: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn provider_presets<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    section: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.run(
         "SELECT * FROM presets WHERE user_id = ? AND section = ? ORDER BY created DESC, id \
         DESC",
@@ -66,7 +70,7 @@ fn linked_section_rows<'py>(
 }
 
 #[pyfunction]
-fn linked_model_options<'py>(
+pub(super) fn linked_model_options<'py>(
     db: &Obj<'py>,
     options: &Obj<'py>,
     connection: &Obj<'py>,
@@ -88,7 +92,7 @@ fn linked_default<'py>(db: &Obj<'py>, uid: &Obj<'py>, section: &Obj<'py>) -> PyR
 }
 
 #[pyfunction]
-fn linked_models<'py>(
+pub(super) fn linked_models<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     section: &Obj<'py>,
@@ -112,7 +116,7 @@ fn archive_project_rows<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>
 }
 
 #[pyfunction]
-fn archive_dialog_ids<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn archive_dialog_ids<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.run(
         "SELECT id FROM chats WHERE user_id = ? AND deleted IS NULL ORDER BY created, \
         id",
@@ -121,7 +125,7 @@ fn archive_dialog_ids<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> 
 }
 
 #[pyfunction]
-fn archive_media_location<'py>(
+pub(super) fn archive_media_location<'py>(
     db: &Obj<'py>,
     media_id: &Obj<'py>,
     uid: &Obj<'py>,
@@ -133,13 +137,17 @@ fn archive_media_location<'py>(
 }
 
 #[pyfunction]
-fn recycle_daily_usage<'py>(db: &Obj<'py>, cutoff: &Obj<'py>) -> PyResult<()> {
+pub(super) fn recycle_daily_usage<'py>(db: &Obj<'py>, cutoff: &Obj<'py>) -> PyResult<()> {
     db.run("DELETE FROM chat_daily_usage WHERE created < ?", (cutoff,))?;
     Ok(())
 }
 
 #[pyfunction]
-fn recycle_record_purge<'py>(db: &Obj<'py>, key: &Obj<'py>, value: &Obj<'py>) -> PyResult<()> {
+pub(super) fn recycle_record_purge<'py>(
+    db: &Obj<'py>,
+    key: &Obj<'py>,
+    value: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "INSERT OR REPLACE INTO settings(key, value) VALUES (?, ?)",
         (key, value),
@@ -148,7 +156,7 @@ fn recycle_record_purge<'py>(db: &Obj<'py>, key: &Obj<'py>, value: &Obj<'py>) ->
 }
 
 #[pyfunction]
-fn recycle_dialog_project<'py>(
+pub(super) fn recycle_dialog_project<'py>(
     db: &Obj<'py>,
     chat_id: &Obj<'py>,
     uid: &Obj<'py>,

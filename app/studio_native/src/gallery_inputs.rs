@@ -46,7 +46,7 @@ pub(super) fn with_image<'py, T>(
     result
 }
 
-fn bomb(py: Python<'_>, e: &PyErr) -> PyResult<bool> {
+pub(super) fn bomb(py: Python<'_>, e: &PyErr) -> PyResult<bool> {
     let image = py.import("PIL.Image")?;
     Ok(e.is_instance(py, &image.getattr("DecompressionBombError")?)
         || e.is_instance(py, &image.getattr("DecompressionBombWarning")?))
@@ -57,7 +57,7 @@ fn png<'py>(image: &V<'py>) -> PyResult<V<'py>> {
 }
 
 #[pyfunction]
-fn photo_upload<'py>(
+pub(super) fn photo_upload<'py>(
     data: &V<'py>,
     limit: u64,
     fit: bool,
@@ -73,7 +73,7 @@ fn photo_upload<'py>(
 }
 
 #[pyfunction]
-fn photo_upload_mask<'py>(
+pub(super) fn photo_upload_mask<'py>(
     data: &V<'py>,
     source: &V<'py>,
     size: &V<'py>,

@@ -47,7 +47,7 @@ fn scan(folder: PathBuf, mask: &str, casefold: bool) -> io::Result<Option<Listin
 }
 
 #[pyfunction]
-fn snapshot_directory<'py>(
+pub(super) fn snapshot_directory<'py>(
     folder: &Obj<'py>,
     pattern: &str,
     glob: bool,
@@ -88,7 +88,11 @@ fn snapshot_directory<'py>(
 }
 
 #[pyfunction]
-fn snapshot_parts<'py>(folder: &Obj<'py>, missing_ok: bool, migration: &Obj<'py>) -> PyResult<()> {
+pub(super) fn snapshot_parts<'py>(
+    folder: &Obj<'py>,
+    missing_ok: bool,
+    migration: &Obj<'py>,
+) -> PyResult<()> {
     let pattern = if migration.is_none() {
         ".studio-????????.db.part"
     } else {

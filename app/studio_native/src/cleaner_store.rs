@@ -70,7 +70,7 @@ fn changed(previous: &Obj<'_>, config: &Obj<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn cleaner_store_settings<'py>(
+pub(super) fn cleaner_store_settings<'py>(
     db: &Obj<'py>,
     config: &Obj<'py>,
     previous: &Obj<'py>,

@@ -24,7 +24,7 @@ fn access_admin(db: &Obj<'_>, uid: &Obj<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn access_open<'py>(
+pub(super) fn access_open<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     kind: &Obj<'py>,

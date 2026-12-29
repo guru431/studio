@@ -49,7 +49,11 @@ fn knowledge_visible_document<'py>(
 }
 
 #[pyfunction]
-fn knowledge_read_text<'py>(db: &Obj<'py>, doc: &Obj<'py>, overlap: isize) -> PyResult<Obj<'py>> {
+pub(super) fn knowledge_read_text<'py>(
+    db: &Obj<'py>,
+    doc: &Obj<'py>,
+    overlap: isize,
+) -> PyResult<Obj<'py>> {
     let rows = db.run(
         "SELECT n,text FROM kb_chunks WHERE doc_id=? ORDER BY n",
         (doc,),

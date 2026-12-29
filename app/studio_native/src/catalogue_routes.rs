@@ -205,7 +205,7 @@ pub(super) fn catalogue_selection(
 }
 
 #[pyfunction]
-fn catalogue_unpacked<'py>(entries: &Value<'py>, fmt: &str) -> PyResult<Value<'py>> {
+pub(super) fn catalogue_unpacked<'py>(entries: &Value<'py>, fmt: &str) -> PyResult<Value<'py>> {
     if entries.len()? != 1 {
         return Err(PyValueError::new_err(()));
     }

@@ -112,7 +112,7 @@ fn personal_issue_ticket<'py>(
 }
 
 #[pyfunction]
-fn personal_redeem_ticket<'py>(
+pub(super) fn personal_redeem_ticket<'py>(
     uid: &Obj<'py>,
     sid: &Obj<'py>,
     encoded: &Obj<'py>,
@@ -274,7 +274,7 @@ fn personal_link_source<'py>(
 }
 
 #[pyfunction]
-fn personal_link_target<'py>(
+pub(super) fn personal_link_target<'py>(
     row: &Obj<'py>,
     item: &Obj<'py>,
     plain: &Obj<'py>,
@@ -309,7 +309,7 @@ fn personal_open_cookie<'py>(
 }
 
 #[pyfunction]
-fn personal_take_snapshot<'py>(
+pub(super) fn personal_take_snapshot<'py>(
     cache: &Dict<'py>,
     key: &Obj<'py>,
     close: bool,

@@ -129,7 +129,7 @@ pub(crate) fn dialog_title<'py>(
 }
 
 #[pyfunction]
-fn dialog_model_changed(
+pub(super) fn dialog_model_changed(
     current: &Value<'_>,
     previous: &Value<'_>,
     protection: bool,
@@ -158,7 +158,7 @@ fn dialog_patch_fields<'py>(body: &Value<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn dialog_profile_fields<'py>(body: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn dialog_profile_fields<'py>(body: &Value<'py>) -> PyResult<Dict<'py>> {
     let sent = body.getattr("model_fields_set")?;
     let out = PyDict::new(body.py());
     for key in ["web", "thinking"] {
@@ -210,7 +210,7 @@ fn dialog_page_view<'py>(
 }
 
 #[pyfunction]
-fn dialog_source_flags<'py>(
+pub(super) fn dialog_source_flags<'py>(
     out: &Dict<'py>,
     row: &Value<'py>,
     conn: &Value<'py>,
@@ -251,7 +251,10 @@ fn turn_history_policy(history: &Dict<'_>, accepts: bool) -> PyResult<Option<&'s
 }
 
 #[pyfunction]
-fn pending_answer<'py>(view: &Value<'py>, raw: &Value<'py>) -> PyResult<Option<Value<'py>>> {
+pub(super) fn pending_answer<'py>(
+    view: &Value<'py>,
+    raw: &Value<'py>,
+) -> PyResult<Option<Value<'py>>> {
     let Some(answer) = stripped(raw)? else {
         return Ok(None);
     };

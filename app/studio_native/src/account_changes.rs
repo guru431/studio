@@ -197,7 +197,7 @@ pub(super) fn emergency_deletions(uid: i64) -> Writes {
 }
 
 #[pyfunction]
-fn revoked_notices(
+pub(super) fn revoked_notices(
     projects: &Value<'_>,
     shares: i64,
     files: i64,
