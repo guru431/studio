@@ -304,7 +304,7 @@ def test_agent_chat_sharing_uses_the_same_pin_flow(focus_browser, live, mobile, 
 
 
 def test_chat_menu_downloads_zip_archive(focus_browser, live):
-    """Пятый пункт меню обычного чата — архив ZIP: chat.md и список недоступных файлов MCP."""
+    """Архив ZIP из меню обычного чата содержит chat.md и список недоступных файлов MCP."""
     client, cookie, cookies = owner(live)
     cid = client.post('/api/chats', json={}).json()['id']
     conn = db.connect(live.db_path)
@@ -329,7 +329,7 @@ def test_chat_menu_downloads_zip_archive(focus_browser, live):
             pw.expect(menu.locator('[data-action="zip"]')).to_be_visible()
             assert menu.locator('[role="menuitem"]').all_text_contents() == [
                 'Поделиться ссылкой', 'Скачать PDF', 'Скачать выделенное в PDF', 'Скачать Markdown',
-                'Скачать архив ZIP с файлами']
+                'Скачать архив ZIP с файлами', 'Закрытая ссылка для мессенджера']
             menu.locator('[data-action="zip"]').click()
             page.wait_for_function('() => window.clicked && window.clicked.length === 1')
             href, download = page.evaluate('window.clicked[0]')
