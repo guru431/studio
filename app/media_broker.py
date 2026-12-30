@@ -10,7 +10,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 
 from public_address import public_ip
-from studio_native import core
+from studio_native import core, execute
 
 HEADERS = 16384
 DOWNLOAD_PORTS = {80, 443}
@@ -24,26 +24,13 @@ class Proxy:
 
 
 async def relay(left, right):
-    while chunk := await left.read(65536):
-        right.write(chunk)
-        await right.drain()
-    if right.can_write_eof():
-        right.write_eof()
+    await execute(core.broker_transfer(left, right, None))
 
 
 async def exchange(left, left_writer, right, right_writer):
     upload = asyncio.create_task(relay(left, right_writer))
     download = asyncio.create_task(relay(right, left_writer))
-    try:
-        done, _ = await asyncio.wait((upload, download), return_when=asyncio.FIRST_COMPLETED)
-        for task in done:
-            task.result()
-        if download not in done:
-            await download
-    finally:
-        for task in (upload, download):
-            task.cancel()
-        await asyncio.gather(upload, download, return_exceptions=True)
+    await execute(core.broker_exchange(upload, download))
 
 
 target = core.broker_target
@@ -140,23 +127,9 @@ async def service_request(raw, service, reader, writer):
             writer.write(b"HTTP/1.1 100 Continue\r\n\r\n")
             await writer.drain()
 
-        async def send_body():
-            for size in core.BrokerBody(length):
-                data = await reader.readexactly(size)
-                upstream.write(data)
-                await upstream.drain()
-
-        upload = asyncio.create_task(send_body())
+        upload = asyncio.create_task(execute(core.broker_transfer(reader, upstream, length)))
         download = asyncio.create_task(relay(remote, writer))
-        try:
-            done, _ = await asyncio.wait((upload, download), return_when=asyncio.FIRST_COMPLETED)
-            for task in done:
-                task.result()
-            await download
-        finally:
-            upload.cancel()
-            download.cancel()
-            await asyncio.gather(upload, download, return_exceptions=True)
+        await execute(core.broker_exchange(upload, download))
     finally:
         upstream.close()
 

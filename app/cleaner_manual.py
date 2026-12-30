@@ -17,7 +17,7 @@ import operations
 import security
 import state
 import upstream
-from studio_native import core
+from studio_native import core, execute
 
 router = APIRouter(prefix="/api/cleaner/manual")
 _ID_RE = r"^[0-9a-f]{32}$"
@@ -138,10 +138,7 @@ def _credentials(request, uid):
 
 
 async def _current_call(request: Request, method: str, path: str, *, chat_id=None, **kwargs) -> tuple[str, dict]:
-    plan = core.CleanerManualRequest(state.DB, request, chat_id, path, _STUDIO_CONNECTION,
-                                     (_credentials, _studio_token, _secret), (operations.check, HTTPException))
-    result = await _call(plan.uid, plan.address, plan.token, method, plan.path, **kwargs)
-    return plan.address, plan.finish(state.DB, method, result, (operations.check, cleaner_client.refused, HTTPException))
+    return await execute(core.cleaner_manual_request(request, chat_id, method, path, kwargs))
 
 
 async def _chat(request: Request, chat_id: str, method: str, path: str = "", **kwargs) -> dict:
@@ -162,27 +159,12 @@ async def workspace(request: Request, response: Response):
 
 @router.put("/access")
 async def save_access(body: AccessIn, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    address, key, current = core.cleaner_manual_settings(uid, body, connections, httpx.URL, _active, _secret)
-    result = await _call(uid, address, key, "GET", "/access")
-    auth.recheck(request)
-    core.cleaner_confirm_manual(state.DB, uid, result, (address, key, current),
-                                (operations.check, cleaner_client.refused, security.encrypt))
-    return _access_status(uid)
+    return await execute(core.cleaner_save_access(request, request.state.user.id, body))
 
 
 @router.get("/chats")
 async def chats(request: Request, unified: bool = False):
-    uid = request.state.user.id
-    access = _access_status(uid)
-    if unified:
-        items = []
-        if access["configured"]:
-            _, result = await _current_call(request, "GET", "/chats", timeout=httpx.Timeout(10, connect=3))
-            items = result.get("items", [])
-        return core.cleaner_manual_chats(access, items, workspace_origin())
-    return core.cleaner_manual_list(state.DB, uid, access)
+    return await execute(core.cleaner_list_manual(request, request.state.user.id, unified))
 
 
 @router.get("/history")
@@ -199,26 +181,7 @@ async def history_view(chat_id: _PathID, request: Request):
 
 @router.post("/chats", status_code=201)
 async def create(request: Request, dialog: NewDialog | None = None):
-    uid = request.state.user.id
-    operations.check(uid)
-    identifier = uuid.uuid4().hex
-    if dialog is not None:
-        await _current_call(request, "PUT", "/chats", json={"id": identifier, "title": dialog.title})
-        return {"id": identifier}
-    created = clock.NOW()
-    credentials = _credentials(request, uid)
-    base_url, token, _ = credentials
-    body, encrypted = core.cleaner_manual_draft(state.DB, identifier, uid, created, credentials,
-                                                _STUDIO_CONNECTION, security)
-    try:
-        await _call(uid, base_url, token, "PUT", "/chats", json=body)
-        operations.check(uid)
-        _context(uid, identifier)
-    except BaseException:
-        # Повторно поставить удаление в очередь, если запрос создания успел дойти до Cleaner.
-        core.cleaner_cancel_manual(state.DB, identifier, uid, base_url, encrypted, created)
-        raise
-    return {"id": identifier}
+    return await execute(core.cleaner_create_manual(request, request.state.user.id, dialog, uuid.uuid4))
 
 
 @router.get("/chats/{chat_id}")
@@ -228,12 +191,7 @@ async def view(chat_id: _PathID, request: Request):
 
 @router.delete("/chats/{chat_id}", status_code=204)
 async def delete(chat_id: _PathID, request: Request, unified: bool = False):
-    uid = request.state.user.id
-    if unified:
-        await _chat(request, chat_id, "DELETE")
-    else:
-        _context(uid, chat_id)
-    core.cleaner_manual_delete(state.DB, chat_id, uid)
+    await execute(core.cleaner_delete_manual(request, request.state.user.id, chat_id, unified))
     return Response(status_code=204)
 
 

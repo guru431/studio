@@ -344,7 +344,7 @@ impl TranslationStream {
 
     // Ошибка читателя потока относится к модели. Исключения подписчика, в том числе
     // отмена самого задания, должны пройти через границу без преобразования.
-    fn receive(&mut self, line: &str, on_delta: &Value<'_>) -> PyResult<bool> {
+    pub(super) fn receive(&mut self, line: &str, on_delta: &Value<'_>) -> PyResult<bool> {
         let py = on_delta.py();
         let pieces = match self.feed(py, line) {
             Ok(Some(pieces)) => pieces,
@@ -364,7 +364,7 @@ impl TranslationStream {
         Ok(true)
     }
 
-    fn complete(&self, py: Python<'_>, source: &str, context: &str) -> PyResult<String> {
+    pub(super) fn complete(&self, py: Python<'_>, source: &str, context: &str) -> PyResult<String> {
         match self.finish(py) {
             Ok(answer) => translation_checked(py, answer.extract()?, source, context),
             Err(e) if e.is_instance_of::<PyOverflowError>(py) => {

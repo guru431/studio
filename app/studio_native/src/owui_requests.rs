@@ -18,7 +18,7 @@ type Message<'py> = (String, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type List<'py> = Bound<'py, PyList>;
 
 #[path = "owui_submission.rs"]
-mod submission;
+pub(crate) mod submission;
 
 // Фотографии принимает Open WebUI без обработки. Остальные файлы можно прикрепить
 // после completed или failed. Вторая форма включает предупреждение для страницы.
@@ -246,7 +246,7 @@ pub(super) fn owui_optional_secret<'py>(
 }
 
 #[pyfunction]
-fn owui_disconnect<'py>(
+pub(crate) fn owui_disconnect<'py>(
     db: &Obj<'py>,
     tokens: &Obj<'py>,
     aid: &Obj<'py>,
@@ -260,7 +260,7 @@ fn owui_disconnect<'py>(
 }
 
 #[pyfunction]
-fn owui_revoke_refresh<'py>(secret: &Obj<'py>, new: &Obj<'py>) -> PyResult<Dict<'py>> {
+pub(crate) fn owui_revoke_refresh<'py>(secret: &Obj<'py>, new: &Obj<'py>) -> PyResult<Dict<'py>> {
     let mut id = secret.getattr("pending_request_id")?;
     if !id.is_truthy()? {
         id = new.call0()?.getattr("hex")?;

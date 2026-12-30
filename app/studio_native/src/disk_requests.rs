@@ -359,7 +359,7 @@ pub(super) fn disk_assert_item(
 }
 
 #[pyfunction]
-fn disk_export_selection<'py>(
+pub(super) fn disk_export_selection<'py>(
     entries: &V<'py>,
     ids: &V<'py>,
     library: &V<'py>,
@@ -386,7 +386,7 @@ fn disk_export_selection<'py>(
 }
 
 #[pyfunction]
-fn disk_public_link<'py>(
+pub(super) fn disk_public_link<'py>(
     status: u16,
     tree: &V<'py>,
     parts: &V<'py>,

@@ -1,6 +1,7 @@
 //! ZIP_STORED для WebDAV. Длина и CRC поступают после данных.
 //! Первый блок содержит заголовок, остальные выдаются без копирования.
 use crate::archive::ZipDirectory;
+use crate::async_task::{Io, Task, Value as Owned};
 use crate::disk_archive::zip_time;
 use crate::disk_resources::disk_archive_member;
 use crc32fast::Hasher;
@@ -302,7 +303,114 @@ pub(super) fn disk_archive_needed(items: &Value<'_>) -> PyResult<bool> {
     Ok(items.len()? > 1 || items.get_item(0)?.get_item(1)?.is_truthy()?)
 }
 
+impl DiskZip {
+    async fn copy(&mut self, io: &Io, source: &Owned) -> PyResult<()> {
+        while let Some(block) = io.next(source).await? {
+            let bytes = Python::attach(|py| -> PyResult<_> {
+                let data = block.into_bound(py).cast_into::<PyBytes>()?;
+                let fail = py.import("yandex_disk")?.getattr("fail")?;
+                self.push(data, Some(&fail))?
+                    .ok_or_else(invalid_entry)
+                    .map(|v| v.into_any().unbind())
+            })?;
+            io.emit(bytes).await?;
+        }
+        Ok(())
+    }
+
+    async fn write(
+        &mut self,
+        io: &Io,
+        request: Owned,
+        row: Owned,
+        auth: Owned,
+        items: Owned,
+    ) -> PyResult<()> {
+        loop {
+            let entry = Python::attach(|py| {
+                self.next_entry(
+                    items.bind(py).cast()?,
+                    request.bind(py),
+                    row.bind(py),
+                    &py.import("yandex_disk")?.getattr("check_connection")?,
+                    &py.import("clock")?.getattr("NOW")?,
+                )
+                .map(|pair| pair.map(|(parts, header)| (parts.unbind(), header.map(Bound::unbind))))
+            })?;
+            let Some((parts, header)) = entry else {
+                return Ok(());
+            };
+            if let Some(header) = header {
+                io.emit(header.into_any()).await?;
+                continue;
+            }
+            let source = Python::attach(|py| {
+                py.import("yandex_disk")?
+                    .call_method1("disk_bytes", (&request, &row, &auth, parts))
+                    .map(Bound::unbind)
+            })?;
+            let result = self.copy(io, &source).await;
+            io.wait(|py| source.bind(py).call_method0("aclose")).await?;
+            result?;
+            let end = Python::attach(|py| self.finish(py).map(|v| v.into_any().unbind()))?;
+            io.emit(end).await?;
+        }
+    }
+}
+
+#[pyfunction]
+fn disk_zip_stream(request: Owned, row: Owned, auth: Owned, items: Owned, maximum: u64) -> Task {
+    Task::new(move |io| async move {
+        let mut archive = DiskZip::new(maximum);
+        let sent = archive.write(&io, request, row, auth, items).await;
+        let directory = Python::attach(|py| archive.close(py).map(|v| v.into_any().unbind()))?;
+        sent?;
+        io.emit(directory).await?;
+        Ok(Python::attach(|py| py.None()))
+    })
+}
+
+async fn content(io: &Io, first: Owned, source: &Owned, held: &Owned) -> PyResult<()> {
+    io.emit(first).await?;
+    while let Some(block) = io.next(source).await? {
+        Python::attach(|py| held.setattr(py, "touched", py.import("clock")?.call_method0("NOW")?))?;
+        io.emit(block).await?;
+    }
+    Python::attach(|py| held.setattr(py, "status", "done"))
+}
+
+#[pyfunction]
+fn disk_file_stream(held: Owned, source: Owned, first: Owned) -> Task {
+    Task::new(move |io| async move {
+        let sent = content(&io, first, &source, &held).await.or_else(|e| {
+            Python::attach(|py| {
+                let app = py.import("yandex_disk")?;
+                if e.is_instance(py, &app.getattr("HTTPException")?)
+                    || e.is_instance(py, &py.import("httpx")?.getattr("HTTPError")?)
+                {
+                    return Err(PyErr::from_value(disk_download_failure(
+                        held.bind(py),
+                        e.value(py),
+                        true,
+                    )?));
+                }
+                Err(e)
+            })
+        });
+        io.wait(|py| {
+            held.bind(py)
+                .call_method1("finish", (py.import("clock")?.call_method0("NOW")?,))?;
+            source.bind(py).call_method0("aclose")
+        })
+        .await?;
+        sent?;
+        Ok(Python::attach(|py| py.None()))
+    })
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(disk_zip_stream, m)?)?;
+    m.add_function(wrap_pyfunction!(disk_file_stream, m)?)?;
     m.add_function(wrap_pyfunction!(disk_connection_query, m)?)?;
     m.add_function(wrap_pyfunction!(disk_account_write, m)?)?;
     m.add_function(wrap_pyfunction!(disk_archive_error, m)?)?;

@@ -335,7 +335,7 @@ fn project_accept_block<'py>(
 }
 
 #[pyfunction]
-fn project_read_block<'py>(
+pub(super) fn project_read_block<'py>(
     file: &Obj<'py>,
     size: usize,
     digest: &Obj<'py>,
@@ -556,7 +556,7 @@ fn project_zip_entries<'py>(
 }
 
 #[pyfunction]
-fn project_zip_live<'py>(
+pub(super) fn project_zip_live<'py>(
     uid: &Obj<'py>,
     pid: &Obj<'py>,
     digest: &Obj<'py>,

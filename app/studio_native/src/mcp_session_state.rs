@@ -314,7 +314,7 @@ fn mcp_cache_key<'py>(
 }
 
 #[pyfunction]
-fn mcp_cache_lookup<'py>(
+pub(crate) fn mcp_cache_lookup<'py>(
     cache: &Dict<'py>,
     key: &Obj<'py>,
     now: &Obj<'py>,
@@ -331,7 +331,7 @@ fn mcp_cache_lookup<'py>(
 }
 
 #[pyfunction]
-fn mcp_catalog_view<'py>(
+pub(crate) fn mcp_catalog_view<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     item: &Obj<'py>,

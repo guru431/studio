@@ -99,35 +99,12 @@ def _exa_error(r: httpx.Response) -> str:
     return core.exa_response(r.content, r.status_code, BAD_KEY)[0]
 
 
-async def _exa(key: str, path: str, body: dict) -> dict:
-    headers = core.web_exa_headers(key)
-    if headers is None:
-        raise ToolError(BAD_KEY)
-    try:
-        r = await state.HTTP.post(f"{EXA_URL}{path}", json=body, headers=headers,
-                                  timeout=EXA_TIMEOUT_SEC)
-    except httpx.TimeoutException:
-        raise ToolError(f"Exa не ответил за {EXA_TIMEOUT_SEC} с") from None
-    except httpx.HTTPError as e:
-        raise ToolError(f"Exa недоступен: {type(e).__name__}") from None
-    return core.web_exa_result(r, BAD_KEY, ToolError)
-
-
 async def search(key: str, query: str) -> dict:
-    data = await _exa(key, "/search", core.exa_search_request(query, SEARCH_RESULTS))
-    return core.exa_results(query, data, SEARCH_RESULTS, URL_MAX)
+    return await execute(core.web_exa_query(key, query, False))
 
 
 async def page(key: str, url: str) -> dict:
-    try:
-        body = core.exa_page_request(url, PAGE_MAX)
-    except ValueError as exc:
-        raise ToolError(str(exc)) from None
-    data = await _exa(key, "/contents", body)
-    try:
-        return core.exa_page(data, url, PAGE_MAX, PAGE_CUT)
-    except ValueError as exc:
-        raise ToolError(str(exc)) from None
+    return await execute(core.web_exa_query(key, url, True))
 
 
 def _env() -> dict:
@@ -173,16 +150,7 @@ def _yt_words(err: bytes) -> str:
 
 
 async def _yt(argv: list[str]) -> "tuple[int, bytes, bytes]":
-    try:
-        binary = await asyncio.to_thread(ytdlp_versions.active, argv[0])
-        outcome = await RUN([binary, *argv[1:]], YTDLP_TIMEOUT_SEC)
-        if core.web_video_retry(outcome):
-            updated = await asyncio.to_thread(ytdlp_versions.active, argv[0], refresh=True)
-            if updated != binary:
-                outcome = await RUN([updated, *argv[1:]], YTDLP_TIMEOUT_SEC)
-        return outcome
-    except TimeoutError:
-        raise ToolError(f"YouTube не ответил за {YTDLP_TIMEOUT_SEC} с") from None
+    return await execute(core.web_run_video(argv, ytdlp_versions.active, RUN, YTDLP_TIMEOUT_SEC))
 
 
 async def playlist(url):
@@ -199,23 +167,7 @@ async def youtube(url: str, *, info_only=False, timed=False, language="", fallba
     video = core.WebVideo(url, YOUTUBE_HOSTS, YTDLP, ToolError)
     folder, name = state.CFG.tmp_dir, uuid.uuid4().hex
     async with YT_SLOTS:
-        try:
-            # -J — мегабайты форматов и дорожек всех языков
-            result, track = await asyncio.to_thread(video.inspect, await _yt(video.probe), (info_only, timed, fallback),
-                                                    language, f"{folder}/{name}", _yt_words, ToolError)
-            if result is not None:
-                return result
-            command, path, info, identity, auto = track
-            outcome = await _yt(command)
-            formatter = None
-            if timed:
-                import document_layout
-                formatter = document_layout.subtitles
-            handlers = (PARAGRAPH_SEC, SUBS_MAX), _yt_words, ToolError
-            return await asyncio.to_thread(core.web_video_result, path, outcome, info, identity, auto,
-                                           formatter, handlers)
-        finally:
-            core.web_video_cleanup(folder, name)
+        return await execute(core.web_read_video(video, folder, name, (info_only, timed, fallback), language))
 
 
 # ---- вызов инструмента моделью -----------------------------------------------------------
@@ -308,25 +260,11 @@ async def _public_page(url: str) -> dict:
 
 async def _cached(url, key, cache):
     # The cache belongs to one turn. Recheck URL provenance and the Internet switch before every use.
-    saved, token = core.web_cache_request(url, key, cache, SEARCH_RESULTS)
-    if saved is not None:
-        return saved
-    result = await (page(token, url) if token else _public_page(url))
-    return core.web_cached_page(url, cache, result, SEARCH_RESULTS)
+    return await execute(core.web_read_page(url, key, cache, SEARCH_RESULTS))
 
 
 async def _research(rows, cache, web_on):
-    async def source(row):
-        url = core.web_research_source(row, URL_MAX, web_on, ToolError)
-        if url is not None:
-            try:
-                result = await _cached(url, None, cache)
-                return result["text"]
-            except ToolError:
-                pass
-        return None
-
-    return await asyncio.gather(*(source(row) for row in rows))
+    return await execute(core.web_read_sources(rows, cache, web_on, URL_MAX))
 
 
 async def call(name: str, arguments: str, key: "str | Callable[[], str | None] | None", kinds: "list[str] | None" = None,

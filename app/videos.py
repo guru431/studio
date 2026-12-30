@@ -55,7 +55,7 @@ import operations
 import push
 import sections
 import state
-from studio_native import core, execute
+from studio_native import core, execute, stream
 import upstream
 from connections import Connection
 from image_upload import MAX_BODY, MAX_UPLOAD, VIDEO_PIXELS, VIDEO_UPLOAD, UploadError
@@ -259,32 +259,13 @@ def prepare_frame(data, body):
 
 @router.post("", status_code=201)
 async def create_video(request: Request):
-    uid = request.state.user.id
-    _video_connection(uid)                       # раздел без модели — отказ до чтения тела
     try:
-        # разбор формы до 20 МиБ — доли секунды: в потоке (базы он не касается)
-        fields, upload, _ = await asyncio.to_thread(forms.decode, await forms.read_body(request, BODY_MAX),
-                                                    request.headers.get("content-type", ""), max_upload=VIDEO_UPLOAD)
-        # Поля браузера приводятся к переносу строк textarea. Пустые значения оставляют умолчания.
-        source_id, body, conn = core.video_parse_request(uid, fields)
-        image = await forms.photo(uid, upload, source_id, VIDEO_PIXELS)
-        if core.video_edit_frame(uid, source_id, body, protected_policy.media_is_protected, UploadError):
-            image, body.prompt = await asyncio.to_thread(prepare_frame, image, body)
-            if body.orientation != "source":
-                upload = image
+        return await execute(core.video_submit_frame(request.state.user.id, request))
     except UploadError as e:
         raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
     except ValidationError:
         raise HTTPException(422, {"code": "input", "message": "проверьте промпт (до 4000 знаков), длительность "
                                   "(целые 1–30 с), качество, дорисовку и seed"}) from None
-    auth.recheck(request)
-    operations.check(uid)
-    if upload is not None:
-        try:
-            source_id = await media.save_async(uid, image, "image/png", "studio-video-source.png", thumb=True)
-        except media.StorageError as e:
-            raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
-    return _out(_row(uid, await _send(uid, conn, image, source_id, body, owned=upload is not None)))
 
 
 async def _send(uid: int, conn: Connection, image: bytes, source_id: str, body: VideoIn, *, owned: bool) -> str:
@@ -349,45 +330,20 @@ def share_row(uid, video_id):
 @router.post("/{video_id}/cancel")
 async def cancel_video(video_id: str, request: Request):
     """Снять у шлюза и пометить отменённым; шлюз недоступен — 502, ролик идёт дальше."""
-    uid = request.state.user.id
-    if remote := _mcp_video(uid, video_id, job=True):
-        await mcp_sections.cancel_gallery(uid, "video", remote["mcp_job_id"])
-        return _mcp_video_out(_mcp_video(uid, video_id, job=True))
-    row = _row(uid, video_id)
-    if row["state"] in ACTIVE:
-        if core.video_stop_record(state.DB, uid, video_id, await _drop(row), False):
-            log.info("ролик %s: отменён", video_id[:8])
-    return _out(_row(uid, video_id))
+    return await execute(core.video_stop_item(request.state.user.id, video_id, False))
 
 
 @router.delete("/{video_id}", status_code=204)
 async def delete_video(video_id: str, request: Request):
     """Идущий — сначала снять у шлюза (отказ — 502, ролик идёт дальше); затем в корзину (`deleted`, trash.py),
     идущий — ещё и отменённым: наблюдатель его больше не ждёт. Строка и файлы — до `purge`."""
-    uid = request.state.user.id
-    remote = _mcp_video(uid, video_id)
-    if remote is not None:
-        await mcp_sections.cancel_gallery(uid, "video", remote["mcp_job_id"])
-        remote = _mcp_video(uid, video_id)
-        if remote is not None:
-            mcp_sections.trash_gallery(remote, "video", source_id=remote["source_media_id"])
-        return Response(status_code=204)
-    row = _row(uid, video_id)
-    words = await _drop(row) if row["state"] in ACTIVE else None
-    core.video_stop_record(state.DB, uid, video_id, words, True)
-    log.info("ролик %s: в корзине", video_id[:8])
+    await execute(core.video_stop_item(request.state.user.id, video_id, True))
     return Response(status_code=204)
 
 
 async def purge(user_id: int, item_id: str) -> None:
     """Окончательно: строка и её файлы (кроме тех, на что ссылается другая запись). Строки уже нет — ничего."""
-    files = core.gallery_purge(state.DB, user_id, item_id, False)
-    if files is None:
-        return
-    for media_id in files:
-        if not media.referenced(user_id, media_id):
-            await media.delete_async(user_id, media_id)
-    log.info("ролик %s: удалён", item_id[:8])
+    await execute(core.gallery_delete_files(user_id, item_id, False))
 
 
 # ---- наблюдатель -------------------------------------------------------------
@@ -396,11 +352,8 @@ def transfer_status(video_id):
     return core.video_transfer(TRANSFERS, video_id)
 
 
-async def _limited(chunks: AsyncIterator[bytes], transfer: "core.VideoTransfer") -> AsyncIterator[bytes]:
-    async for chunk in chunks:
-        transfer.accept(chunk)
-        yield chunk
-    transfer.finish()
+def _limited(chunks: AsyncIterator[bytes], transfer: "core.VideoTransfer") -> AsyncIterator[bytes]:
+    return stream(core.video_stream_bytes(chunks, transfer))
 
 
 async def _fail(row, detail: str, conn: "Connection | None" = None) -> None:
@@ -413,41 +366,20 @@ async def _fail(row, detail: str, conn: "Connection | None" = None) -> None:
 
 async def _fetch(row, conn: Connection, seed: "int | None") -> None:
     """Готовый mp4 — потоком со шлюза на шару, затем снять у шлюза и пометить готовым."""
-    uid, gateway_id = row["user_id"], row["gateway_id"]
-    name = f"studio-video-{seed if seed is not None else gateway_id}.mp4"
-    try:
-        async with clock.TIMEOUT(FETCH_SEC), upstream.stream(conn, "GET", _url(conn, gateway_id, "/content"),
-                                                               timeout=VIDEO_TIMEOUT_SEC) as r:
-            if r.status_code != 200:
-                await r.aread()
-                if action := core.video_poll_action(state.DB, row, conn, r, True):
-                    await action
-                return
-            with core.VideoTransfer(row["id"], r.headers, TRANSFERS, VIDEO_CONTENT_MAX) as transfer:
-                media_id = await media.save_stream(uid, _limited(r.aiter_bytes(), transfer), "video/mp4", name,
-                                                   max_bytes=VIDEO_CONTENT_MAX)
-    except (upstream.UpstreamRefused, TimeoutError, TooBig, media.StorageError, EmptyContent,
-            httpx.HTTPError, HTTPException) as e:
-        action, detail = core.video_fetch_failure(state.DB, row, conn, e)
-        if action in ("fail", "reject"):
-            await _fail(row, detail, conn if action == "reject" else None)
-        elif action == "drop":  # Очистка или отключение во время скачивания.
-            await _drop_quietly(conn, gateway_id, row["id"])
-        return
-    if row["sequence_seconds"]:
-        try:
-            await _advance(row, conn, media_id)
-        except (HTTPException, audio.AudioError, media.StorageError, OSError, ValueError):
-            await _fail(row, "Не удалось продолжить ролик")
-        finally:
-            await _drop_quietly(conn, gateway_id, row["id"])
-        return
-    # сначала «готово» в базе, потом снять у шлюза: обрыв между ними не теряет скачанный ролик
-    if not _settle(row["id"], "done", "готово", media_id):
-        await _forget(uid, media_id)       # пока качали, ролик отменили или удалили
-    else:
-        log.info("ролик %s: готов, в истории", row["id"][:8])
-    await _drop_quietly(conn, gateway_id, row["id"])
+    await execute(core.video_fetch_content(row, conn, seed))
+
+
+async def _download(row, conn, name):
+    url = _url(conn, row["gateway_id"], "/content")
+    async with clock.TIMEOUT(FETCH_SEC), upstream.stream(conn, "GET", url, timeout=VIDEO_TIMEOUT_SEC) as r:
+        if r.status_code != 200:
+            await r.aread()
+            if action := core.video_poll_action(state.DB, row, conn, r, True):
+                await action
+            return None
+        with core.VideoTransfer(row["id"], r.headers, TRANSFERS, VIDEO_CONTENT_MAX) as transfer:
+            return await media.save_stream(row["user_id"], _limited(r.aiter_bytes(), transfer), "video/mp4", name,
+                                           max_bytes=VIDEO_CONTENT_MAX)
 
 
 async def _advance(row, conn, current):
@@ -483,42 +415,10 @@ async def _resume(row, conn: Connection) -> None:
         await action
 
 
-async def _poll(row) -> None:
-    conn = _connection(row)
-    if conn is None:
-        await _fail(row, "подключение шлюза удалено из профиля")
-        return
-    if row["gateway_id"] is None:
-        await _resume(row, conn)
-        return
-    try:
-        r = await upstream.request(conn, "GET", _url(conn, row["gateway_id"]), timeout=VIDEO_TIMEOUT_SEC)
-    except upstream.UpstreamRefused as e:
-        await _fail(row, upstream.refused_words(e, conn))
-        return
-    except httpx.HTTPError as e:
-        core.video_pause_connection(row, conn, e)
-        return
-    if action := core.video_poll_action(state.DB, row, conn, r, False):
-        await action
-
-
-def _paused(conn_id: "int | None") -> bool:
-    return PAUSED.get(conn_id, 0) > clock.NOW()
-
-
 async def _poll_rows(rows) -> None:
     """Ролики одного подключения — по очереди; сбой одного не мешает остальным, а шлюз, не
     ответивший по сети, не ждёт таймаута на каждом."""
-    for row in rows:
-        if _paused(row["connection_id"]):
-            return
-        try:
-            with operations.bind(row["user_id"]):
-                operations.check(row["user_id"])
-                await _poll(row)
-        except Exception as e:                    # noqa: BLE001 — наблюдатель не должен вставать
-            log.warning("ролик %s: сбой прохода (%s)", row["id"][:8], type(e).__name__)
+    await execute(core.video_poll_rows(rows))
 
 
 def start_pass() -> "list[asyncio.Task]":
@@ -538,18 +438,7 @@ async def poll_once() -> None:
 
 
 async def _watch() -> None:
-    try:
-        while True:
-            try:
-                start_pass()
-            except Exception as e:                # noqa: BLE001 — наблюдатель не должен вставать
-                log.warning("наблюдатель роликов: сбой прохода (%s)", type(e).__name__)
-            await clock.SLEEP(POLL_SEC)
-    finally:                                      # остановка службы: опросы и скачивания — тоже
-        tasks = list(WATCHING.values())
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+    await execute(core.video_watch_loop())
 
 
 def start_watcher() -> asyncio.Task:

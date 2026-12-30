@@ -12,8 +12,7 @@ import chat
 import chat_fork
 import cleaner_client
 import operations
-import state
-from studio_native import core
+from studio_native import core, execute
 
 NOTHING = "в диалоге ещё нет ответа — итог писать не из чего"
 CLEANER = "диалог через Cleaner не продолжается итогом: замены Cleaner привязаны к диалогу"
@@ -38,19 +37,4 @@ def _reworded(exc: HTTPException) -> HTTPException:
 async def continue_chat(chat_id: str, request: Request):
     """Итог диалога и наследник: 201 `{chat_id, text}`. Нет диалога — 404 `gone`; нет выбранного ответа с текстом —
     409 `nothing`; диалог через Cleaner — 409 `cleaner`; прочие отказы — `chat.summarize_dialog`."""
-    uid = request.state.user.id
-    row = chat._chat_row(uid, chat_id)
-    try:
-        chat._busy(chat_id)
-    except HTTPException as exc:
-        raise _reworded(exc) from None
-    last = core.dialog_continue_target(state.DB, uid, row, chat_fork._through_cleaner)
-    if last is None:
-        raise HTTPException(409, {"code": "nothing", "message": NOTHING})
-    if last is False:
-        raise cleaner_client.refused(CLEANER)
-    try:
-        text = await chat.summarize_dialog(uid, row, last["id"], keep_skill=True, request=request)
-    except HTTPException as exc:
-        raise _reworded(exc) from None
-    return core.dialog_finish_summary(state.DB, uid, chat_id, text)
+    return await execute(core.chat_continue_dialog(request.state.user.id, chat_id, request))

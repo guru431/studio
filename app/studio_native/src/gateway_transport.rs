@@ -68,7 +68,7 @@ fn gateway_refusal(error: &Obj<'_>, conn: &Obj<'_>, changed_type: &Obj<'_>) -> P
 /// The certificate-only handshake never sends application data and cannot be
 /// reused by the verified HTTP or WebSocket clients.
 #[pyfunction]
-fn gateway_certificate_probe<'py>(
+pub(crate) fn gateway_certificate_probe<'py>(
     parsed: &Obj<'py>,
     name: &Obj<'py>,
     ssl: &Obj<'py>,
@@ -196,7 +196,10 @@ fn port<'py>(url: &Obj<'py>, ports: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn gateway_resolve_target<'py>(url: &Obj<'py>, ports: &Obj<'py>) -> PyResult<(Obj<'py>, Obj<'py>)> {
+pub(crate) fn gateway_resolve_target<'py>(
+    url: &Obj<'py>,
+    ports: &Obj<'py>,
+) -> PyResult<(Obj<'py>, Obj<'py>)> {
     Ok((
         url.getattr("raw_host")?
             .call_method1("decode", ("ascii",))?,
@@ -205,7 +208,7 @@ fn gateway_resolve_target<'py>(url: &Obj<'py>, ports: &Obj<'py>) -> PyResult<(Ob
 }
 
 #[pyfunction]
-fn gateway_pin_url<'py>(
+pub(crate) fn gateway_pin_url<'py>(
     conn: &Obj<'py>,
     url: &Obj<'py>,
     addresses: &Obj<'py>,
@@ -236,7 +239,7 @@ fn gateway_pin_url<'py>(
 }
 
 #[pyfunction]
-fn gateway_http_plan<'py>(
+pub(crate) fn gateway_http_plan<'py>(
     conn: &Obj<'py>,
     url: &Obj<'py>,
     options: &Dict<'py>,
@@ -276,7 +279,7 @@ fn gateway_select_client<'py>(conn: &Obj<'py>, state: &Obj<'py>) -> PyResult<Obj
 }
 
 #[pyfunction]
-fn gateway_socket_plan<'py>(
+pub(crate) fn gateway_socket_plan<'py>(
     conn: &Obj<'py>,
     url: &Obj<'py>,
     certificate: bool,
@@ -306,7 +309,7 @@ fn gateway_socket_plan<'py>(
 }
 
 #[pyfunction]
-fn gateway_ws_target<'py>(
+pub(crate) fn gateway_ws_target<'py>(
     conn: &Obj<'py>,
     parsed: &Obj<'py>,
     name: &Obj<'py>,

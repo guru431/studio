@@ -101,17 +101,17 @@ pub(super) fn translation_waiting_scan<'py>(
 }
 
 #[pyclass(module = "studio_native._core")]
-struct DocumentExecution {
+pub(super) struct DocumentExecution {
     job: Py<PyAny>,
     scan: bool,
     #[pyo3(set)]
-    result: Option<Py<PyAny>>,
+    pub(super) result: Option<Py<PyAny>>,
 }
 
 #[pymethods]
 impl DocumentExecution {
     #[new]
-    fn new(job: Py<PyAny>, scan: bool) -> Self {
+    pub(super) fn new(job: Py<PyAny>, scan: bool) -> Self {
         Self {
             job,
             scan,
@@ -123,7 +123,7 @@ impl DocumentExecution {
         slf
     }
 
-    fn start_scan(&self, db: &Obj<'_>, row: &Obj<'_>, now: f64) -> PyResult<bool> {
+    pub(super) fn start_scan(&self, db: &Obj<'_>, row: &Obj<'_>, now: f64) -> PyResult<bool> {
         let job = self.job.bind(db.py());
         job.setattr("stage", "готовлю страницы")?;
         job.setattr("stage_at", now)?;
@@ -132,6 +132,12 @@ impl DocumentExecution {
     }
 
     fn __exit__(&self, _ty: &Obj<'_>, error: &Obj<'_>, _tb: &Obj<'_>) -> PyResult<bool> {
+        self.finish(error)
+    }
+}
+
+impl DocumentExecution {
+    pub(super) fn finish(&self, error: &Obj<'_>) -> PyResult<bool> {
         let py = error.py();
         let job = self.job.bind(py);
         let app = py.import(if self.scan { "ocr" } else { "translate" })?;

@@ -107,7 +107,7 @@ pub(super) fn personal_cookie<'py>(
 }
 
 #[pyfunction]
-fn personal_download<'py>(
+pub(super) fn personal_download<'py>(
     kind: &str,
     value: &Value<'py>,
 ) -> PyResult<Option<(String, Dict<'py>, Value<'py>)>> {

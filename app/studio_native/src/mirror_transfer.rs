@@ -132,7 +132,7 @@ pub(super) fn mirror_listing<'py>(
 }
 
 #[pyfunction]
-fn mirror_probe<'py>(
+pub(super) fn mirror_probe<'py>(
     agent: &Value<'py>,
     status: &Value<'py>,
     data: &Value<'py>,

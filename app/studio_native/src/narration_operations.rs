@@ -128,7 +128,7 @@ fn speech_routed(uid: i64, connection_id: &V<'_>, get: &V<'_>, error: &V<'_>) ->
 }
 
 #[pyfunction]
-fn speech_begin_read<'py>(
+pub(super) fn speech_begin_read<'py>(
     uid: i64,
     text: &V<'py>,
     restriction: &V<'py>,
@@ -159,7 +159,7 @@ fn speech_begin_read<'py>(
 }
 
 #[pyfunction]
-fn speech_begin_saying<'py>(
+pub(super) fn speech_begin_saying<'py>(
     uid: i64,
     body: &V<'py>,
     saying: &V<'py>,
@@ -216,7 +216,7 @@ fn check_gluing(uid: i64, gluing: &V<'_>, error: &V<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn speech_begin_join<'py>(
+pub(super) fn speech_begin_join<'py>(
     uid: i64,
     rows: &V<'py>,
     gluing: &V<'py>,
@@ -232,7 +232,7 @@ fn speech_begin_join<'py>(
 }
 
 #[pyfunction]
-fn speech_begin_export<'py>(
+pub(super) fn speech_begin_export<'py>(
     uid: i64,
     row: &V<'py>,
     fmt: &str,
@@ -253,7 +253,7 @@ fn speech_begin_export<'py>(
 }
 
 #[pyfunction]
-fn speech_export_check(
+pub(super) fn speech_export_check(
     uid: i64,
     row: &V<'_>,
     mid: &V<'_>,
@@ -297,7 +297,7 @@ fn too_many<T>(bad: &V<'_>, maximum: usize) -> PyResult<T> {
 }
 
 #[pyfunction]
-fn voice_previous_sample<'py>(
+pub(super) fn voice_previous_sample<'py>(
     uid: i64,
     voice_id: &V<'py>,
     sample_id: &V<'py>,
@@ -363,7 +363,7 @@ fn voice_probe_model<'py>(
 }
 
 #[pyfunction]
-fn voice_probe_request<'py>(
+pub(super) fn voice_probe_request<'py>(
     uid: i64,
     body: &V<'py>,
     limit: usize,

@@ -182,7 +182,7 @@ pub(super) fn dialog_return_to_inbox<'py>(
 }
 
 #[pyfunction]
-fn dialog_remove_empty<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<i64> {
+pub(super) fn dialog_remove_empty<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<i64> {
     db.run(
         "DELETE FROM chats WHERE id = ? AND NOT EXISTS (SELECT 1 FROM messages WHERE chat_id = ?)",
         (chat, chat),
@@ -192,7 +192,7 @@ fn dialog_remove_empty<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyResult<i64> {
 }
 
 #[pyfunction]
-fn dialog_mark_deleted<'py>(
+pub(super) fn dialog_mark_deleted<'py>(
     db: &Obj<'py>,
     now: &Obj<'py>,
     chat: &Obj<'py>,
@@ -206,7 +206,11 @@ fn dialog_mark_deleted<'py>(
 }
 
 #[pyfunction]
-fn dialog_owned<'py>(db: &Obj<'py>, chat: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn dialog_owned<'py>(
+    db: &Obj<'py>,
+    chat: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT 1 FROM chats WHERE id = ? AND user_id = ?",
         (chat, uid),

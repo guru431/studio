@@ -105,7 +105,7 @@ fn knowledge_decode_file<'py>(row: &Obj<'py>, decrypt: &Obj<'py>) -> PyResult<Bo
 }
 
 #[pyfunction]
-fn knowledge_secret<'py>(
+pub(crate) fn knowledge_secret<'py>(
     row: &Obj<'py>,
     number: &Obj<'py>,
     decrypt: &Obj<'py>,
@@ -137,7 +137,7 @@ fn knowledge_exact_part<'py>(
 }
 
 #[pyfunction]
-fn knowledge_original<'py>(db: &Obj<'py>, doc: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(crate) fn knowledge_original<'py>(db: &Obj<'py>, doc: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT original FROM kb_originals WHERE doc_id=? AND secrets IS NULL",
         (doc,),
@@ -145,7 +145,7 @@ fn knowledge_original<'py>(db: &Obj<'py>, doc: &Obj<'py>) -> PyResult<Obj<'py>> 
 }
 
 #[pyfunction]
-fn knowledge_masked_fields<'py>(db: &Obj<'py>, doc: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(crate) fn knowledge_masked_fields<'py>(db: &Obj<'py>, doc: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT secrets FROM kb_originals WHERE doc_id=?", (doc,))
 }
 
@@ -165,19 +165,19 @@ fn knowledge_page_marker<'py>(
 // Для запроса по точному номеру фрагмента не обращаемся к модели.
 // После асинхронного поиска область сверяем повторно, до чтения ссылок и страниц.
 #[pyclass(module = "studio_native._core")]
-struct KnowledgeFilter {
+pub(crate) struct KnowledgeFilter {
     uid: i64,
     scope: Py<PyDict>,
     dates: Py<PyDict>,
     recent: Option<usize>,
     #[pyo3(get)]
-    query: String,
+    pub(crate) query: String,
     #[pyo3(get)]
-    subset: Py<PyDict>,
+    pub(crate) subset: Py<PyDict>,
     #[pyo3(get)]
-    limit: usize,
+    pub(crate) limit: usize,
     #[pyo3(get)]
-    exact: Option<Py<PyList>>,
+    pub(crate) exact: Option<Py<PyList>>,
 }
 
 fn documents<'py>(
@@ -195,7 +195,7 @@ fn documents<'py>(
 #[pymethods]
 impl KnowledgeFilter {
     #[new]
-    fn new<'py>(
+    pub(crate) fn new<'py>(
         db: &Obj<'py>,
         uid: i64,
         scope: &Dict<'py>,
@@ -240,7 +240,12 @@ impl KnowledgeFilter {
         })
     }
 
-    fn finish<'py>(&self, db: &Obj<'py>, hits: &Obj<'py>, app: &Obj<'py>) -> PyResult<Dict<'py>> {
+    pub(crate) fn finish<'py>(
+        &self,
+        db: &Obj<'py>,
+        hits: &Obj<'py>,
+        app: &Obj<'py>,
+    ) -> PyResult<Dict<'py>> {
         let py = db.py();
         let current = documents(db, self.uid, self.scope.bind(py), app)?;
         let dates = self.dates.bind(py);

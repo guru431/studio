@@ -16,7 +16,7 @@ import connections
 import security
 import state
 import upstream
-from studio_native import core, execute
+from studio_native import core, execute, stream
 
 log = logging.getLogger("studio")
 
@@ -37,36 +37,12 @@ def refused(message: str, status=409):
 
 
 async def call(conn, method, path, *, auth_message: str | None = None, preserve_missing: bool = False, **kwargs):
-    connections.check_reachable(conn)
-    try:
-        response = await upstream.request(conn, method, conn.base_url + "/api/v1" + path,
-                                          timeout=kwargs.pop("timeout", httpx.Timeout(180, connect=15)), **kwargs)
-    except upstream.UpstreamRefused as exc:
-        raise connections.refused(conn, exc) from None
-    except httpx.HTTPError:
-        raise refused("Cleaner недоступен: данные не отправлены облачной модели", 502) from None
-    try:
-        return core.cleaner_client_result(response, conn, auth_message, preserve_missing, upstream)
-    except ValueError as exc:
-        raise refused(*exc.args) from None
+    kwargs.setdefault("timeout", httpx.Timeout(180, connect=15))
+    return await execute(core.cleaner_client_request(conn, method, path, auth_message, preserve_missing, kwargs))
 
 
 async def context(conn, resource: str, item_id: str) -> str:
-    key = (resource, item_id, conn.id)
-    lock = core.cleaner_route_lock(LOCKS, key, asyncio.Lock)
-    try:
-        async with lock:
-            existing, source = core.cleaner_personal_start(state.DB, key, conn, connections, security.decrypt)
-            if existing is not None:
-                return existing
-            created = await call(conn, "POST", "/chats", json={"title": "Studio"})
-            try:
-                return core.cleaner_personal_finish(state.DB, key, conn, created, source, uuid.uuid4,
-                                                    (connections.snapshot, security.encrypt, clock.NOW))
-            except ValueError as exc:
-                raise refused(*exc.args) from None
-    finally:
-        core.cleaner_route_unlock(LOCKS, key)
+    return await execute(core.cleaner_load_context(LOCKS, (resource, item_id, conn.id), conn))
 
 
 async def prepare(conn, resource, item_id, model, messages, rules=(), *, local=False):
@@ -92,29 +68,12 @@ def take(ticket, conn, item_id, model, messages):
 
 
 async def events(preview):
-    conn, remote = preview.conn, preview.remote_id
-    sending = core.cleaner_send_request(preview, connections.snapshot)
-    if sending is None:
-        raise refused("Подключение изменилось: проверьте запрос ещё раз")
-    path, fields = sending
-    answer = await call(conn, "POST", path, json=fields)
-    try:
-        feed = core.CleanerEvents(conn, remote, answer)
-    except ValueError as exc:
-        raise refused(str(exc), 502) from None
+    conn = preview.conn
+    feed = await execute(core.cleaner_submit(preview, conn, preview.remote_id))
     try:
         async with upstream.stream(conn, "GET", feed.url, timeout=httpx.Timeout(1900, connect=15)) as response:
-            if not response.is_success:
-                raise refused("Не удалось прочитать ответ Cleaner", 502)
-            async for line in response.aiter_lines():
-                try:
-                    event = feed.feed(line)
-                except ValueError as exc:
-                    raise refused(str(exc), 502) from None
-                if event is not None:
-                    yield event
-            if not feed.done:
-                raise refused("Cleaner оборвал ответ: сохранена полученная часть", 502)
+            async for event in stream(core.cleaner_read_events(feed, response, refused)):
+                yield event
     finally:
         if stop := feed.stop_path:
             try:

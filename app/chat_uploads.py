@@ -1,18 +1,12 @@
 """Приём вложений диалога, повторное распознавание и уборка."""
 import asyncio
-import chat_projects
-import cleaner_route
-import clock
 import documents
 import mcp_client
-import media
 import ocr_render
-import operations
 import protected_policy
 import sections
 import state
-import uuid
-from studio_native import core
+from studio_native import core, execute
 from chat_core import _gone
 from chat_limits import DOC_MIME, IMAGE_SUFFIXES, NO_OCR, ORPHAN_SEC, SOME_SCANS, SWEEP_SEC, log
 from fastapi import APIRouter, HTTPException, Request
@@ -35,63 +29,14 @@ async def upload_attachment(request: Request):
     сразу); файл — в media.
     К сообщению вложение привязывает ход. PDF со страницами без текстового слоя при подключении раздела
     «Распознавание» через сервер — документ распознавания (`ocr` в ответе), текст вложения допишет он."""
-    import ocr
-    uid = request.state.user.id
-    chat_id = request.headers.get("x-studio-chat")
-    dialog = cleaner_route.chat_connection(uid, chat_id) if chat_id is not None else None
-    protected = cleaner_route.dialog_routed(uid, dialog)
-    reader = None
-    try:
-        name, data = await documents.read_upload(request)
-        plan = core.chat_upload_plan(uid, name, data)
-        reader = plan[1]
-        kind, mime, body, download, text, scan = await asyncio.to_thread(core.chat_upload_read, name, data, plan, ocr)
-    except documents.DocumentError as e:
-        message = str(e)
-        if message == documents.SCAN:                # подключение «Распознавания» есть, но адрес убран из списка
-            message = NO_OCR if reader is None else sections.unlisted(reader[0])
-        raise HTTPException(e.status, {"code": "document", "message": message}) from None
-    except UploadError as e:
-        raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
-    if scan is not None:
-        protected = core.dialog_scan_route(uid, chat_id, reader, protected, cleaner_route)
-    operations.check(uid)
-    try:
-        media_id = await media.save_async(uid, body, mime, download, thumb=kind == "image")
-    except media.StorageError as e:
-        raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
-    att_id = uuid.uuid4().hex
-    try:
-        return core.chat_upload_commit(state.DB, uid, att_id, (kind, name, media_id), (text, clock.NOW(), protected),
-                                       (chat_id, reader, scan), (ocr, cleaner_route, log))
-    except HTTPException:                            # скан не поставлен в очередь — вложения нет
-        await _drop_attachments([{"id": att_id, "user_id": uid, "media_id": media_id}])
-        raise
-
-
-async def _drop_attachments(rows) -> int:
-    """Строки неотправленных вложений и их файлы (кроме тех, на что ссылается другая запись);
-    вложение, которое за это время ушло в ход, остаётся. Итог — сколько удалено."""
-    dropped = 0
-    for row in rows:
-        if core.dialog_drop_upload(state.DB, row["id"]) != 1:
-            continue
-        dropped += 1
-        if not media.referenced(row["user_id"], row["media_id"]):
-            await media.delete_async(row["user_id"], row["media_id"])
-    return dropped
+    return await execute(core.chat_receive_upload(request))
 
 
 @router.delete("/attachments/{att_id}", status_code=204)
 async def delete_attachment(att_id: str, request: Request):
     """Крестик на вложении, которое ещё не отправили; отправленное — часть сообщения (409). Скан, который ещё
     распознаётся (ход отклонили после загрузки), — отменяется: документ остаётся в «Распознавании»."""
-    import ocr
-    uid = request.state.user.id
-    row, pending = core.chat_upload_removal(state.DB, uid, att_id, ocr.pending, _gone, HTTPException)
-    for scan_id in pending:
-        await ocr.request_cancel(uid, scan_id)
-    await _drop_attachments([row])
+    await execute(core.chat_remove_upload(request.state.user.id, att_id))
     return Response(status_code=204)
 
 
@@ -108,22 +53,11 @@ async def sweep_attachments() -> None:
     """Неотправленные вложения старше ORPHAN_SEC (вкладку закрыли с прикреплённым файлом) — прочь. Так же —
     диалоги без сообщений и без названия старше ORPHAN_SEC: первый ход не прошёл, а страница не успела убрать
     созданный под него диалог (вкладку закрыли, окно подтверждения отменили)."""
-    rows = core.dialog_sweep_uploads(state.DB, clock.NOW, ORPHAN_SEC)
-    if rows and (count := await _drop_attachments(rows)):
-        log.info("уборка: удалено неотправленных вложений — %d", count)
-    count = core.dialog_sweep_empty(state.DB, clock.NOW() - ORPHAN_SEC)
-    if count:
-        log.info("уборка: удалено пустых диалогов — %d", count)
+    await execute(core.chat_sweep_uploads(False))
 
 
 async def _sweep() -> None:
-    while True:
-        try:
-            chat_projects.expire(clock.NOW())
-            await sweep_attachments()
-        except Exception as e:                       # noqa: BLE001 — уборка не должна вставать
-            log.warning("уборка вложений: сбой (%s)", type(e).__name__)
-        await clock.SLEEP(SWEEP_SEC)
+    await execute(core.chat_sweep_uploads(True))
 
 
 def start_sweeper() -> asyncio.Task:

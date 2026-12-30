@@ -122,7 +122,7 @@ fn provider_model_access(
 }
 
 #[pyfunction]
-fn provider_model_data<'py>(
+pub(crate) fn provider_model_data<'py>(
     conn: &Obj<'py>,
     response: &Obj<'py>,
     upstream: &Obj<'py>,

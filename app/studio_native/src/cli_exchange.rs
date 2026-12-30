@@ -1,10 +1,20 @@
 //! Профиль Studio CLI, серверная проба и повторная авторизация собранного запроса.
 use crate::{
-    bridge_connections::cli_prepare_turn, bridge_tasks::cli_prepare_request, cli::cli_payload,
-    cli_controls::cli_check_probe, cli_session::cli_valid_endpoint, file_intake::cli_probe_body,
-    relay::cli_route, sqlite::Obj, tool_models::cli_config_error,
+    agent_exchange::cli_response,
+    async_task::{Task, Value},
+    bridge_connections::cli_prepare_turn,
+    bridge_tasks::cli_prepare_request,
+    cli::cli_payload,
+    cli_controls::cli_check_probe,
+    cli_controls::cli_probe_target,
+    cli_session::cli_valid_endpoint,
+    cli_session::{CliChunks, cli_response_status},
+    file_intake::cli_probe_body,
+    relay::cli_route,
+    sqlite::Obj,
+    tool_models::cli_config_error,
 };
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyRecursionError, PyTimeoutError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 
@@ -198,7 +208,163 @@ impl CliExchange {
     }
 }
 
+#[pyfunction]
+fn cli_run_probe(uid: Value, kind: Value) -> Task {
+    Task::new(move |io| async move {
+        let target = Python::attach(|py| -> PyResult<_> {
+            let cli = py.import("studio_cli")?;
+            if !cli.call_method1("allowed", (&uid,))?.is_truthy()? {
+                return Ok(None);
+            }
+            Ok(Some(
+                cli_probe_target(
+                    &py.import("state")?.getattr("DB")?,
+                    kind.bind(py),
+                    &cli.getattr("Config")?.getattr("model_validate_json")?,
+                    &cli.getattr("vision")?,
+                    &cli.getattr("gateway")?,
+                )?
+                .map(Bound::unbind),
+            ))
+        })?;
+        let target = match target {
+            None => return Ok(Python::attach(|py| py.None())),
+            Some(None) => {
+                return Python::attach(|py| Ok(obj!(py,"warning"=>"policy").into_any().unbind()));
+            }
+            Some(Some(target)) => target,
+        };
+        let response = io
+            .wait(|py| {
+                let api = py.import("studio_cli_api")?;
+                let (url, options) = cli_probe_request(
+                    target.bind(py),
+                    kind.bind(py).extract()?,
+                    api.getattr("PATHS")?.get_item(0)?.extract()?,
+                    &api.getattr("security")?.getattr("decrypt")?,
+                )?;
+                let caller =
+                    api.call_method("SimpleNamespace", (), Some(&obj!(py,"id"=>"studio_cli")))?;
+                api.getattr("upstream")?.call_method(
+                    "request",
+                    (caller, "POST", url),
+                    Some(&options),
+                )
+            })
+            .await;
+        Python::attach(|py| {
+            let reply = response.and_then(|r| {
+                cli_probe_reply(
+                    &py.import("state")?.getattr("DB")?,
+                    uid.bind(py),
+                    r.bind(py),
+                    kind.bind(py).extract()?,
+                    target.bind(py),
+                    py.import("studio_cli")?.as_any(),
+                )
+            });
+            let api = py.import("studio_cli_api")?;
+            let warning = match reply {
+                Ok(Some(data)) => return Ok(data.into_any().unbind()),
+                Ok(None) => return Ok(py.None()),
+                Err(e) if e.is_instance(py, &api.getattr("InvalidToken")?) => "auth",
+                Err(e)
+                    if e.is_instance_of::<PyValueError>(py)
+                        || e.is_instance_of::<PyRecursionError>(py)
+                        || e.is_instance_of::<PyTimeoutError>(py)
+                        || e.is_instance(py, &api.getattr("httpx")?.getattr("HTTPError")?)
+                        || e.is_instance(
+                            py,
+                            &api.getattr("upstream")?.getattr("UpstreamRefused")?,
+                        ) =>
+                {
+                    "network"
+                }
+                Err(e) => return Err(e),
+            };
+            Ok(obj!(py,"warning"=>warning).into_any().unbind())
+        })
+    })
+}
+
+#[pyfunction]
+fn cli_receive_parts(exchange: Py<CliExchange>, queue: Value) -> Task {
+    Task::new(move |io| async move {
+        loop {
+            let part = io.wait(|py| queue.bind(py).call_method0("get")).await?;
+            let complete = Python::attach(|py| {
+                let (data, end): (Obj<'_>, bool) = part.bind(py).extract()?;
+                exchange.borrow(py).append(&data, end)
+            })?;
+            if complete {
+                return Ok(Python::attach(|py| py.None()));
+            }
+        }
+    })
+}
+
+// Ответы с ошибкой могут содержать ключ или служебный адрес. Передаём только статус.
+#[pyfunction]
+fn cli_forward_response(response: Value, link: Value, rid: Value) -> Task {
+    Task::new(move |io| async move {
+        let (status, stream) = Python::attach(|py| -> PyResult<_> {
+            let r = response.bind(py);
+            Ok(cli_response_status(
+                r.getattr("status_code")?.extract()?,
+                r.getattr("headers")?
+                    .call_method1("get", ("content-type", ""))?
+                    .extract()?,
+            ))
+        })?;
+        if status == 200 {
+            io.wait(|py| {
+                link.bind(py).call_method1(
+                    "send",
+                    (cli_response(
+                        rid.bind(py),
+                        &obj!(py,"status"=>200,"stream"=>stream),
+                    )?,),
+                )
+            })
+            .await?;
+            let chunks = Python::attach(|py| {
+                response
+                    .bind(py)
+                    .call_method0("aiter_bytes")?
+                    .call_method0("__aiter__")
+                    .map(Bound::unbind)
+            })?;
+            while let Some(block) = io.next(&chunks).await? {
+                let mut encoded = Python::attach(|py| -> PyResult<_> {
+                    let bytes = block.into_bound(py).cast_into::<pyo3::types::PyBytes>()?;
+                    Ok(CliChunks::new(bytes.unbind()))
+                })?;
+                while let Some(chunk) = Python::attach(|py| encoded.__next__(py)) {
+                    io.wait(|py| {
+                        link.bind(py).call_method1(
+                            "send",
+                            (cli_response(rid.bind(py), &obj!(py,"data"=>chunk))?,),
+                        )
+                    })
+                    .await?;
+                }
+            }
+            io.wait(|py| {
+                link.bind(py).call_method1(
+                    "send",
+                    (cli_response(rid.bind(py), &obj!(py,"end"=>true))?,),
+                )
+            })
+            .await?;
+        }
+        Python::attach(|py| Ok(status.into_pyobject(py)?.into_any().unbind()))
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(cli_run_probe, m)?)?;
+    m.add_function(wrap_pyfunction!(cli_receive_parts, m)?)?;
+    m.add_function(wrap_pyfunction!(cli_forward_response, m)?)?;
     m.add_class::<CliExchange>()?;
     m.add_function(wrap_pyfunction!(cli_profile_input, m)?)?;
     m.add_function(wrap_pyfunction!(cli_configure_request, m)?)?;

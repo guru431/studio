@@ -1,16 +1,10 @@
 """Render model-authored Markdown into real, local reply attachments."""
-import asyncio
-import sqlite3
-
-from fastapi import HTTPException
 from markdown_parser import parser
 from pydantic import BaseModel, ConfigDict, Field
 from typing import Literal
 
-import chat_artifacts
-import media
 import state
-from studio_native import core
+from studio_native import core, execute
 
 MAX_MARKDOWN = 80_000
 MAX_FILES = 4
@@ -58,27 +52,4 @@ def docx_bytes(markdown: str, title: str) -> bytes:
 
 
 async def create(task, arguments: str) -> dict:
-    from chat_exports import _safe_html, pdf_slot, render_pdf_async
-    from chat_project_files import ready_attachment_count, store_attachments
-
-    try:
-        body = DocumentIn.model_validate_json(arguments)
-        checks = _request_text, chat_artifacts.WEB_FILENAME, ready_attachment_count
-        plan = core.dialog_document_plan(state.DB, task, body, MAX_FILES, checks, (PROTECTED, FORMAT_REQUIRED))
-        if isinstance(plan, str):
-            return {"kind": "document", "error": plan}
-        markdown, formats, missing = plan
-        rendered = []
-        for suffix, stem in formats:
-            if suffix == "pdf":
-                async with pdf_slot(task.user_id):
-                    pdf = await asyncio.to_thread(_safe_html, markdown)
-                    data = await render_pdf_async(pdf)
-                    data = await asyncio.to_thread(_pdf_title, data, stem)
-            else:
-                data = await asyncio.to_thread(docx_bytes, markdown, stem)
-            rendered.append((f"{stem}.{suffix}", MIMES[suffix], data))
-        names = await store_attachments(task.user_id, task.chat_id, task.message_id, rendered, limit=MAX_FILES)
-    except (HTTPException, ValueError, RecursionError, OSError, sqlite3.Error, media.StorageError) as error:
-        return core.reply_document_failure(error, HTTPException)
-    return core.reply_documents_step(names, missing)
+    return await execute(core.chat_create_document(task, arguments))

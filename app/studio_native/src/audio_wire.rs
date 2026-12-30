@@ -242,7 +242,7 @@ pub(super) fn asr_release(
 }
 
 #[pyfunction]
-fn audio_input_error<'py>(error: &Value<'py>) -> PyResult<(u16, Dict<'py>)> {
+pub(super) fn audio_input_error<'py>(error: &Value<'py>) -> PyResult<(u16, Dict<'py>)> {
     let status = error.getattr("status")?.extract::<u16>()?;
     let code = if status == 415 { "format" } else { "audio" };
     Ok((
@@ -252,7 +252,7 @@ fn audio_input_error<'py>(error: &Value<'py>) -> PyResult<(u16, Dict<'py>)> {
 }
 
 #[pyfunction]
-fn dictation_error<'py>(kind: &str, budget: &Value<'py>) -> PyResult<(u16, Dict<'py>)> {
+pub(super) fn dictation_error<'py>(kind: &str, budget: &Value<'py>) -> PyResult<(u16, Dict<'py>)> {
     let (status, code, message) = match kind {
         "timeout" => (
             504,

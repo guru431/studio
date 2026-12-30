@@ -177,7 +177,7 @@ fn web_search_fallback<'py>(
 }
 
 #[pyfunction]
-fn web_video_retry(outcome: &Obj<'_>) -> PyResult<bool> {
+pub(crate) fn web_video_retry(outcome: &Obj<'_>) -> PyResult<bool> {
     if !outcome.get_item(0)?.is_truthy()? {
         return Ok(false);
     }
@@ -290,7 +290,7 @@ fn web_video_result<'py>(
 }
 
 #[pyfunction]
-fn web_video_cleanup(py: Python<'_>, folder: PathBuf, name: &str) -> PyResult<()> {
+pub(crate) fn web_video_cleanup(py: Python<'_>, folder: PathBuf, name: &str) -> PyResult<()> {
     // Только файлы текущего запуска. Нельзя превратить пустой префикс в очистку всего каталога.
     if name.len() != 32 || !name.bytes().all(|c| matches!(c,b'0'..=b'9'|b'a'..=b'f')) {
         return Err(PyValueError::new_err("temporary prefix"));

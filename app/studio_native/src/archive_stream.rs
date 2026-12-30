@@ -27,7 +27,7 @@ enum Source {
 }
 
 #[pyclass]
-struct ArchiveRecords {
+pub(super) struct ArchiveRecords {
     db: Py<PyAny>,
     uid: i64,
     files: Py<PyAny>,
@@ -44,7 +44,7 @@ struct ArchiveRecords {
 #[pymethods]
 impl ArchiveRecords {
     #[new]
-    fn new(
+    pub(super) fn new(
         db: Py<PyAny>,
         uid: i64,
         sections: &Obj<'_>,
@@ -93,7 +93,7 @@ impl ArchiveRecords {
         slf
     }
 
-    fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Record<'py>>> {
+    pub(super) fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Record<'py>>> {
         let uid = self.uid;
         let files = self.files.bind(py);
         while let Some(source) = self.pending.front() {

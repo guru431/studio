@@ -5,8 +5,6 @@ The chat archive (`POST /api/chats/{chat_id}/archive` → token, `GET /api/chats
 `mcp_sections.relay`), the unavailable ones listed in missing.txt. Trash (`deleted`) stays out. A chat where a
 protected MCP source was used (`chats.protected_used`) is never exported: Markdown, PDF, selection and archive — 409
 `protected` (`chat.unprotected`). The log gets ids and numbers only, never file names or paths."""
-import asyncio
-import async_file
 import contextlib
 import html
 from html.parser import HTMLParser
@@ -18,7 +16,6 @@ import subprocess
 import sys
 import time
 import signal
-import threading
 from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Literal
@@ -30,14 +27,12 @@ from pydantic import BaseModel, Field, model_validator
 
 import chat
 import chat_shares
-import protected_policy
 import clock
 from chat_export_selection import CSS, TAGS, selection_html
 import claude_code
 import exports
 from exports import server_word, word
-from studio_native import core, execute
-import media
+from studio_native import core, execute, stream
 import lock_policy
 import state
 import takeout
@@ -186,20 +181,7 @@ async def pdf_slot(uid: int):
 
 
 async def render_pdf_async(text: str, *, selection: bool = False) -> bytes:
-    cancel = threading.Event()
-    token = _CANCEL_PDF.set(cancel)
-    try:
-        task = asyncio.create_task(asyncio.to_thread(render_pdf, text, **({"selection": True} if selection else {})))
-    finally:
-        _CANCEL_PDF.reset(token)
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        cancel.set()
-        try:
-            await asyncio.shield(task)
-        finally:
-            raise
+    return await execute(core.chat_render_pdf(text, selection))
 
 
 async def _file(snapshot: dict, body: ExportIn, request: Request, section: str, check):
@@ -219,38 +201,20 @@ def _export_size():
 
 @router.post("/api/chats/{chat_id}/export")
 async def export_chat(chat_id: str, body: ExportIn, request: Request):
-    if body.selection is None:
-        with _export_size():
-            snapshot, _ = chat_shares.regular_snapshot(request.state.user.id, chat_id)
-    else:
-        row = chat.unprotected(chat._chat_row(request.state.user.id, chat_id))
-        snapshot = {"title": row["title"] or word("Чат", body.lang), "messages": []}
-
     async def check():                  # и после сборки PDF: защищённый источник мог сработать за это время
         chat.unprotected(chat._chat_row(request.state.user.id, chat_id))
 
-    return await _file(snapshot, body, request, "chat", check)
+    return await execute(core.chat_export_prepare(chat_id, None, body, request, check))
 
 
 @router.post("/api/code/agents/{aid}/projects/{pid}/chats/{session_id}/export")
 async def export_agent_chat(aid: int, pid: str, session_id: str, body: ExportIn, request: Request):
-    claude_code.own_agent(request, aid)
-    claude_code.check_pid(pid)
-    claude_code.check_chat(session_id)
-
     async def check():
         claude_code.own_agent(request, aid)
         chat_shares.unreadable(await claude_code.ask(request, aid, "history", project=pid, chat=session_id,
                                                      before=None, limit=1))
 
-    if body.selection is None:
-        with _export_size():
-            snapshot = await chat_shares.agent_snapshot(request, aid, pid, session_id, body.title)
-    else:
-        await check()
-        snapshot = {"title": body.title, "messages": []}
-
-    return await _file(snapshot, body, request, "code", check)
+    return await execute(core.chat_export_prepare(session_id, (aid, pid), body, request, check))
 
 
 # ---- chat archive: one ZIP with chat.md and the files ---------------------------------------------------------
@@ -271,20 +235,7 @@ class ArchiveIn(BaseModel):
 def _plan(uid: int, chat_id: str, lang: str) -> tuple[str, bytes, list, list]:
     """(title, chat.md, files on the share [(name, rel_path or None, size, created)], MCP result files
     [(name, sid, stamp, aid, mime)]): 404 for a foreign or trashed chat, 413 above ARCHIVE_MAX of known bytes."""
-    with _export_size():
-        snapshot, _ = chat_shares.regular_snapshot(uid, chat_id)
-    text = markdown(snapshot, lang).encode("utf-8")
-
-    def resolve(mid):
-        row = core.dialog_export_file(state.DB, mid, uid)
-        if row is not None:
-            protected_policy.require_media(uid, False, mid)
-            return tuple(row)
-
-    plan = core.dialog_archive_plan(state.DB, chat_id, uid, text, ARCHIVE_MAX, protected_policy.require_media, resolve)
-    if plan is None:
-        raise HTTPException(413, ARCHIVE_BIG)
-    return snapshot["title"], text, *plan
+    return core.chat_archive_prepare(uid, chat_id, lang)
 
 
 async def _result(uid: int, sid, stamp, aid, mime, room: int, live):
@@ -294,68 +245,11 @@ async def _result(uid: int, sid, stamp, aid, mime, room: int, live):
     return await execute(core.chat_archive_result(uid, (sid, stamp, aid, mime), room, live))
 
 
-async def _archive(uid: int, chat_id: str, text: bytes, local: list, results: list, mark: object, digest: str):
-    out, now = media.ZipWriter(media.user_zone(uid)), clock.NOW()
-
+def _archive(uid: int, chat_id: str, text: bytes, local: list, results: list, mark: object, digest: str):
     def live() -> bool:        # the session closed or a protected source was used meanwhile — stop (the ZIP stays cut)
         return lock_policy.stream_live(digest, uid, {"chat"}, chat_id=chat_id)
 
-    archive = core.ChatArchive(out, live, text, local, ARCHIVE_MAX)
-
-    try:
-        header = archive.start(text, now)
-        if header is None:
-            return
-        yield header
-        if not live():
-            return
-        yield text
-        while item := archive.next_file(local, results, now, media.EXT):
-            plain, created, source, remote = item
-            if remote:
-                spooled = await _result(uid, *source, live)
-                if spooled is None:
-                    archive.skip(plain)
-                    continue
-                f, crc, size = spooled
-            else:
-                try:
-                    f, crc, size, _ = await async_file.file_io(
-                        media.open_summed, state.CFG.media_dir / source, takeout.CHUNK, dispose=async_file.discard_summed)
-                except FileNotFoundError:
-                    await asyncio.to_thread(state.CFG.media_dir.stat)  # обрыв хранилища прерывает весь ZIP
-                    archive.skip(plain)
-                    continue
-            try:
-                header = archive.entry(plain, created, crc, size, remote)
-                if header is None:
-                    return
-                yield header
-                while length := archive.next_size(takeout.CHUNK):
-                    block = await async_file.file_io(f.read, length)
-                    if not archive.accept(block):
-                        return
-                    yield block
-            finally:
-                await async_file.file_io(f.close)
-        if not live():
-            return
-        if report := archive.report(now):
-            header, listed = report
-            yield header
-            if not live():
-                return
-            yield listed
-        directory = archive.end()
-        if directory is None:
-            return
-        yield directory
-        log.info("chat archive %s: %d files, %d missing", chat_id[:8], archive.written, archive.absent)
-    except OSError:
-        log.warning("chat archive %s: storage broke off reading", chat_id[:8])
-        raise media.StorageError("хранилище оборвало чтение") from None
-    finally:
-        takeout._release(uid, mark)
+    return stream(core.chat_archive_stream(uid, chat_id, text, local, results, mark, live))
 
 
 @router.post("/api/chats/{chat_id}/archive")

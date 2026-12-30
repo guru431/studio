@@ -33,7 +33,6 @@ from websockets.asyncio.client import connect as _ws_connect
 import clock
 import owui_tokens
 import push
-import state
 import upstream
 from studio_native import core, execute
 
@@ -129,35 +128,7 @@ class Link:
     # ---- работа ----
 
     async def _run(self) -> None:
-        pause = 0
-        try:
-            while True:
-                self.state = "connecting"
-                self.wake.clear()
-                try:
-                    await self._open()
-                    pause = 0
-                    if await self._pump():
-                        log.info("owui %d: соединение закрыто по простою", self.acc.id)
-                        return
-                except Exception as e:
-                    retry = core.owui_socket_failed(self, e, (HTTPException, owui_tokens.Relogin),
-                                                    (RELOGIN, OFFLINE), CLOSED_WATCH, log)
-                    if not retry:
-                        return
-                finally:
-                    self.sid = None
-                    await self._close_transport()
-                    core.owui_settled(self, asyncio.Event)
-                reconnect = core.owui_reconnect(self, pause, RECONNECT_MAX_SEC)
-                if reconnect is None:
-                    log.info("owui %d: соединение закрыто по простою", self.acc.id)
-                    return
-                pause, wait = reconnect
-                if wait:
-                    await self._pause(pause)
-        finally:
-            core.owui_link_closed(LINKS, self)
+        await execute(core.owui_run_link(self))
 
     async def _pause(self, seconds: float) -> None:
         sleeper = asyncio.ensure_future(clock.SLEEP(seconds))
@@ -189,13 +160,7 @@ class Link:
 
         self.acc = acc = owui.load(self.acc.user_id, self.acc.id)
         async with owui._errors(acc):
-            version = await owui._config(acc)
-            acc = core.owui_socket_account(state.DB, self, version, core.OwuiAccount.with_version)
-            check = await owui.call(acc, "GET", owui.CHECK_PATH)
-            core.owui_socket_auth(acc, check.status_code, owui_tokens.relogin, (HTTPException, OFFLINE), log)
-            token = await owui_tokens.access(acc)
-            target = await upstream.ws_target(acc, acc.base_url + SOCKET_PATH)
-            self.transport = await CONNECT(target, {"User-Agent": USER_AGENT})
+            token = await execute(core.owui_connect_socket(self, acc))
         limits = MIN_SILENCE_SEC, MAX_SILENCE_SEC, SILENCE_SEC
         await execute(core.owui_join(self, token, CONNECT_WAIT_SEC, limits, REFUSAL, _Dropped))
         log.info("owui %d: соединение установлено", acc.id)
@@ -245,17 +210,7 @@ def unwatch(aid: int, q: asyncio.Queue) -> None:
 async def ensure(acc) -> str:
     """`sid` живого сокета учётки (для `session_id` отправки); нет — поднять, ждать не дольше `CONNECT_WAIT_SEC`.
     Отказы: 409 `relogin`, 422 `unsupported`, 503 `owui_offline` и прочие отказы `owui.call`."""
-    link = _link(acc)
-    sid, settled = core.owui_await_link(link, clock.NOW())
-    if sid is not None:
-        return sid
-    if settled is not None:
-        try:
-            await asyncio.wait_for(settled.wait(), CONNECT_WAIT_SEC)
-        except TimeoutError:
-            log.info("owui %d: соединение не поднялось за %d с", acc.id, CONNECT_WAIT_SEC)
-            raise HTTPException(503, OFFLINE) from None
-    return core.owui_socket_session(link, HTTPException)
+    return await execute(core.owui_wait_link(_link(acc), acc.id))
 
 
 def track(acc, chat_id: str, message_id: str) -> None:

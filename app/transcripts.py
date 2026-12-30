@@ -34,7 +34,6 @@
    заголовок `X-Studio-Language` загрузки и `language` «Расшифровать ещё раз».
 """
 import asyncio
-from contextlib import asynccontextmanager
 import logging
 import uuid
 
@@ -174,62 +173,24 @@ async def _runner(user_id: int) -> None:
     """Старейшая ждущая запись пользователя — в работу, по одной, пока очередь не пуста. Каждая — под своей
     эпохой (`EPOCHS`), а не под эпохой запроса, запустившего раннер: после очистки истории живой раннер
     берёт и новые записи."""
-    lock_policy.RESTRICTED.set(frozenset())          # закрытые разделы запроса, создавшего раннер, ему чужие
-    while (task := core.audio_dispatch_next(state.DB, user_id, True)) is not None:
-        await asyncio.gather(asyncio.shield(task), return_exceptions=True)
+    await execute(core.audio_run_queue(user_id, True))
 
 
-@asynccontextmanager
-async def _recognizer(job: Job):
+async def _recognizer(job: Job, source, duration, tmp, whole):
     if job.mcp_source is None:
         if job.conn is None:
             raise JobError("подключение раздела удалено из профиля")
-        yield (await speech.limits(job.conn, job.model)).max_seconds, None
-        return
-    async with mcp_sections.media_tool(job.user_id, "transcribe", job.mcp_source) as (session, tool, listed):
-        options = mcp_sections.asr_model_options(tool, job.mcp_source["arguments"])
-        step, values = core.transcript_limits(tool["limits"]["max_seconds"], options, speech.LIMITS_MIN_SEC, job.language)
-
-        async def recognize(path):
-            _store(job, "распознаю")
-            data = await speech.read_recording(path)
-            result = await mcp_sections.run_media(job.user_id, "transcribe", job.mcp_source, session, tool, listed,
-                                                  data, "audio/mpeg", "audio.mp3", values)
-            segments = await mcp_sections.transcript_segments(session, result)
-            async for mid in mcp_sections.transcript_files(session, result):
-                job.files.append(mid)
-            return segments
-
-        yield step, recognize
+        step = (await speech.limits(job.conn, job.model)).max_seconds
+        return await execute(core.recording_transcribe(job, source, duration, step, tmp, whole, None))
+    async with mcp_sections.media_tool(job.user_id, "transcribe", job.mcp_source) as toolkit:
+        step, recognize = core.recording_tool_session(job, toolkit)
+        return await execute(core.recording_transcribe(job, source, duration, step, tmp, whole, recognize))
 
 
 async def run(job: Job) -> None:
     """Итог — в строку последним, после уборки временного файла (п. 5 шапки): «готово», ошибка и
     отмена значат «и чисто»; задание тогда же уходит из JOBS."""
-    tmp = audio.temp(".mp3")
-    whole = audio.temp(".mp3")                        # длинная запись, сжатая целиком: из неё режутся части
-    execution = core.AudioExecution(job)
-    new_copy = None
-    try:
-        with execution:
-            source, duration = await execute(core.recording_probe_source(job))
-            async with _recognizer(job) as (step, recognize):
-                compressed, recording = await execute(core.recording_transcribe(
-                    job, source, duration, step, tmp, whole, recognize))
-            if name := job.playback_name(recording.raw):
-                new_copy = await media.save_temporary(job.user_id, compressed, "audio/mpeg", name, UPLOAD_MAX)
-            execution.outcome = await execute(core.recording_publish(
-                job, source, compressed, duration, recording, new_copy))
-            log.info("расшифровка %s: готова", job.id[:8])
-    finally:
-        try:
-            await audio.remove_temp(tmp, whole)
-            for mid in execution.discard(new_copy):
-                await media.delete_async(job.user_id, mid)
-        except asyncio.CancelledError:
-            pass
-        finally:
-            core.audio_complete_job(job, execution.outcome, True)
+    await execute(core.audio_run_item(job, True))
 
 
 def recover() -> None:
@@ -285,22 +246,7 @@ async def backfill_text() -> int:
     кодом после отката) и правленым — прежний код при откате правит edits, а text не трогает (правленых
     мало). Файл итога — по одному, в потоке. Файла или строки media нет — пропуск; шара недоступна —
     конец, остальное дождётся следующего старта. Итог — сколько текстов записано (верный не переписывается)."""
-    index = core.TranscriptIndex()
-    while True:
-        try:
-            path = index.next_file(state.DB)
-            if path is None:
-                break
-            result = await asyncio.to_thread(index.read, path)
-        except (HTTPException, FileNotFoundError, ValueError):
-            continue
-        except OSError:
-            log.warning("расшифровки: текст для поиска — хранилище недоступно, дальше при следующем старте")
-            break
-        index.save(state.DB, result)
-    if index.filled:
-        log.info("расшифровки: текст для поиска — %d", index.filled)
-    return index.filled
+    return await execute(core.transcript_rebuild_index())
 
 
 def start_backfill() -> asyncio.Task:
@@ -345,23 +291,8 @@ async def upload(request: Request):
 
 async def enqueue_stream(request, stream, name, mime, conn, model, language, *, length=None, mcp_source=None):
     """Queue a recording from a browser upload or an owned server-side media result."""
-    uid = request.state.user.id
-    dub = core.recording_reserve(uid, request, (conn, model, mcp_source), length)
-    try:
-        source = await media.save_stream(uid, stream, mime, name, UPLOAD_MAX)
-    except media.TooBig:
-        raise HTTPException(413, {"code": "too_big", "message": "запись больше 1 ГиБ"}) from None
-    except media.StorageError as e:
-        raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
-    try:
-        core.recording_recheck(uid, request, source, dub)
-    except HTTPException:
-        await media.delete_async(uid, source)
-        raise
-    record = _enqueue(uid, conn, model, name, source, language, mcp_source=mcp_source)
-    if dub:
-        DUBBING[record["id"]] = dub
-    return record
+    return await execute(core.recording_submit_stream(request, stream, (name, mime, length),
+                                                      (conn, model, mcp_source), language))
 
 
 def _enqueue(uid: int, conn, model: str, name: str, source: str, language: "str | None", *, listen=None,
@@ -524,18 +455,7 @@ async def to_chat(tid: str, request: Request):
     """Расшифровка с правками — неотправленным документом чата («<имя записи>.txt», свой файл): дальше
     это обычное вложение (крестик, уборка, отправка, предел контекста). Ссылка на запись —
     `source_transcript_id`; к нелокальной модели его ход пускает только с `external_ok` (chat.create_turn)."""
-    uid = request.state.user.id
-    row = _done(uid, tid)
-    mcp_sections.require_media_share(row)
-    segments = view(row, await result_of(uid, row))
-    name, text = core.recording_to_chat(row, exports.txt(segments), documents.TEXT_MAX_CHARS, HTTPException)
-    try:
-        media_id = await media.save_async(uid, text.encode("utf-8"), "text/plain", name)
-    except media.StorageError as e:
-        raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
-    item = core.document_chat_file(state.DB, uid, (name, media_id, text), tid)
-    log.info("вложение %s: из расшифровки %s, %d знаков", item["id"][:8], tid[:8], len(text))
-    return item
+    return await execute(core.document_to_chat(request.state.user.id, tid, True))
 
 
 @router.get("/{tid}/export")

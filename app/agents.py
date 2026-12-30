@@ -41,7 +41,7 @@ import state
 import studio_cli
 import totp
 from http_json import JSONResponse
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 router = APIRouter()
@@ -156,33 +156,12 @@ async def linux_install_download(request: Request):
 
 @router.get("/api/agents")
 async def list_agents(request: Request, refresh: bool = False):
-    release = await asyncio.to_thread(agent_release.release, AGENT_ZIP)
-    apk = await asyncio.to_thread(agent_release.android)
-    project_access.expire()        # компьютер с одной истёкшей выдачей участнику уже не виден
-    uid = request.state.user.id
-    rows = core.agent_inventory(state.DB, uid, True)
-    engines = ("codex", "deepseek", *bridge.ACP_CATALOGS)
-    if refresh:
-        from claude_code import _session_open
-
-        targets = core.refresh_targets(rows, bridge.LINKS, uid, ("claude", *engines))
-        await asyncio.gather(*(_refresh_catalog(request, link, engine) for link, engine in targets))
-        if not _session_open(request.state.digest):
-            raise HTTPException(409, {"code": "closed", "message": "Сеанс Студии закрыт"})
-    return core.device_catalog_view(rows, uid, bridge.LINKS, studio_cli, (release, apk),
-                                    (bridge.LEGACY_LIMITS, bridge.LIMITS_MAX), engines)
+    return await execute(core.workspace_catalogue(request, refresh))
 
 
 async def _refresh_catalog(request: Request, link: bridge.Link, engine: str) -> None:
     """Обновление страницы: не открывает PIN, не продлевает его срок и не заменяет канал."""
-    from claude_code import ask
-
-    try:
-        data = await ask(request, link.agent_id, "models", engine=engine, quiet=True, passive=True)
-        if bridge.LINKS.get(link.agent_id) is link:
-            core.refresh_catalog(link.hello, engine, data, bridge.parse_hello)
-    except (HTTPException, bridge.ProtocolError):
-        return  # закрытый/старый мост или сбой: прежний каталог остаётся доступен
+    await execute(core.workspace_refresh_engine(request, link, engine))
 
 
 @router.get("/api/agent/package")

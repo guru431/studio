@@ -60,7 +60,7 @@ fn admin_local_user<'py>(
 }
 
 #[pyfunction]
-fn admin_finish_probe<'py>(
+pub(super) fn admin_finish_probe<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     uid: &Obj<'py>,
@@ -84,7 +84,7 @@ const SELF: &str = "свой пароль меняют в «Настройках
 const LDAP_PASSWORD: &str = "Пароль этой учётной записи меняется в Active Directory";
 
 #[pyfunction]
-fn admin_prepare_change<'py>(
+pub(super) fn admin_prepare_change<'py>(
     uid: &Obj<'py>,
     user: &Obj<'py>,
     admin: &Obj<'py>,
@@ -137,7 +137,7 @@ fn admin_prepare_change<'py>(
 }
 
 #[pyfunction]
-fn admin_password_link<'py>(
+pub(super) fn admin_password_link<'py>(
     user: &Obj<'py>,
     uid: &Obj<'py>,
     actor: &Obj<'py>,
@@ -346,7 +346,7 @@ fn admin_smtp_edit<'py>(mail: &Obj<'py>, body: &Obj<'py>) -> PyResult<(Obj<'py>,
 }
 
 #[pyfunction]
-fn admin_check_settings<'py>(
+pub(super) fn admin_check_settings<'py>(
     request: &Obj<'py>,
     previous: &Obj<'py>,
     checks: Pair<'py>,

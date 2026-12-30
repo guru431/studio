@@ -35,13 +35,13 @@ pub(super) struct ChatLoop {
     key: Py<PyAny>,
     rounds: Py<TurnRounds>,
     #[pyo3(get)]
-    error: Option<Py<PyAny>>,
+    pub(super) error: Option<Py<PyAny>>,
 }
 
 #[pymethods]
 impl ChatLoop {
     #[new]
-    fn new(task: &Obj<'_>) -> PyResult<Self> {
+    pub(super) fn new(task: &Obj<'_>) -> PyResult<Self> {
         let py = task.py();
         let key = stream_start_rounds(
             task,
@@ -61,7 +61,11 @@ impl ChatLoop {
         })
     }
 
-    fn advance<'py>(&mut self, task: &Obj<'py>, result: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
+    pub(super) fn advance<'py>(
+        &mut self,
+        task: &Obj<'py>,
+        result: &Obj<'py>,
+    ) -> PyResult<Option<Obj<'py>>> {
         let py = task.py();
         let limits = py.import("chat_limits")?;
         let clock = py.import("clock")?;

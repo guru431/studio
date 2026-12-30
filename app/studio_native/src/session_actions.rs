@@ -1,10 +1,15 @@
 //! Завершение входа, регистрация второго фактора и переходы блокировки.
-use crate::device_updates::{screen_mobile, screen_set_pin, screen_upgrade_pin};
+use crate::async_task::{Io, Task, Value};
+use crate::device_updates::{
+    screen_mobile, screen_reset_failures, screen_set_pin, screen_upgrade_pin,
+};
 use crate::mail_store::authenticator_enable;
+use crate::screen_store::screen_pin_attempt;
 use crate::screen_store::{screen_alive, screen_change};
 use crate::server_fields::{authenticator_input, backup_labels};
 use crate::session_checks::login_device;
 use crate::session_entry::{session_login_response, session_unlocked};
+use crate::session_rules::session_protect_change;
 use crate::session_rules::{authenticator_recovery_codes, authenticator_ticket};
 use crate::sqlite::{Obj, write};
 use pyo3::exceptions::{PyTypeError, PyValueError};
@@ -282,7 +287,251 @@ fn session_finish_pin<'py>(
     Ok(Some(limit - fails))
 }
 
+fn valid_pin(pin: &Obj<'_>) -> PyResult<bool> {
+    let value = pin.extract::<&str>()?;
+    Ok((4..=8).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn refuse<T>(screen: &Obj<'_>, status: u16, code: &str, message: &str) -> PyResult<T> {
+    let detail = obj!(screen.py(),"code"=>code,"message"=>message);
+    Err(PyErr::from_value(
+        screen.call_method1("HTTPException", (status, detail))?,
+    ))
+}
+
+async fn confirm(
+    io: &Io,
+    request: &Value,
+    uid: &Value,
+    body: &Value,
+    reason: &str,
+) -> PyResult<Value> {
+    io.wait(|py| {
+        let digest = request.bind(py).getattr("state")?.getattr("digest")?;
+        let password = body.bind(py).getattr("password")?;
+        py.import("auth")?.call_method(
+            "confirm_password",
+            (
+                uid,
+                password.extract::<Option<&str>>()?.unwrap_or(""),
+                reason,
+            ),
+            Some(&obj!(py,"digest"=>digest)),
+        )
+    })
+    .await
+}
+
+#[pyfunction]
+fn screen_password(request: Value, uid: Value, body: Value) -> Task {
+    Task::new(move |io| async move {
+        let done = confirm(&io, &request, &uid, &body, "отпирание").await;
+        Python::attach(|py| {
+            let s = py.import("screenlock")?;
+            if let Err(e) = done {
+                if e.is_instance(py, &s.getattr("HTTPException")?)
+                    && e.value(py).getattr("status_code")?.eq(403)?
+                {
+                    s.call_method1("_journal", (&request, "unlock_fail", "password"))?;
+                }
+                return Err(e);
+            }
+            screen_reset_failures(&py.import("state")?.getattr("DB")?, uid.bind(py))?;
+            session_unlocked(
+                request.bind(py),
+                "password",
+                &py.import("clock")?.getattr("NOW")?,
+                &s.getattr("_unlocked")?,
+                &s.getattr("_forget_code")?,
+                &s.getattr("_journal")?,
+            )?;
+            s.getattr("log")?
+                .call_method1("info", ("пользователь %d: открыто (пароль)", uid))?;
+            Ok(py.None())
+        })
+    })
+}
+
+async fn hash_pin(io: &Io, pin: &Value) -> PyResult<Value> {
+    io.wait(|py| {
+        py.import("asyncio")?.call_method1(
+            "to_thread",
+            (py.import("security")?.getattr("hash_password")?, pin),
+        )
+    })
+    .await
+}
+
+#[pyfunction]
+fn screen_save_pin(request: Value, uid: Value, body: Value) -> Task {
+    Task::new(move |io| async move {
+        let pin = Python::attach(|py| {
+            let s = py.import("screenlock")?;
+            let pin = body.getattr(py, "pin")?;
+            if !valid_pin(pin.bind(py))? {
+                return refuse(&s, 422, "pin_format", "PIN — от 4 до 8 цифр");
+            }
+            Ok(pin)
+        })?;
+        let confirmed = confirm(&io, &request, &uid, &body, "PIN").await?;
+        let hash = hash_pin(&io, &pin).await?;
+        Python::attach(|py| {
+            let s = py.import("screenlock")?;
+            if !session_replace_pin(
+                &py.import("state")?.getattr("DB")?,
+                request.bind(py),
+                uid.bind(py),
+                hash.bind(py),
+                confirmed.bind(py),
+                (
+                    py.import("auth")?.getattr("recheck")?,
+                    s.getattr("_journal")?,
+                ),
+            )? {
+                return refuse(&s, 403, "password", "пароль неверен");
+            }
+            s.getattr("log")?
+                .call_method1("info", ("пользователь %d: PIN задан", uid))?;
+            Ok(obj!(py,"pin"=>true).into_any().unbind())
+        })
+    })
+}
+
+#[pyfunction]
+fn screen_check_pin(request: Value, uid: Value, pin: Value) -> Task {
+    Task::new(move |io| async move {
+        let (valid, stored, count, limit) = Python::attach(|py| {
+            let s = py.import("screenlock")?;
+            let limit = s.getattr("PIN_FAILS")?.extract()?;
+            // Попытка занята до проверки формата и до обращения к рабочему потоку.
+            let (count, hash) =
+                screen_pin_attempt(&py.import("state")?.getattr("DB")?, uid.extract(py)?, limit)?;
+            match (count, hash) {
+                (Some(count), Some(hash)) => {
+                    Ok((valid_pin(pin.bind(py))?, hash.unbind(), count, limit))
+                }
+                (None, _) => refuse(&s, 409, "no_pin", "PIN не задан — откройте паролем"),
+                _ => {
+                    s.getattr("log")?
+                        .call_method1("warning", ("пользователь %d: PIN исчерпан", &uid))?;
+                    refuse(
+                        &s,
+                        403,
+                        "pin_exhausted",
+                        &format!(
+                            "PIN не принимается после {limit} ошибок — откройте паролем учётки"
+                        ),
+                    )
+                }
+            }
+        })?;
+        let right = if valid {
+            let checked = io
+                .wait(|py| {
+                    py.import("asyncio")?.call_method1(
+                        "to_thread",
+                        (
+                            py.import("security")?.getattr("verify_password")?,
+                            &pin,
+                            &stored,
+                        ),
+                    )
+                })
+                .await?;
+            Python::attach(|py| checked.is_truthy(py))?
+        } else {
+            false
+        };
+        let updated = if !right {
+            Python::attach(|py| py.None())
+        } else if Python::attach(|py| {
+            py.import("security")?
+                .call_method1("needs_rehash", (&stored,))?
+                .is_truthy()
+        })? {
+            hash_pin(&io, &pin).await?
+        } else {
+            Python::attach(|py| stored.clone_ref(py))
+        };
+        Python::attach(|py| {
+            let s = py.import("screenlock")?;
+            let left = session_finish_pin(
+                &py.import("state")?.getattr("DB")?,
+                request.bind(py),
+                uid.bind(py),
+                (stored.into_bound(py), updated.into_bound(py)),
+                (count, limit),
+                (
+                    py.import("clock")?.getattr("NOW")?,
+                    s.getattr("_unlocked")?,
+                    s.getattr("_forget_code")?,
+                    s.getattr("_journal")?,
+                ),
+                &s.getattr("log")?,
+            )?;
+            if let Some(left) = left {
+                let detail = obj!(py,"code"=>"pin","message"=>"неверный PIN","left"=>left);
+                return Err(PyErr::from_value(
+                    s.call_method1("HTTPException", (403, detail))?,
+                ));
+            }
+            Ok(py.None())
+        })
+    })
+}
+
+#[pyfunction]
+fn screen_protect(request: Value, uid: Value, body: Value) -> Task {
+    Task::new(move |io| async move {
+        let (current, password) = Python::attach(|py| {
+            let digest = request.bind(py).getattr("state")?.getattr("digest")?;
+            let current = py
+                .import("lock_policy")?
+                .call_method1("session", (digest,))?;
+            if current.is_none() {
+                return refuse(
+                    py.import("screenlock")?.as_any(),
+                    401,
+                    "login",
+                    "нужен вход",
+                );
+            }
+            let password = session_protect_change(&current, body.bind(py))?;
+            Ok((current.unbind(), password))
+        })?;
+        if password {
+            confirm(&io, &request, &uid, &body, "настройка блокировки").await?;
+        }
+        Python::attach(|py| {
+            let s = py.import("screenlock")?;
+            let result = session_apply_protection(
+                &py.import("state")?.getattr("DB")?,
+                request.bind(py),
+                current.bind(py),
+                body.bind(py),
+                (
+                    s.getattr("_journal")?,
+                    s.getattr("_unlocked")?,
+                    py.import("clock")?.getattr("NOW")?,
+                ),
+            )?;
+            let state = if body.bind(py).getattr("enabled")?.is_truthy()? {
+                "включена"
+            } else {
+                "выключена"
+            };
+            s.getattr("log")?
+                .call_method1("info", ("пользователь %d: блокировка %s", uid, state))?;
+            Ok(result.into_any().unbind())
+        })
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(screen_password, m)?)?;
+    m.add_function(wrap_pyfunction!(screen_check_pin, m)?)?;
+    m.add_function(wrap_pyfunction!(screen_save_pin, m)?)?;
+    m.add_function(wrap_pyfunction!(screen_protect, m)?)?;
     m.add_function(wrap_pyfunction!(session_complete, m)?)?;
     m.add_function(wrap_pyfunction!(authenticator_code, m)?)?;
     m.add_function(wrap_pyfunction!(authenticator_enroll, m)?)?;

@@ -23,7 +23,7 @@ type Request<'py> = (Option<Obj<'py>>, Obj<'py>, Obj<'py>);
 type Step<'py> = (&'static str, Option<Obj<'py>>);
 
 #[pyfunction]
-fn video_parse_request<'py>(uid: i64, fields: &D<'py>) -> PyResult<Request<'py>> {
+pub(super) fn video_parse_request<'py>(uid: i64, fields: &D<'py>) -> PyResult<Request<'py>> {
     let py = fields.py();
     let app = py.import("videos")?;
     let (source, values) = video_request(fields)?;
@@ -304,7 +304,7 @@ pub(super) fn video_repeat_reply<'py>(
 }
 
 #[pyfunction]
-fn video_stop_record<'py>(
+pub(super) fn video_stop_record<'py>(
     db: &Obj<'py>,
     uid: i64,
     id: &Obj<'py>,

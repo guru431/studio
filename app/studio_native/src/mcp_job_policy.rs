@@ -141,7 +141,7 @@ fn mcp_section_invocation(
 }
 
 #[pyfunction]
-fn mcp_section_request<'py>(
+pub(crate) fn mcp_section_request<'py>(
     section: &str,
     identity: Triple<'py>,
     body: &Obj<'py>,
@@ -214,7 +214,7 @@ fn mcp_section_request<'py>(
 }
 
 #[pyfunction]
-fn mcp_history_target<'py>(
+pub(crate) fn mcp_history_target<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     now: &Obj<'py>,
@@ -257,7 +257,7 @@ fn mcp_history_target<'py>(
 }
 
 #[pyfunction]
-fn mcp_result_location<'py>(
+pub(crate) fn mcp_result_location<'py>(
     uid: &Obj<'py>,
     server: &Obj<'py>,
     tool: &Obj<'py>,

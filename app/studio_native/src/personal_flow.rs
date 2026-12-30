@@ -4,7 +4,9 @@ use crate::{
     async_task::{Task, Value},
     download_tickets::personal_preview_store,
     file_blocks::LinkDigest,
+    personal_delivery::personal_stream_live,
     personal_files::personal_preview_text,
+    personal_listing::personal_snapshot_sent,
     personal_requests::{
         personal_link_attempt, personal_link_response, personal_preview_plan,
         personal_utf8_preview, snapshot_writable,
@@ -241,7 +243,94 @@ fn personal_local_preview(
     }))
 }
 
+#[pyfunction]
+pub(super) fn personal_file_stream(
+    request: Value,
+    session: Value,
+    response: Value,
+    chunk_size: usize,
+) -> Task {
+    Task::new(move |io| async move {
+        let sent = async {
+            let blocks = Python::attach(|py| {
+                response
+                    .bind(py)
+                    .call_method("aiter_bytes", (), Some(&obj!(py,"chunk_size"=>chunk_size)))?
+                    .call_method0("__aiter__")
+                    .map(Bound::unbind)
+            })?;
+            while let Some(block) = io.next(&blocks).await? {
+                let live = Python::attach(|py| {
+                    personal_stream_live(
+                        request.bind(py),
+                        session.bind(py),
+                        &py.import("lock_policy")?.getattr("stream_live")?,
+                        &py.import("mcp_client")?.getattr("row")?,
+                    )
+                })?;
+                if !live {
+                    break;
+                }
+                io.emit(block).await?;
+            }
+            Ok::<_, PyErr>(())
+        }
+        .await;
+        Python::attach(|py| match sent {
+            Ok(()) => Ok(py.None()),
+            Err(e) if e.is_instance(py, &py.import("httpx")?.getattr("HTTPError")?) => Err(
+                pyo3::exceptions::PyConnectionError::new_err("MCP file transfer was interrupted"),
+            ),
+            Err(e) => Err(e),
+        })
+    })
+}
+
+#[pyfunction]
+pub(super) fn personal_range_stream(
+    snapshot: Value,
+    start: u64,
+    length: u64,
+    lid: Value,
+    session: Value,
+    chunk: u64,
+) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            py.import("audio")?
+                .call_method1("file_io", (snapshot.getattr(py, "seek")?, start))
+        })
+        .await?;
+        let mut remaining = length;
+        while remaining > 0 {
+            let block = io
+                .wait(|py| {
+                    py.import("audio")?.call_method1(
+                        "file_io",
+                        (snapshot.getattr(py, "read")?, chunk.min(remaining)),
+                    )
+                })
+                .await?;
+            remaining = Python::attach(|py| {
+                personal_snapshot_sent(
+                    block.bind(py),
+                    remaining,
+                    (
+                        lid.bind(py).clone(),
+                        session.bind(py).clone(),
+                        py.import("my_files")?.getattr("_require_live_link")?,
+                    ),
+                )
+            })?;
+            io.emit(block).await?;
+        }
+        Ok(Python::attach(|py| py.None()))
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(personal_file_stream, m)?)?;
+    m.add_function(wrap_pyfunction!(personal_range_stream, m)?)?;
     m.add_function(wrap_pyfunction!(personal_local_preview, m)?)?;
     m.add_function(wrap_pyfunction!(personal_capture, m)?)?;
     m.add_function(wrap_pyfunction!(personal_verify_link, m)?)?;

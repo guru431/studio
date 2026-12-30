@@ -12,7 +12,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 #[pyclass(module = "studio_native._core")]
-struct VideoTransfer {
+pub(super) struct VideoTransfer {
     id: String,
     active: Py<PyDict>,
     progress: Py<PyDict>,
@@ -36,7 +36,7 @@ impl VideoTransfer {
         Ok(slf)
     }
 
-    fn accept(&mut self, data: &Obj<'_>) -> PyResult<()> {
+    pub(super) fn accept(&mut self, data: &Obj<'_>) -> PyResult<()> {
         let py = data.py();
         if !self.budget.accept(data)? {
             return Err(PyErr::from_value(
@@ -48,7 +48,7 @@ impl VideoTransfer {
             .set_item("received", self.budget.size)
     }
 
-    fn finish(&self, py: Python<'_>) -> PyResult<()> {
+    pub(super) fn finish(&self, py: Python<'_>) -> PyResult<()> {
         if self.budget.size == 0 {
             return Err(PyErr::from_value(
                 py.import("videos")?.call_method0("EmptyContent")?,
@@ -162,7 +162,7 @@ fn video_resume_action<'py>(
 }
 
 #[pyfunction]
-fn video_poll_action<'py>(
+pub(super) fn video_poll_action<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     conn: &Obj<'py>,
@@ -196,7 +196,11 @@ fn video_poll_action<'py>(
 }
 
 #[pyfunction]
-fn video_pause_connection(row: &Obj<'_>, conn: &Obj<'_>, error: &Obj<'_>) -> PyResult<()> {
+pub(super) fn video_pause_connection(
+    row: &Obj<'_>,
+    conn: &Obj<'_>,
+    error: &Obj<'_>,
+) -> PyResult<()> {
     let app = row.py().import("videos")?;
     let id = conn.getattr("id")?;
     let wait = app.getattr("PAUSE_SEC")?;

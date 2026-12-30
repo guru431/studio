@@ -326,7 +326,7 @@ fn cleaner_route_owner<'py>(
 }
 
 #[pyfunction]
-fn cleaner_resolve_route<'py>(
+pub(crate) fn cleaner_resolve_route<'py>(
     db: &Obj<'py>,
     key: Triple<'py>,
     config: &Obj<'py>,

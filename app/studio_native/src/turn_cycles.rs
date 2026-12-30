@@ -197,7 +197,7 @@ pub(super) fn round_count(task: &Value<'_>, calls: &List<'_>, before: usize) -> 
 }
 
 #[pyfunction]
-fn usage_payload<'py>(
+pub(super) fn usage_payload<'py>(
     payload: &Dict<'py>,
     cache: &Dict<'py>,
     ident: &Value<'py>,

@@ -238,24 +238,7 @@ async def attach(link: Link) -> None:
     `disabled_code`. Строка ищется по id и ключу канала: «Заменить» во время знакомства отдал ключ другой строке —
     1012, мост переподключится и придёт с её id (прежний ключ к строке уже не подходит — 4401). `welcome` несёт
     логин учётки компьютера — мост показывает, под кем он на связи."""
-    hello = link.hello
-    code, login, announce = core.bridge_attach(
-        state.DB, LINKS, link, clock.NOW, (record, _fail_pending, _offline, _close_later, _check_cards),
-        (CLOSE_PROTOCOL, CLOSE_RESTART, CLOSE_AUTH, CLOSE_REPLACED, disabled_code), log)
-    if code is not None:
-        await link.close(code)
-        return
-    try:
-        # `completions` — студия принимает кадр досланных завершений (протокол §18), `pending_asks` — и открытых
-        # карточек в нём, `open_asks` — и всех открытых карточек ходов (`known`); старый мост поля не читает.
-        apk = await asyncio.to_thread(agent_release.android) if hello.get("android_v1") else None
-        info = studio_cli.info(link.user_id) if "studio_install" in hello else None
-        await link.send(core.agent_welcome(link.agent_id, link.name, login, hello, apk, release.VERSION, info))
-    except Exception:
-        pass                             # канал уже рвётся: его конец сделает detach
-    if announce and LINKS.get(link.agent_id) is link:
-        _online(link.agent_id)           # после welcome: просьбы ждавших страниц идут мосту следом за ним; при
-                                         # замене канала ждущих нет (live шёл к прежнему), потокам хватает offline
+    await execute(core.bridge_connect_socket(link))
 
 
 def _online(agent_id: int) -> None:
@@ -535,33 +518,4 @@ def _frame(message: dict, link: Link) -> "dict | None":
 
 @router.websocket("/api/agent/link")
 async def link_socket(ws: WebSocket):
-    ip = auth.client_ip(ws)
-    # У отключённой учётки код закрытия выбирает attach по знакомству моста.
-    row = core.bridge_device(state.DB, ws.headers.get("authorization", ""), "link", security.digest)
-    await ws.accept()
-    if row is None:
-        log.warning("канал: неизвестный ключ с %s", ip)
-        await ws.close(CLOSE_AUTH)
-        return
-    link = SocketLink(ws, row["id"], row["user_id"], row["name"], ip, row["key_hash"])
-    try:
-        try:
-            link.hello = parse_hello(_frame(await asyncio.wait_for(ws.receive(), HELLO_SEC), link))
-        except (TimeoutError, ProtocolError):
-            log.warning("агент %d: нарушение протокола", link.agent_id)
-            await link.close(CLOSE_PROTOCOL)
-            return
-        await attach(link)
-        if LINKS.get(link.agent_id) is not link:
-            return
-        while True:
-            pending = core.bridge_receive(await ws.receive(), link, _frame, deliver, studio_cli_api.PENDING_MAX)
-            if pending is not None:
-                await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-    except ProtocolError:
-        log.warning("агент %d: нарушение протокола", link.agent_id)
-        await link.close(CLOSE_PROTOCOL)
-    except WebSocketDisconnect:
-        pass
-    finally:
-        await detach(link)
+    await execute(core.bridge_socket(ws))

@@ -196,7 +196,7 @@ pub(super) fn owui_merge_chats(found: &Dict<'_>, items: &List<'_>) -> PyResult<b
 }
 
 #[pyfunction]
-fn owui_model_list<'py>(
+pub(crate) fn owui_model_list<'py>(
     found: &List<'py>,
     default: &Value<'py>,
     lang: &Value<'py>,

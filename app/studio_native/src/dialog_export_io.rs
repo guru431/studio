@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 
 #[pyfunction]
-fn dialog_diff_read(
+pub(super) fn dialog_diff_read(
     py: Python<'_>,
     paths: Vec<PathBuf>,
     limit: u64,

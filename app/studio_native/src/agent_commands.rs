@@ -214,7 +214,7 @@ pub(super) fn agent_extra_settings<'py>(
 }
 
 #[pyfunction]
-fn agent_start_turn<'py>(
+pub(super) fn agent_start_turn<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     agent: &Obj<'py>,
@@ -241,7 +241,7 @@ fn agent_start_turn<'py>(
 }
 
 #[pyfunction]
-fn agent_accepted_turn<'py>(
+pub(super) fn agent_accepted_turn<'py>(
     db: &Obj<'py>,
     owner: i64,
     scope: Scope<'py>,

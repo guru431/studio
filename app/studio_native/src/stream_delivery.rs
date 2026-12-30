@@ -117,7 +117,7 @@ pub(super) fn stream_reasoning<'py>(
 }
 
 #[pyfunction]
-fn stream_wait_card<'py>(
+pub(super) fn stream_wait_card<'py>(
     task: &Obj<'py>,
     now: f64,
     holding: bool,
@@ -228,7 +228,7 @@ pub(super) fn stream_start_rounds<'py>(
 }
 
 #[pyfunction]
-fn stream_cleaner_update<'py>(
+pub(super) fn stream_cleaner_update<'py>(
     db: &Obj<'py>,
     task: &Obj<'py>,
     kind: &str,
@@ -254,7 +254,7 @@ fn failed<'py>(error: Obj<'py>, text: Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn stream_round_result<'py>(
+pub(super) fn stream_round_result<'py>(
     task: &Obj<'py>,
     stream: &Obj<'py>,
     usage: &Dict<'py>,
@@ -288,7 +288,7 @@ fn stream_round_result<'py>(
 }
 
 #[pyfunction]
-fn stream_mcp_result<'py>(
+pub(super) fn stream_mcp_result<'py>(
     task: &Obj<'py>,
     response: Response<'py>,
     mode: (bool, bool, f64),

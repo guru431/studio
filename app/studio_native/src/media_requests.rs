@@ -294,7 +294,7 @@ pub(super) fn workbench_file_response<'py>(
 }
 
 #[pyfunction]
-fn workbench_release_check<'py>(
+pub(super) fn workbench_release_check<'py>(
     cache: &D<'py>,
     worker: &V<'py>,
     kind: &str,
@@ -319,7 +319,7 @@ fn workbench_release_check<'py>(
 }
 
 #[pyfunction]
-fn workbench_release_reply(response: &V<'_>, tool: &str) -> PyResult<String> {
+pub(super) fn workbench_release_reply(response: &V<'_>, tool: &str) -> PyResult<String> {
     response.call_method0("raise_for_status")?;
     let latest = if tool == "yt-dlp" {
         json_decode(&response.getattr("content")?)?.get_item("tag_name")?
@@ -349,7 +349,7 @@ fn workbench_library_access<'py>(
 }
 
 #[pyfunction]
-fn workbench_check_job(
+pub(super) fn workbench_check_job(
     body: &V<'_>,
     worker: &D<'_>,
     settings: &D<'_>,
@@ -368,7 +368,7 @@ fn workbench_check_job(
 }
 
 #[pyfunction]
-fn workbench_continuation<'py>(
+pub(super) fn workbench_continuation<'py>(
     request: &V<'py>,
     ident: &V<'py>,
     owned: &V<'py>,

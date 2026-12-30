@@ -3,7 +3,6 @@ sections.py), тема и вид ленты разделов (общие для 
 /api/me/exa-key`, шифром; наружу — только «есть/нет»), смена пароля, удаление
 всей своей истории (спека, раздел 7.9; ответ — число файлов в очереди удаления, media.py), объём
 своих файлов и очередь удаления (`GET /api/me/storage`)."""
-import asyncio
 import logging
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -29,13 +28,12 @@ import release
 import prompt_catalog
 import sections
 import security
-import security_log
 import state
 import takeout
 import totp
 import trash
 from http_json import JSONResponse
-from studio_native import core
+from studio_native import core, execute
 
 THEMES = ("auto", "dark", "light")
 #: акцент учётки (appearance.js, `[data-accent]` в app.css): первый — умолчание. Хранится ключом `accent` в JSON
@@ -119,24 +117,7 @@ async def patch_me(body: MePatch, request: Request):
 
 @router.post("/me/password", status_code=204)
 async def change_password(body: PasswordChange, request: Request):
-    uid = request.state.user.id
-    if core.account_directory_guid(state.DB, uid) is not None:
-        raise HTTPException(409, {"code": "ldap_password", "message": "Пароль этой учётной записи меняется в Active Directory"})
-    confirmed = await auth.confirm_password(uid, body.current, "смена пароля", "текущий пароль неверен",
-                                            digest=request.state.digest)
-    auth.validate_new_password(body.new)
-    pw_hash = await asyncio.to_thread(security.hash_password, body.new)
-    if not auth.still_valid(uid, confirmed):
-        raise HTTPException(403, {"code": "password", "message": "текущий пароль неверен"})
-    auth.recheck(request)
-    with state.transaction(nested=False):
-        # Пока считался новый хеш, пароль могли сбросить из панели. Такой сброс не перекрываем.
-        digests = core.account_change_password(state.DB, uid, pw_hash, confirmed, request.state.digest)
-        if digests is None:
-            raise HTTPException(403, {"code": "password", "message": "текущий пароль неверен"})
-    auth.forget_sessions(uid, digests)
-    security_log.record(uid, "password", digest=request.state.digest, ip=auth.client_ip(request))
-    log.info("пользователь %d: пароль сменён, прочие сессии закрыты", uid)
+    await execute(core.owner_password(request, request.state.user.id, body))
     return Response(status_code=204)
 
 

@@ -322,7 +322,7 @@ fn return_turn(initiator: &Obj<'_>, owner: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn bridge_abort_turn<'py>(
+pub(super) fn bridge_abort_turn<'py>(
     records: &Dict<'py>,
     key: &Obj<'py>,
     error: &Obj<'py>,

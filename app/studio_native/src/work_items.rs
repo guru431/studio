@@ -208,7 +208,7 @@ impl WorkRecords {
     }
 
     #[pyo3(signature=(id, *, history=false, monitor=false))]
-    fn item<'py>(
+    pub(crate) fn item<'py>(
         &self,
         py: Python<'py>,
         id: &str,

@@ -142,7 +142,7 @@ pub(super) fn speech_patch<'py>(
 }
 
 #[pyfunction]
-fn speech_download_headers<'py>(
+pub(super) fn speech_download_headers<'py>(
     py: Python<'py>,
     filename: &str,
     limit: usize,

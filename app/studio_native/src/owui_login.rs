@@ -112,7 +112,7 @@ fn accept(request: &Obj<'_>, uid: &Obj<'_>, recheck: &Obj<'_>, check: &Obj<'_>) 
 }
 
 #[pyfunction]
-fn owui_can_connect<'py>(
+pub(crate) fn owui_can_connect<'py>(
     request: Option<&Obj<'py>>,
     uid: &Obj<'py>,
     base: &Obj<'py>,
@@ -134,7 +134,7 @@ fn owui_can_connect<'py>(
 }
 
 #[pyfunction]
-fn owui_login_contact<'py>(
+pub(crate) fn owui_login_contact<'py>(
     row: &Obj<'py>,
     email: &Obj<'py>,
     read: Pair<'py>,
@@ -150,7 +150,7 @@ fn owui_login_contact<'py>(
 }
 
 #[pyfunction]
-fn owui_accept_login<'py>(
+pub(crate) fn owui_accept_login<'py>(
     acc: &Obj<'py>,
     known: &Obj<'py>,
     found: &Obj<'py>,
@@ -166,7 +166,7 @@ fn owui_accept_login<'py>(
 }
 
 #[pyfunction]
-fn owui_replace_login<'py>(
+pub(crate) fn owui_replace_login<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     acc: &Obj<'py>,
@@ -209,7 +209,7 @@ fn owui_replace_login<'py>(
 }
 
 #[pyfunction]
-fn owui_pin_certificate<'py>(
+pub(crate) fn owui_pin_certificate<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     acc: &Obj<'py>,
@@ -225,7 +225,7 @@ fn owui_pin_certificate<'py>(
 }
 
 #[pyfunction]
-fn owui_refresh_result<'py>(
+pub(crate) fn owui_refresh_result<'py>(
     db: &Obj<'py>,
     target: Pair<'py>,
     response: &Obj<'py>,

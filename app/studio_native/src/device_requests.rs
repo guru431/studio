@@ -28,7 +28,7 @@ type Five<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type Sessions<'py> = (bool, Dict<'py>, Bound<'py, PySet>);
 
 #[pyfunction]
-fn device_catalog_view<'py>(
+pub(super) fn device_catalog_view<'py>(
     rows: &List<'py>,
     uid: i64,
     links: &Dict<'py>,
@@ -59,7 +59,7 @@ fn device_catalog_view<'py>(
 }
 
 #[pyfunction]
-fn device_activity_sources<'py>(
+pub(super) fn device_activity_sources<'py>(
     db: &Obj<'py>,
     uid: i64,
     links: &Dict<'py>,
@@ -75,7 +75,7 @@ fn shared_agent<'py>(access: &Obj<'py>, uid: i64, aid: i64) -> PyResult<Obj<'py>
 }
 
 #[pyfunction]
-fn device_activity_read<'py>(
+pub(super) fn device_activity_read<'py>(
     db: &Obj<'py>,
     uid: i64,
     aid: i64,
@@ -112,7 +112,7 @@ fn device_activity_read<'py>(
 }
 
 #[pyfunction]
-fn device_activity_finish<'py>(
+pub(super) fn device_activity_finish<'py>(
     items: &Dict<'py>,
     uid: i64,
     aid: i64,
@@ -409,7 +409,7 @@ pub(super) fn device_turn_count<'py>(
 }
 
 #[pyfunction]
-fn device_turn_body<'py>(
+pub(super) fn device_turn_body<'py>(
     raw: &Obj<'py>,
     aid: i64,
     bridge: &Obj<'py>,

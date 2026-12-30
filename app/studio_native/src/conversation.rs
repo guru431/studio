@@ -178,6 +178,19 @@ pub fn summary_boundary(
     overhead: usize,
     skill_of: &Value<'_>,
 ) -> PyResult<Option<usize>> {
+    boundary_for(request, end, ratio, target, overhead, |i| {
+        skill_of.call1((i,))
+    })
+}
+
+pub(super) fn boundary_for<'py>(
+    request: &List<'py>,
+    end: usize,
+    ratio: f64,
+    target: i64,
+    overhead: usize,
+    skill_of: impl Fn(usize) -> PyResult<Value<'py>>,
+) -> PyResult<Option<usize>> {
     let py = request.py();
     let mut boundary = None;
     let mut remaining = estimate_tokens(py, &request.get_slice(end, request.len()), ratio)?;
@@ -187,7 +200,7 @@ pub fn summary_boundary(
             break;
         }
         if request.get_item(i)?.get_item("role")?.eq("user")? {
-            let skill = skill_of.call1((i,))?;
+            let skill = skill_of(i)?;
             let tokens = if skill.is_none() {
                 0
             } else {

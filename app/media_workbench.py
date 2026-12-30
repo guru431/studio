@@ -34,7 +34,7 @@ import presets
 import security
 import state
 import transcripts
-from studio_native import core
+from studio_native import core, execute, stream
 from media_options import SOURCE_MAX, Destination, EditPreset, NewJob, Options
 
 router = APIRouter(prefix="/api/media-workbench")
@@ -240,16 +240,10 @@ async def list_jobs(request: Request):
 
 @router.get("/updates/{kind}")
 async def updates(kind: Literal["download", "edit"]):
-    _, worker = root()
-    tool, url, cached = core.workbench_release_check(RELEASES, worker, kind, clock.NOW())
-    if cached:
-        return cached
     try:
-        response = await state.HTTP.get(url, timeout=8, follow_redirects=False)
-        latest = core.workbench_release_reply(response, tool)
+        return await execute(core.workbench_updates(kind))
     except (httpx.HTTPError, KeyError, TypeError, ValueError):
         fail(502, "media_updates", "Не удалось проверить обновления")
-    return core.media_release_cache(RELEASES, worker, tool, clock.NOW(), latest)
 
 
 async def check_library(request, path, sources=()):
@@ -284,34 +278,12 @@ def limits(download, confirmed):
 
 @router.post("/jobs", status_code=201)
 async def new_job(body: NewJob, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    path, worker = root()
-    settings = config()
-    if core.workbench_check_job(body, worker, settings, relative, fail):
-        await check_library(request, path, body.sources)
-    check_queue(path, uid, core.media_job_inputs(body, spool.UPLOAD_MAX))
-    job = core.workbench_manifest(uid, body, request.headers, time.time, os.environ, (media_proxy, security.encrypt), fail)
-    return stage(path / uuid.uuid4().hex, job)
+    return await execute(core.workbench_start_request(request.state.user.id, body, request))
 
 
 @router.post("/jobs/{ident}/resume", status_code=201)
 async def resume(ident: str, body: ResumeDownload, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    path, original = owned(request, ident)
-    core.workbench_retry_check(path, original, spool, fail)
-    parent, worker = root()
-    entries = await check_library(request, parent)
-    # Recheck ownership after the yield and give repeated requests the same continuation.
-    path, original, folder, next_job = core.workbench_continuation(
-        request, ident, owned, continuation, spool, HTTPException)
-    if next_job is not None:
-        return await asyncio.to_thread(describe, folder, next_job, details=True)
-    limits(original["download"], request.headers.get("x-studio-confirmed") == "1")
-    job, phase = core.media_retry_stage(path, uid, original, body, worker, entries, media_proxy.server,
-                                        (check_queue, spool.read, time.time), HTTPException)
-    return stage(folder, job, phase=phase)
+    return await execute(core.workbench_resume_request(request.state.user.id, ident, body, request))
 
 
 def uploading(path):
@@ -330,14 +302,9 @@ async def upload(ident: str, request: Request):
     target, temp, limit, reserve = core.media_upload_plan(path, job, spool, FILE_MAX, filename, fail)
     STAGED.add(path)
     try:
-        budget = core.TransferBudget(limit, reserve)
-        with temp.open("xb") as stream:
-            async for chunk in request.stream():
-                core.media_upload_chunk(budget, chunk, path, temp, shutil.disk_usage, HTTPException)
-                if chunk:
-                    await asyncio.to_thread(stream.write, chunk)
-                    os.utime(path / "status.json", None)
-        core.workbench_finish_input(request, uid, budget.size, (path, temp, target),
+        with temp.open("xb") as output:
+            size = await execute(core.workbench_copy_input(request, output, path, temp, limit, reserve))
+        core.workbench_finish_input(request, uid, size, (path, temp, target),
                                     (auth.recheck, operations.check, os.utime), fail, HTTPException)
     except OSError as error:
         if error.errno in spool.SPACE_ERRORS:
@@ -412,25 +379,14 @@ def finished_file(request, ident, file):
 async def send_result(ident: str, file: int, body: ResultDestination, request: Request):
     target, raw_name = finished_file(request, ident, file)
     uid = request.state.user.id
-    operations.check(uid)
-    name, mime = core.workbench_destination(uid, body, raw_name, (chat._chat_row, chat_projects.access),
-                                             chat_project_files, my_files, transcribe_type)
     try:
-        mid = await media.save_stream(uid, result_bytes(target), mime, name, chat_project_files.UPLOAD_MAX)
+        return await execute(core.workbench_send_result(uid, request, body, target, raw_name))
     except FileNotFoundError:
         fail(404, "not_found", "Файл не найден")
     except media.TooBig:
         fail(413, "too_large", "файл больше 1 ГиБ")
     except media.StorageError:
         raise HTTPException(503, forms.STORAGE) from None
-    try:
-        auth.recheck(request)
-        operations.check(uid)
-        return core.workbench_deliver(state.DB, uid, body, (mid, name, mime), (chat._chat_row, chat_projects.access, fail),
-                                      chat_project_files, (uuid.uuid4, clock.NOW))
-    except BaseException:
-        await media.delete_async(uid, mid)
-        raise
 
 
 @router.post("/jobs/{ident}/result/{file}/transcribe", status_code=202)
@@ -442,13 +398,7 @@ async def transcribe(ident: str, file: int, request: Request):
                                             length=length)
 
 
-async def _archive(request, entries):
+def _archive(request, entries):
     uid = request.state.user.id
     chunks = media._zip(entries, media.user_zone(uid), strict=True, opener=spool.open_regular)
-    try:
-        async for chunk in iterate_in_threadpool(chunks):
-            if not lock_policy.stream_live(request.state.digest, uid, {"media"}):
-                return
-            yield chunk
-    finally:
-        await asyncio.to_thread(chunks.close)
+    return stream(core.media_archive_chunks(chunks, iterate_in_threadpool, request, uid, None))

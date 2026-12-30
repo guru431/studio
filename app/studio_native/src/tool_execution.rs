@@ -155,7 +155,7 @@ pub(super) fn turn_image_name(step: &Dict<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn turn_resume_state(task: &Value<'_>, resume: &Dict<'_>) -> PyResult<()> {
+pub(super) fn turn_resume_state(task: &Value<'_>, resume: &Dict<'_>) -> PyResult<()> {
     let py = task.py();
     let data = resume.as_any();
     task.setattr("rounds", data.get_item("rounds")?)?;

@@ -3,7 +3,6 @@
 Публичные секреты передаются телами JSON. В базе — хеши токенов; код браузерного входа
 дополнительно требует секретную HttpOnly cookie того же браузера.
 """
-import asyncio
 import hmac
 import logging
 import secrets
@@ -22,7 +21,7 @@ import security
 import site_https
 import security_log
 import state
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 router = APIRouter()
@@ -168,24 +167,7 @@ def mail_link(kind: str, token: str, requested_origin: str | None) -> str:
 
 
 async def login_code(uid: int, request: Request, next_: str, kind: str = "login") -> str:
-    email, ip, code, token = core.mail_prepare_challenge(
-        state.DB, uid, request, kind, next_, CODE_SEC,
-        (mail_ready, auth.client_ip, throttle, secrets.randbelow, new_token))
-    try:
-        try:
-            await account_mail.send(email, "Студия: код входа / Studio: sign-in code",
-                                    "Код входа действует 10 минут. Никому его не сообщайте.\n"
-                                    "The sign-in code is valid for 10 minutes. Do not share it with anyone.\n\n" + code)
-        except HTTPException:            # письмо не ушло — попытки вернуть
-            refund("code-user", str(uid))
-            refund("code-ip", ip)
-            raise
-        token_row(token, kind)  # за время SMTP могли изменить пароль, почту или отключить учётку
-    except BaseException:
-        delete_token(token)
-        raise
-    security_log.record(uid, "login_code_sent", detail=kind, ip=ip)     # пароль верен: знает ли его владелец — видно
-    return token
+    return await execute(core.mail_login_code(uid, request, next_, kind))
 
 
 def _verify_code(row, token, code, kind, ip):
@@ -225,18 +207,7 @@ async def invitations():
 
 @router.post("/api/admin/invitations", status_code=201)
 async def invite(body: InviteIn, request: Request, admin: auth.User = Depends(auth.require_admin)):
-    manual = core.mail_invitation_mode(state.DB, body, account_mail, HTTPException)
-    if manual:
-        await auth.confirm_password(admin.id, body.password, "ссылка приглашения", digest=request.state.digest)
-        auth.recheck(request)
-    # При ошибке SMTP прежняя ссылка остаётся в силе.
-    pending = core.mail_start_invitation(state.DB, body, admin.id, INVITE_SEC,
-                                         (throttle, security, clock.NOW, secrets.token_hex, invite_links))
-    if not manual:
-        await account_mail.send_admin(body.email, "Приглашение в Студию / Invitation to Studio",
-                                      core.mail_invite_body(pending[2]))
-    item = core.mail_publish_invitation(state.DB, body, admin.id, request, pending, (manual, INVITE_SEC),
-                                        (auth, invalid_token, invitation, security_log.record))
+    manual, item = await execute(core.mail_invite(request, body, admin.id))
     if not manual:
         return item
     return Response(core.json_encode(item), status_code=201, media_type="application/json",
@@ -311,12 +282,7 @@ async def check_invite(request: Request):
 
 @router.post("/account/invite/accept", status_code=201)
 async def accept_invite(request: Request):
-    data = await public_data(request)
-    token, login, password = core.mail_accept_input(data, request, auth, (throttle, invite_row, HTTPException))
-    hashed = await asyncio.to_thread(security.hash_password, password)
-    core.mail_accept_account(state.DB, request, (token, login, hashed), db,
-                             (invite_row, clock.NOW, security_log.record, auth.client_ip, HTTPException))
-    return {"ok": True}
+    return await execute(core.mail_set_password(request, True))
 
 
 async def recovery_mail(token: str, email: str, origin: str | None, *, admin: bool = False) -> None:
@@ -354,12 +320,7 @@ async def check_reset(request: Request):
 
 @router.post("/account/reset")
 async def reset(request: Request):
-    data = await public_data(request)
-    token, password = core.mail_reset_input(request, data, False, (auth, throttle, token_row))
-    hashed = await asyncio.to_thread(security.hash_password, password)
-    core.mail_complete_reset(state.DB, request, token, hashed, auth,
-                             (token_row, clock.NOW, invalid_token, security_log.record))
-    return {"ok": True}
+    return await execute(core.mail_set_password(request, False))
 
 
 @router.post("/account/code")
@@ -396,28 +357,7 @@ async def resend_code(request: Request):
 
 @router.post("/api/me/email")
 async def request_email(body: EmailIn, request: Request):
-    uid = request.state.user.id
-    if core.mail_current_address(state.DB, uid, body.email):
-        # своя же почта (поле заполнено ею) — не «уже используется» и без траты попытки из трёх
-        raise HTTPException(409, {"code": "same", "message": "Это и есть почта вашей учётки"})
-    await auth.confirm_password(uid, body.password, "подтверждение почты", digest=request.state.digest)
-    token = core.mail_request_address(state.DB, uid, body.email, RESET_SEC,
-                                      (mail_ready, throttle, new_token, HTTPException))
-    try:
-        await account_mail.send(body.email, "Студия: подтвердите почту / Studio: confirm your email",
-                                "Подтвердите адрес почты для своей учётной записи. Ссылка действует 30 минут;"
-                                " откройте её в браузере, где вошли в Студию.\n"
-                                "Confirm the email address of your account. The link is valid for 30 minutes;"
-                                " open it in the browser where you are signed in to Studio.\n\n"
-                                + mail_link("verify", token, auth.request_origin(request)))
-    except HTTPException:                # письмо не ушло — попытку вернуть (адрес свободен: 409 не возвращается)
-        delete_token(token)
-        refund("email-user", str(uid))
-        raise
-    except BaseException:
-        delete_token(token)
-        raise
-    return {"message": "Письмо отправлено. Откройте ссылку в этом браузере."}
+    return await execute(core.mail_new_address(request, request.state.user.id, body))
 
 
 async def change_notice(uid: int, email: str) -> None:
@@ -470,12 +410,4 @@ async def login_notice(uid: int, when: float, device: str | None, browser: str |
                        ip: str) -> None:
     """Письмо «Новый вход в Студию»: только время, устройство, браузер и адрес — без ссылок. Отказ почты вход не
     отменяет (в журнал — id учётки и код отказа)."""
-    notice = core.mail_login_message(state.DB, uid, when, (device, browser, system), ip,
-                                     (datetime.fromtimestamp, ZoneInfo))
-    if notice is None:
-        return
-    email, message = notice
-    try:
-        await account_mail.send(email, "Студия: новый вход / Studio: new sign-in", message)
-    except HTTPException as err:
-        log.warning("account email: login notice for user %d failed (%s)", uid, err.detail.get("code"))
+    await execute(core.mail_login_notice_send(uid, when, (device, browser, system), ip))

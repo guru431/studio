@@ -16,17 +16,13 @@ from pydantic import BaseModel, Field
 
 import audio
 import clock
-import dictation
-import forms
 import media
-import model_options
 import operations
 import sections
 import security
 import speech
 import state
-from studio_native import core
-from image_upload import UploadError
+from studio_native import core, execute
 
 AUDIO_MAX = 32 * 1024 * 1024
 SAMPLE_MIN, SAMPLE_MAX = 4.5, 60.0
@@ -73,33 +69,20 @@ async def reference(user_id: int, voice_id: str) -> tuple[bytes, str]:
 
 
 async def _form(request: Request):
-    try:
-        raw = await forms.read_body(request, AUDIO_MAX + 64 * 1024)
-        fields, data, mime, _name = await asyncio.to_thread(
-            forms.audio_form, raw, request.headers.get("content-type", ""), max_bytes=AUDIO_MAX)
-    except UploadError as e:
-        raise HTTPException(*core.audio_input_error(e)) from None
+    fields, data, mime, _name = await execute(core.speech_receive_form(request, AUDIO_MAX, 64 * 1024))
     return fields, data, mime
 
 
 async def _sample(uid: int, fields: dict, data: bytes, mime: str) -> tuple[bytes, float]:
     """Один и тот же WAV и предел длительности для ASR и сохранения образца."""
-    start, length, src, dst = core.voice_sample_input(fields, mime)
     try:
-        await audio.file_io(src.write_bytes, data)
-        duration = await asyncio.wait_for(audio.to_wav(src, dst, max_sec=length, start=start), BUDGET_SEC)
-        if duration < SAMPLE_MIN:
-            raise _bad("short", "образец — 5–60 секунд речи")
-        wav = await audio.file_io(dst.read_bytes)
+        return await execute(core.voice_prepare_wave(fields, data, mime))
     except audio.AudioError as e:
         raise _bad("audio", str(e)) from None
     except TimeoutError:
         log.info("пользователь %d: образец голоса — дольше %d с", uid, BUDGET_SEC)
         raise HTTPException(504, {"code": "timeout", "message": "образец обрабатывается слишком долго — "
                                   "попробуйте ещё раз"}) from None
-    finally:
-        await audio.remove_temp(src, dst)
-    return wav, duration
 
 
 @router.post("/transcribe")
@@ -107,42 +90,16 @@ async def transcribe(request: Request):
     """Текст будущего образца до сохранения и `upload` — его подготовленный WAV, как у prepare-sample: редактор
     сохраняет образец по нему, не загружая файл второй раз. Без текста — ни истории, ни media; хранилище
     недоступно — текст без `upload` (сохранение подготовит образец само)."""
-    uid = request.state.user.id
-
-    async def run():
-        fields, data, mime = await _form(request)
-        wav, duration = await _sample(uid, fields, data, mime)
-        return await dictation.recognize(uid, wav, "audio/wav", "sample.wav"), wav, duration
-
     try:
-        text, wav, duration = await asyncio.wait_for(run(), TRANSCRIBE_BUDGET_SEC)
+        return await execute(core.voice_transcribe_draft(request.state.user.id, request))
     except TimeoutError:
         raise HTTPException(504, {"code": "timeout", "message": "не успел распознать образец — попробуйте ещё раз "
                                   "или введите текст вручную"}) from None
-    if error := core.voice_asr_error(text, TEXT_MAX):
-        raise _bad("text", error)
-    try:
-        upload = await asyncio.wait_for(_draft_of(uid, wav, duration), DRAFT_SAVE_SEC)
-    except (media.StorageError, TimeoutError):
-        upload = None
-    return {"text": text, "upload": upload}
 
 
 @router.post("", status_code=201)
 async def create(request: Request):
-    uid = request.state.user.id
-    fields, data, mime = await _form(request)
-    text, title = core.voice_input(fields, True)
-    wav, duration = await _sample(uid, fields, data, mime)
-    vid = uuid.uuid4().hex
-    operations.check(uid)
-    try:
-        media_id = await media.save_async(uid, wav, "audio/wav", f"voice-{vid[:8]}.wav")
-    except media.StorageError as e:
-        raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
-    result = core.voice_add_record(state.DB, uid, vid, (title, text), (media_id, duration), clock.NOW(), (_row, _out))
-    log.info("пользователь %d: голос %s добавлен", uid, vid[:8])
-    return result
+    return await execute(core.voice_save_upload(request.state.user.id, request, None, None))
 
 
 @router.get("")
@@ -264,24 +221,7 @@ async def replace_sample(voice_id: str, sample_id: str, request: Request):
 
 
 async def _save_sample(voice_id: str, request: Request, sample_id: str | None = None):
-    uid = request.state.user.id
-    previous = core.voice_previous_sample(uid, voice_id, sample_id, (_row, _sample_row), SAMPLES_MAX, _bad)
-    fields, data, mime = await _form(request)
-    text, _ = core.voice_input(fields, False)
-    wav, duration = await _sample(uid, fields, data, mime)
-    operations.check(uid)
-    _row(uid, voice_id)
-    try:
-        mid = await media.save_async(uid, wav, "audio/wav", "voice-sample.wav")
-    except media.StorageError as e:
-        raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
-    try:
-        result = core.voice_receive_sample(state.DB, uid, voice_id, (sample_id, mid, text, duration), previous)
-    except BaseException:
-        await media.delete_async(uid, mid)
-        raise
-    log.info("пользователь %d: образец голоса %s сохранён", uid, voice_id[:8])
-    return result
+    return await execute(core.voice_save_upload(request.state.user.id, request, voice_id, sample_id))
 
 
 @router.patch("/{voice_id}/samples/{sample_id}")
@@ -315,13 +255,7 @@ def restoring(user_id: int, ids: "list[str]") -> None:
 async def purge_sample(user_id: int, item_id: str) -> None:
     """Окончательно: образец (отметка корзины — каскадом) и его файл, если на него больше никто не ссылается.
     Образца уже нет — ничего."""
-    mids = core.voice_purge(state.DB, user_id, item_id, True)
-    if mids is None:
-        return
-    for mid in mids:
-        if not media.referenced(user_id, mid):
-            await media.delete_async(user_id, mid)
-    log.info("пользователь %d: образец голоса %s удалён", user_id, item_id[:8])
+    await execute(core.voice_delete_files(user_id, item_id, True))
 
 
 class ProbeIn(BaseModel):
@@ -343,23 +277,7 @@ async def probe(voice_id: str, body: ProbeIn, request: Request):
     ничего не сохраняется. Карта занята — сразу 503 словами, без ожидания (очередь озвучек её дождётся сама);
     шлюз держит запрос дольше PROBE_BUDGET_SEC — 504 словами раньше таймаута Apache; одна проба
     пользователя за раз — иначе 409."""
-    uid = request.state.user.id
-    conn, model, text = core.voice_probe_request(uid, body, PROBE_MAX, _probe_model, PROBING, _bad, HTTPException)
-
-    async def run(reference_):
-        if model_options.get(conn, "speech", model).get("release_photo"):
-            await speech.free_card(conn)
-        return await speech.say(conn, model, text, reference_)
-
-    PROBING.add(uid)
-    try:
-        reference_ = await reference(uid, voice_id)
-        data, mime = await asyncio.wait_for(run(reference_), PROBE_BUDGET_SEC)
-    except (TimeoutError, speech.Busy, speech.SpeechError) as error:
-        core.speech_preview_failure(uid, error, True)
-    finally:
-        PROBING.discard(uid)
-    log.info("пользователь %d: проба голоса %s", uid, voice_id[:8])
+    data, mime = await execute(core.voice_preview_request(request.state.user.id, voice_id, body))
     return Response(data, media_type=mime, headers={"Cache-Control": "no-store"})
 
 
@@ -376,10 +294,4 @@ async def delete_voice(voice_id: str, request: Request):
 async def purge(user_id: int, item_id: str) -> None:
     """Окончательно: голос, его образцы (каскадом) и их файлы, если на них больше никто не ссылается. Голоса уже
     нет — ничего."""
-    mids = core.voice_purge(state.DB, user_id, item_id, False)
-    if mids is None:
-        return
-    for mid in mids:
-        if not media.referenced(user_id, mid):
-            await media.delete_async(user_id, mid)
-    log.info("пользователь %d: голос %s удалён", user_id, item_id[:8])
+    await execute(core.voice_delete_files(user_id, item_id, False))

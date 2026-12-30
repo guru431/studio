@@ -1,8 +1,6 @@
 """Чтение диалога, проверка получателей и сохранение ответов."""
-import asyncio
 import capabilities
 import card
-import chat_artifacts
 import chat_projects
 import cleaner_route
 import clock
@@ -10,13 +8,11 @@ import connections
 import mcp_client
 import mcp_sections
 import mcp_sources
-import media
 import model_options
 import profiles
 import sections
-import sqlite3
 import state
-from studio_native import core
+from studio_native import core, execute
 import web
 from chat_core import TurnIn, _alive, _chat_row, _role
 from chat_limits import INTERRUPTED, SCAN_FAILED, STREAMS, log
@@ -80,18 +76,7 @@ async def _chat_view(user_id: int, row) -> dict:
     убран из списка (`connections.dropped`: ход ответит 409 `server`); `role` — роль диалога `{id, name}` или None;
     `closed_connection_id` — id подключения, закрытого группами доступа (`connection_id` тогда null, как у удалённого;
     список `GET /api/chats` отдаёт тот же id): «перевести остальные» берёт диалоги этого подключения, а не удалённых."""
-    import mcp_files
-    item = model_tool = None
-    if row["mcp_model_sid"] is not None:
-        item, model_tool = await mcp_sections.chat_source(user_id, row["mcp_model_sid"])
-        row = _chat_row(user_id, row["id"])
-        if item is not None and row["mcp_model_sid"] != item["id"]:
-            item = model_tool = None
-    conn = _chat_connection(user_id, row["connection_id"])
-    providers = sections, connections, mcp_client, mcp_sections, mcp_sources, profiles, web.tools_for
-    checks = (_consent_free, _mcp_chat_endpoint, _transcript_consent, _thinking_mode,
-              mcp_files.consent_state, _role, _needs_web_consent, HTTPException)
-    return core.dialog_model_controls(user_id, row, conn, _chat_out(row), (item, model_tool), providers, checks)
+    return await execute(core.chat_model_view(user_id, row))
 
 
 def _thinking_mode(conn, model):
@@ -175,35 +160,12 @@ def _finish(message_id: str, chat_id: str, content: str, status: str, reasoning:
 
 
 async def _finish_answer(uid, message_id, chat_id, content, status, *thought, guard=None, **fields):
-    from chat_project_files import ready_attachment_count, store_attachments
-
     def finish():
         if guard is not None:
             guard()
         return _finish(message_id, chat_id, content, status, *thought, **fields)
 
-    request_text = core.dialog_artifact_source(state.DB, uid, chat_id, message_id, (status, content),
-                                               _chat_row, HTTPException)
-    if request_text is None:
-        return finish()
-    rendered = await asyncio.to_thread(chat_artifacts.collect, content, request_text)
-    if not rendered:
-        return finish()
-    try:
-        selected = core.dialog_artifact_limit(uid, chat_id, message_id, rendered, chat_artifacts.MAX_FILES,
-                                              ready_attachment_count)
-        if not selected:
-            return finish()
-        async with asyncio.timeout(media.SAVE_TIMEOUT_SEC):
-            await store_attachments(uid, chat_id, message_id, selected,
-                                    limit=chat_artifacts.MAX_FILES, finalize=finish)
-    except HTTPException as exc:
-        if isinstance(exc.detail, dict) and exc.detail.get("code") in ("state", "gone", "protected"):
-            return finish()
-        raise
-    except (OSError, sqlite3.Error, media.StorageError):
-        raise HTTPException(503, {"code": "storage", "message": "Не удалось сохранить файлы ответа."}) from None
-    return True
+    return await execute(core.chat_finish_answer((uid, chat_id, message_id), (status, content), finish))
 
 
 def recover() -> None:

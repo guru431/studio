@@ -10,7 +10,7 @@ use pyo3::types::{PyDict, PyList, PySet, PySlice, PyString};
 type Action<'py> = (Option<Obj<'py>>, Option<Obj<'py>>);
 
 #[pyfunction]
-fn chat_builtin<'py>(task: &Obj<'py>, call: &Obj<'py>) -> PyResult<Action<'py>> {
+pub(super) fn chat_builtin<'py>(task: &Obj<'py>, call: &Obj<'py>) -> PyResult<Action<'py>> {
     let py = task.py();
     let tools = py.import("chat_tools")?;
     let name = call.getattr("name")?;

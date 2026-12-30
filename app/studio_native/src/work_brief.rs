@@ -1,4 +1,6 @@
 //! Подбор записей и материалов поездки. Проверка актуальности после каждого этапа чтения.
+use crate::async_task::{Task, Value};
+use crate::knowledge_provider::knowledge_query_start;
 use crate::lookup::date_bound;
 use crate::sqlite::{Db, Obj};
 use crate::text::trim;
@@ -343,7 +345,150 @@ impl WorkPackage {
     }
 }
 
+#[pyfunction]
+fn work_collect_package(
+    uid: i64,
+    request: Value,
+    plan: Py<WorkPackage>,
+    archive: Value,
+    output: Value,
+    limit: usize,
+) -> Task {
+    Task::new(move |io| async move {
+        let documents = Python::attach(|py| plan.borrow(py).files.clone());
+        for (index, id) in documents {
+            let original = io
+                .wait(|py| {
+                    py.import("knowledge_records")?
+                        .call_method1("read_original", (uid, id))
+                })
+                .await?;
+            Python::attach(|py| -> PyResult<()> {
+                let (doc, data): (Obj<'_>, Obj<'_>) = original.into_bound(py).extract()?;
+                py.import("auth")?.call_method1("recheck", (&request,))?;
+                let name = plan.borrow_mut(py).member(
+                    index,
+                    doc.get_item("name")?.extract()?,
+                    output.bind(py).call_method0("tell")?.extract()?,
+                    data.len()?,
+                    limit,
+                    &py.import("work_notes")?.getattr("HTTPException")?,
+                )?;
+                archive.bind(py).call_method1("writestr", (name, data))?;
+                Ok(())
+            })?;
+        }
+        Python::attach(|py| {
+            let text = plan.borrow(py).checklist(py);
+            archive
+                .bind(py)
+                .call_method1("writestr", ("checklist.txt", text))?;
+            Ok(py.None())
+        })
+    })
+}
+
+#[pyfunction]
+fn work_lookup(
+    conn: &Obj<'_>,
+    uid: i64,
+    bases: &Obj<'_>,
+    queries: &Obj<'_>,
+    today: &Obj<'_>,
+) -> PyResult<Py<PyDict>> {
+    let py = conn.py();
+    let result = PyDict::new(py);
+    let read = py.import("knowledge_records")?.getattr("_lookup")?;
+    for query in queries.try_iter()? {
+        let query = query?;
+        let rows = read.call1((conn, uid, bases, &query, today))?;
+        result.set_item(query.getattr("mode")?, rows.get_item("items")?)?;
+    }
+    Ok(result.unbind())
+}
+
+#[pyfunction]
+fn work_collect_evidence(uid: i64, body: Value, query: Value, request: Value) -> Task {
+    Task::new(move |io| async move {
+        let (queries, bases, today, reader) = Python::attach(|py| -> PyResult<_> {
+            let a = py.import("work_notes")?;
+            let body = body.bind(py);
+            let records = a.getattr("records")?;
+            let filters = obj!(py,"query"=>&query,"start"=>body.getattr("start")?,"end"=>body.getattr("end")?,"limit"=>12);
+            let queries = PyList::empty(py);
+            for mode in ["meetings", "deadlines", "connections"] {
+                filters.set_item("mode", mode)?;
+                queries.append(records.call_method("Lookup", (), Some(&filters))?)?;
+            }
+            a.getattr("auth")?.call_method1("recheck", (&request,))?;
+            let kb = a.getattr("knowledge")?;
+            let (available, today) = knowledge_query_start(
+                uid.into_pyobject(py)?.as_any(),
+                &queries.get_item(0)?,
+                &a.getattr("media")?.getattr("user_zone")?,
+                &a.getattr("clock")?.getattr("NOW")?,
+                &kb.getattr("bases")?,
+                &a.getattr("HTTPException")?,
+            )?;
+            let wanted = body
+                .getattr("bases")?
+                .extract::<Vec<String>>()?
+                .into_iter()
+                .collect::<HashSet<_>>();
+            let bases = PyList::empty(py);
+            for base in available.iter() {
+                if wanted.contains(&base.get_item("id")?.extract::<String>()?) {
+                    bases.append(base)?
+                }
+            }
+            if wanted.len() != bases.len() {
+                return Err(PyErr::from_value(
+                    a.call_method1("HTTPException", (404, kb.getattr("DOC_GONE")?))?,
+                ));
+            }
+            let reader = a
+                .getattr("db")?
+                .call_method1("reader", (a.getattr("state")?.getattr("DB")?,))?;
+            Ok((
+                queries.unbind(),
+                bases.unbind(),
+                today.unbind(),
+                reader.unbind(),
+            ))
+        })?;
+        let result = io
+            .wait(|py| {
+                py.import("work_notes")?.call_method1(
+                    "file_io",
+                    (
+                        py.import("work_notes")?.getattr("_lookup")?,
+                        reader,
+                        uid,
+                        bases,
+                        queries,
+                        today,
+                    ),
+                )
+            })
+            .await?;
+        let hits = io
+            .wait(|py| {
+                py.import("auth")?.call_method1("recheck", (request,))?;
+                py.import("knowledge")?.call_method(
+                    "search",
+                    (uid, query),
+                    Some(&obj!(py,"kb_ids"=>body.getattr(py,"bases")?,"k"=>8,"internal"=>true)),
+                )
+            })
+            .await?;
+        Python::attach(|py| Ok((result, hits).into_pyobject(py)?.into_any().unbind()))
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(work_collect_package, m)?)?;
+    m.add_function(wrap_pyfunction!(work_lookup, m)?)?;
+    m.add_function(wrap_pyfunction!(work_collect_evidence, m)?)?;
     m.add_class::<WorkPackage>()?;
     m.add_function(wrap_pyfunction!(work_query, m)?)?;
     m.add_function(wrap_pyfunction!(work_brief, m)?)?;

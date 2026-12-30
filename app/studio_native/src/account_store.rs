@@ -2,6 +2,7 @@
 use crate::account_changes::{emergency_deletions, history_deletions};
 use crate::account_view::{profile_defaults, profile_views};
 use crate::agent_json::default_json;
+use crate::async_task::{Task, Value};
 use crate::session_store::session_remove;
 use crate::sqlite::{Db, Obj, write_in};
 use crate::user_settings::profile_patch;
@@ -80,7 +81,7 @@ pub(super) fn account_emergency<'py>(
 }
 
 #[pyfunction]
-fn account_change_password<'py>(
+pub(super) fn account_change_password<'py>(
     db: &Obj<'py>,
     uid: i64,
     pw_hash: &Obj<'py>,
@@ -233,7 +234,55 @@ fn account_clear_history(
     Ok(())
 }
 
+#[pyfunction]
+fn account_erase_history(uid: i64, authorize: Value) -> Task {
+    Task::new(move |io| async move {
+        io.wait(|py| {
+            if !authorize.is_none(py) {
+                authorize.call0(py)?;
+            }
+            py.import("history")?.call_method1("_stop_user", (uid,))
+        })
+        .await?;
+        Python::attach(|py| {
+            if !authorize.is_none(py) {
+                authorize.call0(py)?;
+            }
+            let db = py.import("state")?.getattr("DB")?;
+            crate::sqlite::write(&db, false, || {
+                db.run("DELETE FROM work_items WHERE user_id=?", (uid,))?;
+                account_clear_history(
+                    &db,
+                    uid,
+                    &py.import("media")?.getattr("queue")?,
+                    &py.import("chat_project_files")?
+                        .getattr("preserve_member_files")?,
+                )
+            })
+        })?;
+        io.wait(|py| {
+            py.import("asyncio")?.call_method(
+                "to_thread",
+                (py.import("media_workbench")?.getattr("stop_user")?, uid),
+                Some(&obj!(py,"purge"=>true)),
+            )
+        })
+        .await?;
+        io.wait(|py| py.import("media")?.call_method1("purge", (uid,)))
+            .await?;
+        Python::attach(|py| {
+            py.import("history")?
+                .getattr("log")?
+                .call_method1("info", ("история пользователя %d удалена", uid))?;
+            py.import("media")?
+                .call_method1("pending", (uid,))
+                .map(Bound::unbind)
+        })
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(account_erase_history, m)?)?;
     m.add_function(wrap_pyfunction!(account_update_profile, m)?)?;
     m.add_function(wrap_pyfunction!(account_session_list, m)?)?;
     m.add_function(wrap_pyfunction!(account_session_key, m)?)?;

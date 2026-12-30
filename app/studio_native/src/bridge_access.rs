@@ -38,7 +38,8 @@ pub(super) fn bridge_device<'py>(
         "remove" => "DELETE FROM agents WHERE key_hash = ? RETURNING id, user_id, name",
         _ => return Err(PyValueError::new_err("device")),
     };
-    Ok(Some(db.one(sql, (digest.call1((key,))?,))?))
+    let row = db.one(sql, (digest.call1((key,))?,))?;
+    Ok((!row.is_none()).then_some(row))
 }
 
 #[pyfunction]
@@ -178,7 +179,7 @@ pub(super) fn checked<'py>(
 }
 
 #[pyfunction]
-fn bridge_first_event<'py>(
+pub(super) fn bridge_first_event<'py>(
     first: Option<&Tuple<'py>>,
     digest: &Obj<'py>,
     access: &Obj<'py>,

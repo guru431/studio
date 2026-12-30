@@ -92,7 +92,7 @@ fn mcp_record_begin<'py>(
 }
 
 #[pyfunction]
-fn mcp_begin_history<'py>(
+pub(crate) fn mcp_begin_history<'py>(
     db: &Obj<'py>,
     session: &Obj<'py>,
     labels: Triple<'py>,
@@ -224,7 +224,7 @@ pub(super) fn mcp_record_download<'py>(
 }
 
 #[pyfunction]
-fn mcp_record_state<'py>(
+pub(crate) fn mcp_record_state<'py>(
     db: &Obj<'py>,
     rid: &Obj<'py>,
     job: &Obj<'py>,
@@ -255,7 +255,11 @@ fn mcp_record_state<'py>(
 }
 
 #[pyfunction]
-fn mcp_recover_records<'py>(db: &Obj<'py>, queue: &Obj<'py>, finish: &Obj<'py>) -> PyResult<()> {
+pub(crate) fn mcp_recover_records<'py>(
+    db: &Obj<'py>,
+    queue: &Obj<'py>,
+    finish: &Obj<'py>,
+) -> PyResult<()> {
     let rows = db.all(
         "SELECT id, remote_id FROM mcp_section_jobs WHERE status = 'saving'",
         (),
@@ -276,7 +280,7 @@ fn mcp_recover_records<'py>(db: &Obj<'py>, queue: &Obj<'py>, finish: &Obj<'py>) 
 }
 
 #[pyfunction]
-fn mcp_active_records<'py>(
+pub(crate) fn mcp_active_records<'py>(
     db: &Obj<'py>,
     cursor: Pair<'py>,
     limit: usize,
@@ -395,7 +399,7 @@ fn mcp_retry_record<'py>(
 /// Повторная передача. Истёкший файл снимаем с очереди только при 404.
 /// Сохранённый файл связываем с заданием в той же транзакции, что и изменение результата.
 #[pyfunction]
-fn mcp_retry_commit<'py>(
+pub(crate) fn mcp_retry_commit<'py>(
     db: &Obj<'py>,
     rid: &Obj<'py>,
     uid: &Obj<'py>,
@@ -426,7 +430,11 @@ fn mcp_retry_commit<'py>(
 }
 
 #[pyfunction]
-fn mcp_close_retry<'py>(db: &Obj<'py>, rid: &Obj<'py>, saved: &Dict<'py>) -> PyResult<()> {
+pub(crate) fn mcp_close_retry<'py>(
+    db: &Obj<'py>,
+    rid: &Obj<'py>,
+    saved: &Dict<'py>,
+) -> PyResult<()> {
     let error = mcp_retry_finish(saved)?;
     db.run(
         "UPDATE mcp_section_jobs SET result = ?, error = ? WHERE id = ?",

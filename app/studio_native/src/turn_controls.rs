@@ -1,5 +1,5 @@
 //! План сжатия, выдача инструментов, накопление текста и события одного хода.
-use crate::conversation::summary_boundary;
+use crate::conversation::boundary_for;
 use crate::requests::{fit_result, sane_strings, tool_request};
 use crate::response::{chat_end, chat_event};
 use crate::streaming::compact_budget;
@@ -12,11 +12,11 @@ type List<'py> = Bound<'py, PyList>;
 
 #[pyclass(module = "studio_native._core")]
 #[derive(Default)]
-struct TurnCompaction {
+pub(super) struct TurnCompaction {
     #[pyo3(get)]
-    needed: bool,
+    pub(super) needed: bool,
     #[pyo3(get)]
-    error: Option<String>,
+    pub(super) error: Option<String>,
     request: Option<Py<PyList>>,
     force: bool,
     budget: i64,
@@ -30,7 +30,7 @@ type Summary<'py> = (usize, f64, List<'py>, List<'py>);
 #[pymethods]
 impl TurnCompaction {
     #[new]
-    fn new(
+    pub(super) fn new(
         task: &Value<'_>,
         specs: &Value<'_>,
         force: bool,
@@ -77,48 +77,9 @@ impl TurnCompaction {
         limits: &Value<'py>,
         skill_of: &Value<'py>,
     ) -> PyResult<Option<Summary<'py>>> {
-        let Some(request) = &self.request else {
-            return Ok(None);
-        };
-        if !self.needed {
-            return Ok(None);
-        }
-        let request = request.bind(task.py());
-        let end = task.getattr("history_end")?.extract::<usize>()?;
-        // Если история изменилась, границу записывать нельзя.
-        if ids.len() != end {
-            if self.force {
-                self.error = Some(limits.getattr("TOO_LONG_WORDS")?.extract()?);
-            }
-            return Ok(None);
-        }
-        let ratio = task.getattr("ratio")?.extract::<f64>()?;
-        let boundary = if self.force {
-            end
-        } else {
-            let overhead = self.overhead + limits.getattr("SUMMARY_TOKENS")?.extract::<usize>()?;
-            let Some(boundary) =
-                summary_boundary(request, end, ratio, self.target, overhead, skill_of)?
-            else {
-                return Ok(None);
-            };
-            boundary
-        };
-        let rate = if self.force && task.getattr("compacted")?.is_truthy()? {
-            ratio.min(limits.getattr("RATIO_RANGE")?.get_item(0)?.extract()?)
-        } else {
-            ratio
-        };
-        task.setattr("compacted", true)?;
-        Ok(Some((
-            boundary,
-            rate,
-            request.get_slice(1, boundary),
-            ids.get_slice(0, boundary.saturating_sub(1)),
-        )))
+        self.select_for(task, ids, limits, |i| skill_of.call1((i,)))
     }
-
-    fn failure<'py>(
+    pub(super) fn failure<'py>(
         &self,
         words: &Value<'py>,
         limit: &Value<'py>,
@@ -140,6 +101,56 @@ impl TurnCompaction {
                 .getattr("detail")?
                 .get_item("message")?,
         ))
+    }
+}
+
+impl TurnCompaction {
+    pub(super) fn select_for<'py>(
+        &mut self,
+        task: &Value<'py>,
+        ids: &List<'py>,
+        limits: &Value<'py>,
+        skill_of: impl Fn(usize) -> PyResult<Value<'py>>,
+    ) -> PyResult<Option<Summary<'py>>> {
+        let Some(request) = &self.request else {
+            return Ok(None);
+        };
+        if !self.needed {
+            return Ok(None);
+        }
+        let request = request.bind(task.py());
+        let end = task.getattr("history_end")?.extract::<usize>()?;
+        // Если история изменилась, границу записывать нельзя.
+        if ids.len() != end {
+            if self.force {
+                self.error = Some(limits.getattr("TOO_LONG_WORDS")?.extract()?);
+            }
+            return Ok(None);
+        }
+        let ratio = task.getattr("ratio")?.extract::<f64>()?;
+        let boundary = if self.force {
+            end
+        } else {
+            let overhead = self.overhead + limits.getattr("SUMMARY_TOKENS")?.extract::<usize>()?;
+            let Some(boundary) =
+                boundary_for(request, end, ratio, self.target, overhead, skill_of)?
+            else {
+                return Ok(None);
+            };
+            boundary
+        };
+        let rate = if self.force && task.getattr("compacted")?.is_truthy()? {
+            ratio.min(limits.getattr("RATIO_RANGE")?.get_item(0)?.extract()?)
+        } else {
+            ratio
+        };
+        task.setattr("compacted", true)?;
+        Ok(Some((
+            boundary,
+            rate,
+            request.get_slice(1, boundary),
+            ids.get_slice(0, boundary.saturating_sub(1)),
+        )))
     }
 }
 
@@ -497,7 +508,7 @@ pub(crate) fn turn_checkpoint<'py>(
 }
 
 #[pyclass(module = "studio_native._core")]
-struct ChatFeed {
+pub(super) struct ChatFeed {
     checked: f64,
     interval: f64,
 }
@@ -505,11 +516,11 @@ struct ChatFeed {
 #[pymethods]
 impl ChatFeed {
     #[new]
-    fn new(checked: f64, interval: f64) -> Self {
+    pub(super) fn new(checked: f64, interval: f64) -> Self {
         Self { checked, interval }
     }
 
-    fn accept(
+    pub(super) fn accept(
         &mut self,
         kind: &str,
         data: &Value<'_>,

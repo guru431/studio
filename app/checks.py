@@ -37,7 +37,7 @@ import model_options
 import profiles
 import sections
 import upstream
-from studio_native import core
+from studio_native import core, execute
 
 CHECK_TIMEOUT_SEC = 10
 PROBE_TIMEOUT_SEC = 60
@@ -49,10 +49,6 @@ WORDS_MAX = 300
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/connections")
-
-
-def _ms(start: float) -> int:
-    return core.probe_millis(start, clock.NOW())
 
 
 def _down(e: httpx.HTTPError, seconds: int = CHECK_TIMEOUT_SEC) -> str:
@@ -105,25 +101,7 @@ def _probes(snap: tuple) -> dict:
 async def check(conn) -> dict:
     """Проверка через сервер: `{"passport", "found"}`; паспорт сохраняется в подключении, если оно за время
     проверки не изменилось (снимок connections.snapshot), иначе 409 `changed`."""
-    snap, report = core.provider_begin_check(conn)
-    if report is not None:
-        return report
-    plan = core.ProviderInspection(conn, _urls, _model_rules())
-    while target := plan.target():
-        channel, path = target
-        start = None if channel == "keyless" else clock.NOW()
-        try:
-            if channel == "cleaner":
-                response = await cleaner_route.request(conn, "GET", path, timeout=CHECK_TIMEOUT_SEC)
-            else:
-                response = await upstream.request(conn, "GET", path, keyless=channel == "keyless",
-                                                  timeout=CHECK_TIMEOUT_SEC)
-        except (HTTPException, httpx.HTTPError, upstream.UpstreamRefused) as exc:
-            core.provider_receive_route(plan, conn, start, None, exc)
-        else:
-            core.provider_receive_route(plan, conn, start, response, None)
-    built, found = plan.report(conn, snap, (passport, _probes, found_of))
-    return core.provider_publish_check(conn, snap, built, found)
+    return await execute(core.provider_check(conn))
 
 
 def _changed() -> HTTPException:
@@ -145,40 +123,7 @@ def _refusal(r: httpx.Response) -> str:
 async def probe(conn, model: str) -> dict:
     """`chat/completions` одним коротким сообщением — единственная тратящая проба, по отдельной кнопке.
     У srvllm её нет: роль local-gemma-abl заняла бы карту арендой, а release проверка не делает."""
-    try:
-        prepared = core.provider_start_test(
-            conn, model, connections, (sections.is_local, cleaner_route.refuse_forced, core.provider_check_model),
-            (profiles.request_params, model_options.api_id, clock.NOW), (PROBE_TEXT, PROBE_TOKENS))
-    except ValueError as exc:
-        code, message = exc.args
-        raise HTTPException(409, {"code": code, "message": message}) from None
-    if prepared is None:
-        raise connections.refused(conn, upstream.UpstreamRefused("убран"))
-    snap, params, body, start = prepared
-
-    async def send(payload: dict) -> httpx.Response:
-        if conn.routed:                                  # свой контекст Cleaner у подключения, провайдеру мимо — нет
-            return await cleaner_route.request(conn, "POST", "/chat/completions", remote=remote, json=payload,
-                                               timeout=PROBE_TIMEOUT_SEC)
-        return await upstream.request(conn, "POST", connections.chat_url(conn), json=payload, timeout=PROBE_TIMEOUT_SEC)
-
-    remote = None
-    try:
-        if conn.routed:
-            remote = await cleaner_route.context(conn, "probe", str(conn.id))
-        r = await send(body)
-        retry = core.provider_retry_test(r, body, PROBE_TOKENS, upstream.json_body)
-        if retry is not None:
-            r = await send(retry)
-    except (HTTPException, upstream.UpstreamRefused, httpx.HTTPError) as exc:
-        result = core.provider_probe_failure(conn, exc)
-    else:
-        result = core.provider_probe_answer(r, conn, params, _ms(start), WORDS_MAX,
-                                            (cleaner_route, profiles.refusal, _refusal))
-    report = core.provider_finish_test(conn, snap, model, result, (clock.NOW, _with_probes, connections.save_passport), log)
-    if report is None:
-        raise _changed()
-    return report
+    return await execute(core.provider_probe(conn, model))
 
 
 # ---- паспорт браузера --------------------------------------------------------------

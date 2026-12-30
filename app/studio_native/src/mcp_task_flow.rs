@@ -21,7 +21,7 @@ type Proposal<'py> = (Obj<'py>, bool, Option<Obj<'py>>, Option<Uploads<'py>>);
 type Retry<'py> = (Obj<'py>, List<'py>, List<'py>, Obj<'py>);
 
 #[pyfunction]
-fn mcp_photo_origin<'py>(
+pub(crate) fn mcp_photo_origin<'py>(
     session: &Obj<'py>,
     section: &str,
     body: &Obj<'py>,
@@ -143,7 +143,7 @@ pub(super) fn mcp_task_ready<'py>(
 }
 
 #[pyfunction]
-fn mcp_retry_source<'py>(
+pub(crate) fn mcp_retry_source<'py>(
     uid: &Obj<'py>,
     section: &str,
     row: &Obj<'py>,
@@ -292,7 +292,7 @@ pub(super) fn mcp_gallery_inputs<'py>(
 }
 
 #[pyfunction]
-fn mcp_watch_action<'py>(
+pub(crate) fn mcp_watch_action<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     queue: &Obj<'py>,
@@ -313,7 +313,7 @@ fn mcp_watch_action<'py>(
 }
 
 #[pyfunction]
-fn mcp_watch_failure(error: &Obj<'_>, rid: &Obj<'_>, end: &Obj<'_>) -> PyResult<()> {
+pub(crate) fn mcp_watch_failure(error: &Obj<'_>, rid: &Obj<'_>, end: &Obj<'_>) -> PyResult<()> {
     let detail = error.getattr("detail")?;
     if error.getattr("status_code")?.eq(401)?
         || (detail.is_instance_of::<PyDict>()

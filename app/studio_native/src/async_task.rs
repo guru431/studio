@@ -1,5 +1,5 @@
-//! Один последовательный Rust future на задачу asyncio. Единственная точка
-//! приостановки — Io::wait. Python получает awaitable и возвращает его результат
+//! Один последовательный Rust future на задачу asyncio. Точки приостановки
+//! Io::wait и Io::emit разделяют один канал с обратным давлением. Python получает awaitable и возвращает его результат
 //! либо исключение, включая отмену. Вызовов Python под блокировкой нет.
 use crate::sqlite::Obj;
 use pyo3::exceptions::{PyRuntimeError, PyStopAsyncIteration};
@@ -13,8 +13,25 @@ pub(super) type Value = Py<PyAny>;
 type Reply = PyResult<Value>;
 type Operation = Pin<Box<dyn Future<Output = Reply> + Send + Sync>>;
 
+/// Каждое обращение к компьютеру выполняется в собственной задаче с копией контекста.
+pub(super) fn gather(py: Python<'_>, tasks: Vec<Task>) -> PyResult<Bound<'_, PyAny>> {
+    let execute = py.import("studio_native")?.getattr("execute")?;
+    let pending = tasks
+        .into_iter()
+        .map(|task| execute.call1((task,)))
+        .collect::<PyResult<Vec<_>>>()?;
+    py.import("asyncio")?
+        .call_method1("gather", pyo3::types::PyTuple::new(py, pending)?)
+}
+
+#[derive(Default)]
+struct Slot {
+    value: Option<Reply>,
+    emitting: bool,
+}
+
 #[derive(Default, Clone)]
-pub(super) struct Io(Arc<Mutex<Option<Reply>>>);
+pub(super) struct Io(Arc<Mutex<Slot>>);
 
 impl Io {
     pub(super) async fn next(&self, iterator: &Value) -> PyResult<Option<Value>> {
@@ -35,14 +52,25 @@ impl Io {
         call: impl for<'py> FnOnce(Python<'py>) -> PyResult<Obj<'py>>,
     ) -> Reply {
         // Ни Bound, ни токен Python не переходят через await.
-        let mut request = Some(Python::attach(|py| call(py).map(Bound::unbind))?);
+        let request = Python::attach(|py| call(py).map(Bound::unbind))?;
+        self.suspend(request, false).await
+    }
+
+    /// Отдаём один блок потребителю. До следующего anext чтение источника остановлено.
+    pub(super) async fn emit(&self, block: Value) -> PyResult<()> {
+        self.suspend(block, true).await.map(drop)
+    }
+
+    async fn suspend(&self, value: Value, emitting: bool) -> Reply {
+        let mut request = Some(value);
         poll_fn(|_| {
             let mut slot = self.0.lock().unwrap();
             if let Some(awaitable) = request.take() {
-                *slot = Some(Ok(awaitable));
+                slot.emitting = emitting;
+                slot.value = Some(Ok(awaitable));
                 Poll::Pending
             } else {
-                Poll::Ready(slot.take().expect("missing asyncio response"))
+                Poll::Ready(slot.value.take().expect("missing asyncio response"))
             }
         })
         .await
@@ -78,7 +106,7 @@ impl Task {
             .take()
             .ok_or_else(|| PyRuntimeError::new_err("operation already finished"))?;
         self.started = true;
-        *self.io.0.lock().unwrap() = reply;
+        self.io.0.lock().unwrap().value = reply;
         // Пробуждение только через resume из execute. Другие исполнители не участвуют.
         match op.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
             Poll::Ready(result) => Ok((false, result?)),
@@ -88,6 +116,7 @@ impl Task {
                     .0
                     .lock()
                     .unwrap()
+                    .value
                     .take()
                     .expect("missing asyncio request")?;
                 self.operation = Some(op);
@@ -99,6 +128,11 @@ impl Task {
 
 #[pymethods]
 impl Task {
+    #[getter]
+    fn emitting(&self) -> bool {
+        self.io.0.lock().unwrap().emitting
+    }
+
     fn start(&mut self) -> PyResult<(bool, Value)> {
         self.advance(None)
     }

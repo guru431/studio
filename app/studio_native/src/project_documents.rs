@@ -601,7 +601,7 @@ fn project_deleted_groups<'py>(
 }
 
 #[pyfunction]
-fn project_publish_checked<'py>(
+pub(super) fn project_publish_checked<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,
@@ -717,7 +717,10 @@ fn retain_file<'py>(
 }
 
 #[pyfunction]
-fn project_archive_url<'py>(request: &Obj<'py>, encode: &Obj<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn project_archive_url<'py>(
+    request: &Obj<'py>,
+    encode: &Obj<'py>,
+) -> PyResult<Dict<'py>> {
     let py = request.py();
     let params = PyList::empty(py);
     for pair in request

@@ -9,9 +9,7 @@ auth.SCREEN_LOCK_PATHS. Сессия запроса — request.state.digest. Pa
 потоки и кэши сессии, сохраняя трёхчасовой срок PIN компьютеров; запертая сессия к ним не допускается.
 Журнал — только события с id: credential id, открытый ключ,
 вызов, ответы устройства, пароль, PIN и его хеш туда не пишутся."""
-import asyncio
 import logging
-import re
 import secrets
 import sqlite3
 from urllib.parse import urlparse
@@ -33,11 +31,10 @@ import security
 import security_log
 import session_devices
 import state
-from studio_native import core
+from studio_native import core, execute
 
 PASSWORD_MAX = 1024
 PIN_FAILS = 10                   # неверные PIN подряд на учётку — дальше только пароль
-PIN_RE = re.compile(r"[0-9]{4,8}")   # только ASCII: \d и isdigit() берут «１２３４» и «١٢٣٤»
 PIN_MAX = 64                     # предел строки PIN в теле
 CHALLENGE_SEC = 120
 #: (digest сессии, "register" | "open") → (вызов, когда выдан); в памяти службы — перезапуск его забудет
@@ -194,16 +191,7 @@ async def lock_now(request: Request):
 
 @router.post("/lock/password", status_code=204)
 async def open_with_password(body: Password, request: Request):
-    uid = request.state.user.id
-    try:
-        await auth.confirm_password(uid, body.password, "отпирание", digest=request.state.digest)
-    except HTTPException as e:
-        if e.status_code == 403:
-            _journal(request, "unlock_fail", "password")
-        raise
-    core.screen_reset_failures(state.DB, uid)    # PIN снова работает везде
-    core.session_unlocked(request, "password", clock.NOW, _unlocked, _forget_code, _journal)
-    log.info("пользователь %d: открыто (пароль)", uid)
+    await execute(core.screen_password(request, request.state.user.id, body))
     return Response(status_code=204)
 
 
@@ -213,22 +201,7 @@ async def open_with_pin(body: Pin, request: Request):
     UPDATE и лишь потом считает scrypt: пачка параллельных запросов не проверит больше PIN_FAILS PIN.
     Верный засчитывается, только если хеш после scrypt тот же (PIN не сменили и не убрали). Не 4–8 цифр —
     неверный PIN с тратой попытки: формат ничего не подсказывает. Пауза пароля PIN не касается."""
-    uid = request.state.user.id
-    fails, stored = core.screen_pin_attempt(state.DB, uid, PIN_FAILS)
-    if stored is None:
-        if fails is None:
-            raise HTTPException(409, {"code": "no_pin", "message": "PIN не задан — откройте паролем"})
-        log.warning("пользователь %d: PIN исчерпан", uid)
-        raise HTTPException(403, {"code": "pin_exhausted",
-                                  "message": f"PIN не принимается после {PIN_FAILS} ошибок — откройте паролем учётки"})
-    right = bool(PIN_RE.fullmatch(body.pin)) and await asyncio.to_thread(security.verify_password, body.pin, stored)
-    updated = stored if right else None
-    if right and security.needs_rehash(stored):
-        updated = await asyncio.to_thread(security.hash_password, body.pin)
-    left = core.session_finish_pin(state.DB, request, uid, (stored, updated), (fails, PIN_FAILS),
-                                   (clock.NOW, _unlocked, _forget_code, _journal), log)
-    if left is not None:
-        raise HTTPException(403, {"code": "pin", "message": "неверный PIN", "left": left})
+    await execute(core.screen_check_pin(request, request.state.user.id, body.pin))
     return Response(status_code=204)
 
 
@@ -236,15 +209,7 @@ async def open_with_pin(body: Pin, request: Request):
 async def set_screen_lock(body: ScreenLock, request: Request):
     """Включить — без пароля; выключить и перенастроить включённую защиту — с паролем учётки.
     Запертой сессии путь не открыт (guard)."""
-    uid = request.state.user.id
-    current = lock_policy.session(request.state.digest)
-    if current is None:
-        raise HTTPException(401, {"code": "login", "message": "нужен вход"})
-    if core.session_protect_change(current, body):
-        await auth.confirm_password(uid, body.password or "", "настройка блокировки", digest=request.state.digest)
-    result = core.session_apply_protection(state.DB, request, current, body, (_journal, _unlocked, clock.NOW))
-    log.info("пользователь %d: блокировка %s", uid, "включена" if body.enabled else "выключена")
-    return result
+    return await execute(core.screen_protect(request, request.state.user.id, body))
 
 
 # ---- PIN учётки --------------------------------------------------------------
@@ -254,15 +219,7 @@ async def set_pin(body: NewPin, request: Request):
     """Задать или сменить — только с паролем учётки (сначала формат: он паузу пароля не тратит). Счёт
     неверных PIN не трогается: новый PIN не возвращает истраченные попытки. Запертой сессии путь не
     открыт (guard)."""
-    uid = request.state.user.id
-    if not PIN_RE.fullmatch(body.pin):
-        raise HTTPException(422, {"code": "pin_format", "message": "PIN — от 4 до 8 цифр"})
-    confirmed = await auth.confirm_password(uid, body.password or "", "PIN", digest=request.state.digest)
-    pin_hash = await asyncio.to_thread(security.hash_password, body.pin)
-    if not core.session_replace_pin(state.DB, request, uid, pin_hash, confirmed, (auth.recheck, _journal)):
-        raise HTTPException(403, {"code": "password", "message": "пароль неверен"})
-    log.info("пользователь %d: PIN задан", uid)
-    return {"pin": True}
+    return await execute(core.screen_save_pin(request, request.state.user.id, body))
 
 
 @router.delete("/me/pin", status_code=204)

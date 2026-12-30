@@ -130,15 +130,15 @@ def test_new_encryption_writers_have_a_backup_category_or_an_ephemeral_lifetime(
     import manage
     permanent = {
         "account_mail": "smtp", "account_profile": "exa_keys", "chat_shares": "shares",
-        "cleaner_client": "cleaner", "cleaner_manual": "cleaner", "cleaner_route": "cleaner_gateway",
+        "cleaner_route": "cleaner_gateway",
         "connections": "tokens", "knowledge_records": "knowledge_files", "ldap_auth": "ldap", "mcp_client": "mcp",
         "media_proxy": "media_proxy", "memory": "memory", "mirror_groups": "mirrors", "my_files": "file_links",
-        "ntfy": "notifications", "owui": "owui", "owui_tokens": "owui", "project_links": "file_links",
+        "ntfy": "notifications", "owui_tokens": "owui", "project_links": "file_links",
         "push": "notifications", "studio_cli": "studio_cli", "totp": "totp", "yandex_disk": "yandex_disk",
         "work_notes": "work_items",
     }
-    # Установочный билет моста, билет MCP, снимок прокси задания и временная проба голоса.
-    ephemeral = {"agents", "mcp_sections", "media_workbench", "voices"}
+    # Установочный билет моста, билет MCP и временная проба голоса.
+    ephemeral = {"agents", "mcp_sections", "voices"}
     # Include callbacks passed to PyO3 as well as direct calls. Ignore prose in comments and docstrings.
     writers = set()
     for path in APP.glob("*.py"):
@@ -154,10 +154,11 @@ def test_new_encryption_writers_have_a_backup_category_or_an_ephemeral_lifetime(
     # PyO3 also obtains encrypt directly, including for the encrypted pending turn.
     native = {
         "chat_publication": "shares", "chat_resume": "pending",
-        "cleaner_gateway": "cleaner", "personal_delivery": "file_links",
+        "cleaner_gateway": "cleaner", "integration_cleaner": "cleaner", "personal_delivery": "file_links",
+        "integration_manual": "cleaner", "integration_accounts": "owui",
     }
-    # Web Push encrypts the outgoing message. Rotation rewrites existing fields.
-    other = {"notice_delivery", "snapshot_verification"}
+    # Web Push encrypts the message, rotation rewrites existing fields, media jobs have a temporary proxy snapshot.
+    other = {"notice_delivery", "snapshot_verification", "workbench_requests"}
     calls = re.compile(rb'\.(?:getattr|call_method[01]?)\s*\(\s*"encrypt"')
     sources = (APP / "studio_native" / "src").rglob("*.rs")
     assert {path.stem for path in sources if calls.search(path.read_bytes())} == native.keys() | other

@@ -179,7 +179,7 @@ fn translation_catalog(py: Python<'_>) -> PyResult<(Bound<'_, PyDict>, Bound<'_,
 /// Для определения языка достаточно небольшого отрывка и восьми токенов ответа.
 /// Остальные запросы идут потоком, параметры сэмплирования принимает только локальная модель.
 #[pyfunction(signature=(conn, model, text, system, tuning=None))]
-fn translation_model_body<'py>(
+pub(super) fn translation_model_body<'py>(
     conn: &Obj<'py>,
     model: &Obj<'py>,
     text: &str,
@@ -236,7 +236,7 @@ fn translation_model_body<'py>(
 }
 
 #[pyfunction]
-fn translation_detect_reply(reply: &Obj<'_>) -> PyResult<Option<String>> {
+pub(super) fn translation_detect_reply(reply: &Obj<'_>) -> PyResult<Option<String>> {
     if !reply.getattr("status_code")?.eq(200)? {
         return Ok(None);
     }

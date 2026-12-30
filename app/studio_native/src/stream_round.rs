@@ -42,7 +42,7 @@ fn parse<'py>(py: Python<'py>, data: &str) -> PyResult<Option<Dict<'py>>> {
 }
 
 #[pyclass]
-struct ChatRound {
+pub(super) struct ChatRound {
     silent: bool,
     part: bool,
     limits: Py<PyAny>,
@@ -60,7 +60,13 @@ struct ChatRound {
 #[pymethods]
 impl ChatRound {
     #[new]
-    fn new(silent: bool, part: bool, limits: Py<PyAny>, parts: Py<PyAny>, down: String) -> Self {
+    pub(super) fn new(
+        silent: bool,
+        part: bool,
+        limits: Py<PyAny>,
+        parts: Py<PyAny>,
+        down: String,
+    ) -> Self {
         Self {
             silent,
             part,
@@ -76,11 +82,11 @@ impl ChatRound {
     }
 
     #[getter]
-    fn text(&self) -> &str {
+    pub(super) fn text(&self) -> &str {
         &self.text
     }
 
-    fn feed_checked<'py>(
+    pub(super) fn feed_checked<'py>(
         &mut self,
         line: &str,
         task: &Value<'py>,
@@ -96,7 +102,7 @@ impl ChatRound {
         self.feed(line, task, calls, usage, now)
     }
 
-    fn finish(&self, task: &Value<'_>, now: &Value<'_>) -> PyResult<()> {
+    pub(super) fn finish(&self, task: &Value<'_>, now: &Value<'_>) -> PyResult<()> {
         task.call_method0("_think_end")?;
         if let Some(start) = self.started.filter(|_| !self.silent) {
             let prior = task
@@ -416,7 +422,7 @@ pub(super) fn summary_request<'py>(
 }
 
 #[pyfunction]
-fn stream_sse(event: &str, data: &Dict<'_>) -> PyResult<String> {
+pub(super) fn stream_sse(event: &str, data: &Dict<'_>) -> PyResult<String> {
     let json = crate::turn::json(data)?;
     Ok(format!("event: {event}\ndata: {json}\n\n"))
 }

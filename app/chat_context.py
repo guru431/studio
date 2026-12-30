@@ -1,5 +1,4 @@
 """Окно модели, контекст хода, учёт токенов и завершение потоков."""
-import asyncio
 import chat_records
 import cleaner_client as cleaner
 import clock
@@ -92,9 +91,7 @@ def _answered(st: "StreamTask", status: str) -> None:
 
 async def _cancel(streams: list["StreamTask"], *, shutdown=False) -> None:
     """Отменить и дождаться записи итога; задача, отменённая до старта, итог не пишет — его пишет здесь."""
-    tasks = core.chat_cancel_tasks(streams, shutdown)
-    await asyncio.gather(*tasks, return_exceptions=True)
-    core.chat_cancel_finish(streams, STREAMS, INTERRUPTED, chat_records._finish, _ended_with, log)
+    await execute(core.chat_cancel_streams(streams, shutdown))
 
 
 def _stop_unstarted(chat_ids: set[str], message_id: str | None = None) -> None:

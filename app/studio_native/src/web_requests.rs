@@ -155,7 +155,7 @@ fn web_call_label(
 }
 
 #[pyfunction]
-fn web_exa_headers<'py>(key: &Value<'py>) -> PyResult<Option<Dict<'py>>> {
+pub(crate) fn web_exa_headers<'py>(key: &Value<'py>) -> PyResult<Option<Dict<'py>>> {
     if key
         .extract::<&str>()
         .is_ok_and(|s| !s.is_empty() && s.bytes().all(|c| (b' '..=b'~').contains(&c)))

@@ -2,7 +2,6 @@
 
 Язык уведомлений устройства (`ntfy_devices.lang`, `push_subs.lang`) — язык интерфейса его страницы; помощники
 языка общие для обоих каналов: push импортирует этот модуль, а не наоборот."""
-import asyncio
 import logging
 from types import SimpleNamespace
 from typing import Literal
@@ -16,7 +15,7 @@ from pydantic import BaseModel, Field, StrictBool
 import clock
 import security
 import state
-from studio_native import core
+from studio_native import core, execute
 
 DEFAULT_SERVER = "https://psh.example.net"
 #: языки уведомлений — языки интерфейса (static/i18n.js); первый — умолчание строк до шага 51 и прежнего кода
@@ -81,33 +80,14 @@ def save(user_id: int, digest: str, body: Settings) -> dict:
 
 
 async def _send(row, body: str | dict[str, str], href: str, title: str | dict[str, str]) -> None:
-    import upstream
-
-    try:
-        url, headers, fields = core.ntfy_request(row, title, body, state.CFG.origin, href, LANGS[0], security.decrypt)
-        response = await upstream.request(SimpleNamespace(id=row["user_id"]), "POST", url, keyless=True,
-                                          headers=headers, timeout=10, json=fields)
-    except InvalidToken:
-        raise HTTPException(409, {"code": "ntfy_token", "message": "токен ntfy не удалось расшифровать — введите его заново"}) from None
-    except upstream.UpstreamRefused:
-        raise HTTPException(422, {"code": "ntfy_server", "message": "сервер ntfy недоступен по списку разрешённых адресов"}) from None
-    except httpx.HTTPError:
-        raise HTTPException(502, {"code": "ntfy_network", "message": "не удалось связаться с ntfy"}) from None
-    if words := core.ntfy_issue(response.status_code):
-        log.warning("пользователь %d: ntfy ответ %d", row["user_id"], response.status_code)
-        raise HTTPException(502, {"code": "ntfy_delivery", "message": words})
+    await execute(core.ntfy_send(row, body, href, title))
 
 
 async def notify(user_id: int, body: str | dict[str, str], href: str, *, title: str | dict[str, str], test: bool = False,
                  digest: str | None = None, skip: frozenset[str] = frozenset()) -> None:
     """`body` и `title` — строка или {язык: текст}: каждому устройству — на его `lang`. `skip` — сессии, которым не
     слать (страница на экране, `push.on_screen`)."""
-    targets = core.ntfy_devices(state.DB, user_id, clock.NOW(), test, digest, skip)
-    if targets is None:
-        raise HTTPException(409, {"code": "ntfy_settings", "message": "сначала сохраните настройки ntfy на этом устройстве"})
-    results = await asyncio.gather(*(_send(row, body, href, title) for row in targets), return_exceptions=True)
-    for _, name in core.notification_failures(results, test):
-        log.warning("пользователь %d: ntfy сбой (%s)", user_id, name)
+    await execute(core.ntfy_notify(user_id, body, href, title, test, digest, skip))
 
 
 @router.get("")

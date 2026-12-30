@@ -15,14 +15,12 @@ import logging
 import uuid
 from weakref import WeakValueDictionary
 
-import httpx
 from cryptography.fernet import InvalidToken
 
 import clock
 import security
 import state
-import upstream
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 
@@ -92,15 +90,4 @@ async def renew(acc, *, force: bool = False, stale: str | None = None) -> str:
     отверг (401): обновлять, только если в памяти всё ещё он, — иначе его уже сменил параллельный вызов, и
     берётся новый (ротация и предел сессий Open WebUI не тратятся на каждый отказ)."""
     async with LOCKS.setdefault(acc.id, asyncio.Lock()):
-        token, prepared = core.owui_prepare_refresh(state.DB, acc.id, force, stale, (_fresh, load, save, uuid.uuid4), Relogin)
-        if token is not None:
-            return token
-        session_id, payload = prepared
-        url, options = acc.refresh(payload, REQUEST_SEC)
-        try:
-            response = await upstream.request(acc, "POST", url, **options)
-        except httpx.HTTPError:
-            raise Unavailable(None) from None
-        return core.owui_refresh_result(state.DB, (acc.id, session_id), response, upstream.json_body,
-                                        (Secret, save, clock.NOW), (TOKENS, TOKEN_SEC),
-                                        (relogin, Unavailable, Relogin, log))
+        return await execute(core.owui_rotate_token(acc, force, stale, uuid.uuid4))

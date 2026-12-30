@@ -63,7 +63,7 @@ fn mcp_media_target<'py>(
 }
 
 #[pyfunction]
-fn mcp_upload_source<'py>(
+pub(crate) fn mcp_upload_source<'py>(
     session: &Obj<'py>,
     kind: &str,
     file: &Obj<'py>,
@@ -95,7 +95,7 @@ fn mcp_upload_source<'py>(
 }
 
 #[pyfunction]
-fn mcp_mask_source<'py>(
+pub(crate) fn mcp_mask_source<'py>(
     uid: &Obj<'py>,
     file: &Obj<'py>,
     item: &Obj<'py>,
@@ -123,7 +123,7 @@ fn mcp_mask_source<'py>(
 }
 
 #[pyfunction]
-fn mcp_voice_parameters<'py>(
+pub(crate) fn mcp_voice_parameters<'py>(
     tool: &Obj<'py>,
     args: &Dict<'py>,
     audio: &Obj<'py>,
@@ -167,7 +167,7 @@ fn mcp_srt_id(data: &Obj<'_>, srt: &str) -> PyResult<Option<String>> {
 }
 
 #[pyfunction]
-fn mcp_srt_request<'py>(
+pub(crate) fn mcp_srt_request<'py>(
     session: &Obj<'py>,
     data: &Obj<'py>,
     mime: &str,
@@ -189,13 +189,13 @@ fn mcp_srt_request<'py>(
 }
 
 #[pyfunction]
-fn mcp_srt_text(raw: &[u8]) -> String {
+pub(crate) fn mcp_srt_text(raw: &[u8]) -> String {
     let content = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw);
     String::from_utf8_lossy(content).into_owned()
 }
 
 #[pyfunction]
-fn mcp_transcript_files(
+pub(crate) fn mcp_transcript_files(
     result: &Obj<'_>,
     allowed: &Obj<'_>,
     srt: &str,
@@ -214,7 +214,7 @@ fn mcp_transcript_files(
 }
 
 #[pyfunction]
-fn mcp_audio_files(result: &Obj<'_>) -> PyResult<Vec<Artifact>> {
+pub(crate) fn mcp_audio_files(result: &Obj<'_>) -> PyResult<Vec<Artifact>> {
     let Some(data) = at(result, &["structuredContent"]) else {
         return Ok(vec![]);
     };
@@ -245,7 +245,7 @@ fn mcp_srt_turns<'py>(py: Python<'py>, text: &str) -> PyResult<List<'py>> {
 }
 
 #[pyfunction]
-fn mcp_transcript_fallback<'py>(
+pub(crate) fn mcp_transcript_fallback<'py>(
     text: &Obj<'py>,
     srt: &str,
     maximum: usize,
@@ -307,7 +307,7 @@ pub(super) fn mcp_media_finished<'py>(
 }
 
 #[pyfunction]
-fn mcp_cancel_gallery<'py>(
+pub(crate) fn mcp_cancel_gallery<'py>(
     uid: &Obj<'py>,
     section: &Obj<'py>,
     row: &Obj<'py>,
@@ -336,7 +336,7 @@ fn mcp_cancel_gallery<'py>(
 }
 
 #[pyfunction]
-fn mcp_gallery_cancelled(
+pub(crate) fn mcp_gallery_cancelled(
     reply: &Obj<'_>,
     rid: &Obj<'_>,
     end: &Obj<'_>,
@@ -352,7 +352,7 @@ fn mcp_gallery_cancelled(
 }
 
 #[pyfunction]
-fn mcp_speech_claim<'py>(
+pub(crate) fn mcp_speech_claim<'py>(
     db: &Obj<'py>,
     session: &Obj<'py>,
     row: &Obj<'py>,
@@ -387,7 +387,7 @@ fn mcp_speech_claim<'py>(
 }
 
 #[pyfunction]
-fn mcp_speech_remote<'py>(
+pub(crate) fn mcp_speech_remote<'py>(
     db: &Obj<'py>,
     rid: &Obj<'py>,
     jobs: bool,

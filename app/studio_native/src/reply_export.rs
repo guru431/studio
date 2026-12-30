@@ -263,7 +263,10 @@ fn reply_document_pdf<'py>(data: &Value<'py>, title: &str) -> PyResult<Value<'py
 }
 
 #[pyfunction]
-fn reply_document_failure<'py>(error: &Value<'py>, http: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn reply_document_failure<'py>(
+    error: &Value<'py>,
+    http: &Value<'py>,
+) -> PyResult<Dict<'py>> {
     let py = error.py();
     let message = if error.is_instance(http)? {
         let detail = error.getattr("detail")?;

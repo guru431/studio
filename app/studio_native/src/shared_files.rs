@@ -30,7 +30,7 @@ fn shared_tree<'py>(
 }
 
 #[pyfunction]
-fn shared_audience<'py>(
+pub(super) fn shared_audience<'py>(
     body: &Obj<'py>,
     request: &Obj<'py>,
     minimum: usize,
@@ -72,7 +72,7 @@ pub(super) fn shared_file<'py>(
 }
 
 #[pyfunction]
-fn shared_password<'py>(
+pub(super) fn shared_password<'py>(
     row: &Obj<'py>,
     body: &Obj<'py>,
     request: &Obj<'py>,

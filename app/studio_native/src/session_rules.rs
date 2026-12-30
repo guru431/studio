@@ -18,7 +18,7 @@ type Login<'py> = (String, String, String, bool, Obj<'py>);
 type Credentials<'py> = (Obj<'py>, String, String, bool);
 
 #[pyfunction]
-fn session_requires_guard(path: &str, public: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn session_requires_guard(path: &str, public: &Obj<'_>) -> PyResult<bool> {
     Ok((path == "/api" || path.starts_with("/api/")) && !public.contains(path)?)
 }
 
@@ -76,7 +76,7 @@ fn session_revalidate<'py>(
 }
 
 #[pyfunction]
-fn session_cache(headers: &Obj<'_>, policy: &Obj<'_>) -> PyResult<()> {
+pub(super) fn session_cache(headers: &Obj<'_>, policy: &Obj<'_>) -> PyResult<()> {
     if policy.is_truthy()? && policy.get_item("screen_lock")?.is_truthy()? {
         headers.set_item("Cache-Control", "no-store")?;
     } else {
@@ -121,7 +121,7 @@ fn session_blocks<'py>(
 }
 
 #[pyfunction]
-fn session_protect_change(current: &Obj<'_>, body: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn session_protect_change(current: &Obj<'_>, body: &Obj<'_>) -> PyResult<bool> {
     if !current.get_item("screen_lock")?.is_truthy()? {
         return Ok(false);
     }

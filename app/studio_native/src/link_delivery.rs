@@ -19,7 +19,7 @@ pub(super) fn valid_range(value: &str) -> bool {
 }
 
 #[pyfunction]
-fn file_request_headers<'py>(
+pub(super) fn file_request_headers<'py>(
     base: &Dict<'py>,
     extra: &Dict<'py>,
     value: &str,

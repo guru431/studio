@@ -191,7 +191,7 @@ pub(crate) fn mcp_headers<'py>(
 }
 
 #[pyfunction]
-fn mcp_source_card<'py>(item: &Value<'py>, defaults: bool) -> PyResult<Dict<'py>> {
+pub(crate) fn mcp_source_card<'py>(item: &Value<'py>, defaults: bool) -> PyResult<Dict<'py>> {
     let shared = item.get_item("user_id")?.is_none();
     let result =
         obj!(item.py(),"id"=>item.get_item("id")?,"name"=>item.get_item("name")?,"shared"=>shared);
@@ -205,7 +205,7 @@ fn mcp_source_card<'py>(item: &Value<'py>, defaults: bool) -> PyResult<Dict<'py>
 }
 
 #[pyfunction]
-fn mcp_empty_card<'py>(source: &Dict<'py>, message: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(crate) fn mcp_empty_card<'py>(source: &Dict<'py>, message: &Value<'py>) -> PyResult<Dict<'py>> {
     let out = source.copy()?;
     let py = source.py();
     if message.is_none() {
@@ -320,7 +320,7 @@ pub(super) fn mcp_tool_names<'py>(tools: &Value<'py>) -> PyResult<Bound<'py, PyS
 }
 
 #[pyfunction]
-fn mcp_chat_source_card<'py>(
+pub(crate) fn mcp_chat_source_card<'py>(
     source: &Dict<'py>,
     tools: &Value<'py>,
     choices: &Value<'py>,
@@ -368,7 +368,10 @@ fn mcp_chat_source_card<'py>(
 }
 
 #[pyfunction]
-fn mcp_section_catalog<'py>(servers: &Value<'py>, maximum: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(crate) fn mcp_section_catalog<'py>(
+    servers: &Value<'py>,
+    maximum: &Value<'py>,
+) -> PyResult<Dict<'py>> {
     let items = PyList::empty(servers.py());
     for server in servers.try_iter()? {
         let server = server?;

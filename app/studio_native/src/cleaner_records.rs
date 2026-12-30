@@ -10,7 +10,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Pair<'py> = (Obj<'py>, Obj<'py>);
 
 #[path = "cleaner_manual.rs"]
-mod manual;
+pub(crate) mod manual;
 
 // Before starting schema 65, lock routed credentials without overwriting the first
 // snapshot. When returning, restore only untouched placeholders.
@@ -167,7 +167,7 @@ pub(super) fn cleaner_begin_manual<'py>(
 }
 
 #[pyfunction]
-fn cleaner_cancel_manual<'py>(
+pub(crate) fn cleaner_cancel_manual<'py>(
     db: &Obj<'py>,
     id: &Obj<'py>,
     uid: &Obj<'py>,
@@ -261,7 +261,11 @@ fn cleaner_manual_context<'py>(
 }
 
 #[pyfunction]
-fn cleaner_manual_delete<'py>(db: &Obj<'py>, chat: &Obj<'py>, uid: &Obj<'py>) -> PyResult<()> {
+pub(crate) fn cleaner_manual_delete<'py>(
+    db: &Obj<'py>,
+    chat: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "DELETE FROM cleaner_contexts WHERE resource = 'manual' AND id = ? AND user_id = ?",
         (chat, uid),

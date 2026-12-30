@@ -238,7 +238,7 @@ fn worker_process_log<'py>(path: &V<'py>) -> PyResult<V<'py>> {
 }
 
 #[pyfunction]
-fn workbench_manifest<'py>(
+pub(super) fn workbench_manifest<'py>(
     uid: &V<'py>,
     body: &V<'py>,
     headers: &V<'py>,
@@ -284,7 +284,7 @@ fn workbench_manifest<'py>(
 }
 
 #[pyfunction]
-fn workbench_retry_check(
+pub(super) fn workbench_retry_check(
     folder: &V<'_>,
     original: &V<'_>,
     spool: &V<'_>,
@@ -346,7 +346,7 @@ fn workbench_results<'py>(
 }
 
 #[pyfunction]
-fn workbench_destination<'py>(
+pub(super) fn workbench_destination<'py>(
     uid: i64,
     body: &V<'py>,
     raw: &V<'py>,
@@ -380,7 +380,7 @@ fn workbench_destination<'py>(
 }
 
 #[pyfunction]
-fn workbench_deliver<'py>(
+pub(super) fn workbench_deliver<'py>(
     db: &V<'py>,
     uid: &V<'py>,
     body: &V<'py>,

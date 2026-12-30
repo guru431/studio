@@ -1,0 +1,73 @@
+//! Выполнение последовательных шагов в текущей задаче asyncio.
+use crate::async_task::{Io, Value, gather};
+use pyo3::prelude::*;
+
+#[path = "integration_accounts.rs"]
+mod accounts;
+#[path = "integration_assistant.rs"]
+mod assistant;
+#[path = "integration_browse.rs"]
+mod browse;
+#[path = "integration_catalog.rs"]
+mod catalog;
+#[path = "integration_cleaner.rs"]
+mod cleaner;
+#[path = "integration_contracts.rs"]
+mod contracts;
+#[path = "integration_gateway.rs"]
+mod gateway;
+#[path = "integration_history.rs"]
+mod history;
+#[path = "integration_internet.rs"]
+mod internet;
+#[path = "integration_knowledge.rs"]
+mod knowledge;
+#[path = "integration_links.rs"]
+mod links;
+#[path = "integration_manual.rs"]
+mod manual;
+#[path = "integration_materials.rs"]
+mod materials;
+#[path = "integration_models.rs"]
+mod models;
+#[path = "integration_monitor.rs"]
+mod monitor;
+#[path = "integration_records.rs"]
+mod records;
+#[path = "integration_results.rs"]
+mod results;
+#[path = "integration_sections.rs"]
+mod sections;
+#[path = "integration_streams.rs"]
+mod streams;
+#[path = "integration_transfers.rs"]
+mod transfers;
+
+async fn close(io: &Io, session: &Value, result: PyResult<Value>) -> PyResult<Value> {
+    io.wait(|py| session.bind(py).call_method0("close")).await?;
+    result
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    crate::owui_requests::submission::register_posts(m)?;
+    contracts::register(m)?;
+    materials::register(m)?;
+    browse::register(m)?;
+    records::register(m)?;
+    accounts::register(m)?;
+    manual::register(m)?;
+    results::register(m)?;
+    sections::register(m)?;
+    models::register(m)?;
+    cleaner::register(m)?;
+    gateway::register(m)?;
+    knowledge::register(m)?;
+    assistant::register(m)?;
+    internet::register(m)?;
+    monitor::register(m)?;
+    streams::register(m)?;
+    links::register(m)?;
+    catalog::register(m)?;
+    history::register(m)?;
+    transfers::register(m)
+}

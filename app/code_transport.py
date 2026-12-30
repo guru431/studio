@@ -11,7 +11,7 @@ import logging
 import project_access
 import sqlite3
 import state
-from studio_native import core, execute
+from studio_native import core, execute, stream
 import studio_cli
 from fastapi import HTTPException, Request
 from fastapi.responses import Response
@@ -215,7 +215,7 @@ def _stream_open(digest: str, access: tuple[int, str] | None, *, studio=False) -
         return False
 
 
-async def _events(q: bridge.Watch, first: tuple[str, dict] | None, live: bool, digest: str,
+def _events(q: bridge.Watch, first: tuple[str, dict] | None, live: bool, digest: str,
                   access: tuple[int, str] | None = None, *, studio=False):
     """События SSE из очереди наблюдателя: `event: <k>`, данные — событие без `k`; без событий `PING_SEC` —
     `: ping`. Конец — `done`, `offline` (канал пропал: ход на мосте, может, и жив, но вестей не будет), `online`
@@ -223,22 +223,7 @@ async def _events(q: bridge.Watch, first: tuple[str, dict] | None, live: bool, d
     проверяется заново; оставшийся срок PIN сохраняется. Свою сессию поток сверяет на каждом тике пинга
     и на событиях не чаще `CHECK_SEC`.
     Поток `live` до первого `snapshot` пропускает прочие события: мост шлёт снимок после них, они в нём есть."""
-    line, finished = core.bridge_first_event(first, digest, access, studio, _stream_open)
-    if line is not None:
-        yield line
-    if finished:
-        return
-    feed = core.AgentFeed(live, access is not None, studio, clock.NOW())
-    while True:
-        try:
-            item = await asyncio.wait_for(q.get(), PING_SEC)
-        except TimeoutError:
-            item = "ping", None
-        line, finished = feed.receive(item, q.user_id, (clock.NOW(), CHECK_SEC), (digest, access, _stream_open))
-        if line is not None:
-            yield line
-        if finished:
-            return
+    return stream(core.bridge_events_stream(q, first, live, digest, access, studio))
 
 
 class _Watch(StreamingResponse):

@@ -8,7 +8,7 @@ import tempfile
 
 import audio
 import media_spool
-from studio_native import core
+from studio_native import core, execute
 
 
 SOCKET = "audio.sock"
@@ -30,19 +30,7 @@ async def request(root, operation, sources, destination, options):
             path = Path(tempfile.mkdtemp(dir=root / DIRECTORY, prefix="job-"))
             transfer = core.AudioTransfer(path, operation, RESULT_MAX, audio.AudioError)
             try:
-                await audio.file_io(transfer.stage, sources, PARTS_MAX, media_spool.OUTPUT_MAX)
-                reader, writer = await asyncio.open_unix_connection(str(root / SOCKET), limit=RESULT_MAX + 1)
-                try:
-                    transfer.submit(writer, options)
-                    await writer.drain()
-                    transfer.acknowledge(await reader.readexactly(1))
-                    while part := await reader.read(65536):
-                        transfer.append(part)
-                    if destination is not None:
-                        await audio.file_io(transfer.copy_result, destination, TYPES, media_spool)
-                    return transfer.take()
-                finally:
-                    writer.close()
+                return await execute(core.audio_send_worker(transfer, str(root / SOCKET), sources, destination, options))
             finally:
                 if transfer.cleanup:
                     await audio.file_io(shutil.rmtree, path, True)
@@ -65,18 +53,7 @@ async def _serve_job(root, binary, reader):
 
     work = asyncio.create_task(audio.transcode(operation, sources, destination, runner=run, **options))
     disconnected = asyncio.create_task(reader.read(1))
-    ready = False
-    try:
-        await asyncio.wait((work, disconnected), return_when=asyncio.FIRST_COMPLETED)
-        data = core.recording_worker_reply(work, disconnected, RESULT_MAX, audio.AudioError)
-        ready = data is not None
-        return data
-    finally:
-        work.cancel()
-        disconnected.cancel()
-        await asyncio.gather(work, disconnected, return_exceptions=True)
-        if not ready or not disconnected.cancelled():
-            await audio.file_io(shutil.rmtree, folder, True)
+    return await execute(core.audio_receive_worker(work, disconnected, folder))
 
 
 async def start(root):

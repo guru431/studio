@@ -281,7 +281,7 @@ pub(super) fn mirror_after_turn<'py>(
 }
 
 #[pyfunction]
-fn mirror_discovery_shared<'py>(db: &Obj<'py>, uid: i64) -> PyResult<Bound<'py, PySet>> {
+pub(super) fn mirror_discovery_shared<'py>(db: &Obj<'py>, uid: i64) -> PyResult<Bound<'py, PySet>> {
     let out = PySet::empty(db.py())?;
     let rows = db.run("SELECT m.agent_id, m.project FROM project_members m JOIN agents a ON a.id=m.agent_id WHERE a.user_id=?", (uid,))?;
     for row in rows.try_iter()? {

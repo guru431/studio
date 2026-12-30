@@ -16,12 +16,10 @@ import asyncio
 from dataclasses import dataclass, field
 import logging
 
-from fastapi import HTTPException
-
 import access
 import clock
 import state
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 
@@ -76,23 +74,18 @@ async def catalog(session, timeout, *, refresh=False) -> Catalog:
     """Каталог сервера из кэша или опросом в срок `timeout`. `refresh` — опросить заново, если запись старше
     REFRESH_MIN_SEC. Отказ (HTTPException) и истёкший срок (TimeoutError) списка инструментов уходят вызывающему
     и не кэшируются; подсказки — по возможности: их отказ или срок оставляют каталог без подсказок."""
-    key = _key(session)
-    found = core.mcp_cache_lookup(CACHE, key, clock.NOW, REFRESH_MIN_SEC if refresh else CATALOG_TTL_SEC)
-    if found is not None:
-        return found
+    return await execute(core.mcp_get_catalog(session, timeout, refresh))
+
+
+async def _tools(session, timeout):
     async with asyncio.timeout(timeout) as limit:
         tools = await session.tools()
-    prompts = []
-    # Возможность объявляется объектом, часто пустым: `"prompts": {}`.
-    if isinstance(session.capabilities.get("prompts"), dict):
-        try:
-            async with asyncio.timeout_at(limit.when()):
-                prompts = await session.prompts()
-        except (HTTPException, TimeoutError):
-            log.info("mcp %d: подсказки не прочитаны", session.sid)
-    item = core.mcp_publish_catalog(CACHE, key, session, tools, prompts, (Catalog, clock.NOW, CACHE_KEEP))
-    log.info("mcp %d: каталог, инструментов %d", session.sid, len(tools))
-    return item
+    return tools, limit.when()
+
+
+async def _prompts(session, deadline):
+    async with asyncio.timeout_at(deadline):
+        return await session.prompts()
 
 
 def forget(sid) -> None:

@@ -4,7 +4,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyString;
 
 #[pyfunction]
-fn translation_rejection(reply: &Obj<'_>, conn: &Obj<'_>, routed: bool) -> PyResult<()> {
+pub(super) fn translation_rejection(reply: &Obj<'_>, conn: &Obj<'_>, routed: bool) -> PyResult<()> {
     let py = reply.py();
     let app = py.import("translate_text")?;
     let status = reply.getattr("status_code")?;

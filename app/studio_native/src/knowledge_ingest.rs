@@ -11,7 +11,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyInt, PyList, PyTuple};
 
 #[pyclass(module = "studio_native._core")]
-struct KnowledgeUpload {
+pub(crate) struct KnowledgeUpload {
     body: BoundedBody,
     maximum: usize,
     exception: Py<PyAny>,
@@ -33,7 +33,7 @@ impl KnowledgeUpload {
 #[pymethods]
 impl KnowledgeUpload {
     #[new]
-    fn new(headers: &Obj<'_>, maximum: usize, exception: &Obj<'_>) -> PyResult<Self> {
+    pub(crate) fn new(headers: &Obj<'_>, maximum: usize, exception: &Obj<'_>) -> PyResult<Self> {
         let py = headers.py();
         let upload = Self {
             body: BoundedBody::new(maximum),
@@ -51,14 +51,14 @@ impl KnowledgeUpload {
         Ok(upload)
     }
 
-    fn append(&mut self, data: &Obj<'_>) -> PyResult<()> {
+    pub(crate) fn append(&mut self, data: &Obj<'_>) -> PyResult<()> {
         if !self.body.append(data)? {
             return Err(self.refused(data.py())?);
         }
         Ok(())
     }
 
-    fn finish<'py>(
+    pub(crate) fn finish<'py>(
         &mut self,
         request: &Obj<'py>,
         recheck: &Obj<'py>,
@@ -166,7 +166,7 @@ pub(super) fn knowledge_indexed_text<'py>(
 }
 
 #[pyfunction]
-fn knowledge_search_scope<'py>(
+pub(super) fn knowledge_search_scope<'py>(
     task: &Obj<'py>,
     ids: &Obj<'py>,
     knowledge: &Obj<'py>,

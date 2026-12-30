@@ -17,7 +17,7 @@ fn conflict(http: &Obj<'_>, code: &str, message: &str) -> PyResult<PyErr> {
 }
 
 #[pyfunction]
-fn admin_link_directory<'py>(
+pub(super) fn admin_link_directory<'py>(
     db: &Obj<'py>,
     uid: i64,
     guid: &Obj<'py>,
@@ -57,7 +57,7 @@ fn admin_link_directory<'py>(
 }
 
 #[pyfunction]
-fn admin_authorize_change<'py>(
+pub(super) fn admin_authorize_change<'py>(
     uid: &Obj<'py>,
     admin: &Obj<'py>,
     request: &Obj<'py>,
@@ -83,7 +83,7 @@ fn admin_authorize_change<'py>(
 }
 
 #[pyfunction]
-fn admin_commit_change<'py>(
+pub(super) fn admin_commit_change<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     body: &Obj<'py>,

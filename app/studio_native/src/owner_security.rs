@@ -1,4 +1,4 @@
-//! Изменения доступа владельца. Транзакция и отключение моста остаются на стороне сервера.
+//! Изменения доступа владельца. Транзакцией и отключением моста управляет owner_flow.
 use crate::{
     account_actions::{
         account_active_login, account_disable, account_exa_key, account_queued_deletions,
@@ -19,7 +19,7 @@ type Changes<'py> = (Obj<'py>, Obj<'py>, i64, i64);
 type Emergency<'py> = (Obj<'py>, Vec<Obj<'py>>, Obj<'py>);
 
 #[pyfunction]
-fn owner_deactivate<'py>(
+pub(super) fn owner_deactivate<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     auth: &Obj<'py>,
@@ -35,7 +35,11 @@ fn owner_deactivate<'py>(
 }
 
 #[pyfunction]
-fn owner_matches_login<'py>(db: &Obj<'py>, uid: &Obj<'py>, login: &Obj<'py>) -> PyResult<bool> {
+pub(super) fn owner_matches_login<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    login: &Obj<'py>,
+) -> PyResult<bool> {
     let row = account_active_login(db, uid)?;
     Ok(!row.is_none() && login.eq(row.get_item("login")?)?)
 }
@@ -114,7 +118,7 @@ fn drop_projects<'py>(
 }
 
 #[pyfunction]
-fn owner_emergency<'py>(
+pub(super) fn owner_emergency<'py>(
     db: &Obj<'py>,
     uid: i64,
     agents: bool,
@@ -127,7 +131,7 @@ fn owner_emergency<'py>(
 }
 
 #[pyfunction]
-fn owner_end_access<'py>(
+pub(super) fn owner_end_access<'py>(
     uid: i64,
     ip: &Obj<'py>,
     grants: &Obj<'py>,
@@ -155,7 +159,7 @@ fn owner_end_access<'py>(
 }
 
 #[pyfunction]
-fn owner_share_address<'py>(
+pub(super) fn owner_share_address<'py>(
     db: &Obj<'py>,
     share_id: &Obj<'py>,
     request: &Obj<'py>,
@@ -192,7 +196,7 @@ fn owner_revoke_share<'py>(
 }
 
 #[pyfunction]
-fn owner_revoke_everything<'py>(
+pub(super) fn owner_revoke_everything<'py>(
     db: &Obj<'py>,
     uid: i64,
     projects: &Obj<'py>,
@@ -205,7 +209,7 @@ fn owner_revoke_everything<'py>(
 }
 
 #[pyfunction]
-fn owner_revocation_report<'py>(
+pub(super) fn owner_revocation_report<'py>(
     request: &Obj<'py>,
     changes: Changes<'py>,
     hooks: Triple<'py>,

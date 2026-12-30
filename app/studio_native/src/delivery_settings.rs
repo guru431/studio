@@ -192,7 +192,7 @@ fn ntfy_server(value: &str, parse: &Obj<'_>, allowed: &Obj<'_>) -> PyResult<Opti
 }
 
 #[pyfunction]
-fn ntfy_request<'py>(
+pub(super) fn ntfy_request<'py>(
     row: &Obj<'py>,
     title: &Obj<'py>,
     body: &Obj<'py>,
@@ -222,7 +222,10 @@ fn ntfy_request<'py>(
 }
 
 #[pyfunction]
-fn notification_failures(results: &Obj<'_>, test: bool) -> PyResult<Vec<(usize, String)>> {
+pub(super) fn notification_failures(
+    results: &Obj<'_>,
+    test: bool,
+) -> PyResult<Vec<(usize, String)>> {
     let mut failures = Vec::new();
     for (index, result) in results.try_iter()?.enumerate() {
         let result = result?;

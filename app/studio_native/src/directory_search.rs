@@ -82,7 +82,7 @@ fn web_exa_credential<'py>(
 }
 
 #[pyfunction]
-fn web_exa_result<'py>(
+pub(crate) fn web_exa_result<'py>(
     response: &Obj<'py>,
     bad_key: &str,
     error: &Obj<'py>,
@@ -107,7 +107,7 @@ fn token<'py>(key: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn web_cache_request<'py>(
+pub(crate) fn web_cache_request<'py>(
     url: &Obj<'py>,
     key: &Obj<'py>,
     cache: &Obj<'py>,
@@ -128,7 +128,7 @@ pub(super) fn check_web(active: &Obj<'_>, error: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn web_research_source(
+pub(crate) fn web_research_source(
     row: &Obj<'_>,
     limit: usize,
     active: &Obj<'_>,

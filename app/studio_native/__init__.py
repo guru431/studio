@@ -6,7 +6,7 @@ if find_spec(__name__ + "._core") is None:
 
 from . import _core as core
 
-if core.API != 17:
+if core.API != 18:
     raise ImportError("Пересоберите ядро Studio через app/studio_native/build.py")
 
 
@@ -22,3 +22,25 @@ async def execute(operation):
             failed = False
         pending, value = operation.resume(value, failed)
     return value
+
+
+async def stream(operation):
+    """Поток Rust с поддержкой anext, aclose, отмены ожидания и исключений потребителя."""
+    pending, value = operation.start()
+    while pending:
+        try:
+            if operation.emitting:
+                value = yield value
+            else:
+                value = await value
+        except BaseException as error:
+            value, failed = error, True
+        else:
+            failed = False
+        pending, value = operation.resume(value, failed)
+
+
+async def within(context, operation, *args):
+    """Контекст Python открыт до завершения или отмены вложенной операции Rust."""
+    async with context as item:
+        return await execute(operation(item, *args))

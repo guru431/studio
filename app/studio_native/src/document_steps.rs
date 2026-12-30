@@ -22,7 +22,7 @@ fn office_request(
 }
 
 #[pyfunction]
-fn office_header(header: &[u8], count: usize, maximum: usize) -> Option<(usize, usize)> {
+pub(super) fn office_header(header: &[u8], count: usize, maximum: usize) -> Option<(usize, usize)> {
     if header.len() != 8 {
         return None;
     }
@@ -32,7 +32,7 @@ fn office_header(header: &[u8], count: usize, maximum: usize) -> Option<(usize, 
 }
 
 #[pyfunction]
-fn office_size(header: &[u8], maximum: usize) -> Option<usize> {
+pub(super) fn office_size(header: &[u8], maximum: usize) -> Option<usize> {
     let size = u32::from_be_bytes(header.try_into().ok()?) as usize;
     (1..=maximum).contains(&size).then_some(size)
 }

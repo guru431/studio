@@ -17,7 +17,6 @@ PIN check grants a separate, expiring read token, never a Studio account session
 Переписка Open WebUI — свой вид `OWUI` (снимок и маршруты — owui_share.py). «Обновить снимок» (PUT) заменяет
 содержимое под тем же адресом, сроком и PIN, счётчики остаются.
 """
-import asyncio
 import logging
 import uuid
 
@@ -253,16 +252,12 @@ def regular_snapshot(user_id: int, chat_id: str, reasoning: bool = True) -> tupl
 
 @router.post("/api/chats/{chat_id}/share", status_code=201)
 async def create_chat_share(chat_id: str, body: ShareIn, request: Request):
-    expected = _owned(request, chat_id=chat_id)
-    snapshot, files = regular_snapshot(request.state.user.id, chat_id, body.reasoning)
-    return await _store(request, body, snapshot, expected, files, chat_id=chat_id)
+    return await execute(core.chat_publish_snapshot(request, body, chat_id, False))
 
 
 @router.put("/api/chats/{chat_id}/share")
 async def refresh_chat_share(chat_id: str, body: RefreshIn, request: Request):
-    expected = _owned(request, chat_id=chat_id) or _gone()
-    snapshot, files = regular_snapshot(request.state.user.id, chat_id, body.reasoning)
-    return await _store(request, body, snapshot, expected, files, refresh=True, chat_id=chat_id)
+    return await execute(core.chat_publish_snapshot(request, body, chat_id, True))
 
 
 @router.delete("/api/chats/{chat_id}/share", status_code=204)
@@ -316,20 +311,12 @@ async def agent_snapshot(request: Request, aid: int, pid: str, session_id: str, 
 
 @router.post("/api/code/agents/{aid}/projects/{pid}/chats/{session_id}/share", status_code=201)
 async def create_agent_share(aid: int, pid: str, session_id: str, body: ShareIn, request: Request):
-    source = _agent_source(request, aid, pid, session_id)
-    _own_computer(request, aid)
-    expected = _owned(request, **source)
-    snapshot = await agent_snapshot(request, aid, pid, session_id, body.title, images=True)
-    return await _store(request, body, snapshot, expected, **source)
+    return await execute(core.chat_publish_agent(request, body, aid, pid, session_id, False))
 
 
 @router.put("/api/code/agents/{aid}/projects/{pid}/chats/{session_id}/share")
 async def refresh_agent_share(aid: int, pid: str, session_id: str, body: RefreshIn, request: Request):
-    source = _agent_source(request, aid, pid, session_id)
-    _own_computer(request, aid)
-    expected = _owned(request, **source) or _gone()
-    snapshot = await agent_snapshot(request, aid, pid, session_id, body.title, images=True)
-    return await _store(request, body, snapshot, expected, refresh=True, **source)
+    return await execute(core.chat_publish_agent(request, body, aid, pid, session_id, True))
 
 
 @router.delete("/api/code/agents/{aid}/projects/{pid}/chats/{session_id}/share", status_code=204)
@@ -377,15 +364,10 @@ def _item_routes(kind: str) -> None:
         return _out(_owned(request, item_kind=kind, item_id=item_id), request)
 
     async def create_share(item_id: str, body: ShareIn, request: Request):
-        expected = _owned(request, item_kind=kind, item_id=item_id)
-        snapshot, files = await item_snapshot(request.state.user.id, kind, item_id, body.source)
-        return await _store(request, body, snapshot, expected, files, item_kind=kind, item_id=item_id)
+        return await execute(core.chat_publish_item(request, body, kind, item_id, False))
 
     async def refresh_share(item_id: str, body: RefreshIn, request: Request):
-        _shareable_row(kind, request.state.user.id, item_id)
-        expected = _owned(request, item_kind=kind, item_id=item_id) or _gone()
-        snapshot, files = await item_snapshot(request.state.user.id, kind, item_id, body.source)
-        return await _store(request, body, snapshot, expected, files, refresh=True, item_kind=kind, item_id=item_id)
+        return await execute(core.chat_publish_item(request, body, kind, item_id, True))
 
     async def revoke_share(item_id: str, request: Request):
         _ROWS[kind](request.state.user.id, item_id)
@@ -471,32 +453,4 @@ async def check_access(body: ReadIn, request: Request):
 
 @router.post("/share/file")
 async def shared_file(body: FileIn, request: Request):
-    _same_origin(request)
-    visitor = _visitor(body.access)
-    row, path = core.chat_share_file(state.DB, visitor, body.file, media, protected_policy.media_is_protected, _refuse)
-    try:
-        size = (await asyncio.to_thread(path.stat)).st_size
-    except FileNotFoundError:
-        raise _refuse() from None
-    except OSError:
-        raise _refuse(503, "storage", "хранилище недоступно") from None
-    _visitor(body.access)
-
-    async def chunks():
-        reader = media._read(path, 0, size)
-        try:
-            while True:
-                block = await asyncio.to_thread(next, reader, b"")
-                _visitor(body.access)
-                if protected_policy.media_is_protected(visitor["user_id"], body.file):
-                    raise _refuse()
-                if not block:
-                    break
-                yield block
-        finally:
-            await asyncio.to_thread(reader.close)
-
-    # Always a download; potentially active HTML/SVG must never become a same-origin document.
-    return StreamingResponse(chunks(), media_type="application/octet-stream", headers=PUBLIC_HEADERS | {
-        "Content-Disposition": media.disposition(row["download_name"]), "Content-Length": str(size),
-        "Content-Security-Policy": "default-src 'none'; sandbox"})
+    return await execute(core.chat_shared_download(body, request))

@@ -339,7 +339,7 @@ type MissingReport<'py> = Option<(Value<'py>, Bound<'py, PyBytes>)>;
 type ArchiveFile<'py> = (String, Value<'py>, Value<'py>, bool);
 
 #[pyclass(module = "studio_native._core")]
-struct ChatArchive {
+pub(super) struct ChatArchive {
     cursor: usize,
     names: ArchiveNames,
     missing: Vec<String>,
@@ -349,11 +349,11 @@ struct ChatArchive {
     room: u64,
     left: u64,
     #[pyo3(get)]
-    written: usize,
+    pub(super) written: usize,
 }
 
 impl ChatArchive {
-    fn active(&self, py: Python<'_>) -> PyResult<bool> {
+    pub(super) fn active(&self, py: Python<'_>) -> PyResult<bool> {
         self.live.bind(py).call0()?.is_truthy()
     }
 
@@ -374,7 +374,7 @@ impl ChatArchive {
 #[pymethods]
 impl ChatArchive {
     #[new]
-    fn new<'py>(
+    pub(super) fn new<'py>(
         writer: Py<PyAny>,
         live: Py<PyAny>,
         text: &Value<'py>,
@@ -394,7 +394,7 @@ impl ChatArchive {
         })
     }
 
-    fn start<'py>(
+    pub(super) fn start<'py>(
         &self,
         py: Python<'py>,
         text: &[u8],
@@ -427,7 +427,7 @@ impl ChatArchive {
 
     /// Сначала локальные файлы, затем результаты MCP. Открывать следующий
     /// источник можно только после проверки сессии и защиты диалога.
-    fn next_file<'py>(
+    pub(super) fn next_file<'py>(
         &mut self,
         local: &Bound<'py, PyList>,
         results: &Bound<'py, PyList>,
@@ -469,11 +469,11 @@ impl ChatArchive {
         )))
     }
 
-    fn skip(&mut self, name: String) {
+    pub(super) fn skip(&mut self, name: String) {
         self.missing.push(name);
     }
 
-    fn entry<'py>(
+    pub(super) fn entry<'py>(
         &mut self,
         py: Python<'py>,
         name: &str,
@@ -500,14 +500,14 @@ impl ChatArchive {
             .map(Some)
     }
 
-    fn next_size(&self, py: Python<'_>, chunk: u64) -> PyResult<u64> {
+    pub(super) fn next_size(&self, py: Python<'_>, chunk: u64) -> PyResult<u64> {
         if self.left == 0 || !self.active(py)? {
             return Ok(0);
         }
         Ok(chunk.min(self.left))
     }
 
-    fn accept(&mut self, block: &Value<'_>) -> PyResult<bool> {
+    pub(super) fn accept(&mut self, block: &Value<'_>) -> PyResult<bool> {
         if !self.active(block.py())? {
             return Ok(false);
         }
@@ -523,11 +523,11 @@ impl ChatArchive {
     }
 
     #[getter]
-    fn absent(&self) -> usize {
+    pub(super) fn absent(&self) -> usize {
         self.missing.len()
     }
 
-    fn report<'py>(&self, py: Python<'py>, now: f64) -> PyResult<MissingReport<'py>> {
+    pub(super) fn report<'py>(&self, py: Python<'py>, now: f64) -> PyResult<MissingReport<'py>> {
         if self.missing.is_empty() {
             return Ok(None);
         }
@@ -539,7 +539,7 @@ impl ChatArchive {
         )))
     }
 
-    fn end<'py>(&self, py: Python<'py>) -> PyResult<Option<Value<'py>>> {
+    pub(super) fn end<'py>(&self, py: Python<'py>) -> PyResult<Option<Value<'py>>> {
         if !self.active(py)? {
             return Ok(None);
         }

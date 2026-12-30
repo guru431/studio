@@ -259,7 +259,7 @@ pub(super) fn file_workflow<'py>(
 }
 
 #[pyfunction]
-fn file_upload_count(action: &str) -> usize {
+pub(super) fn file_upload_count(action: &str) -> usize {
     match action {
         "python" => 52,
         "pack" | "slides" => 51,
@@ -268,7 +268,11 @@ fn file_upload_count(action: &str) -> usize {
 }
 
 #[pyfunction]
-fn file_action_valid(action: &str, files: &Value<'_>, options: &Value<'_>) -> PyResult<bool> {
+pub(super) fn file_action_valid(
+    action: &str,
+    files: &Value<'_>,
+    options: &Value<'_>,
+) -> PyResult<bool> {
     Ok(files.is_truthy()? && options.is_instance_of::<PyDict>() && action != "djvu_layer")
 }
 
@@ -296,7 +300,7 @@ pub(crate) fn file_sheets<'py>(book: &Value<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn isolated_python_job<'py>(
+pub(super) fn isolated_python_job<'py>(
     files: &Value<'py>,
     opts: &Dict<'py>,
     clean: &Value<'py>,

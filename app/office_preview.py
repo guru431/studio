@@ -3,12 +3,11 @@ import asyncio
 import os
 from pathlib import Path
 import shutil
-import signal
 import sys
 import tempfile
 
 import media_spool
-from studio_native import core
+from studio_native import core, execute
 
 
 EXTENSIONS = (".docx", ".doc", ".odt", ".rtf", ".xlsx", ".xls", ".ods", ".pptx", ".ppt", ".odp")
@@ -53,17 +52,7 @@ async def convert(data: bytes, suffix: str, target=".pdf") -> bytes:
         raise PreviewError()
     try:
         async with asyncio.timeout(TIMEOUT + 5):
-            reader, writer = await asyncio.open_unix_connection(str(root / SOCKET))
-            try:
-                writer.write(header)
-                writer.write(data)
-                await writer.drain()
-                size = core.office_size(await reader.readexactly(SIZE_BYTES), LIMIT)
-                if size is None:
-                    raise PreviewError()
-                return await reader.readexactly(size)
-            finally:
-                writer.close()
+            return await execute(core.office_send_worker(str(root / SOCKET), header, data))
     except (OSError, EOFError, NotImplementedError):
         raise PreviewError() from None
 
@@ -75,21 +64,7 @@ async def render(data, suffix, binary, target=".pdf"):
         target, empty_djvu, steps, env = await asyncio.to_thread(
             core.office_preview_plan, directory, data, suffix, target, str(binary),
             (sys.executable, sandbox, LIMIT, RESTART), (BOOKS, OCR_LANGS, PROFILE, os.defpath))
-        while command := steps.current():
-            process = await asyncio.create_subprocess_exec(
-                *command, env=env, cwd=temp, stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL, start_new_session=True)
-            try:
-                returncode = await process.wait()
-            finally:
-                if process.returncode is None:
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    await process.wait()
-            if not steps.complete(returncode):
-                raise PreviewError()
+        await execute(core.office_run_steps(steps, env, temp))
         return await asyncio.to_thread(core.office_preview_result, directory, target, media_spool.open_regular,
                                        LIMIT, PreviewError, empty_djvu)
 
@@ -108,23 +83,9 @@ async def start(root):
                 if slots.locked():
                     raise PreviewError()
                 async with slots:
-                    header = core.office_header(await reader.readexactly(REQUEST_BYTES), len(PAIRS), LIMIT)
-                    if header is None:
-                        raise PreviewError()
-                    index, size = header
-                    data = await reader.readexactly(size)
-                    suffix, target = PAIRS[index]
-                    work = asyncio.create_task(render(data, suffix, binary, target))
-                    disconnected = asyncio.create_task(reader.read(1))
-                    try:
-                        await asyncio.wait((work, disconnected), return_when=asyncio.FIRST_COMPLETED)
-                        if disconnected.done():
-                            return
-                        pdf = work.result()
-                    finally:
-                        work.cancel()
-                        disconnected.cancel()
-                        await asyncio.gather(work, disconnected, return_exceptions=True)
+                    pdf = await execute(core.office_receive_worker(reader, binary))
+                    if pdf is None:
+                        return
                 writer.write(len(pdf).to_bytes(SIZE_BYTES, "big"))
                 writer.write(pdf)
                 await writer.drain()

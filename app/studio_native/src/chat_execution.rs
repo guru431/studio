@@ -71,7 +71,7 @@ pub(super) fn log<'py>(
 }
 
 #[pyfunction]
-fn chat_gateway_refusal<'py>(
+pub(super) fn chat_gateway_refusal<'py>(
     task: &Obj<'py>,
     response: &Obj<'py>,
     flags: (bool, bool, bool),
@@ -160,7 +160,7 @@ fn chat_gateway_refusal<'py>(
 }
 
 #[pyfunction]
-fn chat_gateway_failure<'py>(
+pub(super) fn chat_gateway_failure<'py>(
     task: &Obj<'py>,
     error: &Obj<'py>,
     routed: bool,
@@ -308,7 +308,7 @@ pub(super) fn chat_next_call<'py>(
 }
 
 #[pyfunction]
-fn chat_resume_calls<'py>(
+pub(super) fn chat_resume_calls<'py>(
     task: &Obj<'py>,
     resume: &Dict<'py>,
     call_type: &Obj<'py>,

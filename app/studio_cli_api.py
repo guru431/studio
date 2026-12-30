@@ -13,7 +13,7 @@ import security
 import state
 import studio_cli
 import upstream
-from studio_native import core
+from studio_native import core, execute
 
 MAX_BODY = 48 * 1024 * 1024
 PATHS = ("/v1/messages", "/v1/messages/count_tokens")
@@ -34,20 +34,7 @@ Incoming = core.CliIncoming
 
 async def probe(uid, kind=None):
     """Запрос самого моста. Сервер сам задаёт его содержимое и предел ответа."""
-    if not studio_cli.allowed(uid):
-        return None
-    target = core.cli_probe_target(state.DB, kind, studio_cli.Config.model_validate_json,
-                                   studio_cli.vision, studio_cli.gateway)
-    if target is None:
-        return {"warning": "policy"}
-    try:
-        url, fields = core.cli_probe_request(target, kind, PATHS[0], security.decrypt)
-        response = await upstream.request(SimpleNamespace(id="studio_cli"), "POST", url, **fields)
-        return core.cli_probe_reply(state.DB, uid, response, kind, target, studio_cli)
-    except InvalidToken:
-        return {"warning": "auth"}
-    except (ValueError, RecursionError, TimeoutError, httpx.HTTPError, upstream.UpstreamRefused):
-        return {"warning": "network"}
+    return await execute(core.cli_run_probe(uid, kind))
 
 
 def authorize(link, turn, purpose=None):
@@ -96,31 +83,21 @@ class Relay:
             core.cli_busy_reply(self, rejected)
 
     async def _request(self, rid, first, queue):
-        async def send(**fields):
-            await self.link.send(core.cli_response(rid, fields))
-
         status = 400
         try:
             exchange = core.CliExchange(self.link, first, PATHS, authorize)
             async with asyncio.timeout(300):
-                while not exchange.append(*await queue.get()):
-                    pass
+                await execute(core.cli_receive_parts(exchange, queue))
             async with DECODE_SLOTS:
                 body = await async_file.file_io(exchange.decode, MAX_BODY, JSON_VALUES_MAX)
             url, headers, token, timeout = exchange.prepare(self.link, body, authorize)
             status = 502
             async with upstream.stream(SimpleNamespace(id="studio_cli"), "POST", url, headers=headers,
                                        auth="Bearer " + security.decrypt(token), json=body, timeout=timeout) as response:
-                # Ошибки провайдера могут содержать ключ или служебный адрес.
-                status, stream = core.cli_response_status(response.status_code, response.headers.get("content-type", ""))
-                if status == 200:
-                    status = 502  # при обрыве потока после отправки заголовка
-                    await send(status=200, stream=stream)
-                    async for block in response.aiter_bytes():
-                        for chunk in core.CliChunks(block):
-                            await send(data=chunk)
-                    await send(end=True)
+                result = await execute(core.cli_forward_response(response, self.link, rid))
+                if result == 200:
                     return
+                status = result
         except (HTTPException, PermissionError, InvalidToken):
             status = 403
         except (ValueError, RecursionError, TimeoutError, httpx.HTTPError, upstream.UpstreamRefused):
@@ -128,4 +105,4 @@ class Relay:
         except Exception:
             status = 502
         with contextlib.suppress(Exception):
-            await send(status=status, end=True)
+            await self.link.send(core.cli_response(rid, {"status": status, "end": True}))

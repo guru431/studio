@@ -7,7 +7,7 @@ import bridge
 import state
 import studio_cli
 import project_access
-from studio_native import core
+from studio_native import core, execute
 from claude_code import ACCESS, ask, open_without_pin
 
 router = APIRouter(prefix="/api/code")
@@ -17,27 +17,12 @@ SUMMARY_TIMEOUT = 5
 async def session_activity(request: Request, aid: int, data: dict, *, passive: bool = False) -> list:
     """Названия — из каталога моста; непрочитанные отметки живут до просмотра этой учёткой, без часового лимита
     (участнику — завершения в выданных проектах после выдачи)."""
-    uid = request.state.user.id
-    shared, items, projects = core.device_activity_read(
-        state.DB, uid, aid, data, bridge, project_access, studio_cli.available)
-    limit = asyncio.Semaphore(4)
+    return await execute(core.workspace_activity(request, aid, data, passive))
 
-    async def titles(project):
-        try:
-            async with limit:
-                found = await ask(request, aid, "chats", quiet=True, passive=passive, project=project)
-            core.activity_titles(items, project, found.get("items", []), ACCESS)
-        except HTTPException as error:
-            if isinstance(error.detail, dict) and error.detail.get("code") in ("closed", "offline"):
-                raise
-            # Сбой каталога не должен скрывать работающую сессию.
 
-    try:
-        async with asyncio.timeout(2):
-            await asyncio.gather(*(titles(project) for project in projects))
-    except TimeoutError:
-        pass
-    return core.device_activity_finish(items, uid, aid, shared, project_access)
+async def _timed(seconds, operation):
+    async with asyncio.timeout(seconds):
+        return await operation
 
 
 @router.get("/activity")
@@ -45,17 +30,4 @@ async def all_activity(request: Request):
     """Сводка для значка раздела: только свои доступные компьютеры, PIN не открываем (компьютер без PIN
     открывается со строкой `open` в истории подключений). Значок опрашивает её из любого раздела — все просьбы
     фоновые и срок PIN компьютера не продлевают."""
-    agents = core.device_activity_sources(state.DB, request.state.user.id, bridge.LINKS, project_access.expire)
-
-    async def read(agent):
-        aid = agent["id"]
-        try:
-            async with asyncio.timeout(SUMMARY_TIMEOUT):
-                data = await open_without_pin(
-                    request, agent, lambda: ask(request, aid, "activity", quiet=True, passive=True))
-                items = await session_activity(request, aid, data, passive=True)
-            return {"aid": aid, "items": items}
-        except (HTTPException, TimeoutError):
-            return {"aid": aid, "items": []}
-
-    return {"items": await asyncio.gather(*(read(agent) for agent in agents))}
+    return await execute(core.workspace_all_activity(request, request.state.user.id))

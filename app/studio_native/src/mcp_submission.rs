@@ -115,7 +115,7 @@ impl Submission {
 }
 
 #[pyfunction]
-fn mcp_submit(
+pub(crate) fn mcp_submit(
     session: Value,
     section: String,
     body: Value,

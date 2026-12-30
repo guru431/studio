@@ -1,4 +1,5 @@
 //! Почтовые коды и одноразовые ссылки. Сравнение и HMAC выполняет стандартная библиотека.
+use crate::async_task::{Task, Value};
 use crate::{
     agent_json::json_decode,
     delivery_rules::mail_public_fields,
@@ -11,6 +12,7 @@ use crate::{
     mail_store::mail_token_record,
     sqlite::Obj,
 };
+use pyo3::exceptions::PyOSError;
 use pyo3::exceptions::{PyKeyError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString};
@@ -349,7 +351,176 @@ fn smtp_message<'py>(
     Ok(message)
 }
 
+#[pyfunction]
+fn mail_login_code(uid: Value, request: Value, target: Value, kind: String) -> Task {
+    Task::new(move |io| async move {
+        let (email, ip, code, token) = Python::attach(|py| -> PyResult<_> {
+            let a = py.import("email_accounts")?;
+            let (email, ip, code, token) = mail_prepare_challenge(
+                &py.import("state")?.getattr("DB")?,
+                uid.bind(py),
+                request.bind(py),
+                &kind,
+                target.bind(py),
+                a.getattr("CODE_SEC")?.extract()?,
+                (
+                    a.getattr("mail_ready")?,
+                    a.getattr("auth")?.getattr("client_ip")?,
+                    a.getattr("throttle")?,
+                    a.getattr("secrets")?.getattr("randbelow")?,
+                    a.getattr("new_token")?,
+                ),
+            )?;
+            Ok((email.unbind(), ip.unbind(), code, token.unbind()))
+        })?;
+        let sent=io.wait(|py|{
+            let text=format!("Код входа действует 10 минут. Никому его не сообщайте.\nThe sign-in code is valid for 10 minutes. Do not share it with anyone.\n\n{code}");
+            py.import("account_mail")?.call_method1("send",(email,"Студия: код входа / Studio: sign-in code",text))
+        }).await;
+        Python::attach(|py| {
+            let a = py.import("email_accounts")?;
+            // При отказе SMTP возвращаем обе попытки. При отмене или устаревшем состоянии
+            // учётки код тоже должен исчезнуть, но попытки остаются потраченными.
+            let validate = || -> PyResult<()> {
+                if let Err(e) = sent {
+                    if e.is_instance(py, &a.getattr("HTTPException")?) {
+                        a.call_method1("refund", ("code-user", uid.bind(py).str()?))?;
+                        a.call_method1("refund", ("code-ip", &ip))?;
+                    }
+                    return Err(e);
+                }
+                a.call_method1("token_row", (&token, &kind))?;
+                Ok(())
+            };
+            if let Err(e) = validate() {
+                a.call_method1("delete_token", (&token,))?;
+                return Err(e);
+            }
+            a.getattr("security_log")?.call_method(
+                "record",
+                (uid, "login_code_sent"),
+                Some(&obj!(py,"detail"=>kind,"ip"=>ip)),
+            )?;
+            Ok(token)
+        })
+    })
+}
+
+#[pyfunction]
+fn mail_deliver(recipient: Value, subject: Value, body: Value) -> Task {
+    Task::new(move |io| async move {
+        let (settings, ready) = Python::attach(|py| -> PyResult<_> {
+            let mail = py.import("account_mail")?;
+            let config = mail.call_method0("settings")?;
+            let ready = mail.call_method1("configured", (&config,))?.is_truthy()?;
+            Ok((config.unbind(), ready))
+        })?;
+        let sent = if ready {
+            io.wait(|py| {
+                py.import("asyncio")?.call_method1(
+                    "to_thread",
+                    (
+                        py.import("account_mail")?.getattr("_send")?,
+                        recipient,
+                        subject,
+                        body,
+                        &settings,
+                    ),
+                )
+            })
+            .await
+            .map(drop)
+        } else {
+            Ok(())
+        };
+        Python::attach(|py| {
+            let mail = py.import("account_mail")?;
+            let (code, message) = match sent {
+                Ok(()) if !ready => ("smtp_unset", "account email: not configured"),
+                Err(e)
+                    if e.is_instance_of::<PyOSError>(py)
+                        || e.is_instance_of::<PyValueError>(py) =>
+                {
+                    ("mail", "account email: delivery failed")
+                }
+                Err(e) => return Err(e),
+                Ok(()) => {
+                    mail.call_method1("_record_delivery", (settings, "ok"))?;
+                    return Ok(py.None());
+                }
+            };
+            mail.call_method1("_record_delivery", (settings, code))?;
+            mail.getattr("log")?.call_method1("warning", (message,))?;
+            let detail = obj!(py,"code"=>code,"message"=>mail.getattr("FAILED_MESSAGE")?);
+            Err(PyErr::from_value(
+                mail.call_method1("HTTPException", (503, detail))?,
+            ))
+        })
+    })
+}
+
+#[pyfunction]
+fn mail_login_notice_send(
+    uid: Value,
+    when: Value,
+    agent: (Option<String>, Option<String>, Option<String>),
+    ip: String,
+) -> Task {
+    Task::new(move |io| async move {
+        let notice = Python::attach(|py| {
+            let a = py.import("email_accounts")?;
+            mail_login_message(
+                &py.import("state")?.getattr("DB")?,
+                uid.bind(py),
+                when.bind(py),
+                (agent.0.as_deref(), agent.1.as_deref(), agent.2.as_deref()),
+                &ip,
+                (
+                    a.getattr("datetime")?.getattr("fromtimestamp")?,
+                    a.getattr("ZoneInfo")?,
+                ),
+            )
+            .map(|pair| pair.map(|(email, text)| (email.unbind(), text)))
+        })?;
+        if let Some((email, text)) = notice {
+            let sent = io
+                .wait(|py| {
+                    py.import("account_mail")?.call_method1(
+                        "send",
+                        (email, "Студия: новый вход / Studio: new sign-in", text),
+                    )
+                })
+                .await;
+            if let Err(e) = sent {
+                Python::attach(|py| {
+                    let a = py.import("email_accounts")?;
+                    if !e.is_instance(py, &a.getattr("HTTPException")?) {
+                        return Err(e);
+                    }
+                    let code = e
+                        .value(py)
+                        .getattr("detail")?
+                        .call_method1("get", ("code",))?;
+                    a.getattr("log")?.call_method1(
+                        "warning",
+                        (
+                            "account email: login notice for user %d failed (%s)",
+                            uid,
+                            code,
+                        ),
+                    )?;
+                    Ok(())
+                })?;
+            }
+        }
+        Ok(Python::attach(|py| py.None()))
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mail_login_code, m)?)?;
+    m.add_function(wrap_pyfunction!(mail_deliver, m)?)?;
+    m.add_function(wrap_pyfunction!(mail_login_notice_send, m)?)?;
     m.add_function(wrap_pyfunction!(mail_read_form, m)?)?;
     m.add_function(wrap_pyfunction!(mail_verify_attempt, m)?)?;
     m.add_function(wrap_pyfunction!(mail_toggle_codes, m)?)?;

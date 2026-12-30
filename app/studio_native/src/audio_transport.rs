@@ -47,7 +47,7 @@ fn append_query(url: &mut String, field: &Value<'_>) -> PyResult<()> {
 
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]
-fn asr_request<'py>(
+pub(super) fn asr_request<'py>(
     conn: &Value<'py>,
     model: &str,
     option: &Value<'py>,
@@ -95,7 +95,7 @@ fn asr_request<'py>(
 }
 
 #[pyfunction]
-fn asr_result<'py>(
+pub(super) fn asr_result<'py>(
     body: &Dict<'py>,
     path: &str,
     dictation: bool,
@@ -141,7 +141,7 @@ fn asr_text_segments<'py>(text: &str, srt: bool, segment: &Value<'py>) -> PyResu
 }
 
 #[pyfunction]
-fn tts_request<'py>(
+pub(super) fn tts_request<'py>(
     conn: &Value<'py>,
     model: &str,
     option: &Dict<'py>,

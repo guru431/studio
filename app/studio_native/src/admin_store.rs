@@ -68,7 +68,7 @@ pub(super) fn admin_user_change<'py>(
 }
 
 #[pyfunction]
-fn admin_revoke_ldap<'py>(
+pub(super) fn admin_revoke_ldap<'py>(
     db: &Obj<'py>,
     rows: &Obj<'py>,
     saved: &Obj<'py>,

@@ -20,7 +20,7 @@ import push
 import security
 import state
 from async_file import file_io
-from studio_native import core
+from studio_native import core, execute
 
 router = APIRouter(prefix="/api/knowledge/work")
 ID = Annotated[str, Field(min_length=1, max_length=64)]
@@ -158,26 +158,16 @@ class Brief(BaseModel):
 async def evidence(uid, body, query, request):
     if not body.bases or not query:
         return {}
-    filters = dict(query=query, start=body.start, end=body.end, limit=12)
-    queries = [records.Lookup(mode=mode, **filters) for mode in ("meetings", "deadlines", "connections")]
-
-    def lookup():
-        with reader() as conn:
-            return {q.mode: records._lookup(conn, uid, bases, q, today)["items"] for q in queries}
-
     async with records.SEARCH_SLOTS:
-        auth.recheck(request)
-        bases, today = core.knowledge_query_start(uid, queries[0], media.user_zone, clock.NOW, knowledge.bases, HTTPException)
-        bases = [b for b in bases if b["id"] in body.bases]
-        if len(bases) != len(set(body.bases)):
-            raise HTTPException(404, knowledge.DOC_GONE)
-        reader = db.reader(state.DB)
-        result = await file_io(lookup)
-        auth.recheck(request)
-        hits = await knowledge.search(uid, query, kb_ids=body.bases, k=8, internal=True)
+        result, hits = await execute(core.work_collect_evidence(uid, body, query, request))
     auth.recheck(request)
     core.work_evidence(uid, result, hits, records.document)
     return result
+
+
+def _lookup(reader, uid, bases, queries, today):
+    with reader() as conn:
+        return core.work_lookup(conn, uid, bases, queries, today)
 
 
 @router.post("/items/{ident}/brief")
@@ -200,12 +190,7 @@ async def package(ident: str, request: Request):
     plan = core.WorkPackage(note.model_dump(mode="json"), HTTPException)
     result = BytesIO()
     with ZipFile(result, "w") as archive:
-        for index, document in plan.files:
-            doc, data = await records.read_original(uid, document)
-            auth.recheck(request)
-            name = plan.member(index, doc["name"], result.tell(), len(data), MAX_PACKAGE, HTTPException)
-            archive.writestr(name, data)
-        archive.writestr("checklist.txt", plan.checklist())
+        await execute(core.work_collect_package(uid, request, plan, archive, result, MAX_PACKAGE))
     plan.verify(work, item, records.document)
     return Response(result.getvalue(), media_type="application/zip", headers={
         "Content-Disposition": media.disposition("documents.zip"), "Cache-Control": "no-store"})

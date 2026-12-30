@@ -141,7 +141,7 @@ pub(super) fn device_details<'py>(
 }
 
 #[pyfunction]
-fn refresh_catalog(
+pub(super) fn refresh_catalog(
     hello: &Dict<'_>,
     engine: &str,
     data: &Dict<'_>,

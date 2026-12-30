@@ -271,59 +271,12 @@ async def _address(request, other, background=False):
 
 @router.post("/discover")
 async def discover(aid: int, pid: str, request: Request, destination: int | None = None):
-    choices = _checks.discover(state.DB, request, (aid, pid, destination), bridge.LINKS,
-                               (_owner, project_access.owner, _can_discover))
-    if choices is None:
-        return {"available": False, "devices": []}
-    uid = request.state.user.id
-    # Компьютеры, где копия группы уже есть, не опрашиваются: вторую копию туда не добавить.
-    agents, own, groups = choices
-    if not agents:
-        return {"available": True, "devices": []}
-    source = await _ask(request, aid, "mirror_identity", project=pid, passive=True, timeout=5)
-    name, repositories = _checks.source(source)
-    shared = core.mirror_discovery_shared(state.DB, uid)
-    parallel = asyncio.Semaphore(4)
-
-    async def inspect(agent):
-        target = agent["id"]
-        context = groups, shared, own, mirror_groups.name_key
-        if target not in bridge.LINKS or not _can_discover(target):
-            status = "offline" if target not in bridge.LINKS else "unsupported"
-            return core.mirror_probe(agent, status, None, *context)
-        async with parallel:
-            try:
-                data = await code.open_without_pin(request, agent, lambda: _ask(
-                    request, target, "mirror_candidates", name=name, repositories=repositories,
-                    passive=True, timeout=25))
-            except HTTPException as error:
-                return core.mirror_probe(agent, error.detail, None, *context)
-        return core.mirror_probe(agent, None, data, *context)
-
-    devices = await asyncio.gather(*(inspect(agent) for agent in agents))
-    _owner(request, aid, pid)
-    return {"available": True, "devices": devices}
+    return await execute(core.mirror_discover_devices(request, aid, pid, destination))
 
 
 async def _compare(request, mine, other, background=False, *, automatic=False):
     """Сверка пары «текущая копия `mine` → другая копия `other`»."""
-    aid, pid = mine["agent"], mine["project"]
-    other, location = await _address(request, other, background)
-    if not core.mirror_pair_ok(mine, other):
-        raise _gone()
-    destination = other["agent"]
-    to, exclude, pair, history, scan, destination_args = core.mirror_pair_requests(
-        mine, other, location, bridge.LINKS, automatic, mirror_groups, (_exclude, _reasons, REVISIONS_CAP))
-    source, target = await asyncio.gather(
-        _listed(request, aid, "mirror_scan", background=background, **scan),
-        _listed(request, destination, "mirror_destination", background=background, **destination_args))
-    project, scope, platform, source_platform = _checks.scope(
-        mine, other, target, to, bridge.LINKS, (_pid, _private_destination))
-    comparison = await asyncio.to_thread(
-        core.MirrorComparison, scope, (source, target), pair, (platform, source_platform),
-        history, (_entries, _portable, mirror_groups.held_from), (to, exclude, other["id"]))
-    _checks.compared(state.DB, request, (mine, other), background, comparison, project)
-    return comparison
+    return await execute(core.mirror_compare_pair(request, mine, other, background, automatic))
 
 
 async def _record(x, y, state_x, state_y, synced, *, first=False, revisions=None, addresses=()):
@@ -394,24 +347,7 @@ _preview_exclusions = core.preview_exclusions
 
 
 async def _preview_group(request, mine, proposed):
-    prior = mirror_groups.exclusion_policy(mine["grp"])
-    async def preview(row):
-        agent = row["agent"]
-        result = {"computer": row["computer"]}
-        try:
-            op, fields, destination = _checks.preview_request(row, _where)
-            data = await _listed(request, agent, op, **fields)
-            source = _checks.preview_source(agent, data, destination, bridge.LINKS, (_private_destination, _entries))
-            if source is not None:
-                entries, windows = source
-                result.update(await asyncio.to_thread(_preview_exclusions, entries, prior, proposed, windows))
-            else:
-                result["unavailable"] = True
-        except (HTTPException, InvalidToken):
-            result["unavailable"] = True
-        return result
-
-    return {"copies": await asyncio.gather(*(preview(row) for row in mirror_groups.members(mine["grp"])))}
+    return await execute(core.mirror_preview(request, mine, proposed))
 
 
 @router.put("/exclude")
@@ -571,16 +507,7 @@ async def _catalog(request, agent):
 
 
 async def _inventories(request, agents):
-    parallel = asyncio.Semaphore(4)
-
-    async def one(agent):
-        async with parallel:
-            try:
-                return await _catalog(request, agent)
-            except HTTPException as error:
-                return core.mirror_inventory_error(error.detail.get("code"))
-
-    return dict(zip((agent["id"] for agent in agents), await asyncio.gather(*(one(agent) for agent in agents))))
+    return await execute(core.mirror_inventory(request, agents))
 
 
 def _path_api(aid):

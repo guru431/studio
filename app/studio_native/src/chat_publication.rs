@@ -366,7 +366,7 @@ fn chat_share_verified<'py>(
 }
 
 #[pyfunction]
-fn chat_share_file<'py>(
+pub(super) fn chat_share_file<'py>(
     db: &Obj<'py>,
     visitor: &Obj<'py>,
     mid: &Obj<'py>,

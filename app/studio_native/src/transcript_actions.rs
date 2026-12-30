@@ -17,10 +17,10 @@ use pyo3::types::{PyDict, PyList};
 /// Сама выборка не загружает в память историю правок до возврата из потока.
 #[pyclass(module = "studio_native._core")]
 #[derive(Default)]
-struct TranscriptIndex {
+pub(super) struct TranscriptIndex {
     last: String,
     #[pyo3(get)]
-    filled: usize,
+    pub(super) filled: usize,
 }
 
 #[pymethods]
@@ -30,7 +30,7 @@ impl TranscriptIndex {
         Self::default()
     }
 
-    fn next_file<'py>(&mut self, db: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
+    pub(super) fn next_file<'py>(&mut self, db: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
         let py = db.py();
         let app = py.import("transcripts")?;
         let media = app.getattr("media")?;
@@ -61,7 +61,7 @@ impl TranscriptIndex {
         json_decode(&path.call_method0("read_bytes")?)
     }
 
-    fn save(&mut self, db: &Obj<'_>, result: &Obj<'_>) -> PyResult<()> {
+    pub(super) fn save(&mut self, db: &Obj<'_>, result: &Obj<'_>) -> PyResult<()> {
         let py = db.py();
         let id = self.last.as_str().into_pyobject(py)?;
         self.filled += transcript_backfill(

@@ -192,80 +192,84 @@ fn speech_synthesize(job: Value, stack: Value) -> Task {
 
 #[pyfunction]
 fn speech_publish_audio(job: Value, execution: Value) -> Task {
-    Task::new(move |io| async move {
-        let (parts, output) = Python::attach(|py| {
-            speech_join_parts(job.bind(py), &py.import("audio")?.getattr("temp")?)
-                .map(|(parts, output)| (parts.unbind(), output.unbind()))
-        })?;
-        io.wait(|py| py.import("audio")?.call_method1("mp3_of", (parts, &output)))
-            .await?;
-        let duration = io
-            .wait(|py| py.import("audio")?.call_method1("probe", (&output,)))
-            .await?;
-        let data = io
-            .wait(|py| {
-                py.import("audio")?
-                    .call_method1("file_io", (output.getattr(py, "read_bytes")?,))
-            })
-            .await?;
-        let id = io
-            .wait(|py| {
-                let job = job.bind(py);
-                let code = job
-                    .getattr("id")?
-                    .extract::<&str>()?
-                    .chars()
-                    .take(8)
-                    .collect::<String>();
-                py.import("media")?.call_method1(
-                    "save_async",
-                    (
-                        job.getattr("user_id")?,
-                        data,
-                        "audio/mpeg",
-                        format!("speech-{code}.mp3"),
-                    ),
-                )
-            })
-            .await?;
-        Python::attach(|py| execution.call_method1(py, "speech_saved", (id, duration)))
-    })
+    Task::new(move |io| publish_audio(io, job, execution))
+}
+
+pub(super) async fn publish_audio(io: Io, job: Value, execution: Value) -> PyResult<Value> {
+    let (parts, output) = Python::attach(|py| {
+        speech_join_parts(job.bind(py), &py.import("audio")?.getattr("temp")?)
+            .map(|(parts, output)| (parts.unbind(), output.unbind()))
+    })?;
+    io.wait(|py| py.import("audio")?.call_method1("mp3_of", (parts, &output)))
+        .await?;
+    let duration = io
+        .wait(|py| py.import("audio")?.call_method1("probe", (&output,)))
+        .await?;
+    let data = io
+        .wait(|py| {
+            py.import("audio")?
+                .call_method1("file_io", (output.getattr(py, "read_bytes")?,))
+        })
+        .await?;
+    let id = io
+        .wait(|py| {
+            let job = job.bind(py);
+            let code = job
+                .getattr("id")?
+                .extract::<&str>()?
+                .chars()
+                .take(8)
+                .collect::<String>();
+            py.import("media")?.call_method1(
+                "save_async",
+                (
+                    job.getattr("user_id")?,
+                    data,
+                    "audio/mpeg",
+                    format!("speech-{code}.mp3"),
+                ),
+            )
+        })
+        .await?;
+    Python::attach(|py| execution.call_method1(py, "speech_saved", (id, duration)))
 }
 
 #[pyfunction]
 fn recording_probe_source(job: Value) -> Task {
-    Task::new(move |io| async move {
-        let source = Python::attach(|py| {
-            let app = py.import("transcripts")?;
-            recording_source(
-                job.bind(py),
-                &app.getattr("media")?.getattr("path")?,
-                &app.getattr("HTTPException")?,
-                &app.getattr("JobError")?,
-            )
-            .map(Bound::unbind)
-        })?;
-        let duration = io
-            .wait(|py| py.import("audio")?.call_method1("probe", (&source,)))
-            .await?;
-        let video = Python::attach(|py| {
-            recording_measured(
-                &py.import("state")?.getattr("DB")?,
-                job.bind(py),
-                duration.bind(py),
-            )
-        })?;
-        if video {
-            io.wait(|py| {
-                py.import("audio")?
-                    .call_method1("_operate", ("video_check", PyList::new(py, [&source])?))
-            })
-            .await?;
-        }
-        Python::attach(|py| {
-            recording_length(job.bind(py), duration.bind(py))?;
-            (source, duration).into_py_any(py)
+    Task::new(move |io| probe_source(io, job))
+}
+
+pub(super) async fn probe_source(io: Io, job: Value) -> PyResult<Value> {
+    let source = Python::attach(|py| {
+        let app = py.import("transcripts")?;
+        recording_source(
+            job.bind(py),
+            &app.getattr("media")?.getattr("path")?,
+            &app.getattr("HTTPException")?,
+            &app.getattr("JobError")?,
+        )
+        .map(Bound::unbind)
+    })?;
+    let duration = io
+        .wait(|py| py.import("audio")?.call_method1("probe", (&source,)))
+        .await?;
+    let video = Python::attach(|py| {
+        recording_measured(
+            &py.import("state")?.getattr("DB")?,
+            job.bind(py),
+            duration.bind(py),
+        )
+    })?;
+    if video {
+        io.wait(|py| {
+            py.import("audio")?
+                .call_method1("_operate", ("video_check", PyList::new(py, [&source])?))
         })
+        .await?;
+    }
+    Python::attach(|py| {
+        recording_length(job.bind(py), duration.bind(py))?;
+        (source, duration).into_py_any(py)
     })
 }
 
@@ -358,84 +362,96 @@ fn recording_publish(
     recording: Py<RecordingBatch>,
     playback: Value,
 ) -> Task {
-    Task::new(move |io| async move {
-        let uid = Python::attach(|py| job.getattr(py, "user_id"))?;
-        let raw = Python::attach(|py| recording.getattr(py, "raw"))?;
-        if Python::attach(|py| job.bind(py).getattr("dubbing")?.is_truthy())? {
-            io.wait(|py| {
-                py.import("video_dub")?.call_method1(
-                    "create",
+    Task::new(move |io| {
+        publish_recording(io, job, source, compressed, duration, recording, playback)
+    })
+}
+
+pub(super) async fn publish_recording(
+    io: Io,
+    job: Value,
+    source: Value,
+    compressed: Value,
+    duration: Value,
+    recording: Py<RecordingBatch>,
+    playback: Value,
+) -> PyResult<Value> {
+    let uid = Python::attach(|py| job.getattr(py, "user_id"))?;
+    let raw = Python::attach(|py| recording.getattr(py, "raw"))?;
+    if Python::attach(|py| job.bind(py).getattr("dubbing")?.is_truthy())? {
+        io.wait(|py| {
+            py.import("video_dub")?.call_method1(
+                "create",
+                (
+                    &job,
+                    source,
+                    compressed,
+                    &raw,
+                    duration,
+                    py.import("transcripts")?.getattr("_store")?,
+                ),
+            )
+        })
+        .await?;
+    }
+    let (segments, speakers, text, draft) = Python::attach(|py| {
+        recording
+            .try_borrow(py)?
+            .result(py)
+            .map(|(segments, speakers, text, draft)| (segments.unbind(), speakers, text, draft))
+    })?;
+    drop(recording);
+    if Python::attach(|py| job.bind(py).getattr("minutes_kind")?.is_truthy())? {
+        let outputs = io
+            .wait(|py| {
+                py.import("asyncio")?.call_method1(
+                    "to_thread",
                     (
-                        &job,
-                        source,
-                        compressed,
-                        &raw,
-                        duration,
-                        py.import("transcripts")?.getattr("_store")?,
+                        py.import("minutes")?.getattr("build")?,
+                        draft,
+                        job.getattr(py, "minutes_kind")?,
                     ),
                 )
             })
             .await?;
-        }
-        let (segments, speakers, text, draft) = Python::attach(|py| {
-            recording
-                .try_borrow(py)?
-                .result(py)
-                .map(|(segments, speakers, text, draft)| (segments.unbind(), speakers, text, draft))
-        })?;
-        drop(recording);
-        if Python::attach(|py| job.bind(py).getattr("minutes_kind")?.is_truthy())? {
-            let outputs = io
+        let outputs: Vec<(String, Value)> = Python::attach(|py| outputs.extract(py))?;
+        for (name, data) in outputs {
+            let saved = io
                 .wait(|py| {
-                    py.import("asyncio")?.call_method1(
-                        "to_thread",
-                        (
-                            py.import("minutes")?.getattr("build")?,
-                            draft,
-                            job.getattr(py, "minutes_kind")?,
-                        ),
-                    )
+                    let mime = if name.ends_with(".md") {
+                        "text/markdown".into_pyobject(py)?.into_any()
+                    } else {
+                        py.import("exports")?.getattr("TYPES")?.get_item("docx")?
+                    };
+                    py.import("media")?
+                        .call_method1("save_async", (&uid, data, mime, name))
                 })
                 .await?;
-            let outputs: Vec<(String, Value)> = Python::attach(|py| outputs.extract(py))?;
-            for (name, data) in outputs {
-                let saved = io
-                    .wait(|py| {
-                        let mime = if name.ends_with(".md") {
-                            "text/markdown".into_pyobject(py)?.into_any()
-                        } else {
-                            py.import("exports")?.getattr("TYPES")?.get_item("docx")?
-                        };
-                        py.import("media")?
-                            .call_method1("save_async", (&uid, data, mime, name))
-                    })
-                    .await?;
-                Python::attach(|py| {
-                    job.getattr(py, "files")?
-                        .call_method1(py, "append", (saved,))
-                })?;
-            }
+            Python::attach(|py| {
+                job.getattr(py, "files")?
+                    .call_method1(py, "append", (saved,))
+            })?;
         }
-        let result = io
-            .wait(|py| {
-                let payload = transcript_payload(segments.bind(py).as_any(), raw.bind(py))?;
-                py.import("media")?.call_method1(
-                    "save_async",
-                    (uid, payload, "application/json", "transcript.json"),
-                )
-            })
-            .await?;
-        Python::attach(|py| {
-            transcript_file_records(
-                &py.import("state")?.getattr("DB")?,
-                job.bind(py),
-                result.bind(py),
-                playback.bind(py),
-                speakers.into_pyobject(py)?.as_any(),
-                text.into_pyobject(py)?.as_any(),
+    }
+    let result = io
+        .wait(|py| {
+            let payload = transcript_payload(segments.bind(py).as_any(), raw.bind(py))?;
+            py.import("media")?.call_method1(
+                "save_async",
+                (uid, payload, "application/json", "transcript.json"),
             )
-            .map(Bound::unbind)
         })
+        .await?;
+    Python::attach(|py| {
+        transcript_file_records(
+            &py.import("state")?.getattr("DB")?,
+            job.bind(py),
+            result.bind(py),
+            playback.bind(py),
+            speakers.into_pyobject(py)?.as_any(),
+            text.into_pyobject(py)?.as_any(),
+        )
+        .map(Bound::unbind)
     })
 }
 

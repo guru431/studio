@@ -139,7 +139,7 @@ fn board_waiting<'py>(
 }
 
 #[pyfunction]
-fn board_overview<'py>(
+pub(super) fn board_overview<'py>(
     db: &Obj<'py>,
     uid: i64,
     digest: &Obj<'py>,

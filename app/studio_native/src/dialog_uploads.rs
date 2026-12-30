@@ -46,7 +46,11 @@ fn dialog_rescan<'py>(
 }
 
 #[pyfunction]
-fn dialog_sweep_uploads<'py>(db: &Obj<'py>, now: &Obj<'py>, ttl: f64) -> PyResult<Obj<'py>> {
+pub(super) fn dialog_sweep_uploads<'py>(
+    db: &Obj<'py>,
+    now: &Obj<'py>,
+    ttl: f64,
+) -> PyResult<Obj<'py>> {
     db.run(
         "DELETE FROM chat_daily_usage WHERE created < ?",
         (now.call0()?.extract::<f64>()? - 7. * 86400.,),
@@ -86,7 +90,7 @@ pub(super) fn dialog_flag_upload<'py>(db: &Obj<'py>, attachment: &Obj<'py>) -> P
 }
 
 #[pyfunction]
-fn dialog_drop_upload<'py>(db: &Obj<'py>, attachment: &Obj<'py>) -> PyResult<i64> {
+pub(super) fn dialog_drop_upload<'py>(db: &Obj<'py>, attachment: &Obj<'py>) -> PyResult<i64> {
     db.run(
         "DELETE FROM attachments WHERE id = ? AND message_id IS NULL",
         (attachment,),
@@ -108,7 +112,7 @@ fn dialog_find_upload<'py>(
 }
 
 #[pyfunction]
-fn dialog_sweep_empty<'py>(db: &Obj<'py>, cutoff: &Obj<'py>) -> PyResult<i64> {
+pub(super) fn dialog_sweep_empty<'py>(db: &Obj<'py>, cutoff: &Obj<'py>) -> PyResult<i64> {
     db.run(
         "DELETE FROM chats WHERE title IS NULL AND updated < ? AND NOT EXISTS (SELECT 1 FROM \
         messages m WHERE m.chat_id = chats.id)",
@@ -119,7 +123,11 @@ fn dialog_sweep_empty<'py>(db: &Obj<'py>, cutoff: &Obj<'py>) -> PyResult<i64> {
 }
 
 #[pyfunction]
-fn dialog_preview_guard<'py>(db: &Obj<'py>, chat: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn dialog_preview_guard<'py>(
+    db: &Obj<'py>,
+    chat: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT protected_used FROM chats WHERE id = ? AND user_id = ? AND deleted IS NULL",
         (chat, uid),
@@ -127,7 +135,7 @@ fn dialog_preview_guard<'py>(db: &Obj<'py>, chat: &Obj<'py>, uid: &Obj<'py>) -> 
 }
 
 #[pyfunction]
-fn dialog_preview_file<'py>(
+pub(super) fn dialog_preview_file<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     attachment: &Obj<'py>,
@@ -142,7 +150,11 @@ fn dialog_preview_file<'py>(
 }
 
 #[pyfunction]
-fn dialog_export_file<'py>(db: &Obj<'py>, media: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn dialog_export_file<'py>(
+    db: &Obj<'py>,
+    media: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT download_name,rel_path,size,created FROM media WHERE id=? AND user_id=?",
         (media, uid),
@@ -161,7 +173,7 @@ type Material<'py> = (
 type File<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn chat_upload_plan<'py>(
+pub(super) fn chat_upload_plan<'py>(
     uid: &Obj<'py>,
     name: &Obj<'py>,
     data: &Obj<'py>,
@@ -198,7 +210,7 @@ fn chat_upload_plan<'py>(
 
 // Вызывается в рабочем потоке. Состояние БД и выбор подключения остаются на основном цикле.
 #[pyfunction]
-fn chat_upload_read<'py>(
+pub(super) fn chat_upload_read<'py>(
     name: &Obj<'py>,
     data: &Obj<'py>,
     plan: UploadPlan<'py>,
@@ -253,7 +265,7 @@ fn chat_upload_read<'py>(
 }
 
 #[pyfunction]
-fn chat_upload_commit<'py>(
+pub(super) fn chat_upload_commit<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     id: &Obj<'py>,
@@ -314,7 +326,7 @@ fn chat_upload_commit<'py>(
 }
 
 #[pyfunction]
-fn chat_upload_removal<'py>(
+pub(super) fn chat_upload_removal<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     att: &Obj<'py>,

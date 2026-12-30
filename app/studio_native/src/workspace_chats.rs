@@ -2,7 +2,10 @@
 use crate::{
     agent_commands::{agent_ack_options, agent_create_chat, agent_resume, agent_search_devices},
     agent_turns::agent_search_page,
+    agent_turns::studio_session,
+    async_task::{Task, Value},
     device_requests::{device_fork_slot, device_new_engine},
+    project_records::agent_forget_chat,
     sqlite::Obj,
     workspace_previews::denied,
     workspace_requests::{workspace_chat_known, workspace_chat_update, workspace_fork_chat},
@@ -425,7 +428,304 @@ fn workspace_recovery_options<'py>(
     }
 }
 
+#[pyfunction]
+fn workspace_branch(request: Value, aid: i64, pid: String, chat: Value, body: Value) -> Task {
+    Task::new(move |io| async move {
+        let (agent, slot) = Python::attach(|py| -> PyResult<_> {
+            let c = py.import("code_chats")?;
+            let agent = c.call_method1("_starting_chat", (&request, aid, &pid, &chat))?;
+            let engine = c.call_method1("_branch_engine", (&request, aid, &chat, &body))?;
+            let quota = (
+                c.getattr("NEW_CHATS")?.cast_into()?,
+                c.getattr("NEW_CHATS_PER_MIN")?.extract()?,
+                c.getattr("TOO_MANY")?,
+            );
+            let slot = WorkspaceFork::new(
+                (aid, pid, chat.into_bound(py)),
+                engine.extract()?,
+                (quota.0, quota.1, quota.2.extract()?),
+                &py.import("clock")?.getattr("NOW")?,
+                &c.getattr("_refuse")?,
+            )?;
+            Ok((agent.unbind(), slot))
+        })?;
+        let reply=io.wait(|py|py.import("code_transport")?.call_method("ask",(&request,aid,"chat_fork"),
+            Some(&obj!(py,"project"=>&slot.pid,"chat"=>&slot.chat,"message_id"=>body.getattr(py,"message_id")?)))).await;
+        Python::attach(|py| {
+            let c = py.import("code_chats")?;
+            let data = reply.and_then(|data| {
+                let data = data.into_bound(py).cast_into::<PyDict>()?;
+                let child = slot.commit(
+                    &py.import("state")?.getattr("DB")?,
+                    request.bind(py),
+                    agent.bind(py),
+                    &data,
+                    (
+                        c.getattr("operations")?.getattr("check")?,
+                        c.getattr("_refuse")?,
+                    ),
+                )?;
+                Ok((data, child))
+            });
+            let (data, child) = match data {
+                Ok(result) => result,
+                Err(e) => {
+                    slot.release(py)?;
+                    return Err(e);
+                }
+            };
+            c.call_method1("_event", (request, agent, "session_start"))?;
+            Ok(slot
+                .reply(&child, &data, c.getattr("TEXT_MAX")?.extract()?)?
+                .into_any()
+                .unbind())
+        })
+    })
+}
+
+#[pyfunction]
+fn workspace_set_chat(request: Value, aid: i64, pid: String, chat: String, state: String) -> Task {
+    Task::new(move |io| async move {
+        let agent = Python::attach(|py| {
+            py.import("code_transport")?
+                .call_method(
+                    "project_request",
+                    (&request, aid, &pid, &chat),
+                    Some(&obj!(py,"edit"=>true)),
+                )
+                .map(Bound::unbind)
+        })?;
+        let mark = |verified| {
+            Python::attach(|py| {
+                let c = py.import("code_chats")?;
+                workspace_mark_session(
+                    &py.import("state")?.getattr("DB")?,
+                    request.bind(py),
+                    agent.bind(py),
+                    (aid, pid.clone(), chat.clone()),
+                    &state,
+                    verified,
+                    (
+                        c.getattr("operations")?.getattr("check")?,
+                        c.getattr("chat_engine")?,
+                        py.import("clock")?.getattr("NOW")?,
+                        c.getattr("_refuse")?,
+                    ),
+                )
+            })
+        };
+        if let Some(engine) = mark(None)? {
+            io.wait(|py| {
+                py.import("code_transport")?.call_method(
+                    "ask",
+                    (&request, aid, "history"),
+                    Some(&obj!(py,"project"=>&pid,"chat"=>&chat,"before"=>py.None(),"limit"=>1)),
+                )
+            })
+            .await?;
+            mark(Some(engine))?;
+        }
+        Python::attach(|py| Ok(obj!(py,"state"=>state).into_any().unbind()))
+    })
+}
+
+#[pyfunction]
+fn workspace_remove_chat(request: Value, aid: i64, pid: Value, chat: Value) -> Task {
+    Task::new(move |io| async move {
+        let (uid, known) = Python::attach(|py| -> PyResult<_> {
+            py.import("code_transport")?.call_method(
+                "project_request",
+                (&request, aid, &pid, &chat),
+                Some(&obj!(py,"owner"=>true)),
+            )?;
+            let uid = actor(request.bind(py))?;
+            let known = workspace_chat_known(
+                &py.import("state")?.getattr("DB")?,
+                &uid,
+                aid.into_pyobject(py)?.as_any(),
+                pid.bind(py),
+                chat.bind(py),
+                true,
+            )?;
+            py.import("code_chats")?
+                .call_method1("require_capability", (aid, "chat_manage"))?;
+            Ok((uid.extract()?, known))
+        })?;
+        if !known {
+            let reply = io
+                .wait(|py| {
+                    py.import("code_transport")?.call_method(
+                        "ask",
+                        (&request, aid, "chats"),
+                        Some(&obj!(py,"project"=>&pid)),
+                    )
+                })
+                .await?;
+            Python::attach(|py| {
+                let listed = reply.bind(py).call_method1("get", ("items",))?;
+                if !studio_session(&listed, chat.bind(py).extract()?) {
+                    return Err(denied(
+                        &py.import("code_chats")?.getattr("_refuse")?,
+                        409,
+                        "not_studio",
+                        "удалить можно только сессию, начатую в Студии",
+                    ));
+                }
+                Ok(())
+            })?;
+        }
+        let deleted = io
+            .wait(|py| {
+                py.import("code_transport")?.call_method(
+                    "ask",
+                    (&request, aid, "chat_delete"),
+                    Some(&obj!(py,"quiet"=>true,"project"=>&pid,"chat"=>&chat)),
+                )
+            })
+            .await;
+        Python::attach(|py| {
+            let c = py.import("code_chats")?;
+            if let Err(e) = deleted {
+                if !e.is_instance(py, &c.getattr("HTTPException")?) {
+                    return Err(e);
+                }
+                if e.value(py)
+                    .getattr("detail")?
+                    .get_item("code")?
+                    .ne("not_found")?
+                {
+                    c.call_method1("_warn", (&request, aid, "chat_delete", e.value(py)))?;
+                    return Err(e);
+                }
+            }
+            agent_forget_chat(
+                &py.import("state")?.getattr("DB")?,
+                uid,
+                aid,
+                pid.bind(py).extract()?,
+                chat.bind(py).extract()?,
+                &py.import("workspace")?.getattr("drop_chat")?,
+                &c.getattr("code_attention")?.getattr("forget")?,
+            )?;
+            Ok(py.None())
+        })
+    })
+}
+
+#[pyfunction]
+fn workspace_history(request: Value, aid: i64, pid: Value, chat: Value, before: Value) -> Task {
+    Task::new(move |io| async move {
+        let (attention, limit) = Python::attach(|py| -> PyResult<_> {
+            py.import("code_transport")?
+                .call_method1("project_request", (&request, aid, &pid, &chat))?;
+            let c = py.import("code_chats")?;
+            if before.is_none(py) {
+                Ok((
+                    c.getattr("code_attention")?
+                        .call_method1("revision", (aid, &pid, &chat))?
+                        .unbind(),
+                    c.getattr("HISTORY_TAIL")?.unbind(),
+                ))
+            } else {
+                Ok((py.None(), c.getattr("HISTORY_PAGE")?.unbind()))
+            }
+        })?;
+        let response=io.wait(|py|py.import("code_transport")?.call_method("ask",(&request,aid,"history"),
+            Some(&obj!(py,"quiet"=>true,"project"=>&pid,"chat"=>&chat,"before"=>before,"limit"=>limit)))).await;
+        Python::attach(|py| {
+            let c = py.import("code_chats")?;
+            let result = response.and_then(|data| {
+                let page = data.bind(py).cast::<PyDict>()?.copy()?;
+                if attention.is_truthy(py)? {
+                    page.set_item("attention", attention)?;
+                }
+                c.call_method1("_relay", (page,)).map(Bound::unbind)
+            });
+            match result {
+                Err(e) if e.is_instance(py, &c.getattr("HTTPException")?) => {
+                    if c.call_method1("_new_chat", (&request, aid, pid, chat, e.value(py)))?
+                        .is_truthy()?
+                    {
+                        return Ok(obj!(py,"items"=>PyList::empty(py),"start"=>0,"total"=>0)
+                            .into_any()
+                            .unbind());
+                    }
+                    c.call_method1("_warn", (request, aid, "history", e.value(py)))?;
+                    Err(e)
+                }
+                other => other,
+            }
+        })
+    })
+}
+
+#[pyfunction]
+fn workspace_live(request: Value, aid: i64, pid: Value, chat: Value) -> Task {
+    Task::new(move |io| async move {
+        Python::attach(|py| {
+            py.import("code_transport")?
+                .call_method1("project_request", (&request, aid, &pid, &chat))
+                .map(drop)
+        })?;
+        let mut studio = false;
+        let watched = io
+            .wait(|py| {
+                let c = py.import("code_chats")?;
+                studio = c
+                    .call_method1("chat_engine", (&request, aid, &chat))?
+                    .eq("studio")?;
+                c.call_method(
+                    "_watched",
+                    (&request, aid, &chat, "watch"),
+                    Some(&obj!(py,"quiet"=>true,"project"=>&pid)),
+                )
+            })
+            .await;
+        Python::attach(|py| {
+            let c = py.import("code_chats")?;
+            let (queue, body, error) = match watched {
+                Ok(pair) => {
+                    let (q, data): (Value, Value) = pair.extract(py)?;
+                    (q, data, py.None())
+                }
+                Err(e) if e.is_instance(py, &c.getattr("HTTPException")?) => {
+                    (py.None(), py.None(), e.into_value(py).into_any())
+                }
+                Err(e) => return Err(e),
+            };
+            let (queue, first) = workspace_watch_result(
+                request.bind(py),
+                (aid, pid.bind(py).clone(), chat.bind(py).clone()),
+                queue.bind(py),
+                body.bind(py),
+                error.bind(py),
+            )?;
+            let digest = request.bind(py).getattr("state")?.getattr("digest")?;
+            if queue.is_none() {
+                let idle = c.call_method(
+                    "_idle",
+                    (first, digest, (aid, pid)),
+                    Some(&obj!(py,"studio"=>studio)),
+                )?;
+                c.call_method("StreamingResponse",(idle,),Some(&obj!(py,"media_type"=>"text/event-stream","headers"=>c.getattr("SSE_HEADERS")?))).map(Bound::unbind)
+            } else {
+                c.call_method(
+                    "_Watch",
+                    (aid, chat, queue, digest),
+                    Some(&obj!(py,"first"=>first,"live"=>true,"pid"=>pid,"studio"=>studio)),
+                )
+                .map(Bound::unbind)
+            }
+        })
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(workspace_live, m)?)?;
+    m.add_function(wrap_pyfunction!(workspace_history, m)?)?;
+    m.add_function(wrap_pyfunction!(workspace_remove_chat, m)?)?;
+    m.add_function(wrap_pyfunction!(workspace_set_chat, m)?)?;
+    m.add_function(wrap_pyfunction!(workspace_branch, m)?)?;
     m.add_class::<WorkspaceSearch>()?;
     m.add_function(wrap_pyfunction!(workspace_watch_result, m)?)?;
     m.add_class::<WorkspaceFork>()?;

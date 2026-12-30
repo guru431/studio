@@ -6,7 +6,7 @@ import bridge
 import clock
 import code_transport
 import code_visualizations
-from studio_native import core
+from studio_native import core, execute
 import media
 import ocr_render
 import project_access
@@ -130,37 +130,7 @@ async def visualization(aid: int, pid: str, body: VisualizationBody, request: Re
 
 @router.get("/agents/{aid}/projects/{pid}/visualization/{token}")
 async def visualization_frame(aid: int, pid: str, token: str, request: Request):
-    code_transport.project_request(request, aid, pid)
-    kept = core.workspace_frame_lookup(request, (aid, pid), token, code_visualizations.VIEWS, clock.NOW, _refuse)
-    checks = own_agent, code_transport._session_open, _refuse
-    # Cached HTML must not bypass the computer's PIN or a lost link.
-    projects = await code_transport.ask(request, aid, "projects")
-    fragment, source = kept[4:6]
-    if source is None:
-        from my_files import web_preview
-
-        core.workspace_frame_ready(request, aid, kept, code_visualizations, checks)
-        return web_preview(fragment)
-    images = core.PreviewImages(code_visualizations.MAX_IMAGE_BYTES, code_transport.IMAGE_MAX)
-    if source:
-        project_dir = core.visualization_directory(projects, pid)
-        fragment, references = await asyncio.to_thread(code_visualizations.relative_images, fragment, source,
-                                                       project_dir, PATH_MAX)
-        for path, urls in references.items():
-            try:
-                data = await code_transport.ask(request, aid, 'raw', project=pid, path=check_path(path), quiet=True, passive=True)
-                raw, mime = await asyncio.to_thread(_image_bytes, data, max_bytes=images.limit)
-            except HTTPException as error:
-                if error.detail['code'] not in ('not_found', 'outside', 'invalid', 'path', 'too_large', 'not_image'):
-                    raise
-                continue
-            if not images.append(urls, data, mime, len(raw)):
-                break
-        if images.items:
-            await code_transport.ask(request, aid, 'projects', passive=True)
-    document = await asyncio.to_thread(code_visualizations.document, fragment, images.items)
-    headers = core.workspace_frame_ready(request, aid, kept, code_visualizations, checks)
-    return Response(document, media_type="text/html", headers=headers)
+    return await execute(core.workspace_visual_page(request, aid, pid, token))
 
 
 @router.post("/agents/{aid}/projects/{pid}/files/web-preview")
@@ -249,24 +219,7 @@ async def file_download(aid: int, pid: str, body: PathBody, request: Request):
 @router.post("/agents/{aid}/projects/{pid}/files/export-pdf")
 async def export_pdf(aid: int, pid: str, request: Request):
     """Текущий текст редактора. Мост проверяет доступ к проекту, сам текст ему не передаётся."""
-    import chat_exports
-
-    code_transport.project_request(request, aid, pid, edit=True)
-    markdown = core.workspace_pdf_mime(request.headers.get("content-type", ""), _refuse, BAD_BODY)
-    raw = await auth.small_body(request, FILE_MAX)
-    text = core.workspace_pdf_source(raw, _refuse, TOO_LARGE, BAD_BODY)
-
-    async def check():
-        projects = await code_transport.ask(request, aid, "projects", project=pid)
-        project_access.editable(request, aid, pid)
-        if not core.project_present(projects, pid):
-            raise _refuse(404, "not_found", "нет такого проекта")
-
-    await check()
-    async with chat_exports.pdf_slot(request.state.user.id):
-        document = await asyncio.to_thread(chat_exports.file_pdf_html, text, markdown=markdown)
-        pdf = await chat_exports.render_pdf_async(document)
-    await check()
+    pdf = await execute(core.workspace_export_document(request, aid, pid))
     return Response(pdf, media_type="application/pdf", headers={
         "Content-Disposition": media.disposition("document.pdf"), "Cache-Control": "no-store",
         "X-Content-Type-Options": "nosniff"})
@@ -278,11 +231,7 @@ async def file_archive(aid: int, pid: str, body: FileSelection, request: Request
     archive = _files.archive(body, RAW_MAX)
     try:
         async with asyncio.timeout(45):
-            while entry := archive.request():
-                op, path = entry
-                data = await code_transport.ask(request, aid, op, project=pid, path=path)
-                await asyncio.to_thread(archive.append, data, _files, clock.NOW)
-            output = archive.finish()
+            output = await execute(core.workspace_pack(request, aid, pid, archive, _files))
     except OverflowError:
         raise _refuse(413, "too_large", "Архив выбранных файлов больше 64 МиБ") from None
     except TimeoutError:
@@ -320,13 +269,10 @@ async def read(aid: int, pid: str, body: TextReadBody, request: Request):
 
 async def _text_preview(request: Request, aid: int, pid: str, path: str) -> Response:
     """Собирает один снимок файла по частям, проверяет UTF-8 и отдаёт исходные байты без JSON."""
-    preview = core.WorkspaceText(FILE_PREVIEW_MAX, FILE_PREVIEW_CHUNK)
-    while fields := preview.request():
-        if await request.is_disconnected():
-            return Response(status_code=499)
-        part = await code_transport.ask(request, aid, "read_part", project=pid, path=path, **fields)
-        await asyncio.to_thread(preview.append, part, _files)
-    return Response(preview.finish(), media_type="text/plain",
+    data = await execute(core.workspace_read_parts(request, aid, pid, path, (FILE_PREVIEW_MAX, FILE_PREVIEW_CHUNK), _files))
+    if data is None:
+        return Response(status_code=499)
+    return Response(data, media_type="text/plain",
                     headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
@@ -398,27 +344,5 @@ async def pdf(aid: int, pid: str, body: PdfPage, request: Request):
     из PDFS: память одна на пользователя и привязана к сессии — другая сессия без PIN памятью не пройдёт мимо
     `closed` моста. И из памяти страница — только после дешёвой просьбы `projects`: открыт ли компьютер этой
     сессии (заперлась и отперлась, новый канал, мост перезапущен, не на связи), решает мост, а не память."""
-    code_transport.project_request(request, aid, pid)
-    path = check_path(body.path)
-    preview = core.WorkspacePage(request, aid, pid, path, PDFS, clock.NOW())
-    if cached := preview.cached():
-        await code_transport.ask(request, aid, "projects")
-        data, pages = cached
-    else:
-        import office_preview
-
-        result = await code_transport.ask(request, aid, "raw", project=pid, path=path)
-        suffix = "." + path.rsplit(".", 1)[-1].lower()
-        if suffix in office_preview.EXTENSIONS:
-            try:
-                data = await office_preview.convert(await asyncio.to_thread(_raw_bytes, result), suffix)
-            except office_preview.PreviewError:
-                raise _refuse(422, "invalid", "Не удалось открыть предпросмотр файла") from None
-            pages = await _pdfium(ocr_render.pdf_page_count, data)
-        else:
-            data, pages = await _pdfium(_pdf_load, result)
-    if body.page > pages:
-        raise _refuse(404, "page", NO_PAGE)
-    png = await _pdfium(ocr_render.render_page, data, body.page - 1)
-    headers = preview.publish(request, PDFS, data, pages, code_transport.response_ready)
+    png, headers = await execute(core.workspace_render_page(request, aid, pid, body))
     return Response(png, media_type="image/png", headers=headers)

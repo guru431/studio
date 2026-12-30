@@ -333,7 +333,7 @@ fn video_poll_groups<'py>(
 }
 
 #[pyfunction]
-fn gallery_purge<'py>(
+pub(super) fn gallery_purge<'py>(
     db: &Obj<'py>,
     uid: i64,
     ident: &Obj<'py>,

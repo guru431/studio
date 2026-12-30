@@ -47,7 +47,7 @@ fn photo_start_queues(queues: &Bound<'_, PyDict>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn photo_upscale_request<'py>(uid: i64, fields: &Obj<'py>) -> PyResult<Triple<'py>> {
+pub(super) fn photo_upscale_request<'py>(uid: i64, fields: &Obj<'py>) -> PyResult<Triple<'py>> {
     let app = fields.py().import("images")?;
     let body = app
         .getattr("UpscaleIn")?
@@ -70,7 +70,7 @@ fn photo_upscale_request<'py>(uid: i64, fields: &Obj<'py>) -> PyResult<Triple<'p
 }
 
 #[pyfunction]
-fn photo_gateway_failure<'py>(
+pub(super) fn photo_gateway_failure<'py>(
     conn: &Obj<'py>,
     error: &Obj<'py>,
     timeout: &Obj<'py>,

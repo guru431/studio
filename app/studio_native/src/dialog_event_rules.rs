@@ -115,7 +115,7 @@ fn dialog_export_selection<'py>(body: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn dialog_export_error<'py>(detail: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
+pub(super) fn dialog_export_error<'py>(detail: &Obj<'py>) -> PyResult<Option<Bound<'py, PyDict>>> {
     if detail.is_instance_of::<PyDict>()
         && detail.call_method1("get", ("code",))?.eq("share_size")?
     {

@@ -123,17 +123,17 @@ impl DubbingText {
 /// Путь попадает в список уборки до первой записи в файл. Обрыв любой стадии
 /// оставляет вызывающей стороне полный набор временных файлов.
 #[pyclass(module = "studio_native._core")]
-struct DubbingWork {
+pub(super) struct DubbingWork {
     job: Py<PyAny>,
     store: Py<PyAny>,
     #[pyo3(get)]
-    paths: Py<PyList>,
+    pub(super) paths: Py<PyList>,
 }
 
 #[pymethods]
 impl DubbingWork {
     #[new]
-    fn new(py: Python<'_>, job: Py<PyAny>, store: Py<PyAny>) -> Self {
+    pub(super) fn new(py: Python<'_>, job: Py<PyAny>, store: Py<PyAny>) -> Self {
         Self {
             job,
             store,
@@ -141,13 +141,13 @@ impl DubbingWork {
         }
     }
 
-    fn temporary<'py>(&self, py: Python<'py>, suffix: &str) -> PyResult<V<'py>> {
+    pub(super) fn temporary<'py>(&self, py: Python<'py>, suffix: &str) -> PyResult<V<'py>> {
         let path = py.import("audio")?.call_method1("temp", (suffix,))?;
         self.paths.bind(py).append(&path)?;
         Ok(path)
     }
 
-    fn stage(&self, py: Python<'_>, label: &str) -> PyResult<()> {
+    pub(super) fn stage(&self, py: Python<'_>, label: &str) -> PyResult<()> {
         let job = self.job.bind(py);
         job.setattr("stage", label)?;
         job.setattr("stage_at", py.import("clock")?.call_method0("NOW")?)?;
@@ -155,7 +155,7 @@ impl DubbingWork {
         Ok(())
     }
 
-    fn output<'py>(
+    pub(super) fn output<'py>(
         &self,
         source: &V<'py>,
         subtitles: &V<'py>,
@@ -176,7 +176,7 @@ impl DubbingWork {
 const TOO_MANY: &str = "Разделите запись на фрагменты до 80 реплик";
 
 #[pyfunction]
-fn dubbing_cues(
+pub(super) fn dubbing_cues(
     segments: &V<'_>,
     duration: f64,
     maximum: usize,
@@ -236,7 +236,7 @@ fn dubbing_output<'py>(
 }
 
 #[pyfunction]
-fn dictation_input<'py>(
+pub(super) fn dictation_input<'py>(
     fields: &D<'py>,
     languages: &V<'py>,
     error: &V<'py>,
@@ -251,7 +251,7 @@ fn dictation_input<'py>(
 }
 
 #[pyfunction]
-fn dictation_source<'py>(
+pub(super) fn dictation_source<'py>(
     uid: i64,
     dialog: &V<'py>,
     chat: &V<'py>,
@@ -267,7 +267,7 @@ fn dictation_source<'py>(
 }
 
 #[pyfunction]
-fn dictation_deadline(
+pub(super) fn dictation_deadline(
     conn: &V<'_>,
     model: &V<'_>,
     options: &V<'_>,
@@ -282,7 +282,7 @@ fn dictation_deadline(
 }
 
 #[pyfunction]
-fn speech_limit_lookup<'py>(
+pub(super) fn speech_limit_lookup<'py>(
     conn: &V<'py>,
     model: &V<'py>,
     options: &V<'py>,
@@ -308,7 +308,7 @@ fn speech_limit_lookup<'py>(
 }
 
 #[pyfunction]
-fn speech_limit_result<'py>(
+pub(super) fn speech_limit_result<'py>(
     cache: &D<'py>,
     key: &V<'py>,
     reply: &V<'py>,
@@ -376,7 +376,11 @@ fn speech_preset_list<'py>(conn: &V<'py>, model: &V<'py>, options: &V<'py>) -> P
 }
 
 #[pyfunction]
-fn speech_sound<'py>(reply: &V<'py>, mime: &V<'py>, error: &V<'py>) -> PyResult<Pair<'py>> {
+pub(super) fn speech_sound<'py>(
+    reply: &V<'py>,
+    mime: &V<'py>,
+    error: &V<'py>,
+) -> PyResult<Pair<'py>> {
     let content = reply.getattr("content")?;
     if !speech_audio_valid(&content, &reply.getattr("headers")?)? {
         return Err(PyErr::from_value(
@@ -457,54 +461,62 @@ async fn available(io: &Io, job: &Value, request: DubRequest<'_>) -> PyResult<Va
 
 #[pyfunction]
 fn dubbing_translate(job: Value, cues: Value, delta: Value) -> Task {
-    Task::new(move |io| async move {
-        let (mut text, lang, opts) = Python::attach(|py| -> PyResult<_> {
-            let prefs = py
-                .import("translate")?
-                .call_method1("preferences", (job.getattr(py, "user_id")?,))?;
-            let opts = obj!(py, "glossary"=>prefs.get_item(0)?, "tone"=>prefs.get_item(1)?, "subtitle"=>true);
-            let language = job.getattr(py, "language")?;
-            let text = DubbingText::new(cues.bind(py), language.bind(py).extract()?)?;
-            let lang = if language.is_truthy(py)? {
-                language.extract::<String>(py)?
-            } else {
-                py.import("translate_text")?.getattr("AUTO")?.extract()?
-            };
-            Ok((text, lang, opts.unbind()))
+    Task::new(move |io| translate_cues(io, job, cues, delta))
+}
+
+pub(super) async fn translate_cues(
+    io: Io,
+    job: Value,
+    cues: Value,
+    delta: Value,
+) -> PyResult<Value> {
+    let (mut text, lang, opts) = Python::attach(|py| -> PyResult<_> {
+        let prefs = py
+            .import("translate")?
+            .call_method1("preferences", (job.getattr(py, "user_id")?,))?;
+        let opts =
+            obj!(py, "glossary"=>prefs.get_item(0)?, "tone"=>prefs.get_item(1)?, "subtitle"=>true);
+        let language = job.getattr(py, "language")?;
+        let text = DubbingText::new(cues.bind(py), language.bind(py).extract()?)?;
+        let lang = if language.is_truthy(py)? {
+            language.extract::<String>(py)?
+        } else {
+            py.import("translate_text")?.getattr("AUTO")?.extract()?
+        };
+        Ok((text, lang, opts.unbind()))
+    })?;
+    while let Some((line, blocks)) = text.current() {
+        Python::attach(|py| opts.bind(py).set_item("blocks", blocks))?;
+        let request = DubRequest::Translate {
+            text: &line,
+            source: &lang,
+            delta: &delta,
+            options: &opts,
+        };
+        let reply = available(&io, &job, request).await?;
+        Python::attach(|py| text.append(reply.bind(py).extract()?))?;
+    }
+    while let Some((line, prompt)) = Python::attach(|py| {
+        text.next_shortening(
+            cues.bind(py),
+            py.import("speeches")?.getattr("SAY_MAX")?.extract()?,
+            &py.import("prompt_catalog")?.getattr("render")?,
+            &py.import("audio")?.getattr("AudioError")?,
+        )
+    })? {
+        let compact = Python::attach(|py| -> PyResult<_> {
+            Ok(obj!(py,"system_override"=>prompt).unbind())
         })?;
-        while let Some((line, blocks)) = text.current() {
-            Python::attach(|py| opts.bind(py).set_item("blocks", blocks))?;
-            let request = DubRequest::Translate {
-                text: &line,
-                source: &lang,
-                delta: &delta,
-                options: &opts,
-            };
-            let reply = available(&io, &job, request).await?;
-            Python::attach(|py| text.append(reply.bind(py).extract()?))?;
-        }
-        while let Some((line, prompt)) = Python::attach(|py| {
-            text.next_shortening(
-                cues.bind(py),
-                py.import("speeches")?.getattr("SAY_MAX")?.extract()?,
-                &py.import("prompt_catalog")?.getattr("render")?,
-                &py.import("audio")?.getattr("AudioError")?,
-            )
-        })? {
-            let compact = Python::attach(|py| -> PyResult<_> {
-                Ok(obj!(py,"system_override"=>prompt).unbind())
-            })?;
-            let request = DubRequest::Translate {
-                text: &line,
-                source: "ru",
-                delta: &delta,
-                options: &compact,
-            };
-            let reply = available(&io, &job, request).await?;
-            Python::attach(|py| text.accept_shortening(reply.bind(py).extract()?))?;
-        }
-        Python::attach(|py| text.translated.into_py_any(py))
-    })
+        let request = DubRequest::Translate {
+            text: &line,
+            source: "ru",
+            delta: &delta,
+            options: &compact,
+        };
+        let reply = available(&io, &job, request).await?;
+        Python::attach(|py| text.accept_shortening(reply.bind(py).extract()?))?;
+    }
+    Python::attach(|py| text.translated.into_py_any(py))
 }
 
 async fn dub_voice(io: &Io, job: &Value) -> PyResult<Value> {
@@ -538,101 +550,108 @@ fn dubbing_synthesize(
     original: Py<PyList>,
     translated: Cues,
 ) -> Task {
-    Task::new(move |io| async move {
-        let job =
-            Python::attach(|py| -> PyResult<_> { Ok(work.try_borrow(py)?.job.clone_ref(py)) })?;
-        let fallback = dub_voice(&io, &job).await?;
-        let (sounds, timings, mode) = Python::attach(|py| -> PyResult<_> {
-            let mode = job
-                .bind(py)
-                .getattr("dubbing")?
-                .get_item("mode")?
-                .extract::<String>()?;
-            Ok((PyList::empty(py).unbind(), PyList::empty(py).unbind(), mode))
-        })?;
-        for (i, (start, end, line)) in translated.into_iter().enumerate() {
-            Python::attach(|py| work.try_borrow(py)?.stage(py, "озвучиваю реплики"))?;
-            let mut reference = None;
-            if let Some(span) = dub_sample(start, end, &mode) {
-                let sample = Python::attach(|py| {
-                    work.try_borrow(py)?
-                        .temporary(py, ".wav")
-                        .map(Bound::unbind)
-                })?;
-                let data = io
-                    .wait(|py| {
-                        py.import("video_dub")?
-                            .call_method1("_sample", (&src, sample, span, start))
-                    })
-                    .await?;
-                if !Python::attach(|py| data.is_none(py)) {
-                    reference = Some(Python::attach(|py| {
-                        (data, original.bind(py).get_item(i)?.get_item(2)?).into_py_any(py)
-                    })?);
-                }
-            }
-            let request = DubRequest::Say {
-                text: &line,
-                reference: reference.as_ref().unwrap_or(&fallback),
-            };
-            let reply = match available(&io, &job, request).await {
-                Err(e)
-                    if reference.is_some()
-                        && Python::attach(|py| -> PyResult<bool> {
-                            Ok(e.is_instance(py, &py.import("speech")?.getattr("BadRequest")?))
-                        })? =>
-                {
-                    available(
-                        &io,
-                        &job,
-                        DubRequest::Say {
-                            text: &line,
-                            reference: &fallback,
-                        },
-                    )
-                    .await?
-                }
-                result => result?,
-            };
-            let (path, raw) = Python::attach(|py| -> PyResult<_> {
-                let reply = reply.bind(py);
-                let suffix = if reply.get_item(1)?.eq("audio/wav")? {
-                    ".wav"
-                } else {
-                    ".mp3"
-                };
-                Ok((
-                    work.try_borrow(py)?.temporary(py, suffix)?.unbind(),
-                    reply.get_item(0)?.unbind(),
-                ))
+    Task::new(move |io| synthesize_cues(io, work, src, original, translated))
+}
+
+pub(super) async fn synthesize_cues(
+    io: Io,
+    work: Py<DubbingWork>,
+    src: Value,
+    original: Py<PyList>,
+    translated: Cues,
+) -> PyResult<Value> {
+    let job = Python::attach(|py| -> PyResult<_> { Ok(work.try_borrow(py)?.job.clone_ref(py)) })?;
+    let fallback = dub_voice(&io, &job).await?;
+    let (sounds, timings, mode) = Python::attach(|py| -> PyResult<_> {
+        let mode = job
+            .bind(py)
+            .getattr("dubbing")?
+            .get_item("mode")?
+            .extract::<String>()?;
+        Ok((PyList::empty(py).unbind(), PyList::empty(py).unbind(), mode))
+    })?;
+    for (i, (start, end, line)) in translated.into_iter().enumerate() {
+        Python::attach(|py| work.try_borrow(py)?.stage(py, "озвучиваю реплики"))?;
+        let mut reference = None;
+        if let Some(span) = dub_sample(start, end, &mode) {
+            let sample = Python::attach(|py| {
+                work.try_borrow(py)?
+                    .temporary(py, ".wav")
+                    .map(Bound::unbind)
             })?;
-            io.wait(|py| {
-                py.import("audio")?
-                    .call_method1("file_io", (path.getattr(py, "write_bytes")?, raw))
-            })
-            .await?;
-            let length = io
-                .wait(|py| py.import("audio")?.call_method1("probe", (&path,)))
+            let data = io
+                .wait(|py| {
+                    py.import("video_dub")?
+                        .call_method1("_sample", (&src, sample, span, start))
+                })
                 .await?;
-            Python::attach(|py| {
-                let original = original.bind(py);
-                let next = if i + 1 < original.len() {
-                    Some(original.get_item(i + 1)?.get_item(0)?.extract()?)
-                } else {
-                    None
-                };
-                dubbing_add_sound(
-                    sounds.bind(py),
-                    timings.bind(py),
-                    path.bind(py),
-                    (start, end, next),
-                    length.extract(py)?,
-                    &py.import("audio")?.getattr("AudioError")?,
-                )
-            })?;
+            if !Python::attach(|py| data.is_none(py)) {
+                reference = Some(Python::attach(|py| {
+                    (data, original.bind(py).get_item(i)?.get_item(2)?).into_py_any(py)
+                })?);
+            }
         }
-        Python::attach(|py| (sounds, timings).into_py_any(py))
-    })
+        let request = DubRequest::Say {
+            text: &line,
+            reference: reference.as_ref().unwrap_or(&fallback),
+        };
+        let reply = match available(&io, &job, request).await {
+            Err(e)
+                if reference.is_some()
+                    && Python::attach(|py| -> PyResult<bool> {
+                        Ok(e.is_instance(py, &py.import("speech")?.getattr("BadRequest")?))
+                    })? =>
+            {
+                available(
+                    &io,
+                    &job,
+                    DubRequest::Say {
+                        text: &line,
+                        reference: &fallback,
+                    },
+                )
+                .await?
+            }
+            result => result?,
+        };
+        let (path, raw) = Python::attach(|py| -> PyResult<_> {
+            let reply = reply.bind(py);
+            let suffix = if reply.get_item(1)?.eq("audio/wav")? {
+                ".wav"
+            } else {
+                ".mp3"
+            };
+            Ok((
+                work.try_borrow(py)?.temporary(py, suffix)?.unbind(),
+                reply.get_item(0)?.unbind(),
+            ))
+        })?;
+        io.wait(|py| {
+            py.import("audio")?
+                .call_method1("file_io", (path.getattr(py, "write_bytes")?, raw))
+        })
+        .await?;
+        let length = io
+            .wait(|py| py.import("audio")?.call_method1("probe", (&path,)))
+            .await?;
+        Python::attach(|py| {
+            let original = original.bind(py);
+            let next = if i + 1 < original.len() {
+                Some(original.get_item(i + 1)?.get_item(0)?.extract()?)
+            } else {
+                None
+            };
+            dubbing_add_sound(
+                sounds.bind(py),
+                timings.bind(py),
+                path.bind(py),
+                (start, end, next),
+                length.extract(py)?,
+                &py.import("audio")?.getattr("AudioError")?,
+            )
+        })?;
+    }
+    Python::attach(|py| (sounds, timings).into_py_any(py))
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

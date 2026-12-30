@@ -458,14 +458,20 @@ impl ScanRun {
     }
 }
 
+pub(super) async fn process_pages(io: Io, job: Value, row: Value, lines: bool) -> PyResult<Value> {
+    let (uid, mcp) = Python::attach(|py| -> PyResult<_> {
+        let job = job.bind(py);
+        Ok((
+            job.getattr("user_id")?.extract()?,
+            !job.getattr("mcp_source")?.is_none(),
+        ))
+    })?;
+    ScanRun { io, job, uid, mcp }.run(row, lines).await
+}
+
 #[pyfunction]
-fn scan_run_pages(job: &Obj<'_>, row: Value, lines: bool) -> PyResult<Task> {
-    let uid = job.getattr("user_id")?.extract()?;
-    let mcp = !job.getattr("mcp_source")?.is_none();
-    let job = job.clone().unbind();
-    Ok(Task::new(move |io| {
-        ScanRun { io, job, uid, mcp }.run(row, lines)
-    }))
+fn scan_run_pages(job: Value, row: Value, lines: bool) -> Task {
+    Task::new(move |io| process_pages(io, job, row, lines))
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

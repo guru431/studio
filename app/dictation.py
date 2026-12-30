@@ -17,13 +17,8 @@ import logging
 from fastapi import APIRouter, HTTPException, Request
 
 import cleaner_route
-import clock
-import forms
 import sections
-import model_options
-import speech
-from image_upload import UploadError
-from studio_native import core
+from studio_native import core, execute
 
 MAX_AUDIO = 8 * 1024 * 1024                      # две минуты записи браузера — с большим запасом
 FORM_SLACK = 64 * 1024
@@ -39,51 +34,17 @@ class CardBusy(Exception):
 
 
 async def _recognize(conn, model: str, data: bytes, mime: str, name: str, language: "str | None") -> str:
-    deadline = core.dictation_deadline(conn, model, model_options.get, clock.NOW, BUDGET_SEC)
-    if deadline is None:
-        return await speech.dictate(conn, model, data, mime, name, language)
-    while True:
-        await speech.free_card(conn)                          # и перед повтором: кончившуюся генерацию картинок
-        try:
-            return await speech.dictate(conn, model, data, mime, name, language)
-        except speech.Busy:
-            if clock.NOW() + RETRY_SEC >= deadline:
-                raise CardBusy from None
-            await clock.SLEEP(RETRY_SEC)
+    return await execute(core.dictation_recognize(conn, model, (data, mime, name), language))
 
 
 @router.post("")
 async def dictate(request: Request):
-    uid = request.state.user.id
-    try:
-        raw = await forms.read_body(request, MAX_AUDIO + FORM_SLACK)
-        fields, data, mime, name = await asyncio.to_thread(
-            forms.audio_form, raw, request.headers.get("content-type", ""), max_bytes=MAX_AUDIO)
-    except UploadError as e:
-        raise HTTPException(*core.audio_input_error(e)) from None
-    del raw
-    language, dialog, chat_id = core.dictation_input(fields, speech.LANGUAGES, HTTPException)
-    return {"text": await recognize(uid, data, mime, name, language, dialog=dialog, chat_id=chat_id)}
+    form = await execute(core.speech_receive_form(request, MAX_AUDIO, FORM_SLACK))
+    return await execute(core.dictation_submit(request.state.user.id, form))
 
 
 async def recognize(uid: int, data: bytes, mime: str, name: str, language: "str | None" = None, *,
                     dialog: "int | None" = None, chat_id: "str | None" = None) -> str:
     """Распознать запись моделью голосового ввода, с теми же сроком и отказами для образца голоса. `dialog` —
     подключение диалога, в чьё поле идёт текст: через Cleaner — внешняя модель отказывает до отправки звука."""
-    conn, model = core.dictation_source(uid, dialog, chat_id, sections.resolve, cleaner_route.refuse_dialog_speech)
-    try:
-        text = await asyncio.wait_for(_recognize(conn, model, data, mime, name, language), BUDGET_SEC)
-    except TimeoutError:
-        log.info("пользователь %d: голосовой ввод — дольше %d с", uid, BUDGET_SEC)
-        raise HTTPException(*core.dictation_error("timeout", BUDGET_SEC)) from None
-    except CardBusy:
-        log.info("пользователь %d: голосовой ввод — карта занята дольше %d с", uid, BUDGET_SEC)
-        raise HTTPException(*core.dictation_error("card", BUDGET_SEC)) from None
-    except speech.Busy:
-        log.info("пользователь %d: голосовой ввод — модель занята", uid)
-        raise HTTPException(*core.dictation_error("busy", BUDGET_SEC)) from None
-    except speech.SpeechError as e:
-        log.info("пользователь %d: голосовой ввод — отказ службы", uid)
-        raise HTTPException(502, {"code": "speech", "message": str(e)}) from None
-    log.info("пользователь %d: голосовой ввод", uid)
-    return text
+    return await execute(core.dictation_run(uid, (data, mime, name), language, dialog, chat_id))

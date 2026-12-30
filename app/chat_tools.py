@@ -22,11 +22,10 @@ import chat_projects
 import chat_tables
 import knowledge
 import memory
-import protected_policy
 import prompt_catalog
 import state
 import web
-from studio_native import core
+from studio_native import core, execute
 
 QUESTION_MAX = 500
 OPTIONS_MAX = 6
@@ -116,12 +115,7 @@ async def _memory(task, call) -> dict:
     """`memory_save` / `memory_forget`: только при `users.memory_on`; `memory_save` после защищённого источника —
     MEMORY_PROTECTED. Шаг текста записи не хранит (память — шифром),
     `memory_forget` принимает номер из блока — первые знаки id своей записи."""
-    checks = chat_projects.scope, protected_policy.dialog, _args, HTTPException
-    labels = MEMORY_OFF, MEMORY_PROTECTED, MEMORY_SAVED, MEMORY_GONE, MEMORY_FORGOTTEN
-    step, view = core.dialog_memory_action(task, call, memory, checks, labels)
-    if view is not None:
-        await chat_pending.pause(task, "confirm", call, view)
-    return step
+    return await execute(core.chat_memory_request(task, call))
 
 
 def _knowledge_spec(task) -> dict:
@@ -130,20 +124,7 @@ def _knowledge_spec(task) -> dict:
 
 
 async def _knowledge(task, call) -> dict:
-    args = _args(call.arguments) or {}
-    parsed = core.knowledge_arguments(args, knowledge.QUERY_MAX)
-    if parsed is None:
-        return {"kind": "knowledge", "error": KNOWLEDGE_ARGS}
-    query, ids, filtered = parsed
-    scope, internal = core.knowledge_search_scope(task, ids, knowledge, protected_policy.dialog)
-    if filtered:
-        import knowledge_records
-        try:
-            return await knowledge_records.filtered(task, args, scope, internal)
-        except (ValueError, TypeError, HTTPException):
-            return {"kind": "knowledge", "error": KNOWLEDGE_ARGS}
-    hits = await knowledge.search(task.user_id, query, **scope, cache=task.knowledge_cache, internal=internal)
-    return core.knowledge_tool_result(query, hits, knowledge.hits_view(hits), knowledge.NOTHING)
+    return await execute(core.chat_knowledge_request(task, call))
 
 
 def _ask_view(arguments: str) -> "dict | None":
@@ -155,8 +136,4 @@ async def call(task, call) -> dict:
     """Вызов встроенного инструмента: шаг ответа. `ask_user` с верными аргументами ставит ход на паузу
     (`task.paused`): шаг даст ответ пользователя (`answer_step`). Внутри части (`task.part`) имена PART_EXCLUDED —
     отказ NOT_IN_PART; `run_part`, дошедший сюда, модели не предлагали — web.NOT_OFFERED."""
-    operation, step = core.chat_builtin(task, call)
-    if operation is None:
-        return step
-    result = await operation
-    return step if step is not None else result
+    return await execute(core.chat_run_builtin(task, call))

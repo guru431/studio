@@ -20,7 +20,7 @@ import office_preview
 import ytdlp_versions
 from media_broker import exchange
 from media_sandbox import restrict, supported
-from studio_native import core
+from studio_native import core, execute
 
 TOOLS = Path(os.environ.get("STUDIO_MEDIA_TOOLS", "/opt/studio/video-tools"))
 YTDLP = "Downloading_from_YouTube_v21.sh"
@@ -119,31 +119,16 @@ async def proxy_socket(path):
 
 
 async def job_services(path, proxy, service_key):
-    reader, writer = await asyncio.open_unix_connection(path.parent / "egress.sock")
-    try:
-        writer.write(core.broker_worker_packet(b"C", path.name, b""))
-        await writer.drain()
-        counts = core.json_decode(await asyncio.wait_for(reader.read(4096), 5))
-        return core.worker_job_services(counts, proxy, service_key)
-    finally:
-        writer.close()
+    return await execute(core.worker_broker_request(path, (proxy, service_key)))
 
 
 async def job_allowed(path):
     """True for an active owner, False for a revoked job, None while Studio is offline."""
-    writer = None
     try:
         async with asyncio.timeout(3):
-            reader, writer = await asyncio.open_unix_connection(path.parent / "egress.sock")
-            writer.write(core.broker_worker_packet(b"A", path.name, b""))
-            await writer.drain()
-            answer = await reader.readexactly(1)
-            return answer == b"1"
+            return await execute(core.worker_broker_request(path, None)) == b"1"
     except (OSError, EOFError, TimeoutError):
         return None
-    finally:
-        if writer is not None:
-            writer.close()
 
 
 def output_paths(path):
@@ -307,19 +292,7 @@ async def main():
         office = None
     sound = await audio_worker.start(root)
     try:
-        while not stop.is_set():
-            if queue.maintenance(reap, os.environ):
-                binary = await asyncio.to_thread(ytdlp_versions.active, "yt-dlp")
-                if queue.changed(binary):
-                    queue.update(binary, await asyncio.to_thread(version, binary, "--version"))
-            try:
-                selected = queue.select()
-            except FileNotFoundError:
-                continue
-            if selected is not None:
-                queue.launch(selected, await job_allowed(selected), Job)
-            queue.heartbeat()
-            await asyncio.sleep(1)
+        await execute(core.media_worker_loop(sys.modules[__name__], queue, stop))
     finally:
         if office is not None:
             office.close()

@@ -1,5 +1,7 @@
 //! Сводный список устройств, активность сеансов, кэши просмотра и поток наблюдателя.
 use crate::{
+    async_task::Task,
+    bridge_access::bridge_first_event,
     bridge_access::checked,
     device_catalog::device_details,
     event_feed::{bridge_event_line, bridge_sse},
@@ -8,8 +10,10 @@ use crate::{
     sessions::agent_activity,
     turn_wire::turn_limits,
 };
+use pyo3::exceptions::PyTimeoutError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet};
+use pyo3::types::{PyString, PyTuple};
 use std::collections::HashSet;
 
 type Value<'py> = Bound<'py, PyAny>;
@@ -27,6 +31,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(activity_visible, m)?)?;
     m.add_function(wrap_pyfunction!(expire_agent_previews, m)?)?;
     m.add_function(wrap_pyfunction!(forget_agent_preview, m)?)?;
+    m.add_function(wrap_pyfunction!(bridge_events_stream, m)?)?;
     m.add_class::<AgentFeed>()
 }
 
@@ -99,7 +104,7 @@ pub(super) fn agent_devices<'py>(
 }
 
 #[pyfunction]
-fn refresh_targets<'py>(
+pub(super) fn refresh_targets<'py>(
     rows: &List<'py>,
     links: &Dict<'py>,
     uid: i64,
@@ -265,6 +270,91 @@ fn forget_agent_preview(
         }
     }
     Ok(())
+}
+
+#[pyfunction]
+fn bridge_events_stream(
+    q: Py<PyAny>,
+    first: Option<Py<PyTuple>>,
+    live: bool,
+    digest: Py<PyAny>,
+    access: Py<PyAny>,
+    studio: bool,
+) -> Task {
+    Task::new(move |io| async move {
+        let (initial, finished) = Python::attach(|py| {
+            bridge_first_event(
+                first.as_ref().map(|v| v.bind(py)),
+                digest.bind(py),
+                access.bind(py),
+                studio,
+                &py.import("code_transport")?.getattr("_stream_open")?,
+            )
+        })?;
+        drop(first);
+        if let Some(line) = initial {
+            io.emit(Python::attach(|py| {
+                PyString::new(py, &line).into_any().unbind()
+            }))
+            .await?;
+        }
+        if finished {
+            return Ok(Python::attach(|py| py.None()));
+        }
+        let mut feed = Python::attach(|py| -> PyResult<_> {
+            Ok(AgentFeed::new(
+                live,
+                !access.is_none(py),
+                studio,
+                py.import("clock")?.call_method0("NOW")?.extract()?,
+            ))
+        })?;
+        loop {
+            let event = io
+                .wait(|py| {
+                    py.import("asyncio")?.call_method1(
+                        "wait_for",
+                        (
+                            q.bind(py).call_method0("get")?,
+                            py.import("code_transport")?.getattr("PING_SEC")?,
+                        ),
+                    )
+                })
+                .await;
+            let (line, done) = Python::attach(|py| {
+                let transport = py.import("code_transport")?;
+                let item = match event.as_ref() {
+                    Ok(v) => v.bind(py).extract()?,
+                    Err(e) if e.is_instance_of::<PyTimeoutError>(py) => {
+                        ("ping", py.None().into_bound(py))
+                    }
+                    Err(e) => return Err(e.clone_ref(py)),
+                };
+                feed.receive(
+                    item,
+                    &q.bind(py).getattr("user_id")?,
+                    (
+                        py.import("clock")?.call_method0("NOW")?.extract()?,
+                        transport.getattr("CHECK_SEC")?.extract()?,
+                    ),
+                    (
+                        digest.bind(py).clone(),
+                        access.bind(py).clone(),
+                        transport.getattr("_stream_open")?,
+                    ),
+                )
+            })?;
+            if let Some(line) = line {
+                io.emit(Python::attach(|py| {
+                    PyString::new(py, &line).into_any().unbind()
+                }))
+                .await?;
+            }
+            if done {
+                return Ok(Python::attach(|py| py.None()));
+            }
+        }
+    })
 }
 
 #[pyclass]

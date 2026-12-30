@@ -63,7 +63,7 @@ impl FinishUnstarted {
 }
 
 #[pyfunction]
-fn audio_dispatch_next<'py>(
+pub(super) fn audio_dispatch_next<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     recording: bool,
@@ -268,7 +268,7 @@ fn restricted<'py>(app: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn recording_reserve<'py>(
+pub(super) fn recording_reserve<'py>(
     uid: i64,
     request: &Obj<'py>,
     engine: Triple<'py>,
@@ -291,7 +291,7 @@ fn recording_reserve<'py>(
 }
 
 #[pyfunction]
-fn recording_recheck(
+pub(super) fn recording_recheck(
     uid: &Obj<'_>,
     request: &Obj<'_>,
     source: &Obj<'_>,
@@ -423,7 +423,7 @@ fn speech_output_part<'py>(file: &Obj<'py>, spec: Option<&str>) -> PyResult<Part
 }
 
 #[pyfunction]
-fn speech_preview_failure(uid: i64, error: &Obj<'_>, probe: bool) -> PyResult<()> {
+pub(super) fn speech_preview_failure(uid: i64, error: &Obj<'_>, probe: bool) -> PyResult<()> {
     let py = error.py();
     let app = py.import(if probe { "voices" } else { "speeches" })?;
     let limit = app.getattr(if probe {

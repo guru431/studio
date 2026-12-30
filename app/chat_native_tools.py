@@ -11,7 +11,7 @@ import library_search
 import media
 import state
 import upstream
-from studio_native import core
+from studio_native import core, execute
 
 
 SPECS, NAMES = core.chat_project_schemas()
@@ -42,21 +42,7 @@ async def call(task, action, args):
     if action not in commands(task):
         return step | {"error": "Укажите команду в начале сообщения."}
     try:
-        uid = task.user_id
-        operation, pid, plan = core.project_tool_start(task, action, args)
-        if operation is None:
-            return plan
-        reply, file = core.project_tool_result(action, plan, await operation)
-        if reply is not None:
-            return reply
-
-        def still_allowed():
-            checks = project, library_search.recall, knowledge_records.document, selected
-            return core.dialog_project_verify(task, pid, action, plan, checks)
-
-        names = await files.store_attachments(uid, task.chat_id, task.message_id, [file],
-                                              limit=chat_documents.MAX_FILES, finalize=still_allowed)
-        return step | {"documents": 1, "text": "Под ответом доступен файл " + names[0]}
+        return await execute(core.chat_project_action(task, action, args))
     except (ValueError, KeyError, TypeError, AttributeError, OSError, HTTPException, media.StorageError,
             documents.DocumentError, httpx.HTTPError, upstream.UpstreamRefused):
         return step | {"error": "Проверьте параметры, доступ к личному проекту и размер файлов."}

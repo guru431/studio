@@ -20,7 +20,6 @@ from typing import Literal
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-import httpx
 from cryptography.fernet import InvalidToken
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -36,7 +35,7 @@ import clock
 import ntfy
 import security
 import state
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api")
@@ -169,15 +168,7 @@ async def notify(user_id: int, body: str | dict[str, str], href: str, tag: str, 
                  title: str | dict[str, str] = TITLES, skip: frozenset[str] = frozenset()) -> None:
     """Уведомление живым сессиям активной учётки; 404 и 410 — подписки больше нет. `body` и `title` — строка или
     {язык: текст}: каждой подписке — на её `lang`. `skip` — сессии, которым не слать (на экране)."""
-    delivery = core.PushDelivery(state.DB, user_id, clock.NOW(), skip, ntfy.LANGS[0], TTL_SEC)
-    while post := delivery.next_post(state.DB, (title, body), href, tag, (clock.NOW, vapid_header, encrypt)):
-        endpoint, headers, content = post
-        try:
-            r = await state.HTTP.post(endpoint, content=content, headers=headers)
-        except httpx.HTTPError:
-            log.warning("push: сбой сети")
-            continue
-        delivery.delivered(state.DB, endpoint, r.status_code, log)
+    await execute(core.push_send(user_id, body, href, tag, title, skip))
 
 
 def _local_minute(now: float, zone: str) -> int:
@@ -203,12 +194,8 @@ def notify_later(user_id: int, body: str | dict[str, str], href: str, tag: str, 
     часы (`muted`), не слать. `skip` — ещё сессии, которым не слать (напоминание — только тем, кому оно пора)."""
     skip = skip | muted(user_id, kind) | (on_screen() if quiet else frozenset())
 
-    async def run():
-        results = await asyncio.gather(notify(user_id, body, href, tag, title=title, skip=skip),
-                                       ntfy.notify(user_id, body, href, title=title, skip=skip), return_exceptions=True)
-        for index, name in core.notification_failures(results, False):
-            log.warning("%s: сбой (%s)", ("push", "ntfy")[index], name)
-    task = asyncio.get_running_loop().create_task(run())
+    delivery = core.notify_channels(user_id, body, href, tag, title, skip)
+    task = asyncio.get_running_loop().create_task(execute(delivery))
     TASKS.add(task)
     task.add_done_callback(TASKS.discard)
 

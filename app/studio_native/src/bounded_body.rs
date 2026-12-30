@@ -83,7 +83,7 @@ impl BoundedBody {
 }
 
 #[pyfunction]
-fn read_limited(stream: &Value<'_>, limit: usize) -> PyResult<Task> {
+pub(super) fn read_limited(stream: &Value<'_>, limit: usize) -> PyResult<Task> {
     let iter = stream
         .py()
         .import("builtins")?

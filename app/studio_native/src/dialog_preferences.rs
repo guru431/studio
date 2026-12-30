@@ -38,7 +38,7 @@ type Checks<'py> = (
 );
 
 #[pyfunction]
-fn dialog_model_controls<'py>(
+pub(super) fn dialog_model_controls<'py>(
     uid: &Obj<'py>,
     row: &Obj<'py>,
     conn: &Obj<'py>,

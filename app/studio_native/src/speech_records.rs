@@ -111,7 +111,7 @@ pub(super) fn speech_chat_cursor<'py>(
 }
 
 #[pyfunction]
-fn speech_release_models<'py>(options: &Dict<'py>) -> PyResult<Vec<Value<'py>>> {
+pub(super) fn speech_release_models<'py>(options: &Dict<'py>) -> PyResult<Vec<Value<'py>>> {
     let mut models = Vec::new();
     for (name, option) in options {
         if option.call_method1("get", ("format",))?.eq("description")? {

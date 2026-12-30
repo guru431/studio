@@ -1,9 +1,11 @@
 //! Вход, дополнительное подтверждение и привязка ключей с обязательной проверкой владельца.
 use crate::{
     agent_json::{default_json, json_decode},
+    async_task::{Task, Value},
     identity_records::{authenticator_login, authenticator_record, mail_recipient},
     login_store::{login_confirm_finish, login_confirm_prepare, login_success},
     session_checks::{passkey_register, session_gate},
+    session_rules::{session_cache, session_requires_guard},
     session_state::login_delay,
     sqlite::Obj,
 };
@@ -556,7 +558,109 @@ pub(super) fn session_unlocked(
     Ok(())
 }
 
+// Явно различаем открытый маршрут, отказ с готовым ответом и вызов в контексте сессии.
+enum Route {
+    Open,
+    Denied(Value),
+    Session {
+        digest: Value,
+        renewed: bool,
+        locked: Option<Value>,
+    },
+}
+
+fn admit(request: &Obj<'_>) -> PyResult<Route> {
+    let py = request.py();
+    let auth = py.import("auth")?;
+    let path = request.getattr("url")?.getattr("path")?;
+    if !session_requires_guard(path.extract()?, &auth.getattr("OPEN_API")?)? {
+        return Ok(Route::Open);
+    }
+    let cookie = auth.getattr("COOKIE")?;
+    let sid = request
+        .getattr("cookies")?
+        .call_method1("get", (&cookie,))?;
+    let live = auth.call_method1("_live", (sid,))?;
+    let mail = py.import("email_accounts")?;
+    let (status, response, _, digest, renewed) = session_admit(
+        request,
+        live.extract()?,
+        (
+            cookie,
+            auth.getattr("CSRF_HEADER")?,
+            mail.getattr("EMAIL_PATHS")?,
+            auth.getattr("SCREEN_LOCK_PATHS")?,
+        ),
+        (
+            auth.getattr("hmac")?.getattr("compare_digest")?,
+            auth.getattr("security")?.getattr("digest")?,
+            mail.getattr("has_email")?,
+            auth.getattr("lock_policy")?.getattr("blocks")?,
+        ),
+        &auth.getattr("JSONResponse")?,
+    )?;
+    match (status, response, digest) {
+        (200, None, Some(digest)) => Ok(Route::Session {
+            digest: digest.unbind(),
+            renewed,
+            locked: None,
+        }),
+        (423, Some(reply), Some(digest)) => Ok(Route::Session {
+            digest: digest.unbind(),
+            renewed,
+            locked: Some(reply.unbind()),
+        }),
+        (_, Some(reply), _) => Ok(Route::Denied(reply.unbind())),
+        _ => Err(pyo3::exceptions::PyRuntimeError::new_err(
+            "invalid session gate result",
+        )),
+    }
+}
+
+#[pyfunction]
+fn session_guard(request: Value, call_next: Value) -> Task {
+    Task::new(move |io| async move {
+        let route = Python::attach(|py| admit(request.bind(py)))?;
+        let (digest, renewed, locked) = match route {
+            Route::Open => return io.wait(|py| call_next.bind(py).call1((request,))).await,
+            Route::Denied(reply) => return Ok(reply),
+            Route::Session {
+                digest,
+                renewed,
+                locked,
+            } => (digest, renewed, locked),
+        };
+        let response = match locked {
+            Some(reply) => reply,
+            None => {
+                io.wait(|py| {
+                    py.import("auth")?
+                        .call_method1("_in_session", (&request, call_next))
+                })
+                .await?
+            }
+        };
+        Python::attach(|py| {
+            if renewed {
+                let auth = py.import("auth")?;
+                let sid = request
+                    .bind(py)
+                    .getattr("cookies")?
+                    .get_item(auth.getattr("COOKIE")?)?;
+                auth.call_method1("_set_cookie", (&response, sid))?;
+            }
+            session_cache(
+                &response.bind(py).getattr("headers")?,
+                &py.import("lock_policy")?
+                    .call_method1("session", (digest,))?,
+            )?;
+            Ok(response)
+        })
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(session_guard, m)?)?;
     m.add_class::<PasswordConfirmation>()?;
     m.add_function(wrap_pyfunction!(session_rehash, m)?)?;
     m.add_function(wrap_pyfunction!(session_checked_login, m)?)?;

@@ -135,7 +135,7 @@ pub(super) fn personal_redeem_ticket<'py>(
 }
 
 #[pyfunction]
-fn personal_stream_live<'py>(
+pub(super) fn personal_stream_live<'py>(
     request: &Obj<'py>,
     session: &Obj<'py>,
     stream_live: &Obj<'py>,
@@ -160,7 +160,7 @@ fn personal_stream_live<'py>(
 }
 
 #[pyfunction]
-fn personal_upload_reply<'py>(
+pub(super) fn personal_upload_reply<'py>(
     code: i64,
     reply: &Obj<'py>,
     http: &Obj<'py>,
@@ -201,7 +201,7 @@ fn personal_archive_reply<'py>(
 }
 
 #[pyfunction]
-fn personal_link_issue<'py>(
+pub(super) fn personal_link_issue<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     scope: Triple<'py>,
@@ -331,7 +331,7 @@ pub(super) fn personal_take_snapshot<'py>(
 }
 
 #[pyfunction]
-fn personal_return_snapshot<'py>(
+pub(super) fn personal_return_snapshot<'py>(
     cache: &Dict<'py>,
     key: &Obj<'py>,
     snapshot: &Obj<'py>,

@@ -181,7 +181,7 @@ fn bridge_close_links(db: &Obj<'_>, targets: &Obj<'_>, code: u16, disabled: bool
 }
 
 #[pyfunction]
-fn bridge_receive<'py>(
+pub(super) fn bridge_receive<'py>(
     message: &Obj<'py>,
     link: &Obj<'py>,
     parse: &Obj<'py>,

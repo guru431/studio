@@ -97,7 +97,7 @@ fn personal_ticket_session<'py>(
 }
 
 #[pyfunction]
-fn personal_stream_response<'py>(
+pub(super) fn personal_stream_response<'py>(
     reply: &V<'py>,
     name: &V<'py>,
     inline: &V<'py>,
@@ -245,7 +245,11 @@ pub(super) fn personal_utf8_preview(content: &[u8], refused: &V<'_>) -> PyResult
 }
 
 #[pyfunction]
-fn personal_request_range(header: &str, maximum: u64, refused: &V<'_>) -> PyResult<(u64, u64)> {
+pub(super) fn personal_request_range(
+    header: &str,
+    maximum: u64,
+    refused: &V<'_>,
+) -> PyResult<(u64, u64)> {
     let py = refused.py();
     match personal_range(py, header, maximum) {
         Err(e) if e.is_instance_of::<PyValueError>(py) => {
@@ -265,7 +269,7 @@ fn personal_request_range(header: &str, maximum: u64, refused: &V<'_>) -> PyResu
 }
 
 #[pyfunction]
-fn personal_chunk_request<'py>(
+pub(super) fn personal_chunk_request<'py>(
     path: &str,
     header: &V<'py>,
     headers: &V<'py>,
@@ -371,7 +375,7 @@ fn personal_open_slot<'py>(
 }
 
 #[pyfunction]
-fn personal_snapshot_file<'py>(
+pub(super) fn personal_snapshot_file<'py>(
     cache: &D<'py>,
     key: &V<'py>,
     temp: &V<'py>,
@@ -477,7 +481,7 @@ pub(super) fn personal_link_response(reply: &V<'_>, gone: &V<'_>) -> PyResult<()
 }
 
 #[pyfunction]
-fn personal_snapshot_open(
+pub(super) fn personal_snapshot_open(
     row: &V<'_>,
     cached: bool,
     digest: &V<'_>,

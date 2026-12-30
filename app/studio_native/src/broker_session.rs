@@ -17,14 +17,14 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Bytes<'py> = Bound<'py, PyBytes>;
 
 #[pyclass]
-struct BrokerBody {
+pub(super) struct BrokerBody {
     remaining: u64,
 }
 
 #[pymethods]
 impl BrokerBody {
     #[new]
-    fn new(length: u64) -> Self {
+    pub(super) fn new(length: u64) -> Self {
         Self { remaining: length }
     }
 
@@ -32,7 +32,7 @@ impl BrokerBody {
         slf
     }
 
-    fn __next__(&mut self) -> Option<u64> {
+    pub(super) fn __next__(&mut self) -> Option<u64> {
         let size = self.remaining.min(65536);
         self.remaining -= size;
         (size != 0).then_some(size)

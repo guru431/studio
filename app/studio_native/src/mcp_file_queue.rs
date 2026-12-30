@@ -20,7 +20,7 @@ type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 mod sync;
 
 #[pyfunction]
-fn mcp_publish_copy<'py>(
+pub(crate) fn mcp_publish_copy<'py>(
     db: &Obj<'py>,
     task: &Obj<'py>,
     step: &Obj<'py>,
@@ -73,7 +73,7 @@ fn mcp_media_fields<'py>(
 }
 
 #[pyfunction]
-fn mcp_media_budget<'py>(
+pub(crate) fn mcp_media_budget<'py>(
     headers: &Obj<'py>,
     limit: &Obj<'py>,
     errors: (Obj<'py>, Obj<'py>, Obj<'py>),
@@ -221,7 +221,7 @@ impl McpUploadBudget {
 }
 
 #[pyclass]
-struct McpResultCopies {
+pub(crate) struct McpResultCopies {
     saved: Py<PyDict>,
     files: Py<PyList>,
     position: usize,
@@ -278,7 +278,10 @@ impl McpResultCopies {
         slf
     }
 
-    fn __next__<'py>(&mut self, py: Python<'py>) -> PyResult<Option<(Obj<'py>, Obj<'py>)>> {
+    pub(crate) fn __next__<'py>(
+        &mut self,
+        py: Python<'py>,
+    ) -> PyResult<Option<(Obj<'py>, Obj<'py>)>> {
         let files = self.files.bind(py);
         while self.position < files.len() {
             let entry = files.get_item(self.position)?;
@@ -298,7 +301,7 @@ impl McpResultCopies {
         Ok(None)
     }
 
-    fn saved(&self, key: &Obj<'_>, entry: &Obj<'_>) -> PyResult<()> {
+    pub(crate) fn saved(&self, key: &Obj<'_>, entry: &Obj<'_>) -> PyResult<()> {
         self.saved
             .bind(entry.py())
             .set_item(key, entry.get_item("local_media")?)

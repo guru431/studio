@@ -193,7 +193,7 @@ fn mcp_chunk_plan<'py>(
 }
 
 #[pyfunction]
-fn mcp_chunk_fallback<'py>(
+pub(crate) fn mcp_chunk_fallback<'py>(
     error: &Obj<'py>,
     transfer: &Obj<'py>,
     allow: &Obj<'py>,
@@ -218,7 +218,7 @@ fn mcp_chunk_fallback<'py>(
 // Готовим только очередную порцию, когда сервер подтвердил предыдущую.
 // После последней порции заново проверяем согласие и завершаем передачу.
 #[pyclass]
-struct McpChunkTransfer {
+pub(crate) struct McpChunkTransfer {
     aid: Py<PyAny>,
     data: Py<PyAny>,
     size: usize,
@@ -232,7 +232,7 @@ struct McpChunkTransfer {
 #[pymethods]
 impl McpChunkTransfer {
     #[new]
-    fn new<'py>(
+    pub(crate) fn new<'py>(
         plan: &Obj<'py>,
         data: &Obj<'py>,
         maximum: usize,
@@ -258,7 +258,10 @@ impl McpChunkTransfer {
         })
     }
 
-    fn request<'py>(&self, py: Python<'py>) -> PyResult<(&'static str, String, Dict<'py>)> {
+    pub(crate) fn request<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<(&'static str, String, Dict<'py>)> {
         let aid = self.aid.bind(py);
         let data = self.data.bind(py);
         let allow = self.allow.bind(py);
@@ -285,7 +288,7 @@ impl McpChunkTransfer {
         Ok(("PATCH", format!("/artifacts/{aid}/content"), body))
     }
 
-    fn accept<'py>(
+    pub(crate) fn accept<'py>(
         &mut self,
         code: i64,
         part: &Obj<'py>,
@@ -332,7 +335,7 @@ fn mcp_chunk_receipt(
 }
 
 #[pyfunction]
-fn mcp_transcript_source<'py>(
+pub(crate) fn mcp_transcript_source<'py>(
     result: &Obj<'py>,
     speech: &Obj<'py>,
     maximum: usize,
@@ -371,7 +374,7 @@ fn mcp_transcript_source<'py>(
 }
 
 #[pyfunction]
-fn mcp_contract_headers<'py>(
+pub(crate) fn mcp_contract_headers<'py>(
     session: &Obj<'py>,
     headers: &Obj<'py>,
     content: &Obj<'py>,
@@ -392,7 +395,7 @@ fn mcp_contract_headers<'py>(
 }
 
 #[pyfunction]
-fn mcp_status_cached<'py>(
+pub(crate) fn mcp_status_cached<'py>(
     cache: &Dict<'py>,
     key: &Obj<'py>,
     now: &Obj<'py>,
@@ -430,7 +433,7 @@ fn mcp_status_save<'py>(
 }
 
 #[pyfunction]
-fn mcp_status_response<'py>(
+pub(crate) fn mcp_status_response<'py>(
     cache: &Dict<'py>,
     key: &Obj<'py>,
     reply: Option<(i64, Obj<'py>)>,

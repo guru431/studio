@@ -57,7 +57,7 @@ fn routed(uid: &Obj<'_>, chat: &Obj<'_>, cleaner: &Obj<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn dialog_scan_route(
+pub(super) fn dialog_scan_route(
     uid: &Obj<'_>,
     chat: &Obj<'_>,
     reader: &Obj<'_>,
@@ -111,7 +111,7 @@ fn check_translation(restricted: &Obj<'_>, error: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn dialog_translation_file<'py>(
+pub(super) fn dialog_translation_file<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,
@@ -140,7 +140,7 @@ fn dialog_translation_file<'py>(
 }
 
 #[pyfunction]
-fn dialog_translation_verify<'py>(
+pub(super) fn dialog_translation_verify<'py>(
     uid: &Obj<'py>,
     pid: &Obj<'py>,
     parent: &Obj<'py>,
@@ -171,7 +171,7 @@ fn dialog_translation_verify<'py>(
 }
 
 #[pyfunction]
-fn dialog_project_archive<'py>(
+pub(super) fn dialog_project_archive<'py>(
     uid: &Obj<'py>,
     pid: &Obj<'py>,
     project: &Obj<'py>,

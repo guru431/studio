@@ -331,16 +331,6 @@ async def stop() -> None:
 
 # ---- ввод: форма, фото, маска --------------------------------------------------
 
-def _multipart(request: Request) -> bool:
-    return request.headers.get("content-type", "").lower().startswith("multipart/form-data")
-
-
-async def _discard(user_id: int, media_ids: list[str]) -> None:
-    """Файлы, записанные запросом, который потом отказал."""
-    for media_id in media_ids:
-        await media.delete_async(user_id, media_id)
-
-
 def _fit_mask(mask: bytes, image: "bytes | None") -> bytes:
     """Маску редактора — к размеру исходника задания (для asyncio.to_thread). Редактор рисует её по полному
     размеру картинки ленты (до RESULT_PIXELS), а normalize_image уменьшает исходник до ≤2 Мп и ≤2048:
@@ -357,45 +347,12 @@ def prepare_brush_mask(mask: bytes, image: bytes) -> bytes:
 
 @router.post("", status_code=202)
 async def create_job(request: Request):
-    uid = request.state.user.id
-    sections.resolve(uid, "photo", None, None)  # раздел без модели — отказ до чтения тела
-    ensure_idle(uid)
-    upload, mask = None, None
     try:
-        if _multipart(request):
-            # разбор формы до 20 МиБ — доли секунды: в потоке (базы он не касается); тело — до фото ролика
-            # с полями (предел Apache), маска страницы идёт с фото истории, а не с файлом устройства
-            fields, upload, mask = await asyncio.to_thread(
-                forms.decode, await forms.read_body(request, MAX_BODY + MAX_UPLOAD), request.headers["content-type"],
-                with_mask=True, max_upload=VIDEO_UPLOAD)
-        else:
-            fields = await forms.read_body(request, JSON_MAX)
-        body = core.photo_request_body(fields, mask is not None)
-        image = await forms.photo(uid, upload, body.source_media_id, VIDEO_PIXELS)
-        mask_id = core.photo_mask_source(body, image, mask)
-        if mask_id is not None:
-            mask = await forms.history_file(uid, mask_id)
-        if mask is not None:
-            mask = await asyncio.to_thread(prepare_brush_mask, mask, image)
+        return await execute(core.photo_submit_series(request.state.user.id, request))
     except UploadError as e:
         raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
     except (ValidationError, json.JSONDecodeError):
         raise HTTPException(422, {"code": "input", "message": "проверьте промпт, модель, размер, seed и силу изменения"}) from None
-    fields, plan, uploads = core.photo_series_plan(uid, body, image, mask, upload is not None)
-    saved = []
-    try:
-        for key, data, name, thumb in uploads:
-            fields[key] = await media.save_async(uid, data, "image/png", name, thumb=thumb)
-            saved.append(fields[key])
-        # Исходник или маска могли исчезнуть во время записи на шару.
-        core.photo_check_files(uid, saved, fields)
-    except media.StorageError as e:
-        await _discard(uid, saved)
-        raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
-    except HTTPException:
-        await _discard(uid, saved)
-        raise
-    return core.photo_launch_series(body, fields, plan)
 
 
 def _insert(job: Job, before: list[dict], strength: float | None, label, seed_supported: bool) -> None:
@@ -408,36 +365,14 @@ def _upscale_source(image: bytes, body: UpscaleIn) -> tuple[str, str]:
 
 @router.post("/upscales", status_code=202)
 async def create_upscale(request: Request):
-    uid = request.state.user.id
-    ensure_idle(uid)
     try:
-        fields, upload, _ = await asyncio.to_thread(forms.decode, await forms.read_body(request, MAX_BODY),
-                                                    request.headers.get("content-type", ""))
-        conn, model, body = core.photo_upscale_request(uid, fields)
-        source_id = body.source_media_id
-        image = upload if upload is not None else await forms.history_file(uid, source_id)
-        mime, size = await asyncio.to_thread(_upscale_source, image, body)
+        return await execute(core.photo_submit_upscale(request.state.user.id, request))
     except ValidationError:
         raise HTTPException(422, {"code": "input", "message": "Выберите режим и масштаб от 1 до 4"}) from None
     except UploadError as e:
         raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
     except JobError:
         raise HTTPException(400, {"code": "image", "message": "Нужен PNG, JPEG или WebP до 16 Мп"}) from None
-    saved = []
-    try:
-        ensure_idle(uid)
-        if upload is not None:
-            source_id = await media.save_async(uid, image, mime, f"studio-upscale-source{media.EXT[mime]}", thumb=True)
-            saved.append(source_id)
-        job = core.photo_start_upscale(uid, (conn, model), (source_id, image, size), body.scale, saved)
-    except media.StorageError as e:
-        await _discard(uid, saved)
-        raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
-    except Exception:
-        await _discard(uid, saved)
-        raise
-    job.task = asyncio.create_task(run_job(job))
-    return {"id": job.id}
 
 
 # MCP files already belong to section history. Project them into the photo feed without copying them.
@@ -477,19 +412,10 @@ async def list_images(request: Request, before: "float | None" = None,
 
 @router.post("/descriptions", status_code=202)
 async def create_description(request: Request):
-    uid = request.state.user.id
-    conn, model = _photo_operation(uid, "description", "describe")
-    ensure_idle(uid)
     try:
-        # тело — как у create_job (фото до VIDEO_UPLOAD с полями, предел Apache); больший файл страница
-        # отклоняет до отправки, называя предел
-        fields, upload, _ = await asyncio.to_thread(forms.decode, await forms.read_body(request, MAX_BODY + MAX_UPLOAD),
-                                                    request.headers.get("content-type", ""), max_upload=VIDEO_UPLOAD)
-        protected_policy.require_media(uid, protected_policy.api_model_trusted(conn), fields.get("source_media_id"))
-        image = await forms.photo(uid, upload, fields.get("source_media_id"), VIDEO_PIXELS)
+        return await execute(core.photo_submit_description(request.state.user.id, request))
     except UploadError as e:
         raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
-    return core.photo_launch_text(uid, (conn, model), "", (image, upload, fields))
 
 
 def _text_status(job_id: str, request: Request, kind: str):
@@ -557,30 +483,14 @@ async def current_text(request: Request):
 @router.post("/release")
 async def release_card(request: Request):
     """Освобождает настроенные слоты фото-подключения администратора, с итогом по каждому."""
-    import ocr                                   # ocr → speech → images: не при загрузке модуля
-    loop = asyncio.get_running_loop()
-    plan = core.PhotoRelease(request, loop.time, RELEASE_BUDGET_SEC)
-    conn, deadline = plan.conn, plan.deadline
-    for name, slot, description in plan.targets:
-        try:
-            if loop.time() >= deadline:
-                raise TimeoutError
-            async with asyncio.timeout_at(deadline):
-                r = await release_description(conn, name) if description else await release(conn, slot)
-        except (TimeoutError, httpx.HTTPError, upstream.UpstreamRefused) as error:
-            r = error
-        plan.accept(name, r)
-    name = plan.ocr()
-    if name is not None:
-        try:
-            if loop.time() >= deadline:
-                raise TimeoutError
-            async with asyncio.timeout_at(deadline):
-                r = await ocr.release_now(conn)
-        except TimeoutError as error:
-            r = error
-        plan.accept(name, r)
-    return plan.finish()
+    return await execute(core.photo_release_card(request))
+
+
+async def _release_before(deadline, operation, *args):
+    if asyncio.get_running_loop().time() >= deadline:
+        raise TimeoutError
+    async with asyncio.timeout_at(deadline):
+        return await operation(*args)
 
 
 @router.get("/{image_id}")
@@ -627,14 +537,7 @@ async def delete_image(image_id: str, request: Request):
 async def purge(user_id: int, item_id: str) -> None:
     """Окончательно: строка и её файлы; файл, на который ссылается другая запись истории, остаётся. Строки уже
     нет — ничего."""
-    files = core.gallery_purge(state.DB, user_id, item_id, True)
-    if files is None:
-        return
-    JOBS.pop(item_id, None)
-    for media_id in files:
-        if not media.referenced(user_id, media_id):
-            await media.delete_async(user_id, media_id)
-    log.info("картинка %s: удалена", item_id[:8])
+    await execute(core.gallery_delete_files(user_id, item_id, True))
 
 
 # ---- шлюз ------------------------------------------------------------------
@@ -655,11 +558,16 @@ def release_targets(conn: Connection) -> dict[str, str]:
 async def free_models(conn: Connection) -> bool:
     """Release настроенных слотов картинок перед локальной моделью. Итог не важен:
     идущую генерацию release не оборвёт (409), занятую карту дождётся шлюз. False — шлюз отказал или не ответил."""
+    return await _prepare_slots(conn, None, False)
+
+
+async def _prepare_slots(conn, job, strict):
     try:
         async with asyncio.timeout(RELEASE_BUDGET_SEC):
-            for slot in release_targets(conn):
-                await release(conn, slot)
-    except (TimeoutError, httpx.HTTPError, upstream.UpstreamRefused):
+            await execute(core.photo_prepare_slots(conn, job, strict))
+    except (TimeoutError, httpx.HTTPError, upstream.UpstreamRefused) as exc:
+        if strict:
+            raise core.photo_gateway_failure(conn, exc, None, True) from None
         return False
     return True
 
@@ -683,66 +591,13 @@ def _picture(data: bytes) -> str:
     return core.photo_result_mime(data, RESULT_TYPES, RESULT_PIXELS, RESULT_MAX, JobError, NOT_PICTURE)
 
 
-async def _release_others(job: Job) -> None:
-    """Release другой модели картинок перед запросом (п. 4 шапки): итог не важен — занятую (409)
-    запрос дождётся у шлюза, а недоступный шлюз и убранный адрес назовёт сам запрос."""
-    current = job.options.get("release_id")
-    try:
-        async with asyncio.timeout(RELEASE_BUDGET_SEC):
-            for slot in release_targets(job.conn):
-                if slot != current:
-                    r = await release(job.conn, slot)
-                    if r.status_code not in (200, 409):
-                        log.info("задание %s: release другой модели — код %s", job.id[:8], r.status_code)
-    except (TimeoutError, httpx.HTTPError, upstream.UpstreamRefused):
-        return
-
-
-async def _generate_external(job: Job) -> "tuple[bytes, int | None, str]":
-    """Внешний сервис OpenAI-стиля (п. 7 шапки)."""
-    payload = core.photo_payload(job, EXTERNAL_SIZES)
-    route, fields = core.photo_transport(payload, job.image, None, None)
-    timeout = job.options.get("timeout") or GENERATE_TIMEOUT_SEC
-    try:
-        r = await upstream.request(job.conn, "POST", job.conn.base_url + route, timeout=timeout, **fields)
-    except (httpx.HTTPError, upstream.UpstreamRefused) as e:
-        raise core.photo_gateway_failure(job.conn, e, timeout, False) from None
-    png, _seed = core.photo_read_result(r, job.conn, upstream, _png, True, JobError)
-    return png, None, await asyncio.to_thread(_picture, png)
-
-
 async def generate(job: Job) -> "tuple[bytes, int | None, str]":
     """Картинка ответа, seed шлюза (или None) и её MIME."""
-    if job.conn.kind != "srvllm":
-        return await _generate_external(job)
-    payload = core.photo_payload(job, None)
-    await _release_others(job)
-    timeout, route, fields = core.photo_slot_plan(job, payload, GENERATE_TIMEOUT_SEC, _upscale_mode, JobError)
-    try:
-        r = await _slot(job.conn, route, timeout, **fields)
-    except (httpx.HTTPError, upstream.UpstreamRefused) as e:
-        raise core.photo_gateway_failure(job.conn, e, timeout, False) from None
-    png, seed = core.photo_read_result(r, job.conn, upstream, _png, False, JobError)
-    return await asyncio.to_thread(core.photo_apply_edit, png, job.image, job.mask, seed)
+    return await execute(core.photo_generate(job, False))
 
 
 async def describe(job: Job):
-    # Image slots hold leases for 600 s; release only idle image requests before switching.
-    try:
-        async with asyncio.timeout(RELEASE_BUDGET_SEC):
-            for slot in release_targets(job.conn):
-                response = await release(job.conn, slot)
-                if response.status_code != 200:
-                    raise JobError("release", "не удалось подготовить карту: " + upstream.gateway_error(response, job.conn))
-    except (TimeoutError, httpx.HTTPError, upstream.UpstreamRefused) as e:
-        raise core.photo_gateway_failure(job.conn, e, None, True) from None
-    payload = core.photo_begin_text(job, DESCRIPTION_PROMPT, TRANSLATION_PROMPT, TRANSLATION_MAX_TOKENS, JobError)
-    try:
-        response = await _slot(job.conn, "/images/descriptions",
-                               job.options.get("timeout") or GENERATE_TIMEOUT_SEC, json=payload)
-    except (httpx.HTTPError, upstream.UpstreamRefused) as e:
-        raise core.photo_gateway_failure(job.conn, e, None, False) from None
-    core.photo_finish_text(job, response, upstream, TEXT_WORDS, JobError)
+    await execute(core.photo_generate(job, True))
 
 
 async def release_after_cancel(job: Job, *, cancelled=True, wait=CANCEL_RELEASE_SEC) -> str:

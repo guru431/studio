@@ -92,7 +92,7 @@ pub(super) fn speech_join_parts<'py>(
 }
 
 #[pyfunction]
-fn audio_complete_job<'py>(
+pub(super) fn audio_complete_job<'py>(
     job: &Obj<'py>,
     outcome: Outcome<'py>,
     recording: bool,

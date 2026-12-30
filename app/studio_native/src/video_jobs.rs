@@ -202,7 +202,7 @@ fn video_cancel_target<'py>(row: &Obj<'py>, boot: f64, stale: f64) -> PyResult<(
 }
 
 #[pyfunction]
-fn video_fetch_failure<'py>(
+pub(super) fn video_fetch_failure<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     conn: &Obj<'py>,

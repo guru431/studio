@@ -1,5 +1,9 @@
 //! Одноразовые ссылки: повторная сверка после SMTP и хеширования пароля.
-use crate::identity_records::{mail_display_link, mail_recipient, mail_registered};
+use crate::async_task::{Io, Task, Value};
+use crate::delivery_rules::mail_invite_body;
+use crate::identity_records::{
+    mail_current_address, mail_display_link, mail_recipient, mail_registered,
+};
 use crate::mail_invites::{Previous, invite_prepare, invite_publish};
 use crate::mail_store::{mail_change, mail_invite_accept, mail_recover};
 use crate::operator_input::login_ok;
@@ -380,7 +384,252 @@ fn mail_request_address<'py>(
     token.call1((uid, "email", email, lifetime))
 }
 
+async fn confirm(io: &Io, request: &Value, uid: i64, body: &Value, reason: &str) -> PyResult<()> {
+    io.wait(|py| {
+        let digest = request.bind(py).getattr("state")?.getattr("digest")?;
+        py.import("auth")?.call_method(
+            "confirm_password",
+            (uid, body.getattr(py, "password")?, reason),
+            Some(&obj!(py,"digest"=>digest)),
+        )
+    })
+    .await?;
+    Ok(())
+}
+
+#[pyfunction]
+fn mail_invite(request: Value, body: Value, admin: i64) -> Task {
+    Task::new(move |io| async move {
+        let manual = Python::attach(|py| {
+            mail_invitation_mode(
+                &py.import("state")?.getattr("DB")?,
+                body.bind(py),
+                py.import("account_mail")?.as_any(),
+                &py.import("email_accounts")?.getattr("HTTPException")?,
+            )
+        })?;
+        if manual {
+            confirm(&io, &request, admin, &body, "ссылка приглашения").await?;
+        }
+        let (previous, digest, urls, lifetime) = Python::attach(|py| -> PyResult<_> {
+            let a = py.import("email_accounts")?;
+            if manual {
+                a.getattr("auth")?.call_method1("recheck", (&request,))?;
+            }
+            let lifetime = a.getattr("INVITE_SEC")?.extract()?;
+            let (previous, digest, urls) = mail_start_invitation(
+                &py.import("state")?.getattr("DB")?,
+                body.bind(py),
+                admin,
+                lifetime,
+                (
+                    a.getattr("throttle")?,
+                    a.getattr("security")?,
+                    a.getattr("clock")?.getattr("NOW")?,
+                    a.getattr("secrets")?.getattr("token_hex")?,
+                    a.getattr("invite_links")?,
+                ),
+            )?;
+            Ok((
+                previous.into_pyobject(py)?.unbind(),
+                digest.unbind(),
+                urls.unbind(),
+                lifetime,
+            ))
+        })?;
+        // Прежняя ссылка действует до успешной отправки и повторной проверки администратора.
+        if !manual {
+            io.wait(|py| {
+                py.import("account_mail")?.call_method1(
+                    "send_admin",
+                    (
+                        body.getattr(py, "email")?,
+                        "Приглашение в Студию / Invitation to Studio",
+                        mail_invite_body(urls.extract(py)?),
+                    ),
+                )
+            })
+            .await?;
+        }
+        Python::attach(|py| {
+            let a = py.import("email_accounts")?;
+            let item = mail_publish_invitation(
+                &py.import("state")?.getattr("DB")?,
+                body.bind(py),
+                admin,
+                request.bind(py),
+                (
+                    previous.bind(py).extract()?,
+                    digest.into_bound(py),
+                    urls.into_bound(py),
+                ),
+                (manual, lifetime),
+                (
+                    a.getattr("auth")?,
+                    a.getattr("invalid_token")?,
+                    a.getattr("invitation")?,
+                    a.getattr("security_log")?.getattr("record")?,
+                ),
+            )?;
+            Ok((manual, item).into_pyobject(py)?.into_any().unbind())
+        })
+    })
+}
+
+#[pyfunction]
+fn mail_new_address(request: Value, uid: i64, body: Value) -> Task {
+    Task::new(move |io| async move {
+        Python::attach(|py| -> PyResult<()> {
+            if mail_current_address(
+                &py.import("state")?.getattr("DB")?,
+                uid.into_pyobject(py)?.as_any(),
+                &body.bind(py).getattr("email")?,
+            )?
+            .is_truthy()?
+            {
+                return Err(error(
+                    &py.import("email_accounts")?.getattr("HTTPException")?,
+                    409,
+                    "same",
+                    "Это и есть почта вашей учётки",
+                )?);
+            }
+            Ok(())
+        })?;
+        confirm(&io, &request, uid, &body, "подтверждение почты").await?;
+        let token = Python::attach(|py| {
+            let a = py.import("email_accounts")?;
+            mail_request_address(
+                &py.import("state")?.getattr("DB")?,
+                uid,
+                &body.bind(py).getattr("email")?,
+                a.getattr("RESET_SEC")?.extract()?,
+                (
+                    a.getattr("mail_ready")?,
+                    a.getattr("throttle")?,
+                    a.getattr("new_token")?,
+                    a.getattr("HTTPException")?,
+                ),
+            )
+            .map(Bound::unbind)
+        })?;
+        let sent=io.wait(|py|{
+            let a=py.import("email_accounts")?;
+            let origin=a.getattr("auth")?.call_method1("request_origin",(request,))?;
+            let url=a.call_method1("mail_link",("verify",&token,origin))?;
+            let text=format!("Подтвердите адрес почты для своей учётной записи. Ссылка действует 30 минут; откройте её в браузере, где вошли в Студию.\nConfirm the email address of your account. The link is valid for 30 minutes; open it in the browser where you are signed in to Studio.\n\n{url}");
+            a.getattr("account_mail")?.call_method1("send",(body.getattr(py,"email")?,"Студия: подтвердите почту / Studio: confirm your email",text))
+        }).await;
+        Python::attach(|py| {
+            if let Err(e) = sent {
+                let a = py.import("email_accounts")?;
+                a.call_method1("delete_token", (token,))?;
+                if e.is_instance(py, &a.getattr("HTTPException")?) {
+                    a.call_method1("refund", ("email-user", uid.to_string()))?;
+                }
+                return Err(e);
+            }
+            Ok(
+                obj!(py,"message"=>"Письмо отправлено. Откройте ссылку в этом браузере.")
+                    .into_any()
+                    .unbind(),
+            )
+        })
+    })
+}
+
+#[pyfunction]
+fn mail_set_password(request: Value, invite: bool) -> Task {
+    Task::new(move |io| async move {
+        let data = io
+            .wait(|py| {
+                py.import("email_accounts")?
+                    .call_method1("public_data", (&request,))
+            })
+            .await?;
+        let (token, login, password) = Python::attach(|py| -> PyResult<_> {
+            let a = py.import("email_accounts")?;
+            let auth = a.getattr("auth")?;
+            let throttle = a.getattr("throttle")?;
+            let data = data.into_bound(py);
+            if invite {
+                let (token, login, password) = mail_accept_input(
+                    &data,
+                    request.bind(py),
+                    &auth,
+                    (
+                        throttle,
+                        a.getattr("invite_row")?,
+                        a.getattr("HTTPException")?,
+                    ),
+                )?;
+                Ok((token.unbind(), Some(login), password.unbind()))
+            } else {
+                let (token, password) = mail_reset_input(
+                    request.bind(py),
+                    &data,
+                    false,
+                    (auth, throttle, a.getattr("token_row")?),
+                )?;
+                Ok((token.unbind(), None, password.unbind()))
+            }
+        })?;
+        let hash = io
+            .wait(|py| {
+                py.import("asyncio")?.call_method1(
+                    "to_thread",
+                    (py.import("security")?.getattr("hash_password")?, password),
+                )
+            })
+            .await?;
+        Python::attach(|py| {
+            let a = py.import("email_accounts")?;
+            let db = py.import("state")?.getattr("DB")?;
+            let now = py.import("clock")?.getattr("NOW")?;
+            let record = py.import("security_log")?.getattr("record")?;
+            let auth = py.import("auth")?;
+            if let Some(name) = login {
+                mail_accept_account(
+                    &db,
+                    request.bind(py),
+                    (
+                        token.into_bound(py),
+                        name.into_pyobject(py)?.into_any(),
+                        hash.into_bound(py),
+                    ),
+                    py.import("db")?.as_any(),
+                    (
+                        a.getattr("invite_row")?,
+                        now,
+                        record,
+                        auth.getattr("client_ip")?,
+                        a.getattr("HTTPException")?,
+                    ),
+                )?;
+            } else {
+                mail_complete_reset(
+                    &db,
+                    request.bind(py),
+                    token.bind(py),
+                    hash.bind(py),
+                    &auth,
+                    (
+                        a.getattr("token_row")?,
+                        now,
+                        a.getattr("invalid_token")?,
+                        record,
+                    ),
+                )?;
+            }
+            Ok(obj!(py,"ok"=>true).into_any().unbind())
+        })
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mail_invite, m)?)?;
+    m.add_function(wrap_pyfunction!(mail_new_address, m)?)?;
+    m.add_function(wrap_pyfunction!(mail_set_password, m)?)?;
     m.add_function(wrap_pyfunction!(mail_invitation_mode, m)?)?;
     m.add_function(wrap_pyfunction!(mail_test_recipient, m)?)?;
     m.add_function(wrap_pyfunction!(mail_reset_input, m)?)?;

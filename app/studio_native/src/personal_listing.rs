@@ -79,7 +79,7 @@ GROUP BY m.id ORDER BY {order} LIMIT :limit
 }
 
 #[pyfunction]
-fn personal_document_preview<'py>(
+pub(super) fn personal_document_preview<'py>(
     kind: &str,
     name: &str,
     content: &Obj<'py>,
@@ -132,7 +132,7 @@ fn personal_issue_cookie<'py>(
 }
 
 #[pyfunction]
-fn personal_snapshot_range<'py>(
+pub(super) fn personal_snapshot_range<'py>(
     request: &Obj<'py>,
     row: &Obj<'py>,
     name: &Obj<'py>,
@@ -157,7 +157,11 @@ fn personal_snapshot_range<'py>(
 }
 
 #[pyfunction]
-fn personal_snapshot_sent(chunk: &Obj<'_>, remaining: u64, context: Triple<'_>) -> PyResult<u64> {
+pub(super) fn personal_snapshot_sent(
+    chunk: &Obj<'_>,
+    remaining: u64,
+    context: Triple<'_>,
+) -> PyResult<u64> {
     let (lid, session, live) = context;
     live.call1((lid, session))?;
     let length = chunk.len()? as u64;

@@ -1,0 +1,50 @@
+//! Запросы к моделям и обработка результатов в той же задаче asyncio.
+mod delivery;
+mod dialogs;
+mod exports;
+mod files;
+mod gateway;
+mod links;
+mod mutations;
+mod personal;
+mod public;
+mod replies;
+mod rounds;
+mod tools;
+mod uploads;
+mod views;
+
+use crate::async_task::Value;
+use crate::sqlite::Obj;
+use pyo3::prelude::*;
+use pyo3::types::PySlice;
+
+type Reply = PyResult<Value>;
+
+fn warning(task: &Obj<'_>, text: &str, err: &PyErr) -> PyResult<()> {
+    let py = task.py();
+    let chat = task
+        .getattr("chat_id")?
+        .get_item(PySlice::new(py, 0, 8, 1))?;
+    py.import("chat_limits")?
+        .getattr("log")?
+        .call_method1("warning", (text, chat, err.get_type(py).name()?))?;
+    Ok(())
+}
+
+pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    delivery::register(m)?;
+    dialogs::register(m)?;
+    exports::register(m)?;
+    files::register(m)?;
+    gateway::register(m)?;
+    links::register(m)?;
+    mutations::register(m)?;
+    personal::register(m)?;
+    public::register(m)?;
+    replies::register(m)?;
+    rounds::register(m)?;
+    tools::register(m)?;
+    uploads::register(m)?;
+    views::register(m)
+}

@@ -216,7 +216,7 @@ fn dialog_branch<'py>(
 }
 
 #[pyfunction]
-fn dialog_finish_summary<'py>(
+pub(super) fn dialog_finish_summary<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     id: &Obj<'py>,

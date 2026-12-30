@@ -389,7 +389,11 @@ fn translation_fragment(
 
 #[pyfunction]
 fn translation_process(job: Value, row: Value) -> Task {
-    Task::new(move |io| Translator { io, job }.run(row))
+    Task::new(move |io| process_translation(io, job, row))
+}
+
+pub(super) async fn process_translation(io: Io, job: Value, row: Value) -> PyResult<Value> {
+    Translator { io, job }.run(row).await
 }
 
 impl Translator {

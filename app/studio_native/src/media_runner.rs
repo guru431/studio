@@ -72,7 +72,7 @@ pub(super) fn worker_needs(data: &Value<'_>) -> PyResult<(String, bool, bool)> {
 }
 
 #[pyfunction]
-fn worker_job_services<'py>(
+pub(super) fn worker_job_services<'py>(
     counts: &Dict<'py>,
     proxy: &str,
     key: &Value<'py>,
@@ -239,7 +239,7 @@ pub(super) fn media_proxy_mode<'py>(
 }
 
 #[pyfunction]
-fn media_job_inputs(body: &Value<'_>, maximum: u64) -> PyResult<u64> {
+pub(super) fn media_job_inputs(body: &Value<'_>, maximum: u64) -> PyResult<u64> {
     if body.getattr("edit")?.is_truthy()?
         && (!body.getattr("sources")?.is_truthy()? || body.getattr("library_audio")?.is_truthy()?)
     {

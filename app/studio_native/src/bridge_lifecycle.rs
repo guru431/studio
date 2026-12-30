@@ -33,7 +33,7 @@ fn flag(hello: &Value<'_>, key: &str) -> bool {
 }
 
 #[pyfunction]
-fn agent_welcome<'py>(
+pub(super) fn agent_welcome<'py>(
     aid: i64,
     name: &Value<'py>,
     login: &Value<'py>,

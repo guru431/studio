@@ -11,7 +11,7 @@ import project_access
 import state
 import studio_cli
 from http_json import JSONResponse
-from studio_native import core
+from studio_native import core, execute
 import uuid
 from code_transport import (
     ACCESS, BAD_BODY, DiscoveryQuery, SEARCH_WAIT, SSE_HEADERS, _Watch, _event, _first, _idle,
@@ -195,17 +195,7 @@ async def subagent_history(aid: int, pid: str, chat: str, body: SubagentId, requ
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/fork")
 async def fork_chat(aid: int, pid: str, chat: str, body: ForkPoint, request: Request):
-    agent = _starting_chat(request, aid, pid, chat)
-    engine = _branch_engine(request, aid, chat, body)
-    slot = core.WorkspaceFork((aid, pid, chat), engine, (NEW_CHATS, NEW_CHATS_PER_MIN, TOO_MANY), clock.NOW, _refuse)
-    try:
-        data = await code_transport.ask(request, aid, "chat_fork", project=pid, chat=chat, message_id=body.message_id)
-        child = slot.commit(state.DB, request, agent, data, (operations.check, _refuse))
-    except BaseException:
-        slot.release()
-        raise
-    _event(request, agent, "session_start")
-    return slot.reply(child, data, TEXT_MAX)
+    return await execute(core.workspace_branch(request, aid, pid, chat, body))
 
 
 @router.get("/agents/{aid}/projects/{pid}/chats", response_model=dict[str, Any])
@@ -237,14 +227,7 @@ async def set_chat_state(aid: int, pid: str, chat: str, body: ChatState, request
     """Своя строка есть — только она, без моста. Нет — строка заводится, лишь если сессия есть на машине
     (`history` с `limit` 1: нет — 404 `not_found`, закрыт компьютер — `closed`): иначе любая сессия без PIN
     писала бы отметки без предела, а закрытая чужая сессия, вычищенная на машине, стала бы «призраком»."""
-    agent = code_transport.project_request(request, aid, pid, chat, edit=True)
-    target = aid, pid, chat
-    checks = operations.check, chat_engine, clock.NOW, _refuse
-    engine = core.workspace_mark_session(state.DB, request, agent, target, body.state, None, checks)
-    if engine is not None:
-        await code_transport.ask(request, aid, "history", project=pid, chat=chat, before=None, limit=1)
-        core.workspace_mark_session(state.DB, request, agent, target, body.state, engine, checks)
-    return {"state": body.state}
+    return await execute(core.workspace_set_chat(request, aid, pid, chat, body.state))
 
 
 @router.put("/agents/{aid}/projects/{pid}/chats/{chat}/title")
@@ -267,23 +250,7 @@ async def delete_chat(aid: int, pid: str, chat: str, request: Request):
     компьютера: мост удаляет её штатным способом помощника (`chat_delete`); сессии на машине нет («Новый чат» без
     хода) — тоже удаление. Затем — строка `code_chats`, ссылки «Поделиться» на сессию (и прежние ссылки участников:
     снимок живёт до удаления исходного чата), вкладки владельца и участников, отметка «непрочитано»."""
-    code_transport.project_request(request, aid, pid, chat, owner=True)
-    uid = request.state.user.id
-    known = core.workspace_chat_known(state.DB, uid, aid, pid, chat, True)
-    require_capability(aid, "chat_manage")
-    if not known:
-        # Как «студия» в списке: и метка моста (сессии, начатые до `code_chats.origin` или другой Студией).
-        listed = (await code_transport.ask(request, aid, "chats", project=pid)).get("items")
-        if not core.studio_session(listed, chat):
-            raise _refuse(409, "not_studio", "удалить можно только сессию, начатую в Студии")
-    try:
-        await code_transport.ask(request, aid, "chat_delete", quiet=True, project=pid, chat=chat)
-    except HTTPException as e:
-        if e.detail["code"] != "not_found":
-            _warn(request, aid, "chat_delete", e)
-            raise
-    import workspace                     # он импортирует этот модуль: на загрузке — кольцо
-    core.agent_forget_chat(state.DB, uid, aid, pid, chat, workspace.drop_chat, code_attention.forget)
+    await execute(core.workspace_remove_chat(request, aid, pid, chat))
     return Response(status_code=204)
 
 
@@ -295,17 +262,7 @@ def _new_chat(request: Request, aid: int, pid: str, chat: str, e: HTTPException)
 @router.get("/agents/{aid}/projects/{pid}/chats/{chat}")
 async def history(aid: int, pid: str, chat: str, request: Request, before: int | None = None):
     """Страница истории от моста; новый чат студии без хода — пустая страница, а не 404."""
-    code_transport.project_request(request, aid, pid, chat)
-    attention = code_attention.revision(aid, pid, chat) if before is None else None
-    try:
-        data = await code_transport.ask(request, aid, "history", quiet=True, project=pid, chat=chat, before=before,
-                         limit=HISTORY_TAIL if before is None else HISTORY_PAGE)
-        return _relay({**data, **({"attention": attention} if attention else {})})
-    except HTTPException as e:
-        if _new_chat(request, aid, pid, chat, e):
-            return {"items": [], "start": 0, "total": 0}
-        _warn(request, aid, "history", e)
-        raise
+    return await execute(core.workspace_history(request, aid, pid, chat, before))
 
 
 def _editable_prompt(request, aid, pid, chat):
@@ -368,31 +325,7 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
     С `request_id` (страница повторяет отправку после обрыва связи) ход и уточнение принимаются один раз:
     повтор ждёт исхода первой просьбы и, если её приняли, отвечает JSON `{"repeat": "turn"|"steer", …}`
     вместо второй просьбы мосту (`RECEIPTS`); отказ первой повтор не держит."""
-    agent = code_transport.project_request(request, aid, pid, chat, edit=True)
-    raw = await auth.small_body(request, TURN_BODY_MAX)
-    body, before_decode = core.device_turn_body(raw, aid, bridge, Turn.model_validate, TEXT_MAX, NO_TEXT, _refuse)
-    images, attachments = await asyncio.to_thread(_turn_images, body.images, body.attachments)
-    scope, key, args = core.workspace_turn_request(
-        request, (aid, pid, chat), op, body, (images, attachments),
-        (chat_engine, require_capability, _editable_prompt, require_engine, _refuse),
-        (bridge, before_decode, _agent_settings, studio_cli.catalog), (NO_MODEL, NO_EFFORT))
-    engine = scope[-1]
-    if (prior := await _prior(key)) is not None:
-        return _repeated(request, aid, *prior)
-    if op == "steer":
-        return _relay(await _first(key, op, code_transport.ask(request, aid, op, project=pid, chat=chat, **args)))
-    # До просьбы резервируем адресата push, намерение зеркала и очередь окна. При отказе возвращаем обе записи.
-    initiator_back, owner_back, owner_accepted, q = core.agent_start_turn(
-        state.DB, request, agent, scope, bridge, _window)
-    try:
-        data = await _first(key, op, code_transport.ask(request, aid, op, chat=chat, project=pid, **args))
-    except BaseException as error:
-        core.bridge_abort_turn(code_transport.RECEIPTS, key, error, (aid, chat, q),
-                               (initiator_back, owner_back), bridge.unwatch)
-        raise
-    log.info("пользователь %d: компьютер %d — ход", request.state.user.id, aid)
-    first = core.agent_accepted_turn(state.DB, agent["user_id"], scope, data, owner_accepted, clock.NOW)
-    return _Watch(aid, chat, q, request.state.digest, first=first, pid=pid, studio=engine == "studio")
+    return await execute(core.workspace_send_turn(request, aid, pid, chat, op))
 
 
 class Claim(BaseModel):
@@ -451,19 +384,7 @@ async def live(aid: int, pid: str, chat: str, request: Request):
     Компьютер не на связи — поток ожидания: `offline {wait: true}`, пинги, затем `online`, как только мост
     вернулся (`bridge.attach`), — страница сразу открывает `live` снова, без опроса. Прежняя страница видит в
     `offline` обычный конец потока и опрашивает, как раньше."""
-    code_transport.project_request(request, aid, pid, chat)
-    studio = False
-    try:
-        studio = chat_engine(request, aid, chat) == "studio"
-        q, data = await _watched(request, aid, chat, "watch", quiet=True, project=pid)
-    except HTTPException as e:
-        q, first = core.workspace_watch_result(request, (aid, pid, chat), None, None, e)
-    else:
-        q, first = core.workspace_watch_result(request, (aid, pid, chat), q, data, None)
-    if q is None:
-        return StreamingResponse(_idle(first, request.state.digest, (aid, pid), studio=studio), media_type="text/event-stream",
-                                 headers=SSE_HEADERS)
-    return _Watch(aid, chat, q, request.state.digest, first=first, live=True, pid=pid, studio=studio)
+    return await execute(core.workspace_live(request, aid, pid, chat))
 
 
 @router.post("/agents/{aid}/projects/{pid}/chats/{chat}/answer", status_code=204)

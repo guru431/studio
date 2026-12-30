@@ -22,7 +22,6 @@
 import asyncio
 import ipaddress
 import logging
-import uuid
 from collections.abc import Iterable
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING
@@ -32,10 +31,9 @@ from cryptography.fernet import InvalidToken
 from fastapi import HTTPException
 from pydantic import BaseModel, Field
 
-import clock
 import security
 import state
-from studio_native import core
+from studio_native import core, execute
 import upstream
 
 if TYPE_CHECKING:
@@ -227,16 +225,7 @@ def _unset() -> HTTPException:
 
 async def check() -> dict:
     """Самопроверка шлюза Cleaner служебным ключом: `{ok, checks[]}`; недоступный Cleaner — 502 словами."""
-    config = _replies.config(settings(), None)
-    try:
-        response = await upstream.request(_gateway(config["base_url"]), "GET", config["base_url"] + CHECK_PATH, keyless=True,
-                                          headers={KEY_HEADER: config["key"]}, timeout=CHECK_TIMEOUT)
-    except upstream.UpstreamRefused:
-        raise HTTPException(502, {"code": "cleaner", "message": "адрес Cleaner убран из списка разрешённых"}) from None
-    except httpx.HTTPError:
-        log.warning("cleaner check: unreachable")
-        raise HTTPException(502, {"code": "cleaner", "message": "Cleaner недоступен"}) from None
-    return _replies.check(response, refusal, ROLE)
+    return await execute(core.cleaner_check_service())
 
 
 # ---- запросы к шлюзу: контекст, ход, отказы словами ----------------------------------
@@ -337,34 +326,11 @@ def unreachable(e: upstream.UpstreamRefused, conn: "connections.Connection") -> 
 async def models(conn: "connections.Connection") -> list[dict]:
     """Список моделей подключения через Cleaner: `GET /agent/openai/v1/models` с ключом провайдера и его адресом;
     результат — как `connections.fetch_models`. Отказы — 409 `refused` и 502 словами, провайдеру мимо Cleaner не идёт."""
-    try:
-        response = await request(conn, "GET", "/models", timeout=CONTEXT_TIMEOUT)
-    except upstream.UpstreamRefused as e:
-        raise HTTPException(409, {"code": "refused", "message": unreachable(e, conn)}) from None
-    except httpx.HTTPError as e:
-        log.warning("cleaner models: connection %d unreachable", conn.id)
-        raise HTTPException(502, {"code": "upstream", "message": down(e, CONTEXT_TIMEOUT.read)}) from None
-    from connections import model_items
-
-    return _replies.models(response, conn, failure, model_items)
+    return await execute(core.cleaner_fetch_models(conn))
 
 
 def _owner(resource: str, item_id: str) -> "int | None":
     return core.cleaner_route_owner(state.DB, resource, item_id)
-
-
-async def _create(config: dict) -> str:
-    """Чат Cleaner вида `client` служебным ключом: `POST /api/v1/chats` → id."""
-    try:
-        response = await upstream.request(_gateway(config["base_url"]), "POST", config["base_url"] + CHATS_PATH,
-                                          keyless=True, headers={KEY_HEADER: config["key"]}, json={"title": "Studio"},
-                                          timeout=CONTEXT_TIMEOUT)
-    except upstream.UpstreamRefused:
-        raise HTTPException(502, {"code": "cleaner", "message": UNLISTED}) from None
-    except httpx.HTTPError:
-        log.warning("cleaner: контекст не создан — Cleaner недоступен")
-        raise HTTPException(502, {"code": "cleaner", "message": DOWN}) from None
-    return _replies.created(response, words, (KEY_REFUSED, ROLE, BAD_ID))
 
 
 async def context(conn: "connections.Connection", resource: str, item_id: str) -> str:
@@ -372,21 +338,7 @@ async def context(conn: "connections.Connection", resource: str, item_id: str) -
     `cleaner_contexts` хранит снимок адреса Cleaner и служебного ключа (шифром) и отмечена `cleaner_route_contexts`;
     повторно — та же, пока снимок совпадает с настройками. Иначе прежняя уходит в очередь удаления (триггер, со своим
     снимком), создаётся новая. Владелец — владелец записи: у общего подключения своей учётки нет."""
-    key = (resource, item_id, conn.id)
-    lock = core.cleaner_route_lock(LOCKS, key, asyncio.Lock)
-    try:
-        async with lock:
-            config = _config()
-            owner, remote = core.cleaner_resolve_route(state.DB, key, config, security.decrypt, InvalidToken)
-            if owner is None:
-                raise HTTPException(404, {"code": "gone", "message": CHANGED})
-            if remote is not None:
-                return remote
-            remote = await _create(config)
-            record = uuid.uuid4().hex, remote, clock.NOW()
-            return _replies.store(state.DB, key, owner, record, (config, settings()), (_owner, security.encrypt, CHANGED))
-    finally:
-        core.cleaner_route_unlock(LOCKS, key)
+    return await execute(core.cleaner_load_context(LOCKS, (resource, item_id, conn.id), None))
 
 
 #: «Что получила модель»: Cleaner больше не хранит запрос (журнал удалён за давностью, контекст удалён)
@@ -409,18 +361,7 @@ async def sent(value: str, *, admin: bool = False) -> dict:
     сообщения со стороны провайдера — с заменами, число инструментов, замены по типам. Только служебным ключом, без
     ключа и адреса провайдера. Ответ общего подключения не администратору — без системной части.
     Cleaner запроса не знает (404: журнал или контекст удалён) — 410 `journal_gone`."""
-    target = core.cleaner_journal_target(value, SHARED_MARK, admin, settings, SENT_PATH, KEY_HEADER, _unset)
-    if target is None:
-        raise HTTPException(410, {"code": "journal_gone", "message": JOURNAL_GONE})
-    base, url, fields, redact = target
-    try:
-        response = await upstream.request(_gateway(base), "GET", url, keyless=True, headers=fields, timeout=CONTEXT_TIMEOUT)
-    except upstream.UpstreamRefused:
-        raise HTTPException(502, {"code": "cleaner", "message": "адрес Cleaner убран из списка разрешённых"}) from None
-    except httpx.HTTPError:
-        log.warning("cleaner sent: unreachable")
-        raise HTTPException(502, {"code": "cleaner", "message": "Cleaner недоступен"}) from None
-    return _replies.journal(response, redact, words, JOURNAL_GONE)
+    return await execute(core.cleaner_sent_request(value, admin))
 
 
 def forget(conn: "connections.Connection", resource: str, item_id: str) -> None:

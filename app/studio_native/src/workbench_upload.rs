@@ -147,7 +147,7 @@ pub(super) fn media_retry_folder<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn media_retry_stage<'py>(
+pub(super) fn media_retry_stage<'py>(
     path: &V<'py>,
     uid: &V<'py>,
     original: &D<'py>,
@@ -177,7 +177,7 @@ fn media_retry_stage<'py>(
 }
 
 #[pyfunction]
-fn media_upload_chunk(
+pub(super) fn media_upload_chunk(
     mut budget: PyRefMut<'_, TransferBudget>,
     chunk: &V<'_>,
     path: &V<'_>,

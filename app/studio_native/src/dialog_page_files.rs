@@ -14,7 +14,7 @@ use pyo3::types::{PyDict, PyList, PySlice};
 type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn dialog_page_files<'py>(
+pub(super) fn dialog_page_files<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     row: &Obj<'py>,
@@ -57,7 +57,7 @@ fn dialog_page_files<'py>(
 }
 
 #[pyfunction]
-fn dialog_document_plan<'py>(
+pub(super) fn dialog_document_plan<'py>(
     db: &Obj<'py>,
     task: &Obj<'py>,
     body: &Obj<'py>,
@@ -105,7 +105,7 @@ fn dialog_document_plan<'py>(
 }
 
 #[pyfunction]
-fn dialog_artifact_source<'py>(
+pub(super) fn dialog_artifact_source<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,
@@ -144,7 +144,7 @@ fn dialog_artifact_source<'py>(
 }
 
 #[pyfunction]
-fn dialog_artifact_limit<'py>(
+pub(super) fn dialog_artifact_limit<'py>(
     uid: &Obj<'py>,
     chat: &Obj<'py>,
     message: &Obj<'py>,

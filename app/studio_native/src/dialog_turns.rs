@@ -187,7 +187,7 @@ pub(super) fn dialog_profile_fields<'py>(body: &Value<'py>) -> PyResult<Dict<'py
 }
 
 #[pyfunction]
-fn dialog_page_view<'py>(
+pub(super) fn dialog_page_view<'py>(
     page: &Dict<'py>,
     row: &Value<'py>,
     view: &Value<'py>,

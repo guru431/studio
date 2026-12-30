@@ -13,7 +13,7 @@ fn read_at_most(path: PathBuf, limit: u64) -> io::Result<Vec<u8>> {
 }
 
 #[pyfunction]
-fn dialog_file_read(
+pub(super) fn dialog_file_read(
     py: Python<'_>,
     path: PathBuf,
     limit: Option<u64>,
@@ -26,7 +26,7 @@ fn dialog_file_read(
 }
 
 #[pyfunction]
-fn dialog_archive_check(py: Python<'_>, paths: Vec<PathBuf>) -> PyResult<()> {
+pub(super) fn dialog_archive_check(py: Python<'_>, paths: Vec<PathBuf>) -> PyResult<()> {
     py.detach(move || -> io::Result<()> {
         for path in paths {
             if !path.is_file() {

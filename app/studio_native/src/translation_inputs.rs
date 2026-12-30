@@ -161,7 +161,10 @@ fn translation_submit<'py>(
 }
 
 #[pyfunction]
-fn translation_file_options<'py>(uid: i64, request: &Obj<'py>) -> PyResult<Options<'py>> {
+pub(super) fn translation_file_options<'py>(
+    uid: i64,
+    request: &Obj<'py>,
+) -> PyResult<Options<'py>> {
     let py = request.py();
     options(
         py.import("translate")?.as_any(),

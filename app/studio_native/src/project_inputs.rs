@@ -88,17 +88,17 @@ pub(super) fn preview_raster(mime: &str, data: &Value<'_>) -> PyResult<String> {
 }
 
 #[pyclass]
-struct PreviewImages {
+pub(super) struct PreviewImages {
     remaining: u64,
     single: u64,
     #[pyo3(get)]
-    items: Py<PyList>,
+    pub(super) items: Py<PyList>,
 }
 
 #[pymethods]
 impl PreviewImages {
     #[new]
-    fn new(py: Python<'_>, total: u64, single: u64) -> Self {
+    pub(super) fn new(py: Python<'_>, total: u64, single: u64) -> Self {
         Self {
             remaining: total,
             single,
@@ -107,11 +107,11 @@ impl PreviewImages {
     }
 
     #[getter]
-    fn limit(&self) -> u64 {
+    pub(super) fn limit(&self) -> u64 {
         self.single.min(self.remaining)
     }
 
-    fn append(
+    pub(super) fn append(
         &mut self,
         urls: &Value<'_>,
         data: &Value<'_>,

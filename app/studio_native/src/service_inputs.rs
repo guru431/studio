@@ -210,7 +210,7 @@ fn smtp_record_delivery<'py>(
 }
 
 #[pyfunction]
-fn https_admin_submission<'py>(
+pub(super) fn https_admin_submission<'py>(
     raw: &Obj<'py>,
     clear: &Obj<'py>,
     upload: &Obj<'py>,

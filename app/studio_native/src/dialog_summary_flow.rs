@@ -234,7 +234,7 @@ fn dialog_fork_cleaner(
 }
 
 #[pyfunction]
-fn dialog_continue_target<'py>(
+pub(super) fn dialog_continue_target<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     row: &Obj<'py>,

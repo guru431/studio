@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 #[pyfunction]
-fn dialog_update_summary<'py>(
+pub(super) fn dialog_update_summary<'py>(
     db: &Obj<'py>,
     task: &Obj<'py>,
     boundary: usize,
@@ -114,7 +114,7 @@ fn dialog_result_image<'py>(
 
 /// Сквозная нумерация по ответу, включая вложения части и продолжение после паузы.
 #[pyclass(module = "studio_native._core")]
-struct ChatPictures {
+pub(super) struct ChatPictures {
     stem: String,
     count: usize,
     maximum: usize,
@@ -125,7 +125,7 @@ struct ChatPictures {
 #[pymethods]
 impl ChatPictures {
     #[new]
-    fn new(
+    pub(super) fn new(
         db: &Obj<'_>,
         task: &Obj<'_>,
         step: &Bound<'_, PyDict>,
@@ -153,11 +153,11 @@ impl ChatPictures {
         })
     }
 
-    fn name(&self) -> Option<String> {
+    pub(super) fn name(&self) -> Option<String> {
         (self.count < self.maximum).then(|| format!("{}-{}.png", self.stem, self.count + 1))
     }
 
-    fn record<'py>(
+    pub(super) fn record<'py>(
         &mut self,
         db: &Obj<'py>,
         task: &Obj<'py>,
@@ -180,7 +180,7 @@ impl ChatPictures {
         Ok(())
     }
 
-    fn finish<'py>(
+    pub(super) fn finish<'py>(
         &self,
         db: &Obj<'py>,
         task: &Obj<'py>,

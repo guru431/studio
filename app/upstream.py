@@ -23,7 +23,7 @@ from contextlib import asynccontextmanager
 import httpx
 
 import state
-from studio_native import core
+from studio_native import core, execute
 from public_address import public_ip
 
 DEFAULT_PORTS = {"http": 80, "https": 443}
@@ -100,12 +100,6 @@ def _host_header(url: httpx.URL) -> str:
     return core.host_header(url, DEFAULT_PORTS)
 
 
-async def _pinned(conn, url: httpx.URL) -> httpx.URL:
-    """Адрес имени, проверенный сейчас: соединение идёт на него, SNI и `Host` — имя."""
-    addresses = await RESOLVE(*core.gateway_resolve_target(url, DEFAULT_PORTS))
-    return core.gateway_pin_url(conn, url, addresses, public_ip, UpstreamRefused)
-
-
 def _cleaner_only(conn, url) -> None:
     """Предохранитель последней линии: подключение через Cleaner (`routed`) — только на адрес Cleaner из настроек
     (схема, хост, порт). Любой путь кода, что по ошибке понесёт ему адрес провайдера, получает отказ до ввода-вывода."""
@@ -115,11 +109,8 @@ def _cleaner_only(conn, url) -> None:
 
 async def _prepare(conn, url, kw: dict, keyless: bool = False, auth: str | None = None) -> tuple[httpx.URL, dict]:
     import connections
-    parsed, pin, kw = core.gateway_http_plan(conn, url, kw, keyless, auth, DEFAULT_PORTS,
-                                             (_cleaner_only, _listed, connections.token))
-    if pin:
-        parsed = await _pinned(conn, parsed)
-    return parsed, kw
+    hooks = _cleaner_only, _listed, connections.token
+    return await execute(core.gateway_prepare(conn, url, kw, keyless, auth, hooks, public_ip))
 
 
 def _client(conn) -> httpx.AsyncClient:
@@ -159,15 +150,8 @@ def pinned_context(pem: str) -> ssl.SSLContext:
 async def fetch_certificate(conn, url: str) -> bytes:
     """DER сертификата https-сервера рукопожатием без проверки — показать отпечаток владельцу. Адрес — по тем
     же правилам списка и имени (отказ до всякого ввода-вывода); данные по соединению не идут."""
-    parsed, name, _ = core.gateway_socket_plan(conn, url, True, (_cleaner_only, _listed, named, _host_header))
-    if name:
-        parsed = await _pinned(conn, parsed)
-    host, port, options = core.gateway_certificate_probe(parsed, name, ssl)
-    _, writer = await asyncio.wait_for(asyncio.open_connection(host, port, **options), CERT_FETCH_SEC)
-    try:
-        return writer.get_extra_info("ssl_object").getpeercert(binary_form=True)
-    finally:
-        writer.close()
+    hooks = _cleaner_only, _listed, named, _host_header
+    return await execute(core.gateway_socket(conn, url, True, hooks, public_ip))
 
 
 WsTarget = core.WsTarget
@@ -176,11 +160,8 @@ WsTarget = core.WsTarget
 async def ws_target(conn, url: str) -> WsTarget:
     """Цель `ws://`/`wss://` для `http://`/`https://` адреса — по тем же правилам списка и имени, что у
     запросов; `wss` — с доверенным сертификатом учётки или системными корнями."""
-    parsed, name, host_header = core.gateway_socket_plan(conn, url, False, (_cleaner_only, _listed, named, _host_header))
-    if name:
-        parsed = await _pinned(conn, parsed)
-    return core.gateway_ws_target(conn, parsed, name, host_header, DEFAULT_PORTS,
-                                  (pinned_context, ssl.create_default_context, WsTarget))
+    hooks = _cleaner_only, _listed, named, _host_header
+    return await execute(core.gateway_socket(conn, url, False, hooks, public_ip))
 
 
 # ---- отказы шлюза ------------------------------------------------------------

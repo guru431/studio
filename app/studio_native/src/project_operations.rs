@@ -38,7 +38,7 @@ fn project_entry_name<'py>(
 }
 
 #[pyfunction]
-fn project_preview_access<'py>(
+pub(super) fn project_preview_access<'py>(
     uid: &Obj<'py>,
     pid: &Obj<'py>,
     item: &Obj<'py>,

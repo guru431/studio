@@ -371,7 +371,7 @@ pub(super) fn video_model_request<'py>(
 }
 
 #[pyfunction]
-fn video_edit_frame(
+pub(super) fn video_edit_frame(
     uid: i64,
     source: &V<'_>,
     body: &V<'_>,

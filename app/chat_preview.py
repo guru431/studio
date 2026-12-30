@@ -5,20 +5,15 @@
 `allow-same-origin` (ни cookie, ни страницы Студии) и `default-src 'self'` самой страницы — переход кадра на чужой
 адрес запрещён её `frame-src`. В защищённом диалоге окна нет (решение 17). Текст блока в журнал не пишется."""
 import logging
-import secrets
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
 import chat
-import clock
-import lock_policy
 import media
 import my_files
-import protected_policy
-import state
-from studio_native import core
+from studio_native import core, execute
 
 PREVIEW_MAX = media.WEB_PREVIEW_MAX
 TTL_SEC = 300
@@ -42,46 +37,14 @@ def _closed() -> HTTPException:
 
 @router.post("/chats/{chat_id}/preview", status_code=201)
 async def open_preview(chat_id: str, body: PreviewIn, request: Request):
-    uid = request.state.user.id
-    row = chat._chat_row(uid, chat_id)
-    if row["protected_used"]:
-        raise HTTPException(409, {"code": "protected", "message": chat.PROTECTED_PREVIEW})
-    size = core.preview_size(body.text, PREVIEW_MAX)
-    if size is None:
-        raise HTTPException(413, {"code": "preview_size", "message": TOO_BIG})
-    document = my_files.web_document(body.kind, body.text)
-    token = secrets.token_hex(16)
-    core.preview_hold(VIEWS, uid, token, request.state.digest, chat_id, document, (clock.NOW(), TTL_SEC))
-    log.info("чат %s: окно HTML, %d байт", chat_id[:8], size)
-    return {"token": token}
+    return core.chat_open_preview(chat_id, body, request)
 
 
 @router.get("/chats/preview/{token}")
 async def preview(token: str, request: Request):
-    uid = request.state.user.id
-    kept = core.preview_owner(VIEWS, uid, token, request.state.digest)
-    if kept is None:
-        raise _closed()
-    fresh = core.dialog_preview_guard(state.DB, kept[2], uid)
-    if not core.preview_check(VIEWS, uid, kept, fresh, clock.NOW()):
-        raise _closed()
-    return my_files.web_preview(kept[3])
+    return core.chat_read_preview(token, request)
 
 
 @router.get("/chats/{chat_id}/attachments/{attachment_id}/preview")
 async def preview_attachment(chat_id: str, attachment_id: str, request: Request):
-    uid = request.state.user.id
-    chat_row = chat._chat_row(uid, chat_id)
-    row = core.dialog_preview_file(state.DB, chat_id, attachment_id, uid)
-    if row is None:
-        raise HTTPException(404, media.GONE)
-    lock_policy.require_media(uid, row["media_id"])
-    kind = my_files.stored_preview_kind(row["name"], row["mime"])
-    if kind in ("html", "svg") and (chat_row["protected_used"] or
-                                    protected_policy.media_is_protected(uid, row["media_id"])):
-        raise HTTPException(409, {"code": "protected", "message": chat.PROTECTED_PREVIEW})
-    if kind in ("html", "svg", "pdf", "text"):
-        return await my_files.local_preview(uid, row["media_id"], row["name"], kind=kind)
-    if kind:
-        return await media.serve(uid, row["media_id"], request, cache="no-store")
-    raise HTTPException(404, media.GONE)
+    return await execute(core.chat_attachment_preview(request.state.user.id, chat_id, attachment_id, request))

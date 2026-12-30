@@ -27,7 +27,7 @@ type Catalog<'py> = (Bound<'py, PyList>, HashSet<String>, bool);
 type Issue = Py<PyAny>;
 
 #[pyclass(frozen)]
-struct OwuiResponses {
+pub(crate) struct OwuiResponses {
     error: Py<PyAny>,
     log: Py<PyAny>,
     busy: Issue,
@@ -442,7 +442,7 @@ impl OwuiResponses {
         self.listing(acc, response, true)
     }
 
-    fn models<'py>(
+    pub(crate) fn models<'py>(
         &self,
         acc: &Obj<'py>,
         response: &Obj<'py>,
@@ -471,7 +471,11 @@ impl OwuiResponses {
         self.view(acc, branch(py, &body))
     }
 
-    fn latest_path(&self, acc: &Obj<'_>, response: &Obj<'_>) -> PyResult<Option<String>> {
+    pub(crate) fn latest_path(
+        &self,
+        acc: &Obj<'_>,
+        response: &Obj<'_>,
+    ) -> PyResult<Option<String>> {
         let rows = self.chats(acc, response)?;
         let Some(first) = rows.first() else {
             return Ok(None);
@@ -483,7 +487,7 @@ impl OwuiResponses {
         Ok(Some(format!("/api/v1/chats/{chat}")))
     }
 
-    fn latest_model<'py>(
+    pub(crate) fn latest_model<'py>(
         &self,
         acc: &Obj<'py>,
         response: &Obj<'py>,
@@ -497,7 +501,7 @@ impl OwuiResponses {
         Ok(known.contains(&first)?.then_some(first))
     }
 
-    fn suggestions<'py>(
+    pub(crate) fn suggestions<'py>(
         &self,
         acc: &Obj<'py>,
         response: &Obj<'py>,
@@ -539,7 +543,7 @@ impl OwuiResponses {
 
     // GET /pinned возвращает bool|null, а POST /pin возвращает объект.
     // Пропускаем переключение, если в момент чтения запрос уже выполнен.
-    fn pinned<'py>(
+    pub(crate) fn pinned<'py>(
         &self,
         acc: &Obj<'py>,
         response: &Obj<'py>,

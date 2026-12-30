@@ -25,7 +25,6 @@
 - Все пути — под обычными guard и CSRF; частичная блокировка закрывает их, как управление защитой (lock_policy).
 - Журнал службы — только id и числа.
 """
-import asyncio
 import logging
 import re
 
@@ -51,7 +50,7 @@ import security
 import security_log
 import state
 from http_json import JSONResponse
-from studio_native import core
+from studio_native import core, execute
 
 EVENTS_PAGE = 50
 HANDLE = re.compile(r"[0-9a-f]{16}")
@@ -95,28 +94,13 @@ async def delete_user_data(uid: int, *, allow_disabled: bool = False) -> int:
     operations.check(uid, allow_disabled=allow_disabled)
     keep_active_admin(uid)
     with operations.barrier(uid):
-        core.owner_deactivate(state.DB, uid, auth, email_accounts.revoke_invited_by)
-        await lifecycle.disconnect(uid)
-        await history.delete_all(uid)
-        import ocr
-        if not await ocr.settle_user(uid):
-            log.warning("пользователь %d: слот OCR занят — карту освободит срок аренды", uid)
-        if not await images.settle_user(uid):
-            log.warning("пользователь %d: задания картинок не кончились — карту освободит срок аренды", uid)
-        pending = media.pending(uid)
-        core.account_delete(state.DB, uid, db.USER_SEQ)
-    return pending
+        return await execute(core.owner_remove_data(uid))
 
 
 @router.delete("/account")
 async def delete_own_account(body: DeleteAccount, request: Request):
-    uid = request.state.user.id
-    await auth.confirm_password(uid, body.password, "удаление учётки", digest=request.state.digest)
-    if not core.owner_matches_login(state.DB, uid, body.login):
-        raise HTTPException(409, {"code": "login", "message": "Введите точный логин учётки."})
-    pending = await delete_user_data(uid)
-    log.info("пользователь %d: учётка удалена, файлов в очереди %d", uid, pending)
-    response = JSONResponse({"pending_files": pending}, headers={"Clear-Site-Data": auth.CLEAR_CACHE})
+    result = await execute(core.owner_delete_self(request, request.state.user.id, body))
+    response = JSONResponse(result, headers={"Clear-Site-Data": auth.CLEAR_CACHE})
     return core.owner_clear_browser(response, auth)
 
 
@@ -161,37 +145,9 @@ async def end_other_sessions(request: Request):
 async def emergency(body: Emergency, request: Request):
     """Пароль — как у прочих действий из сессии (auth.confirm_password: пауза этой сессии и общий предел учётки). После проверки — без await
     до конца транзакции: завершается то, что было на момент проверки, и ничего нового не проскочит."""
-    uid = request.state.user.id
-    await auth.confirm_password(uid, body.password, "аварийный выход", digest=request.state.digest)
-    security_log.record(uid, "emergency", detail="agents" if body.agents else None, digest=request.state.digest,
-                        ip=auth.client_ip(request))
-    with state.transaction(immediate=True, nested=False):
-        # выдачи проектов её компьютеров — всегда: украденная сессия могла выдать доступ своей учётке
-        grants, digests, revoked = core.owner_emergency(state.DB, uid, body.agents, project_access, chat_projects.revoke_all)
-    core.owner_end_access(uid, auth.client_ip(request), grants, digests, revoked,
-                          (bridge.record, project_access.wake, auth.forget_sessions))
-    for agent in revoked:
-        await bridge.drop(agent["id"])
-    log.info("пользователь %d: аварийный выход, сессий %d, компьютеров %d, выдач проектов %d",
-             uid, len(digests), len(revoked), len(grants))
+    await execute(core.owner_emergency_exit(request, request.state.user.id, body.password, body.agents))
     response = Response(status_code=204, headers={"Clear-Site-Data": auth.CLEAR_CACHE})
     return core.owner_clear_browser(response, auth)
-
-
-async def _project_names(request: Request, aids) -> dict:
-    """Имена проектов компьютеров владельца от мостов: `{aid: {pid: имя}}` или `None` — компьютер не на связи, закрыт
-    PIN или молчит дольше `ACCESS_NAMES_SEC`. Фоновая просьба: срок PIN не продлевает."""
-    import claude_code
-
-    async def one(aid):
-        try:
-            data = await asyncio.wait_for(claude_code.ask(request, aid, "projects", passive=True, quiet=True),
-                                          ACCESS_NAMES_SEC)
-        except (HTTPException, TimeoutError):
-            return aid, None
-        return aid, core.account_project_names(data.get("items", []))
-
-    return dict(await asyncio.gather(*(one(aid) for aid in aids)))
 
 
 def _label(blob) -> "str | None":
@@ -208,15 +164,7 @@ def _file_links(uid) -> int:
 async def access(request: Request):
     """Все выданные доступы к проектам чата и компьютеров учётки (и к исчезнувшим папкам), ссылки «Поделиться» и
     число действующих ссылок на файлы (`file_links`; сами ссылки — в «Моих файлах»)."""
-    import chat_shares
-
-    uid = request.state.user.id
-    project_access.expire()
-    registry = chat_shares.ITEMS, chat_shares.GALLERY_FEEDS, chat_shares.SECTIONS, chat_shares.OWUI
-    members, shares, aids = core.owner_access_rows(state.DB, uid, clock.NOW, registry, _label)
-    names = await _project_names(request, aids) if aids else {}
-    chat_projects.expire(clock.NOW())
-    return core.owner_access_view(state.DB, uid, members, shares, names, _file_links)
+    return await execute(core.owner_collect_access(request, request.state.user.id))
 
 
 @router.delete("/access/members/{aid}/{pid}/{member}", status_code=204)
@@ -239,14 +187,7 @@ async def leave_shared(aid: int, request: Request):
 async def share_link(share_id: str, request: Request):
     """«Копировать ссылку» из общего списка: адрес расшифровывается только владельцу живой ссылки; ответ — `no-store`,
     в журнал — ничего. Сменили `STUDIO_DATA_KEY` — адреса не восстановить (409 `share_key`), создать новую."""
-    from chat_shares import share_url
-
-    try:
-        result = core.owner_share_address(state.DB, share_id, request, clock.NOW(), security.decrypt, share_url)
-    except InvalidToken:
-        raise HTTPException(409, {"code": "share_key", "message": "адрес этой ссылки не восстановить — создайте новую"}) from None
-    if result is None:
-        raise HTTPException(404, {"code": "not_found", "message": "такой ссылки нет — она отключена или истекла"})
+    result = core.owner_live_share(share_id, request)
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
@@ -262,13 +203,7 @@ async def revoke_share(share_id: str, request: Request):
 async def revoke_access(request: Request):
     """«Отозвать всё»: выдачи проектов чата и компьютеров, все ссылки «Поделиться» и все
     ссылки на файлы «Моих файлов» (открытый по ним файл закрывает проверка строки на каждом запросе `/f/file`)."""
-    uid = request.state.user.id
-    with state.transaction(immediate=True, nested=False):
-        changes = core.owner_revoke_everything(state.DB, uid, project_access, chat_projects.revoke_all, _file_links)
-    result = core.owner_revocation_report(request, changes, (project_access.notify_revoked, security_log.record, auth.client_ip))
-    log.info("пользователь %d: отозваны все ссылки «Поделиться» — %d, ссылки на файлы — %d",
-             uid, result["shares"], result["file_links"])
-    return result
+    return core.owner_revoke_access(request, request.state.user.id)
 
 
 @router.delete("/password-reset", status_code=204)

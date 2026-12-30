@@ -41,12 +41,11 @@ from starlette.concurrency import iterate_in_threadpool
 
 import async_file
 import clock
-import db
 import lock_policy
 import operations
 import protected_policy
 import state
-from studio_native import core
+from studio_native import core, execute, stream
 
 THUMB_SIDE = 384
 CHUNK = 64 << 10
@@ -120,21 +119,6 @@ def _insert(media_id: str, user_id: int, rel: str, mime: str, size: int, has_thu
                              (mime, size, has_thumb, download_name), (operations.check, clock.NOW, queue))
 
 
-async def _insert_or_purge(media_id: str, user_id: int, rel: str, *row) -> str:
-    """_insert с цикла событий; строка не встала — файлы её пути сразу, в потоке (_purge)."""
-    try:
-        _insert(media_id, user_id, rel, *row)
-    except BaseException:
-        await _purge([(media_id, rel)])
-        raise
-    return media_id
-
-
-def _release_when_done(media_id: str, task: asyncio.Future) -> None:
-    """Снять путь с SAVING, когда запись в потоке кончится (сейчас или после отмены и срока)."""
-    core.media_release_writer(SAVING, media_id, task)
-
-
 def _storage_failed(user_id: int, e: OSError) -> StorageError:
     log.warning("media пользователя %d: запись не удалась (%s)", user_id, type(e).__name__)
     return StorageError()
@@ -178,18 +162,7 @@ async def save_async(user_id: int, data: bytes, mime: str, download_name: str, *
     SAVE_TIMEOUT_SEC поток не останавливают, и он допишет файлы, до строки которых дело уже не
     дойдёт: поэтому путь заранее стоит в очереди удаления (снимает его insert), а проход purge его
     не трогает, пока поток пишет."""
-    plan = core.media_begin_write(user_id, mime, SAVING, _plan, queue)
-    task = asyncio.ensure_future(asyncio.to_thread(write, user_id, data, mime, download_name, thumb=thumb, plan=plan))
-    core.media_track_writer(WRITERS, task)
-    try:
-        written = await asyncio.wait_for(asyncio.shield(task), SAVE_TIMEOUT_SEC)
-    except TimeoutError:
-        log.warning("media пользователя %d: хранилище не ответило за %d с", user_id, SAVE_TIMEOUT_SEC)
-        raise StorageError(STALLED) from None
-    finally:
-        _release_when_done(plan[0], task)
-    w = written
-    return await _insert_or_purge(w.id, w.user_id, w.rel, w.mime, w.size, w.has_thumb, w.download_name)
+    return await execute(core.media_save_file(user_id, data, mime, download_name, thumb, None))
 
 
 async def _stream(full: Path, chunks: AsyncIterator[bytes], max_bytes: int, stalled: asyncio.Future) -> int:
@@ -197,30 +170,7 @@ async def _stream(full: Path, chunks: AsyncIterator[bytes], max_bytes: int, stal
     ни временного, ни итогового файла. Шаг в потоке ждётся до конца и при отмене (отмена выходит
     наружу после него: иначе уборка обогнала бы перенос файла на место); шаг дольше
     SAVE_TIMEOUT_SEC отмечает stalled — save_stream ответит, не дожидаясь."""
-    async def step(fn, *args, **kwargs):
-        fut = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
-        try:
-            done, _ = await asyncio.wait({fut}, timeout=SAVE_TIMEOUT_SEC)
-            if not done:
-                if not stalled.done():
-                    stalled.set_result(None)
-                await asyncio.wait({fut})
-        except asyncio.CancelledError:
-            await asyncio.wait({fut})
-            raise
-        return fut.result()
-
-    writer = core.MediaStreamWriter(full, max_bytes)
-    try:
-        await step(writer.prepare)
-        await step(writer.open, open)
-        async for chunk in chunks:
-            await step(writer.write, chunk, TooBig)
-        await step(writer.close)
-        return await step(writer.publish, os.replace)
-    except BaseException:
-        await step(writer.abort)
-        raise
+    return await execute(core.media_receive(full, chunks, max_bytes, stalled, open))
 
 
 async def save_stream(user_id: int, chunks: AsyncIterator[bytes], mime: str, download_name: str,
@@ -230,22 +180,7 @@ async def save_stream(user_id: int, chunks: AsyncIterator[bytes], mime: str, dow
     save_async): запись — одной задачей (_stream) под защитой от отмены. Отмена ожидания и шаг
     дольше SAVE_TIMEOUT_SEC отменяют задачу: она доделывает шаг в потоке, убирает свои файлы и
     только тогда снимает путь с SAVING."""
-    media_id, rel = core.media_begin_write(user_id, mime, SAVING, _plan, queue)
-    stalled = asyncio.get_running_loop().create_future()
-    task = asyncio.ensure_future(_stream(state.CFG.media_dir / rel, chunks, max_bytes, stalled))
-    core.media_track_writer(WRITERS, task)
-    try:
-        await asyncio.wait({task, stalled}, return_when=asyncio.FIRST_COMPLETED)
-        if not task.done():
-            log.warning("media пользователя %d: хранилище не ответило за %d с", user_id, SAVE_TIMEOUT_SEC)
-            raise StorageError(STALLED)
-        size = task.result()
-    except OSError as e:
-        raise _storage_failed(user_id, e) from None
-    finally:
-        task.cancel()                            # уже кончилась — ничего; иначе — остановится после шага
-        _release_when_done(media_id, task)
-    return await _insert_or_purge(media_id, user_id, rel, mime, size, False, download_name)
+    return await execute(core.media_save_file(user_id, chunks, mime, download_name, False, max_bytes))
 
 
 async def save_temporary(user_id: int, path: Path, mime: str, download_name: str, max_bytes: int) -> str:
@@ -396,16 +331,7 @@ async def sweep_orphans() -> int | None:
     удаления, как delete_async: строка и путь — одной транзакцией без await, файлы — в потоке. Итог — число
     найденных; None — проход не шёл: в базе есть незнакомые ссылки на файлы или она новее кода — удалять
     по неполному списку значило бы терять файлы. В журнал — только числа."""
-    with state.transaction(nested=False):
-        rows, unknown = core.media_sweep(state.DB, db.VERSION, (REFERENCES, NOT_REFERENCES), _ORPHANS,
-                                         SAVING, clock.NOW, (ORPHAN_AGE_SEC, ORPHAN_BATCH))
-    if rows is None:
-        log.warning("чистка файлов: пропущена — в базе незнакомые ссылки на файлы (%d)", unknown)
-        return None
-    if rows:
-        log.info("чистка файлов: без записи истории — %d", len(rows))
-        await _purge(rows)
-    return len(rows)
+    return await execute(core.media_clean_orphans())
 
 
 #: удаления файлов, которых delete_async не дождался за DELETE_WAIT_SEC (шара зависла): пока такое идёт,
@@ -425,18 +351,7 @@ async def delete_async(user_id: int, media_id: str, *, video_attempt: str | None
     в потоке, ответ ждёт их не дольше DELETE_WAIT_SEC; не удалились или не дождались — доудалит
     проход очереди, не ошибка. Прежние отказы очереди этот вызов не трогает. Нет файла или строки —
     тоже не ошибка."""
-    with state.transaction(nested=False):
-        rows = core.media_detach(state.DB, user_id, media_id, video_attempt, referenced, clock.NOW)
-    if rows is None:
-        return
-    if REMOVING:                    # шара висит на прежнем удалении: путь ждёт проход очереди
-        return
-    task = asyncio.ensure_future(_purge(rows))
-    try:
-        await asyncio.wait_for(asyncio.shield(task), DELETE_WAIT_SEC)
-    except TimeoutError:
-        core.media_track_writer(REMOVING, task)
-        log.warning("удаление файлов: хранилище не ответило за %d с — доудалит очередь", DELETE_WAIT_SEC)
+    await execute(core.media_delete_file(user_id, media_id, video_attempt))
 
 
 byte_range = core.byte_range
@@ -452,14 +367,8 @@ def _read(file: Path, start: int, length: int, opener=None):
         yield from core.MediaBlocks(f, length, CHUNK, False)
 
 
-async def checked_chunks(reader, live):
-    try:
-        while block := await asyncio.to_thread(next, reader, b""):
-            if not live():
-                return
-            yield block
-    finally:
-        await asyncio.to_thread(reader.close)
+def checked_chunks(reader, live):
+    return stream(core.media_checked_chunks(reader, live))
 
 
 # ---- архив выделенного ---------------------------------------------------------
@@ -541,18 +450,8 @@ async def get_archive(token: str, request: Request):
     log.info("archive: %d файлов", len(rows))
     entries, assets, zone, headers = core.media_archive_plan(rows, state.CFG.media_dir, uid, user_zone, clock.NOW)
 
-    async def stream():
-        chunks = _zip_chunks(entries, zone)
-        try:
-            async for path, block in iterate_in_threadpool(chunks):
-                # У центрального каталога общий блок с именами всех файлов.
-                core.media_archive_live(request.state.digest, uid, path, assets, held,
-                                        (lock_policy.stream_live, protected_policy.any_protected_media), StorageError)
-                yield block
-        finally:
-            await asyncio.to_thread(chunks.close)
-
-    return StreamingResponse(stream(), media_type="application/zip", headers=headers)
+    chunks = core.media_archive_chunks(_zip_chunks(entries, zone), iterate_in_threadpool, request, uid, (assets, held))
+    return StreamingResponse(stream(chunks), media_type="application/zip", headers=headers)
 
 
 @router.get("/media/{media_id}")

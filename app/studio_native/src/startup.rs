@@ -1,6 +1,8 @@
 //! Порядок подготовки базы, восстановления и остановки служб. Все обращения
 //! к состоянию приложения выполняются в исходном потоке asyncio.
+use crate::async_task::{Task, Value};
 use crate::sqlite::Obj;
+use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 
@@ -202,7 +204,124 @@ fn service_watchers(app: &Obj<'_>, tasks: &Bound<'_, PyList>) -> PyResult<()> {
     Ok(())
 }
 
+// Список служб и порядок выполнения заданы выше. При остановке процесса сбой одного
+// обработчика не должен помешать закрытию следующих ресурсов.
+#[pyfunction]
+fn service_hooks(hooks: Vec<String>, args: Py<PyTuple>, shutdown: bool) -> Task {
+    Task::new(move |io| async move {
+        for hook in hooks {
+            let pending = Python::attach(|py| -> PyResult<_> {
+                let (module, method) = hook
+                    .split_once('.')
+                    .ok_or_else(|| PyValueError::new_err("service hook"))?;
+                let result = py
+                    .import(module)?
+                    .getattr(method)?
+                    .call(args.bind(py), None)?;
+                Ok(py
+                    .import("asyncio")?
+                    .call_method1("iscoroutine", (&result,))?
+                    .is_truthy()?
+                    .then(|| result.unbind()))
+            });
+            let result = match pending {
+                Ok(Some(coro)) => io.wait(|py| Ok(coro.into_bound(py))).await.map(drop),
+                Ok(None) => Ok(()),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = result {
+                Python::attach(|py| {
+                    if !shutdown || !e.is_instance_of::<PyException>(py) {
+                        return Err(e);
+                    }
+                    py.import("logging")?
+                        .call_method1("getLogger", ("studio",))?
+                        .call_method1(
+                            "warning",
+                            ("остановка %s: %s", hook, e.get_type(py).name()?),
+                        )?;
+                    Ok(())
+                })?;
+            }
+        }
+        Ok(Python::attach(|py| py.None()))
+    })
+}
+
+#[pyfunction]
+fn service_disconnect(uid: i64, disabled: bool) -> Task {
+    Task::new(move |io| async move {
+        if disabled {
+            io.wait(|py| {
+                py.import("asyncio")?.call_method1(
+                    "to_thread",
+                    (py.import("media_workbench")?.getattr("stop_user")?, uid),
+                )
+            })
+            .await?;
+        }
+        io.wait(|py| {
+            py.import("bridge")?.call_method(
+                "drop_user",
+                (uid,),
+                Some(&obj!(py,"disabled"=>disabled)),
+            )
+        })
+        .await?;
+        io.wait(|py| {
+            py.import("owui")?
+                .call_method("drop_user", (uid,), Some(&obj!(py,"revoke"=>!disabled)))
+        })
+        .await?;
+        Ok(Python::attach(|py| py.None()))
+    })
+}
+
+#[pyfunction]
+fn service_close_clients(active: Py<PyDict>, retired: Value) -> Task {
+    Task::new(move |io| async move {
+        while !Python::attach(|py| active.bind(py).is_empty()) {
+            io.wait(|py| {
+                active
+                    .bind(py)
+                    .call_method0("popitem")?
+                    .get_item(1)?
+                    .call_method0("aclose")
+            })
+            .await?;
+        }
+        let tasks = Python::attach(|py| {
+            retired
+                .bind(py)
+                .try_iter()?
+                .map(|t| t.map(Bound::unbind))
+                .collect::<PyResult<Vec<_>>>()
+        })?;
+        for task in tasks {
+            let result = io
+                .wait(|py| {
+                    task.bind(py).call_method0("cancel")?;
+                    Ok(task.into_bound(py))
+                })
+                .await;
+            if let Err(e) = result {
+                Python::attach(|py| {
+                    if e.is_instance(py, &py.import("asyncio")?.getattr("CancelledError")?) {
+                        Ok(())
+                    } else {
+                        Err(e)
+                    }
+                })?;
+            }
+        }
+        Ok(Python::attach(|py| py.None()))
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(service_hooks, m)?)?;
+    m.add_function(wrap_pyfunction!(service_disconnect, m)?)?;
+    m.add_function(wrap_pyfunction!(service_close_clients, m)?)?;
     m.add_function(wrap_pyfunction!(service_registry, m)?)?;
     m.add_function(wrap_pyfunction!(service_database, m)?)?;
     m.add_function(wrap_pyfunction!(service_recover, m)?)?;

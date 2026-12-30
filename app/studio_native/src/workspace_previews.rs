@@ -150,7 +150,7 @@ fn workspace_upload<'py>(
 }
 
 #[pyfunction]
-fn workspace_pdf_mime(header: &str, error: &Obj<'_>, invalid: &str) -> PyResult<bool> {
+pub(super) fn workspace_pdf_mime(header: &str, error: &Obj<'_>, invalid: &str) -> PyResult<bool> {
     match header
         .split(';')
         .next()
@@ -166,7 +166,7 @@ fn workspace_pdf_mime(header: &str, error: &Obj<'_>, invalid: &str) -> PyResult<
 }
 
 #[pyfunction]
-fn workspace_pdf_source<'py>(
+pub(super) fn workspace_pdf_source<'py>(
     raw: Option<&'py [u8]>,
     error: &Obj<'_>,
     too_large: &str,

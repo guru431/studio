@@ -92,7 +92,7 @@ fn screen_clear_presence<'py>(db: &Obj<'py>, digest: &Obj<'py>) -> PyResult<()> 
 }
 
 #[pyfunction]
-fn screen_reset_failures<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<()> {
+pub(super) fn screen_reset_failures<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<()> {
     db.run("UPDATE users SET pin_fails = 0 WHERE id = ?", (uid,))?;
     Ok(())
 }

@@ -92,7 +92,7 @@ pub(crate) fn cleaner_parent<'py>(
 }
 
 #[pyfunction]
-fn cleaner_route_lock<'py>(
+pub(crate) fn cleaner_route_lock<'py>(
     locks: &Dict<'py>,
     key: &Value<'py>,
     factory: &Value<'py>,
@@ -107,7 +107,7 @@ fn cleaner_route_lock<'py>(
 }
 
 #[pyfunction]
-fn cleaner_route_unlock(locks: &Dict<'_>, key: &Value<'_>) -> PyResult<()> {
+pub(crate) fn cleaner_route_unlock(locks: &Dict<'_>, key: &Value<'_>) -> PyResult<()> {
     let (lock, users) = locks
         .as_any()
         .get_item(key)?

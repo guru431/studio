@@ -159,7 +159,7 @@ pub(super) fn mcp_job_result<'py>(reply: &Dict<'py>) -> PyResult<Option<Dict<'py
 }
 
 #[pyfunction]
-fn mcp_inline_audio<'py>(result: &Dict<'py>) -> PyResult<Option<Audio<'py>>> {
+pub(crate) fn mcp_inline_audio<'py>(result: &Dict<'py>) -> PyResult<Option<Audio<'py>>> {
     for block in items(at(result, &["content"])) {
         if !is(&block, &["type"], "audio") {
             continue;
@@ -184,7 +184,7 @@ fn mcp_inline_audio<'py>(result: &Dict<'py>) -> PyResult<Option<Audio<'py>>> {
 }
 
 #[pyfunction]
-fn mcp_upload_payload<'py>(
+pub(crate) fn mcp_upload_payload<'py>(
     data: &Value<'py>,
     mime: &Value<'py>,
     name: &Value<'py>,
@@ -199,7 +199,11 @@ fn mcp_upload_payload<'py>(
 }
 
 #[pyfunction]
-fn mcp_clone_supported(section: &str, tool: &Dict<'_>, files: &Dict<'_>) -> PyResult<bool> {
+pub(crate) fn mcp_clone_supported(
+    section: &str,
+    tool: &Dict<'_>,
+    files: &Dict<'_>,
+) -> PyResult<bool> {
     let Some(props) = at(tool, &["schema", "properties"]) else {
         return Ok(false);
     };

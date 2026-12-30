@@ -167,7 +167,7 @@ fn knowledge_rerank_reply(response: &Obj<'_>, count: usize, error: &Obj<'_>) -> 
 }
 
 #[pyfunction]
-fn knowledge_add_checked<'py>(
+pub(crate) fn knowledge_add_checked<'py>(
     db: &Obj<'py>,
     owner: &Obj<'py>,
     kb: &Obj<'py>,
@@ -238,7 +238,7 @@ fn knowledge_retry_checked<'py>(
 }
 
 #[pyfunction]
-fn knowledge_query_start<'py>(
+pub(super) fn knowledge_query_start<'py>(
     uid: &Obj<'py>,
     body: &Obj<'py>,
     zone_of: &Obj<'py>,
@@ -274,7 +274,7 @@ fn knowledge_query_start<'py>(
 }
 
 #[pyfunction]
-fn knowledge_query_finish<'py>(
+pub(crate) fn knowledge_query_finish<'py>(
     uid: &Obj<'py>,
     bases: &Obj<'py>,
     result: &Obj<'py>,

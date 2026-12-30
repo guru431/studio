@@ -185,7 +185,7 @@ fn cli_check_reply<'py>(
 }
 
 #[pyfunction]
-fn cli_response_status(status: i64, content_type: &str) -> (i64, bool) {
+pub(super) fn cli_response_status(status: i64, content_type: &str) -> (i64, bool) {
     match status {
         200 => (200, content_type.starts_with("text/event-stream")),
         400..=599 => (status, false),
@@ -195,7 +195,7 @@ fn cli_response_status(status: i64, content_type: &str) -> (i64, bool) {
 
 // Не держим рядом с входным блоком все его кодированные части. Следующая нужна только после await send.
 #[pyclass]
-struct CliChunks {
+pub(super) struct CliChunks {
     data: Py<PyBytes>,
     offset: usize,
 }
@@ -203,7 +203,7 @@ struct CliChunks {
 #[pymethods]
 impl CliChunks {
     #[new]
-    fn new(data: Py<PyBytes>) -> Self {
+    pub(super) fn new(data: Py<PyBytes>) -> Self {
         Self { data, offset: 0 }
     }
 
@@ -211,7 +211,7 @@ impl CliChunks {
         slf
     }
 
-    fn __next__(&mut self, py: Python<'_>) -> Option<String> {
+    pub(super) fn __next__(&mut self, py: Python<'_>) -> Option<String> {
         let data = self.data.bind(py).as_bytes();
         if self.offset >= data.len() {
             return None;

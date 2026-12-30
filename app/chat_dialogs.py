@@ -1,6 +1,4 @@
 """HTTP-маршруты списка, создания, изменения и удаления диалогов."""
-import asyncio
-import auth
 import card
 import chat_projects
 import chat_tables
@@ -8,19 +6,15 @@ import cleaner_client as cleaner
 import cleaner_route
 import clock
 import connections
-import knowledge
 import mcp_client
 import mcp_sections
 import mcp_sources
-import media
-import model_options
 import operations
 import profiles
 import protected_policy
 import roles
 import state
-from studio_native import core
-import uuid
+from studio_native import core, execute
 from typing import Annotated, Any
 from chat_context import _cancel, _stop_unstarted
 from chat_core import (
@@ -56,51 +50,18 @@ async def check_table(body: CalculationIn):
 
 @router.post("/chats/model-parameters")
 async def model_parameters(body: ModelParametersIn, request: Request):
-    uid = request.state.user.id
-    conn, model = _chat_pair(uid, body.connection_id, body.model)
-    items = await connections.fetch_models(conn)
-    wire = model_options.api_id(conn, "chat", model)
-    parameters, probe = core.model_probe(items, wire)
-    auth.recheck(request)
-    _chat_pair(uid, body.connection_id, body.model)
-    if not probe:
-        return parameters
-    parameters = await connections.gateway_model_parameters(conn, wire)
-    auth.recheck(request)
-    _chat_pair(uid, body.connection_id, body.model)
-    return parameters
+    return await execute(core.chat_model_parameters(request.state.user.id, body, request))
 
 
 @router.post("/chats", status_code=201)
 async def create_chat(body: ChatIn, request: Request):
-    operations.check(request.state.user.id)
-    user = request.state.user
-    if body.mcp_model_sid is not None:
-        await mcp_sections.check_chat_model(user.id, body.mcp_model_sid, body.model)
-    chat_id = core.chat_create_record(state.DB, user.id, body, uuid.uuid4, clock.NOW)
-    log.info("чат %s: создан", chat_id[:8])
-    return await _chat_view(user.id, _chat_row(user.id, chat_id))
+    return await execute(core.chat_new_dialog(request.state.user.id, body))
 
 
 async def _mcp_prompts(uid: int, ids: list[int]) -> list[dict]:
     """Подсказки (`prompts`) серверов набора `ids` по порядку — из кэша каталогов (`mcp_sources.catalog`), холодный
     ждёт `mcp_sources.DEFAULT_WAIT_SEC`; не ответивший сервер пропускается."""
-    items = core.mcp_enabled_sources(mcp_client.servers(uid, enabled_only=True), ids, None, None)
-
-    async def one(item):
-        session = mcp_client.Session(item, uid=uid)
-        try:
-            return (await mcp_sources.catalog(session, mcp_sources.DEFAULT_WAIT_SEC)).prompts
-        except (HTTPException, TimeoutError):
-            return []
-        except Exception as exc:                     # сбой одного сервера не роняет подсказки; текст — никуда
-            log.warning("mcp %d: подсказки не прочитаны (%s)", item["id"], type(exc).__name__)
-            return []
-        finally:
-            await session.close()
-
-    found = await asyncio.gather(*(one(item) for item in items))
-    return core.mcp_suggestions(items, found)
+    return await execute(core.chat_prompt_catalog(uid, ids))
 
 
 @router.get("/chats/suggestions")
@@ -110,23 +71,7 @@ async def suggestions(request: Request, connection_id: "int | None" = None, mode
     `prompts` MCP диалога; новый диалог (`chat_id` пуст) — подключение `connection_id` и MCP по умолчанию.
     Подсказка MCP несёт `prompt` — её текст страница берёт POST /api/mcp/{sid}/prompt. `model` — пара чипа, профиль
     один на подключение."""
-    uid = request.state.user.id
-    if chat_id:
-        row = _chat_row(uid, chat_id)
-        conn = _chat_connection(uid, row["connection_id"])
-    else:
-        row = {"mcp_ids": "[]", "mcp_off": "[]", "mcp_model_sid": mcp_model_sid}
-        conn = _chat_connection(uid, connection_id)
-    out = []
-    if conn is None:
-        _, model_tool = await mcp_sections.chat_source(uid, row["mcp_model_sid"])
-        if not mcp_sections.chat_controls(model_tool)["mcp_ok"]:
-            return out
-    else:
-        out = core.profile_suggestions(profiles.suggestions_of(conn))
-    if len(out) < SUGGESTIONS_MAX:
-        out += await _mcp_prompts(uid, mcp_sources.dialog_servers(uid, row, conn))
-    return out[:SUGGESTIONS_MAX]
+    return await execute(core.chat_suggestions(request.state.user.id, chat_id, connection_id, mcp_model_sid))
 
 
 def _page(chat_id: str, limit: int, before: str | None, since: str | None):
@@ -151,34 +96,7 @@ def _prior(chat_id, start):
 @router.get("/chats/{chat_id}", response_model=dict[str, Any])
 async def get_chat(chat_id: str, request: Request, limit: Annotated[int | None, Query(ge=1, le=100)] = None,
                    before: str | None = None, since: str | None = None):
-    import chat_info
-    import chat_pending
-    import mcp_files
-    import ocr
-    from my_files import stored_preview_kind
-
-    uid = request.state.user.id
-    row = _chat_row(uid, chat_id)
-    if (before is not None and since is not None) or (limit is None and (before is not None or since is not None)):
-        raise HTTPException(422, {"code": "invalid", "message": "неверная граница страницы"})
-    if before is None:
-        view = await _chat_view(uid, row)
-        if row["mcp_model_sid"] is not None:
-            auth.recheck(request)
-            row = _chat_row(uid, chat_id)
-    # Истечение паузы меняет шаг ответа в messages до чтения самой страницы.
-    pending = chat_pending.open_views(chat_id)
-    handlers = ocr.RUNNING, knowledge.big_attachments, stored_preview_kind
-    page, rows, atts, views = core.dialog_page_files(state.DB, uid, row, (limit, before, since), (_page, _prior), handlers)
-    servers = mcp_files.chat_result_servers(uid, row)
-    def file_step(step):
-        return mcp_files.chat_result(uid, row, step, servers=servers, with_previews=True)
-
-    page["messages"] = _with_variants(rows, atts, views, pending, file_step)
-    if before is not None:
-        return page
-    return core.dialog_page_view(page, row, view, mcp_files.media_of(chat_id),
-                                 len(chat_info.file_items(uid, row, servers=servers)), knowledge.chat_kbs(uid, chat_id))
+    return await execute(core.chat_read_page(request.state.user.id, chat_id, request, (limit, before, since)))
 
 
 def _with_variants(rows, atts, views, pending, file_step) -> list[dict]:
@@ -189,26 +107,7 @@ def _with_variants(rows, atts, views, pending, file_step) -> list[dict]:
 
 @router.patch("/chats/{chat_id}")
 async def patch_chat(chat_id: str, body: ChatPatch, request: Request, cancel_pending: bool = False):
-    import chat_pending
-    uid = request.state.user.id
-    returning, prior, changes = core.chat_change_input(uid, chat_id, body)
-    if returning:
-        # Единственная операция, доступная и после потери права редактировать проект.
-        if prior is not None:
-            with state.transaction():
-                core.chat_return_inbox(state.DB, uid, chat_id, prior, cancel_pending, chat_pending)
-        return await _chat_view(uid, _chat_row(uid, chat_id))
-    if body.mcp_model_sid is not None:
-        await mcp_sections.check_chat_model(uid, body.mcp_model_sid, body.model)
-    target = core.chat_change_target(uid, chat_id, body, prior, changes)
-    sid = target[3]
-    if sid is not None:
-        choice = await mcp_sections.chat_source(uid, sid)
-        auth.recheck(request)
-    else:
-        choice = None, None
-    row = core.chat_apply_changes(state.DB, uid, body, changes, target, choice, chat_pending)
-    return await _chat_view(uid, row)
+    return await execute(core.chat_edit_dialog(request.state.user.id, chat_id, body, request, cancel_pending))
 
 
 @router.post("/chats/move")
@@ -229,33 +128,11 @@ async def delete_chat(chat_id: str, request: Request, empty: str = ""):
     """Диалог — в корзину (`deleted`, trash.py): идущие ответы останавливаются, строки и файлы остаются до `purge`.
     `?empty=1` — только диалог без сообщений, сразу окончательно (страница убирает созданный под первый ход, который
     не прошёл), иначе 409 `not_empty`."""
-    uid = request.state.user.id
-    _chat_row(uid, chat_id)
-    if empty == "1":                                 # проверка и удаление — без await между ними: ход не вклинится
-        if core.dialog_remove_empty(state.DB, chat_id) != 1:
-            raise HTTPException(409, {"code": "not_empty", "message": "в диалоге уже есть сообщения"})
-        cleaner.forget(uid, chat_id)
-        log.info("чат %s: удалён пустым", chat_id[:8])
-        return Response(status_code=204)
-    # сначала метка: новый ход, push и «В работе» диалог уже не видят; потом остановка идущих
-    core.dialog_mark_deleted(state.DB, clock.NOW(), chat_id, uid)
-    cleaner.forget(uid, chat_id)
-    _stop_unstarted({chat_id})                       # ход, дочитав фото, модель уже не зовёт
-    await _cancel(_chat_streams(chat_id))
-    log.info("чат %s: в корзине", chat_id[:8])
+    await execute(core.chat_delete_dialog(request.state.user.id, chat_id, empty == "1"))
     return Response(status_code=204)
 
 
 async def purge(user_id: int, item_id: str) -> None:
     """Окончательно: диалог, его сообщения и вложения, медиа диалога (каскадом); файл, на который ссылается другая
     запись истории, остаётся. Диалога уже нет — ничего."""
-    if core.dialog_owned(state.DB, item_id, user_id) is None:
-        return
-    cleaner.forget(user_id, item_id)
-    _stop_unstarted({item_id})
-    await _cancel(_chat_streams(item_id))
-    media_ids = core.dialog_purge_media(state.DB, user_id, item_id)
-    for media_id in media_ids:
-        if not media.referenced(user_id, media_id):
-            await media.delete_async(user_id, media_id)
-    log.info("чат %s: удалён", item_id[:8])
+    await execute(core.chat_purge_dialog(user_id, item_id))

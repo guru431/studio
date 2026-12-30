@@ -23,7 +23,6 @@
 """
 import asyncio
 import logging
-import sqlite3
 from types import SimpleNamespace
 import uuid
 from urllib.parse import unquote
@@ -196,45 +195,11 @@ _PATH_MIME = {".docx": media.DOCX, ".pdf": "application/pdf", ".md": "text/markd
 
 
 async def _result_response(uid, server, tool, entry, request):
-    rules = mcp_sections.ARTIFACT_ID, mcp_sections.TICKET_MIME
-    source = core.mcp_result_location(uid, server, tool, entry, rules, (access.tool_allowed, _valid_output))
-    if source is None:
-        raise HTTPException(404, {"code": "gone", "message": GONE})
-    target, mime = source
-    if mime is None:
-        import my_files
-        session, _ = await my_files._features(server, uid)
-        return await my_files._stream(session, "/files/content", {"X-Studio-Path": my_files._b64(target)},
-                                      request, entry.get("name") or "", my_files._not_found)
-    return await mcp_sections.relay(mcp_client.Session(server, uid=uid), target, mime, request, name=entry.get("name") or "")
+    return await execute(core.mcp_result_response(uid, server, tool, entry, request))
 
 
 def _copy_server(task, step):
     return core.mcp_copy_source(task, step, access.tool_allowed, chat._chat_row, mcp_client.row, mcp_sources.stamp)
-
-
-async def _keep_one(task, server, step, entry):
-    from chat_project_files import _source_name, save_chat_results
-
-    mime, name = core.mcp_copy_title(entry, _PATH_MIME, media.EXT, _source_name)
-    saved = None
-    try:
-        response = await _result_response(task.user_id, server, step["tool"], entry, _NO_RANGE)
-        if not isinstance(response, mcp_sections.ArtifactStream):
-            raise ConnectionError("MCP file response")
-        try:
-            if response.status_code != 200:
-                raise ConnectionError("MCP file response")
-            saved = await media.save_stream(task.user_id, response.body_iterator, mime, name, mcp_sections.DOWNLOAD_MAX)
-        finally:
-            await response.stack.aclose()
-        core.mcp_publish_copy(state.DB, task, step, saved, name, (operations.check, _copy_server, save_chat_results))
-    except BaseException:
-        if saved is not None:
-            await media.delete_async(task.user_id, saved)
-        raise
-    entry["local_media"] = saved
-    entry["mime"] = mime
 
 
 async def keep_results(task, step):
@@ -245,12 +210,7 @@ async def keep_results(task, step):
     server, timeout, copies = plan
     try:
         async with asyncio.timeout(timeout):
-            for key, entry in copies:
-                try:
-                    await _keep_one(task, server, step, entry)
-                    copies.saved(key, entry)
-                except (HTTPException, OSError, sqlite3.Error, media.StorageError):
-                    step["artifact_store_warning"] = RESULT_COPY_FAILED
+            await execute(core.mcp_keep_files(task, server, step, copies))
     except TimeoutError:
         step["artifact_store_warning"] = RESULT_COPY_FAILED
     if "artifact_store_warning" in step:
@@ -282,21 +242,7 @@ async def media_limit(uid: int, row) -> "int | None":
     подтверждении (`_blocked`); каталог — из кэша `mcp_sources`, не ответивший сервер пропускается; таких нет — None."""
     checks = mcp_sources, mcp_client.row, HTTPException, protected_policy.mcp_model_trusted, access.tool_allowed
     items = core.mcp_media_targets(uid, row, chat._chat_connection, UPLOAD, checks)
-    if not items:
-        return None
-
-    async def one(item):
-        session = mcp_client.Session(item, uid=uid)
-        try:
-            found = await mcp_sources.catalog(session, mcp_sources.LIST_SEC)
-            return core.mcp_media_limit(found, item, row, UPLOAD, MEDIA_MAX, _blocked)
-        except (HTTPException, TimeoutError):
-            return None
-        finally:
-            await session.close()
-
-    limits = await asyncio.gather(*(one(item) for item in items))
-    return max((limit for limit in limits if limit is not None), default=None)
+    return await execute(core.mcp_catalog_limit(uid, row, items))
 
 
 @router.post("/chats/{chat_id}/media", status_code=201)
@@ -307,21 +253,7 @@ async def upload_media(chat_id: str, request: Request):
     row = chat._chat_row(uid, chat_id)
     name, mime = core.mcp_media_fields(request.headers, NAME_MAX, forms.AUDIO_EXT, (unquote, documents.nfc),
                                        (HTTPException, NOT_MEDIA))
-    limit = await media_limit(uid, row)
-    too_big = core.mcp_media_budget(request.headers, limit, (HTTPException, NO_SERVER, MEDIA_BIG))
-    operations.check(uid)
-    try:
-        media_id = await media.save_stream(uid, request.stream(), mime, name, limit)
-    except media.TooBig:
-        raise HTTPException(413, too_big) from None
-    except media.StorageError as e:
-        raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
-    try:
-        checks = auth.recheck, operations.check, chat._chat_row
-        item = core.mcp_add_media(state.DB, uid, request, chat_id, (name, mime, media_id), checks, (uuid.uuid4, clock.NOW))
-    except Exception:
-        await media.delete_async(uid, media_id)
-        raise
+    item = await execute(core.mcp_accept_media(request, chat_id, uid, row, (name, mime), auth.recheck, uuid.uuid4))
     log.info("чат %s: медиа диалога %s, %d байт", chat_id[:8], item["id"][:8], item["size"])
     return item
 
@@ -351,20 +283,4 @@ async def purge_media(user_id: int, item_id: str) -> None:
 async def result_file(chat_id: str, message_id: str, step: int, n: int, request: Request, preview: bool = False):
     """Файл результата MCP под ответом: диалог учётки, шаг с файлами, сервер открыт учётке и включён, его адрес и
     ключ — те же, что при результате (`stamp`); иначе 404."""
-    uid = request.state.user.id
-    row = chat._chat_row(uid, chat_id)
-    checks = chat_result, mcp_client.row, mcp_sources.stamp, access.tool_allowed
-    result = core.mcp_locate_result(state.DB, uid, row, (message_id, step, n), preview, mcp_sections.INLINE_MIME, checks)
-    if result is None:
-        raise HTTPException(404, {"code": "gone", "message": GONE})
-    mode, local, entry, server, tool = result
-    if mode == "preview":
-        from my_files import local_preview, stored_preview_kind
-
-        lock_policy.require_media(uid, local)
-        name = entry.get("name", "")
-        kind = stored_preview_kind(name, entry.get("mime", ""))
-        return await local_preview(uid, local, name, kind=kind)
-    if mode in ("inline", "download"):
-        return await media.serve(uid, local, request, cache="no-store", download="" if mode == "inline" else "1")
-    return await _result_response(uid, server, tool, entry, request)
+    return await execute(core.mcp_deliver_result(request, chat_id, (message_id, step, n), preview))

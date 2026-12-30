@@ -182,7 +182,7 @@ pub(super) fn cli_resolve_model<'py>(
 }
 
 #[pyfunction]
-fn cli_probe_target<'py>(
+pub(super) fn cli_probe_target<'py>(
     db: &Obj<'py>,
     kind: &Obj<'py>,
     parse: &Obj<'py>,

@@ -228,7 +228,7 @@ fn cleaner_created_context<'py>(
 }
 
 #[pyfunction]
-fn cleaner_client_result<'py>(
+pub(crate) fn cleaner_client_result<'py>(
     response: &Obj<'py>,
     conn: &Obj<'py>,
     auth_message: &Obj<'py>,
@@ -335,7 +335,7 @@ fn cleaner_add_ticket<'py>(
 }
 
 #[pyfunction]
-fn cleaner_send_request<'py>(
+pub(crate) fn cleaner_send_request<'py>(
     preview: &Obj<'py>,
     snapshot: &Obj<'py>,
 ) -> PyResult<Option<(String, Dict<'py>)>> {
@@ -419,7 +419,7 @@ fn cleaner_manual_credentials<'py>(
 }
 
 #[pyfunction]
-fn cleaner_manual_settings<'py>(
+pub(crate) fn cleaner_manual_settings<'py>(
     uid: &Obj<'py>,
     body: &Obj<'py>,
     connections: &Obj<'py>,
@@ -445,7 +445,7 @@ fn cleaner_manual_settings<'py>(
 }
 
 #[pyfunction]
-fn cleaner_manual_draft<'py>(
+pub(crate) fn cleaner_manual_draft<'py>(
     db: &Obj<'py>,
     identifier: &Obj<'py>,
     uid: &Obj<'py>,

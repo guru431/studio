@@ -33,7 +33,10 @@ fn checked<T>(app: &Obj<'_>, value: PyResult<T>) -> PyResult<T> {
 }
 
 #[pyfunction]
-fn voice_input<'py>(fields: &Obj<'py>, title: bool) -> PyResult<(String, Option<Obj<'py>>)> {
+pub(super) fn voice_input<'py>(
+    fields: &Obj<'py>,
+    title: bool,
+) -> PyResult<(String, Option<Obj<'py>>)> {
     let app = fields.py().import("voices")?;
     let raw = fields.call_method1("get", ("text", ""))?;
     let text = checked(
@@ -55,7 +58,7 @@ fn voice_input<'py>(fields: &Obj<'py>, title: bool) -> PyResult<(String, Option<
 }
 
 #[pyfunction]
-fn voice_sample_input<'py>(
+pub(super) fn voice_sample_input<'py>(
     fields: &Obj<'py>,
     mime: &Obj<'py>,
 ) -> PyResult<(f64, f64, Obj<'py>, Obj<'py>)> {
@@ -252,7 +255,7 @@ pub(super) fn voice_save_recording<'py>(
 }
 
 #[pyfunction]
-fn voice_receive_sample<'py>(
+pub(super) fn voice_receive_sample<'py>(
     db: &Obj<'py>,
     uid: i64,
     voice: &Obj<'py>,
@@ -411,7 +414,7 @@ fn voice_can_restore(
 }
 
 #[pyfunction]
-fn voice_purge<'py>(
+pub(super) fn voice_purge<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     ident: &Obj<'py>,

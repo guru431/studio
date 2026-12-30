@@ -42,7 +42,7 @@ import model_options
 import sections
 import upstream
 import prompt_catalog
-from studio_native import core
+from studio_native import core, execute
 
 AUTO = "auto"
 DEFAULT_TARGET = "ru"
@@ -197,16 +197,7 @@ def _body(conn, model: str, system: str, text: str, temperature: float, max_toke
 async def detect(conn, model: str, text: str, remote: "str | None" = None) -> "str | None":
     """Код языка первых DETECT_CHARS знаков — ответом модели без потока; отказ, ответ без кода из LANGS — None.
     `remote` — контекст Cleaner записи: запрос идёт в шлюз Cleaner (подключение через Cleaner)."""
-    body = core.translation_model_body(conn, model, text, None)
-    timeout = httpx.Timeout(DETECT_SEC, connect=30)
-    try:
-        if remote is not None:
-            r = await cleaner_route.request(conn, "POST", "/chat/completions", remote=remote, json=body, timeout=timeout)
-        else:
-            r = await upstream.request(conn, "POST", connections.chat_url(conn), json=body, timeout=timeout)
-    except (httpx.HTTPError, upstream.UpstreamRefused, HTTPException):
-        return None
-    return core.translation_detect_reply(r)
+    return await execute(core.translation_guess_language(conn, model, text, remote))
 
 
 def chunk_prompt(text, source, target, glossary, context, tone, blocks, subtitle, override):
@@ -223,22 +214,7 @@ async def chunk(conn, model: str, text: str, source: str, target: str, on_delta,
     не готовый перевод. `remote` — контекст Cleaner записи: кусок идёт в шлюз Cleaner (подключение через Cleaner).
     `glossary` — все пары учётки: в указание — только встретившиеся в куске (`terms`); `tone` — ключ TONES."""
     system = chunk_prompt(text, source, target, glossary, context, tone, blocks, subtitle, system_override)
-    body = core.translation_model_body(conn, model, text, system)
-    stream = core.TranslationStream()
-    routed = remote is not None
-    timeout = httpx.Timeout(READ_SEC, connect=30)
     try:
-        if routed:
-            opened = cleaner_route.stream(conn, "/chat/completions", remote=remote, json=body, timeout=timeout)
-        else:
-            opened = upstream.stream(conn, "POST", connections.chat_url(conn), json=body, timeout=timeout)
-        async with opened as r:
-            if r.status_code != 200:
-                await r.aread()
-                core.translation_rejection(r, conn, routed)
-            async for line in r.aiter_lines():
-                if not stream.receive(line, on_delta):
-                    break
+        return await execute(core.translation_stream_chunk(conn, model, text, system, remote, on_delta, context))
     except (upstream.UpstreamRefused, httpx.HTTPError, HTTPException) as e:
-        raise core.document_transport_error(e, conn, False, routed) from None
-    return stream.complete(text, context)
+        raise core.document_transport_error(e, conn, False, remote is not None) from None

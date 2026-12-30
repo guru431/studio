@@ -4,6 +4,7 @@ use crate::{
         project_edit, project_file_operation, project_preview_text, project_upload_name,
         visualization_source,
     },
+    async_task::{Task, Value},
     events::project_path,
     file_zip::StoredZip,
     folder::{FolderArchive, bridge_strings, path_suggestions},
@@ -353,7 +354,98 @@ impl WorkspaceText {
     }
 }
 
+#[pyfunction]
+fn workspace_pack(
+    request: Value,
+    aid: i64,
+    pid: Value,
+    archive: Py<WorkspaceArchive>,
+    files: Value,
+) -> Task {
+    Task::new(move |io| async move {
+        while let Some((op, path)) = Python::attach(|py| {
+            archive
+                .borrow(py)
+                .request()
+                .map(|(op, path)| (op, path.to_owned()))
+        }) {
+            let data = io
+                .wait(|py| {
+                    py.import("code_transport")?.call_method(
+                        "ask",
+                        (&request, aid, op),
+                        Some(&obj!(py,"project"=>&pid,"path"=>path)),
+                    )
+                })
+                .await?;
+            io.wait(|py| {
+                py.import("asyncio")?.call_method1(
+                    "to_thread",
+                    (
+                        archive.getattr(py, "append")?,
+                        data,
+                        &files,
+                        py.import("clock")?.getattr("NOW")?,
+                    ),
+                )
+            })
+            .await?;
+        }
+        Python::attach(|py| {
+            archive
+                .borrow_mut(py)
+                .finish(py)
+                .map(|data| data.into_any().unbind())
+        })
+    })
+}
+
+#[pyfunction]
+fn workspace_read_parts(
+    request: Value,
+    aid: i64,
+    pid: Value,
+    path: Value,
+    limits: (usize, usize),
+    files: Value,
+) -> Task {
+    Task::new(move |io| async move {
+        let preview =
+            Python::attach(|py| Py::new(py, WorkspaceText::new(py, limits.0, limits.1)?))?;
+        while let Some(fields) =
+            Python::attach(|py| preview.borrow(py).request(py).map(|v| v.map(Bound::unbind)))?
+        {
+            let disconnected = io
+                .wait(|py| request.bind(py).call_method0("is_disconnected"))
+                .await?;
+            if Python::attach(|py| disconnected.is_truthy(py))? {
+                return Ok(Python::attach(|py| py.None()));
+            }
+            let part = io
+                .wait(|py| {
+                    let options = fields.into_bound(py);
+                    options.set_item("project", &pid)?;
+                    options.set_item("path", &path)?;
+                    py.import("code_transport")?.call_method(
+                        "ask",
+                        (&request, aid, "read_part"),
+                        Some(&options),
+                    )
+                })
+                .await?;
+            io.wait(|py| {
+                py.import("asyncio")?
+                    .call_method1("to_thread", (preview.getattr(py, "append")?, part, &files))
+            })
+            .await?;
+        }
+        Python::attach(|py| preview.borrow(py).finish(py).map(Bound::unbind))
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(workspace_pack, m)?)?;
+    m.add_function(wrap_pyfunction!(workspace_read_parts, m)?)?;
     m.add_class::<WorkspaceText>()?;
     m.add_class::<WorkspaceFiles>()?;
     m.add_class::<WorkspaceArchive>()?;

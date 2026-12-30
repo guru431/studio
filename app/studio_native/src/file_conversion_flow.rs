@@ -21,7 +21,7 @@ enum Pending {
 }
 
 #[pyclass(module = "studio_native._core")]
-struct FileConversion {
+pub(super) struct FileConversion {
     #[pyo3(get)]
     action: String,
     #[pyo3(get)]
@@ -33,7 +33,7 @@ struct FileConversion {
 #[pymethods]
 impl FileConversion {
     #[new]
-    fn new<'py>(
+    pub(super) fn new<'py>(
         action: &str,
         data: &List<'py>,
         opts: &Dict<'py>,
@@ -61,7 +61,7 @@ impl FileConversion {
         })
     }
 
-    fn step<'py>(
+    pub(super) fn step<'py>(
         &mut self,
         data: &List<'py>,
         converted: &Obj<'py>,
@@ -175,7 +175,7 @@ fn file_merge_documents<'py>(
 }
 
 #[pyfunction]
-fn file_prepare_fb2<'py>(
+pub(super) fn file_prepare_fb2<'py>(
     name: &Obj<'py>,
     raw: &Obj<'py>,
     worker: &Obj<'py>,
@@ -189,7 +189,7 @@ fn file_prepare_fb2<'py>(
 }
 
 #[pyfunction]
-fn file_searchable_output<'py>(
+pub(super) fn file_searchable_output<'py>(
     body: &Obj<'py>,
     documents: &Obj<'py>,
     collection: &Obj<'py>,

@@ -82,7 +82,7 @@ fn gallery_page_request<'py>(
 }
 
 #[pyfunction]
-fn photo_request_body<'py>(fields: &Obj<'py>, masked: bool) -> PyResult<Obj<'py>> {
+pub(super) fn photo_request_body<'py>(fields: &Obj<'py>, masked: bool) -> PyResult<Obj<'py>> {
     let py = fields.py();
     let app = py.import("images")?;
     let schema = app.getattr("JobIn")?;
@@ -110,7 +110,7 @@ fn photo_request_body<'py>(fields: &Obj<'py>, masked: bool) -> PyResult<Obj<'py>
 }
 
 #[pyfunction]
-fn photo_mask_source<'py>(
+pub(super) fn photo_mask_source<'py>(
     body: &Obj<'py>,
     image: &Obj<'py>,
     mask: &Obj<'py>,
@@ -124,7 +124,7 @@ fn photo_mask_source<'py>(
 }
 
 #[pyfunction]
-fn photo_series_plan<'py>(
+pub(super) fn photo_series_plan<'py>(
     uid: i64,
     body: &Obj<'py>,
     image: &Obj<'py>,
@@ -189,7 +189,7 @@ fn photo_series_plan<'py>(
 }
 
 #[pyfunction]
-fn photo_check_files(uid: i64, saved: &Obj<'_>, fields: &Obj<'_>) -> PyResult<()> {
+pub(super) fn photo_check_files(uid: i64, saved: &Obj<'_>, fields: &Obj<'_>) -> PyResult<()> {
     let py = saved.py();
     let app = py.import("images")?;
     let ids = PyTuple::new(
@@ -218,7 +218,7 @@ fn job_factory<'py>(app: &Obj<'py>) -> PyResult<Triple<'py>> {
 }
 
 #[pyfunction]
-fn photo_launch_series<'py>(
+pub(super) fn photo_launch_series<'py>(
     body: &Obj<'py>,
     fields: &D<'py>,
     plan: Series<'py>,
@@ -269,7 +269,7 @@ fn photo_launch_series<'py>(
 }
 
 #[pyfunction]
-fn photo_launch_text<'py>(
+pub(super) fn photo_launch_text<'py>(
     uid: i64,
     engine: Pair<'py>,
     prompt: &Obj<'py>,
@@ -303,7 +303,7 @@ fn photo_launch_text<'py>(
 }
 
 #[pyfunction]
-fn photo_start_upscale<'py>(
+pub(super) fn photo_start_upscale<'py>(
     uid: i64,
     engine: Pair<'py>,
     source: Triple<'py>,

@@ -47,7 +47,7 @@ import trash
 import videos
 import voices
 import workspace
-from studio_native import core
+from studio_native import core, stream
 
 #: порядок вкладок студии; Claude Code — в конце: отметки чатов (code) и история подключений (agents)
 SECTIONS = ("chat", "photo", "video", "transcribe", "speech", "voices", "ocr", "translate", "knowledge",
@@ -280,77 +280,8 @@ class _Revoked(Exception):
     """Сессия выгрузки отозвана; не выдавать данные переиспользованного user_id."""
 
 
-async def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: object, *, session_digest: str | None = None):
-    out, now = media.ZipWriter(media.user_zone(user_id)), clock.NOW()
-    paths = _file_names(rows)
-    files = core.ArchiveIndex(user_id, paths, chat_project_files.protected_media)
-
-    delivery = core.ArchiveDelivery(state.DB, user_id, files, out, (session_digest, lock_policy.stream_live, _Revoked),
-                                    protected_policy.record_sql, chat_project_files.protected_media)
-
-    async def record(name: str, value, listed: bool = True, chat_id: str | None = None,
-                     source_ids: set[int] | None = None, section_table: str | None = None):
-        """Заголовок записи и её данные — разными кусками: склейка — ещё одна копия страницы."""
-        scope = source_ids, chat_id, section_table
-        data, crc, digest = await asyncio.to_thread(_pack, value)
-        yield delivery.record(name, now, value, scope, (crc, len(data), digest), listed)
-        delivery.release(value, scope)
-        yield data
-
-    try:
-        delivery.check()
-        settings = _settings(user_id)
-        if settings is None:
-            return
-        user = {key: settings['profile'][key] for key in ('login', 'name')}
-        async for piece in record("README.txt", README.encode("utf-8")):
-            yield piece
-        async for piece in record("settings.json", settings):
-            yield piece
-        del settings
-        records = core.ArchiveRecords(state.DB, user_id, sections, files, (TABLES, MCP_GALLERIES, _LIVE_MCP_RECORDS),
-                                      (_chat_projects, _chat, _pages, _mcp_pages, workspace.doc))
-        for name, value, chat_id, ids, table in records:
-            async for piece in record(name, value, chat_id=chat_id, source_ids=ids, section_table=table):
-                yield piece
-            del value
-        try:
-            for row in rows:
-                source = core.archive_source(state.DB, user_id, files, row, state.CFG.media_dir,
-                                             chat_project_files.protected_media)
-                if source is None:
-                    continue
-                try:
-                    f, crc, size, digest = await async_file.file_io(
-                        media.open_summed, source, CHUNK, True, dispose=async_file.discard_summed)
-                except FileNotFoundError:
-                    # каталога шары нет (отмонтировали) — OSError и обрыв, а не «missing» у всех остальных
-                    await asyncio.to_thread(state.CFG.media_dir.stat)
-                    files.absent(row["id"])
-                    continue
-                try:
-                    header = delivery.media_header(row, paths, crc, size)
-                    if header is None:
-                        continue
-                    yield header
-                    while length := delivery.read_size(CHUNK):
-                        block = await async_file.file_io(f.read, length)
-                        delivery.block(row, block)
-                        yield block
-                finally:
-                    await async_file.file_io(f.close)
-                files.file(row, size, digest)
-        except OSError:
-            log.warning("export: хранилище оборвало чтение")
-            raise media.StorageError("хранилище оборвало чтение") from None
-        manifest = files.manifest(db.VERSION, now, user, sections)
-        async for piece in record("manifest.json", manifest, listed=False):
-            yield piece
-        yield delivery.end()
-    except _Revoked:
-        return
-    finally:
-        _release(user_id, mark)
+def _stream(user_id: int, sections: tuple[str, ...], rows: list, mark: object, *, session_digest: str | None = None):
+    return stream(core.archive_stream(user_id, sections, rows, mark, session_digest))
 
 
 # ---- маршруты ----------------------------------------------------------------------

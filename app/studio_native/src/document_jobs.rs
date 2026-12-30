@@ -154,7 +154,7 @@ pub(super) fn scan_users<'py>(rows: &Value<'py>, jobs: &Dict<'py>) -> PyResult<B
 }
 
 #[pyfunction]
-fn scan_leases<'py>(leased: &Dict<'py>) -> PyResult<Value<'py>> {
+pub(super) fn scan_leases<'py>(leased: &Dict<'py>) -> PyResult<Value<'py>> {
     let items = PySet::empty(leased.py())?;
     for (_, v) in leased.iter() {
         items.add((v.getattr("user_id")?, v.getattr("id")?))?
@@ -341,20 +341,20 @@ enum TurnScope {
 }
 
 #[pyclass(module = "studio_native._core")]
-struct KnowledgeTurn {
+pub(crate) struct KnowledgeTurn {
     limit: usize,
     out: Py<PyDict>,
     #[pyo3(get)]
     history: Py<PyDict>,
     #[pyo3(get)]
-    blocked: Py<PyList>,
+    pub(crate) blocked: Py<PyList>,
     scope: TurnScope,
 }
 
 #[pymethods]
 impl KnowledgeTurn {
     #[new]
-    fn new(py: Python<'_>, limit: usize) -> Self {
+    pub(crate) fn new(py: Python<'_>, limit: usize) -> Self {
         Self {
             limit,
             out: PyDict::new(py).unbind(),
@@ -366,7 +366,7 @@ impl KnowledgeTurn {
 
     /// Сначала каждое новое вложение отдельно, потом общие результаты истории и баз.
     /// При переходе через await читаем оставшиеся документы и допуски заново.
-    fn advance<'py>(
+    pub(crate) fn advance<'py>(
         &mut self,
         db: &Value<'py>,
         inputs: (Value<'py>, Value<'py>, Value<'py>, Value<'py>),
@@ -463,7 +463,7 @@ impl KnowledgeTurn {
         Ok(())
     }
 
-    fn finish<'py>(
+    pub(crate) fn finish<'py>(
         &self,
         blocked: &Value<'py>,
         found: &Value<'py>,

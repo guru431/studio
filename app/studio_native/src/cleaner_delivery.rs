@@ -175,7 +175,7 @@ fn cleaner_network_error(
 }
 
 #[pyfunction]
-fn cleaner_journal_target<'py>(
+pub(crate) fn cleaner_journal_target<'py>(
     value: &str,
     shared_mark: &str,
     admin: bool,

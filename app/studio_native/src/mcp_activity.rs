@@ -23,7 +23,7 @@ pub(super) fn mcp_media_size<'py>(db: &Obj<'py>, media: &Obj<'py>) -> PyResult<i
 }
 
 #[pyfunction]
-fn mcp_add_media<'py>(
+pub(crate) fn mcp_add_media<'py>(
     db: &Obj<'py>,
     uid: i64,
     request: &Obj<'py>,
@@ -97,7 +97,12 @@ fn mcp_end_history<'py>(
 }
 
 #[pyfunction]
-fn mcp_retry_budget<'py>(db: &Obj<'py>, uid: i64, media: &Obj<'py>, maximum: i64) -> PyResult<i64> {
+pub(crate) fn mcp_retry_budget<'py>(
+    db: &Obj<'py>,
+    uid: i64,
+    media: &Obj<'py>,
+    maximum: i64,
+) -> PyResult<i64> {
     let row = db.one(
         "SELECT coalesce(sum(size), 0) FROM media WHERE user_id = ? AND id IN \
         (SELECT value FROM json_each(?))",
@@ -152,7 +157,7 @@ pub(super) fn mcp_file_permission<'py>(
 }
 
 #[pyfunction]
-fn mcp_saved_job<'py>(db: &Obj<'py>, rid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(crate) fn mcp_saved_job<'py>(db: &Obj<'py>, rid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT * FROM mcp_section_jobs WHERE id = ?", (rid,))
 }
 

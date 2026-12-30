@@ -98,7 +98,7 @@ fn disk_download_source<'py>(
 }
 
 #[pyfunction]
-fn disk_transfer_headers<'py>(
+pub(super) fn disk_transfer_headers<'py>(
     body: &Obj<'py>,
     parts: &Obj<'py>,
     parent: &Obj<'py>,

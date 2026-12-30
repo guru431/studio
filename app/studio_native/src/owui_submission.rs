@@ -3,11 +3,11 @@ use super::{
     Dict, Obj, OwuiUpload, Pair, owui_message_request, owui_send_input, owui_upload_request,
     owui_upload_too_large,
 };
-use crate::async_task::Task;
+use crate::async_task::{Io, Task};
 use crate::bounded_body::BoundedBody;
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
-use pyo3::types::{PyList, PyTuple};
+use pyo3::types::{PyDict, PyList, PyTuple};
 
 type Handle = Py<PyAny>;
 type Drafts = (Handle, Handle, Handle);
@@ -48,16 +48,7 @@ impl OwuiPost {
     }
 
     fn __enter__(slf: PyRef<'_, Self>) -> PyResult<PyRef<'_, Self>> {
-        let py = slf.py();
-        slf.permit.bind(py).call0()?;
-        slf.links.bind(py).call_method1(
-            "track",
-            (
-                slf.account.bind(py),
-                slf.chat.as_deref().unwrap_or_default(),
-                slf.message.bind(py),
-            ),
-        )?;
+        slf.start(slf.py())?;
         Ok(slf)
     }
 
@@ -78,7 +69,25 @@ impl OwuiPost {
         if error.is_none() {
             return Ok(());
         }
-        let py = error.py();
+        self.abort(error.py())
+    }
+}
+
+impl OwuiPost {
+    fn start(&self, py: Python<'_>) -> PyResult<()> {
+        self.permit.bind(py).call0()?;
+        self.links.bind(py).call_method1(
+            "track",
+            (
+                self.account.bind(py),
+                self.chat.as_deref().unwrap_or_default(),
+                self.message.bind(py),
+            ),
+        )?;
+        Ok(())
+    }
+
+    fn abort(&mut self, py: Python<'_>) -> PyResult<()> {
         // Even if no reply reached us, the remote server could have taken ownership
         // of a draft. Stop tracking regardless of the database write outcome.
         let cleanup = self.received(py.None().bind(py));
@@ -87,6 +96,62 @@ impl OwuiPost {
             (self.account.bind(py).getattr("id")?, self.message.bind(py)),
         )?;
         cleanup
+    }
+
+    async fn submit(
+        mut self,
+        io: &Io,
+        path: &str,
+        payload: Py<PyDict>,
+        finish: impl for<'py> FnOnce(&Self, &Obj<'py>) -> PyResult<Handle>,
+    ) -> PyResult<Handle> {
+        Python::attach(|py| self.start(py))?;
+        let response = io
+            .wait(|py| {
+                let options = obj!(py,"json"=>payload);
+                py.import("owui")?.call_method(
+                    "call",
+                    (&self.account, "POST", path),
+                    Some(&options),
+                )
+            })
+            .await;
+        Python::attach(|py| {
+            let result = response.and_then(|reply| {
+                self.received(reply.bind(py))?;
+                finish(&self, reply.bind(py))
+            });
+            if result.is_err() {
+                self.abort(py)?;
+            }
+            result
+        })
+    }
+
+    fn build(
+        py: Python<'_>,
+        account: Handle,
+        chat: &Handle,
+        message: Handle,
+        items: Option<Py<PyList>>,
+    ) -> PyResult<Self> {
+        let app = py.import("owui")?;
+        let drafts = match items {
+            Some(items) => Some((
+                app.getattr("state")?.unbind(),
+                items.into_any(),
+                app.getattr("core")?.getattr("owui_sent_files")?.unbind(),
+            )),
+            None => None,
+        };
+        Ok(Self::new(
+            account,
+            chat.extract(py)?,
+            message,
+            app.getattr("owui_link")?.unbind(),
+            app.getattr("require_delivery")?.unbind(),
+            drafts,
+        ))
     }
 }
 
@@ -154,6 +219,84 @@ impl OwuiIncoming {
     }
 }
 
+async fn draft(
+    io: &Io,
+    account: &Handle,
+    body: Handle,
+    chat: &Handle,
+    parent: Handle,
+    request: Handle,
+) -> PyResult<(Handle, Py<PyDict>, Py<PyList>)> {
+    let (model, text) = Python::attach(|py| {
+        let app = py.import("owui")?;
+        let Some((model, text)) = owui_send_input(body.bind(py))? else {
+            return Err(PyErr::from_value(
+                app.call_method1("HTTPException", (422, app.getattr("EMPTY")?))?,
+            ));
+        };
+        app.call_method0("require_delivery")?;
+        Ok((model.unbind(), text.unbind()))
+    })?;
+    let sid = io
+        .wait(|py| py.import("owui_link")?.call_method1("ensure", (account,)))
+        .await?;
+    let snapshot = io
+        .wait(|py| {
+            let app = py.import("owui")?;
+            let mut calls = Vec::new();
+            for path in ["/api/config", "/api/v1/users/user/settings", "/api/models"] {
+                calls.push(app.call_method1("call", (account, "GET", path))?);
+            }
+            calls.push(app.call_method1("_chat_files", (account, chat, &parent))?);
+            for id in body.bind(py).getattr("files")?.try_iter()? {
+                calls.push(app.call_method1("_attachment", (account, id?))?);
+            }
+            app.getattr("asyncio")?
+                .call_method1("gather", PyTuple::new(py, calls)?)
+        })
+        .await?;
+    Python::attach(|py| {
+        let app = py.import("owui")?;
+        let all = snapshot.bind(py).cast::<PyList>()?;
+        let responses = (all.get_item(0)?, all.get_item(1)?, all.get_item(2)?);
+        let fields = (
+            model.extract(py)?,
+            text.into_bound(py),
+            sid.into_bound(py),
+            chat.bind(py).clone(),
+            parent.into_bound(py),
+        );
+        let previous = all.get_item(3)?;
+        let items = all.get_slice(4, all.len());
+        let readers = (
+            app.getattr("_ok")?,
+            app.getattr("_refused")?,
+            app.getattr("upstream")?.getattr("json_body")?,
+        );
+        let handlers = (
+            app.getattr("uuid")?.getattr("uuid4")?,
+            app.getattr("clock")?.getattr("NOW")?,
+            app.getattr("APPROVAL_MODES")?,
+        );
+        let Some((answer, payload)) = owui_message_request(
+            account.bind(py),
+            responses,
+            fields,
+            previous.cast()?,
+            &items,
+            readers,
+            handlers,
+        )?
+        else {
+            return Err(PyErr::from_value(
+                app.call_method1("HTTPException", (422, app.getattr("NO_MODEL")?))?,
+            ));
+        };
+        app.getattr("auth")?.call_method1("recheck", (request,))?;
+        Ok((answer.unbind(), payload.unbind(), items.unbind()))
+    })
+}
+
 #[pyfunction]
 fn owui_draft(
     account: Handle,
@@ -163,74 +306,102 @@ fn owui_draft(
     request: Handle,
 ) -> Task {
     Task::new(move |io| async move {
-        let (model, text) = Python::attach(|py| {
-            let app = py.import("owui")?;
-            let Some((model, text)) = owui_send_input(body.bind(py))? else {
-                return Err(PyErr::from_value(
-                    app.call_method1("HTTPException", (422, app.getattr("EMPTY")?))?,
-                ));
-            };
-            app.call_method0("require_delivery")?;
-            Ok((model.unbind(), text.unbind()))
+        let prepared = draft(&io, &account, body, &chat, parent, request).await?;
+        Python::attach(|py| prepared.into_py_any(py))
+    })
+}
+
+#[pyfunction]
+fn owui_send_turn(
+    account: Handle,
+    body: Handle,
+    chat: Handle,
+    parent: Handle,
+    request: Handle,
+) -> Task {
+    Task::new(move |io| async move {
+        let (message, payload, items) = draft(&io, &account, body, &chat, parent, request).await?;
+        let (post, count) = Python::attach(|py| {
+            let count = items.bind(py).len();
+            let post = OwuiPost::build(py, account, &chat, message, Some(items))?;
+            Ok::<_, PyErr>((post, count))
         })?;
-        let sid = io
-            .wait(|py| py.import("owui_link")?.call_method1("ensure", (&account,)))
-            .await?;
-        let snapshot = io
-            .wait(|py| {
-                let app = py.import("owui")?;
-                let mut calls = Vec::new();
-                for path in ["/api/config", "/api/v1/users/user/settings", "/api/models"] {
-                    calls.push(app.call_method1("call", (&account, "GET", path))?);
-                }
-                calls.push(app.call_method1("_chat_files", (&account, &chat, &parent))?);
-                for id in body.bind(py).getattr("files")?.try_iter()? {
-                    calls.push(app.call_method1("_attachment", (&account, id?))?);
-                }
-                app.getattr("asyncio")?
-                    .call_method1("gather", PyTuple::new(py, calls)?)
-            })
-            .await?;
-        Python::attach(|py| {
-            let app = py.import("owui")?;
-            let all = snapshot.bind(py).cast::<PyList>()?;
-            let responses = (all.get_item(0)?, all.get_item(1)?, all.get_item(2)?);
-            let fields = (
-                model.extract(py)?,
-                text.into_bound(py),
-                sid.into_bound(py),
-                chat.into_bound(py),
-                parent.into_bound(py),
-            );
-            let previous = all.get_item(3)?;
-            let items = all.get_slice(4, all.len());
-            let readers = (
-                app.getattr("_ok")?,
-                app.getattr("_refused")?,
-                app.getattr("upstream")?.getattr("json_body")?,
-            );
-            let handlers = (
-                app.getattr("uuid")?.getattr("uuid4")?,
-                app.getattr("clock")?.getattr("NOW")?,
-                app.getattr("APPROVAL_MODES")?,
-            );
-            let Some((answer, payload)) = owui_message_request(
-                account.bind(py),
-                responses,
-                fields,
-                previous.cast()?,
-                &items,
-                readers,
-                handlers,
-            )?
-            else {
-                return Err(PyErr::from_value(
-                    app.call_method1("HTTPException", (422, app.getattr("NO_MODEL")?))?,
-                ));
-            };
-            app.getattr("auth")?.call_method1("recheck", (request,))?;
-            (answer, payload, items).into_py_any(py)
+        post.submit(&io, "/api/chat/completions", payload, |post, reply| {
+            let app = reply.py().import("owui")?;
+            app.getattr("_replies")?
+                .call_method1(
+                    "sent",
+                    (
+                        &post.account,
+                        reply,
+                        chat,
+                        &post.message,
+                        &post.links,
+                        count,
+                    ),
+                )
+                .map(Bound::unbind)
         })
+        .await
+    })
+}
+
+#[pyfunction]
+fn owui_resolve_turn(account: Handle, chat: Handle, body: Handle) -> Task {
+    Task::new(move |io| async move {
+        let (message, path, payload, answers) = Python::attach(|py| {
+            let app = py.import("owui")?;
+            let args = (&chat, &body, app.getattr("ANSWERS")?);
+            let resolution = app.getattr("_replies")?.call_method1("resolution", args)?;
+            app.call_method0("require_delivery")?;
+            let (message, path, payload) = resolution.extract::<(Handle, String, Py<PyDict>)>()?;
+            Ok::<_, PyErr>((message, path, payload, body.getattr(py, "answers")?))
+        })?;
+        if !Python::attach(|py| answers.is_none(py)) {
+            let response = io
+                .wait(|py| {
+                    let path = format!("/api/v1/chats/{}", chat.bind(py));
+                    py.import("owui")?
+                        .call_method1("call", (&account, "GET", path))
+                })
+                .await?;
+            Python::attach(|py| {
+                let app = py.import("owui")?;
+                let args = (
+                    &account,
+                    response,
+                    &message,
+                    body.getattr(py, "call_id")?,
+                    answers,
+                    app.getattr("ANSWERS")?,
+                );
+                let checked = app.getattr("_replies")?.call_method1("answers", args)?;
+                payload.bind(py).set_item("answers", checked)
+            })?;
+        }
+        io.wait(|py| py.import("owui_link")?.call_method1("ensure", (&account,)))
+            .await?;
+        let post = Python::attach(|py| OwuiPost::build(py, account, &chat, message, None))?;
+        post.submit(&io, &path, payload, |post, reply| {
+            let py = reply.py();
+            let app = py.import("owui")?;
+            let status = (app.getattr("_refused")?, app.getattr("NO_CHAT")?);
+            if !super::owui_resolved(
+                post.account.bind(py),
+                chat.bind(py),
+                post.message.bind(py),
+                reply,
+                post.links.bind(py),
+                status,
+                &app.getattr("_ok")?,
+            )? {
+                return Err(PyErr::from_value(
+                    app.call_method1("HTTPException", (409, app.getattr("RESOLVED")?))?,
+                ));
+            }
+            Ok(py.None())
+        })
+        .await
     })
 }
 
@@ -282,67 +453,126 @@ fn owui_wait_file(
     size: usize,
     wait: u64,
 ) -> PyResult<Task> {
-    let mut job = Python::attach(|py| {
-        let start = py.import("clock")?.call_method0("NOW")?.extract()?;
-        Ok::<_, PyErr>(OwuiUpload::new(file, name, image, start, wait))
-    })?;
+    let job = new_upload(file, name, image, wait)?;
     Ok(Task::new(move |io| async move {
-        while job.pending() {
-            let response = io
-                .wait(|py| {
-                    let path = format!("/api/v1/files/{}/process/status", job.file.bind(py));
-                    py.import("owui")?
-                        .call_method1("call", (&account, "GET", path))
-                })
-                .await?;
-            let pending = Python::attach(|py| {
-                let app = py.import("owui")?;
-                let status = (app.getattr("_refused")?, app.getattr("NO_FILE")?);
-                let errors = (
-                    app.getattr("log")?,
-                    app.getattr("HTTPException")?,
-                    app.getattr("FILE_SLOW")?,
-                );
-                job.receive(
-                    account.bind(py),
-                    response.bind(py),
-                    &app.getattr("clock")?.getattr("NOW")?,
-                    status,
-                    &app.getattr("_ok")?,
-                    errors,
-                )
-            })?;
-            if pending {
-                io.wait(|py| {
-                    py.import("clock")?
-                        .call_method1("SLEEP", (py.import("owui")?.getattr("FILE_POLL_SEC")?,))
-                })
-                .await?;
-            }
-        }
-        let gone = io
-            .wait(|py| request.bind(py).call_method0("is_disconnected"))
-            .await?;
-        Python::attach(|py| {
-            if gone.bind(py).is_truthy()? {
-                return Ok(py.None());
-            }
-            let app = py.import("owui")?;
-            let checks = (
-                app.getattr("auth")?.getattr("recheck")?,
-                app.getattr("_row")?,
-                app.getattr("log")?,
-            );
-            let result = job.publish(
-                &app.getattr("state")?.getattr("DB")?,
-                account.bind(py),
-                request.bind(py),
-                checks,
-                size,
-            )?;
-            Ok(result.into_any().unbind())
-        })
+        wait_file(&io, &account, &request, job, size).await
     }))
+}
+
+fn new_upload(file: Handle, name: Handle, image: bool, wait: u64) -> PyResult<OwuiUpload> {
+    Python::attach(|py| {
+        let start = py.import("clock")?.call_method0("NOW")?.extract()?;
+        Ok(OwuiUpload::new(file, name, image, start, wait))
+    })
+}
+
+async fn wait_file(
+    io: &Io,
+    account: &Handle,
+    request: &Handle,
+    mut job: OwuiUpload,
+    size: usize,
+) -> PyResult<Handle> {
+    while job.pending() {
+        let response = io
+            .wait(|py| {
+                let path = format!("/api/v1/files/{}/process/status", job.file.bind(py));
+                py.import("owui")?
+                    .call_method1("call", (account, "GET", path))
+            })
+            .await?;
+        let pending = Python::attach(|py| {
+            let app = py.import("owui")?;
+            let status = (app.getattr("_refused")?, app.getattr("NO_FILE")?);
+            let errors = (
+                app.getattr("log")?,
+                app.getattr("HTTPException")?,
+                app.getattr("FILE_SLOW")?,
+            );
+            job.receive(
+                account.bind(py),
+                response.bind(py),
+                &app.getattr("clock")?.getattr("NOW")?,
+                status,
+                &app.getattr("_ok")?,
+                errors,
+            )
+        })?;
+        if pending {
+            io.wait(|py| {
+                py.import("clock")?
+                    .call_method1("SLEEP", (py.import("owui")?.getattr("FILE_POLL_SEC")?,))
+            })
+            .await?;
+        }
+    }
+    let gone = io
+        .wait(|py| request.bind(py).call_method0("is_disconnected"))
+        .await?;
+    Python::attach(|py| {
+        if gone.bind(py).is_truthy()? {
+            return Ok(py.None());
+        }
+        let app = py.import("owui")?;
+        let checks = (
+            app.getattr("auth")?.getattr("recheck")?,
+            app.getattr("_row")?,
+            app.getattr("log")?,
+        );
+        let result = job.publish(
+            &app.getattr("state")?.getattr("DB")?,
+            account.bind(py),
+            request.bind(py),
+            checks,
+            size,
+        )?;
+        Ok(result.into_any().unbind())
+    })
+}
+
+type Upload = (usize, Handle, bool, String, Handle);
+
+#[pyfunction]
+fn owui_publish_file(account: Handle, request: Handle, upload: Upload) -> Task {
+    Task::new(move |io| async move {
+        let (size, name, image, path, files) = upload;
+        let response = io
+            .wait(|py| {
+                let app = py.import("owui")?;
+                let options = obj!(py,"files"=>files,"timeout"=>app.getattr("UPLOAD_SEC")?);
+                app.call_method("call", (&account, "POST", path), Some(&options))
+            })
+            .await?;
+        let (file, wait) = Python::attach(|py| {
+            let app = py.import("owui")?;
+            let args = (&account, response, app.getattr("TOO_LARGE")?);
+            let file = app.getattr("_replies")?.call_method1("upload", args)?;
+            Ok::<_, PyErr>((file.unbind(), app.getattr("FILE_WAIT_SEC")?.extract()?))
+        })?;
+        let job = new_upload(Python::attach(|py| file.clone_ref(py)), name, image, wait)?;
+        let result = wait_file(&io, &account, &request, job, size).await;
+        let cleanup = Python::attach(|py| match &result {
+            Ok(value) => Ok::<_, PyErr>(value.is_none(py)),
+            Err(e) => Ok(
+                e.matches(py, &py.import("owui")?.getattr("HTTPException")?)?
+                    || e.matches(py, &py.import("asyncio")?.getattr("CancelledError")?)?,
+            ),
+        })?;
+        if cleanup {
+            io.wait(|py| {
+                py.import("owui")?
+                    .call_method1("_cleanup_upload", (account, file))
+            })
+            .await?;
+        }
+        result
+    })
+}
+
+pub(crate) fn register_posts(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(owui_send_turn, m)?)?;
+    m.add_function(wrap_pyfunction!(owui_resolve_turn, m)?)?;
+    m.add_function(wrap_pyfunction!(owui_publish_file, m)?)
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

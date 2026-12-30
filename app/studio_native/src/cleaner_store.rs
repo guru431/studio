@@ -119,7 +119,7 @@ pub(super) fn cleaner_manual_activate<'py>(
 }
 
 #[pyfunction]
-fn cleaner_manual_list<'py>(
+pub(crate) fn cleaner_manual_list<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     access: &Dict<'py>,

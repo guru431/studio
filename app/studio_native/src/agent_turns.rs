@@ -102,7 +102,7 @@ pub(super) fn chat_quota(recent: &Value<'_>, now: f64, maximum: usize) -> PyResu
 }
 
 #[pyfunction]
-fn studio_session(listed: &Value<'_>, chat: &str) -> bool {
+pub(super) fn studio_session(listed: &Value<'_>, chat: &str) -> bool {
     items(Some(listed.clone())).any(|v| is(&v, &["chat"], chat) && is(&v, &["tag"], "studio"))
 }
 

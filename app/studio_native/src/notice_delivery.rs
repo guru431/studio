@@ -1,10 +1,16 @@
 //! Уведомления. Проверка подписки и подготовка одного запроса сразу перед отправкой.
-use crate::delivery_settings::push_request;
 use crate::device_updates::{notify_expire_endpoint, notify_live_session};
 use crate::notification_store::{notify_device, notify_payload, notify_save, notify_subscribers};
 use crate::sqlite::Obj;
+use crate::{
+    async_task::{Task, Value},
+    delivery_rules::ntfy_issue,
+    delivery_settings::{notification_failures, ntfy_request, push_request},
+    owner_lists::ntfy_devices,
+};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
+use pyo3::types::PyTuple;
 use pyo3::types::{PyBytes, PyDict};
 use std::collections::VecDeque;
 
@@ -151,7 +157,261 @@ fn ntfy_save_device<'py>(
     notify_device(db, user, digest, default_server).map(Some)
 }
 
+#[pyfunction]
+fn push_send(
+    py: Python<'_>,
+    uid: i64,
+    body: Value,
+    href: Value,
+    tag: Value,
+    title: Value,
+    skip: Value,
+) -> PyResult<Task> {
+    let push = py.import("push")?;
+    let mut delivery = PushDelivery::new(
+        &py.import("state")?.getattr("DB")?,
+        uid,
+        py.import("clock")?.call_method0("NOW")?.extract()?,
+        skip.bind(py),
+        py.import("ntfy")?
+            .getattr("LANGS")?
+            .get_item(0)?
+            .extract()?,
+        push.getattr("TTL_SEC")?.extract()?,
+    )?;
+    Ok(Task::new(move |io| async move {
+        loop {
+            let post = Python::attach(|py| -> PyResult<_> {
+                let push = py.import("push")?;
+                let db = py.import("state")?.getattr("DB")?;
+                Ok(delivery
+                    .next_post(
+                        &db,
+                        (title.bind(py).clone(), body.bind(py).clone()),
+                        href.bind(py),
+                        tag.bind(py),
+                        (
+                            py.import("clock")?.getattr("NOW")?,
+                            push.getattr("vapid_header")?,
+                            push.getattr("encrypt")?,
+                        ),
+                    )?
+                    .map(|(endpoint, headers, content)| {
+                        (endpoint.unbind(), headers.unbind(), content.unbind())
+                    }))
+            })?;
+            let Some((endpoint, headers, content)) = post else {
+                return Ok(Python::attach(|py| py.None()));
+            };
+            let reply = io
+                .wait(|py| {
+                    py.import("state")?.getattr("HTTP")?.call_method(
+                        "post",
+                        (&endpoint,),
+                        Some(&obj!(py,"content"=>content,"headers"=>headers)),
+                    )
+                })
+                .await;
+            Python::attach(|py| {
+                let log = py.import("push")?.getattr("log")?;
+                match reply {
+                    Ok(response) => delivery.delivered(
+                        &py.import("state")?.getattr("DB")?,
+                        endpoint.bind(py),
+                        response.getattr(py, "status_code")?.extract(py)?,
+                        &log,
+                    ),
+                    Err(e) if e.is_instance(py, &py.import("httpx")?.getattr("HTTPError")?) => {
+                        log.call_method1("warning", ("push: сбой сети",))?;
+                        Ok(())
+                    }
+                    Err(e) => Err(e),
+                }
+            })?;
+        }
+    }))
+}
+
+fn refuse<T>(py: Python<'_>, status: u16, code: &str, message: &str) -> PyResult<T> {
+    let detail = obj!(py, "code"=>code,"message"=>message);
+    Err(PyErr::from_value(
+        py.import("ntfy")?
+            .call_method1("HTTPException", (status, detail))?,
+    ))
+}
+
+#[pyfunction]
+fn ntfy_send(row: Value, body: Value, href: String, title: Value) -> Task {
+    Task::new(move |io| async move {
+        let sent = io
+            .wait(|py| {
+                let ntfy = py.import("ntfy")?;
+                let row = row.bind(py);
+                let (url, headers, fields) = ntfy_request(
+                    row,
+                    title.bind(py),
+                    body.bind(py),
+                    py.import("state")?
+                        .getattr("CFG")?
+                        .getattr("origin")?
+                        .extract()?,
+                    &href,
+                    ntfy.getattr("LANGS")?.get_item(0)?.extract()?,
+                    &py.import("security")?.getattr("decrypt")?,
+                )?;
+                let owner = ntfy.call_method(
+                    "SimpleNamespace",
+                    (),
+                    Some(&obj!(py,"id"=>row.get_item("user_id")?)),
+                )?;
+                py.import("upstream")?.call_method(
+                    "request",
+                    (owner, "POST", url),
+                    Some(&obj!(py,
+                "keyless"=>true,"headers"=>headers,"timeout"=>10,"json"=>fields)),
+                )
+            })
+            .await;
+        Python::attach(|py| {
+            let ntfy = py.import("ntfy")?;
+            let response = match sent {
+                Ok(reply) => reply,
+                Err(e) if e.is_instance(py, &ntfy.getattr("InvalidToken")?) => {
+                    return refuse(
+                        py,
+                        409,
+                        "ntfy_token",
+                        "токен ntfy не удалось расшифровать — введите его заново",
+                    );
+                }
+                Err(e)
+                    if e.is_instance(py, &py.import("upstream")?.getattr("UpstreamRefused")?) =>
+                {
+                    return refuse(
+                        py,
+                        422,
+                        "ntfy_server",
+                        "сервер ntfy недоступен по списку разрешённых адресов",
+                    );
+                }
+                Err(e) if e.is_instance(py, &py.import("httpx")?.getattr("HTTPError")?) => {
+                    return refuse(py, 502, "ntfy_network", "не удалось связаться с ntfy");
+                }
+                Err(e) => return Err(e),
+            };
+            let status = response.getattr(py, "status_code")?.extract(py)?;
+            if let Some(words) = ntfy_issue(status) {
+                ntfy.getattr("log")?.call_method1(
+                    "warning",
+                    (
+                        "пользователь %d: ntfy ответ %d",
+                        row.bind(py).get_item("user_id")?,
+                        status,
+                    ),
+                )?;
+                return refuse(py, 502, "ntfy_delivery", words);
+            }
+            Ok(py.None())
+        })
+    })
+}
+
+#[pyfunction]
+fn ntfy_notify(
+    uid: i64,
+    body: Value,
+    href: Value,
+    title: Value,
+    test: bool,
+    digest: Value,
+    skip: Value,
+) -> Task {
+    Task::new(move |io| async move {
+        let results = io
+            .wait(|py| {
+                let Some(targets) = ntfy_devices(
+                    &py.import("state")?.getattr("DB")?,
+                    uid,
+                    py.import("clock")?.call_method0("NOW")?.extract()?,
+                    test,
+                    digest.bind(py),
+                    skip.bind(py),
+                )?
+                else {
+                    return refuse(
+                        py,
+                        409,
+                        "ntfy_settings",
+                        "сначала сохраните настройки ntfy на этом устройстве",
+                    );
+                };
+                let send = py.import("ntfy")?.getattr("_send")?;
+                let calls = targets
+                    .iter()
+                    .map(|row| send.call1((row, &body, &href, &title)))
+                    .collect::<PyResult<Vec<_>>>()?;
+                py.import("asyncio")?.call_method(
+                    "gather",
+                    PyTuple::new(py, calls)?,
+                    Some(&obj!(py,"return_exceptions"=>true)),
+                )
+            })
+            .await?;
+        Python::attach(|py| {
+            for (_, name) in notification_failures(results.bind(py), test)? {
+                py.import("ntfy")?
+                    .getattr("log")?
+                    .call_method1("warning", ("пользователь %d: ntfy сбой (%s)", uid, name))?;
+            }
+            Ok(py.None())
+        })
+    })
+}
+
+#[pyfunction]
+fn notify_channels(
+    uid: i64,
+    body: Value,
+    href: Value,
+    tag: Value,
+    title: Value,
+    skip: Value,
+) -> Task {
+    Task::new(move |io| async move {
+        let results = io
+            .wait(|py| {
+                let options = obj!(py,"title"=>title,"skip"=>skip);
+                let web = py.import("push")?.call_method(
+                    "notify",
+                    (uid, &body, &href, tag),
+                    Some(&options),
+                )?;
+                let ntfy =
+                    py.import("ntfy")?
+                        .call_method("notify", (uid, body, href), Some(&options))?;
+                py.import("asyncio")?.call_method(
+                    "gather",
+                    (web, ntfy),
+                    Some(&obj!(py,"return_exceptions"=>true)),
+                )
+            })
+            .await?;
+        Python::attach(|py| {
+            for (index, name) in notification_failures(results.bind(py), false)? {
+                py.import("push")?
+                    .getattr("log")?
+                    .call_method1("warning", ("%s: сбой (%s)", ["push", "ntfy"][index], name))?;
+            }
+            Ok(py.None())
+        })
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(push_send, m)?)?;
+    m.add_function(wrap_pyfunction!(ntfy_send, m)?)?;
+    m.add_function(wrap_pyfunction!(ntfy_notify, m)?)?;
+    m.add_function(wrap_pyfunction!(notify_channels, m)?)?;
     m.add_class::<PushDelivery>()?;
     m.add_function(wrap_pyfunction!(push_record, m)?)?;
     m.add_function(wrap_pyfunction!(ntfy_save_device, m)?)?;

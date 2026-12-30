@@ -35,7 +35,7 @@ pub(super) struct ProviderInspection {
 #[pymethods]
 impl ProviderInspection {
     #[new]
-    fn new(conn: &Obj<'_>, urls: &Obj<'_>, rules: ModelRules) -> PyResult<Self> {
+    pub(super) fn new(conn: &Obj<'_>, urls: &Obj<'_>, rules: ModelRules) -> PyResult<Self> {
         let mut checks = VecDeque::new();
         if conn.getattr("routed")?.is_truthy()? {
             checks.push_back((Check::CleanerModels, "/models".into()));
@@ -112,7 +112,7 @@ impl ProviderInspection {
         routes.append(row)
     }
 
-    fn report<'py>(
+    pub(super) fn report<'py>(
         &self,
         conn: &Obj<'py>,
         snap: &Obj<'py>,
@@ -140,7 +140,7 @@ impl ProviderInspection {
 
 type ProbeRequest<'py> = (Obj<'py>, Dict<'py>, Dict<'py>, f64);
 #[pyfunction]
-fn provider_start_test<'py>(
+pub(super) fn provider_start_test<'py>(
     conn: &Obj<'py>,
     model: &Obj<'py>,
     connections: &Obj<'py>,
@@ -168,7 +168,7 @@ fn provider_start_test<'py>(
 }
 
 #[pyfunction]
-fn provider_retry_test<'py>(
+pub(super) fn provider_retry_test<'py>(
     response: &Obj<'py>,
     body: &Dict<'py>,
     tokens: usize,
@@ -185,7 +185,7 @@ fn provider_retry_test<'py>(
 }
 
 #[pyfunction]
-fn provider_finish_test<'py>(
+pub(super) fn provider_finish_test<'py>(
     conn: &Obj<'py>,
     snap: &Obj<'py>,
     model: &Obj<'py>,

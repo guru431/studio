@@ -31,7 +31,7 @@ fn execute<'py>(db: &Obj<'py>, query: Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn dialog_usage<'py>(
+pub(super) fn dialog_usage<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     by: &str,
@@ -84,7 +84,7 @@ fn dialog_version_groups<'py>(
 }
 
 #[pyfunction]
-fn dialog_archive_plan<'py>(
+pub(super) fn dialog_archive_plan<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     uid: &Obj<'py>,

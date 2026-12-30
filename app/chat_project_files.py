@@ -16,7 +16,6 @@ import auth
 import chat_projects
 import clock
 import documents
-import forms
 import knowledge
 import lock_policy
 import media
@@ -25,7 +24,7 @@ import office_preview
 import operations
 import protected_policy
 import state
-from studio_native import core, execute
+from studio_native import core, execute, stream
 
 router = APIRouter(prefix="/api/chat-projects/{pid}/files")
 CHAT_FILES = "chats"
@@ -132,16 +131,7 @@ def ready_attachment_count(uid, chat_id, message_id):
 
 async def store_attachments(uid, chat_id, message_id, rendered, *, limit, finalize=None):
     """Publish the files and attachment rows together, optionally in the same commit as the finished answer."""
-    saved = []
-    try:
-        for name, mime, data in rendered:
-            saved.append((name, await media.save_async(uid, data, mime, name)))
-        names = core.project_publish_checked(state.DB, uid, chat_id, message_id, saved, finalize, limit)
-    except BaseException:
-        for _, mid in saved:
-            await media.delete_async(uid, mid)
-        raise
-    return names
+    return await execute(core.chat_store_attachments((uid, chat_id, message_id), rendered, limit, finalize))
 
 
 def _children(pid, parent):
@@ -208,13 +198,7 @@ async def _index_file(row):
 
 
 async def _run_indexer():
-    global INDEX_DIRTY
-    while True:
-        INDEX_DIRTY = False
-        if await _index_pass():
-            await clock.SLEEP(1)
-        elif not INDEX_DIRTY:
-            return
+    await execute(core.project_run_indexer())
 
 
 async def _index_pass() -> bool:
@@ -297,12 +281,8 @@ async def receive_block(uid, request, part):
     return await execute(core.project_receive_task(uid, request, part))
 
 
-async def staged_blocks(item):
-    from async_file import file_io
-    stream = item["file"]
-    await file_io(stream.seek, 0)
-    for digest in item["hashes"]:
-        yield await file_io(core.project_read_block, stream, BLOCK, digest, _error)
+def staged_blocks(item):
+    return stream(core.project_staged_blocks(item))
 
 
 @router.post("/upload", status_code=201)
@@ -391,31 +371,13 @@ def _asset(uid: int, pid: str, item_id: str):
 
 @router.get("/preview/{item_id}")
 async def preview(pid: str, item_id: str, request: Request, page: int | None = Query(None, ge=1), source: bool = False):
-    checks = _asset, _preview_kind, protected_media
-    author, mid, name, kind = core.project_preview_access(
-        request.state.user.id, pid, item_id, source, checks, _error, my_files.PROTECTED)
-    if source:
-        return await my_files.local_source(author, mid)
-    return await my_files.local_preview(author, mid, name, kind=kind, page=page)
+    return await execute(core.project_show_file(request.state.user.id, pid, item_id, source, page))
 
 
 @router.post("/translation-source")
 async def translation_source(pid: str, body: ProjectPath, request: Request):
     """Select an owned, unprotected file for the translation form without putting its path in the URL."""
-    uid = request.state.user.id
-    checks = lock_policy.RESTRICTED.get, chat_projects.access, _name, _asset, protected_media
-    parent, mid, name = core.dialog_translation_file(state.DB, uid, pid, body.path, DEPTH_MAX, checks,
-                                                     (_error, my_files.PROTECTED))
-    path = media.path(uid, mid)
-    try:
-        data = await asyncio.to_thread(core.dialog_file_read, path, documents.DOC_MAX + 1)
-    except OSError:
-        raise HTTPException(503, forms.STORAGE) from None
-    auth.recheck(request)
-    verify = lock_policy.RESTRICTED.get, _asset, protected_media, _error
-    core.dialog_translation_verify(uid, pid, parent, mid, data, documents.DOC_MAX, verify)
-    return Response(data, media_type="application/octet-stream", headers={
-        "Cache-Control": "no-store", "Content-Disposition": media.disposition(name)})
+    return await execute(core.project_translation_source(request.state.user.id, pid, body.path, request))
 
 
 @router.get("/content/{item_id}")
@@ -441,31 +403,4 @@ def _archive_entries(uid, pid, parent, assets):
 @router.get("/zip")
 async def download_zip(pid: str, request: Request, parent: str | None = None,
                        item: list[str] | None = Query(default=None), check: bool = False):
-    uid = request.state.user.id
-    project = chat_projects.access(uid, pid)
-    limits = CHAT_FILES, SELECTION_MAX, NAME_MAX
-    handlers = _archive_entries, _entry, _archive_rows, _selection
-    checks = _chat_files, lock_policy.require_media, _archive_asset, _error
-    entries, assets, title = core.dialog_project_archive(uid, pid, project, (parent, item), limits, handlers, checks)
-    if assets:
-        try:
-            await asyncio.to_thread(core.dialog_archive_check, list(assets))
-        except OSError:
-            raise _error(409, "missing", "выбранный файл недоступен в хранилище") from None
-    if check:
-        return core.project_archive_url(request, urlencode)
-
-    async def stream():
-        chunks = media._zip_chunks(entries, media.user_zone(uid), strict=True)
-        try:
-            async for file, block in iterate_in_threadpool(chunks):
-                if not core.project_zip_live(uid, pid, request.state.digest, assets, file, lock_policy,
-                                             (chat_projects.access, protected_media)):
-                    raise media.StorageError("доступ к файлу архива изменился")
-                yield block
-        finally:
-            await asyncio.to_thread(chunks.close)
-
-    return StreamingResponse(stream(), media_type="application/zip",
-                             headers={"Content-Disposition": media.disposition(_source_name(title) + ".zip"),
-                                      "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+    return await execute(core.project_prepare_zip(request.state.user.id, pid, request, parent, item, check))

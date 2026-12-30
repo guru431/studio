@@ -90,7 +90,7 @@ fn recording_remove_temp(paths: &V<'_>, log: &V<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn recording_worker_reply<'py>(
+pub(super) fn recording_worker_reply<'py>(
     work: &V<'py>,
     disconnected: &V<'py>,
     maximum: usize,
@@ -380,7 +380,7 @@ fn recording_remove_source<'py>(
 }
 
 #[pyfunction]
-fn recording_to_chat(
+pub(super) fn recording_to_chat(
     row: &V<'_>,
     text: &str,
     maximum: usize,

@@ -58,7 +58,7 @@ fn mcp_chat_offer<'py>(
 }
 
 #[pyfunction]
-fn mcp_chat_window_item<'py>(
+pub(crate) fn mcp_chat_window_item<'py>(
     uid: &Obj<'py>,
     sid: &Obj<'py>,
     forced: bool,
@@ -73,7 +73,7 @@ fn mcp_chat_window_item<'py>(
 }
 
 #[pyfunction]
-fn mcp_chat_catalog<'py>(
+pub(crate) fn mcp_chat_catalog<'py>(
     uid: &Obj<'py>,
     sid: &Obj<'py>,
     offer: (Dict<'py>, bool),
@@ -98,7 +98,7 @@ fn mcp_chat_catalog<'py>(
 }
 
 #[pyfunction]
-fn mcp_chat_choices<'py>(
+pub(crate) fn mcp_chat_choices<'py>(
     selection: Selection<'py>,
     tool: Dict<'py>,
     managing: bool,
@@ -128,7 +128,7 @@ fn mcp_chat_choices<'py>(
 }
 
 #[pyfunction]
-fn mcp_chat_model_check(
+pub(crate) fn mcp_chat_model_check(
     model: &Obj<'_>,
     models: &Obj<'_>,
     tool: &Obj<'_>,
@@ -204,7 +204,7 @@ fn mcp_chat_request<'py>(
 }
 
 #[pyfunction]
-fn mcp_chat_confirm(
+pub(crate) fn mcp_chat_confirm(
     uid: &Obj<'_>,
     sid: &Obj<'_>,
     item: &Obj<'_>,

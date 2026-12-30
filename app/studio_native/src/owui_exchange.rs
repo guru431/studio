@@ -267,9 +267,9 @@ fn owui_request(
 }
 
 #[pyclass(module = "studio_native._core")]
-struct OwuiFolder {
+pub(crate) struct OwuiFolder {
     #[pyo3(get)]
-    path: String,
+    pub(crate) path: String,
     chats: Py<PyDict>,
     maximum: usize,
     page: usize,
@@ -278,7 +278,7 @@ struct OwuiFolder {
 #[pymethods]
 impl OwuiFolder {
     #[new]
-    fn new(py: Python<'_>, folder: &str, maximum: usize) -> Self {
+    pub(crate) fn new(py: Python<'_>, folder: &str, maximum: usize) -> Self {
         Self {
             path: format!("/api/v1/chats/folder/{folder}/list"),
             chats: PyDict::new(py).unbind(),
@@ -287,7 +287,7 @@ impl OwuiFolder {
         }
     }
 
-    fn next_page<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Dict<'py>>> {
+    pub(crate) fn next_page<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Dict<'py>>> {
         if self.page >= self.maximum {
             return Ok(None);
         }
@@ -295,14 +295,14 @@ impl OwuiFolder {
         Ok(Some(obj!(py, "page" => self.page)))
     }
 
-    fn merge(&mut self, items: &Bound<'_, PyList>) -> PyResult<()> {
+    pub(crate) fn merge(&mut self, items: &Bound<'_, PyList>) -> PyResult<()> {
         if !owui_merge_chats(self.chats.bind(items.py()), items)? {
             self.maximum = self.page;
         }
         Ok(())
     }
 
-    fn result<'py>(&self, py: Python<'py>) -> PyResult<Dict<'py>> {
+    pub(crate) fn result<'py>(&self, py: Python<'py>) -> PyResult<Dict<'py>> {
         Ok(obj!(py, "chats" => self.chats.bind(py).values()))
     }
 }

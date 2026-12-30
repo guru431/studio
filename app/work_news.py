@@ -10,12 +10,11 @@ import httpx
 from lxml.etree import ParserError
 from pydantic import BaseModel, Field
 
-import auth
 import cleaner_route
 import clock
 import operations
 import state
-from studio_native import core
+from studio_native import core, execute
 import web
 import web_page
 import work_notes as notes
@@ -60,17 +59,7 @@ async def search_topic(query):
 
 @router.post("/research")
 async def research(body: Topic, request: Request):
-    allowed()
-    if not body.query.strip():
-        raise HTTPException(422, {"code": "query", "message": "укажите тему"})
-    async with SLOTS:
-        auth.recheck(request)
-        result = await search_topic(body.query)
-    auth.recheck(request)
-    allowed()
-    if not result.get("results"):
-        raise HTTPException(404, {"code": "empty", "message": "нет результатов поиска"})
-    return {"text": result["text"], "links": result["results"], "created": clock.NOW()}
+    return await execute(core.work_research(body.query, request))
 
 
 async def topic_stories(topic):
@@ -83,38 +72,7 @@ async def digests(ident: str, request: Request):
 
 
 async def run(uid, ident, request=None):
-    if ident in RUNNING:
-        raise HTTPException(409, {"code": "busy", "message": "сводка уже готовится"})
-    allowed()
-    work = notes.store(uid)
-    item = work.item(ident, monitor=True)
-    note = item["note"]
-    if note["status"] != "active":
-        raise HTTPException(409, {"code": "inactive", "message": "сначала включите подписку"})
-
-    def check():
-        if request is not None:
-            auth.recheck(request)
-        operations.check(uid)
-        allowed()
-        work.recheck(ident, item["revision"], monitor=True)
-
-    async def read(url):
-        async with SLOTS:
-            check()
-            return url, await source(url, note["title"])
-
-    RUNNING.add(ident)
-    try:
-        pages = await asyncio.gather(*(read(url) for url in note["sources"]))
-        if note["search_topic"]:
-            async with SLOTS:
-                check()
-                pages.append((note["title"], await topic_stories(note["title"])))
-        check()
-        return core.work_publish(work, item, pages, notes.local_now(uid).date(), next_time, clock.NOW, notes.encode)
-    finally:
-        RUNNING.discard(ident)
+    return await execute(core.work_digest(uid, ident, request))
 
 
 @router.post("/items/{ident}/refresh")
@@ -134,15 +92,7 @@ async def tick():
 
     async def daily(ident, uid, revision):
         with operations.bind(uid):
-            try:
-                operations.check(uid)
-                if notes.store(uid).monitor_revision(ident) != revision:
-                    return
-                result = await run(uid, ident)
-                if result["added"] or result["failed"] and result["first"]:
-                    notes.notify(uid, ident)
-            except HTTPException:
-                core.work_retry(state.DB, ident, revision, clock.NOW)
+            await execute(core.work_daily(uid, ident, revision))
     await asyncio.gather(*(daily(*row) for row in due))
 
 

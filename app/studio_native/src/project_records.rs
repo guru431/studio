@@ -85,7 +85,7 @@ fn agent_chat_index<'py>(
 }
 
 #[pyfunction]
-fn agent_forget_chat(
+pub(super) fn agent_forget_chat(
     db: &Obj<'_>,
     uid: i64,
     aid: i64,

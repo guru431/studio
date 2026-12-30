@@ -39,7 +39,7 @@ pub(super) fn owner_profile<'py>(
 }
 
 #[pyfunction]
-fn owner_access_rows<'py>(
+pub(super) fn owner_access_rows<'py>(
     db: &Obj<'py>,
     uid: i64,
     clock: &Obj<'py>,
@@ -72,7 +72,7 @@ fn owner_access_rows<'py>(
 }
 
 #[pyfunction]
-fn owner_access_view<'py>(
+pub(super) fn owner_access_view<'py>(
     db: &Obj<'py>,
     uid: i64,
     members: &List<'py>,

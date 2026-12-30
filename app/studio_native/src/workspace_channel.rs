@@ -18,7 +18,7 @@ type Checks<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type Hooks<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn bridge_attach<'py>(
+pub(super) fn bridge_attach<'py>(
     db: &Obj<'py>,
     links: &Dict<'py>,
     link: &Obj<'py>,

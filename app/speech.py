@@ -25,11 +25,9 @@ from pathlib import Path
 
 import httpx
 
-import clock
-import images
 import model_options
 import upstream
-from studio_native import core
+from studio_native import core, execute
 
 ASR_QUERY = {"diarize": "true", "word_timestamps": "true", "output_format": "json"}
 LANGUAGES = ("ru", "en")         # язык распознавания; None — «Авто»
@@ -78,16 +76,7 @@ async def limits(conn, model: str) -> Limits:
     """Самая длинная запись, которую источник распознаёт за один запрос. srvllm и s06 — их маршрут пределов (кэш
     LIMITS_TTL_SEC и на «нет маршрута»); внешний сервис, нет маршрута, неверный ответ — `transcripts.DURATION_MAX`.
     Сбой сети не кэшируется."""
-    import transcripts                       # transcripts импортирует speech
-    key, cached, fallback = core.speech_limit_lookup(
-        conn, model, model_options.get, LIMITS, (clock.NOW, LIMITS_TTL_SEC), Limits, transcripts.DURATION_MAX)
-    if cached is not None:
-        return cached
-    try:
-        r = await upstream.request(conn, "GET", f"{conn.base_url}/speech/limits", timeout=LIMITS_TIMEOUT_SEC)
-    except (httpx.HTTPError, upstream.UpstreamRefused):
-        return fallback
-    return core.speech_limit_result(LIMITS, key, r, upstream.json_body, LIMITS_MIN_SEC, (Limits, fallback), clock.NOW)
+    return await execute(core.speech_get_limits(conn, model))
 
 
 def tool_limits(tool: dict) -> "Limits | None":
@@ -137,21 +126,7 @@ async def read_recording(audio: Path) -> bytes:
 
 
 async def _recognize(conn, model, data, mime, name, language, *, dictation):
-    option = model_options.get(conn, "dictation" if dictation else "transcribe", model)
-    try:
-        path, url, timeout, request, retry = core.asr_request(
-            conn, model, option, language, dictation, ASR_QUERY, (name, data, mime),
-            (ASR_TIMEOUT_SEC, LITE_TIMEOUT_SEC, EXTERNAL_TIMEOUT_SEC))
-    except ValueError as exc:
-        raise SpeechError(str(exc)) from None
-    try:
-        r = await _post(conn, url, timeout, **request)
-    except BadRequest:
-        # Некоторые совместимые модели не принимают verbose_json.
-        if retry is None:
-            raise
-        r = await _post(conn, url, timeout, **retry)
-    return core.asr_result(upstream.json_body(r), path, dictation, Segment)
+    return await execute(core.speech_recognize(conn, model, (name, data, mime), language, dictation))
 
 
 async def transcribe(conn, model: str, audio: Path, mime: str, language: "str | None" = None) -> list[Segment]:
@@ -172,26 +147,12 @@ def preset_voices(conn, model: str) -> dict[str, str]:
 async def say(conn, model: str, text: str, voice, language: "str | None" = None) -> tuple[bytes, str]:
     """Одна фраза: srvllm — `voice` = (WAV образца, его текст), ответ WAV; совместимый API — имя голоса.
     Silero возвращает WAV, остальные совместимые сервисы — MP3. Язык передаётся только шлюзу."""
-    option = model_options.get(conn, "speech", model)
-    try:
-        url, timeout, request, mime = core.tts_request(conn, model, option, text, voice,
-                                                       TTS_LANGUAGES.get(language, TTS_LANGUAGE),
-                                                       (TTS_TIMEOUT_SEC, EXTERNAL_TIMEOUT_SEC))
-    except ValueError as exc:
-        raise SpeechError(str(exc)) from None
-    r = await _post(conn, url, timeout, **request)
-    return core.speech_sound(r, mime, SpeechError)
+    return await execute(core.speech_say(conn, model, text, voice, language))
 
 
 async def free_card(conn) -> None:
     """Release моделей картинок и gemma-abl перед речью srvllm; итог не важен (занятую дождётся шлюз)."""
-    if conn.kind != "srvllm" or not await images.free_models(conn):
-        return
-    for model in core.speech_release_models(model_options.for_section(conn, "photo")):
-        try:
-            await images.release_description(conn, model)
-        except (httpx.HTTPError, upstream.UpstreamRefused):
-            continue
+    await execute(core.speech_free_card(conn))
 
 
 def turns(segments: list[Segment]) -> tuple[list[Segment], list[dict]]:

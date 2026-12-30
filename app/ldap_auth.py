@@ -14,11 +14,9 @@ from ldap3.protocol.controls import build_control
 from pydantic import BaseModel, Field
 
 import clock
-import operations
 import security
-import security_log
 import state
-from studio_native import core
+from studio_native import core, execute
 
 CHECK_SEC = 60
 NETWORK_SEC = 5
@@ -157,21 +155,8 @@ def linked_active():
     return core.directory_enabled_accounts(state.DB)
 
 async def _apply_revocation(rows, saved: bytes | None = None) -> None:
-    from account import stop_disabled_user
-    from auth import forget_sessions
-    from email_accounts import revoke_invited_by
-
     with ExitStack() as barriers:
-        with state.transaction(nested=False):
-            revoked = core.admin_revoke_ldap(state.DB, rows, saved, barriers.enter_context, operations.barrier,
-                                             revoke_invited_by, security_log.record)
-        for uid, digests in revoked:
-            forget_sessions(uid, digests)
-            log.info("пользователь %d: вход через LDAP отозван", uid)
-            try:
-                await stop_disabled_user(uid)
-            except Exception as error:
-                log.warning("пользователь %d: завершение работы после отзыва LDAP — %s", uid, type(error).__name__)
+        await execute(core.directory_revoke_users(rows, saved, barriers.enter_context))
 
 
 async def sync_access() -> None:

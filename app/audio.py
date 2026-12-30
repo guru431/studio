@@ -21,7 +21,7 @@ from pathlib import Path
 
 import state
 import media_spool
-from studio_native import core
+from studio_native import core, execute
 
 FFMPEG = "ffmpeg"
 TIMEOUT_SEC = 900
@@ -42,20 +42,7 @@ def _env() -> dict:
 
 
 async def _run(argv: list[str]) -> bytes:
-    try:
-        proc = await asyncio.create_subprocess_exec(*argv, stdin=DEVNULL, stdout=PIPE, stderr=PIPE, env=_env())
-    except OSError:
-        log.warning("звук: %s не запустился", argv[0])
-        raise AudioError("обработка звука недоступна") from None
-    try:
-        out, _err = await communicate(proc, TIMEOUT_SEC)
-    except TimeoutError:
-        log.warning("звук: %s дольше %d с", argv[0], TIMEOUT_SEC)
-        raise AudioError("запись обрабатывается слишком долго") from None
-    if proc.returncode != 0:
-        log.warning("звук: %s — код %d", argv[0], proc.returncode)
-        raise AudioError()
-    return out
+    return await execute(core.audio_run_command(argv))
 
 
 def temp(suffix: str) -> Path:
@@ -88,20 +75,7 @@ def validate_dub(options, count):
 
 async def transcode(operation, sources, destination, *, start=None, length=None, speed=1, runner=_run, **options):
     """Build the same fixed FFmpeg commands in the isolated worker and on the systemd profile."""
-    try:
-        argv, text, listing = core.audio_command(FFMPEG, operation, sources, destination, (start, length),
-                                                 speed, options, EXPORTS)
-    except ValueError as exc:
-        if operation == "dub" and str(exc) == "caption":
-            raise AudioError() from None
-        raise
-    if listing is None:
-        return await runner(argv)
-    try:
-        await file_io(listing.write_text, text, "utf-8")
-        return await runner(argv)
-    finally:
-        await remove_temp(listing)
+    return await execute(core.audio_convert(operation, sources, destination, (start, length), speed, options, runner))
 
 
 async def probe(path: Path) -> float:

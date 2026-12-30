@@ -16,7 +16,7 @@ import media
 import security
 import state
 import table_analysis
-from studio_native import core
+from studio_native import core, execute
 
 router = APIRouter(prefix="/api/knowledge")
 SEARCH_SLOTS = asyncio.Semaphore(2)
@@ -58,28 +58,12 @@ async def original(doc_id: str, request: Request):
 
 
 async def read_original(uid, doc_id):
-    doc = document(uid, doc_id)
-    row = core.knowledge_original(state.DB, doc_id)
-    if not row:
-        raise HTTPException(404, knowledge.DOC_GONE)
-    try:
-        body = await asyncio.to_thread(core.knowledge_decode_file, row, security.decrypt)
-    except (InvalidToken, ValueError):
-        raise HTTPException(404, knowledge.DOC_GONE) from None
-    document(uid, doc_id)
-    return doc, body
+    return await execute(core.knowledge_read_original(uid, doc_id, security.decrypt, InvalidToken))
 
 
 @router.post("/documents/{doc_id}/show/{number}")
 async def reveal(doc_id: str, number: int, request: Request):
-    document(request.state.user.id, doc_id)
-    row = core.knowledge_masked_fields(state.DB, doc_id)
-    try:
-        if (value := core.knowledge_secret(row, number, security.decrypt)) is not None:
-            return value
-    except (InvalidToken, ValueError, RecursionError):
-        pass
-    raise HTTPException(404, knowledge.DOC_GONE)
+    return core.knowledge_reveal_field(request.state.user.id, doc_id, number, security.decrypt, InvalidToken)
 
 
 class ExcelQuery(BaseModel):
@@ -99,17 +83,7 @@ async def excel(doc_id: str, body: ExcelQuery, request: Request):
         raise HTTPException(422, {"code": "format", "message": "выберите книгу XLSX"})
     # Use only the indexed, masked text. The encrypted original can contain private fields.
     async with SEARCH_SLOTS:
-        auth.recheck(request)
-        document(uid, doc_id)
-        try:
-            result = await asyncio.to_thread(table_analysis.indexed, contents(doc_id), body)
-        except table_analysis.Error as e:
-            raise HTTPException(422, {"code": "document", "message": str(e)}) from None
-        except (ValueError, KeyError, TypeError):
-            raise HTTPException(422, {"code": "format", "message": "проверьте условия отбора"}) from None
-        auth.recheck(request)
-        document(uid, doc_id)
-        return result
+        return await execute(core.knowledge_sheet(uid, doc_id, body, request, table_analysis))
 
 
 class Lookup(BaseModel):
@@ -148,48 +122,26 @@ async def filtered(task, args, scope, internal):
     opts = SearchOptions.model_validate(args)
     uid = task.user_id
     zone = media.user_zone(uid)
-    plan = core.KnowledgeFilter(state.DB, uid, scope, args["query"], opts,
-                                lambda created: datetime.fromtimestamp(created, zone).date(), knowledge)
-    hits = plan.exact
-    if hits is None:
-        hits = await knowledge._search(uid, plan.query, plan.subset, plan.limit, task.knowledge_cache, internal=internal)
-    return plan.finish(state.DB, hits, knowledge)
+    return await execute(core.knowledge_filtered(task, args["query"], scope, opts,
+                                                 lambda created: datetime.fromtimestamp(created, zone).date(), internal))
 
 
 @router.post("/records", response_model=dict[str, Any])
 async def lookup(body: Lookup, request: Request):
-    uid = request.state.user.id
-    bases, today = core.knowledge_query_start(uid, body, media.user_zone, clock.NOW, knowledge.bases, HTTPException)
-    reader = db.reader(state.DB)
-    def search():
-        with reader() as conn:
-            return _lookup(conn, uid, bases, body, today)
-    if SEARCH_SLOTS.locked():
-        raise HTTPException(429, {"code": "busy", "message": "Дождитесь завершения поиска по базе знаний"})
-    async with SEARCH_SLOTS:
-        from async_file import file_io
-        result = await file_io(search)
-        if body.export and body.mode in {"meetings", "deadlines"}:
-            result = await _export(uid, body, result["items"])
-    return core.knowledge_query_finish(uid, bases, result, body.mode, request, _DEADLINES,
-                                       (auth.recheck, knowledge.visible_ids, HTTPException))
+    return await execute(core.knowledge_lookup(request, request.state.user.id, body, SEARCH_SLOTS))
 
 
-async def _export(uid, body, items):
+def _read_records(reader, uid, bases, body, today):
+    with reader() as conn:
+        return _lookup(conn, uid, bases, body, today)
+
+
+async def _export_pdf(uid, rows):
     import chat_exports
-    import file_tools
-    import office_tools
 
-    if not items:
-        raise HTTPException(422, {"code": "empty", "message": "нет строк для выгрузки"})
-    rows = core.record_table(items, body.mode == "meetings", body.lang == "en")
-    if body.export == "xlsx":
-        raw = await asyncio.to_thread(office_tools.spreadsheet, rows)
-    else:
-        async with chat_exports.pdf_slot(uid):
-            table = core.record_html(rows, chat_exports.LANDSCAPE)
-            raw = await chat_exports.render_pdf_async(chat_exports._html_block(table))
-    return file_tools.download(f"{body.mode}.{body.export}", raw)
+    async with chat_exports.pdf_slot(uid):
+        table = core.record_html(rows, chat_exports.LANDSCAPE)
+        return await chat_exports.render_pdf_async(chat_exports._html_block(table))
 
 
 def _lookup(conn, uid, bases, body, today):

@@ -44,7 +44,7 @@ import state
 import transcripts
 import translate
 import videos
-from studio_native import core
+from studio_native import core, execute
 
 router = APIRouter(prefix="/api/jobs")
 
@@ -129,17 +129,7 @@ def _history_result(uid, item):
 
 @router.post("/history")
 async def job_history(query: HistoryQuery, request: Request):
-    uid, digest = request.state.user.id, request.state.digest
-    hidden = lock_policy.hidden(digest)
-    queues = {}
-    rows = await history(uid, hidden, 13, (query.page-1)*12, query.id, None if query.id else queues)
-    if query.id and any(row["section"] == "media" for row in rows):
-        import media_workbench
-        folder, job = media_workbench.owned(request, query.id)
-        info = await asyncio.to_thread(media_workbench.describe, folder, job, details=True)
-        core.board_history_details(rows, info)
-    auth.recheck(request)
-    return core.board_history_page(rows, queues, lock_policy.hidden(digest), 12, uid, bool(query.id), _history_result)
+    return await execute(core.board_history(request, query))
 
 
 @router.get("")
@@ -147,23 +137,7 @@ async def list_jobs(request: Request, since: "float | None" = None, visible: "bo
                     seen: "float | None" = None):
     """`visible` — страница сессии на экране (1) или ушла с него (0): готовность заданий push и ntfy ей не шлют
     (`push.screen`); прежняя страница его не шлёт — уведомления как раньше."""
-    uid, now = request.state.user.id, clock.NOW()
-    if visible is not None:
-        push.screen(request.state.digest, visible)
-    window_start, after = core.job_window(now, seen, since, JOBS_RECENT_SEC, JOBS_VISIT_MAX_SEC)
-    hidden = lock_policy.hidden(request.state.digest)
-    items = core.board_sections(
-        state.DB, uid, after, hidden, (STATES, CANCEL, MODEL_NAMES, TEXT_TITLES, RUNNING),
-        (images, videos, transcripts, ocr, translate, speeches, chat),
-        (lock_policy, push, mcp_sections.ACTIVE, _card, _item, clock.NOW),
-        (TERMINAL, FINISHED_MAX, SPEECH_TITLE, JOBS_RECENT_SEC))
-    if "media" not in hidden:
-        items.extend(await asyncio.to_thread(_workbench_items, uid, after))
-        hidden = lock_policy.hidden(request.state.digest)
-    running, finished, subscribed = core.board_overview(state.DB, uid, request.state.digest, items,
-                                                        hidden, _chat, FINISHED_MAX)
-    return {"now": now, "window_start": window_start, "running": running, "waiting": _waiting(uid, hidden, now),
-            "finished": finished, "push": subscribed}
+    return await execute(core.board_list(request.state.user.id, request.state.digest, since, visible, seen))
 
 
 def _waiting(uid, hidden, now):

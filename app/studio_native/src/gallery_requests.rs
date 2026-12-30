@@ -80,7 +80,7 @@ fn check_cancel(job: &V<'_>, error: &V<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn photo_slot_plan<'py>(
+pub(super) fn photo_slot_plan<'py>(
     job: &V<'py>,
     payload: &V<'py>,
     default: &V<'py>,
@@ -129,7 +129,7 @@ fn answer<'py>(
 }
 
 #[pyfunction]
-fn photo_read_result<'py>(
+pub(super) fn photo_read_result<'py>(
     reply: &V<'py>,
     conn: &V<'py>,
     upstream: &V<'py>,
@@ -146,7 +146,7 @@ fn photo_read_result<'py>(
 }
 
 #[pyfunction]
-fn photo_begin_text<'py>(
+pub(super) fn photo_begin_text<'py>(
     job: &V<'py>,
     description: &str,
     translation: &str,
@@ -160,7 +160,7 @@ fn photo_begin_text<'py>(
 }
 
 #[pyfunction]
-fn photo_finish_text(
+pub(super) fn photo_finish_text(
     job: &V<'_>,
     reply: &V<'_>,
     upstream: &V<'_>,

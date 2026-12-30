@@ -325,7 +325,10 @@ fn chat_browser_answer<'py>(
 }
 
 #[pyfunction]
-fn chat_cancel_tasks<'py>(streams: &Obj<'py>, shutdown: bool) -> PyResult<Vec<Obj<'py>>> {
+pub(super) fn chat_cancel_tasks<'py>(
+    streams: &Obj<'py>,
+    shutdown: bool,
+) -> PyResult<Vec<Obj<'py>>> {
     if shutdown {
         for task in streams.try_iter()? {
             task?.setattr("shutdown", true)?;
@@ -341,7 +344,7 @@ fn chat_cancel_tasks<'py>(streams: &Obj<'py>, shutdown: bool) -> PyResult<Vec<Ob
 }
 
 #[pyfunction]
-fn chat_cancel_finish<'py>(
+pub(super) fn chat_cancel_finish<'py>(
     streams: &Obj<'py>,
     active: &Dict<'py>,
     interrupted: &Obj<'py>,

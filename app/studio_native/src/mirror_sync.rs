@@ -123,7 +123,7 @@ impl MirrorTransfer {
 }
 
 #[pyfunction]
-fn mirror_pair_requests<'py>(
+pub(super) fn mirror_pair_requests<'py>(
     mine: &Obj<'py>,
     other: &Obj<'py>,
     location: &Obj<'py>,

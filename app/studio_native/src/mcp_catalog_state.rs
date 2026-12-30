@@ -21,19 +21,19 @@ type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 // Опрос панели общий для разделов и llm_ask. Ошибка services_list не
 // отменяет явные модели схемы и не приводит к повторной попытке в этом опросе.
 #[pyclass(module = "studio_native._core")]
-struct McpModelSurvey {
+pub(crate) struct McpModelSurvey {
     #[pyo3(get)]
-    sections: Py<PyDict>,
+    pub(crate) sections: Py<PyDict>,
     requested: bool,
     #[pyo3(get, set)]
-    declarations: Option<Py<PyAny>>,
+    pub(crate) declarations: Option<Py<PyAny>>,
     error: Option<Py<PyAny>>,
 }
 
 #[pymethods]
 impl McpModelSurvey {
     #[new]
-    fn new(py: Python<'_>) -> Self {
+    pub(crate) fn new(py: Python<'_>) -> Self {
         Self {
             sections: PyDict::new(py).unbind(),
             requested: false,
@@ -42,11 +42,11 @@ impl McpModelSurvey {
         }
     }
 
-    fn request_services(&mut self) -> bool {
+    pub(crate) fn request_services(&mut self) -> bool {
         !std::mem::replace(&mut self.requested, true)
     }
 
-    fn failed(&mut self, error: &Obj<'_>) -> PyResult<()> {
+    pub(crate) fn failed(&mut self, error: &Obj<'_>) -> PyResult<()> {
         let detail = if error.is_instance_of::<pyo3::exceptions::PyTimeoutError>() {
             obj!(error.py(), "message" => "MCP не успел вернуть список инструментов").into_any()
         } else {
@@ -56,7 +56,7 @@ impl McpModelSurvey {
         Ok(())
     }
 
-    fn finish<'py>(
+    pub(crate) fn finish<'py>(
         &self,
         db: &Obj<'py>,
         sid: &Obj<'py>,
@@ -95,7 +95,7 @@ fn mcp_catalog_sources<'py>(
 }
 
 #[pyfunction]
-fn mcp_service_targets<'py>(
+pub(crate) fn mcp_service_targets<'py>(
     section: &str,
     tools: &List<'py>,
     listed: &Obj<'py>,
@@ -116,7 +116,7 @@ fn mcp_service_targets<'py>(
 // Прерываем обход только при первом разрешённом запросе services_list.
 // Не вычисляем права для остальных разделов до возврата ответа.
 #[pyfunction]
-fn mcp_model_inventory<'py>(
+pub(crate) fn mcp_model_inventory<'py>(
     names: &Obj<'py>,
     listed: &Obj<'py>,
     owner: (Obj<'py>, Obj<'py>),

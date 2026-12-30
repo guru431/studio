@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 import clock
 import security
 import state
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 
@@ -132,18 +132,7 @@ def unset() -> HTTPException:
 
 
 async def send(recipient: str, subject: str, body: str) -> None:
-    config = settings()
-    if not configured(config):
-        _record_delivery(config, "smtp_unset")
-        log.warning("account email: not configured")
-        raise HTTPException(503, {"code": "smtp_unset", "message": FAILED_MESSAGE})
-    try:
-        await asyncio.to_thread(_send, recipient, subject, body, config)
-    except (OSError, ValueError):
-        _record_delivery(config, "mail")
-        log.warning("account email: delivery failed")
-        raise HTTPException(503, {"code": "mail", "message": FAILED_MESSAGE}) from None
-    _record_delivery(config, "ok")
+    await execute(core.mail_deliver(recipient, subject, body))
 
 
 async def send_admin(recipient: str, subject: str, body: str) -> None:

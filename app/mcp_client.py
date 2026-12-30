@@ -204,28 +204,7 @@ async def catalog_for(uid, refresh=False):
     files, user_files, status — mcp_contracts). Опрос параллельно, каждый — до
     `mcp_sources.LIST_SEC`, из кэша; `refresh` — заново, если запись старше `mcp_sources.REFRESH_MIN_SEC`."""
 
-    async def one(item):
-        out = core.mcp_source_card(item, True)
-        if not item["enabled"]:
-            return core.mcp_empty_card(out, None)
-        session = Session(item, uid=uid)
-        try:
-            found = await mcp_sources.catalog(session, mcp_sources.LIST_SEC, refresh=refresh)
-            import mcp_contracts              # здесь, не при загрузке: модуль сам импортирует mcp_client
-            import mcp_files                  # здесь, не при загрузке: mcp_files тянет разделы и chat
-            handlers = access.tool_allowed, mcp_contracts.features, mcp_files, mcp_sources
-            return core.mcp_catalog_view(state.DB, uid, item, out, found, _hint_settings(), handlers)
-        except HTTPException as exc:
-            return core.mcp_empty_card(out, exc.detail["message"])
-        except TimeoutError:
-            return core.mcp_empty_card(out, "MCP не ответил вовремя")
-        except Exception as exc:                     # сбой одного сервера не роняет каталог; текст исключения — никуда
-            log.warning("mcp %d: каталог не прочитан (%s)", item["id"], type(exc).__name__)
-            return core.mcp_empty_card(out, CATALOG_FAILED)
-        finally:
-            await session.close()
-
-    return {"items": list(await asyncio.gather(*(one(item) for item in servers(uid))))}
+    return await execute(core.mcp_catalog_cards(uid, servers(uid), refresh))
 
 
 @router.get("/catalog")
@@ -291,13 +270,7 @@ class Session(core.McpSession):
             raise refused("MCP недоступен или вернул неверный ответ") from None
 
     async def initialize(self):
-        result = await self.rpc("initialize", core.mcp_initialize(PROTOCOL))
-        self.negotiate(result, PROTOCOL, refused)
-        try:
-            await self.rpc("notifications/initialized", notification=True)
-        except HTTPException:
-            self.version = None              # знакомство не завершено: `ensure` повторит его
-            raise
+        await execute(core.mcp_handshake(self, PROTOCOL, refused))
 
     async def ensure(self):
         """Знакомство один раз на сессию: при каталоге из кэша сессию знакомит первый вызов инструмента."""

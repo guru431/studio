@@ -133,7 +133,7 @@ pub(crate) fn owui_watch_query<'py>(
 }
 
 #[pyclass(module = "studio_native._core")]
-struct OwuiFeed {
+pub(crate) struct OwuiFeed {
     checked: f64,
     interval: f64,
 }
@@ -141,7 +141,7 @@ struct OwuiFeed {
 #[pymethods]
 impl OwuiFeed {
     #[new]
-    fn new(checked: f64, interval: f64) -> Self {
+    pub(crate) fn new(checked: f64, interval: f64) -> Self {
         Self { checked, interval }
     }
 
@@ -160,7 +160,7 @@ impl OwuiFeed {
         owui_event_stream(event.cast()?)
     }
 
-    fn step<'py>(
+    pub(crate) fn step<'py>(
         &mut self,
         event: &Value<'py>,
         now: f64,
@@ -215,7 +215,7 @@ fn owui_link_for<'py>(
 }
 
 #[pyfunction]
-fn owui_link_closed(links: &Dict<'_>, link: &Value<'_>) -> PyResult<()> {
+pub(crate) fn owui_link_closed(links: &Dict<'_>, link: &Value<'_>) -> PyResult<()> {
     if !link.getattr("state")?.eq("relogin")? {
         link.setattr("state", "closed")?;
     }

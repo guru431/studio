@@ -38,7 +38,7 @@ fn project<'py>(
 }
 
 #[pyfunction]
-fn chat_create_record<'py>(
+pub(super) fn chat_create_record<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     body: &Obj<'py>,
@@ -64,7 +64,7 @@ fn chat_create_record<'py>(
 }
 
 #[pyfunction]
-fn chat_change_input<'py>(
+pub(super) fn chat_change_input<'py>(
     uid: &Obj<'py>,
     chat: &Obj<'py>,
     body: &Obj<'py>,
@@ -112,7 +112,7 @@ fn chat_change_input<'py>(
 }
 
 #[pyfunction]
-fn chat_return_inbox<'py>(
+pub(super) fn chat_return_inbox<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,
@@ -133,7 +133,7 @@ fn chat_return_inbox<'py>(
 }
 
 #[pyfunction]
-fn chat_change_target<'py>(
+pub(super) fn chat_change_target<'py>(
     uid: &Obj<'py>,
     chat: &Obj<'py>,
     body: &Obj<'py>,
@@ -233,7 +233,7 @@ fn change_tools<'py>(
 }
 
 #[pyfunction]
-fn chat_apply_changes<'py>(
+pub(super) fn chat_apply_changes<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     body: &Obj<'py>,

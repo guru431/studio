@@ -32,7 +32,7 @@ pub(super) fn voice_revision(voice: &Value<'_>, samples: &Value<'_>) -> PyResult
 }
 
 #[pyfunction]
-fn voice_asr_error(text: &Value<'_>, limit: usize) -> PyResult<Option<String>> {
+pub(super) fn voice_asr_error(text: &Value<'_>, limit: usize) -> PyResult<Option<String>> {
     if !text.is_truthy()? {
         return Ok(Some(
             "в образце не удалось распознать речь — запишите ещё раз или введите текст вручную"

@@ -40,7 +40,7 @@ pub(super) fn ntfy_previous<'py>(old: &Value<'py>, server: &str) -> PyResult<Opt
 }
 
 #[pyfunction]
-fn ntfy_issue(status: u16) -> Option<&'static str> {
+pub(super) fn ntfy_issue(status: u16) -> Option<&'static str> {
     match status {
         200..=299 => None,
         401 | 403 => Some("ntfy не разрешил отправку — проверьте тему и токен"),
@@ -151,7 +151,7 @@ fn mail_invite_links(
 }
 
 #[pyfunction]
-fn mail_invite_body(links: Vec<String>) -> String {
+pub(super) fn mail_invite_body(links: Vec<String>) -> String {
     let mut body = String::from(concat!(
         "Вы приглашены в Студию. Выберите логин и пароль по одноразовой ссылке, она действует 48 часов.\n",
         "You are invited to Studio. Choose a login and password with this one-time link, valid for 48 hours.\n\n"

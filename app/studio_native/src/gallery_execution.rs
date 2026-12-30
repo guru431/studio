@@ -186,13 +186,13 @@ fn photo_cancel_job(job: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyclass(module = "studio_native._core")]
-struct PhotoRelease {
+pub(super) struct PhotoRelease {
     #[pyo3(get)]
-    conn: Py<PyAny>,
+    pub(super) conn: Py<PyAny>,
     #[pyo3(get)]
-    deadline: f64,
+    pub(super) deadline: f64,
     #[pyo3(get)]
-    targets: Py<PyList>,
+    pub(super) targets: Py<PyList>,
     labels: Py<PyDict>,
     results: Py<PyDict>,
 }
@@ -200,7 +200,7 @@ struct PhotoRelease {
 #[pymethods]
 impl PhotoRelease {
     #[new]
-    fn new(request: &Obj<'_>, now: &Obj<'_>, budget: f64) -> PyResult<Self> {
+    pub(super) fn new(request: &Obj<'_>, now: &Obj<'_>, budget: f64) -> PyResult<Self> {
         let py = request.py();
         let app = py.import("images")?;
         let uid = app
@@ -234,14 +234,14 @@ impl PhotoRelease {
         })
     }
 
-    fn ocr(&self, py: Python<'_>) -> PyResult<Option<String>> {
+    pub(super) fn ocr(&self, py: Python<'_>) -> PyResult<Option<String>> {
         let options = py
             .import("model_options")?
             .call_method1("for_section", (&self.conn, "ocr"))?;
         photo_release_ocr(options.cast()?, self.results.bind(py), self.labels.bind(py))
     }
 
-    fn accept(&self, name: &Obj<'_>, response: &Obj<'_>) -> PyResult<()> {
+    pub(super) fn accept(&self, name: &Obj<'_>, response: &Obj<'_>) -> PyResult<()> {
         let py = name.py();
         let result = if response.is_instance_of::<PyTimeoutError>() {
             obj!(py, "state"=>"error", "message"=>"истекло время освобождения слотов")
@@ -260,7 +260,7 @@ impl PhotoRelease {
         self.results.bind(py).set_item(name, result)
     }
 
-    fn finish<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    pub(super) fn finish<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let results = self.results.bind(py);
         let id = self.conn.bind(py).getattr("id")?;
         py.import("images")?.getattr("log")?.call_method1(

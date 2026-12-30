@@ -33,7 +33,7 @@ pub(super) fn account_disable<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<()
 }
 
 #[pyfunction]
-fn account_delete(db: &Obj<'_>, uid: i64, sequence: &str) -> PyResult<()> {
+pub(super) fn account_delete(db: &Obj<'_>, uid: i64, sequence: &str) -> PyResult<()> {
     db.run(
         "DELETE FROM settings WHERE key=?",
         (format!("youtube_cookies:{uid}"),),
@@ -113,7 +113,7 @@ pub(super) fn account_queued_deletions<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> Py
 }
 
 #[pyfunction]
-fn account_directory_guid<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn account_directory_guid<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT ldap_guid FROM users WHERE id=?", (uid,))?
         .get_item(0)
 }

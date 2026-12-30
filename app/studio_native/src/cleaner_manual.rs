@@ -29,15 +29,15 @@ fn unchanged(db: &Obj<'_>, uid: &Obj<'_>, active: &Obj<'_>, refused: &Obj<'_>) -
 /// A saved chat always uses its original endpoint and credentials. Only the unified
 /// view may request a chat without a local reference using the current account.
 #[pyclass(frozen)]
-struct CleanerManualRequest {
+pub(crate) struct CleanerManualRequest {
     #[pyo3(get)]
-    uid: Py<PyAny>,
+    pub(crate) uid: Py<PyAny>,
     #[pyo3(get)]
-    address: String,
+    pub(crate) address: String,
     #[pyo3(get)]
-    token: Py<PyAny>,
+    pub(crate) token: Py<PyAny>,
     #[pyo3(get)]
-    path: String,
+    pub(crate) path: String,
     remote: Option<String>,
     local: Option<String>,
     active: Option<Py<PyAny>>,
@@ -46,7 +46,7 @@ struct CleanerManualRequest {
 #[pymethods]
 impl CleanerManualRequest {
     #[new]
-    fn new<'py>(
+    pub(crate) fn new<'py>(
         db: &Obj<'py>,
         request: &Obj<'py>,
         chat: Option<String>,
@@ -103,7 +103,7 @@ impl CleanerManualRequest {
         })
     }
 
-    fn finish<'py>(
+    pub(crate) fn finish<'py>(
         &self,
         db: &Obj<'py>,
         method: &str,
@@ -129,7 +129,7 @@ impl CleanerManualRequest {
 }
 
 #[pyfunction]
-fn cleaner_confirm_manual<'py>(
+pub(crate) fn cleaner_confirm_manual<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     result: &Dict<'py>,

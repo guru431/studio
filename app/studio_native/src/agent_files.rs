@@ -174,7 +174,10 @@ pub(super) fn visualization_source(source: &str, suffixes: Vec<String>) -> (bool
 }
 
 #[pyfunction]
-fn visualization_directory<'py>(projects: &Value<'py>, pid: &str) -> PyResult<Value<'py>> {
+pub(super) fn visualization_directory<'py>(
+    projects: &Value<'py>,
+    pid: &str,
+) -> PyResult<Value<'py>> {
     if let Some(items) = at(projects, &["items"]) {
         for row in items.try_iter()? {
             let row = row?;

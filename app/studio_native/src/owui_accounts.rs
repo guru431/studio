@@ -27,7 +27,7 @@ fn owui_account_card<'py>(
 }
 
 #[pyfunction]
-fn owui_account_list<'py>(
+pub(crate) fn owui_account_list<'py>(
     db: &Obj<'py>,
     uid: i64,
     ordered: bool,
@@ -62,7 +62,7 @@ fn owui_duplicate_account<'py>(
 }
 
 #[pyfunction]
-fn owui_file_live<'py>(
+pub(crate) fn owui_file_live<'py>(
     db: &Obj<'py>,
     acc: &Obj<'py>,
     digest: &Obj<'py>,

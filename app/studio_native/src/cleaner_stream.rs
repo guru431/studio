@@ -18,7 +18,7 @@ type Context<'py> = (Option<Obj<'py>>, Option<Pair<'py>>);
 type Event<'py> = (Obj<'py>, Bound<'py, PyDict>);
 
 #[pyfunction]
-fn cleaner_personal_start<'py>(
+pub(crate) fn cleaner_personal_start<'py>(
     db: &Obj<'py>,
     key: Triple<'py>,
     conn: &Obj<'py>,
@@ -45,7 +45,7 @@ fn cleaner_personal_start<'py>(
 }
 
 #[pyfunction]
-fn cleaner_personal_finish<'py>(
+pub(crate) fn cleaner_personal_finish<'py>(
     db: &Obj<'py>,
     key: Triple<'py>,
     conn: &Obj<'py>,
@@ -72,19 +72,23 @@ fn cleaner_personal_finish<'py>(
 }
 
 #[pyclass(module = "studio_native._core")]
-struct CleanerEvents {
+pub(crate) struct CleanerEvents {
     #[pyo3(get)]
     url: String,
     stop: String,
     kind: Py<PyAny>,
     #[pyo3(get)]
-    done: bool,
+    pub(crate) done: bool,
 }
 
 #[pymethods]
 impl CleanerEvents {
     #[new]
-    fn new<'py>(conn: &Obj<'py>, remote: &Obj<'py>, answer: &Obj<'py>) -> PyResult<Self> {
+    pub(crate) fn new<'py>(
+        conn: &Obj<'py>,
+        remote: &Obj<'py>,
+        answer: &Obj<'py>,
+    ) -> PyResult<Self> {
         let Some((id, url)) = cleaner_events_url(conn, remote, answer)? else {
             return Err(PyValueError::new_err("Cleaner вернул неверный ответ"));
         };
@@ -96,7 +100,10 @@ impl CleanerEvents {
         })
     }
 
-    fn feed<'py>(&mut self, line: &Bound<'py, PyString>) -> PyResult<Option<Event<'py>>> {
+    pub(crate) fn feed<'py>(
+        &mut self,
+        line: &Bound<'py, PyString>,
+    ) -> PyResult<Option<Event<'py>>> {
         let (kind, data) = cleaner_event(self.kind.bind(line.py()), line, 24_000_000)?;
         self.kind = kind.clone().unbind();
         let Some(data) = data else { return Ok(None) };

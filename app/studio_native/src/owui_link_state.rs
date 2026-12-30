@@ -16,7 +16,11 @@ type Dict<'py> = Bound<'py, PyDict>;
 type AwaitLink<'py> = (Option<Obj<'py>>, Option<Obj<'py>>);
 
 #[pyfunction]
-fn owui_reconnect(link: &Obj<'_>, pause: u64, cap: u64) -> PyResult<Option<(u64, bool)>> {
+pub(crate) fn owui_reconnect(
+    link: &Obj<'_>,
+    pause: u64,
+    cap: u64,
+) -> PyResult<Option<(u64, bool)>> {
     if link.call_method0("_idle")?.is_truthy()? {
         return Ok(None);
     }
@@ -109,7 +113,7 @@ pub(super) fn owui_refuse_link<'py>(
 }
 
 #[pyfunction]
-fn owui_settled(link: &Obj<'_>, event: &Obj<'_>) -> PyResult<()> {
+pub(crate) fn owui_settled(link: &Obj<'_>, event: &Obj<'_>) -> PyResult<()> {
     let previous = link.getattr("settled")?;
     link.setattr("settled", event.call0()?)?;
     previous.call_method0("set")?;
@@ -179,7 +183,7 @@ pub(super) fn owui_publish_events(link: &Obj<'_>, events: &Obj<'_>) -> PyResult<
 }
 
 #[pyfunction]
-fn owui_await_link<'py>(link: &Obj<'py>, now: &Obj<'py>) -> PyResult<AwaitLink<'py>> {
+pub(crate) fn owui_await_link<'py>(link: &Obj<'py>, now: &Obj<'py>) -> PyResult<AwaitLink<'py>> {
     if now.gt(link.getattr("since")?)? {
         link.setattr("since", now)?;
     }

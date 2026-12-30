@@ -366,7 +366,7 @@ pub(super) fn scan_leased(leased: &Dict<'_>, uid: i64) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn scan_release_answer<'py>(
+pub(super) fn scan_release_answer<'py>(
     response: &Value<'py>,
     conn: &Value<'py>,
     leases: &Dict<'py>,
@@ -394,17 +394,17 @@ fn scan_release_answer<'py>(
 // Повтор допустим только после 409 и только если за паузу не начался новый
 // документ. При временной недоступности снимок подключения остаётся в LEASED.
 #[pyclass(module = "studio_native._core")]
-struct ScanRelease {
+pub(super) struct ScanRelease {
     retries: usize,
     first: bool,
     #[pyo3(get)]
-    settled: bool,
+    pub(super) settled: bool,
 }
 
 #[pymethods]
 impl ScanRelease {
     #[new]
-    fn new(conn: &Value<'_>, retries: usize) -> PyResult<Self> {
+    pub(super) fn new(conn: &Value<'_>, retries: usize) -> PyResult<Self> {
         Ok(Self {
             retries,
             first: true,
@@ -412,11 +412,11 @@ impl ScanRelease {
         })
     }
 
-    fn pending(&self, busy: &Value<'_>) -> PyResult<bool> {
+    pub(super) fn pending(&self, busy: &Value<'_>) -> PyResult<bool> {
         Ok(!self.settled && (self.first || busy.is_none() || !busy.call0()?.is_truthy()?))
     }
 
-    fn retry(
+    pub(super) fn retry(
         &mut self,
         result: &Value<'_>,
         refused: &Value<'_>,

@@ -87,7 +87,7 @@ fn merge<'py>(
 }
 
 #[pyfunction]
-fn work_publish<'py>(
+pub(crate) fn work_publish<'py>(
     work: &WorkRecords,
     item: &Obj<'py>,
     pages: &Obj<'py>,
@@ -201,7 +201,7 @@ fn work_due<'py>(db: &Obj<'py>, now: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn work_retry(db: &Obj<'_>, id: &str, revision: i64, now: &Obj<'_>) -> PyResult<()> {
+pub(crate) fn work_retry(db: &Obj<'_>, id: &str, revision: i64, now: &Obj<'_>) -> PyResult<()> {
     db.run(
         "UPDATE work_items SET next_run=? WHERE id=? AND revision=? AND next_run<=?",
         (now.call0()?.add(3600)?, id, revision, now.call0()?),

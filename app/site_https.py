@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 import auth
 import security
 import state
-from studio_native import core
+from studio_native import core, execute
 
 
 HOST_DIR = Path("/var/lib/studio-https")
@@ -55,38 +55,12 @@ def settings():
 
 
 async def _apply(payload):
-    writer = None
     try:
         async with asyncio.timeout(40):
-            reader, writer = await asyncio.open_unix_connection(HOST_DIR / "apply.sock", limit=4096)
-            writer.write(core.service_https_message(payload))
-            await writer.drain()
-            return core.json_decode(await reader.readline())
+            return await execute(core.https_exchange(payload))
     except (OSError, ValueError, TimeoutError, NotImplementedError):
         return {"error": "unavailable"}
-    finally:
-        if writer is not None:
-            writer.close()
 
 
 async def apply(request: Request):
-    if not state.CFG.managed_https:
-        raise HTTPException(404)
-    if auth.foreign_origin(request):
-        raise HTTPException(403)
-    raw = await auth.small_body(request, LIMIT)
-    if raw is None:
-        raise HTTPException(413)
-    admin = auth.require_admin(request)
-    try:
-        password, payload = core.https_admin_submission(raw, Clear, Upload)
-    except (ValueError, UnicodeError):
-        raise HTTPException(422, {"code": "https", "message": MESSAGES["certificate"]}) from None
-    await auth.confirm_password(admin.id, password, "настройка HTTPS", digest=request.state.digest)
-    auth.recheck(request)
-    auth.require_admin(request)
-    reply = await _apply(payload)
-    if issue := core.service_https_failure(reply, MESSAGES):
-        code, detail = issue
-        raise HTTPException(code, detail)
-    return settings()
+    return await execute(core.admin_submit_https(request))

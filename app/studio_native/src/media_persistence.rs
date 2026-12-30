@@ -59,7 +59,7 @@ fn media_commit_record<'py>(
 }
 
 #[pyfunction]
-fn media_begin_write<'py>(
+pub(super) fn media_begin_write<'py>(
     uid: i64,
     mime: &V<'py>,
     saving: &V<'py>,
@@ -73,7 +73,7 @@ fn media_begin_write<'py>(
 }
 
 #[pyfunction]
-fn media_track_writer(writers: &V<'_>, task: &V<'_>) -> PyResult<()> {
+pub(super) fn media_track_writer(writers: &V<'_>, task: &V<'_>) -> PyResult<()> {
     writers.call_method1("add", (task,))?;
     task.call_method1("add_done_callback", (writers.getattr("discard")?,))?;
     Ok(())
@@ -97,7 +97,7 @@ impl WrittenPath {
 }
 
 #[pyfunction]
-fn media_release_writer(saving: &V<'_>, mid: &V<'_>, task: &V<'_>) -> PyResult<()> {
+pub(super) fn media_release_writer(saving: &V<'_>, mid: &V<'_>, task: &V<'_>) -> PyResult<()> {
     if task.call_method0("done")?.is_truthy()? {
         saving.call_method1("discard", (mid,))?;
     } else {
@@ -190,7 +190,7 @@ fn media_archive_access(
 }
 
 #[pyfunction]
-fn media_archive_live(
+pub(super) fn media_archive_live(
     digest: &V<'_>,
     uid: i64,
     path: &V<'_>,

@@ -490,7 +490,7 @@ pub(super) fn transcript_chat_file<'py>(
 }
 
 #[pyfunction]
-fn voice_add_record<'py>(
+pub(super) fn voice_add_record<'py>(
     db: &V<'py>,
     uid: i64,
     vid: &V<'py>,

@@ -331,7 +331,7 @@ fn dialog_move_chats<'py>(
 }
 
 #[pyfunction]
-fn dialog_purge_media<'py>(
+pub(super) fn dialog_purge_media<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,

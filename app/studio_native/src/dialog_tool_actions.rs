@@ -66,7 +66,7 @@ fn dialog_todo_action<'py>(
 }
 
 #[pyfunction]
-fn dialog_memory_action<'py>(
+pub(super) fn dialog_memory_action<'py>(
     task: &Obj<'py>,
     call: &Obj<'py>,
     memory: &Obj<'py>,
@@ -179,7 +179,7 @@ fn dialog_project_command<'py>(
 }
 
 #[pyfunction]
-fn dialog_project_verify<'py>(
+pub(super) fn dialog_project_verify<'py>(
     task: &Obj<'py>,
     pid: &Obj<'py>,
     action: &str,
@@ -243,7 +243,7 @@ type Command<'py> = (Option<Obj<'py>>, Option<Obj<'py>>, Obj<'py>);
 /// Возвращает операцию чтения, проект и план для повторной проверки при сохранении.
 /// Если ответ готов синхронно, он занимает место плана.
 #[pyfunction]
-fn project_tool_start<'py>(
+pub(super) fn project_tool_start<'py>(
     task: &Obj<'py>,
     action: &str,
     args: &Dict<'py>,
@@ -317,7 +317,7 @@ type ResultFile<'py> = (Obj<'py>, &'static str, Obj<'py>);
 
 /// Журналы заданий, имена и подробности ошибок не должны попадать в запрос модели.
 #[pyfunction]
-fn project_tool_result<'py>(
+pub(super) fn project_tool_result<'py>(
     action: &str,
     plan: &Obj<'py>,
     value: &Obj<'py>,

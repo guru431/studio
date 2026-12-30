@@ -182,17 +182,17 @@ impl TranscriptJob {
 }
 
 #[pyclass(module = "studio_native._core")]
-struct AudioExecution {
+pub(super) struct AudioExecution {
     job: Py<PyAny>,
     recording: bool,
     #[pyo3(get, set)]
-    outcome: Py<PyAny>,
+    pub(super) outcome: Py<PyAny>,
 }
 
 #[pymethods]
 impl AudioExecution {
     #[new]
-    fn new(job: &Obj<'_>) -> PyResult<Self> {
+    pub(super) fn new(job: &Obj<'_>) -> PyResult<Self> {
         let py = job.py();
         let recording = job.is_instance_of::<TranscriptJob>();
         let app = py.import(if recording { "transcripts" } else { "speeches" })?;
@@ -218,13 +218,18 @@ impl AudioExecution {
         Ok(())
     }
 
-    fn discard<'py>(&self, copy: &Obj<'py>) -> PyResult<Bound<'py, PyList>> {
+    pub(super) fn discard<'py>(&self, copy: &Obj<'py>) -> PyResult<Bound<'py, PyList>> {
         let py = copy.py();
         let done = self.outcome.bind(py).get_item(0)?.eq("done")?;
         recording_discard(done, copy, &self.job.bind(py).getattr("files")?)
     }
 
-    fn __exit__(&mut self, _ty: &Obj<'_>, err: &Obj<'_>, _tb: &Obj<'_>) -> PyResult<bool> {
+    pub(super) fn __exit__(
+        &mut self,
+        _ty: &Obj<'_>,
+        err: &Obj<'_>,
+        _tb: &Obj<'_>,
+    ) -> PyResult<bool> {
         let py = err.py();
         let job = self.job.bind(py);
         if !self.recording {

@@ -117,7 +117,7 @@ fn completed_job_notice<'py>(
 }
 
 #[pyfunction]
-fn ntfy_devices<'py>(
+pub(super) fn ntfy_devices<'py>(
     db: &Obj<'py>,
     uid: i64,
     now: f64,

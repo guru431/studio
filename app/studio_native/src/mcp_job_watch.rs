@@ -19,7 +19,7 @@ enum Stage {
 }
 
 #[pyclass(module = "studio_native._core")]
-struct McpJob {
+pub(crate) struct McpJob {
     chat: bool,
     id: Option<String>,
     stage: Stage,
@@ -28,7 +28,7 @@ struct McpJob {
 #[pymethods]
 impl McpJob {
     #[staticmethod]
-    fn chat(reply: &Dict<'_>, accepted: &Obj<'_>, limit: usize) -> PyResult<Self> {
+    pub(crate) fn chat(reply: &Dict<'_>, accepted: &Obj<'_>, limit: usize) -> PyResult<Self> {
         if !accepted.is_none() {
             accepted.call0()?;
         }
@@ -45,7 +45,7 @@ impl McpJob {
     }
 
     #[staticmethod]
-    fn media(tool: &Obj<'_>, result: &Obj<'_>) -> PyResult<Option<Self>> {
+    pub(crate) fn media(tool: &Obj<'_>, result: &Obj<'_>) -> PyResult<Option<Self>> {
         if !tool.get_item("jobs")?.is_truthy()? {
             return Ok(None);
         }
@@ -56,7 +56,7 @@ impl McpJob {
         }))
     }
 
-    fn step<'py>(
+    pub(crate) fn step<'py>(
         &mut self,
         session: &Obj<'py>,
         value: &Obj<'py>,
@@ -138,7 +138,11 @@ impl McpJob {
             .map(Some)
     }
 
-    fn cancel<'py>(&self, session: &Obj<'py>, tools: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
+    pub(crate) fn cancel<'py>(
+        &self,
+        session: &Obj<'py>,
+        tools: &Obj<'py>,
+    ) -> PyResult<Option<Obj<'py>>> {
         let py = session.py();
         let name = PyString::new(py, "job_cancel");
         if self.id.is_none()

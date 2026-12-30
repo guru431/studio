@@ -50,7 +50,7 @@ fn mcp_media_targets<'py>(
 }
 
 #[pyfunction]
-fn mcp_media_limit<'py>(
+pub(crate) fn mcp_media_limit<'py>(
     found: &Obj<'py>,
     item: &Obj<'py>,
     row: &Obj<'py>,
@@ -319,7 +319,7 @@ fn mcp_copy_source<'py>(
 }
 
 #[pyfunction]
-fn mcp_copy_title<'py>(
+pub(crate) fn mcp_copy_title<'py>(
     entry: &Dict<'py>,
     paths: &Dict<'py>,
     extensions: &Dict<'py>,
@@ -342,7 +342,7 @@ fn mcp_copy_title<'py>(
 }
 
 #[pyfunction]
-fn mcp_locate_result<'py>(
+pub(crate) fn mcp_locate_result<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     row: &Obj<'py>,

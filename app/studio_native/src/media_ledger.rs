@@ -81,7 +81,7 @@ fn media_count_waiting<'py>(
 }
 
 #[pyfunction]
-fn media_sweep<'py>(
+pub(super) fn media_sweep<'py>(
     db: &Obj<'py>,
     version: i64,
     registry: Registry<'py>,
@@ -121,7 +121,7 @@ fn media_sweep<'py>(
 }
 
 #[pyfunction]
-fn media_detach<'py>(
+pub(super) fn media_detach<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     mid: &Obj<'py>,

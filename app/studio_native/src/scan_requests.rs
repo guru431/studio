@@ -16,15 +16,39 @@ use pyo3::types::{PyDict, PyFrozenSet, PySet, PyTuple};
 
 type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 
+// Ограничения запроса, запустившего очередь, неприменимы к следующим заданиям.
+pub(super) fn start_queue(py: Python<'_>) -> PyResult<()> {
+    let empty = PyFrozenSet::new(py, std::iter::empty::<i64>())?;
+    py.import("lock_policy")?
+        .getattr("RESTRICTED")?
+        .call_method1("set", (empty,))?;
+    Ok(())
+}
+
 /// У распознавания одна очередь на владельца. У перевода отдельные очереди
 /// текста и файлов. Активную задачу нельзя снять при выходе старого раннера.
 #[pyclass(module = "studio_native._core")]
-struct DocumentRunner {
+pub(super) struct DocumentRunner {
     uid: i64,
     lane: Option<String>,
 }
 
 impl DocumentRunner {
+    pub(super) fn finish(&self, py: Python<'_>) -> PyResult<()> {
+        let app = py.import(self.service())?;
+        let runners = app.getattr("RUNNERS")?;
+        let key = if let Some(lane) = &self.lane {
+            (self.uid, lane).into_pyobject(py)?.into_any()
+        } else {
+            self.uid.into_pyobject(py)?.into_any()
+        };
+        let task = app.getattr("asyncio")?.call_method0("current_task")?;
+        if runners.call_method1("get", (&key,))?.is(&task) {
+            runners.del_item(key)?;
+        }
+        Ok(())
+    }
+
     fn service(&self) -> &'static str {
         if self.lane.is_some() {
             "translate"
@@ -37,18 +61,12 @@ impl DocumentRunner {
 #[pymethods]
 impl DocumentRunner {
     #[new]
-    fn new(uid: i64, lane: Option<String>) -> Self {
+    pub(super) fn new(uid: i64, lane: Option<String>) -> Self {
         Self { uid, lane }
     }
 
     fn __enter__(slf: PyRef<'_, Self>) -> PyResult<PyRef<'_, Self>> {
-        let py = slf.py();
-        // Задача очереди получила копию контекста запроса. Его запертые разделы
-        // не должны запрещать чтение входных файлов самой очередью.
-        let empty = PyFrozenSet::new(py, std::iter::empty::<i64>())?;
-        py.import("lock_policy")?
-            .getattr("RESTRICTED")?
-            .call_method1("set", (empty,))?;
+        start_queue(slf.py())?;
         Ok(slf)
     }
 
@@ -56,7 +74,7 @@ impl DocumentRunner {
         slf
     }
 
-    fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Option<Obj<'py>>> {
+    pub(super) fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Option<Obj<'py>>> {
         let app = py.import(self.service())?;
         let (lane, reason) = if let Some(key) = &self.lane {
             (app.getattr("LANES")?.get_item(key)?, app.getattr("LOST")?)
@@ -74,19 +92,7 @@ impl DocumentRunner {
     }
 
     fn __exit__(&self, _ty: &Obj<'_>, error: &Obj<'_>, _tb: &Obj<'_>) -> PyResult<()> {
-        let py = error.py();
-        let app = py.import(self.service())?;
-        let runners = app.getattr("RUNNERS")?;
-        let key = if let Some(lane) = &self.lane {
-            (self.uid, lane).into_pyobject(py)?.into_any()
-        } else {
-            self.uid.into_pyobject(py)?.into_any()
-        };
-        let task = app.getattr("asyncio")?.call_method0("current_task")?;
-        if runners.call_method1("get", (&key,))?.is(&task) {
-            runners.del_item(key)?;
-        }
-        Ok(())
+        self.finish(error.py())
     }
 
     #[staticmethod]
@@ -164,7 +170,7 @@ impl DocumentRunner {
 }
 
 #[pyfunction]
-fn scan_upload_source<'py>(uid: i64, request: &Obj<'py>) -> PyResult<Triple<'py>> {
+pub(super) fn scan_upload_source<'py>(uid: i64, request: &Obj<'py>) -> PyResult<Triple<'py>> {
     let app = request.py().import("ocr")?;
     let selection = app
         .getattr("mcp_sections")?
@@ -183,7 +189,9 @@ fn scan_upload_source<'py>(uid: i64, request: &Obj<'py>) -> PyResult<Triple<'py>
 }
 
 #[pyfunction]
-fn scan_upload_pages<'py>(headers: &Obj<'py>) -> PyResult<(Option<u64>, Option<u64>, Obj<'py>)> {
+pub(super) fn scan_upload_pages<'py>(
+    headers: &Obj<'py>,
+) -> PyResult<(Option<u64>, Option<u64>, Obj<'py>)> {
     let error = headers.py().import("ocr")?.getattr("HTTPException")?;
     Ok((
         scan_header(headers, "x-studio-first-page", &error)?,
@@ -213,7 +221,10 @@ fn scan_discard_files<'py>(
 }
 
 #[pyfunction]
-fn scan_chat_input<'py>(uid: i64, sid: &Obj<'py>) -> PyResult<(String, Vec<u8>, Obj<'py>)> {
+pub(super) fn scan_chat_input<'py>(
+    uid: i64,
+    sid: &Obj<'py>,
+) -> PyResult<(String, Vec<u8>, Obj<'py>)> {
     let py = sid.py();
     let app = py.import("ocr")?;
     let row = app.call_method1("_readable", (uid, sid))?;
@@ -240,7 +251,7 @@ fn scan_chat_input<'py>(uid: i64, sid: &Obj<'py>) -> PyResult<(String, Vec<u8>, 
 }
 
 #[pyfunction]
-fn document_chat_file<'py>(
+pub(super) fn document_chat_file<'py>(
     db: &Obj<'py>,
     uid: i64,
     file: Triple<'py>,
@@ -359,7 +370,7 @@ fn scan_release_tasks(py: Python<'_>, uid: i64) -> PyResult<Option<(Bound<'_, Py
 }
 
 #[pyfunction]
-fn document_stop_running(
+pub(super) fn document_stop_running(
     py: Python<'_>,
     translation: bool,
     uid: Option<i64>,

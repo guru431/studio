@@ -174,30 +174,20 @@ def require_admin(request: Request) -> User:
 async def guard(request: Request, call_next):
     """Все /api/* — только с живой сессией; не-GET — ещё и с заголовком CSRF этой сессии; запертой
     сессии — только запросы блокировки. Порядок: сессия → CSRF → блокировка. OPEN_API — без сессии."""
-    if not core.session_requires_guard(request.url.path, OPEN_API):
-        return await call_next(request)
-    live = _live(request.cookies.get(COOKIE))
-    import email_accounts
-    status, response, user, digest, renewed = core.session_admit(
-        request, live, (COOKIE, CSRF_HEADER, email_accounts.EMAIL_PATHS, SCREEN_LOCK_PATHS),
-        (hmac.compare_digest, security.digest, email_accounts.has_email, lock_policy.blocks), JSONResponse)
-    if status not in (200, 423):
-        return response
-    if status == 200:
-        restriction = lock_policy.RESTRICTED.set(frozenset(lock_policy.hidden(digest)))
-        viewer = lock_policy.RESTRICTED_UID.set(user.id)
-        try:
-            with operations.bind(user.id):
-                response = await call_next(request)
-        finally:
-            lock_policy.RESTRICTED.reset(restriction)
-            lock_policy.RESTRICTED_UID.reset(viewer)
-    if renewed:                      # срок в браузере догоняет продлённый на сервере
-        _set_cookie(response, request.cookies[COOKIE])
-    # ответы API (токен прямого подключения, csrf в /api/me, чаты) — не в дисковый кеш браузера;
-    # свой заголовок (media: private, max-age) остаётся
-    core.session_cache(response.headers, lock_policy.session(digest))
-    return response
+    return await execute(core.session_guard(request, call_next))
+
+
+async def _in_session(request, call_next):
+    """На время вызова обработчика открываем контекст текущего пользователя."""
+    uid = request.state.user.id
+    restriction = lock_policy.RESTRICTED.set(frozenset(lock_policy.hidden(request.state.digest)))
+    viewer = lock_policy.RESTRICTED_UID.set(uid)
+    try:
+        with operations.bind(uid):
+            return await call_next(request)
+    finally:
+        lock_policy.RESTRICTED.reset(restriction)
+        lock_policy.RESTRICTED_UID.reset(viewer)
 
 
 def recheck(request: HTTPConnection) -> None:

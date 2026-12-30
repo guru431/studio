@@ -11,22 +11,16 @@
 Только своё: чужой диалог — 404 (`chat._chat_row`), статистика — по `chats.user_id` сессии; администратор чужого не
 видит. В журнал не пишет.
 """
-import asyncio
-from datetime import datetime, time, timedelta
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, Field
 
 import chat
-import chat_projects
-import clock
-import lock_policy
 import mcp_files
-import media
 import operations
 import state
-from studio_native import core
+from studio_native import core, execute
 
 CHANGES_LIMIT = 250
 DIFF_BYTES = 192 * 1024
@@ -53,18 +47,7 @@ async def stats(request: Request, days: int = Query(STATS_DAYS, ge=1, le=STATS_D
                 by: Literal["model", "project"] = "model", budget: bool = False):
     """`{days: [{date, model, answers, in, out, gen_ms}]}` — новые дни сверху, внутри дня — по модели; `null` — ни у
     одного ответа группы числа нет. Окно — с полуночи дня «сегодня − (days − 1)» в поясе учётки."""
-    uid = request.state.user.id
-    zone = media.user_zone(uid)
-    now = clock.NOW()
-    today = datetime.fromtimestamp(now, zone).date()
-    start = datetime.combine(today - timedelta(days=days - 1), time.min, tzinfo=zone).timestamp()
-    interval = None
-    if budget:
-        midnight = datetime.combine(today, time.min, tzinfo=zone).timestamp()
-        end = datetime.combine(today + timedelta(days=1), time.min, tzinfo=zone).timestamp()
-        interval = midnight, end
-    return core.dialog_usage(state.DB, uid, by, zone, (now, start), (chat_projects.PROJECTS, chat_projects.VISIBLE),
-                             interval)
+    return core.chat_usage_period(request.state.user.id, days, by, budget)
 
 
 def file_items(uid, row, *, servers=None) -> list[dict]:
@@ -101,18 +84,4 @@ async def file_changes(chat_id: str, request: Request):
 
 @router.get("/chats/{chat_id}/changes/{mid}")
 async def file_change(chat_id: str, mid: str, request: Request, before: str | None = None, after: str | None = None):
-    uid = request.state.user.id
-    groups, _ = _session_versions(uid, chat.unprotected(chat._chat_row(uid, chat_id)))
-    selected = core.version_pair(groups, mid, before, after)
-    if selected is None:
-        raise HTTPException(404, media.GONE)
-    name, revisions, pair = selected
-    if not pair:
-        return core.dialog_diff(name, revisions, None)
-    paths = []
-    for item in pair:
-        lock_policy.require_media(uid, item["mid"])
-        paths.append(media.path(uid, item["mid"]))
-
-    texts = await asyncio.to_thread(core.dialog_diff_read, paths, DIFF_BYTES)
-    return core.dialog_diff(name, revisions, texts)
+    return await execute(core.chat_file_change(request.state.user.id, chat_id, mid, before, after))

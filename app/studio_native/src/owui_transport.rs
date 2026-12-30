@@ -44,7 +44,7 @@ fn owui_socket_target<'py>(
 }
 
 #[pyfunction]
-fn owui_socket_account<'py>(
+pub(crate) fn owui_socket_account<'py>(
     db: &Obj<'py>,
     link: &Obj<'py>,
     version: &Obj<'py>,
@@ -61,7 +61,7 @@ fn owui_socket_account<'py>(
 }
 
 #[pyfunction]
-fn owui_socket_auth<'py>(
+pub(crate) fn owui_socket_auth<'py>(
     acc: &Obj<'py>,
     status: u16,
     relogin: &Obj<'py>,
@@ -173,7 +173,7 @@ fn owui_socket_resume(
 }
 
 #[pyfunction]
-fn owui_socket_failed<'py>(
+pub(crate) fn owui_socket_failed<'py>(
     link: &Obj<'py>,
     error: &Obj<'py>,
     classes: Pair<'py>,
@@ -216,7 +216,10 @@ fn owui_socket_failed<'py>(
 }
 
 #[pyfunction]
-fn owui_socket_session<'py>(link: &Obj<'py>, exception: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(crate) fn owui_socket_session<'py>(
+    link: &Obj<'py>,
+    exception: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     if link.getattr("state")?.eq("up")? && link.getattr("sid")?.is_truthy()? {
         return link.getattr("sid");
     }

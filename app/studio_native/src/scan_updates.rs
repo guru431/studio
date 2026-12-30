@@ -115,12 +115,16 @@ pub(super) fn scan_waiting_pages<'py>(db: &Obj<'py>, scan_id: &Obj<'py>) -> PyRe
 }
 
 #[pyfunction]
-fn scan_job_record<'py>(db: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn scan_job_record<'py>(db: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT * FROM scans WHERE id = ?", (scan_id,))
 }
 
 #[pyfunction]
-fn scan_cancel_state<'py>(db: &Obj<'py>, scan_id: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn scan_cancel_state<'py>(
+    db: &Obj<'py>,
+    scan_id: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT state FROM scans WHERE id = ? AND user_id = ? AND deleted IS \
         NULL",
@@ -141,7 +145,7 @@ pub(super) fn scan_purge_record<'py>(
 }
 
 #[pyfunction]
-fn scan_layer_pages<'py>(db: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn scan_layer_pages<'py>(db: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.all("SELECT n, state, text, recognized, boxes, media_id FROM scan_pages WHERE scan_id = ? ORDER \
         BY n", (scan_id,))
 }

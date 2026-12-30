@@ -1,10 +1,9 @@
 """Explicit file-dialog action. Only a preinstalled, rootless Podman image can execute user code."""
-import asyncio
 import os
 import sys
 
 import documents
-from studio_native import core
+from studio_native import core, execute
 
 # The container receives input through stdin. No host paths or environment are passed to it.
 RUNNER = r"""
@@ -46,27 +45,6 @@ def decode(raw):
 async def run(files, opts):
     error = documents.DocumentError("Проверьте подтверждение, лимиты и настройку изолированного Python")
     try:
-        argv, payload, deadline, env = core.isolated_python_job(files, opts, documents.clean_name, os.environ, command)
-        proc = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                                                     stderr=asyncio.subprocess.DEVNULL, env=env)
-        try:
-            async with asyncio.timeout(deadline):
-                proc.stdin.write(payload)
-                await proc.stdin.drain()
-                proc.stdin.close()
-                raw = core.BoundedBody(24 << 20)
-                while chunk := await proc.stdout.read(65536):
-                    if not raw.append(chunk):
-                        raise ValueError()
-                if await proc.wait():
-                    raise ValueError()
-                return decode(raw.take())
-        finally:
-            if proc.returncode is None:
-                proc.kill()
-                # Drain the bounded pipe even if the child exceeded the response limit.
-                while await proc.stdout.read(65536):
-                    pass
-                await proc.wait()
+        return await execute(core.file_isolated_python(files, opts))
     except (ValueError, OSError, TypeError, RecursionError):
         raise error from None

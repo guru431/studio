@@ -103,7 +103,7 @@ pub(super) fn mail_recovery_account<'py>(db: &Obj<'py>, identity: &Obj<'py>) -> 
 }
 
 #[pyfunction]
-fn mail_current_address<'py>(
+pub(super) fn mail_current_address<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     email: &Obj<'py>,

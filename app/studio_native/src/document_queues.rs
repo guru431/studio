@@ -18,7 +18,7 @@ type Quad<'py> = (V<'py>, V<'py>, V<'py>, V<'py>);
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 #[pyo3(signature = (conn, png, prompt, model, defaults, limits, actions, error, handwriting=None))]
-fn scan_gateway_request<'py>(
+pub(super) fn scan_gateway_request<'py>(
     conn: &V<'py>,
     png: &V<'py>,
     prompt: &str,
@@ -56,7 +56,7 @@ fn scan_gateway_request<'py>(
 }
 
 #[pyfunction]
-fn scan_gateway_reply<'py>(
+pub(super) fn scan_gateway_reply<'py>(
     reply: &V<'py>,
     conn: &V<'py>,
     markdown: bool,
@@ -139,7 +139,7 @@ pub(super) fn document_take_job<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn document_cancel_request<'py>(
+pub(super) fn document_cancel_request<'py>(
     db: &V<'py>,
     ident: &V<'py>,
     row: &V<'py>,
@@ -179,7 +179,7 @@ fn document_cancel_request<'py>(
 }
 
 #[pyfunction]
-fn translation_claim<'py>(
+pub(super) fn translation_claim<'py>(
     db: &V<'py>,
     job: &V<'py>,
     jobs: &V<'py>,

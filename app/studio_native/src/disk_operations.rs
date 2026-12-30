@@ -1,17 +1,18 @@
 //! Операции WebDAV с повторной проверкой доступа, ограничениями загрузки и выдачей ZIP.
 use crate::{
-    async_task::{Task, Value},
+    async_task::{Io, Task, Value},
     disk_archive::{DiskArchive, disk_selection},
-    disk_requests::{disk_assert_item, disk_check_status},
+    disk_requests::{disk_assert_item, disk_check_status, disk_export_selection, disk_public_link},
     disk_resources::{TransferBudget, disk_collections, disk_download_headers, disk_put_headers},
     disk_transfers::{DiskDownload, disk_issue},
     disk_wire::{disk_archive_error, disk_archive_listing, disk_archive_needed, disk_upload_slot},
     sqlite::Obj as V,
+    transfer_settings::disk_transfer_headers,
 };
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PySet};
+use pyo3::types::{PyBytes, PyDict, PyList, PySet, PySlice};
 type D<'py> = Bound<'py, PyDict>;
 type Pair<'py> = (V<'py>, V<'py>);
 type Triple<'py> = (V<'py>, V<'py>, V<'py>);
@@ -352,7 +353,409 @@ fn disk_check_library<'py>(root: &V<'py>, fail: &V<'py>) -> PyResult<V<'py>> {
     }
     Ok(folder)
 }
+#[pyfunction]
+fn disk_upload_chunks(stream: Value, request: Value, progress: Value) -> Task {
+    Task::new(move |io| async move {
+        loop {
+            let data = io
+                .wait(|py| {
+                    py.import("async_file")?.call_method1(
+                        "file_io",
+                        (
+                            stream.getattr(py, "read")?,
+                            py.import("yandex_disk")?.getattr("CHUNK")?,
+                        ),
+                    )
+                })
+                .await?;
+            let size = Python::attach(|py| data.bind(py).len())?;
+            if size == 0 {
+                return Ok(Python::attach(|py| py.None()));
+            }
+            Python::attach(|py| {
+                disk_stream_chunk(
+                    request.bind(py),
+                    progress.bind(py),
+                    size,
+                    &py.import("lock_policy")?.getattr("stream_live")?,
+                    &py.import("yandex_disk")?.getattr("fail")?,
+                )
+            })?;
+            io.emit(data).await?;
+        }
+    })
+}
+
+struct Connection {
+    request: Value,
+    row: Value,
+    auth: Value,
+}
+
+impl Connection {
+    fn select(py: Python<'_>, request: Value) -> PyResult<Self> {
+        let (row, auth) = py
+            .import("yandex_disk")?
+            .call_method1("selected_connection", (&request,))?
+            .extract()?;
+        Ok(Self { request, row, auth })
+    }
+
+    fn check(&self, py: Python<'_>) -> PyResult<()> {
+        py.import("yandex_disk")?
+            .call_method1("check_connection", (&self.request, &self.row))
+            .map(drop)
+    }
+
+    fn access<'py>(&self, py: Python<'py>) -> PyResult<Triple<'py>> {
+        Ok((
+            self.request.bind(py).clone(),
+            self.row.bind(py).clone(),
+            py.import("yandex_disk")?.getattr("check_connection")?,
+        ))
+    }
+
+    async fn properties(&self, io: &Io, parts: &Value, folder: bool) -> PyResult<(u16, Value)> {
+        let reply = io
+            .wait(|py| {
+                py.import("yandex_disk")?.call_method(
+                    "properties",
+                    (&self.auth, parts),
+                    Some(&obj!(py,"folder"=>folder)),
+                )
+            })
+            .await?;
+        Python::attach(|py| reply.extract(py))
+    }
+
+    async fn submit(
+        &self,
+        io: &Io,
+        method: &str,
+        path: Value,
+        headers: Value,
+        expected: Vec<u16>,
+    ) -> PyResult<Value> {
+        let response = io
+            .wait(|py| {
+                py.import("yandex_disk")?.call_method(
+                    "dav",
+                    (&self.auth, method, path),
+                    Some(&obj!(py,"headers"=>headers)),
+                )
+            })
+            .await?;
+        Python::attach(|py| {
+            let status = response.bind(py).get_item(0)?.extract()?;
+            disk_check_status(
+                status,
+                expected,
+                &py.import("yandex_disk")?.getattr("HTTPException")?,
+            )?;
+            Ok(py.None())
+        })
+    }
+}
+
+fn existing_path(py: Python<'_>, body: &Value) -> PyResult<Value> {
+    py.import("yandex_disk")?
+        .call_method(
+            "path_parts",
+            (body.getattr(py, "path")?,),
+            Some(&obj!(py,"empty"=>false)),
+        )
+        .map(Bound::unbind)
+}
+
+#[pyfunction]
+fn disk_do_action(request: Value, body: Value) -> Task {
+    Task::new(move |io| async move {
+        let (conn, parts, folder, headers) = Python::attach(|py| -> PyResult<_> {
+            let app = py.import("yandex_disk")?;
+            let parts = existing_path(py, &body)?;
+            let conn = Connection::select(py, request)?;
+            let headers = disk_transfer_headers(
+                body.bind(py),
+                parts.bind(py),
+                &app.getattr("path_parts")?,
+                &app.getattr("child_path")?,
+                &app.getattr("fail")?,
+            )?;
+            Ok((
+                conn,
+                parts,
+                body.getattr(py, "folder")?.extract(py)?,
+                headers.unbind(),
+            ))
+        })?;
+        let (status, tree) = conn.properties(&io, &parts, folder).await?;
+        let (method, path) = Python::attach(|py| -> PyResult<(String, Value)> {
+            let app = py.import("yandex_disk")?;
+            let (method, path) = disk_action_request(
+                body.bind(py),
+                status,
+                tree.bind(py),
+                parts.bind(py),
+                conn.access(py)?,
+                &app.getattr("url_path")?,
+                &app.getattr("HTTPException")?,
+            )?;
+            Ok((method.extract()?, path.unbind()))
+        })?;
+        conn.submit(&io, &method, path, headers, vec![200, 201, 204])
+            .await
+    })
+}
+
+#[pyfunction]
+fn disk_add_folder(request: Value, body: Value) -> Task {
+    Task::new(move |io| async move {
+        let (parts, conn) = Python::attach(|py| -> PyResult<_> {
+            let app = py.import("yandex_disk")?;
+            let parent = app.call_method1("path_parts", (body.getattr(py, "path")?,))?;
+            let parts = app.call_method1("child_path", (parent, body.getattr(py, "name")?))?;
+            Ok((parts.unbind(), Connection::select(py, request)?))
+        })?;
+        let reply = io
+            .wait(|py| {
+                let app = py.import("yandex_disk")?;
+                let path =
+                    app.call_method("url_path", (&parts,), Some(&obj!(py,"folder"=>true)))?;
+                app.call_method1("dav", (&conn.auth, "MKCOL", path))
+            })
+            .await?;
+        let code = Python::attach(|py| reply.bind(py).get_item(0)?.extract::<u16>())?;
+        let mut status = Some(code);
+        if matches!(code, 405 | 409 | 412)
+            && Python::attach(|py| body.bind(py).getattr("existing")?.is_truthy())?
+        {
+            Python::attach(|py| conn.check(py))?;
+            let (found, tree) = conn.properties(&io, &parts, true).await?;
+            if found == 207
+                && Python::attach(|py| disk_collections(tree.bind(py))?.contains(&parts))?
+            {
+                status = None;
+            }
+        }
+        Python::attach(|py| {
+            let app = py.import("yandex_disk")?;
+            disk_folder_created(
+                status,
+                body.getattr(py, "report")?.extract(py)?,
+                &app.getattr("Response")?,
+                &app.getattr("HTTPException")?,
+            )
+            .map(Bound::unbind)
+        })
+    })
+}
+
+#[pyfunction]
+fn disk_rename_folder(request: Value, body: Value) -> Task {
+    Task::new(move |io| async move {
+        let (parts, target, conn) = Python::attach(|py| -> PyResult<_> {
+            let parts = existing_path(py, &body)?;
+            let parent = parts.bind(py).get_item(PySlice::new(py, 0, -1, 1))?;
+            let target = py
+                .import("yandex_disk")?
+                .call_method1("child_path", (parent, body.getattr(py, "name")?))?;
+            Ok((parts, target.unbind(), Connection::select(py, request)?))
+        })?;
+        let (status, tree) = conn.properties(&io, &parts, true).await?;
+        let movement = Python::attach(|py| {
+            let app = py.import("yandex_disk")?;
+            disk_move_folder(
+                status,
+                tree.bind(py),
+                parts.bind(py),
+                target.bind(py),
+                conn.access(py)?,
+                &app.getattr("url_path")?,
+                &app.getattr("HTTPException")?,
+            )
+            .map(|pair| pair.map(|(path, headers)| (path.unbind(), headers.into_any().unbind())))
+        })?;
+        if let Some((path, headers)) = movement {
+            conn.submit(&io, "MOVE", path, headers, vec![201, 204])
+                .await
+        } else {
+            Ok(Python::attach(|py| py.None()))
+        }
+    })
+}
+
+#[pyfunction]
+fn disk_publish_item(request: Value, body: Value) -> Task {
+    Task::new(move |io| async move {
+        let (parts, conn) = Python::attach(|py| -> PyResult<_> {
+            Ok((existing_path(py, &body)?, Connection::select(py, request)?))
+        })?;
+        let reply = io
+            .wait(|py| {
+                let app = py.import("yandex_disk")?;
+                let path = app.call_method(
+                    "url_path",
+                    (&parts,),
+                    Some(&obj!(py,"folder"=>body.getattr(py,"folder")?)),
+                )?;
+                let headers = obj!(py,"Content-Type"=>"application/xml");
+                app.call_method(
+                    "dav",
+                    (&conn.auth, "PROPPATCH", path),
+                    Some(
+                        &obj!(py,"xml"=>true,"content"=>app.getattr("PUBLISH")?,"headers"=>headers),
+                    ),
+                )
+            })
+            .await?;
+        Python::attach(|py| {
+            let app = py.import("yandex_disk")?;
+            conn.check(py)?;
+            let (status, tree): (u16, V<'_>) = reply.into_bound(py).extract()?;
+            Ok(disk_public_link(
+                status,
+                &tree,
+                parts.bind(py),
+                app.getattr("PUBLIC_URL")?.extract()?,
+                &app.getattr("PUBLIC_HOSTS")?,
+                &app.getattr("HTTPException")?,
+            )?
+            .into_any()
+            .unbind())
+        })
+    })
+}
+
+#[pyfunction]
+fn disk_list_media(request: Value, body: Value) -> Task {
+    Task::new(move |io| async move {
+        let conn = Python::attach(|py| Connection::select(py, request))?;
+        let entries = io
+            .wait(|py| {
+                let app = py.import("yandex_disk")?;
+                let root = disk_check_library(
+                    &app.getattr("media_spool")?.getattr("root")?,
+                    &app.getattr("fail")?,
+                )?;
+                let uid = app.call_method1("member", (&conn.request,))?;
+                py.import("asyncio")?.call_method1(
+                    "to_thread",
+                    (app.getattr("media_library")?.getattr("read")?, root, uid),
+                )
+            })
+            .await?;
+        Python::attach(|py| {
+            let app = py.import("yandex_disk")?;
+            let items = disk_export_selection(
+                entries.bind(py),
+                &body.bind(py).getattr("ids")?,
+                &app.getattr("media_library")?,
+                &app.getattr("HTTPException")?,
+            )?;
+            conn.check(py)?;
+            Ok(obj!(py,"items"=>items).into_any().unbind())
+        })
+    })
+}
+
+#[pyfunction]
+fn disk_issue_download(request: Value, body: Value) -> Task {
+    Task::new(move |io| async move {
+        let (conn, parent, mut items, archive) = Python::attach(|py| -> PyResult<_> {
+            let app = py.import("yandex_disk")?;
+            let conn = Connection::select(py, request)?;
+            let parent = app.call_method1("path_parts", (body.getattr(py, "path")?,))?;
+            let (items, archive) = disk_download_items(
+                parent.extract()?,
+                body.bind(py).getattr("items")?.cast()?,
+                app.getattr("PATH_MAX")?.extract()?,
+                &app.getattr("fail")?,
+            )?;
+            Ok((conn, parent.unbind(), items.into_any().unbind(), archive))
+        })?;
+        if archive {
+            items = io
+                .wait(|py| {
+                    py.import("yandex_disk")?.call_method1(
+                        "_timed_archive_plan",
+                        (&conn.request, &conn.row, &conn.auth, parent, items),
+                    )
+                })
+                .await?;
+            Python::attach(|py| conn.check(py))?;
+        }
+        Python::attach(|py| {
+            let a = py.import("yandex_disk")?;
+            let media = a.getattr("media")?;
+            let actions = (
+                a.getattr("Download")?,
+                a.getattr("secrets")?.getattr("token_urlsafe")?,
+                a.getattr("connection_id")?,
+            );
+            let limits = (
+                media.getattr("ARCHIVE_TTL_SEC")?.extract()?,
+                media.getattr("ARCHIVE_KEEP")?.extract()?,
+            );
+            Ok(disk_store_download(
+                a.getattr("DOWNLOADS")?.cast()?,
+                a.call_method1("member", (&conn.request,))?.extract()?,
+                conn.row.bind(py),
+                items.bind(py),
+                py.import("clock")?.call_method0("NOW")?.extract()?,
+                actions,
+                limits,
+            )?
+            .into_any()
+            .unbind())
+        })
+    })
+}
+
+#[pyfunction]
+fn disk_complete_upload(
+    connection: (Value, Value, Value),
+    parts: Value,
+    length: Option<u64>,
+    stream: Value,
+) -> Task {
+    Task::new(move |io| async move {
+        let (request, row, auth) = connection;
+        let size = io
+            .wait(|py| {
+                py.import("yandex_disk")?
+                    .call_method1("stage", (&request, &stream))
+            })
+            .await?;
+        io.wait(|py| {
+            let app = py.import("yandex_disk")?;
+            if let Some(expected) = length {
+                if size.bind(py).ne(expected)? {
+                    app.call_method1(
+                        "fail",
+                        (422, "yandex_disk_input", "Проверьте данные Яндекс Диска"),
+                    )?;
+                }
+            }
+            app.call_method1("check_destination", (&request, &row, &auth, &parts))
+        })
+        .await?;
+        io.wait(|py| {
+            py.import("yandex_disk")?
+                .call_method1("put_stream", (request, row, auth, parts, stream, size))
+        })
+        .await
+    })
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(disk_do_action, m)?)?;
+    m.add_function(wrap_pyfunction!(disk_add_folder, m)?)?;
+    m.add_function(wrap_pyfunction!(disk_rename_folder, m)?)?;
+    m.add_function(wrap_pyfunction!(disk_publish_item, m)?)?;
+    m.add_function(wrap_pyfunction!(disk_list_media, m)?)?;
+    m.add_function(wrap_pyfunction!(disk_issue_download, m)?)?;
+    m.add_function(wrap_pyfunction!(disk_complete_upload, m)?)?;
+    m.add_function(wrap_pyfunction!(disk_upload_chunks, m)?)?;
     m.add_function(wrap_pyfunction!(disk_stage, m)?)?;
     m.add_function(wrap_pyfunction!(disk_archive_plan, m)?)?;
     m.add_function(wrap_pyfunction!(disk_action_request, m)?)?;

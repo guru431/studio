@@ -56,7 +56,7 @@ fn issue_secret<'py>(
 }
 
 #[pyfunction]
-fn owui_add_account<'py>(
+pub(crate) fn owui_add_account<'py>(
     db: &Obj<'py>,
     target: &Obj<'py>,
     found: &Dict<'py>,
@@ -160,7 +160,7 @@ fn owui_session_token<'py>(
 type Refresh<'py> = (Option<Obj<'py>>, Option<Pair<'py>>);
 
 #[pyfunction]
-fn owui_prepare_refresh<'py>(
+pub(crate) fn owui_prepare_refresh<'py>(
     db: &Obj<'py>,
     aid: &Obj<'py>,
     force: bool,

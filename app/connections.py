@@ -44,7 +44,7 @@ import chat_sampling
 import security
 import state
 import upstream
-from studio_native import core
+from studio_native import core, execute
 
 KINDS = {"openai": {"chat", "photo", "transcribe", "translate", "speech", "dictation"},
          "srvllm": {"chat", "photo", "video", "transcribe", "ocr", "translate", "speech", "dictation"}}
@@ -349,17 +349,7 @@ async def fetch_models(conn: Connection, *, slot: bool = False) -> list[dict]:
     """Модели подключения через сервер (`GET …/models`): `{"id"[, "context_length"]}` (предел — `context_size`); прямое — 409,
     его список берёт браузер; адрес убран из списка (или имя ведёт внутрь) — 409 `refused` словами;
     нет связи или отказ сервиса — 502 словами."""
-    url = core.provider_model_target(conn, slot, check_reachable)
-    if url is None:                                  # через Cleaner: провайдеру мимо него не ходим
-        return await cleaner_route.models(conn)
-    try:
-        r = await upstream.request(conn, "GET", url)
-    except upstream.UpstreamRefused as e:
-        raise refused(conn, e) from None
-    except httpx.HTTPError:
-        raise HTTPException(502, {"code": "upstream", "message": f"нет связи с подключением «{conn.name}»"}) from None
-    data = core.provider_model_data(conn, r, upstream, HTTPException)
-    return await catalogue_items(conn, data) if not slot else model_items(data)
+    return await execute(core.provider_fetch_models(conn, slot))
 
 
 def model_items(data) -> list[dict]:
@@ -368,14 +358,7 @@ def model_items(data) -> list[dict]:
 
 
 async def _metadata(conn: Connection, model: str | None, items: list[dict] | None, timeout: int):
-    url = core.provider_metadata_target(conn, items)
-    response = None
-    if url is not None:
-        try:
-            response = await upstream.request(conn, "GET", url, timeout=timeout)
-        except (httpx.HTTPError, upstream.UpstreamRefused):
-            pass
-    return core.provider_metadata(response, model, items, upstream.json_body, chat_sampling.catalogue)
+    return await execute(core.provider_read_metadata(conn, model, items, timeout))
 
 
 async def gateway_model_parameters(conn: Connection, model: str) -> dict:

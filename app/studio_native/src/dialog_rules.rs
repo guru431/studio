@@ -284,7 +284,7 @@ pub(super) fn dialog_shared_record<'py>(
 }
 
 #[pyfunction]
-fn mcp_upload_start<'py>(
+pub(crate) fn mcp_upload_start<'py>(
     total: &Value<'py>,
     mime: &Value<'py>,
     name: &Value<'py>,

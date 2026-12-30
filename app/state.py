@@ -8,7 +8,7 @@ import httpx
 
 import clock
 from config import Config
-from studio_native import core
+from studio_native import core, execute
 
 CFG: Config | None = None
 DB: sqlite3.Connection | None = None
@@ -65,14 +65,7 @@ def pinned_http(pem: str) -> httpx.AsyncClient:
 
 
 async def close_pinned() -> None:
-    while PINNED:
-        await PINNED.popitem()[1].aclose()
-    for task in list(RETIRED):                 # отложенные закрытия — сейчас
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+    await execute(core.service_close_clients(PINNED, RETIRED))
 
 
 def _http(verify=True) -> httpx.AsyncClient:

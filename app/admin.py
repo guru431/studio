@@ -50,7 +50,7 @@ import skills
 import state
 import studio_cli
 import upstream
-from studio_native import core
+from studio_native import core, execute
 
 NAME_MAX = 64
 RECENT_SEC = 3600
@@ -77,15 +77,7 @@ async def studio_cli_checks():
 
 @router.post("/studio-cli/checks/{kind}")
 async def check_studio_cli(request: Request, kind: Literal["text", "tools", "vision"]):
-    import studio_cli_api
-    uid = request.state.user.id
-    studio_cli.require(uid)
-    if kind == "vision" and not studio_cli.vision():
-        raise HTTPException(409, {"code": "unsupported", "message": "Сначала включите анализ изображений Android"})
-    result = await studio_cli_api.probe(uid, kind)
-    if not core.admin_finish_probe(state.DB, request, uid, kind, result, (auth, studio_cli.require, clock.NOW)):
-        raise HTTPException(409, {"code": "conflict", "message": "Настройки изменились"})
-    return await studio_cli_checks()
+    return await execute(core.admin_probe_cli(request, kind))
 
 
 @router.get("/media-download-proxy")
@@ -168,20 +160,7 @@ async def ldap_settings():
 
 
 async def _ldap_candidate(body: ldap_auth.SettingsIn, request: Request, *, check: bool) -> dict:
-    admin = require_local_admin(request)
-    await auth.confirm_password(admin.id, body.admin_password, "настройка LDAP", digest=request.state.digest)
-    previous = ldap_auth.configuration()
-    candidate = ldap_auth.prepare(body, previous)
-    if check or body.enabled:
-        try:
-            await asyncio.to_thread(ldap_auth.check, candidate)
-        except ValueError:
-            raise HTTPException(422, {"code": "ldap_settings", "message": "Проверьте адрес LDAP, DN и пароль служебной учётки"}) from None
-        except ldap_auth.Unavailable:
-            raise HTTPException(503, {"code": "ldap_connection", "message": "Не удалось проверить TLS, служебную учётку или DN в LDAP"}) from None
-    core.admin_check_settings(request, previous, (auth.recheck, require_local_admin),
-                              ldap_auth.configuration, "LDAP", HTTPException)
-    return candidate
+    return await execute(core.admin_directory_candidate(request, body, check))
 
 
 @router.put("/ldap")
@@ -241,36 +220,13 @@ async def create_user():
 
 @router.post("/users/{uid}/password-link", status_code=204)
 async def send_password_link(uid: int, request: Request):
-    user = _user_out(uid)
-    try:
-        token = core.admin_password_link(user, uid, request.state.user.id, account_mail, email_accounts)
-    except ValueError as exc:
-        code, message = exc.args
-        raise HTTPException(409, {"code": code, "message": message}) from None
-    try:
-        await email_accounts.recovery_mail(token, user["email"], auth.request_origin(request), admin=True)
-        auth.recheck(request)
-    except HTTPException:
-        core.mail_consume(state.DB, security.digest(token))
-        email_accounts.refund("forgot-user", str(uid))
-        raise
-    log.info("пользователь %d: отправлена ссылка для нового пароля", uid)
+    await execute(core.admin_send_password_link(request, uid))
     return Response(status_code=204)
 
 
 @router.post("/users/{uid}/ldap", status_code=204)
 async def link_ldap(uid: int, body: LdapLink, request: Request, admin: auth.User = Depends(auth.require_admin)):
-    user = _user_out(uid)
-    if user["ldap"]:
-        raise HTTPException(409, {"code": "ldap_linked", "message": "Учётная запись уже связана с LDAP"})
-    account.keep_active_admin(uid)
-    await auth.confirm_password(admin.id, body.password, "привязка LDAP", digest=request.state.digest)
-    try:
-        guid = await ldap_auth.query(ldap_auth.find_user, body.login.strip())
-    except ldap_auth.Unavailable:
-        raise HTTPException(503, {"code": "ldap_unavailable", "message": "Каталог LDAP временно недоступен"}) from None
-    core.admin_link_directory(state.DB, uid, guid, request, auth,
-                              (account.keep_active_admin, security.new_token, security_log.record, HTTPException))
+    await execute(core.admin_bind_directory(request, uid, body, admin.id))
     return Response(status_code=204)
 
 
@@ -280,39 +236,9 @@ async def patch_user_route(uid: int, body: UserPatch, request: Request, admin: a
 
 
 async def patch_user(uid: int, body: UserPatch, admin: auth.User, *, request: Request | None = None):
-    user = _user_out(uid)                                      # нет такого — 404 до всяких проверок
-    try:
-        changes, verify_directory = core.admin_prepare_change(
-            uid, user, admin, body, auth.LOGIN_RE, _self, auth.validate_new_password)
-    except ValueError as exc:
-        status, code, message = exc.args
-        raise HTTPException(status, {"code": code, "message": message}) from None
-    if body.password is not None:
-        changes["pw_hash"] = await asyncio.to_thread(security.hash_password, body.password)
-        # владелец после входа увидит совет проверить сессии и сделать аварийный выход (account.py)
-        changes["password_reset"] = clock.NOW()
-    directory = None
-    if verify_directory:
-        guid = core.account_directory_guid(state.DB, uid)
-        try:
-            allowed = await ldap_auth.query(ldap_auth.eligible, [guid])
-        except ldap_auth.Unavailable:
-            raise HTTPException(503, {"code": "ldap_unavailable", "message": "Каталог LDAP временно недоступен"}) from None
-        directory = guid, allowed
-    admin = core.admin_authorize_change(uid, admin, request, directory, (operations.check, auth, HTTPException))
+    actor, changes = await execute(core.admin_validate_patch(uid, body, admin, request))
     with operations.barrier(uid) if body.disabled else nullcontext():
-        return await _apply_user_patch(uid, body, admin, changes)
-
-
-async def _apply_user_patch(uid: int, body: UserPatch, admin: auth.User, changes: dict):
-    core.admin_commit_change(state.DB, uid, body, admin, changes,
-                             (account.keep_active_admin, security_log.record, email_accounts.revoke_invited_by),
-                             (auth.forget_sessions, log, HTTPException))
-    if body.disabled:
-        # мосты — 4403 (вернутся после «Включить»; прежние — 4401); смена пароля их не рвёт: ключ устройства
-        # самостоятелен (спека 6.2)
-        await account.stop_disabled_user(uid)
-    return _user_out(uid)
+        return await execute(core.admin_apply_patch(uid, body, actor, changes))
 
 
 @router.delete("/users/{uid}")

@@ -13,7 +13,7 @@ use pyo3::types::{PyDict, PyList};
 type Dict<'py> = Bound<'py, PyDict>;
 
 #[pyfunction]
-fn mcp_user_file_spec<'py>(
+pub(crate) fn mcp_user_file_spec<'py>(
     features: &Obj<'py>,
     key: &Obj<'py>,
     refused: &Obj<'py>,
@@ -30,7 +30,7 @@ fn mcp_user_file_spec<'py>(
 }
 
 #[pyfunction]
-fn mcp_user_file_response<'py>(
+pub(crate) fn mcp_user_file_response<'py>(
     declared: &Obj<'py>,
     reply: (i64, Obj<'py>),
     failed: &Obj<'py>,
@@ -47,7 +47,10 @@ fn mcp_user_file_response<'py>(
 }
 
 #[pyfunction]
-fn mcp_job_output<'py>(response: &Dict<'py>, exception: &Obj<'py>) -> PyResult<Dict<'py>> {
+pub(crate) fn mcp_job_output<'py>(
+    response: &Dict<'py>,
+    exception: &Obj<'py>,
+) -> PyResult<Dict<'py>> {
     if let Some(result) = mcp_job_result(response)? {
         return Ok(result);
     }
@@ -57,7 +60,7 @@ fn mcp_job_output<'py>(response: &Dict<'py>, exception: &Obj<'py>) -> PyResult<D
 }
 
 #[pyfunction]
-fn mcp_contract_body<'py>(data: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
+pub(crate) fn mcp_contract_body<'py>(data: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
     if !data.is_truthy()? {
         return Ok(None);
     }
@@ -74,7 +77,11 @@ fn mcp_contract_body<'py>(data: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
 }
 
 #[pyfunction]
-fn mcp_job_request<'py>(value: &str, result: bool, exception: &Obj<'py>) -> PyResult<Dict<'py>> {
+pub(crate) fn mcp_job_request<'py>(
+    value: &str,
+    result: bool,
+    exception: &Obj<'py>,
+) -> PyResult<Dict<'py>> {
     let py = exception.py();
     if result {
         if !valid_id(value, "job_") {
@@ -96,7 +103,7 @@ fn mcp_job_request<'py>(value: &str, result: bool, exception: &Obj<'py>) -> PyRe
 }
 
 #[pyfunction]
-fn mcp_job_access(
+pub(crate) fn mcp_job_access(
     session: &Obj<'_>,
     result: bool,
     allowed: &Obj<'_>,
@@ -123,7 +130,7 @@ fn mcp_job_access(
 }
 
 #[pyfunction]
-fn mcp_job_page<'py>(
+pub(crate) fn mcp_job_page<'py>(
     code: i64,
     body: &Obj<'py>,
     states: &Obj<'py>,
@@ -138,7 +145,7 @@ fn mcp_job_page<'py>(
 }
 
 #[pyfunction]
-fn mcp_publish_catalog<'py>(
+pub(crate) fn mcp_publish_catalog<'py>(
     cache: &Dict<'py>,
     key: &Obj<'py>,
     session: &Obj<'py>,
@@ -170,7 +177,7 @@ fn mcp_contract_required(session: &Obj<'_>, method: &str, rule: &Obj<'_>) -> PyR
 }
 
 #[pyfunction]
-fn mcp_initialize<'py>(py: Python<'py>, protocol: &str) -> PyResult<Dict<'py>> {
+pub(crate) fn mcp_initialize<'py>(py: Python<'py>, protocol: &str) -> PyResult<Dict<'py>> {
     let client = obj!(py,"name"=>"Studio","version"=>"1");
     Ok(obj!(py,"protocolVersion"=>protocol,"capabilities"=>PyDict::new(py),"clientInfo"=>client))
 }

@@ -16,7 +16,6 @@ import logging
 from types import SimpleNamespace
 
 from fastapi import APIRouter, HTTPException, Request
-import httpx
 
 import access
 import clock
@@ -73,20 +72,16 @@ async def call(session, method, path, *, content=None, timeout=mcp.TIMEOUT, head
                content_type="application/octet-stream", reply_max=REPLY_MAX):
     """Маршрут контракта на сервере: (код HTTP, разобранный JSON или None). Тело ответа — не больше `reply_max`;
     `headers` — заголовки маршрута поверх заголовков сервера (my_files: `X-Studio-Path`, `Content-Range`)."""
-    headers = core.mcp_contract_headers(session, headers, content, content_type)
-    try:
-        async with asyncio.timeout(timeout):
-            async with upstream.stream(SimpleNamespace(id=session.sid), method, mcp_sections.endpoint(session, path),
-                                       keyless=True, headers=headers, content=content, timeout=timeout) as response:
-                data = await execute(core.read_limited(response.aiter_bytes(), reply_max))
-                if data is None:
-                    raise mcp.refused("Ответ MCP слишком большой")
-                code = response.status_code
-    except upstream.UpstreamRefused:
-        raise mcp.refused("Адрес MCP недоступен по правилам разрешённых адресов") from None
-    except (httpx.HTTPError, TimeoutError, ValueError):
-        raise mcp.refused("MCP недоступен или вернул неверный ответ") from None
-    return code, core.mcp_contract_body(data)
+    return await execute(core.mcp_contract_call(session, method, path, content, timeout,
+                                                (headers, content_type), reply_max))
+
+
+async def _exchange(session, method, path, headers, content, timeout, reply_max):
+    async with asyncio.timeout(timeout):
+        async with upstream.stream(SimpleNamespace(id=session.sid), method, mcp_sections.endpoint(session, path),
+                                   keyless=True, headers=headers, content=content, timeout=timeout) as response:
+            data = await execute(core.read_limited(response.aiter_bytes(), reply_max))
+            return response.status_code, data
 
 
 def _failed(code, body):
@@ -99,53 +94,23 @@ def _session(request, sid):
     return mcp.Session(mcp.row(uid, sid), uid=uid)
 
 
-async def _declared(session, key):
-    return core.mcp_user_file_spec(await server_features(session), key, mcp.refused)
-
-
 # ---- файлы пользователя (`studio/user-files`) -----------------------------------------------------------
 
 @router.get("/{sid}/user-files")
 async def user_files(sid: int, request: Request):
     """Файлы пользователя, объявленные сервером, и есть ли они в его личной папке; без контракта — пусто."""
-    session = _session(request, sid)
-    try:
-        declared = (await server_features(session)).user_files
-        if not declared:
-            return {"items": []}
-        return core.mcp_user_file_response(declared, await call(session, "GET", "/user-files"), _failed)
-    finally:
-        await session.close()
+    return await execute(core.mcp_contract_files(_session(request, sid), None, None))
 
 
 @router.put("/{sid}/user-files/{key}")
 async def put_user_file(sid: int, key: str, request: Request):
     """Тело запроса — файл на место файла пользователя `key`: не больше `max_bytes` контракта (и USER_FILE_MAX)."""
-    session = _session(request, sid)
-    try:
-        spec = await _declared(session, key)
-        data = await forms.read_body(request, spec["max_bytes"])
-        if not data:
-            raise mcp.refused("Выберите непустой файл", "invalid", 422)
-        reply = await call(session, "PUT", f"/user-files/{key}", content=data)
-        item = core.mcp_user_file_response(spec, reply, _failed)
-        log.info("mcp %d: файл пользователя загружен, %d байт", sid, len(data))
-        return item
-    finally:
-        await session.close()
+    return await execute(core.mcp_contract_files(_session(request, sid), key, request))
 
 
 @router.delete("/{sid}/user-files/{key}")
 async def delete_user_file(sid: int, key: str, request: Request):
-    session = _session(request, sid)
-    try:
-        spec = await _declared(session, key)
-        reply = await call(session, "DELETE", f"/user-files/{key}")
-        item = core.mcp_user_file_response(spec, reply, _failed)
-        log.info("mcp %d: файл пользователя убран", sid)
-        return item
-    finally:
-        await session.close()
+    return await execute(core.mcp_contract_files(_session(request, sid), key, None))
 
 
 # ---- состояние источника (`studio/status`) --------------------------------------------------------------
@@ -156,28 +121,7 @@ def _user(session):
 
 
 async def _status_of(item, uid):
-    session = mcp.Session(item, uid=uid)
-    try:
-        key = (item["id"], _user(session))
-        hit = core.mcp_status_cached(STATUS, key, clock.NOW, STATUS_TTL_SEC)
-        if hit is not None:
-            return hit
-        try:
-            if not (await server_features(session)).status:
-                return None
-        except HTTPException:
-            return None
-        except Exception as exc:                 # сбой одного сервера не роняет ответ; текст исключения — никуда
-            log.warning("mcp %d: состояние не прочитано (%s)", item["id"], type(exc).__name__)
-            return None
-        try:
-            reply = await call(session, "GET", "/status", timeout=STATUS_SEC)
-        except HTTPException:
-            reply = None
-        limits = STATES, QUEUE_MAX, MESSAGE_MAX
-        return core.mcp_status_response(STATUS, key, reply, limits, clock.NOW, STATUS_KEEP, STATUS_FAILED)
-    finally:
-        await session.close()
+    return await execute(core.mcp_contract_status(mcp.Session(item, uid=uid), item["id"]))
 
 
 @router.get("/status")
@@ -194,28 +138,9 @@ JOB_STATES = {"queued", "running", "completed", "failed", "cancelled", "interrup
 
 @router.get("/servers/{sid}/jobs")
 async def jobs(sid: int, request: Request, cursor: str = ""):
-    headers = core.mcp_job_request(cursor, False, HTTPException)
-    session = _session(request, sid)
-    try:
-        core.mcp_job_access(session, False, access.tool_allowed, HTTPException)
-        if not (await server_features(session)).jobs:
-            raise HTTPException(404, "Сервер не объявляет список заданий")
-        code, body = await call(session, "GET", "/jobs", headers=headers, timeout=10, reply_max=1 << 20)
-        return core.mcp_job_page(code, body, JOB_STATES, HTTPException)
-    finally:
-        await session.close()
+    return await execute(core.mcp_contract_jobs(request, sid, cursor, False))
 
 
 @router.get("/servers/{sid}/jobs/{jid}/result")
 async def job_result(sid: int, jid: str, request: Request):
-    args = core.mcp_job_request(jid, True, HTTPException)
-    session = _session(request, sid)
-    try:
-        core.mcp_job_access(session, True, access.tool_allowed, HTTPException)
-        if not (await server_features(session)).jobs:
-            raise HTTPException(404, "Сервер не объявляет список заданий")
-        await session.initialize()
-        reply = core.mcp_job_output(await mcp_sections.call(session, "job_result", args), HTTPException)
-        return mcp_sections.present(session, "jobs", reply)
-    finally:
-        await session.close()
+    return await execute(core.mcp_contract_jobs(request, sid, jid, True))

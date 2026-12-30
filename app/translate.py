@@ -294,29 +294,16 @@ async def _read_snapshot(job: Job, png: bytes) -> str:
 
 async def run(job: Job) -> None:
     """Одна запись. Итог — в строку последним: перевод готовых кусков остаётся при любом исходе."""
-    row = core.translation_claim(state.DB, job, JOBS, clock.NOW)
-    if row is None:
-        return
-    with core.DocumentExecution(job, scan=False) as execution:
-        job.glossary, job.tone = preferences(job.user_id)
-        execution.result = await execute(core.translation_process(job, row))
-        log.info("перевод %s: готово", job.id[:8])
+    await execute(core.document_process_item(job, False))
 
 
 async def _runner(user_id: int, lane: str) -> None:
-    with core.DocumentRunner(user_id, lane) as queue:
-        for job in queue:
-            await run(job)
+    await execute(core.document_run_queue(user_id, lane))
 
 
 async def request_cancel(user_id: int, tid: str) -> str:
     """«Остановить»: ждущая — сразу `cancelled`; идущая — `cancelling` (раннер бросит кусок). Итог — state."""
-    row = _row(user_id, tid)
-    result, _, scan_id = core.document_cancel_request(
-        state.DB, tid, row, JOBS, _finish, (CANCELLED, CANCELLING), True, HTTPException)
-    if scan_id is not None:
-        await _cancel_scan(user_id, scan_id)
-    return result
+    return await execute(core.document_cancel_item(user_id, tid, True))
 
 
 _can_continue = core.can_continue
@@ -346,15 +333,12 @@ def resume_queued() -> None:
 
 async def stop_user(user_id: int) -> None:
     """Стирание истории, удаление и отключение учётки: ждущие остановлены, идущие обеих полос оборваны сразу."""
-    tasks = core.document_stop_running(True, user_id)
-    if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
-        ocr.settle_later()                       # оборванный снимок карту не освободил (`ocr.borrowed`)
+    await execute(core.document_drain_queues(True, user_id))
 
 
 async def stop() -> None:
     """Остановка службы: идущие пишут «прервано» и кончаются до закрытия базы."""
-    await asyncio.gather(*core.document_stop_running(True, None), return_exceptions=True)
+    await execute(core.document_drain_queues(True, None))
 
 
 # ---- API раздела (спека 6.2, 6.3) --------------------------------------------------
@@ -521,33 +505,7 @@ async def translate_file(request: Request):
     подключение и модель — заголовками `X-Studio-*`. Отказы — до записи на шару; после неё — файл удаляется.
     Снимок (`ocr_render.check_photo` его принял) — нужно подключение «Сканов» через сервер; на шару — только PNG
     после поворота по EXIF: его байты и распознаются, и показываются."""
-    uid = request.state.user.id
-    options = core.translation_file_options(uid, request)
-    try:
-        name, data = await documents.read_upload(request)
-    except documents.DocumentError as e:
-        raise HTTPException(e.status, {"code": "upload", "message": str(e)}) from None
-    plan = await asyncio.to_thread(core.TranslationUpload, name, data)
-    try:
-        if office := plan.office:
-            data = await office_preview.convert(data, *office)
-        read_plan = plan.reader(uid)
-        layout = request.headers.get("x-studio-layout") == "1"
-        data, mime, content = await asyncio.to_thread(plan.unpack, data, read_plan, layout)
-    except (office_preview.PreviewError, documents.DocumentError):
-        raise HTTPException(422, {"code": "convert", "message": "не удалось преобразовать документ"}) from None
-    _, _, reader = read_plan
-    plan.before_save(uid, options[1], reader, content)
-    try:
-        media_id = await media.save_async(uid, data, mime, plan.stored)
-    except media.StorageError as e:
-        raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
-    try:
-        tid = plan.accept(uid, options, media_id, content, reader)
-    except HTTPException:                            # очередь заполнилась, пока шла запись
-        await media.delete_async(uid, media_id)
-        raise
-    return _out(_row(uid, tid))
+    return await execute(core.translation_submit_file(request.state.user.id, request))
 
 
 async def _read_media(user_id: int, media_id: str) -> bytes:

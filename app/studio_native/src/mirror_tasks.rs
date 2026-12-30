@@ -361,7 +361,7 @@ fn mirror_copy_status<'py>(
 }
 
 #[pyfunction]
-fn mirror_inventory_error(reason: &Obj<'_>) -> &'static str {
+pub(super) fn mirror_inventory_error(reason: &Obj<'_>) -> &'static str {
     match reason.extract::<&str>() {
         Ok("closed" | "pin_needed" | "pin_locked") => "locked",
         Ok("offline") => "offline",

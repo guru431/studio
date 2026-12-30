@@ -149,13 +149,13 @@ pub(super) fn backup_labels(codes: Vec<String>) -> Vec<String> {
 }
 
 #[pyfunction]
-fn preview_size(text: &Value<'_>, limit: usize) -> Option<usize> {
+pub(super) fn preview_size(text: &Value<'_>, limit: usize) -> Option<usize> {
     let s = text.extract::<&str>().ok()?;
     (s.len() <= limit).then_some(s.len())
 }
 
 #[pyfunction]
-fn preview_hold(
+pub(super) fn preview_hold(
     views: &Dict<'_>,
     uid: i64,
     token: &str,
@@ -178,7 +178,7 @@ fn preview_hold(
 }
 
 #[pyfunction]
-fn preview_owner<'py>(
+pub(super) fn preview_owner<'py>(
     views: &Dict<'py>,
     uid: i64,
     token: &str,
@@ -194,7 +194,7 @@ fn preview_owner<'py>(
 }
 
 #[pyfunction]
-fn preview_check(
+pub(super) fn preview_check(
     views: &Dict<'_>,
     uid: i64,
     kept: &Value<'_>,

@@ -4,12 +4,10 @@ from fastapi import HTTPException
 
 import audio
 import lock_policy
-import media
 import operations
 import protected_policy
 import sections
 import speeches
-import translate_text
 from studio_native import core, execute
 
 MAX_CUES = 80
@@ -56,29 +54,4 @@ async def vot_track(source, duration, target):
 
 
 async def create(job, source, compressed, segments, duration, store):
-    work = core.DubbingWork(job, store)
-    try:
-        original = timed_cues(segments, duration)
-        work.stage("перевожу реплики")
-        russian = await execute(core.dubbing_translate(job, original, lambda _: None))
-        vot = work.temporary(".wav")
-        use_vot = job.dubbing["mode"] == "vot" and await vot_track(source, duration, vot)
-        if use_vot:
-            sounds, times = [vot], None
-        else:
-            sounds, times = await execute(core.dubbing_synthesize(work, compressed, original, russian))
-        work.stage("собираю видео")
-        subtitles = work.temporary(".srt")
-        marked, downloads = core.dub_captions(russian, original)
-        await audio.file_io(subtitles.write_text, marked, "utf-8")
-        output, inputs, options = work.output(source, subtitles, sounds, duration, use_vot, times)
-        await audio._operate("dub", inputs, output, **options)
-        job.files.append(await media.save_temporary(job.user_id, output, "video/mp4", "voiceover.mp4", 1 << 30))
-        for name, data in downloads:
-            job.files.append(await media.save_async(job.user_id, data, "text/plain", name))
-    except (translate_text.TranslateError, OSError, ValueError, audio.AudioError) as e:
-        if isinstance(e, audio.AudioError):
-            raise
-        raise audio.AudioError("Не удалось собрать видео с озвучкой") from None
-    finally:
-        await audio.remove_temp(*work.paths)
+    await execute(core.dubbing_create(job, source, compressed, segments, duration, store, lambda _: None))

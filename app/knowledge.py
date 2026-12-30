@@ -2,7 +2,7 @@
 
 - Документ — строка `kb_documents`: базы (`kb_id`) или большого вложения диалога (`attachment_id`). Его текст режется на
   куски `chunks` (CHUNK_CHARS знаков с перекрытием OVERLAP) — `kb_chunks` с FTS5 `kb_fts` (триггеры шага 58 сворачивают
-  «ё» в «е», `db.YO`; запрос — так же). Исходный файл не хранится: только куски.
+  «ё» в «е», `db.YO`; запрос — так же). Оригинал файла базы и скрытые поля хранятся отдельно в шифрованном виде.
 - Источник эмбеддингов — только общее подключение через сервер (`settings` SOURCE_KEY = `{connection_id, embed_model,
   rerank_model | null}`, панель администратора). Нет источника — только BM25, всё работает: документ сразу `ready`.
   С источником `index` пишет куски сразу (BM25 находит их тотчас), а векторы считает фоновый обработчик (`kick`):
@@ -379,16 +379,8 @@ async def for_turn(uid: int, chat_id: str, query: str, attachment_ids=(),
     `cache` — общий на ход (вектор запроса, отказ источника); `vectors` False — только BM25 (`vectors_for`). `found`
     (список) получает куски, найденные по вопросу, — выдержки вложений хода и блок; начало документа, взятое за
     неимением совпадений, — нет (источники шага «Знания», спека 2026-11-25 п. 28)."""
-    cache = {} if cache is None else cache
-    turn = core.KnowledgeTurn(TOP_K)
     inputs = uid, chat_id, iter(attachment_ids), own
-    hits = None
-    while (docs := turn.advance(state.DB, inputs, hits, found, _head, visible_ids)) is not None:
-        hits = await _search(uid, query, docs, TOP_K, cache, vectors, internal=internal)
-    out, knowledge = turn.finish(turn.blocked, found)
-    if out or turn.blocked:
-        log.info("знания: чат %s — выдержек вложений %d, кусков баз и истории %d", chat_id[:8], len(out), len(turn.blocked))
-    return out, knowledge
+    return await execute(core.knowledge_turn(inputs, query, cache, found, vectors, internal, TOP_K))
 
 
 def adopt(uid: int, att_id: str, name: str, text: str, vectors: bool = True) -> str:
@@ -443,31 +435,9 @@ def _base(owner: "int | None", kb_id: str):
     return row
 
 
-async def _upload_body(request: Request) -> tuple[str, bytes]:
-    """Тело — сам файл до documents.DOC_MAX, имя — заголовком `X-Studio-Name`."""
-    body = core.KnowledgeUpload(request.headers, documents.DOC_MAX, HTTPException)
-    async for piece in request.stream():
-        body.append(piece)
-    return body.finish(request, auth.recheck, unquote, documents.clean_name)
-
-
 async def add_document(owner: "int | None", kb_id: str, request: Request) -> dict:
-    import knowledge_records
-    _base(owner, kb_id)
-    name, data = await _upload_body(request)
-    try:
-        text, original, secrets = await asyncio.to_thread(knowledge_records.prepare, name, data)
-    except documents.DocumentError as e:
-        raise HTTPException(e.status, {"code": "document", "message": str(e)}) from None
-    auth.recheck(request)
-    limits = PERSONAL_DOCS_MAX, PERSONAL_CHARS_MAX, PERSONAL_ORIGINALS_MAX
-    # После чтения файла доступ и квота проверяются в транзакции добавления.
-    with sections.transaction():
-        doc_id, queued = core.knowledge_add_checked(state.DB, owner, kb_id, (name, len(data)), (text, original, secrets),
-                                                limits, (uuid.uuid4, clock.NOW, index))
-    if queued:
-        kick()
-    return _documents(doc_id)[0]
+    """Принять файл и повторно проверить доступ и квоту в транзакции добавления."""
+    return await execute(core.knowledge_receive(owner, kb_id, request, unquote, auth.recheck))
 
 
 def _doc(owner: "int | None", kb_id: str, doc_id: str):

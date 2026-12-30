@@ -1,10 +1,7 @@
 """Ordered hooks. Per-request tasks end with their caller, service tasks with their worker."""
-import asyncio
-import importlib
-import logging
 import sys
 
-from studio_native import core
+from studio_native import core, execute
 
 SHUTDOWN, STOP_USER, CACHE_NAMES = core.service_registry()
 LOOPS = {"admin", "chat_uploads", "chat_pending", "main", "trash", "videos", "cleaner", "ldap_auth", "media_workbench"}
@@ -20,27 +17,11 @@ def reset_caches():
 
 
 async def run(hooks, *args):
-    for hook in hooks:
-        module, name = hook.split(".")
-        try:
-            result = getattr(importlib.import_module(module), name)(*args)
-            if asyncio.iscoroutine(result):
-                await result
-        except Exception as exc:
-            if hooks is not SHUTDOWN:
-                raise
-            logging.getLogger("studio").warning("остановка %s: %s", hook, type(exc).__name__)
+    await execute(core.service_hooks(hooks, args, hooks is SHUTDOWN))
 
 
 async def disconnect(uid, *, disabled=False):
-    import bridge
-    import media_workbench
-    import owui
-
-    if disabled:
-        await asyncio.to_thread(media_workbench.stop_user, uid)
-    await bridge.drop_user(uid, disabled=disabled)
-    await owui.drop_user(uid, revoke=not disabled)
+    await execute(core.service_disconnect(uid, disabled))
 
 
 def forget_sessions(user_id, digests):

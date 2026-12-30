@@ -284,13 +284,13 @@ pub(crate) fn mcp_track_files<'py>(
 }
 
 #[pyclass(module = "studio_native._core")]
-struct McpDownloads {
+pub(crate) struct McpDownloads {
     section: String,
     batch: bool,
     #[pyo3(get)]
     missing: bool,
     #[pyo3(get)]
-    remaining: i64,
+    pub(crate) remaining: i64,
     #[pyo3(get)]
     saved: Py<PyList>,
     #[pyo3(get)]
@@ -318,7 +318,7 @@ impl McpDownloads {
     }
 
     #[staticmethod]
-    fn plan<'py>(
+    pub(crate) fn plan<'py>(
         db: &Value<'py>,
         rid: &Value<'py>,
         section: String,
@@ -339,7 +339,10 @@ impl McpDownloads {
         ))
     }
 
-    fn inline<'py>(&self, file: &Value<'py>) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
+    pub(crate) fn inline<'py>(
+        &self,
+        file: &Value<'py>,
+    ) -> PyResult<Bound<'py, pyo3::types::PyBytes>> {
         let raw = crate::binary::base64_data(&file.get_item("base64")?)?;
         if raw.as_bytes().is_empty() || raw.as_bytes().len() as i64 > self.remaining {
             return Err(PyValueError::new_err("result size"));
@@ -347,7 +350,7 @@ impl McpDownloads {
         Ok(raw)
     }
 
-    fn stored<'py>(
+    pub(crate) fn stored<'py>(
         &mut self,
         db: &Value<'py>,
         mid: &Value<'py>,
@@ -362,7 +365,7 @@ impl McpDownloads {
         )
     }
 
-    fn publish<'py>(
+    pub(crate) fn publish<'py>(
         &self,
         db: &Value<'py>,
         uid: &Value<'py>,
@@ -412,7 +415,7 @@ impl McpDownloads {
         })
     }
 
-    fn failed(&mut self, aid: &Value<'_>, mime: &str, name: &Value<'_>) -> PyResult<()> {
+    pub(crate) fn failed(&mut self, aid: &Value<'_>, mime: &str, name: &Value<'_>) -> PyResult<()> {
         self.missing = true;
         if aid.is_truthy()?
             && !self.batch

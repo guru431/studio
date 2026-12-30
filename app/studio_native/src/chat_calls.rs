@@ -25,13 +25,13 @@ pub(super) struct ChatCalls {
     index: usize,
     stage: Stage,
     #[pyo3(get)]
-    error: Option<Py<PyAny>>,
+    pub(super) error: Option<Py<PyAny>>,
 }
 
 #[pymethods]
 impl ChatCalls {
     #[new]
-    fn new(calls: &Bound<'_, PyList>, start: usize) -> PyResult<Self> {
+    pub(super) fn new(calls: &Bound<'_, PyList>, start: usize) -> PyResult<Self> {
         Ok(Self {
             positions: tool_positions(calls, start)?,
             index: 0,
@@ -40,7 +40,7 @@ impl ChatCalls {
         })
     }
 
-    fn advance<'py>(
+    pub(super) fn advance<'py>(
         &mut self,
         task: &Obj<'py>,
         calls: &Bound<'py, PyList>,

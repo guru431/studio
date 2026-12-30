@@ -137,7 +137,7 @@ pub(super) fn scan_track(
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 #[pyo3(signature = (uid, engine, name, upload, alive, create, error, handwriting=false))]
-fn scan_accept_upload<'py>(
+pub(super) fn scan_accept_upload<'py>(
     uid: i64,
     engine: Triple<'py>,
     name: &V<'py>,
@@ -219,7 +219,12 @@ fn scan_restore_lease(
 }
 
 #[pyfunction]
-fn scan_finish_lease(leased: &V<'_>, url: &V<'_>, conn: &V<'_>, scanning: &V<'_>) -> PyResult<()> {
+pub(super) fn scan_finish_lease(
+    leased: &V<'_>,
+    url: &V<'_>,
+    conn: &V<'_>,
+    scanning: &V<'_>,
+) -> PyResult<()> {
     if leased.call_method1("get", (url,))?.is(conn) && !scanning.call0()?.is_truthy()? {
         leased.del_item(url)?;
     }

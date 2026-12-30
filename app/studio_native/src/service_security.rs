@@ -215,7 +215,7 @@ fn service_https_status<'py>(managed: bool, directory: &Obj<'py>) -> PyResult<Di
 }
 
 #[pyfunction]
-fn service_https_message<'py>(payload: &Obj<'py>) -> PyResult<Bound<'py, PyBytes>> {
+pub(super) fn service_https_message<'py>(payload: &Obj<'py>) -> PyResult<Bound<'py, PyBytes>> {
     let data = json_bytes(payload, false, true, None, true)?;
     let raw = data.as_bytes();
     PyBytes::new_with(payload.py(), raw.len() + 1, |output| {
@@ -226,7 +226,7 @@ fn service_https_message<'py>(payload: &Obj<'py>) -> PyResult<Bound<'py, PyBytes
 }
 
 #[pyfunction]
-fn service_https_failure<'py>(
+pub(super) fn service_https_failure<'py>(
     reply: &Obj<'py>,
     messages: &Dict<'py>,
 ) -> PyResult<Option<(u16, Dict<'py>)>> {

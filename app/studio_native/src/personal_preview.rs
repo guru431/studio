@@ -18,7 +18,7 @@ type Pair<'py> = (Obj<'py>, Obj<'py>);
 type Preview<'py> = (Obj<'py>, String, D<'py>, Obj<'py>, bool);
 
 #[pyfunction]
-fn personal_storage_entry<'py>(item: &Obj<'py>, reply: &Obj<'py>) -> PyResult<D<'py>> {
+pub(super) fn personal_storage_entry<'py>(item: &Obj<'py>, reply: &Obj<'py>) -> PyResult<D<'py>> {
     // Для сводки не строим до 10 000 карточек файлов из того же ответа.
     let py = reply.py();
     let total = at(reply, &["total_bytes"]).unwrap_or_else(|| py.None().into_bound(py));
@@ -28,7 +28,7 @@ fn personal_storage_entry<'py>(item: &Obj<'py>, reply: &Obj<'py>) -> PyResult<D<
 }
 
 #[pyfunction]
-fn personal_available<'py>(found: &Bound<'py, PyList>) -> PyResult<Bound<'py, PyList>> {
+pub(super) fn personal_available<'py>(found: &Bound<'py, PyList>) -> PyResult<Bound<'py, PyList>> {
     let out = PyList::empty(found.py());
     for row in found {
         if !row.is_none() {
@@ -39,7 +39,7 @@ fn personal_available<'py>(found: &Bound<'py, PyList>) -> PyResult<Bound<'py, Py
 }
 
 #[pyfunction]
-fn personal_preview_source<'py>(
+pub(super) fn personal_preview_source<'py>(
     path: &str,
     request: &Obj<'py>,
     kind_of: &Obj<'py>,
@@ -137,7 +137,7 @@ fn personal_content_headers<'py>(session: &Obj<'py>, path: &str) -> PyResult<D<'
 }
 
 #[pyfunction]
-fn personal_verify_entry(
+pub(super) fn personal_verify_entry(
     entry: &Obj<'_>,
     row: &Obj<'_>,
     session: &Obj<'_>,
@@ -160,7 +160,7 @@ fn personal_close_snapshots(cache: &D<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn personal_open_request<'py>(
+pub(super) fn personal_open_request<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
 ) -> PyResult<(bool, Bound<'py, PyTuple>)> {

@@ -52,7 +52,7 @@ pub(super) fn cli_delivery<'py>(
 }
 
 #[pyfunction]
-fn cli_response<'py>(rid: &Value<'py>, fields: &Dict<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn cli_response<'py>(rid: &Value<'py>, fields: &Dict<'py>) -> PyResult<Dict<'py>> {
     let out = obj!(rid.py(),"t"=>"studio_api","id"=>rid);
     out.update(fields.as_mapping())?;
     Ok(out)

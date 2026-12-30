@@ -82,7 +82,7 @@ pub(super) fn scan_tiff<'py>(
 }
 
 #[pyfunction]
-fn scan_uploads<'py>(
+pub(super) fn scan_uploads<'py>(
     files: &List<'py>,
     formats: &List<'py>,
     mime: &Bound<'py, PyDict>,

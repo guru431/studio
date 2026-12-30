@@ -22,7 +22,7 @@ fn missing<T>(gone: &Obj<'_>) -> PyResult<T> {
 }
 
 #[pyfunction]
-fn project_link_url(
+pub(super) fn project_link_url(
     request: &Obj<'_>,
     token: &str,
     origin: &Obj<'_>,
@@ -55,7 +55,7 @@ fn project_link_users<'py>(
 }
 
 #[pyfunction]
-fn project_link_issued<'py>(
+pub(super) fn project_link_issued<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     body: &Obj<'py>,
@@ -117,7 +117,7 @@ fn project_link_live<'py>(
 }
 
 #[pyfunction]
-fn project_link_verified<'py>(
+pub(super) fn project_link_verified<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     row: &Obj<'py>,
@@ -183,7 +183,7 @@ fn project_link_selection<'py>(
 }
 
 #[pyclass(frozen)]
-struct ProjectDownload {
+pub(super) struct ProjectDownload {
     id: Py<PyAny>,
     item: Py<PyAny>,
     choice: Py<PyAny>,
@@ -217,7 +217,7 @@ impl ProjectDownload {
 #[pymethods]
 impl ProjectDownload {
     #[new]
-    fn new<'py>(
+    pub(super) fn new<'py>(
         request: &Obj<'py>,
         row: &Obj<'py>,
         item: &Obj<'py>,
@@ -238,7 +238,7 @@ impl ProjectDownload {
         })
     }
 
-    fn available<'py>(
+    pub(super) fn available<'py>(
         &self,
         db: &Obj<'py>,
         request: &Obj<'py>,
@@ -251,7 +251,7 @@ impl ProjectDownload {
         }
     }
 
-    fn deliver<'py>(
+    pub(super) fn deliver<'py>(
         &self,
         db: &Obj<'py>,
         request: &Obj<'py>,
