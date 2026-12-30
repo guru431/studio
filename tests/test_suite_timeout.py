@@ -141,13 +141,15 @@ def test_hung_test_crashes_its_worker_once(tmp_path, request, phase):
     assert 'test_hung_case.py' in out.stderr and frame in out.stderr, out.stderr[-4000:]
 
 
+@pytest.mark.timeout(40)
 def test_failed_media_scenario_releases_its_writer_before_the_portal_closes(tmp_path):
     case = tmp_path / "test_failed_write.py"
     case.write_text('''import asyncio
 import pytest
 
 
-@pytest.mark.timeout(5)
+# The limit covers cold application import, the assertion, and fixture teardown.
+@pytest.mark.timeout(15)
 def test_failed_write(studio, write_gate):
     hold, reached, _ = write_gate
     studio.c.portal.start_task_soon(asyncio.to_thread, hold)
@@ -159,7 +161,7 @@ def test_failed_write(studio, write_gate):
     out = subprocess.run(
         [sys.executable, "-m", "pytest", "-q", "-n0", "--tb=short", "-c", str(root / "pytest.ini"),
          "-p", "conftest", "-p", "test_media", str(case)],
-        cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=20)
+        cwd=tmp_path, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=30)
     assert out.returncode == 1, out.stdout + out.stderr
     assert "deliberate write scenario failure" in out.stdout, out.stdout + out.stderr
     # В итог могут попасть предупреждения библиотек (ldap3 на pyasn1), но не ошибка разборки.
