@@ -1,4 +1,5 @@
 //! WordprocessingML ответа, ограничения печати и учёт архивов чата.
+use crate::dialog_exports::dialog_word_setup;
 use crate::reply_word::reply_word;
 use crate::selection::escape;
 use crate::text::trim;
@@ -223,6 +224,68 @@ impl Writer<'_> {
 }
 
 #[pyfunction]
+fn reply_document_word<'py>(
+    markdown: &str,
+    title: &Value<'py>,
+    parser: &Value<'py>,
+) -> PyResult<Value<'py>> {
+    let py = title.py();
+    let document = py.import("docx")?.call_method0("Document")?;
+    let shared = py.import("docx.shared")?;
+    dialog_word_setup(
+        &document,
+        title,
+        &shared.getattr("Mm")?,
+        &shared.getattr("Pt")?,
+    )?;
+    let tokens = parser.call_method1("parse", (markdown,))?;
+    let tree = py
+        .import("markdown_it.tree")?
+        .call_method1("SyntaxTreeNode", (tokens,))?;
+    reply_word_body(&document, tree.getattr("children")?.cast()?)?;
+    let output = py.import("io")?.call_method0("BytesIO")?;
+    document.call_method1("save", (&output,))?;
+    output.call_method0("getvalue")
+}
+
+#[pyfunction]
+fn reply_document_pdf<'py>(data: &Value<'py>, title: &str) -> PyResult<Value<'py>> {
+    let py = data.py();
+    let stream = py.import("io")?.getattr("BytesIO")?;
+    let opts = obj!(py, "clone_from"=>stream.call1((data,))?);
+    let writer = py
+        .import("pypdf")?
+        .call_method("PdfWriter", (), Some(&opts))?;
+    writer.call_method1("add_metadata", (obj!(py, "/Title"=>title),))?;
+    let output = stream.call0()?;
+    writer.call_method1("write", (&output,))?;
+    output.call_method0("getvalue")
+}
+
+#[pyfunction]
+fn reply_document_failure<'py>(error: &Value<'py>, http: &Value<'py>) -> PyResult<Dict<'py>> {
+    let py = error.py();
+    let message = if error.is_instance(http)? {
+        let detail = error.getattr("detail")?;
+        if let Ok(data) = detail.cast::<PyDict>() {
+            if let Some(message) = data.get_item("message")? {
+                if message.is_truthy()? {
+                    return Ok(obj!(py, "kind"=>"document", "error"=>message));
+                }
+            }
+        }
+        "Studio не удалось подготовить документ."
+    } else if error.is_instance_of::<pyo3::exceptions::PyValueError>()
+        || error.is_instance_of::<pyo3::exceptions::PyRecursionError>()
+    {
+        "Нужны имя, формат docx и/или pdf и непустой текст Markdown. В таблице не более 20 столбцов."
+    } else {
+        "Не удалось сохранить документ в хранилище Studio."
+    };
+    Ok(obj!(py, "kind"=>"document", "error"=>message))
+}
+
+#[pyfunction]
 fn reply_word_body(document: &Value<'_>, nodes: &List<'_>) -> PyResult<()> {
     let py = nodes.py();
     let mut writer = Writer {
@@ -293,7 +356,7 @@ fn chat_print_html(rendered: &str) -> String {
 }
 
 #[pyfunction]
-fn chat_pdf_env<'py>(
+pub(super) fn chat_pdf_env<'py>(
     environ: &Value<'py>,
     root: &Value<'py>,
     timeout: &Value<'py>,
@@ -399,6 +462,9 @@ fn chat_archive_lookup<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(reply_document_word, m)?)?;
+    m.add_function(wrap_pyfunction!(reply_document_pdf, m)?)?;
+    m.add_function(wrap_pyfunction!(reply_document_failure, m)?)?;
     m.add_function(wrap_pyfunction!(reply_word_body, m)?)?;
     m.add_function(wrap_pyfunction!(reply_remaining_formats, m)?)?;
     m.add_function(wrap_pyfunction!(chat_print_tag, m)?)?;

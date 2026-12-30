@@ -117,7 +117,7 @@ pub(super) fn gallery_update_video<'py>(
 }
 
 #[pyfunction]
-fn gallery_video_detail(
+pub(super) fn gallery_video_detail(
     db: &Obj<'_>,
     id: &Obj<'_>,
     detail: &Obj<'_>,

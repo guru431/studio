@@ -126,7 +126,7 @@ pub(super) fn file_link_slot(
 }
 
 #[pyfunction]
-fn file_link_matches(entry: &Value<'_>, row: &Value<'_>) -> PyResult<bool> {
+pub(super) fn file_link_matches(entry: &Value<'_>, row: &Value<'_>) -> PyResult<bool> {
     let size = entry.get_item("size")?;
     Ok((size.is_none() || size.eq(row.get_item("size")?)?)
         && entry.get_item("mtime")?.eq(row.get_item("mtime")?)?)

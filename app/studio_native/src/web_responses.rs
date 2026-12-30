@@ -218,7 +218,7 @@ pub(super) fn catalogue_download_request<'py>(
 }
 
 #[pyfunction]
-fn catalogue_download_link<'py>(
+pub(super) fn catalogue_download_link<'py>(
     source: &str,
     key: &str,
     fmt: &str,

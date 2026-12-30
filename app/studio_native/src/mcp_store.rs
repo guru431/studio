@@ -2,14 +2,14 @@
 use crate::agent_json::json_decode;
 use crate::arguments::history_view;
 use crate::mcp_catalogue::{mcp_history_query, mcp_retry_finish, mcp_retry_update};
-use crate::mcp_delivery::{mcp_run_arguments, mcp_speech_parts};
+use crate::mcp_delivery::{mcp_job_initial, mcp_run_arguments, mcp_speech_parts};
 use crate::mcp_exchange::mcp_entry;
 use crate::mcp_pipeline::{mcp_history_page, mcp_job_status};
 use crate::mcp_work::{
     mcp_gallery_delete, mcp_gallery_update, mcp_history_delete, mcp_history_start, mcp_run_files,
     mcp_track_files,
 };
-use crate::sqlite::{Db, Obj, apply};
+use crate::sqlite::{Db, Obj, apply, write};
 use crate::turn::json;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet, PyString, PyTuple};
@@ -18,6 +18,8 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 type Pair<'py> = (Obj<'py>, Obj<'py>);
 type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
+type Sources<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
+type RecordActions<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type Output<'py> = (Dict<'py>, Dict<'py>, Obj<'py>, Obj<'py>);
 type Active<'py> = (List<'py>, Option<Pair<'py>>);
 const LINK: &str = "INSERT INTO mcp_section_files(job_id, user_id, media_id) VALUES (?, ?, ?)";
@@ -86,6 +88,60 @@ fn mcp_record_begin<'py>(
     db.run(&sql, args)?;
     let bindings = mcp_track_files(rid, &session.getattr("uid")?, &files.0, &files.1)?;
     db.batch(LINK, bindings)
+}
+
+#[pyfunction]
+fn mcp_begin_history<'py>(
+    db: &Obj<'py>,
+    session: &Obj<'py>,
+    labels: Triple<'py>,
+    args: &Dict<'py>,
+    sources: Sources<'py>,
+    settings: (Obj<'py>, usize),
+    actions: RecordActions<'py>,
+) -> PyResult<Obj<'py>> {
+    let py = db.py();
+    let (source, mask, speech, remote) = sources;
+    let (check, new_id, stamp, now, alive) = actions;
+    check.call1((session.getattr("uid")?,))?;
+    let rid = new_id.call0()?.getattr("hex")?;
+    let stamp = stamp.call1((session.getattr("stamp")?,))?;
+    let section = labels.0.extract::<&str>()?;
+    let (prompt, model, initial) = mcp_job_initial(
+        section,
+        args,
+        &source,
+        &mask,
+        &speech,
+        settings.0.contains(&labels.2)?,
+        settings.1,
+    )?;
+    if section == "translate" {
+        let metadata = py
+            .import("translate")?
+            .call_method1("mcp_metadata", (args, session.getattr("sid")?))?;
+        if metadata.is_truthy()? {
+            initial.set_item("translate", metadata)?;
+        }
+    }
+    let output = (
+        PyString::new(py, &model).into_any(),
+        PyString::new(py, &prompt).into_any(),
+        initial.into_any(),
+    );
+    let files = ((source, mask).into_pyobject(py)?.into_any(), alive);
+    write(db, false, || {
+        mcp_record_begin(
+            db,
+            &rid,
+            session,
+            labels,
+            output,
+            (now.call0()?, stamp, remote),
+            files,
+        )
+    })?;
+    Ok(rid)
 }
 
 #[pyfunction]
@@ -315,7 +371,7 @@ fn mcp_close_retry<'py>(db: &Obj<'py>, rid: &Obj<'py>, saved: &Dict<'py>) -> PyR
 }
 
 #[pyfunction]
-fn mcp_delete_record<'py>(
+pub(super) fn mcp_delete_record<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     section: &str,
@@ -336,7 +392,7 @@ fn mcp_delete_record<'py>(
 }
 
 #[pyfunction]
-fn mcp_remove_gallery_file<'py>(
+pub(super) fn mcp_remove_gallery_file<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     source: &Obj<'py>,
@@ -360,6 +416,7 @@ fn mcp_remove_gallery_file<'py>(
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mcp_prepare_run, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_record_begin, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_begin_history, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_download_context, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_record_download, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_record_state, m)?)?;

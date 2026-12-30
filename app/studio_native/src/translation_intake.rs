@@ -29,12 +29,12 @@ pub(super) fn fail<T>(error: &V<'_>, status: u16, code: &str, message: &str) -> 
 }
 
 #[pyfunction]
-fn translation_lane(kind: &str) -> &'static str {
+pub(super) fn translation_lane(kind: &str) -> &'static str {
     if kind == "text" { "text" } else { "file" }
 }
 
 #[pyfunction]
-fn translation_track(
+pub(super) fn translation_track(
     jobs: &V<'_>,
     job: &V<'_>,
     tid: &V<'_>,

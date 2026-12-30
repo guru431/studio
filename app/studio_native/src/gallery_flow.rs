@@ -113,7 +113,7 @@ fn photo_need_input(job: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn photo_cancelled_media<'py>(job: &Value<'py>) -> PyResult<Value<'py>> {
+pub(super) fn photo_cancelled_media<'py>(job: &Value<'py>) -> PyResult<Value<'py>> {
     job.setattr("description", job.py().None())?;
     let mid = job.getattr("media_id")?;
     job.setattr("media_id", job.py().None())?;

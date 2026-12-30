@@ -169,7 +169,7 @@ fn owui_owned_account<'py>(db: &Obj<'py>, aid: &Obj<'py>, uid: &Obj<'py>) -> PyR
 }
 
 #[pyfunction]
-fn owui_forget_share<'py>(
+pub(super) fn owui_forget_share<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     kind: &Obj<'py>,
@@ -200,7 +200,7 @@ fn owui_forget_draft<'py>(db: &Obj<'py>, aid: &Obj<'py>, file: &Obj<'py>) -> PyR
 }
 
 #[pyfunction]
-fn owui_add_draft<'py>(db: &Obj<'py>, aid: &Obj<'py>, file: &Obj<'py>) -> PyResult<()> {
+pub(super) fn owui_add_draft<'py>(db: &Obj<'py>, aid: &Obj<'py>, file: &Obj<'py>) -> PyResult<()> {
     db.run(
         "INSERT OR IGNORE INTO owui_file_drafts(account_id, file_id) VALUES (?, ?)",
         (aid, file),

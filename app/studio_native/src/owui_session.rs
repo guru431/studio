@@ -217,7 +217,7 @@ fn owui_model_list<'py>(
 }
 
 #[pyfunction]
-fn owui_file_card<'py>(
+pub(super) fn owui_file_card<'py>(
     file_id: &Value<'py>,
     name: &Value<'py>,
     image: bool,

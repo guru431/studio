@@ -15,7 +15,7 @@ from studio_native import core
 import uuid
 from code_transport import (
     ACCESS, BAD_BODY, DiscoveryQuery, SEARCH_WAIT, SSE_HEADERS, _Watch, _event, _first, _idle,
-    _prior, _refuse, _relay, _repeated, _turn_back, _warn, _watched, _window,
+    _prior, _refuse, _relay, _repeated, _warn, _watched, _window,
     agent_access, chat_engine, check_chat, check_pid, log, open_without_pin, own_agent,
     require_capability, require_engine, require_engine_feature,
 )
@@ -155,25 +155,18 @@ async def search_everywhere(body: DiscoveryQuery, request: Request):
     """Общий поиск Студии, чип «Агенты»: каждому своему компьютеру на связи — одна просьба `chat_search_all`
     (мост 0.47.0) по всем его проектам, параллельно, не дольше `SEARCH_WAIT` с. Компьютер без PIN открывается,
     как значком «В работе»; с PIN — только уже открытый. Находки идут только в ответ: ни в базу, ни в журнал."""
-    query = body.query.strip()
-    if not query:
-        raise _refuse(422, "query", "пустой запрос")
-    agents = core.agent_search_devices(state.DB, request.state.user.id)
+    plan = core.WorkspaceSearch(state.DB, request, body.query, bridge.LINKS, ACCESS, _refuse)
 
-    async def one(agent: dict) -> dict:
-        if skipped := core.workspace_search_skip(agent, bridge.LINKS, ACCESS):
-            return skipped
+    async def one(index: int, agent: dict) -> None:
         try:
             data = await open_without_pin(request, agent, lambda: code_transport.ask(
-                request, agent["id"], "chat_search_all", quiet=True, reply_timeout=SEARCH_WAIT, query=query))
+                request, agent["id"], "chat_search_all", quiet=True, reply_timeout=SEARCH_WAIT, query=plan.query))
         except HTTPException as error:
-            return core.agent_search_page(agent, None, error.detail if isinstance(error.detail, dict) else None, ACCESS)
-        return core.agent_search_page(agent, data, None, ACCESS)
+            data = error
+        plan.received(index, agent, data, ACCESS)
 
-    found = await asyncio.gather(*(one(agent) for agent in agents))
-    if not code_transport._session_open(request.state.digest):
-        raise _refuse(409, "closed", "Сеанс Студии закрыт")
-    return {"items": found}
+    await asyncio.gather(*(one(index, agent) for index, agent in plan.active))
+    return plan.results(request, code_transport._session_open, _refuse)
 
 
 def _branch_engine(request, aid, chat, fork=None):
@@ -342,8 +335,7 @@ async def project_seen(aid: int, pid: str, body: ProjectSeen, request: Request):
     """Как `chat_seen`, пачкой для одного проекта: свой компьютер или выданный проект, открытый PIN, CSRF (guard)."""
     code_transport.project_request(request, aid, pid)
     await agent_access(aid, request)
-    core.agent_mark_read(state.DB, aid, pid, request.state.user.id,
-                         ((item.chat, item.attention) for item in body.items))
+    core.agent_mark_read(state.DB, aid, pid, request.state.user.id, body.items, models=True)
     return Response(status_code=204)
 
 
@@ -395,12 +387,8 @@ async def _turn_input(aid: int, pid: str, chat: str, request: Request, op: str):
     try:
         data = await _first(key, op, code_transport.ask(request, aid, op, chat=chat, project=pid, **args))
     except BaseException as error:
-        bridge.unwatch(aid, chat, q)
-
-        def undo() -> None:
-            initiator_back()
-            owner_back()
-        _turn_back(key, undo, error)
+        core.bridge_abort_turn(code_transport.RECEIPTS, key, error, (aid, chat, q),
+                               (initiator_back, owner_back), bridge.unwatch)
         raise
     log.info("пользователь %d: компьютер %d — ход", request.state.user.id, aid)
     first = core.agent_accepted_turn(state.DB, agent["user_id"], scope, data, owner_accepted, clock.NOW)
@@ -464,21 +452,15 @@ async def live(aid: int, pid: str, chat: str, request: Request):
     вернулся (`bridge.attach`), — страница сразу открывает `live` снова, без опроса. Прежняя страница видит в
     `offline` обычный конец потока и опрашивает, как раньше."""
     code_transport.project_request(request, aid, pid, chat)
+    studio = False
     try:
         studio = chat_engine(request, aid, chat) == "studio"
         q, data = await _watched(request, aid, chat, "watch", quiet=True, project=pid)
     except HTTPException as e:
-        if e.detail["code"] == "offline":
-            q = core.workspace_offline_watch(request, (aid, pid, chat), bridge, _window)
-            return _Watch(aid, chat, q, request.state.digest, first=("offline", {"wait": True}), live=True, pid=pid, studio=studio)
-        if not _new_chat(request, aid, pid, chat, e):
-            _warn(request, aid, "watch", e)
-            raise
-        q, data = None, {}
-    running, first = core.agent_resume(data, request.state.user.id)
-    if not running:
-        if q is not None:
-            bridge.unwatch(aid, chat, q)
+        q, first = core.workspace_watch_result(request, (aid, pid, chat), None, None, e)
+    else:
+        q, first = core.workspace_watch_result(request, (aid, pid, chat), q, data, None)
+    if q is None:
         return StreamingResponse(_idle(first, request.state.digest, (aid, pid), studio=studio), media_type="text/event-stream",
                                  headers=SSE_HEADERS)
     return _Watch(aid, chat, q, request.state.digest, first=first, live=True, pid=pid, studio=studio)

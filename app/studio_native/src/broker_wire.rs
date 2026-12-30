@@ -263,7 +263,7 @@ pub(super) fn socks_packets(proxy: &Value<'_>, host: &str, port: u16) -> PyResul
 }
 
 #[pyfunction]
-fn socks_reply(data: &[u8]) -> PyResult<Option<usize>> {
+pub(super) fn socks_reply(data: &[u8]) -> PyResult<Option<usize>> {
     match data {
         [5, 0, _, 1] => Ok(Some(4)),
         [5, 0, _, 3] => Ok(None),

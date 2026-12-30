@@ -249,24 +249,15 @@ def complete_text(doc_id: str, conn=None) -> bool:
 
 async def _vectors(doc_id: str) -> None:
     """Векторы кусков документа пачками; документ удалили — пачки пишутся мимо, обработчик идёт дальше."""
-    if not complete_text(doc_id):
-        core.knowledge_index_state(state.DB, "error", doc_id)
-        return
+    batches = core.IndexBatches(state.DB, doc_id, CHUNK_CHARS, OVERLAP)
+    vectors = None
     try:
-        while True:
-            batch = core.knowledge_next_batch(state.DB, doc_id, INDEX_QUERIES["active"], EMBED_BATCH, _source_conn)
-            if batch is None:
-                return
-            if batch is False:
-                raise SourceError("none")
-            found, rows, texts = batch
-            vectors = await embed(texts, internal=_private_attachment(doc_id))
-            # Смена источника уже сбросила векторы. Устаревший ответ не записываем.
-            if not core.knowledge_commit_batch(state.DB, found, rows, vectors, _source_conn):
-                raise SourceError("none")
+        while batch := batches.advance(state.DB, vectors, INDEX_QUERIES["active"], EMBED_BATCH,
+                                        _source_conn, _private_attachment):
+            texts, internal = batch
+            vectors = await embed(texts, internal=internal)
     except SourceError as e:
-        core.knowledge_index_state(state.DB, "ready" if e.code == "none" else "error", doc_id)
-        if e.code != "none":
+        if batches.failed(state.DB, e.code):
             log.warning("знания: документ %s — векторы не получены (%s)", doc_id[:8], e.code)
 
 
@@ -360,15 +351,9 @@ async def _vector(query: str, queries: tuple, cache: dict, *, internal=False) ->
 
 async def _search(uid: int, query: str, docs: dict, k: int, cache: dict, vectors: bool = True, *, internal=False) -> list[Hit]:
     """`vectors` False — только BM25: ни вектора запроса, ни переранжирования (`vectors_for`)."""
-    if not docs or not query.strip():
-        return []
-    words, vector_queries = core.knowledge_search_words(state.DB, _match(query), docs, CANDIDATES)
-    similar = await _vector(query, vector_queries, cache, internal=internal) if vectors else []
-    ranked = core.knowledge_rank_candidates(state.DB, words, similar, (RRF_K, CANDIDATES), cache,
-                                             (vectors, internal), _source_conn)
-    if ranked is None:
-        return []
-    found, texts = ranked
+    lookup = core.KnowledgeSearch(state.DB, query, docs, _match, CANDIDATES, vectors, internal)
+    similar = await _vector(query, lookup.queries, cache, internal=internal) if lookup.queries is not None else []
+    texts = lookup.rank(state.DB, similar, RRF_K, cache, _source_conn)
     scores = None
     if texts is not None:
         try:
@@ -376,7 +361,7 @@ async def _search(uid: int, query: str, docs: dict, k: int, cache: dict, vectors
         except SourceError as e:
             cache["down"] = True
             log.warning("знания: переранжирование не прошло (%s)", e.code)
-    return core.knowledge_hits(found, scores, docs, k, Hit)
+    return lookup.hits(scores, k, Hit)
 
 
 async def search(uid: int, query: str, *, kb_ids=(), attachment_ids=(), k: int = TOP_K,

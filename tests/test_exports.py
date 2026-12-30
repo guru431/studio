@@ -414,5 +414,5 @@ def test_export_words_match_the_page_and_every_word_call_is_translated():
                     used |= {t.value for t in texts if isinstance(t, ast.Constant)}
     native = (APP / "studio_native" / "src" / "export.rs").read_text(encoding="utf-8")
     used.update(re.findall(r'\b(?:self|labels)\.(?:word|format)\(\s*"([^"]+)"', native))
-    assert used and used <= set(exports.ENGLISH), used - set(exports.ENGLISH)
-    assert set(exports.ENGLISH) - used <= {"Перевод"}           # translate.TEXT_STEM — через имя константы
+    assert used
+    assert set(exports.ENGLISH) == used

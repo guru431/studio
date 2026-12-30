@@ -204,6 +204,21 @@ fn bridge_turn_reservation<'py>(
 }
 
 #[pyfunction]
+fn bridge_prior_receipt<'py>(
+    records: &Dict<'py>,
+    key: &Obj<'py>,
+    now: &Obj<'py>,
+    lifetime: f64,
+    maximum: usize,
+) -> PyResult<Option<Obj<'py>>> {
+    if key.is_none() {
+        return Ok(None);
+    }
+    crate::tab_state::expire_receipts(records, now.call0()?.extract()?, lifetime, maximum)?;
+    records.get_item(key)
+}
+
+#[pyfunction]
 fn bridge_receipt_start<'py>(
     records: &Dict<'py>,
     key: &Obj<'py>,
@@ -246,6 +261,31 @@ fn bridge_receipt_abort<'py>(
         task.call_method1("add_done_callback", (done,))?;
     }
     Ok(())
+}
+
+#[pyfunction]
+fn return_turn(initiator: &Obj<'_>, owner: &Obj<'_>) -> PyResult<()> {
+    initiator.call0()?;
+    owner.call0()?;
+    Ok(())
+}
+
+#[pyfunction]
+fn bridge_abort_turn<'py>(
+    records: &Dict<'py>,
+    key: &Obj<'py>,
+    error: &Obj<'py>,
+    watch: Triple<'py>,
+    undo: Pair<'py>,
+    unwatch: &Obj<'py>,
+) -> PyResult<()> {
+    unwatch.call1(watch)?;
+    let py = records.py();
+    let restore = py.import("functools")?.call_method1(
+        "partial",
+        (wrap_pyfunction!(return_turn, py)?, undo.0, undo.1),
+    )?;
+    bridge_receipt_abort(records, key, error, &restore)
 }
 
 #[pyfunction]
@@ -394,6 +434,8 @@ pub(super) fn cli_prepare_request<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(bridge_abort_turn, m)?)?;
+    m.add_function(wrap_pyfunction!(bridge_prior_receipt, m)?)?;
     m.add_class::<BridgeInitiator>()?;
     m.add_class::<BridgeMemberTurn>()?;
     m.add_class::<BridgeMirrorTurn>()?;

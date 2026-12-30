@@ -26,7 +26,6 @@ CHECK_KEY: его показывает панель, а провал служб�
 set-email — недостающая почта учётки; recover-email — замена почты, выключение кодов входа и/или сброс приложения-аутентификатора учётки, у
 которой нет доступа к ящику или сломан SMTP (recover_email). Обе читают значения из stdin, выводят только id.
 """
-import base64
 import os
 import re
 import secrets
@@ -238,28 +237,7 @@ def _rotated_copy(conn: sqlite3.Connection, cfg: config.Config, new_key: str) ->
 
 def rotate_data_key(target: Path, values: dict[str, str]) -> int:
     """Export an original backup and a verified rotated candidate without modifying the installed pair."""
-    import media_spool
-
-    target = target.absolute()
-    backup = target.with_name(target.name + ".before")
-    new_key = values.get("STUDIO_NEW_DATA_KEY", "")
-    try:
-        cfg = config.load()
-        Fernet(new_key)
-        if not core.operator_rotation_ready(cfg, target, backup, new_key, base64.urlsafe_b64decode, media_spool):
-            print("Завершите или удалите прерванные задания «Медиа» с разовым прокси перед ротацией", file=sys.stderr)
-            return 2
-    except (ValueError, RuntimeError, OSError):
-        print("Проверьте исходную базу, новый ключ STUDIO_NEW_DATA_KEY и свободный путь для копий", file=sys.stderr)
-        return 2
-
-    try:
-        core.snapshot_rotation(cfg, target, backup, new_key, _BACKUP_NAMES, (db, _rotated_copy, _check_copy))
-    except (OSError, sqlite3.Error, ValueError, TypeError, InvalidToken):
-        print("Ротация не выполнена. Проверьте схему, ключ, целостность базы и свободное место", file=sys.stderr)
-        return 1
-    print("Проверенная копия и резервная копия исходной базы готовы")
-    return 0
+    return core.operator_rotate(sys.modules[__name__], target, values)
 
 
 def verify_backup(path: "str | Path | None" = None) -> dict:
@@ -303,14 +281,7 @@ def verify_command(argv: list[str]) -> int:
     """verify-backup [ПУТЬ]: итог JSON в stdout; 0 — поднимается (или пропуск: копия новее кода), 1 — нет,
     2 — копии нет. Без пути
     (новейшая копия, ночной юнит) краткий итог — в рабочую базу; не записался — только предупреждение."""
-    try:
-        state.CFG = config.load()
-    except RuntimeError as e:
-        print(e, file=sys.stderr)
-        return 2
-    out = verify_backup(argv[0] if argv else None)
-    print(core.json_encode(out, ensure_ascii=False, indent=1))
-    return core.snapshot_verify_result(state.CFG, out, not argv, db, record_check, sys.stderr)
+    return core.operator_verify(sys.modules[__name__], argv)
 
 
 def reconcile_media(source: Path, folder: Path, *, list_paths=False) -> dict:
@@ -380,38 +351,8 @@ def rehearsal(source: Path, record: Path | None = None) -> int:
 
 
 def main(argv: list[str]) -> int:
-    try:
-        command, args = core.operator_command(argv, os.environ.get("STUDIO_MEDIA_DIR"), config.load, _newest_backup,
-                                              lambda: read_pairs(sys.stdin.read()))
-    except ValueError as exc:
-        print(exc, file=sys.stderr)
-        return 1 if argv[0] == "rehearse-restore" and len(argv) == 3 else 2
-    handlers = {"set-email": set_email, "recover-email": recover_email, "create-admin": create_admin, "backup": backup,
-                "verify-backup": verify_command, "rotate-data-key": rotate_data_key}
-    if command in handlers:
-        return handlers[command](*args)
-    if command == "migration-backup":
-        try:
-            return migration_backup(config.load())
-        except (OSError, sqlite3.Error, RuntimeError) as exc:
-            print(f"migration backup failed ({type(exc).__name__})", file=sys.stderr)
-            return 1
-    if command == "rehearse-restore":
-        return rehearsal(*args) if args[0] is not None else 1
-    if command == "record-rehearsal":
-        with closing(db.connect(config.load().db_path)) as conn:
-            _record_result(conn, "restore_rehearsal", {"ok": args[0], "at": clock.NOW()})
-        return 0
-    if command == "reconcile-media":
-        try:
-            report = reconcile_media(args[0], args[1], list_paths=args[2])
-        except (OSError, sqlite3.Error, ValueError, TypeError):
-            print("сверка медиа не выполнена: копия или хранилище недоступны либо повреждены", file=sys.stderr)
-            return 1
-        print(core.json_encode(report, ensure_ascii=False))
-        return 0
-    print(USAGE, file=sys.stderr)
-    return 2
+    return core.operator_run(sys.modules[__name__], argv, os.environ.get("STUDIO_MEDIA_DIR"),
+                             lambda: read_pairs(sys.stdin.read()))
 
 
 if __name__ == "__main__":

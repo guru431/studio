@@ -300,7 +300,7 @@ fn office_djvu_pdf<'py>(
 }
 
 #[pyfunction]
-fn office_preview_stage<'py>(
+pub(super) fn office_preview_stage<'py>(
     directory: &V<'py>,
     data: &V<'py>,
     suffix: &str,
@@ -321,13 +321,21 @@ fn office_preview_stage<'py>(
 }
 
 #[pyfunction]
+#[pyo3(signature = (directory, suffix, opener, limit, error, empty_djvu=None))]
 fn office_preview_result<'py>(
     directory: &V<'py>,
     suffix: &str,
     opener: &V<'py>,
     limit: usize,
     error: &V<'py>,
+    empty_djvu: Option<&str>,
 ) -> PyResult<V<'py>> {
+    if let Some(name) = empty_djvu {
+        let output = directory.call_method1("joinpath", (name,))?;
+        if output.call_method0("stat")?.getattr("st_size")?.eq(0)? {
+            return Ok(PyBytes::new(directory.py(), b"\x0c").into_any());
+        }
+    }
     let path = directory.call_method1("joinpath", (format!("source{suffix}"),))?;
     let file = opener.call1((path,))?;
     let data = close(&file, file.call_method1("read", (limit.saturating_add(1),)))?;
@@ -338,7 +346,7 @@ fn office_preview_result<'py>(
 }
 
 #[pyfunction]
-fn pdf_crop_text<'py>(
+pub(super) fn pdf_crop_text<'py>(
     data: &V<'py>,
     boxes: Vec<(f64, f64, f64, f64)>,
     open: &V<'py>,
@@ -349,7 +357,7 @@ fn pdf_crop_text<'py>(
 }
 
 #[pyfunction]
-fn pdf_spread_images<'py>(
+pub(super) fn pdf_spread_images<'py>(
     data: &V<'py>,
     texts: &V<'py>,
     right_first: bool,
@@ -379,12 +387,12 @@ fn pdf_merge_source<'py>(data: &V<'py>, output: &V<'py>, error: &V<'py>) -> PyRe
 }
 
 #[pyfunction]
-fn pdf_thumbnail_data(data: &V<'_>, side: Option<bool>) -> PyResult<String> {
+pub(super) fn pdf_thumbnail_data(data: &V<'_>, side: Option<bool>) -> PyResult<String> {
     with_image(data, None, |image| pdf_thumbnail(image, side))
 }
 
 #[pyfunction]
-fn file_merge_source<'py>(
+pub(super) fn file_merge_source<'py>(
     source: Pair<'py>,
     sheet: &V<'py>,
     plain: &V<'py>,

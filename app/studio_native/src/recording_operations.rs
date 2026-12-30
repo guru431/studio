@@ -16,6 +16,7 @@ use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
+use std::sync::Mutex;
 type D<'py> = Bound<'py, PyDict>;
 type Triple<'py> = (V<'py>, V<'py>, V<'py>);
 type Upload<'py> = (String, String, Option<u64>, V<'py>);
@@ -113,11 +114,60 @@ fn recording_playback_block(
     let bytes = py.detach(move || -> std::io::Result<Vec<u8>> {
         let mut file = File::open(path)?;
         file.seek(SeekFrom::Start(offset))?;
-        let mut block = Vec::new();
-        file.take(1 << 20).read_to_end(&mut block)?;
-        Ok(block)
+        read_part(&mut file)
     })?;
     Ok(PyBytes::new(py, &bytes))
+}
+
+fn read_part(file: &mut File) -> std::io::Result<Vec<u8>> {
+    let mut block = Vec::new();
+    file.take(1 << 20).read_to_end(&mut block)?;
+    Ok(block)
+}
+
+enum Input {
+    Pending(PathBuf),
+    Active(File),
+    Closed,
+}
+
+// Один дескриптор для готового временного файла. При отмене save_stream читатель
+// может ещё работать в пуле. Закрытие ждёт текущего чтения без GIL и запрещает новые.
+#[pyclass(frozen, module = "studio_native._core")]
+struct RecordingPlayback(Mutex<Input>);
+
+#[pymethods]
+impl RecordingPlayback {
+    #[new]
+    fn new(path: PathBuf) -> Self {
+        Self(Mutex::new(Input::Pending(path)))
+    }
+
+    fn read<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+        let bytes = py.detach(|| -> std::io::Result<Vec<u8>> {
+            let mut input = self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Input::Pending(path) = &*input {
+                *input = Input::Active(File::open(path)?);
+            }
+            match &mut *input {
+                Input::Active(file) => read_part(file),
+                _ => Ok(Vec::new()),
+            }
+        })?;
+        Ok(PyBytes::new(py, &bytes))
+    }
+
+    fn close(&self, py: Python<'_>) {
+        py.detach(|| {
+            *self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Input::Closed;
+        })
+    }
 }
 
 #[pyfunction]
@@ -354,6 +404,7 @@ fn recording_to_chat(
     )
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<RecordingPlayback>()?;
     m.add_function(wrap_pyfunction!(recording_probe, m)?)?;
     m.add_function(wrap_pyfunction!(recording_clean_temp, m)?)?;
     m.add_function(wrap_pyfunction!(recording_clear_worker, m)?)?;

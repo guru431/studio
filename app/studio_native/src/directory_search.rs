@@ -364,7 +364,7 @@ fn catalogue_results<'py>(
 }
 
 #[pyfunction]
-fn catalogue_book_selection<'py>(
+pub(super) fn catalogue_book_selection<'py>(
     uid: &Obj<'py>,
     rows: &List<'py>,
     number: i64,

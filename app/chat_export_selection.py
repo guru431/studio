@@ -41,10 +41,7 @@ class SelectionHTML(HTMLParser):
         self.selection = core.Selection()
 
     def handle_starttag(self, tag, attrs):
-        try:
-            self.selection.start(tag, attrs)
-        except ValueError:
-            raise HTTPException(413, {'code': 'selection_large', 'message': 'выделите меньший фрагмент'}) from None
+        self.selection.start(tag, attrs)
 
     def handle_endtag(self, tag):
         self.selection.end(tag)
@@ -54,7 +51,4 @@ class SelectionHTML(HTMLParser):
 
 
 def selection_html(fragment: str) -> str:
-    try:
-        return core.dialog_selection_document(SelectionHTML(), fragment, CSS)
-    except ValueError:
-        raise HTTPException(422, {'code': 'selection_empty', 'message': 'сначала выделите текст в чате'}) from None
+    return core.dialog_selection_document(SelectionHTML(), fragment, CSS, HTTPException)

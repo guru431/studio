@@ -282,38 +282,10 @@ async def chunk(conn, model: str, text: str, source: str, target: str, on_delta,
         async with opened as r:
             if r.status_code != 200:
                 await r.aread()
-                if routed:
-                    own = cleaner_route.refusal(r)
-                    if r.status_code == 404 and own is not None and own[0] == "chat":
-                        raise ContextLost(cleaner_route.words(r))
-                    raise TranslateError(cleaner_route.failure(r, conn))
-                if r.status_code == 503:
-                    raise Busy(upstream.message(r) or "карта занята")
-                raise TranslateError(upstream.gateway_error(r, conn))
+                core.translation_rejection(r, conn, routed)
             async for line in r.aiter_lines():
-                try:
-                    pieces = stream.feed(line)
-                except ValueError as exc:
-                    raise TranslateError(str(exc)) from None
-                if pieces is None:
+                if not stream.receive(line, on_delta):
                     break
-                for piece in pieces:
-                    on_delta(piece)
-    except upstream.UpstreamRefused as e:
-        raise TranslateError(cleaner_route.unreachable(e, conn) if routed else upstream.refused_words(e, conn)) from None
-    except httpx.TimeoutException as e:
-        raise TranslateError(cleaner_route.down(e, READ_SEC) if routed else f"шлюз не ответил за {READ_SEC} с") from None
-    except httpx.HTTPError as e:
-        raise TranslateError(cleaner_route.down(e, READ_SEC) if routed else f"шлюз недоступен: {type(e).__name__}") from None
-    except HTTPException as e:                   # Cleaner не настроен (`cleaner_route.stream`): данные не отправлены
-        raise TranslateError(e.detail["message"]) from None
-    try:
-        answer = stream.finish()
-    except OverflowError as exc:
-        raise Cut(str(exc)) from None
-    except ValueError as exc:
-        raise TranslateError(str(exc)) from None
-    result = core.translation_answer(answer, text, context)
-    if not result:
-        raise TranslateError(EMPTY)
-    return result
+    except (upstream.UpstreamRefused, httpx.HTTPError, HTTPException) as e:
+        raise core.document_transport_error(e, conn, False, routed) from None
+    return stream.complete(text, context)

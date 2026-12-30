@@ -37,7 +37,7 @@ fn dialog_diff_read(
 }
 
 #[pyfunction]
-fn dialog_pdf_source(py: Python<'_>, path: PathBuf, document: &str) -> PyResult<()> {
+pub(super) fn dialog_pdf_source(py: Python<'_>, path: PathBuf, document: &str) -> PyResult<()> {
     py.detach(move || {
         let mut options = OpenOptions::new();
         options.create_new(true).write(true);

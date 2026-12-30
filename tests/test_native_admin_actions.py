@@ -3,9 +3,24 @@ from contextlib import closing
 import sqlite3
 from types import SimpleNamespace
 
+from fastapi import HTTPException
 import pytest
 
 from studio_native import core
+
+
+def test_smtp_change_requires_current_session_and_admin_before_comparison():
+    calls = []
+
+    def current():
+        calls.append("read")
+        return {"host": "updated.example.test"}
+
+    checks = lambda _: calls.append("session"), lambda _: calls.append("admin")
+    with pytest.raises(HTTPException) as exc:
+        core.admin_check_settings(object(), {"host": "old.example.test"}, checks, current, "SMTP", HTTPException)
+    assert calls == ["session", "admin", "read"]
+    assert exc.value.status_code == 409 and exc.value.detail["code"] == "smtp_changed"
 
 
 def test_allowlist_conflict_and_invalid_entry_do_not_publish():

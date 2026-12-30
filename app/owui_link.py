@@ -113,13 +113,11 @@ class Link:
         return core.owui_idle(self.started, self.turns, bool(self.watchers), self.since, clock.NOW(), IDLE_CLOSE_SEC)
 
     def _released(self) -> None:
-        if not self.watchers and not self.turns:
-            self.since = clock.NOW()
+        core.owui_link_released(self, clock.NOW)
 
     def hurry(self) -> None:
         """Соединение нужно сейчас: прервать паузу перед следующей попыткой (идущей попытке это не нужно)."""
-        if self.state in ("down", "unsupported"):
-            self.wake.set()
+        core.owui_hurry(self)
 
     # ---- наблюдатели ----
 
@@ -132,14 +130,14 @@ class Link:
     # ---- работа ----
 
     async def _run(self) -> None:
-        pause = 1
+        pause = 0
         try:
             while True:
                 self.state = "connecting"
                 self.wake.clear()
                 try:
                     await self._open()
-                    pause = 1
+                    pause = 0
                     if await self._pump():
                         log.info("owui %d: соединение закрыто по простою", self.acc.id)
                         return
@@ -152,18 +150,17 @@ class Link:
                     self.sid = None
                     await self._close_transport()
                     core.owui_settled(self, asyncio.Event)
-                if self._idle():
+                reconnect = core.owui_reconnect(self, pause, RECONNECT_MAX_SEC)
+                if reconnect is None:
                     log.info("owui %d: соединение закрыто по простою", self.acc.id)
                     return
-                await self._pause(pause)
-                pause = min(pause * 2, RECONNECT_MAX_SEC)
+                pause, wait = reconnect
+                if wait:
+                    await self._pause(pause)
         finally:
             core.owui_link_closed(LINKS, self)
 
     async def _pause(self, seconds: float) -> None:
-        if self.wake.is_set():
-            self.wake.clear()
-            return
         sleeper = asyncio.ensure_future(clock.SLEEP(seconds))
         waker = asyncio.ensure_future(self.wake.wait())
         try:

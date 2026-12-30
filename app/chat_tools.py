@@ -10,7 +10,7 @@ Cleaner (`chat.StreamTask._read_model`). Спека 2026-11-21-studio-source-cap
 - `run_part` (спека 2026-11-25-studio-skills-status-local-models, п. 7): часть задачи отдельным запросом — исполняет
   `chat_parts.run` (сюда — только описание, счёт и отказы: `chat_parts` импортирует этот модуль).
 
-Новый инструмент: спецификация, строка в `KIND_OF`, ветка в `call`. В журнал — ничего: вопрос, ответ, план и
+Новый инструмент: спецификация, строка в `KIND_OF`, ветка в `chat_actions.rs`. В журнал — ничего: вопрос, ответ, план и
 запрос пишет только шаг в `messages.tools` и `messages.todo`, текст памяти — только `user_memory` шифром."""
 
 from fastapi import HTTPException
@@ -226,25 +226,8 @@ async def call(task, call) -> dict:
     """Вызов встроенного инструмента: шаг ответа. `ask_user` с верными аргументами ставит ход на паузу
     (`task.paused`): шаг даст ответ пользователя (`answer_step`). Внутри части (`task.part`) имена PART_EXCLUDED —
     отказ NOT_IN_PART; `run_part`, дошедший сюда, модели не предлагали — web.NOT_OFFERED."""
-    if getattr(task, "part", None) is not None and call.name in PART_EXCLUDED:
-        return ({"kind": KIND_OF[call.name], "error": NOT_IN_PART}
-                | ({"action": "save"} if call.name == "memory_save" else {}))
-    if call.name == "run_part":
-        return part_refusal(call, web.NOT_OFFERED)
-    if call.name == "todo_write":
-        return _todo(task, call)
-    if call.name in ("memory_save", "memory_forget"):
-        return await _memory(task, call)
-    if call.name == "knowledge_search":
-        return await _knowledge(task, call)
-    if call.name in chat_native_tools.NAMES:
-        return await chat_native_tools.call(task, call.name, _args(call.arguments) or {})
-    if call.name == "create_document":
-        return await chat_documents.create(task, call.arguments)
-    if call.name == "sum_table":
-        return chat_tables.call(task, _args(call.arguments) or {})
-    view = _ask_view(call.arguments)
-    if view is None:
-        return {"kind": "ask", "error": BAD_ARGS}
-    await chat_pending.pause(task, "ask", call, view)
-    return {"kind": "ask", "question": view["question"]}
+    operation, step = core.chat_builtin(task, call)
+    if operation is None:
+        return step
+    result = await operation
+    return step if step is not None else result

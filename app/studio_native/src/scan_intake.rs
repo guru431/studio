@@ -99,7 +99,7 @@ pub(super) fn scan_tiff_input<'py>(
 }
 
 #[pyfunction]
-fn scan_admit(
+pub(super) fn scan_admit(
     uid: i64,
     conn: &V<'_>,
     source: &V<'_>,
@@ -121,7 +121,7 @@ fn scan_admit(
 }
 
 #[pyfunction]
-fn scan_track(
+pub(super) fn scan_track(
     jobs: &V<'_>,
     job: &V<'_>,
     sid: &V<'_>,
@@ -135,6 +135,8 @@ fn scan_track(
 }
 
 #[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (uid, engine, name, upload, alive, create, error, handwriting=false))]
 fn scan_accept_upload<'py>(
     uid: i64,
     engine: Triple<'py>,
@@ -143,6 +145,7 @@ fn scan_accept_upload<'py>(
     alive: &V<'py>,
     create: &V<'py>,
     error: &V<'py>,
+    handwriting: bool,
 ) -> PyResult<(V<'py>, usize)> {
     let py = name.py();
     let (numbers, saved, formats) = upload;
@@ -159,6 +162,9 @@ fn scan_accept_upload<'py>(
     let pages = scan_waiting(&numbers, if photos { &saved } else { &none })?;
     let count = pages.len();
     let args = obj!(py,"origin"=>"section","source_media_id"=>if photos {none}else{saved.get_item(0)?},"pages"=>pages,"mcp_source"=>engine.2);
+    if handwriting {
+        args.set_item("handwriting", true)?;
+    }
     Ok((
         create.call((uid, engine.0, engine.1, name), Some(&args))?,
         count,

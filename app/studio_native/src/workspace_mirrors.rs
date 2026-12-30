@@ -11,9 +11,9 @@ use crate::{
     mirror_sync::{
         MirrorTransfer, mirror_begin_manual, mirror_destination_valid, mirror_resolution,
     },
-    mirror_tasks::{mirror_attach, mirror_reminder, mirror_tree_plan},
+    mirror_tasks::{mirror_attach, mirror_discovery, mirror_reminder, mirror_tree_plan},
     mirror_transfer::{mirror_auto_action, mirror_same_address},
-    mirror_view::mirror_exclusions,
+    mirror_view::{copy_matches, mirror_exclusions},
     project_state::mirror_source_info,
     sqlite::Obj,
     workspace_previews::denied,
@@ -28,6 +28,7 @@ type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Four<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type Jobs<'py> = (Dict<'py>, Dict<'py>);
 type Exclusions = (Vec<String>, Option<Vec<String>>);
+type Preview<'py> = (&'static str, Dict<'py>, bool);
 
 #[pyclass(frozen)]
 struct WorkspaceMirrors {
@@ -224,6 +225,204 @@ impl WorkspaceMirrors {
 
     fn source<'py>(&self, data: &Dict<'py>) -> PyResult<Pair<'py>> {
         self.valid(data.py(), mirror_source_info(data))
+    }
+
+    fn listing_failure<'py>(
+        &self,
+        db: &Obj<'py>,
+        aid: &Obj<'py>,
+        error: &Obj<'py>,
+        old: &Obj<'py>,
+        groups: &Obj<'py>,
+    ) -> PyResult<Obj<'py>> {
+        let detail = error.getattr("detail")?;
+        if detail.call_method1("get", ("code",))?.ne("busy")?
+            || detail.call_method1("get", ("message",))?.ne(old)?
+            || groups.call1((aid,))?.is_truthy()?
+        {
+            return Ok(error.clone());
+        }
+        let name = mirror_agent_record(db, aid, true)?.get_item(0)?;
+        self.refuse.bind(db.py()).call1((
+            409,
+            "unsupported",
+            format!(
+                "Обновите мост на компьютере «{name}», чтобы он пропускал открытые базы SQLite"
+            ),
+        ))
+    }
+
+    fn needs_address(&self, row: &Obj<'_>, links: &Dict<'_>, groups: &Obj<'_>) -> PyResult<bool> {
+        if !row.get_item("root")?.is_none() {
+            return Ok(false);
+        }
+        let aid = row.get_item("agent")?;
+        let refuse = self.refuse.bind(row.py());
+        if !links.contains(&aid)? {
+            return Err(denied(refuse, 409, "offline", "компьютер не на связи"));
+        }
+        if !groups.call1((aid,))?.is_truthy()? {
+            return Err(denied(
+                refuse,
+                409,
+                "unsupported",
+                "Обновите мост на компьютере копии",
+            ));
+        }
+        Ok(true)
+    }
+
+    fn discover<'py>(
+        &self,
+        db: &Obj<'py>,
+        request: &Obj<'py>,
+        target: (i64, Obj<'py>, Obj<'py>),
+        links: &Dict<'py>,
+        checks: Triple<'py>,
+    ) -> PyResult<Option<Bound<'py, PyTuple>>> {
+        let (aid, pid, destination) = target;
+        let (guard, owner, capable) = checks;
+        guard.call1((request, aid, &pid))?;
+        if !destination.is_none() {
+            owner.call1((request, &destination))?;
+        }
+        if !links.contains(aid)? {
+            return Err(denied(
+                self.refuse.bind(db.py()),
+                409,
+                "offline",
+                "компьютер не на связи",
+            ));
+        }
+        if !capable.call1((aid,))?.is_truthy()? {
+            return Ok(None);
+        }
+        let uid = request
+            .getattr("state")?
+            .getattr("user")?
+            .getattr("id")?
+            .extract()?;
+        mirror_discovery(db, uid, aid, &pid, &destination).map(Some)
+    }
+
+    fn preview_request<'py>(&self, row: &Obj<'py>, location: &Obj<'py>) -> PyResult<Preview<'py>> {
+        let py = row.py();
+        let project = row.get_item("project")?;
+        if project.is_truthy()? {
+            Ok((
+                "mirror_scan",
+                obj!(py,"project"=>project,"passive"=>true),
+                false,
+            ))
+        } else {
+            let name = location.call1((row,))?.get_item("name")?;
+            Ok((
+                "mirror_destination",
+                obj!(py,"root"=>row.get_item("root")?,"name"=>name,"passive"=>true),
+                true,
+            ))
+        }
+    }
+
+    fn preview_source<'py>(
+        &self,
+        agent: &Obj<'py>,
+        response: &Obj<'py>,
+        destination: bool,
+        links: &Dict<'py>,
+        checks: Pair<'py>,
+    ) -> PyResult<Option<(Obj<'py>, bool)>> {
+        if destination {
+            checks.0.call1((agent, self.project(response)?))?;
+        }
+        let Some(link) = links.get_item(agent)? else {
+            return Ok(None);
+        };
+        if !link.is_truthy()? || response.call_method1("get", ("entries",))?.is_none() {
+            return Ok(None);
+        }
+        let windows = link
+            .getattr("hello")?
+            .call_method1("get", ("platform",))?
+            .eq("win32")?;
+        Ok(Some((checks.1.call1((response,))?, windows)))
+    }
+
+    fn failed(
+        &self,
+        progress: &Dict<'_>,
+        pair: Pair<'_>,
+        error: &Obj<'_>,
+        automatic: bool,
+        logger: &Obj<'_>,
+    ) -> PyResult<()> {
+        let py = progress.py();
+        let detail = if error.is_none() {
+            obj!(py,"code"=>"mirror","message"=>"Синхронизация прервана").into_any()
+        } else if error.is_instance(self.http.bind(py))? {
+            error.getattr("detail")?
+        } else {
+            let label = if automatic {
+                "зеркало %d→%d после хода: %s"
+            } else {
+                "зеркало %d→%d: %s"
+            };
+            logger.call_method1(
+                "warning",
+                (
+                    label,
+                    pair.0.get_item("id")?,
+                    pair.1.get_item("id")?,
+                    error.get_type().name()?,
+                ),
+            )?;
+            obj!(py,"code"=>"mirror","message"=>"Не удалось синхронизировать зеркало").into_any()
+        };
+        progress.set_item("state", "failed")?;
+        progress.set_item("error", detail)
+    }
+
+    fn match_folders(
+        &self,
+        items: &Bound<'_, PyList>,
+        response: &Obj<'_>,
+        error: &Obj<'_>,
+    ) -> PyResult<()> {
+        if error.is_none() {
+            return copy_matches(items, &response.call_method1("get", ("items",))?);
+        }
+        let code = error.getattr("detail")?.call_method1("get", ("code",))?;
+        if matches!(
+            code.extract::<&str>().ok(),
+            Some("closed" | "pin_locked" | "offline")
+        ) {
+            return Err(PyErr::from_value(error.clone()));
+        }
+        Ok(())
+    }
+
+    fn folder_results<'py>(
+        &self,
+        request: &Obj<'py>,
+        cid: i64,
+        row: &Obj<'py>,
+        items: &Obj<'py>,
+        complete: bool,
+        checks: Triple<'py>,
+    ) -> PyResult<Dict<'py>> {
+        let (owned, session, verify) = checks;
+        owned.call1((request, cid))?;
+        let digest = request.getattr("state")?.getattr("digest")?;
+        if !session.call1((digest,))?.is_truthy()? {
+            return Err(denied(
+                self.refuse.bind(request.py()),
+                409,
+                "closed",
+                "Сеанс Студии закрыт",
+            ));
+        }
+        verify.call1((row,))?;
+        Ok(obj!(request.py(),"items"=>items,"complete"=>complete))
     }
 
     fn catalog<'py>(&self, data: &Obj<'py>) -> PyResult<(Dict<'py>, bool)> {

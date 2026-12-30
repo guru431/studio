@@ -102,18 +102,12 @@ def secret(item):
         raise refused("Ключ MCP не расшифрован — введите его заново") from None
 
 
-def public(item, uid=None):
-    return core.mcp_server_card(state.DB, item, uid)
-
-
 def servers(uid, *, enabled_only=False):
     return core.mcp_list_servers(state.DB, uid, enabled_only, _gate)
 
 
 def selected(uid, ids):
-    if not core.mcp_ids_valid(ids, MAX_SERVERS):
-        raise refused("Выберите не больше 16 подключений MCP", "invalid", 422)
-    return [row(uid, sid) for sid in ids]
+    return core.mcp_selected_servers(uid, ids, MAX_SERVERS, row, refused)
 
 
 def present(uid, raw):
@@ -127,49 +121,29 @@ def _address(url):
     return core.mcp_address_key(httpx.URL(url), upstream.DEFAULT_PORTS)
 
 
-def _values(body, old=None):
-    if not core.mcp_name_valid(body.name) or not upstream.is_allowed(body.url) or httpx.URL(body.url).fragment:
-        raise refused("Укажите имя и адрес MCP из списка разрешённых адресов администратора", "invalid", 422)
-    # Сохранённые реквизиты разрешены только для прежнего адреса.
-    try:
-        return core.mcp_saved_fields(body, old, FORBIDDEN, (secret, _address, security.encrypt, HTTPException))
-    except ValueError as exc:
-        raise refused(str(exc), "invalid", 422) from None
-
-
 def list_for(uid):
-    return {"items": [public(item, uid) for item in servers(uid)]}
+    return core.mcp_server_list(state.DB, uid, servers(uid))
 
 
-def _save_values(uid, body, old=None):
-    try:
-        policy = core.mcp_save_policy(uid is None, body, old)
-    except ValueError as exc:
-        raise refused(str(exc), "invalid", 422) from None
-    return (*_values(body, old), *policy)
+def _save_for(uid, sid, body):
+    settings = MAX_SERVERS, FORBIDDEN, upstream.is_allowed, httpx.URL
+    secrets = secret, _address, security.encrypt, HTTPException
+    actions = row, protected_policy.protect_dialogs, mcp_sources.forget, refused
+    return core.mcp_save_server(state.DB, uid, sid, body, settings, secrets, actions)
 
 
 def create_for(uid, body):
-    values = _save_values(uid, body)
-    sid = core.mcp_add_server(state.DB, uid, values, MAX_SERVERS)
-    if sid is None:
-        raise refused("Не больше 16 подключений MCP")
-    return public(row(uid, sid, own=True), uid)
+    return _save_for(uid, None, body)
 
 
 def detail_for(uid, sid):
     """Имена заголовков без значений: как и токен, значения только записываются (ключ вида `X-Api-Key` не уносится
     с открытого устройства)."""
-    item = row(uid, sid, own=True)
-    return {**public(item, uid), "headers": dict.fromkeys(secret(item).get("headers", {}))}
+    return core.mcp_server_detail(state.DB, uid, row(uid, sid, own=True), secret)
 
 
 def update_for(uid, sid, body):
-    previous = row(uid, sid, own=True)
-    values = _save_values(uid, body, previous)
-    core.mcp_change_server(state.DB, uid, sid, previous, values, body.protected, protected_policy.protect_dialogs)
-    mcp_sources.forget(sid)
-    return public(row(uid, sid, own=True), uid)
+    return _save_for(uid, sid, body)
 
 
 def delete_for(uid, sid):
@@ -290,19 +264,8 @@ async def check(sid: int, request: Request):
     return await check_for(request.state.user.id, sid)
 
 
-class Session:
-    def __init__(self, item, *, uid, disabled_ok=False):
-        self.uid, self.sid = uid, item["id"]
-        self.owner_id = item["user_id"]
-        self.url, self.stamp = item["url"], item["secret_enc"]
-        self.disabled_ok = disabled_ok       # только «Проверить»: ходы и разделы выключенный сервер не зовут
-        self.session = None
-        self.version = None
-        self.instructions = None             # правила сервера из initialize — как прислал, режет chat_system
-        self.capabilities = {}
-        self.error = None                    # поле `error` последнего ответа JSON-RPC
-        self.trimmed = False                 # `tools` урезал список до MAX_TOOLS
-        self.seq = 0
+class Session(core.McpSession):
+    """HTTP-транспорт одной сессии MCP. Состояние согласования версии, каталог и счётчик запросов ведёт ядро."""
 
     def headers(self, *, rpc=True):
         return core.mcp_request_headers(self, rpc, FORBIDDEN, (secret, access.studio_user, httpx.Headers),
@@ -310,21 +273,17 @@ class Session:
 
     async def rpc(self, method, params=None, *, notification=False, max_bytes=MAX_BYTES, timeout=TIMEOUT,
                   offered_tool=None, confirmed_contract=None, on_call=None):
-        if method == "tools/call" and self.owner_id is None and mcp_catalog_policy.rule(self.sid)[0] != "inherit":
+        if core.mcp_contract_required(self, method, mcp_catalog_policy.rule):
             await self._require_tool_contract(params["name"], offered_tool, confirmed_contract)
         payload = core.mcp_start_request(self, method, params, notification)
         try:
-            require_destination(self.url)
-            headers = self.headers()
-            if on_call is not None:
-                on_call()
+            headers = self.checked_headers(require_destination, on_call)
             async with asyncio.timeout(timeout):
                 async with upstream.stream(SimpleNamespace(id=self.sid), "POST", self.url, keyless=True,
                                            headers=headers, json=payload, timeout=timeout) as response:
-                    core.mcp_response_header(self, method, response, refused)
-                    if notification:
+                    reply = self.response(method, response, notification, (max_bytes, RPC_DEPTH_MAX), refused)
+                    if reply is None:
                         return {}
-                    reply = core.McpReply(response.headers.get("content-type", ""), max_bytes, RPC_DEPTH_MAX, self.seq)
                     async for chunk in response.aiter_bytes():
                         result = reply.receive(self, chunk, refused)
                         if result is not None:
@@ -336,10 +295,8 @@ class Session:
             raise refused("MCP недоступен или вернул неверный ответ") from None
 
     async def initialize(self):
-        result = await self.rpc("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
-                                                "clientInfo": {"name": "Studio", "version": "1"}})
-        if not core.mcp_session_handshake(self, result, PROTOCOL):
-            raise refused("Версия протокола MCP не поддерживается")
+        result = await self.rpc("initialize", core.mcp_initialize(PROTOCOL))
+        self.negotiate(result, PROTOCOL, refused)
         try:
             await self.rpc("notifications/initialized", notification=True)
         except HTTPException:
@@ -351,23 +308,20 @@ class Session:
         if self.version is None:
             await self.initialize()
 
-    async def _pages(self, kind, maximum, invalid_list, invalid_page):
+    async def _pages(self, kind, maximum):
         await self.ensure()
         limits = PROMPT_TITLE_MAX, PROMPT_DESCRIPTION_MAX, PROMPT_ARGUMENTS_MAX, RESOURCE_URI_MAX
         pages = core.McpPages(kind, maximum, limits)
         while True:
             result = await self.rpc(*pages.request())
-            error, ready = pages.accept(result)
-            if error:
-                raise refused(invalid_list if error == "list" else invalid_page)
+            ready = pages.receive(result, refused)
             if ready is not None:
                 return ready
 
     async def tools(self):
         """Каталог инструментов до MAX_TOOLS с пометкой урезанного списка."""
         self.trimmed = False
-        tools, self.trimmed = await self._pages("tools", MAX_TOOLS, "MCP вернул неверный список инструментов",
-                                               "MCP вернул неверную страницу инструментов")
+        tools, self.trimmed = await self._pages("tools", MAX_TOOLS)
         return self._observe_tools(tools)
 
     def _observe_tools(self, tools):
@@ -384,35 +338,26 @@ class Session:
     async def prompts(self):
         """Подсказки сервера (`prompts/list` с листанием): не больше PROMPTS_MAX, неверные пропускаются, длинные
         подписи обрезаются."""
-        prompts, _ = await self._pages("prompts", PROMPTS_MAX, "MCP вернул неверный список подсказок",
-                                       "MCP вернул неверную страницу подсказок")
+        prompts, _ = await self._pages("prompts", PROMPTS_MAX)
         return prompts
 
     async def prompt(self, name, args):
         """Текст сообщений `user` подсказки (`prompts/get`), не длиннее PROMPT_TEXT_MAX."""
-        if not core.prompt_valid(name, args, PROMPT_ARGUMENTS_MAX, PROMPT_TEXT_MAX):
-            raise refused("Неверные параметры подсказки MCP", "invalid", 422)
+        params = self.prompt_request(name, args, PROMPT_ARGUMENTS_MAX, PROMPT_TEXT_MAX, refused)
         await self.ensure()
-        result = await self.rpc("prompts/get", {"name": name, "arguments": args})
-        text = core.mcp_prompt_text(result, PROMPT_TEXT_MAX)
-        if not text.strip():
-            raise refused("MCP вернул подсказку без текста")
-        return text
+        result = await self.rpc("prompts/get", params)
+        return self.prompt_result(result, PROMPT_TEXT_MAX, refused)
 
     async def resources(self):
         """Ресурсы сервера (`resources/list` с листанием): не больше RESOURCES_MAX словарей с `uri`-строкой."""
-        found, _ = await self._pages("resources", RESOURCES_MAX, "MCP вернул неверный список ресурсов",
-                                     "MCP вернул неверную страницу ресурсов")
+        found, _ = await self._pages("resources", RESOURCES_MAX)
         return found
 
     async def read_resource(self, uri):
         """Текст ресурса `uri` (`resources/read`): текстовые части подряд, не больше RESOURCE_MAX байт UTF-8."""
         await self.ensure()
         result = await self.rpc("resources/read", {"uri": uri}, max_bytes=8 * RESOURCE_MAX)
-        text = core.mcp_resource_text(result, RESOURCE_MAX)
-        if text is None:
-            raise refused("Ресурс MCP больше 1 МиБ")   # = RESOURCE_MAX
-        return text
+        return self.resource_result(result, RESOURCE_MAX, refused)
 
     async def close(self):
         if not self.session:

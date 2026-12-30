@@ -34,7 +34,7 @@ fn update(db: &Obj<'_>, (first, second): (Query<'_>, Query<'_>)) -> PyResult<()>
 }
 
 #[pyfunction]
-fn translation_create(
+pub(super) fn translation_create(
     db: &Obj<'_>,
     identity: Fields<'_>,
     engine: Triple<'_>,
@@ -199,7 +199,7 @@ pub(super) fn translation_prior_text(
 }
 
 #[pyfunction]
-fn translation_requeue(db: &Obj<'_>, tid: &Obj<'_>, queued: &str) -> PyResult<()> {
+pub(super) fn translation_requeue(db: &Obj<'_>, tid: &Obj<'_>, queued: &str) -> PyResult<()> {
     update(db, translation_resume(tid, queued)?)
 }
 

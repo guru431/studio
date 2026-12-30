@@ -213,11 +213,7 @@ async def _listed(request, aid, op, **args):
     try:
         return await _ask(request, aid, op, **args)
     except HTTPException as error:
-        if error.detail.get("code") != "busy" or error.detail.get("message") != OLD_SQLITE or _groups(aid):
-            raise
-        name = core.mirror_agent_record(state.DB, aid, True)[0]
-        raise code._refuse(409, "unsupported",
-                           f"Обновите мост на компьютере «{name}», чтобы он пропускал открытые базы SQLite") from None
+        raise _checks.listing_failure(state.DB, aid, error, OLD_SQLITE, _groups) from None
 
 
 def _entries(data, *, missing=False, reasons=None, revisions=None):
@@ -281,11 +277,7 @@ async def _locate(request, aid):
 
 async def _address(request, other, background=False):
     """(копия, её `{name, folder}`) для записи; у копии-источника прежнего зеркала адреса ещё нет — спросить её мост."""
-    if other["root"] is None:
-        if other["agent"] not in bridge.LINKS:
-            raise code._refuse(409, "offline", "компьютер не на связи")
-        if not _groups(other["agent"]):
-            raise code._refuse(409, "unsupported", "Обновите мост на компьютере копии")
+    if _checks.needs_address(other, bridge.LINKS, _groups):
         cid = await _fill(request, other, background=background, timeout=25)
         other = _copy(cid) if cid is not None else None
         if other is None:
@@ -295,16 +287,13 @@ async def _address(request, other, background=False):
 
 @router.post("/discover")
 async def discover(aid: int, pid: str, request: Request, destination: int | None = None):
-    _owner(request, aid, pid)
-    if destination is not None:
-        project_access.owner(request, destination)
-    if aid not in bridge.LINKS:
-        raise code._refuse(409, "offline", "компьютер не на связи")
-    if not _can_discover(aid):
+    choices = _checks.discover(state.DB, request, (aid, pid, destination), bridge.LINKS,
+                               (_owner, project_access.owner, _can_discover))
+    if choices is None:
         return {"available": False, "devices": []}
     uid = request.state.user.id
     # Компьютеры, где копия группы уже есть, не опрашиваются: вторую копию туда не добавить.
-    agents, own, groups = core.mirror_discovery(state.DB, uid, aid, pid, destination)
+    agents, own, groups = choices
     if not agents:
         return {"available": True, "devices": []}
     source = await _ask(request, aid, "mirror_identity", project=pid, passive=True, timeout=5)
@@ -404,11 +393,8 @@ async def _sync(request, mine, other, selected, progress, comparison=None):
         state_x, state_y, confirmed = await asyncio.to_thread(transfer.states, comparison, reported)
         await _record(mine["id"], comparison.copy, state_x, state_y, clock.NOW(), revisions=confirmed)
         progress["state"] = "done"
-    except HTTPException as error:
-        progress.update(state="failed", error=error.detail)
-    except (InvalidToken, ValueError, OSError, sqlite3.Error) as error:
-        log.warning("зеркало %d→%d: %s", mine["id"], other["id"], type(error).__name__)
-        progress.update(state="failed", error={"code": "mirror", "message": "Не удалось синхронизировать зеркало"})
+    except (HTTPException, InvalidToken, ValueError, OSError, sqlite3.Error) as error:
+        _checks.failed(progress, (mine, other), error, False, log)
     finally:
         try:
             if started:
@@ -487,15 +473,12 @@ async def _preview_group(request, mine, proposed):
         agent = row["agent"]
         result = {"computer": row["computer"]}
         try:
-            if row["project"]:
-                data = await _listed(request, agent, "mirror_scan", project=row["project"], passive=True)
-            else:
-                data = await _listed(request, agent, "mirror_destination", root=row["root"], name=_where(row)["name"], passive=True)
-                _private_destination(agent, _pid(data))
-            link = bridge.LINKS.get(agent)
-            if link and data.get("entries") is not None:
-                result.update(await asyncio.to_thread(_preview_exclusions, _entries(data), prior, proposed,
-                                                      link.hello.get("platform") == "win32"))
+            op, fields, destination = _checks.preview_request(row, _where)
+            data = await _listed(request, agent, op, **fields)
+            source = _checks.preview_source(agent, data, destination, bridge.LINKS, (_private_destination, _entries))
+            if source is not None:
+                entries, windows = source
+                result.update(await asyncio.to_thread(_preview_exclusions, entries, prior, proposed, windows))
             else:
                 result["unavailable"] = True
         except (HTTPException, InvalidToken):
@@ -623,7 +606,7 @@ async def _auto(request, mine, other, progress, place):
     try:
         await _auto_compare(request, mine, other, progress, place)
     except BaseException:
-        progress.update(state="failed", error={"code": "mirror", "message": "Синхронизация прервана"})
+        _checks.failed(progress, (mine, other), None, True, log)
         raise
     finally:
         _release(other["agent"])
@@ -638,12 +621,8 @@ async def _auto_compare(request, mine, other, progress, place):
         comparison = await code.open_without_pin(request, source, lambda: code.open_without_pin(
             request, agent, lambda: _compare(request, mine, other, background=True, automatic=True), while_locked=True),
             while_locked=True)
-    except HTTPException as error:
-        progress.update(state="failed", error=error.detail)
-        return
-    except (InvalidToken, ValueError, OSError, sqlite3.Error) as error:
-        log.warning("зеркало %d→%d после хода: %s", mine["id"], other["id"], type(error).__name__)
-        progress.update(state="failed", error={"code": "mirror", "message": "Не удалось синхронизировать зеркало"})
+    except (HTTPException, InvalidToken, ValueError, OSError, sqlite3.Error) as error:
+        _checks.failed(progress, (mine, other), error, True, log)
         return
     selected = core.mirror_after_compare(state.DB, (mine, other), comparison, progress,
                                          (request.state.user.id, place, agent, DIFFERS), (Sync, push.notify_later, log))
@@ -745,15 +724,10 @@ async def copy_folders(cid: int, request: Request):
                 data = await _ask(request, aid, "mirror_candidates", name=place["name"] or "project", repositories=repos,
                                   passive=True, timeout=25)
             except HTTPException as error:
-                if error.detail.get("code") in ("closed", "pin_locked", "offline"):
-                    raise
+                _checks.match_folders(items, None, error)
             else:
-                core.copy_matches(items, data.get("items"))
-    _own_copy(request, cid)
-    if not code._session_open(request.state.digest):
-        raise code._refuse(409, "closed", "Сеанс Студии закрыт")
-    _check_address(row)
-    return {"items": items, "complete": complete}
+                _checks.match_folders(items, data, None)
+    return _checks.folder_results(request, cid, row, items, complete, (_own_copy, code._session_open, _check_address))
 
 
 @all_router.put("/{cid}/folder")

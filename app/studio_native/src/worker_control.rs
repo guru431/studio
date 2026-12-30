@@ -21,8 +21,29 @@ fn worker_budget(
     archive: &Value<'_>,
     free: &Value<'_>,
 ) -> PyResult<&'static str> {
+    let policy = (
+        job.getattr("tracker")?.getattr("track")?,
+        job.getattr("available")?.extract()?,
+    );
+    let (reason, available) = evaluate_budget(policy, output, working, limits, archive, || {
+        free.call0()?.extract()
+    })?;
+    if let Some(size) = available {
+        job.getattr("status")?.set_item("disk_free", size)?;
+    }
+    Ok(reason)
+}
+
+pub(super) fn evaluate_budget(
+    policy: (Value<'_>, u64),
+    output: (u64, u64),
+    working: (u64, u64),
+    limits: (u64, u64, u64),
+    archive: &Value<'_>,
+    free: impl FnOnce() -> PyResult<u64>,
+) -> PyResult<(&'static str, Option<u64>)> {
     let (mut maximum, reserve, floor) = limits;
-    let track = job.getattr("tracker")?.getattr("track")?;
+    let (track, quota) = policy;
     if track.is_truthy()? && track.call_method1("get", ("operation",))?.eq("unpack")? {
         maximum = archive
             .call0()?
@@ -31,22 +52,15 @@ fn worker_budget(
             .saturating_add(1);
     }
     let reason = worker_limit(
-        output.0,
-        output.1,
-        working.0,
-        working.1,
-        maximum,
-        reserve,
-        job.getattr("available")?.extract()?,
+        output.0, output.1, working.0, working.1, maximum, reserve, quota,
     );
     if reason.is_empty() {
-        let available = free.call0()?.extract::<u64>()?;
+        let available = free()?;
         if available < floor {
-            job.getattr("status")?.set_item("disk_free", available)?;
-            return Ok("space");
+            return Ok(("space", Some(available)));
         }
     }
-    Ok(reason)
+    Ok((reason, None))
 }
 
 #[pyfunction]

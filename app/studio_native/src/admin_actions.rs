@@ -1,13 +1,16 @@
 //! Ограничения панели администратора, настройки доступа и отчёт о хранилище.
 use crate::{
     access_listing::access_open,
-    account_actions::{admin_cli_result, admin_directory_row, admin_save_allowlist},
+    account_actions::{
+        admin_cli_result, admin_directory_row, admin_replace_policy, admin_save_allowlist,
+    },
     admin_store::admin_bind_ldap,
     admin_view::{admin_allowlist, admin_patch},
-    agent_json::default_json,
+    agent_json::{default_json, json_decode},
     project_grants::access_predicate,
+    service_records::service_setting,
     snapshot_index::snapshot_directory,
-    sqlite::Obj,
+    sqlite::{Obj, write_nested},
 };
 use pyo3::exceptions::{PyFileNotFoundError, PyOSError, PyValueError};
 use pyo3::prelude::*;
@@ -15,6 +18,7 @@ use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
 type Dict<'py> = Bound<'py, PyDict>;
 type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
+type Pair<'py> = (Obj<'py>, Obj<'py>);
 type Probe<'py> = (Obj<'py>, Obj<'py>, Option<usize>, Option<Obj<'py>>);
 
 #[pyfunction]
@@ -252,6 +256,127 @@ fn admin_valid_tools(tools: &Obj<'_>, pattern: &Obj<'_>) -> PyResult<bool> {
     Ok(true)
 }
 
+// Инструмент может временно исчезнуть из каталога, поэтому проверяем только имя.
+fn validate_tools(tools: &Obj<'_>, pattern: &Obj<'_>, exception: &Obj<'_>) -> PyResult<()> {
+    if !admin_valid_tools(tools, pattern)? {
+        let detail = obj!(tools.py(),"code"=>"tool","message"=>"неверное имя инструмента MCP");
+        return Err(PyErr::from_value(exception.call1((422, detail))?));
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn admin_mcp_access<'py>(
+    db: &Obj<'py>,
+    sid: &Obj<'py>,
+    body: &Obj<'py>,
+    access: &Obj<'py>,
+    pattern: &Obj<'py>,
+    exception: &Obj<'py>,
+) -> PyResult<()> {
+    let tools = body.getattr("tools")?;
+    validate_tools(&tools, pattern, exception)?;
+    write_nested(db, || {
+        access.call_method1("set_rule", ("mcp", sid, body.getattr("groups")?))?;
+        access.call_method1("set_tool_rules", (sid, tools))?;
+        Ok(())
+    })
+}
+
+#[pyfunction]
+fn admin_mcp_policy<'py>(
+    db: &Obj<'py>,
+    sid: i64,
+    tools: &Dict<'py>,
+    pattern: &Obj<'py>,
+    exception: &Obj<'py>,
+) -> PyResult<usize> {
+    validate_tools(tools, pattern, exception)?;
+    write_nested(db, || admin_replace_policy(db, sid, tools))
+}
+
+#[pyfunction]
+fn admin_address_comments<'py>(db: &Obj<'py>) -> PyResult<Obj<'py>> {
+    let row = service_setting(db, &PyString::new(db.py(), "allowlist_comments"))?;
+    if row.is_truthy()? {
+        json_decode(&row.get_item("value")?)
+    } else {
+        Ok(PyDict::new(db.py()).into_any())
+    }
+}
+
+#[pyfunction]
+fn admin_save_addresses<'py>(
+    db: &Obj<'py>,
+    body: &Obj<'py>,
+    upstream: &Obj<'py>,
+    comments: &Obj<'py>,
+    exception: &Obj<'py>,
+) -> PyResult<Dict<'py>> {
+    let py = db.py();
+    match admin_update_addresses(db, body, upstream, comments) {
+        Ok(Some(saved)) => Ok(saved),
+        Ok(None) => {
+            let detail = obj!(py,"code"=>"allowlist_changed","message"=>"Список адресов изменился. Откройте раздел заново");
+            Err(PyErr::from_value(exception.call1((409, detail))?))
+        }
+        Err(e) if e.is_instance_of::<PyValueError>(py) => {
+            let message = format!(
+                "«{}» — не IP:порт и не имя:порт (имя — только для https)",
+                e.value(py).str()?
+            );
+            Err(PyErr::from_value(exception.call1((
+                422,
+                obj!(py,"code"=>"entry","message"=>message),
+            ))?))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[pyfunction]
+fn admin_smtp_edit<'py>(mail: &Obj<'py>, body: &Obj<'py>) -> PyResult<(Obj<'py>, Obj<'py>, bool)> {
+    let previous = mail.call_method0("settings")?;
+    let config = mail.call_method1("prepare_settings", (body,))?;
+    let confirm = previous.get_item("host")?.is_truthy()?
+        && mail
+            .call_method1("destination", (&config,))?
+            .ne(mail.call_method1("destination", (&previous,))?)?;
+    Ok((previous, config, confirm))
+}
+
+#[pyfunction]
+fn admin_check_settings<'py>(
+    request: &Obj<'py>,
+    previous: &Obj<'py>,
+    checks: Pair<'py>,
+    current: &Obj<'py>,
+    service: &str,
+    exception: &Obj<'py>,
+) -> PyResult<()> {
+    checks.0.call1((request,))?;
+    checks.1.call1((request,))?;
+    if current.call0()?.ne(previous)? {
+        let detail = obj!(request.py(),"code"=>format!("{}_changed",service.to_ascii_lowercase()),"message"=>format!("Настройки {service} изменились. Обновите страницу"));
+        return Err(PyErr::from_value(exception.call1((409, detail))?));
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn admin_save_cleaner<'py>(
+    cleaner: &Obj<'py>,
+    body: &Obj<'py>,
+    queue: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
+    let forced = cleaner.call_method0("forced")?.is_truthy()?;
+    let settings = cleaner.call_method1("save_settings", (body,))?;
+    if forced && !settings.get_item("forced")?.is_truthy()? {
+        queue.call0()?;
+    }
+    Ok(settings)
+}
+
 #[pyfunction]
 fn admin_storage_probe<'py>(
     media_dir: &Obj<'py>,
@@ -318,6 +443,13 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(admin_listed_addresses, m)?)?;
     m.add_function(wrap_pyfunction!(admin_update_addresses, m)?)?;
     m.add_function(wrap_pyfunction!(admin_valid_tools, m)?)?;
+    m.add_function(wrap_pyfunction!(admin_mcp_access, m)?)?;
+    m.add_function(wrap_pyfunction!(admin_mcp_policy, m)?)?;
+    m.add_function(wrap_pyfunction!(admin_address_comments, m)?)?;
+    m.add_function(wrap_pyfunction!(admin_save_addresses, m)?)?;
+    m.add_function(wrap_pyfunction!(admin_smtp_edit, m)?)?;
+    m.add_function(wrap_pyfunction!(admin_check_settings, m)?)?;
+    m.add_function(wrap_pyfunction!(admin_save_cleaner, m)?)?;
     m.add_function(wrap_pyfunction!(admin_storage_probe, m)?)?;
     m.add_function(wrap_pyfunction!(admin_record_check, m)?)?;
     Ok(())

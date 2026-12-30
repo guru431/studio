@@ -238,7 +238,7 @@ pub(super) fn scan_editable(page: &Value<'_>, error: &Value<'_>) -> PyResult<()>
 }
 
 #[pyfunction]
-fn document_pause<'py>(
+pub(super) fn document_pause<'py>(
     job: &Value<'py>,
     waited: Option<(f64, f64)>,
     now: f64,
@@ -343,7 +343,65 @@ fn scan_release_answer<'py>(
     Ok(obj!(py,"state"=>"error","message"=>failure.call1((response,conn))?))
 }
 
+// Повтор допустим только после 409 и только если за паузу не начался новый
+// документ. При временной недоступности снимок подключения остаётся в LEASED.
+#[pyclass(module = "studio_native._core")]
+struct ScanRelease {
+    retries: usize,
+    first: bool,
+    #[pyo3(get)]
+    settled: bool,
+}
+
+#[pymethods]
+impl ScanRelease {
+    #[new]
+    fn new(conn: &Value<'_>, retries: usize) -> PyResult<Self> {
+        Ok(Self {
+            retries,
+            first: true,
+            settled: !conn.getattr("kind")?.eq("srvllm")?,
+        })
+    }
+
+    fn pending(&self, busy: &Value<'_>) -> PyResult<bool> {
+        Ok(!self.settled && (self.first || busy.is_none() || !busy.call0()?.is_truthy()?))
+    }
+
+    fn retry(
+        &mut self,
+        result: &Value<'_>,
+        refused: &Value<'_>,
+        log: &Value<'_>,
+    ) -> PyResult<bool> {
+        if result.is_instance_of::<pyo3::exceptions::PyException>() {
+            log.call_method1(
+                "warning",
+                (
+                    "распознавание: release не прошёл (%s)",
+                    result.get_type().getattr("__name__")?,
+                ),
+            )?;
+            self.settled = result.is_instance(refused)?;
+            return Ok(false);
+        }
+        let status = result.getattr("status_code")?;
+        if status.eq(200)? {
+            log.call_method1("info", ("распознавание: карта освобождена",))?;
+            self.settled = true;
+        } else if status.eq(409)? && self.retries > 0 {
+            self.first = false;
+            self.retries -= 1;
+            return Ok(true);
+        } else {
+            log.call_method1("warning", ("распознавание: release ответил %s", status))?;
+        }
+        Ok(false)
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<ScanRelease>()?;
     m.add_function(wrap_pyfunction!(scan_document_plan, m)?)?;
     m.add_function(wrap_pyfunction!(scan_excerpt, m)?)?;
     m.add_function(wrap_pyfunction!(scan_header, m)?)?;

@@ -1,0 +1,141 @@
+//! Маршруты контрактов MCP, запросы каталога и обработка ответов сервера.
+use crate::agent_json::json_decode;
+use crate::contracts::{mcp_jobs, valid_id};
+use crate::mcp_session::mcp_cache_put;
+use crate::schema::at;
+use crate::sqlite::Obj;
+use pyo3::exceptions::{PyRecursionError, PyValueError};
+use pyo3::prelude::*;
+use pyo3::types::{PyDict, PyList};
+
+type Dict<'py> = Bound<'py, PyDict>;
+
+#[pyfunction]
+fn mcp_contract_body<'py>(data: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
+    if !data.is_truthy()? {
+        return Ok(None);
+    }
+    match json_decode(data) {
+        Ok(body) => Ok(Some(body)),
+        Err(e)
+            if e.is_instance_of::<PyValueError>(data.py())
+                || e.is_instance_of::<PyRecursionError>(data.py()) =>
+        {
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[pyfunction]
+fn mcp_job_request<'py>(value: &str, result: bool, exception: &Obj<'py>) -> PyResult<Dict<'py>> {
+    let py = exception.py();
+    if result {
+        if !valid_id(value, "job_") {
+            return Err(PyErr::from_value(
+                exception.call1((404, "Задание недоступно"))?,
+            ));
+        }
+        return Ok(obj!(py,"job_id"=>value));
+    }
+    if value.is_empty() {
+        return Ok(PyDict::new(py));
+    }
+    if !valid_id(value, "job_") {
+        return Err(PyErr::from_value(
+            exception.call1((422, "Неверный номер задания"))?,
+        ));
+    }
+    Ok(obj!(py,"X-Studio-Jobs-Cursor"=>value))
+}
+
+#[pyfunction]
+fn mcp_job_access(
+    session: &Obj<'_>,
+    result: bool,
+    allowed: &Obj<'_>,
+    exception: &Obj<'_>,
+) -> PyResult<()> {
+    let uid = session.getattr("uid")?;
+    let sid = session.getattr("sid")?;
+    let required = if result {
+        &["job_list", "job_result"][..]
+    } else {
+        &["job_list"][..]
+    };
+    for &tool in required {
+        if !allowed.call1((&uid, &sid, tool))?.is_truthy()? {
+            let reason = if result {
+                "Задание недоступно"
+            } else {
+                "Сервер не объявляет список заданий"
+            };
+            return Err(PyErr::from_value(exception.call1((404, reason))?));
+        }
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn mcp_job_page<'py>(
+    code: i64,
+    body: &Obj<'py>,
+    states: &Obj<'py>,
+    exception: &Obj<'py>,
+) -> PyResult<Dict<'py>> {
+    if code != 200 || !at(body, &["jobs"]).is_some_and(|jobs| jobs.is_instance_of::<PyList>()) {
+        return Err(PyErr::from_value(
+            exception.call1((503, "Задания сервера недоступны"))?,
+        ));
+    }
+    mcp_jobs(body.py(), body, states)
+}
+
+#[pyfunction]
+fn mcp_publish_catalog<'py>(
+    cache: &Dict<'py>,
+    key: &Obj<'py>,
+    session: &Obj<'py>,
+    tools: &Obj<'py>,
+    prompts: &Obj<'py>,
+    settings: (Obj<'py>, Obj<'py>, usize),
+) -> PyResult<Obj<'py>> {
+    let (catalog, now, keep) = settings;
+    let item = catalog.call1((
+        now.call0()?,
+        tools,
+        session.getattr("instructions")?,
+        prompts,
+        session.getattr("capabilities")?,
+        session.getattr("trimmed")?,
+    ))?;
+    mcp_cache_put(cache, key, &item, keep)?;
+    Ok(item)
+}
+
+#[pyfunction]
+fn mcp_contract_required(session: &Obj<'_>, method: &str, rule: &Obj<'_>) -> PyResult<bool> {
+    Ok(method == "tools/call"
+        && session.getattr("owner_id")?.is_none()
+        && !rule
+            .call1((session.getattr("sid")?,))?
+            .get_item(0)?
+            .eq("inherit")?)
+}
+
+#[pyfunction]
+fn mcp_initialize<'py>(py: Python<'py>, protocol: &str) -> PyResult<Dict<'py>> {
+    let client = obj!(py,"name"=>"Studio","version"=>"1");
+    Ok(obj!(py,"protocolVersion"=>protocol,"capabilities"=>PyDict::new(py),"clientInfo"=>client))
+}
+
+pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mcp_contract_body, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_job_request, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_job_access, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_job_page, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_publish_catalog, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_contract_required, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_initialize, m)?)?;
+    Ok(())
+}

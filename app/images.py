@@ -330,11 +330,7 @@ def resume() -> None:
     queues = core.photo_restore_queue(state.DB, JOBS, (RESUMED, ROUTE_CHANGED),
                                       (chains.of_image, _photo_gateways, _upscale_mode, sections.resolve),
                                       (_route, _mask_allowed, HTTPException), Job, clock.NOW)
-    for uid, jobs in queues.items():
-        with operations.bind(uid):                   # очистка истории после старта запретит их сохранение
-            task = asyncio.create_task(run_series(jobs))
-        core.photo_bind_series(jobs, task)
-        log.info("картинки: повтор после перезапуска — %d", len(jobs))
+    core.photo_start_queues(queues)
 
 
 def _cancel(job: Job) -> None:
@@ -459,10 +455,8 @@ async def create_upscale(request: Request):
     try:
         fields, upload, _ = await asyncio.to_thread(forms.decode, await forms.read_body(request, MAX_BODY),
                                                     request.headers.get("content-type", ""))
-        body = UpscaleIn.model_validate(fields)
-        conn, model = _photo_operation(uid, "upscale_" + body.mode)
+        conn, model, body = core.photo_upscale_request(uid, fields)
         source_id = body.source_media_id
-        protected_policy.require_media(uid, protected_policy.api_model_trusted(conn), source_id)
         image = upload if upload is not None else await forms.history_file(uid, source_id)
         mime, size = await asyncio.to_thread(_upscale_source, image, body)
     except ValidationError:
@@ -734,11 +728,6 @@ async def release_description(conn: Connection, model: str | None = None) -> htt
     return None
 
 
-def _refused(conn: Connection, e: upstream.UpstreamRefused) -> JobError:
-    return JobError("connection" if isinstance(e, upstream.ConnectionChanged) else "refused",
-                    upstream.refused_words(e, conn))
-
-
 def _png(body: dict, *, external=False) -> "tuple[bytes, int | None]":
     return core.photo_decode_reply(body, external, JobError)
 
@@ -771,12 +760,8 @@ async def _generate_external(job: Job) -> "tuple[bytes, int | None, str]":
     timeout = job.options.get("timeout") or GENERATE_TIMEOUT_SEC
     try:
         r = await upstream.request(job.conn, "POST", job.conn.base_url + route, timeout=timeout, **fields)
-    except httpx.TimeoutException:
-        raise JobError("timeout", f"сервис не ответил за {timeout} с")
-    except httpx.HTTPError as e:
-        raise JobError("gateway", f"сервис недоступен: {type(e).__name__}")
-    except upstream.UpstreamRefused as e:
-        raise _refused(job.conn, e) from None
+    except (httpx.HTTPError, upstream.UpstreamRefused) as e:
+        raise core.photo_gateway_failure(job.conn, e, timeout, False) from None
     png, _seed = core.photo_read_result(r, job.conn, upstream, _png, True, JobError)
     return png, None, await asyncio.to_thread(_picture, png)
 
@@ -790,12 +775,8 @@ async def generate(job: Job) -> "tuple[bytes, int | None, str]":
     timeout, route, fields = core.photo_slot_plan(job, payload, GENERATE_TIMEOUT_SEC, _upscale_mode, JobError)
     try:
         r = await _slot(job.conn, route, timeout, **fields)
-    except httpx.TimeoutException:
-        raise JobError("timeout", f"шлюз не ответил за {timeout} с")
-    except httpx.HTTPError as e:
-        raise JobError("gateway", f"шлюз недоступен: {type(e).__name__}")
-    except upstream.UpstreamRefused as e:
-        raise _refused(job.conn, e) from None
+    except (httpx.HTTPError, upstream.UpstreamRefused) as e:
+        raise core.photo_gateway_failure(job.conn, e, timeout, False) from None
     png, seed = core.photo_read_result(r, job.conn, upstream, _png, False, JobError)
     mime = await asyncio.to_thread(_picture, png)       # до слияния: битое там было бы «сбоем службы»
     if job.mask is not None:
@@ -811,20 +792,14 @@ async def describe(job: Job):
                 response = await release(job.conn, slot)
                 if response.status_code != 200:
                     raise JobError("release", "не удалось подготовить карту: " + upstream.gateway_error(response, job.conn))
-    except (TimeoutError, httpx.HTTPError) as e:
-        raise JobError("gateway", f"шлюз недоступен: {type(e).__name__}") from None
-    except upstream.UpstreamRefused as e:     # и подключение удалили или сменили (ConnectionChanged)
-        raise _refused(job.conn, e) from None
+    except (TimeoutError, httpx.HTTPError, upstream.UpstreamRefused) as e:
+        raise core.photo_gateway_failure(job.conn, e, None, True) from None
     payload = core.photo_begin_text(job, DESCRIPTION_PROMPT, TRANSLATION_PROMPT, TRANSLATION_MAX_TOKENS, JobError)
     try:
         response = await _slot(job.conn, "/images/descriptions",
                                job.options.get("timeout") or GENERATE_TIMEOUT_SEC, json=payload)
-    except httpx.TimeoutException:
-        raise JobError("timeout", "шлюз не дождался описания") from None
-    except httpx.HTTPError:
-        raise JobError("gateway", "шлюз недоступен") from None
-    except upstream.UpstreamRefused as e:
-        raise _refused(job.conn, e) from None
+    except (httpx.HTTPError, upstream.UpstreamRefused) as e:
+        raise core.photo_gateway_failure(job.conn, e, None, False) from None
     core.photo_finish_text(job, response, upstream, TEXT_WORDS, JobError)
 
 
@@ -846,8 +821,7 @@ async def release_after_cancel(job: Job, *, cancelled=True, wait=CANCEL_RELEASE_
         await clock.SLEEP(RELEASE_PAUSE_SEC)
 
 
-async def _save(job: Job, picture: "tuple[bytes, str]", seed: int) -> str:
-    data, mime = picture
+async def _save(job: Job, data: bytes, mime: str, seed: int) -> str:
     return await media.save_async(job.user_id, data, mime, f"studio-{job.model}-{seed}{media.EXT[mime]}", thumb=True)
 
 
@@ -879,52 +853,33 @@ async def _reload(job: Job) -> None:
 
 
 async def run_job(job: Job) -> None:
-    outcome = None
+    outcome = core.PhotoOutcome(job)
+    picture = None
     try:
         try:
-            if job.kind in TEXT_KINDS:
+            if outcome.text:
                 await describe(job)
-                outcome = ("done", TEXT_WORDS[job.kind][0], None, None)
             else:
                 if core.photo_need_input(job):
                     await _reload(job)
-                data, seed, mime = await generate(job)
-                outcome = ("done", "готово", (data, mime), seed)
-        except JobError as e:
-            outcome = ("error", str(e), None, None)
-            log.warning("задание %s: ошибка %s", job.id[:8], e.code)
+                picture = outcome.picture(job, await generate(job))
         except Exception as e:                        # noqa: BLE001 — задание не должно висеть
-            outcome = ("error", f"сбой службы: {type(e).__name__}", None, None)
-            log.warning("задание %s: сбой %s", job.id[:8], type(e).__name__)
+            outcome.failure(job, e, False)
         description_cleanup = None
-        # Готовый текст не ждёт чужой запрос к модели описания, отменённое ждёт свой запрос.
-        release_plan = core.photo_release_wait(job, TEXT_KINDS, outcome[0] == "done", DONE_RELEASE_SEC, CANCEL_RELEASE_SEC)
-        if release_plan:
+        if release_plan := outcome.release(job):
             cancelled, wait = release_plan
             description_cleanup = await release_after_cancel(job, cancelled=cancelled, wait=wait)
-            if outcome[0] == "done":
-                outcome = ("done", description_cleanup, None, None)
-        state_, detail, picture, seed = outcome
-        if picture is not None and job.state != "cancelling":
+        if picture is not None:
             try:
-                job.media_id = await _save(job, picture, seed if seed is not None else job.seed)
-            except media.StorageError as e:
-                state_, detail = "error", str(e)
-                log.warning("задание %s: картинка не сохранена", job.id[:8])
-            except Exception as e:                    # noqa: BLE001 — и учётку удалили посреди записи: не висеть
-                state_, detail = "error", f"сбой службы: {type(e).__name__}"
-                log.warning("задание %s: картинка не сохранена — сбой %s", job.id[:8], type(e).__name__)
-        if job.state == "cancelling":                 # и отмена во время записи картинки
-            # Снять ссылку до await, чтобы остановка посреди удаления не оставила строку без файла.
-            if (mid := core.photo_cancelled_media(job)) is not None:
+                job.media_id = await _save(job, *picture)
+            except Exception as e:
+                outcome.failure(job, e, True)
+        cancelled, mid = outcome.finish(job, description_cleanup)
+        if cancelled:
+            if mid is not None:
                 await media.delete_async(job.user_id, mid)
-            # запрос кончился (картинкой или ошибкой) — картинку не выдаём, карту освобождаем
             if core.photo_cancel_release(job, description_cleanup):
                 job.state, job.detail = "cancelled", await release_after_cancel(job)
-            return
-        core.photo_settle(job, state_, detail, seed)   # состояние последним, по нему страница берёт картинку
-        if state_ == "done":
-            log.info("задание %s: готово", job.id[:8])
     except asyncio.CancelledError:                    # остановка службы — для истории это перезапуск
         core.photo_stopped(job, TEXT_KINDS, INTERRUPTED, RESTARTING)
         raise

@@ -12,7 +12,7 @@ type Three<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Four<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn operator_command<'py>(
+pub(super) fn operator_command<'py>(
     argv: &Bound<'py, PyList>,
     folder: &Obj<'py>,
     load: &Obj<'py>,

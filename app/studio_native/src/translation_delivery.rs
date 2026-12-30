@@ -15,7 +15,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 // На каждой дельте сохраняем только ссылку. Склейка нужна при опросе страницы и при делении куска.
 #[pyclass(module = "studio_native._core")]
 #[derive(Default)]
-struct TranslationBuffer {
+pub(super) struct TranslationBuffer {
     parts: Vec<Py<PyString>>,
     head: usize,
     blocks: bool,
@@ -29,7 +29,7 @@ impl TranslationBuffer {
     }
 
     #[getter]
-    fn text<'py>(&self, py: Python<'py>) -> PyResult<Value<'py>> {
+    pub(super) fn text<'py>(&self, py: Python<'py>) -> PyResult<Value<'py>> {
         PyString::new(py, "").call_method1("join", (&self.parts,))
     }
 
@@ -48,13 +48,13 @@ impl TranslationBuffer {
         self.parts.truncate(self.head);
     }
 
-    fn append(&mut self, value: Py<PyString>) {
+    pub(super) fn append(&mut self, value: Py<PyString>) {
         if !self.blocks {
             self.parts.push(value)
         }
     }
 
-    fn replace(&mut self, value: Py<PyString>) {
+    pub(super) fn replace(&mut self, value: Py<PyString>) {
         self.restart();
         self.append(value);
     }
@@ -78,7 +78,7 @@ fn translation_subtitle_hint(target: &str, render: &Value<'_>) -> PyResult<Strin
 type Rules<'py> = (String, Dict<'py>, String, String, usize);
 
 #[pyfunction]
-fn translation_instructions<'py>(
+pub(super) fn translation_instructions<'py>(
     text: &Value<'py>,
     glossary: &Value<'py>,
     context: Option<&str>,
@@ -156,7 +156,7 @@ pub(super) fn translation_destination(
 }
 
 #[pyfunction]
-fn translation_mcp_answer(result: &Value<'_>) -> PyResult<String> {
+pub(super) fn translation_mcp_answer(result: &Value<'_>) -> PyResult<String> {
     if let Some(data) = at(result, &["structuredContent"]).filter(|v| v.is_instance_of::<PyDict>())
     {
         mcp_result_text(result.py(), &data, 60_000)?.extract()

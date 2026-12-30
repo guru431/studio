@@ -173,10 +173,6 @@ async def _post(session, route, body, reply_max=mcp_contracts.REPLY_MAX, timeout
 file_timestamp = core.file_timestamp
 
 
-def _listing(reply, path):
-    return core.storage_listing(reply, path, NAME_MAX, ENTRIES_MAX)
-
-
 async def _entry(session, path, *, timeout=mcp.TIMEOUT):
     """Запись файла `path` из списка его папки (имя, размер); нет или папка — 404."""
     parent, _, name = path.rpartition("/")
@@ -255,7 +251,7 @@ async def _declared(uid):
         return item, files
 
     found = await asyncio.gather(*(one(item) for item in mcp.servers(uid, enabled_only=True)))
-    return [pair for pair in found if pair is not None]
+    return core.personal_available(found)
 
 
 # Files already referenced by the active section histories, including retained MCP results.
@@ -324,14 +320,14 @@ async def storage(uid) -> list:
         session = mcp.Session(item, uid=uid)
         try:
             reply = await _post(session, "list", {"path": ""}, LIST_MAX, timeout=STORAGE_SEC)
-            return {"sid": item["id"], "name": item["name"], "bytes": _listing(reply, "")["total_bytes"]}
+            return core.personal_storage_entry(item, reply)
         except Exception:
             return None
         finally:
             await session.close()
 
     found = await asyncio.gather(*(one(item) for item, _ in await _declared(uid)))
-    return [row for row in found if row is not None]
+    return core.personal_available(found)
 
 
 @router.post("/{sid}/list")
@@ -355,17 +351,15 @@ async def ticket(sid: int, body: TicketIn, request: Request):
 
 
 async def preview_file(session, path, request):
-    kind = preview_kind(path)
-    if not kind:
+    preview = core.personal_preview_source(path, request, preview_kind, SimpleNamespace)
+    if preview is None:
         await session.close()
         raise _not_found()
-    name = path.rpartition("/")[2]
-    headers = {"X-Studio-Path": _b64(path)}
-    if kind not in ("pdf", "text"):
-        return await _stream(session, "/files/content", headers, request, name, _not_found, inline=kind)
-    # Render PDF and extract other documents on Studio. The original document is only served as an attachment.
-    stream = await _stream(session, "/files/content", headers, SimpleNamespace(headers={}, state=getattr(request, "state", None)),
-                           name, _not_found)
+    kind, name, headers, context, document = preview
+    stream = await _stream(session, "/files/content", headers, context, name, _not_found,
+                           inline=None if document else kind)
+    if not document:
+        return stream
     if not isinstance(stream, mcp_sections.ArtifactStream):
         raise _not_found()
     content = core.BoundedBody(PREVIEW_MAX)
@@ -401,15 +395,7 @@ async def studio_preview(mid: str, request: Request):
 
 async def _preview_bytes(uid: int, mid: str, limit: int):
     path = media.path(uid, mid)
-    try:
-        content = await asyncio.to_thread(core.personal_preview_file, path, limit)
-    except FileNotFoundError:
-        raise _not_found() from None
-    except OSError:
-        raise mcp.refused("хранилище недоступно", "storage", 503) from None
-    if content is None:
-        raise mcp.refused("Файл слишком велик для предпросмотра", "too_large", 413)
-    return content
+    return await asyncio.to_thread(core.personal_read_preview, path, limit, _not_found, mcp.refused)
 
 
 async def local_source(uid: int, mid: str):
@@ -435,15 +421,9 @@ async def local_preview(uid: int, mid: str, name: str, *, kind=None, page=None):
     else:
         content = await _preview_bytes(uid, mid, limit)
     if page is not None and kind in ("pdf", "office"):
-        try:
-            pages = await asyncio.to_thread(ocr_render.pdf_page_count, content)
-            if not 1 <= page <= pages:
-                raise _not_found()
-            png = await asyncio.to_thread(ocr_render.render_page, content, page - 1)
-        except ocr_render.ScanError:
-            raise mcp.refused("Не удалось открыть предпросмотр файла", "invalid", 422) from None
-        return Response(png, media_type="image/png", headers={"X-Studio-Pages": str(pages),
-                        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+        png, headers = await asyncio.to_thread(core.personal_preview_page, content, page, ocr_render,
+                                               (_not_found, mcp.refused))
+        return Response(png, media_type="image/png", headers=headers)
     if is_web:
         return web_preview(web_document(kind, core.personal_utf8_preview(content, mcp.refused)))
     return await render_document_preview(kind, name, content)
@@ -637,7 +617,7 @@ async def _link_slot(lid, ip):
 async def _link_content(session, path, snapshot=None, *, expected_size=None):
     """Hash the exact full response. Save those same bytes when serving a download."""
     digest = core.LinkDigest(expected_size)
-    headers = {**session.headers(rpc=False), "X-Studio-Path": _b64(path), "Accept-Encoding": "identity"}
+    headers = core.personal_content_headers(session, path)
     try:
         async with asyncio.timeout(LINK_DOWNLOAD_SEC), upstream.stream(
                 SimpleNamespace(id=session.sid), "GET", mcp_sections.endpoint(session, "/files/content"),
@@ -656,11 +636,9 @@ async def _link_metadata(session, row, path):
     try:
         async with asyncio.timeout(LINK_METADATA_SEC):
             entry = await _entry(session, path, timeout=LINK_METADATA_SEC)
-        if not core.file_link_matches(entry, row):
-            raise _gone()
     except (HTTPException, TimeoutError):
         raise _gone() from None
-    _require_live_link(row["id"], session)
+    core.personal_verify_entry(entry, row, session, _require_live_link, _gone)
 
 
 def _drop_snapshot(key):
@@ -668,8 +646,7 @@ def _drop_snapshot(key):
 
 
 def close_link_snapshots():
-    for key in tuple(LINK_SNAPSHOTS):
-        _drop_snapshot(key)
+    core.personal_close_snapshots(LINK_SNAPSHOTS)
 
 
 @asynccontextmanager
@@ -733,16 +710,11 @@ async def open_link(body: TokenIn, request: Request):
 
 @public.get("/f/file")
 async def link_file(request: Request):
-    opened = request.cookies.get(COOKIE, "")
-    try:
-        lid, issued, selection = core.personal_open_cookie(opened, COOKIE, clock.NOW, OPEN_SEC, security.decrypt)
-    except (InvalidToken, TypeError, ValueError):
-        raise _gone() from None
-    if selection:
+    project, fields = core.personal_open_request(state.DB, request)
+    if project:
         import project_links
-        return await project_links.download(request, lid, selection[0], selection[1] if len(selection) == 2 else None)
-    row = core.file_link_find(state.DB, False, lid, clock.NOW())
-    session, path, name = _resolve(row)
+        return await project_links.download(request, *fields)
+    opened, lid, issued, row, (session, path, name) = fields
     async with AsyncExitStack() as stack:
         stack.push_async_callback(session.close)
         await _link_metadata(session, row, path)

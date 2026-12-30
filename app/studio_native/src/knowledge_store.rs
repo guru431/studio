@@ -133,7 +133,7 @@ pub(super) fn knowledge_check_index<'py>(
 }
 
 #[pyfunction]
-fn knowledge_next_batch<'py>(
+pub(super) fn knowledge_next_batch<'py>(
     db: &Obj<'py>,
     doc: &Obj<'py>,
     active: &str,
@@ -171,7 +171,7 @@ fn knowledge_next_batch<'py>(
 }
 
 #[pyfunction]
-fn knowledge_commit_batch<'py>(
+pub(super) fn knowledge_commit_batch<'py>(
     db: &Obj<'py>,
     found: &Obj<'py>,
     rows: &List<'py>,
@@ -303,7 +303,7 @@ fn knowledge_load_scope<'py>(
 }
 
 #[pyfunction]
-fn knowledge_search_words<'py>(
+pub(super) fn knowledge_search_words<'py>(
     db: &Obj<'py>,
     pattern: &str,
     docs: &Obj<'py>,

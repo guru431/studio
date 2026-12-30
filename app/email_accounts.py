@@ -156,13 +156,7 @@ def reserve_code_attempt(digest: str) -> int:
 async def public_data(request: Request) -> dict:
     if auth.foreign_origin(request):
         raise HTTPException(403, {"code": "origin", "message": "Запрос пришёл с чужого сайта"})
-    raw = await auth.small_body(request, auth.LOGIN_BODY_MAX)
-    if raw is None:
-        raise HTTPException(413, {"code": "too_long", "message": "Слишком длинный запрос"})
-    data = core.mail_public_data(raw)
-    if data is None:
-        raise HTTPException(422, {"code": "invalid", "message": "Неверные данные запроса"})
-    return data
+    return core.mail_read_form(await auth.small_body(request, auth.LOGIN_BODY_MAX), HTTPException)
 
 
 def link(kind: str, token: str, origin: str | None = None) -> str:
@@ -195,12 +189,8 @@ async def login_code(uid: int, request: Request, next_: str, kind: str = "login"
 
 
 def _verify_code(row, token, code, kind, ip):
-    left = core.mail_validate_code(state.DB, row, token, code, kind, ip,
-                                   (reserve_code_attempt, security, hmac, security_log.record))
-    if left is not None:
-        if left > 0:
-            raise HTTPException(400, {"code": "wrong_code", "message": "Неверный код", "left": left})
-        raise invalid_token()
+    hooks = reserve_code_attempt, security, hmac, security_log.record
+    core.mail_verify_attempt(state.DB, row, token, code, (kind, ip), hooks, (HTTPException, invalid_token))
 
 
 def check_code(token: str, code: str, kind: str = "login", *, ip: str | None = None):
@@ -235,14 +225,10 @@ async def invitations():
 
 @router.post("/api/admin/invitations", status_code=201)
 async def invite(body: InviteIn, request: Request, admin: auth.User = Depends(auth.require_admin)):
-    if core.mail_registered(state.DB, body.email):
-        raise HTTPException(409, {"code": "email", "message": "Пользователь с этой почтой уже есть"})
-    manual = body.password is not None   # без письма: ссылку показать администратору (как `show_link`)
+    manual = core.mail_invitation_mode(state.DB, body, account_mail, HTTPException)
     if manual:
         await auth.confirm_password(admin.id, body.password, "ссылка приглашения", digest=request.state.digest)
         auth.recheck(request)
-    elif not account_mail.configured(account_mail.settings()):
-        raise account_mail.unset()          # до паузы и строки: не тратить попытку и не оставлять неотправленное
     # При ошибке SMTP прежняя ссылка остаётся в силе.
     pending = core.mail_start_invitation(state.DB, body, admin.id, INVITE_SEC,
                                          (throttle, security, clock.NOW, secrets.token_hex, invite_links))
@@ -265,13 +251,8 @@ def invite_links(token: str) -> list[str]:
 @router.post("/api/admin/smtp/test")
 async def smtp_test(admin: auth.User = Depends(auth.require_admin)):
     """Тестовое письмо — только на подтверждённый адрес самого администратора, не чаще раза в SMTP_TEST_SEC."""
-    row = core.mail_recipient(state.DB, admin.id)
-    if not row["email"]:
-        raise HTTPException(409, {"code": "email", "message": "Сначала подтвердите почту"})
-    if not account_mail.configured(account_mail.settings()):
-        raise account_mail.unset()
-    throttle("smtp-test", str(admin.id), 1, SMTP_TEST_SEC)
-    await account_mail.send_admin(row["email"], "Студия: тестовое письмо / Studio: test email",
+    email = core.mail_test_recipient(state.DB, admin.id, SMTP_TEST_SEC, account_mail, throttle, HTTPException)
+    await account_mail.send_admin(email, "Студия: тестовое письмо / Studio: test email",
                                   "Это тестовое письмо: почта Студии настроена.\n"
                                   "This is a test email: Studio mail is set up.")
     return {"ok": True}
@@ -367,18 +348,14 @@ async def forgot(request: Request, tasks: BackgroundTasks):
 async def check_reset(request: Request):
     """Ссылка восстановления жива? — до того, как человек дважды наберёт новый пароль (как `check_invite`)."""
     data = await public_data(request)
-    throttle("reset-ip", auth.client_ip(request), 20, 900)
-    token_row(data.get("token", ""), "reset")
+    core.mail_reset_input(request, data, True, (auth, throttle, token_row))
     return {"ok": True}
 
 
 @router.post("/account/reset")
 async def reset(request: Request):
     data = await public_data(request)
-    throttle("reset-ip", auth.client_ip(request), 20, 900)
-    token, password = data.get("token", ""), data.get("password", "")
-    token_row(token, "reset")
-    auth.validate_new_password(password)
+    token, password = core.mail_reset_input(request, data, False, (auth, throttle, token_row))
     hashed = await asyncio.to_thread(security.hash_password, password)
     core.mail_complete_reset(state.DB, request, token, hashed, auth,
                              (token_row, clock.NOW, invalid_token, security_log.record))
@@ -388,20 +365,13 @@ async def reset(request: Request):
 @router.post("/account/code")
 async def complete_login(request: Request):
     data = await public_data(request)
-    throttle("verify-code-ip", auth.client_ip(request), 30, 900)
-    token = request.cookies.get(CHALLENGE_COOKIE, "")
     import totp
-    if totp.is_challenge(token):         # вызов приложения-аутентификатора (auth.login), не письма
-        row = totp.check_challenge(token, data.get("code", ""), auth.client_ip(request))
-    else:
-        row = check_code(token, data.get("code", ""), ip=auth.client_ip(request))
+    row = core.mail_challenge_row(request, data, CHALLENGE_COOKIE, (auth.client_ip, throttle, totp, check_code))
     return finish_challenge(request, row)
 
 
 def finish_challenge(request: Request, row) -> Response:
-    response = auth.finish_login(row["user_id"], request, row["next"][1:], as_json=True)
-    response.delete_cookie(CHALLENGE_COOKIE, path="/", secure=True, httponly=True, samesite="lax")
-    return response
+    return core.mail_finish_challenge(request, row, CHALLENGE_COOKIE, auth.finish_login)
 
 
 def challenge_cookie(response: Response, token: str) -> None:
@@ -476,12 +446,8 @@ async def confirm_email(request: Request, tasks: BackgroundTasks):
 async def email_codes(body: CodesIn, request: Request):
     uid = request.state.user.id
     await auth.confirm_password(uid, body.password, "коды входа", digest=request.state.digest)
-    if not has_email(uid):
-        raise HTTPException(409, {"code": "email", "message": "Сначала подтвердите почту"})
-    core.mail_code_setting(state.DB, uid, body.enabled)
-    security_log.record(uid, "email_codes_on" if body.enabled else "email_codes_off", digest=request.state.digest,
-                        ip=auth.client_ip(request))
-    return {"enabled": body.enabled}
+    checks = has_email, security_log.record, auth.client_ip, HTTPException
+    return core.mail_toggle_codes(state.DB, uid, request, body.enabled, checks)
 
 
 @router.put("/api/me/login-notice")
@@ -504,12 +470,12 @@ async def login_notice(uid: int, when: float, device: str | None, browser: str |
                        ip: str) -> None:
     """Письмо «Новый вход в Студию»: только время, устройство, браузер и адрес — без ссылок. Отказ почты вход не
     отменяет (в журнал — id учётки и код отказа)."""
-    row = core.mail_notice_account(state.DB, uid)
-    if row is None or not row["email"]:
+    notice = core.mail_login_message(state.DB, uid, when, (device, browser, system), ip,
+                                     (datetime.fromtimestamp, ZoneInfo))
+    if notice is None:
         return
-    moment = core.mail_notice_moment(when, row["timezone"], datetime.fromtimestamp, ZoneInfo)
+    email, message = notice
     try:
-        await account_mail.send(row["email"], "Студия: новый вход / Studio: new sign-in",
-                                core.mail_login_notice(moment, device, browser, system, ip))
+        await account_mail.send(email, "Студия: новый вход / Studio: new sign-in", message)
     except HTTPException as err:
         log.warning("account email: login notice for user %d failed (%s)", uid, err.detail.get("code"))

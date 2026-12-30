@@ -415,6 +415,17 @@ pub fn transcript_captions<'py>(
     crate::subtitles::transcript_srt(turns, raw, limits.0, limits.1)
 }
 
+pub(super) fn translation_heads(py: Python<'_>, lang: &str) -> PyResult<[String; 2]> {
+    let exports = py.import("exports")?;
+    let english = exports.getattr("ENGLISH")?;
+    let labels = Labels {
+        lang,
+        english: english.cast()?,
+        server_word: &exports.getattr("server_word")?,
+    };
+    Ok([labels.word("Исходник")?, labels.word("Перевод")?])
+}
+
 #[pyfunction]
 pub fn scan_sections<'py>(
     pages: &Value<'py>,

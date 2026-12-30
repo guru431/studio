@@ -1,11 +1,7 @@
 """Рабочие записи. История версий личная, в проект можно открыть текущую редакцию."""
-from datetime import date, datetime, timedelta
-from hashlib import sha256
+from datetime import date, datetime
 from io import BytesIO
-import json
-import re
 from typing import Annotated, Literal
-from uuid import uuid4
 from zipfile import ZipFile
 
 from cryptography.fernet import InvalidToken
@@ -27,8 +23,6 @@ from async_file import file_io
 from studio_native import core
 
 router = APIRouter(prefix="/api/knowledge/work")
-GONE = {"code": "gone", "message": "запись недоступна"}
-CHANGED = {"code": "changed", "message": "запись изменилась, откройте её заново"}
 ID = Annotated[str, Field(min_length=1, max_length=64)]
 Kind = Literal["note", "meeting", "task", "trip", "rider", "material", "policy", "template", "rule", "monitor"]
 Trigger = Literal["meeting", "trip", "note", "task", "material", "rider", "policy"]
@@ -63,19 +57,7 @@ class Note(BaseModel):
 
     @model_validator(mode="after")
     def valid(self):
-        if not self.title.strip() or any(not step.label.strip() for step in self.steps):
-            raise ValueError("title")
-        if self.remind_before is not None and (not self.day or self.day.year < 2):
-            raise ValueError("day")
-        if self.kind == "rule" and (not self.trigger or not self.steps):
-            raise ValueError("rule")
-        if self.kind == "monitor":
-            if not self.sources and not self.search_topic:
-                raise ValueError("sources")
-            for url in self.sources:
-                core.web_page_target(url)
-        elif self.sources or self.search_topic:
-            raise ValueError("sources")
+        core.work_validate(self)
         return self
 
 
@@ -94,12 +76,12 @@ class Event(BaseModel):
 
 
 def encode(data):
-    return security.encrypt(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+    return security.encrypt(core.json_encode(data, ensure_ascii=False, separators=(",", ":")))
 
 
 def decode(blob):
     try:
-        return json.loads(security.decrypt(blob))
+        return core.json_decode(security.decrypt(blob))
     except (InvalidToken, ValueError):
         raise HTTPException(409, {"code": "unreadable", "message": "не удалось прочитать запись"}) from None
 
@@ -114,109 +96,25 @@ def notify(uid, ident=None):
                       target, f"work-{ident or 'notes'}", title=push.STUDIO)
 
 
-SELECT = """SELECT w.*, v.body_enc FROM work_items w JOIN work_versions v
-            ON v.item_id=w.id AND v.revision=w.revision """
-VISIBLE = """(w.user_id=:uid OR (w.shared=1 AND w.project_id IN (
-    SELECT p.id FROM chat_projects p JOIN users u ON u.id=p.user_id
-    JOIN chat_project_members g ON g.project_id=p.id
-    WHERE p.user_id=w.user_id AND p.inbox=0 AND u.disabled=0 AND g.user_id=:uid
-    AND (g.expires IS NULL OR g.expires>:now))))"""
-
-
-def get(uid, ident, *, owner=False):
-    row = state.DB.execute(SELECT + "WHERE w.id=:id AND " + VISIBLE,
-                           {"id": ident, "uid": uid, "now": clock.NOW()}).fetchone()
-    if not row or (owner and row["user_id"] != uid):
-        raise HTTPException(404, GONE)
-    return row
-
-
-def visible(uid):
-    return state.DB.execute(SELECT + "WHERE " + VISIBLE + " ORDER BY w.changed DESC, w.id",
-                            {"uid": uid, "now": clock.NOW()})
-
-
-def view(uid, row, *, full=True):
-    note = decode(row["body_enc"])
-    if not full:
-        note = {key: note[key] for key in ("kind", "title", "people", "place", "day", "audience", "status")}
-    return {"id": row["id"], "revision": row["revision"], "project_id": row["project_id"],
-            "shared": bool(row["shared"] and row["project_id"]), "owner": uid == row["user_id"],
-            "changed": row["changed"], "note": note}
+def store(uid):
+    return core.WorkRecords(state.DB, uid, clock.NOW, decode, HTTPException)
 
 
 @router.get("")
 async def catalogue(request: Request):
     uid = request.state.user.id
-    return {"items": [view(uid, row, full=False) for row in visible(uid)],
-            "today": local_now(uid).date().isoformat()}
+    return {"items": store(uid).catalogue(), "today": local_now(uid).date().isoformat()}
 
 
-def documents(note):
-    ids = {step.document for step in note.steps if step.document and not step.exception.strip()}
-    if note.material:
-        ids.add(note.material)
-    return ids
+def schedule(uid, hour):
+    import work_news
+    work_news.allowed()
+    return work_news.next_time(uid, hour)
 
 
-def save(uid, body, previous=None, event_key=None):
-    if (previous["revision"] if previous else 0) != body.revision:
-        raise HTTPException(409, CHANGED)
-    note = body.note
-    if previous and previous["kind"] != note.kind:
-        raise HTTPException(409, CHANGED)
-    if body.project_id:
-        project = chat_projects.access(uid, body.project_id)
-        if body.share and (not chat_projects.owned(uid, body.project_id) or project["inbox"]):
-            raise HTTPException(403, {"code": "owner", "message": "публиковать может только владелец проекта"})
-    if body.share and (not body.project_id or note.status not in {"active", "done"} or note.kind in {"monitor", "rule"}):
-        raise HTTPException(422, {"code": "publish", "message": "проверьте проект и статус публикации"})
-    for doc in documents(note):
-        records.document(uid, doc)
-    active = note.status == "active"
-    suggest = active and any(rules_for(uid, note, body.project_id))
-    now = clock.NOW()
-    reminder = None
-    if active and note.remind_before is not None:
-        reminder = (note.day - timedelta(days=note.remind_before)).isoformat()
-    schedule = None
-    if active and note.kind == "monitor":
-        import work_news
-        work_news.allowed()
-        schedule = work_news.next_time(uid, note.hour)
-    ident = previous["id"] if previous else uuid4().hex
-    revision = body.revision + 1
-    sealed = encode(note.model_dump(mode="json"))
-    if not previous and state.DB.execute("SELECT count(*) FROM work_items WHERE user_id=?", (uid,)).fetchone()[0] >= 1000:
-        raise HTTPException(409, {"code": "quota", "message": "достигнут предел рабочих записей"})
-    if schedule and state.DB.execute(
-            "SELECT count(*) FROM work_items WHERE user_id=? AND next_run IS NOT NULL AND id<>?",
-            (uid, ident)).fetchone()[0] >= 10:
-        raise HTTPException(409, {"code": "quota", "message": "доступно до десяти подписок"})
-    operations.check(uid)
-    with state.transaction(immediate=True):
-        if previous:
-            changed = state.DB.execute("""UPDATE work_items SET revision=?,changed=?,project_id=?,shared=?,
-                active=?,notified=CASE WHEN reminder IS ? THEN notified END,reminder=?,next_run=?
-                WHERE id=? AND user_id=? AND revision=?""",
-                (revision, now, body.project_id, body.share, active, reminder, reminder, schedule,
-                 ident, uid, body.revision))
-            if not changed.rowcount:
-                raise HTTPException(409, CHANGED)
-        else:
-            state.DB.execute("""INSERT INTO work_items(id,user_id,project_id,shared,kind,revision,changed,active,
-                event_key,reminder,next_run) VALUES (?,?,?,?,?,?,?,?,?,?,?)""",
-                (ident, uid, body.project_id, body.share, note.kind, revision, now, active, event_key, reminder, schedule))
-        state.DB.execute("INSERT INTO work_versions(item_id,revision,created,body_enc) VALUES (?,?,?,?)",
-                         (ident, revision, now, sealed))
-    if body.share:
-        members = state.DB.execute("""SELECT user_id FROM chat_project_members
-            WHERE project_id=? AND (expires IS NULL OR expires>?)""", (body.project_id, now))
-        for member in members.fetchall():
-            notify(member[0], ident)
-    result = view(uid, get(uid, ident))
-    result["suggestions"] = suggest
-    return result
+def save(uid, body, ident=None, event=None):
+    return store(uid).save(body, chat_projects, records.document, schedule, encode,
+                           operations.check, notify, id=ident, event=event)
 
 
 @router.post("/items", status_code=201)
@@ -226,68 +124,28 @@ async def create(body: Save, request: Request):
 
 @router.put("/items/{ident}")
 async def update(ident: str, body: Save, request: Request):
-    uid = request.state.user.id
-    return save(uid, body, get(uid, ident, owner=True))
+    return save(request.state.user.id, body, ident)
 
 
 @router.get("/items/{ident}")
 async def details(ident: str, request: Request):
-    uid = request.state.user.id
-    item = view(uid, get(uid, ident))
-    if item["owner"]:
-        item["history"] = [dict(row) for row in state.DB.execute(
-            "SELECT revision,created FROM work_versions WHERE item_id=? ORDER BY revision DESC", (ident,))]
-    return item
+    return store(request.state.user.id).item(ident, history=True)
 
 
 @router.get("/items/{ident}/versions/{revision}")
 async def version(ident: str, revision: int, request: Request):
-    get(request.state.user.id, ident, owner=True)
-    row = state.DB.execute("SELECT body_enc FROM work_versions WHERE item_id=? AND revision=?",
-                           (ident, revision)).fetchone()
-    if not row:
-        raise HTTPException(404, GONE)
-    return decode(row[0])
+    return store(request.state.user.id).version(ident, revision)
 
 
 @router.delete("/items/{ident}", status_code=204)
 async def remove(ident: str, revision: int, request: Request):
-    uid = request.state.user.id
-    get(uid, ident, owner=True)
-    operations.check(uid)
-    if not state.DB.execute("DELETE FROM work_items WHERE id=? AND user_id=? AND revision=?",
-                            (ident, uid, revision)).rowcount:
-        raise HTTPException(409, CHANGED)
+    store(request.state.user.id).remove(ident, revision, operations.check)
 
 
 @router.post("/events")
 async def receive(body: Event, request: Request):
     """Идемпотентная выгрузка из внешней системы. Без публикации и запуска сетевых операций."""
-    uid = request.state.user.id
-    if body.note.kind in {"monitor", "rule"}:
-        raise HTTPException(422, {"code": "event", "message": "этот вид записи нельзя импортировать"})
-    key = sha256(json.dumps([body.source, body.external_id]).encode()).hexdigest()
-    old = state.DB.execute(SELECT + "WHERE w.user_id=? AND w.event_key=?", (uid, key)).fetchone()
-    if old and decode(old["body_enc"]) == body.note.model_dump(mode="json"):
-        return {**view(uid, old), "duplicate": True}
-    item = save(uid, Save(note=body.note, revision=body.revision), old, key)
-    if (not old and body.note.kind in {"meeting", "trip", "task"}) or item["suggestions"]:
-        notify(uid, item["id"])
-    return {**item, "duplicate": False}
-
-
-def folded(value):
-    return value.casefold().replace("ё", "е").strip()
-
-
-def rules_for(uid, note, pid):
-    haystack = folded("\n".join((note.title, note.text, note.people, note.place)))
-    for row in state.DB.execute(SELECT + "WHERE w.user_id=? AND w.kind='rule' AND w.active=1", (uid,)):
-        if row["project_id"] and row["project_id"] != pid:
-            continue
-        rule = decode(row["body_enc"])
-        if rule["trigger"] == note.kind and folded(rule["match"]) in haystack:
-            yield rule
+    return save(request.state.user.id, body, event=(body.source, body.external_id))
 
 
 class Brief(BaseModel):
@@ -318,92 +176,36 @@ async def evidence(uid, body, query, request):
         auth.recheck(request)
         hits = await knowledge.search(uid, query, kb_ids=body.bases, k=8, internal=True)
     auth.recheck(request)
-    result["matches"] = [{"id": hit.doc_id, "name": hit.doc_name, "part": hit.n, "text": hit.text} for hit in hits]
-    for doc in {row["id"] for group in result.values() for row in group}:
-        records.document(uid, doc)
+    core.work_evidence(uid, result, hits, records.document)
     return result
 
 
 @router.post("/items/{ident}/brief")
 async def brief(ident: str, body: Brief, request: Request):
     uid = request.state.user.id
-    item = view(uid, get(uid, ident))
-    note = Note.model_validate(item["note"])
-    query = body.query.strip() or (note.place or re.split("[,;\n]", note.people)[0] or note.title).strip()[:120]
+    work = store(uid)
+    item = work.item(ident)
+    item["note"] = Note.model_validate(item["note"]).model_dump(mode="json")
+    query = core.work_query(item["note"], body.query)
     sources = await evidence(uid, body, query, request)
-    if get(uid, ident)["revision"] != item["revision"]:
-        raise HTTPException(409, CHANGED)
-    pid = item["project_id"]
-    keys = {folded(x) for x in [query, note.place, *re.split("[,;\n]", note.people)] if x.strip()}
-    related = []
-    for row in visible(uid):
-        if row["id"] == ident or row["kind"] in {"rule", "monitor", "template"}:
-            continue
-        other = view(uid, row)
-        data = other["note"]
-        if data["status"] == "archived":
-            continue
-        content = folded("\n".join(data[k] for k in ("title", "people", "place", "text")))
-        if not (pid and row["project_id"] == pid or any(k in content for k in keys)):
-            continue
-        if data["day"] and (body.start and data["day"] < str(body.start) or body.end and data["day"] > str(body.end)):
-            continue
-        related.append(other)
-    related.sort(key=lambda i: (i["note"]["kind"] == "task" and i["note"]["status"] == "active",
-                                i["note"]["day"] or ""), reverse=True)
-    rules = list(rules_for(uid, note, pid))
-    proposed = [step["label"] for rule in rules for step in rule["steps"]]
-    for other in related:
-        data = other["note"]
-        if data["kind"] == "task" and data["status"] == "active":
-            proposed.append(data["title"])
-        if data["kind"] == "rider" and data["status"] == "active":
-            proposed.extend(step["label"] for step in data["steps"])
-            if not data["steps"] and data["text"].strip():
-                proposed.append(data["text"].strip()[:300])
-    proposed.extend(r["text"][:300] for r in sources.get("deadlines", []) if not r["done"])
-    proposed.extend(step.label for step in note.steps if not step.done and not step.exception)
-    news = []
-    for row in state.DB.execute("""SELECT w.id,w.project_id,d.day,d.body_enc FROM work_items w JOIN work_digests d
-            ON d.item_id=w.id WHERE w.user_id=? AND w.active=1 AND d.day=(
-            SELECT max(day) FROM work_digests WHERE item_id=w.id)""", (uid,)):
-        for story in decode(row["body_enc"])["stories"]:
-            if pid and row["project_id"] == pid or any(k in folded(story["title"] + " " + story["summary"]) for k in keys):
-                news.append(story)
-    return {"query": query, "sources": sources, "related": related[:50], "more": len(related) > 50,
-            "rules": [r["title"] for r in rules], "proposed": list(dict.fromkeys(proposed))[:50], "news": news[:10]}
+    return core.work_brief(work, item, body, query, sources)
 
 
 @router.post("/items/{ident}/package")
 async def package(ident: str, request: Request):
     uid = request.state.user.id
-    row = get(uid, ident)
-    note = Note.model_validate(decode(row["body_enc"]))
-    if not note.steps or any(not (s.done or s.exception.strip()) for s in note.steps):
-        raise HTTPException(409, {"code": "incomplete", "message": "проверьте все пункты или укажите исключения"})
+    work = store(uid)
+    item = work.item(ident)
+    note = Note.model_validate(item["note"])
+    plan = core.WorkPackage(note.model_dump(mode="json"), HTTPException)
     result = BytesIO()
-    manifest = [note.title, note.day.isoformat() if note.day else "", note.place, note.people, note.text, ""]
     with ZipFile(result, "w") as archive:
-        steps = list(note.steps)
-        if note.material and not any(s.document == note.material for s in steps):
-            steps.insert(0, Step(label=note.title, document=note.material, done=True))
-        for i, step in enumerate(steps, 1):
-            line = f"{i}. {step.label}"
-            if step.exception.strip():
-                line += " — " + step.exception
-            elif step.document:
-                doc, data = await records.read_original(uid, step.document)
-                auth.recheck(request)
-                if result.tell() + len(data) > MAX_PACKAGE:
-                    raise HTTPException(413, {"code": "size", "message": "пакет больше 64 МиБ"})
-                name = str(i) + "-" + re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", doc["name"])
-                archive.writestr(name, data)
-                line += " — " + name
-            manifest.append(line)
-        archive.writestr("checklist.txt", "\n".join(manifest).encode("utf-8-sig"))
-    if get(uid, ident)["revision"] != row["revision"]:
-        raise HTTPException(409, CHANGED)
-    for doc in documents(note):
-        records.document(uid, doc)
+        for index, document in plan.files:
+            doc, data = await records.read_original(uid, document)
+            auth.recheck(request)
+            name = plan.member(index, doc["name"], result.tell(), len(data), MAX_PACKAGE, HTTPException)
+            archive.writestr(name, data)
+        archive.writestr("checklist.txt", plan.checklist())
+    plan.verify(work, item, records.document)
     return Response(result.getvalue(), media_type="application/zip", headers={
         "Content-Disposition": media.disposition("documents.zip"), "Cache-Control": "no-store"})

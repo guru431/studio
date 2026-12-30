@@ -2,7 +2,8 @@
 use crate::inputs::download_records;
 use crate::media_completion::finished_outputs;
 use crate::media_control::download_failure;
-use crate::worker::split_lines;
+use crate::worker::{for_each_line, split_lines};
+use crate::worker_launch::worker_process_line;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyFloat};
 use pyo3::types::{PyDict, PyList};
@@ -33,6 +34,33 @@ impl WorkerPipe {
         let out = PyBytes::new(py, &self.tail);
         self.tail.clear();
         out
+    }
+
+    // В основном цикле байты строки не превращаются в Python bytes и список строк.
+    // Пустой блок означает EOF, в том числе для последней строки без перевода строки.
+    fn consume(
+        &mut self,
+        block: &[u8],
+        job: &Value<'_>,
+        stream: &Value<'_>,
+        position: (usize, usize),
+        space: &Value<'_>,
+        now: &Value<'_>,
+    ) -> PyResult<()> {
+        let process = |line: &[u8]| {
+            worker_process_line(job, line, stream, position.0, position.1, space, now)
+        };
+        if block.is_empty() {
+            if !self.tail.is_empty() {
+                process(&self.tail)?;
+                self.tail.clear();
+            }
+        } else {
+            self.tail.extend_from_slice(block);
+            let offset = for_each_line(&self.tail, process)?;
+            self.tail.drain(..offset);
+        }
+        Ok(())
     }
 }
 

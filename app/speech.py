@@ -104,12 +104,8 @@ def language_of(value) -> "str | None":
 async def _post(conn, url: str, timeout: float, **kw) -> httpx.Response:
     try:
         r = await upstream.request(conn, "POST", url, timeout=timeout, **kw)
-    except httpx.TimeoutException:
-        raise SpeechError("служба речи не ответила вовремя") from None
-    except httpx.HTTPError as e:
-        raise SpeechError(f"служба речи недоступна: {type(e).__name__}") from None
-    except upstream.UpstreamRefused as e:
-        raise SpeechError(upstream.refused_words(e, conn)) from None
+    except (httpx.HTTPError, upstream.UpstreamRefused) as e:
+        raise core.speech_post_failure(conn, e) from None
     return core.speech_gateway_reply(r, conn, upstream, (Busy, BadRequest, SpeechError))
 
 

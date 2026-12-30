@@ -8,7 +8,7 @@ type Value<'py> = Bound<'py, PyAny>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn document_stage(stage: &str, elapsed: f64) -> String {
+pub(super) fn document_stage(stage: &str, elapsed: f64) -> String {
     if stage != "жду карту" {
         return stage.to_owned();
     }

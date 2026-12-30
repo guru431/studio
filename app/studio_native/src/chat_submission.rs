@@ -89,7 +89,7 @@ fn chat_api_input<'py>(uid: &Obj<'py>, row: &Obj<'py>, body: &Obj<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn chat_api_route<'py>(
+pub(super) fn chat_api_route<'py>(
     uid: &Obj<'py>,
     chat: &Obj<'py>,
     body: &Obj<'py>,
@@ -474,7 +474,7 @@ impl<'py> Turn<'py> {
 }
 
 #[pyfunction]
-fn chat_submit_api<'py>(
+pub(super) fn chat_submit_api<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     row: &Obj<'py>,

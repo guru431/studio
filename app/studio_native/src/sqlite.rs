@@ -134,10 +134,18 @@ pub(super) fn write<T>(
 
 /// Section edits can also be part of the surrounding connection update.
 pub(super) fn write_nested<T>(db: &Obj<'_>, action: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
+    write_in(db, false, action)
+}
+
+pub(super) fn write_in<T>(
+    db: &Obj<'_>,
+    immediate: bool,
+    action: impl FnOnce() -> PyResult<T>,
+) -> PyResult<T> {
     if db.getattr("in_transaction")?.is_truthy()? {
         action()
     } else {
-        write(db, false, action)
+        write(db, immediate, action)
     }
 }
 

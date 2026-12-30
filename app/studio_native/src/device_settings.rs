@@ -36,7 +36,7 @@ fn notify_save_preferences<'py>(
 }
 
 #[pyfunction]
-fn mail_code_setting(db: &Obj<'_>, uid: &Obj<'_>, enabled: bool) -> PyResult<()> {
+pub(super) fn mail_code_setting(db: &Obj<'_>, uid: &Obj<'_>, enabled: bool) -> PyResult<()> {
     db.run(
         "UPDATE users SET email_codes=? WHERE id=?",
         (enabled as u8, uid),

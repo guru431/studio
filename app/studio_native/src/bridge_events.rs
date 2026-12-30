@@ -108,6 +108,97 @@ fn bridge_forget_session<'py>(
 }
 
 #[pyfunction]
+fn bridge_forget<'py>(
+    uid: i64,
+    session: &Obj<'py>,
+    computers: bool,
+    send: &Obj<'py>,
+) -> PyResult<()> {
+    let app = session.py().import("bridge")?;
+    let targets = bridge_forget_session(
+        app.getattr("LINKS")?.cast()?,
+        app.getattr("WATCHERS")?.cast()?,
+        app.getattr("FORGET_HOOKS")?.cast()?,
+        uid,
+        session,
+        computers,
+    )?;
+    let schedule = app.getattr("_background")?;
+    for pair in targets {
+        schedule.call1((send.call1((pair.get_item(0)?, pair.get_item(1)?))?,))?;
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn bridge_disconnect(db: &Obj<'_>, link: &Obj<'_>) -> PyResult<()> {
+    let py = db.py();
+    let app = py.import("bridge")?;
+    app.call_method1("_fail_pending", (link,))?;
+    // У старого канала тоже снимаем ожидания, но не закрываем поток уже подключённой замены.
+    if bridge_remove_link(
+        db,
+        app.getattr("LINKS")?.cast()?,
+        link,
+        app.getattr("WATCHERS")?.cast()?,
+        &app.getattr("clock")?.getattr("NOW")?,
+    )? {
+        let aid = link.getattr("agent_id")?;
+        app.call_method(
+            "record",
+            (
+                link.getattr("user_id")?,
+                &aid,
+                link.getattr("name")?,
+                "offline",
+            ),
+            Some(&obj!(py,"ip"=>link.getattr("ip")?)),
+        )?;
+        app.getattr("log")?
+            .call_method1("info", ("агент %d: связь потеряна", aid))?;
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn bridge_close_links(db: &Obj<'_>, targets: &Obj<'_>, code: u16, disabled: bool) -> PyResult<()> {
+    let app = db.py().import("bridge")?;
+    // Снимок ссылок получен до первого удаления. Сокеты закроются отдельными задачами.
+    for link in targets.try_iter()? {
+        let link = link?;
+        if link.is_none() {
+            continue;
+        }
+        let close = if disabled {
+            app.call_method1("disabled_code", (&link,))?.extract()?
+        } else {
+            code
+        };
+        bridge_disconnect(db, &link)?;
+        app.call_method1("_close_later", (link, close))?;
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn bridge_receive<'py>(
+    message: &Obj<'py>,
+    link: &Obj<'py>,
+    parse: &Obj<'py>,
+    deliver: &Obj<'py>,
+    pending: usize,
+) -> PyResult<Option<Obj<'py>>> {
+    let frame = parse.call1((message, link))?;
+    if frame.is_none() {
+        return Ok(None);
+    }
+    deliver.call1((link, frame))?;
+    // Кадр освобождён до возможного ожидания места в очереди Studio CLI.
+    let replies = link.getattr("studio_api")?.getattr("replies")?;
+    Ok((replies.len()? >= pending).then_some(replies))
+}
+
+#[pyfunction]
 pub(super) fn bridge_live_event<'py>(
     link: &Obj<'py>,
     frame: &Dict<'py>,
@@ -309,6 +400,10 @@ pub(super) fn bridge_refusal_http<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(bridge_disconnect, m)?)?;
+    m.add_function(wrap_pyfunction!(bridge_close_links, m)?)?;
+    m.add_function(wrap_pyfunction!(bridge_forget, m)?)?;
+    m.add_function(wrap_pyfunction!(bridge_receive, m)?)?;
     m.add_function(wrap_pyfunction!(bridge_hello_record, m)?)?;
     m.add_function(wrap_pyfunction!(bridge_announce, m)?)?;
     m.add_function(wrap_pyfunction!(bridge_remove_link, m)?)?;

@@ -18,7 +18,11 @@ fn dialog_user_message<'py>(
 }
 
 #[pyfunction]
-fn dialog_message<'py>(db: &Obj<'py>, message: &Obj<'py>, chat: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn dialog_message<'py>(
+    db: &Obj<'py>,
+    message: &Obj<'py>,
+    chat: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT * FROM messages WHERE id = ? AND chat_id = ?",
         (message, chat),
@@ -36,7 +40,11 @@ pub(super) fn dialog_expire_browser<'py>(db: &Obj<'py>, chat: &Obj<'py>) -> PyRe
 }
 
 #[pyfunction]
-fn dialog_answer_sources<'py>(db: &Obj<'py>, tools: &Obj<'py>, answer: &Obj<'py>) -> PyResult<()> {
+pub(super) fn dialog_answer_sources<'py>(
+    db: &Obj<'py>,
+    tools: &Obj<'py>,
+    answer: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "UPDATE messages SET tools = ? WHERE id = ? AND status = 'streaming'",
         (tools, answer),
@@ -45,7 +53,7 @@ fn dialog_answer_sources<'py>(db: &Obj<'py>, tools: &Obj<'py>, answer: &Obj<'py>
 }
 
 #[pyfunction]
-fn dialog_answer_status<'py>(db: &Obj<'py>, answer: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn dialog_answer_status<'py>(db: &Obj<'py>, answer: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT m.status FROM messages m JOIN chats c ON c.id = m.chat_id WHERE m.id = ? AND \
         c.deleted IS NULL",
@@ -54,7 +62,7 @@ fn dialog_answer_status<'py>(db: &Obj<'py>, answer: &Obj<'py>) -> PyResult<Obj<'
 }
 
 #[pyfunction]
-fn dialog_browser_status<'py>(
+pub(super) fn dialog_browser_status<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     message: &Obj<'py>,

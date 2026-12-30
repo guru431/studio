@@ -107,7 +107,7 @@ fn mts_local<'py>(
 }
 
 #[pyfunction]
-fn gutenberg_file(data: &[u8], format: &str) -> Option<(String, Option<String>)> {
+pub(super) fn gutenberg_file(data: &[u8], format: &str) -> Option<(String, Option<String>)> {
     if !data.starts_with(b"PK") {
         return None;
     }

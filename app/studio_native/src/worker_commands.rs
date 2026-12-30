@@ -180,7 +180,7 @@ impl WorkerCommands {
 }
 
 #[pyfunction]
-fn worker_publish_outputs<'py>(
+pub(super) fn worker_publish_outputs<'py>(
     job: &Obj<'py>,
     data: &D<'py>,
     outputs: &Obj<'py>,

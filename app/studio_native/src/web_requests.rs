@@ -131,7 +131,7 @@ fn web_exa_headers<'py>(key: &Value<'py>) -> PyResult<Option<Dict<'py>>> {
 }
 
 #[pyfunction]
-fn web_page_target(py: Python<'_>, url: &str) -> PyResult<(String, u16)> {
+pub(super) fn web_page_target(py: Python<'_>, url: &str) -> PyResult<(String, u16)> {
     let (parts, host, port) = broker_target(py, url, None)?;
     let expected = if parts.getattr("scheme")?.eq("https")? {
         443

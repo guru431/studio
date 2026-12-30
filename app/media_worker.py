@@ -173,18 +173,15 @@ class Job:
 
     async def drain(self, reader, stream, index, total):
         output = core.WorkerPipe()
-        while block := await reader.read(4096):
-            for line in output.push(block):
-                self.output(line, stream, index, total)
-        if remainder := output.finish():
-            self.output(remainder, stream, index, total)
+        while True:
+            block = await reader.read(4096)
+            output.consume(block, self, stream, (index, total), shutil.disk_usage, time.monotonic)
+            if not block:
+                return
 
     async def run(self, command, env, stream, index, count):
         sandbox = str(Path(__file__).with_name("media_sandbox.py"))
-        if command[0] in ("--unpack", "--metadata"):
-            [launch], _ = core.worker_launcher(sys.executable, sandbox, [self.path, *command])
-        else:
-            launch = [sys.executable, sandbox, str(self.path), *command]
+        launch = core.worker_process_args(sys.executable, sandbox, self.path, command)
         process = await asyncio.create_subprocess_exec(
             *launch, cwd=self.path / "run", env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
@@ -196,15 +193,12 @@ class Job:
                 await asyncio.sleep(0.3)
                 reason, inspect = core.worker_step(self, reader, index, count, time.monotonic, schedule)
                 if inspect:
-                    try:
-                        output = await asyncio.to_thread(spool.usage, self.data / "output")
-                        working = await asyncio.to_thread(spool.usage, self.data / "home", self.path / "run")
-                    except FileNotFoundError:
-                        continue
-                    # During muxing FFmpeg writes a copy before removing the source streams.
-                    limits = MAX_RESULTS, spool.WORK_RESERVE, spool.DISK_FLOOR
-                    reason = core.worker_budget(self, output, working, limits, archive_limits,
-                                                lambda: shutil.disk_usage(self.data).free)
+                    # Вывод утилиты обновляет Tracker на цикле событий. Пулу нужен только снимок условий проверки.
+                    budget = self.path, self.data, self.tracker.track, self.available
+                    reason, free = await asyncio.to_thread(core.worker_inspect_disk, budget, spool,
+                                                           MAX_RESULTS, archive_limits, shutil.disk_usage)
+                    if free is not None:
+                        self.status["disk_free"] = free
                 if reason:
                     break
         finally:
@@ -288,12 +282,8 @@ class Job:
             cleanup(path, self.data)
         reason, keep_parts = core.worker_disposition(reason, self.status, (path / "cancel").exists(), failed,
                                                      data["kind"] == "download")
-        outputs = await asyncio.to_thread(output_paths, path)
-        if keep_parts and not (path / "purge").exists():
-            await asyncio.to_thread(partial_files, self.data / "output", self.data / "partial", path, spool.OUTPUT_MAX)
-        # Only yt-dlp's confirmed after_move results survive an interrupted playlist.
-        files, reason = await asyncio.to_thread(core.worker_publish_outputs, self, data, outputs, failed, reason,
-                                               archives, library)
+        files, reason = await asyncio.to_thread(core.worker_collect, self, data, (failed, reason, keep_parts),
+                                               archives, library, (output_paths, partial_files, spool.OUTPUT_MAX))
         core.worker_finish_job(self, files, failed, reason, spool, shutil.rmtree, time.time)
 
 

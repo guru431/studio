@@ -128,7 +128,7 @@ pub(super) fn pdf_edit<'py>(
 }
 
 #[pyfunction]
-fn pdf_upright<'py>(
+pub(super) fn pdf_upright<'py>(
     source: &Value<'py>,
     write: &Value<'py>,
 ) -> PyResult<(Value<'py>, (f64, f64), [Rect; 2])> {

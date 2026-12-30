@@ -248,7 +248,11 @@ fn scan_record_lines(
 }
 
 #[pyfunction]
-fn scan_publish(db: &Obj<'_>, job: &Obj<'_>, outcome: (Obj<'_>, Obj<'_>, Obj<'_>)) -> PyResult<()> {
+pub(super) fn scan_publish(
+    db: &Obj<'_>,
+    job: &Obj<'_>,
+    outcome: (Obj<'_>, Obj<'_>, Obj<'_>),
+) -> PyResult<()> {
     let py = db.py();
     let app = py.import("ocr")?;
     let id = job.getattr("id")?;

@@ -4,15 +4,80 @@ use crate::agent_json::{default_json, json_decode};
 use crate::analysis::{report_rows, report_settings, table_report};
 use crate::delimited::object_rows;
 use crate::document_input::djvu_pages;
+use crate::document_steps::document_environment;
 use crate::layout::pdf_flow;
+use crate::office_pipeline::{document_packet, document_reply};
 use crate::text::space;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyInt, PyList, PyString, PyTuple};
 type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 type Tuple<'py> = Bound<'py, PyTuple>;
+
+#[pyfunction]
+fn document_run<'py>(
+    kind: &str,
+    files: &Value<'py>,
+    args: &Value<'py>,
+    script: &Value<'py>,
+    slots: &Value<'py>,
+) -> PyResult<Value<'py>> {
+    let py = files.py();
+    let docs = py.import("documents")?;
+    let error = docs.getattr("DocumentError")?;
+    let response = py.import("starlette.responses")?.getattr("Response")?;
+    let process = py.import("subprocess")?;
+    let os = py.import("os")?;
+    if !slots.call_method1("acquire", (false,))?.is_truthy()? {
+        return Err(PyErr::from_value(
+            error.call1(("Подождите, пока завершится обработка документа", 429))?,
+        ));
+    }
+    let result = (|| {
+        let payload = document_packet(kind, args, files.extract()?)?;
+        let run = || {
+            let tmp = py.import("tempfile")?.call_method(
+                "TemporaryDirectory",
+                (),
+                Some(&obj!(py, "prefix"=>"studio-document-")),
+            )?;
+            let output = (|| -> PyResult<Value<'py>> {
+                let work = tmp.getattr("name")?;
+                let env = document_environment(
+                    os.getattr("defpath")?.extract()?,
+                    work.extract()?,
+                    &os.getattr("environ")?,
+                )?;
+                let argv = PyList::new(
+                    py,
+                    [py.import("sys")?.getattr("executable")?, script.clone()],
+                )?;
+                let options = obj!(py, "input"=>payload, "timeout"=>35, "stdout"=>process.getattr("PIPE")?,
+                    "stderr"=>process.getattr("DEVNULL")?, "cwd"=>work, "env"=>env, "check"=>true);
+                process
+                    .call_method("run", (argv,), Some(&options))?
+                    .getattr("stdout")
+            })();
+            tmp.call_method0("cleanup")?;
+            document_reply(output?.cast()?)
+        };
+        match run() {
+            Err(e)
+                if e.is_instance_of::<PyOSError>(py)
+                    || e.is_instance_of::<PyValueError>(py)
+                    || e.is_instance(py, &process.getattr("SubprocessError")?) =>
+            {
+                Err(PyErr::from_value(error.call1((docs.getattr("BROKEN")?,))?))
+            }
+            other => other,
+        }
+    })();
+    slots.call_method0("release")?;
+    let (mode, value, data) = result?;
+    document_job_value(mode.extract()?, &value, &data, &response, &error)
+}
 
 #[pyfunction]
 pub(super) fn document_job_input<'py>(
@@ -254,6 +319,7 @@ pub(super) fn table_output<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(document_run, m)?)?;
     m.add_function(wrap_pyfunction!(document_job_input, m)?)?;
     m.add_function(wrap_pyfunction!(document_job_output, m)?)?;
     m.add_function(wrap_pyfunction!(document_job_value, m)?)?;

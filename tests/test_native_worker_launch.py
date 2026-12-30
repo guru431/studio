@@ -1,6 +1,8 @@
 """Команды изолированных помощников и сохранение проверок TLS."""
 import asyncio
+from contextlib import nullcontext
 from io import BytesIO
+import json
 from pathlib import Path
 import shutil
 import sys
@@ -23,6 +25,19 @@ def test_helper_refuses_an_empty_metadata_document():
         media_metadata.summary(None)
     with pytest.raises(ValueError):
         media_metadata.summary([])
+
+
+def test_metadata_file_matches_the_public_json_format(tmp_path, monkeypatch):
+    source = {"title": "План 🙂", "formats": [{"height": 720, "url": "private"}]}
+    response = BytesIO(json.dumps(source, ensure_ascii=False).encode())
+    process = SimpleNamespace(stdout=response, wait=lambda: 0)
+    monkeypatch.setattr(media_metadata.subprocess, "Popen", lambda *a, **kw: nullcontext(process))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "source.url").write_text("https://example.test/a", encoding="utf-8")
+    target = tmp_path / "info.json"
+    media_metadata.run("downloader", "proxy", target)
+    assert target.read_bytes() == json.dumps(media_metadata.summary(source)).encode()
+    assert b"private" not in target.read_bytes()
 
 
 def test_metadata_and_unpack_are_isolated_and_receive_only_expected_paths(tmp_path):

@@ -52,7 +52,7 @@ pub(super) fn mirror_list_copies<'py>(
 }
 
 #[pyfunction]
-fn mirror_discovery<'py>(
+pub(super) fn mirror_discovery<'py>(
     db: &Obj<'py>,
     uid: i64,
     aid: i64,

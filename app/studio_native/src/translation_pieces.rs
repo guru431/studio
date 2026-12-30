@@ -3,8 +3,9 @@ use crate::layout::{spot_blocks, spot_lines};
 use crate::text::{
     language_code, repeats, split_translation, translation_tail, trim, without_echo,
 };
+use crate::translation_delivery::{translation_instructions, translation_mcp_answer};
 use crate::translation_io::{glossary_pairs, scan_sample};
-use crate::translation_jobs::translation_normalize;
+use crate::translation_jobs::{translation_mcp, translation_normalize, translation_values};
 use pyo3::exceptions::{PyIndexError, PyKeyError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString, PyTuple};
@@ -117,6 +118,64 @@ impl TranslationPieces {
             }
         }
         Ok(true)
+    }
+
+    #[staticmethod]
+    fn for_tool<'py>(
+        text: &str,
+        context: String,
+        tool: &Value<'py>,
+        arguments: &Dict<'py>,
+        settings: &Value<'py>,
+    ) -> PyResult<(Self, Value<'py>)> {
+        let py = tool.py();
+        let props = tool
+            .get_item("schema")?
+            .call_method1("get", ("properties", PyDict::new(py)))?;
+        let (pieces, allow, user) = match translation_mcp(text, props.cast()?, arguments) {
+            Err(error) if error.is_instance_of::<PyValueError>(py) => {
+                return Err(PyErr::from_value(
+                    settings.call_method1("TranslateError", (error.value(py).str()?,))?,
+                ));
+            }
+            other => other?,
+        };
+        let limit = settings.getattr("CONTEXT_CHARS")?.extract()?;
+        let count = settings.getattr("CONTEXT_SENTENCES")?.extract()?;
+        Ok((Self::tool(pieces, context, allow, limit, count), user))
+    }
+
+    fn values<'py>(
+        &self,
+        job: &Value<'py>,
+        origin: &str,
+        lang: &str,
+        user: &Value<'py>,
+        rules: &Value<'py>,
+    ) -> PyResult<Option<Dict<'py>>> {
+        let Some((piece, context)) = self.current() else {
+            return Ok(None);
+        };
+        let arguments = job.getattr("mcp_source")?.get_item("arguments")?;
+        let extra = translation_instructions(
+            PyString::new(job.py(), piece).as_any(),
+            &job.getattr("glossary")?,
+            context,
+            job.getattr("tone")?.extract()?,
+            false,
+            rules.extract()?,
+        )?;
+        translation_values(arguments.cast()?, piece, origin, lang, user, &extra).map(Some)
+    }
+
+    fn accept_tool(&mut self, result: &Value<'_>, settings: &Value<'_>) -> PyResult<()> {
+        if self.append(result.py(), &translation_mcp_answer(result)?)? {
+            return Ok(());
+        }
+        Err(PyErr::from_value(settings.call_method1(
+            "TranslateError",
+            (settings.getattr("EMPTY")?,),
+        )?))
     }
 }
 

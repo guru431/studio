@@ -184,7 +184,7 @@ impl ArchiveTransfer {
 }
 
 #[pyfunction]
-fn dialog_word_setup(
+pub(super) fn dialog_word_setup(
     document: &Value<'_>,
     title: &Value<'_>,
     mm: &Value<'_>,

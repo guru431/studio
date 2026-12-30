@@ -83,11 +83,11 @@ pub(super) fn round_request<'py>(
 }
 
 #[pyclass(module = "studio_native._core")]
-struct TurnRounds {
+pub(super) struct TurnRounds {
     maximum: usize,
     retried: bool,
     #[pyo3(get)]
-    retries: usize,
+    pub(super) retries: usize,
 }
 
 type Decision<'py> = (&'static str, Option<Value<'py>>, bool);
@@ -95,7 +95,7 @@ type Decision<'py> = (&'static str, Option<Value<'py>>, bool);
 #[pymethods]
 impl TurnRounds {
     #[new]
-    fn new(maximum: usize) -> Self {
+    pub(super) fn new(maximum: usize) -> Self {
         Self {
             maximum,
             retried: false,
@@ -123,7 +123,7 @@ impl TurnRounds {
         Ok((specs, first, first && extra.is_empty()))
     }
 
-    fn accept<'py>(
+    pub(super) fn accept<'py>(
         &mut self,
         task: &Value<'py>,
         ending: &Value<'py>,
@@ -182,7 +182,7 @@ pub(super) fn round_tools(
 }
 
 #[pyfunction]
-fn round_count(task: &Value<'_>, calls: &List<'_>, before: usize) -> PyResult<()> {
+pub(super) fn round_count(task: &Value<'_>, calls: &List<'_>, before: usize) -> PyResult<()> {
     if task.getattr("parts")?.gt(before)? {
         for call in calls {
             if !call.getattr("name")?.eq("run_part")? {

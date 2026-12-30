@@ -118,7 +118,7 @@ fn stream_notes<'py>(
 }
 
 #[pyfunction]
-fn stream_start_rounds<'py>(
+pub(super) fn stream_start_rounds<'py>(
     task: &Obj<'py>,
     now: &Obj<'py>,
     limits: &Obj<'py>,

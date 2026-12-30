@@ -110,13 +110,6 @@ async def rates(q):
     return result
 
 
-async def library(q, torrents):
-    query = core.reference_library(q, torrents, library_search.allowed_categories() if torrents else None)
-    if query is None:
-        error("Укажите название или автора")
-    return core.reference_books(await fetch(*query), torrents, q.limit)
-
-
 def statement(data):
     return core.reference_statement(data, office_tools.spreadsheet, error)
 
@@ -147,42 +140,23 @@ async def lookup(action: str, q: Query, request: Request):
     try:
         async with asyncio.timeout(135), SLOTS:
             auth.recheck(request)
-            checks = library_search.allowed_categories, relative_period, error
-            route, arg = core.reference_dispatch(action, q, request, os.getenv("STUDIO_TORRENT_MAX", ""), checks)
-            if route == "mts":
-                return await mts(arg, q, request)
-            if route in ("rates", "calendar"):
-                return await (rates(q) if route == "rates" else calendar(q))
-            if route == "playlist":
-                return await web.playlist(q.query)
-            if route == "youtube":
-                return await web.youtube(q.query, **arg)
-            if route in ("catalogue-book", "catalogue"):
-                try:
-                    if route == "catalogue-book":
-                        fmt, body = await library_search.download(request.state.user.id, q.search_id, q.row)
-                        data = file_tools.download("book." + fmt, body)
-                    else:
-                        data = await library_search.lookup(request.state.user.id, q, arg)
-                except (ValueError, KeyError, upstream.UpstreamRefused):
+            route, arg, pending = core.reference_request(action, q, request, os.getenv("STUDIO_TORRENT_MAX", ""))
+            try:
+                data, output = core.reference_result(route, arg, q, request.state.user.id, await pending,
+                                                      library_search.remember, error)
+            except (ValueError, KeyError, upstream.UpstreamRefused):
+                if route in ("catalogue-book", "catalogue"):
                     error("Проверьте код поиска, запрос и доступные каталоги")
+                raise
+            if route in ("catalogue-book", "catalogue", "book"):
                 auth.recheck(request)
+            if output is None:
                 return data
-            if route == "library":
-                result = await library(q, arg)
-                if arg:
-                    result["search_id"] = library_search.remember(request.state.user.id, result["results"])
-                return result
-            if route == "book":
-                data = await fetch(arg, raw=True, limit=documents.DOC_MAX, missing="Проверьте номер книги")
-                if output := core.gutenberg_file(data, q.book_format):
-                    auth.recheck(request)
-                    name, convert = output
-                    if convert:
-                        data = await office_preview.convert(data, ".epub", convert)
-                        auth.recheck(request)
-                    return file_tools.download(name, data)
-            error("Проверьте запрос")
+            name, convert = output
+            if convert:
+                data = await office_preview.convert(data, ".epub", convert)
+                auth.recheck(request)
+            return file_tools.download(name, data)
     except office_preview.PreviewError:
         error("конвертер недоступен или файл не удалось обработать")
     except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError, AttributeError, ArithmeticError):

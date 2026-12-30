@@ -16,6 +16,43 @@ type Dict<'py> = Bound<'py, PyDict>;
 type AwaitLink<'py> = (Option<Obj<'py>>, Option<Obj<'py>>);
 
 #[pyfunction]
+fn owui_reconnect(link: &Obj<'_>, pause: u64, cap: u64) -> PyResult<Option<(u64, bool)>> {
+    if link.call_method0("_idle")?.is_truthy()? {
+        return Ok(None);
+    }
+    let wake = link.getattr("wake")?;
+    let wait = !wake.call_method0("is_set")?.is_truthy()?;
+    if !wait {
+        wake.call_method0("clear")?;
+    }
+    let delay = if pause == 0 {
+        1
+    } else {
+        pause.saturating_mul(2).min(cap)
+    };
+    Ok(Some((delay, wait)))
+}
+
+#[pyfunction]
+fn owui_hurry(link: &Obj<'_>) -> PyResult<()> {
+    if matches!(
+        link.getattr("state")?.extract::<&str>()?,
+        "down" | "unsupported"
+    ) {
+        link.getattr("wake")?.call_method0("set")?;
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn owui_link_released(link: &Obj<'_>, now: &Obj<'_>) -> PyResult<()> {
+    if !link.getattr("watchers")?.is_truthy()? && !link.getattr("turns")?.is_truthy()? {
+        link.setattr("since", now.call0()?)?;
+    }
+    Ok(())
+}
+
+#[pyfunction]
 fn owui_start_link<'py>(
     link: &Obj<'py>,
     acc: &Obj<'py>,
@@ -202,6 +239,9 @@ fn owui_replace_link<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(owui_reconnect, m)?)?;
+    m.add_function(wrap_pyfunction!(owui_hurry, m)?)?;
+    m.add_function(wrap_pyfunction!(owui_link_released, m)?)?;
     m.add_function(wrap_pyfunction!(owui_start_link, m)?)?;
     m.add_function(wrap_pyfunction!(owui_switch_link, m)?)?;
     m.add_function(wrap_pyfunction!(owui_refuse_link, m)?)?;

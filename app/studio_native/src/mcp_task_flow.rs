@@ -5,11 +5,11 @@ use crate::download_tickets::mcp_stream_headers;
 use crate::mcp_activity::{mcp_history_exists, mcp_legacy_transcript};
 use crate::mcp_exchange::mcp_entry;
 use crate::mcp_pipeline::mcp_retry_ids;
-use crate::mcp_store::mcp_prepare_run;
+use crate::mcp_store::{mcp_delete_record, mcp_prepare_run, mcp_remove_gallery_file};
 use crate::mcp_work::mcp_speech_batch;
-use crate::sqlite::Obj;
+use crate::sqlite::{Obj, write};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyString};
+use pyo3::types::{PyDict, PyList, PySet, PyString};
 
 type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
@@ -205,6 +205,78 @@ fn mcp_deletion_route<'py>(
 }
 
 #[pyfunction]
+fn mcp_delete_history<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    section: &str,
+    row: &Obj<'py>,
+    active: &Obj<'py>,
+    refused: &Obj<'py>,
+) -> PyResult<Option<List<'py>>> {
+    if mcp_deletion_route(db, uid, section, row, active, refused)? {
+        return Ok(None); // Прежняя расшифровка удаляется через свой раздел.
+    }
+    write(db, false, || {
+        mcp_delete_record(db, uid, section, &row.get_item("id")?)
+    })
+    .map(Some)
+}
+
+#[pyfunction]
+fn mcp_delete_gallery<'py>(
+    db: &Obj<'py>,
+    row: &Obj<'py>,
+    files: Triple<'py>,
+    active: Pair<'py>,
+    exception: &Obj<'py>,
+) -> PyResult<Bound<'py, PySet>> {
+    if active.0.contains(row.get_item("status")?)?
+        || active.1.contains(row.get_item("mcp_job_id")?)?
+    {
+        let detail = obj!(db.py(),"code"=>"running","message"=>"Дождитесь завершения задания MCP");
+        return Err(PyErr::from_value(exception.call1((409, detail))?));
+    }
+    write(db, false, || {
+        mcp_remove_gallery_file(db, row, &files.0, &files.1, &files.2)
+    })
+}
+
+#[pyfunction]
+fn mcp_gallery_inputs<'py>(
+    uid: &Obj<'py>,
+    body: &Obj<'py>,
+    file: &Obj<'py>,
+    image: &Obj<'py>,
+    mime: &Obj<'py>,
+    mask: &Obj<'py>,
+    check: &Obj<'py>,
+) -> PyResult<(Dict<'py>, List<'py>)> {
+    let existing = PyDict::new(uid.py());
+    let pending = PyList::empty(uid.py());
+    if body.getattr("record")?.is_truthy()? {
+        check.call1((uid,))?;
+        let source = file.getattr("media_id")?;
+        if source.is_none() {
+            pending.append(("gallery_source", image, mime, "studio-source.png", true))?;
+        } else {
+            existing.set_item("gallery_source", source)?;
+        }
+        if !mask.is_none() {
+            let id = body
+                .getattr("files")?
+                .get_item("mask_artifact_id")?
+                .getattr("media_id")?;
+            if id.is_none() {
+                pending.append(("gallery_mask", mask, "image/png", "studio-mask.png", false))?;
+            } else {
+                existing.set_item("gallery_mask", id)?;
+            }
+        }
+    }
+    Ok((existing, pending))
+}
+
+#[pyfunction]
 fn mcp_watch_action<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
@@ -313,6 +385,9 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mcp_task_ready, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_retry_source, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_deletion_route, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_delete_history, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_delete_gallery, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_gallery_inputs, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_watch_action, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_watch_failure, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_artifact_headers, m)?)?;

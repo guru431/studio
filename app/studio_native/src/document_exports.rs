@@ -1,5 +1,6 @@
 //! Полный комплект Word, выгрузка страниц скана, таблиц и двуязычных документов.
-use crate::export::{scan_sections, transcript_word};
+use crate::export::{scan_sections, transcript_word, translation_heads};
+use crate::markup::md_plain;
 use crate::pdf_layers::pdf_table_parts;
 use crate::sheets::grid_csv;
 use crate::word::{word_pages, word_pairs, word_text};
@@ -136,6 +137,37 @@ fn pairs_docx<'py>(
 }
 
 #[pyfunction]
+fn translation_render<'py>(
+    format: &str,
+    text: &str,
+    stem: &str,
+    markdown: bool,
+    rtl: [bool; 2],
+    pairs: &Value<'py>,
+    lang: &str,
+) -> PyResult<(Bytes<'py>, &'static str)> {
+    let py = pairs.py();
+    Ok(match format {
+        "bilingual" => {
+            let heads = translation_heads(py, lang)?;
+            (
+                pairs_docx(py, pairs.extract()?, stem, heads, markdown, rtl)?,
+                "docx",
+            )
+        }
+        "docx" => (text_docx(py, text, stem, markdown, rtl[1])?, "docx"),
+        "txt" if markdown => (PyBytes::new(py, md_plain(py, text)?.as_bytes()), "txt"),
+        "txt" => (PyBytes::new(py, text.as_bytes()), "txt"),
+        "md" => (PyBytes::new(py, text.as_bytes()), "md"),
+        _ => {
+            return Err(pyo3::exceptions::PyValueError::new_err(
+                "translation format",
+            ));
+        }
+    })
+}
+
+#[pyfunction]
 fn scan_pages_text<'py>(
     pages: &Value<'py>,
     lang: &str,
@@ -226,6 +258,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(scan_docx, m)?)?;
     m.add_function(wrap_pyfunction!(text_docx, m)?)?;
     m.add_function(wrap_pyfunction!(pairs_docx, m)?)?;
+    m.add_function(wrap_pyfunction!(translation_render, m)?)?;
     m.add_function(wrap_pyfunction!(scan_pages_text, m)?)?;
     m.add_function(wrap_pyfunction!(scan_workbook, m)?)?;
     m.add_function(wrap_pyfunction!(scan_csv, m)?)?;

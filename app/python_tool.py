@@ -2,7 +2,6 @@
 import asyncio
 import os
 import sys
-import uuid
 
 import documents
 from studio_native import core
@@ -47,17 +46,11 @@ def decode(raw):
 async def run(files, opts):
     error = documents.DocumentError("Проверьте подтверждение, лимиты и настройку изолированного Python")
     try:
-        timeout, payload = core.isolated_python_packet(files, opts, documents.clean_name)
-    except (ValueError, TypeError, RecursionError):
-        raise error from None
-    ident = "studio-file-" + uuid.uuid4().hex
-    try:
-        argv = command(os.getenv("STUDIO_PYTHON_IMAGE", ""), ident, timeout)
+        argv, payload, deadline, env = core.isolated_python_job(files, opts, documents.clean_name, os.environ, command)
         proc = await asyncio.create_subprocess_exec(*argv, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-                                                     stderr=asyncio.subprocess.DEVNULL,
-                                                     env=core.isolated_python_env(os.environ))
+                                                     stderr=asyncio.subprocess.DEVNULL, env=env)
         try:
-            async with asyncio.timeout(timeout+15):
+            async with asyncio.timeout(deadline):
                 proc.stdin.write(payload)
                 await proc.stdin.drain()
                 proc.stdin.close()

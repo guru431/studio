@@ -98,11 +98,7 @@ def _expire_receipts() -> None:
 async def _prior(key: tuple | None) -> tuple[str, dict] | None:
     """Принятая раньше просьба с той же квитанцией — (op, ответ моста), и когда ответ запросу закрыл отказ сеанса
     (поле `accepted` ошибки). Идёт — ждёт её исхода. Не было или отказ моста — None."""
-    while key is not None:
-        _expire_receipts()
-        held = RECEIPTS.get(key)
-        if held is None:
-            return None
+    while held := core.bridge_prior_receipt(RECEIPTS, key, clock.NOW, RECEIPT_SEC, RECEIPTS_MAX):
         try:
             return held.op, await asyncio.shield(held.task)
         except Exception as error:                  # отказ первой: квитанция снята, повтор просит мост сам
@@ -235,11 +231,7 @@ async def open_without_pin(request: Request, agent, call, *, while_locked: bool 
 
 async def agent_access(aid: int, request: Request):
     """Свежая проверка PIN перед показом снимка; не читает каталоги сессий или файлы."""
-    pid = request.query_params.get("project") or request.path_params.get("pid")
-    if pid is not None:
-        check_pid(pid)
-    own_agent(request, aid, shared=True, pid=pid)
-    op, options = core.bridge_metadata_request(bridge.LINKS.get(aid), pid)
+    op, options = core.bridge_metadata_access(request, aid, bridge.LINKS, check_pid, own_agent)
     await ask(request, aid, op, quiet=True, **options)
     return Response(status_code=204)
 
@@ -284,12 +276,10 @@ async def _events(q: bridge.Watch, first: tuple[str, dict] | None, live: bool, d
     feed = core.AgentFeed(live, access is not None, studio, clock.NOW())
     while True:
         try:
-            kind, e = await asyncio.wait_for(q.get(), PING_SEC)
+            item = await asyncio.wait_for(q.get(), PING_SEC)
         except TimeoutError:
-            kind, e = "ping", None
-        if feed.needs_check(kind, clock.NOW(), CHECK_SEC) and not _stream_open(digest, access, studio=studio):
-            kind = "closed"
-        line, finished = feed.emit(kind, e, q.user_id)
+            item = "ping", None
+        line, finished = feed.receive(item, q.user_id, (clock.NOW(), CHECK_SEC), (digest, access, _stream_open))
         if line is not None:
             yield line
         if finished:

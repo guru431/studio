@@ -470,23 +470,19 @@ async def search(aid: int, body: SearchIn, request: Request):
 async def _last_model(acc, known: set[str]) -> str | None:
     """Модель последнего чата учётки, если она ещё в списке; не вышло по любой причине — `None`."""
     try:
-        latest = _chats(acc, await call(acc, "GET", "/api/v1/chats/", params={"page": 1}))
-        if not latest:
+        path = _replies.latest_path(acc, await call(acc, "GET", "/api/v1/chats/", params={"page": 1}))
+        if path is None:
             return None
-        response = await call(acc, "GET", f"/api/v1/chats/{_owui_id(latest[0]['id'], NO_CHAT)}")
-        chat_models = _replies.chat(acc, response)["models"]
+        return _replies.latest_model(acc, await call(acc, "GET", path), known)
     except HTTPException:
         return None
-    return chat_models[0] if chat_models and chat_models[0] in known else None
 
 
 async def _global_suggestions(acc, lang: str) -> list[dict]:
     try:
-        config = _ok(acc, await call(acc, "GET", "/api/config"), dict)
+        return _replies.suggestions(acc, await call(acc, "GET", "/api/config"), lang)
     except HTTPException:
         return []
-    return owui_view.prompt_suggestions(config.get("default_prompt_suggestions"), lang,
-                                        config.get("default_prompt_suggestions_i18n")) or []
 
 
 @router.get("/accounts/{aid}/models")
@@ -514,9 +510,7 @@ async def chat_view(aid: int, chat: str, request: Request):
     acc = load(request.state.user.id, aid)
     view = await read_chat(acc, chat)
     tasks = await call(acc, "GET", f"/api/tasks/chat/{chat}")
-    body = upstream.json_body(tasks) if tasks.status_code == 200 else {}
-    ids = body.get("task_ids")
-    return {**view, "active": bool(ids) if isinstance(ids, list) else False}
+    return _replies.activity(view, tasks, upstream.json_body)
 
 
 def chat_lock(aid: int, chat: str) -> asyncio.Lock:
@@ -527,10 +521,7 @@ def chat_lock(aid: int, chat: str) -> asyncio.Lock:
 async def rename_chat(aid: int, chat: str, body: ChatTitleIn, request: Request):
     acc = load(request.state.user.id, aid)
     chat = _owui_id(chat, NO_CHAT)
-    title = body.title.strip()
-    if not title:
-        raise HTTPException(422, EMPTY)
-    response = await call(acc, "POST", f"/api/v1/chats/{chat}", json={"chat": {"title": title}})
+    response = await call(acc, "POST", f"/api/v1/chats/{chat}", json=_replies.title(body.title, EMPTY))
     return _replies.renamed(acc, response)
 
 
@@ -543,14 +534,12 @@ async def pin_chat(aid: int, chat: str, body: ChatPinIn, request: Request):
     async with chat_lock(aid, chat):
         auth.recheck(request)
         response = await call(acc, "GET", f"{path}/pinned")
-        _refused(acc, response, NO_CHAT)
-        current = _ok(acc, response, (bool, type(None)))
-        if bool(current) == body.pinned:
-            return {"pinned": body.pinned}
+        current = _replies.pinned(acc, response, body.pinned)
+        if current is not None:
+            return current
         auth.recheck(request)
         response = await call(acc, "POST", f"{path}/pin")
-        _refused(acc, response, NO_CHAT)
-        return {"pinned": _ok(acc, response, dict).get("pinned") is True}
+        return _replies.pinned(acc, response, None)
 
 
 @router.delete("/accounts/{aid}/chats/{chat}", status_code=204)
@@ -562,11 +551,7 @@ async def delete_chat(aid: int, chat: str, request: Request):
     async with chat_lock(aid, chat):
         auth.recheck(request)
         response = await call(acc, "DELETE", f"/api/v1/chats/{chat}")
-        _refused(acc, response, NO_CHAT)
-        if not _ok(acc, response, bool):
-            raise HTTPException(422, REFUSED)
-        owui_link.forget_chat(aid, chat)
-        core.owui_forget_share(state.DB, acc.user_id, OWUI, f"{aid}:{chat}")
+        _replies.deleted_chat(state.DB, acc, chat, response, owui_link.forget_chat, OWUI)
 
 
 class _Relay(StreamingResponse):
@@ -764,13 +749,10 @@ async def _upload_body(request: Request) -> bytes:
 
 
 async def _delete_remote_file(acc, file_id: str) -> None:
-    if file_id.lower() == "all":             # служебный маршрут Open WebUI, не идентификатор файла
+    if not core.owui_id_valid(file_id, True, True):  # all — служебный маршрут Open WebUI
         raise HTTPException(404, NO_FILE)
     response = await call(acc, "DELETE", f"/api/v1/files/{file_id}")
-    if response.status_code != 404:    # при повторе файл уже может быть удалён
-        _refused(acc, response, NO_FILE)
-        if not response.is_success:
-            raise shape_error(acc)
+    _replies.deleted_file(acc, response)
 
 
 async def _cleanup_upload(acc, file_id: str) -> None:
@@ -808,27 +790,18 @@ async def upload(aid: int, request: Request):
     response = await call(acc, "POST", path, files=files, timeout=UPLOAD_SEC)
     file_id = _replies.upload(acc, response, TOO_LARGE)
     try:
-        deadline, stage = clock.NOW() + FILE_WAIT_SEC, "completed"
-        while not image:
+        upload = core.OwuiUpload(file_id, name, image, clock.NOW(), FILE_WAIT_SEC)
+        while upload.pending:
             status = await call(acc, "GET", f"/api/v1/files/{file_id}/process/status")
-            stage = core.owui_processing(acc, status, deadline, clock.NOW, (_refused, NO_FILE), _ok)
-            if stage in ("completed", "failed"):
-                break
-            if stage == "timeout":
-                log.info("owui %d: файл не обработан за %d с", acc.id, FILE_WAIT_SEC)
-                raise HTTPException(504, FILE_SLOW)
-            await clock.SLEEP(FILE_POLL_SEC)
+            if upload.receive(acc, status, clock.NOW, (_refused, NO_FILE), _ok, (log, HTTPException, FILE_SLOW)):
+                await clock.SLEEP(FILE_POLL_SEC)
         if await request.is_disconnected():
             await _cleanup_upload(acc, file_id)
             return Response(status_code=204)
-        auth.recheck(request)
-        _row(acc.user_id, aid)
-        core.owui_add_draft(state.DB, aid, file_id)
+        return upload.publish(state.DB, acc, request, (auth.recheck, _row, log), len(data))
     except (HTTPException, asyncio.CancelledError):
         await _cleanup_upload(acc, file_id)
         raise
-    log.info("owui %d: файл загружен, байт %d%s", acc.id, len(data), ", обработка не удалась" if stage == "failed" else "")
-    return core.owui_file_card(file_id, name, image, stage == "failed")
 
 
 # ---- поток на страницу ---------------------------------------------------------------------------------------------

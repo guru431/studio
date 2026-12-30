@@ -48,18 +48,6 @@ def _write(writer: PdfWriter) -> bytes:
         return out.getvalue()
 
 
-def _halves(reader, right_first, cuts):
-    for i, source in enumerate(reader.pages):
-        if i not in cuts:
-            yield ocr_pdf.Page(index=i)
-            continue
-        data, size, boxes = core.pdf_upright(source, _write)
-        with ocr_render.PDFIUM:
-            texts = core.pdf_crop_text(data, boxes, ocr_render._open)
-        yield from core.pdf_spread_images(ocr_render.render_page(data, 0), texts, right_first, size, ocr_pdf.Page,
-                                          ocr_pdf.flow)
-
-
 def _merge_input(data):
     return core.pdf_merge_source(data, _Output, PdfToolError)
 
@@ -72,17 +60,9 @@ def _tables(reader, picks):
     return office_tools.spreadsheet(rows)
 
 
-def _preview(operation, files, plan, right_first, angle):
-    def thumbnail(ref, side=None):
-        i, n = ref
-        return core.pdf_thumbnail_data(ocr_render.render_page(files[i][1], n), side)
-
-    return core.pdf_preview(operation, plan, right_first, angle, thumbnail)
-
-
 def _spread(source, reader, right_first, picks):
     with _Output() as output:
-        data = ocr_pdf.build(source, _halves(reader, right_first, picks), output=output)
+        data = ocr_pdf.build(source, core.PdfSpreads(reader.pages, picks, right_first, _write), output=output)
     _Output.check_size(len(data))
     return data
 
@@ -90,7 +70,7 @@ def _spread(source, reader, right_first, picks):
 def apply(operation: Operation, files: list[tuple[str, bytes]], pages: str, angle: int,
           right_first: bool, preview=False, dpi=300, details=False, quality="lossless", max_chars=0, single_png=False) -> dict | tuple[bytes, str]:
     return core.pdf_dispatch(
-        operation, files, pages, (PAGES_MAX, OUTPUT_MAX), (_merge_input, _preview if preview else None),
+        operation, files, pages, (PAGES_MAX, OUTPUT_MAX), (_merge_input, core.pdf_render_preview if preview else None),
         (angle, right_first, details, quality, max_chars, dpi, single_png), (_write, _Output, _tables, _spread),
         (ocr_render.pdf_layer_pages, ocr_render.render_page), PdfToolError,
         (ocr_render.PASSWORD, documents.BROKEN, BAD_PAGES, TOO_MANY))

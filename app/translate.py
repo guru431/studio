@@ -53,8 +53,6 @@
 """
 import asyncio
 import logging
-import uuid
-from dataclasses import dataclass, field
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -124,29 +122,7 @@ class _Cancelled(Exception):
     """Остановка человеком, замеченная между шагами или на дельте потока."""
 
 
-@dataclass
-class Job:
-    id: str
-    user_id: int
-    conn: object
-    model: str
-    ocr_conn: object = None       # подключение «Сканов» — распознавание скана и снимка
-    ocr_model: str | None = None
-    stage: str = QUEUED
-    stage_at: float = 0.0
-    output: core.TranslationBuffer = field(default_factory=core.TranslationBuffer)
-    cancel: bool = False          # «Остановить»: бросить идущий кусок, готовые оставить
-    stopped: bool = False         # stop_user: раннер оборван, итог — «остановлено»
-    freed: bool = False           # модели картинок отпущены перед локальной моделью
-    request: "asyncio.Task | None" = None   # идущий запрос к модели шлюза — его обрывает «Остановить» (`_abortable`)
-    glossary: tuple = ()          # пары «термин → перевод» учётки на начало задания (`preferences`)
-    tone: str = ""                # тон перевода учётки: ключ `translate_text.TONES` или пусто
-    subtitle: bool = False
-    mcp_source: "dict | None" = None
-
-    @property
-    def live(self) -> str:
-        return self.output.text
+Job = core.TranslationJob
 
 
 #: записи в очереди и в работе (снимок подключения — для раннера); кончившееся уходит
@@ -169,14 +145,8 @@ def create(user_id: int, conn, model: str, *, kind: str, name: str, source_lang:
            blocks: "list[dict] | None" = None, ocr_conn=None, ocr_model=None, mcp_source=None) -> str:
     """Запись в очередь своей полосы (раннер — `kick`). Куски — `blocks` (`{"source", "box"}`) или нарезка
     `source` (уже `normalize`); исходник ещё не известен (скан) — кусков нет. Ждущих уже QUEUE_MAX — 409 busy."""
-    operations.check(user_id)
-    _check_queue(user_id, lane_of(kind))
-    tid, now = uuid.uuid4().hex, clock.NOW()
-    with state.transaction(nested=False):
-        count = core.translation_create(
-            state.DB, (tid, user_id, QUEUED, now), (conn, model, mcp_source), (kind, name, source_media_id, scan_id),
-            (source_lang, target_lang), (source, blocks), translate_text.CHUNK_CHARS)
-    core.translation_track(JOBS, Job, tid, user_id, (conn, model, mcp_source), (ocr_conn, ocr_model), now)
+    tid, count = Job.submit(state.DB, user_id, (conn, model, mcp_source), (kind, name, source_media_id, scan_id),
+                            (source_lang, target_lang), (source, blocks), (ocr_conn, ocr_model))
     log.info("перевод %s: в очереди, %d кусков", tid[:8], count)
     return tid
 
@@ -193,7 +163,7 @@ def kick(user_id: int, lane: str) -> None:
 
 def detail(job: Job) -> str:
     """Состояние идущей записи словами: ожидание карты — со временем."""
-    return core.document_stage(job.stage, clock.NOW() - job.stage_at if job.stage == "жду карту" else 0)
+    return job.detail(clock.NOW)
 
 
 def joined(tid: str) -> str:
@@ -211,9 +181,7 @@ def _finish(tid: str, state_: str, detail_: str) -> None:
         push.job_finished("translations", tid)
 
 
-def _check(job: Job) -> None:
-    if job.cancel:
-        raise _Cancelled
+_check = Job.check
 
 
 async def _abortable(job: Job, coro):
@@ -243,15 +211,9 @@ async def _busy(job: Job, waited: "tuple[float, float] | None") -> tuple[float, 
     остановка — сразу после паузы. Срок не идёт, пока карту держит своё распознавание пользователя
     (`ocr.holding`: следующий его скан, другой снимок): её освободит его конец, а не «попробуйте позже». Итог —
     (начало ожидания для слов, начало отсчёта срока)."""
-    try:
-        stage, times = core.document_pause(job, waited, clock.NOW(), ocr.holding(job.user_id, job.id), WAIT_MAX_SEC)
-    except ValueError as exc:
-        raise translate_text.TranslateError(str(exc)) from None
-    _store(job)
+    stage, times = core.document_wait(state.DB, job, waited, False)
     await _abortable(job, clock.SLEEP(RETRY_SEC))
-    _check(job)
-    job.stage = stage
-    _store(job)
+    core.document_resume_stage(state.DB, job, stage, False)
     return times
 
 
@@ -278,33 +240,21 @@ async def _attempt(job: Job, text: str, origin: str, lang: str, blocks: bool = F
     job.output.begin(blocks)
     waited = None
 
-    def on_delta(piece: str) -> None:
-        _check(job)                                   # «Остановить» — поток бросается на следующей дельте
-        job.output.append(piece)
-
     while True:
         job.output.restart()
         try:
             if job.conn.cleaner:
                 import cleaner_client as cleaner
 
-                def on_text(value):
-                    _check(job)
-                    job.output.replace(value)
-
                 try:
                     system = translate_text.chunk_prompt(text, origin, lang, job.glossary, "", job.tone,
                                                          blocks, job.subtitle, "")
-                    answer = await cleaner.translate(job.conn, job.id, job.model, system, text, on_text)
+                    answer = await cleaner.translate(job.conn, job.id, job.model, system, text, job.on_text)
                 except HTTPException as exc:
                     raise translate_text.TranslateError(exc.detail["message"]) from None
-                # как у шлюза (`translate_text.chunk`): без ограды, в NFC (в поиск), пустой — не перевод
-                answer = core.translation_answer(answer, text, "")
-                if not answer:
-                    raise translate_text.TranslateError(translate_text.EMPTY)
-                return answer
+                return core.translation_checked(answer, text, "")
             remote = await _remote(job)
-            return await _abortable(job, translate_text.chunk(job.conn, job.model, text, origin, lang, on_delta,
+            return await _abortable(job, translate_text.chunk(job.conn, job.model, text, origin, lang, job.on_delta,
                                                               blocks=blocks, context=context, remote=remote,
                                                               subtitle=job.subtitle,
                                                               glossary=job.glossary, tone=job.tone))
@@ -319,22 +269,11 @@ async def _mcp_chunk(job: Job, text: str, origin: str, lang: str, context: str) 
     source, uid = job.mcp_source, job.user_id
     try:
         async with mcp_sections.media_tool(uid, "translate", source) as (session, tool, listed):
-            props = tool["schema"].get("properties", {})
-            try:
-                pieces, with_instructions, user_instructions = core.translation_mcp(text, props, source["arguments"])
-            except ValueError as exc:
-                raise translate_text.TranslateError(str(exc)) from None
-            output = core.TranslationPieces.tool(pieces, context, with_instructions,
-                                                 translate_text.CONTEXT_CHARS, translate_text.CONTEXT_SENTENCES)
-            while current := output.current():
-                piece, context = current
-                extra = core.translation_instructions(piece, job.glossary, context, job.tone, False,
-                                                      translate_text.PROMPT_RULES)
-                values = core.translation_values(source["arguments"], piece, origin, lang, user_instructions, extra)
+            output, instructions = core.TranslationPieces.for_tool(text, context, tool, source["arguments"], translate_text)
+            while values := output.values(job, origin, lang, instructions, translate_text.PROMPT_RULES):
                 args = mcp_sections.media_arguments("translate", tool, values, set())
                 result = await mcp_sections.media_result(uid, "translate", source, session, tool, listed, args)
-                if not output.append(core.translation_mcp_answer(result)):
-                    raise translate_text.TranslateError(translate_text.EMPTY)
+                output.accept_tool(result, translate_text)
             return output.text
     except HTTPException as exc:
         raise translate_text.TranslateError(core.translation_mcp_error(exc.detail, False)) from None
@@ -385,16 +324,8 @@ async def _await_scan(job: Job, row):
         if job.cancel:                           # «Остановить» — и скан: его ждал только перевод
             await _cancel_scan(job.user_id, sid)
             raise _Cancelled
-        scan = core.translation_scan_progress(state.DB, sid, job.user_id)
-        try:
-            stage = core.translation_scan_stage(scan, sid, ocr.progress, SCAN_FAILED, SCANNING)
-        except ValueError as exc:
-            raise translate_text.TranslateError(str(exc)) from None
-        if stage is None:
+        if not core.translation_waiting_scan(state.DB, job, sid):
             break
-        if stage != job.stage:
-            job.stage = stage
-            _store(job)
         await clock.SLEEP(POLL_SEC)
     size, count = core.translation_read_scan(
         job, sid, (_unread, _scan_source, _set_source), (translate_text.TEXT_MAX, translate_text.CHUNK_CHARS),
@@ -450,8 +381,7 @@ async def _spotted(job: Job, png: bytes) -> str:
     waited = None
     while True:
         try:
-            protected = job.conn is not None and (job.conn.routed or cleaner_route.dialog_routed(job.user_id, job.conn.id))
-            cleaner_route.refuse_ocr(job.ocr_conn, protected)
+            job.check_reader(cleaner_route)
             return await ocr.recognize(job.ocr_conn, png, translate_spot.PROMPT, model=job.ocr_model)
         except HTTPException as e:
             raise ocr.OcrError(e.detail["message"]) from None
@@ -488,15 +418,12 @@ async def _spot(job: Job, row):
 async def _translate(job: Job, row) -> "str | None":
     """Куски `waiting` по порядку; отказ куска — ошибка записи с его номером. Итог — слова «готово» иные, чем
     DONE (снимок без текста, нераспознанные страницы скана — `_missing`), или None."""
-    if row["source"] is None:
-        row = await (_await_scan(job, row) if row["scan_id"] is not None else _spot(job, row))
-        if row is None:
+    preparation, reading = job.preparation(row, sections.is_local, (_await_scan, _spot, _await_idle))
+    if preparation is not None:
+        row = await preparation
+        if reading and row is None:
             return NO_TEXT
-    elif row["scan_id"] is not None and job.conn is not None and sections.is_local(job.conn, job.model, "translate"):
-        row = await _await_idle(job)
-    if (job.conn is not None and job.conn.kind == "srvllm"
-            and sections.is_local(job.conn, job.model, "translate") and not job.freed):
-        job.freed = True
+    if job.release_needed(sections.is_local):
         await images.free_models(job.conn)       # и до определения языка: оно — запрос к той же модели
     _check(job)                                  # «Остановить» до определения языка — без запроса к модели
     origin, lang = await _languages(job, row)
@@ -525,28 +452,10 @@ async def run(job: Job) -> None:
     row = core.translation_claim(state.DB, job, JOBS, clock.NOW)
     if row is None:
         return
-    outcome = ("error", INTERRUPTED)
-    try:
-        try:
-            job.glossary, job.tone = preferences(job.user_id)
-            outcome = ("done", await _translate(job, row) or DONE)
-            log.info("перевод %s: готово", job.id[:8])
-        except _Cancelled:
-            outcome = ("cancelled", CANCELLED)
-        except translate_text.TranslateError as e:
-            outcome = ("error", str(e))
-            log.info("перевод %s: ошибка %s", job.id[:8], type(e.__cause__ or e).__name__)
-        except Exception as e:                       # noqa: BLE001 — запись не должна висеть
-            outcome = ("error", f"сбой службы: {type(e).__name__}")
-            log.warning("перевод %s: ошибка %s", job.id[:8], type(e).__name__)
-    except asyncio.CancelledError:
-        if job.stopped:
-            outcome = ("cancelled", CANCELLED)
-        raise
-    finally:
-        _finish(job.id, *outcome)
-        if JOBS.get(job.id) is job:
-            JOBS.pop(job.id)
+    with core.DocumentExecution(job, scan=False) as execution:
+        job.glossary, job.tone = preferences(job.user_id)
+        execution.result = await _translate(job, row)
+        log.info("перевод %s: готово", job.id[:8])
 
 
 async def _runner(user_id: int, lane: str) -> None:
@@ -578,12 +487,7 @@ _can_continue = core.can_continue
 async def resume(user_id: int, tid: str) -> None:
     """«Продолжить»: той же моделью и на тот же язык — только непереведённые куски. Модели больше нет среди
     отмеченных, подключение удалено или убрано из списка — отказ `sections.resolve` словами (повтор — новая запись)."""
-    engine, lane = core.translation_resume_plan(
-        user_id, tid, (operations.check, _row, _can_continue, _saved_source), _check_queue, HTTPException)
-    with state.transaction(nested=False):
-        core.translation_requeue(state.DB, tid, QUEUED)
-    core.translation_track(JOBS, Job, tid, user_id, engine, (None, None), clock.NOW())
-    kick(user_id, lane)
+    kick(user_id, Job.resume(state.DB, user_id, tid))
 
 
 def recover() -> None:
@@ -915,15 +819,8 @@ async def export(tid: str, request: Request,
         auth.recheck(request)
         return Response(body, media_type=_layout_mime(suffix),
                         headers={"Content-Disposition": media.disposition(name), "Cache-Control": "no-store"})
-    if format == "bilingual":
-        pairs = core.translation_pairs(core.translation_export_parts(state.DB, tid))
-        body = await asyncio.to_thread(exports.pairs_docx, pairs, stem, (exports.word("Исходник", lang), exports.word("Перевод", lang)),
-                                       markdown=markdown, rtl=rtl)
-        format = "docx"
-    elif format == "docx":
-        body = await asyncio.to_thread(exports.text_docx, text, stem, markdown=markdown, rtl=rtl[1])
-    else:
-        body = ((await asyncio.to_thread(exports.md_plain, text)) if markdown and format == "txt" else text).encode("utf-8")
+    pairs = core.translation_pairs(core.translation_export_parts(state.DB, tid)) if format == "bilingual" else None
+    body, format = await asyncio.to_thread(core.translation_render, format, text, stem, markdown, rtl, pairs, lang)
     return Response(body, media_type=exports.TYPES[format],
                     headers={"Content-Disposition": media.disposition(name), "Cache-Control": "no-store"})
 

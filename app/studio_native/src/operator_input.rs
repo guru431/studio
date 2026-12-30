@@ -166,7 +166,7 @@ pub(super) fn operator_ensure_admin<'py>(
 }
 
 #[pyfunction]
-fn operator_rotation_ready<'py>(
+pub(super) fn operator_rotation_ready<'py>(
     cfg: &Obj<'py>,
     target: &Obj<'py>,
     backup: &Obj<'py>,

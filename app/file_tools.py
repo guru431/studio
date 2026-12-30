@@ -34,10 +34,7 @@ def collection(files, text=""):
 
 
 def merge(template, source, sheet, pattern=""):
-    rows = core.file_merge_source(source, sheet, documents._plain, office, documents.DocumentError)
-    items = core.TemplateMerge(template, rows, pattern or "", document_layout.fill,
-                               office.MAX_EXPANDED, documents.DocumentError)
-    return office.packed(items, limit=1000)
+    return core.file_merge_documents(template, source, sheet, pattern, documents, office, document_layout.fill)
 
 
 def operation(action, files, opts):
@@ -79,23 +76,19 @@ async def execute_files(action, request, data, opts):
                     converted = await asyncio.to_thread(core.file_prepare_fb2, source, raw, document_worker, office)
                 else:
                     converted = await office_preview.convert(raw, source, target)
-            action, suffix = plan.action, plan.suffix
-            if document_worker.enabled():
-                result = await asyncio.to_thread(document_worker.run, "files", data, action, opts)
-            else:
-                result = await asyncio.to_thread(operation, action, data, opts)
-            if action == "document" and isinstance(result, dict):
+            result, conversion = await asyncio.to_thread(plan.process, data, opts, document_worker, operation,
+                                                          office_preview.OCR_LANGS)
+            if plan.action == "document" and isinstance(result, dict):
                 import chat_exports
                 async with chat_exports.pdf_slot(request.state.user.id):
                     html = await asyncio.to_thread(chat_exports._safe_html, result["markdown"])
                     result = download("document.pdf", await chat_exports.render_pdf_async(html))
-            if action == "searchable":
-                target = core.file_conversion_target(action, opts, office_preview.OCR_LANGS)
-                body = await office_preview.convert(data[0][1], ".pdf", target)
-                result = await asyncio.to_thread(core.file_searchable_output, body, documents, collection)
-            elif result is None:
-                target = core.file_conversion_target(action, opts, office_preview.OCR_LANGS)
-                result = download("document" + target, await office_preview.convert(data[0][1], suffix, target))
+            elif conversion is not None:
+                body = await office_preview.convert(*conversion)
+                if plan.action == "searchable":
+                    result = await asyncio.to_thread(core.file_searchable_output, body, documents, collection)
+                else:
+                    result = download("document" + conversion[2], body)
             auth.recheck(request)
             return result
     except HTTPException:

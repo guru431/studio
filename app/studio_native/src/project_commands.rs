@@ -255,7 +255,7 @@ fn isolated_python_command<'py>(
 }
 
 #[pyfunction]
-fn isolated_python_env<'py>(env: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn isolated_python_env<'py>(env: &Value<'py>) -> PyResult<Dict<'py>> {
     let out = PyDict::new(env.py());
     for key in ["PATH", "HOME", "XDG_RUNTIME_DIR"] {
         if env.contains(key)? {
@@ -313,7 +313,11 @@ pub(super) fn file_preparations<'py>(
 }
 
 #[pyfunction]
-fn file_conversion_target(action: &str, opts: &Dict<'_>, ocr: &Value<'_>) -> PyResult<String> {
+pub(super) fn file_conversion_target(
+    action: &str,
+    opts: &Dict<'_>,
+    ocr: &Value<'_>,
+) -> PyResult<String> {
     if action == "searchable" {
         let language = opts
             .as_any()

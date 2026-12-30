@@ -586,6 +586,9 @@ def test_access_api_roundtrip_connection_and_mcp(studio):
     body = {"groups": [gid], "tools": {"video_create": [gid], "internal_action": []}}
     assert studio.c.put(path, json=body).json() == body
     assert studio.c.get(path).json() == body
+    # Ошибка в правиле инструмента откатывает и попытку открыть весь сервер.
+    assert studio.c.put(path, json={"groups": None, "tools": {"video_create": [9999]}}).status_code == 422
+    assert studio.c.get(path).json() == body
     body = {"groups": None, "tools": {"internal_action": []}}
     assert studio.c.put(path, json=body).json() == body
     assert access.tool_rules(sid) == {"internal_action": []}

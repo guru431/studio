@@ -134,7 +134,11 @@ pub(super) fn knowledge_over_quota<'py>(
 }
 
 #[pyfunction]
-fn knowledge_index_state<'py>(db: &Obj<'py>, status: &Obj<'py>, doc: &Obj<'py>) -> PyResult<()> {
+pub(super) fn knowledge_index_state<'py>(
+    db: &Obj<'py>,
+    status: &Obj<'py>,
+    doc: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "UPDATE kb_documents SET state = ? WHERE id = ?",
         (status, doc),

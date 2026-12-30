@@ -175,7 +175,7 @@ fn photo_finish_text(
 }
 
 #[pyfunction]
-fn sample_voice_fields<'py>(
+pub(super) fn sample_voice_fields<'py>(
     files: &V<'py>,
     options: &D<'py>,
     languages: &V<'py>,
@@ -199,7 +199,7 @@ fn sample_voice_fields<'py>(
 }
 
 #[pyfunction]
-fn sample_face_plan<'py>(
+pub(super) fn sample_face_plan<'py>(
     new_id: &V<'py>,
     options: &V<'py>,
     graph: &V<'py>,
@@ -212,7 +212,7 @@ fn sample_face_plan<'py>(
 }
 
 #[pyfunction]
-fn sample_face_download<'py>(
+pub(super) fn sample_face_download<'py>(
     response: &V<'py>,
     key: &V<'py>,
     ident: &str,

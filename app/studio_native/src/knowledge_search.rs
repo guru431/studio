@@ -122,7 +122,7 @@ fn knowledge_vector_matches<'py>(
 }
 
 #[pyfunction]
-fn knowledge_rank_candidates<'py>(
+pub(super) fn knowledge_rank_candidates<'py>(
     db: &Obj<'py>,
     words: Vec<i64>,
     similar: Vec<i64>,

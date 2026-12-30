@@ -39,6 +39,7 @@ from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel
 from starlette.concurrency import iterate_in_threadpool
 
+import async_file
 import clock
 import db
 import lock_policy
@@ -245,6 +246,20 @@ async def save_stream(user_id: int, chunks: AsyncIterator[bytes], mime: str, dow
         task.cancel()                            # уже кончилась — ничего; иначе — остановится после шага
         _release_when_done(media_id, task)
     return await _insert_or_purge(media_id, user_id, rel, mime, size, False, download_name)
+
+
+async def save_temporary(user_id: int, path: Path, mime: str, download_name: str, max_bytes: int) -> str:
+    """Готовый MP3 или MP4. До удаления временного файла дождаться уже начатого чтения."""
+    reader = core.RecordingPlayback(path)
+
+    async def chunks():
+        while block := await asyncio.to_thread(reader.read):
+            yield block
+
+    try:
+        return await save_stream(user_id, chunks(), mime, download_name, max_bytes)
+    finally:
+        await async_file.file_io(reader.close)
 
 
 # ---- чтение и удаление -----------------------------------------------------

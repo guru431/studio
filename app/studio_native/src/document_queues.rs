@@ -17,6 +17,7 @@ type Quad<'py> = (V<'py>, V<'py>, V<'py>, V<'py>);
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (conn, png, prompt, model, defaults, limits, actions, error, handwriting=None))]
 fn scan_gateway_request<'py>(
     conn: &V<'py>,
     png: &V<'py>,
@@ -26,6 +27,7 @@ fn scan_gateway_request<'py>(
     limits: ((u64, u64), usize),
     actions: Triple<'py>,
     error: &V<'py>,
+    handwriting: Option<&str>,
 ) -> PyResult<(bool, u64, Bound<'py, PyDict>)> {
     let (links, api_id, render) = actions;
     let compact = conn.getattr("s06")?.is_truthy()?;
@@ -48,6 +50,7 @@ fn scan_gateway_request<'py>(
         &render,
         limits.1,
         compact,
+        handwriting,
     )?;
     Ok((markdown, timeout, body))
 }
@@ -90,7 +93,7 @@ fn scan_gateway_reply<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn scan_retry_plan<'py>(
+pub(super) fn scan_retry_plan<'py>(
     db: &V<'py>,
     uid: &V<'py>,
     sid: &V<'py>,
@@ -271,7 +274,7 @@ fn translation_read_photo<'py>(
 }
 
 #[pyfunction]
-fn translation_resume_plan<'py>(
+pub(super) fn translation_resume_plan<'py>(
     uid: i64,
     tid: &V<'py>,
     actions: Quad<'py>,

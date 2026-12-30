@@ -238,7 +238,7 @@ pub(super) fn turn_part_start<'py>(
 }
 
 #[pyfunction]
-fn turn_part_result<'py>(
+pub(super) fn turn_part_result<'py>(
     text: &Value<'py>,
     error: &Value<'py>,
     maximum: isize,
@@ -263,7 +263,7 @@ fn turn_part_result<'py>(
 }
 
 #[pyfunction]
-fn turn_part_finish<'py>(
+pub(super) fn turn_part_finish<'py>(
     step: &Dict<'py>,
     result: &Value<'py>,
     error: &Value<'py>,

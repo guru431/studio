@@ -24,40 +24,27 @@ def clear(root):
     core.recording_clear_worker(root / DIRECTORY, shutil.rmtree)
 
 
-def _stage(path, sources):
-    core.audio_stage_files(path, sources, PARTS_MAX, media_spool.OUTPUT_MAX, core.audio_source_copy, audio.AudioError)
-
-
-def _copy_result(path, destination):
-    core.audio_worker_result(path, destination, media_spool.open_regular, media_spool.OUTPUT_MAX, audio.AudioError)
-
-
 async def request(root, operation, sources, destination, options):
     try:
         async with asyncio.timeout(audio.TIMEOUT_SEC + 5), _slots:
             path = Path(tempfile.mkdtemp(dir=root / DIRECTORY, prefix="job-"))
-            submitted = accepted = False
+            transfer = core.AudioTransfer(path, operation, RESULT_MAX, audio.AudioError)
             try:
-                await audio.file_io(_stage, path, sources)
+                await audio.file_io(transfer.stage, sources, PARTS_MAX, media_spool.OUTPUT_MAX)
                 reader, writer = await asyncio.open_unix_connection(str(root / SOCKET), limit=RESULT_MAX + 1)
                 try:
-                    writer.write(core.audio_packet(path.name, operation, len(sources), options))
-                    submitted = True
+                    transfer.submit(writer, options)
                     await writer.drain()
-                    if await reader.readexactly(1) != b"+":
-                        raise audio.AudioError()
-                    accepted = True
-                    result = core.BoundedBody(RESULT_MAX)
+                    transfer.acknowledge(await reader.readexactly(1))
                     while part := await reader.read(65536):
-                        if not result.append(part):
-                            raise audio.AudioError()
+                        transfer.append(part)
                     if destination is not None:
-                        await audio.file_io(_copy_result, path / ("result." + TYPES[operation]), destination)
-                    return result.take()
+                        await audio.file_io(transfer.copy_result, destination, TYPES, media_spool)
+                    return transfer.take()
                 finally:
                     writer.close()
             finally:
-                if accepted or not submitted:
+                if transfer.cleanup:
                     await audio.file_io(shutil.rmtree, path, True)
     except TimeoutError:
         raise audio.AudioError("запись обрабатывается слишком долго") from None

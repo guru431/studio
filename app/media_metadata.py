@@ -1,5 +1,4 @@
 """Read yt-dlp metadata through the Media broker and publish only the fields used in the dialog."""
-import json
 from pathlib import Path
 import subprocess
 
@@ -23,4 +22,4 @@ def run(binary, proxy, target):
             raise ValueError()
         if proc.wait():
             raise ValueError()
-    Path(target).write_text(json.dumps(summary(json.loads(raw))), encoding="utf-8")
+    Path(target).write_bytes(core.json_bytes(summary(core.json_decode(raw))))

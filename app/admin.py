@@ -131,15 +131,12 @@ async def smtp_status():
 
 @router.put("/smtp")
 async def save_smtp_settings(body: account_mail.Settings, request: Request):
-    previous = account_mail.settings()
-    config = account_mail.prepare_settings(body)
-    if previous["host"] and account_mail.destination(config) != account_mail.destination(previous):
+    previous, config, confirm = core.admin_smtp_edit(account_mail, body)
+    if confirm:
         await auth.confirm_password(request.state.user.id, body.admin_password, "настройка SMTP",
                                     digest=request.state.digest)
-        auth.recheck(request)
-        auth.require_admin(request)
-        if previous != account_mail.settings():
-            raise HTTPException(409, {"code": "smtp_changed", "message": "Настройки SMTP изменились. Обновите страницу"})
+        core.admin_check_settings(request, previous, (auth.recheck, auth.require_admin),
+                                  account_mail.settings, "SMTP", HTTPException)
     return account_mail.save_settings(config, previous)
 
 
@@ -182,10 +179,8 @@ async def _ldap_candidate(body: ldap_auth.SettingsIn, request: Request, *, check
             raise HTTPException(422, {"code": "ldap_settings", "message": "Проверьте адрес LDAP, DN и пароль служебной учётки"}) from None
         except ldap_auth.Unavailable:
             raise HTTPException(503, {"code": "ldap_connection", "message": "Не удалось проверить TLS, служебную учётку или DN в LDAP"}) from None
-    auth.recheck(request)
-    require_local_admin(request)
-    if ldap_auth.configuration() != previous:
-        raise HTTPException(409, {"code": "ldap_changed", "message": "Настройки LDAP изменились. Обновите страницу"})
+    core.admin_check_settings(request, previous, (auth.recheck, require_local_admin),
+                              ldap_auth.configuration, "LDAP", HTTPException)
     return candidate
 
 
@@ -210,11 +205,7 @@ async def cleaner_settings():
 
 @router.put("/cleaner")
 async def save_cleaner_settings(body: cleaner_route.SettingsIn):
-    was_forced = cleaner_route.forced()
-    settings = cleaner_route.save_settings(body)
-    if was_forced and not settings["forced"]:
-        knowledge.queue_missing_vectors()
-    return settings
+    return core.admin_save_cleaner(cleaner_route, body, knowledge.queue_missing_vectors)
 
 
 @router.post("/cleaner/check")
@@ -222,16 +213,8 @@ async def check_cleaner_settings():
     return await cleaner_route.check()
 
 
-USERS_SQL = ("SELECT u.id, u.login, u.name, u.is_admin, u.disabled, u.created, u.email, u.ldap_guid, u.last_activity,"
-             " (SELECT subject FROM cleaner_oidc_subjects WHERE user_id = u.id) AS cleaner_oidc_subject,"
-             " (SELECT COUNT(*) FROM connections c WHERE c.user_id = u.id) AS connections,"
-             " (SELECT json_group_array(json_array(id, name)) FROM (SELECT g.id, g.name FROM access_group_members m"
-             "   JOIN access_groups g ON g.id = m.group_id WHERE m.user_id = u.id ORDER BY g.id))"
-             " AS access_groups FROM users u")
-
-
 def _user_out(uid: int) -> dict:
-    item = core.admin_record(state.DB, USERS_SQL, uid)
+    item = core.admin_record(state.DB, uid)
     if item is None:
         raise HTTPException(404, {"code": "gone", "message": "такого пользователя нет"})
     return item
@@ -246,7 +229,7 @@ def _self(admin: auth.User, uid: int) -> None:
 async def list_users():
     now = clock.NOW()
     busy = jobs.active_users(now)
-    items = core.admin_directory(state.DB, USERS_SQL, busy, now, PRESENT_SEC, RECENT_SEC,
+    items = core.admin_directory(state.DB, busy, now, PRESENT_SEC, RECENT_SEC,
                                  state.CFG.cleaner_oidc is not None)
     return {"items": items, "ldap_configured": ldap_auth.configured()}
 
@@ -390,17 +373,7 @@ async def get_storage():
     out = core.admin_storage(waiting, media.orphans(), manage.last_check(state.DB), copy, COPY_STALE_SEC, clock.NOW())
     probe = asyncio.wrap_future(PROBE)
     done, _ = await asyncio.wait({probe}, timeout=PROBE_SEC)
-    if not done:
-        # отказ, пришедший позже, забрать здесь: иначе asyncio запишет в журнал его текст — с путём
-        probe.add_done_callback(lambda f: f.cancelled() or f.exception())
-        log.warning("хранилище: проба не ответила за %s с", PROBE_SEC)
-        return out | core.admin_share("stalled", None, None)
-    try:
-        found = probe.result()
-    except OSError as e:
-        log.warning("хранилище: недоступно (%s)", type(e).__name__)
-        return out | core.admin_share("down", None, None)
-    return out | core.admin_share("ok", found, clock.NOW())
+    return out | core.admin_probe_result(probe, bool(done), PROBE_SEC, clock.NOW, log)
 
 
 #: идущая или последняя проверка копии базы (manage.verify_backup) — одна за раз; итог живёт в памяти
@@ -411,13 +384,7 @@ CHECK_FAILED = {"ok": False, "problems": ["проверка копии не уд
 
 def _check_backup() -> dict:
     """В потоке: проверка новейшей копии; журнал — только ok или fail, без чисел и путей."""
-    try:
-        result = manage.verify_backup()
-    except Exception as e:                    # noqa: BLE001 — текст отказа может нести путь
-        log.warning("backup-check: fail (%s)", type(e).__name__)
-        return CHECK_FAILED
-    log.info("backup-check: %s", "ok" if result["ok"] else "fail")
-    return result
+    return core.admin_verify_backup(manage.verify_backup, CHECK_FAILED, log)
 
 
 @router.post("/backup-check", status_code=202)
@@ -499,11 +466,7 @@ def start_check_watch() -> asyncio.Task:
 @router.get("/backup-check")
 async def get_backup_check():
     """{state: idle|running|done, result?}: итог — только числа и слова, без путей, логинов и имён."""
-    if CHECK is None:
-        return {"state": "idle"}
-    if not CHECK.done():
-        return {"state": "running"}
-    return {"state": "done", "result": CHECK.result()}
+    return core.admin_backup_state(CHECK)
 
 
 class ChatSettingsIn(BaseModel):
@@ -576,8 +539,7 @@ async def delete_shared_document(kb_id: str, doc_id: str):
 
 
 def _allowlist_comments() -> dict[str, str]:
-    row = core.service_setting(state.DB, "allowlist_comments")
-    return core.json_decode(row["value"]) if row else {}
+    return core.admin_address_comments(state.DB)
 
 
 @router.get("/allowlist")
@@ -587,13 +549,7 @@ async def get_allowlist():
 
 @router.put("/allowlist")
 async def put_allowlist(body: Allowlist, admin: auth.User = Depends(auth.require_admin)):
-    try:
-        result = core.admin_update_addresses(state.DB, body, upstream, _allowlist_comments)
-    except ValueError as exc:
-        raise HTTPException(422, {"code": "entry", "message": f"«{exc}» — не IP:порт и не имя:порт"
-                                                              " (имя — только для https)"}) from None
-    if result is None:
-        raise HTTPException(409, {"code": "allowlist_changed", "message": "Список адресов изменился. Откройте раздел заново"})
+    result = core.admin_save_addresses(state.DB, body, upstream, _allowlist_comments, HTTPException)
     log.info("администратор %d: список разрешённых адресов — %d записей", admin.id, len(result["entries"]))
     return result
 
@@ -601,20 +557,16 @@ async def put_allowlist(body: Allowlist, admin: auth.User = Depends(auth.require
 # ---- подключения пользователя: те же действия, что в профиле, но для `uid` ------
 # паспорт (проверка подключения, checks.py) панель не показывает и проверять не даёт
 
-def _bare(conn: dict) -> dict:
-    return {k: v for k, v in conn.items() if k != "passport"}
-
-
 @router.get("/users/{uid}/connections")
 async def list_user_connections(uid: int):
     _user_out(uid)
-    return {"items": [connections.out(c, passport=False) for c in connections.list_for(uid)]}
+    return core.admin_connection_list(connections, uid)
 
 
 @router.post("/users/{uid}/connections", status_code=201)
 async def create_user_connection(uid: int, body: connections.ConnIn, admin: auth.User = Depends(auth.require_admin)):
     _user_out(uid)
-    conn = _bare(connections.create(uid, body))
+    conn = core.admin_connection_view(connections.create(uid, body))
     log.info("администратор %d: пользователю %d добавлено подключение %d", admin.id, uid, conn["id"])
     return conn
 
@@ -623,7 +575,7 @@ async def create_user_connection(uid: int, body: connections.ConnIn, admin: auth
 async def patch_user_connection(uid: int, conn_id: int, body: connections.ConnPatch,
                                 admin: auth.User = Depends(auth.require_admin)):
     _user_out(uid)
-    conn = _bare(connections.patch(uid, conn_id, body))
+    conn = core.admin_connection_view(connections.patch(uid, conn_id, body))
     log.info("администратор %d: у пользователя %d изменено подключение %d", admin.id, uid, conn_id)
     return conn
 
@@ -686,17 +638,17 @@ async def get_user_found(uid: int, section: str, conn_id: int):
 # NULL owner is the shared scope. All routes inherit the admin dependency above.
 @router.get("/shared/connections")
 async def list_shared_connections():
-    return {"items": [connections.out(conn, passport=False) for conn in connections.list_for(None)]}
+    return core.admin_connection_list(connections, None)
 
 
 @router.post("/shared/connections", status_code=201)
 async def create_shared_connection(body: connections.ConnIn):
-    return _bare(connections.create(None, body))
+    return core.admin_connection_view(connections.create(None, body))
 
 
 @router.patch("/shared/connections/{conn_id}")
 async def patch_shared_connection(conn_id: int, body: connections.ConnPatch):
-    return _bare(connections.patch(None, conn_id, body))
+    return core.admin_connection_view(connections.patch(None, conn_id, body))
 
 
 @router.delete("/shared/connections/{conn_id}", status_code=204)
@@ -862,12 +814,7 @@ async def get_mcp_access(sid: int):
 
 @router.put("/shared/mcp/{sid}/access")
 async def put_mcp_access(sid: int, body: McpAccessIn):
-    # имя инструмента — как у MCP; неизвестное серверу сейчас допускается: инструмент мог временно пропасть
-    if not core.admin_valid_tools(body.tools, mcp_client.NAME):
-        raise HTTPException(422, {"code": "tool", "message": "неверное имя инструмента MCP"})
-    with sections.transaction():                                   # доступ к серверу и инструментам — вместе
-        access.set_rule("mcp", sid, body.groups)
-        access.set_tool_rules(sid, body.tools)
+    core.admin_mcp_access(state.DB, sid, body, access, mcp_client.NAME, HTTPException)
     return _mcp_access(sid)
 
 
@@ -955,9 +902,6 @@ async def get_mcp_policy(sid: int):
 @router.put("/shared/mcp/{sid}/policy")
 async def put_mcp_policy(sid: int, body: McpPolicyIn):
     mcp_client.row(None, sid, own=True)
-    if not core.admin_valid_tools(body.tools, mcp_client.NAME):
-        raise HTTPException(422, {"code": "tool", "message": "неверное имя инструмента MCP"})
-    with sections.transaction():
-        count = core.admin_replace_policy(state.DB, sid, body.tools)
+    count = core.admin_mcp_policy(state.DB, sid, body.tools, mcp_client.NAME, HTTPException)
     log.info("mcp %d: политика инструментов, правил %d", sid, count)
     return _mcp_policy(sid)

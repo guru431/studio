@@ -367,7 +367,27 @@ fn audio_stage_files(
     copy: &Obj<'_>,
     error: &Obj<'_>,
 ) -> PyResult<()> {
-    if !(1..=count_max).contains(&sources.len()?) {
+    stage_audio_sources(
+        path,
+        sources,
+        count_max,
+        size_max,
+        error,
+        |source, target, remaining| copy.call1((source, target, remaining))?.extract(),
+    )?;
+    Ok(())
+}
+
+pub(super) fn stage_audio_sources(
+    path: &Obj<'_>,
+    sources: &Obj<'_>,
+    count_max: usize,
+    size_max: u64,
+    error: &Obj<'_>,
+    copy: impl Fn(&Obj<'_>, &Obj<'_>, u64) -> PyResult<Option<u64>>,
+) -> PyResult<usize> {
+    let count = sources.len()?;
+    if !(1..=count_max).contains(&count) {
         return Err(PyErr::from_value(error.call0()?));
     }
     let mut total = 0u128;
@@ -384,13 +404,13 @@ fn audio_stage_files(
     }
     let mut remaining = size_max;
     for (index, source) in sources.try_iter()?.enumerate() {
-        let result = copy.call1((source?, child(path, &index.to_string())?, remaining))?;
-        if result.is_none() {
+        let target = child(path, &index.to_string())?;
+        let Some(left) = copy(&source?, &target, remaining)? else {
             return Err(PyErr::from_value(error.call0()?));
-        }
-        remaining = result.extract()?;
+        };
+        remaining = left;
     }
-    Ok(())
+    Ok(count)
 }
 
 #[pyfunction]

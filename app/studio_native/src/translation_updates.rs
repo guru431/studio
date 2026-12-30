@@ -84,7 +84,7 @@ fn translation_export_parts<'py>(db: &Obj<'py>, translation: &Obj<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn translation_scan_progress<'py>(
+pub(super) fn translation_scan_progress<'py>(
     db: &Obj<'py>,
     scan_id: &Obj<'py>,
     uid: &Obj<'py>,

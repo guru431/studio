@@ -266,8 +266,7 @@ async def _mcp_speaker(job: Job, stack: AsyncExitStack):
         result = await mcp_sections.media_result(job.user_id, "speech", source, session, tool, listed, args)
         return await mcp_sections.speech_audio(session, result)
 
-    maximum = PHRASE_MAX if source.get("voice_id") else TEXT_MAX
-    return phrases(job.text, core.speech_capacity(tool, maximum)), say
+    return core.SpeechParts(job, tool), say
 
 
 async def run(job: Job) -> None:
@@ -275,15 +274,12 @@ async def run(job: Job) -> None:
     outcome = ("error", INTERRUPTED, {})              # остановка службы
     try:
         try:
-            if job.conn is None and job.mcp_source is None:
-                raise JobError("подключение раздела удалено из профиля")
             async with AsyncExitStack() as stack:
                 if job.mcp_source:
                     pieces, say = await _mcp_speaker(job, stack)
                 else:
-                    srvllm, pieces = core.speech_plan(job, speech.preset_voices(job.conn, job.model),
-                                                      PHRASE_MAX, EXTERNAL_MAX, speech.SILERO_PHRASE_MAX)
-                    if srvllm:
+                    pieces = core.SpeechParts(job, None)
+                    if pieces.local:
                         try:
                             voice = await voices.reference(job.user_id, job.voice)
                         except HTTPException:
@@ -296,17 +292,14 @@ async def run(job: Job) -> None:
                     async def say(piece, label):
                         return await _say(job, piece, voice, label)
 
-                job.stage_at = clock.NOW()
-                for n, piece in enumerate(pieces, 1):
-                    label = core.speech_piece(job, n, len(pieces))
-                    _store(job)
+                while current := pieces.next_piece(job):
+                    piece, label, n = current
                     data, mime = await say(piece, label)
                     part = core.speech_allocate_part(job, mime, audio.temp)
                     await audio.file_io(part.write_bytes, data)
                     job.ready = n
-            out = audio.temp(".mp3")
-            job.files.append(out)
-            await audio.mp3_of(job.files[:-1], out)
+            parts, out = core.speech_join_parts(job, audio.temp)
+            await audio.mp3_of(parts, out)
             duration = await audio.probe(out)
             data = await audio.file_io(out.read_bytes)
             media_id = await media.save_async(job.user_id, data, "audio/mpeg", f"speech-{job.id[:8]}.mp3")
@@ -325,9 +318,7 @@ async def run(job: Job) -> None:
         except asyncio.CancelledError:
             pass
         finally:
-            state_, detail, extra = outcome
-            dropped = _finish(job.id, state_, detail, **extra)
-            JOBS.pop(job.id, None)
+            dropped = core.audio_complete_job(job, outcome, False)
             await _drop(job.user_id, dropped)        # отмена посреди удаления файл не теряет: путь уже в очереди удаления
 
 

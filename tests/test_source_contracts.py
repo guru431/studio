@@ -97,7 +97,7 @@ def test_live_sql_inserts_name_the_columns():
     sources = [*APP.glob("*.py"), *(native / "src").rglob("*.rs")]
     found_native_chat_insert = False
     for path in sources:
-        if path.name == "db_migrations.py":
+        if path == native / "src" / "db_migrations.rs":
             continue
         source = path.read_bytes()
         if b"insert" not in source.lower():

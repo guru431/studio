@@ -43,7 +43,11 @@ pub(super) fn office_result(data: &[u8], suffix: &str, maximum: usize) -> bool {
 }
 
 #[pyfunction]
-fn office_environment<'py>(py: Python<'py>, path: &str, temp: &str) -> PyResult<Dict<'py>> {
+pub(super) fn office_environment<'py>(
+    py: Python<'py>,
+    path: &str,
+    temp: &str,
+) -> PyResult<Dict<'py>> {
     Ok(
         obj!(py,"PATH"=>path, "HOME"=>temp, "TMPDIR"=>temp, "OSL_SOCKET_PATH"=>temp, "LANG"=>"C.UTF-8",
             "QT_QPA_PLATFORM"=>"offscreen", "CALIBRE_TEMP_DIR"=>temp),
@@ -51,7 +55,11 @@ fn office_environment<'py>(py: Python<'py>, path: &str, temp: &str) -> PyResult<
 }
 
 #[pyfunction]
-fn document_environment<'py>(path: &str, work: &str, env: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn document_environment<'py>(
+    path: &str,
+    work: &str,
+    env: &Value<'py>,
+) -> PyResult<Dict<'py>> {
     let out = obj!(env.py(),"PATH"=>path,"HOME"=>work,"TMPDIR"=>work,"STUDIO_DOCUMENT_CHILD"=>"1");
     for key in ["SYSTEMROOT", "TEMP", "TMP"] {
         if env.contains(key)? {

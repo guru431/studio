@@ -50,38 +50,11 @@ TITLES = {"chat": ("chats", "title"), "photo": ("images", "prompt"), "video": ("
           "speech": ("speeches", "text")}
 THUMBNAILS = {"photo": "media_id", "video": "source_media_id"}
 EMPTY = {"code": "input", "message": "введите слова или выберите фильтр"}
-#: строки разделов новее этого кода (откат install.sh после следующего шага схемы) — мимо выдачи, курсоров и
-#: моделей: заголовка у них нет, а ссылка вела бы в никуда. «+» — без индекса по section: план
-#: запроса прежний (FTS5 внешним циклом, иначе индекс search_docs_user)
-KNOWN = "+d.section IN ({})".format(", ".join(f"'{s}'" for s in TITLES))
-NFC_FLAG = "search:nfc"          # compose_once уже прошёл по этой базе
-#: записи корзины (`deleted`, trash.py) — мимо выдачи и моделей. Триггер `search_<таблица>_hide` убирает строки
-#: при переносе, но правка записи в корзине (задание кончилось после удаления, `*_au`) вставляет их снова —
-#: фильтр на чтении не зависит от триггеров. Параметры — user_id на каждый `?`; частичный индекс
-#: `<таблица>_trash` делает подзапросы дешёвыми
-TRASHED = " AND ".join(f"NOT (d.section = '{s}' AND d.item IN (SELECT id FROM {t} WHERE user_id = ?"
-                       " AND deleted IS NOT NULL))" for s, (t, _) in TITLES.items())
-#: невыбранные варианты ответа чата (`messages.unchosen`) — мимо выдачи и моделей: в поиск идёт выбранный; без
-#: параметров, подзапрос — по частичному индексу `messages_unchosen`
+#: Ядро формирует фильтры для известных разделов и корзины, а также запросы восстановления одной записи.
+KNOWN, TRASHED, ITEM_DOCS = core.search_definitions(TITLES, db.INDEX_CHARS)
+NFC_FLAG = "search:nfc"
+#: Невыбранные варианты ответа не попадают в выдачу и модели.
 UNCHOSEN = "NOT (d.section = 'chat' AND d.part IN (SELECT id FROM messages WHERE unchosen = 1))"
-#: строки индекса одной записи — те же выражения, что у триггеров и заполнения шага 13 (db.SEARCH_13); `?` — id
-_SCAN_BODY = db._TRANSCRIPT.replace("new.", "")
-ITEM_DOCS = {
-    "photo": ["SELECT 'photo', id, '', user_id, model, created, prompt FROM images WHERE id = ?"],
-    "video": ["SELECT 'video', id, '', user_id, model, created, prompt FROM videos WHERE id = ?"],
-    "chat": ["SELECT 'chat', id, 'title', user_id, model, created, title FROM chats WHERE id = ? AND title IS NOT NULL",
-             "SELECT 'chat', m.chat_id, m.id, c.user_id, m.model, m.created, m.content"
-             " FROM messages m JOIN chats c ON c.id = m.chat_id WHERE m.chat_id = ? AND m.status != 'streaming'",
-             "SELECT 'chat', m.chat_id, a.id, a.user_id, m.model, m.created,"
-             f" a.name || ' ' || substr(a.text, 1, {db.INDEX_CHARS}) FROM attachments a"
-             " JOIN messages m ON m.id = a.message_id WHERE m.chat_id = ? AND a.kind = 'document'"
-             " AND a.text IS NOT NULL"],
-    "transcribe": [f"SELECT 'transcribe', id, '', user_id, model, created, {_SCAN_BODY} FROM transcripts WHERE id = ?"],
-    "speech": ["SELECT 'speech', id, '', user_id, model, created, text FROM speeches WHERE id = ?"],
-    "ocr": [f"SELECT 'ocr', id, '', user_id, model, created, {_SCAN_BODY} FROM scans WHERE id = ?"],
-    "translate": [f"SELECT 'translate', id, '', user_id, model, created, {db._TRANSLATION.replace('new.', '')}"
-                  " FROM translations WHERE id = ?"],
-}
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/search")
@@ -109,16 +82,14 @@ def reindex(conn) -> None:
     транзакцией. Штатный 'rebuild' — никогда: он берёт тело как есть, и «елка» перестаёт находить «Ёлку».
     Строки записей корзины (вставленные заново правкой записи) уходят из search_docs до 'delete-all': их
     'delete' в триггере ещё попадает в прежний индекс, который затем стирается целиком."""
-    with core.WriteTransaction(conn, False, nested=False):
-        core.search_rebuild(conn, TITLES, db.YO.format('body'))
+    core.search_rebuild(conn, TITLES, db.YO.format('body'))
 
 
 def reindex_item(section: str, item_id: str) -> None:
     """Строки индекса одной записи заново (её «Вернуть» из корзины): прежние — прочь (правка в корзине могла их
     вставить), новые — теми же выражениями, что у триггеров (ITEM_DOCS), одной транзакцией; FTS держат триггеры
     search_docs с заменой «ё» (db.YO). Запись в корзине или без раздела в индексе — ничего не вставляется."""
-    with state.transaction(nested=False):
-        core.search_restore(state.DB, section, item_id, TITLES, ITEM_DOCS)
+    core.search_restore(state.DB, section, item_id, TITLES, ITEM_DOCS)
 
 
 def compose_once(conn) -> int:
@@ -128,8 +99,7 @@ def compose_once(conn) -> int:
     триггеры search_docs_ad/ai с заменой «ё» (db.YO), и удаление потом идёт тем же телом, что в индексе ('delete'
     с иным телом оставил бы в FTS5 с внешним содержимым чужие токены). Исходные таблицы истории не меняются:
     правка записи переиндексирует её из них как есть. Итог — число переписанных строк."""
-    with core.WriteTransaction(conn, False, nested=False):
-        count = core.search_compose(conn, NFC_FLAG)
+    count = core.search_compose(conn, NFC_FLAG)
     if count:
         log.info("search: %d строк индекса — в NFC", count)
     return count

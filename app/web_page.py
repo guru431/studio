@@ -27,13 +27,7 @@ async def _fetch(url: str, *, torrent=False, feed=False) -> tuple[bytes, str, st
                 try:
                     async with client.stream("GET", original.copy_with(host=ip), headers=headers,
                                              extensions=extensions) as reply:
-                        kind = reply.headers.get("content-type", "").split(";")[0].strip().lower()
-                        if feed and reply.status_code == 200 and kind in FEEDS:
-                            if reply.headers.get("content-encoding", "identity").lower() != "identity":
-                                raise ValueError("encoding")
-                            redirect = None
-                        else:
-                            redirect, kind = core.web_page_response(url, reply, REDIRECTS, torrent)
+                        redirect, kind = core.web_page_response(url, reply, REDIRECTS, torrent, FEEDS if feed else None)
                         if redirect is not None:
                             url = redirect
                             break

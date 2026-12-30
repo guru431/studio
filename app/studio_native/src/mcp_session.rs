@@ -13,7 +13,7 @@ type Policy<'py> = (String, Dict<'py>);
 type Selection<'py> = (Value<'py>, Value<'py>, Value<'py>);
 
 #[pyfunction]
-fn mcp_ids_valid(ids: &Value<'_>, maximum: usize) -> PyResult<bool> {
+pub(super) fn mcp_ids_valid(ids: &Value<'_>, maximum: usize) -> PyResult<bool> {
     let Ok(ids) = ids.cast::<PyList>() else {
         return Ok(false);
     };
@@ -31,7 +31,7 @@ fn mcp_ids_valid(ids: &Value<'_>, maximum: usize) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn mcp_name_valid(name: &Value<'_>) -> bool {
+pub(super) fn mcp_name_valid(name: &Value<'_>) -> bool {
     name.extract::<&str>()
         .is_ok_and(|s| !trim(s).is_empty() && s.bytes().all(|c| c >= 32))
 }

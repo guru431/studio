@@ -147,15 +147,19 @@ pub fn mcp_state<'py>(
     Ok(Some(out))
 }
 
-pub(super) fn id(value: &Value<'_>, key: &str, prefix: &str) -> Option<String> {
-    at(value, &[key]).and_then(string).filter(|s| {
-        s.strip_prefix(prefix).is_some_and(|tail| {
-            tail.len() == 32
-                && tail
-                    .bytes()
-                    .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
-        })
+pub(super) fn valid_id(s: &str, prefix: &str) -> bool {
+    s.strip_prefix(prefix).is_some_and(|tail| {
+        tail.len() == 32
+            && tail
+                .bytes()
+                .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
     })
+}
+
+pub(super) fn id(value: &Value<'_>, key: &str, prefix: &str) -> Option<String> {
+    at(value, &[key])
+        .and_then(string)
+        .filter(|s| valid_id(s, prefix))
 }
 
 #[pyfunction]

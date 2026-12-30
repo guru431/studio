@@ -1,6 +1,9 @@
 """Сверка порядка входных проверок и сохранения второго фактора."""
+from contextlib import closing
+import sqlite3
 from types import SimpleNamespace
 
+from fastapi import HTTPException
 import pytest
 
 from studio_native import core
@@ -33,6 +36,27 @@ def test_empty_password_is_free_and_locked_bucket_skips_reservation():
     hooks = lambda _: True, pytest.fail, pytest.fail, pytest.fail
     assert core.session_password_start(None, 1, "", "key", 5, "dummy", hooks) == (422, None)
     assert core.session_password_start(None, 1, "password", "key", 5, "dummy", hooks) == (429, None)
+
+
+def test_confirmation_rechecks_the_same_session_and_refunds_only_its_reservation():
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE users(id, disabled, ldap_guid, pw_hash);
+            CREATE TABLE sessions(user_id, digest, expires);
+            CREATE TABLE auth_attempts(id INTEGER PRIMARY KEY, bucket, actor, created);
+            INSERT INTO users VALUES(1,0,NULL,'current');
+            INSERT INTO sessions VALUES(1,'session',10),(1,'other',99);
+            INSERT INTO auth_attempts(bucket) VALUES('earlier');
+        """)
+        hooks = (lambda _: False, lambda _: 0, repr, lambda: 5)
+        errors = SimpleNamespace(warning=pytest.fail), HTTPException
+        attempt = core.PasswordConfirmation(db, 1, "test", ("session", "action"), (5, "dummy"), hooks, errors)
+        assert db.execute("SELECT COUNT(*) FROM auth_attempts").fetchone()[0] == 2
+        with pytest.raises(HTTPException) as exc:
+            attempt.finish(db, True, "", (lambda uid, stored: stored == "current", lambda: 10, repr), errors)
+        assert exc.value.status_code == 401
+        assert [row[0] for row in db.execute("SELECT bucket FROM auth_attempts")] == ["earlier"]
 
 
 def test_session_gate_never_publishes_user_before_email_and_lock_checks(golden):

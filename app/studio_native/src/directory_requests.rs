@@ -96,7 +96,7 @@ pub(crate) fn rates_requests<'py>(
 }
 
 #[pyfunction]
-fn reference_library<'py>(
+pub(super) fn reference_library<'py>(
     q: &Value<'py>,
     torrents: bool,
     categories: &Value<'py>,
@@ -125,7 +125,11 @@ fn reference_library<'py>(
 }
 
 #[pyfunction]
-fn reference_books<'py>(found: &Value<'py>, torrents: bool, limit: usize) -> PyResult<Dict<'py>> {
+pub(super) fn reference_books<'py>(
+    found: &Value<'py>,
+    torrents: bool,
+    limit: usize,
+) -> PyResult<Dict<'py>> {
     let rows = if torrents {
         archive_results(&found.get_item("response")?.get_item("docs")?)?
     } else {

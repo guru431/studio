@@ -12,7 +12,7 @@ type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 type Handshake<'py> = (Value<'py>, Option<Value<'py>>, Dict<'py>);
-type Chunk = (usize, usize, String, usize);
+pub(super) type Chunk = (usize, usize, String, usize);
 
 #[pyfunction]
 pub fn rpc_payload<'py>(
@@ -156,27 +156,37 @@ pub fn copied_results<'py>(
     Ok(saved)
 }
 
+pub(super) fn mcp_chunk_size(offered: &Value<'_>, maximum: usize) -> PyResult<Option<usize>> {
+    if !offered.is_exact_instance_of::<PyInt>() || offered.lt(64 << 10)? || maximum == 0 {
+        return Ok(None);
+    }
+    Ok(Some(
+        offered.extract::<usize>().unwrap_or(maximum).min(maximum),
+    ))
+}
+
+pub(super) fn mcp_upload_part(total: usize, start: usize, chunk: usize) -> Chunk {
+    let end = start.saturating_add(chunk).min(total);
+    (
+        start,
+        end,
+        format!("bytes {start}-{}/{total}", end - 1),
+        (end - start).div_ceil(512 << 10),
+    )
+}
+
 #[pyfunction]
 pub fn mcp_upload_ranges(
     total: usize,
     offered: &Value<'_>,
     maximum: usize,
 ) -> PyResult<Option<Vec<Chunk>>> {
-    if !offered.is_exact_instance_of::<PyInt>() || offered.lt(64 << 10)? || maximum == 0 {
-        return Ok(None);
-    }
-    let chunk = offered.extract::<usize>().unwrap_or(maximum).min(maximum);
-    let mut ranges = Vec::new();
-    for start in (0..total).step_by(chunk) {
-        let end = start.saturating_add(chunk).min(total);
-        ranges.push((
-            start,
-            end,
-            format!("bytes {start}-{}/{total}", end - 1),
-            (end - start).div_ceil(512 << 10),
-        ));
-    }
-    Ok(Some(ranges))
+    Ok(mcp_chunk_size(offered, maximum)?.map(|chunk| {
+        (0..total)
+            .step_by(chunk)
+            .map(|start| mcp_upload_part(total, start, chunk))
+            .collect()
+    }))
 }
 
 #[pyfunction]

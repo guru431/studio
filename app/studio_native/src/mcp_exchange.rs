@@ -45,6 +45,30 @@ impl McpPages {
         Ok((format!("{}/list", self.kind), args))
     }
 
+    fn receive<'py>(
+        &mut self,
+        result: &Value<'py>,
+        refused: &Value<'py>,
+    ) -> PyResult<Option<(List<'py>, bool)>> {
+        let (error, ready) = self.accept(result)?;
+        if let Some(error) = error {
+            let what = match self.kind.as_str() {
+                "resources" => "ресурсов",
+                "prompts" => "подсказок",
+                _ => "инструментов",
+            };
+            let issue = if error == "list" {
+                "неверный список"
+            } else {
+                "неверную страницу"
+            };
+            return Err(PyErr::from_value(
+                refused.call1((format!("MCP вернул {issue} {what}"),))?,
+            ));
+        }
+        Ok(ready)
+    }
+
     fn accept<'py>(&mut self, result: &Value<'py>) -> PyResult<Page<'py>> {
         let py = result.py();
         let found = self.found.bind(py);

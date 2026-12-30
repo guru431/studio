@@ -662,7 +662,6 @@ class StreamTask:
         tool_rounds кругов запрос без tools. Срок — один на весь ответ: проверяется и перед каждым кругом и вызовом.
         Последний круг кончился вызовами, которые уже не исполнялись, или `finish_reason: tool_calls` без вызовов —
         и без текста: ошибка NO_ANSWER, а не пустой ответ."""
-        import chat_tools
         if self.conn is not None and self.conn.cleaner:
             try:
                 async with asyncio.timeout(chat_limits.STREAM_TOTAL_SEC):
@@ -677,68 +676,11 @@ class StreamTask:
                 return "Связь с Cleaner оборвалась: сохранена полученная часть"
             except TimeoutError:
                 return self._cut_time()
-        key = core.stream_start_rounds(self, clock.NOW, chat_limits, mcp_sections.chat_controls)
-        rounds = core.TurnRounds(chat_context.tool_rounds())
-        if self.resume is not None:
-            error = await self._resume()
-            if error is chat_limits.PAUSED:
-                return None
-            if error is not None:
-                return error
-            if self.answer.needs_space():   # текст до паузы и продолжение — не слитно
-                self._delta("\n\n")
-        while True:
-            if clock.NOW() > self.deadline:
-                return self._cut_time()
-            specs, first, builtin_only = core.dialog_stream_offer(self, rounds, web.specs, chat_tools.specs)
-            offer = bool(specs)
-            if error := await self._compact(specs):
-                return error
-            if self.limit is not None and self.rounds:
-                self._compact_tool_results(self.limit - chat_limits.RESERVE_TOKENS, offer=offer)
-            payload = core.round_request(self, specs, model_options.api_id(self.conn, "chat", self.model),
-                                         sections.is_local, bool(rounds.retries), mcp_sections.CHAT_MAX_OUTPUT)
-            if payload is None:
-                return chat_limits.TOO_LONG_WORDS
-            error, ending, calls, text = await self._round(payload, first, builtin_only=builtin_only)
-            if error is not None:
-                return error
-            action, words, cache = rounds.accept(self, ending, chat_limits, sections.is_local)
-            if action == "stop":
-                return words
-            if action == "retry":
-                continue
-            if action == "compact":
-                if error := await self._compact(specs, force=True):
-                    return error
-                continue
-            if action == "release":
-                await self._free_images()
-                continue
-            if action == "wait":
-                error = await self._wait_card()
-                if error is not None:
-                    return error
-                continue
-            if cache:
-                core.no_tools_cache(chat_limits.NO_TOOLS, key, clock.NOW(), chat_limits.NO_TOOLS_SEC, chat_limits.CONTEXT_KEEP)
-                chat_limits.log.info("чат %s: ответ %s — шлюз не принял встроенные инструменты", self.chat_id[:8],
-                         self.message_id[:8])
-            if action == "continue":
-                self._continue(text)
-                continue
-            continuing, calls, text, before = core.dialog_stream_tools(self, offer, calls, text, ending)
-            if before is None:
-                break
-            error = await self._tools(calls, text)
-            core.round_count(self, calls, before)
-            if error is chat_limits.PAUSED:
-                return None
-            if error is not None:
-                return error
-            if text and not text[-1].isspace():          # текст до вызовов и ответ — не слитно
-                self._delta("\n\n")
-        return core.turn_completion(self, ending, calls, text, continuing, chat_limits)
+        rounds = core.ChatLoop(self)
+        result = None
+        while (operation := rounds.advance(self, result)) is not None:
+            result = await operation
+        return rounds.error
 
     def _fallback_calls(self, text: str, ending) -> "tuple[str, list[chat_context.ToolCall]]":
         if not core.round_text_calls(self, text, ending, sections.is_local):

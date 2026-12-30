@@ -193,19 +193,31 @@ fn disk_resource_properties<'py>(
     ))
 }
 
+pub(super) fn disk_archive_member<'py>(
+    item: &Value<'py>,
+    prefix: usize,
+) -> PyResult<(Value<'py>, bool, String)> {
+    let parts = item.get_item(0)?;
+    let folder = item.get_item(1)?.is_truthy()?;
+    let mut name = String::new();
+    for (index, part) in parts.try_iter()?.skip(prefix).enumerate() {
+        if index > 0 {
+            name.push('/');
+        }
+        name.push_str(part?.extract::<&str>()?);
+    }
+    if folder {
+        name.push('/');
+    }
+    Ok((parts, folder, name))
+}
+
 #[pyfunction]
 fn disk_archive_names<'py>(items: &List<'py>) -> PyResult<List<'py>> {
     let prefix = items.get_item(0)?.get_item(0)?.len()?.saturating_sub(1);
     let list = PyList::empty(items.py());
     for item in items {
-        let parts = item.get_item(0)?;
-        let folder = item.get_item(1)?;
-        let path = parts.extract::<Vec<String>>()?;
-        let mut name = path.get(prefix..).unwrap_or_default().join("/");
-        if folder.is_truthy()? {
-            name.push('/');
-        }
-        list.append((parts, folder, name))?;
+        list.append(disk_archive_member(&item, prefix)?)?;
     }
     Ok(list)
 }

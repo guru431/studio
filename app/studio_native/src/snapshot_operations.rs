@@ -98,7 +98,7 @@ fn snapshot_migration<'py>(
 }
 
 #[pyfunction]
-fn snapshot_rotation<'py>(
+pub(super) fn snapshot_rotation<'py>(
     cfg: &Obj<'py>,
     target: &Obj<'py>,
     backup: &Obj<'py>,
@@ -145,7 +145,7 @@ fn snapshot_rotation<'py>(
 }
 
 #[pyfunction]
-fn snapshot_verify_result<'py>(
+pub(super) fn snapshot_verify_result<'py>(
     cfg: &Obj<'py>,
     report: &Obj<'py>,
     latest: bool,

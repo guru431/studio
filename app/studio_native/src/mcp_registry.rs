@@ -22,7 +22,7 @@ type Limits = (usize, isize, usize, usize);
 type Offers<'py> = (Obj<'py>, Hints<'py>, usize, Obj<'py>);
 
 #[pyfunction]
-fn mcp_saved_fields<'py>(
+pub(super) fn mcp_saved_fields<'py>(
     body: &Obj<'py>,
     old: &Obj<'py>,
     forbidden: &Obj<'py>,
@@ -75,7 +75,7 @@ fn mcp_saved_fields<'py>(
 }
 
 #[pyfunction]
-fn mcp_add_server<'py>(
+pub(super) fn mcp_add_server<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     values: &Bound<'py, PyTuple>,
@@ -99,7 +99,7 @@ fn mcp_add_server<'py>(
 }
 
 #[pyfunction]
-fn mcp_change_server<'py>(
+pub(super) fn mcp_change_server<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     sid: &Obj<'py>,

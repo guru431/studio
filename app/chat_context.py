@@ -129,19 +129,11 @@ def _answered(st: "StreamTask", status: str) -> None:
     push.chat_answered(st.user_id, st.chat_id, st.message_id, status == "done")
 
 
-async def _cancel(streams: list["StreamTask"]) -> None:
+async def _cancel(streams: list["StreamTask"], *, shutdown=False) -> None:
     """Отменить и дождаться записи итога; задача, отменённая до старта, итог не пишет — его пишет здесь."""
-    for st in streams:
-        st.task.cancel()
-    await asyncio.gather(*(st.task for st in streams), return_exceptions=True)
-    for st in streams:
-        try:                                         # сбой одного итога не оставляет прочие (и lifespan) без своих
-            core.dialog_cancelled_stream(st, INTERRUPTED, chat_records._finish, _ended_with)
-        except Exception as e:                       # noqa: BLE001
-            log.warning("чат %s: ответ %s — итог не записан (%s)", st.chat_id[:8], st.message_id[:8], type(e).__name__)
-        finally:
-            if STREAMS.get(st.message_id) is st:
-                del STREAMS[st.message_id]
+    tasks = core.chat_cancel_tasks(streams, shutdown)
+    await asyncio.gather(*tasks, return_exceptions=True)
+    core.chat_cancel_finish(streams, STREAMS, INTERRUPTED, chat_records._finish, _ended_with, log)
 
 
 def _stop_unstarted(chat_ids: set[str], message_id: str | None = None) -> None:
@@ -162,10 +154,7 @@ async def stop_user(user_id: int) -> None:
 
 async def stop_all() -> None:
     """Остановка службы: идущие ответы сохраняются с пометкой о перезапуске."""
-    streams = list(STREAMS.values())
-    for st in streams:
-        st.shutdown = True
-    await _cancel(streams)
+    await _cancel(list(STREAMS.values()), shutdown=True)
 
 
 def _ended_with(status: str, reasoning_sec: "float | None", metrics: "dict | None" = None) -> dict:

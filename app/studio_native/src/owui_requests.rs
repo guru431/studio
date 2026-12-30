@@ -1,11 +1,12 @@
 //! Open WebUI: принятие сертификата и сессии, подготовка хода и вложений.
 use crate::{
-    owui_accounts::owui_remove_account,
+    owui_accounts::{owui_add_draft, owui_remove_account},
     owui_events::owui_upload_mime,
-    owui_session::{owui_fingerprint, owui_host, owui_session_valid, owui_signin},
+    owui_session::{owui_file_card, owui_fingerprint, owui_host, owui_session_valid, owui_signin},
     owui_store::{owui_complete_refresh, owui_send_request},
     sqlite::Obj,
 };
+use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyInt, PyList};
@@ -15,6 +16,114 @@ type Pair<'py> = (Obj<'py>, Obj<'py>);
 type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Message<'py> = (String, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type List<'py> = Bound<'py, PyList>;
+
+// Фотографии принимает Open WebUI без обработки. Остальные файлы можно прикрепить
+// после completed или failed. Вторая форма включает предупреждение для страницы.
+#[derive(PartialEq)]
+enum Processing {
+    Image,
+    Waiting,
+    Completed,
+    Failed,
+}
+
+#[pyclass]
+struct OwuiUpload {
+    file: Py<PyAny>,
+    name: Py<PyAny>,
+    stage: Processing,
+    deadline: f64,
+    seconds: u64,
+}
+
+#[pymethods]
+impl OwuiUpload {
+    #[new]
+    fn new(file: Py<PyAny>, name: Py<PyAny>, image: bool, now: f64, seconds: u64) -> Self {
+        Self {
+            file,
+            name,
+            stage: if image {
+                Processing::Image
+            } else {
+                Processing::Waiting
+            },
+            deadline: now + seconds as f64,
+            seconds,
+        }
+    }
+
+    #[getter]
+    fn pending(&self) -> bool {
+        self.stage == Processing::Waiting
+    }
+
+    fn receive<'py>(
+        &mut self,
+        acc: &Obj<'py>,
+        response: &Obj<'py>,
+        now: &Obj<'py>,
+        status: Pair<'py>,
+        ok: &Obj<'py>,
+        errors: Triple<'py>,
+    ) -> PyResult<bool> {
+        let deadline = self.deadline.into_bound_py_any(acc.py())?;
+        self.stage = match owui_processing(acc, response, &deadline, now, status, ok)? {
+            "completed" => Processing::Completed,
+            "failed" => Processing::Failed,
+            "timeout" => {
+                let (log, exception, slow) = errors;
+                log.call_method1(
+                    "info",
+                    (
+                        "owui %d: файл не обработан за %d с",
+                        acc.getattr("id")?,
+                        self.seconds,
+                    ),
+                )?;
+                return Err(PyErr::from_value(exception.call1((504, slow))?));
+            }
+            _ => Processing::Waiting,
+        };
+        Ok(self.pending())
+    }
+
+    fn publish<'py>(
+        &self,
+        db: &Obj<'py>,
+        acc: &Obj<'py>,
+        request: &Obj<'py>,
+        checks: Triple<'py>,
+        size: usize,
+    ) -> PyResult<Dict<'py>> {
+        if self.pending() {
+            return Err(PyValueError::new_err("Open WebUI file processing"));
+        }
+        let py = db.py();
+        let (recheck, lookup, log) = checks;
+        recheck.call1((request,))?;
+        let aid = acc.getattr("id")?;
+        lookup.call1((acc.getattr("user_id")?, &aid))?;
+        let file = self.file.bind(py);
+        owui_add_draft(db, &aid, file)?;
+        let failed = self.stage == Processing::Failed;
+        let note = if failed {
+            ", обработка не удалась"
+        } else {
+            ""
+        };
+        log.call_method1(
+            "info",
+            ("owui %d: файл загружен, байт %d%s", aid, size, note),
+        )?;
+        owui_file_card(
+            file,
+            self.name.bind(py),
+            self.stage == Processing::Image,
+            failed,
+        )
+    }
+}
 
 #[pyfunction]
 pub(super) fn owui_listing_issue(
@@ -331,6 +440,7 @@ fn owui_upload_too_large(headers: &Obj<'_>, maximum: u64) -> PyResult<bool> {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<OwuiUpload>()?;
     m.add_function(wrap_pyfunction!(owui_listing_issue, m)?)?;
     m.add_function(wrap_pyfunction!(owui_certificate_info, m)?)?;
     m.add_function(wrap_pyfunction!(owui_verify_certificate, m)?)?;

@@ -95,10 +95,6 @@ _UPLOAD_LABELS = {
 }
 
 
-def _mib(size: int) -> int:
-    return max(size >> 20, 1)
-
-
 def limit_of(found) -> "int | None":
     """Предел файлов чата сервера с каталогом `found`: `mcp_sources.chat_files`, не больше MEDIA_MAX
     (файл, его base64 и тело JSON — в памяти службы); пометки нет — None."""
@@ -163,16 +159,14 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
     """Файлы диалога на серверы хода `task` (`chat.StreamTask`); `servers` — (строка, сессия, каталог) ответивших
     серверов (`mcp_client.Tools.found`). Итог — строки для модели (кусок 5, `chat_system.mcp_block`) и шаги ленты
     (ошибки загрузки; запрос согласия — шаг с `consent: {server_id, files}`)."""
-    targets = core.mcp_file_targets(servers, limit_of)
-    if not targets:
+    lookups = limit_of, cleaner_route.dialog_routed, _candidates, _consent
+    plan = core.mcp_sync_plan(state.DB, task, servers, lookups)
+    if plan is None:
         return [], []
-    row = core.dialog_current(state.DB, task.chat_id, task.user_id)
-    files = _candidates(task) if row is not None and not cleaner_route.dialog_routed(task.user_id, row["connection_id"]) else []
-    if not files:
-        return [], []
-    consent, notes, steps = _consent(row), [], []
-    started, sent = clock.NOW(), 0
-    inputs, output = (files, row, consent), (notes, steps, _UPLOAD_LABELS)
+    targets, inputs = plan
+    notes, steps = [], []
+    budget = core.McpUploadBudget(clock.NOW, UPLOAD_TTL_SEC, SYNC_BYTES, SYNC_SEC)
+    output = notes, steps, _UPLOAD_LABELS
     checks = mcp_sources.stamp, upload_tool, access.tool_allowed, protected_policy
     handlers = mcp_sections.artifact_transfer, _blocked, chat_system.clean, mcp_sections.accepts_name
     for item, session, found, limit in targets:
@@ -182,14 +176,9 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
             continue
         stamp, upload, eligible, transfer, named = target
         report = core.McpFileNotes(item["name"], limit, chat_system.clean, _UPLOAD_LABELS)
-        for f in eligible:
-            if core.mcp_reuse_upload(state.DB, report, f, sid, stamp, (clock.NOW, UPLOAD_TTL_SEC)):
-                continue
-            if not report.can_send(f, sent, started, clock.NOW, SYNC_BYTES, SYNC_SEC):
-                continue
-            if not _allowed(task, sid, stamp, upload, file=f):
-                report.skip(f, "changed")
-                continue
+        pending = iter(eligible)
+        source = task, sid, stamp, upload
+        while (f := budget.next_file(state.DB, report, pending, source, _allowed)) is not None:
             try:
                 data = await asyncio.to_thread(core.dialog_file_read, media.path(task.user_id, f["media_id"]), None)
             except (HTTPException, FileNotFoundError):
@@ -210,8 +199,7 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
             except HTTPException as exc:
                 steps.append(report.failed(f, exc.detail["message"]))
                 continue
-            sent += len(data)
-            core.mcp_save_upload(state.DB, report, f, sid, stamp, clock.NOW(), done)
+            budget.saved(state.DB, report, source, f, len(data), done)
         notes.append(report.finish())
         log.info("чат %s: MCP %d — файлов %d", task.chat_id[:8], sid, report.given)
     return notes, steps
@@ -264,10 +252,6 @@ async def _result_response(uid, server, tool, entry, request):
     return await mcp_sections.relay(mcp_client.Session(server, uid=uid), target, mime, request, name=entry.get("name") or "")
 
 
-def _result_key(entry):
-    return entry.get("aid") or entry.get("path")
-
-
 def _copy_server(task, step):
     return core.mcp_copy_source(task, step, access.tool_allowed, chat._chat_row, mcp_client.row, mcp_sources.stamp)
 
@@ -287,12 +271,7 @@ async def _keep_one(task, server, step, entry):
             saved = await media.save_stream(task.user_id, response.body_iterator, mime, name, mcp_sections.DOWNLOAD_MAX)
         finally:
             await response.stack.aclose()
-        operations.check(task.user_id)
-        if _copy_server(task, step) is None:
-            raise ConnectionError("MCP access changed")
-        with state.transaction(nested=False):
-            save_chat_results(task.user_id, task.chat_id, [(name, saved)], server_id=step["sid"])
-            core.mcp_file_reference(state.DB, task.chat_id, saved)
+        core.mcp_publish_copy(state.DB, task, step, saved, name, (operations.check, _copy_server, save_chat_results))
     except BaseException:
         if saved is not None:
             await media.delete_async(task.user_id, saved)
@@ -303,27 +282,16 @@ async def _keep_one(task, server, step, entry):
 
 async def keep_results(task, step):
     """Keep MCP outputs in the project while they are still available at their source."""
-    if task.protected or not step.get("files"):
+    plan = core.McpResultCopies.plan(task, step, _copy_server, HTTPException, RESULT_COPY_FAILED, clock.NOW, RESULT_COPY_SEC)
+    if plan is None:
         return
+    server, timeout, copies = plan
     try:
-        server = _copy_server(task, step)
-    except HTTPException:
-        server = None
-    if server is None:
-        step["artifact_store_warning"] = RESULT_COPY_FAILED
-        return
-    saved = core.copied_results(task.steps, step["sid"], step["stamp"])
-    deadline = min(task.deadline, task.part_deadline) if task.part is not None else task.deadline
-    try:
-        async with asyncio.timeout(min(RESULT_COPY_SEC, max(0, deadline - clock.NOW()))):
-            for entry in step["files"]:
-                key = _result_key(entry)
-                if key in saved:
-                    entry["local_media"] = saved[key]
-                    continue
+        async with asyncio.timeout(timeout):
+            for key, entry in copies:
                 try:
                     await _keep_one(task, server, step, entry)
-                    saved[key] = entry["local_media"]
+                    copies.saved(key, entry)
                 except (HTTPException, OSError, sqlite3.Error, media.StorageError):
                     step["artifact_store_warning"] = RESULT_COPY_FAILED
     except TimeoutError:
@@ -382,18 +350,10 @@ async def upload_media(chat_id: str, request: Request):
     байтов — сервер с пометкой и согласием (иначе 409) и размер не больше его предела (иначе 413)."""
     uid = request.state.user.id
     row = chat._chat_row(uid, chat_id)
-    name = documents.nfc(unquote(request.headers.get("x-studio-name", ""))).strip().replace("\x00", "")[:NAME_MAX]
-    name = name or "файл"
-    mime = forms.audio_type(request.headers.get("content-type", ""), name)
-    if mime is None:
-        raise HTTPException(415, {"code": "format", "message": NOT_MEDIA})
+    name, mime = core.mcp_media_fields(request.headers, NAME_MAX, forms.AUDIO_EXT, (unquote, documents.nfc),
+                                       (HTTPException, NOT_MEDIA))
     limit = await media_limit(uid, row)
-    if limit is None:
-        raise HTTPException(409, {"code": "mcp_files", "message": NO_SERVER})
-    too_big = {"code": "too_big", "message": MEDIA_BIG.format(_mib(limit))}
-    length = request.headers.get("content-length", "").strip()
-    if length.isdigit() and int(length) > limit:
-        raise HTTPException(413, too_big)
+    too_big = core.mcp_media_budget(request.headers, limit, (HTTPException, NO_SERVER, MEDIA_BIG))
     operations.check(uid)
     try:
         media_id = await media.save_stream(uid, request.stream(), mime, name, limit)

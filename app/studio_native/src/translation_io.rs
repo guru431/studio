@@ -5,6 +5,7 @@ use crate::phrases::compact;
 use crate::scans::layout_only;
 use crate::schema::{at, string};
 use crate::text::{decimal, trim, word};
+use crate::translation_jobs::translation_answer;
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString};
@@ -236,6 +237,35 @@ pub struct TranslationStream {
     ending: Option<String>,
 }
 
+fn translate_error<'py>(
+    py: Python<'py>,
+    name: &str,
+    message: impl IntoPyObject<'py>,
+) -> PyResult<PyErr> {
+    Ok(PyErr::from_value(
+        py.import("translate_text")?
+            .call_method1(name, (message,))?,
+    ))
+}
+
+#[pyfunction]
+pub(super) fn translation_checked(
+    py: Python<'_>,
+    answer: &str,
+    source: &str,
+    context: &str,
+) -> PyResult<String> {
+    let result = translation_answer(py, answer, source, context)?;
+    if result.is_empty() {
+        return Err(translate_error(
+            py,
+            "TranslateError",
+            py.import("translate_text")?.getattr("EMPTY")?,
+        )?);
+    }
+    Ok(result)
+}
+
 #[pymethods]
 impl TranslationStream {
     #[new]
@@ -309,6 +339,41 @@ impl TranslationStream {
                 "модель прервала ответ: {}",
                 reason.chars().take(60).collect::<String>()
             ))),
+        }
+    }
+
+    // Ошибка читателя потока относится к модели. Исключения подписчика, в том числе
+    // отмена самого задания, должны пройти через границу без преобразования.
+    fn receive(&mut self, line: &str, on_delta: &Value<'_>) -> PyResult<bool> {
+        let py = on_delta.py();
+        let pieces = match self.feed(py, line) {
+            Ok(Some(pieces)) => pieces,
+            Ok(None) => return Ok(false),
+            Err(error) if error.is_instance_of::<PyValueError>(py) => {
+                return Err(translate_error(
+                    py,
+                    "TranslateError",
+                    error.value(py).str()?,
+                )?);
+            }
+            Err(error) => return Err(error),
+        };
+        for piece in pieces {
+            on_delta.call1((piece,))?;
+        }
+        Ok(true)
+    }
+
+    fn complete(&self, py: Python<'_>, source: &str, context: &str) -> PyResult<String> {
+        match self.finish(py) {
+            Ok(answer) => translation_checked(py, answer.extract()?, source, context),
+            Err(e) if e.is_instance_of::<PyOverflowError>(py) => {
+                Err(translate_error(py, "Cut", e.value(py).str()?)?)
+            }
+            Err(e) if e.is_instance_of::<PyValueError>(py) => {
+                Err(translate_error(py, "TranslateError", e.value(py).str()?)?)
+            }
+            Err(e) => Err(e),
         }
     }
 }

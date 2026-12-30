@@ -142,39 +142,14 @@ async def delete_turn(chat_id: str, user_message_id: str, request: Request):
 
 
 def _cleaner_messages(uid, chat_id, body, atts, model, conn):
-    edit = _edit_target(chat_id, body)
-    if _pending_scans(uid, chat_id, atts, edit, body.edit):
-        raise HTTPException(409, {"code": "not_ready", "message": NOT_READY})
-    handlers = profiles.max_images, chat_skills.apply, _edit_files, chat_core
-    messages = core.turn_cleaner_preview(state.DB, uid, chat_id, body, atts, (model, conn, edit), handlers)
-    if messages == "scan":
-        raise cleaner.refused("Документ ещё не распознан")
-    if messages == "empty":
-        raise cleaner.refused("Нечего переспрашивать")
-    # Cleaner — дата и роль диалога, профиля у него нет
-    row = _chat_row(uid, chat_id)
-    return chat_system.wrap(chat_system.base(uid, None, _role(uid, row["role_id"]), row["project_id"]), messages)
+    return core.chat_cleaner_messages(state.DB, uid, chat_id, body, atts, model, conn)
 
 
 @router.post("/chats/{chat_id}/cleaner-preview")
 async def cleaner_preview(chat_id: str, body: TurnIn, request: Request):
     uid = request.state.user.id
-    row = unprotected(_chat_row(uid, chat_id))
-    _busy(chat_id)
-    conn = _chat_connection(uid, row["connection_id"])
-    if conn is None:
-        raise cleaner.refused("Выберите подключение Cleaner")
-    if mcp_client.present(uid, row["mcp_ids"]) and (not conn.proxied or conn.cleaner):
-        raise mcp_client.refused("MCP доступен для моделей через сервер, кроме Cleaner")
-    atts = [] if body.regenerate else _free_attachments(uid, body.attachment_ids, through_cleaner=True)
-    edit = _edit_target(chat_id, body)
-    saved = _edit_files(body.edit, _attachments(chat_id)) if edit is not None else []
-    _validate_turn(body, atts, saved)
-    if not row["model"]:
-        raise cleaner.refused("Выберите модель диалога")
-    messages = _cleaner_messages(uid, chat_id, body, atts, row["model"], conn)
-    preview, shown = await cleaner.prepare(conn, "chat", chat_id, row["model"], messages,
-                                          [rule.model_dump() for rule in body.cleaner_rules], local=body.cleaner_local)
+    conn, model, messages, rules = core.chat_cleaner_input(state.DB, uid, chat_id, body)
+    preview, shown = await cleaner.prepare(conn, "chat", chat_id, model, messages, rules, local=body.cleaner_local)
     operations.check(uid)
     unprotected(_chat_row(uid, chat_id))
     return {"ticket": cleaner.remember(preview), **shown}
@@ -183,17 +158,7 @@ async def cleaner_preview(chat_id: str, body: TurnIn, request: Request):
 @router.post("/chats/{chat_id}/cleaner-copy")
 async def cleaner_copy(chat_id: str, body: CleanerCopyIn, request: Request):
     uid = request.state.user.id
-    row = unprotected(_chat_row(uid, chat_id))
-    conn = _chat_connection(uid, row["connection_id"])
-    if conn is None or not conn.cleaner:
-        raise cleaner.refused("Выберите подключение Cleaner")
-    message = core.dialog_message(state.DB, body.message_id, chat_id)
-    if message is None:
-        raise _gone()
-    documents = core.cleaner_documents(_attachments(chat_id).get(body.message_id, []))
-    if documents is None:
-        raise cleaner.refused("Документ ещё не распознан")
-    text = _content(message["content"], documents)
+    conn, text = core.chat_cleaner_copy(state.DB, uid, chat_id, body.message_id)
     result = await cleaner.redact(conn, "chat", chat_id, text)
     operations.check(uid)
     unprotected(_chat_row(uid, chat_id))
@@ -247,12 +212,9 @@ def _start_stream(task, user_mid, request):
 @router.post("/chats/{chat_id}/turns")
 async def create_turn(chat_id: str, body: TurnIn, request: Request):
     uid = request.state.user.id
-    operations.check(uid)
-    row = _chat_row(uid, chat_id)
-    receipt = _turn_receipt(chat_id, body.request_id, body)
+    row, receipt = core.chat_turn_start(uid, chat_id, body)
     if receipt is not None:
-        return {"replayed": True, **receipt}
-    _busy(chat_id)
+        return receipt
     if row["mcp_model_sid"] is not None:
         return await create_mcp_turn(uid, row, body, request)
     conn, model, edit, atts = core.chat_api_input(uid, row, body)
@@ -265,18 +227,12 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
     last_user = _last_user(chat_id) if body.regenerate else None
     spec = (spec_tokens(await chat_context._turn_specs(uid, row, conn, model, last_user["content"] if last_user else body.text, atts), rate)
             if limit is not None and conn.proxied and not conn.cleaner else 0)
-    operations.check(uid)
-    auth.recheck(request)
-    receipt = _turn_receipt(chat_id, body.request_id, body)
+    receipt, options = core.chat_turn_write(state.DB, request, row, body, (edit, atts),
+                                            (conn, model, limit), (rate, spec))
     if receipt is not None:
-        return {"replayed": True, **receipt}
-    preview, model, limit, via, scans, free = core.chat_api_route(
-        uid, chat_id, body, (edit, atts), (conn, model, limit))
-    now, answer_id = clock.NOW(), uuid.uuid4().hex
-    # Ядро повторно проверяет получателя и привязывает вложения в одной транзакции с квитанцией.
-    with state.transaction(nested=False):
-        options = core.chat_submit_api(state.DB, uid, row, body, (conn, model, via, free),
-                                       (atts, scans, now, answer_id), (limit, rate, spec))
+        return receipt
+    answer_id, scans = options["message_id"], options["scans"]
+    model, limit = options["model"], options["limit"]
     user_mid, system = options["user_message_id"], options["system"]
     messages, search = options["messages"], options["search"]
     refs = {}
@@ -285,38 +241,17 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
             found = []
             messages = await _turn_context(uid, chat_id, user_mid, model, conn, system, limit, options["cut"], {},
                                            ratio=rate, extra=spec, found=found)
-            auto = _knowledge_step(found)
-            if auto is not None:                     # источники под ответом — шагом идущего ответа
-                core.dialog_answer_sources(state.DB, core.json_encode([auto], ensure_ascii=False), answer_id)
+            core.chat_turn_sources(state.DB, found, answer_id)
         elif not scans and not search:
             photos = await fill_photos(chat_id, uid, messages, refs)   # файлы — после COMMIT и в потоке
             operations.check(uid)
             messages = chat_system.wrap(system, photos)
     except BaseException as e:
         # строка ответа уже в базе: без итога диалог считался бы занятым (см. _busy)
-        words = STORAGE if isinstance(e, OSError) else None
-        if isinstance(e, HTTPException) and e.status_code == 413:
-            words = e.detail["message"]
-        chat_records._finish(answer_id, chat_id, words or "", "error", error=words)
-        if isinstance(e, OSError):                   # картинка вложения не прочиталась с шары
-            log.warning("чат %s: вложение не прочиталось (%s)", chat_id[:8], type(e).__name__)
-            raise HTTPException(503, {"code": "storage", "message": STORAGE}) from None
+        core.chat_turn_failed(chat_id, answer_id, e)
         raise
-    # пока читались фото, ответ могли остановить, а диалог — удалить или убрать в корзину (и стиранием истории)
-    answer = core.dialog_answer_status(state.DB, answer_id)
-    if answer is None:
-        raise _gone()
-    if answer["status"] != "streaming":
-        log.info("чат %s: ход %s остановлен до запроса к модели", chat_id[:8], answer_id[:8])
-        return StreamingResponse(_ended(user_mid, answer_id, answer["status"]), media_type="text/event-stream",
-                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
-    log.info("чат %s: ход %s, %s%s", chat_id[:8], answer_id[:8], via, " через Cleaner" if conn.routed else "")
-    if not conn.proxied:
-        return core.browser_turn((user_mid, answer_id), connections.chat_url(conn), model_options.api_id(conn, "chat", model),
-                                 messages, options["params"], options["sampling"], options["thinking"])
-    options.update(messages=messages, cleaner_preview=preview, photos=refs, cleaner_chat=remote)
-    st = StreamTask(**options)
-    return _start_stream(st, user_mid, request)
+    # Пока читались фото, ответ могли остановить, а диалог — удалить или убрать в корзину.
+    return core.chat_turn_ready(state.DB, request, options, messages, refs, remote)
 
 
 @router.put("/chats/{chat_id}/messages/{message_id}")
@@ -326,21 +261,15 @@ async def put_answer(chat_id: str, message_id: str, body: AnswerIn, request: Req
     `error` — слова ошибки страницы («Сервис ответил ошибкой (401)…»): хранятся у ответа со статусом `error`;
     `usage`, `gen_ms`, `total_ms` — токены и время, что страница прочитала сама (повтор итога их не переписывает)."""
     _chat_row(request.state.user.id, chat_id)
-    action = core.dialog_browser_status(state.DB, chat_id, message_id, body)
-    if action is None:
-        raise _gone("такого сообщения нет")
-    if action == "saved":
+    if core.chat_browser_answer(state.DB, chat_id, message_id, body, False):
         return {"id": message_id, "status": body.status}
-    if action != "new":
-        raise HTTPException(409, {"code": "state", "message": "этот ответ уже сохранён"})
     finished = await _finish_answer(request.state.user.id, message_id, chat_id, body.content, body.status,
                                     guard=lambda: auth.recheck(request), **core.browser_answer_fields(body))
     if not finished:
         # A concurrent retry may have committed the same answer while the files were being written.
-        if core.dialog_browser_status(state.DB, chat_id, message_id, body) == "saved":
-            return {"id": message_id, "status": body.status}
-        raise HTTPException(409, {"code": "state", "message": "этот ответ уже сохранён"})
-    log.info("чат %s: ответ %s от браузера — %s", chat_id[:8], message_id[:8], body.status)
+        core.chat_browser_answer(state.DB, chat_id, message_id, body, True)
+    else:
+        log.info("чат %s: ответ %s от браузера — %s", chat_id[:8], message_id[:8], body.status)
     return {"id": message_id, "status": body.status}
 
 

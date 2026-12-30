@@ -44,7 +44,6 @@ import asyncio
 import logging
 import uuid
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -142,18 +141,7 @@ class _Cancelled(Exception):
     """Отмена человеком, замеченная между шагами."""
 
 
-@dataclass
-class Job:
-    id: str
-    user_id: int
-    conn: object
-    mcp_source: "dict | None" = None
-    stage: str = QUEUED
-    stage_at: float = 0.0
-    cancel: bool = False          # «Отменить»: доделать идущую страницу, выбросить, освободить карту
-    stopped: bool = False         # stop_user: раннер оборван, итог — «отменено»
-    called: bool = False          # звал шлюз: после документа — release слота ocr
-    epoch: "tuple | None" = None  # эпоха постановки (`operations.capture`): раннер исполняет документ под ней
+Job = core.ScanJob
 
 
 #: документы в очереди и в работе (снимок подключения — для раннера); кончившееся уходит
@@ -191,23 +179,13 @@ HANDWRITING = ("Transcribe handwritten notes verbatim, including crossed-out wor
 
 async def recognize(conn, png: bytes, prompt: str = PROMPT, *, model: str | None = None, handwriting=False) -> str:
     """Ответ модели на страницу: с PROMPT — Markdown, со своим указанием (`translate_spot`) — его формат."""
-    def render(name):
-        instruction = prompt_catalog.render(name)
-        if handwriting:
-            return (instruction or PROMPT) + "\n" + HANDWRITING
-        return instruction
-
     markdown, timeout, body = core.scan_gateway_request(
         conn, png, prompt, model, (PROMPT, RETRY_PROMPT), ((PAGE_TIMEOUT_SEC, S06_PAGE_TIMEOUT_SEC), MAX_TOKENS),
-        (sections.links, model_options.api_id, render), OcrError)
+        (sections.links, model_options.api_id, prompt_catalog.render), OcrError, HANDWRITING if handwriting else None)
     try:
         r = await upstream.request(conn, "POST", f"{conn.base_url}/pages/ocr", timeout=timeout, json=body)
-    except httpx.TimeoutException:
-        raise OcrError("распознавание не ответило вовремя") from None
-    except httpx.HTTPError as e:
-        raise OcrError(f"распознавание недоступно: {type(e).__name__}") from None
-    except upstream.UpstreamRefused as e:
-        raise OcrError(upstream.refused_words(e, conn)) from None
+    except (httpx.HTTPError, upstream.UpstreamRefused) as e:
+        raise core.document_transport_error(e, conn, True, False) from None
     return core.scan_gateway_reply(r, conn, markdown, upstream, (EMPTY, ocr_quality.REPEAT),
                                    (Busy, OcrError, PageFailed))
 
@@ -218,27 +196,17 @@ async def release(conn, busy=None) -> bool:
     `busy()` истинна после паузы — слот взял новый документ: повтора нет (освободил бы его посреди страниц).
     Итог — снимать ли запись LEASED: True — слот освобождён или этим снимком его не освободить никогда
     (адрес убран из списка, подключение сменилось или удалено — аренда кончится сама); False — повторить потом."""
-    if conn.kind != "srvllm":
-        return True
-    for attempt in range(RELEASE_RETRIES + 1):
-        if attempt and busy is not None and busy():
-            return False
+    policy = core.ScanRelease(conn, RELEASE_RETRIES)
+    while policy.pending(busy):
         try:
-            r = await upstream.request(conn, "POST", f"{conn.base_url}/pages/ocr-release",
-                                       timeout=RELEASE_TIMEOUT_SEC, json={})
-        except upstream.UpstreamRefused as e:
-            log.warning("распознавание: release не прошёл (%s)", type(e).__name__)
-            return True
-        except httpx.HTTPError as e:
-            log.warning("распознавание: release не прошёл (%s)", type(e).__name__)
-            return False
-        if r.status_code == 200:
-            log.info("распознавание: карта освобождена")
-            return True
-        if r.status_code != 409 or attempt == RELEASE_RETRIES:
-            log.warning("распознавание: release ответил %s", r.status_code)
-            return False
+            result = await upstream.request(conn, "POST", f"{conn.base_url}/pages/ocr-release",
+                                            timeout=RELEASE_TIMEOUT_SEC, json={})
+        except (upstream.UpstreamRefused, httpx.HTTPError) as exc:
+            result = exc
+        if not policy.retry(result, upstream.UpstreamRefused, log):
+            break
         await clock.SLEEP(RETRY_SEC)
+    return policy.settled
 
 
 # ---- документы ---------------------------------------------------------------
@@ -300,15 +268,11 @@ def _check_queue(user_id):
 
 
 def create(user_id: int, conn, model: str, name: str, *, origin: str, source_media_id: "str | None",
-           pages: list[dict], attachment_id: "str | None" = None, mcp_source=None) -> str:
+           pages: list[dict], attachment_id: "str | None" = None, mcp_source=None, handwriting=False) -> str:
     """Документ в очередь пользователя (раннер — `kick`). `pages`: `{"n", "state": "waiting"|"layer",
     "media_id", "text"}`. Ждущих уже QUEUE_MAX — 409 busy."""
-    core.scan_admit(user_id, conn, mcp_source, attachment_id, operations, cleaner_route, _check_queue)
-    sid, now = uuid.uuid4().hex, clock.NOW()
-    with state.transaction(nested=False):
-        core.scan_create(state.DB, (sid, user_id, QUEUED, now), (conn, model, mcp_source),
-                         (name, source_media_id, origin, attachment_id), pages)
-    core.scan_track(JOBS, Job, sid, user_id, (conn, mcp_source), now, operations.capture)
+    sid = Job.submit(state.DB, user_id, (conn, model, mcp_source),
+                     (name, source_media_id, origin, attachment_id), pages, handwriting)
     log.info("распознавание %s: в очереди, %d стр.", sid[:8], len(pages))
     return sid
 
@@ -324,13 +288,8 @@ def retry(user_id: int, scan_id: str, page: "int | None" = None) -> None:
     прежний. У документа из чата текст вложения до итога пуст — ход ждёт документ, как при первой загрузке;
     итог пересобирает его (`attachment_text`). Идёт — 409 `running`, нечего — 409 `nothing`, подключения нет —
     409 `no_connection`, очередь полна — 409 `busy`."""
-    row, pages, conn, source = core.scan_retry_plan(
-        state.DB, user_id, scan_id, page, TERMINAL, (_saved_source, _private_scan, cleaner_route.refuse_ocr),
-        (operations.check, _check_queue), HTTPException)
-    with state.transaction(nested=False):
-        core.scan_requeue(state.DB, scan_id, pages, row, QUEUED)
-    core.scan_track(JOBS, Job, scan_id, user_id, (conn, source), clock.NOW(), operations.capture)
-    log.info("распознавание %s: заново, %d стр.", scan_id[:8], len(pages))
+    count = Job.retry(state.DB, user_id, scan_id, page)
+    log.info("распознавание %s: заново, %d стр.", scan_id[:8], count)
 
 
 def again(user_id: int, scan_id: str, conn, model: str, *, mcp_source=None) -> str:
@@ -377,11 +336,7 @@ def kick(user_id: int) -> None:
 
 def detail(job: Job) -> str:
     """Состояние идущего документа словами: ожидание карты — со временем."""
-    return core.document_stage(job.stage, clock.NOW() - job.stage_at if job.stage == "жду карту" else 0)
-
-
-def _store(job: Job) -> None:
-    core.scan_job_detail(state.DB, job.stage, job.id)
+    return job.detail(clock.NOW)
 
 
 def _text(scan_id: str) -> str:
@@ -398,9 +353,7 @@ def _finish(scan_id: str, state_: str, detail_: str, text: "str | None" = None) 
                        (LINES_FAILED, push.job_finished, attachment_marker), documents.TEXT_MAX_CHARS)
 
 
-def _check(job: Job) -> None:
-    if job.cancel:
-        raise _Cancelled
+_check = Job.check
 
 
 async def _page_text(job: Job, png: bytes, prompt: str = PROMPT, *, wait: bool = True) -> str:
@@ -415,15 +368,9 @@ async def _page_text(job: Job, png: bytes, prompt: str = PROMPT, *, wait: bool =
         except Busy:
             if not wait:
                 raise
-            try:
-                stage, waited = core.document_pause(job, waited, clock.NOW(), False, WAIT_MAX_SEC)
-            except ValueError as exc:
-                raise OcrError(str(exc)) from None
-            _store(job)
+            stage, waited = core.document_wait(state.DB, job, waited, True)
             await clock.SLEEP(RETRY_SEC)
-            _check(job)
-            job.stage = stage
-            _store(job)
+            core.document_resume_stage(state.DB, job, stage, True)
 
 
 async def _read(user_id: int, media_id: str) -> bytes:
@@ -456,11 +403,9 @@ async def _page_png(job: Job, source: "bytes | None", stem: str, page) -> "bytes
 
 async def _card(job: Job) -> None:
     """Перед первым запросом документа к шлюзу — освободить карту (`speech.free_card`); слот ocr — в LEASED."""
-    if not job.called:
-        job.called = True
+    if job.first_request():
         await speech.free_card(job.conn)
-        _check(job)                                   # отменили, пока освобождалась карта
-    LEASED[job.conn.base_url] = job.conn
+    job.lease(LEASED)                                # отменили, пока освобождалась карта
 
 
 async def _mcp_page(job: Job, png: bytes) -> str:
@@ -486,17 +431,14 @@ async def _checked_page(job: Job, png: bytes, review: core.ScanReview) -> tuple[
     except PageFailed as exc:
         original, failure = exc.partial, exc
     _check(job)
-    glyphs = await asyncio.to_thread(ocr_render.estimate_glyphs, png)
+    glyphs, retry_png = await asyncio.to_thread(review.reconsider, png, original, failure, job.conn.s06, ocr_render)
     candidate = None
-    if review.suspicious(original, failure, glyphs):
-        variant = await asyncio.to_thread(ocr_render.contrast_variant, png)
-        if review.retry(variant is not None, job.conn.s06, glyphs):
-            _check(job)
-            try:
-                candidate = await _page_text(job, variant or png, PROMPT if job.conn.s06 else RETRY_PROMPT,
-                                             wait=False)
-            except OcrError:
-                pass                                  # дополнительный проход не срывает документ
+    if retry_png is not None:
+        _check(job)
+        try:
+            candidate = await _page_text(job, retry_png, PROMPT if job.conn.s06 else RETRY_PROMPT, wait=False)
+        except OcrError:
+            pass                                      # дополнительный проход не срывает документ
     text, why = review.choose(original, failure, candidate, glyphs)
     if why is None:
         why = await asyncio.to_thread(ocr_quality.text_warning, text)
@@ -675,35 +617,13 @@ async def run(job: Job) -> None:
     распознавать), звал этот документ шлюз или нет. Оборванный сам карту не освобождает: после stop_user —
     release фоном, после остановки службы — новый процесс после старта (`stop`, `recover`)."""
     row = core.scan_job_record(state.DB, job.id)
-    outcome = ("error", INTERRUPTED, None)
-    try:
-        try:
-            job.stage, job.stage_at = "готовлю страницы", clock.NOW()
-            core.document_start_job(state.DB, job, False)
-            if row["layer_prior"] is not None:
-                await _find_lines(job, row)
-                outcome = ("done", DONE, None)
-                log.info("распознавание %s: строки для PDF найдены", job.id[:8])
-            else:
-                text = await _recognize_pages(job, row)
-                outcome = ("done", DONE, text)
-                log.info("распознавание %s: готово, %d стр.", job.id[:8], row["pages"])
-        except _Cancelled:
-            outcome = ("cancelled", CANCELLED, None)
-            log.info("распознавание %s: отменено", job.id[:8])
-        except (OcrError, ocr_render.ScanError, media.StorageError) as e:
-            outcome = ("error", str(e), None)
-            log.info("распознавание %s: ошибка %s", job.id[:8], type(e).__name__)
-        except Exception as e:                       # noqa: BLE001 — документ не должен висеть
-            outcome = ("error", f"сбой службы: {type(e).__name__}", None)
-            log.warning("распознавание %s: сбой %s", job.id[:8], type(e).__name__)
-    except asyncio.CancelledError:
-        if job.stopped:
-            outcome = ("cancelled", CANCELLED, None)
-            log.info("распознавание %s: остановлено", job.id[:8])
-        raise
-    finally:
-        core.scan_publish(state.DB, job, outcome)
+    with core.DocumentExecution(job, scan=True) as execution:
+        if execution.start_scan(state.DB, row, clock.NOW()):
+            await _find_lines(job, row)
+            log.info("распознавание %s: строки для PDF найдены", job.id[:8])
+        else:
+            execution.result = await _recognize_pages(job, row)
+            log.info("распознавание %s: готово, %d стр.", job.id[:8], row["pages"])
     await _settle()
 
 
@@ -817,8 +737,6 @@ def _row(user_id: int, sid: str):
 
 def _out(row) -> dict:
     out = core.document_card(row, JOBS, detail, mcp_sections.public_media_source, None, None)
-    if row["handwriting"]:
-        out["handwriting"] = True
     return card.mark(out, "ocr", row)
 
 
@@ -889,12 +807,11 @@ async def upload(request: Request):
         raise
     try:
         sid, count = core.scan_accept_upload(uid, (conn, model, mcp_source), files[0][0], (numbers, saved, formats),
-                                             media.alive, create, HTTPException)
+                                             media.alive, create, HTTPException,
+                                             request.headers.get("x-studio-handwriting") == "1")
     except HTTPException:                            # очередь полна или история стёрта во время записи
         await _drop(uid, saved)
         raise
-    if request.headers.get("x-studio-handwriting") == "1":
-        state.DB.execute("UPDATE scans SET handwriting=1 WHERE id=? AND user_id=?", (sid, uid))
     kick(uid)
     log.info("ocr %s: принят, %d стр.", sid[:8], count)
     return _out(_row(uid, sid))

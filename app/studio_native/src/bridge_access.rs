@@ -166,7 +166,7 @@ pub(super) fn bridge_session_user<'py>(
     Ok(Some(row.get_item("user_id")?))
 }
 
-fn checked<'py>(
+pub(super) fn checked<'py>(
     check: &Obj<'py>,
     digest: &Obj<'py>,
     access: &Obj<'py>,
@@ -268,7 +268,34 @@ fn bridge_metadata_request<'py>(
     Ok((if activity { "activity" } else { "projects" }, options))
 }
 
+#[pyfunction]
+fn bridge_metadata_access<'py>(
+    request: &Obj<'py>,
+    aid: i64,
+    links: &Dict<'py>,
+    check: &Obj<'py>,
+    own: &Obj<'py>,
+) -> PyResult<(&'static str, Dict<'py>)> {
+    let py = request.py();
+    let query = request
+        .getattr("query_params")?
+        .call_method1("get", ("project",))?;
+    let pid = if query.is_truthy()? {
+        query
+    } else {
+        request
+            .getattr("path_params")?
+            .call_method1("get", ("pid",))?
+    };
+    if !pid.is_none() {
+        check.call1((&pid,))?;
+    }
+    own.call((request, aid), Some(&obj!(py,"shared"=>true,"pid"=>&pid)))?;
+    bridge_metadata_request(&links.call_method1("get", (aid,))?, &pid)
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(bridge_metadata_access, m)?)?;
     m.add_function(wrap_pyfunction!(bridge_device, m)?)?;
     m.add_function(wrap_pyfunction!(bridge_event_history, m)?)?;
     m.add_function(wrap_pyfunction!(bridge_request_read, m)?)?;

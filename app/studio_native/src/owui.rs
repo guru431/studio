@@ -138,7 +138,7 @@ pub(super) fn folder_item<'py>(py: Python<'py>, raw: &Value<'py>) -> PyResult<Ob
 }
 
 #[pyfunction(signature=(raw,lang,translations=None))]
-fn prompt_suggestions<'py>(
+pub(super) fn prompt_suggestions<'py>(
     py: Python<'py>,
     raw: &Value<'py>,
     lang: &str,

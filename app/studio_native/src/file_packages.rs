@@ -1,6 +1,8 @@
 //! Пакеты офисных файлов и подготовка формы. Список для загрузки проверяем без упаковки и распаковки ZIP.
 use crate::analysis::table_entries;
 use crate::document_exports::pack_zip;
+use crate::document_formats::office_preview_stage;
+use crate::document_steps::office_environment;
 use crate::file_api::file_collection;
 use crate::file_outputs::file_sheets;
 use crate::office_packages::{
@@ -14,6 +16,7 @@ use pyo3::types::{PyBytes, PyDict, PyList};
 type Value<'py> = Bound<'py, PyAny>;
 type List<'py> = Bound<'py, PyList>;
 type Dict<'py> = Bound<'py, PyDict>;
+type Preview<'py> = (String, Option<String>, OfficeCommands, Dict<'py>);
 
 #[pyfunction]
 fn office_checked_collection<'py>(
@@ -37,7 +40,7 @@ fn office_checked_collection<'py>(
 }
 
 #[pyfunction]
-fn office_zip<'py>(
+pub(super) fn office_zip<'py>(
     files: &Value<'py>,
     limit: usize,
     maximum: usize,
@@ -164,6 +167,40 @@ pub(super) fn file_searchable(
 }
 
 #[pyfunction]
+fn office_preview_plan<'py>(
+    directory: &Value<'py>,
+    data: &Value<'py>,
+    suffix: &str,
+    target: &str,
+    binary: String,
+    sandbox: (String, String, usize, i32),
+    configuration: (Vec<String>, Dict<'py>, &str, &str),
+) -> PyResult<Preview<'py>> {
+    let py = directory.py();
+    let (books, langs, profile, path) = configuration;
+    let (file, home) = office_preview_stage(directory, data, suffix, profile)?;
+    let temp = directory.str()?;
+    let paths = (
+        binary,
+        home.call_method0("as_uri")?.extract()?,
+        file.str()?.extract()?,
+        temp.extract()?,
+    );
+    let (rename, output, dest, steps) =
+        office_execution(suffix, target, books, &langs, paths, sandbox)?;
+    if let Some(name) = rename.filter(|name| !name.is_empty()) {
+        file.call_method1("rename", (directory.call_method1("joinpath", (name,))?,))?;
+    }
+    let empty_djvu = (suffix == ".djvu" && output == ".txt").then_some(dest);
+    Ok((
+        output,
+        empty_djvu,
+        steps,
+        office_environment(py, path, temp.extract()?)?,
+    ))
+}
+
+#[pyfunction]
 fn office_execution(
     suffix: &str,
     target: &str,
@@ -203,5 +240,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(file_comparison, m)?)?;
     m.add_function(wrap_pyfunction!(file_searchable, m)?)?;
     m.add_function(wrap_pyfunction!(office_execution, m)?)?;
+    m.add_function(wrap_pyfunction!(office_preview_plan, m)?)?;
     Ok(())
 }

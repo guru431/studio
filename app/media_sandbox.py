@@ -98,30 +98,7 @@ def restrict(work, *, media_tools=True, office=True, document_code=None):
 
 
 def main(argv, resource):
-    launch = core.media_sandbox_command(argv, spool.LIBRARY_MAX, spool.OUTPUT_MAX)
-    if launch is None:
-        return 125
-    work, command, media_tools, office, limit = launch
-
-    # Import trusted code before Landlock blocks access to the application directory.
-    helper = None
-    if media_tools and command[0] == "--unpack":
-        from media_unpack import run as helper
-    elif media_tools and command[0] == "--metadata":
-        from media_metadata import run as helper
-
-    try:
-        restrict(Path(work), media_tools=media_tools, office=office)
-        resource.setrlimit(resource.RLIMIT_FSIZE, (limit, limit))
-        if helper is not None:
-            try:
-                helper(*command[1:])
-            except Exception:
-                return 1
-            return 0
-        os.execv(command[0], command)
-    except OSError:
-        return 125
+    return core.worker_enter_sandbox(argv, (spool.LIBRARY_MAX, spool.OUTPUT_MAX), restrict, resource, os.execv)
 
 
 if __name__ == "__main__":

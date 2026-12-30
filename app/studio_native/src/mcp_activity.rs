@@ -119,7 +119,11 @@ fn mcp_trash_gallery<'py>(
 }
 
 #[pyfunction]
-fn mcp_file_reference<'py>(db: &Obj<'py>, chat: &Obj<'py>, media: &Obj<'py>) -> PyResult<()> {
+pub(super) fn mcp_file_reference<'py>(
+    db: &Obj<'py>,
+    chat: &Obj<'py>,
+    media: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "INSERT OR IGNORE INTO chat_result_media(chat_id,media_id) VALUES(?,?)",
         (chat, media),
@@ -146,7 +150,11 @@ fn mcp_saved_job<'py>(db: &Obj<'py>, rid: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn mcp_claim_speech_part<'py>(db: &Obj<'py>, rid: &Obj<'py>, queue: &Obj<'py>) -> PyResult<i64> {
+pub(super) fn mcp_claim_speech_part<'py>(
+    db: &Obj<'py>,
+    rid: &Obj<'py>,
+    queue: &Obj<'py>,
+) -> PyResult<i64> {
     db.run(
         "UPDATE mcp_section_jobs SET status = 'saving' WHERE id = ? AND status = 'queued' AND \
         remote_id = ?",
@@ -157,7 +165,11 @@ fn mcp_claim_speech_part<'py>(db: &Obj<'py>, rid: &Obj<'py>, queue: &Obj<'py>) -
 }
 
 #[pyfunction]
-fn mcp_wait_speech_part<'py>(db: &Obj<'py>, remote: &Obj<'py>, rid: &Obj<'py>) -> PyResult<()> {
+pub(super) fn mcp_wait_speech_part<'py>(
+    db: &Obj<'py>,
+    remote: &Obj<'py>,
+    rid: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "UPDATE mcp_section_jobs SET status = 'queued', remote_id = ? WHERE id = ?",
         (remote, rid),

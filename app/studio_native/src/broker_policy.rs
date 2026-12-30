@@ -154,25 +154,33 @@ pub(super) fn broker_worker_packet<'py>(
     })
 }
 
+pub(super) type ProxyStep = (Vec<u8>, usize, Vec<u8>, &'static str);
+
+pub(super) fn socks_steps(first: Vec<u8>, auth: Option<Vec<u8>>, connect: bool) -> Vec<ProxyStep> {
+    if !connect {
+        return vec![(first, 8, vec![0, 0x5a], "SOCKS4 proxy")];
+    }
+    let mut reply = vec![5];
+    reply.extend(first.last());
+    let mut steps = vec![(first, 2, reply, "SOCKS5 proxy")];
+    if let Some(auth) = auth {
+        steps.push((auth, 2, vec![1, 0], "SOCKS5 credentials"));
+    }
+    steps
+}
+
 #[pyfunction]
 pub(super) fn broker_proxy_steps<'py>(
     first: &Bound<'py, PyBytes>,
     auth: &Value<'py>,
     connect: &Value<'py>,
 ) -> PyResult<List<'py>> {
-    let py = first.py();
-    let steps = PyList::empty(py);
-    if connect.is_none() {
-        steps.append((first, 8, PyBytes::new(py, b"\x00\x5a"), "SOCKS4 proxy"))?;
-    } else {
-        let mut reply = vec![5];
-        reply.extend(first.as_bytes().last());
-        steps.append((first, 2, PyBytes::new(py, &reply), "SOCKS5 proxy"))?;
-        if !auth.is_none() {
-            steps.append((auth, 2, PyBytes::new(py, b"\x01\x00"), "SOCKS5 credentials"))?;
-        }
-    }
-    Ok(steps)
+    let steps = socks_steps(
+        first.as_bytes().to_vec(),
+        auth.extract()?,
+        !connect.is_none(),
+    );
+    PyList::new(first.py(), steps)
 }
 
 #[pyfunction]

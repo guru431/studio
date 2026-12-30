@@ -1,17 +1,25 @@
 //! ZIP_STORED для WebDAV. Длина и CRC поступают после данных.
 //! Первый блок содержит заголовок, остальные выдаются без копирования.
 use crate::archive::ZipDirectory;
+use crate::disk_archive::zip_time;
+use crate::disk_resources::disk_archive_member;
 use crc32fast::Hasher;
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyUnicodeEncodeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PySet};
+use pyo3::types::{PyBytes, PyDict, PyList, PySet};
 
 type Value<'py> = Bound<'py, PyAny>;
 type Bytes<'py> = Bound<'py, PyBytes>;
+type Entry<'py> = (Value<'py>, Option<Bytes<'py>>);
 
 const FILE_TIME: (u16, u16) = (0, 33);
 const DESCRIPTOR: [u8; 4] = 0x08074b50u32.to_le_bytes();
+const TOO_LARGE: (u16, &str, &str) = (
+    413,
+    "yandex_disk_size",
+    "Общий размер файлов архива превышает 2 ГиБ",
+);
 
 struct File {
     name: String,
@@ -26,6 +34,8 @@ struct DiskZip {
     directory: ZipDirectory,
     left: u64,
     file: Option<File>,
+    index: usize,
+    prefix: usize,
 }
 
 fn invalid_entry() -> PyErr {
@@ -40,7 +50,39 @@ impl DiskZip {
             directory: ZipDirectory::streaming(1 << 31),
             left: maximum,
             file: None,
+            index: 0,
+            prefix: 0,
         }
+    }
+
+    // У плана до 10 000 путей. Строим имя только текущей записи.
+    fn next_entry<'py>(
+        &mut self,
+        items: &Bound<'py, PyList>,
+        request: &Value<'py>,
+        row: &Value<'py>,
+        check: &Value<'py>,
+        now: &Value<'py>,
+    ) -> PyResult<Option<Entry<'py>>> {
+        if self.index >= items.len() {
+            return Ok(None);
+        }
+        let item = items.get_item(self.index)?;
+        if self.index == 0 {
+            self.prefix = item.get_item(0)?.len()?.saturating_sub(1);
+        }
+        let (parts, folder, name) = disk_archive_member(&item, self.prefix)?;
+        let header = if folder {
+            check.call1((request, row))?;
+            let py = items.py();
+            let dos = zip_time(now.call0()?.extract()?, &py.None().into_bound(py))?;
+            Some(self.folder(py, &name, dos)?)
+        } else {
+            self.begin(&name)?;
+            None
+        };
+        self.index += 1;
+        Ok(Some((parts, header)))
     }
 
     fn folder<'py>(
@@ -74,11 +116,19 @@ impl DiskZip {
         Ok(())
     }
 
-    fn push<'py>(&mut self, data: Bytes<'py>) -> PyResult<Option<Bytes<'py>>> {
+    #[pyo3(signature=(data, fail=None))]
+    fn push<'py>(
+        &mut self,
+        data: Bytes<'py>,
+        fail: Option<&Value<'py>>,
+    ) -> PyResult<Option<Bytes<'py>>> {
         let file = self.file.as_mut().ok_or_else(invalid_entry)?;
         let bytes = data.as_bytes();
         let size = bytes.len() as u64;
         if size > self.left {
+            if let Some(reject) = fail {
+                reject.call1(TOO_LARGE)?;
+            }
             return Ok(None);
         }
         self.left -= size;
@@ -171,11 +221,7 @@ pub(super) fn disk_archive_error(
         } else if selecting {
             (422, "yandex_disk_input", "Проверьте данные Яндекс Диска")
         } else if code.eq("size")? {
-            (
-                413,
-                "yandex_disk_size",
-                "Общий размер файлов архива превышает 2 ГиБ",
-            )
+            TOO_LARGE
         } else {
             (
                 413,
@@ -196,6 +242,40 @@ fn disk_download_error(held: &Value<'_>, detail: &Value<'_>, cancelled: bool) ->
     } else {
         held.setattr("error", detail.get_item("message")?)
     }
+}
+
+#[pyfunction]
+fn disk_download_failure<'py>(
+    held: &Value<'py>,
+    error: &Value<'py>,
+    started: bool,
+) -> PyResult<Value<'py>> {
+    let py = held.py();
+    let app = py.import("yandex_disk")?;
+    let cancelled = error.is_instance(&app.getattr("asyncio")?.getattr("CancelledError")?)?;
+    let http = app.getattr("HTTPException")?;
+    let local = error.is_instance(&http)?;
+    let detail = if local {
+        error.getattr("detail")?
+    } else {
+        py.None().into_bound(py)
+    };
+    disk_download_error(held, &detail, cancelled)?;
+    if cancelled {
+        return Ok(error.clone());
+    }
+    if started {
+        return app
+            .getattr("media")?
+            .call_method1("StorageError", ("WebDAV download interrupted",));
+    }
+    if local {
+        return Ok(error.clone());
+    }
+    http.call1((
+        502,
+        obj!(py,"code"=>"yandex_disk_upstream","message"=>held.getattr("error")?),
+    ))
 }
 
 #[pyfunction]
@@ -227,6 +307,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(disk_account_write, m)?)?;
     m.add_function(wrap_pyfunction!(disk_archive_error, m)?)?;
     m.add_function(wrap_pyfunction!(disk_download_error, m)?)?;
+    m.add_function(wrap_pyfunction!(disk_download_failure, m)?)?;
     m.add_function(wrap_pyfunction!(disk_upload_slot, m)?)?;
     m.add_function(wrap_pyfunction!(disk_archive_listing, m)?)?;
     m.add_function(wrap_pyfunction!(disk_archive_needed, m)?)?;

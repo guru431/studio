@@ -2,7 +2,12 @@
 use crate::{
     agent_json::json_decode,
     delivery_rules::mail_public_fields,
-    identity_records::{mail_consume, mail_consume_bridge, mail_recipient, mail_recovery_account},
+    device_settings::mail_code_setting,
+    identity_records::{
+        mail_consume, mail_consume_bridge, mail_notice_account, mail_recipient,
+        mail_recovery_account,
+    },
+    mail_forms::mail_login_notice,
     mail_store::mail_token_record,
     sqlite::Obj,
 };
@@ -12,6 +17,8 @@ use pyo3::types::{PyDict, PyString};
 
 type Four<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type Five<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
+type Pair<'py> = (Obj<'py>, Obj<'py>);
+type UserAgent<'a> = (Option<&'a str>, Option<&'a str>, Option<&'a str>);
 type Challenge<'py> = (Obj<'py>, Obj<'py>, String, Obj<'py>);
 type Transport<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, String);
 
@@ -82,6 +89,92 @@ fn mail_public_data<'py>(raw: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
         Err(err) if err.is_instance_of::<PyValueError>(raw.py()) => Ok(None),
         Err(err) => Err(err),
     }
+}
+
+#[pyfunction]
+fn mail_read_form<'py>(raw: &Obj<'py>, http: &Obj<'py>) -> PyResult<Obj<'py>> {
+    let py = raw.py();
+    if raw.is_none() {
+        return Err(PyErr::from_value(http.call1((
+            413,
+            obj!(py,"code"=>"too_long","message"=>"Слишком длинный запрос"),
+        ))?));
+    }
+    if let Some(data) = mail_public_data(raw)? {
+        return Ok(data);
+    }
+    Err(PyErr::from_value(http.call1((
+        422,
+        obj!(py,"code"=>"invalid","message"=>"Неверные данные запроса"),
+    ))?))
+}
+
+#[pyfunction]
+fn mail_verify_attempt<'py>(
+    db: &Obj<'py>,
+    row: &Obj<'py>,
+    token: &Obj<'py>,
+    code: &Obj<'py>,
+    kind: (&str, Obj<'py>),
+    hooks: Four<'py>,
+    errors: Pair<'py>,
+) -> PyResult<()> {
+    if let Some(left) = mail_validate_code(db, row, token, code, kind.0, &kind.1, hooks)? {
+        if left > 0 {
+            let detail = obj!(db.py(),"code"=>"wrong_code","message"=>"Неверный код","left"=>left);
+            return Err(PyErr::from_value(errors.0.call1((400, detail))?));
+        }
+        return Err(PyErr::from_value(errors.1.call0()?));
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn mail_toggle_codes<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    request: &Obj<'py>,
+    enabled: bool,
+    actions: Four<'py>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let (has_email, record, ip, exception) = actions;
+    if !has_email.call1((uid,))?.is_truthy()? {
+        let detail = obj!(db.py(),"code"=>"email","message"=>"Сначала подтвердите почту");
+        return Err(PyErr::from_value(exception.call1((409, detail))?));
+    }
+    mail_code_setting(db, uid, enabled)?;
+    let kind = if enabled {
+        "email_codes_on"
+    } else {
+        "email_codes_off"
+    };
+    let audit = obj!(db.py(),"digest"=>request.getattr("state")?.getattr("digest")?,"ip"=>ip.call1((request,))?);
+    record.call((uid, kind), Some(&audit))?;
+    Ok(obj!(db.py(),"enabled"=>enabled))
+}
+
+#[pyfunction]
+fn mail_login_message<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    when: &Obj<'py>,
+    user_agent: UserAgent<'_>,
+    ip: &str,
+    calendar: Pair<'py>,
+) -> PyResult<Option<(Obj<'py>, String)>> {
+    let row = mail_notice_account(db, uid)?;
+    if row.is_none() || !row.get_item("email")?.is_truthy()? {
+        return Ok(None);
+    }
+    let moment = mail_notice_moment(when, &row.get_item("timezone")?, &calendar.0, &calendar.1)?;
+    let text = mail_login_notice(
+        moment.extract()?,
+        user_agent.0,
+        user_agent.1,
+        user_agent.2,
+        ip,
+    );
+    Ok(Some((row.get_item("email")?, text)))
 }
 
 #[pyfunction]
@@ -257,6 +350,10 @@ fn smtp_message<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mail_read_form, m)?)?;
+    m.add_function(wrap_pyfunction!(mail_verify_attempt, m)?)?;
+    m.add_function(wrap_pyfunction!(mail_toggle_codes, m)?)?;
+    m.add_function(wrap_pyfunction!(mail_login_message, m)?)?;
     m.add_function(wrap_pyfunction!(mail_token_values, m)?)?;
     m.add_function(wrap_pyfunction!(mail_token_lookup, m)?)?;
     m.add_function(wrap_pyfunction!(mail_public_data, m)?)?;

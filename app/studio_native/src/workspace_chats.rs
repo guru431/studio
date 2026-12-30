@@ -1,6 +1,6 @@
 //! Запуск чата и ветки, проверка права на настройки и восстановление ленты.
 use crate::{
-    agent_commands::{agent_ack_options, agent_create_chat},
+    agent_commands::{agent_ack_options, agent_create_chat, agent_resume, agent_search_devices},
     agent_turns::agent_search_page,
     device_requests::{device_fork_slot, device_new_engine},
     sqlite::Obj,
@@ -9,7 +9,7 @@ use crate::{
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PySlice, PyString};
+use pyo3::types::{PyDict, PyList, PySlice, PyString};
 
 type Dict<'py> = Bound<'py, PyDict>;
 type Pair<'py> = (Obj<'py>, Obj<'py>);
@@ -255,6 +255,88 @@ fn workspace_search_skip<'py>(
     .map(Some)
 }
 
+// Результаты остаются в порядке компьютеров владельца, даже когда отвечают в другом порядке.
+#[pyclass(module = "studio_native._core")]
+struct WorkspaceSearch {
+    #[pyo3(get)]
+    query: Py<PyAny>,
+    #[pyo3(get)]
+    active: Py<PyList>,
+    pages: Py<PyList>,
+}
+
+#[pymethods]
+impl WorkspaceSearch {
+    #[new]
+    fn new(
+        db: &Obj<'_>,
+        request: &Obj<'_>,
+        query: &Obj<'_>,
+        links: &Dict<'_>,
+        engines: &Dict<'_>,
+        refuse: &Obj<'_>,
+    ) -> PyResult<Self> {
+        let query = query.call_method0("strip")?;
+        if !query.is_truthy()? {
+            return Err(denied(refuse, 422, "query", "пустой запрос"));
+        }
+        let py = db.py();
+        let active = PyList::empty(py);
+        let pages = PyList::empty(py);
+        let devices = agent_search_devices(db, actor(request)?.extract()?)?;
+        for agent in devices {
+            let skip = workspace_search_skip(&agent, links, engines)?;
+            if skip.is_none() {
+                active.append((pages.len(), &agent))?;
+            }
+            pages.append(skip)?;
+        }
+        Ok(Self {
+            query: query.unbind(),
+            active: active.unbind(),
+            pages: pages.unbind(),
+        })
+    }
+
+    fn received<'py>(
+        &self,
+        index: usize,
+        agent: &Obj<'py>,
+        answer: &Obj<'py>,
+        engines: &Dict<'py>,
+    ) -> PyResult<()> {
+        let py = agent.py();
+        let data = answer.cast::<PyDict>().ok();
+        let mut issue = py.None().into_bound(py);
+        if data.is_none() {
+            let detail = answer.getattr("detail")?;
+            if detail.is_instance_of::<PyDict>() {
+                issue = detail;
+            }
+        }
+        // Сразу сокращаем до 60 результатов, пока остальные компьютеры ещё отвечают.
+        self.pages
+            .bind(py)
+            .set_item(index, agent_search_page(agent, data, &issue, engines)?)
+    }
+
+    fn results<'py>(
+        &self,
+        request: &Obj<'py>,
+        open: &Obj<'py>,
+        refuse: &Obj<'py>,
+    ) -> PyResult<Dict<'py>> {
+        let py = request.py();
+        if !open
+            .call1((request.getattr("state")?.getattr("digest")?,))?
+            .is_truthy()?
+        {
+            return Err(denied(refuse, 409, "closed", "Сеанс Студии закрыт"));
+        }
+        Ok(obj!(py,"items"=>self.pages.bind(py)))
+    }
+}
+
 #[pyfunction]
 fn workspace_offline_watch<'py>(
     request: &Obj<'py>,
@@ -283,6 +365,52 @@ fn workspace_offline_watch<'py>(
 }
 
 #[pyfunction]
+fn workspace_watch_result<'py>(
+    request: &Obj<'py>,
+    target: Chat<'py>,
+    queue: &Obj<'py>,
+    body: &Obj<'py>,
+    error: &Obj<'py>,
+) -> PyResult<Pair<'py>> {
+    let py = request.py();
+    let app = py.import("code_chats")?;
+    let bridge = app.getattr("bridge")?;
+    let (aid, pid, chat) = target;
+    let data = if error.is_none() {
+        body.clone().cast_into::<PyDict>()?
+    } else {
+        if error.getattr("detail")?.get_item("code")?.eq("offline")? {
+            let waiting = workspace_offline_watch(
+                request,
+                (aid, pid, chat),
+                &bridge,
+                &app.getattr("_window")?,
+            )?;
+            let first = ("offline", obj!(py,"wait"=>true))
+                .into_pyobject(py)?
+                .into_any();
+            return Ok((waiting, first));
+        }
+        if !app
+            .call_method1("_new_chat", (request, aid, pid, &chat, error))?
+            .is_truthy()?
+        {
+            app.call_method1("_warn", (request, aid, "watch", error))?;
+            return Err(PyErr::from_value(error.clone()));
+        }
+        PyDict::new(py)
+    };
+    let (running, first) = agent_resume(&data, &actor(request)?)?;
+    if running {
+        return Ok((queue.clone(), first));
+    }
+    if !queue.is_none() {
+        bridge.call_method1("unwatch", (aid, chat, queue))?;
+    }
+    Ok((py.None().into_bound(py), first))
+}
+
+#[pyfunction]
 fn workspace_recovery_options<'py>(
     link: &Obj<'py>,
     body: &Obj<'py>,
@@ -298,6 +426,8 @@ fn workspace_recovery_options<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<WorkspaceSearch>()?;
+    m.add_function(wrap_pyfunction!(workspace_watch_result, m)?)?;
     m.add_class::<WorkspaceFork>()?;
     m.add_function(wrap_pyfunction!(workspace_new_session, m)?)?;
     m.add_function(wrap_pyfunction!(workspace_mark_session, m)?)?;

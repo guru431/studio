@@ -352,18 +352,14 @@ async def disk_bytes(request, row, authn, parts):
 async def disk_archive(request, row, authn, items):
     archive = core.DiskZip(ARCHIVE_BYTES)
     try:
-        for parts, folder, name in core.disk_archive_names(items):
-            if folder:
-                check_connection(request, row)
-                yield archive.folder(name, core.zip_time(clock.NOW(), None))
+        while entry := archive.next_entry(items, request, row, check_connection, clock.NOW):
+            parts, folder = entry
+            if folder is not None:
+                yield folder
                 continue
             async with aclosing(disk_bytes(request, row, authn, parts)) as source:
-                archive.begin(name)
                 async for chunk in source:
-                    block = archive.push(chunk)
-                    if block is None:
-                        fail(413, "yandex_disk_size", "Общий размер файлов архива превышает 2 ГиБ")
-                    yield block
+                    yield archive.push(chunk, fail)
             yield archive.finish()
     finally:
         directory = archive.close()
@@ -389,15 +385,8 @@ async def download(token: str, request: Request):
                                                    (disk_bytes, disk_archive))
     try:
         first = await anext(stream, b"")
-    except asyncio.CancelledError:
-        core.disk_download_error(held, None, True)
-        raise
-    except HTTPException as exc:
-        core.disk_download_error(held, exc.detail, False)
-        raise
-    except httpx.HTTPError:
-        core.disk_download_error(held, None, False)
-        fail(502, "yandex_disk_upstream", held.error)
+    except (asyncio.CancelledError, HTTPException, httpx.HTTPError) as exc:
+        raise core.disk_download_failure(held, exc, False) from None
 
     async def content():
         try:
@@ -407,8 +396,7 @@ async def download(token: str, request: Request):
                 yield chunk
             held.status = "done"
         except (HTTPException, httpx.HTTPError) as exc:
-            core.disk_download_error(held, exc.detail if isinstance(exc, HTTPException) else None, False)
-            raise media.StorageError("WebDAV download interrupted") from None
+            raise core.disk_download_failure(held, exc, True) from None
         finally:
             held.finish(clock.NOW())
             await stream.aclose()

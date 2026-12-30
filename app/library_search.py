@@ -100,11 +100,11 @@ async def torrent(uid, code, number):
 
 
 async def download(uid, code, number):
-    source, key, fmt, lookup = core.catalogue_book_selection(uid, recall(uid, code), number, FORMATS, origin, zlib_user)
-    if lookup is not None:
-        path, options = lookup
-        raw = await request(source, path, **options)
-        key = core.catalogue_download_link(source, key, fmt, raw, file_route)
-    raw = await request(source, key, limit=documents.DOC_MAX, download=True)
     import office_tools
-    return await asyncio.to_thread(core.catalogue_checked_file, fmt, raw, office_tools.unpack)
+
+    book = core.CatalogueDownload(uid, code, number, recall, FORMATS, origin, zlib_user)
+    raw = None
+    while step := book.step(raw, file_route, documents.DOC_MAX):
+        path, options = step
+        raw = await request(book.source, path, **options)
+    return await asyncio.to_thread(book.checked, raw, office_tools.unpack)

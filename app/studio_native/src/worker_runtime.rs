@@ -38,7 +38,7 @@ fn bounded_copy(src: PathBuf, dst: PathBuf, mut remaining: u64) -> io::Result<Op
 }
 
 #[pyfunction]
-fn audio_source_copy(
+pub(super) fn audio_source_copy(
     py: Python<'_>,
     src: PathBuf,
     dst: PathBuf,
@@ -48,7 +48,7 @@ fn audio_source_copy(
 }
 
 #[pyfunction]
-fn audio_worker_result(
+pub(super) fn audio_worker_result(
     path: &V<'_>,
     destination: &V<'_>,
     opener: &V<'_>,

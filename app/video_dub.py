@@ -106,13 +106,6 @@ async def synthesis(job, src, original, translated_cues, temporary, stage):
     return sounds, timings
 
 
-async def chunks(path):
-    from async_file import reading
-    async with reading(path) as stream:
-        while block := await audio.file_io(stream.read, 1 << 20):
-            yield block
-
-
 def audible(wav, seconds):
     return core.wave_audible(wav, seconds)
 
@@ -155,7 +148,7 @@ async def create(job, source, compressed, segments, duration, store):
         output = temporary(".mp4")
         inputs, options = core.dubbing_output(source, subtitles, sounds, duration, job.dubbing, use_vot, times)
         await audio._operate("dub", inputs, output, **options)
-        job.files.append(await media.save_stream(job.user_id, chunks(output), "video/mp4", "voiceover.mp4", 1 << 30))
+        job.files.append(await media.save_temporary(job.user_id, output, "video/mp4", "voiceover.mp4", 1 << 30))
         for name, data in downloads:
             job.files.append(await media.save_async(job.user_id, data, "text/plain", name))
     except (translate_text.TranslateError, OSError, ValueError, audio.AudioError) as e:

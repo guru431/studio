@@ -71,27 +71,11 @@ def _specs(task) -> list[dict]:
 
 async def _rounds(task) -> "tuple[str | None, str]":
     """Круги части до текста без вызовов; итог — (слова ошибки или None, текст последнего круга)."""
-    rounds, text = 0, ""
-    while True:
-        if clock.NOW() > min(task.deadline, task.part_deadline):   # срок вышел между кругами (инструменты, карта)
-            return TIME, text
-        specs, payload = core.dialog_part_request(task, rounds, chat_tools.PART_ROUNDS, _specs,
-                                                  model_options.api_id, sections.is_local)
-        error, ending, calls, text = await task._round(payload, False, part=True)
-        if error is not None:
-            return error, text
-        action, error, calls, text = core.dialog_part_decision(task, specs, calls, text, ending, chat, sections.is_local)
-        if action == "stop":
-            return error, text
-        if action == "release":
-            await task._free_images()
-        elif action == "wait":
-            if (error := await task._wait_card()) is not None:
-                return error, text
-        else:
-            rounds += 1
-            if (error := await task._tools(calls, text)) is not None:
-                return error, text
+    rounds = core.PartRounds()
+    result = None
+    while (operation := rounds.advance(task, result)) is not None:
+        result = await operation
+    return rounds.error, rounds.text
 
 
 async def run(task, call) -> dict:
@@ -117,17 +101,7 @@ async def run(task, call) -> dict:
             task.messages, task.seen, task.spec_size, task.part_deadline = saved
             task.part = None
     except (asyncio.CancelledError, Exception) as exc:   # шаг не остаётся `running`: итог, запись, событие — и дальше
-        stopped = isinstance(exc, asyncio.CancelledError)
-        event = core.turn_part_finish(step, "", STOPPED if stopped else FAILED, clock.NOW() - started)
-        task._step(step)
-        task.put("part", event)
-        log.info("чат %s: ответ %s — часть %d: %s, %d мс", task.chat_id[:8], task.message_id[:8], n,
-                 "остановлена" if stopped else f"сбой ({type(exc).__name__})", step["ms"])
+        core.chat_part_done(task, step, started, None, None, exc)
         raise
-    error, result = core.turn_part_result(text, error, chat_tools.PART_RESULT_MAX, EMPTY, task._fit)
-    event = core.turn_part_finish(step, result, error, clock.NOW() - started)
-    task.fresh = True
-    task.put("part", event)
-    log.info("чат %s: ответ %s — часть %d: %s, %d мс", task.chat_id[:8], task.message_id[:8], n, step["state"],
-             step["ms"])
+    core.chat_part_done(task, step, started, text, error, None)
     return step

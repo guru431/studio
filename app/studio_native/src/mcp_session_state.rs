@@ -1,5 +1,6 @@
 //! Согласование версии MCP, проверка ответов и выбор доступных каталогов хода.
-use crate::mcp_catalogue::mcp_full_card;
+use crate::discovery::{mcp_prompt_text, mcp_resource_text, prompt_valid};
+use crate::mcp_catalogue::{McpReply, mcp_full_card};
 use crate::mcp_delivery::{mcp_contract_flags, rpc_initialized, rpc_payload};
 use crate::mcp_exchange::mcp_enabled_sources;
 use crate::mcp_registry::mcp_catalog_selection;
@@ -11,6 +12,145 @@ use pyo3::types::{PyDict, PyList};
 
 type Dict<'py> = Bound<'py, PyDict>;
 type Handlers<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
+
+// Состояние одного соединения. Python-подкласс обеспечивает асинхронный транспорт.
+#[pyclass(module = "studio_native._core", subclass, get_all, set_all)]
+struct McpSession {
+    uid: Option<i64>,
+    sid: i64,
+    owner_id: Option<i64>,
+    url: String,
+    stamp: Py<PyAny>,
+    disabled_ok: bool,
+    session: Option<String>,
+    version: Option<String>,
+    instructions: Py<PyAny>,
+    capabilities: Py<PyDict>,
+    error: Py<PyAny>,
+    trimmed: bool,
+    seq: u64,
+}
+
+#[pymethods]
+impl McpSession {
+    #[new]
+    #[pyo3(signature=(item,*,uid,disabled_ok=false))]
+    fn new(item: &Obj<'_>, uid: Option<i64>, disabled_ok: bool) -> PyResult<Self> {
+        let py = item.py();
+        Ok(Self {
+            uid,
+            sid: item.get_item("id")?.extract()?,
+            owner_id: item.get_item("user_id")?.extract()?,
+            url: item.get_item("url")?.extract()?,
+            stamp: item.get_item("secret_enc")?.unbind(),
+            disabled_ok,
+            session: None,
+            version: None,
+            instructions: py.None(),
+            capabilities: PyDict::new(py).unbind(),
+            error: py.None(),
+            trimmed: false,
+            seq: 0,
+        })
+    }
+
+    fn checked_headers<'py>(
+        slf: &Bound<'py, Self>,
+        destination: &Obj<'py>,
+        on_call: &Obj<'py>,
+    ) -> PyResult<Obj<'py>> {
+        destination.call1((slf.getattr("url")?,))?;
+        let headers = slf.call_method0("headers")?;
+        if !on_call.is_none() {
+            on_call.call0()?;
+        }
+        Ok(headers)
+    }
+
+    fn response<'py>(
+        slf: &Bound<'py, Self>,
+        method: &str,
+        response: &Obj<'py>,
+        notify: bool,
+        limits: (usize, usize),
+        refused: &Obj<'py>,
+    ) -> PyResult<Option<McpReply>> {
+        mcp_response_header(slf.as_any(), method, response, refused)?;
+        if notify {
+            return Ok(None);
+        }
+        let mime = response
+            .getattr("headers")?
+            .call_method1("get", ("content-type", ""))?;
+        Ok(Some(McpReply::new(
+            mime.extract()?,
+            limits.0,
+            limits.1,
+            slf.borrow().seq,
+        )))
+    }
+
+    fn negotiate<'py>(
+        slf: &Bound<'py, Self>,
+        result: &Dict<'py>,
+        protocol: &str,
+        refused: &Obj<'py>,
+    ) -> PyResult<()> {
+        if !mcp_session_handshake(slf.as_any(), result, protocol)? {
+            return Err(PyErr::from_value(
+                refused.call1(("Версия протокола MCP не поддерживается",))?,
+            ));
+        }
+        Ok(())
+    }
+
+    #[staticmethod]
+    fn prompt_request<'py>(
+        name: &Obj<'py>,
+        arguments: &Obj<'py>,
+        maximum: usize,
+        limit: usize,
+        refused: &Obj<'py>,
+    ) -> PyResult<Dict<'py>> {
+        if !prompt_valid(name, arguments, maximum, limit)? {
+            return Err(PyErr::from_value(refused.call1((
+                "Неверные параметры подсказки MCP",
+                "invalid",
+                422,
+            ))?));
+        }
+        Ok(obj!(name.py(),"name"=>name,"arguments"=>arguments))
+    }
+
+    #[staticmethod]
+    fn prompt_result<'py>(
+        result: &Obj<'py>,
+        maximum: isize,
+        refused: &Obj<'py>,
+    ) -> PyResult<Obj<'py>> {
+        let text = mcp_prompt_text(result, maximum)?;
+        if !text.call_method0("strip")?.is_truthy()? {
+            return Err(PyErr::from_value(
+                refused.call1(("MCP вернул подсказку без текста",))?,
+            ));
+        }
+        Ok(text)
+    }
+
+    #[staticmethod]
+    fn resource_result<'py>(
+        result: &Obj<'py>,
+        maximum: usize,
+        refused: &Obj<'py>,
+    ) -> PyResult<Obj<'py>> {
+        if let Some(text) = mcp_resource_text(result, maximum)? {
+            return Ok(text);
+        }
+        Err(PyErr::from_value(
+            refused.call1(("Ресурс MCP больше 1 МиБ",))?,
+        ))
+    }
+}
 
 #[pyfunction]
 fn mcp_start_request<'py>(
@@ -239,6 +379,7 @@ fn mcp_review_catalog<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<McpSession>()?;
     m.add_function(wrap_pyfunction!(mcp_start_request, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_response_header, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_session_handshake, m)?)?;

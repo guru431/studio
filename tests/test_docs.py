@@ -72,6 +72,12 @@ def _module(package: Path, name: str, *, bodies=False) -> "tuple[dict, dict, dic
     source = _source(package, name)[0]
     tree = ast.parse(source)
     top, classes, values = {}, {}, {}
+    if package == APP and name == "db_migrations":
+        import db_migrations
+        # Исторические константы доступны по имени из каталога, собранного вместе с ядром.
+        for symbol, sql in db_migrations._SQL.items():
+            assert getattr(db_migrations, symbol) == sql
+            top[symbol] = ()
 
     def names(target):
         if isinstance(target, ast.Name):
@@ -154,7 +160,8 @@ def _constant(package: Path, module: str, name: str, depth=0):
 @cache
 def _columns() -> dict:
     """Таблица → столбцы по SQL миграций (CREATE TABLE и ALTER TABLE … ADD COLUMN)."""
-    text = (APP / "db_migrations.py").read_text(encoding="utf-8")
+    import db
+    text = "\n".join((db.SCHEMA, *db.STEPS.values()))
     tables: dict[str, set] = {}
     for name, body in re.findall(r"CREATE TABLE (\w+)\s*\((.*?)\);", text, re.S):
         cols = re.findall(r"(?:^|,|\()\s*(\w+)\s+(?:TEXT|INTEGER|REAL|BLOB)", body, re.M)
@@ -403,7 +410,8 @@ def test_capability_table_names_every_hello_field():
 
 def test_rollback_table_covers_every_schema_step_from_16():
     """Каждый шаг `db.STEPS` от 16 — строка «Откат по шагам схемы» (первый столбец — номера через запятую)."""
-    steps = {key.value for key in _module(APP, "db_migrations")[2]["STEPS"].keys if key.value >= 16}
+    import db
+    steps = {version for version in db.STEPS if version >= 16}
     block = _section(ARCH / "rollback.md", "Откат по шагам схемы")
     matches = list(re.finditer(r"^\|\s*(\d+(?:\s*,\s*\d+)*)\s*\|", block, re.M))
     rows = block[matches[0].start():].splitlines()[:len(matches)]

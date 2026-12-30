@@ -184,7 +184,7 @@ pub(super) fn audio_failure<'py>(
 }
 
 #[pyfunction]
-fn speech_plan(
+pub(super) fn speech_plan(
     job: &Value<'_>,
     presets: &Value<'_>,
     phrase_limit: usize,
@@ -206,7 +206,7 @@ fn speech_plan(
 }
 
 #[pyfunction]
-fn speech_piece(job: &Value<'_>, number: usize, total: usize) -> PyResult<String> {
+pub(super) fn speech_piece(job: &Value<'_>, number: usize, total: usize) -> PyResult<String> {
     let label = format!("озвучиваю {number} из {total}");
     job.setattr("stage", &label)?;
     Ok(label)

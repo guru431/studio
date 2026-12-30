@@ -1,20 +1,23 @@
 //! Контракты файлов MCP, согласие владельца, проверка частичной загрузки и разбор сегментов речи.
 use crate::binary::base64_data;
 use crate::contracts::{mcp_first_text, mcp_result_text};
-use crate::dialog_rules::mcp_upload_verified;
+use crate::dialog_rules::{mcp_upload_checksum, mcp_upload_verified};
+use crate::discovery::mcp_accepts_name;
 use crate::mcp_activity::mcp_file_permission;
-use crate::mcp_delivery::mcp_upload_ranges;
-use crate::mcp_pipeline::mcp_clean_text;
+use crate::mcp_delivery::{mcp_chunk_size, mcp_upload_part, mcp_upload_ranges};
 use crate::mcp_registry::mcp_call_access;
+use crate::mcp_section_media::mcp_text_segments;
 use crate::mcp_session::mcp_cache_put;
 use crate::mcp_work::mcp_attachment_consent;
+use crate::speech::speech_segments;
 use crate::sqlite::Obj;
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyString};
+use pyo3::types::{PyBytes, PyDict, PyList, PySlice, PyString};
 
 type Dict<'py> = Bound<'py, PyDict>;
+type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Four<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type Checks<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
@@ -94,7 +97,7 @@ fn mcp_allow_files<'py>(
 }
 
 #[pyfunction]
-fn mcp_checked_bytes<'py>(
+pub(super) fn mcp_checked_bytes<'py>(
     value: &Obj<'py>,
     maximum: usize,
     refused: &Obj<'py>,
@@ -127,7 +130,7 @@ fn mcp_checked_bytes<'py>(
 }
 
 #[pyfunction]
-fn mcp_prepare_file<'py>(
+pub(super) fn mcp_prepare_file<'py>(
     session: &Obj<'py>,
     kind: &str,
     file: &Obj<'py>,
@@ -163,6 +166,14 @@ fn mcp_prepare_file<'py>(
     Ok(None)
 }
 
+fn mcp_chunk_offer<'py>(plan: &Obj<'py>, uploaded: &Obj<'py>) -> PyResult<(Obj<'py>, Obj<'py>)> {
+    let aid = uploaded.call1((plan,))?.get_item("id")?;
+    let offered = plan
+        .get_item("structuredContent")?
+        .call_method1("get", ("chunk_size",))?;
+    Ok((aid, offered))
+}
+
 #[pyfunction]
 fn mcp_chunk_plan<'py>(
     plan: &Obj<'py>,
@@ -171,16 +182,132 @@ fn mcp_chunk_plan<'py>(
     uploaded: &Obj<'py>,
     refused: &Obj<'py>,
 ) -> PyResult<Obj<'py>> {
-    let aid = uploaded.call1((plan,))?.get_item("id")?;
-    let offered = plan
-        .get_item("structuredContent")?
-        .call_method1("get", ("chunk_size",))?;
+    let (aid, offered) = mcp_chunk_offer(plan, uploaded)?;
     let Some(ranges) = mcp_upload_ranges(total, &offered, maximum)? else {
         return Err(PyErr::from_value(
             refused.call1(("MCP вернул неверные параметры загрузки",))?,
         ));
     };
     (aid, ranges).into_bound_py_any(plan.py())
+}
+
+#[pyfunction]
+fn mcp_chunk_fallback<'py>(
+    error: &Obj<'py>,
+    transfer: &Obj<'py>,
+    allow: &Obj<'py>,
+    name: &Obj<'py>,
+    tool: &str,
+    refused: &Obj<'py>,
+) -> PyResult<Option<Obj<'py>>> {
+    if !error.getattr("status_code")?.eq(413)? {
+        return Err(PyErr::from_value(error.clone()));
+    }
+    if transfer.is_none() || !allow.is_none() && !allow.call0()?.is_truthy()? {
+        return Err(PyErr::from_value(refused.call1((
+            "Файл больше предела сервера MCP",
+            "too_big",
+            413,
+        ))?));
+    }
+    let tools = PyList::new(error.py(), [transfer])?;
+    Ok(mcp_accepts_name(&tools, tool)?.then(|| name.clone()))
+}
+
+// Готовим только очередную порцию, когда сервер подтвердил предыдущую.
+// После последней порции заново проверяем согласие и завершаем передачу.
+#[pyclass]
+struct McpChunkTransfer {
+    aid: Py<PyAny>,
+    data: Py<PyAny>,
+    size: usize,
+    total: usize,
+    offset: usize,
+    timeout: usize,
+    allow: Py<PyAny>,
+    refused: Py<PyAny>,
+}
+
+#[pymethods]
+impl McpChunkTransfer {
+    #[new]
+    fn new<'py>(
+        plan: &Obj<'py>,
+        data: &Obj<'py>,
+        maximum: usize,
+        timeout: usize,
+        checks: Triple<'py>,
+    ) -> PyResult<Self> {
+        let (uploaded, allow, refused) = checks;
+        let (aid, offered) = mcp_chunk_offer(plan, &uploaded)?;
+        let Some(size) = mcp_chunk_size(&offered, maximum)? else {
+            return Err(PyErr::from_value(
+                refused.call1(("MCP вернул неверные параметры загрузки",))?,
+            ));
+        };
+        Ok(Self {
+            aid: aid.unbind(),
+            data: data.clone().unbind(),
+            size,
+            total: data.len()?,
+            offset: 0,
+            timeout,
+            allow: allow.unbind(),
+            refused: refused.unbind(),
+        })
+    }
+
+    fn request<'py>(&self, py: Python<'py>) -> PyResult<(&'static str, String, Dict<'py>)> {
+        let aid = self.aid.bind(py);
+        let data = self.data.bind(py);
+        let allow = self.allow.bind(py);
+        let checksum = if self.offset == self.total {
+            Some(mcp_upload_checksum(data)?)
+        } else {
+            None
+        };
+        if !allow.is_none() && !allow.call0()?.is_truthy()? {
+            return Err(PyErr::from_value(
+                self.refused
+                    .bind(py)
+                    .call1(("Подключение или права MCP изменились",))?,
+            ));
+        }
+        if let Some(checksum) = checksum {
+            let body = obj!(py, "content"=>checksum,"content_type"=>"application/json");
+            return Ok(("POST", format!("/artifacts/{aid}/complete"), body));
+        }
+        let (start, end, range, extra) = mcp_upload_part(self.total, self.offset, self.size);
+        let headers = obj!(py,"Content-Range"=>range);
+        let content = data.get_item(PySlice::new(py, start as isize, end as isize, 1))?;
+        let body = obj!(py,"content"=>content,"headers"=>headers,"timeout"=>self.timeout.saturating_add(extra));
+        Ok(("PATCH", format!("/artifacts/{aid}/content"), body))
+    }
+
+    fn accept<'py>(
+        &mut self,
+        code: i64,
+        part: &Obj<'py>,
+        failed: &Obj<'py>,
+    ) -> PyResult<Option<Dict<'py>>> {
+        let py = part.py();
+        let end = (self.offset < self.total)
+            .then(|| self.offset.saturating_add(self.size).min(self.total));
+        mcp_chunk_receipt(
+            code,
+            part,
+            self.aid.bind(py),
+            &end.into_bound_py_any(py)?,
+            failed,
+            self.refused.bind(py),
+        )?;
+        if let Some(end) = end {
+            self.offset = end;
+            Ok(None)
+        } else {
+            Ok(Some(obj!(py,"structuredContent"=>part)))
+        }
+    }
 }
 
 #[pyfunction]
@@ -223,31 +350,22 @@ fn mcp_transcript_source<'py>(
     if !text.is_truthy()? {
         text = mcp_first_text(result, maximum)?.into_bound_py_any(py)?;
     }
-    let raw = speech.call_method1("_segments", (fields,))?;
-    let parsed = if raw.is_truthy()? {
-        let out = PyList::empty(py);
-        for row in raw.try_iter()? {
-            let row = row?;
-            let words = mcp_clean_text(&row.getattr("text")?, maximum)?;
-            out.append(speech.call_method1(
-                "Segment",
-                (
-                    row.getattr("start")?,
-                    row.getattr("end")?,
-                    row.getattr("speaker")?,
-                    words,
-                ),
-            )?)?;
+    let rows = speech_segments(&fields)?;
+    let segment = speech.getattr("Segment")?;
+    let parsed = PyList::empty(py);
+    if rows.is_empty() {
+        let text = text.extract::<&str>()?;
+        for row in mcp_text_segments(py, text) {
+            parsed.append(segment.call1(row)?)?;
         }
-        out.into_any()
     } else {
-        let srt = speech.call_method1("segments_from_srt", (&text,))?;
-        if srt.is_truthy()? {
-            srt
-        } else {
-            speech.call_method1("segments_from_labeled", (&text,))?
+        for (start, end, speaker, mut words) in rows {
+            if let Some((cut, _)) = words.char_indices().nth(maximum) {
+                words.truncate(cut);
+            }
+            parsed.append(segment.call1((start, end, speaker, words))?)?;
         }
-    };
+    }
     (data, text, parsed).into_bound_py_any(py)
 }
 
@@ -323,6 +441,8 @@ fn mcp_status_list<'py>(items: &Obj<'py>, found: &Obj<'py>) -> PyResult<Dict<'py
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<McpChunkTransfer>()?;
+    m.add_function(wrap_pyfunction!(mcp_chunk_fallback, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_check_invocation, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_allow_files, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_checked_bytes, m)?)?;

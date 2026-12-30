@@ -408,7 +408,7 @@ fn video_submit_reply<'py>(
 }
 
 #[pyfunction]
-fn video_repeat_request<'py>(
+pub(super) fn video_repeat_request<'py>(
     row: &V<'py>,
     repeat: &V<'py>,
     sections: &V<'py>,

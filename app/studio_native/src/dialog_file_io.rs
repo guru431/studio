@@ -40,7 +40,7 @@ fn dialog_archive_check(py: Python<'_>, paths: Vec<PathBuf>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn dialog_pdf_result(
+pub(super) fn dialog_pdf_result(
     py: Python<'_>,
     path: PathBuf,
     code: i64,

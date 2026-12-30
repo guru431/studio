@@ -371,42 +371,45 @@ impl McpDownloads {
         types: Labels<'py>,
         callbacks: Callbacks<'py>,
     ) -> PyResult<()> {
-        let py = db.py();
-        let (output, previous, data) = result;
-        let (tool, photos, videos) = types;
-        let (clock, store, queue, end) = callbacks;
-        let required = self.required(&tool, &photos, &videos)?;
-        let finished =
-            if self.section == "video" && !previous.call_method1("get", ("video",))?.is_none() {
+        crate::sqlite::write(db, false, || {
+            let py = db.py();
+            let (output, previous, data) = result;
+            let (tool, photos, videos) = types;
+            let (clock, store, queue, end) = callbacks;
+            let required = self.required(&tool, &photos, &videos)?;
+            let finished = if self.section == "video"
+                && !previous.call_method1("get", ("video",))?.is_none()
+            {
                 clock.call0()?
             } else {
                 py.None().into_bound(py)
             };
-        let progress = (self.missing, self.retryable.bind(py).clone(), finished);
-        let (status, words) = crate::mcp_delivery::mcp_job_finish(
-            &self.section,
-            &output,
-            &previous,
-            &data,
-            self.saved.bind(py),
-            progress,
-            required,
-        )?;
-        let result = (
-            output,
-            previous,
-            PyString::new(py, status).into_any(),
-            PyString::new(py, words).into_any(),
-        );
-        crate::mcp_store::mcp_record_download(
-            db,
-            uid,
-            rid,
-            &self.section,
-            result,
-            (self.media_ids.bind(py).clone().into_any(), self.missing),
-            (store, queue, end),
-        )
+            let progress = (self.missing, self.retryable.bind(py).clone(), finished);
+            let (status, words) = crate::mcp_delivery::mcp_job_finish(
+                &self.section,
+                &output,
+                &previous,
+                &data,
+                self.saved.bind(py),
+                progress,
+                required,
+            )?;
+            let result = (
+                output,
+                previous,
+                PyString::new(py, status).into_any(),
+                PyString::new(py, words).into_any(),
+            );
+            crate::mcp_store::mcp_record_download(
+                db,
+                uid,
+                rid,
+                &self.section,
+                result,
+                (self.media_ids.bind(py).clone().into_any(), self.missing),
+                (store, queue, end),
+            )
+        })
     }
 
     fn failed(&mut self, aid: &Value<'_>, mime: &str, name: &Value<'_>) -> PyResult<()> {
@@ -590,7 +593,7 @@ pub(super) fn mcp_attachment_consent<'py>(
 }
 
 #[pyfunction]
-fn mcp_segment_speakers(data: &Value<'_>) -> bool {
+pub(super) fn mcp_segment_speakers(data: &Value<'_>) -> bool {
     use crate::schema::{at, items};
     items(at(data, &["segments"]))
         .any(|s| at(&s, &["speaker"]).is_some_and(|v| v.is_instance_of::<PyString>()))

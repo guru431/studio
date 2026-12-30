@@ -9,7 +9,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Pair<'py> = (Value<'py>, Value<'py>);
 
 #[pyfunction]
-fn mcp_save_policy<'py>(
+pub(super) fn mcp_save_policy<'py>(
     shared: bool,
     body: &Value<'py>,
     old: &Value<'py>,

@@ -2,7 +2,7 @@
 
 The application does not apply these presets to new connections.
 """
-import json
+from studio_native import core
 
 
 def _entry(api_id="", **options):
@@ -55,7 +55,7 @@ NAMED_WAV = {"speech": {"silero-tts-ru": _entry(
 
 
 def _sql(data):
-    return "'" + json.dumps(data, ensure_ascii=False).replace("'", "''") + "'"
+    return "'" + core.json_encode(data, ensure_ascii=False).replace("'", "''") + "'"
 
 
 BACKFILL = f"""

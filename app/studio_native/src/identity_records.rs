@@ -112,7 +112,7 @@ fn mail_current_address<'py>(
 }
 
 #[pyfunction]
-fn mail_notice_account<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn mail_notice_account<'py>(db: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT email, timezone FROM users WHERE id=? AND disabled=0",
         (uid,),

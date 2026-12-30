@@ -1,15 +1,10 @@
 """Render model-authored Markdown into real, local reply attachments."""
 import asyncio
-import io
 import sqlite3
 
-from docx import Document
-from docx.shared import Mm, Pt
 from fastapi import HTTPException
 from markdown_parser import parser
-from markdown_it.tree import SyntaxTreeNode
 from pydantic import BaseModel, ConfigDict, Field
-from pypdf import PdfWriter
 from typing import Literal
 
 import chat_artifacts
@@ -56,33 +51,23 @@ SPEC = {"type": "function", "function": {
 
 
 def _pdf_title(data: bytes, title: str) -> bytes:
-    writer = PdfWriter(clone_from=io.BytesIO(data))
-    writer.add_metadata({"/Title": title})
-    target = io.BytesIO()
-    writer.write(target)
-    return target.getvalue()
+    return core.reply_document_pdf(data, title)
 
 
 def docx_bytes(markdown: str, title: str) -> bytes:
-    document = Document()
-    core.dialog_word_setup(document, title, Mm, Pt)
-    core.reply_word_body(document, SyntaxTreeNode(PARSER.parse(markdown)).children)
-    target = io.BytesIO()
-    document.save(target)
-    return target.getvalue()
+    return core.reply_document_word(markdown, title, PARSER)
 
 
 async def create(task, arguments: str) -> dict:
     from chat_exports import _safe_html, pdf_slot, render_pdf_async
     from chat_project_files import ready_attachment_count, store_attachments
 
-    step = {"kind": "document"}
     try:
         body = DocumentIn.model_validate_json(arguments)
         checks = _request_text, chat_artifacts.WEB_FILENAME, ready_attachment_count
         plan = core.dialog_document_plan(state.DB, task, body, MAX_FILES, checks, (PROTECTED, FORMAT_REQUIRED))
         if isinstance(plan, str):
-            return step | {"error": plan}
+            return {"kind": "document", "error": plan}
         markdown, formats, missing = plan
         rendered = []
         for suffix, stem in formats:
@@ -95,11 +80,6 @@ async def create(task, arguments: str) -> dict:
                 data = await asyncio.to_thread(docx_bytes, markdown, stem)
             rendered.append((f"{stem}.{suffix}", MIMES[suffix], data))
         names = await store_attachments(task.user_id, task.chat_id, task.message_id, rendered, limit=MAX_FILES)
-    except HTTPException as error:
-        message = error.detail.get("message") if isinstance(error.detail, dict) else None
-        return step | {"error": message or "Studio не удалось подготовить документ."}
-    except (ValueError, RecursionError):
-        return step | {"error": "Нужны имя, формат docx и/или pdf и непустой текст Markdown. В таблице не более 20 столбцов."}
-    except (OSError, sqlite3.Error, media.StorageError):
-        return step | {"error": "Не удалось сохранить документ в хранилище Studio."}
+    except (HTTPException, ValueError, RecursionError, OSError, sqlite3.Error, media.StorageError) as error:
+        return core.reply_document_failure(error, HTTPException)
     return core.reply_documents_step(names, missing)

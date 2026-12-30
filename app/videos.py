@@ -223,12 +223,10 @@ async def cancel_user(user_id: int) -> None:
     как в `_resume`) — иначе строка отключённой учётки вечно ждала бы наблюдателя, а он — её учётку."""
     rows = core.gallery_active_videos(state.DB, user_id, WHERE_ACTIVE)
     for row in rows:
-        conn, gateway_id = _connection(row), row["gateway_id"]
-        if gateway_id is None:
-            _settle(row["id"], "cancelled", "отменено")
-            if conn is not None and (row["created"] < BOOT or row["created"] < clock.NOW() - SEND_STALE_SEC):
-                found = _pick(await _listing(conn) or [], _form_of(row, conn), row["created"])
-                gateway_id = found["id"] if found is not None else None
+        (conn, gateway_id), search = core.video_cancel_target(row, BOOT, SEND_STALE_SEC)
+        if search:
+            found = _pick(await _listing(conn) or [], _form_of(row, conn), row["created"])
+            gateway_id = found["id"] if found is not None else None
         if conn is not None and gateway_id is not None:
             await _drop_quietly(conn, gateway_id, row["id"])
         _settle(row["id"], "cancelled", "отменено")
@@ -385,44 +383,20 @@ async def repeat_video(video_id: str, request: Request):
         body = RepeatIn.model_validate_json(await forms.read_body(request, limit) or b"{}")
     except ValidationError:
         raise HTTPException(422, {"code": "input", "message": f"вариантов — от 1 до {REPEAT_MAX}"}) from None
-    if remote is not None:
-        return await _repeat_mcp(uid, remote, body)
-    row = _row(uid, video_id)
-    # Если прежнее подключение недоступно, берём доступную связь раздела с моделью ролика.
-    conn_id = row["connection_id"] if _connection(row, gate=True) is not None else None
-    conn = _video_connection(uid, conn_id, row["model"])
-    try:
-        image = await forms.photo(uid, None, row["source_media_id"], VIDEO_PIXELS)
-    except UploadError as e:
-        raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
-    operations.check(uid)
-    clip = VideoIn(**core.video_repeat(row))
-    made, message = [], None
-    for _ in range(body.count):
+    repeats = core.VideoRepeats(uid, video_id, remote, body)
+    image = None
+    if remote is None:
         try:
-            made.append(await _send(uid, conn, image, row["source_media_id"], clip, owned=False))
-        except HTTPException as e:
-            if not made:
-                raise
-            message = core.video_repeat_note(e.detail)
-            break
-    log.info("ролик %s: повтор — %d из %d", video_id[:8], len(made), body.count)
-    return core.video_repeated(state.DB, uid, made, _out, message)
-
-
-async def _repeat_mcp(uid, row, repeat):
-    body = core.video_repeat_request(row, repeat, mcp_sections, _mcp_video_out, HTTPException)
-    items, message = [], None
-    for _ in range(repeat.count):
+            image = await forms.photo(uid, None, repeats.source, VIDEO_PIXELS)
+        except UploadError as e:
+            raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
+    while operation := repeats.next_request(image):
         try:
-            reply = await mcp_sections.run_tool("video", row["server_id"], uid, body, stamp=row["stamp"])
+            reply = await operation
         except HTTPException as exc:
-            if not items:
-                raise
-            message = core.video_repeat_note(exc.detail)
-            break
-        items.extend(core.video_repeat_reply(state.DB, uid, body, reply))
-    return {"items": items, "message": message}
+            return repeats.finish(state.DB, exc)
+        repeats.received(state.DB, reply)
+    return repeats.finish(state.DB, None)
 
 
 @router.get("")
@@ -539,27 +513,13 @@ async def _fetch(row, conn: Connection, seed: "int | None") -> None:
             finally:
                 if TRANSFERS.get(row["id"]) is transfer:
                     TRANSFERS.pop(row["id"], None)
-    except upstream.UpstreamRefused as e:        # адрес убран или подключение сменили после опроса
-        await _fail(row, upstream.refused_words(e, conn))
-        return
-    except TimeoutError:                          # save_stream уже убрал недописанный файл
-        log.info("ролик %s: mp4 не скачан за %d с — следующий проход", row["id"][:8], FETCH_SEC)
-        return
-    except TooBig:
-        log.warning("ролик %s: mp4 больше %d МиБ", row["id"][:8], VIDEO_CONTENT_MAX >> 20)
-        await _fail(row, f"ролик больше {VIDEO_CONTENT_MAX >> 20} МиБ — в историю не взят", conn)
-        return
-    except (media.StorageError, EmptyContent) as e:
-        detail = EMPTY_RETRYING if isinstance(e, EmptyContent) else RETRYING
-        log.warning("ролик %s: %s", row["id"][:8], detail)
-        core.gallery_video_detail(state.DB, row["id"], detail, WHERE_ACTIVE)
-        return
-    except httpx.HTTPError as e:
-        log.info("ролик %s: mp4 не скачан (%s) — следующий проход", row["id"][:8], type(e).__name__)
-        return
-    except HTTPException:
-        # Очистка/отключение во время скачивания: media уже убрал файл.
-        await _drop_quietly(conn, gateway_id, row["id"])
+    except (upstream.UpstreamRefused, TimeoutError, TooBig, media.StorageError, EmptyContent,
+            httpx.HTTPError, HTTPException) as e:
+        action, detail = core.video_fetch_failure(state.DB, row, conn, e)
+        if action in ("fail", "reject"):
+            await _fail(row, detail, conn if action == "reject" else None)
+        elif action == "drop":  # Очистка или отключение во время скачивания.
+            await _drop_quietly(conn, gateway_id, row["id"])
         return
     if row["sequence_seconds"]:
         try:
@@ -577,13 +537,6 @@ async def _fetch(row, conn: Connection, seed: "int | None") -> None:
     await _drop_quietly(conn, gateway_id, row["id"])
 
 
-async def _video_chunks(path):
-    from async_file import reading, file_io
-    async with reading(path) as stream:
-        while chunk := await file_io(stream.read, 1 << 20):
-            yield chunk
-
-
 async def _advance(row, conn, current):
     """Checkpoint a playable prefix before scheduling the next five seconds on the same connection."""
     uid, vid = row["user_id"], row["id"]
@@ -595,7 +548,7 @@ async def _advance(row, conn, current):
         if previous:
             sources = [media.path(uid, key) for key in (previous, current)]
             await audio._operate("concat_video", sources, joined)
-            combined = await media.save_stream(uid, _video_chunks(joined), "video/mp4", "sequence.mp4", VIDEO_CONTENT_MAX)
+            combined = await media.save_temporary(uid, joined, "video/mp4", "sequence.mp4", VIDEO_CONTENT_MAX)
             owned.add(combined)
         if not core.video_segment_saved(state.DB, row, combined, owned):
             return

@@ -255,35 +255,6 @@ async def _in_parts(job: Job, whole, duration: float, step: int, tmp, recognize,
         recording.append(await recognize(tmp), start, marker)
 
 
-async def _save_playback(uid: int, path, name: str) -> str:
-    """Поток MP3. При отмене дождаться читающего локальный файл потока, прежде чем run уберёт путь."""
-    stopped = False
-    reading = None
-
-    async def chunks():
-        nonlocal reading
-        offset = 0
-        while not stopped:
-            reading = asyncio.create_task(asyncio.to_thread(core.recording_playback_block, path, offset))
-            block = await asyncio.shield(reading)
-            if not block:
-                return
-            offset += len(block)
-            yield block
-
-    try:
-        return await media.save_stream(uid, chunks(), "audio/mpeg", _stem(name) + ".mp3", UPLOAD_MAX)
-    finally:
-        stopped = True
-        while reading is not None and not reading.done():
-            try:
-                await asyncio.wait({reading})
-            except asyncio.CancelledError:
-                pass
-        if reading is not None and not reading.cancelled():
-            reading.exception()
-
-
 async def run(job: Job) -> None:
     """Итог — в строку последним, после уборки временного файла (п. 5 шапки): «готово», ошибка и
     отмена значат «и чисто»; задание тогда же уходит из JOBS."""
@@ -315,7 +286,8 @@ async def run(job: Job) -> None:
                 raise JobError("в записи не распознано ни слова")
             if not job.listen_media_id:
                 name = _row(job.user_id, job.id)["name"]
-                new_copy = await _save_playback(job.user_id, compressed, name)
+                new_copy = await media.save_temporary(job.user_id, compressed, "audio/mpeg", _stem(name) + ".mp3",
+                                                      UPLOAD_MAX)
             if job.dubbing:
                 await video_dub.create(job, source, compressed, raw, duration, _store)
             segments, speakers, text, draft = recording.result()
@@ -344,9 +316,7 @@ async def run(job: Job) -> None:
         except asyncio.CancelledError:
             pass
         finally:
-            state_, detail_, extra = outcome
-            _finish(job.id, state_, detail_, **extra)
-            JOBS.pop(job.id, None)
+            core.audio_complete_job(job, outcome, True)
 
 
 def recover() -> None:

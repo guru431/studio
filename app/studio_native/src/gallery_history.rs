@@ -299,7 +299,7 @@ pub(super) fn video_prefix(
 }
 
 #[pyfunction]
-fn video_repeated<'py>(
+pub(super) fn video_repeated<'py>(
     db: &Obj<'py>,
     uid: i64,
     made: &Obj<'py>,

@@ -127,10 +127,37 @@ fn dialog_export_error<'py>(detail: &Obj<'py>) -> PyResult<Option<Bound<'py, PyD
 }
 
 #[pyfunction]
-fn dialog_selection_document(parser: &Obj<'_>, fragment: &Obj<'_>, css: &str) -> PyResult<String> {
-    parser.call_method1("feed", (fragment,))?;
-    parser.call_method0("close")?;
-    let body = parser.getattr("selection")?.call_method0("finish")?;
+#[pyo3(signature = (parser, fragment, css, error=None))]
+fn dialog_selection_document(
+    parser: &Obj<'_>,
+    fragment: &Obj<'_>,
+    css: &str,
+    error: Option<&Obj<'_>>,
+) -> PyResult<String> {
+    let py = parser.py();
+    let body = parser
+        .call_method1("feed", (fragment,))
+        .and_then(|_| parser.call_method0("close"))
+        .and_then(|_| parser.getattr("selection")?.call_method0("finish"));
+    let body = match (body, error) {
+        (Err(e), Some(http)) if e.is_instance_of::<PyValueError>(py) => {
+            if e.value(py).str()?.eq("large") {
+                return crate::translation_intake::fail(
+                    http,
+                    413,
+                    "selection_large",
+                    "выделите меньший фрагмент",
+                );
+            }
+            return crate::translation_intake::fail(
+                http,
+                422,
+                "selection_empty",
+                "сначала выделите текст в чате",
+            );
+        }
+        (result, _) => result?,
+    };
     Ok(format!(
         "<style>{css}</style><div class=\"chat-export\">{body}</div>"
     ))

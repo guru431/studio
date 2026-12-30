@@ -68,25 +68,13 @@ async def convert(data: bytes, suffix: str, target=".pdf") -> bytes:
         raise PreviewError() from None
 
 
-def _stage(directory, data, suffix):
-    return core.office_preview_stage(directory, data, suffix, PROFILE)
-
-
-def _read_result(directory, suffix):
-    return core.office_preview_result(directory, suffix, media_spool.open_regular, LIMIT, PreviewError)
-
-
 async def render(data, suffix, binary, target=".pdf"):
     with tempfile.TemporaryDirectory(prefix="office-") as temp:
         directory = Path(temp)
-        input_path, profile = await asyncio.to_thread(_stage, directory, data, suffix)
         sandbox = str(Path(__file__).with_name("media_sandbox.py"))
-        rename, target, dest, steps = core.office_execution(
-            suffix, target, BOOKS, OCR_LANGS, (str(binary), profile.as_uri(), str(input_path), temp),
-            (sys.executable, sandbox, LIMIT, RESTART))
-        if rename:
-            input_path.rename(directory / rename)
-        env = core.office_environment(os.defpath, temp)
+        target, empty_djvu, steps, env = await asyncio.to_thread(
+            core.office_preview_plan, directory, data, suffix, target, str(binary),
+            (sys.executable, sandbox, LIMIT, RESTART), (BOOKS, OCR_LANGS, PROFILE, os.defpath))
         while command := steps.current():
             process = await asyncio.create_subprocess_exec(
                 *command, env=env, cwd=temp, stdin=asyncio.subprocess.DEVNULL,
@@ -102,9 +90,8 @@ async def render(data, suffix, binary, target=".pdf"):
                     await process.wait()
             if not steps.complete(returncode):
                 raise PreviewError()
-        if suffix == ".djvu" and target == ".txt" and (directory / dest).stat().st_size == 0:
-            return b"\f"
-        return await asyncio.to_thread(_read_result, directory, target)
+        return await asyncio.to_thread(core.office_preview_result, directory, target, media_spool.open_regular,
+                                       LIMIT, PreviewError, empty_djvu)
 
 
 async def start(root):

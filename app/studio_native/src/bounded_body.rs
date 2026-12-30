@@ -12,7 +12,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 // Для обычного тела из одного bytes возвращаем тот же неизменяемый объект.
 // При превышении лимита буфер не расширяется даже на один блок.
 #[pyclass]
-struct BoundedBody {
+pub(super) struct BoundedBody {
     limit: usize,
     first: Option<Py<PyBytes>>,
     rest: Vec<u8>,
@@ -21,7 +21,7 @@ struct BoundedBody {
 #[pymethods]
 impl BoundedBody {
     #[new]
-    fn new(limit: usize) -> Self {
+    pub(super) fn new(limit: usize) -> Self {
         Self {
             limit,
             first: None,
@@ -29,7 +29,7 @@ impl BoundedBody {
         }
     }
 
-    fn append(&mut self, chunk: &Value<'_>) -> PyResult<bool> {
+    pub(super) fn append(&mut self, chunk: &Value<'_>) -> PyResult<bool> {
         let py = chunk.py();
         let held = self
             .first
@@ -63,7 +63,7 @@ impl BoundedBody {
         Ok(true)
     }
 
-    fn take<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
+    pub(super) fn take<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyBytes>> {
         let Some(first) = self.first.take() else {
             return Ok(PyBytes::new(py, b""));
         };

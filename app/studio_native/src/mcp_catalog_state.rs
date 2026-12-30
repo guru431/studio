@@ -1,8 +1,10 @@
 //! Сохранение каталогов и отбор инструментов и моделей MCP для разделов.
 use crate::agent_json::{json_decode, json_encode};
 use crate::dialog_rules::mcp_section_gate;
+use crate::mcp_catalogue::mcp_tool_names;
 use crate::mcp_exchange::{mcp_policy_rows, mcp_saved_models};
-use crate::mcp_pipeline::{mcp_model_settings, mcp_selected_models};
+use crate::mcp_models::{section_candidates, section_declarations};
+use crate::mcp_pipeline::{mcp_model_settings, mcp_section_models, mcp_selected_models};
 use crate::mcp_session::mcp_section_tools;
 use crate::section_tools::section_offer;
 use crate::sqlite::{Db, Obj};
@@ -10,7 +12,99 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 type Dict<'py> = Bound<'py, PyDict>;
+type List<'py> = Bound<'py, PyList>;
+type Candidates<'py> = (List<'py>, List<'py>);
+type Pending<'py> = (String, List<'py>, Candidates<'py>);
 type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
+
+#[pyfunction]
+fn mcp_catalog_sources<'py>(
+    rows: &Obj<'py>,
+    internal: bool,
+    cleaner: &Obj<'py>,
+) -> PyResult<List<'py>> {
+    let restricted = internal || cleaner.call_method0("forced")?.is_truthy()?;
+    let result = PyList::empty(rows.py());
+    for row in rows.try_iter()? {
+        let row = row?;
+        if !restricted
+            || !cleaner
+                .call_method1("is_external_url", (row.get_item("url")?,))?
+                .is_truthy()?
+        {
+            result.append(row)?;
+        }
+    }
+    Ok(result)
+}
+
+#[pyfunction]
+fn mcp_service_targets<'py>(
+    section: &str,
+    tools: &List<'py>,
+    listed: &Obj<'py>,
+    uid: &Obj<'py>,
+    sid: &Obj<'py>,
+    allowed: &Obj<'py>,
+) -> PyResult<Option<Candidates<'py>>> {
+    let targets = section_candidates(section, tools)?;
+    if targets.0.is_empty() && targets.1.is_empty()
+        || !mcp_tool_names(listed)?.contains("services_list")?
+        || !allowed.call1((uid, sid, "services_list"))?.is_truthy()?
+    {
+        return Ok(None);
+    }
+    Ok(Some(targets))
+}
+
+// Прерываем обход только при первом разрешённом запросе services_list.
+// Не вычисляем права для остальных разделов до возврата ответа.
+#[pyfunction]
+fn mcp_model_inventory<'py>(
+    names: &Obj<'py>,
+    listed: &Obj<'py>,
+    owner: (Obj<'py>, Obj<'py>),
+    sections: &Dict<'py>,
+    limits: (usize, usize),
+    checks: (Obj<'py>, Obj<'py>),
+    reply: Option<(Pending<'py>, Obj<'py>)>,
+) -> PyResult<Option<Pending<'py>>> {
+    let (uid, sid) = owner;
+    let (supported, allowed) = checks;
+    let (limit, maximum) = limits;
+    let record = |name: &str, tools: &List<'py>| -> PyResult<()> {
+        let models = mcp_section_models(tools, limit, maximum)?;
+        if !models.is_empty() {
+            sections.set_item(name, models)?;
+        }
+        Ok(())
+    };
+    let declarations = if let Some(((name, tools, (models, describers)), data)) = reply {
+        section_declarations(&name, &models, &describers, &data, limit, maximum)?;
+        record(&name, &tools)?;
+        Some(data)
+    } else {
+        None
+    };
+    let kwargs = obj!(uid.py(),"uid"=>&uid,"sid"=>&sid);
+    for name in names.try_iter()? {
+        let name = name?.extract::<String>()?;
+        if name == "chat" {
+            continue;
+        }
+        let tools = PyList::empty(uid.py());
+        let offers = supported.call((&name, listed), Some(&kwargs))?;
+        tools.call_method1("extend", (offers,))?;
+        if let Some(targets) = mcp_service_targets(&name, &tools, listed, &uid, &sid, &allowed)? {
+            let Some(data) = &declarations else {
+                return Ok(Some((name, tools, targets)));
+            };
+            section_declarations(&name, &targets.0, &targets.1, data, limit, maximum)?;
+        }
+        record(&name, &tools)?;
+    }
+    Ok(None)
+}
 
 #[pyfunction]
 fn mcp_model_selection<'py>(
@@ -170,6 +264,9 @@ fn mcp_delete_server<'py>(db: &Obj<'py>, sid: &Obj<'py>, uid: &Obj<'py>) -> PyRe
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mcp_catalog_sources, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_service_targets, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_model_inventory, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_model_selection, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_catalog_choices, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_choose_models, m)?)?;

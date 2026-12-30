@@ -34,7 +34,7 @@ const SELECT: &str = "SELECT l.*, f.name, f.project_id, f.media_id FROM project_
 const AVAILABLE: &str = " AND coalesce(l.remaining,1)>0";
 
 #[pyfunction]
-fn personal_preview_file(
+pub(super) fn personal_preview_file(
     py: Python<'_>,
     path: PathBuf,
     limit: u64,
@@ -294,7 +294,7 @@ pub(super) fn personal_link_target<'py>(
 }
 
 #[pyfunction]
-fn personal_open_cookie<'py>(
+pub(super) fn personal_open_cookie<'py>(
     opened: &Obj<'py>,
     cookie: &Obj<'py>,
     now: &Obj<'py>,

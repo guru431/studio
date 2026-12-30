@@ -312,11 +312,7 @@ def _offline(agent_id: int) -> None:
 async def detach(link: Link) -> None:
     """Канал кончился. Без await внутри: зовётся из `finally` обработчика, и отмена задачи (остановка
     службы) не должна оборвать его посередине."""
-    _fail_pending(link)
-    if not core.bridge_remove_link(state.DB, LINKS, link, WATCHERS, clock.NOW):
-        return
-    record(link.user_id, link.agent_id, link.name, "offline", ip=link.ip)
-    log.info("агент %d: связь потеряна", link.agent_id)
+    core.bridge_disconnect(state.DB, link)
 
 
 def deliver(link: Link, frame: dict) -> None:
@@ -532,26 +528,23 @@ def _put_event(agent_id: int, chat: str, q: Watch, e: dict) -> None:
 
 # ---- закрытие ------------------------------------------------------------------
 
+async def _send_forget(link, frame):
+    try:
+        await link.send(frame)
+    except Exception as e:
+        log.warning("агент %d: закрытие сессии не отправлено (%s)", link.agent_id, type(e).__name__)
+
+
 def forget(user_id: int, digest: str, *, close_computers: bool = True) -> None:
     """Снять потоки и кэши сессии. Блокировка экрана сохраняет срок PIN компьютеров;
     явный сброс дополнительно шлёт мостам `close` фоном, не ожидая чужой сокет."""
-    targets = core.bridge_forget_session(LINKS, WATCHERS, FORGET_HOOKS, user_id, tag(digest), close_computers)
-    for link, frame in targets:
-        async def send(link=link, frame=frame):
-            try:
-                await link.send(frame)
-            except Exception as e:
-                log.warning("агент %d: закрытие сессии не отправлено (%s)", link.agent_id, type(e).__name__)
-        _background(send())
+    core.bridge_forget(user_id, tag(digest), close_computers, _send_forget)
 
 
 async def drop(agent_id: int, code: int = CLOSE_AUTH) -> None:
     """Канал компьютера — закрыть: сперва снять с учёта (новые просьбы — `Offline`), потом закрыть сокет —
     фоном (`_close_later`): отзыв и удаление учётки не ждут висящую отправку."""
-    link = LINKS.get(agent_id)
-    if link is not None:
-        await detach(link)
-        _close_later(link, code)
+    core.bridge_close_links(state.DB, (LINKS.get(agent_id),), code, False)
 
 
 def disabled_code(link: Link) -> int:
@@ -562,15 +555,13 @@ def disabled_code(link: Link) -> int:
 
 async def drop_user(user_id: int, *, disabled: bool = False) -> None:
     """Каналы учётки — закрыть: удаление — 4401; отключение (`disabled`) — `disabled_code`."""
-    for link in core.bridge_user_links(LINKS, user_id):
-        await drop(link.agent_id, disabled_code(link) if disabled else CLOSE_AUTH)
+    core.bridge_close_links(state.DB, core.bridge_user_links(LINKS, user_id), CLOSE_AUTH, disabled)
 
 
 async def stop() -> None:
     """Остановка службы: каналы — 1012 (мост переподключится); фоновые закрытия и отправки ждут не дольше
     `STOP_SEC`, остаток отменяется (висящий сокет закроет сам uvicorn)."""
-    for agent_id in list(LINKS):
-        await drop(agent_id, CLOSE_RESTART)
+    core.bridge_close_links(state.DB, tuple(LINKS.values()), CLOSE_RESTART, False)
     if TASKS:
         await asyncio.wait(list(TASKS), timeout=STOP_SEC)
     for task in list(TASKS):
@@ -611,13 +602,9 @@ async def link_socket(ws: WebSocket):
         if LINKS.get(link.agent_id) is not link:
             return
         while True:
-            frame = _frame(await ws.receive(), link)
-            if frame is not None:
-                deliver(link, frame)
-                del frame  # не удерживать предыдущий файл до следующего ws.receive()
-                # Если отправка отказов отстаёт, дождаться места, сохранив канал остальных заданий.
-                if len(link.studio_api.replies) >= studio_cli_api.PENDING_MAX:
-                    await asyncio.wait(link.studio_api.replies, return_when=asyncio.FIRST_COMPLETED)
+            pending = core.bridge_receive(await ws.receive(), link, _frame, deliver, studio_cli_api.PENDING_MAX)
+            if pending is not None:
+                await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
     except ProtocolError:
         log.warning("агент %d: нарушение протокола", link.agent_id)
         await link.close(CLOSE_PROTOCOL)

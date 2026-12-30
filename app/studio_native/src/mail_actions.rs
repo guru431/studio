@@ -1,11 +1,11 @@
 //! Одноразовые ссылки: повторная сверка после SMTP и хеширования пароля.
-use crate::identity_records::{mail_display_link, mail_registered};
+use crate::identity_records::{mail_display_link, mail_recipient, mail_registered};
 use crate::mail_invites::{Previous, invite_prepare, invite_publish};
 use crate::mail_store::{mail_change, mail_invite_accept, mail_recover};
 use crate::operator_input::login_ok;
 use crate::sqlite::{Obj, write};
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
+use pyo3::types::{PyDict, PySlice};
 
 type Two<'py> = (Obj<'py>, Obj<'py>);
 type Three<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
@@ -24,6 +24,123 @@ fn record_link(admin: i64, request: &Obj<'_>, auth: &Obj<'_>, record: &Obj<'_>) 
     let details = obj!(request.py(),"digest"=>request.getattr("state")?.getattr("digest")?,"ip"=>auth.call_method1("client_ip",(request,))?);
     record.call((admin, "invite_link"), Some(&details))?;
     Ok(())
+}
+
+fn require_smtp(mail: &Obj<'_>) -> PyResult<()> {
+    if !mail
+        .call_method1("configured", (mail.call_method0("settings")?,))?
+        .is_truthy()?
+    {
+        return Err(PyErr::from_value(mail.call_method0("unset")?));
+    }
+    Ok(())
+}
+
+#[pyfunction]
+fn mail_invitation_mode<'py>(
+    db: &Obj<'py>,
+    body: &Obj<'py>,
+    mail: &Obj<'py>,
+    http: &Obj<'py>,
+) -> PyResult<bool> {
+    if mail_registered(db, &body.getattr("email")?)?.is_truthy()? {
+        return Err(error(
+            http,
+            409,
+            "email",
+            "Пользователь с этой почтой уже есть",
+        )?);
+    }
+    let manual = !body.getattr("password")?.is_none();
+    if !manual {
+        require_smtp(mail)?;
+    }
+    Ok(manual)
+}
+
+#[pyfunction]
+fn mail_test_recipient<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    seconds: u64,
+    mail: &Obj<'py>,
+    throttle: &Obj<'py>,
+    http: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
+    let email = mail_recipient(db, uid)?.get_item("email")?;
+    if !email.is_truthy()? {
+        return Err(error(http, 409, "email", "Сначала подтвердите почту")?);
+    }
+    require_smtp(mail)?;
+    throttle.call1(("smtp-test", uid.str()?, 1, seconds))?;
+    Ok(email)
+}
+
+#[pyfunction]
+fn mail_reset_input<'py>(
+    request: &Obj<'py>,
+    data: &Obj<'py>,
+    check_only: bool,
+    actions: Three<'py>,
+) -> PyResult<Two<'py>> {
+    let (auth, throttle, lookup) = actions;
+    throttle.call1((
+        "reset-ip",
+        auth.call_method1("client_ip", (request,))?,
+        20,
+        900,
+    ))?;
+    let token = data.call_method1("get", ("token", ""))?;
+    lookup.call1((&token, "reset"))?;
+    let password = if check_only {
+        request.py().None().into_bound(request.py())
+    } else {
+        let value = data.call_method1("get", ("password", ""))?;
+        auth.call_method1("validate_new_password", (&value,))?;
+        value
+    };
+    Ok((token, password))
+}
+
+#[pyfunction]
+fn mail_challenge_row<'py>(
+    request: &Obj<'py>,
+    data: &Obj<'py>,
+    cookie: &Obj<'py>,
+    actions: Four<'py>,
+) -> PyResult<Obj<'py>> {
+    let (ip, throttle, totp, check) = actions;
+    let ip = ip.call1((request,))?;
+    throttle.call1(("verify-code-ip", &ip, 30, 900))?;
+    let token = request
+        .getattr("cookies")?
+        .call_method1("get", (cookie, ""))?;
+    let code = data.call_method1("get", ("code", ""))?;
+    if totp.call_method1("is_challenge", (&token,))?.is_truthy()? {
+        totp.call_method1("check_challenge", (token, code, ip))
+    } else {
+        check.call((token, code), Some(&obj!(request.py(),"ip"=>ip)))
+    }
+}
+
+#[pyfunction]
+fn mail_finish_challenge<'py>(
+    request: &Obj<'py>,
+    row: &Obj<'py>,
+    cookie: &Obj<'py>,
+    login: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
+    let py = request.py();
+    let target = row
+        .get_item("next")?
+        .get_item(PySlice::new(py, 1, isize::MAX, 1))?;
+    let response = login.call(
+        (row.get_item("user_id")?, request, target),
+        Some(&obj!(py,"as_json"=>true)),
+    )?;
+    let policy = obj!(py,"path"=>"/","secure"=>true,"httponly"=>true,"samesite"=>"lax");
+    response.call_method("delete_cookie", (cookie,), Some(&policy))?;
+    Ok(response)
 }
 
 #[pyfunction]
@@ -264,6 +381,11 @@ fn mail_request_address<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mail_invitation_mode, m)?)?;
+    m.add_function(wrap_pyfunction!(mail_test_recipient, m)?)?;
+    m.add_function(wrap_pyfunction!(mail_reset_input, m)?)?;
+    m.add_function(wrap_pyfunction!(mail_challenge_row, m)?)?;
+    m.add_function(wrap_pyfunction!(mail_finish_challenge, m)?)?;
     m.add_function(wrap_pyfunction!(mail_start_invitation, m)?)?;
     m.add_function(wrap_pyfunction!(mail_publish_invitation, m)?)?;
     m.add_function(wrap_pyfunction!(mail_rotate_invite, m)?)?;

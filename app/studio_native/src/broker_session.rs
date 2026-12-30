@@ -1,6 +1,8 @@
 //! Сеансы посредника, контроль объёма тела и выбор проверенной сборки загрузчика.
-use crate::broker_policy::{Handshake, broker_admission, broker_proxy_steps, broker_worker_packet};
-use crate::broker_wire::{proxy_packet, socks_packets, worker_credential};
+use crate::broker_policy::{
+    Handshake, ProxyStep, broker_admission, broker_worker_packet, socks_steps,
+};
+use crate::broker_wire::{proxy_packet, socks_packets, socks_reply, worker_credential};
 use crate::media_broker::broker_request;
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyOSError, PyValueError};
@@ -122,10 +124,75 @@ fn broker_socks<'py>(
 ) -> PyResult<(List<'py>, Value<'py>)> {
     let py = proxy.py();
     let (first, auth, connect) = socks_packets(proxy, host, port)?;
-    let auth = auth.into_bound_py_any(py)?;
-    let connect = connect.into_bound_py_any(py)?;
-    let steps = broker_proxy_steps(&PyBytes::new(py, &first), &auth, &connect)?;
-    Ok((steps, connect))
+    let steps = PyList::new(py, socks_steps(first, auth, connect.is_some()))?;
+    Ok((steps, connect.into_bound_py_any(py)?))
+}
+
+enum ProxyReply {
+    Start,
+    Prefix(usize, Vec<u8>, &'static str),
+    Address,
+    NameLength,
+    Tail(usize),
+}
+
+type ProxyExchange = (Option<Vec<u8>>, usize);
+
+#[pyclass(module = "studio_native._core")]
+struct BrokerSocks {
+    steps: std::vec::IntoIter<ProxyStep>,
+    connect: Option<Vec<u8>>,
+    reply: ProxyReply,
+}
+
+#[pymethods]
+impl BrokerSocks {
+    #[new]
+    fn new(proxy: &Value<'_>, host: &str, port: u16) -> PyResult<Self> {
+        let (first, auth, connect) = socks_packets(proxy, host, port)?;
+        Ok(Self {
+            steps: socks_steps(first, auth, connect.is_some()).into_iter(),
+            connect,
+            reply: ProxyReply::Start,
+        })
+    }
+
+    fn advance(&mut self, data: &[u8]) -> PyResult<Option<ProxyExchange>> {
+        let bad = || PyValueError::new_err("SOCKS reply");
+        match &self.reply {
+            ProxyReply::Start if !data.is_empty() => return Err(bad()),
+            ProxyReply::Prefix(size, prefix, error)
+                if *size != data.len() || !data.starts_with(prefix) =>
+            {
+                return Err(PyValueError::new_err(*error));
+            }
+            ProxyReply::Address | ProxyReply::NameLength => {
+                let address = match self.reply {
+                    ProxyReply::Address => socks_reply(data)?,
+                    _ if data.len() == 1 => Some(usize::from(data[0])),
+                    _ => return Err(bad()),
+                };
+                // Единственный байт длины предшествует доменному адресу. В конце всегда два байта порта.
+                let (stage, count) = match address {
+                    Some(n) => (ProxyReply::Tail(n + 2), n + 2),
+                    None => (ProxyReply::NameLength, 1),
+                };
+                self.reply = stage;
+                return Ok(Some((None, count)));
+            }
+            ProxyReply::Tail(n) if *n != data.len() => return Err(bad()),
+            _ => {}
+        }
+        if let Some((packet, size, prefix, error)) = self.steps.next() {
+            self.reply = ProxyReply::Prefix(size, prefix, error);
+            return Ok(Some((Some(packet), size)));
+        }
+        if let Some(connect) = self.connect.take() {
+            self.reply = ProxyReply::Address;
+            return Ok(Some((Some(connect), 4)));
+        }
+        Ok(None)
+    }
 }
 
 #[pyclass]
@@ -198,6 +265,7 @@ pub(super) fn media_cookie_query<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<BrokerSocks>()?;
     m.add_function(wrap_pyfunction!(broker_client, m)?)?;
     m.add_function(wrap_pyfunction!(broker_open, m)?)?;
     m.add_function(wrap_pyfunction!(broker_finish, m)?)?;

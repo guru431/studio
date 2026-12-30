@@ -115,7 +115,7 @@ pub(super) fn agent_usage_view<'py>(
 }
 
 #[pyfunction]
-fn agent_search_devices<'py>(db: &Obj<'py>, uid: i64) -> PyResult<List<'py>> {
+pub(super) fn agent_search_devices<'py>(db: &Obj<'py>, uid: i64) -> PyResult<List<'py>> {
     let agents = PyList::empty(db.py());
     let rows = db.run(
         "SELECT id, name, user_id, has_pin FROM agents WHERE user_id = ? ORDER BY created, id",
@@ -290,7 +290,7 @@ pub(super) fn agent_ack_options<'py>(
 }
 
 #[pyfunction]
-fn agent_resume<'py>(data: &Dict<'py>, uid: &Obj<'py>) -> PyResult<(bool, Obj<'py>)> {
+pub(super) fn agent_resume<'py>(data: &Dict<'py>, uid: &Obj<'py>) -> PyResult<(bool, Obj<'py>)> {
     let py = data.py();
     let unsent = unsent_messages(&data.call_method1("get", ("unsent",))?, uid)?;
     if !data

@@ -103,7 +103,7 @@ fn mcp_adopt_search<'py>(task: &Obj<'py>, kinds: &Obj<'py>) -> PyResult<Obj<'py>
 }
 
 #[pyfunction]
-fn mcp_media_source_check<'py>(
+pub(super) fn mcp_media_source_check<'py>(
     uid: i64,
     section: &Obj<'py>,
     source: &Dict<'py>,

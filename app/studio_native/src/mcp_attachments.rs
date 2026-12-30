@@ -7,7 +7,10 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn mcp_file_targets<'py>(servers: &Value<'py>, limit_of: &Value<'py>) -> PyResult<List<'py>> {
+pub(super) fn mcp_file_targets<'py>(
+    servers: &Value<'py>,
+    limit_of: &Value<'py>,
+) -> PyResult<List<'py>> {
     let targets = PyList::empty(servers.py());
     for row in servers.try_iter()? {
         let (item, session, found) = row?.extract::<(Value<'py>, Value<'py>, Value<'py>)>()?;

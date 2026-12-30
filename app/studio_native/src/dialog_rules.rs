@@ -314,7 +314,7 @@ pub(super) fn mcp_upload_verified(
 }
 
 #[pyfunction]
-fn mcp_upload_checksum<'py>(data: &Value<'py>) -> PyResult<Bound<'py, PyBytes>> {
+pub(super) fn mcp_upload_checksum<'py>(data: &Value<'py>) -> PyResult<Bound<'py, PyBytes>> {
     let body = obj!(data.py(),"sha256"=>sha256_hex(data)?);
     json_bytes(&body, true, false, None, true)
 }

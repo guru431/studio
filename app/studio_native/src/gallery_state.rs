@@ -193,7 +193,7 @@ fn photo_release_ocr(
 }
 
 #[pyfunction]
-fn photo_release_wait<'py>(
+pub(super) fn photo_release_wait<'py>(
     job: &Value<'py>,
     kinds: &Value<'py>,
     success: bool,

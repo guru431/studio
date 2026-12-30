@@ -158,6 +158,25 @@ pub fn pdf_preview<'py>(
     angle: i64,
     thumbnail: &Value<'py>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    preview_with(
+        operation,
+        plan,
+        right_first,
+        angle,
+        |page, side| match side {
+            Some(right) => thumbnail.call1((page, right)),
+            None => thumbnail.call1((page,)),
+        },
+    )
+}
+
+pub(super) fn preview_with<'py>(
+    operation: &str,
+    plan: &Value<'py>,
+    right_first: bool,
+    angle: i64,
+    mut thumbnail: impl FnMut(Page, Option<bool>) -> PyResult<Value<'py>>,
+) -> PyResult<Bound<'py, PyDict>> {
     let py = plan.py();
     let parts = PyList::empty(py);
     for (name, refs) in plan.get_item("parts")?.extract::<Vec<Part>>()? {
@@ -175,12 +194,12 @@ pub fn pdf_preview<'py>(
         let images = PyList::empty(py);
         if operation == "spread" {
             for side in [right_first, !right_first] {
-                images.append(thumbnail.call1((first, side))?)?;
+                images.append(thumbnail(first, Some(side))?)?;
             }
         } else {
-            images.append(thumbnail.call1((first,))?)?;
+            images.append(thumbnail(first, None)?)?;
             if let Some(&last) = refs.last().filter(|p| **p != first) {
-                images.append(thumbnail.call1((last,))?)?;
+                images.append(thumbnail(last, None)?)?;
             }
         }
         parts.append(obj!(py, "name" => name, "pages" => labels, "images" => images))?;

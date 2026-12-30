@@ -1,8 +1,8 @@
 //! Единая проверка ответов Open WebUI. В журнал идут только коды,
 //! идентификатор учётки и названия полей из Shape.
 use crate::{
-    owui::{Shape, branch, call_questions, chat_files, chat_item},
-    owui_accounts::owui_checked_body,
+    owui::{Shape, branch, call_questions, chat_files, chat_item, prompt_suggestions},
+    owui_accounts::{owui_checked_body, owui_forget_share},
     owui_delivery::owui_submitted,
     owui_events::owui_file_headers,
     owui_flow::{owui_answers, owui_attachment, owui_catalog, owui_lists},
@@ -14,7 +14,7 @@ use crate::{
 };
 use pyo3::exceptions::{PyTypeError, PyUnicodeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyBool, PyDict, PyList, PyString};
 use std::collections::HashSet;
 
 type Dict<'py> = Bound<'py, PyDict>;
@@ -354,6 +354,136 @@ impl OwuiResponses {
         self.readable(response, &self.no_chat)?;
         let body = self.ok(acc, response, py.get_type::<PyDict>().as_any())?;
         self.view(acc, branch(py, &body))
+    }
+
+    fn latest_path(&self, acc: &Obj<'_>, response: &Obj<'_>) -> PyResult<Option<String>> {
+        let rows = self.chats(acc, response)?;
+        let Some(first) = rows.first() else {
+            return Ok(None);
+        };
+        let chat = first.as_any().get_item("id")?;
+        if !owui_id_valid(&chat, true, false) {
+            return self.reject(404, self.no_chat.bind(acc.py()));
+        }
+        Ok(Some(format!("/api/v1/chats/{chat}")))
+    }
+
+    fn latest_model<'py>(
+        &self,
+        acc: &Obj<'py>,
+        response: &Obj<'py>,
+        known: &Obj<'py>,
+    ) -> PyResult<Option<Obj<'py>>> {
+        let models = self.chat(acc, response)?.as_any().get_item("models")?;
+        if !models.is_truthy()? {
+            return Ok(None);
+        }
+        let first = models.get_item(0)?;
+        Ok(known.contains(&first)?.then_some(first))
+    }
+
+    fn suggestions<'py>(
+        &self,
+        acc: &Obj<'py>,
+        response: &Obj<'py>,
+        lang: &str,
+    ) -> PyResult<Vec<Dict<'py>>> {
+        let py = acc.py();
+        let config = self.ok(acc, response, py.get_type::<PyDict>().as_any())?;
+        let raw = config.call_method1("get", ("default_prompt_suggestions",))?;
+        let translations = config
+            .cast::<PyDict>()?
+            .get_item("default_prompt_suggestions_i18n")?;
+        Ok(prompt_suggestions(py, &raw, lang, translations)?.unwrap_or_default())
+    }
+
+    fn activity<'py>(
+        &self,
+        view: &Dict<'py>,
+        tasks: &Obj<'py>,
+        read: &Obj<'py>,
+    ) -> PyResult<Dict<'py>> {
+        let active = if tasks.getattr("status_code")?.eq(200)? {
+            let ids = read.call1((tasks,))?.call_method1("get", ("task_ids",))?;
+            ids.is_instance_of::<PyList>() && ids.is_truthy()?
+        } else {
+            false
+        };
+        let result = view.copy()?;
+        result.set_item("active", active)?;
+        Ok(result)
+    }
+
+    fn title<'py>(&self, text: &Obj<'py>, empty: &Obj<'py>) -> PyResult<Dict<'py>> {
+        let title = text.call_method0("strip")?;
+        if !title.is_truthy()? {
+            return self.reject(422, empty);
+        }
+        Ok(obj!(text.py(),"chat"=>obj!(text.py(),"title"=>title)))
+    }
+
+    // GET /pinned возвращает bool|null, а POST /pin возвращает объект.
+    // Пропускаем переключение, если в момент чтения запрос уже выполнен.
+    fn pinned<'py>(
+        &self,
+        acc: &Obj<'py>,
+        response: &Obj<'py>,
+        desired: Option<bool>,
+    ) -> PyResult<Option<Dict<'py>>> {
+        let py = acc.py();
+        let pinned = if let Some(desired) = desired {
+            let types =
+                (py.get_type::<PyBool>(), py.None().into_bound(py).get_type()).into_pyobject(py)?;
+            let value = self.checked(acc, response, &types, Some(self.no_chat.bind(py)))?;
+            if value.is_truthy()? != desired {
+                return Ok(None);
+            }
+            desired
+        } else {
+            let value = self
+                .object(acc, response, &self.no_chat)?
+                .call_method1("get", ("pinned",))?;
+            value.is_instance_of::<PyBool>() && value.is_truthy()?
+        };
+        Ok(Some(obj!(py,"pinned"=>pinned)))
+    }
+
+    fn deleted_chat<'py>(
+        &self,
+        db: &Obj<'py>,
+        acc: &Obj<'py>,
+        chat: &Obj<'py>,
+        response: &Obj<'py>,
+        forget: &Obj<'py>,
+        kind: &Obj<'py>,
+    ) -> PyResult<()> {
+        let py = db.py();
+        if !self
+            .checked(
+                acc,
+                response,
+                py.get_type::<PyBool>().as_any(),
+                Some(self.no_chat.bind(py)),
+            )?
+            .is_truthy()?
+        {
+            return self.reject(422, self.refused.bind(py));
+        }
+        let aid = acc.getattr("id")?;
+        forget.call1((&aid, chat))?;
+        let key = PyString::new(py, &format!("{aid}:{chat}"));
+        owui_forget_share(db, &acc.getattr("user_id")?, kind, &key)
+    }
+
+    fn deleted_file(&self, acc: &Obj<'_>, response: &Obj<'_>) -> PyResult<()> {
+        if response.getattr("status_code")?.eq(404)? {
+            return Ok(());
+        }
+        self.status(acc, response, Some(self.no_file.bind(acc.py())))?;
+        if !response.getattr("is_success")?.is_truthy()? {
+            return self.malformed(acc);
+        }
+        Ok(())
     }
 
     fn renamed<'py>(&self, acc: &Obj<'py>, response: &Obj<'py>) -> PyResult<Dict<'py>> {

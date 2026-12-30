@@ -61,7 +61,7 @@ fn turn_validate_uploads<'py>(
 }
 
 #[pyfunction]
-fn turn_cleaner_preview<'py>(
+pub(super) fn turn_cleaner_preview<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,

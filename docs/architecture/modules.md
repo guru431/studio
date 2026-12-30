@@ -18,6 +18,19 @@ PyO3 передаёт значения внутри процесса. Серве
 | Исходник в `app/studio_native/src` | Задачи |
 |---|---|
 | [lib.rs](../../app/studio_native/src/lib.rs) | регистрация функций и классов PyO3, версия интерфейса ядра |
+| [operator_console.rs](../../app/studio_native/src/operator_console.rs) | выбор команды оператора, проверка копии, подготовка ротации и фиксация результата пробного восстановления |
+| [chat_actions.rs](../../app/studio_native/src/chat_actions.rs) | выбор встроенного инструмента, круги дочернего запроса и запись итога при остановке |
+| [audio_worker.rs](../../app/studio_native/src/audio_worker.rs) | передача входных файлов, подтверждение приёма задания и проверка размера ответа аудиоворкера |
+| [db_migrations.rs](../../app/studio_native/src/db_migrations.rs), [search_store.rs](../../app/studio_native/src/search_store.rs) | каталог шагов SQLite, сборка новой схемы, фильтры FTS5, восстановление и нормализация индекса |
+| [work_items.rs](../../app/studio_native/src/work_items.rs), [work_brief.rs](../../app/studio_native/src/work_brief.rs) | ревизии, права на рабочие записи, правила и публикация, идемпотентный импорт, подбор материалов и пакет поездки |
+| [work_sources.rs](../../app/studio_native/src/work_sources.rs), [work_schedule.rs](../../app/studio_native/src/work_schedule.rs) | разбор лент RSS и Atom, выбор предложений, объединение дневных сводок и напоминания |
+| [knowledge_runtime.rs](../../app/studio_native/src/knowledge_runtime.rs) | пачки эмбеддингов с проверкой источника после ожидания, поиск по тексту и векторам, выдача фрагментов |
+| [chat_loop.rs](../../app/studio_native/src/chat_loop.rs), [chat_delivery.rs](../../app/studio_native/src/chat_delivery.rs), [chat_cleaner.rs](../../app/studio_native/src/chat_cleaner.rs) | цикл ответа, подтверждения и повторы, запись хода и повторная доставка, отмена потоков, подготовка материалов для Cleaner |
+| [mcp_protocol.rs](../../app/studio_native/src/mcp_protocol.rs), [mcp_server_settings.rs](../../app/studio_native/src/mcp_server_settings.rs), [mcp_file_queue.rs](../../app/studio_native/src/mcp_file_queue.rs), [mcp_section_media.rs](../../app/studio_native/src/mcp_section_media.rs) | запросы и настройки MCP, кэш каталогов, проверка и передача файлов, подготовка медиа и реплик |
+| [document_state.rs](../../app/studio_native/src/document_state.rs), [document_execution.rs](../../app/studio_native/src/document_execution.rs), [document_exchange.rs](../../app/studio_native/src/document_exchange.rs) | состояния сканов и переводов, повторы обработки, передача страниц и частей, ответы моделей |
+| [dialog_pdf.rs](../../app/studio_native/src/dialog_pdf.rs), [pdf_spreads.rs](../../app/studio_native/src/pdf_spreads.rs), [sample_exchange.rs](../../app/studio_native/src/sample_exchange.rs) | вывод чата в PDF, разбиение разворотов, подготовка и проверка ответов временных образцов и обработки изображений |
+| [photo_execution.rs](../../app/studio_native/src/photo_execution.rs), [video_jobs.rs](../../app/studio_native/src/video_jobs.rs), [audio_parts.rs](../../app/studio_native/src/audio_parts.rs) | публикация результатов фото, ожидание и повтор видео, очередь фраз и завершение озвучки |
+| [worker_process.rs](../../app/studio_native/src/worker_process.rs), [personal_preview.rs](../../app/studio_native/src/personal_preview.rs) | запуск и ограничения медиаворкера, чтение предпросмотра и проверка выдачи файла |
 | [session_actions.rs](../../app/studio_native/src/session_actions.rs), [admin_transactions.rs](../../app/studio_native/src/admin_transactions.rs) | выдача сессии и уведомление о входе, регистрация TOTP, проверка PIN, права администратора и отзыв сессий после фиксации |
 | [mail_actions.rs](../../app/studio_native/src/mail_actions.rs), [operator_flow.rs](../../app/studio_native/src/operator_flow.rs) | подтверждение почты, жизненный цикл приглашения, восстановление доступа по ссылке и команды оператора |
 | [snapshot_operations.rs](../../app/studio_native/src/snapshot_operations.rs), [archive_delivery.rs](../../app/studio_native/src/archive_delivery.rs) | снимок перед миграцией, смена ключа на копии и репетиция восстановления, сверка прав на каждой порции ZIP |
@@ -287,7 +300,7 @@ PyO3 передаёт значения внутри процесса. Серве
 `mcp_catalog_policy` ведёт одобрение контрактов общих MCP и проверяет дрейф инструментов перед вызовом.
 
 Встроенные документы ответа собирает `chat_documents`, текстовые файлы ответа выделяет `chat_artifacts`.
-`db_migrations` хранит пошаговые изменения схемы и SQL новой базы.
+`db_migrations` получает от ядра шаги обновления, SQL новой базы и именованные фрагменты прежних схем.
 `markdown_parser` создаёт общий разборщик CommonMark для файлов ответа и экспорта.
 Форматированный показ офисных файлов через изолированный медиаконтейнер обеспечивает `office_preview`.
 Публичные страницы без ключа Exa читает `web_page`.

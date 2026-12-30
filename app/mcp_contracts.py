@@ -13,7 +13,6 @@
 import asyncio
 from dataclasses import dataclass, field
 import logging
-import re
 from types import SimpleNamespace
 
 from fastapi import APIRouter, HTTPException, Request
@@ -88,11 +87,7 @@ async def call(session, method, path, *, content=None, timeout=mcp.TIMEOUT, head
         raise mcp.refused("Адрес MCP недоступен по правилам разрешённых адресов") from None
     except (httpx.HTTPError, TimeoutError, ValueError):
         raise mcp.refused("MCP недоступен или вернул неверный ответ") from None
-    try:
-        raw = data.take()
-        return code, core.json_decode(raw) if raw else None
-    except (ValueError, RecursionError):           # глубокая вложенность — RecursionError, не ValueError
-        return code, None
+    return code, core.mcp_contract_body(data.take())
 
 
 def _failed(code, body):
@@ -211,39 +206,33 @@ async def status(request: Request):
     return core.mcp_status_list(items, found)
 
 
-JOB_ID = re.compile(r"job_[a-f0-9]{32}")
 JOB_STATES = {"queued", "running", "completed", "failed", "cancelled", "interrupted", "expired", "waiting_gpu", "unknown"}
 
 
 @router.get("/servers/{sid}/jobs")
 async def jobs(sid: int, request: Request, cursor: str = ""):
-    if cursor and not JOB_ID.fullmatch(cursor):
-        raise HTTPException(422, "Неверный номер задания")
+    headers = core.mcp_job_request(cursor, False, HTTPException)
     session = _session(request, sid)
     try:
-        if not access.tool_allowed(session.uid, sid, "job_list") or not (await server_features(session)).jobs:
+        core.mcp_job_access(session, False, access.tool_allowed, HTTPException)
+        if not (await server_features(session)).jobs:
             raise HTTPException(404, "Сервер не объявляет список заданий")
-        headers = {"X-Studio-Jobs-Cursor": cursor} if cursor else {}
         code, body = await call(session, "GET", "/jobs", headers=headers, timeout=10, reply_max=1 << 20)
-        if code != 200 or not isinstance(body, dict) or not isinstance(body.get("jobs"), list):
-            raise HTTPException(503, "Задания сервера недоступны")
-        return core.mcp_jobs(body, JOB_STATES)
+        return core.mcp_job_page(code, body, JOB_STATES, HTTPException)
     finally:
         await session.close()
 
 
 @router.get("/servers/{sid}/jobs/{jid}/result")
 async def job_result(sid: int, jid: str, request: Request):
-    if not JOB_ID.fullmatch(jid):
-        raise HTTPException(404, "Задание недоступно")
+    args = core.mcp_job_request(jid, True, HTTPException)
     session = _session(request, sid)
     try:
-        if not all(access.tool_allowed(session.uid, sid, tool) for tool in ("job_list", "job_result")):
-            raise HTTPException(404, "Задание недоступно")
+        core.mcp_job_access(session, True, access.tool_allowed, HTTPException)
         if not (await server_features(session)).jobs:
             raise HTTPException(404, "Сервер не объявляет список заданий")
         await session.initialize()
-        reply = core.mcp_job_result(await mcp_sections.call(session, "job_result", {"job_id": jid}))
+        reply = core.mcp_job_result(await mcp_sections.call(session, "job_result", args))
         if reply is None:
             raise HTTPException(409, "Результат задания недоступен")
         return mcp_sections.present(session, "jobs", reply)

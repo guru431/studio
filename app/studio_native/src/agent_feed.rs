@@ -1,5 +1,6 @@
 //! Сводный список устройств, активность сеансов, кэши просмотра и поток наблюдателя.
 use crate::{
+    bridge_access::checked,
     device_catalog::device_details,
     event_feed::{bridge_event_line, bridge_sse},
     machines::machine_card,
@@ -295,6 +296,23 @@ impl AgentFeed {
             self.checked = now;
         }
         due
+    }
+
+    fn receive(
+        &mut self,
+        item: (&str, Value<'_>),
+        uid: &Value<'_>,
+        clock: (f64, f64),
+        access: (Value<'_>, Value<'_>, Value<'_>),
+    ) -> PyResult<(Option<String>, bool)> {
+        let (kind, event) = item;
+        let (digest, scope, check) = access;
+        if self.needs_check(kind, clock.0, clock.1)
+            && !checked(&check, &digest, &scope, self.studio)?
+        {
+            return self.emit("closed", &event, uid);
+        }
+        self.emit(kind, &event, uid)
     }
 
     fn emit(

@@ -95,7 +95,10 @@ fn with_wave<'py, T>(
 }
 
 #[pyfunction]
-fn wave_clean<'py>(raw: &Bound<'py, PyBytes>, sample: bool) -> PyResult<Bound<'py, PyBytes>> {
+pub(super) fn wave_clean<'py>(
+    raw: &Bound<'py, PyBytes>,
+    sample: bool,
+) -> PyResult<Bound<'py, PyBytes>> {
     let py = raw.py();
     let data = raw.as_bytes();
     if let Some(fmt) = py.detach(|| pcm(&mut Cursor::new(data), data.len() as u64)) {

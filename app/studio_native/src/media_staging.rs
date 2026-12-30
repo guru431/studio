@@ -63,7 +63,7 @@ fn media_sandbox_rules<'py>(
 }
 
 #[pyfunction]
-fn media_sandbox_command<'py>(
+pub(super) fn media_sandbox_command<'py>(
     argv: &List<'py>,
     library: u64,
     output: u64,

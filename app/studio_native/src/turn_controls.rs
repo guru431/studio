@@ -409,7 +409,7 @@ pub(crate) fn turn_cleaner_piece<'py>(
 }
 
 #[pyfunction]
-fn turn_completion<'py>(
+pub(super) fn turn_completion<'py>(
     task: &Value<'py>,
     ending: &Value<'py>,
     calls: &Value<'py>,

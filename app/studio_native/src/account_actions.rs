@@ -147,7 +147,7 @@ pub(super) fn admin_save_allowlist<'py>(
 }
 
 #[pyfunction]
-fn admin_replace_policy<'py>(
+pub(super) fn admin_replace_policy<'py>(
     db: &Obj<'py>,
     sid: i64,
     rules: &Bound<'py, PyDict>,

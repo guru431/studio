@@ -209,7 +209,7 @@ pub(super) fn worker_edit_plan<'py>(
 }
 
 #[pyfunction]
-fn worker_process_line(
+pub(super) fn worker_process_line(
     job: &Value<'_>,
     raw: &[u8],
     stream: &Value<'_>,

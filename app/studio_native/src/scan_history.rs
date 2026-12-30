@@ -16,16 +16,26 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn scan_create(
+#[pyo3(signature = (db, identity, engine, document, pages, handwriting=false))]
+pub(super) fn scan_create(
     db: &Obj<'_>,
     identity: Fields<'_>,
     engine: Triple<'_>,
     document: Fields<'_>,
     pages: &Obj<'_>,
+    handwriting: bool,
 ) -> PyResult<()> {
+    let (sid, uid) = (identity.0.clone(), identity.1.clone());
     let ((sql, args), (batch, entries)) = scan_insert(identity, engine, document, pages)?;
     db.run(sql, args)?;
-    db.batch(batch, entries)
+    db.batch(batch, entries)?;
+    if handwriting {
+        db.run(
+            "UPDATE scans SET handwriting=1 WHERE id=? AND user_id=?",
+            (sid, uid),
+        )?;
+    }
+    Ok(())
 }
 
 #[pyfunction]
@@ -80,7 +90,7 @@ pub(super) fn scan_retry_input<'py>(
 }
 
 #[pyfunction]
-fn scan_requeue(
+pub(super) fn scan_requeue(
     db: &Obj<'_>,
     sid: &Obj<'_>,
     pages: &Obj<'_>,

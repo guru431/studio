@@ -266,28 +266,16 @@ async def confirm_password(uid: int, password: str, what: str, message: str = "�
     ошибками запирает только себя: владелец со своего устройства делает аварийный выход и меняет пароль.
     Возвращает проверенный хеш: действие, которое ждёт ещё раз (смена пароля), сверяет его снова. Пустое поле —
     422 до счёта: забытый пароль не тратит попытку (пять пустых нажатий заперли бы и отпирание паролем)."""
-    status, fields = core.session_password_start(
-        state.DB, uid, password, digest, PASSWORD_ACCOUNT_FAILS, security.DUMMY_HASH,
-        (locked_key, _password_fails, _bucket, clock.NOW))
-    if status == 422:
-        raise HTTPException(422, {"code": "password", "message": "Введите пароль учётки"})
-    if status == 429:
-        log.warning("пользователь %d: %s — пауза", uid, what)
-        raise HTTPException(429, {"code": "locked", "message": "слишком много попыток — подождите 15 минут"})
-    key, attempt, row, stored = fields
+    errors = log, HTTPException
+    confirmation = core.PasswordConfirmation(state.DB, uid, password, (digest, what),
+                                               (PASSWORD_ACCOUNT_FAILS, security.DUMMY_HASH),
+                                               (locked_key, _password_fails, _bucket, clock.NOW), errors)
     try:
-        ok = await _verify_password(row, password)
+        ok = await _verify_password(confirmation.row, password)
     except ldap_auth.Unavailable:
-        core.login_refund(state.DB, (attempt,))
+        core.login_refund(state.DB, (confirmation.attempt,))
         raise HTTPException(503, {"code": "ldap_unavailable", "message": "Каталог LDAP временно недоступен"}) from None
-    status = core.session_password_finish(state.DB, uid, digest, ok, (stored, attempt, key),
-                                          (still_valid, clock.NOW, _bucket))
-    if status == 403:
-        log.warning("пользователь %d: %s — неверный пароль", uid, what)
-        raise HTTPException(403, {"code": "password", "message": message})
-    if status == 401:
-        raise HTTPException(401, {"code": "login", "message": "нужен вход"})
-    return stored
+    return confirmation.finish(state.DB, ok, message, (still_valid, clock.NOW, _bucket), errors)
 
 
 async def _verify_password(row, password: str) -> bool:
@@ -415,18 +403,14 @@ async def check_password(name: str, password: str, ip: str, source: str = "login
     except ldap_auth.Unavailable:
         core.login_refund(state.DB, attempts.values())
         raise HTTPException(503, {"code": "ldap_unavailable", "message": "Каталог LDAP временно недоступен"}) from None
-    if ok and row:
-        updated = None
-        if not row["ldap_guid"] and security.needs_rehash(row["pw_hash"]):
-            updated = await asyncio.to_thread(security.hash_password, password)
-        uid = core.login_success(state.DB, row, updated, _bucket, name, ip, attempts)
-        if uid is not None:
-            return uid
-    delay = core.session_login_failure(row, ok, source, ip, name, (LOCK_FAILS, DELAY_MAX),
-                                       (security_log.record, _login_fails))
+    updated = None
+    if core.session_rehash(row, ok, security.needs_rehash):
+        updated = await asyncio.to_thread(security.hash_password, password)
+    uid, delay = core.session_checked_login(state.DB, row, attempts, (ok, updated), (name, ip, source),
+                                            (LOCK_FAILS, DELAY_MAX), (_bucket, security_log.record, _login_fails))
     if delay:
         await clock.SLEEP(delay)
-    return None
+    return uid
 
 
 @router.post("/logout")

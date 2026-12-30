@@ -108,20 +108,14 @@ async def via_proxy(proxy, host, port):
 
 
 async def socks_proxy(reader, writer, proxy, host, port):
-    steps, connect = core.broker_socks(proxy, host, port)
-    for packet, size, expected, error in steps:
-        writer.write(packet)
-        await writer.drain()
-        if not (await reader.readexactly(size)).startswith(expected):
-            raise ValueError(error)
-    if connect is None:
-        return
-    writer.write(connect)
-    await writer.drain()
-    length = core.socks_reply(await reader.readexactly(4))
-    if length is None:
-        length = (await reader.readexactly(1))[0]
-    await reader.readexactly(length + 2)
+    tunnel = core.BrokerSocks(proxy, host, port)
+    reply = b""
+    while step := tunnel.advance(reply):
+        packet, size = step
+        if packet is not None:
+            writer.write(packet)
+            await writer.drain()
+        reply = await reader.readexactly(size)
 
 
 async def service_request(raw, service, reader, writer):

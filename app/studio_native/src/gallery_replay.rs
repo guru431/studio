@@ -303,7 +303,7 @@ fn video_lost<'py>(
 }
 
 #[pyfunction]
-fn video_repeat_note<'py>(detail: &Value<'py>) -> PyResult<Value<'py>> {
+pub(super) fn video_repeat_note<'py>(detail: &Value<'py>) -> PyResult<Value<'py>> {
     if detail.is_instance_of::<PyDict>() {
         detail.call_method1("get", ("message",))
     } else {

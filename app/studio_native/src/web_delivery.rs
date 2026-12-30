@@ -15,21 +15,39 @@ use std::path::PathBuf;
 type Dict<'py> = Bound<'py, PyDict>;
 type Handlers<'py> = ((f64, usize), Obj<'py>, Obj<'py>);
 
-#[pyfunction]
+#[pyfunction(signature=(url, response, redirects, torrent, feeds=None))]
 fn web_page_response(
     url: &str,
     response: &Obj<'_>,
     redirects: &Obj<'_>,
     torrent: bool,
+    feeds: Option<&Obj<'_>>,
 ) -> PyResult<(Option<String>, Option<String>)> {
     let headers = response.getattr("headers")?;
     let status = response.getattr("status_code")?.extract()?;
     if let Some(redirect) = web_redirect(url, status, &headers, redirects)? {
         return Ok((Some(redirect), None));
     }
-    response.call_method0("raise_for_status")?;
+    if feeds.is_none() || status != 200 {
+        response.call_method0("raise_for_status")?;
+    }
     let content = headers.call_method1("get", ("content-type", ""))?;
     let encoding = headers.call_method1("get", ("content-encoding", "identity"))?;
+    if let Some(feeds) = feeds.filter(|_| status == 200) {
+        let mime = content
+            .extract::<&str>()?
+            .split(';')
+            .next()
+            .unwrap_or_default();
+        let kind = crate::text::trim(mime).to_lowercase();
+        if feeds.contains(&kind)? {
+            if !encoding.extract::<&str>()?.eq_ignore_ascii_case("identity") {
+                return Err(PyValueError::new_err("encoding"));
+            }
+            return Ok((None, Some(kind)));
+        }
+        response.call_method0("raise_for_status")?;
+    }
     let kind = page_content_type(content.extract()?, encoding.extract()?, torrent)?;
     Ok((None, Some(kind)))
 }

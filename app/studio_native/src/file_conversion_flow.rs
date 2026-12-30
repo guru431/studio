@@ -1,14 +1,18 @@
 //! Шаги преобразования вложений и ответы на запросы локального файлового MCP.
-use crate::project_commands::file_preparations;
+use crate::document_formats::file_merge_source;
+use crate::file_outputs::TemplateMerge;
+use crate::file_packages::office_zip;
+use crate::project_commands::{file_conversion_target, file_preparations};
 use crate::sqlite::Obj;
 use crate::tool_responses::{file_rpc_input, file_rpc_result};
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyBytes, PyDict, PyList};
 
 type List<'py> = Bound<'py, PyList>;
 type Dict<'py> = Bound<'py, PyDict>;
 type Job = (usize, String, String, String, Option<String>);
+type Conversion<'py> = (Obj<'py>, String, String);
 enum Pending {
     Source(usize, String),
     Layer(usize, String),
@@ -118,6 +122,56 @@ impl FileConversion {
         }
         Ok(None)
     }
+
+    fn process<'py>(
+        &self,
+        data: &List<'py>,
+        opts: &Dict<'py>,
+        worker: &Obj<'py>,
+        operation: &Obj<'py>,
+        languages: &Obj<'py>,
+    ) -> PyResult<(Obj<'py>, Option<Conversion<'py>>)> {
+        let result = if worker.call_method0("enabled")?.is_truthy()? {
+            worker.call_method1("run", ("files", data, &self.action, opts))?
+        } else {
+            operation.call1((&self.action, data, opts))?
+        };
+        let conversion = if self.action == "searchable" || result.is_none() {
+            let source = if self.action == "searchable" {
+                ".pdf"
+            } else {
+                &self.suffix
+            };
+            let target = file_conversion_target(&self.action, opts, languages)?;
+            Some((data.get_item(0)?.get_item(1)?, source.to_owned(), target))
+        } else {
+            None
+        };
+        Ok((result, conversion))
+    }
+}
+
+#[pyfunction]
+fn file_merge_documents<'py>(
+    template: &Bound<'py, PyBytes>,
+    source: (Obj<'py>, Obj<'py>),
+    sheet: &Obj<'py>,
+    pattern: &Obj<'py>,
+    documents: &Obj<'py>,
+    office: &Obj<'py>,
+    fill: Py<PyAny>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let py = template.py();
+    let error = documents.getattr("DocumentError")?;
+    let rows = file_merge_source(source, sheet, &documents.getattr("_plain")?, office, &error)?;
+    let pattern = if pattern.is_truthy()? {
+        pattern.extract()?
+    } else {
+        String::new()
+    };
+    let maximum = office.getattr("MAX_EXPANDED")?.extract()?;
+    let items = TemplateMerge::new(template, rows.cast()?, pattern, fill, maximum, &error)?;
+    office_zip(Bound::new(py, items)?.as_any(), 1000, maximum, &error)
 }
 
 #[pyfunction]
@@ -225,6 +279,7 @@ fn file_rpc_failure<'py>(ident: &Obj<'py>, error: &Obj<'py>) -> PyResult<Option<
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(file_merge_documents, m)?)?;
     m.add_function(wrap_pyfunction!(file_prepare_fb2, m)?)?;
     m.add_function(wrap_pyfunction!(file_searchable_output, m)?)?;
     m.add_function(wrap_pyfunction!(file_rpc_access, m)?)?;

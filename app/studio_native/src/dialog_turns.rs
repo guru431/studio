@@ -39,7 +39,7 @@ pub(crate) fn turn_parameters<'py>(
 }
 
 #[pyfunction]
-fn browser_turn<'py>(
+pub(super) fn browser_turn<'py>(
     ids: (Value<'py>, Value<'py>),
     url: &Value<'py>,
     model: &Value<'py>,

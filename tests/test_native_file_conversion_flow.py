@@ -62,6 +62,19 @@ def test_web_redirect_is_handled_before_decoding_content():
         core.web_page_response(url, response, {302}, False)
 
 
+def test_web_feed_allows_xml_only_for_subscriptions_and_refuses_compression():
+    response = SimpleNamespace(status_code=200, raise_for_status=lambda: None,
+                               headers={"content-type": "Application/Atom+XML ; charset=UTF-8"})
+    args = "https://example.test/news", response, {302}, False
+    with pytest.raises(ValueError):
+        core.web_page_response(*args)
+    feeds = {"application/atom+xml"}
+    assert core.web_page_response(*args, feeds) == (None, "application/atom+xml")
+    response.headers["content-encoding"] = "gzip"
+    with pytest.raises(ValueError, match="encoding"):
+        core.web_page_response(*args, feeds)
+
+
 def test_web_video_cleanup_only_removes_matching_work_files(tmp_path):
     prefix = "d" * 32
     own = tmp_path / (prefix + ".ru.vtt")

@@ -31,7 +31,7 @@ fn audio_operations<'py>(exports: &Value<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn audio_packet<'py>(
+pub(super) fn audio_packet<'py>(
     name: &Value<'py>,
     operation: &Value<'py>,
     count: usize,
@@ -135,14 +135,17 @@ pub(super) fn sample_service<'py>(
 }
 
 #[pyfunction]
-fn sample_voice_payload<'py>(item: &Dict<'py>, sample: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn sample_voice_payload<'py>(
+    item: &Dict<'py>,
+    sample: &Value<'py>,
+) -> PyResult<Dict<'py>> {
     let py = item.py();
     item.set_item("ref_audio", base64_text(sample)?)?;
     Ok(obj!(py,"items"=>PyList::new(py,[item])?,"mode"=>"xvec","score"=>false))
 }
 
 #[pyfunction]
-fn sample_voice_response<'py>(result: &Value<'py>) -> PyResult<Bound<'py, PyBytes>> {
+pub(super) fn sample_voice_response<'py>(result: &Value<'py>) -> PyResult<Bound<'py, PyBytes>> {
     let items = result.get_item("items")?;
     if items.len()? != 1 {
         return Err(PyValueError::new_err("audio items"));
@@ -151,7 +154,10 @@ fn sample_voice_response<'py>(result: &Value<'py>) -> PyResult<Bound<'py, PyByte
 }
 
 #[pyfunction]
-fn sample_face_request<'py>(name: &Value<'py>, data: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn sample_face_request<'py>(
+    name: &Value<'py>,
+    data: &Value<'py>,
+) -> PyResult<Dict<'py>> {
     let py = name.py();
     let fields = obj!(py,"overwrite"=>"false");
     let files = obj!(py,"image"=>(name,data,"image/png"));
@@ -159,7 +165,7 @@ fn sample_face_request<'py>(name: &Value<'py>, data: &Value<'py>) -> PyResult<Di
 }
 
 #[pyfunction]
-fn sample_face_saved(saved: &Dict<'_>, name: &Value<'_>) -> PyResult<bool> {
+pub(super) fn sample_face_saved(saved: &Dict<'_>, name: &Value<'_>) -> PyResult<bool> {
     Ok(saved.call_method1("get", ("name",))?.eq(name)?
         && !saved.call_method1("get", ("subfolder",))?.is_truthy()?)
 }

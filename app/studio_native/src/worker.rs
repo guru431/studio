@@ -18,14 +18,22 @@ pub(super) fn split_lines<'py>(
     data: &[u8],
 ) -> PyResult<(Bound<'py, PyList>, usize)> {
     let out = PyList::empty(py);
+    let tail = for_each_line(data, |line| out.append(PyBytes::new(py, line)))?;
+    Ok((out, tail))
+}
+
+pub(super) fn for_each_line(
+    data: &[u8],
+    mut process: impl FnMut(&[u8]) -> PyResult<()>,
+) -> PyResult<usize> {
     let mut offset = 0;
     for end in memchr::memchr2_iter(b'\r', b'\n', data) {
         if end > offset {
-            out.append(PyBytes::new(py, &data[offset..end]))?;
+            process(&data[offset..end])?;
         }
         offset = end + 1;
     }
-    Ok((out, offset.max(data.len().saturating_sub(6000))))
+    Ok(offset.max(data.len().saturating_sub(6000)))
 }
 
 #[pyfunction]

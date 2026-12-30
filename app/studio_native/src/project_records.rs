@@ -196,16 +196,23 @@ pub(super) fn project_present(found: &Dict<'_>, pid: &Obj<'_>) -> PyResult<bool>
 }
 
 #[pyfunction]
+#[pyo3(signature=(db,aid,pid,uid,marks,*,models=false))]
 fn agent_mark_read<'py>(
     db: &Obj<'py>,
     aid: i64,
     pid: &str,
     uid: i64,
     marks: &Obj<'py>,
+    models: bool,
 ) -> PyResult<()> {
     // Одна пара ревизий для двух записей. Общий флаг ещё нужен при откате.
     for mark in marks.try_iter()? {
-        let (chat, revision) = mark?.extract::<(Obj<'py>, Obj<'py>)>()?;
+        let mark = mark?;
+        let (chat, revision) = if models {
+            (mark.getattr("chat")?, mark.getattr("attention")?)
+        } else {
+            mark.extract::<(Obj<'py>, Obj<'py>)>()?
+        };
         db.run("INSERT INTO code_attention_seen(agent_id, chat, user_id, revision) \
             SELECT agent_id, chat, ?, revision FROM code_attention WHERE agent_id = ? AND project = ? \
             AND chat = ? AND revision = ? ON CONFLICT(agent_id, chat, user_id) \

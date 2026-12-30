@@ -52,7 +52,7 @@ fn active_tools<'py>(task: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn dialog_stream_offer<'py>(
+pub(super) fn dialog_stream_offer<'py>(
     task: &Obj<'py>,
     rounds: &Obj<'py>,
     web: &Obj<'py>,
@@ -74,7 +74,7 @@ fn dialog_stream_offer<'py>(
 }
 
 #[pyfunction]
-fn dialog_stream_tools<'py>(
+pub(super) fn dialog_stream_tools<'py>(
     task: &Obj<'py>,
     offer: bool,
     mut calls: List<'py>,
@@ -129,7 +129,7 @@ fn dialog_part_begin<'py>(
 }
 
 #[pyfunction]
-fn dialog_part_request<'py>(
+pub(super) fn dialog_part_request<'py>(
     task: &Obj<'py>,
     rounds: usize,
     maximum: usize,
@@ -153,7 +153,7 @@ fn dialog_part_request<'py>(
 }
 
 #[pyfunction]
-fn dialog_part_decision<'py>(
+pub(super) fn dialog_part_decision<'py>(
     task: &Obj<'py>,
     specs: &List<'py>,
     mut calls: List<'py>,
@@ -199,7 +199,7 @@ fn dialog_part_decision<'py>(
 }
 
 #[pyfunction]
-fn dialog_cancelled_stream(
+pub(super) fn dialog_cancelled_stream(
     task: &Obj<'_>,
     interrupted: &Obj<'_>,
     finish: &Obj<'_>,

@@ -36,7 +36,7 @@ fn matching<'py>(
 }
 
 #[pyclass]
-struct McpReply {
+pub(super) struct McpReply {
     events: Option<Events>,
     data: Vec<u8>,
     maximum: usize,
@@ -48,7 +48,7 @@ struct McpReply {
 #[pymethods]
 impl McpReply {
     #[new]
-    fn new(content_type: &str, maximum: usize, depth: usize, seq: u64) -> Self {
+    pub(super) fn new(content_type: &str, maximum: usize, depth: usize, seq: u64) -> Self {
         let events = content_type
             .contains("text/event-stream")
             .then(Events::default);

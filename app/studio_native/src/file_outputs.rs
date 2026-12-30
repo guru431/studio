@@ -134,7 +134,7 @@ impl TemplateWriter {
 
 // Не держим распакованные документы всей рассылки одновременно.
 #[pyclass(module = "studio_native._core")]
-struct TemplateMerge {
+pub(super) struct TemplateMerge {
     rows: Py<PyList>,
     template: Py<PyBytes>,
     pattern: String,
@@ -145,7 +145,7 @@ struct TemplateMerge {
 #[pymethods]
 impl TemplateMerge {
     #[new]
-    fn new(
+    pub(super) fn new(
         template: &Bound<'_, PyBytes>,
         rows: &Bound<'_, PyList>,
         pattern: String,
@@ -296,6 +296,26 @@ pub(crate) fn file_sheets<'py>(book: &Value<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
+fn isolated_python_job<'py>(
+    files: &Value<'py>,
+    opts: &Dict<'py>,
+    clean: &Value<'py>,
+    env: &Value<'py>,
+    command: &Value<'py>,
+) -> PyResult<PythonJob<'py>> {
+    let py = files.py();
+    // Проверяем согласие до выбора образа и подготовки запуска.
+    let (timeout, payload) = isolated_python_packet(files, opts, clean)?;
+    let ident = py.import("uuid")?.call_method0("uuid4")?.getattr("hex")?;
+    let image = env.call_method1("get", ("STUDIO_PYTHON_IMAGE", ""))?;
+    let argv = command.call1((image, format!("studio-file-{ident}"), &timeout))?;
+    let environment = crate::project_commands::isolated_python_env(env)?;
+    Ok((argv, payload, timeout.add(15)?, environment))
+}
+
+type PythonJob<'py> = (Value<'py>, Bound<'py, PyBytes>, Value<'py>, Dict<'py>);
+
+#[pyfunction]
 fn isolated_python_packet<'py>(
     files: &Value<'py>,
     opts: &Dict<'py>,
@@ -326,6 +346,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(file_action_valid, m)?)?;
     m.add_function(wrap_pyfunction!(file_markdown, m)?)?;
     m.add_function(wrap_pyfunction!(isolated_python_packet, m)?)?;
+    m.add_function(wrap_pyfunction!(isolated_python_job, m)?)?;
     m.add_class::<TemplateWriter>()?;
     m.add_class::<TemplateMerge>()?;
     Ok(())

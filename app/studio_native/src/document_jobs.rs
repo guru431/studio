@@ -34,6 +34,8 @@ pub(super) fn scan_model<'py>(
 }
 
 #[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (model, png, prompt, default, render, maximum, compact, handwriting=None))]
 pub(super) fn scan_payload<'py>(
     model: &str,
     png: &Value<'py>,
@@ -42,6 +44,7 @@ pub(super) fn scan_payload<'py>(
     render: &Value<'py>,
     maximum: usize,
     compact: bool,
+    handwriting: Option<&str>,
 ) -> PyResult<Dict<'py>> {
     let image = base64_text(png)?;
     let custom = if !compact && prompt == default {
@@ -53,6 +56,16 @@ pub(super) fn scan_payload<'py>(
         .as_deref()
         .filter(|s| !s.is_empty())
         .unwrap_or(prompt);
+    if let Some(extra) = handwriting.filter(|_| !compact && prompt == default) {
+        return scan_request(
+            png.py(),
+            model,
+            &image,
+            &format!("{text}\n{extra}"),
+            maximum,
+            false,
+        );
+    }
     scan_request(png.py(), model, &image, text, maximum, compact)
 }
 
@@ -83,7 +96,13 @@ fn document_card<'py>(
         };
         translation_view(row, &stage, &heads, done)?
     } else {
-        scan_view(row, &stage)?
+        let out = scan_view(row, &stage)?;
+        if row.call_method0("keys")?.contains("handwriting")?
+            && row.get_item("handwriting")?.is_truthy()?
+        {
+            out.set_item("handwriting", true)?;
+        }
+        out
     };
     let source = row.get_item("mcp_source")?;
     if source.is_truthy()? {
@@ -223,7 +242,7 @@ fn scan_attachment_view<'py>(
 }
 
 #[pyfunction]
-fn translation_scan_stage(
+pub(super) fn translation_scan_stage(
     scan: &Value<'_>,
     sid: &Value<'_>,
     progress: &Value<'_>,

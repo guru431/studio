@@ -38,7 +38,11 @@ fn mcp_user_files<'py>(declared: &List<'py>, body: &Value<'py>) -> PyResult<Dict
 }
 
 #[pyfunction]
-fn mcp_section_models(tools: &List<'_>, limit: usize, maximum: usize) -> PyResult<Vec<String>> {
+pub(super) fn mcp_section_models(
+    tools: &List<'_>,
+    limit: usize,
+    maximum: usize,
+) -> PyResult<Vec<String>> {
     let mut seen = HashSet::new();
     let mut models = Vec::new();
     for tool in tools {

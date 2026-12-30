@@ -2,7 +2,7 @@
 use crate::{
     agent_json::{default_json, json_decode},
     identity_records::{authenticator_login, authenticator_record, mail_recipient},
-    login_store::{login_confirm_finish, login_confirm_prepare},
+    login_store::{login_confirm_finish, login_confirm_prepare, login_success},
     session_checks::{passkey_register, session_gate},
     session_state::login_delay,
     sqlite::Obj,
@@ -24,6 +24,125 @@ type Admission<'py> = (
     bool,
 );
 type Attempt<'py> = (Bound<'py, PyTuple>, i64, Obj<'py>, Obj<'py>);
+
+// Резервируем попытку до обращения к LDAP или локальной проверки в потоке.
+// После ожидания сверяем прежний хеш и ту же сессию. Пароль здесь не хранится.
+#[pyclass(module = "studio_native._core", frozen)]
+struct PasswordConfirmation {
+    uid: i64,
+    digest: Py<PyAny>,
+    what: Py<PyAny>,
+    #[pyo3(get)]
+    row: Py<PyAny>,
+    #[pyo3(get)]
+    attempt: i64,
+    key: Py<PyTuple>,
+    stored: Py<PyAny>,
+}
+
+#[pymethods]
+impl PasswordConfirmation {
+    #[new]
+    fn new<'py>(
+        db: &Obj<'py>,
+        uid: i64,
+        password: &Obj<'py>,
+        context: Pair<'py>,
+        settings: (u64, Obj<'py>),
+        hooks: Four<'py>,
+        errors: Pair<'py>,
+    ) -> PyResult<Self> {
+        let (digest, what) = context;
+        let (log, exception) = errors;
+        let py = db.py();
+        let (status, fields) =
+            session_password_start(db, uid, password, &digest, settings.0, &settings.1, hooks)?;
+        let Some((key, attempt, row, stored)) = fields else {
+            let detail = if status == 422 {
+                obj!(py,"code"=>"password","message"=>"Введите пароль учётки")
+            } else {
+                log.call_method1("warning", ("пользователь %d: %s — пауза", uid, what))?;
+                obj!(py,"code"=>"locked","message"=>"слишком много попыток — подождите 15 минут")
+            };
+            return Err(PyErr::from_value(exception.call1((status, detail))?));
+        };
+        Ok(Self {
+            uid,
+            digest: digest.unbind(),
+            what: what.unbind(),
+            row: row.unbind(),
+            attempt,
+            key: key.unbind(),
+            stored: stored.unbind(),
+        })
+    }
+
+    fn finish<'py>(
+        &self,
+        db: &Obj<'py>,
+        confirmed: bool,
+        message: &Obj<'py>,
+        hooks: Triple<'py>,
+        errors: Pair<'py>,
+    ) -> PyResult<Obj<'py>> {
+        let py = db.py();
+        let (log, exception) = errors;
+        let stored = self.stored.bind(py);
+        let fields = (
+            stored.clone(),
+            self.attempt.into_pyobject(py)?.into_any(),
+            self.key.bind(py).clone().into_any(),
+        );
+        let status =
+            session_password_finish(db, self.uid, self.digest.bind(py), confirmed, fields, hooks)?;
+        let detail = match status {
+            200 => return Ok(stored.clone()),
+            403 => {
+                log.call_method1(
+                    "warning",
+                    (
+                        "пользователь %d: %s — неверный пароль",
+                        self.uid,
+                        self.what.bind(py),
+                    ),
+                )?;
+                obj!(py,"code"=>"password","message"=>message)
+            }
+            _ => obj!(py,"code"=>"login","message"=>"нужен вход"),
+        };
+        Err(PyErr::from_value(exception.call1((status, detail))?))
+    }
+}
+
+#[pyfunction]
+fn session_rehash(row: &Obj<'_>, ok: bool, needed: &Obj<'_>) -> PyResult<bool> {
+    Ok(ok
+        && row.is_truthy()?
+        && !row.get_item("ldap_guid")?.is_truthy()?
+        && needed.call1((row.get_item("pw_hash")?,))?.is_truthy()?)
+}
+
+#[pyfunction]
+fn session_checked_login<'py>(
+    db: &Obj<'py>,
+    row: &Obj<'py>,
+    attempts: &Dict<'py>,
+    verified: (bool, Obj<'py>),
+    identity: Triple<'py>,
+    limits: (u64, u64),
+    actions: Triple<'py>,
+) -> PyResult<(Option<Obj<'py>>, u64)> {
+    let (ok, updated) = verified;
+    let (name, ip, source) = identity;
+    let (bucket, record, failures) = actions;
+    if ok && row.is_truthy()? {
+        if let Some(uid) = login_success(db, row, &updated, &bucket, &name, &ip, attempts)? {
+            return Ok((Some(uid), 0));
+        }
+    }
+    let delay = session_login_failure(row, ok, &source, &ip, &name, limits, (record, failures))?;
+    Ok((None, delay))
+}
 
 #[pyfunction]
 fn session_admin<'py>(request: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
@@ -438,6 +557,9 @@ pub(super) fn session_unlocked(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PasswordConfirmation>()?;
+    m.add_function(wrap_pyfunction!(session_rehash, m)?)?;
+    m.add_function(wrap_pyfunction!(session_checked_login, m)?)?;
     m.add_function(wrap_pyfunction!(session_admin, m)?)?;
     m.add_function(wrap_pyfunction!(session_admit, m)?)?;
     m.add_function(wrap_pyfunction!(session_password_start, m)?)?;

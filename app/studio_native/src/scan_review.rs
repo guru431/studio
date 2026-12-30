@@ -174,6 +174,29 @@ impl ScanReview {
         false
     }
 
+    fn reconsider<'py>(
+        &mut self,
+        png: &Value<'py>,
+        text: &str,
+        failure: &Value<'py>,
+        compact: bool,
+        render: &Value<'py>,
+    ) -> PyResult<(usize, Option<Value<'py>>)> {
+        let glyphs = render.call_method1("estimate_glyphs", (png,))?.extract()?;
+        if self.suspicious(png.py(), text, failure, glyphs)? {
+            let variant = render.call_method1("contrast_variant", (png,))?;
+            if self.retry(!variant.is_none(), compact, glyphs) {
+                let retry = if variant.is_truthy()? {
+                    variant
+                } else {
+                    png.clone()
+                };
+                return Ok((glyphs, Some(retry)));
+            }
+        }
+        Ok((glyphs, None))
+    }
+
     fn choose(
         &mut self,
         py: Python<'_>,

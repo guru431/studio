@@ -73,3 +73,25 @@ def _store(api):
 
 def test_catalog_visibility_memory_and_source_replacement(golden):
     golden.check("_store", list(_store(core)))
+
+
+def test_index_retries_pending_text_with_new_model_and_current_privacy():
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE kb_documents(id PRIMARY KEY, chars, state);
+            CREATE TABLE kb_chunks(id INTEGER PRIMARY KEY, doc_id, n, text, vector);
+            INSERT INTO kb_documents VALUES ('doc', 4, 'queued');
+            INSERT INTO kb_chunks VALUES (1, 'doc', 1, 'тема', NULL);
+        """)
+        query = "SELECT 1 FROM kb_documents WHERE id=? AND state='queued'"
+        model = "old"
+        checks = query, 2, lambda: ({"model": model}, None), lambda doc: model == "new"
+        job = core.IndexBatches(db, "doc", 10, 2)
+        assert job.advance(db, None, *checks) == (["тема"], False)
+        model = "new"
+        assert job.advance(db, [b"old"], *checks) == (["тема"], True)
+        assert db.execute("SELECT vector FROM kb_chunks").fetchone()[0] is None
+        assert job.advance(db, [b"new"], *checks) is None
+        assert db.execute("SELECT vector FROM kb_chunks").fetchone()[0] == b"new"
+        assert db.execute("SELECT state FROM kb_documents").fetchone()[0] == "ready"

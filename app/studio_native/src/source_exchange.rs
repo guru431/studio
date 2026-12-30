@@ -53,7 +53,11 @@ fn mcp_list_servers<'py>(
 }
 
 #[pyfunction]
-fn mcp_server_card<'py>(db: &Obj<'py>, item: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn mcp_server_card<'py>(
+    db: &Obj<'py>,
+    item: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<Dict<'py>> {
     let out = mcp_card(item, uid.is_none())?;
     if item.get_item("user_id")?.is_none() && uid.is_none() {
         let (mode, approved, observed) = mcp_catalog_rule(db, &item.get_item("id")?)?;
@@ -241,7 +245,7 @@ fn mcp_upload_target<'py>(
 }
 
 #[pyfunction]
-fn mcp_reuse_upload<'py>(
+pub(super) fn mcp_reuse_upload<'py>(
     db: &Obj<'py>,
     report: &Obj<'py>,
     file: &Obj<'py>,
@@ -270,7 +274,7 @@ fn mcp_reuse_upload<'py>(
 }
 
 #[pyfunction]
-fn mcp_save_upload<'py>(
+pub(super) fn mcp_save_upload<'py>(
     db: &Obj<'py>,
     report: &Obj<'py>,
     file: &Obj<'py>,

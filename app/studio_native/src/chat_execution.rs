@@ -46,7 +46,7 @@ pub(super) fn deadline(
     Ok(None)
 }
 
-fn log<'py>(
+pub(super) fn log<'py>(
     task: &Obj<'py>,
     limits: &Obj<'py>,
     text: &str,

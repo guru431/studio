@@ -193,7 +193,7 @@ fn video_submit_error<'py>(error: &Obj<'py>, conn: &Obj<'py>) -> PyResult<(Obj<'
 }
 
 #[pyfunction]
-fn video_repeat_reply<'py>(
+pub(super) fn video_repeat_reply<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     body: &Obj<'py>,

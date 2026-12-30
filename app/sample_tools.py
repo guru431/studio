@@ -41,17 +41,10 @@ def service(kind, request):
     return send
 
 
-def wav_bytes(raw, *, sample):
-    return core.wave_clean(raw, sample)
-
-
 async def voice(send, files, opts):
-    sample, item = core.sample_voice_fields(files, opts, LANGUAGES, documents)
-    sample = await asyncio.to_thread(wav_bytes, sample, sample=True)
-    result = await send("/v1/audio/speech/clone", method="POST", limit=24 << 20,
-                        json=core.sample_voice_payload(item, sample))
-    audio = core.sample_voice_response(result)
-    return "speech.wav", await asyncio.to_thread(wav_bytes, audio, sample=False)
+    body = await asyncio.to_thread(core.sample_voice_input, files, opts, LANGUAGES, documents)
+    result = await send("/v1/audio/speech/clone", method="POST", limit=24 << 20, json=body)
+    return "speech.wav", await asyncio.to_thread(core.sample_voice_output, result)
 
 
 def graph(source, target, opts, prefix):
@@ -67,23 +60,14 @@ def changed(picture, original):
 
 
 async def face(send, files, opts):
-    (_, src), (_, dst) = files
-    ident, source, target, workflow = core.sample_face_plan(uuid.uuid4, opts, graph)
-    pictures = [await asyncio.to_thread(image_upload.normalize_image, data) for data in (src, dst)]
-    for name, data in zip((source, target), pictures):
-        saved = await send("/upload/image", **core.sample_face_request(name, data))
-        if not core.sample_face_saved(saved, name):
-            raise ValueError()
-    job = await send("/prompt", method="POST", json={"prompt": workflow})
-    key = core.face_job(job)
-    for _ in range(90):
-        params = core.sample_face_download(await send("/history/" + key), key, ident)
-        if params is None:
+    job = await asyncio.to_thread(core.FaceSample, files, opts, uuid.uuid4, graph, image_upload.normalize_image)
+    result = None
+    while step := job.step(result):
+        route, options, pause = step
+        if pause:
             await clock.SLEEP(1)
-            continue
-        data = await send("/view", params=params, raw=True, limit=16 << 20)
-        return "portrait.png", await asyncio.to_thread(changed, data, pictures[1])
-    raise TimeoutError()
+        result = await send(route, **options)
+    return "portrait.png", await asyncio.to_thread(changed, result, job.target)
 
 
 async def run(request, action, files, opts):

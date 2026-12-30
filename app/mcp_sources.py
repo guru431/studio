@@ -92,8 +92,7 @@ async def catalog(session, timeout, *, refresh=False) -> Catalog:
                 prompts = await session.prompts()
         except (HTTPException, TimeoutError):
             log.info("mcp %d: подсказки не прочитаны", session.sid)
-    item = Catalog(clock.NOW(), tools, session.instructions, prompts, session.capabilities, session.trimmed)
-    core.mcp_cache_put(CACHE, key, item, CACHE_KEEP)
+    item = core.mcp_publish_catalog(CACHE, key, session, tools, prompts, (Catalog, clock.NOW, CACHE_KEEP))
     log.info("mcp %d: каталог, инструментов %d", session.sid, len(tools))
     return item
 
