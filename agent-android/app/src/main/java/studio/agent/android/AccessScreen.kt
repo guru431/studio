@@ -13,7 +13,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -23,7 +22,7 @@ import kotlinx.coroutines.withContext
 @Composable
 private fun AccessDialog(title: String, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false,
-        securePolicy = SecureFlagPolicy.SecureOn, decorFitsSystemWindows = false)) {
+        decorFitsSystemWindows = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding(),
                 horizontalAlignment = Alignment.CenterHorizontally) {
@@ -49,8 +48,17 @@ internal fun AccessScreen(permitted: Set<String>, busy: Boolean, permission: (St
         }
         HorizontalDivider()
         Option(tr("Приложения", "Apps"), "apps" in permitted, !busy, Glyph.Apps,
-            tr("В Студии видны только выбранные приложения. Выберите их на вкладке Android.", "Studio sees only the apps you select in the Android tab.")) {
+            tr("Список, запуск и настройки. На вкладке Android выберите отдельные приложения или все сразу.",
+                "List, launch and settings. Select individual apps or all apps on the Android tab.")) {
             permission("apps", it)
+        }
+        Option(tr("Чтение при блокировке", "Read while locked"), "background" in permitted, !busy,
+            detail = tr("Диагностика и список разрешённых приложений. Для запуска разблокируйте телефон.",
+                "Diagnostics and allowed apps. Unlock the phone to launch apps.")) { permission("background", it) }
+        Option(tr("Управление устройством", "Device controls"), "controls" in permitted, !busy, Glyph.Phone,
+            tr("Громкость, плеер, экран, сеть, камера, фонарик, вибрация и часы. Каждое изменение подтверждайте на телефоне.",
+                "Volume, playback, display, network, camera, torch, vibration and clock. Approve each change on this phone.")) {
+            permission("controls", it)
         }
         HorizontalDivider()
         Option(tr("Черновики", "Drafts"), "drafts" in permitted, !busy, Glyph.Draft,
@@ -59,7 +67,7 @@ internal fun AccessScreen(permitted: Set<String>, busy: Boolean, permission: (St
         }
         HorizontalDivider()
         Option(tr("Просмотр PDF", "PDF preview"), "pdf" in permitted, !busy, Glyph.Doc,
-            tr("По просьбе агент найдёт последний PDF и покажет первую страницу. С согласия передаст её модели для описания.", "Ask the agent for the newest PDF to preview page one. The model can describe it with your approval.")) {
+            tr("Первая страница указанного файла в проекте папки", "First page of a specified file in a folder project")) {
             permission("pdf", it)
         }
         HorizontalDivider()
@@ -68,6 +76,9 @@ internal fun AccessScreen(permitted: Set<String>, busy: Boolean, permission: (St
                 "Folder projects only. Edits, deletion and APK installation need approval here")) {
             permission("files", it)
         }
+        Option(tr("Проекты накопителей", "Storage projects"), "storage" in permitted, !busy, Glyph.Folder,
+            tr("Включает файлы для помощника. Чтение и запись во всей общей памяти, включая папки вне корня проектов.",
+                "Enables assistant files. Read and write shared storage, including outside your project root.")) { permission("storage", it) }
     }
     Panel {
         Heading(tr("Экран", "Screen"))
@@ -112,6 +123,14 @@ private fun SystemPermissions(settings: (String) -> Unit) {
         Hint(tr("Состояние разрешений в Android. Мост использует их только для включённых функций.",
             "Current Android permissions. The bridge only uses them for enabled features."))
         key(focused) {
+            Summary(Glyph.Phone, tr("Изменение системных настроек", "Modify system settings"),
+                status(Settings.System.canWrite(app)) + " · " + tr("яркость, поворот, тайм-аут", "brightness, rotation, timeout")) {
+                settings(Settings.ACTION_MANAGE_WRITE_SETTINGS)
+            }
+            Summary(Glyph.Photo, tr("Камера и фонарик", "Camera and flashlight"),
+                status(granted(android.Manifest.permission.CAMERA))) { settings(Settings.ACTION_APPLICATION_DETAILS_SETTINGS) }
+            Summary(Glyph.Folder, tr("Доступ ко всем файлам", "All files access"),
+                status(allFilesGranted())) { settings(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION) }
             Summary(Glyph.Person, tr("Доступ к контактам", "Contact access"),
                 access(android.Manifest.permission.READ_CONTACTS, android.Manifest.permission.WRITE_CONTACTS))
             Summary(Glyph.Draft, tr("Доступ к календарю", "Calendar access"),
@@ -140,15 +159,43 @@ internal fun AndroidSettings(app: Agent, permitted: Set<String>, apps: List<Stri
                              allow: (String, Boolean) -> Unit, reader: String?, selectReader: (String?) -> Unit) {
     var permissions by remember { mutableStateOf(false) }
     var choose by remember { mutableStateOf(false) }
+    var maximum by remember { mutableStateOf(false) }
+    val all = "all_apps" in permitted && "apps" in permitted
+    val focused = LocalWindowInfo.current.isWindowFocused
     Panel {
         Heading(tr("Доступ к телефону", "Phone access"))
-        Action(tr("Разрешения Android", "Android permissions"), Glyph.Shield) { permissions = true }
-        Hint(tr("Здесь вы выбираете, с какими приложениями могут работать Студия и агент. Отдельные права нужны для экрана и уведомлений.",
-            "Choose which apps Studio and the agent can use. Screen and notification access require separate permissions."))
-        if ("apps" !in permitted) Hint(tr("Доступ выключен. Чтобы его дать, включите «Приложения» в разрешениях.",
-            "Access is off. Turn on Apps in permissions to grant access."))
-        Action(tr("Выбрать приложения", "Select apps") + " · " + apps.size, Glyph.Apps, style = Style.Outline) { choose = true }
+        Action(tr("Максимальный доступ", "Maximum access"), Glyph.Shield, enabled = !busy) { maximum = true }
+        Action(tr("Разрешения Android", "Android permissions"), Glyph.Settings, style = Style.Outline) { permissions = true }
+        Option(tr("Все приложения", "All apps"), all, !busy, Glyph.Apps,
+            tr("Включая новые. После отключения вернётся ваш список.", "Includes new apps. Turn off to restore your selection.")) {
+            permission("all_apps", it)
+        }
+        if (!all) Action(tr("Выбрать приложения", "Select apps") + " · " + apps.size, Glyph.Apps, style = Style.Outline) { choose = true }
+        key(focused) {
+            val gallery = app.galleryAccess()
+            Option(tr("Галерея", "Gallery"), "gallery" in permitted, !busy, Glyph.Photo, when {
+                "gallery" !in permitted -> tr("Фото и видео по альбому, имени или дате", "Photos and videos by album, name or date")
+                gallery == GalleryAccess.Full -> tr("Все фото и видео", "All photos and videos")
+                gallery == GalleryAccess.Limited -> tr("Ограниченный доступ", "Limited access")
+                else -> tr("Нет разрешения Android", "Android permission missing")
+            }) { permission("gallery", it) }
+            if ("gallery" in permitted && gallery != GalleryAccess.Full)
+                Action(tr("Изменить доступ к галерее", "Change gallery access"), Glyph.Photo, enabled = !busy) { permission("gallery", true) }
+            Summary(Glyph.Folder, tr("Доступ ко всем файлам", "All files access"),
+                if (allFilesGranted() && "storage" in permitted)
+                    tr("Включён для накопителей", "Storage projects enabled")
+                else tr("Разрешить помощнику чтение и запись во всей общей памяти", "Allow the assistant to read and write shared storage")) {
+                if ("storage" !in permitted) permission("storage", true)
+                else settings(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+            }
+        }
     }
+    if (maximum) AlertDialog(onDismissRequest = { maximum = false },
+        title = { Text(tr("Максимальный доступ", "Maximum access")) },
+        text = { Text(tr("Включить Studio CLI, диагностику и список при блокировке, все приложения, камеру, звук, экран и ввод, файлы накопителей, галерею, уведомления, контакты и календарь? Подтвердите запросы Android. Специальные возможности, доступ к уведомлениям и изменение настроек включаются отдельно.",
+            "Enable Studio CLI, diagnostics and app list while locked, all apps, camera, sound, screen and input, shared storage, gallery, notifications, contacts and calendar? Confirm Android prompts. Enable accessibility, notification access and settings changes separately.")) },
+        confirmButton = { TextButton(onClick = { maximum = false; permission("maximum", true) }) { Text(tr("Включить", "Enable")) } },
+        dismissButton = { TextButton(onClick = { maximum = false }) { Text(tr("Отмена", "Cancel")) } })
     if (permissions) AccessDialog(tr("Разрешения Android", "Android permissions"), { permissions = false }) {
         Page { AccessScreen(permitted, busy, permission, settings) }
     }
@@ -165,17 +212,19 @@ internal fun AndroidSettings(app: Agent, permitted: Set<String>, apps: List<Stri
         if (!sharing) {
             Hint(tr("Подтвердите показ экрана и откройте выбранное приложение. В Студии откройте сведения о телефоне и нажмите «Экран».",
                 "Confirm screen sharing and switch to a selected app. In Studio open phone details and tap Screen."))
-            Action(tr("Начать трансляцию", "Start sharing"), Glyph.Play, enabled = online && "apps" in permitted && apps.isNotEmpty(), click = share)
+            Action(tr("Начать трансляцию", "Start sharing"), Glyph.Play, enabled = online && "apps" in permitted && (all || apps.isNotEmpty()), click = share)
         } else {
             Hint(if (owner) tr("Управляет владелец", "Owner has control") else tr("Идёт трансляция", "Sharing screen"))
             Action(tr("Завершить трансляцию", "End sharing"), Glyph.Stop, style = Style.Stop) { app.screen.close() }
         }
     }
-    if ("pdf" in permitted && (reader != null || "apps" in permitted && apps.isNotEmpty())) {
+    if ("pdf" in permitted && (reader != null || "apps" in permitted && (all || apps.isNotEmpty()))) {
         val context = LocalContext.current
         val readers by produceState<List<String>>(emptyList(), apps, permitted) {
             value = withContext(Dispatchers.IO) {
-                if ("apps" in permitted) apps.filter { context.pdfReader(it) != null } else emptyList()
+                val candidates = if (all) context.packageManager.queryIntentActivities(context.pdfIntent(), PackageManager.MATCH_DEFAULT_ONLY)
+                    .map { it.activityInfo.packageName }.distinct() else apps
+                if ("apps" in permitted) candidates.filter { context.pdfReader(it) != null } else emptyList()
             }
         }
         Panel {
@@ -218,9 +267,10 @@ private fun ColumnScope.AppPicker(apps: List<String>, busy: Boolean, allow: (Str
         value = withContext(Dispatchers.IO) {
             val pm = context.packageManager
             val home = pm.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
-            (home + pm.queryIntentActivities(context.pdfIntent(), android.content.pm.PackageManager.MATCH_DEFAULT_ONLY))
-                .filter { it.activityInfo.packageName != context.packageName }.distinctBy { it.activityInfo.packageName }
-                .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }.sortedBy { it.second }
+                .map { it.activityInfo.packageName }.toSet()
+            pm.getInstalledApplications(0).filter { it.packageName != context.packageName }
+                .map { it.packageName to it.loadLabel(pm).toString() }
+                .sortedWith(compareBy({ it.first !in home }, { it.second }, { it.first }))
         }
     }
     AppList(launcher, apps, busy, allow)

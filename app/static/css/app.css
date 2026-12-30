@@ -2320,12 +2320,12 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
   display: flex; flex-direction: column; background: var(--surface-side); border-right: 1px solid var(--line); }
 .code-panel-agents { flex: none; box-sizing: border-box; height: var(--code-agents-size, auto);
   max-height: var(--code-agents-size, 42%); overflow-y: auto; scrollbar-gutter: stable; scrollbar-color: var(--text-2) transparent;
-  padding: var(--space-5) var(--space-4) var(--space-4); border-bottom: 1px solid var(--line); }
+  padding: var(--space-3) var(--space-4) var(--space-1); border-bottom: 1px solid var(--line); }
 .code-panel-divider { flex: none; display: flex; padding-inline-end: var(--space-4); gap: var(--space-3); }
 .code-panel-split { flex: 1; display: grid; place-items: center; min-height: 14px; cursor: ns-resize; touch-action: none; }
 .code-panel-split::after { content: ''; width: 28px; height: 2px; border-radius: 2px; background: var(--text-2); }
-#code-agent-order { min-height: var(--h-sm); padding: 0 var(--space-3); font-size: var(--fs-xs); background: none; border-color: transparent; }
-#code-agent-order svg.ico { width: 16px; height: 16px; }
+#code-agent-order { min-height: 20px; padding: 0 var(--space-2); gap: var(--space-1); line-height: 1.15; font-size: var(--fs-xs); background: none; border-color: transparent; }
+#code-agent-order svg.ico { width: 14px; height: 14px; }
 #code-agent-order[aria-expanded="true"] { color: var(--accent); background: var(--accent-soft); }
 @media (hover: hover) { #code-agent-order:hover { background: var(--surface-2); } }
 .code-agents.ordering .code-agent-row { column-gap: var(--space-2); }
@@ -2335,7 +2335,7 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-agent-row.drop-above { box-shadow: inset 0 2px var(--accent); }
 .code-agent-row.drop-below { box-shadow: inset 0 -2px var(--accent); }
 @media (pointer: coarse) {
-  #code-agent-order { min-height: var(--h-touch); }
+  #code-agent-order { min-height: 28px; }
   .code-agent-up, .code-agent-down { width: var(--h-touch); min-height: var(--h-touch); }
 }
 .code-panel-body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-2); }
@@ -2447,6 +2447,11 @@ body.solo { display: grid; place-items: center; padding: var(--space-7); }
 .code-agent-update .ico, .code-agent-desktop .ico, .code-agent-terminal .ico { width: 18px; height: 18px; }
 .code-agent-update-status { flex-basis: 100%; padding: 0 var(--space-4) 5px; font-size: var(--fs-2xs); overflow-wrap: anywhere; }
 .code-terminal-url { overflow-wrap: anywhere; }
+.bridge-terminal { height: clamp(150px, 48dvh, 640px); min-width: 0; overflow: hidden; background: #101114; padding: 4px; direction: ltr; }
+.bridge-terminal .xterm { height: 100%; }
+.bridge-terminal .xterm textarea { font: inherit; }
+.bridge-keys { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.bridge-keys .btn { padding: 0 var(--space-3); min-height: var(--h-sm); }
 .code-agent-info, .code-agent-desktop, .code-agent-terminal { flex:none; display:grid; place-items:center; width:28px; min-height:30px; padding:var(--space-1);
   border:0; background:transparent; color:var(--text-2); }
 @media (hover: hover) { :is(.code-agent-info, .code-agent-desktop, .code-agent-terminal):hover { color:var(--text-1); background:var(--surface-2); } }

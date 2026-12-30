@@ -1,3 +1,4 @@
 <paths>
     <cache-path name="update" path="updates/"/>
+    <cache-path name="playback" path="playback/"/>
 </paths>

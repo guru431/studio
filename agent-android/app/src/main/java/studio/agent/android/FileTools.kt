@@ -8,7 +8,7 @@ import kotlinx.serialization.json.*
 
 internal fun AndroidPhone.fileTools(pid: String) = buildList {
     val folder = store.get("folder/$pid") ?: return@buildList
-    if (folder.str("uri") == null) return@buildList
+    if (!folder.connected() || folder.str("volume") != null && !volumes().containsKey(folder.str("volume"))) return@buildList
     add(tool("file_list", "List a connected folder. Use / for the root.", "directory"))
     add(tool("file_read", "Inspect size, SHA-256 version and optionally UTF-8 text. format: info or text.", "path", "format"))
     add(tool("media_info", "Read audio or video duration, dimensions and format.", "path"))
@@ -39,7 +39,7 @@ internal suspend fun AndroidPhone.fileTool(task: Task, name: String, args: JsonO
     if (name == "file_list") {
         disclose(task, name, description)
         checkFolder()
-        val files = target(pid, args.need("directory").let { if (it == "/") "" else it }).listFiles()
+        val files = target(pid, args.need("directory").let { if (it == "/") "" else it }).safeChildren()
         checkFolder()
         return outcome("ok", tr("Содержимое папки", "Folder contents"), obj("items" to files.take(100).map {
             obj("name" to it.name, "dir" to it.isDirectory, "mime" to it.type, "bytes" to it.length())
@@ -209,7 +209,14 @@ private suspend fun AndroidPhone.media(task: Task, name: String, args: JsonObjec
         writable(task)
         approve(task, tr("Воспроизвести на телефоне", "Play on the phone"), details, local = true)
         verify()
-        return openLocal(task, file.uri, mime)
+        if (file.uri.scheme != "file") return openLocal(task, file.uri, mime)
+        val contents = bytes(file, 10 * MIB)
+        verify()
+        val copy = java.io.File(app.cacheDir, "playback").apply { mkdirs() }
+            .resolve(fresh() + "." + android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime))
+        copy.writeBytes(contents)
+        verify()
+        return openLocal(task, androidx.core.content.FileProvider.getUriForFile(app, app.packageName + ".updates", copy), mime)
     }
     if (name == "media_info") disclose(task, name, details)
     verify()

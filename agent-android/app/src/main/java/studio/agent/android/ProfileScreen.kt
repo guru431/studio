@@ -47,6 +47,7 @@ internal fun ProfileScreen(data: JsonObject, running: Boolean, busy: Boolean, tr
     }
     Panel {
         var pin by remember { mutableStateOf("") }
+        if (pin.isNotEmpty()) SecureWindow()
         Heading(tr("PIN моста", "Bridge PIN"))
         PinEntry(pin) { pin = it }
         Action(if (tries >= 5) tr("Разблокировать и сменить PIN", "Unlock and change PIN") else tr("Сменить PIN", "Change PIN"),

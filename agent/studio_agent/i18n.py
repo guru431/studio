@@ -372,6 +372,9 @@ EN = {
     "Переподключиться к Студии": "Reconnect to Studio",
     "Журнал": "Log",
     "SSH и веб-консоль": "SSH and web console",
+    "Терминал через мост": "Terminal over the bridge",
+    "Запустите мост и задайте PIN.": "Start the bridge and set a PIN.",
+    "Разрешить владельцу один терминал с правами вашего пользователя на 2 минуты для подключения? Нет завершит сеанс. [да/нет] ": "Allow the owner to open one terminal as your user within 2 minutes? No ends the session. [yes/no] ",
     "Закрыть меню": "Close menu",
     "остановлен": "stopped",
     "Студия: {0} (версия {1})\nУчётная запись: {2}\nКомпьютер: {3} (ID {4})\nПапки проектов: {5}\n"

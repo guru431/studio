@@ -24,6 +24,8 @@ export function contextView(host, { chat, engine, project, messages, onCache }) 
     'aria-labelledby': 'code-context-title' }, el('h2', { id: 'code-context-title' }, tr("Сессия и контекст")), content,
   el('p', { class: 'muted small' }, engine === 'opencode'
     ? tr('Контекст — текущая заполненность окна. Токены накапливаются по завершённым запросам из Студии; запросы из других приложений в эту сумму не входят. Стоимость всей сессии сообщает OpenCode.')
+    : engine === 'antigravity'
+      ? tr("Токены основного агента за ход и сессию включают повторное чтение кэша. Расход субагентов показан в подзадачах. Заполнение контекста считается отдельно.")
     : engine === 'deepseek'
       ? tr("Контекст — текущая заполненность окна. Токены накапливаются по завершённым запросам из Студии; запросы из других приложений в эту сумму не входят.")
       : tr("Контекст — текущая заполненность окна. Расход токенов — накопленный за сессию, включая повторное чтение контекста. Данные сообщает помощник.")),
@@ -69,7 +71,8 @@ export function contextView(host, { chat, engine, project, messages, onCache }) 
       [tr("Занято токенов"), number(context?.used)],
       [tr("Свободно токенов"), number(context ? Math.max(0, context.limit - context.used) : null)],
       [tr("Заполнено"), Number.isFinite(context?.percent) ? `${number(context.percent)}%` : tr("Не сообщается")],
-      [['opencode', 'deepseek', 'antigravity', 'pi'].includes(engine) ? tr('Токены завершённых ходов Студии')
+      [engine === 'antigravity' ? tr("Токены основного агента в Студии")
+        : ['opencode', 'deepseek', 'pi'].includes(engine) ? tr('Токены завершённых ходов Студии')
         : tr("Потрачено токенов за сессию"), number(usage.total)],
       [tr("Входные токены"), number(usage.input)], [tr("Выходные токены"), number(usage.output)],
       [tr("Рассуждения, токенов"), number(usage.reasoning)],

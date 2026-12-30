@@ -58,8 +58,9 @@ def test_kotlin_turn_through_fastapi(tmp_path, monkeypatch, scenario):
         assert not image or image not in json.dumps(body) and "JVBER" not in json.dumps(body)
         calls.append(body)
         if len(calls) == 1:
-            name = "device_status" if scenario == "battery" else "latest_pdf"
-            block = {"type": "tool_use", "name": name, "input": {}, "id": "test-call"}
+            name = "device_status" if scenario == "battery" else "pdf_preview"
+            args = {} if scenario == "battery" else {"path": "test.pdf"}
+            block = {"type": "tool_use", "name": name, "input": args, "id": "test-call"}
         else:
             assert len(calls) == (3 if scenario == "consent" else 2)
             result = body["messages"][-1]["content"][0]

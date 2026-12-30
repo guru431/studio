@@ -51,9 +51,6 @@ internal fun Context.pdfReader(pkg: String): ComponentName? {
     return ComponentName(pkg, activity.name)
 }
 
-private fun AndroidPhone.newest(project: String) = newestPdf(target(project, "").listFiles()
-    .filter { it.isFile && it.type == PDF }.map { it to it.lastModified() })
-
 internal fun renderFirstPage(fd: ParcelFileDescriptor): Pair<Bitmap, Int> = PdfRenderer(fd).use { pdf ->
     pdf.openPage(0).use { page ->
         val scale = 1280.0 / maxOf(page.width, page.height)
@@ -64,21 +61,23 @@ internal fun renderFirstPage(fd: ParcelFileDescriptor): Pair<Bitmap, Int> = PdfR
     }
 }
 
-internal suspend fun AndroidPhone.latestPdf(task: Task, project: String, selected: Boolean): JsonObject {
+internal suspend fun AndroidPhone.previewPdf(task: Task, path: String): JsonObject {
     writable(task)
+    val project = task.pid
     val folder = store.get("folder/$project") ?: unsupported()
-    val (file, stamp) = newest(project)
+    val file = target(project, path)
+    if (!file.isFile || file.type != PDF) unsupported()
+    val stamp = file.lastModified()
     val name = file.name ?: unsupported()
     if (components(name).size != 1 || name.any { it in '\u202a'..'\u202e' || it in '\u2066'..'\u2069' }) invalid()
-    fun readerPackage() = if (selected) store.get("pdf_reader")?.need("package") else null
+    fun readerPackage() = store.get("pdf_reader")?.need("package")
     val pkg = readerPackage()
-    val details = obj("folder" to folder["name"], "file" to name, "page" to 1, "modified" to stamp)
+    val details = obj("folder" to folder["name"], "file" to path, "page" to 1, "modified" to stamp)
     fun valid() {
         checkAccess(task.actionable() && !app.locked() && app.online.value && store.enabled("cli") && store.enabled("pdf") &&
-            store.get("folder/$project") == folder && readerPackage() == pkg &&
-            (!selected || app.pdfFolder.value == project))
-        val (latest, modified) = newest(project)
-        if (latest.uri != file.uri || modified != stamp || target(project, name).uri != file.uri) stale()
+            store.get("folder/$project") == folder && readerPackage() == pkg)
+        val current = target(project, path)
+        if (current.uri != file.uri || current.lastModified() != stamp) stale()
     }
     if (pkg == null) {
         if (task.mode != "auto") approve(task, tr("Показать первую страницу на телефоне", "Show the first page on the phone"), details)

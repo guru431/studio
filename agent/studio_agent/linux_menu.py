@@ -166,6 +166,10 @@ def dispatch(ctrl, op, value):
         ctrl.request_quit()
     elif op == "reconnect":
         ctrl.restart_link()
+    elif op == "console" and type(value) is bool:
+        if not ctrl.agent or not ctrl.agent.has_pin:
+            raise ValueError(tr("Запустите мост и задайте PIN."))
+        ctrl.agent.console.allow(value)
     elif op == "terminal":
         from . import linux_terminal
         if value is None:
@@ -331,6 +335,9 @@ def _action(h, choice):
         with (h / "agent.log").open("rb") as log:
             log.seek(max(0, os.fstat(log.fileno()).st_size - 16 * 1024))
             print(log.read(16 * 1024).decode("utf-8", "replace"))
+    elif choice == "21":
+        enable = yes(input(tr("Разрешить владельцу один терминал с правами вашего пользователя на 2 минуты для подключения? Нет завершит сеанс. [да/нет] ")))
+        return invoke(h, "console", enable)
     elif choice == "19":
         from . import linux_terminal
         try:
@@ -363,7 +370,7 @@ MENU = ((1, "Состояние и проверка CLI"), (20, "Агенты"),
         (11, "Разрешить рабочий стол / выбрать экраны"), (12, "Выключить рабочий стол"),
         (13, "Завершить текущий сеанс экрана"), (14, "Отменить подготовку обновления"), (15, "Отвязать компьютер"),
         (16, "Переподключиться к Студии"), (17, "Выйти сейчас"), (18, "Журнал"), (19, "SSH и веб-консоль"),
-        (0, "Закрыть меню"))
+        (21, "Терминал через мост"), (0, "Закрыть меню"))
 
 
 def menu(h):

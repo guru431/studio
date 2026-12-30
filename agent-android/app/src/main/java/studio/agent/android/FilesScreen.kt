@@ -13,18 +13,42 @@ internal fun removalHint() = tr(
     "The bridge will revoke folder access. Files and chats will be kept. Restore the project in bridge settings.")
 
 @Composable
+internal fun NewFolder(root: JsonObject, busy: Boolean, create: (String) -> Unit) {
+    var title by remember(root) { mutableStateOf("") }
+    Hint(tr("Новая подпапка в ", "New subfolder in ") + root.need("name"))
+    Entry(tr("Имя папки", "Folder name"), title, Glyph.Folder, done = true) { title = it.take(100) }
+    Action(tr("Создать проект", "Create project"), Glyph.Plus, enabled = !busy && title.isNotBlank()) {
+        create(title.trim())
+        title = ""
+    }
+}
+
+@Composable
 internal fun FolderSettings(folders: List<JsonObject>, busy: Boolean, addFiles: Boolean, setAddFiles: (Boolean) -> Unit,
+                            root: JsonObject?, pickRoot: () -> Unit, clearRoot: () -> Unit, refresh: () -> Unit,
+                            create: (String) -> Unit, reconnect: (JsonObject) -> Unit, volumesEnabled: Boolean,
                             pickFolder: (String?) -> Unit, rename: (JsonObject, String) -> Unit,
                             disconnect: (JsonObject, Boolean) -> Unit, restore: (JsonObject) -> Unit) {
     var removal by remember { mutableStateOf<JsonObject?>(null) }
     Panel {
-        Heading(tr("Папки проектов", "Project folders"))
-        Hint(tr("Одна папка — один проект. При повторном выборе сохранятся название и чаты.",
-            "One project per folder. Selecting it again keeps its name and chats."))
+        Heading(tr("Корень проектов", "Project root"))
+        Hint(tr("Каждая прямая подпапка станет проектом. Новые папки появятся при обновлении списка без дополнительных запросов.",
+            "Each immediate subfolder becomes a project. New folders appear when you refresh the list, without extra prompts."))
+        if (root != null) Summary(Glyph.Folder, root.need("name"), if (root.flag("upload"))
+            tr("Чтение и запись", "Read and write") else tr("Только чтение", "Read only"))
+        if (volumesEnabled) Hint(tr("Проект накопителя отдельно открывает всю общую память, в том числе отключённые здесь папки.",
+            "The storage project separately exposes shared storage, including folders disconnected here."))
         Option(tr("Запись в папку", "Write to folder"), addFiles, !busy,
             detail = tr("Для следующего выбора. Владелец сможет добавлять, править и заменять файлы из Студии.",
                 "For your next selection. The owner can add, edit and replace files from Studio."), change = setAddFiles)
-        Action(tr("Подключить папку", "Connect folder"), Glyph.Plus, enabled = !busy) { pickFolder(null) }
+        Action(if (root == null) tr("Выбрать корень", "Choose root") else tr("Сменить корень", "Change root"),
+            Glyph.Folder, enabled = !busy, click = pickRoot)
+        if (root != null) {
+            if (root.flag("upload")) NewFolder(root, busy, create)
+            Action(tr("Обновить проекты", "Refresh projects"), Glyph.Globe, enabled = !busy, style = Style.Outline, click = refresh)
+            Action(tr("Отключить корень", "Disconnect root"), Glyph.Close, enabled = !busy, style = Style.Outline, click = clearRoot)
+        }
+        Action(tr("Добавить отдельную папку", "Add separate folder"), Glyph.Plus, enabled = !busy, style = Style.Outline) { pickFolder(null) }
     }
     for (row in folders.filterNot { it.flag("removed") }) key(row.need("pid")) {
         val id = row.need("pid")
@@ -34,7 +58,8 @@ internal fun FolderSettings(folders: List<JsonObject>, busy: Boolean, addFiles: 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) {
                     Summary(Glyph.Folder, name, id.take(6) + " · " + when {
-                        row.str("uri") == null -> tr("Доступ отозван", "Access revoked")
+                        !row.connected() -> tr("Доступ отозван", "Access revoked")
+                        row.str("volume") != null && !volumesEnabled -> tr("Нет доступа к накопителю", "Storage access missing")
                         row.flag("edit") -> tr("Чтение и запись", "Read and write")
                         row.flag("upload") -> tr("Чтение и добавление", "Read and add")
                         else -> tr("Только чтение", "Read only")
@@ -52,13 +77,17 @@ internal fun FolderSettings(folders: List<JsonObject>, busy: Boolean, addFiles: 
                     rename(row, title.trim())
                 }
             }
-            if (row.str("uri") != null) {
+            if (row.connected()) {
                 Action(tr("Отозвать доступ", "Revoke access"), Glyph.Close, enabled = !busy, style = Style.Outline) {
                     disconnect(row, false)
                 }
             } else {
                 Hint(tr("Чаты остались. Для доступа к файлам выберите исходную папку.", "Chats are kept. Choose the original folder to restore file access."))
-                Action(tr("Подключить снова", "Reconnect folder"), Glyph.Folder, enabled = !busy) { pickFolder(id) }
+                if (row.flag("revoked") && (root != null || row.str("source")?.startsWith("volume/") == true))
+                    Action(tr("Вернуть доступ через корень или накопитель", "Reconnect via root or storage"), Glyph.Folder,
+                        enabled = !busy) { reconnect(row) }
+                if (row.str("source")?.startsWith("volume/") != true)
+                    Action(tr("Подключить снова", "Reconnect folder"), Glyph.Folder, enabled = !busy) { pickFolder(id) }
             }
             Action(tr("Убрать проект", "Remove project"), Glyph.Trash, enabled = !busy, style = Style.Danger) { removal = row }
         }
@@ -85,19 +114,7 @@ internal fun FolderSettings(folders: List<JsonObject>, busy: Boolean, addFiles: 
 }
 
 @Composable
-internal fun MediaChoices(folders: List<JsonObject>, selected: String, photo: JsonObject?, busy: Boolean,
-                          pdf: Boolean, select: (String) -> Unit, pickPhoto: () -> Unit, revokePhoto: (JsonObject) -> Unit) {
-    if (pdf) Panel {
-        Heading(tr("Папка для поиска PDF", "PDF search folder"))
-        Hint(tr("Если в «Управлении телефоном» попросите найти последний PDF, агент покажет первую страницу. Выбор действует одно задание. В чате папки выбор не нужен.",
-            "Ask Phone control for the latest PDF to preview its first page. Select a folder for one task. Folder chats use their own folder."))
-        val connected = folders.filter { it.str("uri") != null }
-        if (connected.isEmpty()) Hint(tr("Подключите папку в настройках.", "Connect a folder in Settings."))
-        for (row in connected) {
-            val id = row.need("pid")
-            Option(row.need("name"), selected == id, !busy, Glyph.Folder, id.take(6)) { select(if (it) id else "") }
-        }
-    }
+internal fun PhotoChoice(photo: JsonObject?, busy: Boolean, pickPhoto: () -> Unit, revokePhoto: (JsonObject) -> Unit) {
     Panel {
         Heading(tr("Фото для анализа", "Photo analysis"))
         Hint(tr("Отправка фото модели требует отдельного согласия.", "Sharing the photo with a model requires separate approval."))

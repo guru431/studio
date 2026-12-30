@@ -123,6 +123,8 @@ class StudioUiTest {
             }
         }
         ui.onNodeWithText("Настройки").performTouchInput { click() }
+        ui.onNodeWithText("English").assertIsDisplayed()
+        ui.onNodeWithText("Русский").assertIsDisplayed()
         ui.onNodeWithText("Тёмная").performScrollTo().performClick()
         ui.onNodeWithText("3").performScrollTo().performClick()
         ui.onNodeWithText("Автозапуск после перезагрузки").performScrollTo().performClick()
@@ -138,6 +140,44 @@ class StudioUiTest {
         ui.onNodeWithText("Календарь").performScrollTo().assertIsDisplayed()
         ui.onNodeWithText("Готово").performClick()
         ui.onNodeWithText("Календарь").assertDoesNotExist()
+    }
+
+    @Test fun storageAndAppAccessRequireExplicitChoices() {
+        val app = host.get().application as Agent
+        val grants = mutableListOf<String>()
+        var title = ""
+        screen {
+            Page {
+                NewFolder(obj("name" to "Example"), false) { title = it }
+                AndroidSettings(app, emptySet(), emptyList(), false, { key, yes ->
+                    assertTrue(yes)
+                    grants += key
+                }, {}, {}, { _, _ -> }, null, {})
+            }
+        }
+        ui.onNodeWithText("Создать проект").assertIsNotEnabled()
+        ui.onAllNodes(hasSetTextAction())[0].performTextReplacement("Demo")
+        ui.onNodeWithText("Создать проект").performClick()
+        ui.onNodeWithText("Все приложения").performScrollTo().performClick()
+        ui.onNodeWithText("Галерея").performScrollTo().performClick()
+        ui.onNodeWithText("Максимальный доступ").performScrollTo().performClick()
+        ui.runOnIdle {
+            assertEquals("Demo", title)
+            assertEquals(listOf("all_apps", "gallery"), grants)
+        }
+        ui.onNodeWithText("Включить").performClick()
+        ui.runOnIdle { assertEquals("maximum", grants.last()) }
+    }
+
+    @Test fun languageChoiceUsesAndroidAndScreenshotsReturnAfterLeavingSecretEntry() {
+        val app = host.get().application as Agent
+        var secret by mutableStateOf(false)
+        screen { LanguageChoice(); if (secret) SecureWindow() }
+        ui.onNodeWithText("English").performClick()
+        ui.runOnIdle { assertEquals("en", app.language()); secret = true }
+        fun secure() = host.get().window.attributes.flags and android.view.WindowManager.LayoutParams.FLAG_SECURE != 0
+        ui.runOnIdle { assertTrue(secure()); secret = false }
+        ui.runOnIdle { assertFalse(secure()) }
     }
 
     @Test
@@ -159,12 +199,9 @@ class StudioUiTest {
         val folder = obj("uri" to "content://example.org/tree/test", "upload" to true)
         store.put("folder/$pid", folder)
         store.put("permission/pdf", obj("allowed" to true))
-        assertTrue("latest_pdf" in tools(pid))
-        assertFalse("latest_pdf" in tools(root))
-        app.pdfFolder.value = pid
-        assertTrue("latest_pdf" in tools(root))
+        assertTrue("pdf_preview" in tools(pid))
+        assertFalse("pdf_preview" in tools(root))
         store.remove("permission/pdf")
-        app.pdfFolder.value = ""
         store.put("permission/apps", obj("allowed" to true))
         store.put("permission/window", obj("allowed" to true))
         store.put("permission/notifications", obj("allowed" to true))

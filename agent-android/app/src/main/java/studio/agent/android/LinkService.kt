@@ -25,6 +25,26 @@ class BootReceiver : BroadcastReceiver() {
 }
 
 class Agent : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        applyLanguage()
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyLanguage()
+    }
+
+    fun language() = if (android.os.Build.VERSION.SDK_INT >= 33)
+        getSystemService(android.app.LocaleManager::class.java).applicationLocales[0]?.language.orEmpty()
+    else preferences.getString("language", "").orEmpty()
+
+    fun applyLanguage() {
+        if (android.os.Build.VERSION.SDK_INT < 33)
+            java.util.Locale.setDefault(language().takeIf { it.isNotEmpty() }?.let { java.util.Locale.forLanguageTag(it) }
+                ?: android.content.res.Resources.getSystem().configuration.locales[0])
+    }
+
     val http = OkHttpClient.Builder()
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
         .pingInterval(20, TimeUnit.SECONDS).build()
@@ -43,9 +63,10 @@ class Agent : Application() {
     val manualLock = Any()
     val decision = MutableStateFlow<Decision?>(null)
     val preview = MutableStateFlow<android.graphics.Bitmap?>(null)
-    val pdfFolder = MutableStateFlow("")
     val update = MutableStateFlow<JsonObject?>(null)
     val screen = PhoneScreen(this)
+    internal val terminal by lazy { PhoneTerminal(this) }
+    internal val torch by lazy { Torch(this) }
     val privileges = Privileges(this)
     @Volatile var windows: WindowService? = null
     @Volatile var alerts: Alerts? = null
@@ -93,9 +114,14 @@ class Agent : Application() {
         if (code != 204 && code != 401) refuse("error", tr("Отключено локально. Отзыв не подтверждён", "Disconnected locally. Revocation is unconfirmed"))
         val store = vault.device(binding)
         store.rows("folder/").forEach { releaseFolder(it) }
+        store.get("projects_root")?.let { releaseFolder(it) }
+        cancelUnlockWatch()
         store.get("photo")?.let { releaseFolder(it) }
+        java.io.File(cacheDir, "playback").listFiles()?.forEach { it.delete() }
         vault.transaction {
             store.remove("folder/")
+            store.remove("projects_root")
+            store.remove("report/")
             store.remove("photo")
             store.remove("pin")
             store.remove("permission/")
@@ -105,7 +131,6 @@ class Agent : Application() {
             store.remove("system_backup/")
             vault.remove("binding")
         }
-        pdfFolder.value = ""
         preferences.edit { remove("boot"); remove("connect"); remove("limit") }
         task.value = ""
         lastSeen.value = 0L
@@ -127,6 +152,8 @@ class LinkService : Service() {
             app.pending.value = null
             app.preview.value = null
             app.screen.close()
+            app.terminal.close()
+            app.torch.stop()
             app.privileges.revoke()
             app.decision.value?.let { runCatching { it.respond(false) } }
             if (busy()) pause(true)
@@ -204,6 +231,8 @@ class LinkService : Service() {
         app.preview.value = null
         app.privileges.revoke()
         app.screen.close()
+        app.terminal.close()
+        app.torch.stop()
     }
     fun disconnect() { stopTask(); socket?.cancel(); worker?.cancel(); stopSelf() }
     fun busy() = bridge?.busy() == true || app.pending.value != null || app.screen.sharing.value
@@ -216,6 +245,8 @@ class LinkService : Service() {
         app.running.value = false
         app.active.value = emptyList()
         app.screen.close()
+        app.terminal.close()
+        app.torch.stop()
         app.privileges.revoke()
         app.link = null
         app.preview.value = null
@@ -251,6 +282,8 @@ class LinkService : Service() {
                 app.online.value = false
                 app.pending.value = null
                 app.screen.close()
+                app.terminal.close()
+                app.torch.stop()
                 app.privileges.revoke()
             }
             engine.disconnected(code in listOf(4403, 4401, 4409))
@@ -325,6 +358,7 @@ class LinkService : Service() {
                     "close" -> {
                         sessions.close(frame.need("session"))
                         app.screen.close(frame.need("session"))
+                        app.terminal.close(frame.need("session"))
                         app.pending.value?.takeIf { it.str("session") == frame.str("session") }?.let {
                             app.pending.compareAndSet(it, null)
                         }

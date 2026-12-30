@@ -30,7 +30,7 @@ class MainActivity : ComponentActivity() {
     private val app get() = application as Agent
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+        app.applyLanguage()
         enableEdgeToEdge()
         if (savedInstanceState == null && app.preferences.getBoolean("connect", false)) app.startLink()
         setContent {
@@ -58,6 +58,15 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
+internal fun SecureWindow() {
+    val activity = LocalActivity.current ?: return
+    DisposableEffect(activity) {
+        activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    }
+}
+
+@Composable
 private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
     val scope = rememberCoroutineScope()
     var binding by remember { mutableStateOf<JsonObject?>(null) }
@@ -67,7 +76,7 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
     var permitted by remember { mutableStateOf(emptySet<String>()) }
     var apps by remember { mutableStateOf(emptyList<String>()) }
     var reader by remember { mutableStateOf<String?>(null) }
-    val selected by app.pdfFolder.collectAsState()
+    var projectRoot by remember { mutableStateOf<JsonObject?>(null) }
     var photo by remember { mutableStateOf<JsonObject?>(null) }
     var tries by remember { mutableLongStateOf(0L) }
     var loaded by remember { mutableStateOf(false) }
@@ -98,7 +107,11 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
                 binding = data
                 if (data != null) {
                     val store = app.vault.device(data)
-                    folders = withContext(Dispatchers.IO) { store.rows("folder/") }
+                    folders = withContext(Dispatchers.IO) {
+                        AndroidPhone(app, store).refreshFolders()
+                        store.rows("folder/")
+                    }
+                    projectRoot = withContext(Dispatchers.IO) { store.get("projects_root") }
                     photo = withContext(Dispatchers.IO) { store.get("photo") }
                     permitted = withContext(Dispatchers.IO) { store.rows("permission/").filter { it.flag("allowed") }
                         .map { it.need("name") }.toSet() }
@@ -135,7 +148,8 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
             }
         }
     }
-    var addFiles by rememberSaveable { mutableStateOf(false) }
+    var addFiles by rememberSaveable { mutableStateOf(true) }
+    var rootChoice by rememberSaveable { mutableStateOf(false) }
     var restoreId by rememberSaveable { mutableStateOf<String?>(null) }
     var pickerTicket by rememberSaveable { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -143,6 +157,8 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
         val remote = pickerTicket
         val restore = restoreId
         val write = addFiles
+        val pickingRoot = rootChoice
+        rootChoice = false
         pickerTicket = null
         restoreId = null
         if (data != null && (uri != null || remote != null)) reload {
@@ -152,7 +168,8 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
                     ?: refuse("gone", tr("Запрос закрыт", "Request closed"))
                 phone.resolve(ticket, uri != null, uri)
                 if (uri == null) return@reload tr("Выбор отменён", "Selection canceled")
-            } else phone.connectFolder(uri ?: invalid(), write, restore)
+            } else if (pickingRoot) phone.setRoot(uri ?: invalid(), write)
+            else phone.connectFolder(uri ?: invalid(), write, restore)
             tr("Папка доступна владельцу в Студии", "The owner can access this folder in Studio")
         }
     }
@@ -162,6 +179,7 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
     }
     val data = binding
     if (data == null) {
+        SecureWindow()
         Pairing(busy, notice, { notice = "" }) { server, login, password, name, code, pin ->
             reload {
                 app.enroll(server, login, password, name, code, pin)
@@ -172,20 +190,28 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
     }
     val store = app.vault.device(data)
     fun permission(id: String, yes: Boolean) {
-        if (!yes) {
-            app.link?.stopTask()
-            if (id == "pdf") app.pdfFolder.value = ""
-        }
-        reload { store.put("permission/$id", obj("name" to id, "allowed" to yes)); "" }
+        if (!yes) app.link?.stopTask()
+        reload { store.setAccess(id, yes); "" }
     }
+    val manageStorage = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        reload { if (allFilesGranted()) tr("Накопители подключены", "Storage connected")
+            else tr("Нет доступа ко всем файлам", "All files access missing") }
+    }
+    fun storageSettings() {
+        runCatching { manageStorage.launch(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+            ("package:" + app.packageName).toUri())) }.recoverCatching {
+            manageStorage.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+        }.onFailure { notice = tr("Откройте настройки Android вручную", "Open Android settings manually") }
+    }
+    var requested by rememberSaveable { mutableStateOf("") }
     val grants = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        val group = when {
-            Manifest.permission.READ_CONTACTS in result -> "contacts"
-            Manifest.permission.READ_CALENDAR in result -> "calendar"
-            else -> null
-        }
-        if (group != null && result.entries.any { it.key.contains("READ_") && it.value }) permission(group, true)
-        else notice = tr("Проверьте разрешения Android", "Check Android permissions")
+        val group = requested
+        requested = ""
+        if (group == "maximum") {
+            permission(group, true)
+            if (!allFilesGranted()) storageSettings()
+        } else if (group.isNotEmpty() && result.any { it.key.contains("READ_") && it.value }) permission(group, true)
+        else notice = tr("Проверьте разрешения Android в настройках приложения", "Review Android permissions in app settings")
     }
     val projection = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == android.app.Activity.RESULT_OK && result.data != null && online &&
@@ -214,7 +240,7 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
                         app.link?.stopTask()
                     }
                 }
-                Shortcuts(permitted, online, allowed, folders.count { it.str("uri") != null }, update, open)
+                Shortcuts(permitted, online, allowed, folders.count { it.connected() }, update, open)
                 Hint("Studio Agent " + BuildConfig.VERSION_NAME +
                     if (online && serverVersion.isNotBlank()) " · Studio $serverVersion" else "")
             }
@@ -222,7 +248,11 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
                 if (app.link?.checkAgent() == true) notice = tr("Проверка запрошена", "Check requested")
             }
             Section.Activity -> {
-                Requests(decision, pending, preview, busy,
+                Requests(decision, pending, preview, busy, projectRoot,
+                    create = { ticket, name -> reload {
+                        AndroidPhone(app, store).resolve(ticket, true, name = name)
+                        tr("Проект создан", "Project created")
+                    } },
                     respond = { item, yes ->
                         if (!app.locked()) runCatching { item.respond(yes) }
                             .onFailure { notice = tr("Запрос закрыт", "Request closed") }
@@ -241,7 +271,25 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
             }
             Section.Settings -> {
                 BridgeSettings(app)
-                FolderSettings(folders, busy, addFiles, { addFiles = it },
+                FolderSettings(folders, busy || active.isNotEmpty(), addFiles, { addFiles = it }, projectRoot,
+                    pickRoot = { rootChoice = true; picker.launch(null) },
+                    clearRoot = { reload {
+                        AndroidPhone(app, store).setRoot(null, false)
+                        tr("Корень отключён. Чаты сохранены", "Root disconnected. Chats kept")
+                    } },
+                    refresh = { reload() },
+                    create = { name -> reload {
+                        AndroidPhone(app, store).newProject(name)
+                        tr("Проект создан", "Project created")
+                    } },
+                    reconnect = { row -> reload {
+                        val id = row.need("pid")
+                        val roots = AndroidPhone(app, store).refreshFolders()
+                        if (row.str("source") !in roots) refuse("not_found", tr("Проверьте корень и доступ", "Check root and access"))
+                        store.put("folder/$id", JsonObject(row - "revoked"))
+                        ""
+                    } },
+                    volumesEnabled = "storage" in permitted && allFilesGranted(),
                     pickFolder = { id ->
                         restoreId = id
                         picker.launch(null)
@@ -296,14 +344,27 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
             }
             Section.Android -> {
                 AndroidSettings(app, permitted, apps, busy, permission = { id, yes ->
-                    when {
-                        yes && id == "contacts" -> grants.launch(arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS))
-                        yes && id == "calendar" -> grants.launch(arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR))
-                        else -> permission(id, yes)
+                    val contacts = arrayOf(Manifest.permission.READ_CONTACTS, Manifest.permission.WRITE_CONTACTS)
+                    val calendar = arrayOf(Manifest.permission.READ_CALENDAR, Manifest.permission.WRITE_CALENDAR)
+                    val needs = when (id) {
+                        "contacts" -> contacts
+                        "calendar" -> calendar
+                        "gallery" -> galleryPermissions()
+                        "maximum" -> contacts + calendar + galleryPermissions() + Manifest.permission.CAMERA
+                        else -> null
                     }
-                }, settings = { action ->
+                    if (yes && needs != null) {
+                        requested = id
+                        grants.launch(needs)
+                    } else {
+                        permission(id, yes)
+                        if (id == "storage" && yes && !allFilesGranted()) storageSettings()
+                    }
+                }, settings = settings@{ action ->
+                    if (action == Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION) return@settings storageSettings()
                     val intent = Intent(action)
-                    if (action == Settings.ACTION_APPLICATION_DETAILS_SETTINGS || action == Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)
+                    if (action in listOf(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Settings.ACTION_MANAGE_WRITE_SETTINGS))
                         intent.data = ("package:" + app.packageName).toUri()
                     runCatching { activity.startActivity(intent) }
                         .onFailure { notice = tr("Откройте настройки Android вручную", "Open Android settings manually") }
@@ -319,7 +380,10 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
                 allow = { id, yes ->
                     if (!yes) app.link?.stopTask()
                     reload {
-                        if (yes) store.put("allow/$id/", obj("package" to id)) else store.remove("allow/$id/")
+                        if (yes) {
+                            store.setAccess("apps", true)
+                            store.put("allow/$id/", obj("package" to id))
+                        } else store.remove("allow/$id/")
                         ""
                     }
                 }, reader = reader, selectReader = { pkg ->
@@ -329,11 +393,11 @@ private fun ColumnScope.Studio(app: Agent, activity: MainActivity) {
                         ""
                     }
                 })
-                MediaChoices(folders, selected, photo, busy, "pdf" in permitted,
-                    select = { id ->
-                        if (app.link?.busy() == true) notice = tr("Завершите задание и трансляцию", "Finish the task and screen sharing")
-                        else app.pdfFolder.value = id
-                    },
+                Action(tr("Отчёт и попытки разблокировки", "Report and unlock attempts"), Glyph.Shield) {
+                    activity.startActivity(Intent(activity, ReportActivity::class.java))
+                }
+                TerminalSettings(app)
+                PhotoChoice(photo, busy,
                     pickPhoto = { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                     revokePhoto = { row ->
                         app.link?.stopTask()

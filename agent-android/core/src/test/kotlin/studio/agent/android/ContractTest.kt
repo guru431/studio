@@ -17,7 +17,7 @@ class ContractTest {
         try { action(); fail("Expected refusal") } catch (e: Denied) { assertEquals(code, e.code) }
     }
     @Test fun v1() {
-        assertEquals(fixture("hello"), hello("0.5.0"))
+        assertEquals(fixture("hello"), hello("0.6.0"))
         val reply = fixture("welcome")
         assertTrue(welcome(reply, 1))
         assertTrue(runCatching { welcome(reply, 2) }.isFailure)
@@ -31,13 +31,6 @@ class ContractTest {
         assertNull(retry(4401, 0))
         assertNull(retry(4409, 0))
         assertEquals(60000L, retry(4400, 0))
-    }
-
-    @Test fun newestPdfNeedsOneUnambiguousModificationTime() {
-        assertEquals("a.pdf" to 3L, newestPdf(listOf("b.pdf" to 2L, "a.pdf" to 3L, "z.pdf" to 2L)))
-        blocked("not_found") { newestPdf<String>(emptyList()) }
-        blocked("conflict") { newestPdf(listOf("a.pdf" to 1L, "b.pdf" to 1L)) }
-        blocked("conflict") { newestPdf(listOf("a.pdf" to 0L, "b.pdf" to 1L)) }
     }
 
     @Test fun pdfReaderMustExposeBothTheNameAndTheCurrentPage() {

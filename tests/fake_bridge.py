@@ -152,6 +152,7 @@ class FakeMachine:
         self.desktop_active = None
         self.desktop_owner = None
         self.desktop_clipboard = ''
+        self.bridge_terminal = False
         self.file_stats = False
         self.file_operations = False
         self.file_upload = False                 # «Загрузить файл» в папку проекта (мост 0.47.0)
@@ -212,7 +213,7 @@ class FakeMachine:
                 **({'agent_version': self.agent_version} if self.agent_version else {}),
                 **({'agent_update': True} if self.agent_update else {}),
                 **{name: True for name in ("account_disabled", "file_upload_parts", "metadata_cache", "mirror_exclude", "mirror_exclude_patterns", "mirror_file_revisions", "mirror_groups", "opencode_models", "pin_timeout", "project_mirror", "project_mirror_discovery", "steer_receipts", "unsent_recovery",
-                                           "attachments", "project_activity", "subscription_usage", "usage_reset", "claude_usage_reset", "opencode_usage", "opencode_features", "project_summary", "computer_info", "software_versions", "visualizations", "desktop", "terminal", "file_stats", "file_operations", "passive_requests",
+                                           "attachments", "project_activity", "subscription_usage", "usage_reset", "claude_usage_reset", "opencode_usage", "opencode_features", "project_summary", "computer_info", "software_versions", "visualizations", "desktop", "terminal", "bridge_terminal", "file_stats", "file_operations", "passive_requests",
                                            "file_suggestions", "chat_search", "queue_edit", "chat_fork", "subagents", "worktrees", "history_images", "project_sharing",
                                            "codex_prompt_revert",
                                            "completions", "visualization_scope", "visualization_images", "agent_update_cancel", "large_attachments", "project_create", "codex_models",
@@ -498,6 +499,9 @@ class FakeMachine:
         if not self.terminal:
             raise Refused("unsupported")
         return dict(self.terminal_data)
+
+    def _op_terminal_io(self, req, events):
+        return {"seq": req["seq"], "data": req["data"], "done": req["action"] == "stop"}
 
     def _op_mcp_get(self, req, events):
         _, project = self._project(req)

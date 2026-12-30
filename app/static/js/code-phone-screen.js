@@ -5,7 +5,7 @@ import { tr } from './i18n.js';
 
 export function phoneScreen(agent, content, status, error) {
   const base = '/api/code/agents/' + agent.id + '/desktop/';
-  let control, timer, frame, pointer;
+  let control, timer, frame, pointer, pending;
   let closed = false, manual = false, fetching = false, sending = false, touch = agent.desktop_touch;
   const image = el('img', { class: 'phone-display', alt: tr('Экран'), draggable: 'false', hidden: true });
   function button(label, run) {
@@ -31,7 +31,7 @@ export function phoneScreen(agent, content, status, error) {
     closed = true;
     window.removeEventListener('pagehide', stop);
     clearTimeout(timer);
-    frame = pointer = null;
+    frame = pointer = pending = null;
     image.removeAttribute('src');
     text.value = '';
     content.replaceChildren();
@@ -69,18 +69,28 @@ export function phoneScreen(agent, content, status, error) {
       decoded.src = 'data:image/jpeg;base64,' + d.image;
       await decoded.decode();
       if (closed) return;
+      const deferred = pending;
+      pending = null;
+      const unchanged = image.src === decoded.src && frame?.orientation === d.orientation;
       frame = { frame_id: d.frame_id, orientation: d.orientation };
+      if (pointer && unchanged) pointer.seen = frame;
       image.src = decoded.src;
       image.hidden = false;
       toggle.disabled = !touch;
       status.textContent = !touch ? tr('Только просмотр. Для управления включите «Жесты и ввод» на телефоне.')
         : manual ? tr('Управляете вы') : tr('Трансляция включена');
-      next();
+      if (deferred && (unchanged || ['takeover', 'release'].includes(deferred.type))) {
+        fetching = false;
+        input(deferred);
+      } else {
+        if (deferred) status.textContent = tr('Кадр изменился. Повторите на новом кадре.');
+        next();
+      }
     } catch (err) {
       if (!closed && control && err.code === 'conflict') {
         image.hidden = toggle.disabled = true;
         image.removeAttribute('src');
-        frame = pointer = null;
+        frame = pointer = pending = null;
         status.textContent = tr('Кадр изменился. Повторите на новом кадре.');
         next();
       } else failed(err);
@@ -88,10 +98,15 @@ export function phoneScreen(agent, content, status, error) {
     finally { fetching = false; }
   }
   async function input(event, seen = frame) {
-    if (!seen || sending || closed) return;
-    if (fetching || frame !== seen) {
+    if (!seen || sending || closed || pending) return;
+    if (frame !== seen) {
       status.textContent = tr('Кадр изменился. Повторите на новом кадре.');
       next();
+      return;
+    }
+    if (fetching) {
+      pending = event;
+      toggle.disabled = true;
       return;
     }
     sending = toggle.disabled = true;
@@ -119,15 +134,15 @@ export function phoneScreen(agent, content, status, error) {
   }
   image.addEventListener('contextmenu', e => e.preventDefault());
   image.addEventListener('pointerdown', e => {
-    if (!manual || pointer || !frame || !e.isPrimary || e.button !== 0 || !point(e)) return;
+    if (!manual || pointer || sending || pending || !frame || !e.isPrimary || e.button !== 0 || !point(e)) return;
     image.setPointerCapture(e.pointerId);
-    pointer = { id: e.pointerId, start: point(e), time: e.timeStamp, frame };
+    pointer = { id: e.pointerId, start: point(e), time: e.timeStamp, seen: frame };
     clearTimeout(timer);
   });
   image.addEventListener('pointercancel', () => { pointer = null; next(); });
   image.addEventListener('pointerup', e => {
     if (e.pointerId !== pointer?.id) return;
-    const { start, time, frame: seen } = pointer;
+    const { start, time, seen } = pointer;
     pointer = null;
     const finish = point(e);
     if (!finish) { next(); return; }

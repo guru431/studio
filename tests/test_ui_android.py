@@ -159,7 +159,9 @@ def test_phone_panel_and_chat(browser, live, width, language, theme, monkeypatch
                 return d.scrollWidth <= d.clientWidth + 1 && [3, r.width/2, r.width-3].every(
                     x => b.contains(document.elementFromPoint(r.left+x, r.top+r.height/2)));
             })()"""),
-            ("click", "#code-phone .phone-tabs button:nth-child(3)"),
+            ("click", "#code-phone .dialog-close"),
+            ("click", ".code-agent-screen"),
+            ("wait", "document.querySelector('#code-phone .phone-tabs button:nth-child(3)[aria-pressed=true]')"),
             ("wait", "document.querySelector('.phone-display')?.naturalWidth === 160"),
             ("click", "#code-phone .phone-details .btn"),
             ("wait", "document.querySelector('.phone-display.controlled')"),
@@ -176,12 +178,16 @@ def test_phone_panel_and_chat(browser, live, width, language, theme, monkeypatch
             })()"""),
             ("click", "#code-phone .phone-details .btn"),
             ("wait", "!document.querySelector('.phone-display.controlled')"),
+            ("click", "#code-phone .phone-tabs button:nth-child(4)"),
+            ("click", ".bridge-open"), ("wait", "document.querySelector('.xterm-helper-textarea')"),
+            ("click", ".bridge-keys button:nth-child(2)"),
+            ("wait", "document.querySelector('.xterm-rows') && document.querySelector('.bridge-terminal').clientHeight > 100"),
             ("click", "#code-phone .dialog-close"), *go(f"code/{aid}/{pid('alpha')}?tab=new"),
             ("wait", "document.querySelector('#code-new-studio')"),
             ("click", "#code-new-studio"),
             ("wait", "document.querySelector('#code-chat')?.dataset.loaded === '1'"),
             ("eval", "phone", """['#code-project-mirror','#code-project-access','#code-share-chat',
-                '.code-agent-desktop'].every(s => !document.querySelector(s)?.getClientRects().length)
+                '.code-agent-desktop:not(.code-agent-screen)'].every(s => !document.querySelector(s)?.getClientRects().length)
                 && document.documentElement.scrollWidth <= innerWidth
                 && !!document.querySelector('#code-access option[value=observe]')
                 && !!document.querySelector('#code-access option[value=system]')"""),
@@ -197,6 +203,7 @@ def test_phone_panel_and_chat(browser, live, width, language, theme, monkeypatch
     assert [r["events"][0]["type"] for r in events] == ["takeover", "tap", "release"]
     assert len({r["frame_id"] for r in events}) == 3 and all(r["orientation"] == 90 for r in events)
     assert len(code_requests(machine, "desktop_stop")) == 1
+    assert code_requests(machine, "terminal_io")[0]["action"] == "start"
     assert result["values"]["language"] == language
     # Первое открытие без PIN ожидаемо получает pin_needed. После ввода PIN отказов нет.
     opens = code_requests(machine, "open")
@@ -241,9 +248,9 @@ def test_phone_screen_gestures_and_close(live, engine, width):
                     assert prompt.evaluate("e => e.scrollWidth <= e.clientWidth + 1")
                     prompt.locator(".dialog-close").tap()
                 assert not code_requests(phone, "android_project_action")
-                page.locator(".code-agent-info").tap()
+                assert page.locator(".code-agent-desktop, .code-agent-terminal").count() == 1
+                page.locator(".code-agent-screen").tap()
                 dialog = page.locator("#code-phone")
-                dialog.get_by_role("button", name="Экран", exact=True).tap()
                 dialog.get_by_role("button", name="Перехватить").tap()
                 image = dialog.locator(".phone-display.controlled")
                 image.wait_for()
@@ -261,6 +268,13 @@ def test_phone_screen_gestures_and_close(live, engine, width):
                 dialog.get_by_role("button", name="Завершить", exact=True).tap()
                 pw.expect(image).to_have_count(0)
                 wait_for(lambda: phone.desktop_active is None)
+                dialog.get_by_role("button", name="Терминал", exact=True).tap()
+                dialog.locator(".bridge-open").tap()
+                dialog.locator(".xterm-helper-textarea").press("a")
+                wait_for(lambda: any(r.get("data") == "YQ==" for r in code_requests(phone, "terminal_io")))
+                dialog.get_by_role("button", name="Система", exact=True).tap()
+                wait_for(lambda: code_requests(phone, "terminal_io")[-1]["action"] == "stop")
+                dialog.locator(".dialog-close").tap()
                 assert not errors
     finally:
         server.stop()

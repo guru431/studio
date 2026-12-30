@@ -85,12 +85,12 @@ class Bridge(
                 "projects" -> { reply(obj("items" to phone.projects())); return }
                 "android_status", "android_apps", "android_app_action", "android_project_action", "android_action_status",
                 "files", "read", "raw", "read_part", "file_search", "file_upload", "save", "desktop_status", "desktop_start",
-                "desktop_input", "desktop_frame", "desktop_stop" -> { reply(phone.manual(req)); return }
+                "desktop_input", "desktop_frame", "desktop_stop", "terminal_io" -> { reply(phone.manual(req)); return }
             }
             if (op !in listOf("chats", "history", "watch", "state", "turn", "stop", "answer",
                     "android_pause", "android_resume")) unsupported()
             val pid = req.need("project")
-            if (!PROJECT.matches(pid) || phone.projects().none { it.str("pid") == pid })
+            if (!PROJECT.matches(pid) || !phone.hasProject(pid))
                 refuse("not_found", tr("Нет такого проекта", "Project not found"))
             if (op == "chats") {
                 val rows = if (!req.flag("include_studio")) emptyList() else store.rows("chat/$pid/").map { row ->
@@ -155,10 +155,8 @@ class Bridge(
         if (!Regex("[0-9a-f]{64}").matches(token) || !ID.matches(req.need("studio_turn")) || req.need("text").isBlank()) invalid()
         val receipt = "receipt/$token"
         if (store.get(receipt) != null) refuse("conflict", tr("Это задание уже принято. Проверьте историю", "Task already accepted. Check the history"))
-        val pid = req.need("project")
         if (active.size >= phone.taskLimit() || active.containsKey(req.need("studio_turn")) ||
-            active.values.any { it.matches(req) || it.mode == "system" || mode == "system" ||
-                it.pid == pid && phone.exclusive(pid) })
+            active.values.any { it.matches(req) || it.mode == "system" || mode == "system" })
             refuse("busy", tr("Дождитесь окончания задания или проверьте лимит в настройках моста",
                 "Wait for a task to finish or check the bridge task limit"))
         val task = Task(req, mode, now) { frame ->

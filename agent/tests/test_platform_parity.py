@@ -45,7 +45,7 @@ def _hello(platform, home, root, monkeypatch):  # noqa: F811
 
 def test_hello_of_every_platform_matches_the_document_table(home, root, monkeypatch):  # noqa: F811
     table = _table()
-    assert set(table) == {"platform", "desktop", "terminal"}, "таблица «`hello` по платформам» не прочитана"
+    assert set(table) == {"platform", "desktop", "terminal", "bridge_terminal"}, "таблица «`hello` по платформам» не прочитана"
     hellos = {p: _hello(p, home, root, monkeypatch) for p in PLATFORMS}
     for platform, hello in hellos.items():
         for field, cells in table.items():

@@ -11,6 +11,7 @@ from . import acp, antigravity_cli, antigravity_tasks, host, mcp, store
 from .errors import Refused
 
 
+USAGE_POLL = 1.0
 PROMPT_ERROR = re.compile(r"(?:^|\n)⚠\ufe0f?[^\S\r\n]+(?:agent executor error:|"
                           r"agent execution (?:error:|terminated due to error\.?))", re.IGNORECASE)
 
@@ -71,6 +72,54 @@ class AntigravityRunner(acp.AcpRunner):
 
     def _remember_history(self, t, replay):
         t.client.history = replay
+
+    async def _prompt(self, t, params, **options):
+        client = t.client
+        target = params["sessionId"]
+        client.usage_base = None
+        version = (getattr(client.rpc, "info", None) or {}).get("agentInfo", {}).get("version")
+        if version != antigravity_cli.VERSION or t.policy.shared or not antigravity_tasks.ID.fullmatch(target):
+            return await super()._prompt(t, params, **options)
+        start = await asyncio.to_thread(antigravity_tasks.prompt_metrics, target)
+        if client.new_session and start is None:
+            start = -1  # agy может создать steps только после первого запроса.
+        client.new_session = False
+        if t.stopped or t.closing:
+            return {"stopReason": "cancelled"}
+        if start is None:
+            return await super()._prompt(t, params, **options)
+        client.usage_base = t.turn_tokens, t.turn_output_tokens, (t.context or {}).get("usage", {})
+        previous = None
+
+        async def sample():
+            nonlocal previous
+            current = await asyncio.to_thread(antigravity_tasks.prompt_metrics, target, start)
+            if current and current != previous and not t.finishing:
+                self._record_usage(t, current)
+                previous = current
+
+        async def observe():
+            while True:
+                await asyncio.sleep(USAGE_POLL)
+                await sample()
+
+        observer = asyncio.create_task(observe())
+        try:
+            result = await super()._prompt(t, params, **options)
+        finally:
+            observer.cancel()
+            await asyncio.gather(observer, return_exceptions=True)
+        if not acp.usage(result.get("usage")):
+            await sample()
+        return result
+
+    def _record_usage(self, t, spent):
+        # Каждый снимок и итог ACP покрывают один и тот же запрос. У следующих
+        # сообщений очереди новая база, а счётчики хода продолжают расти.
+        if t.client.usage_base is not None:
+            t.turn_tokens, t.turn_output_tokens, before = t.client.usage_base
+            t.context = {**(t.context or {}), "usage": before}
+        super()._record_usage(t, spent)
 
     async def state(self, project, chat, model=None, effort=None, access=None, *, agent_mode=None, additional_directories=None):
         async with self._loading:

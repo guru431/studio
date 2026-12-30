@@ -210,16 +210,20 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
   async function showViewer(agent, kind) {
     try {
       if (!viewers.has(kind)) {
-        const load = { info: () => import('./code-computer.js'), phone: () => import('./code-android.js'), desktop: () => import('./code-desktop.js'),
+        const android = () => import('./code-android.js');
+        const load = { info: () => import('./code-computer.js'), phone: android, screen: android, desktop: () => import('./code-desktop.js'),
           terminal: () => import('./code-terminal.js') };
         const module = await lazy(load[kind], tr("Окно не загрузилось"));
         if (!alive || infoIntent !== agent.id || infoKind !== kind) return;
-        const create = { info: module.computerView, phone: module.phoneView, desktop: module.desktopView, terminal: module.terminalView }[kind];
-        viewers.set(kind, create(root, { locked(aid) { infoKind = kind; infoIntent = aid; pin(aid); } }));
+        const create = { info: module.computerView, phone: module.phoneView, screen: module.phoneView,
+          desktop: module.desktopView, terminal: module.terminalView }[kind];
+        viewers.set(kind, create(root, { switchView: computerClicked,
+          locked(aid) { infoKind = kind; infoIntent = aid; pin(aid); } }));
       }
       if (!alive || infoIntent !== agent.id || infoKind !== kind) return;
       infoIntent = null;
-      viewers.get(kind).show(agent);
+      if (kind === 'screen') viewers.get(kind).show(agent, true);
+      else viewers.get(kind).show(agent);
     } catch (err) { if (alive) status.textContent = words(err); }
   }
   function showComputer() {
@@ -891,17 +895,22 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
           cancel ? ' ' : null, cancel) : phone && available && apk
           ? el('span', { class: 'code-agent-update-status', role: 'status' },
             tr("Доступна новая версия Studio Agent · {0}", agent.latest_version)) : null;
-      const remote = el('button', { type: 'button', class: 'btn code-agent-desktop',
-        title: tr("Подключиться к рабочему столу"), 'aria-label': tr("Подключиться к рабочему столу · {0}", agent.name),
+      const remote = el('button', { type: 'button', class: 'btn code-agent-desktop' + (phone ? ' code-agent-screen' : ''),
+        title: phone ? tr("Подключиться к экрану телефона") : tr("Подключиться к рабочему столу"),
+        'aria-label': phone ? tr("Подключиться к экрану телефона · {0}", agent.name) : tr("Подключиться к рабочему столу · {0}", agent.name),
         'aria-haspopup': 'dialog' });
-      remote.append(icon('remote'));
-      remote.addEventListener('click', () => computerClicked(agent.id, 'desktop'));
-      let terminal = null;
-      if (agent.platform === 'linux' && !agent.shared) {
-        terminal = el('button', { type: 'button', class: 'btn code-agent-terminal',
+      remote.append(icon(phone ? 'phoneRemote' : 'remote'));
+      remote.addEventListener('click', () => computerClicked(agent.id, phone ? 'screen' : 'desktop'));
+      const linux = agent.platform === 'linux';
+      const connection = linux && !agent.desktop
+        ? el('button', { type: 'button', class: 'btn code-agent-terminal',
           title: tr("Терминал Linux"), 'aria-label': tr("Терминал Linux · {0}", agent.name),
-          'aria-haspopup': 'dialog' }, icon('code'));
-        terminal.addEventListener('click', () => computerClicked(agent.id, 'terminal'));
+          'aria-haspopup': 'dialog' }, icon('code'))
+        : !phone || agent.desktop || agent.bridge_terminal ? remote : null;
+      if (linux && !agent.desktop) connection.addEventListener('click', () => computerClicked(agent.id, 'terminal'));
+      if ((phone && agent.bridge_terminal) || (linux && agent.desktop)) {
+        remote.title = tr("Терминал и экран");
+        remote.setAttribute('aria-label', tr("Терминал и экран · {0}", agent.name));
       }
       const seen = !agent.online && Number.isFinite(agent.last_seen)
         ? el('span', { class: 'code-agent-seen muted' }, lastSeenText(agent.last_seen)) : null;
@@ -915,7 +924,7 @@ export function panelView(host, { selected: first = null, opened, chose, list, o
       return el('li', { 'data-id': agent.id, class: 'code-agent-row' }, row,
         ...(ordering ? [moveButton(agent, index, -1), moveButton(agent, index, 1)]
           : agent.shared ? [el('span', { class: 'muted small' }, tr("Совместные"))] :
-          [phone && !apk ? null : button, info, terminal, !phone && (agent.platform !== 'linux' || agent.desktop) ? remote : null, install]), seen, note);
+          [phone && !apk ? null : button, info, connection, install]), seen, note);
     }));
   }
 

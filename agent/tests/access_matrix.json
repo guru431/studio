@@ -131,7 +131,7 @@
              ["invalid","invalid","invalid","invalid"],
              ["invalid","invalid","invalid","invalid"],
              ["invalid","invalid","invalid","invalid"]]},
-  {"ops": ["mcp_save","project_create","studio_install","usage_reset","worktree_create"],
+  {"ops": ["mcp_save","project_create","studio_install","terminal_io","usage_reset","worktree_create"],
    "flags": [true,true,false], "busy": ["","software","restarting"],
    "admit": [["closed","","exiting","restarting"],
              ["closed","closed","closed","closed"],

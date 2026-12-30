@@ -26,7 +26,19 @@ import kotlinx.serialization.json.*
 fun Context.locked() = getSystemService(KeyguardManager::class.java).isKeyguardLocked ||
     !getSystemService(android.os.PowerManager::class.java).isInteractive
 fun Store.enabled(group: String) = get("permission/$group")?.flag("allowed") == true
-fun Store.chosen(name: String) = enabled("apps") && get("allow/$name/") != null
+internal fun Store.setAccess(id: String, yes: Boolean) = transaction {
+    fun update(key: String) = put("permission/$key", obj("name" to key, "allowed" to yes))
+    if (id == "maximum") {
+        listOf("cli", "device", "apps", "all_apps", "background", "window", "input", "preinstalled",
+            "capture", "notifications", "drafts", "contacts", "calendar", "files", "storage", "pdf", "gallery", "controls").forEach(::update)
+    } else {
+        update(id)
+        if (id == "all_apps" && yes) update("apps")
+        if (id == "storage" && yes) update("files")
+        if (id == "apps" && !yes) update("all_apps")
+    }
+}
+fun Store.chosen(name: String) = enabled("apps") && (enabled("all_apps") || get("allow/$name/") != null)
 class Decision(val title: String, val details: String, val image: Bitmap? = null, val respond: (Boolean) -> Unit)
 fun Context.releaseFolder(folder: JsonObject) {
     val uri = folder.str("uri")?.let(Uri::parse) ?: return
@@ -39,25 +51,24 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
     internal val resolver get() = app.contentResolver
     private fun allowed(name: String) = store.enabled(name)
     override fun taskLimit() = app.preferences.getInt("limit", 1).coerceIn(1, 4)
-    override fun exclusive(pid: String) = pid == this.pid && app.pdfFolder.value.isNotEmpty()
     override fun activity(tasks: List<RunningTask>) { app.active.value = tasks }
     override fun systemReady(pid: String) = pid == this.pid && app.privileges.active() && allowed("cli") && !app.locked()
     override fun finished(task: Task) {
-        if (task.pid == pid) app.pdfFolder.value = ""
         if (task.mode == "system") app.privileges.revoke()
     }
-    private fun folder(row: JsonObject): DocumentFile? {
-        val uri = row.str("uri")?.let(Uri::parse) ?: return null
-        if (resolver.persistedUriPermissions.none { it.uri == uri && it.isReadPermission }) return null
-        return DocumentFile.fromTreeUri(app, uri)?.takeIf { it.isDirectory && it.canRead() }
-    }
+    override fun hasProject(id: String) = id == pid || store.get("folder/$id")?.flag("removed") == false
 
-    override fun projects() = listOf(obj("pid" to pid, "name" to tr("Управление телефоном", "Phone control"), "virtual" to true)) +
-        store.rows("folder/").filterNot { it.flag("removed") }.map {
-            val dir = runCatching { folder(it) }.getOrNull()
+    override fun projects(): List<JsonObject> {
+        val roots = refreshFolders()
+        val control = obj("pid" to pid, "name" to tr("Управление телефоном", "Phone control"), "virtual" to true)
+        return listOf(control) + store.rows("folder/").filterNot { it.flag("removed") }.map {
+            val dir = if (it.str("root") != null || it.str("volume") != null) roots[it.need("source")]
+                else runCatching { tree(it) }.getOrNull()
+            val writable = it.flag("upload") && dir?.canWrite() == true
             obj("pid" to it["pid"], "name" to it["name"], "available" to (dir != null),
-                "upload" to (it.flag("upload") && dir?.canWrite() == true), "edit" to it.flag("edit"))
+                "upload" to writable, "edit" to (writable && it.flag("edit")))
         }
+    }
 
     private fun diagnostics(): JsonObject {
         val battery = app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -85,7 +96,7 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
 
     private fun status(): JsonObject {
         val groups = listOf("device", "apps", "cli", "pdf", "drafts", "window", "input", "notifications",
-            "contacts", "calendar", "files").associateWith { JsonPrimitive(allowed(it)) }
+            "contacts", "calendar", "files", "all_apps", "background", "gallery", "storage", "controls").associateWith { JsonPrimitive(allowed(it)) }
         val data = if (allowed("device")) diagnostics() else obj()
         return data.plusFields("api" to Build.VERSION.SDK_INT, "version" to BuildConfig.VERSION_NAME,
             "locked" to app.locked(), "screen" to app.screen.sharing.value,
@@ -97,15 +108,16 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
         checkAccess(allowed("apps"))
         val pm = app.packageManager
         val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        return pm.queryIntentActivities(launcher, 0).distinctBy { it.activityInfo.packageName }.mapNotNull { item ->
-            val name = item.activityInfo.packageName
-            if (name == app.packageName || store.get("allow/$name/") == null) return@mapNotNull null
-            val version = try { pm.getPackageInfo(name, 0).versionName } catch (_: PackageManager.NameNotFoundException) {
-                return@mapNotNull null
-            }
-            obj("package" to name, "name" to item.loadLabel(pm).toString().take(100), "version" to version,
-                "actions" to listOf("launch", "settings"))
-        }.sortedBy { it.need("name") }
+        val all = allowed("all_apps")
+        val selected = if (all) emptySet() else store.rows("allow/").map { it.need("package") }.toSet()
+        val launchable = pm.queryIntentActivities(launcher, 0).map { it.activityInfo.packageName }.toSet()
+        return pm.getInstalledPackages(0).mapNotNull { item ->
+            val name = item.packageName
+            if (name == app.packageName || !all && name !in selected) return@mapNotNull null
+            val label = item.applicationInfo?.loadLabel(pm)?.toString()?.take(100)?.ifBlank { name } ?: name
+            obj("package" to name, "name" to label, "version" to item.versionName,
+                "actions" to if (name in launchable) listOf("launch", "settings") else listOf("settings"))
+        }.sortedWith(compareBy({ it.need("package") !in launchable }, { it.need("name") }, { it.need("package") }))
     }
 
     private fun manualAction(req: JsonObject): JsonObject {
@@ -157,7 +169,7 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
         return obj("waiting" to true, "request_id" to key)
     }
 
-    fun resolve(ticket: JsonObject, yes: Boolean, folder: Uri? = null) = synchronized(app.manualLock) {
+    fun resolve(ticket: JsonObject, yes: Boolean, folder: Uri? = null, name: String? = null) = synchronized(app.manualLock) {
         val path = "manual/" + ticket.need("request_id")
         check(app.pending.compareAndSet(ticket, null) && store.get(path) == ticket)
         store.put(path, ticket.plusFields("waiting" to false, "status" to "denied"))
@@ -166,7 +178,7 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
             refuse("gone", tr("Запрос закрыт", "Request closed"))
         if (ticket.str("action") in listOf("create", "remove")) {
             val id = if (ticket.str("action") == "create") {
-                connectFolder(folder ?: invalid(), false, fromStudio = true)
+                if (name != null) newProject(name) else connectFolder(folder ?: invalid(), false, fromStudio = true)
             } else {
                 val project = ticket.need("project")
                 val row = store.get("folder/$project") ?: invalid()
@@ -193,7 +205,7 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
         val scope = store.get("folder/$pid") ?: refuse("not_found", tr("Выберите папку на телефоне", "Choose a folder on your phone"))
         var node = folder(scope) ?: refuse("permission_revoked", tr("Откройте папку на телефоне повторно", "Open the folder on your phone again"))
         for (part in components(path)) {
-            node = node.listFiles().singleOrNull { it.name == part } ?: refuse("not_found", tr("Проверьте имя и доступ", "Check the name and permissions"))
+            node = node.safeChildren().singleOrNull { it.name == part } ?: refuse("not_found", tr("Проверьте имя и доступ", "Check the name and permissions"))
             checkAccess(node.canRead())
         }
         return node
@@ -322,9 +334,9 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
         var scanned = 0
         while (todo.isNotEmpty() && hits.size < 101 && scanned < 500 && SystemClock.elapsedRealtime() < deadline) {
             val (dir, prefix) = todo.removeFirst()
-            for (file in dir.listFiles()) {
+            for (file in dir.safeChildren()) {
                 val name = file.name ?: continue
-                if (components(name).size != 1) continue
+                if (runCatching { components(name).size }.getOrNull() != 1) continue
                 val rel = if (prefix.isEmpty()) name else "$prefix/$name"
                 if (++scanned > 500 || SystemClock.elapsedRealtime() >= deadline) break
                 if (file.isDirectory) { todo.add(file to rel); continue }
@@ -345,7 +357,9 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
         val op = req.need("op")
         if (op == "android_status") return status()
         if (op.startsWith("desktop_")) return app.screen.request(store, req)
-        if (app.locked()) refuse("phone_locked", tr("Разблокируйте телефон", "Unlock your phone"))
+        if (op == "terminal_io") return app.terminal.exchange(req)
+        if (app.locked() && !(op == "android_apps" && allowed("background")))
+            refuse("phone_locked", tr("Разблокируйте телефон", "Unlock your phone"))
         if (op == "android_apps") {
             val list = apps()
             val offset = req.num("cursor")?.takeIf { it in 0..100000 }?.toInt() ?: invalid()
@@ -368,9 +382,9 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
         }
         val node = target(project, path)
         val result = when (op) {
-            "files" -> obj("items" to node.listFiles().mapNotNull { file ->
+            "files" -> obj("items" to node.safeChildren().mapNotNull { file ->
                 val name = file.name ?: return@mapNotNull null
-                if (components(name).size != 1) return@mapNotNull null
+                if (runCatching { components(name).size }.getOrNull() != 1) return@mapNotNull null
                 obj("name" to name, "dir" to file.isDirectory, "size" to file.length(),
                     "modified" to file.lastModified() / 1000)
             })
@@ -401,6 +415,13 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
             if (pid == this@AndroidPhone.pid) {
                 addAll(appTools())
                 addAll(personalTools())
+                if (allowed("controls")) addAll(deviceTools())
+                if (allowed("device")) add(tool("phone_report",
+                    "Ask the owner to open the report screen on the phone. The owner chooses data and sends locally. No report or addresses are returned."))
+                if (allowed("gallery") && app.galleryAccess() != GalleryAccess.None) {
+                    add(tool("gallery_list", "List photos and videos, newest first. query: * or part of a name, album or ISO date. offset: 0, 40, ...", "query", "offset"))
+                    add(tool("gallery_view", "Request visual analysis of one gallery photo or a video thumbnail by id.", "id"))
+                }
             } else if (allowed("files")) addAll(fileTools(pid))
             if (pid == this@AndroidPhone.pid && allowed("device")) add(tool("device_status", "Battery, memory and connection"))
             if (pid == this@AndroidPhone.pid && store.get("photo") != null)
@@ -410,9 +431,8 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
                 add(tool("draft_event", "Open a calendar draft. Use ISO 8601 date-times with explicit UTC offset. Never saves.",
                     "title", "start", "end"))
             }
-            val pdfProject = if (pid == this@AndroidPhone.pid) app.pdfFolder.value else pid
-            if (allowed("pdf") && pdfProject.isNotEmpty() && store.get("folder/$pdfProject")?.str("uri") != null)
-                add(tool("latest_pdf", "Open and verify page 1 of the newest PDF in the locally selected viewer. Vision gets page 1 only with consent. Never retry an unverified launch."))
+            if (pid != this@AndroidPhone.pid && allowed("pdf") && store.get("folder/$pid")?.connected() == true)
+                add(tool("pdf_preview", "Open and verify the first page of a specified PDF in this project. Relative path only.", "path"))
         }
     }
 
@@ -460,8 +480,17 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
     }
 
     override suspend fun use(task: Task, name: String, params: JsonObject): JsonObject {
-        checkAccess(!app.locked() && app.online.value && tools(task).any { it.str("name") == name })
+        if (!app.online.value) refuse("offline", tr("Мост отключён", "Bridge disconnected"))
+        if (app.locked() && !(name in listOf("device_status", "device_controls", "app_list", "app_find") && allowed("background")))
+            refuse("phone_locked", tr("Экран погас или заблокирован. Разблокируйте телефон.",
+                "The screen is off or locked. Unlock the phone."))
+        if (!allowed("cli") || tools(task).none { it.str("name") == name })
+            refuse("permission_revoked", tr("Проверьте проект и разрешения на вкладке Android в Studio Agent",
+                "Check the project and permissions on the Android tab in Studio Agent"))
         if (name.startsWith("system_")) return app.privileges.use(this, task, name, params)
+        if (name.startsWith("device_") && name != "device_status") return deviceTool(task, name, params)
+        if (name == "pdf_preview") return previewPdf(task, params.need("path"))
+        if (name.startsWith("gallery_")) return gallery(task, name, params)
         if (name.startsWith("file_") || name.startsWith("media_") || name == "install_apk")
             return fileTool(task, name, params)
         if (name.startsWith("app_") || name.startsWith("ui_")) return appTool(task, name, params)
@@ -470,6 +499,17 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
         if (name in listOf("draft_contact", "draft_event")) return draft(task, name, params)
         if (params.isNotEmpty()) invalid()
         if (name == "device_status") return outcome("ok", tr("Диагностика Android", "Android diagnostics"), diagnostics())
+        if (name == "phone_report") {
+            writable(task)
+            approve(task, tr("Открыть отчёт на телефоне?", "Open report on the phone?"),
+                obj("model" to task.recipient), local = true)
+            checkAccess(allowed("device"))
+            withContext(Dispatchers.Main) {
+                checkAccess(task.actionable() && !app.locked() && app.online.value)
+                app.startActivity(Intent(app, ReportActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            return outcome("requested", tr("Запрошено открытие отчёта. Сбор и отправка вручную", "Report screen requested. Collection and sending are manual"), changed = null)
+        }
         if (name == "selected_photo") {
             val row = store.get("photo") ?: unsupported()
             val model = task.profile.str("vision_model") ?: refuse("unsupported", tr("Анализ изображений отключён", "Image analysis is disabled"))
@@ -493,10 +533,6 @@ class AndroidPhone(internal val app: Agent, internal val store: Store) : Phone {
             val description = task.analyze(model, bytes)
             return outcome("ok", tr("Изображение проверено", "Image checked"), obj("description" to description))
         }
-        if (name != "latest_pdf") unsupported()
-        val project = if (task.pid != pid) task.pid else app.pdfFolder.value.ifEmpty {
-            refuse("invalid", tr("На телефоне выберите папку для этого задания", "Select a folder for this task on your phone"))
-        }
-        return latestPdf(task, project, task.pid == pid)
+        unsupported()
     }
 }

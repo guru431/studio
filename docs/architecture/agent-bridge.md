@@ -309,6 +309,7 @@ session/new и session/resume. Наложение настроек DeepSeek Harn
 | Android 0.1.0 | `hello.platform` = `android`, `hello.android_v1`, `hello.studio_runtime` = `android` и встроенный Studio CLI. [Протокол и ограничения](../../agent-android/README.md) | Телефон доступен только владельцу |
 | Android 0.3.0 | `hello.desktop`, `hello.desktop_touch`, `hello.android_system` | Ручной пульт с проверкой версии кадра и системный режим чата. Разрешения выдаются отдельно на телефоне |
 | Android 0.5.0 | `hello.android_projects` | Создание и удаление проекта папки из Студии с решением владельца на телефоне |
+| Linux 0.73.0, Android 0.6.0 | `hello.bridge_terminal` | Терминал владельца по каналу моста, с PIN и локальным разрешением на одно подключение |
 | 0.29.0 | `hello.platform` — `win32`, `darwin` или `linux`; сервер помнит последнюю ОС ([agent-macos](agent-macos.md)) | — |
 | 0.31.0 | `hello.usage_reset` — подтверждённый сброс лимитов Codex с ключом идемпотентности | §9 |
 | 0.33.3 | `hello.opencode_models` (`models`, `engine: opencode`) — обновление каталога OpenCode без смены канала | §22 |
@@ -346,6 +347,7 @@ session/new и session/resume. Наложение настроек DeepSeek Harn
 | 0.72.0 | Окно показывает версии Studio CLI и Antigravity CLI. Событие `done` содержит `finished_at` в секундах Unix. Студия показывает это время под ответом. Для старого моста используется время получения события. | §26 |
 | 0.72.1 | `hello.antigravity.features` объявляет `subagents` для комплектного Antigravity CLI 1.6.2. Просьбы `subagents` и `subagent_history` читают локальные сводки и траектории CLI в режиме SQLite read-only. | [Рабочее место](agents-workspace.md) |
 | 0.72.2 | В списке подзадач Antigravity CLI мост передаёт время запуска, длительность завершённых заданий и расход токенов по каждому агенту. Поля `hello` прежние. | §11 |
+| 0.73.0 | Для Antigravity CLI 1.6.2 мост обновляет токены основного агента по метаданным новых шагов до ответа ACP. Связи подзадач проверяет по родительскому чату до применения ограничения списка. | §11 |
 | 0.72.3 | Мост получает статусы фоновых подзадач OpenCode, дожидается автоматического ответа на отчёты и передаёт время последнего обновления сессии без подтверждённого завершения. Поля `hello` прежние. | §20 |
 
 При первом обращении участника к прежним настройкам чата без `project` мост сверяет сессию
@@ -375,6 +377,7 @@ Claude Code или Studio CLI по каталогу проекта, поток C
 | `platform` | `win32` | `darwin` | `linux` |
 | `desktop` | `true` | `true` | `false` до проверки `desktop_linux.available` при старте ядра |
 | `terminal` | — | — | `true` |
+| `bridge_terminal` | — | — | `true` |
 
 ## Размер кода
 
@@ -1355,6 +1358,12 @@ fetch/push; сервер мог измениться. Нет сети, GCM, fetc
   повышением обычный сеанс теряет доступ (`winacl`; сторож — `tests/test_private_acl.py`). Файлы так не страдают.
 
 ## Терминал Linux
+
+С 0.73.0 `hello.bridge_terminal` открывает [интерактивный сеанс](../superpowers/specs/2026-10-28-studio-code-bridge-protocol.md#терминал-по-каналу-моста).
+В `linux_terminal.Console` одно разрешение из пункта 21 локального меню расходуется при открытии PTY.
+Процесс `setsid --ctty` запускает оболочку из записи пользователя Linux с отдельным окружением.
+Требуются PIN и обычная учётная запись. Права соавтора исключены. На Android отдельное подключение
+к локальному SSH Termux описано в [руководстве](../../agent-android/README.md#терминал-через-мост).
 
 Linux сообщает `hello.terminal`. Только владельцу открытой сессии компьютера
 `GET /api/code/agents/{aid}/terminal` передаёт ответ моста на `terminal_info` с

@@ -1676,7 +1676,7 @@ export function chatView(host, { aid, pid, chat, agent, project, origin, fresh =
     completedTurns += 1;
     historyCache.delete(historyKey);
     context.turnDone(data);
-    metrics.report({ ...turnUsage(data), elapsed: data.turn_ms ?? data.token_elapsed_ms });
+    metrics.report({ ...turnUsage(data), elapsed: data.turn_ms ?? data.token_elapsed_ms, final: true });
     recoverUnsent(data);
     reconcileQueued([]);
     if (data.not_started || pendingInputs.get(draftKey)?.edit) {

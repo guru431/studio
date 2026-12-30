@@ -676,6 +676,16 @@ class AcpRunner(Runner):
             finally:
                 await rpc.disconnect()
 
+    async def _prompt(self, t, params, **options):
+        return await t.client.rpc.request("session/prompt", params, timeout=None, **options)
+
+    def _record_usage(self, t, spent):
+        self._add_turn_tokens(t, spent)
+        t.context = t.context or {}
+        previous = t.context.get("usage", {})
+        t.context["usage"] = {**previous, **{k: previous.get(k, 0) + v for k, v in spent.items()}}
+        self._send(t, {"k": "context", **t.context})
+
     async def _run(self, t, text, model, effort, images):
         failure, cancelled, requests, prompt = None, False, set(), None
         try:
@@ -710,6 +720,7 @@ class AcpRunner(Runner):
             t.policy.owner_only = self.ENGINE == "antigravity" and resuming and directories is None and not t.policy.shared
             t.policy.check(t.access, directories)
             client.session = target
+            client.new_session = not resuming
             replay = self._updates(rpc, target)
             self._remember_history(t, replay)
             command_list = next((opencode_events.commands(u) for u in reversed(replay)
@@ -728,7 +739,7 @@ class AcpRunner(Runner):
             if text.strip():
                 content.insert(0, {"type": "text", "text": text})
             t.start_attempted = True
-            prompt = asyncio.create_task(rpc.request("session/prompt", {"sessionId": target, "prompt": content}, timeout=None))
+            prompt = asyncio.create_task(self._prompt(t, {"sessionId": target, "prompt": content}))
             self._accepted(t)
             marker, settled = object(), object()
             prompt.add_done_callback(lambda _: rpc.inbox.put_nowait(marker))
@@ -738,11 +749,7 @@ class AcpRunner(Runner):
                     result = await prompt
                     spent = usage(result.get('usage'))
                     if spent:
-                        self._add_turn_tokens(t, spent)
-                        t.context = t.context or {}
-                        previous = t.context.get('usage', {})
-                        t.context['usage'] = {k: previous.get(k, 0) + v for k, v in spent.items()}
-                        self._send(t, {'k': 'context', **t.context})
+                        self._record_usage(t, spent)
                     self._status(t, {'retry': None})
                     if result.get("stopReason") == "cancelled":
                         t.stopped = True
@@ -769,7 +776,7 @@ class AcpRunner(Runner):
                         params = {"sessionId": target, "prompt": content}
                         delivered = asyncio.get_running_loop().create_future()
                         options = {"delivered": delivered} if getattr(rpc, "tracks_delivery", False) else {}
-                        prompt = asyncio.create_task(rpc.request("session/prompt", params, timeout=None, **options))
+                        prompt = asyncio.create_task(self._prompt(t, params, **options))
                         prompt.add_done_callback(lambda _: rpc.inbox.put_nowait(marker))
                         if options:
                             await asyncio.wait((prompt, delivered), return_when=asyncio.FIRST_COMPLETED)

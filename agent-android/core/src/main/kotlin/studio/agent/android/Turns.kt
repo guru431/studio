@@ -17,9 +17,9 @@ interface Store {
 
 interface Phone {
     fun taskLimit() = 1
-    fun exclusive(pid: String) = false
     fun activity(tasks: List<RunningTask>) {}
     fun projects(): List<JsonObject>
+    fun hasProject(id: String) = projects().any { it.str("pid") == id }
     fun manual(req: JsonObject): JsonObject
     fun tools(pid: String): List<JsonObject>
     fun tools(task: Task): List<JsonObject> = tools(task.pid)
@@ -209,14 +209,15 @@ class Task(val request: JsonObject, val mode: String, private val now: () -> Lon
                         phone.use(this, name, input)
                     }
                 } catch (e: Denied) {
-                    outcome("denied", e.reason)
+                    outcome("denied", e.reason).plusFields("code" to e.code)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                     outcome("unknown", tr("Проверьте результат на телефоне. Не повторяйте действие", "Check the phone. Do not retry"), changed = null)
                 }
-                if (result.str("status") in listOf("unknown", "partial")) uncertain.add(effect)
-                val failure = result.str("status") != "ok"
+                if (result.str("status") in listOf("unknown", "partial", "requested")) uncertain.add(effect)
+                // Успешная передача в системное окно не подтверждает итоговое действие владельца.
+                val failure = result.str("status") !in listOf("ok", "requested")
                 synchronized(this) {
                     steps[steps.lastIndex] = step.plusFields("result" to result.need("summary"), "error" to failure)
                     event("result", "id" to callId, "text" to result.need("summary"), "error" to failure)

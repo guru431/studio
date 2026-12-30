@@ -110,13 +110,18 @@ private fun Approval(title: String, details: String, approve: String, enabled: B
 
 @Composable
 internal fun Requests(decision: Decision?, pending: JsonObject?, preview: android.graphics.Bitmap?, busy: Boolean,
+                      root: JsonObject?, create: (JsonObject, String) -> Unit,
                       respond: (Decision, Boolean) -> Unit, resolve: (JsonObject, Boolean) -> Unit, close: () -> Unit) {
     decision?.let { item ->
         Approval(item.title, item.details, tr("Разрешить один раз", "Allow once"), !busy, item.image) { respond(item, it) }
     }
     pending?.let { ticket ->
         when (ticket.need("action")) {
-            "create" -> Approval(tr("Новый проект в Студии", "New Studio project"),
+            "create" -> if (root != null && root.flag("upload")) Panel {
+                Heading(tr("Новый проект в Студии", "New Studio project"))
+                NewFolder(root, busy) { create(ticket, it) }
+                Action(tr("Отклонить", "Decline"), Glyph.Close, enabled = !busy, style = Style.Outline) { resolve(ticket, false) }
+            } else Approval(tr("Новый проект в Студии", "New Studio project"),
                 tr("Выберите или создайте папку. Студия получит доступ на чтение. Ранее выданные права сохранятся.",
                     "Choose or create a folder. Studio gets read access. Existing permissions will be kept."),
                 tr("Выбрать папку", "Choose folder"), !busy) { resolve(ticket, it) }

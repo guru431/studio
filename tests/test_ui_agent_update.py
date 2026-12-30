@@ -188,6 +188,11 @@ def test_device_order_keeps_project_and_survives_poll_and_reload(desktop_browser
             assert order() == [two, one, three]
             assert device(two).evaluate('n => n === document.activeElement')
             toggle = page.locator('#code-agent-order')
+            assert page.locator('.code-panel-divider').evaluate("""d => {
+                const r = d.getBoundingClientRect();
+                return r.height <= (matchMedia('(pointer: coarse)').matches ? 30 : 22)
+                  && [...d.children].every(c => c.scrollHeight <= c.clientHeight + 1);
+            }""")
             action(toggle)
             assert rows.first.locator('.code-agent-up').is_disabled()
             assert rows.last.locator('.code-agent-down').is_disabled()

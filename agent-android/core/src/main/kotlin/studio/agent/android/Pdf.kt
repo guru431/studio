@@ -2,13 +2,6 @@ package studio.agent.android
 
 import kotlinx.serialization.json.*
 
-fun <T> newestPdf(files: List<Pair<T, Long>>): Pair<T, Long> {
-    val time = files.maxOfOrNull { it.second } ?: refuse("not_found", tr("В папке нет PDF", "No PDFs in this folder"))
-    if (files.any { it.second <= 0 } || files.count { it.second == time } != 1)
-        refuse("conflict", tr("По времени изменения нельзя выбрать один PDF", "Cannot identify one latest PDF by modification time"))
-    return files.single { it.second == time }
-}
-
 // Признаки страницы берём из интерфейса читалки, не из произвольного текста документа.
 fun firstPageVisible(file: String, pages: Int, title: String?, rows: List<JsonObject>): Boolean {
     val counter = Regex("""(?:(?:page|стр(?:аница|\.))\s*)?1\s*(?:/|of|из)\s*$pages""", RegexOption.IGNORE_CASE)

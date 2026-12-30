@@ -54,7 +54,7 @@ export function usageView(host, { aid, engine, supported, shared = false, canRes
   const balanceMode = engine === 'deepseek';
   const groupedQuotas = engine === 'antigravity';
   const byModel = USAGE_BY_MODEL.has(engine);
-  button.append(el('span', {}, balanceMode ? tr("Баланс") : groupedQuotas ? tr("Мин. за неделю") : tr("Неделя")), remainingText);
+  button.append(el('span', {}, balanceMode ? tr("Баланс") : tr("Неделя")), remainingText);
   const content = el('div', { class: 'code-usage-content', 'aria-live': 'polite' });
   const close = el('button', { type: 'button', class: 'btn' }, tr("Закрыть"));
   const refresh = el('button', { type: 'button', class: 'btn', id: 'code-usage-refresh' }, tr("Обновить"));
@@ -97,7 +97,7 @@ export function usageView(host, { aid, engine, supported, shared = false, canRes
     const week = groupedQuotas ? weeks.filter((w) => w.available && Number.isFinite(w.remaining_percent))
       .reduce((least, w) => !least || w.remaining_percent < least.remaining_percent ? w : least, null) : weeks[0];
     const remaining = week?.available && Number.isFinite(week.remaining_percent) ? week.remaining_percent : null;
-    remainingText.textContent = remaining === null ? '—' : `${number(remaining)}%`;
+    remainingText.textContent = remaining === null ? '—' : `${number(Math.round(remaining))}%`;
     button.dataset.level = remaining === null ? 'unknown' : remaining <= 10 ? 'red' : remaining <= 30 ? 'yellow' : 'green';
     button.title = remaining === null ? tr("Недельный лимит не сообщается · Подробности подписки")
       : groupedQuotas ? tr("{0} · осталось {1}% · сброс {2}", message(week.label), number(remaining), date(week.resets_at))

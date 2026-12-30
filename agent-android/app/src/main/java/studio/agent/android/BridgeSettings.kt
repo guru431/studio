@@ -7,6 +7,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
@@ -16,6 +17,33 @@ import kotlinx.serialization.json.JsonObject
 import java.text.DateFormat
 
 @Composable
+internal fun LanguageChoice() {
+    val context = LocalContext.current
+    val activity = androidx.activity.compose.LocalActivity.current
+    val app = context.applicationContext as Agent
+    val selected = app.language()
+    Heading(tr("Язык", "Language"))
+    FlowRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.SpaceBetween) {
+        for ((id, label) in listOf("" to tr("Как в системе", "System"), "ru" to "Русский", "en" to "English")) {
+            Row(Modifier.heightIn(min = 48.dp).selectable(selected == id, role = Role.RadioButton) {
+                if (android.os.Build.VERSION.SDK_INT >= 33)
+                    app.getSystemService(android.app.LocaleManager::class.java).applicationLocales =
+                        android.os.LocaleList.forLanguageTags(id)
+                else {
+                    app.preferences.edit { putString("language", id) }
+                    app.applyLanguage()
+                    activity?.recreate()
+                }
+            }.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected == id, onClick = null)
+                Spacer(Modifier.width(4.dp))
+                Text(label, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+@Composable
 internal fun BridgeSettings(app: Agent) {
     val preferences = app.preferences
     val theme by app.theme.collectAsState()
@@ -23,6 +51,8 @@ internal fun BridgeSettings(app: Agent) {
     var boot by remember { mutableStateOf(preferences.getBoolean("boot", false)) }
     var connect by remember { mutableStateOf(preferences.getBoolean("connect", false)) }
     Panel {
+        LanguageChoice()
+        HorizontalDivider()
         Heading(tr("Тема", "Theme"))
         val options = listOf("system" to tr("Авто", "Auto"), "light" to tr("Светлая", "Light"), "dark" to tr("Тёмная", "Dark"))
         FlowRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -70,7 +100,8 @@ internal fun AgentsScreen(enabled: Boolean, online: Boolean, allowed: Boolean, b
             tr("Встроен в мост. Отправляет сообщения модели через Студию.", "Built in. Sends messages to the model through Studio."), change)
         Hint(when {
             !online -> tr("Включите связь для проверки доступа в Студии.", "Connect to check your access in Studio.")
-            allowed -> tr("Доступ в Студии есть.", "Access granted in Studio.")
+            allowed -> tr("Доступ к модели есть. Права телефона настраиваются на вкладке Android.",
+                "Model access granted. Manage phone permissions on the Android tab.")
             else -> tr("Проверьте настройки Studio CLI и доступ к группе в Студии.", "Check Studio CLI settings and group membership in Studio.")
         })
         Action(tr("Обновить статус", "Refresh status"), Glyph.Globe, enabled = online, style = Style.Outline, click = refresh)
@@ -81,8 +112,8 @@ internal fun AgentsScreen(enabled: Boolean, online: Boolean, allowed: Boolean, b
             "Built-in project for device questions, apps and screen controls. Choose permissions in the Android tab."))
         HorizontalDivider()
         Heading(tr("Проекты папок", "Folder projects"))
-        Hint(tr("В каждом проекте своя переписка. Подключите папку в настройках или нажмите «Новый проект» в Студии и выберите папку на телефоне.",
-            "Each project has its own chats. Connect a folder in Settings or use New project in Studio and choose a folder on your phone."))
+        Hint(tr("В настройках выберите корень проектов. У каждой подпапки свои чаты.",
+            "Choose a project root in Settings. Each subfolder has its own chats."))
     }
 }
 

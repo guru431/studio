@@ -3,16 +3,17 @@ import { api } from './api.js';
 import { el, openDialog, words } from './ui.js';
 import { tr } from './i18n.js';
 import { phoneScreen } from './code-phone-screen.js';
+import { bridgeTerminal } from './code-terminal.js';
 
 export function phoneProject(host, agent, { project, closed, created }) {
   const base = `/api/code/agents/${agent.id}/android`;
   const status = el('p', { role: 'status' });
   const send = el('button', { type: 'button', class: 'btn btn-accent', id: 'phone-project-send' },
-    project ? tr('Убрать проект') : tr('Выбрать папку на телефоне'));
+    project ? tr('Убрать проект') : tr('Продолжить на телефоне'));
   const title = project ? tr('Убрать проект «{0}»?', project.name) : tr('Новый проект');
   const help = project
     ? tr('На телефоне подтвердите отзыв доступа к папке. Файлы и чаты сохранятся. Вернуть проект можно в настройках моста.')
-    : tr('В Studio Agent выберите или создайте папку. Новый проект получит её название и доступ на чтение. Повторный выбор откроет существующий проект.');
+    : tr('Если в Studio Agent настроен корень с записью, введите имя новой подпапки на телефоне. Иначе выберите папку в Android.');
   const dialog = openDialog(host, { id: 'phone-project', title, lockSection: 'code', cancelText: tr('Закрыть'),
     body: [el('p', { class: 'muted' }, project ? `${agent.name} · ${project.pid.slice(0, 6)}` : agent.name),
       el('p', {}, help), status], actions: [send] });
@@ -54,7 +55,7 @@ export function phoneProject(host, agent, { project, closed, created }) {
 
 export function phoneView(host, { locked }) {
   let dialog;
-  function show(agent) {
+  function show(agent, startScreen = false) {
     dialog?.close();
     const base = `/api/code/agents/${agent.id}/android`;
     const content = el('div', { class: 'phone-details' });
@@ -62,8 +63,10 @@ export function phoneView(host, { locked }) {
     const system = el('button', { type: 'button', class: 'btn' }, tr('Система'));
     const apps = el('button', { type: 'button', class: 'btn' }, tr('Приложения'));
     const screen = el('button', { type: 'button', class: 'btn' }, tr('Экран'));
+    const terminal = el('button', { type: 'button', class: 'btn' }, tr('Терминал'));
     const own = dialog = openDialog(host, { id: 'code-phone', title: agent.name, lockSection: 'code',
-      cancelText: tr('Закрыть'), body: [el('div', { class: 'row phone-tabs' }, system, apps, agent.desktop ? screen : null), status, content] });
+      cancelText: tr('Закрыть'), body: [el('div', { class: 'row phone-tabs' }, system, apps, agent.desktop ? screen : null,
+        agent.bridge_terminal ? terminal : null), status, content] });
     let stopScreen;
     let generation = 0;
     let timer;
@@ -77,7 +80,7 @@ export function phoneView(host, { locked }) {
       stopScreen = null;
       clearTimeout(timer);
       timer = null;
-      for (const button of [system, apps, screen]) button.setAttribute('aria-pressed', String(button === tab));
+      for (const button of [system, apps, screen, terminal]) button.setAttribute('aria-pressed', String(button === tab));
       content.replaceChildren();
       status.textContent = tr('Загрузка…');
       return ++generation;
@@ -155,10 +158,18 @@ export function phoneView(host, { locked }) {
     system.addEventListener('click', readSystem);
     apps.disabled = !agent.online;
     apps.addEventListener('click', readApps);
-    screen.addEventListener('click', () => {
+    function showScreen() {
       select(screen);
       stopScreen = phoneScreen(agent, content, status, error);
-    });
+    }
+    screen.disabled = !agent.online;
+    screen.addEventListener('click', showScreen);
+    function showTerminal() {
+      select(terminal);
+      status.textContent = '';
+      stopScreen = bridgeTerminal(agent, content, error);
+    }
+    terminal.addEventListener('click', showTerminal);
     const refresh = () => {
       if (stopScreen && document.visibilityState !== 'visible') {
         stopScreen();
@@ -176,7 +187,9 @@ export function phoneView(host, { locked }) {
       clearTimeout(timer);
       document.removeEventListener('visibilitychange', refresh);
     });
-    readSystem();
+    if (startScreen && agent.online && agent.desktop) showScreen();
+    else if (startScreen && agent.online && agent.bridge_terminal) showTerminal();
+    else readSystem();
   }
   return { show, unmount: () => dialog?.close() };
 }

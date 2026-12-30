@@ -123,13 +123,13 @@ def _timestamp(record, field):
     return None
 
 
-def _step_metrics(db):
+def _step_metrics(db, after=-1):
     """CortexStepMetadata.model_usage есть и у служебных шагов. Тексты шагов не нужны."""
     responses = {}
     first = last = None
     budget = MAX_RECORD
     rows = db.execute("SELECT CASE WHEN length(metadata) <= ? THEN metadata END FROM steps "
-                      "ORDER BY idx LIMIT ?", (MAX_RECORD, MAX_METRIC_STEPS + 1))
+                      "WHERE idx > ? ORDER BY idx LIMIT ?", (MAX_RECORD, after, MAX_METRIC_STEPS + 1))
     for index, (record,) in enumerate(rows):
         if index == MAX_METRIC_STEPS or not isinstance(record, bytes) or len(record) > budget:
             return first, None, None  # Не выдаём сумму части истории за полный расход.
@@ -145,9 +145,31 @@ def _step_metrics(db):
         if not all(isinstance(value, int) for value in counters):
             return first, None, None
         key = usage.get(11) or usage.get(7) or index  # response_id, message_id или отдельный шаг
-        responses[key] = max(responses.get(key, 0), sum(counters))
-    total = sum(responses.values())
-    return first, _timestamp(last, 8), total if responses and total < 2**53 else None
+        values = tuple(usage.get(k, 0) for k in (2, 3, 4, 5))
+        if key not in responses or sum(values) >= sum(responses[key]):
+            responses[key] = values
+    spent = None
+    if responses:
+        counts = dict(zip(("input", "output", "cache_write", "cached"), map(sum, zip(*responses.values()))))
+        total = sum(counts.values())
+        if total < 2**53:
+            spent = {**counts, "total": total}
+    return first, _timestamp(last, 8), spent
+
+
+def prompt_metrics(session, after=None):
+    """До отправки запоминаем границу, затем читаем только счётчики новых шагов этой сессии."""
+    if not ID.fullmatch(session):
+        return None
+    try:
+        folder = (Path.home() / ".gemini" / "antigravity-cli").resolve()
+        with _read(folder / "conversations", session + ".db") as db:
+            if after is None:
+                index = db.execute("SELECT coalesce(max(idx), -1) FROM steps").fetchone()[0]
+                return index if type(index) is int else None
+            return _step_metrics(db, after)[2]
+    except (OSError, sqlite3.Error, ValueError, IndexError, TypeError):
+        return None
 
 
 def _metrics(folder, child, state, summary):
@@ -157,11 +179,11 @@ def _metrics(folder, child, state, summary):
     result = {}
     try:
         with _read(folder / "conversations", child + ".db") as db:
-            first, last, total = _step_metrics(db)
+            first, last, spent = _step_metrics(db)
         start = start or first
         end = end or last
-        if total is not None:
-            result["total_tokens"] = total
+        if spent is not None:
+            result["total_tokens"] = spent["total"]
     except (OSError, sqlite3.Error, ValueError, IndexError):
         pass
     if start is not None:
@@ -183,18 +205,26 @@ def listing(folder, parent, *, metrics=True):
     children = {}
     try:
         with _read(folder, "conversation_summaries.db") as db:
-            cols = "conversation_id, title, status, not_fully_idle, killed, parent_conversation_id"
-            if metrics and any(row[1] == "raw_summary" for row in db.execute("PRAGMA table_info(conversation_summaries)")):
+            fields = {row[1] for row in db.execute("PRAGMA table_info(conversation_summaries)")}
+            title = "coalesce(nullif(title,''),agent_name)" if "agent_name" in fields else "title"
+            cols = f"conversation_id, {title}, status, not_fully_idle, killed, parent_conversation_id"
+            has_summary = "raw_summary" in fields
+            if metrics and has_summary:
                 cols += ", CASE WHEN length(raw_summary) <= 65536 THEN raw_summary END"
             else:
                 cols += ", NULL"
-            candidates = db.execute(f"SELECT {cols} FROM conversation_summaries WHERE parent_conversation_id = ? "
-                                    "OR (title = '' AND status <> '') ORDER BY last_modified_time DESC LIMIT ?",
-                                    (parent, MAX_TASKS)).fetchall()
-            for child in list(workflows)[:MAX_TASKS]:
-                row = db.execute(f"SELECT {cols} FROM conversation_summaries WHERE conversation_id = ?", (child,)).fetchone()
-                if row is not None:
-                    candidates.append(row)
+            # В agy 1.6.2 родитель workflow до его завершения виден в raw_summary.
+            # Это лишь фильтр кандидатов. Связь всегда сверяется по метаданным вызова.
+            implicit = "(title = '' AND status <> '')"
+            args = [parent, *workflows]
+            if has_summary:
+                implicit = f"(instr(raw_summary, ?) > 0 OR ((raw_summary IS NULL OR length(raw_summary)<36 OR not_fully_idle) AND {implicit}))"
+                args.append(parent.encode())
+            ids = ",".join("?" for _ in workflows) or "NULL"
+            query = (f"SELECT {cols} FROM conversation_summaries WHERE parent_conversation_id = ? OR "
+                     f"(coalesce(parent_conversation_id,'') = '' AND (conversation_id IN ({ids}) OR {implicit})) "
+                     "ORDER BY last_modified_time DESC")
+            candidates = db.execute(query, args).fetchall()
         for child, title, status, active, stopped, caller, summary in candidates:
             if not isinstance(child, str) or not ID.fullmatch(child) or child == parent or child in children:
                 continue
@@ -208,10 +238,10 @@ def listing(folder, parent, *, metrics=True):
             if metrics:
                 children[child].update(_metrics(folder, child, state, summary))
             if len(children) == MAX_TASKS:
-                break
+                return {"items": list(children.values()), "complete": False}
     except (OSError, sqlite3.Error):
         return {"items": [], "complete": False}
-    return {"items": list(children.values()), "complete": len(children) < MAX_TASKS}
+    return {"items": list(children.values()), "complete": True}
 
 
 def _message(kind, payload):

@@ -159,7 +159,7 @@ export function subagentView(host, { endpoint, supported = true, polling = () =>
         { signal: own.signal, headers: { 'x-studio-passive': '1' } });
       if (!alive || own.signal.aborted) return;
       update(data.items);
-      if (dialog.open) status.textContent = '';
+      if (dialog.open) status.textContent = data.complete === false ? tr("Показана часть подзадач") : '';
       if (dialog.open && selected && known.has(selected)) await loadChild(known.get(selected), true);
     } catch (err) {
       if (alive && !own.signal.aborted && dialog.open) status.textContent = words(err);

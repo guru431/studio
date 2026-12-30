@@ -51,8 +51,8 @@ export function turnMetrics(id) {
     paint();
   }
 
-  function report({ tokens, sessionTokens, output, elapsed } = {}) {
-    if (Number.isSafeInteger(tokens) && tokens >= (confirmed ?? 0)) confirmed = tokens;
+  function report({ tokens, sessionTokens, output, elapsed, final = false } = {}) {
+    if (Number.isSafeInteger(tokens) && tokens >= 0 && (final || tokens >= (confirmed ?? 0))) confirmed = tokens;
     if (Number.isSafeInteger(sessionTokens) && sessionTokens >= 0) session = sessionTokens;
     if (Number.isSafeInteger(output) && output > 0 && Number.isFinite(elapsed) && elapsed > 0) {
       reportedSpeed = output * 1000 / elapsed;

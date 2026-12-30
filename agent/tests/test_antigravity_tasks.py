@@ -1,13 +1,15 @@
 """Подзадачи Antigravity читаются из снимков SQLite, включая незавершённый workflow."""
 
+import asyncio
 import sqlite3
 from pathlib import Path
 
 import pytest
 
 from platform_fs import create_directory_link
-from studio_agent import antigravity, antigravity_tasks
+from studio_agent import antigravity, antigravity_tasks, projects
 from studio_agent.errors import Refused
+from studio_agent.turns import _Turn
 
 
 PARENT, WORKER, FINISHED, OTHER, UNRELATED = [f"00000000-0000-0000-0000-{n:012}" for n in range(1, 6)]
@@ -163,3 +165,60 @@ def test_linked_cli_root_keeps_tasks_but_links_inside_do_not_redirect_reads(cli,
 def test_invalid_session_id_does_not_read_child(cli):
     assert not antigravity_tasks.listing(cli, "../bad")["items"]
     assert antigravity_tasks.history(cli, "../bad") == {"items": [], "complete": False}
+
+
+def test_unrelated_workflows_cannot_evict_older_children_or_disclose_their_history(cli):
+    child = "00000000-0000-0000-0000-000000000099"
+    with sqlite3.connect(cli / "conversation_summaries.db") as db:
+        db.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?)",
+                   (child, "Earlier", "CASCADE_RUN_STATUS_IDLE", 0, 0, PARENT, 0))
+        db.executemany("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?)",
+                       [(f"90000000-0000-0000-0000-{i:012}", "", "CASCADE_RUN_STATUS_BUSY", 1, 0, "", 10 + i)
+                        for i in range(110)])
+    result = antigravity_tasks.listing(cli, PARENT, metrics=False)
+    assert {row["id"] for row in result["items"]} == {WORKER, FINISHED, child}
+    assert result["complete"]
+
+
+async def test_live_prompt_usage_excludes_previous_steps_and_reconciles_acp_once(cli, tmp_path, monkeypatch):
+    runner = antigravity.AntigravityRunner(lambda _: None, home=tmp_path)
+    runner.choices.update(CHAT, context={"usage": {"total": 90, "output": 20}, "used": 70, "limit": 500})
+    turn = _Turn(tmp_path, projects.pid(tmp_path.name), CHAT, "t")
+    runner._turns[CHAT] = turn
+    ready = asyncio.Event()
+    events = []
+    def emit(frame):
+        events.append(frame["e"])
+        if frame["e"].get("turn_tokens") == 150:
+            ready.set()
+    runner.emit = emit
+    db_path = cli / "conversations" / (PARENT + ".db")
+    def add(idx, input_count, output, cached, key):
+        record = integer(2, input_count) + integer(3, output) + integer(5, cached) + field(11, key)
+        with sqlite3.connect(db_path) as db:
+            db.execute("INSERT INTO steps VALUES (?,15,0,?,?)", (idx, field(9, record), b""))
+    add(24, 70, 20, 0, "previous")
+    class Rpc:
+        info = {"agentInfo": {"version": antigravity.antigravity_cli.VERSION}}
+        inbox = asyncio.Queue()
+        async def request(self, method, params, **kwargs):
+            if method == "session/new":
+                return {"sessionId": PARENT}
+            add(25, 30, 20, 100, "current")
+            add(26, 30, 20, 100, "current")
+            await asyncio.wait_for(ready.wait(), 1)
+            assert turn.context["usage"]["total"] == 240
+            return {"stopReason": "end_turn", "usage": {"totalTokens": 202, "inputTokens": 60,
+                    "outputTokens": 42, "cachedReadTokens": 100}}
+        async def disconnect(self):
+            pass
+    async def connect(*args, **kwargs):
+        return Rpc()
+    monkeypatch.setattr(antigravity, "USAGE_POLL", 0)
+    runner._connect = connect
+    await runner._run(turn, "Запрос", None, None, [])
+    assert ready.is_set()
+    assert events[-1]["status"] == "done"
+    assert events[-1]["turn_tokens"] == 202
+    assert events[-1]["turn_output_tokens"] == 42
+    assert runner.choices.details(CHAT)["context"]["usage"]["total"] == 292

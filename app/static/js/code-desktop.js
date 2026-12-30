@@ -8,7 +8,7 @@ const LOCAL = tr("Рабочий стол отключён. Человек за 
 const FRAME_MS = 250;
 const button = (id, label) => el('button', { id: `code-desktop-${id}`, type: 'button', class: 'btn' }, label);
 
-export function desktopView(host, { locked }) {
+export function desktopView(host, { locked, switchView }) {
   let agent = null;
   let generation = 0;
   let request = null;
@@ -22,6 +22,13 @@ export function desktopView(host, { locked }) {
   let zoom = null;
   let desktopSize = null;
   const title = el('h2', { id: 'code-desktop-title' });
+  const terminal = el('button', { type: 'button', class: 'btn', hidden: true }, tr("Терминал"));
+  terminal.addEventListener('click', () => {
+    const aid = agent.id;
+    stop();
+    dialog.close();
+    switchView(aid, 'terminal');
+  });
   const status = el('p', { class: 'code-desktop-status muted', role: 'status' });
   const connect = button('connect', tr("Подключиться"));
   connect.classList.add('btn-accent');
@@ -97,7 +104,7 @@ export function desktopView(host, { locked }) {
     el('label', { class: 'code-desktop-resolution-label' }, tr("Качество"), resolution), modes, scaling, toolsToggle);
   const dialog = el('dialog', { id: 'code-desktop-dialog', class: 'dialog code-desktop-dialog',
     'aria-labelledby': title.id },
-    el('div', { class: 'code-desktop-heading' }, title, disconnect, close), status,
+    el('div', { class: 'code-desktop-heading' }, title, terminal, disconnect, close), status,
     connectActions, toolbar, body, mouseTools, tools);
   host.append(dialog);
 
@@ -599,6 +606,7 @@ export function desktopView(host, { locked }) {
     show(value) {
       stop();
       agent = value;
+      terminal.hidden = value.platform !== 'linux';
       modifierButtons.get('MetaLeft').textContent = ({ darwin: '⌘ Cmd', linux: 'Super' })[value.platform] || 'Win';
       modifierButtons.get('AltLeft').textContent = value.platform === 'darwin' ? '⌥ Option' : 'Alt';
       title.textContent = tr("{0} · рабочий стол", value.name);

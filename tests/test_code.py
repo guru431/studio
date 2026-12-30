@@ -67,6 +67,7 @@ BODIES = {
                                                                 "attention": "0" * 32}]},
     ("GET", "/api/code/agents/1/desktop"): None,
     ("GET", "/api/code/agents/1/terminal"): None,
+    ("POST", "/api/code/agents/1/terminal"): {"action": "start", "control": "a" * 32, "seq": 0, "rows": 24, "cols": 80},
     ("POST", "/api/code/agents/1/desktop/start"): {},
     ("POST", "/api/code/agents/1/desktop/frame"): {"control": "0" * 32, "monitor": 0},
     ("POST", "/api/code/agents/1/desktop/input"): {"control": "0" * 32, "events": [{"type": "text", "text": "x"}]},

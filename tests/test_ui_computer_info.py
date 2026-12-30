@@ -23,6 +23,34 @@ def computer(pin=None):
     return machine
 
 
+@pytest.mark.parametrize("width", [320, 1280])
+def test_linux_screen_and_terminal_share_a_single_connection_button(browser, live, width):
+    login = f"linux-bridge-{width}"
+    live.add_user(login)
+    machine = computer(pin="2468")
+    machine.platform = "linux"
+    machine.desktop = machine.terminal = machine.bridge_terminal = machine.passive_requests = True
+    aid, server = code_online(live, login, machine)
+    try:
+        row = f'#code-agents li[data-id="{aid}"]'
+        result = browser.drive(live.url + "/", [*signin(login), ("wait", READY), *go("code"),
+            ("wait", "!!document.querySelector('#code-pin-input')"),
+            ("click", row + " .code-agent-desktop"), ("type", "#code-pin-input", "2468"), ("click", "#code-pin-open"),
+            ("wait", "document.querySelector('#code-desktop-dialog[open] .code-desktop-heading button:not([hidden])')"),
+            ("eval", "one", "document.querySelectorAll('.code-agent-terminal,.code-agent-desktop').length === 1"),
+            ("click", "#code-desktop-dialog .code-desktop-heading button:first-of-type"),
+            ("wait", "!!document.querySelector('#code-terminal-dialog[open] .bridge-open')"),
+            ("click", ".bridge-open"), ("wait", "document.querySelector('.xterm-helper-textarea')"),
+            ("eval", "fits", "document.querySelector('.bridge-terminal').scrollWidth <= document.querySelector('.bridge-terminal').clientWidth + 1"),
+            ("click", "#code-terminal-dialog .bridge-keys button:nth-child(2)"),
+            ("wait", "document.querySelector('.xterm-rows') && document.querySelector('.bridge-terminal').clientHeight > 100"),
+            ("click", "#code-terminal-dialog footer button")], width=width, mobile=width == 320, touch=width == 320)
+        assert not result.get("failed") and result["values"]["one"] and result["values"]["fits"], result
+        assert any(r["op"] == "terminal_io" and r["action"] == "start" for r in machine.requests)
+    finally:
+        server.stop()
+
+
 def test_headless_linux_terminal_shows_only_explicit_launch_links(browser, live):
     login = 'linux-terminal'
     live.add_user(login)

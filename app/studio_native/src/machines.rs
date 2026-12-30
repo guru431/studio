@@ -89,6 +89,9 @@ pub fn machine_card<'py>(
     for &key in FLAGS {
         card.set_item(key, flag(key)?)?;
     }
+    if owned && flag("bridge_terminal")?.is(PyBool::new(py, true)) {
+        card.set_item("bridge_terminal", true)?;
+    }
     card.set_item(
         "codex_prompt_revert",
         owned && flag("codex_prompt_revert")?.is_truthy()?,

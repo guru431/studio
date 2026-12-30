@@ -22,7 +22,8 @@ internal suspend fun AndroidPhone.approve(task: Task, title: String, details: Js
     }
     if (!accepted) refuse("denied", tr("Действие отклонено", "Action declined"))
     task.ready()
-    checkAccess(task.actionable() && !app.locked() && app.online.value && store.enabled("cli"))
+    val backgroundRead = !local && details.str("source") in listOf("app_list", "app_find") && store.enabled("background")
+    checkAccess(task.actionable() && (!app.locked() || backgroundRead) && app.online.value && store.enabled("cli"))
 }
 
 internal suspend fun AndroidPhone.disclose(task: Task, source: String, scope: JsonObject) {
@@ -33,6 +34,7 @@ internal suspend fun AndroidPhone.disclose(task: Task, source: String, scope: Js
 internal fun AndroidPhone.appTools() = buildList {
     if (!store.enabled("apps")) return@buildList
     add(tool("app_list", "List selected apps and versions, up to 100."))
+    add(tool("app_find", "Search all allowed apps by name or package, including apps beyond the first 100.", "query"))
     add(tool("app_launch", "Launch a selected app.", "package"))
     add(tool("app_settings", "Open a selected app's settings for the owner.", "package"))
     add(tool("app_uninstall", "Request Android uninstall confirmation for a selected user app.", "package"))
@@ -48,10 +50,13 @@ internal fun AndroidPhone.appTools() = buildList {
 }
 
 internal suspend fun AndroidPhone.appTool(task: Task, name: String, args: JsonObject): JsonObject {
-    if (name == "app_list") {
+    if (name == "app_list" || name == "app_find") {
         disclose(task, name, obj("limit" to 100))
-        val list = apps()
-        return outcome("ok", tr("Выбранные приложения", "Selected applications"),
+        val query = args.str("query").orEmpty()
+        val list = apps().filter { it.need("name").contains(query, true) || it.need("package").contains(query, true) }
+        val summary = if (list.isNotEmpty()) tr("Выбранные приложения", "Selected applications")
+            else tr("Нет совпадений. Проверьте Android → Выбрать приложения", "No matches. Check Android → Select apps")
+        return outcome("ok", summary,
             obj("items" to list.take(100), "truncated" to (list.size > 100)))
     }
     val screen = app.screen
@@ -59,7 +64,8 @@ internal suspend fun AndroidPhone.appTool(task: Task, name: String, args: JsonOb
     if (name.startsWith("app_")) {
         writable(task)
         val pkg = args.need("package")
-        fun current() = apps().singleOrNull { it.str("package") == pkg } ?: unsupported()
+        fun current() = apps().singleOrNull { it.str("package") == pkg } ?: refuse("not_found",
+            tr("Приложение недоступно. Проверьте Android → Выбрать приложения", "App unavailable. Check Android → Select apps"))
         val before = current()
         val intent = when (name) {
             "app_launch" -> app.packageManager.getLaunchIntentForPackage(pkg) ?: unsupported()
@@ -88,7 +94,8 @@ internal suspend fun AndroidPhone.appTool(task: Task, name: String, args: JsonOb
                     return outcome("ok", tr("Приложение на экране", "App in foreground"), changed = true)
             }
         }
-        return outcome("unknown", tr("Проверьте результат на телефоне", "Check the outcome on your phone"), changed = null)
+        return outcome("requested", tr("Запрос передан Android. Проверьте результат на телефоне",
+            "Request sent to Android. Check the outcome on your phone"), changed = null)
     }
     val service = app.windows ?: unsupported()
     val revision = service.revision

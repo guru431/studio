@@ -16,6 +16,12 @@ pub fn bridge_runtime<'py>(
 ) -> PyResult<Dict<'py>> {
     let flag = |name| at(result, &[name]).is_some_and(|v| v.is_truthy().unwrap_or(false));
     let invalid = || PyValueError::new_err("hello");
+    if flag("bridge_terminal")
+        && (!flag("passive_requests")
+            || !(is(result, &["platform"], "linux") || is(result, &["platform"], "android")))
+    {
+        return Err(invalid());
+    }
     if is(result, &["platform"], "android") {
         if !is(frame, &["studio_runtime"], "android")
             || ![

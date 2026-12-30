@@ -39,6 +39,127 @@ class PhoneToolsTest {
     private val task = Task(obj("chat" to "test", "project" to pid, "studio_turn" to "turn",
         "android_profile" to obj("model" to "example")), "system", { 0 }) {}.apply { job = Job() }
 
+    @Test fun screenOffDistinguishesReadOnlyAccessFromAnInteractiveAction() = runBlocking {
+        var ticket: String? = null
+        val request = Task(task.request, "confirm", { 0 }) {
+            val event = it.getValue("e").jsonObject
+            if (event.str("k") == "ask") ticket = event.need("request_id")
+        }.apply { job = Job() }
+        for (group in listOf("device", "apps"))
+            store.put("permission/$group", obj("allowed" to true))
+        @Suppress("DEPRECATION")
+        shadowOf(app.getSystemService(android.os.PowerManager::class.java)).setIsInteractive(false)
+        suspend fun denial(name: String) = (runCatching { phone.use(request, name, obj()) }
+            .exceptionOrNull() as Denied).code
+        assertEquals("phone_locked", denial("device_status"))
+        store.put("permission/background", obj("allowed" to true))
+        val result = phone.use(request, "device_status", obj())
+        assertEquals(android.os.Build.MODEL, result.getValue("data").jsonObject.str("model"))
+        val apps = async(start = CoroutineStart.UNDISPATCHED) { phone.use(request, "app_list", obj()) }
+        request.answer(requireNotNull(ticket), true)
+        assertTrue(apps.await().flag("verified"))
+        assertEquals("phone_locked", denial("app_launch"))
+        store.remove("permission/device")
+        assertEquals("permission_revoked", denial("device_status"))
+    }
+
+    @Test fun maximumAndAllAppsKeepSelectionsAndProtectedWindows() {
+        store.put("allow/org.example.one/", obj("package" to "org.example.one"))
+        store.setAccess("maximum", true)
+        shadowOf(app.packageManager).installPackage(PackageInfo().apply {
+            packageName = "org.example.new"
+            applicationInfo = ApplicationInfo().apply { packageName = "org.example.new"; uid = 10123 }
+        })
+        assertTrue(phone.apps().any { it.str("package") == "org.example.new" })
+        assertTrue(phone.tools(pid).any { it.str("name") == "device_media" })
+        assertTrue(store.chosen("org.example.new"))
+        assertTrue(store.enabled("files") && store.enabled("gallery") && store.enabled("background"))
+        assertFalse(store.windowAllowed(app, "com.android.settings"))
+        store.setAccess("all_apps", false)
+        assertFalse(phone.apps().any { it.str("package") == "org.example.new" })
+        store.setAccess("controls", false)
+        assertFalse(phone.tools(pid).any { it.str("name") == "device_media" })
+        assertTrue(store.chosen("org.example.one"))
+        assertFalse(store.chosen("org.example.new"))
+        store.setAccess("apps", false)
+        assertFalse(store.chosen("org.example.one"))
+        store.setAccess("all_apps", true)
+        assertTrue(store.chosen("org.example.new"))
+    }
+
+    @Test fun rootRefreshDiscoversNewProjectsAndNeverResurrectsARevocation() {
+        val first = obj("source" to "one", "root" to "test", "name" to "Alpha", "upload" to true, "edit" to true)
+        val second = first.plusFields("source" to "two", "name" to "Beta")
+        store.discover(listOf(first))
+        val alpha = store.rows("folder/").single()
+        val id = alpha.need("pid")
+        store.put("folder/$id", alpha.plusFields("name" to "Custom"))
+        store.put("chat/$id/test", obj("total" to 1))
+        store.discover(listOf(first, second))
+        assertEquals(2, store.rows("folder/").size)
+        assertEquals("Custom", store.get("folder/$id")!!.need("name"))
+        phone.disconnectFolder(store.get("folder/$id")!!, true)
+        store.discover(listOf(first, second))
+        assertFalse(phone.hasProject(id))
+        assertNotNull(store.get("chat/$id/test"))
+        assertTrue(store.rows("folder/").last().connected())
+        assertThrows(Denied::class.java) { phone.newProject("../other") }
+    }
+
+    @Test fun galleryNeedsLocalAccessAndHonoursPartialAndFullAndroidGrants() {
+        val permissions = shadowOf(app)
+        val selected = android.Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED
+        permissions.grantPermissions(selected)
+        assertEquals(GalleryAccess.Limited, app.galleryAccess())
+        assertFalse(phone.tools(pid).any { it.need("name").startsWith("gallery_") })
+        store.setAccess("gallery", true)
+        assertTrue(phone.tools(pid).any { it.need("name") == "gallery_list" })
+        permissions.grantPermissions(*galleryPermissions())
+        assertEquals(GalleryAccess.Full, app.galleryAccess())
+        permissions.denyPermissions(*galleryPermissions())
+        assertFalse(phone.tools(pid).any { it.need("name").startsWith("gallery_") })
+    }
+
+    @Test fun terminalRequiresLocalSessionAndRejectsCrossOwnerAndRepeatedInput() {
+        var clock = 0L
+        val console = PhoneTerminal(app) { clock }
+        val written = java.io.ByteArrayOutputStream()
+        fun channel() = PhoneTerminal.Shell("hello".byteInputStream(), written, { _, _ -> }, { false }, {})
+        val frame = obj("session" to fresh(), "action" to "start", "control" to fresh(), "data" to "",
+            "seq" to 0, "rows" to 24, "cols" to 80)
+        assertThrows(Denied::class.java) { console.exchange(frame) }
+        console.ready(channel())
+        assertEquals("hello", console.exchange(frame).need("data").bytes64().decodeToString())
+        val input = frame.plusFields("action" to "io", "seq" to 1, "data" to "YQ==")
+        assertThrows(Denied::class.java) { console.exchange(input.plusFields("session" to fresh())) }
+        console.exchange(input)
+        assertThrows(Denied::class.java) { console.exchange(input) }
+        assertEquals("a", written.toString())
+        clock += 21000
+        assertThrows(Denied::class.java) { console.exchange(input.plusFields("seq" to 2)) }
+        assertTrue(console.status.value.isEmpty())
+    }
+
+    @Test fun automaticAlertContainsNoCaptureOrMailCredentialAndManualAttachmentsSurviveMime() {
+        val config = mailConfig("smtp.example.org", "sender@example.org", "owner@example.org", "local-test", true)
+        assertThrows(IllegalArgumentException::class.java) {
+            mailConfig("smtp.example.org", "sender@example.org", "owner@example.org\nBcc: other@example.org", "test", true)
+        }
+        val session = mailSession()
+        assertEquals("true", session.getProperty("mail.smtp.starttls.required"))
+        assertEquals("true", session.getProperty("mail.smtp.ssl.checkserveridentity"))
+        val report = unlockReport(obj("time" to 0, "battery" to "77%"))
+        assertTrue(report.files.isEmpty() && report.body.contains("77%") && !report.body.contains("http"))
+        val mail = Report("Body", listOf(Attachment("test.aac", "audio/aac", byteArrayOf(1, 2, 3))))
+            .message(session, config, "Example")
+        val output = java.io.ByteArrayOutputStream()
+        mail.writeTo(output)
+        assertFalse(output.toString().contains(config.need("password")))
+        val parts = javax.mail.internet.MimeMessage(session, output.toByteArray().inputStream()).content as javax.mail.Multipart
+        assertEquals("test.aac", parts.getBodyPart(1).fileName)
+        assertArrayEquals(byteArrayOf(1, 2, 3), parts.getBodyPart(1).inputStream.readBytes())
+    }
+
     @Test fun reselectingTheSameTreeRestoresItsIdentityButNamesAloneDoNot() {
         val uri = Uri.parse("content://org.example.documents/tree/one")
         val other = Uri.parse("content://org.example.documents/tree/two")
@@ -96,6 +217,39 @@ class PhoneToolsTest {
         for ((key, raw) in listOf("accelerometer_rotation" to "2", "user_rotation" to "-1",
                 TIMEOUT_KEY to "29999", "screen_brightness" to "0", "unknown" to "1", "user_rotation" to "1;id"))
             assertThrows(Denied::class.java) { settingValue(key, raw) }
+    }
+
+    @Test fun controlPanelsAreBoundedAndCameraAndWifiStayOnThePhone() {
+        fun intent(name: String, key: String, value: String) = phone.controlIntent("device_$name", obj(key to value))
+        assertEquals(android.provider.Settings.ACTION_VPN_SETTINGS, intent("open", "panel", "vpn").action)
+        assertEquals(DeviceActivity::class.java.name, intent("camera", "mode", "front").component!!.className)
+        val wifi = intent("wifi_add", "ssid", "Example")
+        assertEquals(DeviceActivity::class.java.name, wifi.component!!.className)
+        assertEquals(setOf("ssid"), wifi.extras!!.keySet())
+        assertEquals(12, intent("alarm", "time", "12:45").getIntExtra(android.provider.AlarmClock.EXTRA_HOUR, -1))
+        assertThrows(Denied::class.java) { intent("open", "panel", "other") }
+        assertThrows(Denied::class.java) { intent("alarm", "time", "25:10") }
+        assertThrows(Denied::class.java) { intent("wifi_add", "ssid", "X\nNetwork") }
+        assertThrows(Denied::class.java) { intent("timer", "seconds", "-1") }
+        assertEquals(255, displayValues("brightness", "100")[android.provider.Settings.System.SCREEN_BRIGHTNESS])
+        assertEquals(30000, displayValues("timeout", "30")[android.provider.Settings.System.SCREEN_OFF_TIMEOUT])
+        assertThrows(Denied::class.java) { displayValues("brightness", "101") }
+        assertThrows(Denied::class.java) { displayValues("other", "1") }
+    }
+
+    @Test fun deviceVolumeChecksModeAndRequiresApprovalForChanges() = runBlocking {
+        store.setAccess("controls", true)
+        val args = obj("stream" to "music", "percent" to "60")
+        fun request(mode: String) = Task(task.request, mode, { 0 }) {}.apply { job = Job() }
+        suspend fun adjust(mode: String) = phone.use(request(mode), "device_volume", args)
+        assertEquals("read_only", (runCatching { adjust("observe") }.exceptionOrNull() as Denied).code)
+        val declined = async(start = CoroutineStart.UNDISPATCHED) { runCatching { adjust("confirm") } }
+        app.decision.value!!.respond(false)
+        assertTrue(declined.await().isFailure)
+        val accepted = async(start = CoroutineStart.UNDISPATCHED) { adjust("confirm") }
+        app.decision.value!!.respond(true)
+        assertTrue(accepted.await().flag("verified"))
+        assertTrue(phone.use(request("observe"), "device_controls", obj()).flag("verified"))
     }
 
     @Test fun replacementPersistsBackupAndRequiresFreshConsentForRestore() = runBlocking {

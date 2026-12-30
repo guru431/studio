@@ -247,6 +247,7 @@ impl Policy {
                     | "project_create"
                     | "chat_fork"
                     | "desktop_start"
+                    | "terminal_io"
                     | "mcp_save"
                     | "usage_reset"
                     | "mirror_begin"

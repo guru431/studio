@@ -239,7 +239,7 @@ HELLO_FLAGS = (
     "steer_receipts", "unsent_recovery", "chat_fork", "subagents", "worktrees", "project_create",
     "project_mirror", "project_mirror_discovery", "mirror_exclude", "mirror_groups", "mirror_file_revisions",
     "mirror_exclude_patterns", "pin_timeout", "agent_update", "agent_update_cancel", "computer_info",
-    "software_versions", "software_update_all", "desktop", "terminal", "visualizations", "passive_requests",
+    "software_versions", "software_update_all", "desktop", "terminal", "bridge_terminal", "visualizations", "passive_requests",
     "history_images", "project_sharing", "completions", "visualization_scope", "visualization_images",
     "opencode_features", "codex_models", "opencode_models", "account_disabled", "git_compare", "file_upload",
     "file_search", "software_installations", "deepseek_models", "antigravity_models", "pi_models",

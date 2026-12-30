@@ -40,7 +40,7 @@ def _unavailable(backend) -> str | None:
 OPS = {
     "desktop_status": (), "desktop_start": (), "desktop_frame": (), "desktop_input": (),
     "desktop_clipboard": (), "desktop_stop": (),
-    "computer_info": (), "terminal_info": (), "self_check": (), "agent_log": (),
+    "computer_info": (), "terminal_info": (), "terminal_io": (), "self_check": (), "agent_log": (),
     "software_versions": ("refresh",),
     "studio_install": (),
     "software_update": ("software", "installation"),
@@ -180,6 +180,8 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
         self.software = Software(self)
         self.local_exit_pending = False
         self.desktop = desktop.Desktop(cfg.desktop_enabled, now=now)
+        from .linux_terminal import Console
+        self.console = Console(now)
         self.set_max_turns(cfg.max_turns)
         self.cc_version = cc_version
         self.models = models
@@ -254,6 +256,7 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
                  "limits": {"images": limits.IMAGE_COUNT, "attachments": limits.ATTACHMENT_COUNT}}  # 0.48.0 (§26)
         if host.platform_id() == "linux":
             hello["terminal"] = True
+            hello["bridge_terminal"] = True
         if self.studio is not None:
             hello["studio_install"] = self.studio.state
         if defaults := cli.DEFAULTS.get(str(self.cfg.projects_root)):
@@ -279,6 +282,7 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
     def close_session(self, session: str) -> None:
         self.open.close(session)
         self.desktop.revoke(session)
+        self.console.close(session)
         self.cancel_uploads(session)
 
     def cancel_uploads(self, session=None):
@@ -292,6 +296,7 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
         """Сменить поколение канала; переподключение сохраняет отметки PIN без продления срока.
         Явная настройка сбрасывает доступ, незавершённые проверки прежнего канала всегда отменяются."""
         self._link += 1
+        self.console.close()
         if reconnect:
             self.desktop.disconnect()
         else:
@@ -561,6 +566,11 @@ class Agent(FileRequests, ProjectRequests, ChatRequests):
 
     async def _op_agent_log(self, frame, after):
         return {"lines": await asyncio.to_thread(journal.tail, self.pins.path.parent)}
+
+    async def _op_terminal_io(self, frame, after):
+        if host.platform_id() != "linux" or not self.has_pin:
+            raise Refused("unsupported", "Для терминала нужен Linux и PIN моста")
+        return await self.console.exchange(frame)
 
     async def _op_terminal_info(self, frame, after):
         from . import linux_terminal

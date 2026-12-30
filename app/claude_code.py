@@ -162,6 +162,26 @@ async def terminal_info(aid: int, request: Request):
     return _BridgeJSON(REMOTE.terminal_links(data, clean), headers={'Cache-Control': 'no-store'})
 
 
+class TerminalFrame(BaseModel, extra="forbid", strict=True):
+    action: Literal["start", "io", "stop"]
+    control: str = Field(pattern=r"^[0-9a-f]{32}$")
+    seq: int = Field(ge=0, le=2**31 - 1)
+    cols: int = Field(ge=20, le=400)
+    rows: int = Field(ge=4, le=150)
+    data: str = Field(default="", max_length=4096, pattern=r"^[A-Za-z0-9+/]*={0,2}$")
+
+
+@router.post("/agents/{aid}/terminal")
+async def terminal_exchange(aid: int, body: TerminalFrame, request: Request):
+    project_access.owner(request, aid)
+    require_capability(aid, "bridge_terminal")
+    if (body.action != "io" and body.data) or (body.action == "start" and body.seq) or len(body.data) % 4:
+        raise _refuse(422, "invalid", "Проверьте параметры терминала")
+    data = await code_transport.ask(request, aid, "terminal_io", **body.model_dump(),
+                                    passive=body.action != "start" and not body.data)
+    return _BridgeJSON(data, headers={"Cache-Control": "no-store"})
+
+
 async def _phone(request, aid, op, **args):
     REMOTE.phone(request, aid, op, args, (project_access.owner, require_capability))
     data = await code_transport.ask(request, aid, op, **args)

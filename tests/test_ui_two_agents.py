@@ -87,11 +87,14 @@ def test_commands_permissions_subagents_session_menus_and_fork(focus_browser, li
         {"role": "assistant", "text": "Результат подзадачи", "steps": []}], "complete": True}
     ending = ({"k": "done", "status": "error", "message": "Antigravity прервал выполнение"}
               if engine == "antigravity" else {"k": "done", "status": "done"})
+    if engine == "antigravity":
+        ending["turn_tokens"] = 145
     machine.script = [{"k": "step", "id": "thought", "tool": "Рассуждения", "input": {}},
                       {"k": "result", "id": "thought", "text": "Проверяю условия", "error": False},
+                      {"k": "context", "turn_tokens": 150, "usage": {"total": 240}},
                       {"k": "ask", "kind": "permission", "tool": "Read test file", "input": {},
                        "request_id": "check-1", "always": False},
-                      {"k": "text", "text": "Результат шага"}, ending]
+                      {"k": "text", "text": "Результат шага"}, {"k": "context", "usage": {"total": 235}}, ending]
     aid, channel = code_online(live, login, machine)
 
     def menu(page, selector):
@@ -156,6 +159,7 @@ def test_commands_permissions_subagents_session_menus_and_fork(focus_browser, li
             page.locator("#code-send").click()
             if engine == "antigravity":
                 pw.expect(page.locator(".code-ask-yes")).to_be_visible()
+                pw.expect(page.locator("#code-turn-metrics")).to_contain_text("Токены: 150 (240)")
                 assert page.locator("#code-composer .composer-opts .pick-trigger").evaluate_all(
                     """buttons => buttons.every(b => b.disabled && b.querySelector('.pick-value').clientWidth >= 20)""")
             page.locator(".code-ask-yes").click()
@@ -168,6 +172,7 @@ def test_commands_permissions_subagents_session_menus_and_fork(focus_browser, li
             pw.expect(page.locator("#code-stop")).to_be_hidden()
             if engine == "antigravity":
                 pw.expect(page.locator(".code-turn-end.error")).to_contain_text("Antigravity прервал выполнение")
+                pw.expect(page.locator("#code-turn-metrics")).to_contain_text("Токены: 145 (235)")
                 pw.expect(page.get_by_text("Задача завершена", exact=True)).to_have_count(0)
 
             menu(page, "#code-session-actions")

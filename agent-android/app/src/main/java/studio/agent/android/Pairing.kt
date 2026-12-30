@@ -40,6 +40,7 @@ internal fun ColumnScope.Pairing(busy: Boolean, notice: String, dismiss: () -> U
     if (server == null) Page(centered = true) {
         val address = runCatching { origin(url) }.getOrNull()
         LinkArt()
+        LanguageChoice()
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Heading(tr("Подключение телефона", "Connect your phone"), large = true)
             Hint(tr("Телефон появится в разделе «Агенты» в Студии.", "Your phone will appear in Agents in Studio."))
