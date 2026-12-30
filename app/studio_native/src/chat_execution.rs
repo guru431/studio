@@ -15,12 +15,15 @@ type List<'py> = Bound<'py, PyList>;
 type Pair<'py> = (Obj<'py>, Obj<'py>);
 type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Gateway<'py> = Option<(Option<Obj<'py>>, Option<Obj<'py>>, List<'py>, &'static str)>;
-type Action<'py> = (
-    &'static str,
-    Option<Obj<'py>>,
-    Option<Obj<'py>>,
-    Option<Obj<'py>>,
-);
+pub(super) enum Action<'py> {
+    Stop(Obj<'py>),
+    Pause(Dict<'py>),
+    Mcp(Obj<'py>, Option<Dict<'py>>, Option<Obj<'py>>),
+    Part(Obj<'py>),
+    Builtin(Obj<'py>),
+    Web(Obj<'py>, Option<Obj<'py>>),
+    Done(Obj<'py>, Dict<'py>),
+}
 
 pub(super) fn deadline(
     task: &Obj<'_>,
@@ -189,8 +192,7 @@ fn chat_gateway_failure<'py>(
     Ok(words.into_pyobject(py)?.into_any())
 }
 
-#[pyfunction]
-fn chat_next_call<'py>(
+pub(super) fn chat_next_call<'py>(
     task: &Obj<'py>,
     calls: &List<'py>,
     index: usize,
@@ -218,12 +220,7 @@ fn chat_next_call<'py>(
         &app.getattr("clock")?.getattr("NOW")?,
         &parts,
     )? {
-        return Ok((
-            "stop",
-            None,
-            Some(words.into_pyobject(py)?.into_any()),
-            None,
-        ));
+        return Ok(Action::Stop(words.into_pyobject(py)?.into_any()));
     }
     let web = app.getattr("web")?;
     let limits = app.getattr("chat_limits")?;
@@ -245,7 +242,7 @@ fn chat_next_call<'py>(
         labels,
     )?;
     if let Some(step) = blocked {
-        return Ok(("done", Some(key), Some(step.into_any()), None));
+        return Ok(Action::Done(key, step));
     }
     let call = calls.get_item(index)?;
     let name = call.getattr("name")?;
@@ -265,7 +262,7 @@ fn chat_next_call<'py>(
         if let Some((server, tool)) = ask {
             let args = pending.call_method1("arguments_view", (call.getattr("arguments")?,))?;
             let view = turn_confirm_view(&server, &tool, &args, &hint)?;
-            return Ok(("pause", Some(key), None, Some(view.into_any())));
+            return Ok(Action::Pause(view));
         }
         task.call_method1("put", ("tool", event))?;
         let contract = if step.is_none() && call.is(&task.getattr("confirmed")?) {
@@ -273,7 +270,7 @@ fn chat_next_call<'py>(
         } else {
             None
         };
-        return Ok(("mcp", Some(key), step.map(Bound::into_any), contract));
+        return Ok(Action::Mcp(key, step, contract));
     }
     if name.eq("run_part")?
         && !in_part
@@ -282,12 +279,15 @@ fn chat_next_call<'py>(
             .call_method1("parts_offered", (task.getattr("chat_id")?,))?
             .is_truthy()?
     {
-        return Ok(("part", Some(key), None, None));
+        return Ok(Action::Part(key));
     }
     if enabled && tools.getattr("NAMES")?.contains(&name)? {
         let (event, step) = turn_builtin_action(&name, &kinds.get_item(&name)?, position, &limits)?;
         task.call_method1("put", ("tool", event))?;
-        return Ok(("builtin", Some(key), step.map(Bound::into_any), None));
+        return Ok(match step {
+            Some(step) => Action::Done(key, step),
+            None => Action::Builtin(key),
+        });
     }
     let (event, step) = turn_web_action(task, &call, &kind, position, &web, &limits)?;
     if let Some(event) = event {
@@ -297,9 +297,12 @@ fn chat_next_call<'py>(
         } else {
             None
         };
-        return Ok(("web", Some(key), None, primary));
+        return Ok(Action::Web(key, primary));
     }
-    Ok(("done", Some(key), step.map(Bound::into_any), None))
+    Ok(Action::Done(
+        key,
+        step.ok_or_else(|| pyo3::exceptions::PyRuntimeError::new_err("missing tool step"))?,
+    ))
 }
 
 #[pyfunction]
@@ -340,7 +343,6 @@ fn chat_resume_calls<'py>(
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(chat_gateway_refusal, m)?)?;
     m.add_function(wrap_pyfunction!(chat_gateway_failure, m)?)?;
-    m.add_function(wrap_pyfunction!(chat_next_call, m)?)?;
     m.add_function(wrap_pyfunction!(chat_resume_calls, m)?)?;
     Ok(())
 }

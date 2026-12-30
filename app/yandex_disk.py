@@ -259,8 +259,7 @@ async def properties(authn, parts, *, depth=0, folder=False):
     return await dav(authn, "PROPFIND", path, xml=True, content=content, headers=headers)
 
 
-def collections(tree):
-    return core.disk_collections(tree)
+collections = core.disk_collections
 
 
 async def verify_root(authn):

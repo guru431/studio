@@ -97,13 +97,10 @@ KEY: ec.EllipticCurvePrivateKey | None = None
 TASKS: set[asyncio.Task] = set()
 
 
-def b64u(data: bytes) -> str:
-    return core.url64(data)
+b64u = core.url64
 
 
-def unb64u(text: str) -> bytes:
-    """base64url без `=` (с ними — тоже); не base64 — ValueError."""
-    return core.unurl64(text)
+unb64u = core.unurl64
 
 
 def allowed(endpoint: str) -> bool:

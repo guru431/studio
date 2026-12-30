@@ -1,18 +1,22 @@
 //! Файлы проекта. Доступ и источник перепроверяются после чтения запроса, записи блока
 //! и перед каждым куском архива. Потоки, временные файлы и таймеры принадлежат серверу.
 use crate::{
-    chat_library::{project_block_action, project_chat_selection, project_upload_mode},
+    chat_library::{
+        project_block_action, project_chat_selection, project_upload_mode, project_zip_walk,
+    },
     device_catalog::hex_id,
+    dialog_access_rules::dialog_archive_allowed,
     dialog_exports::project_block_finish,
     digests::sha256_bytes,
     project_assets::{project_archive_chat, project_file_fields},
-    project_catalog::{project_selection, project_upload_headers},
+    project_catalog::{project_block, project_selection, project_upload_headers},
+    project_documents::project_tree_read,
     project_sharing::{dialog_folder_match, dialog_project_media},
     sqlite::Obj,
 };
 use pyo3::exceptions::{PyOSError, PyUnicodeError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PySet, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyList, PySet, PyString, PyTuple};
 
 type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
@@ -31,7 +35,18 @@ type Seven<'py> = (
     Obj<'py>,
 );
 type Block<'py> = (Obj<'py>, Option<Bound<'py, PyBytes>>);
-type Header<'py> = (Obj<'py>, Obj<'py>, String, Option<Obj<'py>>);
+type Part<'py> = (
+    Bound<'py, PyTuple>,
+    (u64, u64, u64, u64),
+    (u64, u64, String),
+);
+type Header<'py> = (
+    Obj<'py>,
+    Obj<'py>,
+    String,
+    Option<Obj<'py>>,
+    Option<Part<'py>>,
+);
 const INVALID: &str = "Проверьте диапазон и контрольную сумму файла";
 const RETRY: &str = "Повторите загрузку файла";
 const GONE: &str = "файл или папка не найдены";
@@ -146,11 +161,12 @@ fn project_upload_start<'py>(
     uid: &Obj<'py>,
     pid: &Obj<'py>,
     headers: &Obj<'py>,
-    maximum: u64,
+    limits: (u64, u64),
     formats: (Dict<'py>, Obj<'py>),
     checks: Six<'py>,
 ) -> PyResult<Header<'py>> {
     let (check, access, folder, validate, unquote, error) = checks;
+    let (maximum, block) = limits;
     let py = uid.py();
     check.call1((uid,))?;
     access.call((uid, pid), Some(&obj!(py,"write"=>true)))?;
@@ -183,7 +199,21 @@ fn project_upload_start<'py>(
     else {
         return reject(&error, 413, "too_large", "файл больше 1 ГиБ");
     };
-    Ok((parent, name, mime, mtime))
+    let part = if headers.contains("content-range")?
+        || headers.contains("x-studio-upload-checksum")?
+    {
+        let checksum = header("x-studio-upload-checksum")?.extract::<String>()?;
+        let range = header("content-range")?;
+        let Some((start, end, size)) = project_block(range.extract()?, &checksum, maximum, block)
+        else {
+            return reject(&error, 422, "upload", INVALID);
+        };
+        let key = (pid, &parent, &name, size, &checksum).into_pyobject(py)?;
+        Some((key, (start, end, maximum, block), (end, size, checksum)))
+    } else {
+        None
+    };
+    Ok((parent, name, mime, mtime, part))
 }
 
 #[pyfunction]
@@ -320,13 +350,15 @@ fn project_read_block<'py>(
 fn project_upload_commit<'py>(
     uid: &Obj<'py>,
     pid: &Obj<'py>,
+    request: &Obj<'py>,
     data: Four<'py>,
     staged: &Obj<'py>,
-    checks: Four<'py>,
+    checks: Five<'py>,
 ) -> PyResult<Dict<'py>> {
     let py = uid.py();
     let (parent, name, mid, mtime) = data;
-    let (check, access, folder, insert) = checks;
+    let (recheck, check, access, folder, insert) = checks;
+    recheck.call1((request,))?;
     check.call1((uid,))?;
     access.call((uid, pid), Some(&obj!(py,"write"=>true)))?;
     folder.call1((pid, &parent))?;
@@ -385,6 +417,31 @@ fn project_section_file<'py>(
     insert.call(
         (uid, pid, parent, name, mid, section),
         Some(&obj!(py,"mtime"=>row.get_item("created")?)),
+    )
+}
+
+#[pyfunction]
+fn project_zip_rows<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    pid: &Obj<'py>,
+    assets: &Dict<'py>,
+    rows: &Obj<'py>,
+    selected: bool,
+    handlers: Six<'py>,
+) -> PyResult<List<'py>> {
+    let py = db.py();
+    let (now, require, readable, directory, protected, error) = handlers;
+    project_zip_walk(
+        rows,
+        |parent| project_tree_read(db, pid, &PyString::new(py, parent), &now.call0()?, true),
+        |row, mid, strict| {
+            if !dialog_archive_allowed(uid, row, mid, strict, &require, &readable, &error)? {
+                return Ok(py.None().into_bound(py));
+            }
+            project_archive_source(assets, row, mid, &directory, &protected, &error)
+        },
+        selected,
     )
 }
 
@@ -541,6 +598,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(project_upload_commit, m)?)?;
     m.add_function(wrap_pyfunction!(project_section_file, m)?)?;
     m.add_function(wrap_pyfunction!(project_archive_source, m)?)?;
+    m.add_function(wrap_pyfunction!(project_zip_rows, m)?)?;
     m.add_function(wrap_pyfunction!(project_zip_selection, m)?)?;
     m.add_function(wrap_pyfunction!(project_zip_entries, m)?)?;
     m.add_function(wrap_pyfunction!(project_zip_live, m)?)?;

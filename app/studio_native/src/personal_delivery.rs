@@ -203,16 +203,18 @@ fn personal_archive_reply<'py>(
 #[pyfunction]
 fn personal_link_issue<'py>(
     db: &Obj<'py>,
+    request: &Obj<'py>,
     scope: Triple<'py>,
     content: (Obj<'py>, Obj<'py>, Obj<'py>, u64),
     limits: (usize, f64),
     callbacks: Four<'py>,
-    source: Triple<'py>,
+    source: Four<'py>,
 ) -> PyResult<Issued<'py>> {
     let (uid, sid, stamp) = scope;
     let (path, entry, digest, size) = content;
     let (security, now, generate, uuid) = callbacks;
-    let (lookup, stamp_of, refused) = source;
+    let (lookup, stamp_of, refused, recheck) = source;
+    recheck.call1((request,))?;
     let item = lookup.call1((&uid, &sid))?;
     if !item.get_item("enabled")?.is_truthy()?
         || item.get_item("protected")?.is_truthy()?

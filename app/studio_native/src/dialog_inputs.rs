@@ -149,6 +149,8 @@ fn dialog_photo_paths<'py>(
     Ok(paths)
 }
 
+/// id media → data: URL; файла (или строки) нет — None. Без базы — для asyncio.to_thread;
+/// прочая OSError (шара недоступна) — наружу.
 #[pyfunction]
 fn dialog_photo_data<'py>(paths: &Dict<'py>) -> PyResult<Dict<'py>> {
     let py = paths.py();

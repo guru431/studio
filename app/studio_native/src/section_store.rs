@@ -80,7 +80,7 @@ pub(super) fn section_legacy<'py>(
 }
 
 #[pyfunction]
-fn section_settle<'py>(
+pub(super) fn section_settle<'py>(
     db: &Obj<'py>,
     uid: Option<i64>,
     sections: &Obj<'_>,
@@ -96,7 +96,7 @@ fn section_settle<'py>(
 }
 
 #[pyfunction]
-fn section_drop_strays<'py>(
+pub(super) fn section_drop_strays<'py>(
     db: &Obj<'py>,
     cleaner: &Obj<'py>,
     legacy: &Obj<'py>,
@@ -129,7 +129,7 @@ fn section_drop_strays<'py>(
 }
 
 #[pyfunction]
-fn section_adopt<'py>(
+pub(super) fn section_adopt<'py>(
     db: &Obj<'py>,
     section: &str,
     source: &str,

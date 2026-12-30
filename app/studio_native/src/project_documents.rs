@@ -23,7 +23,7 @@ use crate::{
         dialog_results_count, dialog_results_project,
     },
     project_tree::count_index,
-    sqlite::{Db, Obj, apply},
+    sqlite::{Db, Obj, apply, write, write_nested},
 };
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
@@ -208,7 +208,7 @@ fn project_grant_member<'py>(
 }
 
 #[pyfunction]
-fn project_tree_read<'py>(
+pub(super) fn project_tree_read<'py>(
     db: &Obj<'py>,
     pid: &Obj<'py>,
     target: &Obj<'py>,
@@ -224,7 +224,7 @@ fn project_tree_read<'py>(
 }
 
 #[pyfunction]
-fn project_tree_insert<'py>(
+pub(super) fn project_tree_insert<'py>(
     db: &Obj<'py>,
     scope: Four<'py>,
     name: &Obj<'py>,
@@ -403,6 +403,26 @@ fn project_index_complete<'py>(
 }
 
 #[pyfunction]
+fn project_schedule_index<'py>(
+    db: &Obj<'py>,
+    pid: &Obj<'py>,
+    task: &Obj<'py>,
+    dirty: bool,
+    create: &Obj<'py>,
+    worker: &Obj<'py>,
+) -> PyResult<(Obj<'py>, bool)> {
+    // Не пропускаем вставку во время обработки уже выбранного файла.
+    // Текущий обработчик сделает следующий проход со старта таблицы.
+    if !task.is_none() && !task.call_method0("done")?.is_truthy()? {
+        return Ok((task.clone(), true));
+    }
+    if project_index_enabled(db, pid)? {
+        return Ok((create.call1((worker.call0()?,))?, dirty));
+    }
+    Ok((task.clone(), dirty))
+}
+
+#[pyfunction]
 fn project_index_enabled<'py>(db: &Obj<'py>, pid: &Obj<'py>) -> PyResult<bool> {
     let row = if pid.is_none() {
         db.one("SELECT 1 FROM chat_projects WHERE file_search LIMIT 1", ())?
@@ -416,7 +436,11 @@ fn project_index_enabled<'py>(db: &Obj<'py>, pid: &Obj<'py>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn project_index_change<'py>(db: &Obj<'py>, pid: &Obj<'py>, enabled: bool) -> PyResult<()> {
+pub(super) fn project_index_change<'py>(
+    db: &Obj<'py>,
+    pid: &Obj<'py>,
+    enabled: bool,
+) -> PyResult<()> {
     apply(db, project_index_writes(pid, enabled)?)
 }
 
@@ -425,19 +449,25 @@ fn project_document_search<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,
-    query: &Obj<'py>,
-    indexed: bool,
+    raw: &Obj<'py>,
+    services: Triple<'py>,
     config: (usize, String, u64, HashSet<String>),
     checks: Search<'py>,
 ) -> PyResult<Dict<'py>> {
     let py = db.py();
+    let (access, normalize, launch) = services;
+    let project = access.call1((uid, pid))?;
+    let query = normalize
+        .call1(("NFC", raw.call_method0("strip")?))?
+        .call_method0("casefold")?;
+    let indexed = project.get_item("file_search")?.is_truthy()?;
     let (page, folder, max, extensions) = config;
     let (pattern, now, visible, protected, tree, readable, chats) = checks;
     if !query.is_truthy()? {
         return Ok(obj!(py,"items"=>PyList::empty(py),"more"=>false,"complete"=>true));
     }
     let matcher = if indexed {
-        pattern.call1((query,))?
+        pattern.call1((&query,))?
     } else {
         py.None().into_bound(py)
     };
@@ -469,7 +499,11 @@ fn project_document_search<'py>(
     } else {
         obj!(py,"pending"=>0,"failed"=>0,"unsupported"=>0,"empty"=>0)
     };
-    project_search_page(&items, page, &counters)
+    let result = project_search_page(&items, page, &counters)?;
+    if counters.as_any().get_item("pending")?.is_truthy()? {
+        launch.call1((pid,))?;
+    }
+    Ok(result)
 }
 
 #[pyfunction]
@@ -573,6 +607,20 @@ fn project_publish_checked<'py>(
     finalize: &Obj<'py>,
     limit: usize,
 ) -> PyResult<List<'py>> {
+    write(db, false, || {
+        publish_answer(db, uid, chat, message, saved, finalize, limit)
+    })
+}
+
+fn publish_answer<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    chat: &Obj<'py>,
+    message: &Obj<'py>,
+    saved: &List<'py>,
+    finalize: &Obj<'py>,
+    limit: usize,
+) -> PyResult<List<'py>> {
     let app = db.py().import("chat_project_files")?;
     let err = app.getattr("_error")?;
     let checks = (
@@ -622,6 +670,16 @@ fn project_index_source<'py>(
 
 #[pyfunction]
 fn project_file_retention<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    pid: &Obj<'py>,
+    item: &Obj<'py>,
+    body: &Obj<'py>,
+) -> PyResult<Dict<'py>> {
+    write_nested(db, || retain_file(db, uid, pid, item, body))
+}
+
+fn retain_file<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,
@@ -702,6 +760,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(project_index_pending, m)?)?;
     m.add_function(wrap_pyfunction!(project_index_complete, m)?)?;
     m.add_function(wrap_pyfunction!(project_index_enabled, m)?)?;
+    m.add_function(wrap_pyfunction!(project_schedule_index, m)?)?;
     m.add_function(wrap_pyfunction!(project_index_change, m)?)?;
     m.add_function(wrap_pyfunction!(project_document_search, m)?)?;
     m.add_function(wrap_pyfunction!(project_folder_page, m)?)?;

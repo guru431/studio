@@ -11,7 +11,6 @@ import posixpath
 import re
 import secrets
 import sqlite3
-from contextlib import contextmanager
 from typing import Annotated
 
 from cryptography.fernet import InvalidToken
@@ -124,15 +123,6 @@ def _check_address(row):
     _checks.verify(state.DB, row)
 
 
-@contextmanager
-def _transaction():
-    try:
-        with mirror_groups.transaction():
-            yield
-    except mirror_groups.TooManyExclusions:
-        raise code._refuse(409, "patterns", "после объединения больше 64 исключений или шаблонов") from None
-
-
 def _named(row):
     """`{"name": имя папки копии}` для отказа — какому проекту она назначена (только имя, без пути машины; в журнал
     не идёт). Адрес неизвестен или не расшифровать — пусто."""
@@ -188,11 +178,6 @@ def _groups(aid):
 def _reasons(aid):
     """Причины пропуска просим только у мостов с `hello.mirror_groups`: прежний мост поля не знает."""
     return {"reasons": True} if _groups(aid) else {}
-
-
-def _forget():
-    """Итоги передач копий, которых больше нет (отвязаны, слиты, сняты заменой)."""
-    core.mirror_forget_results(state.DB, RESULTS, None)
 
 
 _pid = _checks.project
@@ -261,8 +246,7 @@ async def _fill(request, row, **ask):
     aid = row["agent"]
     op, fields = core.mirror_discovery_query(row, _can_discover(aid), _where)
     data = await _ask(request, aid, op, **fields, **ask)
-    with _transaction():
-        return _checks.resolve(state.DB, row, op, data, mirror_groups.place)
+    return _checks.resolve(state.DB, row, op, data, mirror_groups.place)
 
 
 async def _locate(request, aid):
@@ -338,12 +322,7 @@ async def _compare(request, mine, other, background=False, *, automatic=False):
     comparison = await asyncio.to_thread(
         core.MirrorComparison, scope, (source, target), pair, (platform, source_platform),
         history, (_entries, _portable, mirror_groups.held_from), (to, exclude, other["id"]))
-    _owner(request, aid, pid, background)
-    _check_address(mine)
-    _check_address(other)
-    if other["project"] != project:
-        with _transaction():
-            comparison.locate(mirror_groups, project)
+    _checks.compared(state.DB, request, (mine, other), background, comparison, project)
     return comparison
 
 
@@ -358,11 +337,8 @@ async def _record(x, y, state_x, state_y, synced, *, first=False, revisions=None
             prepared = snap, await asyncio.to_thread(mirror_groups.compute, snap, state_x, state_y)
         else:
             prepared = None, (state_x, state_y)
-        with _transaction():
-            saved = core.mirror_record_sync(state.DB, (x, y), prepared, settings, addresses, _check_address,
-                                            mirror_groups)
-            if saved is not None:
-                return
+        if _checks.save_pair(state.DB, (x, y), prepared, settings, addresses):
+            return
 
 
 async def _sync(request, mine, other, selected, progress, comparison=None):
@@ -426,13 +402,6 @@ async def locate(aid: int, pid: str, request: Request):
     return listing
 
 
-def _attach(uid, aid, pid, found, body, project, folder):
-    """Решение добавления по свежему чтению (внутри `mirror_groups.transaction()`): H — копия выбранной папки,
-    C — текущая копия. (id копии папки, id текущей копии, id снятой прежней копии или None)."""
-    return _checks.attach(mirror_groups, (uid, aid, pid, found), (body, project, folder), (_at, _named),
-                          TRANSFERS, log)
-
-
 @router.post("", status_code=201)
 async def create(aid: int, pid: str, request: Request):
     _owner(request, aid, pid)
@@ -449,22 +418,10 @@ async def create(aid: int, pid: str, request: Request):
     metadata_only = _can_discover(body.destination)
     flags = {"metadata_only": True} if metadata_only else {}
     target = await _listed(request, body.destination, "mirror_destination", root=body.root, name=body.name, **flags)
-    project, folder = core.mirror_attach_target(target, body, metadata_only, _private_destination, code._refuse,
-                                                BAD_DESTINATION)
-    _owner(request, aid, pid)
-    try:
-        with _transaction():
-            hid, cid, former = _attach(request.state.user.id, aid, pid, found, body, project, folder)
-    except sqlite3.IntegrityError:
-        raise code._refuse(409, "exists", "эта папка уже назначена зеркалом") from None
-    if former is not None:
-        _forget()
-        log.info("зеркало: прежняя копия %d заменена %d", former, cid)
-    return _item(mirror_groups.get(cid), _copy(hid))
+    return _checks.add_copy(state.DB, request, (aid, pid), found, body, (target, metadata_only))
 
 
-def _preview_exclusions(entries, prior, proposed, windows):
-    return core.preview_exclusions(entries, prior, proposed, windows)
+_preview_exclusions = core.preview_exclusions
 
 
 async def _preview_group(request, mine, proposed):
@@ -501,12 +458,7 @@ async def set_exclude(aid: int, pid: str, request: Request, preview: bool = Fals
         if _listing(aid, pid).get("exclude_reenter"):
             raise code._refuse(409, "reenter", REENTER)
         return await _preview_group(request, mine, (exclude, patterns or []))
-    _checks.check_policy(state.DB, mine["grp"], TRANSFERS, (exclude, patterns), (EXCLUDE_CAP, PATTERNS_CAP),
-                         code.require_capability)
-    with _transaction():
-        if (mine := mirror_groups.find(aid, pid)) is not None:
-            mirror_groups.set_exclusions(mine["grp"], exclude, patterns)
-    return _listing(aid, pid)
+    return _checks.save_exclusions(state.DB, (aid, pid), mine["grp"], (exclude, patterns))
 
 
 @router.get("/{cid}")
@@ -569,11 +521,7 @@ async def sync(aid: int, pid: str, cid: int, request: Request):
 async def unlink(aid: int, pid: str, cid: int, request: Request):
     """Только настройка: папка копии остаётся. Осталась одна копия — группа удаляется с ней и с исключениями."""
     _, other = _pair(request, aid, pid, cid)
-    _checks.available(other, TRANSFERS, RESULTS)
-    with _transaction():
-        mirror_groups.remove(other["id"])
-    _forget()
-    log.info("зеркало: копия %d отвязана", other["id"])
+    _checks.remove_copy(state.DB, other, False)
     return Response(status_code=204)
 
 
@@ -741,14 +689,7 @@ async def set_copy_folder(cid: int, request: Request):
     metadata_only = _can_discover(aid)
     target = await _listed(request, aid, "mirror_destination", root=found["root"], name=found["name"], timeout=25,
                            **({"metadata_only": True} if metadata_only else {}))
-    folder = _checks.folder(target, body.project, found, metadata_only)
-    _own_copy(request, cid)
-    with _transaction():
-        _checks.reassign(state.DB, row, body.project, found, (TRANSFERS, RESULTS),
-                         (_private_destination, mirror_groups.name_key, mirror_groups.place))
-    core.mirror_forget_results(state.DB, RESULTS, cid)
-    log.info("зеркало: изменён адрес копии %d", cid)
-    return {"id": cid, "project": body.project, "name": found["name"], "folder": folder}
+    return _checks.change_folder(state.DB, request, row, body.project, found, (target, metadata_only))
 
 
 @all_router.put("/{cid}/auto")
@@ -764,11 +705,7 @@ async def unlink_copy(cid: int, request: Request):
     """Отвязать копию из общего списка — и копию проекта, которого больше нет (переименован или удалён): только
     настройка, папка остаётся. Идёт передача с её участием — 409 `busy`."""
     row = _own_copy(request, cid)
-    _checks.available(row, TRANSFERS, RESULTS)
-    with _transaction():
-        mirror_groups.remove(row["id"])
-    _forget()
-    log.info("зеркало: копия %d отвязана из общего списка", row["id"])
+    _checks.remove_copy(state.DB, row, True)
     return Response(status_code=204)
 
 

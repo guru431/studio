@@ -40,7 +40,7 @@ fn turn_edit_target<'py>(
 }
 
 #[pyfunction]
-fn turn_validate_uploads<'py>(
+pub(super) fn turn_validate_uploads<'py>(
     body: &Obj<'py>,
     attachments: &Obj<'py>,
     saved: &Obj<'py>,

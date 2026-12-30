@@ -4,6 +4,7 @@ use crate::attachments::{chat_previews, consent_view, document_result};
 use crate::dialog_rules::mcp_file_delivery;
 use crate::discovery::mcp_candidates;
 use crate::mcp_attachments::{mcp_result_entry, mcp_result_servers};
+use crate::mcp_source_rules::{mcp_media_tool, mcp_upload_limit};
 use crate::mcp_work::{mcp_transfer_candidates, transfer_tools};
 use crate::sqlite::{Db, Obj};
 use crate::tool_policy::mcp_copy_allowed;
@@ -17,6 +18,52 @@ type ResultChecks<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type UploadChecks<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type TransferChecks<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type Delivery<'py> = (&'static str, Obj<'py>, Dict<'py>, Obj<'py>, Obj<'py>);
+
+#[pyfunction]
+fn mcp_dialog_consent<'py>(row: &Obj<'py>) -> PyResult<Dict<'py>> {
+    let raw = row.get_item("mcp_file_consent")?;
+    if raw.is_truthy()? {
+        if let Ok(data) = json_decode(&raw)?.cast_into::<PyDict>() {
+            return Ok(data);
+        }
+    }
+    Ok(PyDict::new(row.py()))
+}
+
+#[pyfunction]
+fn mcp_media_targets<'py>(
+    uid: &Obj<'py>,
+    row: &Obj<'py>,
+    connection: &Obj<'py>,
+    upload: &Obj<'py>,
+    checks: UploadChecks<'py>,
+) -> PyResult<List<'py>> {
+    let conn = connection.call1((uid, row.get_item("connection_id")?))?;
+    if conn.is_none()
+        || !conn.getattr("proxied")?.is_truthy()?
+        || conn.getattr("cleaner")?.is_truthy()?
+        || conn.getattr("routed")?.is_truthy()?
+    {
+        return Ok(PyList::empty(uid.py()));
+    }
+    mcp_upload_servers(uid, row, &conn, upload, &mcp_dialog_consent(row)?, checks)
+}
+
+#[pyfunction]
+fn mcp_media_limit<'py>(
+    found: &Obj<'py>,
+    item: &Obj<'py>,
+    row: &Obj<'py>,
+    upload: &Obj<'py>,
+    maximum: &Obj<'py>,
+    blocked: &Obj<'py>,
+) -> PyResult<Option<Obj<'py>>> {
+    let Some(limit) = mcp_upload_limit(found, maximum)? else {
+        return Ok(None);
+    };
+    let tool = mcp_media_tool(found, upload)?;
+    Ok(blocked.call1((item, tool, row))?.is_none().then_some(limit))
+}
 
 #[pyfunction]
 fn mcp_file_permissions<'py>(
@@ -374,6 +421,9 @@ fn mcp_locate_result<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mcp_dialog_consent, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_media_targets, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_media_limit, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_file_permissions, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_file_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_file_allowed, m)?)?;

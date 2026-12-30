@@ -25,6 +25,7 @@ pub fn library_usage<'py>(py: Python<'py>, entries: &Dict<'py>, limit: u64) -> P
     Ok(out)
 }
 
+/// Expand folders in path order, retaining the order of explicitly selected files.
 #[pyfunction]
 pub fn library_sources<'py>(
     py: Python<'py>,

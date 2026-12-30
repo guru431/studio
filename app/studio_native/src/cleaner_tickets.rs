@@ -219,7 +219,7 @@ pub(super) fn cleaner_changed_settings<'py>(
 }
 
 #[pyfunction]
-fn cleaner_manual_owner<'py>(result: &Dict<'py>) -> PyResult<Option<Value<'py>>> {
+pub(super) fn cleaner_manual_owner<'py>(result: &Dict<'py>) -> PyResult<Option<Value<'py>>> {
     if let Some(owner) = result
         .get_item("owner")?
         .filter(|v| v.is_instance_of::<PyString>())

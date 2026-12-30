@@ -1662,10 +1662,7 @@ CREATE TABLE work_digests(
 ];
 
 #[pyfunction]
-pub(super) fn database_schema<'py>(
-    py: Python<'py>,
-    model_backfill: &str,
-) -> PyResult<(String, Dict<'py>, Dict<'py>)> {
+pub(super) fn database_schema<'py>(py: Python<'py>) -> PyResult<(String, Dict<'py>, Dict<'py>)> {
     let steps = PyDict::new(py);
     let named = PyDict::new(py);
     // В исходном определении таблиц уже учтены изменения до версии 8.
@@ -1690,7 +1687,9 @@ pub(super) fn database_schema<'py>(
         }
         // Обновление прежних подключений не применяется к пустой базе.
         if version == 93 {
-            sql.push_str(model_backfill);
+            let backfill = crate::model_backfill::backfill();
+            sql.push_str(&backfill);
+            named.set_item("MODEL_OPTIONS_BACKFILL", backfill)?;
         }
         steps.set_item(version, sql)?;
     }

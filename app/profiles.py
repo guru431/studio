@@ -141,8 +141,7 @@ def thinking_mode(conn: connections.Connection, model: str, *, local: bool = Fal
                                        httpx.URL, capabilities.profile)
 
 
-def thinking_params(mode: str, enabled: bool, level: "str | None") -> dict:
-    return core.thinking_params(mode, enabled, level)
+thinking_params = core.thinking_params
 
 
 def max_images(conn: connections.Connection, model: "str | None" = None) -> int:

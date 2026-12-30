@@ -207,7 +207,7 @@ fn knowledge_title(text: &str) -> String {
 }
 
 #[pyfunction]
-fn knowledge_source<'py>(
+pub(super) fn knowledge_source<'py>(
     steps: &Value<'py>,
     step: &Value<'py>,
     n: &Value<'py>,

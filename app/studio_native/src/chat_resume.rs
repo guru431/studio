@@ -4,11 +4,11 @@ use crate::dialog_rules::dialog_pending_model;
 use crate::dialog_store::checked_receipt;
 use crate::dialog_turns::pending_signature;
 use crate::pause_store::pending_reopen;
-use crate::sqlite::Obj;
+use crate::sqlite::{Obj, write};
 use crate::turn_acceptance::{turn_pending_current, turn_pending_input};
 use crate::turn_preparation::turn_resume_options;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyString, PyTuple};
+use pyo3::types::{PyDict, PyList, PySlice, PyString, PyTuple};
 
 type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 
@@ -294,7 +294,62 @@ fn chat_pause_stream<'py>(
         .call_method("StreamTask", (), Some(&options))
 }
 
+/// Повторно проверяем подтверждение после ожидания каталога и окна модели.
+/// До фиксации карточки нет await, второй ответ увидит ту же квитанцию.
+#[pyfunction]
+fn chat_pause_commit<'py>(
+    db: &Obj<'py>,
+    request: &Obj<'py>,
+    row: &Obj<'py>,
+    pid: &Obj<'py>,
+    body: &Obj<'py>,
+    context: (Obj<'py>, Obj<'py>, Bound<'py, PyDict>, Obj<'py>),
+    selection: Triple<'py>,
+) -> PyResult<Obj<'py>> {
+    let py = db.py();
+    let app = py.import("chat_pending")?;
+    let uid = request.getattr("state")?.getattr("user")?.getattr("id")?;
+    let chat = row.get_item("id")?;
+    let (conn, card, payload, answer) = context;
+    app.getattr("auth")?.call_method1("recheck", (request,))?;
+    app.getattr("operations")?.call_method1("check", (&uid,))?;
+    if let Some(receipt) = chat_pause_receipt(db, &chat, pid, body, Some(&card))? {
+        return Ok(receipt);
+    }
+    let saved = write(db, false, || {
+        chat_pause_reopen(db, &uid, row, &conn, &card, body)
+    })?;
+    let id = saved.0.get_item("message_id")?;
+    let prefix = PySlice::new(py, 0, 8, 1);
+    let action = body.getattr("action")?;
+    app.getattr("log")?.call_method1(
+        "info",
+        (
+            "чат %s: ответ %s — продолжение после паузы %s (%s)",
+            chat.get_item(&prefix)?,
+            id.get_item(&prefix)?,
+            pid.get_item(prefix)?,
+            &action,
+        ),
+    )?;
+    let stream = chat_pause_stream(
+        saved,
+        &payload,
+        (card.get_item("kind")?, action, answer),
+        selection,
+    )?;
+    let user = stream.getattr("user_message_id")?;
+    let user = if user.is_truthy()? {
+        user
+    } else {
+        PyString::new(py, "").into_any()
+    };
+    py.import("chat")?
+        .call_method1("_start_stream", (stream, user, request))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(chat_pause_commit, m)?)?;
     m.add_function(wrap_pyfunction!(chat_pause_receipt, m)?)?;
     m.add_function(wrap_pyfunction!(chat_pause_input, m)?)?;
     m.add_function(wrap_pyfunction!(chat_pause_endpoint, m)?)?;

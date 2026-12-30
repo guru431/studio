@@ -212,7 +212,7 @@ fn scan_complete<'py>(
 }
 
 #[pyfunction]
-fn scan_edit_page<'py>(
+pub(super) fn scan_edit_page<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     n: &Obj<'py>,
@@ -276,7 +276,7 @@ fn scan_recover(
 }
 
 #[pyfunction]
-fn scan_restore_queue<'py>(
+pub(super) fn scan_restore_queue<'py>(
     db: &Obj<'py>,
     jobs: &Dict<'py>,
     handlers: Fields<'py>,
@@ -312,7 +312,7 @@ fn scan_restore_queue<'py>(
 }
 
 #[pyfunction]
-fn document_stop_waiting(
+pub(super) fn document_stop_waiting(
     db: &Obj<'_>,
     uid: &Obj<'_>,
     translation: bool,

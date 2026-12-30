@@ -1,8 +1,6 @@
 """Общие пределы диалогов, состояния потоков и форматы служебных сообщений."""
 import knowledge
 import logging
-import profiles
-import re
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -47,9 +45,6 @@ TOO_LONG_WORDS = CONTEXT_WORDS + ": модель отклонила запрос
 #: тот же отказ, когда предел ответа профиля (max_tokens) не меньше окна без RESERVE_TOKENS: сжатие не помогло бы
 PARAM_TOO_BIG = ("Модель отклонила запрос по длине: предел ответа (max_tokens) в профиле подключения не меньше окна "
                  "контекста модели. Уменьшите его в профиле.")
-#: отказ шлюза 400 по длине контекста (OpenAI, vLLM, LiteLLM, Anthropic) — `StreamTask._round`
-CONTEXT_REFUSED = re.compile(r"context[ _]length|context window|maximum context|too many tokens|prompt is too long"
-                             r"|input is too long", re.IGNORECASE)
 TITLE_CHARS = 60
 
 # холодная модель грузится до ~290 с, Apache держит линию /api/chats/ до 600 с
@@ -130,10 +125,6 @@ NO_TOOLS_SEC = 3600
 # `usage` потока: получатели, явно отказавшие `stream_options`; только память процесса
 NO_USAGE: dict[int, tuple] = {}
 USAGE_MARKS = ("stream_options", "include_usage")
-_USAGE_FIELD = "(?:" + "|".join(map(re.escape, USAGE_MARKS)) + ")"
-_REJECTED_PARAM = "(?:" + "|".join(map(re.escape, profiles.REJECTED)) + ")"
-USAGE_REFUSAL = re.compile(rf"\b{_REJECTED_PARAM}\b[^\r\n{{}}]{{0,48}}\b{_USAGE_FIELD}\b"
-                           rf"|\b{_USAGE_FIELD}\b[^\r\n{{}}]{{0,48}}\b{_REJECTED_PARAM}\b", re.I)
 # знаков на токен по `usage` (model_facts.ratio): ответ меньше RATIO_MIN_TOKENS не учит, вне RATIO_RANGE — выброс,
 # прежнее значение сдвигается на RATIO_BLEND к новому
 RATIO_MIN_TOKENS = 500
@@ -213,7 +204,7 @@ BUSY = object()
 TOOLS_REFUSED = object()
 #: итог исполнения вызовов: ход встал на паузу (chat_pending.pause) и кончается статусом done
 PAUSED = object()
-#: «конец» круга, когда шлюз отказал по длине контекста (CONTEXT_REFUSED): один повтор со сжатием (`_read_model`)
+#: «конец» круга, когда шлюз отказал по длине контекста: один повтор со сжатием (`_read_model`)
 TOO_LONG = object()
 
 STREAMS: dict[str, "StreamTask"] = {}

@@ -253,7 +253,11 @@ pub(super) fn photo_text_job<'py>(
 }
 
 #[pyfunction]
-fn photo_release_result<'py>(reply: &V<'py>, conn: &V<'py>, upstream: &V<'py>) -> PyResult<D<'py>> {
+pub(super) fn photo_release_result<'py>(
+    reply: &V<'py>,
+    conn: &V<'py>,
+    upstream: &V<'py>,
+) -> PyResult<D<'py>> {
     let code = reply.getattr("status_code")?.extract()?;
     let message = match code {
         409 => upstream.call_method1("message", (reply,))?,

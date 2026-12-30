@@ -78,8 +78,7 @@ def prepare_settings(body: Settings) -> dict:
         raise HTTPException(422, {"code": "smtp", "message": message}) from None
 
 
-def destination(config: dict) -> tuple:
-    return core.smtp_destination(config)
+destination = core.smtp_destination
 
 
 def _seal(config):

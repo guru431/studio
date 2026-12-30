@@ -58,7 +58,7 @@ pub(super) fn translation_create(
 }
 
 #[pyfunction]
-fn translation_store_source(
+pub(super) fn translation_store_source(
     db: &Obj<'_>,
     tid: &Obj<'_>,
     source: &Obj<'_>,
@@ -110,7 +110,11 @@ fn translation_preferences_read<'py>(
 }
 
 #[pyfunction]
-fn translation_preferences_write(db: &Obj<'_>, uid: i64, body: &Obj<'_>) -> PyResult<usize> {
+pub(super) fn translation_preferences_write(
+    db: &Obj<'_>,
+    uid: i64,
+    body: &Obj<'_>,
+) -> PyResult<usize> {
     let (erase, insert, tone) = translation_set_glossary(uid, body)?;
     db.run(erase.0, erase.1)?;
     let count = insert.1.len();
@@ -234,7 +238,7 @@ fn translation_recover(
 }
 
 #[pyfunction]
-fn translation_restore_queue<'py>(
+pub(super) fn translation_restore_queue<'py>(
     db: &Obj<'py>,
     jobs: &Obj<'py>,
     handlers: Fields<'py>,
@@ -336,7 +340,7 @@ fn translation_fetch<'py>(
 }
 
 #[pyfunction]
-fn translation_discard(db: &Obj<'_>, row: &Obj<'_>, now: &Obj<'_>) -> PyResult<()> {
+pub(super) fn translation_discard(db: &Obj<'_>, row: &Obj<'_>, now: &Obj<'_>) -> PyResult<()> {
     for (sql, args) in translation_trash(row, now)? {
         db.run(sql, args)?;
     }

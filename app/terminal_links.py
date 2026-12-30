@@ -2,5 +2,4 @@
 from studio_native import core
 
 
-def clean(data):
-    return core.terminal_links(data)
+clean = core.terminal_links

@@ -161,7 +161,11 @@ pub(super) fn owui_checked_body<'py>(
 }
 
 #[pyfunction]
-fn owui_owned_account<'py>(db: &Obj<'py>, aid: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn owui_owned_account<'py>(
+    db: &Obj<'py>,
+    aid: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT * FROM owui_accounts WHERE id = ? AND user_id = ?",
         (aid, uid),
@@ -183,7 +187,11 @@ pub(super) fn owui_forget_share<'py>(
 }
 
 #[pyfunction]
-fn owui_has_draft<'py>(db: &Obj<'py>, aid: &Obj<'py>, file: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn owui_has_draft<'py>(
+    db: &Obj<'py>,
+    aid: &Obj<'py>,
+    file: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT 1 FROM owui_file_drafts WHERE account_id = ? AND file_id = ?",
         (aid, file),
@@ -209,7 +217,7 @@ pub(super) fn owui_add_draft<'py>(db: &Obj<'py>, aid: &Obj<'py>, file: &Obj<'py>
 }
 
 #[pyfunction]
-fn owui_rename_account<'py>(
+pub(super) fn owui_rename_account<'py>(
     db: &Obj<'py>,
     label: &Obj<'py>,
     aid: &Obj<'py>,

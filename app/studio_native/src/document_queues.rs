@@ -115,7 +115,7 @@ pub(super) fn scan_retry_plan<'py>(
 }
 
 #[pyfunction]
-fn document_take_job<'py>(
+pub(super) fn document_take_job<'py>(
     db: &V<'py>,
     uid: i64,
     lane: &V<'py>,

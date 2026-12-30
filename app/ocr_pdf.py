@@ -14,7 +14,6 @@
 Всё синхронно (через asyncio.to_thread); байты и текст в журнал не идут.
 """
 import io
-from dataclasses import dataclass, field
 
 from PIL import Image
 from studio_native import core
@@ -27,13 +26,7 @@ BASELINE = 0.2                   # базовая линия — над низо
 FLOW_TOP, FLOW_STEP, FLOW_CHAR = 50, 25, 9      # `flow`: верх, шаг строк и ширина знака в долях SCALE
 
 
-@dataclass
-class Page:
-    """Страница PDF-исходника (`index`), фото (`image`) или пустой лист, если исходник страницы недоступен."""
-    index: "int | None" = None
-    image: "bytes | None" = None
-    lines: list = field(default_factory=list)
-    size: tuple[float, float] | None = None
+Page = core.ScanLayerPage
 
 
 def flow(text: str) -> list:

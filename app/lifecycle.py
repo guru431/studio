@@ -4,13 +4,9 @@ import importlib
 import logging
 import sys
 
-SHUTDOWN = ("images.stop", "transcripts.stop", "translate.stop", "ocr.stop", "speeches.stop",
-            "chat.stop_all", "chat_project_files.stop_indexer", "knowledge.stop", "project_mirrors.stop",
-            "bridge.stop", "owui_link.stop", "push.stop", "totp.stop", "media.settle",
-            "my_files.close_link_snapshots", "state.close_pinned")
-STOP_USER = ("images.forget_user", "mcp_sections.stop_user", "chat.stop_user",
-             "videos.cancel_user", "transcripts.stop_user", "translate.stop_user", "ocr.stop_user", "speeches.stop_user",
-             "knowledge.stop_user")
+from studio_native import core
+
+SHUTDOWN, STOP_USER, CACHE_NAMES = core.service_registry()
 LOOPS = {"admin", "chat_uploads", "chat_pending", "main", "trash", "videos", "cleaner", "ldap_auth", "media_workbench"}
 REQUESTS = {"account_profile", "audio", "chat_exports", "chat_preview", "chat_stream", "chat_mcp_turn", "async_file",
             "code_usage", "code_visualizations",
@@ -18,51 +14,8 @@ REQUESTS = {"account_profile", "audio", "chat_exports", "chat_preview", "chat_st
 WORKERS = {"audio_worker", "office_preview", "media_broker", "media_worker"}
 
 
-CACHE_NAMES = {
-    "card": "TYPICAL",
-    "knowledge_records": "_DEADLINES",
-    "work_news": "RUNNING",
-    "chat_limits": "COMPACTING LIMITS NO_TOOLS NO_USAGE STREAMS ANSWERED",
-    "chat_exports": "RUNNING ARCHIVES",
-    "chat_project_files": "PARTIAL",
-    "chat_pending": "SENT",
-    "chat_preview": "VIEWS",
-    "code_chats": "NEW_CHATS",
-    "code_transport": "RECEIPTS PDFS",
-    "cleaner_client": "TICKETS LOCKS",
-    "cleaner_route": "_WARNED LOCKS",
-    "code_visualizations": "VIEWS",
-    "images": "JOBS",
-    "mcp_contracts": "STATUS",
-    "mcp_sections": "HISTORY_ACTIVE",
-    "mcp_sources": "CACHE",
-    "media": "ARCHIVES SAVING REMOVING WRITERS",
-    "media_library": "WRITERS",
-    "media_workbench": "STAGED RELEASES JOB_POLICIES",
-    "my_files": "LINK_OPEN_IDS LINK_OPEN_IPS OFFICE_CACHE",
-    "ocr": "JOBS RUNNERS LEASED SETTLING EXTERNAL RELEASING LINES_FAILED",
-    "operations": "_EPOCHS",
-    "owui": "FAILS FILE_LOCKS CHAT_LOCKS _WATCHES",
-    "owui_link": "WAITING",
-    "owui_tokens": "TOKENS LOCKS",
-    "project_mirrors": "TRANSFERS RESULTS",
-    "screenlock": "CHALLENGES",
-    "speech": "LIMITS",
-    "speeches": "SAYING GLUING JOBS RUNNERS EPOCHS FAILED",
-    "takeout": "EXPORTS RUNNING",
-    "transcripts": "JOBS RUNNERS EPOCHS MINUTES DUBBING",
-    "library_search": "SEARCHES",
-    "translate": "JOBS RUNNERS",
-    "videos": "TRANSFERS WATCHING PAUSED",
-    "voices": "PROBING",
-    "yandex_disk": "UPLOADS DOWNLOADS",
-}
-
-
 def reset_caches():
     """Очистка данных прежней базы после остановки задач процесса."""
-    from studio_native import core
-
     core.clear_module_caches(sys.modules, CACHE_NAMES)
 
 
@@ -96,7 +49,6 @@ def forget_sessions(user_id, digests):
     import bridge
     import owui
     import screenlock
-    from studio_native import core
 
     core.session_forget(user_id, digests, bridge.forget, owui.forget_session, screenlock.CHALLENGES)
 

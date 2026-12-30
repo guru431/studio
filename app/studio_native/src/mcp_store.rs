@@ -1,6 +1,7 @@
 //! Жизненный цикл заданий MCP на уже открытом соединении раздела.
 use crate::agent_json::json_decode;
 use crate::arguments::history_view;
+use crate::device_catalog::hex_id;
 use crate::mcp_catalogue::{mcp_history_query, mcp_retry_finish, mcp_retry_update};
 use crate::mcp_delivery::{mcp_job_initial, mcp_run_arguments, mcp_speech_parts};
 use crate::mcp_exchange::mcp_entry;
@@ -293,6 +294,37 @@ fn mcp_active_records<'py>(
 }
 
 #[pyfunction]
+fn mcp_history_listing<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    section: &str,
+    before: &Obj<'py>,
+    without_clips: bool,
+    options: (Obj<'py>, String, usize),
+    checks: Pair<'py>,
+) -> PyResult<Dict<'py>> {
+    let (tools, refused) = checks;
+    tools.call1((section,))?;
+    if before.is_truthy()? && !hex_id(before, 32) {
+        return Err(PyErr::from_value(refused.call1((
+            "Неверная страница истории MCP",
+            "invalid",
+            422,
+        ))?));
+    }
+    if let Some(page) =
+        mcp_record_page(db, uid, section, before.extract()?, without_clips, options)?
+    {
+        return Ok(page);
+    }
+    Err(PyErr::from_value(refused.call1((
+        "Запись истории MCP недоступна",
+        "not_found",
+        404,
+    ))?))
+}
+
+#[pyfunction]
 fn mcp_record_page<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
@@ -360,6 +392,39 @@ fn mcp_retry_record<'py>(
     Ok(size)
 }
 
+/// Повторная передача. Истёкший файл снимаем с очереди только при 404.
+/// Сохранённый файл связываем с заданием в той же транзакции, что и изменение результата.
+#[pyfunction]
+fn mcp_retry_commit<'py>(
+    db: &Obj<'py>,
+    rid: &Obj<'py>,
+    uid: &Obj<'py>,
+    saved: &Dict<'py>,
+    file: &Obj<'py>,
+    outcome: Pair<'py>,
+    check: &Obj<'py>,
+) -> PyResult<i64> {
+    let (mid, error) = outcome;
+    if !error.is_none() {
+        check.call1((uid,))?;
+        if !error.getattr("status_code")?.eq(404)? {
+            return Ok(0);
+        }
+        return mcp_retry_record(
+            db,
+            rid,
+            uid,
+            saved,
+            file,
+            &db.py().None().into_bound(db.py()),
+        );
+    }
+    write(db, false, || {
+        check.call1((uid,))?;
+        mcp_retry_record(db, rid, uid, saved, file, &mid)
+    })
+}
+
 #[pyfunction]
 fn mcp_close_retry<'py>(db: &Obj<'py>, rid: &Obj<'py>, saved: &Dict<'py>) -> PyResult<()> {
     let error = mcp_retry_finish(saved)?;
@@ -423,7 +488,9 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mcp_recover_records, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_active_records, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_record_page, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_history_listing, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_retry_record, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_retry_commit, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_close_retry, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_delete_record, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_remove_gallery_file, m)?)?;

@@ -47,9 +47,7 @@ def asset(root, uid, ident):
     return core.library_file_asset(root, uid, ident, read, file_path)
 
 
-def source_files(entries, ids):
-    """Expand folders in path order, retaining the order of explicitly selected files."""
-    return core.library_sources(entries, ids)
+source_files = core.library_sources
 
 
 def children(entries, parent="", *, legacy_dir=None):

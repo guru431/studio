@@ -6,7 +6,7 @@ use crate::mcp_activity::{mcp_history_exists, mcp_legacy_transcript};
 use crate::mcp_exchange::mcp_entry;
 use crate::mcp_pipeline::mcp_retry_ids;
 use crate::mcp_store::{mcp_delete_record, mcp_prepare_run, mcp_remove_gallery_file};
-use crate::mcp_work::mcp_speech_batch;
+use crate::mcp_work::{mcp_speech_batch, mcp_upload_plan};
 use crate::sqlite::{Obj, write};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet, PyString};
@@ -16,7 +16,8 @@ type List<'py> = Bound<'py, PyList>;
 type Pair<'py> = (Obj<'py>, Obj<'py>);
 type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Checks<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
-type Proposal<'py> = (Obj<'py>, bool, Option<Obj<'py>>);
+type Uploads<'py> = (List<'py>, Obj<'py>, bool);
+type Proposal<'py> = (Obj<'py>, bool, Option<Obj<'py>>, Option<Uploads<'py>>);
 type Retry<'py> = (Obj<'py>, List<'py>, List<'py>, Obj<'py>);
 
 #[pyfunction]
@@ -53,12 +54,13 @@ fn mcp_task_plan<'py>(
     body: &Obj<'py>,
     flags: (bool, bool),
     limits: (usize, usize),
-    prepare: &Obj<'py>,
-    callbacks: Pair<'py>,
+    upload: (Obj<'py>, String, Obj<'py>, Obj<'py>),
+    callbacks: Triple<'py>,
 ) -> PyResult<Proposal<'py>> {
-    let (select, refused) = callbacks;
+    let (prepare, section, video, photo) = upload;
+    let (select, refused, bounds) = callbacks;
     let named = mcp_accepts_name(listed, "artifact_upload")?;
-    let transfer = mcp_entry(listed, "name", prepare, false)?;
+    let transfer = mcp_entry(listed, "name", &prepare, false)?;
     let plan = mcp_prepare_run(tools, body, flags.0, flags.1, limits, &select)?;
     if let Ok(reason) = plan.extract::<&str>() {
         let issue = match reason {
@@ -77,7 +79,18 @@ fn mcp_task_plan<'py>(
         };
         return Err(PyErr::from_value(issue));
     }
-    Ok((plan, named, transfer))
+    let uploads = if body.getattr("voice_id")?.is_truthy()? {
+        None
+    } else {
+        bounds.call1((plan.get_item(0)?, plan.get_item(1)?))?;
+        let files = mcp_upload_plan(&section, body, &video, &photo)?;
+        let mask = body
+            .getattr("files")?
+            .call_method1("get", ("mask_artifact_id",))?;
+        let full = body.getattr("tool")?.eq("upscale_image")?;
+        Some((files, mask, full))
+    };
+    Ok((plan, named, transfer, uploads))
 }
 
 #[pyfunction]
@@ -163,7 +176,9 @@ fn mcp_retry_source<'py>(
     let pending = saved.get_item("retry_artifacts")?.cast_into::<PyList>()?;
     let origin = obj!(py,"server_id"=>row.get_item("server_id")?,"tool"=>row.get_item("tool")?,"stamp"=>row.get_item("stamp")?,"arguments"=>PyDict::new(py));
     let item = source.call1((uid, section, origin))?;
-    Ok((saved, ids, pending, item))
+    // Успешная запись удаляет файл из retry_artifacts. Обходим снимок очереди.
+    let snapshot = pending.get_slice(0, pending.len());
+    Ok((saved, ids, snapshot, item))
 }
 
 #[pyfunction]

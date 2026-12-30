@@ -57,16 +57,12 @@ async def translated(job, cues):
             conn, model, text, job.language or translate_text.AUTO, "ru", lambda _: None,
             blocks=blocks, subtitle=True, glossary=glossary, tone=tone))
         groups.append(answer)
-    texts = groups.finish()
-    result = []
-    for (a, b, _), text in zip(cues, texts, strict=True):
-        text, task, shortening = core.dubbing_line(text, b - a, speeches.SAY_MAX, prompt_catalog.render, audio.AudioError)
-        if task is not None:
-            compact = await _when_available(job, "translate", lambda conn, model: translate_text.chunk(
-                conn, model, task, "ru", "ru", lambda _: None, system_override=shortening))
-            text = core.dub_compact(text, compact)
-        result.append((a, b, text))
-    return result
+    while request := groups.next_shortening(cues, speeches.SAY_MAX, prompt_catalog.render, audio.AudioError):
+        task, shortening = request
+        compact = await _when_available(job, "translate", lambda conn, model: translate_text.chunk(
+            conn, model, task, "ru", "ru", lambda _: None, system_override=shortening))
+        groups.accept_shortening(compact)
+    return groups.translated
 
 
 async def synthesis(job, src, original, translated_cues, temporary, stage):
@@ -120,33 +116,22 @@ async def vot_track(source, duration, target):
 
 
 async def create(job, source, compressed, segments, duration, store):
-    paths = []
-
-    def temporary(suffix):
-        path = audio.temp(suffix)
-        paths.append(path)
-        return path
-
-    def stage(text):
-        job.stage, job.stage_at = text, clock.NOW()
-        store(job)
-
+    work = core.DubbingWork(job, store)
     try:
         original = timed_cues(segments, duration)
-        stage("перевожу реплики")
+        work.stage("перевожу реплики")
         russian = await translated(job, original)
-        vot = temporary(".wav")
+        vot = work.temporary(".wav")
         use_vot = job.dubbing["mode"] == "vot" and await vot_track(source, duration, vot)
         if use_vot:
             sounds, times = [vot], None
         else:
-            sounds, times = await synthesis(job, compressed, original, russian, temporary, stage)
-        stage("собираю видео")
-        subtitles = temporary(".srt")
+            sounds, times = await synthesis(job, compressed, original, russian, work.temporary, work.stage)
+        work.stage("собираю видео")
+        subtitles = work.temporary(".srt")
         marked, downloads = core.dub_captions(russian, original)
         await audio.file_io(subtitles.write_text, marked, "utf-8")
-        output = temporary(".mp4")
-        inputs, options = core.dubbing_output(source, subtitles, sounds, duration, job.dubbing, use_vot, times)
+        output, inputs, options = work.output(source, subtitles, sounds, duration, use_vot, times)
         await audio._operate("dub", inputs, output, **options)
         job.files.append(await media.save_temporary(job.user_id, output, "video/mp4", "voiceover.mp4", 1 << 30))
         for name, data in downloads:
@@ -156,4 +141,4 @@ async def create(job, source, compressed, segments, duration, store):
             raise
         raise audio.AudioError("Не удалось собрать видео с озвучкой") from None
     finally:
-        await audio.remove_temp(*paths)
+        await audio.remove_temp(*work.paths)

@@ -344,6 +344,7 @@ pub fn configured_models<'py>(
     Ok(out.values())
 }
 
+/// Пробный ответ прошёл — у модели возможность `chat` с источником `probe` (или `probe_browser`).
 #[pyfunction]
 pub fn with_probes<'py>(
     py: Python<'py>,

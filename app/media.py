@@ -439,16 +439,10 @@ async def delete_async(user_id: int, media_id: str, *, video_attempt: str | None
         log.warning("удаление файлов: хранилище не ответило за %d с — доудалит очередь", DELETE_WAIT_SEC)
 
 
-def byte_range(header: str, size: int) -> "tuple[int, int] | str | None":
-    """Один диапазон `bytes=a-b`, `a-` или `-n` → (начало, конец включительно); UNSATISFIABLE — 416
-    (начало за концом файла, `-0`, `-n` у пустого файла). None — заголовок не наш одиночный диапазон (несколько диапазонов,
-    другая единица, `5-1`, мусор): его не замечают, ответ — файл целиком (RFC 9110 §14.2)."""
-    return core.byte_range(header, size)
+byte_range = core.byte_range
 
 
-def disposition(name: str) -> str:
-    """ASCII-замена в `filename` (без кавычек, `\\` и управляющих), полное имя — в `filename*` (RFC 5987)."""
-    return core.media_disposition(name)
+disposition = core.media_disposition
 
 
 def _read(file: Path, start: int, length: int, opener=None):

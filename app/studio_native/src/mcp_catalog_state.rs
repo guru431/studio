@@ -1,6 +1,7 @@
 //! Сохранение каталогов и отбор инструментов и моделей MCP для разделов.
-use crate::agent_json::{json_decode, json_encode};
+use crate::agent_json::{json_decode, json_encode, mirror_digest, mirror_json};
 use crate::dialog_rules::mcp_section_gate;
+use crate::digests::sha256_hex;
 use crate::mcp_catalogue::mcp_tool_names;
 use crate::mcp_exchange::{mcp_policy_rows, mcp_saved_models};
 use crate::mcp_models::{section_candidates, section_declarations};
@@ -9,13 +10,68 @@ use crate::mcp_session::mcp_section_tools;
 use crate::section_tools::section_offer;
 use crate::sqlite::{Db, Obj};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyBytes, PyDict, PyList};
 
 type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 type Candidates<'py> = (List<'py>, List<'py>);
 type Pending<'py> = (String, List<'py>, Candidates<'py>);
 type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
+
+// Опрос панели общий для разделов и llm_ask. Ошибка services_list не
+// отменяет явные модели схемы и не приводит к повторной попытке в этом опросе.
+#[pyclass(module = "studio_native._core")]
+struct McpModelSurvey {
+    #[pyo3(get)]
+    sections: Py<PyDict>,
+    requested: bool,
+    #[pyo3(get, set)]
+    declarations: Option<Py<PyAny>>,
+    error: Option<Py<PyAny>>,
+}
+
+#[pymethods]
+impl McpModelSurvey {
+    #[new]
+    fn new(py: Python<'_>) -> Self {
+        Self {
+            sections: PyDict::new(py).unbind(),
+            requested: false,
+            declarations: None,
+            error: None,
+        }
+    }
+
+    fn request_services(&mut self) -> bool {
+        !std::mem::replace(&mut self.requested, true)
+    }
+
+    fn failed(&mut self, error: &Obj<'_>) -> PyResult<()> {
+        let detail = if error.is_instance_of::<pyo3::exceptions::PyTimeoutError>() {
+            obj!(error.py(), "message" => "MCP не успел вернуть список инструментов").into_any()
+        } else {
+            error.getattr("detail")?
+        };
+        self.error = Some(detail.unbind());
+        Ok(())
+    }
+
+    fn finish<'py>(
+        &self,
+        db: &Obj<'py>,
+        sid: &Obj<'py>,
+        tools: &Dict<'py>,
+        chat: &Obj<'py>,
+    ) -> PyResult<Dict<'py>> {
+        let py = db.py();
+        let sections = self.sections.bind(py);
+        if chat.is_truthy()? {
+            sections.set_item("chat", chat)?;
+        }
+        let all = mcp_catalog_choices(db, sid, tools, sections)?;
+        Ok(obj!(py, "sections" => all, "error" => self.error.as_ref().map(|err| err.bind(py))))
+    }
+}
 
 #[pyfunction]
 fn mcp_catalog_sources<'py>(
@@ -180,6 +236,19 @@ fn mcp_read_policy<'py>(db: &Obj<'py>, sid: &Obj<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
+fn mcp_cipher_stamp(secret_enc: &Obj<'_>) -> PyResult<String> {
+    if let Ok(bytes) = secret_enc.cast::<PyBytes>() {
+        // Шифр Fernet состоит из ASCII. Сохраняем отказ на повреждённой записи.
+        if !bytes.as_bytes().is_ascii() {
+            bytes.call_method1("decode", ("ascii",))?;
+        }
+        sha256_hex(bytes)
+    } else {
+        sha256_hex(&secret_enc.call_method0("encode")?)
+    }
+}
+
+#[pyfunction]
 fn mcp_rotated_stamp<'py>(db: &Obj<'py>, prefix: &str, digest: &str) -> PyResult<String> {
     let row = db.one(
         "SELECT value FROM settings WHERE key = ?",
@@ -234,22 +303,34 @@ fn mcp_catalog_offers<'py>(
 }
 
 #[pyfunction]
-fn mcp_observe_catalog<'py>(db: &Obj<'py>, sid: &Obj<'py>, catalog: &Obj<'py>) -> PyResult<i64> {
+fn mcp_catalog_version<'py>(
+    catalog: &Obj<'py>,
+    endpoint: &Obj<'py>,
+    approved: &Obj<'py>,
+) -> PyResult<String> {
+    let values = PyList::new(catalog.py(), [catalog, endpoint, approved])?;
+    mirror_digest(&values)
+}
+
+#[pyfunction]
+fn mcp_observe_catalog<'py>(db: &Obj<'py>, sid: &Obj<'py>, catalog: &Dict<'py>) -> PyResult<bool> {
+    let catalog = mirror_json(catalog)?;
     db.run(
         "INSERT INTO mcp_catalog_reviews(server_id, observed) VALUES (?, ?) ON CONFLICT(server_id) \
         DO UPDATE SET observed = excluded.observed WHERE observed IS NOT excluded.observed",
         (sid, catalog),
     )?
     .getattr("rowcount")?
-    .extract()
+    .is_truthy()
 }
 
 #[pyfunction]
-fn mcp_approve_catalog<'py>(db: &Obj<'py>, sid: &Obj<'py>, catalog: &Obj<'py>) -> PyResult<()> {
+fn mcp_approve_catalog<'py>(db: &Obj<'py>, sid: &Obj<'py>, catalog: &Dict<'py>) -> PyResult<()> {
+    let catalog = mirror_json(catalog)?;
     db.run(
         "INSERT INTO mcp_catalog_reviews(server_id, approved, observed) VALUES (?, ?, ?) ON \
         CONFLICT(server_id) DO UPDATE SET approved = excluded.approved, observed = excluded.observed",
-        (sid, catalog, catalog),
+        (sid, &catalog, &catalog),
     )?;
     Ok(())
 }
@@ -264,6 +345,9 @@ fn mcp_delete_server<'py>(db: &Obj<'py>, sid: &Obj<'py>, uid: &Obj<'py>) -> PyRe
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<McpModelSurvey>()?;
+    m.add_function(wrap_pyfunction!(mcp_catalog_version, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_cipher_stamp, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_catalog_sources, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_service_targets, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_model_inventory, m)?)?;

@@ -62,18 +62,9 @@ YOUTUBE_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtu
 _YT_CLOSED = ("Private video", "Sign in", "unavailable", "has been removed")
 
 
-KINDS = ("search", "page", "youtube")
-NAMES = {"web_search": "search", "read_page": "page", "youtube_subtitles": "youtube"}   # имя функции → вид
-_SPECS = {
-    "search": ("web_search", "Найти в интернете свежие или внешние сведения. Вызывай, только когда для ответа "
-               "нужны свежие данные или сведения, которых нет в разговоре, или пользователь просит поискать.",
-               "query", "поисковый запрос"),
-    "page": ("read_page", "Прочитать веб-страницу по адресу: тот, что дал пользователь, или из результатов "
-             "поиска.", "url", "адрес страницы, http или https"),
-    "youtube": ("youtube_subtitles", "Прочитать содержание ролика YouTube по его субтитрам: того, что дал "
-                "пользователь, или из результатов поиска.",
-                "url", "адрес ролика YouTube"),
-}
+KINDS = core.WEB_KINDS
+NAMES = core.WEB_NAMES     # имя функции → вид
+_SPECS = core.WEB_SPECS
 
 
 class ToolError(Exception):
@@ -200,34 +191,28 @@ async def playlist(url):
     except ValueError as exc:
         raise ToolError(str(exc)) from None
     async with YT_SLOTS:
-        code, raw, err = await _yt(command)
-    if code:
-        raise ToolError(_yt_words(err))
+        raw = core.web_video_output(await _yt(command), _yt_words, ToolError)
     return await asyncio.to_thread(core.web_video_playlist, raw, ToolError)
 
 
 async def youtube(url: str, *, info_only=False, timed=False, language="", fallback=False) -> dict:
-    vid, base, canon = core.web_video_request(url, YOUTUBE_HOSTS, YTDLP, ToolError)
+    video = core.WebVideo(url, YOUTUBE_HOSTS, YTDLP, ToolError)
     folder, name = state.CFG.tmp_dir, uuid.uuid4().hex
     async with YT_SLOTS:
         try:
-            code, out, err = await _yt([*base, "-J", canon])
-            if code != 0:
-                raise ToolError(_yt_words(err))
             # -J — мегабайты форматов и дорожек всех языков
-            result, track = await asyncio.to_thread(core.web_video_track, out, ToolError,
-                                                    (info_only, timed, fallback), language, base, f"{folder}/{name}", canon)
+            result, track = await asyncio.to_thread(video.inspect, await _yt(video.probe), (info_only, timed, fallback),
+                                                    language, f"{folder}/{name}", _yt_words, ToolError)
             if result is not None:
                 return result
-            info, key, auto, command = track
+            command, path, info, identity, auto = track
             outcome = await _yt(command)
-            path = Path(f"{folder}/{name}.{key}.vtt")
             formatter = None
             if timed:
                 import document_layout
                 formatter = document_layout.subtitles
             handlers = (PARAGRAPH_SEC, SUBS_MAX), _yt_words, ToolError
-            return await asyncio.to_thread(core.web_video_result, path, outcome, info, (vid, canon, key), auto,
+            return await asyncio.to_thread(core.web_video_result, path, outcome, info, identity, auto,
                                            formatter, handlers)
         finally:
             core.web_video_cleanup(folder, name)
@@ -306,10 +291,6 @@ def found_links(step: dict) -> dict[str, str]:
     return core.result_links(step.get("results") or [])
 
 
-def _ddgs_step(query: str, data) -> dict | None:
-    return core.ddgs_step(query, data, SEARCH_RESULTS, URL_MAX)
-
-
 def ddgs_search(query: str) -> dict | None:
     from ddgs import DDGS
 
@@ -337,7 +318,7 @@ async def _cached(url, key, cache):
     return core.web_cached_page(url, cache, result, SEARCH_RESULTS)
 
 
-async def _research(step, count, cache, web_on):
+async def _research(rows, cache, web_on):
     async def source(row):
         url = core.web_research_source(row, URL_MAX, web_on, ToolError)
         if url is not None:
@@ -348,9 +329,7 @@ async def _research(step, count, cache, web_on):
                 pass
         return None
 
-    pages = await asyncio.gather(*(source(row) for row in step["results"][:count]))
-    step["text"] = core.research_text(step["text"], pages, PAGE_MAX // count)
-    return step
+    return await asyncio.gather(*(source(row) for row in rows))
 
 
 async def call(name: str, arguments: str, key: "str | Callable[[], str | None] | None", kinds: "list[str] | None" = None,
@@ -365,32 +344,28 @@ async def call(name: str, arguments: str, key: "str | Callable[[], str | None] |
                                        (QUERY_MAX, URL_MAX), NOT_OFFERED, NOT_KNOWN)
     if refusal is not None:
         return refusal
-    kind, param, args, value = plan
+    tool = core.WebTool(plan, kinds, (SEARCH_RESULTS, URL_MAX, PAGE_MAX))
+    providers = key, primary_search, web_on, ToolError
+    data = None
     try:
-        if web_on is not None and not web_on():
-            raise ToolError("Интернет выключен")
-        if kind == "youtube":
-            return await youtube(value)
-        if kind == "search":
-            found = await asyncio.to_thread(ddgs_search, value)
-            preferred, retry = core.web_search_fallback(value, found, SEARCH_RESULTS, URL_MAX, primary_search, web_on)
-            if retry:
+        while True:
+            action, value = tool.step(data, providers)
+            if action is None:
+                return value
+            if action == "youtube":
+                return await youtube(value)
+            if action == "ddgs":
+                data = await asyncio.to_thread(ddgs_search, value)
+            elif action == "primary":
                 try:
-                    preferred = _ddgs_step(value, await primary_search(value))
+                    data = await primary_search(value)
                 except TimeoutError:
-                    pass
-            count, key = core.web_search_choice(args, kinds, PAGE_MAX, preferred, key, web_on, ToolError)
-            if preferred is None:
-                if key is None:
-                    return core.web_failure(kind, param, value, None)
-                preferred = await search(key, value)
-            return await _research(preferred, count, page_cache, web_on) if count else preferred
-        size = core.web_limits(args, False, kinds, PAGE_MAX, ToolError)
-        result = await _cached(value, key, page_cache)
-        if "max_chars" in args:
-            result["text"] = result["text"][:size]
-        return result
-    except ToolError as e:
-        return core.web_failure(kind, param, value, e.args[0])
+                    data = None
+            elif action == "exa":
+                data = await search(*value)
+            elif action == "research":
+                data = await _research(value, page_cache, web_on)
+            elif action == "page":
+                data = await _cached(value, key, page_cache)
     except Exception as e:                       # noqa: BLE001 — сбой инструмента не рвёт ответ
-        return core.web_failure(kind, param, value, f"сбой инструмента: {type(e).__name__}")
+        return tool.failure(e, ToolError)

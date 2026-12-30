@@ -34,9 +34,7 @@ async def snapshot(acc, chat: str) -> dict:
 
 def _source(request: Request, aid: int, chat: str):
     """Учётка Open WebUI учётки Студии и источник ссылки; чужая учётка и неверный id чата — 404."""
-    acc = owui.load(request.state.user.id, aid)
-    chat = owui._owui_id(chat, owui.NO_CHAT)
-    return acc, {"item_kind": chat_shares.OWUI, "item_id": f"{aid}:{chat}"}
+    return owui._replies.share_source(request, aid, chat, owui.load, chat_shares.OWUI)
 
 
 @router.get("/accounts/{aid}/chats/{chat}/share")

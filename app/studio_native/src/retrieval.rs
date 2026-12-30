@@ -178,6 +178,24 @@ pub fn knowledge_result<'py>(
     marked_page: &Value<'py>,
     nothing: &str,
 ) -> PyResult<Dict<'py>> {
+    knowledge_result_by(
+        query,
+        hits,
+        view,
+        dates,
+        |id, n| marked_page.call1((id, n)),
+        nothing,
+    )
+}
+
+pub(super) fn knowledge_result_by<'py>(
+    query: &str,
+    hits: &Bound<'py, PyList>,
+    view: &Bound<'py, PyList>,
+    dates: &Value<'py>,
+    marked_page: impl Fn(&str, usize) -> PyResult<Value<'py>>,
+    nothing: &str,
+) -> PyResult<Dict<'py>> {
     static PAGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[стр\. (\d+)]").unwrap());
     let py = hits.py();
     let mut sources = Vec::new();
@@ -198,7 +216,7 @@ pub fn knowledge_result<'py>(
         let day = dates.get_item(&id)?.extract::<String>()?;
         reference.set_item("date", &day)?;
         if name.to_ascii_lowercase().ends_with(".pdf") {
-            let row = marked_page.call1((&id, n))?;
+            let row = marked_page(&id, n)?;
             if row.is_truthy()? {
                 let body = row.get_item(0)?;
                 let mut marks = PAGE.captures_iter(body.extract()?);

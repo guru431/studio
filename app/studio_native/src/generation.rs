@@ -157,6 +157,7 @@ fn reported<'py>(key: &str, v: Value<'py>) -> Option<Value<'py>> {
     }
 }
 
+/// Retain only well-typed parameter values explicitly reported by a provider.
 #[pyfunction]
 pub fn reported_params<'py>(raw: &Value<'py>) -> PyResult<Dict<'py>> {
     let out = PyDict::new(raw.py());

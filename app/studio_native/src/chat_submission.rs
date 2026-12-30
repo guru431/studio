@@ -6,7 +6,7 @@ use crate::dialog_store::{
     dialog_save_turn, dialog_start_variant, dialog_stream_limit, dialog_write_user,
 };
 use crate::dialog_turns::turn_parameters;
-use crate::sqlite::Obj;
+use crate::sqlite::{Obj, write};
 use crate::turn_acceptance::{
     accept_message, turn_current_route, turn_dialog_uploads, turn_mcp_uploads, turn_verify_request,
 };
@@ -604,7 +604,47 @@ fn chat_mcp_stream<'py>(
     app.call_method("StreamTask", (), Some(options))
 }
 
+/// Повторный допуск после чтения каталога и окна MCP. Поток запускаем только после COMMIT.
+#[pyfunction]
+fn chat_mcp_post<'py>(
+    db: &Obj<'py>,
+    request: &Obj<'py>,
+    row: &Obj<'py>,
+    body: &Obj<'py>,
+    item: &Obj<'py>,
+    tool: &Obj<'py>,
+    limit: Option<i64>,
+) -> PyResult<Obj<'py>> {
+    let py = db.py();
+    let chat = py.import("chat")?;
+    let uid = request.getattr("state")?.getattr("user")?.getattr("id")?;
+    chat.getattr("auth")?.call_method1("recheck", (request,))?;
+    let controls = py.import("mcp_sections")?.getattr("chat_controls")?;
+    let (receipt, input) = chat_mcp_input(db, &uid, row, body, item, tool, &controls)?;
+    if !receipt.is_none() {
+        let out = obj!(py, "replayed"=>true);
+        out.call_method1("update", (receipt,))?;
+        return Ok(out.into_any());
+    }
+    let prepared: Triple<'_> = input.extract()?;
+    let ids = (
+        chat.getattr("clock")?.call_method0("NOW")?,
+        chat.getattr("uuid")?
+            .call_method0("uuid4")?
+            .getattr("hex")?,
+    );
+    let options = write(db, false, || {
+        chat_submit_mcp(db, &uid, body, item, prepared.clone(), limit, ids)
+    })?;
+    let task = chat_mcp_stream(&options, prepared, tool)?;
+    chat.call_method1(
+        "_start_stream",
+        (&task, task.getattr("user_message_id")?, request),
+    )
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(chat_mcp_post, m)?)?;
     m.add_function(wrap_pyfunction!(chat_api_input, m)?)?;
     m.add_function(wrap_pyfunction!(chat_api_route, m)?)?;
     m.add_function(wrap_pyfunction!(chat_mcp_input, m)?)?;

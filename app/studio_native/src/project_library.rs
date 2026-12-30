@@ -161,7 +161,7 @@ pub(super) fn project_path_id<'py>(
 }
 
 #[pyfunction]
-fn project_restore_tree<'py>(
+pub(super) fn project_restore_tree<'py>(
     db: &Value<'py>,
     pid: &Value<'py>,
     group: &List<'py>,

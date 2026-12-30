@@ -28,7 +28,7 @@ import clock
 import connections
 import model_options
 import state
-from state import transaction
+from state import transaction as transaction  # Общая точка входа для операций нескольких разделов.
 from studio_native import core
 
 SECTIONS = ("chat", "photo", "video", "speech", "transcribe", "ocr", "translate", "dictation")   # порядок вкладок
@@ -65,16 +65,12 @@ def check_section(section: str) -> None:
 # ---- чтение ------------------------------------------------------------------------
 
 def _rows(user_id: int | None, section: str, *, include_shared: bool = True, gate: bool = True):
-    clause, args = (access.shared_filter(user_id, "connection", "connection_id")
-                    if user_id is not None and gate and include_shared else ("1", ()))
-    return core.provider_section_rows(state.DB, user_id, section, include_shared, clause, args)
+    return core.section_visible_rows(state.DB, user_id, section, include_shared, gate, access.shared_filter)
 
 
 def links(user_id: int | None, section: str, *, gate: bool = True) -> list[Link]:
     rows = _rows(user_id, section, gate=gate)
-    if not rows:
-        return []
-    return core.section_links(rows, connections.list_for(user_id, gate=gate), section, Link)
+    return core.section_visible_links(rows, user_id, section, gate, connections.list_for, Link)
 
 
 def sections_of(user_id: int | None, conn_id: int) -> list[str]:
@@ -186,24 +182,19 @@ def set_default(user_id: int, section: str, conn_id: int, model: str) -> None:
 
 def set_sections(user_id: int | None, conn_id: int, wanted: list[str]) -> None:
     """Связи подключения — ровно эти разделы (поле `sections` прежнего API подключений)."""
-    with transaction():
-        core.provider_relink(user_id, conn_id, wanted, SECTIONS, check_section, sections_of, (unlink, link))
+    core.section_replace_links(state.DB, user_id, conn_id, wanted, SECTIONS, (check_section, sections_of), (unlink, link))
 
 
 def settle_all(user_id: int) -> None:
     """После удаления подключения: связи и умолчания ушли каскадом — порядок и прежние столбцы."""
-    with transaction():
-        core.section_settle(state.DB, user_id, SECTIONS, LEGACY)
+    core.section_restore_defaults(state.DB, user_id, SECTIONS, LEGACY)
 
 
 def drop_cleaner_strays() -> None:
     """При запуске: связи Cleaner с разделами вне CLEANER (успели появиться до запрета в `check_link`) — прочь,
     умолчания и прежние столбцы — в порядок. Такие связи нерабочие: Cleaner обслуживает только чат и перевод.
     Прежний код после отката без этих строк просто не видит связи; созданные им снова уберёт следующий запуск."""
-    with transaction():
-        count = core.section_drop_strays(state.DB, CLEANER, LEGACY)
-    if count:
-        log.info("связи Cleaner вне чата и перевода убраны: %d", count)
+    core.section_cleanup(state.DB, CLEANER, LEGACY, log)
 
 
 def adopt(section: str, source: str) -> None:
@@ -212,10 +203,7 @@ def adopt(section: str, source: str) -> None:
     отмеченными моделями и порядком; умолчание `section` — умолчание `source`, если его подключение перенесено,
     иначе — `core.section_settle`. Дальше разделы живут порознь: связь, которую пользователь убрал, второй вызов не вернёт.
     Новая база получает флаг тем же первым запуском — подключений у неё нет."""
-    with transaction():
-        moved = core.section_adopt(state.DB, section, source, connections.list_for, connections.KINDS)
-    if moved is not None:
-        log.info("раздел %s: из %s перенесено связей %d", section, source, moved)
+    core.section_inherit(state.DB, section, source, (connections.list_for, connections.KINDS, log))
 
 
 # ---- API (профиль; панель администратора зовёт те же функции для `uid` пути) ----------
@@ -234,10 +222,7 @@ class ModelOptionsIn(BaseModel):
 
 
 def set_model_options(user_id: int | None, section: str, conn_id: int, body: ModelOptionsIn) -> None:
-    check_section(section)
-    conn = connections.get(user_id, conn_id, own=True)
-    if _link_row(user_id, section, conn_id) is None:
-        raise _bad("link", "подключения нет в этом разделе", 404)
+    conn, _ = core.section_membership(state.DB, user_id, section, conn_id, (check_section, connections.get), _bad)
     try:
         core.provider_edit_options(state.DB, conn, section, body, MODELS_MAX,
                                    (_clean, connections.admin_controls, cleaner_route.is_external))
@@ -282,13 +267,9 @@ def all_out(user_id: int | None, passport: bool = True) -> dict:
 
 async def found(user_id: int | None, section: str, conn_id: int) -> dict:
     """Fetch the upstream model list using this connection's credentials."""
-    check_section(section)
-    conn = connections.get(user_id, conn_id, own=True)
-    if _link_row(user_id, section, conn_id) is None:
-        raise _bad("link", "подключения нет в этом разделе", 404)
-    slot = conn.kind == "srvllm" and section in ("photo", "video")
-    ids = [m["id"] for m in await connections.fetch_models(conn, slot=slot)]
-    return {"items": discovered(conn, section, ids)}
+    conn, slot = core.section_membership(state.DB, user_id, section, conn_id, (check_section, connections.get), _bad)
+    models = await connections.fetch_models(conn, slot=slot)
+    return core.section_catalogue_result(conn, section, models, discovered)
 
 
 def _uid(request: Request) -> int:

@@ -2,7 +2,8 @@
 use crate::{
     activity::transcript_view,
     agent_json::json_decode,
-    audio_dispatch::{transcript_display, transcript_file_query},
+    audio_dispatch::{speech_edit_error, transcript_display, transcript_file_query},
+    audio_execution::speech_commit_edit,
     audio_history::audio_settle,
     audio_pipeline::dub_settings,
     audio_queue::speech_insert,
@@ -168,6 +169,144 @@ fn speech_from_model<'py>(
     };
     let maximum = limit.call1((&conn,))?;
     Ok((text, conn, model, voice, name, language, none, maximum))
+}
+
+/// Валидация до открытия сессии MCP и повторное чтение чата после ожидания.
+/// Снимок не содержит HTTP-запроса, курсора SQLite или объекта сессии MCP.
+#[pyclass(module = "studio_native._core")]
+struct SpeechSubmission {
+    uid: i64,
+    edit: Option<String>,
+    body: Py<PyAny>,
+    chat: Py<PyAny>,
+    text: Py<PyAny>,
+    selection: Py<PyAny>,
+    #[pyo3(get)]
+    source: Py<PyAny>,
+}
+
+#[pymethods]
+impl SpeechSubmission {
+    #[new]
+    fn new(uid: i64, body: &V<'_>, request: &V<'_>, edit: Option<String>) -> PyResult<Self> {
+        let py = body.py();
+        let app = py.import("speeches")?;
+        app.getattr("operations")?.call_method1("check", (uid,))?;
+        let chosen = body.getattr("chat_id")?;
+        let (chat, text) = if let Some(id) = &edit {
+            let row = app.call_method1("_row", (uid, id))?;
+            if let Some(error) = speech_edit_error(&row, &chosen, &app.getattr("TERMINAL")?)? {
+                return Err(PyErr::from_value(app.call_method1("HTTPException", error)?));
+            }
+            (row.get_item("chat_id")?, py.None())
+        } else {
+            if chosen.is_truthy()? {
+                app.call_method1("_chat_rows", (uid, &chosen))?;
+            }
+            let text = speech_text_input(
+                &body.getattr("text")?,
+                app.getattr("LONG_MAX")?.extract()?,
+                &app.getattr("HTTPException")?,
+            )?;
+            (chosen, text.into_pyobject(py)?.into_any().unbind())
+        };
+        let mcp = py.import("mcp_sections")?;
+        let selection = mcp.call_method1("media_source_header", (request,))?;
+        let source = if selection.is_truthy()? {
+            mcp.call_method1("pin_media_source", (uid, "speech", &selection))?
+                .unbind()
+        } else {
+            py.None()
+        };
+        Ok(Self {
+            uid,
+            edit,
+            body: body.clone().unbind(),
+            chat: chat.unbind(),
+            text,
+            selection: selection.unbind(),
+            source,
+        })
+    }
+
+    fn submit<'py>(&self, db: &V<'py>, limit: &V<'py>) -> PyResult<V<'py>> {
+        let py = db.py();
+        let app = py.import("speeches")?;
+        let operations = app.getattr("operations")?;
+        let uid = self.uid;
+        let chat = self.chat.bind(py);
+        let body = self.body.bind(py);
+        let text = self.text.bind(py);
+        let checked = if self.selection.bind(py).is_truthy()? {
+            speech_from_mcp(
+                uid,
+                body,
+                chat,
+                text,
+                (
+                    self.selection.bind(py).clone(),
+                    self.source.bind(py).clone(),
+                    limit.clone(),
+                ),
+                (
+                    app.getattr("voices")?.getattr("_row")?,
+                    operations.getattr("check")?,
+                    app.getattr("_room")?,
+                ),
+                &app.getattr("_text_of")?,
+            )?
+        } else {
+            speech_from_model(
+                uid,
+                body,
+                chat,
+                text,
+                &app.getattr("sections")?.getattr("resolve")?,
+                (
+                    app.getattr("_text_of")?,
+                    app.getattr("_voice_name")?,
+                    app.getattr("_room")?,
+                ),
+                &app.getattr("part_max")?,
+            )?
+        };
+        let first = if let Some(id) = &self.edit {
+            let row = app.call_method1("_row", (uid, id))?;
+            speech_commit_edit(
+                db,
+                uid.into_pyobject(py)?.as_any(),
+                &row,
+                checked.into_pyobject(py)?.as_any(),
+                (
+                    app.getattr("TERMINAL")?,
+                    app.getattr("KEPT")?,
+                    app.getattr("QUEUED")?,
+                ),
+                (
+                    app.getattr("clock")?.getattr("NOW")?,
+                    app.getattr("EPOCHS")?,
+                    operations.getattr("capture")?,
+                ),
+                &app.getattr("HTTPException")?,
+            )?;
+            app.call_method1("kick", (uid,))?;
+            id.into_pyobject(py)?.into_any()
+        } else {
+            let row = if chat.is_truthy()? {
+                Some(app.call_method1("_chat_rows", (uid, chat))?.get_item(0)?)
+            } else {
+                None
+            };
+            let (text, conn, model, voice, name, language, source, maximum) = checked;
+            let kwargs = obj!(py, "source"=>source, "limit"=>maximum);
+            app.call_method(
+                "_enqueue",
+                (uid, conn, model, voice, name, language, text, row),
+                Some(&kwargs),
+            )?
+        };
+        app.call_method1("_out", (app.call_method1("_row", (uid, first))?,))
+    }
 }
 
 #[pyfunction]
@@ -441,6 +580,7 @@ fn dub_connection<'py>(
     Ok((conn, model))
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<SpeechSubmission>()?;
     m.add_function(wrap_pyfunction!(audio_owned, m)?)?;
     m.add_function(wrap_pyfunction!(speech_text_input, m)?)?;
     m.add_function(wrap_pyfunction!(speech_voice_name, m)?)?;

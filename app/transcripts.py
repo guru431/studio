@@ -38,7 +38,6 @@ from contextlib import asynccontextmanager
 from functools import partial
 import logging
 import uuid
-from dataclasses import dataclass, field
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
@@ -46,11 +45,9 @@ from pydantic import BaseModel, Field
 
 import audio
 import auth
-import chat
 import card
 import clock
 import connections
-import db
 import documents
 import exports
 import forms
@@ -98,24 +95,7 @@ class JobError(Exception):
     """Отказ задания словами для человека."""
 
 
-@dataclass
-class Job:
-    id: str
-    user_id: int
-    conn: object
-    model: str
-    source_media_id: str
-    language: "str | None" = None
-    listen_media_id: "str | None" = None
-    mcp_source: "dict | None" = None
-    files: list[str] = field(default_factory=list)
-    minutes_kind: str = ""
-    dubbing: dict | None = None
-    part: str = ""                           # «часть 2 из 4» длинной записи, иначе пусто
-    stage: str = "готовлю запись"
-    stage_at: float = 0.0
-    task: "asyncio.Task | None" = None
-    by_user: bool = False                    # отмена — человеком (иначе — остановка службы)
+Job = core.TranscriptJob
 
 
 JOBS: dict[str, Job] = {}
@@ -260,10 +240,10 @@ async def run(job: Job) -> None:
     отмена значат «и чисто»; задание тогда же уходит из JOBS."""
     tmp = audio.temp(".mp3")
     whole = audio.temp(".mp3")                        # длинная запись, сжатая целиком: из неё режутся части
-    outcome = ("error", INTERRUPTED, {})              # остановка службы
+    execution = core.AudioExecution(job)
     new_copy = None
     try:
-        try:
+        with execution:
             source = core.recording_source(job, media.path, HTTPException, JobError)
             duration = await audio.probe(source)
             if core.recording_measured(state.DB, job, duration):
@@ -282,12 +262,8 @@ async def run(job: Job) -> None:
                 else:
                     await _in_parts(job, compressed, duration, step, tmp, recognize, recording)
             raw = recording.raw
-            if not raw:
-                raise JobError("в записи не распознано ни слова")
-            if not job.listen_media_id:
-                name = _row(job.user_id, job.id)["name"]
-                new_copy = await media.save_temporary(job.user_id, compressed, "audio/mpeg", _stem(name) + ".mp3",
-                                                      UPLOAD_MAX)
+            if name := job.playback_name(raw):
+                new_copy = await media.save_temporary(job.user_id, compressed, "audio/mpeg", name, UPLOAD_MAX)
             if job.dubbing:
                 await video_dub.create(job, source, compressed, raw, duration, _store)
             segments, speakers, text, draft = recording.result()
@@ -299,24 +275,17 @@ async def run(job: Job) -> None:
                     job.files.append(await media.save_async(job.user_id, body, mime, filename))
             payload = core.transcript_payload(segments, raw)
             result = await media.save_async(job.user_id, payload, "application/json", "transcript.json")
-            outcome = core.transcript_file_records(state.DB, job, result, new_copy, speakers, text)
+            execution.outcome = core.transcript_file_records(state.DB, job, result, new_copy, speakers, text)
             log.info("расшифровка %s: готова", job.id[:8])
-        except Exception as error:                   # задание не должно висеть после сбоя службы
-            outcome = core.audio_job_error(job, error, True)
-    except asyncio.CancelledError:
-        if not job.by_user:
-            raise
-        outcome = ("cancelled", "отменено", {})
-        log.info("расшифровка %s: отменена", job.id[:8])
     finally:
         try:
             await audio.remove_temp(tmp, whole)
-            for mid in core.recording_discard(outcome[0] == "done", new_copy, job.files):
+            for mid in execution.discard(new_copy):
                 await media.delete_async(job.user_id, mid)
         except asyncio.CancelledError:
             pass
         finally:
-            core.audio_complete_job(job, outcome, True)
+            core.audio_complete_job(job, execution.outcome, True)
 
 
 def recover() -> None:
@@ -372,24 +341,22 @@ async def backfill_text() -> int:
     кодом после отката) и правленым — прежний код при откате правит edits, а text не трогает (правленых
     мало). Файл итога — по одному, в потоке. Файла или строки media нет — пропуск; шара недоступна —
     конец, остальное дождётся следующего старта. Итог — сколько текстов записано (верный не переписывается)."""
-    filled, last = 0, ""
+    index = core.TranscriptIndex()
     while True:
-        next_item = core.transcript_next_text(state.DB, COLUMNS, last)
-        if next_item is None:
-            break
-        last, uid, result_id = next_item
         try:
-            data = await asyncio.to_thread(media.path(uid, result_id).read_bytes)
-            result = core.json_decode(data)
+            path = index.next_file(state.DB)
+            if path is None:
+                break
+            result = await asyncio.to_thread(index.read, path)
         except (HTTPException, FileNotFoundError, ValueError):
             continue
         except OSError:
             log.warning("расшифровки: текст для поиска — хранилище недоступно, дальше при следующем старте")
             break
-        filled += core.transcript_backfill(state.DB, last, result, text_of)
-    if filled:
-        log.info("расшифровки: текст для поиска — %d", filled)
-    return filled
+        index.save(state.DB, result)
+    if index.filled:
+        log.info("расшифровки: текст для поиска — %d", index.filled)
+    return index.filled
 
 
 def start_backfill() -> asyncio.Task:
@@ -496,9 +463,7 @@ async def get_limits(request: Request, connection_id: "int | None" = None,
 async def list_transcripts(request: Request, before: "float | None" = None,
                            before_id: "str | None" = Query(None, max_length=64), limit: int = Query(60, ge=1, le=100)):
     """Новые сверху; следующая страница — before=<created>&before_id=<id> последней."""
-    rows = db.page(state.DB, "transcripts", request.state.user.id, before, before_id, limit, COLUMNS,
-                   " AND deleted IS NULL")
-    return {"items": [_out(r) for r in rows]}
+    return core.audio_history_page(state.DB, request.state.user.id, (before, before_id, limit), True)
 
 
 async def result_of(user_id: int, row) -> dict:
@@ -545,40 +510,16 @@ def _bad(message: str) -> HTTPException:
     return HTTPException(422, {"code": "input", "message": message})
 
 
-def _checked(body: EditIn, segments: list) -> dict:
-    """Правки запроса, проверенные по файлу итога; None — снять правку (и значение, равное исходному).
-    Текст реплики — одной строкой: управляющие знаки — пробелом, пробелы схлопнуты (пустая строка —
-    разделитель реплик TXT и конец субтитра SRT, C0 ломает DOCX); предел — от длины исходной реплики
-    (EDIT_TEXT_MAX сверх неё): реплика одного говорящего за 20+ минут длиннее EDIT_TEXT_MAX.
-    Имя — без управляющих и разделителей строк; знаки формата (ZWJ эмодзи, мягкий перенос) — можно."""
-    try:
-        return core.check_edits(segments, body.texts, body.names, body.speakers, EDIT_TEXT_MAX, NAME_EDIT_MAX)
-    except ValueError as exc:
-        raise _bad(str(exc)) from None
-
-
-def _rename(uid: int, tid: str, raw: str) -> None:
-    """Имя записи — в любом состоянии (идущая не читает его); поиск подхватывает триггер search_transcripts_au."""
-    try:
-        name = documents.rename(raw, _row(uid, tid)["name"], NAME_MAX)
-    except ValueError as e:
-        raise _bad(str(e)) from None
-    core.transcript_rename(state.DB, name, tid)
-    log.info("расшифровка %s: переименована", tid[:8])
-
-
 @router.patch("/{tid}")
 async def patch_transcript(tid: str, body: EditIn, request: Request):
     """Правка текстов реплик и имён поверх распознавания и имя записи (`name`); последнее сохранение побеждает."""
     uid = request.state.user.id
-    if not (body.texts or body.names or body.speakers):  # только имя: файл итога не нужен
-        if body.name is not None:
-            _rename(uid, tid, body.name)
-        return await _full(uid, _row(uid, tid))
-    result = await result_of(uid, _done(uid, tid))
+    row, changes = core.transcript_edit_request(state.DB, uid, tid, body)
+    if not changes:
+        return await _full(uid, row)
+    result = await result_of(uid, row)
     # Свежие правки после чтения файла, без await до UPDATE.
-    segments = core.recording_edit(state.DB, uid, tid, body, result["segments"], (_checked, _done, _rename),
-                                   (MARKER_PREFIX, MARKER_SUFFIX))
+    segments = core.recording_edit(state.DB, uid, tid, body, result["segments"])
     log.info("расшифровка %s: правка", tid[:8])
     return _out(_row(uid, tid), segments)
 
@@ -589,15 +530,8 @@ async def reset_edits(tid: str, request: Request):
     до записи: шара недоступна — 503, а правки и текст прежние; затем то и другое одним UPDATE."""
     uid = request.state.user.id
     row = _row(uid, tid)
-    if not _ready(row):
-        core.transcript_discard_edits(state.DB, tid)
-        return _out(_row(uid, tid))
-    result = await result_of(uid, row)
-    _row(uid, tid)                                   # после чтения файла: запись ещё есть, без await до UPDATE
-    core.transcript_restore_text(state.DB, text_of({"edits": None}, result), tid)
-    log.info("расшифровка %s: правки сброшены", tid[:8])
-    row = _row(uid, tid)
-    return _out(row, view(row, result))
+    result = await result_of(uid, row) if _ready(row) else None
+    return core.transcript_reset(state.DB, uid, tid, result)
 
 
 @router.post("/{tid}/cancel")
@@ -620,17 +554,8 @@ async def delete(tid: str, request: Request):
 async def delete_source(tid: str, request: Request):
     """Снять исходник только с готовой записи, у которой читается MP3-копия."""
     uid = request.state.user.id
-    row = _done(uid, tid)
-    playback = core.transcript_playback(state.DB, uid, row)
-    if playback is None:
-        raise HTTPException(404, media.GONE)
-    listen, _ = playback
-    try:
-        info = await asyncio.to_thread(media.path(uid, listen).stat)
-    except FileNotFoundError:
-        raise HTTPException(404, media.GONE) from None
-    except OSError:
-        raise HTTPException(503, {"code": "storage", "message": forms.STORAGE}) from None
+    playback, path = core.transcript_copy_path(state.DB, uid, tid)
+    info = await asyncio.to_thread(core.transcript_copy_info, path)
     source = core.recording_remove_source(state.DB, uid, tid, playback, info, (operations.check, _done, media),
                                           HTTPException)
     if source is not None:
@@ -650,9 +575,6 @@ async def purge(user_id: int, item_id: str) -> None:
     log.info("расшифровка %s: удалена", item_id[:8])
 
 
-_stem = core.transcript_stem
-
-
 @router.post("/{tid}/attachments", status_code=201)
 async def to_chat(tid: str, request: Request):
     """Расшифровка с правками — неотправленным документом чата («<имя записи>.txt», свой файл): дальше
@@ -667,10 +589,8 @@ async def to_chat(tid: str, request: Request):
         media_id = await media.save_async(uid, text.encode("utf-8"), "text/plain", name)
     except media.StorageError as e:
         raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
-    att_id = uuid.uuid4().hex
-    item = core.transcript_chat_file(state.DB, uid, tid, att_id, (name, media_id, text), clock.NOW(),
-                                     chat.estimate_tokens)
-    log.info("вложение %s: из расшифровки %s, %d знаков", att_id[:8], tid[:8], len(text))
+    item = core.document_chat_file(state.DB, uid, (name, media_id, text), tid)
+    log.info("вложение %s: из расшифровки %s, %d знаков", item["id"][:8], tid[:8], len(text))
     return item
 
 

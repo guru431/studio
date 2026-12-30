@@ -297,15 +297,15 @@ fn project_directory_sizes<'py>(
 }
 
 #[pyfunction]
-fn project_archive_tree<'py>(
+pub(super) fn project_archive_tree<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     pid: &Obj<'py>,
     selected: &Obj<'py>,
     now: &Obj<'py>,
-    handlers: Triple<'py>,
+    handlers: Pair<'py>,
 ) -> PyResult<()> {
-    let (require, uuid, touch) = handlers;
+    let (require, uuid) = handlers;
     let ((sql, args), (delete, ids)) = project_trash_queries(pid, selected)?;
     let rows = db.all(&sql, args)?.cast_into::<PyList>()?;
     for row in &rows {
@@ -320,7 +320,10 @@ fn project_archive_tree<'py>(
     db.batch("INSERT INTO project_file_trash(id, root_id, deleted, actor, project_id, user_id, parent_id, name, \
               created, mtime, media_id, source_section, sources, ttl_days) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",values)?;
     db.run(&delete, ids)?;
-    touch.call1((pid, selected.get_item(0)?.get_item("parent_id")?, now))?;
+    let parent = selected.get_item(0)?.get_item("parent_id")?;
+    if !parent.is_none() {
+        crate::project_sharing::dialog_folder_touch(db, now, &parent, pid)?;
+    }
     Ok(())
 }
 
@@ -356,7 +359,7 @@ fn project_expire_files<'py>(
 }
 
 #[pyfunction]
-fn project_purge_trash<'py>(
+pub(super) fn project_purge_trash<'py>(
     db: &Obj<'py>,
     edge: &Obj<'py>,
     referenced: &Obj<'py>,

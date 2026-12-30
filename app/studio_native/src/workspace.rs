@@ -195,6 +195,9 @@ pub fn project_last<'py>(listing: &Value<'py>) -> PyResult<Dict<'py>> {
     Ok(out)
 }
 
+/// Стадия обновления; `holds` (мост ≥ 0.20.0, только в `waiting`) — что держит ожидание: числа и признак;
+/// `message` (мост ≥ 0.42.0, только в `failed`) — слова моста об итоге прошлого перехода (откат, неподтверждённый
+/// запуск, прежний мост не вышел).
 #[pyfunction]
 pub fn update_status<'py>(data: &Value<'py>) -> PyResult<Dict<'py>> {
     let py = data.py();

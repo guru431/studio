@@ -112,9 +112,7 @@ class User:
     default_model: str | None
 
 
-def client_ip(request: Request) -> str:
-    """Последний элемент X-Forwarded-For — его дописал Apache; начало мог прислать сам клиент."""
-    return core.session_client_ip(request)
+client_ip = core.session_client_ip
 
 
 # ---- сессии ----------------------------------------------------------------
@@ -127,9 +125,7 @@ def clear_file_cookie(response):
     response.delete_cookie("studio_file", path="/f/file", secure=True, httponly=True, samesite="strict")
 
 
-def device_class(user_agent: str | None) -> str | None:
-    """'phone' | 'computer' по User-Agent входа; пусто — None. Грубо: «версия для ПК» на телефоне — компьютер."""
-    return core.device_class(user_agent)
+device_class = core.device_class
 
 
 def create_session(user_id: int, device: str | None = None) -> tuple[str, str]:
@@ -338,38 +334,25 @@ async def login_page(request: Request):
 
 @router.post("/login")
 async def login(request: Request):
-    import cleaner_oidc
     ip = client_ip(request)
-    if foreign_origin(request):
-        log.warning("вход с %s: чужой Origin", ip)
-        return _login_page("Запрос пришёл с чужого сайта", 403)
-    body = await small_body(request, LOGIN_BODY_MAX)
-    if body is None:
-        log.warning("вход с %s: тело длиннее %d байт", ip, LOGIN_BODY_MAX)
-        return _login_page("Слишком длинный запрос", 413)
-    typed, password, next_, sso, name = core.session_login_form(body, request, cleaner_oidc, identity_name)
-    if locked(name, ip):
-        log.warning("вход с %s: пауза", ip)
-        return _login_page("Слишком много попыток — подождите 15 минут", 429, typed, sso=sso)
+    foreign = foreign_origin(request)
+    body = None if foreign else await small_body(request, LOGIN_BODY_MAX)
+    page, attempt = core.session_password_step(request, ip, foreign, body)
+    if page is not None:
+        return page
+    verify, typed, next_, sso = attempt
     try:
-        uid = await check_password(name, password, ip)
+        uid = await verify
+        page, challenge = core.session_second_step(state.DB, uid, request, ip, (typed, next_, sso))
+        if page is not None:
+            return page
+        if challenge is not None:
+            import email_accounts
+            return core.session_factor_response("/account/code", await challenge, RedirectResponse,
+                                                email_accounts.challenge_cookie)
     except HTTPException as err:
         return _login_page(err.detail["message"], err.status_code, typed, sso=sso)
-    if uid is not None:               # сессия — без await после сверки
-        import email_accounts
-        import totp
-        try:
-            factor = core.session_factor(state.DB, uid, totp.enabled)
-            if factor:
-                token = (totp.challenge(uid, request, next_) if factor == "totp"
-                         else await email_accounts.login_code(uid, request, next_))
-                return core.session_factor_response("/account/" + factor, token, RedirectResponse,
-                                                    email_accounts.challenge_cookie)
-        except HTTPException as err:
-            return _login_page(err.detail["message"], err.status_code, typed, sso=sso)
-        return finish_login(uid, request, next_)
-    log.warning("вход с %s: неверно", ip)
-    return _login_page("Неверный логин или пароль", 401, typed, sso=sso)
+    return finish_login(uid, request, next_)
 
 
 def identity_name(value: str) -> str:

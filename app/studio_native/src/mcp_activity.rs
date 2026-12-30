@@ -26,11 +26,18 @@ pub(super) fn mcp_media_size<'py>(db: &Obj<'py>, media: &Obj<'py>) -> PyResult<i
 fn mcp_add_media<'py>(
     db: &Obj<'py>,
     uid: i64,
+    request: &Obj<'py>,
     chat: &Obj<'py>,
     file: (Obj<'py>, Obj<'py>, Obj<'py>),
-    uuid: &Obj<'py>,
-    clock: &Obj<'py>,
+    checks: (Obj<'py>, Obj<'py>, Obj<'py>),
+    providers: (Obj<'py>, Obj<'py>),
 ) -> PyResult<Bound<'py, PyDict>> {
+    let (recheck, check, current) = checks;
+    let (uuid, clock) = providers;
+    // Загрузка могла пережить закрытие сессии, удаление истории или самого диалога.
+    recheck.call1((request,))?;
+    check.call1((uid,))?;
+    current.call1((uid, chat))?;
     let (name, mime, media) = file;
     let size = mcp_media_size(db, &media)?;
     let id = uuid.call0()?.getattr("hex")?;

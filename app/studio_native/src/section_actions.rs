@@ -30,7 +30,12 @@ fn section_choose<'py>(
     provider_model(section, &available, &chosen, &cid, &model, rules, checks)
 }
 
-fn owned<'py>(uid: Option<i64>, section: &str, cid: i64, access: Pair<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn owned<'py>(
+    uid: Option<i64>,
+    section: &str,
+    cid: i64,
+    access: Pair<'py>,
+) -> PyResult<Obj<'py>> {
     let (check, get) = access;
     check.call1((section,))?;
     get.call((uid, cid), Some(&obj!(get.py(),"own"=>true)))

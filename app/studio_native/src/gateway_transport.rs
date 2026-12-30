@@ -13,6 +13,78 @@ type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type SocketHooks<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type SocketPlan<'py> = (Obj<'py>, Option<Obj<'py>>, Option<Obj<'py>>);
 
+/// WebSocket connects to the checked address, retaining the original Host and SNI.
+#[pyclass(module = "studio_native._core", frozen, get_all)]
+struct WsTarget {
+    host: String,
+    port: u16,
+    path: String,
+    ssl: Py<PyAny>,
+    server_hostname: Option<String>,
+    host_header: String,
+}
+
+#[pymethods]
+impl WsTarget {
+    #[new]
+    fn new(
+        host: String,
+        port: u16,
+        path: String,
+        ssl: Py<PyAny>,
+        server_hostname: Option<String>,
+        host_header: String,
+    ) -> Self {
+        Self {
+            host,
+            port,
+            path,
+            ssl,
+            server_hostname,
+            host_header,
+        }
+    }
+}
+
+#[pyfunction]
+fn gateway_allowlist<'py>(db: &Obj<'py>) -> PyResult<Obj<'py>> {
+    let key = pyo3::types::PyString::new(db.py(), "allowlist");
+    let row = crate::service_records::service_setting(db, &key)?;
+    crate::agent_json::json_decode(&row.get_item("value")?)
+}
+
+#[pyfunction]
+fn gateway_refusal(error: &Obj<'_>, conn: &Obj<'_>, changed_type: &Obj<'_>) -> PyResult<String> {
+    let changed = error.is_instance(changed_type)?;
+    Ok(crate::endpoints::upstream_words(
+        conn.getattr("name")?.extract()?,
+        error.getattr("reason")?.extract()?,
+        changed,
+        changed && error.getattr("route")?.is_truthy()?,
+        changed && error.getattr("deleted")?.is_truthy()?,
+    ))
+}
+
+/// The certificate-only handshake never sends application data and cannot be
+/// reused by the verified HTTP or WebSocket clients.
+#[pyfunction]
+fn gateway_certificate_probe<'py>(
+    parsed: &Obj<'py>,
+    name: &Obj<'py>,
+    ssl: &Obj<'py>,
+) -> PyResult<(Obj<'py>, u16, Dict<'py>)> {
+    let context = ssl.call_method1("SSLContext", (ssl.getattr("PROTOCOL_TLS_CLIENT")?,))?;
+    context.setattr("check_hostname", false)?;
+    context.setattr("verify_mode", ssl.getattr("CERT_NONE")?)?;
+    let port = parsed
+        .getattr("port")?
+        .extract::<Option<u16>>()?
+        .filter(|&p| p != 0)
+        .unwrap_or(443);
+    let options = obj!(parsed.py(), "ssl" => context, "server_hostname" => name);
+    Ok((parsed.getattr("host")?, port, options))
+}
+
 // Дополнительно к классификации ipaddress исключаем адреса NAT64 и SIIT.
 fn translated(ip: Ipv6Addr) -> bool {
     let [a, b, c, d, e, f, _, _] = ip.segments();
@@ -322,6 +394,10 @@ fn gateway_cleaner_client<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<WsTarget>()?;
+    m.add_function(wrap_pyfunction!(gateway_allowlist, m)?)?;
+    m.add_function(wrap_pyfunction!(gateway_refusal, m)?)?;
+    m.add_function(wrap_pyfunction!(gateway_certificate_probe, m)?)?;
     m.add_function(wrap_pyfunction!(gateway_public_ip, m)?)?;
     m.add_function(wrap_pyfunction!(gateway_parse_url, m)?)?;
     m.add_function(wrap_pyfunction!(gateway_listed_url, m)?)?;

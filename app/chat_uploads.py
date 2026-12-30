@@ -23,24 +23,10 @@ from pathlib import PurePosixPath
 router = APIRouter()
 
 
-def _layer_text(layer: list[tuple[str, bool]], reader) -> str:
-    """Текст слоя PDF без «Распознавания» через сервер; страницы-сканы (`ocr_render.is_scan`), и когда это
-    только часть страниц, — отказ 422 `scan`, как у переводчика: иначе модель молча получила бы документ без
-    них. Пустая страница без картинки — не скан."""
-    try:
-        text, words = core.dialog_layer_output(layer, reader, documents.TEXT_MAX_CHARS, sections.unlisted, NO_OCR, SOME_SCANS)
-    except ValueError:
-        raise documents.DocumentError(documents.TOO_LONG) from None
-    if words is not None:
-        raise HTTPException(422, {"code": "scan", "message": words})
-    if not text:
-        raise documents.DocumentError(documents.SCAN)
-    return text
+_layer_text = core.chat_layer_text
 
 
-def _is_photo(data: bytes) -> bool:
-    """PNG, JPEG или WebP по первым байтам: `.jfif`, фото без расширения или с чужим (не документа)."""
-    return core.chat_photo_header(data)
+_is_photo = core.chat_photo_header
 
 
 @router.post("/attachments", status_code=201)

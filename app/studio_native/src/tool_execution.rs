@@ -89,7 +89,11 @@ pub(super) fn turn_confirm_view<'py>(
 }
 
 #[pyfunction]
-fn turn_fit_builtin<'py>(name: &str, step: &Dict<'py>, fit: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn turn_fit_builtin<'py>(
+    name: &str,
+    step: &Dict<'py>,
+    fit: &Value<'py>,
+) -> PyResult<Dict<'py>> {
     let kind = step.as_any().get_item("kind")?;
     let table = kind.eq("table")?;
     if !(table
@@ -114,7 +118,7 @@ fn turn_fit_builtin<'py>(name: &str, step: &Dict<'py>, fit: &Value<'py>) -> PyRe
 }
 
 #[pyfunction]
-fn turn_record_call<'py>(
+pub(super) fn turn_record_call<'py>(
     step: &Dict<'py>,
     seen: &Bound<'py, PySet>,
     key: &Value<'py>,
@@ -130,7 +134,7 @@ fn turn_record_call<'py>(
 }
 
 #[pyfunction]
-fn turn_image_name(step: &Dict<'_>) -> PyResult<String> {
+pub(super) fn turn_image_name(step: &Dict<'_>) -> PyResult<String> {
     let name = step.as_any().call_method1("get", ("tool",))?;
     if !name.is_truthy()? {
         return Ok("mcp".to_owned());

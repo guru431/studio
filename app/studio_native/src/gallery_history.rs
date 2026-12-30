@@ -248,7 +248,7 @@ fn video_history_counts<'py>(
 }
 
 #[pyfunction]
-fn video_settle(
+pub(super) fn video_settle(
     db: &Obj<'_>,
     vid: &Obj<'_>,
     status: &str,

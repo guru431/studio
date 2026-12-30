@@ -82,6 +82,98 @@ fn chat_turn_write<'py>(
     Ok((None, Some(options)))
 }
 
+/// Каталог MCP нужен только в ходу через сервер с известным окном модели.
+#[pyfunction]
+fn chat_turn_estimate<'py>(
+    uid: &Obj<'py>,
+    row: &Obj<'py>,
+    body: &Obj<'py>,
+    target: Triple<'py>,
+    files: &Obj<'py>,
+) -> PyResult<(f64, Option<Obj<'py>>)> {
+    let app = uid.py().import("chat")?;
+    let (conn, model, limit) = target;
+    let rate = app.call_method1("ratio", (&conn, &model))?.extract()?;
+    if limit.is_none()
+        || !conn.getattr("proxied")?.is_truthy()?
+        || conn.getattr("cleaner")?.is_truthy()?
+    {
+        return Ok((rate, None));
+    }
+    let mut text = body.getattr("text")?;
+    if body.getattr("regenerate")?.is_truthy()? {
+        let last = app.call_method1("_last_user", (row.get_item("id")?,))?;
+        if last.is_truthy()? {
+            text = last.get_item("content")?;
+        }
+    }
+    let operation = app
+        .getattr("chat_context")?
+        .call_method1("_turn_specs", (uid, row, conn, model, text, files))?;
+    Ok((rate, Some(operation)))
+}
+
+/// После COMMIT прямому клиенту нужно собрать знания до выдачи JSON.
+/// Поток через сервер может получить их позже, пока клиент принимает пинги.
+#[pyfunction]
+fn chat_turn_load<'py>(
+    options: &Obj<'py>,
+    refs: &Dict<'py>,
+) -> PyResult<(Option<Obj<'py>>, Option<Bound<'py, PyList>>)> {
+    let py = options.py();
+    let app = py.import("chat")?;
+    let uid = options.get_item("user_id")?;
+    let id = options.get_item("chat_id")?;
+    if options.get_item("search")?.is_truthy()? {
+        let conn = options.get_item("conn")?;
+        if !conn.getattr("proxied")?.is_truthy()? {
+            let found = PyList::empty(py);
+            let args = (
+                uid,
+                id,
+                options.get_item("user_message_id")?,
+                options.get_item("model")?,
+                conn,
+                options.get_item("system")?,
+                options.get_item("limit")?,
+                options.get_item("cut")?,
+                PyDict::new(py),
+            );
+            let settings = obj!(py, "ratio"=>options.get_item("ratio")?,
+                "extra"=>options.get_item("spec_size")?, "found"=>&found);
+            return Ok((
+                Some(app.call_method("_turn_context", args, Some(&settings))?),
+                Some(found),
+            ));
+        }
+    } else if !options.get_item("scans")?.is_truthy()? {
+        let photos = app.call_method1(
+            "fill_photos",
+            (id, uid, options.get_item("messages")?, refs),
+        )?;
+        return Ok((Some(photos), None));
+    }
+    Ok((None, None))
+}
+
+#[pyfunction]
+fn chat_turn_loaded<'py>(
+    db: &Obj<'py>,
+    options: &Obj<'py>,
+    data: &Obj<'py>,
+    found: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
+    if !found.is_none() {
+        chat_turn_sources(db, found, &options.get_item("message_id")?)?;
+        return Ok(data.clone());
+    }
+    let app = db.py().import("chat")?;
+    app.getattr("operations")?
+        .call_method1("check", (options.get_item("user_id")?,))?;
+    app.getattr("chat_system")?
+        .call_method1("wrap", (options.get_item("system")?, data))
+}
+
 #[pyfunction]
 fn chat_turn_sources(db: &Obj<'_>, found: &Obj<'_>, answer: &Obj<'_>) -> PyResult<()> {
     let py = db.py();
@@ -281,6 +373,9 @@ fn chat_cancel_finish<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(chat_turn_estimate, m)?)?;
+    m.add_function(wrap_pyfunction!(chat_turn_load, m)?)?;
+    m.add_function(wrap_pyfunction!(chat_turn_loaded, m)?)?;
     m.add_function(wrap_pyfunction!(chat_turn_start, m)?)?;
     m.add_function(wrap_pyfunction!(chat_turn_write, m)?)?;
     m.add_function(wrap_pyfunction!(chat_turn_sources, m)?)?;

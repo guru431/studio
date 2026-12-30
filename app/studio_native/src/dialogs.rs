@@ -9,6 +9,7 @@ type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
+/// `messages.skill` строки: {name, chars, parts} или None (нет или испорчен).
 #[pyfunction]
 pub fn skill_mark<'py>(raw: &Value<'py>) -> PyResult<Option<Dict<'py>>> {
     if !raw.is_truthy()? {
@@ -35,6 +36,7 @@ pub fn skill_mark<'py>(raw: &Value<'py>) -> PyResult<Option<Dict<'py>>> {
     ))
 }
 
+/// То, что дописал человек: текст сообщения без текста навыка (`content[chars:]` без ведущей пустой строки).
 #[pyfunction]
 pub fn human_text<'py>(row: &Value<'py>) -> PyResult<Value<'py>> {
     let content = row.get_item("content")?;

@@ -193,7 +193,43 @@ fn work_topic<'py>(result: &Obj<'py>, topic: &str) -> PyResult<Option<Vec<Dict<'
     Ok(Some(stories))
 }
 
+/// Ленты разбирает defusedxml с запретом DTD. Обычная статья даёт одну
+/// карточку, заголовок и выдержка ограничиваются в символах.
+#[pyfunction]
+fn work_publication<'py>(
+    raw: &Obj<'py>,
+    kind: &Obj<'py>,
+    encoding: &Obj<'py>,
+    url: &str,
+    topic: &str,
+) -> PyResult<Vec<Dict<'py>>> {
+    let py = raw.py();
+    let news = py.import("work_news")?;
+    let page = news.getattr("web_page")?;
+    if page.getattr("FEEDS")?.contains(kind)? {
+        let root = news.call_method("fromstring", (raw,), Some(&obj!(py, "forbid_dtd"=>true)))?;
+        return work_feed(&root, url, topic);
+    }
+    let article = page.call_method1("_extract", (raw, kind, encoding))?;
+    let headline = article.get_item(0)?;
+    let title: &str = headline.extract()?;
+    let title = if title.is_empty() {
+        url
+    } else {
+        prefix(title, 250)
+    };
+    let body = article.get_item(1)?;
+    let text: &str = body.extract()?;
+    if trim(text).is_empty() {
+        return Err(PyValueError::new_err("empty"));
+    }
+    Ok(vec![
+        obj!(py, "url"=>url, "title"=>title, "summary"=>work_summary(py,text,topic)?, "published"=>""),
+    ])
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(work_publication, m)?)?;
     m.add_function(wrap_pyfunction!(work_summary, m)?)?;
     m.add_function(wrap_pyfunction!(work_feed, m)?)?;
     m.add_function(wrap_pyfunction!(work_topic, m)?)?;

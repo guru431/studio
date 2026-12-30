@@ -1,6 +1,6 @@
-//! Group membership and scoped access rules. The caller owns the transaction.
+//! Group membership and scoped access rules. Nested updates keep the caller's transaction.
 use crate::project_grants::access_ids;
-use crate::sqlite::{Db, Obj};
+use crate::sqlite::{Db, Obj, write_nested};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -210,7 +210,103 @@ fn access_set_tools(
     Ok(())
 }
 
+#[pyfunction]
+fn access_name_group<'py>(
+    db: &Obj<'py>,
+    gid: Option<i64>,
+    name: &Obj<'py>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let app = db.py().import("access")?;
+    let clean = app.call_method1("_group_name", (name,))?;
+    let saved = write_nested(db, || {
+        access_save_group(
+            db,
+            gid,
+            &clean,
+            &app.getattr("clock")?.getattr("NOW")?,
+            &app.getattr("_bad")?,
+        )
+    })?;
+    let event = if gid.is_some() {
+        "группа доступа %d переименована"
+    } else {
+        "группа доступа %d создана"
+    };
+    app.getattr("log")?
+        .call_method1("info", (event, saved.as_any().get_item("id")?))?;
+    Ok(saved)
+}
+
+#[pyfunction]
+fn access_remove_group(db: &Obj<'_>, gid: i64) -> PyResult<()> {
+    let app = db.py().import("access")?;
+    write_nested(db, || access_delete_group(db, gid, &app.getattr("_bad")?))?;
+    app.getattr("log")?
+        .call_method1("info", ("группа доступа %d удалена", gid))?;
+    Ok(())
+}
+
+#[pyfunction]
+fn access_replace_members<'py>(
+    db: &Obj<'py>,
+    gid: i64,
+    users: Vec<i64>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let app = db.py().import("access")?;
+    let saved = write_nested(db, || {
+        access_set_members(db, gid, users, &app.getattr("_bad")?)
+    })?;
+    let total = saved.as_any().get_item("members")?.len()?;
+    app.getattr("log")?
+        .call_method1("info", ("группа доступа %d: участников %d", gid, total))?;
+    Ok(saved)
+}
+
+#[pyfunction]
+fn access_update_rule(
+    db: &Obj<'_>,
+    kind: &str,
+    item: i64,
+    tool: &str,
+    groups: Option<Vec<i64>>,
+) -> PyResult<()> {
+    let app = db.py().import("access")?;
+    let count = write_nested(db, || {
+        if !app.getattr("KINDS")?.contains(kind)? {
+            return Err(pyo3::exceptions::PyValueError::new_err(kind.to_owned()));
+        }
+        access_set_rule(db, kind, item, tool, groups, &app.getattr("_bad")?)
+    })?;
+    let suffix = if tool.is_empty() {
+        ""
+    } else {
+        " (инструмент)"
+    };
+    let scope = count.map_or_else(|| "все".to_owned(), |n| format!("групп {n}"));
+    app.getattr("log")?
+        .call_method1("info", ("доступ %s %d%s: %s", kind, item, suffix, scope))?;
+    Ok(())
+}
+
+#[pyfunction]
+fn access_replace_tools(db: &Obj<'_>, sid: i64, rules: &Bound<'_, PyDict>) -> PyResult<()> {
+    let app = db.py().import("access")?;
+    write_nested(db, || {
+        access_set_tools(db, sid, rules, &app.getattr("_bad")?)
+    })?;
+    app.getattr("log")?.call_method1(
+        "info",
+        ("доступ mcp %d: правил инструментов %d", sid, rules.len()),
+    )?;
+    Ok(())
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(access_name_group, m)?)?;
+    m.add_function(wrap_pyfunction!(access_remove_group, m)?)?;
+    m.add_function(wrap_pyfunction!(access_replace_members, m)?)?;
+    m.add_function(wrap_pyfunction!(access_update_rule, m)?)?;
+    m.add_function(wrap_pyfunction!(access_replace_tools, m)?)?;
     m.add_function(wrap_pyfunction!(access_save_group, m)?)?;
     m.add_function(wrap_pyfunction!(access_delete_group, m)?)?;
     m.add_function(wrap_pyfunction!(access_set_members, m)?)?;

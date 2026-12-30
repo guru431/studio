@@ -88,7 +88,7 @@ pub(super) fn photo_end_queued(
 }
 
 #[pyfunction]
-fn photo_cancel(
+pub(super) fn photo_cancel(
     job: &Value<'_>,
     cancelling: &str,
     now: &Value<'_>,
@@ -171,7 +171,7 @@ pub(super) fn photo_deliver<'py>(
 }
 
 #[pyfunction]
-fn photo_release_ocr(
+pub(super) fn photo_release_ocr(
     options: &Dict<'_>,
     results: &Dict<'_>,
     labels: &Dict<'_>,

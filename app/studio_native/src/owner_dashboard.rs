@@ -79,6 +79,7 @@ fn login_start<'py>(
     Ok((value, csrf))
 }
 
+/// Признак сессии для списка сессий и журнала: из него не получить ни дайджест, ни токен.
 #[pyfunction]
 fn session_handle(digest: &str) -> String {
     let mut hash = Sha256::new();

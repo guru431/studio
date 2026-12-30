@@ -9,6 +9,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 type Query<'py> = (String, List<'py>);
 
+/// PNG, JPEG или WebP по первым байтам: `.jfif`, фото без расширения или с чужим (не документа).
 #[pyfunction]
 fn chat_photo_header(data: &[u8]) -> bool {
     data.starts_with(b"\x89PNG\r\n\x1a\n")

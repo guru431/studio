@@ -2,10 +2,11 @@
 use crate::agent_json::{default_json, json_decode};
 use crate::instructions::knowledge_text;
 use crate::knowledge_context::{knowledge_linked, knowledge_private, knowledge_quota_query};
-use crate::knowledge_queries::knowledge_quota;
-use crate::knowledge_store::knowledge_catalog;
+use crate::knowledge_queries::{knowledge_chat_bases, knowledge_quota};
+use crate::knowledge_store::{knowledge_catalog, knowledge_store_document};
 use crate::knowledge_tasks::knowledge_head;
-use crate::sqlite::{Db, Obj};
+use crate::project_content::content_chat_bases;
+use crate::sqlite::{Db, Obj, write_nested};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 type Dict<'py> = Bound<'py, PyDict>;
@@ -155,11 +156,39 @@ fn knowledge_has_queue<'py>(db: &Obj<'py>) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn knowledge_attachment_doc<'py>(db: &Obj<'py>, attachment: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn knowledge_attachment_doc<'py>(
+    db: &Obj<'py>,
+    attachment: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT id, name FROM kb_documents WHERE attachment_id = ? AND deleted IS NULL",
         (attachment,),
     )
+}
+
+#[pyfunction]
+fn knowledge_adopt<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    attachment: &Obj<'py>,
+    fields: (Obj<'py>, Obj<'py>, bool),
+    handlers: (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>),
+) -> PyResult<(Obj<'py>, bool)> {
+    let row = knowledge_attachment_doc(db, attachment)?;
+    if !row.is_none() {
+        return Ok((row.get_item("id")?, false));
+    }
+    let (uuid, clock, index, kick) = handlers;
+    let (name, text, vectors) = fields;
+    let id = uuid.call0()?.getattr("hex")?;
+    let queued = write_nested(db, || {
+        let fields = (name, text, clock.call0()?, vectors);
+        knowledge_store_document(db, &id, attachment, uid, fields, None, &index)
+    })?;
+    if queued.is_truthy()? {
+        kick.call0()?;
+    }
+    Ok((id, true))
 }
 
 #[pyfunction]
@@ -248,7 +277,32 @@ fn knowledge_active_chat<'py>(
     )
 }
 
+#[pyfunction]
+fn knowledge_replace_bases<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    chat: &Obj<'py>,
+    ids: &Obj<'py>,
+    visible: &Obj<'py>,
+    error: &Obj<'py>,
+    gone: &Obj<'py>,
+) -> PyResult<List<'py>> {
+    if knowledge_active_chat(db, chat, uid)?.is_none() {
+        let detail = obj!(db.py(), "code" => "gone", "message" => "такого диалога нет");
+        return Err(PyErr::from_value(error.call1((404, detail))?));
+    }
+    let (wanted, rows) = knowledge_chat_bases(chat, ids)?;
+    if visible.call1((uid, &wanted))?.len()? != wanted.len() {
+        return Err(PyErr::from_value(error.call1((404, gone))?));
+    }
+    let pairs = PyList::new(db.py(), rows)?;
+    write_nested(db, || content_chat_bases(db, chat, &pairs))?;
+    Ok(wanted)
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(knowledge_adopt, m)?)?;
+    m.add_function(wrap_pyfunction!(knowledge_replace_bases, m)?)?;
     m.add_function(wrap_pyfunction!(knowledge_setting, m)?)?;
     m.add_function(wrap_pyfunction!(knowledge_attachment_private, m)?)?;
     m.add_function(wrap_pyfunction!(knowledge_shared_catalog, m)?)?;

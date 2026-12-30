@@ -129,8 +129,7 @@ def _from_row(row, user_id: int | None) -> Connection:
                                       cleaner_route.routes, replace)
 
 
-_COLS = ("id, user_id, name, kind, base_url, server_only, cleaner, s06, via_cleaner, model_options, local_models,"
-         " (SELECT json_group_array(l.section) FROM section_links l WHERE l.connection_id = connections.id) AS linked")
+_COLS = core.PROVIDER_COLUMNS
 
 
 def _gate(user_id: int | None, gate: bool) -> tuple[str, tuple]:
@@ -251,18 +250,10 @@ def _bad(code: str, message: str, status: int = 422) -> HTTPException:
     return HTTPException(status, {"code": code, "message": message})
 
 
-def check_name(text: str) -> str:
-    name = text.strip()
-    if not name:
-        raise _bad("name", "нужно имя подключения")
-    return name
-
-
-def check_token(text: str) -> str:
-    secret = core.connection_secret(text)
-    if secret is None:
-        raise _bad("token", "токен — 1–512 печатных знаков ASCII")
-    return secret
+_rules = core.ProviderRules(upstream, httpx.URL, cleaner_route, _bad)
+check_name = _rules.name
+check_token = _rules.token
+_check_cleaner = _rules.personal
 
 
 def check_base_url(kind: str, text: str) -> str:
@@ -284,17 +275,12 @@ def check_sections(kind: str, wanted: list[str], s06: bool = False) -> list[str]
 
 # ---- общие действия (профиль и панель администратора) ------------------------
 
-def _check_shared(user_id: int | None, base_url: str, cleaner: bool) -> None:
-    if user_id is None and (cleaner or not upstream.is_allowed(base_url)):
-        raise _bad("server", "общий API моделей — через сервер по адресу из списка разрешённых, кроме Cleaner")
-
-
 def _checks():
     return check_name, check_token, check_sections, check_base_url, admin_controls, _bad
 
 
 def _routes():
-    return _check_shared, _check_s06, _check_cleaner, _check_via_cleaner
+    return _rules.shared, _rules.gateway, _check_cleaner, _rules.routed
 
 
 def create(user_id: int | None, body: ConnIn) -> dict:
@@ -308,28 +294,6 @@ def create(user_id: int | None, body: ConnIn) -> dict:
 def _address(base_url: str) -> tuple:
     """Куда на самом деле идёт запрос: схема, хост, порт (с умолчанием) и путь."""
     return core.provider_address(base_url, httpx.URL, upstream.DEFAULT_PORTS)
-
-
-def _check_cleaner(kind: str, base_url: str, wanted: list[str]) -> None:
-    import sections
-
-    if issue := core.provider_gateway_issue(kind, base_url, True, False, wanted, sections.CLEANER,
-                                            (upstream.is_allowed, httpx.URL)):
-        raise _bad(*issue)
-
-
-def _check_via_cleaner(kind: str, base_url: str, cleaner: bool, s06: bool, wanted: list[str]) -> None:
-    """Переключатель «Через Cleaner»: только внешнее подключение вида openai и только чат и перевод."""
-    import sections
-
-    if issue := core.provider_routing_issue(kind, base_url, cleaner, s06, wanted, sections.CLEANER,
-                                            cleaner_route.is_external_url):
-        raise _bad(*issue)
-
-
-def _check_s06(kind: str, base_url: str, cleaner: bool) -> None:
-    if issue := core.provider_gateway_issue(kind, base_url, cleaner, True, (), (), (upstream.is_allowed, httpx.URL)):
-        raise _bad(*issue)
 
 
 def patch(user_id: int | None, conn_id: int, body: ConnPatch) -> dict:
@@ -387,11 +351,10 @@ async def fetch_models(conn: Connection, *, slot: bool = False) -> list[dict]:
     """Модели подключения через сервер (`GET …/models`): `{"id"[, "context_length"]}` (предел — `context_size`); прямое — 409,
     его список берёт браузер; адрес убран из списка (или имя ведёт внутрь) — 409 `refused` словами;
     нет связи или отказ сервиса — 502 словами."""
-    check_reachable(conn)
-    if conn.routed:                                  # через Cleaner: провайдеру мимо него не ходим
+    url = core.provider_model_target(conn, slot, check_reachable)
+    if url is None:                                  # через Cleaner: провайдеру мимо него не ходим
         return await cleaner_route.models(conn)
     try:
-        url = slot_url(conn, "/models") if slot else models_url(conn)
         r = await upstream.request(conn, "GET", url)
     except upstream.UpstreamRefused as e:
         raise refused(conn, e) from None
@@ -406,28 +369,24 @@ def model_items(data) -> list[dict]:
     return core.model_items(data, CONTEXT_FIELDS, chat_sampling.catalogue)
 
 
+async def _metadata(conn: Connection, model: str | None, items: list[dict] | None, timeout: int):
+    url = core.provider_metadata_target(conn, items)
+    response = None
+    if url is not None:
+        try:
+            response = await upstream.request(conn, "GET", url, timeout=timeout)
+        except (httpx.HTTPError, upstream.UpstreamRefused):
+            pass
+    return core.provider_metadata(response, model, items, upstream.json_body, chat_sampling.catalogue)
+
+
 async def gateway_model_parameters(conn: Connection, model: str) -> dict:
-    if conn.kind != "srvllm" and not conn.s06:
-        return {}
-    try:
-        response = await upstream.request(conn, "GET", conn.base_url.rstrip("/") + "/model_group/info", timeout=3)
-    except (httpx.HTTPError, upstream.UpstreamRefused):
-        return {}
-    rows = upstream.json_body(response).get("data") if response.is_success else None
-    return core.gateway_parameters(rows, model, chat_sampling.catalogue)
+    return await _metadata(conn, model, None, 3)
 
 
 async def catalogue_items(conn: Connection, data) -> list[dict]:
     """Resolve the s06 rotation aliases without adding models outside the caller's catalogue."""
-    items = model_items(data)
-    if not conn.s06 or not items:
-        return items
-    try:
-        response = await upstream.request(conn, "GET", conn.base_url.rstrip("/") + "/limits", timeout=5)
-    except (httpx.HTTPError, upstream.UpstreamRefused):
-        return items
-    services = upstream.json_body(response).get("services") if response.is_success else None
-    return core.resolve_aliases(items, services, chat_sampling.catalogue)
+    return await _metadata(conn, None, model_items(data), 5)
 
 
 @router.get("/{conn_id}/models")

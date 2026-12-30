@@ -182,7 +182,7 @@ fn transcript_import(
 }
 
 #[pyfunction]
-fn transcript_backfill(
+pub(super) fn transcript_backfill(
     db: &Obj<'_>,
     tid: &Obj<'_>,
     result: &Obj<'_>,
@@ -203,7 +203,7 @@ fn transcript_backfill(
 }
 
 #[pyfunction]
-fn transcript_playback<'py>(
+pub(super) fn transcript_playback<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     row: &Obj<'py>,

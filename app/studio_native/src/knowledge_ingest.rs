@@ -1,13 +1,82 @@
 //! Источник эмбеддингов, чтение текстов и приём документов базы знаний.
+use crate::bounded_body::BoundedBody;
 use crate::knowledge::pack;
 use crate::knowledge_context::knowledge_source_ready;
-use crate::knowledge_material::knowledge_read_text;
+use crate::knowledge_material::{knowledge_prepare, knowledge_read_text};
 use crate::knowledge_store::knowledge_check_index;
 use crate::knowledge_view::knowledge_pdf;
 use crate::sqlite::Obj;
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList, PyTuple};
+use pyo3::types::{PyBytes, PyDict, PyInt, PyList, PyTuple};
+
+#[pyclass(module = "studio_native._core")]
+struct KnowledgeUpload {
+    body: BoundedBody,
+    maximum: usize,
+    exception: Py<PyAny>,
+}
+
+impl KnowledgeUpload {
+    fn refused(&self, py: Python<'_>) -> PyResult<PyErr> {
+        let words = format!(
+            "файл должен быть непустым и не больше {} МиБ",
+            self.maximum >> 20
+        );
+        let detail = obj!(py, "code" => "document", "message" => words);
+        Ok(PyErr::from_value(
+            self.exception.bind(py).call1((413, detail))?,
+        ))
+    }
+}
+
+#[pymethods]
+impl KnowledgeUpload {
+    #[new]
+    fn new(headers: &Obj<'_>, maximum: usize, exception: &Obj<'_>) -> PyResult<Self> {
+        let py = headers.py();
+        let upload = Self {
+            body: BoundedBody::new(maximum),
+            maximum,
+            exception: exception.clone().unbind(),
+        };
+        let length = headers
+            .call_method1("get", ("content-length", ""))?
+            .call_method0("strip")?;
+        if length.call_method0("isdigit")?.is_truthy()?
+            && py.get_type::<PyInt>().call1((length,))?.gt(maximum)?
+        {
+            return Err(upload.refused(py)?);
+        }
+        Ok(upload)
+    }
+
+    fn append(&mut self, data: &Obj<'_>) -> PyResult<()> {
+        if !self.body.append(data)? {
+            return Err(self.refused(data.py())?);
+        }
+        Ok(())
+    }
+
+    fn finish<'py>(
+        &mut self,
+        request: &Obj<'py>,
+        recheck: &Obj<'py>,
+        unquote: &Obj<'py>,
+        clean: &Obj<'py>,
+    ) -> PyResult<(Obj<'py>, Bound<'py, PyBytes>)> {
+        let raw = self.body.take(request.py())?;
+        if raw.as_bytes().is_empty() {
+            return Err(self.refused(request.py())?);
+        }
+        recheck.call1((request,))?;
+        let encoded = request
+            .getattr("headers")?
+            .call_method1("get", ("x-studio-name", ""))?;
+        let name = clean.call1((unquote.call1((encoded,))?,))?;
+        Ok((name, raw))
+    }
+}
 
 #[pyfunction]
 fn knowledge_active_source<'py>(
@@ -62,8 +131,28 @@ fn knowledge_ingest_text<'py>(
     text.into_bound_py_any(py)
 }
 
+// Всё до повторной проверки сессии выполняется одной работой в пуле потоков.
 #[pyfunction]
-fn knowledge_indexed_text<'py>(
+fn knowledge_ingest_document<'py>(
+    name: &str,
+    data: &Obj<'py>,
+    documents: &Obj<'py>,
+    worker: &Obj<'py>,
+    encrypt: &Obj<'py>,
+    empty: &Obj<'py>,
+) -> PyResult<(String, Obj<'py>, Option<Obj<'py>>)> {
+    let text = knowledge_ingest_text(name, data, documents, worker)?;
+    let text = text.extract::<&str>()?;
+    if crate::text::trim(text).is_empty() {
+        return Err(PyErr::from_value(
+            documents.call_method1("DocumentError", (empty,))?,
+        ));
+    }
+    knowledge_prepare(name, data, text, encrypt)
+}
+
+#[pyfunction]
+pub(super) fn knowledge_indexed_text<'py>(
     db: &Obj<'py>,
     doc: &Obj<'py>,
     state: &Obj<'py>,
@@ -116,6 +205,8 @@ fn knowledge_search_scope<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<KnowledgeUpload>()?;
+    m.add_function(wrap_pyfunction!(knowledge_ingest_document, m)?)?;
     m.add_function(wrap_pyfunction!(knowledge_active_source, m)?)?;
     m.add_function(wrap_pyfunction!(knowledge_unit_vector, m)?)?;
     m.add_function(wrap_pyfunction!(knowledge_ingest_text, m)?)?;

@@ -7,7 +7,7 @@ use crate::mcp_session::{mcp_review, mcp_signature, mcp_without_specs};
 use crate::sqlite::{Db, Obj};
 use crate::tool_policy::mcp_source_current;
 use pyo3::IntoPyObjectExt;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet};
 
@@ -251,7 +251,67 @@ fn mcp_read_ticket<'py>(
     Ok((item, payload))
 }
 
+#[pyfunction]
+fn mcp_redeem_ticket<'py>(
+    request: &Obj<'py>,
+    section: &Obj<'py>,
+    encoded: &Obj<'py>,
+    kind: &Obj<'py>,
+    clock: Pair<'py>,
+    security: (Obj<'py>, Obj<'py>, Obj<'py>),
+    mcp: &Obj<'py>,
+) -> PyResult<Pair<'py>> {
+    let py = request.py();
+    let uid = request.getattr("state")?.getattr("user")?.getattr("id")?;
+    let (decrypt, digest, invalid) = security;
+    let (item, payload) = match mcp_read_ticket(
+        &uid,
+        section,
+        encoded,
+        kind,
+        clock,
+        (decrypt, digest),
+        &mcp.getattr("row")?,
+    ) {
+        Err(e)
+            if e.matches(py, &invalid)?
+                || e.is_instance_of::<PyTypeError>(py)
+                || e.is_instance_of::<PyValueError>(py) =>
+        {
+            return Err(PyErr::from_value(mcp.call_method1(
+                "refused",
+                ("Результат MCP недоступен", "not_found", 404),
+            )?));
+        }
+        result => result?,
+    };
+    // Учитываем изменения правил Cleaner после выдачи билета.
+    mcp.call_method1("require_destination", (item.get_item("url")?,))?;
+    let session = mcp.call_method("Session", (item,), Some(&obj!(py, "uid"=>uid)))?;
+    Ok((session, payload))
+}
+
+#[pyfunction]
+fn mcp_model_settings_row<'py>(
+    request: &Obj<'py>,
+    sid: &Obj<'py>,
+    shared: bool,
+    require_admin: &Obj<'py>,
+    row: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
+    let py = request.py();
+    let owner = if shared {
+        require_admin.call1((request,))?;
+        py.None().into_bound(py)
+    } else {
+        request.getattr("state")?.getattr("user")?.getattr("id")?
+    };
+    row.call((owner, sid), Some(&obj!(py, "own"=>true)))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mcp_redeem_ticket, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_model_settings_row, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_confirm_contract, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_confirmation_hint, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_reached_private, m)?)?;

@@ -4,7 +4,74 @@ use crate::sqlite::Obj;
 use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyRecursionError, PyStopIteration, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyTuple};
+use pyo3::types::{PyDict, PySet, PyTuple};
+type Set<'py> = Bound<'py, PySet>;
+
+// Имена и типы аргументов инструментов должны совпадать у каталога,
+// проверки выбора, загрузки вложений и сохранения истории.
+#[pyfunction]
+fn mcp_section_definitions(py: Python<'_>) -> PyResult<Obj<'_>> {
+    let videos = ["video_create", "generate_video"];
+    let edits = ["image_edit", "edit_image"];
+    let sources = edits.into_iter().chain(["upscale_image"]);
+    let photos = sources.clone().chain([
+        "image_generate",
+        "image_describe",
+        "generate_image",
+        "describe_image",
+    ]);
+    let tools = obj!(py,
+        "chat" => PySet::new(py, ["llm_ask"])?,
+        "photo" => PySet::new(py, photos)?,
+        "video" => PySet::new(py, videos.into_iter().chain(["video_estimate"]))?,
+        "speech" => PySet::new(py, ["speech_synthesize", "synthesize_speech", "text_to_speech"])?,
+        "transcribe" => PySet::new(py, ["audio_transcribe", "transcribe_audio"])?,
+        "ocr" => PySet::new(py, ["document_read", "read_document", "ocr_image"])?,
+        "translate" => PySet::new(py, ["text_translate", "translate_text"])?);
+    let fields = PyDict::new(py);
+    for section in ["photo", "video", "ocr"] {
+        fields.set_item(section, obj!(py, "artifact_id" => "image"))?;
+    }
+    fields.set_item("speech", obj!(py, "reference_artifact_id" => "audio"))?;
+    fields.set_item("transcribe", obj!(py, "artifact_id" => "audio"))?;
+    (
+        tools,
+        fields,
+        PySet::new(py, videos)?,
+        PySet::new(py, edits)?,
+        PySet::new(py, sources)?,
+    )
+        .into_bound_py_any(py)
+}
+
+#[pyfunction]
+fn mcp_result_mimes<'py>(
+    extensions: &Bound<'py, PyDict>,
+    docx: &Obj<'py>,
+) -> PyResult<(Set<'py>, Set<'py>)> {
+    let py = docx.py();
+    let inline = PySet::empty(py)?;
+    for (mime, _) in extensions {
+        let name = mime.extract::<&str>()?;
+        if ["image/", "audio/", "video/"]
+            .iter()
+            .any(|prefix| name.starts_with(*prefix))
+        {
+            inline.add(mime)?;
+        }
+    }
+    let tickets = PySet::new(py, inline.iter())?;
+    for mime in [
+        "text/plain",
+        "text/markdown",
+        "application/json",
+        "application/octet-stream",
+    ] {
+        tickets.add(mime)?;
+    }
+    tickets.add(docx)?;
+    Ok((inline, tickets))
+}
 
 #[pyfunction]
 fn mcp_observe_tools<'py>(
@@ -150,7 +217,10 @@ fn mcp_user_scope<'py>(session: &Obj<'py>, user: &Obj<'py>) -> PyResult<Obj<'py>
 }
 
 #[pyfunction]
-fn mcp_upload_limit<'py>(found: &Obj<'py>, maximum: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
+pub(super) fn mcp_upload_limit<'py>(
+    found: &Obj<'py>,
+    maximum: &Obj<'py>,
+) -> PyResult<Option<Obj<'py>>> {
     let Some(limit) = upload_hint(&found.getattr("tools")?)? else {
         return Ok(None);
     };
@@ -162,7 +232,7 @@ fn mcp_upload_limit<'py>(found: &Obj<'py>, maximum: &Obj<'py>) -> PyResult<Optio
 }
 
 #[pyfunction]
-fn mcp_media_tool<'py>(found: &Obj<'py>, name: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn mcp_media_tool<'py>(found: &Obj<'py>, name: &Obj<'py>) -> PyResult<Obj<'py>> {
     for item in found.getattr("tools")?.try_iter()? {
         let item = item?;
         if item.is_instance_of::<PyDict>() && item.call_method1("get", ("name",))?.eq(name)? {
@@ -173,6 +243,8 @@ fn mcp_media_tool<'py>(found: &Obj<'py>, name: &Obj<'py>) -> PyResult<Obj<'py>> 
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mcp_section_definitions, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_result_mimes, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_observe_tools, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_offer_status, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_shared_clause, m)?)?;

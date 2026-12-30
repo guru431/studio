@@ -9,6 +9,26 @@ use pyo3::types::{PyDict, PyList, PyString};
 type Dict<'py> = Bound<'py, PyDict>;
 type Pair<'py> = (Obj<'py>, Obj<'py>);
 
+#[path = "cleaner_manual.rs"]
+mod manual;
+
+// Before starting schema 65, lock routed credentials without overwriting the first
+// snapshot. When returning, restore only untouched placeholders.
+const ROLLBACK_66: &str = "BEGIN;
+INSERT OR IGNORE INTO cleaner_rollback(connection_id, token_enc)
+  SELECT id, token_enc FROM connections WHERE token_enc != X'00' AND
+    (via_cleaner = 1 OR EXISTS (SELECT 1 FROM settings WHERE key = 'cleaner_gateway'));
+UPDATE connections SET token_enc = X'00' WHERE id IN (SELECT connection_id FROM cleaner_rollback);
+COMMIT;
+";
+
+const FORWARD_66: &str = "BEGIN;
+UPDATE connections SET token_enc = (SELECT b.token_enc FROM cleaner_rollback b WHERE b.connection_id = connections.id)
+ WHERE token_enc = X'00' AND id IN (SELECT connection_id FROM cleaner_rollback);
+DELETE FROM cleaner_rollback;
+COMMIT;
+";
+
 #[pyfunction]
 fn cleaner_recover_keys<'py>(db: &Obj<'py>, script: &Obj<'py>) -> PyResult<i64> {
     let count = db
@@ -162,7 +182,7 @@ fn cleaner_cancel_manual<'py>(
 }
 
 #[pyfunction]
-fn cleaner_configuration<'py>(
+pub(super) fn cleaner_configuration<'py>(
     db: &Obj<'py>,
     policy: &Obj<'py>,
     settings: &Obj<'py>,
@@ -172,6 +192,25 @@ fn cleaner_configuration<'py>(
         = ?",
         (policy, settings),
     )
+}
+
+#[pyfunction]
+fn cleaner_restore_settings<'py>(
+    db: &Obj<'py>,
+    keys: Pair<'py>,
+    settings: &Obj<'py>,
+    policy: Pair<'py>,
+    log: &Obj<'py>,
+) -> PyResult<()> {
+    let restored = cleaner_recover_keys(db, &PyString::new(db.py(), FORWARD_66))?;
+    if restored != 0 {
+        log.call_method1(
+            "info",
+            ("cleaner: после отката возвращено ключей %d", restored),
+        )?;
+    }
+    let row = cleaner_configuration(db, &keys.1, &keys.0)?;
+    cleaner_recover_policy(db, &row, &keys.1, &policy.0, settings, &policy.1)
 }
 
 #[pyfunction]
@@ -231,6 +270,10 @@ fn cleaner_manual_delete<'py>(db: &Obj<'py>, chat: &Obj<'py>, uid: &Obj<'py>) ->
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(cleaner_restore_settings, m)?)?;
+    m.add("CLEANER_ROLLBACK_66", ROLLBACK_66)?;
+    m.add("CLEANER_FORWARD_66", FORWARD_66)?;
+    manual::register(m)?;
     m.add_function(wrap_pyfunction!(cleaner_recover_keys, m)?)?;
     m.add_function(wrap_pyfunction!(cleaner_recover_policy, m)?)?;
     m.add_function(wrap_pyfunction!(cleaner_private_upload, m)?)?;

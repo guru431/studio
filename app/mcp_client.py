@@ -388,36 +388,6 @@ RPC_DEPTH_MAX = 60_000               # предел явного стека пр
 ONLY_IMAGES = "Инструмент MCP вернул изображение"
 UPLOAD = "artifact_upload"           # как mcp_files.UPLOAD (mcp_files импортирует этот модуль)
 #: строка аргумента со ссылкой: после защищённого источника такой вызов любого инструмента — отказ URL_REFUSED.
-#: URL_RE — явные адреса: любая схема `x://`, `www.`, адрес без схемы `//host`, IPv4 (и с портом или путём:
-#: `1.2.3.4:8080`, `1.2.3.4/x`; пятая часть `1.2.3.4.5` и версия `v1.2.3.4` — не адрес) и метка punycode `xn--`.
-URL_RE = re.compile(
-    r"\b[a-z][a-z0-9+.-]{0,15}://"
-    r"|\bwww\."
-    r"|(?<![\w:/])//[a-z0-9-]+(?:\.[a-z0-9-]+)+"
-    r"|(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d)"
-    r"|(?<![\w-])xn--[a-z0-9-]+", re.IGNORECASE)
-IPV6_RE = re.compile(r"(?<![\w:.])([a-f0-9:.]*:[a-f0-9:.]+)(?![\w:])", re.IGNORECASE)
-IDN_RE = re.compile(r"(?<![\w./\\-])(?:[^\W_][\w-]*\.)+([^\W\d_]{2,63})(?![\w-]|\.[\w-])")
-#: Имя хоста без схемы (`evil.com/x`, `evil.com:8080`, `sub.evil.co.uk`, `evil.ru`) — HOST_RE и `has_url`.
-#: Кандидат — целое слово из меток ASCII через точку, последняя (зона) — только буквы, от двух: не часть пути
-#: (перед ним нет `/` и `\`: `out/file.md` — путь), не часть версии (`v1.2`, `3.14` — зона не из букв). Почта
-#: (`user@evil.com`) — тоже адрес наружу. Расширения файлов бывают и зонами (.md, .py, .sh, .so), поэтому имя —
-#: адрес, только если: зона из короткого списка HOST_ZONES — частых веб-зон, которые не расширения файлов и не частые
-#: имена полей кода (`logger.info`, `rect.top`, `point.xyz` — не адрес); или за именем идёт путь `/` (не цифра:
-#: `a.value/2` — деление) или порт `:1234`, а зона не из FILE_EXTS (`app.py:42` — файл и строка); или вторая метка с
-#: конца — `co`, `com`, `net`, `org`, `gov`, `edu`, `ac` (`evil.co.zz`). Код и SQL (`os.path.join`,
-#: `public.users.id`, `report.final.docx`) под эти правила не попадают. Не ловятся зоны-расширения без схемы
-#: (`evil.sh/x`) и зоны вне списка без пути и порта (`evil.app`) — их ловят схема, `www.`, `//` и IPv4.
-HOST_RE = re.compile(r"(?<![\w./\\-])((?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}))(?![\w-]|\.[\w-])"
-                     r"(/(?![\d\s/])|:\d{1,5}(?!\d))?", re.IGNORECASE)
-HOST_ZONES = frozenset("com net org biz ru su ua by kz uz uk de fr eu cn jp nl io co tv pw tk gq icu onion"
-                       " online website".split())
-FILE_EXTS = frozenset(
-    "md markdown txt rst csv tsv json jsonl yaml yml toml ini cfg conf env log xml html htm css scss js mjs cjs jsx"
-    " ts tsx vue py pyi ipynb sh bash zsh ps1 psm1 bat cmd exe dll so bin dat bak tmp lock sql db sqlite rs go rb"
-    " php java kt c h cc cpp hpp cs swift pdf doc docx xls xlsx ppt pptx odt ods rtf zip gz tgz tar bz2 xz rar png"
-    " jpg jpeg gif webp svg ico bmp tif tiff heic mp3 wav ogg flac m4a mp4 mkv mov webm avi srt vtt parquet".split())
-SECOND_LEVEL = frozenset("co com net org gov edu ac".split())
 URL_REFUSED = "Ссылки в аргументах после защищённого источника запрещены"
 
 
@@ -433,7 +403,7 @@ def _json_head(value, room: int) -> str:
 
 def has_url(value) -> bool:
     """Проверка всех ключей и значений JSON по правилам защищённого источника."""
-    return core.argument_url(value, (URL_RE, IPV6_RE, HOST_RE, IDN_RE), (HOST_ZONES, FILE_EXTS, SECOND_LEVEL))
+    return core.argument_url(value)
 
 
 def _unknown_tool(error, text=""):
@@ -449,23 +419,10 @@ def tool_name(server: str, tool: str, taken=()) -> str:
     return core.tool_name(server, tool, taken, SERVER_PART, CALL_MAX)
 
 
-class Tools:
+class Tools(core.McpTools):
     """Инструменты MCP хода: `ids` — действующий набор диалога (`mcp_sources.dialog_servers`, явные первыми),
     `explicit` — его явно включённые, `conn` — подключение хода (для перепроверки набора перед вызовом), `model` —
     модель хода: локальной (`sections.is_local`) — меньше инструментов и короче описания."""
-
-    def __init__(self, uid, chat_id, ids, *, explicit=(), conn=None, model=None):
-        self.uid, self.chat_id, self.conn, self.model = uid, chat_id, conn, model
-        self.ids, self.explicit = list(ids), set(explicit)
-        self.sessions, self.calls, self.specs = [], {}, []
-        self.failed = []                     # (имя сервера, слова) — сервер пропущен, ход идёт
-        self.notes = []                      # (имя сервера, слова) — список урезан пределом (TRIMMED), не ошибка
-        self.instructions = []               # (имя сервера, правила) серверов, давших инструменты ходу
-        self.found = []                      # (строка сервера, сессия, каталог) ответивших серверов — mcp_files.sync
-        self.protected = set()               # id общих серверов набора с флажком «Защищённый источник»
-        self.open_world = set()              # имена вызовов веб-инструментов (пометка «интернет») — снимает `lock`
-        self.reached = set()                 # id серверов, которым ход послал `tools/call` (с любым итогом)
-        self.web_search_name = None          # общий DDGS с доступом и без подтверждения
 
     def adopt_search(self, kinds):
         """DDGS входит в общий web_search, сохраняя доступ через тот же MCP-вызов."""
@@ -534,20 +491,18 @@ class Tools:
         отбрасывается заметкой в `notes` (TRIMMED), ход не отказывает. Имя функции — `tool_name` (совпадения —
         с хвостом по порядку набора), описание — до DESCRIPTION_MAX знаков, локальной модели — LOCAL_DESCRIPTION_MAX.
         `web` — «Интернет» вместо прочитанного из диалога (`web_tools`)."""
-        if chat is None:
-            chat = self._chat()
-        if chat is None:
-            return
-        off, on = mcp_sources.tool_state(chat["mcp_tools_off"])
         import profiles                       # здесь, не при загрузке: profiles тянет разделы
         import sections
-        limits = MAX_TOOLS, LOCAL_DESCRIPTION_MAX, DESCRIPTION_MAX
+        limits = MAX_TOOLS, LOCAL_DESCRIPTION_MAX, DESCRIPTION_MAX, SERVER_PART, CALL_MAX
         lookups = profiles.max_tools, sections.is_local, cleaner_route.web_allowed, servers
-        items, waits, web, cap, described = core.mcp_discovery_plan(
-            self, chat, web, limits, lookups, Session, (DISCOVER_SEC, mcp_sources.DEFAULT_WAIT_SEC))
-        found = await asyncio.gather(*(self._list(session, wait) for session, wait in zip(self.sessions, waits)))
-        core.mcp_install_offers(state.DB, self, items, found, (off, on, UPLOAD, bool(web)),
-                                (cap, described, SERVER_PART, CALL_MAX), (access.tool_allowed, _hint_settings(), MAX_TOOLS, TRIMMED))
+        setup = Session, mcp_sources.tool_state, UPLOAD
+        plan = core.mcp_discovery_plan(self, chat, web, limits, lookups, setup,
+                                       (DISCOVER_SEC, mcp_sources.DEFAULT_WAIT_SEC))
+        if plan is not None:
+            items, requests, selection, bounds = plan
+            found = await asyncio.gather(*requests)
+            core.mcp_install_offers(state.DB, self, items, found, selection, bounds,
+                                    (access.tool_allowed, _hint_settings(), MAX_TOOLS, TRIMMED))
 
     def _check_call(self, session, tool, spec, unified_search):
         checks = mcp_sources, access.tool_allowed, row, cleaner_route.web_allowed

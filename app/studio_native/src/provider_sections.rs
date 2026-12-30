@@ -14,7 +14,7 @@ type Choice<'py> = Option<(Obj<'py>, Obj<'py>)>;
 type Inputs<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn provider_section_rows<'py>(
+pub(super) fn provider_section_rows<'py>(
     db: &Obj<'py>,
     owner: &Obj<'py>,
     section: &Obj<'py>,

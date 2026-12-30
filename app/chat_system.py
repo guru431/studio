@@ -83,9 +83,7 @@ def memory_block(user_id: int, project_id: str | None = None) -> str:
                                   (memory.BLOCK_MAX, memory.ITEM_MAX, CUT), memory.EMPTY)
 
 
-def wrap(system: str, messages: list[dict]) -> list[dict]:
-    """Запрос к модели: системное сообщение `system` первым."""
-    return core.system_messages(system, messages)
+wrap = core.system_messages
 
 
 def clean(text: str, limit: int) -> str:

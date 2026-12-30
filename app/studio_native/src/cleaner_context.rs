@@ -314,7 +314,6 @@ impl CleanerPurge {
         invalid: &Value<'py>,
         connection: &Value<'py>,
     ) -> PyResult<Option<DeleteRequest<'py>>> {
-        let py = db.py();
         while self.budget > 0 {
             if self.rows.is_empty() {
                 let Some(rows) = self.pending(db, now, count)? else {
@@ -325,21 +324,15 @@ impl CleanerPurge {
             let Some(row) = self.rows.pop_front() else {
                 return Ok(None);
             };
-            let row = row.into_bound(py);
+            let row = row.into_bound(db.py());
             let Some((token, url, headers)) = self.prepare(db, &row, decrypt, invalid, now)? else {
                 continue;
             };
-            let conn = connection.call(
-                (
-                    0,
-                    row.get_item("user_id")?,
-                    "Cleaner",
-                    "openai",
-                    row.get_item("base_url")?,
-                    pyo3::types::PyFrozenSet::empty(py)?,
-                    true,
-                ),
-                Some(&obj!(py,"server_only"=>true,"cleaner"=>true)),
+            let conn = crate::cleaner_gateway::cleaner_connection(
+                connection,
+                &row.get_item("user_id")?,
+                &row.get_item("base_url")?,
+                true,
             )?;
             return Ok(Some((row, token, conn, url, headers)));
         }

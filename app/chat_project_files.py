@@ -84,48 +84,24 @@ def _error(status, code, message):
 
 
 def _name(raw: str) -> str:
-    name = core.project_name(unicodedata.normalize("NFC", raw), NAME_MAX, False)
-    if name is None:
-        raise _error(422, "invalid", "недопустимое имя файла или папки")
-    return name
+    return core.project_entry_name(raw, NAME_MAX, False, unicodedata.normalize, _error)
 
 
 def _source_name(raw: str) -> str:
-    return core.project_name(unicodedata.normalize("NFC", raw), NAME_MAX, True)
+    return core.project_entry_name(raw, NAME_MAX, True, unicodedata.normalize, _error)
 
 
 def _entry(pid: str, item_id: str):
-    row = core.project_tree_read(state.DB, pid, item_id, clock.NOW(), False)
-    if row is None:
-        raise _error(404, "gone", "файл или папка не найдены")
-    return row
+    return core.project_entry(state.DB, pid, item_id, clock.NOW, _error)
 
 
 def _folder(pid: str, parent: str | None, *, mkdir=False) -> int:
-    try:
-        return core.folder_depth(pid, parent, _entry, mkdir, DEPTH_MAX)
-    except ValueError as exc:
-        if str(exc) == "depth":
-            raise _error(422, "invalid", "достигнут предел вложенности папок") from None
-        raise _error(404, "gone", "папка не найдена") from None
-
-
-def _touch_folder(pid, parent, when):
-    if parent is not None:
-        core.dialog_folder_touch(state.DB, when, parent, pid)
+    return core.project_require_folder(state.DB, pid, parent, clock.NOW, mkdir, DEPTH_MAX, _error)
 
 
 def _insert(uid, pid, parent, name, mid=None, section=None, *, mtime=None):
-    item_id = uuid.uuid4().hex
-    now = clock.NOW()
-    try:
-        with state.transaction(nested=False):
-            _add(item_id, uid, pid, parent, name, now, mid, section, mtime)
-    except sqlite3.IntegrityError as exc:
-        if exc.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_UNIQUE:
-            raise _error(409, "exists", "файл или папка с таким именем уже есть") from None
-        raise
-    return {"id": item_id}
+    services = uuid.uuid4, clock.NOW, index_project_files
+    return core.project_insert_entry(state.DB, (uid, pid, parent), name, (mid, section, mtime), services, sqlite3, _error)
 
 
 def _add(item_id, uid, pid, parent, name, now, mid=None, section=None, mtime=None):
@@ -162,8 +138,7 @@ async def store_attachments(uid, chat_id, message_id, rendered, *, limit, finali
     try:
         for name, mime, data in rendered:
             saved.append((name, await media.save_async(uid, data, mime, name)))
-        with state.transaction(nested=False):
-            names = core.project_publish_checked(state.DB, uid, chat_id, message_id, saved, finalize, limit)
+        names = core.project_publish_checked(state.DB, uid, chat_id, message_id, saved, finalize, limit)
     except BaseException:
         for _, mid in saved:
             await media.delete_async(uid, mid)
@@ -194,7 +169,7 @@ protected_media = protected_policy.media_is_protected
 
 
 def _readable(uid, author, mid):
-    return _visible(uid, mid) if uid == author else not protected_media(author, mid)
+    return core.project_readable(uid, author, mid, lock_policy, protected_media)
 
 
 def member_preview(uid, pid):
@@ -236,9 +211,9 @@ async def _index_file(row):
         return ""
     name, suffix, convert = source
     try:
-        data = await asyncio.to_thread(core.dialog_file_read, media.path(row["user_id"], row["media_id"]),
-                                       documents.DOC_MAX + 1)
-        if not data or len(data) > documents.DOC_MAX:
+        data = await asyncio.to_thread(core.personal_preview_file, media.path(row["user_id"], row["media_id"]),
+                                       documents.DOC_MAX)
+        if not data:
             return ""
         if convert:
             data, name = await office_preview.convert(data, suffix), "preview.pdf"
@@ -284,11 +259,8 @@ async def _index_pass() -> bool:
 
 def index_project_files(pid=None):
     global INDEXER, INDEX_DIRTY
-    if INDEXER is not None and not INDEXER.done():
-        INDEX_DIRTY = True
-        return
-    if core.project_index_enabled(state.DB, pid):
-        INDEXER = asyncio.create_task(_run_indexer())
+    INDEXER, INDEX_DIRTY = core.project_schedule_index(
+        state.DB, pid, INDEXER, INDEX_DIRTY, asyncio.create_task, _run_indexer)
 
 
 async def stop_indexer():
@@ -307,27 +279,17 @@ async def file_index(pid: str, request: Request):
 
 @router.put("/index")
 async def set_file_index(pid: str, body: FileSearchIn, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    chat_projects.require(uid, pid)
-    with state.transaction(nested=False):
-        core.project_index_change(state.DB, pid, body.enabled)
-    if body.enabled:
-        index_project_files(pid)
-    return {"enabled": body.enabled}
+    handlers = operations.check, chat_projects.require, index_project_files
+    return core.project_apply_index(state.DB, request.state.user.id, pid, body.enabled, handlers)
 
 
 @router.post("/search")
 async def search(pid: str, body: SearchIn, request: Request):
     uid = request.state.user.id
-    project = chat_projects.access(uid, pid)
-    query = unicodedata.normalize("NFC", body.query.strip()).casefold()
+    services = chat_projects.access, unicodedata.normalize, index_project_files
     config = PAGE, CHAT_FILES, documents.DOC_MAX, {*documents.SUFFIXES, *office_preview.EXTENSIONS}
     checks = knowledge._match, clock.NOW, _visible, protected_media, _tree_path, _readable, _chat_files
-    result = core.project_document_search(state.DB, uid, pid, query, bool(project["file_search"]), config, checks)
-    if result.get("index", {}).get("pending"):
-        index_project_files(pid)
-    return result
+    return core.project_document_search(state.DB, uid, pid, body.query, services, config, checks)
 
 
 @router.get("", response_model=dict[str, Any])
@@ -348,13 +310,9 @@ async def mkdir(pid: str, body: FolderIn, request: Request):
 
 @router.post("/import-preview")
 async def import_preview(pid: str, body: ImportPreview, request: Request):
-    uid = request.state.user.id
-    chat_projects.access(uid, pid, write=True)
-    depth = _folder(pid, body.parent)
-    files = ((unicodedata.normalize("NFC", f.path), f.size) for f in body.files)
-    issues = core.project_import(files, body.parent, lambda parent: _children(pid, parent),
-                                 DEPTH_MAX - depth, NAME_MAX, UPLOAD_MAX)
-    return {"issues": issues}
+    services = chat_projects.access, _folder, unicodedata.normalize, clock.NOW
+    return core.project_import_preview(state.DB, request.state.user.id, pid, body, (DEPTH_MAX, NAME_MAX, UPLOAD_MAX),
+                                       services)
 
 
 BLOCK = 1 << 20
@@ -370,25 +328,20 @@ def stop_uploads(uid):
         discard_partial(uid, item)
 
 
-async def receive_block(uid, pid, parent, name, request):
-    root = request.headers.get("x-studio-upload-checksum", "")
-    bounds = core.project_block(request.headers.get("content-range", ""), root, UPLOAD_MAX, BLOCK)
-    if bounds is None:
-        raise _error(422, "upload", "Проверьте диапазон и контрольную сумму файла")
-    start, end, size = bounds
+async def receive_block(uid, request, part):
+    key, bounds, receipt = part
     raw = await forms.read_body(request, BLOCK)
-    key = pid, parent, name, size, root
     checks = operations.check, chat_projects.access, _folder, _error
     callbacks = tempfile.TemporaryFile, state.CFG.tmp_dir, asyncio.get_running_loop, discard_partial
-    item, block_hash = core.project_receive_block(PARTIAL, uid, key, raw, (start, end, UPLOAD_MAX, BLOCK), checks, callbacks)
+    item, block_hash = core.project_receive_block(PARTIAL, uid, key, raw, bounds, checks, callbacks)
     if block_hash is not None:
         try:
             from async_file import file_io
-            await file_io(core.project_write_block, item["file"], start, raw)
+            await file_io(core.project_write_block, item["file"], bounds[0], raw)
         finally:
             core.project_release_block(PARTIAL, uid, item, False)
         auth.recheck(request)
-    core.project_accept_block(PARTIAL, uid, item, block_hash, (end, size, root), _error)
+    core.project_accept_block(PARTIAL, uid, item, block_hash, receipt, _error)
     return item
 
 
@@ -404,12 +357,12 @@ async def staged_blocks(item):
 async def upload(pid: str, request: Request):
     uid = request.state.user.id
     checks = operations.check, chat_projects.access, _folder, _name, unquote, _error
-    parent, name, mime, mtime = core.project_upload_start(
-        uid, pid, request.headers, UPLOAD_MAX, (my_files.PREVIEW_MEDIA, my_files.PREVIEW_TEXT), checks)
+    parent, name, mime, mtime, part = core.project_upload_start(
+        uid, pid, request.headers, (UPLOAD_MAX, BLOCK), (my_files.PREVIEW_MEDIA, my_files.PREVIEW_TEXT), checks)
     staged = None
     try:
-        if "content-range" in request.headers or "x-studio-upload-checksum" in request.headers:
-            staged = await receive_block(uid, pid, parent, name, request)
+        if part is not None:
+            staged = await receive_block(uid, request, part)
             if not staged["busy"]:
                 return {"size": staged["offset"], "done": False}
         mid = await media.save_stream(uid, staged_blocks(staged) if staged else request.stream(), mime, name, UPLOAD_MAX)
@@ -421,9 +374,8 @@ async def upload(pid: str, request: Request):
         if staged and staged["busy"]:
             core.project_release_block(PARTIAL, uid, staged, True)
     try:
-        auth.recheck(request)
-        return core.project_upload_commit(uid, pid, (parent, name, mid, mtime), staged,
-                                          (operations.check, chat_projects.access, _folder, _insert))
+        checks = auth.recheck, operations.check, chat_projects.access, _folder, _insert
+        return core.project_upload_commit(uid, pid, request, (parent, name, mid, mtime), staged, checks)
     except BaseException:
         await media.delete_async(uid, mid)
         raise
@@ -442,10 +394,7 @@ def _require_deletable(uid, row):
 
 
 def _selection(pid, ids):
-    try:
-        return core.project_selected_rows(pid, ids, SELECTION_MAX, _entry)
-    except ValueError as exc:
-        raise _error(422, "invalid", str(exc)) from None
+    return core.project_selection_items(state.DB, pid, ids, SELECTION_MAX, clock.NOW, _error)
 
 
 class Retention(BaseModel):
@@ -455,8 +404,7 @@ class Retention(BaseModel):
 
 @router.post("/{item_id}/retention")
 async def retention(pid: str, item_id: str, body: Retention, request: Request):
-    with state.transaction():
-        return core.project_file_retention(state.DB, request.state.user.id, pid, item_id, body)
+    return core.project_file_retention(state.DB, request.state.user.id, pid, item_id, body)
 
 
 def expire_files(pid=None):
@@ -464,8 +412,7 @@ def expire_files(pid=None):
 
 
 def _trash(uid, pid, selected):
-    with state.transaction(nested=False):
-        core.project_archive_tree(state.DB, uid, pid, selected, clock.NOW(), (_require_deletable, uuid.uuid4, _touch_folder))
+    core.project_recycle(state.DB, uid, pid, selected, (clock.NOW, _require_deletable, uuid.uuid4))
 
 
 def _deleted(uid, pid, root=None):
@@ -481,20 +428,13 @@ async def deleted(pid: str, request: Request):
 
 @router.post("/trash/{root}/restore")
 async def restore(pid: str, root: str, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    group = next(_deleted(uid, pid, root), None)
-    if not group:
-        raise _error(404, "gone", "запись корзины не найдена")
-    with state.transaction(nested=False):
-        return core.project_restore_tree(state.DB, pid, group, root, (_available_name, lambda: uuid.uuid4().hex, _add),
-                                         clock.NOW)
+    handlers = _available_name, lambda: uuid.uuid4().hex, _add
+    checks = operations.check, _deleted, _error
+    return core.project_restore_group(state.DB, request.state.user.id, pid, root, handlers, clock.NOW, checks)
 
 
 def purge_expired(edge):
-    expire_files()
-    with state.transaction(nested=False):
-        return core.project_purge_trash(state.DB, edge, media.referenced, media.queue)
+    return core.project_purge_expired(state.DB, edge, expire_files, media.referenced, media.queue)
 
 
 @router.post("/delete-selection", status_code=204)
@@ -522,12 +462,11 @@ def _asset(uid: int, pid: str, item_id: str):
 
 @router.get("/preview/{item_id}")
 async def preview(pid: str, item_id: str, request: Request, page: int | None = Query(None, ge=1), source: bool = False):
-    author, mid, name, mime = _asset(request.state.user.id, pid, item_id)
+    checks = _asset, _preview_kind, protected_media
+    author, mid, name, kind = core.project_preview_access(
+        request.state.user.id, pid, item_id, source, checks, _error, my_files.PROTECTED)
     if source:
         return await my_files.local_source(author, mid)
-    kind = _preview_kind(name, mime)
-    if kind in ("html", "svg") and protected_media(author, mid):
-        raise _error(409, "protected", my_files.PROTECTED)
     return await my_files.local_preview(author, mid, name, kind=kind, page=page)
 
 
@@ -561,11 +500,8 @@ def _archive_asset(assets, row, mid):
 
 
 def _archive_rows(uid, pid, assets, rows, *, selected=False):
-    def asset(row, mid, strict):
-        checks = lock_policy.require_media, _readable, _archive_asset, _error
-        return core.dialog_archive_asset(uid, assets, row, mid, strict, checks)
-
-    return core.project_zip_tree(rows, lambda parent: _children(pid, parent), asset, selected)
+    handlers = clock.NOW, lock_policy.require_media, _readable, state.CFG.media_dir, protected_media, _error
+    return core.project_zip_rows(state.DB, uid, pid, assets, rows, selected, handlers)
 
 
 def _archive_entries(uid, pid, parent, assets):

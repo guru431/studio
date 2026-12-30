@@ -16,12 +16,4 @@ router = APIRouter(prefix="/api")
 
 @router.get("/chats/{chat_id}/messages/{message_id}/sources/{step}/{n}")
 async def source(chat_id: str, message_id: str, step: int, n: int, request: Request):
-    uid = request.state.user.id
-    chat._chat_row(uid, chat_id)
-    found = core.dialog_message_sources(state.DB, message_id, chat_id)
-    steps = core.json_decode(found["tools"] or "[]") if found is not None else []
-    hit = core.knowledge_source(steps, step, n)
-    out = knowledge.chunk(uid, chat_id, *hit) if hit is not None else None
-    if out is None:
-        raise HTTPException(404, {"code": "gone", "message": GONE})
-    return out
+    return core.chat_source_chunk(state.DB, request.state.user.id, chat_id, message_id, step, n)

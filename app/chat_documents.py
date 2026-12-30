@@ -50,8 +50,7 @@ SPEC = {"type": "function", "function": {
 }}
 
 
-def _pdf_title(data: bytes, title: str) -> bytes:
-    return core.reply_document_pdf(data, title)
+_pdf_title = core.reply_document_pdf
 
 
 def docx_bytes(markdown: str, title: str) -> bytes:

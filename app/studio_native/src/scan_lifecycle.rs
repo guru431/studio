@@ -5,7 +5,7 @@ use crate::scan_pipeline::scan_page_ref;
 use crate::scan_review::scan_wait;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyString};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 
 type Value<'py> = Bound<'py, PyAny>;
 type List<'py> = Bound<'py, PyList>;
@@ -55,7 +55,11 @@ pub(super) fn scan_excerpt(rows: &Value<'_>, marks: bool, limit: usize) -> PyRes
 }
 
 #[pyfunction]
-fn scan_header(headers: &Value<'_>, key: &str, error: &Value<'_>) -> PyResult<Option<u64>> {
+pub(super) fn scan_header(
+    headers: &Value<'_>,
+    key: &str,
+    error: &Value<'_>,
+) -> PyResult<Option<u64>> {
     if !headers.contains(key)? {
         return Ok(None);
     }
@@ -166,20 +170,64 @@ pub(super) fn scan_tiff_files<'py>(
     Ok((pages.clone(), vec!["PNG"; pages.len()?]))
 }
 
+/// Лист исходного PDF, отдельная фотография или пустой лист на месте пропавшей страницы.
+#[pyclass(module = "studio_native._core", get_all, set_all)]
+struct ScanLayerPage {
+    index: Option<i64>,
+    image: Option<Py<PyBytes>>,
+    lines: Py<PyList>,
+    size: Option<(f64, f64)>,
+}
+
+#[pymethods]
+impl ScanLayerPage {
+    #[new]
+    #[pyo3(signature=(index=None, image=None, lines=None, size=None))]
+    fn new(
+        py: Python<'_>,
+        index: Option<i64>,
+        image: Option<Py<PyBytes>>,
+        lines: Option<Py<PyList>>,
+        size: Option<(f64, f64)>,
+    ) -> Self {
+        Self {
+            index,
+            image,
+            lines: lines.unwrap_or_else(|| PyList::empty(py).unbind()),
+            size,
+        }
+    }
+
+    #[staticmethod]
+    fn from_scan(
+        page: &Value<'_>,
+        source: bool,
+        flow: (f64, f64, f64, f64),
+    ) -> PyResult<(Self, bool)> {
+        let (index, photo) = scan_page_ref(page, source)?;
+        let lines = if index.is_some() || photo {
+            scan_layer_lines(page, flow)?
+        } else {
+            PyList::empty(page.py())
+        };
+        Ok((
+            Self::new(page.py(), index, None, Some(lines.unbind()), None),
+            photo,
+        ))
+    }
+}
+
 #[pyfunction]
 fn scan_render_page<'py>(
     page: &Value<'py>,
     source: bool,
     flow: (f64, f64, f64, f64),
 ) -> PyResult<(Dict<'py>, bool)> {
-    let (index, photo) = scan_page_ref(page, source)?;
-    let py = page.py();
-    let lines = if index.is_some() || photo {
-        scan_layer_lines(page, flow)?
-    } else {
-        PyList::empty(py)
-    };
-    Ok((obj!(py,"index"=>index,"lines"=>lines), photo))
+    let (rendered, photo) = ScanLayerPage::from_scan(page, source, flow)?;
+    Ok((
+        obj!(page.py(),"index"=>rendered.index,"lines"=>rendered.lines),
+        photo,
+    ))
 }
 
 #[pyfunction]
@@ -274,7 +322,7 @@ pub(super) fn document_cancel<'py>(
 }
 
 #[pyfunction]
-fn document_pending_tasks<'py>(
+pub(super) fn document_pending_tasks<'py>(
     runners: &Dict<'py>,
     others: &Value<'py>,
 ) -> PyResult<Vec<Value<'py>>> {
@@ -308,7 +356,7 @@ pub(super) fn scan_runners_idle(
 }
 
 #[pyfunction]
-fn scan_leased(leased: &Dict<'_>, uid: i64) -> PyResult<bool> {
+pub(super) fn scan_leased(leased: &Dict<'_>, uid: i64) -> PyResult<bool> {
     for (_, conn) in leased.iter() {
         if conn.getattr("owner_id")?.eq(uid)? {
             return Ok(true);
@@ -402,6 +450,7 @@ impl ScanRelease {
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ScanRelease>()?;
+    m.add_class::<ScanLayerPage>()?;
     m.add_function(wrap_pyfunction!(scan_document_plan, m)?)?;
     m.add_function(wrap_pyfunction!(scan_excerpt, m)?)?;
     m.add_function(wrap_pyfunction!(scan_header, m)?)?;

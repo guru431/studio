@@ -17,20 +17,14 @@ AGENTS_ONLY = {"code": "skill", "message": "этот навык — только
 NO_SKILL = {"code": "invalid", "message": "у этого сообщения нет навыка"}
 
 
-def _mark(raw) -> "dict | None":
-    """`messages.skill` строки: {name, chars, parts} или None (нет или испорчен)."""
-    return core.skill_mark(raw)
+_mark = core.skill_mark
 
 
 def apply(uid: int, body, edit) -> tuple[str, "str | None"]:
     """Текст сообщения хода `body` (`chat.TurnIn`) и JSON для `messages.skill`. `skill_id` — навык учётки (чужой или
     несуществующий — 404 `gone`, только «Агенты» — 422 `skill`); `skill_keep` — прежний текст навыка сообщения `edit`
     (без навыка — 422 `invalid`); иначе — `(body.text, None)`. Сочетания полей проверяет `chat.TurnIn`."""
-    found = skills.get(uid, body.skill_id) if body.skill_id is not None else None
-    issue, result = core.chat_skill_choice(body, found, edit, skills.SCOPES["chat"])
-    if issue is not None:
-        raise HTTPException(422, AGENTS_ONLY if issue == "agents" else NO_SKILL)
-    return result
+    return core.chat_apply_skill(uid, body, edit)
 
 
 def view(row) -> "dict | None":
@@ -38,9 +32,7 @@ def view(row) -> "dict | None":
     return _mark(row["skill"])
 
 
-def human(row) -> str:
-    """То, что дописал человек: текст сообщения без текста навыка (`content[chars:]` без ведущей пустой строки)."""
-    return core.human_text(row)
+human = core.human_text
 
 
 def preview(uid: int, text: str, skill_id: "str | None") -> str:

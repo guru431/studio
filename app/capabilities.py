@@ -39,6 +39,4 @@ def models(conn, listed: list[dict], slot_ids: "list[str] | None", limit: int) -
     return core.configured_models(conn.model_options, listed, slot_ids, limit)
 
 
-def with_probes(entries: list[dict], probes: dict) -> list[dict]:
-    """Пробный ответ прошёл — у модели возможность `chat` с источником `probe` (или `probe_browser`)."""
-    return core.with_probes(entries, probes)
+with_probes = core.with_probes

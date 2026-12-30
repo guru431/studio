@@ -75,7 +75,10 @@ pub(super) fn translation_first_box<'py>(
 }
 
 #[pyfunction]
-fn translation_export_parts<'py>(db: &Obj<'py>, translation: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn translation_export_parts<'py>(
+    db: &Obj<'py>,
+    translation: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.run(
         "SELECT state, source, text FROM translation_parts WHERE translation_id = ? ORDER BY \
         n",
@@ -105,7 +108,10 @@ pub(super) fn translation_source_boxes<'py>(
 }
 
 #[pyfunction]
-fn translation_export_pairs<'py>(db: &Obj<'py>, translation: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn translation_export_pairs<'py>(
+    db: &Obj<'py>,
+    translation: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.all(
         "SELECT source, text FROM translation_parts WHERE translation_id=? ORDER BY \
         n",

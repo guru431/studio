@@ -26,8 +26,9 @@ MAX_MATCHES = 100_000
 _DEADLINES = {}
 
 
-def prepare(name, data, text):
-    return core.knowledge_prepare(name, data, text, security.encrypt)
+def prepare(name, data):
+    import document_worker
+    return core.knowledge_ingest_document(name, data, knowledge.documents, document_worker, security.encrypt, knowledge.EMPTY)
 
 
 def document(uid, doc_id):
@@ -146,27 +147,13 @@ class SearchOptions(BaseModel):
 async def filtered(task, args, scope, internal):
     opts = SearchOptions.model_validate(args)
     uid = task.user_id
-    docs = knowledge._scope(uid, scope.get("kb_ids", ()), scope.get("attachment_ids", ()))
     zone = media.user_zone(uid)
-    dates, subset, limit, recent = core.content_selection(
-        state.DB, docs, opts, lambda created: datetime.fromtimestamp(created, zone).date(), knowledge.CANDIDATES)
-    query = args["query"].strip()
-    if ident := opts.document_id:
-        hits = core.knowledge_exact_part(state.DB, ident, opts.part, subset, knowledge.Hit)
-    else:
-        hits = await knowledge._search(uid, query, subset, limit, task.knowledge_cache, internal=internal)
-    current = knowledge._scope(uid, scope.get("kb_ids", ()), scope.get("attachment_ids", ()))
-    hits = core.knowledge_subset(hits, dates, recent, current)
-    view = knowledge.hits_view(hits)
-
-    def marked_page(doc_id, n):
-        return core.knowledge_page_marker(state.DB, doc_id, n)
-
-    return core.knowledge_result(query, hits, view, dates, marked_page, knowledge.NOTHING)
-
-
-def records(doc, text, body):
-    return core.lookup_rows(doc["name"], text, body, MAX_MATCHES)
+    plan = core.KnowledgeFilter(state.DB, uid, scope, args["query"], opts,
+                                lambda created: datetime.fromtimestamp(created, zone).date(), knowledge)
+    hits = plan.exact
+    if hits is None:
+        hits = await knowledge._search(uid, plan.query, plan.subset, plan.limit, task.knowledge_cache, internal=internal)
+    return plan.finish(state.DB, hits, knowledge)
 
 
 @router.post("/records", response_model=dict[str, Any])
@@ -206,11 +193,9 @@ async def _export(uid, body, items):
 
 
 def _lookup(conn, uid, bases, body, today):
-    def read_text(doc_id, state):
-        return core.knowledge_indexed_text(conn, doc_id, state, knowledge.CHUNK_CHARS, knowledge.OVERLAP)
-
+    layout = knowledge.CHUNK_CHARS, knowledge.OVERLAP
     try:
-        return core.knowledge_record_page(conn, uid, bases, body, today, read_text, MAX_MATCHES)
+        return core.knowledge_record_page(conn, uid, bases, body, today, layout, MAX_MATCHES)
     except OverflowError as exc:
         raise HTTPException(413, {"code": "too_large", "message": str(exc)}) from None
 
@@ -232,8 +217,7 @@ async def mark(doc_id: str, body: Mark, request: Request):
 
         def verify():
             with reader() as conn:
-                rows = records(doc, contents(doc_id, conn), Lookup(mode="deadlines"))
-                return core.knowledge_deadline(rows, body.key)
+                return core.knowledge_deadline_present(conn, doc, body.key, knowledge.OVERLAP)
 
         async with SEARCH_SLOTS:
             from async_file import file_io

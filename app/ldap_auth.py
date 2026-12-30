@@ -61,8 +61,7 @@ def public_settings() -> dict:
     return core.directory_view(*configuration())
 
 
-def prepare(body: SettingsIn, previous: tuple[dict, bool]) -> dict:
-    return core.directory_prepare(body, previous)
+prepare = core.directory_prepare
 
 
 def _connection_settings(config: dict) -> Settings:

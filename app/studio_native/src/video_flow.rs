@@ -1,13 +1,15 @@
 //! Приём задания шлюзом, восстановление после потери ответа и наблюдение за готовыми сегментами.
 use crate::{
-    gallery_dispatch::{gallery_start_video, gallery_update_video, gallery_video_results},
+    gallery_dispatch::{
+        gallery_release_video, gallery_start_video, gallery_update_video, gallery_video_results,
+    },
     gallery_flow::{video_request_state, video_submission},
     gallery_history::video_prefix,
     gallery_operations::video_model_request,
     gallery_replay::video_unreachable,
     gallery_state::video_repeat_source,
     gallery_tasks::{video_error, video_request, video_segment},
-    gallery_updates::{video_has_reservation, video_move_to_trash},
+    gallery_updates::{video_drop_unbound, video_has_reservation, video_move_to_trash},
     sqlite::Obj,
 };
 use pyo3::exceptions::PyValueError;
@@ -167,6 +169,84 @@ impl VideoAttempt {
         }
         Ok("accepted")
     }
+
+    fn submitted<'py>(
+        &self,
+        db: &Obj<'py>,
+        reply: &Obj<'py>,
+        failure: &Obj<'py>,
+    ) -> PyResult<Step<'py>> {
+        let py = db.py();
+        let app = py.import("videos")?;
+        if !failure.is_none() {
+            app.getattr("log")?.call_method1(
+                "warning",
+                (
+                    "ролик пользователя %d не создан: %s",
+                    self.uid,
+                    failure.getattr("status_code")?,
+                ),
+            )?;
+            return Ok(("failed", Some(failure.clone())));
+        }
+        // Пока шлюз принимал запрос, владелец мог очистить историю. Принятое
+        // задание следует снять до удаления временной записи и исходника.
+        if let Err(e) = app
+            .getattr("operations")?
+            .call_method1("check", (self.uid,))
+        {
+            if e.is_instance(py, &app.getattr("HTTPException")?) {
+                return Ok(("inactive", Some(e.into_value(py).into_bound(py).into_any())));
+            }
+            return Err(e);
+        }
+        let status = self.accept(db, reply.cast()?)?;
+        if status == "accepted" {
+            let body = self.body.bind(py);
+            let prefix: String = self
+                .id
+                .bind(py)
+                .extract::<&str>()?
+                .chars()
+                .take(8)
+                .collect();
+            app.getattr("log")?.call_method1(
+                "info",
+                (
+                    "ролик %s: создан, %d с, %s",
+                    prefix,
+                    body.getattr("seconds")?,
+                    body.getattr("quality")?,
+                ),
+            )?;
+        }
+        Ok((status, None))
+    }
+
+    fn cleanup(&self, db: &Obj<'_>, status: &str, owned: bool) -> PyResult<bool> {
+        let py = db.py();
+        let app = py.import("videos")?;
+        let id = self.id.bind(py);
+        match status {
+            "inactive" => video_drop_unbound(db, id)?,
+            "failed" if owned => return Ok(true),
+            "failed" | "gone" => {
+                gallery_release_video(db, id, app.getattr("WHERE_ACTIVE")?.extract()?)?;
+                if status == "gone" {
+                    let gone = app.getattr("media")?.getattr("GONE")?;
+                    return Err(PyErr::from_value(
+                        app.call_method1("HTTPException", (404, gone))?,
+                    ));
+                }
+            }
+            "cancelled" => {
+                app.call_method1("_row", (self.uid, id))?;
+                return Ok(false);
+            }
+            _ => return Err(PyValueError::new_err("unexpected video submission state")),
+        }
+        Ok(owned)
+    }
 }
 
 #[pyfunction]
@@ -289,7 +369,7 @@ fn video_last_frame<'py>(path: &Obj<'py>, maximum: usize) -> PyResult<Obj<'py>> 
 }
 
 #[pyfunction]
-fn video_resume_state<'py>(
+pub(super) fn video_resume_state<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     conn: &Obj<'py>,
@@ -332,7 +412,7 @@ fn video_resume_state<'py>(
 }
 
 #[pyfunction]
-fn video_watch_reply<'py>(
+pub(super) fn video_watch_reply<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     conn: &Obj<'py>,

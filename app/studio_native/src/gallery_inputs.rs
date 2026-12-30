@@ -88,8 +88,13 @@ pub(super) fn photo_upload_mask<'py>(
     })
 }
 
+/// Preserve decoded source pixels wherever the selection is black.
 #[pyfunction]
-fn photo_merge_mask<'py>(source: &V<'py>, edited: &V<'py>, mask: &V<'py>) -> PyResult<V<'py>> {
+pub(super) fn photo_merge_mask<'py>(
+    source: &V<'py>,
+    edited: &V<'py>,
+    mask: &V<'py>,
+) -> PyResult<V<'py>> {
     let image = source.py().import("PIL.Image")?;
     with_image(source, None, |a| {
         with_image(edited, None, |b| {

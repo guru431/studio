@@ -30,7 +30,6 @@ import logging
 import ssl
 import uuid
 from contextlib import AsyncExitStack, asynccontextmanager
-from dataclasses import dataclass, replace
 from typing import Annotated, Any, Literal
 from urllib.parse import unquote
 from weakref import WeakValueDictionary
@@ -142,19 +141,7 @@ _ok = _replies.ok
 _chats = _replies.chats
 
 
-@dataclass(frozen=True)
-class Account:
-    id: int
-    user_id: int
-    label: str
-    base_url: str
-    cert_pem: str | None
-    state: str
-    version: str | None = None
-
-    @property
-    def name(self) -> str:
-        return self.label
+Account = core.OwuiAccount
 
 
 class ConnectIn(BaseModel):
@@ -229,15 +216,10 @@ class ResolveIn(BaseModel):
 # ---- строки --------------------------------------------------------------------------------------------------------
 
 def _row(uid: int, aid: int):
-    row = core.owui_owned_account(state.DB, aid, uid)
-    if row is None:
-        raise HTTPException(404, NOT_FOUND)
-    return row
+    return _replies.account(state.DB, uid, aid, NOT_FOUND)
 
 
-def _account(row) -> Account:
-    return Account(row["id"], row["user_id"], row["label"], row["base_url"], row["cert_pem"], row["state"],
-                   row["version"])
+_account = Account.from_row
 
 
 def load(uid: int, aid: int) -> Account:
@@ -257,23 +239,6 @@ def _fingerprint(der: bytes) -> str:
 def _out(row) -> dict:
     """Строка списка. `who_enc` не расшифровался — `reenter` и состояние `relogin`: вход заново спросит и email."""
     return core.owui_account_card(row, ssl.PEM_cert_to_DER_cert, _fingerprint, _who)
-
-
-def _label(text: str) -> str:
-    label = core.owui_label(text)
-    if not label:
-        raise HTTPException(422, NO_LABEL)
-    return label
-
-
-def _base(text: str) -> str:
-    """Адрес Open WebUI: схема, хост, порт и путь-префикс без `/` в конце; userinfo, query и fragment отбрасываются."""
-    return _replies.base(text, httpx, upstream.DEFAULT_PORTS, BAD_URL)
-
-
-def _listed(base: str) -> None:
-    """Адрес — в списке разрешённых до всякого запроса: иначе 422 `unlisted` с записью, которую добавить."""
-    _replies.allow(base, upstream, httpx.URL, HTTPS_ONLY)
 
 
 def _duplicate(uid: int, base: str, owui_user_id: str, skip: int | None = None) -> bool:
@@ -322,28 +287,43 @@ async def _errors(acc):
 
 # ---- запросы к Open WebUI ------------------------------------------------------------------------------------------
 
-async def _rejected(acc, path: str, token: str) -> bool:
+async def _rejected(acc, exchange, token: str) -> bool:
     """401 — отказ токену, а не ресурсу. Open WebUI 0.13.4 на чужой и несуществующий чат тоже отвечает 401
     (`routers/chats.py`): обновлять пару на каждый такой ответ — тратить ротацию и предел сессий Open WebUI на адрес.
     Поэтому тот же токен сверяется `CHECK_PATH` (не под пределом сессий); 401 самого `CHECK_PATH` — уже отказ токену."""
-    if path == CHECK_PATH:
+    if exchange.probe is None:
         return True
-    check = await upstream.request(acc, "GET", acc.base_url + CHECK_PATH, auth=f"Bearer {token}", timeout=TIMEOUT_SEC)
+    check = await upstream.request(acc, "GET", exchange.probe, auth=f"Bearer {token}", timeout=TIMEOUT_SEC)
     return check.status_code == 401
+
+
+async def _exchange(acc, method, path, timeout, kw, stack: AsyncExitStack | None = None):
+    exchange = core.OwuiExchange(acc.base_url, path, CHECK_PATH, timeout, kw)
+    async with _errors(acc):
+        token = await owui_tokens.access(acc)
+        while True:
+            options = exchange.authorize(token)
+            if stack is None:
+                response = await upstream.request(acc, method, exchange.url, **options)
+            else:
+                opened = AsyncExitStack()
+                response = await opened.enter_async_context(upstream.stream(acc, method, exchange.url, **options))
+            if not exchange.challenge(response):
+                if stack is not None:
+                    stack.push_async_callback(opened.aclose)
+                return response
+            if stack is not None:
+                await opened.aclose()                # при отказе ресурсу от ответа нужен только код
+            if not await _rejected(acc, exchange, token):
+                return response
+            token = await owui_tokens.renew(acc, force=True, stale=token)
 
 
 async def call(acc, method: str, path: str, *, timeout: float = TIMEOUT_SEC, **kw) -> httpx.Response:
     """Запрос к Open WebUI учётки рабочим токеном. 401 при отвергнутом токене (`_rejected`) — обновить токен (если
     его ещё не обновил параллельный вызов) и повторить один раз; 401 ресурса возвращается как есть.
     Отказы: 409 `relogin`, 422 `unlisted`, 409 `certificate`, 503 `owui_offline`."""
-    url = acc.base_url + path
-    async with _errors(acc):
-        token = await owui_tokens.access(acc)
-        response = await upstream.request(acc, method, url, auth=f"Bearer {token}", timeout=timeout, **kw)
-        if response.status_code == 401 and await _rejected(acc, path, token):
-            token = await owui_tokens.renew(acc, force=True, stale=token)
-            response = await upstream.request(acc, method, url, auth=f"Bearer {token}", timeout=timeout, **kw)
-        return response
+    return await _exchange(acc, method, path, timeout, kw)
 
 
 async def _config(acc) -> str:
@@ -375,10 +355,10 @@ async def _config_trusting(acc, sha256: str | None) -> Account:
     except httpx.HTTPError as e:
         if not _untrusted(e) or acc.cert_pem:
             raise
-        acc = replace(acc, cert_pem=await _confirm(acc, sha256))
+        acc = acc.with_certificate(await _confirm(acc, sha256))
         async with _errors(acc):
             version = await _config(acc)
-    return replace(acc, version=version)
+    return acc.with_version(version)
 
 
 def _attempt(uid: int):
@@ -398,12 +378,13 @@ async def _revoke(acc) -> None:
         log.info("owui %d: сессия не отозвана (%s)", acc.id, code or type(e).__name__)
 
 
-async def _revoke_issued(acc, session_id: str, token: str) -> None:
-    if not core.owui_id_valid(session_id, True, False):
+async def _revoke_issued(acc, session_id: str, token: str | None) -> None:
+    target = acc.revoke(session_id, token, REVOKE_SEC)
+    if target is None:
         return
+    url, options = target
     try:
-        response = await upstream.request(acc, "DELETE", f"{acc.base_url}/api/v1/auths/sessions/{session_id}",
-                                          auth=f"Bearer {token}", timeout=REVOKE_SEC)
+        response = await upstream.request(acc, "DELETE", url, **options)
         log.info("owui %d: отзыв сессии — код %d", acc.id, response.status_code)
     except (httpx.HTTPError, upstream.UpstreamRefused) as e:
         log.info("owui %d: сессия не отозвана (%s)", acc.id, type(e).__name__)
@@ -425,10 +406,7 @@ async def drop_user(uid: int, *, revoke: bool = True) -> None:
 # ---- чтение --------------------------------------------------------------------------------------------------------
 
 #: id чата, папки и файла Open WebUI — в путь запроса только такие: без `/`, `?`, `%` и сегментов `.`/`..`
-def _owui_id(value: str, missing: dict) -> str:
-    if not core.owui_id_valid(value, True, False):
-        raise HTTPException(404, missing)
-    return value
+_owui_id = _replies.identifier
 
 
 @router.get("/accounts/{aid}/tree")
@@ -449,13 +427,11 @@ async def chat_page(aid: int, request: Request, page: int = Query(1, ge=1, le=10
 @router.get("/accounts/{aid}/folders/{fid}/chats")
 async def folder_chats(aid: int, fid: str, request: Request):
     acc = load(request.state.user.id, aid)
-    fid = _owui_id(fid, NO_FOLDER)
-    found: dict[str, dict] = {}
-    for page in range(1, FOLDER_PAGES_MAX + 1):
-        response = await call(acc, "GET", f"/api/v1/chats/folder/{fid}/list", params={"page": page})
-        if not core.owui_merge_chats(found, _chats(acc, response)):
-            break
-    return {"chats": list(found.values())}
+    folder = core.OwuiFolder(_owui_id(fid, NO_FOLDER), FOLDER_PAGES_MAX)
+    while params := folder.next_page():
+        response = await call(acc, "GET", folder.path, params=params)
+        folder.merge(_chats(acc, response))
+    return folder.result()
 
 
 @router.post("/accounts/{aid}/search")
@@ -571,20 +547,7 @@ class _Relay(StreamingResponse):
 async def _open(acc, path: str, stack: AsyncExitStack) -> httpx.Response:
     """Потоковый `GET` рабочим токеном, как `call` (401 отвергнутого токена — одно обновление и повтор); соединение —
     в `stack`."""
-    url = acc.base_url + path
-    async with _errors(acc):
-        token = await owui_tokens.access(acc)
-        for attempt in (1, 2):
-            opened = AsyncExitStack()
-            response = await opened.enter_async_context(
-                upstream.stream(acc, "GET", url, auth=f"Bearer {token}", timeout=TIMEOUT_SEC))
-            if response.status_code != 401 or attempt == 2:
-                stack.push_async_callback(opened.aclose)
-                return response
-            await opened.aclose()
-            if not await _rejected(acc, path, token):        # файла нет или он чужой: ответ уже закрыт, нужен код
-                return response
-            token = await owui_tokens.renew(acc, force=True, stale=token)
+    return await _exchange(acc, "GET", path, TIMEOUT_SEC, {}, stack)
 
 
 @router.get("/accounts/{aid}/files/{fid}")
@@ -661,20 +624,11 @@ async def _send_turn(acc, body: SendIn, chat: str | None, parent: str | None,
         raise HTTPException(422, NO_MODEL)
     answer_id, payload = draft
     auth.recheck(request)
-    require_delivery()
-    owui_link.track(acc, chat or "", answer_id)                        # события ответа идут сразу за ответом POST
-    try:
-        # Пока удерживается _file_lock, удалить черновик параллельно нельзя.
-        # При неопределённом исходе сообщение уже могло получить вложения.
-        response = None
-        try:
-            response = await call(acc, "POST", "/api/chat/completions", json=payload)
-        finally:
-            core.owui_sent_files(state.DB, acc.id, items, response)
+    drafts = state, items, core.owui_sent_files
+    with core.OwuiPost(acc, chat, answer_id, owui_link, require_delivery, drafts) as post:
+        response = await call(acc, "POST", "/api/chat/completions", json=payload)
+        post.received(response)
         return _replies.sent(acc, response, chat, answer_id, owui_link, len(items))
-    except BaseException:
-        owui_link.untrack(acc.id, answer_id)
-        raise
 
 
 @router.post("/accounts/{aid}/chats", status_code=201)
@@ -712,46 +666,22 @@ async def resolve(aid: int, chat: str, body: ResolveIn, request: Request):
     инструмента, `answer` — ответы на вопросы `ask_user` (`{id вопроса: option | other}`, как `AskUserCard.svelte`).
     Open WebUI сам продолжает ответ — Студия снова держит соединение до его итога. Уже решено — 409 `resolved`."""
     acc = load(request.state.user.id, aid)
-    chat, message_id = _owui_id(chat, NO_CHAT), _owui_id(body.message_id, NO_CHAT)
-    payload = core.owui_resolve_body(body)
-    if payload is None:
-        raise HTTPException(422, ANSWERS)
+    message_id, path, payload = _replies.resolution(chat, body, ANSWERS)
     require_delivery()
     if body.answers is not None:
         payload["answers"] = await _resolve_answers(acc, chat, message_id, body.call_id, body.answers)
     await owui_link.ensure(acc)                                        # события продолжения — через сокет Студии
-    require_delivery()
-    owui_link.track(acc, chat, message_id)
-    try:
-        response = await call(acc, "POST", f"/api/v1/chats/{chat}/messages/{message_id}/resolve", json=payload)
+    with core.OwuiPost(acc, chat, message_id, owui_link, require_delivery):
+        response = await call(acc, "POST", path, json=payload)
         if not core.owui_resolved(acc, chat, message_id, response, owui_link, (_refused, NO_CHAT), _ok):
             raise HTTPException(409, RESOLVED)
-    except BaseException:
-        owui_link.untrack(acc.id, message_id)
-        raise
     log.info("owui %d: пауза решена (%s)", acc.id, body.action)
     return Response(status_code=204)
 
 
-async def _upload_body(request: Request) -> bytes:
-    too_large = HTTPException(413, TOO_LARGE)
-    if core.owui_upload_too_large(request.headers, FILE_MAX):
-        raise too_large
-    raw = core.BoundedBody(FILE_MAX)
-    async for piece in request.stream():
-        if not raw.append(piece):
-            raise too_large
-    data = raw.take()
-    if not data:
-        raise HTTPException(422, EMPTY_FILE)
-    auth.recheck(request)
-    return data
-
-
-async def _delete_remote_file(acc, file_id: str) -> None:
-    if not core.owui_id_valid(file_id, True, True):  # all — служебный маршрут Open WebUI
-        raise HTTPException(404, NO_FILE)
-    response = await call(acc, "DELETE", f"/api/v1/files/{file_id}")
+async def _delete_remote_file(acc, file_id: str, *, draft=False) -> None:
+    path = _replies.delete_path(file_id, (state.DB, acc.id) if draft else None)
+    response = await call(acc, "DELETE", path)
     _replies.deleted_file(acc, response)
 
 
@@ -768,9 +698,7 @@ async def discard_file(aid: int, fid: str, request: Request):
     fid = _owui_id(fid, NO_FILE)
     async with _file_lock(aid):
         auth.recheck(request)
-        if not core.owui_has_draft(state.DB, aid, fid):
-            raise HTTPException(404, NO_FILE)
-        await _delete_remote_file(acc, fid)
+        await _delete_remote_file(acc, fid, draft=True)
         core.owui_forget_draft(state.DB, aid, fid)
     return Response(status_code=204)
 
@@ -784,9 +712,11 @@ async def upload(aid: int, request: Request):
     `pending`, а обработка картинки как документа кончается `failed`."""
     acc = load(request.state.user.id, aid)
     require_delivery()
-    data = await _upload_body(request)
-    require_delivery()
-    name, image, path, files = core.owui_upload_request(request.headers, data, unquote, documents.clean_name)
+    incoming = core.OwuiIncoming(request.headers, FILE_MAX, HTTPException, TOO_LARGE, EMPTY_FILE)
+    async for piece in request.stream():
+        incoming.append(piece)
+    checks = auth.recheck, require_delivery
+    size, name, image, path, files = incoming.finish(request, checks, (unquote, documents.clean_name))
     response = await call(acc, "POST", path, files=files, timeout=UPLOAD_SEC)
     file_id = _replies.upload(acc, response, TOO_LARGE)
     try:
@@ -798,7 +728,7 @@ async def upload(aid: int, request: Request):
         if await request.is_disconnected():
             await _cleanup_upload(acc, file_id)
             return Response(status_code=204)
-        return upload.publish(state.DB, acc, request, (auth.recheck, _row, log), len(data))
+        return upload.publish(state.DB, acc, request, (auth.recheck, _row, log), size)
     except (HTTPException, asyncio.CancelledError):
         await _cleanup_upload(acc, file_id)
         raise
@@ -876,9 +806,8 @@ async def list_accounts(request: Request):
 @router.post("/accounts", status_code=201)
 async def connect(body: ConnectIn, request: Request):
     uid = request.state.user.id
-    label, base = _label(body.label), _base(body.url)
-    _listed(base)
-    target = Account(0, uid, label, base, None, "ok")
+    target = _replies.candidate(uid, body, (httpx, upstream, Account), (NO_LABEL, BAD_URL, HTTPS_ONLY))
+    base = target.base_url
     with _attempt(uid):
         async with _errors(target):
             target = await _config_trusting(target, body.cert_sha256)
@@ -901,9 +830,7 @@ async def connect(body: ConnectIn, request: Request):
 @router.patch("/accounts/{aid}")
 async def rename(aid: int, body: LabelIn, request: Request):
     uid = request.state.user.id
-    _row(uid, aid)
-    core.owui_rename_account(state.DB, _label(body.label), aid, uid)
-    return _out(_row(uid, aid))
+    return _out(_replies.rename(state.DB, uid, aid, body, (NOT_FOUND, NO_LABEL)))
 
 
 @router.post("/accounts/{aid}/login")
@@ -956,12 +883,11 @@ async def delete_account(aid: int, request: Request):
     if secret is not None:
         if token is None:
             try:
-                refreshed = await upstream.request(acc, "POST", acc.base_url + "/api/v1/auths/sessions/refresh",
-                    keyless=True, timeout=REVOKE_SEC, json=core.owui_revoke_refresh(secret, uuid.uuid4))
+                url, options = acc.refresh(core.owui_revoke_refresh(secret, uuid.uuid4), REVOKE_SEC)
+                refreshed = await upstream.request(acc, "POST", url, **options)
                 token = upstream.json_body(refreshed).get("token") if refreshed.status_code == 200 else None
             except (httpx.HTTPError, upstream.UpstreamRefused):
                 token = None
-        if isinstance(token, str) and token:
-            await _revoke_issued(acc, secret.session_id, token)
+        await _revoke_issued(acc, secret.session_id, token)
     log.info("owui %d: удалена", aid)
     return Response(status_code=204)

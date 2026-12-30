@@ -4,18 +4,15 @@ from studio_native import core
 
 
 def test_nested_addresses_and_false_positives(golden):
-    import mcp_client as mcp
-    patterns = (mcp.URL_RE, mcp.IPV6_RE, mcp.HOST_RE, mcp.IDN_RE)
-    rules = (mcp.HOST_ZONES, mcp.FILE_EXTS, mcp.SECOND_LEVEL)
     for value in ("пример.рф", "example.org", "example.co.zz", "short.zz/path", "example.org:443", "xn--test",
                   "2001:db8::1", "::ffff:192.0.2.1", "https://example.test", "abc:def", "app.py:31", "a.unknown",
                   "path/to/word.md", "public.users.id", "1.2.3.4.5", "v1.2.3.4", "1.2.3.4", "\ud800", None):
         nested = [{"x": {value: [{"file": "report.docx"}]}}]
-        golden.check("argument_url", core.argument_url(nested, patterns, rules))
+        golden.check("argument_url", core.argument_url(nested))
     deep = ["example.org"]
     for _ in range(1500):
         deep = [deep]
-    assert core.argument_url(deep, patterns, rules)
+    assert core.argument_url(deep)
 
 
 def test_excerpt_estimate_actions_and_photo_reverse_map(golden):

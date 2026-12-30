@@ -4,9 +4,7 @@ import mcp_sections
 from studio_native import core
 
 
-def _history_end(messages: list[dict]) -> int:
-    """Индекс запроса пользователя, который должен остаться целиком."""
-    return core.history_end(messages)
+_history_end = core.history_end
 
 
 def _can_summarize(conn, messages, limit, ratio: float, extra: int, *, mcp_model=False) -> bool:

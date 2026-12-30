@@ -316,7 +316,7 @@ fn voice_previous_sample<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn voice_commit_sample<'py>(
+pub(super) fn voice_commit_sample<'py>(
     db: &V<'py>,
     uid: i64,
     voice_id: &V<'py>,

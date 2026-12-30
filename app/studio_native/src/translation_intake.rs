@@ -80,7 +80,7 @@ fn translation_mcp_fields<'py>(
 }
 
 #[pyfunction]
-fn translation_read_plan<'py>(
+pub(super) fn translation_read_plan<'py>(
     uid: i64,
     name: &V<'py>,
     suffixes: &V<'py>,
@@ -275,7 +275,7 @@ pub(super) fn translation_reader_access(
 }
 
 #[pyfunction]
-fn translation_download<'py>(
+pub(super) fn translation_download<'py>(
     row: &V<'py>,
     fmt: &str,
     terminal: &V<'py>,

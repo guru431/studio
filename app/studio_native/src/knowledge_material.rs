@@ -3,16 +3,21 @@ use crate::agent_json::{default_json, json_decode};
 use crate::binary::{base64_data, base64_text};
 use crate::evidence::join_chunks;
 use crate::knowledge_queries::{knowledge_full, knowledge_reveal};
-use crate::knowledge_view::knowledge_mask;
+use crate::knowledge_store::{knowledge_citations, knowledge_load_scope};
+use crate::knowledge_view::{knowledge_mask, knowledge_subset};
+use crate::lookup::record_key;
+use crate::project_content::content_selection;
+use crate::records::record_dates;
+use crate::retrieval::knowledge_result_by;
 use crate::sqlite::{Db, Obj};
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict, PyList};
+use pyo3::types::{PyBytes, PyDict, PyList, PyString, PyTuple};
 type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
 #[pyfunction]
-fn knowledge_prepare<'py>(
+pub(super) fn knowledge_prepare<'py>(
     name: &str,
     data: &Obj<'py>,
     text: &str,
@@ -59,6 +64,25 @@ pub(super) fn knowledge_read_text<'py>(
         (doc,),
     )?;
     join_chunks(&rows, overlap)
+}
+
+#[pyfunction]
+fn knowledge_deadline_present<'py>(
+    db: &Obj<'py>,
+    doc: &Obj<'py>,
+    key: &str,
+    overlap: isize,
+) -> PyResult<bool> {
+    let py = db.py();
+    let text = knowledge_read_text(db, &doc.get_item("id")?, overlap)?;
+    let name = doc.get_item("name")?;
+    // Проверяем только ключи строк со сроками, без создания карточек и разбора участников.
+    let dates = record_dates(py, name.extract()?, text.extract()?, "", true, "", "");
+    Ok(py.detach(|| {
+        dates
+            .into_iter()
+            .any(|(i, _, line)| record_key(i, line) == key)
+    }))
 }
 
 #[pyfunction]
@@ -138,6 +162,104 @@ fn knowledge_page_marker<'py>(
     )
 }
 
+// Для запроса по точному номеру фрагмента не обращаемся к модели.
+// После асинхронного поиска область сверяем повторно, до чтения ссылок и страниц.
+#[pyclass(module = "studio_native._core")]
+struct KnowledgeFilter {
+    uid: i64,
+    scope: Py<PyDict>,
+    dates: Py<PyDict>,
+    recent: Option<usize>,
+    #[pyo3(get)]
+    query: String,
+    #[pyo3(get)]
+    subset: Py<PyDict>,
+    #[pyo3(get)]
+    limit: usize,
+    #[pyo3(get)]
+    exact: Option<Py<PyList>>,
+}
+
+fn documents<'py>(
+    db: &Obj<'py>,
+    uid: i64,
+    scope: &Dict<'py>,
+    app: &Obj<'py>,
+) -> PyResult<Dict<'py>> {
+    let empty = PyTuple::empty(db.py());
+    let bases = scope.call_method1("get", ("kb_ids", &empty))?;
+    let files = scope.call_method1("get", ("attachment_ids", &empty))?;
+    knowledge_load_scope(db, uid, &bases, &files, &app.getattr("visible_ids")?)
+}
+
+#[pymethods]
+impl KnowledgeFilter {
+    #[new]
+    fn new<'py>(
+        db: &Obj<'py>,
+        uid: i64,
+        scope: &Dict<'py>,
+        query: &Obj<'py>,
+        options: &Obj<'py>,
+        uploaded: &Obj<'py>,
+        app: &Obj<'py>,
+    ) -> PyResult<Self> {
+        let docs = documents(db, uid, scope, app)?;
+        let (dates, subset, limit, recent) = content_selection(
+            db,
+            &docs,
+            options,
+            uploaded,
+            app.getattr("CANDIDATES")?.extract()?,
+        )?;
+        let query = query.call_method0("strip")?.extract()?;
+        let id = options.getattr("document_id")?;
+        let exact = if id.is_truthy()? {
+            Some(
+                knowledge_exact_part(
+                    db,
+                    &id,
+                    &options.getattr("part")?,
+                    &subset,
+                    &app.getattr("Hit")?,
+                )?
+                .unbind(),
+            )
+        } else {
+            None
+        };
+        Ok(Self {
+            uid,
+            scope: scope.clone().unbind(),
+            dates: dates.unbind(),
+            recent,
+            query,
+            subset: subset.unbind(),
+            limit,
+            exact,
+        })
+    }
+
+    fn finish<'py>(&self, db: &Obj<'py>, hits: &Obj<'py>, app: &Obj<'py>) -> PyResult<Dict<'py>> {
+        let py = db.py();
+        let current = documents(db, self.uid, self.scope.bind(py), app)?;
+        let dates = self.dates.bind(py);
+        let hits = PyList::new(py, knowledge_subset(hits, dates, self.recent, &current)?)?;
+        let view = PyList::new(
+            py,
+            knowledge_citations(db, &hits, &app.getattr("_chunk_hash")?)?,
+        )?;
+        knowledge_result_by(
+            &self.query,
+            &hits,
+            &view,
+            dates,
+            |id, n| knowledge_page_marker(db, &PyString::new(py, id), &n.into_bound_py_any(py)?),
+            app.getattr("NOTHING")?.extract()?,
+        )
+    }
+}
+
 #[pyfunction]
 pub(crate) fn knowledge_is_shared<'py>(db: &Obj<'py>, kb: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one(
@@ -147,9 +269,11 @@ pub(crate) fn knowledge_is_shared<'py>(db: &Obj<'py>, kb: &Obj<'py>) -> PyResult
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<KnowledgeFilter>()?;
     m.add_function(wrap_pyfunction!(knowledge_prepare, m)?)?;
     m.add_function(wrap_pyfunction!(knowledge_visible_document, m)?)?;
     m.add_function(wrap_pyfunction!(knowledge_read_text, m)?)?;
+    m.add_function(wrap_pyfunction!(knowledge_deadline_present, m)?)?;
     m.add_function(wrap_pyfunction!(knowledge_read_full, m)?)?;
     m.add_function(wrap_pyfunction!(knowledge_decode_file, m)?)?;
     m.add_function(wrap_pyfunction!(knowledge_secret, m)?)?;

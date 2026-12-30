@@ -68,12 +68,7 @@ RUNNING = {"images": ("working", "cancelling", "queued"), "videos": ("queued", "
 
 
 def _workbench_jobs(uid=None):
-    root = media_spool.root()
-    if root is None or not root.is_dir():
-        return
-    for folder in media_spool.jobs(root):
-        if entry := core.board_workbench_job(folder, uid, media_spool.read, media_spool.status):
-            yield entry
+    return core.WorkbenchJobs(media_spool, uid)
 
 
 def active_users(now: float) -> set[int]:

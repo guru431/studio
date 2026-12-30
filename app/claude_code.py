@@ -323,11 +323,7 @@ async def cancel_agent_update(aid: int, request: Request):
     return _update_status(await code_transport.ask(request, aid, "agent_update_cancel"))
 
 
-def _update_status(data: dict) -> dict:
-    """Стадия обновления; `holds` (мост ≥ 0.20.0, только в `waiting`) — что держит ожидание: числа и признак;
-    `message` (мост ≥ 0.42.0, только в `failed`) — слова моста об итоге прошлого перехода (откат, неподтверждённый
-    запуск, прежний мост не вышел)."""
-    return core.update_status(data)
+_update_status = core.update_status
 
 
 router.get("/agents/{aid}/access", status_code=204)(agent_access)

@@ -65,6 +65,8 @@ fn text_part<'py>(py: Python<'py>, value: &str) -> PyResult<Bound<'py, PyDict>> 
     Ok(d)
 }
 
+/// Два сообщения пользователя подряд (ответ между ними — ошибка или пустой): одно — тексты через
+/// пустую строку, картинки — по порядку. Шаблоны Gemma требуют чередования ролей.
 #[pyfunction]
 pub fn merge_content<'py>(
     py: Python<'py>,
@@ -238,6 +240,7 @@ pub fn photo_parts<'py>(
     Ok(out)
 }
 
+/// `usage` шлюза → `{in, out, cached, reasoning}`: только целые >= 0 (не bool); чего нет — ключа нет.
 #[pyfunction]
 pub fn model_usage<'py>(py: Python<'py>, raw: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyDict>> {
     let out = PyDict::new(py);
@@ -280,6 +283,7 @@ pub fn estimate_tokens(py: Python<'_>, messages: &Bound<'_, PyAny>, ratio: f64) 
     Ok(((chars as f64 / ratio).ceil() as usize).saturating_add(1000 * pics))
 }
 
+/// Индекс запроса пользователя, который должен остаться целиком.
 #[pyfunction]
 pub fn history_end(messages: &Bound<'_, PyList>) -> PyResult<usize> {
     for (i, m) in messages.iter().enumerate().rev() {

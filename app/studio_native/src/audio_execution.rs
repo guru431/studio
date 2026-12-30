@@ -246,7 +246,7 @@ fn speech_chat_page<'py>(
 }
 
 #[pyfunction]
-fn speech_commit_edit<'py>(
+pub(super) fn speech_commit_edit<'py>(
     db: &V<'py>,
     uid: &V<'py>,
     row: &V<'py>,
@@ -298,7 +298,7 @@ fn transcript_file_records<'py>(
 }
 
 #[pyfunction]
-fn transcript_next_text<'py>(
+pub(super) fn transcript_next_text<'py>(
     db: &V<'py>,
     columns: &str,
     last: V<'py>,
@@ -474,7 +474,7 @@ fn transcript_suggestions<'py>(db: &V<'py>, uid: i64, protected: &str) -> PyResu
 }
 
 #[pyfunction]
-fn transcript_chat_file<'py>(
+pub(super) fn transcript_chat_file<'py>(
     db: &V<'py>,
     uid: i64,
     tid: &V<'py>,
@@ -554,7 +554,7 @@ fn voice_choose_sample(
 }
 
 #[pyfunction]
-fn voice_retire_unused<'py>(
+pub(super) fn voice_retire_unused<'py>(
     db: &V<'py>,
     uid: &V<'py>,
     ids: &V<'py>,

@@ -121,8 +121,11 @@ pub fn catalog_prompt<'py>(
     )))
 }
 
-#[pyfunction]
-pub fn catalog_inventory<'py>(tools: &Value<'py>, signature: &Value<'py>) -> PyResult<Dict<'py>> {
+#[pyfunction(signature=(tools, signature=None))]
+pub fn catalog_inventory<'py>(
+    tools: &Value<'py>,
+    signature: Option<&Value<'py>>,
+) -> PyResult<Dict<'py>> {
     let py = tools.py();
     let out = PyDict::new(py);
     for tool in tools.try_iter()? {
@@ -140,10 +143,16 @@ pub fn catalog_inventory<'py>(tools: &Value<'py>, signature: &Value<'py>) -> PyR
         }
         let flag =
             |name| at(&tool, &["annotations", name]).is_some_and(|v| v.is(PyBool::new(py, true)));
+        let digest = match signature {
+            Some(callback) => callback.call1((&tool,))?,
+            None => crate::mcp_session::mcp_signature(tool.cast::<PyDict>()?)?
+                .into_pyobject(py)?
+                .into_any(),
+        };
         out.set_item(
             key,
             obj!(py,
-                "signature" => signature.call1((&tool, ))?,
+                "signature" => digest,
                 "open_world" => flag("openWorldHint"),
                 "destructive" => flag("destructiveHint"),
             ),

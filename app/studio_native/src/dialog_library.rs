@@ -179,7 +179,7 @@ pub(crate) fn library_prior_buttons<'py>(
 
 type Choice<'py> = (Option<&'static str>, Option<(String, Value<'py>)>);
 #[pyfunction]
-fn chat_skill_choice<'py>(
+pub(super) fn chat_skill_choice<'py>(
     body: &Value<'py>,
     found: &Value<'py>,
     edit: &Value<'py>,

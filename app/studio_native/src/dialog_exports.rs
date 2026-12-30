@@ -336,9 +336,11 @@ pub(super) fn project_file_write<'py>(
 // Данные остаются у асинхронного читателя. Проверки сессии обязательны и перед
 // чтением, и после него, когда клиент уже мог отозвать доступ.
 type MissingReport<'py> = Option<(Value<'py>, Bound<'py, PyBytes>)>;
+type ArchiveFile<'py> = (String, Value<'py>, Value<'py>, bool);
 
 #[pyclass(module = "studio_native._core")]
 struct ChatArchive {
+    cursor: usize,
     names: ArchiveNames,
     missing: Vec<String>,
     writer: Py<PyAny>,
@@ -381,6 +383,7 @@ impl ChatArchive {
     ) -> PyResult<Self> {
         let used = chat_archive_size(text, local)?.extract::<u64>()?;
         Ok(Self {
+            cursor: 0,
             names: ArchiveNames::default(),
             missing: Vec::new(),
             writer,
@@ -420,6 +423,50 @@ impl ChatArchive {
     ) -> PyResult<String> {
         let suffix = extensions.call_method1("get", (mime, ".bin"))?;
         Ok(archive_name(name, &format!("result{suffix}")))
+    }
+
+    /// Сначала локальные файлы, затем результаты MCP. Открывать следующий
+    /// источник можно только после проверки сессии и защиты диалога.
+    fn next_file<'py>(
+        &mut self,
+        local: &Bound<'py, PyList>,
+        results: &Bound<'py, PyList>,
+        now: &Value<'py>,
+        extensions: &Value<'py>,
+    ) -> PyResult<Option<ArchiveFile<'py>>> {
+        while self.cursor < local.len() {
+            let row = local.get_item(self.cursor)?;
+            self.cursor += 1;
+            let path = row.get_item(1)?;
+            let Some(name) = self.local_name(&row.get_item(0)?, &path) else {
+                continue;
+            };
+            if !self.active(local.py())? {
+                return Ok(None);
+            }
+            return Ok(Some((name, row.get_item(3)?, path, false)));
+        }
+        let index = self.cursor - local.len();
+        if index >= results.len() || !self.active(local.py())? {
+            return Ok(None);
+        }
+        let row = results.get_item(index)?;
+        self.cursor += 1;
+        let mime = row.get_item(4)?;
+        let name = self.result_name(&row.get_item(0)?, &mime, extensions)?;
+        let args = (
+            row.get_item(1)?,
+            row.get_item(2)?,
+            row.get_item(3)?,
+            mime,
+            self.room,
+        );
+        Ok(Some((
+            name,
+            now.clone(),
+            args.into_pyobject(local.py())?.into_any(),
+            true,
+        )))
     }
 
     fn skip(&mut self, name: String) {

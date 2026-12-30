@@ -1,5 +1,5 @@
 //! Обработка заголовков и текстов публичных страниц, выбор поиска и проверка результата yt-dlp.
-use crate::directory_search::web_video_subtitles;
+use crate::directory_search::{web_video_request, web_video_subtitles, web_video_track};
 use crate::search_results::ddgs_step;
 use crate::sqlite::Obj;
 use crate::web_inputs::page_content_type;
@@ -14,6 +14,9 @@ use std::path::PathBuf;
 
 type Dict<'py> = Bound<'py, PyDict>;
 type Handlers<'py> = ((f64, usize), Obj<'py>, Obj<'py>);
+
+#[path = "web_tools.rs"]
+mod tools;
 
 #[pyfunction(signature=(url, response, redirects, torrent, feeds=None))]
 fn web_page_response(
@@ -104,6 +107,83 @@ fn web_video_retry(outcome: &Obj<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
+fn web_video_output<'py>(
+    outcome: &Obj<'py>,
+    words: &Obj<'py>,
+    error: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
+    if outcome.get_item(0)?.is_truthy()? {
+        return Err(PyErr::from_value(
+            error.call1((words.call1((outcome.get_item(2)?,))?,))?,
+        ));
+    }
+    outcome.get_item(1)
+}
+
+#[pyclass(module = "studio_native._core", frozen)]
+struct WebVideo {
+    id: String,
+    base: Vec<String>,
+    canonical: String,
+}
+
+type VideoTrack<'py> = (
+    Vec<String>,
+    String,
+    Dict<'py>,
+    (String, String, String),
+    bool,
+);
+
+#[pymethods]
+impl WebVideo {
+    #[new]
+    fn new(url: &Obj<'_>, hosts: &Obj<'_>, program: &str, error: &Obj<'_>) -> PyResult<Self> {
+        let (id, base, canonical) = web_video_request(url, hosts, program, error)?;
+        Ok(Self {
+            id,
+            base,
+            canonical,
+        })
+    }
+
+    #[getter]
+    fn probe(&self) -> Vec<String> {
+        let mut command = self.base.clone();
+        command.extend(["-J".to_owned(), self.canonical.clone()]);
+        command
+    }
+
+    fn inspect<'py>(
+        &self,
+        outcome: &Obj<'py>,
+        options: (bool, bool, bool),
+        language: &str,
+        prefix: &str,
+        words: &Obj<'py>,
+        error: &Obj<'py>,
+    ) -> PyResult<(Option<Dict<'py>>, Option<VideoTrack<'py>>)> {
+        let raw = web_video_output(outcome, words, error)?;
+        let (result, track) = web_video_track(
+            &raw,
+            error,
+            options,
+            language,
+            self.base.clone(),
+            prefix,
+            &self.canonical,
+        )?;
+        // subtitle_request restricts the key to one ASCII path component.
+        let track = track.map(|(info, key, auto, command)| {
+            let path = format!("{prefix}.{key}.vtt");
+            let identity = (self.id.clone(), self.canonical.clone(), key);
+            (command, path, info, identity, auto)
+        });
+        Ok((result, track))
+    }
+}
+
+#[pyfunction]
 fn web_video_result<'py>(
     path: PathBuf,
     outcome: &Obj<'py>,
@@ -156,6 +236,9 @@ fn web_video_cleanup(py: Python<'_>, folder: PathBuf, name: &str) -> PyResult<()
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    tools::register(m)?;
+    m.add_class::<WebVideo>()?;
+    m.add_function(wrap_pyfunction!(web_video_output, m)?)?;
     m.add_function(wrap_pyfunction!(web_page_response, m)?)?;
     m.add_function(wrap_pyfunction!(web_page_document, m)?)?;
     m.add_function(wrap_pyfunction!(web_search_fallback, m)?)?;

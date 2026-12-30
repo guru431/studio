@@ -53,9 +53,7 @@ def prepare_mask(raw, source):
         return core.image_mask_input(raw, source, image_size, UploadError)
 
 
-def restrict_edit(source, edited, mask):
-    """Preserve decoded source pixels wherever the selection is black."""
-    return core.photo_merge_mask(source, edited, mask)
+restrict_edit = core.photo_merge_mask
 
 
 async def read_image_form(request, *, extra_files=None, file_fields=IMAGE_FIELDS, max_upload=MAX_UPLOAD,

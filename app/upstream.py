@@ -19,7 +19,6 @@ import asyncio
 import socket
 import ssl
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 
 import httpx
 
@@ -53,8 +52,7 @@ class ConnectionChanged(UpstreamRefused):
 
 def refused_words(e: UpstreamRefused, conn) -> str:
     """Отказ до отправки — словами для пользователя; каждая причина — своими."""
-    changed = isinstance(e, ConnectionChanged)
-    return core.upstream_words(conn.name, e.reason, changed, changed and e.route, changed and e.deleted)
+    return core.gateway_refusal(e, conn, ConnectionChanged)
 
 
 def parse_entry(text: str) -> str:
@@ -63,7 +61,7 @@ def parse_entry(text: str) -> str:
 
 
 def allowlist() -> list[str]:
-    return core.json_decode(core.service_setting(state.DB, "allowlist")["value"])
+    return core.gateway_allowlist(state.DB)
 
 
 def _entry(url: httpx.URL) -> str | None:
@@ -165,27 +163,15 @@ async def fetch_certificate(conn, url: str) -> bytes:
     parsed, name, _ = core.gateway_socket_plan(conn, url, True, (_cleaner_only, _listed, named, _host_header))
     if name:
         parsed = await _pinned(conn, parsed)
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    context.check_hostname = False
-    context.verify_mode = ssl.CERT_NONE
-    _, writer = await asyncio.wait_for(
-        asyncio.open_connection(parsed.host, parsed.port or 443, ssl=context, server_hostname=name),
-        CERT_FETCH_SEC)
+    host, port, options = core.gateway_certificate_probe(parsed, name, ssl)
+    _, writer = await asyncio.wait_for(asyncio.open_connection(host, port, **options), CERT_FETCH_SEC)
     try:
         return writer.get_extra_info("ssl_object").getpeercert(binary_form=True)
     finally:
         writer.close()
 
 
-@dataclass(frozen=True)
-class WsTarget:
-    """Куда соединяться WebSocket: проверенный IP, SNI-имя и `Host` — имя адреса (для IP-записи SNI нет)."""
-    host: str
-    port: int
-    path: str
-    ssl: ssl.SSLContext | None
-    server_hostname: str | None
-    host_header: str
+WsTarget = core.WsTarget
 
 
 async def ws_target(conn, url: str) -> WsTarget:

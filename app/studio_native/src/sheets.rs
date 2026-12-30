@@ -106,6 +106,7 @@ pub fn string_grid(rows: Rows<String>) -> Grid<std::rc::Rc<str>> {
     })
 }
 
+/// Общая прямоугольная сетка с учётом colspan, rowspan и предела числа ячеек.
 #[pyfunction]
 pub fn table_grid<'py>(
     py: Python<'py>,

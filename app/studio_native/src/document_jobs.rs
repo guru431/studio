@@ -3,12 +3,14 @@
 use crate::activity::{scan_view, translation_view};
 use crate::agent_json::{default_json, json_decode};
 use crate::binary::base64_text;
+use crate::knowledge_index::knowledge_attachment_doc;
+use crate::knowledge_store::{knowledge_linked_bases, knowledge_load_scope};
 use crate::knowledge_view::knowledge_snippets;
 use crate::ocr::ocr_warning;
 use crate::translation_io::scan_request;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PySet};
+use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
@@ -112,7 +114,7 @@ fn document_card<'py>(
 }
 
 #[pyfunction]
-fn document_stop_tasks<'py>(
+pub(super) fn document_stop_tasks<'py>(
     uid: i64,
     jobs: &Dict<'py>,
     runners: &Dict<'py>,
@@ -192,7 +194,7 @@ pub(super) fn scan_page_change<'py>(
 }
 
 #[pyfunction]
-fn scan_files<'py>(row: &Value<'py>, pages: &Value<'py>) -> PyResult<Bound<'py, PySet>> {
+pub(super) fn scan_files<'py>(row: &Value<'py>, pages: &Value<'py>) -> PyResult<Bound<'py, PySet>> {
     let ids = PySet::empty(row.py())?;
     let source = row.get_item("source_media_id")?;
     if !source.is_none() {
@@ -208,7 +210,7 @@ fn scan_files<'py>(row: &Value<'py>, pages: &Value<'py>) -> PyResult<Bound<'py, 
 }
 
 #[pyfunction]
-fn scan_to_chat(name: &str, text: &str, limit: usize) -> PyResult<(String, Vec<u8>)> {
+pub(super) fn scan_to_chat(name: &str, text: &str, limit: usize) -> PyResult<(String, Vec<u8>)> {
     if text.chars().count() > limit {
         let digits = limit.to_string();
         let mut number = String::new();
@@ -227,7 +229,7 @@ fn scan_to_chat(name: &str, text: &str, limit: usize) -> PyResult<(String, Vec<u
 }
 
 #[pyfunction]
-fn scan_attachment_view<'py>(
+pub(super) fn scan_attachment_view<'py>(
     ident: &Value<'py>,
     name: &Value<'py>,
     text: &Value<'py>,
@@ -330,12 +332,23 @@ pub(super) fn translation_scan_failure(
     Ok(text)
 }
 
+enum TurnScope {
+    Attachments,
+    Pending(Py<PyAny>, Py<PyAny>),
+    History,
+    Bases,
+    Finished,
+}
+
 #[pyclass(module = "studio_native._core")]
 struct KnowledgeTurn {
     limit: usize,
     out: Py<PyDict>,
     #[pyo3(get)]
     history: Py<PyDict>,
+    #[pyo3(get)]
+    blocked: Py<PyList>,
+    scope: TurnScope,
 }
 
 #[pymethods]
@@ -346,7 +359,61 @@ impl KnowledgeTurn {
             limit,
             out: PyDict::new(py).unbind(),
             history: PyDict::new(py).unbind(),
+            blocked: PyList::empty(py).unbind(),
+            scope: TurnScope::Attachments,
         }
+    }
+
+    /// Сначала каждое новое вложение отдельно, потом общие результаты истории и баз.
+    /// При переходе через await читаем оставшиеся документы и допуски заново.
+    fn advance<'py>(
+        &mut self,
+        db: &Value<'py>,
+        inputs: (Value<'py>, Value<'py>, Value<'py>, Value<'py>),
+        hits: &Value<'py>,
+        found: &Value<'py>,
+        head: &Value<'py>,
+        visible: &Value<'py>,
+    ) -> PyResult<Option<Dict<'py>>> {
+        let py = db.py();
+        let (uid, chat, pending, own) = inputs;
+        let attachments = match std::mem::replace(&mut self.scope, TurnScope::Finished) {
+            TurnScope::Pending(id, row) => {
+                self.attach(id.bind(py), row.bind(py), hits, found, head)?;
+                true
+            }
+            TurnScope::History => {
+                self.blocked.bind(py).call_method1("extend", (hits,))?;
+                false
+            }
+            TurnScope::Bases => {
+                self.blocked.bind(py).call_method1("extend", (hits,))?;
+                return Ok(None);
+            }
+            TurnScope::Finished => return Ok(None),
+            TurnScope::Attachments => true,
+        };
+        if attachments {
+            for id in pending.try_iter()? {
+                let id = id?;
+                let row = knowledge_attachment_doc(db, &id)?;
+                if let Some(docs) = self.prepare(&id, &row, &own, head)? {
+                    self.scope = TurnScope::Pending(id.unbind(), row.unbind());
+                    return Ok(Some(docs));
+                }
+            }
+            if !self.history.bind(py).is_empty() {
+                self.scope = TurnScope::History;
+                return Ok(Some(self.history.bind(py).clone()));
+            }
+        }
+        let ids = knowledge_linked_bases(db, &uid, &chat, visible)?;
+        if ids.is_truthy()? {
+            self.scope = TurnScope::Bases;
+            return knowledge_load_scope(db, uid.extract()?, &ids, &PyTuple::empty(py), visible)
+                .map(Some);
+        }
+        Ok(None)
     }
 
     fn prepare<'py>(

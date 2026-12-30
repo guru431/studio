@@ -20,7 +20,6 @@ from fastapi import HTTPException
 
 import access
 import clock
-import security
 import state
 from studio_native import core
 
@@ -65,8 +64,7 @@ def _key(session) -> tuple:
 STAMP_ALIAS_PREFIX = "mcp_stamp_rotation:"
 
 
-def cipher_stamp(secret_enc) -> str:
-    return security.digest(secret_enc.decode("ascii") if isinstance(secret_enc, bytes) else secret_enc)
+cipher_stamp = core.mcp_cipher_stamp
 
 
 def stamp(secret_enc) -> str:

@@ -9,6 +9,7 @@ use crate::{
     speech_history::{transcript_file_info, transcript_patch},
     speech_records::{transcript_attachment, transcript_ready},
     sqlite::Obj as V,
+    transcript_actions::{checked, rename},
 };
 use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
@@ -218,7 +219,7 @@ fn recording_source<'py>(
 }
 
 #[pyfunction]
-fn recording_discard<'py>(
+pub(super) fn recording_discard<'py>(
     done: bool,
     copy: &V<'py>,
     files: &V<'py>,
@@ -329,19 +330,19 @@ fn recording_edit<'py>(
     tid: &V<'py>,
     body: &V<'py>,
     segments: &Bound<'py, PyList>,
-    actions: Triple<'py>,
-    marker: (&str, &str),
 ) -> PyResult<Bound<'py, PyList>> {
     let py = db.py();
-    let (check, done, rename) = actions;
-    let checked = check.call1((body, segments))?;
-    let row = done.call1((uid, tid))?;
-    let name = body.getattr("name")?;
-    if !name.is_none() {
-        rename.call1((uid, tid, name))?;
-    }
-    let (shown, stored, text) =
-        transcript_patch(&row, segments, checked.cast()?, marker.0, marker.1)?;
+    let app = py.import("transcripts")?;
+    let changes = checked(&app, body, segments)?;
+    let row = app.call_method1("_done", (uid, tid))?;
+    rename(&app, db, &row, tid, body)?;
+    let (shown, stored, text) = transcript_patch(
+        &row,
+        segments,
+        &changes,
+        app.getattr("MARKER_PREFIX")?.extract()?,
+        app.getattr("MARKER_SUFFIX")?.extract()?,
+    )?;
     let edits = stored.unwrap_or_else(|| py.None().into_bound(py));
     transcript_apply_edits(db, &edits, &PyString::new(py, &text), tid)?;
     Ok(shown)

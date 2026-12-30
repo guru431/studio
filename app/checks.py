@@ -76,36 +76,6 @@ UNVERIFIED = {"state": "unverified", "code": 200,
               "words": "сервис отдаёт список без ключа — ключ проверит первый запрос или «Пробный ответ»"}
 
 
-async def _route(conn, url: str) -> "tuple[dict, httpx.Response | None]":
-    route = httpx.URL(url).path
-    start = clock.NOW()
-    try:
-        r = await upstream.request(conn, "GET", url, timeout=CHECK_TIMEOUT_SEC)
-    except upstream.UpstreamRefused as e:
-        return core.probe_route(route, None, None, None, refused_words(e, conn)), None
-    except httpx.HTTPError as e:
-        return core.probe_route(route, None, None, None, _down(e)), None
-    return core.probe_route(route, _ms(start), r.status_code, key_of(r), None), r
-
-
-async def _routed(conn, path: str) -> "tuple[dict, httpx.Response | None]":
-    """Строка паспорта подключения через Cleaner: `GET` шлюза агентов с ключом и адресом провайдера. Не настроенный
-    или недоступный Cleaner — строка «не отвечает» его словами."""
-    route = httpx.URL(cleaner_route.AGENT_PATH + path).path
-    start = clock.NOW()
-    try:
-        r = await cleaner_route.request(conn, "GET", path, timeout=CHECK_TIMEOUT_SEC)
-    except HTTPException as e:
-        return core.probe_route(route, None, None, None, e.detail["message"]), None
-    except upstream.UpstreamRefused as e:
-        return core.probe_route(route, None, None, None, refused_words(e, conn)), None
-    except httpx.HTTPError as e:
-        return core.probe_route(route, None, None, None, cleaner_route.down(e, CHECK_TIMEOUT_SEC)), None
-    ms = _ms(start)
-    key = core.provider_key_state(r, KEY_WORDS, WORDS_MAX, cleaner_route)
-    return core.probe_route(route, ms, r.status_code, key, None), r
-
-
 def _model_rules():
     return capabilities.ID_MAX, connections.CONTEXT_FIELDS, capabilities.NAME_RULES, MODELS_MAX
 
@@ -118,9 +88,7 @@ def passport(conn, source: str, routes: list[dict], models: list[dict], probes: 
     return core.passport_view(clock.NOW(), source, capabilities.profile(conn), routes, models, probes)
 
 
-def outcome(routes: list[dict]) -> str:
-    """Итог одним словом — для журнала."""
-    return core.route_outcome(routes)
+outcome = core.route_outcome
 
 
 def found_of(conn, slot_ids: "list[str] | None", listed: "list[str] | None") -> dict:
@@ -137,52 +105,32 @@ def _probes(snap: tuple) -> dict:
 async def check(conn) -> dict:
     """Проверка через сервер: `{"passport", "found"}`; паспорт сохраняется в подключении, если оно за время
     проверки не изменилось (снимок connections.snapshot), иначе 409 `changed`."""
-    snap = connections.snapshot(conn)
-    if connections.dropped(conn):
-        words = refused_words(upstream.UpstreamRefused("убран"), conn)
-        routes = core.provider_unreachable_routes(_urls(conn), httpx.URL, words)
-        return _save(conn, snap, passport(conn, "server", routes, [], _probes(snap)), {})
-    if not conn.proxied:
-        raise HTTPException(409, {"code": "direct", "message": "прямое подключение проверяет браузер"})
+    snap, report = core.provider_begin_check(conn)
+    if report is not None:
+        return report
     plan = core.ProviderInspection(conn, _urls, _model_rules())
     while target := plan.target():
         channel, path = target
-        if channel == "cleaner":
-            row, response = await _routed(conn, path)
-        elif channel == "keyless":
-            row = None
-            try:
-                response = await upstream.request(conn, "GET", path, keyless=True, timeout=CHECK_TIMEOUT_SEC)
-            except (httpx.HTTPError, upstream.UpstreamRefused):
-                response = None
+        start = None if channel == "keyless" else clock.NOW()
+        try:
+            if channel == "cleaner":
+                response = await cleaner_route.request(conn, "GET", path, timeout=CHECK_TIMEOUT_SEC)
+            else:
+                response = await upstream.request(conn, "GET", path, keyless=channel == "keyless",
+                                                  timeout=CHECK_TIMEOUT_SEC)
+        except (HTTPException, httpx.HTTPError, upstream.UpstreamRefused) as exc:
+            core.provider_receive_route(plan, conn, start, None, exc)
         else:
-            row, response = await _route(conn, path)
-        plan.accept(row, response, UNVERIFIED, cleaner_route.words, WORDS_MAX)
+            core.provider_receive_route(plan, conn, start, response, None)
     built, found = plan.report(conn, snap, (passport, _probes, found_of))
-    return _save(conn, snap, built, found)
+    return core.provider_publish_check(conn, snap, built, found)
 
 
 def _changed() -> HTTPException:
     return HTTPException(409, {"code": "changed", "message": "подключение изменено, пока шла проверка — проверьте заново"})
 
 
-def _save(conn, snap: tuple, built: dict, found: dict) -> dict:
-    if not connections.save_passport(snap, built):
-        raise _changed()
-    log.info("пользователь %d: подключение %d — проверка %s", conn.user_id, conn.id, outcome(built["routes"]))
-    return {"passport": built, "found": found}
-
-
 # ---- пробный ответ -----------------------------------------------------------------
-
-def _chat_models(conn) -> list[str]:
-    return core.provider_probe_models(conn, sections.links(conn.user_id, "chat"))
-
-
-def _checked_model(conn, model: str) -> None:
-    if model not in _chat_models(conn):
-        raise HTTPException(422, {"code": "model", "message": "пробный ответ — только у отмеченной модели чата"})
-
 
 def _with_probes(conn, snap: tuple, source: str, fresh: dict) -> dict:
     """Пробы — в паспорт подключения (той же строки, что в снимке); паспорта нет — паспорт без проверки
@@ -199,7 +147,7 @@ async def probe(conn, model: str) -> dict:
     У srvllm её нет: роль local-gemma-abl заняла бы карту арендой, а release проверка не делает."""
     try:
         prepared = core.provider_start_test(
-            conn, model, connections, (sections.is_local, cleaner_route.refuse_forced, _checked_model),
+            conn, model, connections, (sections.is_local, cleaner_route.refuse_forced, core.provider_check_model),
             (profiles.request_params, model_options.api_id, clock.NOW), (PROBE_TEXT, PROBE_TOKENS))
     except ValueError as exc:
         code, message = exc.args
@@ -222,13 +170,8 @@ async def probe(conn, model: str) -> dict:
         retry = core.provider_retry_test(r, body, PROBE_TOKENS, upstream.json_body)
         if retry is not None:
             r = await send(retry)
-    except HTTPException as e:                           # Cleaner не настроен или не создал контекст: данные не отправлены
-        result = {"ok": False, "ms": None, "words": str(e.detail["message"])[:WORDS_MAX]}
-    except upstream.UpstreamRefused as e:
-        result = {"ok": False, "ms": None, "words": refused_words(e, conn)}
-    except httpx.HTTPError as e:
-        result = {"ok": False, "ms": None, "words": cleaner_route.down(e, PROBE_TIMEOUT_SEC) if conn.routed
-                  else _down(e, PROBE_TIMEOUT_SEC).replace("не отвечает", "не ответила")}
+    except (HTTPException, upstream.UpstreamRefused, httpx.HTTPError) as exc:
+        result = core.provider_probe_failure(conn, exc)
     else:
         result = core.provider_probe_answer(r, conn, params, _ms(start), WORDS_MAX,
                                             (cleaner_route, profiles.refusal, _refusal))
@@ -297,13 +240,8 @@ def put_passport(conn, body: PassportIn) -> dict:
     """Проверка браузером — только у прямого подключения: подключение через сервер (или убранное из
     списка) браузер «проверенным» не сделает. Присланное — `source: browser`."""
     result, report = core.provider_submit_report(
-        conn, body, connections, _model_rules(), (_checked_model, clock.NOW, capabilities.profile, found_of))
-    if result == "server":
-        raise HTTPException(409, {"code": "server", "message": "это подключение проверяет сервер"})
-    if result == "changed":
-        raise _changed()
-    log.info("пользователь %d: подключение %d — проверка браузером %s", conn.user_id, conn.id, result)
-    return report
+        conn, body, connections, _model_rules(), (core.provider_check_model, clock.NOW, capabilities.profile, found_of))
+    return core.provider_browser_result(conn, result, report)
 
 
 def _uid(request: Request) -> int:

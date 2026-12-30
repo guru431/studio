@@ -8,7 +8,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Problem = Option<(&'static str, &'static str)>;
 
 #[pyfunction]
-fn connection_secret(text: &str) -> Option<&str> {
+pub(super) fn connection_secret(text: &str) -> Option<&str> {
     let v = trim(text);
     ((1..=512).contains(&v.len()) && v.bytes().all(|c| (b' '..=b'~').contains(&c))).then_some(v)
 }
@@ -274,7 +274,7 @@ pub(crate) fn cleaner_config<'py>(saved: &Dict<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn cleaner_public<'py>(config: &Dict<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn cleaner_public<'py>(config: &Dict<'py>) -> PyResult<Dict<'py>> {
     let d = config.as_any();
     Ok(
         obj!(d.py(),"base_url"=>d.get_item("base_url")?,"key_set"=>d.get_item("key")?.is_truthy()?,

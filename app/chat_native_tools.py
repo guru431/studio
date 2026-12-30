@@ -1,6 +1,4 @@
 """Tools enabled by explicit commands in the current user's message, scoped to a private project."""
-import asyncio
-
 import httpx
 
 from fastapi import HTTPException
@@ -10,39 +8,13 @@ import chat_project_files as files
 import documents
 import knowledge_records
 import library_search
-import lock_policy
 import media
-import office_tools
 import state
 import upstream
 from studio_native import core
 
 
-def spec(name, description, required=(), **props):
-    return {"type": "function", "function": {"name": name, "description": description,
-            "parameters": {"type": "object", "properties": props, "required": list(required)}}}
-
-
-NAME = {"type": "string", "maxLength": 180}
-PATH = {"type": "string", "maxLength": 2048}
-SPECS = [
-    spec("list_files", "Показать до 300 своих файлов этого проекта, рекурсивно. path — папка, mask — например *.pdf.",
-         path=PATH, mask=NAME),
-    spec("write_text_file", "Записать точный текст в новый TXT. append_to — путь к TXT, к копии которого добавить текст.",
-         ("filename", "text"), filename=NAME, text={"type": "string"}, append_to=PATH),
-    spec("pack_archive", "Собрать ZIP из указанных путей файлов и папок проекта, сохранить в результатах.",
-         ("filename", "paths"), filename=NAME, paths={"type": "array", "items": PATH, "minItems": 1, "maxItems": 300}),
-    spec("kb_file", "Приложить оригинал документа базы знаний по id, указанному пользователем.",
-         ("document_id",), document_id={"type": "string"}),
-    spec("torrent_file", "Вложить общедоступный .torrent или показать magnet. Код поиска и номер задаёт пользователь.",
-         ("search_id", "row"), search_id={"type": "string"}, row={"type": "integer", "minimum": 1, "maximum": 25}),
-    spec("book_file", "Вложить книгу по коду и номеру из разрешённой выдачи библиотеки.",
-         ("search_id", "row"), search_id={"type": "string"}, row={"type": "integer", "minimum": 1, "maximum": 25}),
-    spec("list_jobs", "Вывести статусы и время последних заданий пользователя.",
-         limit={"type": "integer", "minimum": 1, "maximum": 50}),
-    spec("job_status", "Проверить состояние задания пользователя по id.", ("id",), id=NAME),
-]
-NAMES = {s["function"]["name"] for s in SPECS}
+SPECS, NAMES = core.chat_project_schemas()
 
 
 def commands(task):
@@ -71,46 +43,18 @@ async def call(task, action, args):
         return step | {"error": "Укажите команду в начале сообщения."}
     try:
         uid = task.user_id
-        pid = project(task)
-        if action in ("list_jobs", "job_status"):
-            import jobs
-            limit, ident = core.job_tool_request(action, args)
-            items = await jobs.history(uid, lock_policy.RESTRICTED.get(), limit, ident=ident)
-            # Do not send logs, titles, filenames or details to the model.
-            return step | {"text": core.json_encode(core.job_tool_rows(items))}
-        if action == "list_files":
-            rows = core.project_listing(entries(uid, pid), args.get("mask", "*"), args.get("path", "").strip("/"))
-            return step | {"text": core.json_encode(rows, ensure_ascii=False)}
-        plan = core.dialog_project_command(task, pid, action, args, chat_documents._request_text, files._name, selected)
-        if action in ("book_file", "torrent_file"):
-            code, number = plan
-            if action == "torrent_file":
-                magnet, data = await library_search.torrent(uid, code, number)
-                if magnet:
-                    return step | {"text": magnet}
-                name, mime = "download.torrent", "application/x-bittorrent"
-            else:
-                fmt, data = await library_search.download(uid, code, number)
-                name, mime = "book." + fmt, "application/octet-stream"
-        elif action == "kb_file":
-            doc, data = await knowledge_records.read_original(uid, plan)
-            name, mime = doc["name"], "application/octet-stream"
-        else:
-            name, _, sources = plan
-            inputs = [(label, media.path(uid, mid)) for label, mid in sources.items()]
-            data_files = await asyncio.to_thread(core.dialog_command_inputs, inputs) if inputs else []
-            if action == "pack_archive":
-                data = await asyncio.to_thread(office_tools.packed, data_files)
-                mime = "application/zip"
-            else:
-                data = core.project_command_text(data_files, args, documents._plain, 16 << 20)
-                mime = "text/plain"
+        operation, pid, plan = core.project_tool_start(task, action, args)
+        if operation is None:
+            return plan
+        reply, file = core.project_tool_result(action, plan, await operation)
+        if reply is not None:
+            return reply
 
         def still_allowed():
             checks = project, library_search.recall, knowledge_records.document, selected
             return core.dialog_project_verify(task, pid, action, plan, checks)
 
-        names = await files.store_attachments(uid, task.chat_id, task.message_id, [(name, mime, data)],
+        names = await files.store_attachments(uid, task.chat_id, task.message_id, [file],
                                               limit=chat_documents.MAX_FILES, finalize=still_allowed)
         return step | {"documents": 1, "text": "Под ответом доступен файл " + names[0]}
     except (ValueError, KeyError, TypeError, AttributeError, OSError, HTTPException, media.StorageError,

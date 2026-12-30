@@ -8,31 +8,7 @@ from studio_native import core
 
 
 MAX_CHARS = 32_768
-SPEC = {
-    "type": "function",
-    "function": {
-        "name": "sum_table",
-        "description": (
-            "Compute exact subtotals from an uploaded CSV or TSV visible in this chat. Pass group_by as an "
-            "array of column names. For a net total, use where for rows to add and subtract for rows to "
-            "deduct. Both filters use exact matches. With subtract, other statuses are excluded. An "
-            "an unfiltered total includes every data row."
-        ),
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "filename": {"type": "string"},
-                "column": {"type": "string"},
-                "group_by": {"type": "array", "items": {"type": "string"}, "maxItems": 4},
-                "where": {"type": "object", "additionalProperties": {"type": "string"}},
-                "subtract": {"type": "object", "additionalProperties": {"type": "string"},
-                             "description": "Exact-match rows to deduct from the rows selected by where."},
-            },
-            "required": ["filename", "column"],
-            "additionalProperties": False,
-        },
-    },
-}
+SPEC = core.chat_table_schema()
 
 
 def offered(task):

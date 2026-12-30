@@ -33,34 +33,12 @@ OPTIONS_MAX = 6
 OPTION_MAX = 80
 BAD_ARGS = "неверные аргументы ask_user — нужен вопрос до 500 знаков и не больше 6 вариантов до 80 знаков"
 
-ASK_USER = {"type": "function", "function": {
-    "name": "ask_user",
-    "description": ("Спросить пользователя и дождаться ответа. Вызывай, когда нужен выбор или сведения, которые "
-                    "знает только пользователь; если ответ — один из немногих, дай короткие варианты."),
-    "parameters": {"type": "object", "properties": {
-        "question": {"type": "string", "maxLength": QUESTION_MAX, "description": "вопрос на языке пользователя"},
-        "options": {"type": "array", "maxItems": OPTIONS_MAX, "items": {"type": "string", "maxLength": OPTION_MAX},
-                    "description": "варианты ответа — кнопки"},
-        "allow_text": {"type": "boolean", "default": True, "description": "можно ли ответить своим текстом"}},
-        "required": ["question"]}}}
-
 TODO_MAX = 20
 TODO_TEXT_MAX = 200
 TODO_STATUSES = ("pending", "in_progress", "done")
 TODO_BAD = (f"неверные аргументы todo_write — нужен список items до {TODO_MAX} пунктов: text до {TODO_TEXT_MAX} знаков "
             "и status pending, in_progress или done")
 TODO_SAVED = "План сохранён: пунктов — {0}. Пользователь видит его над ответом."
-
-TODO_WRITE = {"type": "function", "function": {
-    "name": "todo_write",
-    "description": ("Показать пользователю план многошаговой работы и отмечать ход: вызывай в начале такой работы и "
-                    "после каждого шага, каждый раз со всем списком. Простым вопросам план не нужен."),
-    "parameters": {"type": "object", "properties": {
-        "items": {"type": "array", "maxItems": TODO_MAX, "items": {"type": "object", "properties": {
-            "text": {"type": "string", "maxLength": TODO_TEXT_MAX, "description": "шаг на языке пользователя"},
-            "status": {"type": "string", "enum": list(TODO_STATUSES)}},
-            "required": ["text", "status"]}}},
-        "required": ["items"]}}}
 
 MEMORY_OFF = "память выключена пользователем"
 MEMORY_GONE = "Подходящая запись в памяти не найдена. Ничего не удалено."
@@ -70,39 +48,6 @@ MEMORY_FORGOTTEN = "Запись удалена из памяти."
 #: источника (`task.protected`, chats.protected_used) `memory_save` не пишет
 MEMORY_PROTECTED = "после защищённого источника память не пишется"
 
-MEMORY_SAVE = {"type": "function", "function": {
-    "name": "memory_save",
-    "description": ("Запомнить о пользователе устойчивый факт или предпочтение на будущие диалоги (имя, язык, стиль "
-                    "ответов, постоянные обстоятельства). Не записывай разовое, секреты, пароли и чужие данные."),
-    "parameters": {"type": "object", "properties": {
-        "text": {"type": "string", "maxLength": memory.ITEM_MAX, "description": "одна короткая запись"}},
-        "required": ["text"]}}}
-MEMORY_FORGET = {"type": "function", "function": {
-    "name": "memory_forget",
-    "description": ("Удалить сохранённую запись из памяти этого диалога. Вызывай только если нужный факт есть "
-                    "в блоке памяти системного сообщения. Сообщения диалога хранятся отдельно."),
-    "parameters": {"type": "object", "properties": {
-        "id": {"type": "string", "description": "точный номер из квадратных скобок в строке нужной записи"}},
-        "required": ["id"]}}}
-
-#: поиск по базам знаний и большим вложениям диалога (knowledge.py, п. 15): предлагается, когда у учётки есть базы
-#: или у диалога — большие вложения (`knowledge.offered`); без `kb_ids` — базы диалога (не выбраны — все видимые) и
-#: большие вложения диалога. Шаг — `{kind: knowledge, query, found, sources}`, найденное — модели в `text`
-KNOWLEDGE_SEARCH = {"type": "function", "function": {
-    "name": "knowledge_search",
-    "description": ("Найти куски документов в базах знаний пользователя и в больших документах этого диалога. "
-                    "Вызывай, когда ответ может быть в документах; запрос — своими словами о сути."),
-    "parameters": {"type": "object", "properties": {
-        "query": {"type": "string", "maxLength": knowledge.QUERY_MAX, "description": "что искать"},
-        "document_id": {"type": "string", "description": "Для чтения части документа из найденного источника."},
-        "part": {"type": "integer", "minimum": 1},
-        "kind": {"type": "string", "description": "Расширение файла"},
-        "source": {"type": "string", "description": "Часть имени документа"},
-        "start": {"type": "string", "format": "date"}, "end": {"type": "string", "format": "date"},
-        "recent": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 1, "maximum": 30},
-        "kb_ids": {"type": "array", "maxItems": 16, "items": {"type": "string"},
-                   "description": "id баз знаний; без него — базы диалога"}},
-        "required": ["query"]}}}
 KNOWLEDGE_ARGS = "неверные аргументы knowledge_search — нужен запрос до 500 знаков и список id баз"
 
 #: часть большой задачи отдельным запросом с чистым контекстом (спека 2026-11-25-studio-skills-status-local-models,
@@ -118,25 +63,9 @@ NOT_IN_PART = "этот инструмент недоступен внутри �
 #: шаг части без итога и ошибки (ответ прервался, пока часть шла) — модели в следующих ходах
 PART_CUT = "часть не закончилась — итога нет"
 
-RUN_PART = {"type": "function", "function": {
-    "name": "run_part",
-    "description": ("Выполнить одну часть большой задачи отдельным запросом с чистым контекстом: он видит только "
-                    "задание части и итоги прежних частей этого ответа, но не переписку. Пиши задание полностью и "
-                    "самодостаточно; вызывай по одной части за раз и жди её итога."),
-    "parameters": {"type": "object", "properties": {
-        "title": {"type": "string", "maxLength": PART_TITLE_MAX, "description": "короткое название части"},
-        "task": {"type": "string", "maxLength": PART_TASK_MAX,
-                 "description": "задание части целиком: что сделать и что вернуть итогом"}},
-        "required": ["title", "task"]}}}
-
-
-#: вид шага `messages.tools` каждого встроенного инструмента
-KIND_OF: dict[str, str] = {"ask_user": "ask", "todo_write": "todo", "memory_save": "memory", "memory_forget": "memory",
-                           "knowledge_search": "knowledge"}
-KIND_OF["run_part"] = "part"
-KIND_OF["create_document"] = "document"
-KIND_OF["sum_table"] = "table"
-KIND_OF.update(dict.fromkeys(chat_native_tools.NAMES, "document"))
+(ASK_USER, TODO_WRITE, MEMORY_SAVE, MEMORY_FORGET, KNOWLEDGE_SEARCH, RUN_PART), KIND_OF = core.chat_builtin_schemas(
+    (QUESTION_MAX, OPTIONS_MAX, OPTION_MAX), (TODO_MAX, TODO_TEXT_MAX, TODO_STATUSES),
+    memory.ITEM_MAX, knowledge.QUERY_MAX, (PART_TITLE_MAX, PART_TASK_MAX), chat_native_tools.NAMES)
 NAMES: set[str] = set(KIND_OF)
 KINDS: set[str] = set(KIND_OF.values())          # виды их шагов в `messages.tools`
 

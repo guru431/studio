@@ -137,7 +137,7 @@ fn pairs_docx<'py>(
 }
 
 #[pyfunction]
-fn translation_render<'py>(
+pub(super) fn translation_render<'py>(
     format: &str,
     text: &str,
     stem: &str,
@@ -212,6 +212,7 @@ fn scan_csv<'py>(
     Ok((bytes, format!("{stem}.csv.zip")))
 }
 
+/// Таблицы распознанных страниц по порядку — сетками (`_grid`).
 #[pyfunction]
 fn scan_tables<'py>(pages: &Value<'py>) -> PyResult<List<'py>> {
     let tables = table_catalog(pages)?;

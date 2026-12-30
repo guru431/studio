@@ -34,10 +34,8 @@ import model_options
 import profiles
 import protected_policy
 import sections
-import sqlite3
 import state
 import upstream
-import uuid
 import web
 
 
@@ -197,16 +195,9 @@ class StreamTask:
         (`ocr.holding`: его скан, снимок перевода) — её освободит его конец; срок ответа пауза не съедает."""
         import ocr
         now = clock.NOW()
-        wait = core.turn_card_wait(self.card_wait, now, ocr.holding(self.user_id), chat_limits.WAIT_MAX_SEC)
-        if wait is None:
-            chat_limits.log.info("чат %s: ответ %s — карта занята дольше срока", self.chat_id[:8], self.message_id[:8])
-            self.card_wait = None
-            return chat_limits.CARD_BUSY.format(chat_limits.WAIT_MAX_SEC // 60)
-        if self.card_wait is None:
-            chat_limits.log.info("чат %s: ответ %s — жду карту", self.chat_id[:8], self.message_id[:8])
-        self.card_wait, seconds = wait
-        self.fresh = True
-        self.put("wait", {"seconds": round(seconds), "card": card.info("chat", self.message_id)})
+        failure = core.stream_wait_card(self, now, ocr.holding(self.user_id), chat_limits, card.info)
+        if failure is not None:
+            return failure
         await clock.SLEEP(chat_limits.RETRY_SEC)
         self.deadline += clock.NOW() - now
         self.part_deadline += clock.NOW() - now      # и срок идущей части
@@ -246,24 +237,13 @@ class StreamTask:
         """Отрезок рассуждения кончился (пошёл текст ответа, кончился круг): его секунды — в сумму."""
         core.turn_thought_end(self, clock.NOW)
 
-    def _over(self, words: str) -> str:
-        chat_limits.log.info("чат %s: ответ %s — рассуждение сверх предела", self.chat_id[:8], self.message_id[:8])
-        return words
-
     def _think(self, piece: str) -> "str | None":
         """Кусок рассуждения модели; итог — слова ошибки (предел) или None. Видно — текстом в `reasoning` и
         событием `think` (первый кусок отрезка — нового круга или после текста — через пустую строку); сверх
         REASONING_MAX — обрезано: кнопка включена — ответ остановлен, у модели без кнопки — пометка REASONING_CUT,
         дальше рассуждение не идёт и не хранится, а ответ дочитывается. Кнопка выключена (`thinking is False`) —
         текст не идёт и не хранится, только `think {}` не чаще THINK_EVERY_SEC; сверх STRAY_MAX знаков — петля."""
-        action = core.stream_think(self, piece, clock.NOW(), chat_limits, sections.is_local)
-        if action == "loop":
-            return self._over(chat_limits.LOOPED)
-        if action == "stop":
-            return self._over(chat_limits.THINK_LONG)
-        if action == "cut":
-            chat_limits.log.info("чат %s: ответ %s — рассуждение обрезано", self.chat_id[:8], self.message_id[:8])
-        return None
+        return core.stream_reasoning(self, piece, clock.NOW(), chat_limits, sections.is_local)
 
     def _request(self, offer: bool) -> list[dict]:
         """Сообщения запроса: с tools — к системному сообщению (chat_system.base) дописаны записки Studio
@@ -289,7 +269,7 @@ class StreamTask:
         впервые несёт tools (`offer`), — модель или шлюз их не умеют: NO_WEB_TOOLS (vLLM: «"auto" tool choice
         requires…», LiteLLM называет `tools`); в запросе только встроенные инструменты (`builtin_only`) — 400 со
         словом tool или признаком отказа profiles.REJECTED даёт TOOLS_REFUSED: повтор без них (_read_model);
-        400 по длине контекста (CONTEXT_REFUSED) — конец TOO_LONG (сжатие или слова — в _read_model);
+        400 по длине контекста — конец TOO_LONG (сжатие или слова — в _read_model);
         отвергнутый уровень рассуждения или параметр профиля — profiles.refusal; прочий 400 (картинка) — словами
         шлюза. Подключение через Cleaner (`conn.routed`) — тот же запрос в шлюз Cleaner (`cleaner_route.stream`):
         контекст диалога, веб-инструменты без восстановления (`_held`), id запроса Cleaner — в
@@ -457,86 +437,52 @@ class StreamTask:
         После защищённого источника (`protected`) вызов любого инструмента со ссылкой в аргументах — шаг
         mcp_client.URL_REFUSED без вызова; вызов, дошедший до него, выключает «Интернет» (`_protect`).
         Итог — слова ошибки ответа (срок вышел), PAUSED или None."""
-        import chat_parts
-        import chat_pending
-        import chat_tools
+        batch = core.ChatCalls(calls, start)
+        result = None
+        while (operation := batch.advance(self, calls, result)) is not None:
+            result = await operation
+        return batch.error
+
+    async def _call_mcp(self, call, key, step, contract):
         import mcp_files
-        positions = core.tool_positions(calls, start)     # run_part не занимает место среди CALLS_PER_ROUND
-        for i, (c, n) in enumerate(zip(calls, positions, strict=True)):
-            action, key, step, detail = core.chat_next_call(self, calls, i, n, (chat_tools, chat_pending, chat_parts))
-            if action == "stop":
-                return step
-            if action == "pause":
-                await chat_pending.pause(self, "confirm", c, detail)
-                return chat_limits.PAUSED
-            if action == "mcp":
-                try:
-                    if step is None:
-                        step = chat_records._sane_strings(await self.mcp.call(c.name, c.arguments, confirmed_contract=detail))
-                        if "error" not in step:
-                            self.seen.add(key)          # вызов уже состоялся, даже если его результат не помещается
-                        step = self._fit(step)
-                finally:                             # дошёл до защищённого источника — отметка при любом исходе
-                    if not self.protected and self.mcp.reached_protected():
-                        self._protect()
-                await mcp_files.keep_results(self, step)
-            elif action == "part":
-                held, self.round_images = self.round_images, []   # картинки части — в её запросе, не в круге хода
-                step = await chat_parts.run(self, c)
-                self.round_images = held
-            elif action == "builtin" and step is None:
-                step = await chat_tools.call(self, c)
-                if self.paused:
-                    return chat_limits.PAUSED
-                step = core.turn_fit_builtin(c.name, step, self._fit)
-            elif action == "web":
-                step = self._fit(await web.call(c.name, c.arguments, lambda: web.exa_key(self.user_id),
-                                                self.tools, self.known, primary_search=detail,
-                                                web_on=self._web_on, page_cache=self.page_cache))
-                self.known |= web.found_links(step)
-            images = core.turn_record_call(step, self.seen, key)  # MCP отмечен до проверки контекста
-            if images:
-                await self._result_images(step, images)
-            self._step(step)
-            core.turn_tool_response(self, c, step, chat_core._for_model)
-        await self._flush_images()
-        return None
+        try:
+            if step is None:
+                step = chat_records._sane_strings(await self.mcp.call(
+                    call.name, call.arguments, confirmed_contract=contract))
+                if "error" not in step:
+                    self.seen.add(key)  # вызов состоялся, даже если результат не помещается
+                step = self._fit(step)
+        finally:
+            if not self.protected and self.mcp.reached_protected():
+                self._protect()
+        await mcp_files.keep_results(self, step)
+        return step
+
+    async def _call_web(self, call, primary):
+        return await web.call(call.name, call.arguments, lambda: web.exa_key(self.user_id), self.tools, self.known,
+                              primary_search=primary, web_on=self._web_on, page_cache=self.page_cache)
 
     async def _result_images(self, step: dict, images: list) -> None:
         """Картинки результата MCP (`mcp_client.Tools.call`, ключ `images`) — вложениями ответа (`attachments`,
         `<инструмент>-<n>.png`), не больше RESULT_IMAGES_MAX на ответ; негодная — мимо. `step["pictures"]` — сколько
         сохранено. Модели, что видит картинки (`_sees_images`), id файлов копятся в `round_images` — кроме шага,
         ставшего ошибкой (`_fit`: NO_ROOM): результата модель не получила, картинки остаются только под ответом."""
-        import mcp_files
-        saved = []
-        stem = core.turn_image_name(step)
-        sees = chat_core._sees_images(self.conn, self.model) and "error" not in step
-        have = core.dialog_image_count(state.DB, self.message_id)[0]
+        pictures = core.ChatPictures(state.DB, self, step, chat_limits.RESULT_IMAGES_MAX)
         for data, _ in images:
-            if have >= chat_limits.RESULT_IMAGES_MAX:
+            name = pictures.name()
+            if name is None:
                 break
             try:
                 picture = await asyncio.to_thread(normalize_image, core.base64_data(data))
-            except ValueError:                      # не base64 (binascii.Error) или не картинка (UploadError)
+            except ValueError:
                 continue
-            name = f"{stem}-{have + 1}.png"
             try:
                 media_id = await media.save_async(self.user_id, picture, "image/png", name, thumb=True)
             except (OSError, media.StorageError) as e:
                 chat_limits.log.warning("чат %s: картинка результата не сохранена (%s)", self.chat_id[:8], type(e).__name__)
                 break
-            core.dialog_result_image(state.DB, self, uuid.uuid4().hex, (name, media_id), clock.NOW(), saved, sees)
-            have += 1
-        if saved and not self.protected:
-            from chat_project_files import save_chat_results
-
-            try:
-                with state.transaction():
-                    save_chat_results(self.user_id, self.chat_id, saved, server_id=step.get("sid"))
-            except (HTTPException, sqlite3.Error):
-                step["artifact_store_warning"] = mcp_files.RESULT_COPY_FAILED
-        step["pictures"] = len(saved)
-        chat_limits.log.info("чат %s: ответ %s — картинок результата %d", self.chat_id[:8], self.message_id[:8], len(saved))
+            pictures.record(state.DB, self, name, media_id, clock.NOW())
+        pictures.finish(state.DB, self, step, chat_limits)
 
     async def _flush_images(self) -> None:
         """Картинки результатов круга (`round_images`) — модели одним сообщением user после всех `tool` круга, в
@@ -787,8 +733,7 @@ class StreamTask:
         self.put(*core.turn_dispatch_result(status, error, thought[1], metrics))
 
 
-def _sse(event: str, data: dict) -> str:
-    return core.stream_sse(event, data)
+_sse = core.stream_sse
 
 
 def _session_open(digest: str) -> bool:

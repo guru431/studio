@@ -100,15 +100,8 @@ def _session(request, sid):
     return mcp.Session(mcp.row(uid, sid), uid=uid)
 
 
-def _item(spec, reply):
-    return core.mcp_file_item(spec, reply)
-
-
 async def _declared(session, key):
-    spec = core.mcp_entry((await server_features(session)).user_files, "key", key, False)
-    if spec is None:
-        raise mcp.refused("Такого файла у сервера MCP нет", "not_found", 404)
-    return spec
+    return core.mcp_user_file_spec(await server_features(session), key, mcp.refused)
 
 
 # ---- файлы пользователя (`studio/user-files`) -----------------------------------------------------------
@@ -121,10 +114,7 @@ async def user_files(sid: int, request: Request):
         declared = (await server_features(session)).user_files
         if not declared:
             return {"items": []}
-        code, body = await call(session, "GET", "/user-files")
-        if code != 200:
-            raise _failed(code, body)
-        return core.mcp_user_files(declared, body)
+        return core.mcp_user_file_response(declared, await call(session, "GET", "/user-files"), _failed)
     finally:
         await session.close()
 
@@ -138,11 +128,10 @@ async def put_user_file(sid: int, key: str, request: Request):
         data = await forms.read_body(request, spec["max_bytes"])
         if not data:
             raise mcp.refused("Выберите непустой файл", "invalid", 422)
-        code, body = await call(session, "PUT", f"/user-files/{key}", content=data)
-        if code != 200:
-            raise _failed(code, body)
+        reply = await call(session, "PUT", f"/user-files/{key}", content=data)
+        item = core.mcp_user_file_response(spec, reply, _failed)
         log.info("mcp %d: файл пользователя загружен, %d байт", sid, len(data))
-        return _item(spec, body)
+        return item
     finally:
         await session.close()
 
@@ -152,11 +141,10 @@ async def delete_user_file(sid: int, key: str, request: Request):
     session = _session(request, sid)
     try:
         spec = await _declared(session, key)
-        code, body = await call(session, "DELETE", f"/user-files/{key}")
-        if code != 200:
-            raise _failed(code, body)
+        reply = await call(session, "DELETE", f"/user-files/{key}")
+        item = core.mcp_user_file_response(spec, reply, _failed)
         log.info("mcp %d: файл пользователя убран", sid)
-        return _item(spec, body)
+        return item
     finally:
         await session.close()
 
@@ -166,10 +154,6 @@ async def delete_user_file(sid: int, key: str, request: Request):
 def _user(session):
     """Чьё состояние: общий сервер различает учётки по `X-Studio-User`, личный принадлежит своей учётке."""
     return core.mcp_user_scope(session, access.studio_user)
-
-
-def _state(body):
-    return core.mcp_state(body, STATES, QUEUE_MAX, MESSAGE_MAX)
 
 
 async def _status_of(item, uid):
@@ -188,11 +172,11 @@ async def _status_of(item, uid):
             log.warning("mcp %d: состояние не прочитано (%s)", item["id"], type(exc).__name__)
             return None
         try:
-            code, body = await call(session, "GET", "/status", timeout=STATUS_SEC)
-            value = _state(body) if code == 200 else None
+            reply = await call(session, "GET", "/status", timeout=STATUS_SEC)
         except HTTPException:
-            value = None
-        return core.mcp_status_save(STATUS, key, value, clock.NOW, STATUS_KEEP, STATUS_FAILED)
+            reply = None
+        limits = STATES, QUEUE_MAX, MESSAGE_MAX
+        return core.mcp_status_response(STATUS, key, reply, limits, clock.NOW, STATUS_KEEP, STATUS_FAILED)
     finally:
         await session.close()
 
@@ -232,9 +216,7 @@ async def job_result(sid: int, jid: str, request: Request):
         if not (await server_features(session)).jobs:
             raise HTTPException(404, "Сервер не объявляет список заданий")
         await session.initialize()
-        reply = core.mcp_job_result(await mcp_sections.call(session, "job_result", args))
-        if reply is None:
-            raise HTTPException(409, "Результат задания недоступен")
+        reply = core.mcp_job_output(await mcp_sections.call(session, "job_result", args), HTTPException)
         return mcp_sections.present(session, "jobs", reply)
     finally:
         await session.close()

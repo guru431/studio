@@ -1,4 +1,5 @@
 //! Выдача и сохранение фрагментов ответа, обработка конца круга и ожидание сканов.
+use crate::chat_execution::log;
 use crate::dialog_output::request_size;
 use crate::dialog_rules::{dialog_end_round, dialog_mcp_usage};
 use crate::generation::ToolCalls;
@@ -11,7 +12,7 @@ use crate::turn_controls::{
     turn_checkpoint, turn_cleaner_piece, turn_retain_queries, turn_scan_progress,
 };
 use crate::turn_cycles::round_history;
-use crate::turn_text::{TurnText, turn_scan_failure};
+use crate::turn_text::{TurnText, turn_card_wait, turn_scan_failure};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet, PyString, PyTuple};
 type Dict<'py> = Bound<'py, PyDict>;
@@ -75,6 +76,78 @@ fn stream_think<'py>(
         task.call_method0("_save")?;
     }
     Ok(action)
+}
+
+#[pyfunction]
+fn stream_reasoning<'py>(
+    task: &Obj<'py>,
+    piece: &Obj<'py>,
+    now: f64,
+    limits: &Obj<'py>,
+    local: &Obj<'py>,
+) -> PyResult<Option<Obj<'py>>> {
+    let action = stream_think(task, piece, now, limits, local)?;
+    match action {
+        "loop" | "stop" => {
+            log(
+                task,
+                limits,
+                "чат %s: ответ %s — рассуждение сверх предела",
+                None,
+            )?;
+            limits
+                .getattr(if action == "loop" {
+                    "LOOPED"
+                } else {
+                    "THINK_LONG"
+                })
+                .map(Some)
+        }
+        "cut" => {
+            log(
+                task,
+                limits,
+                "чат %s: ответ %s — рассуждение обрезано",
+                None,
+            )?;
+            Ok(None)
+        }
+        _ => Ok(None),
+    }
+}
+
+#[pyfunction]
+fn stream_wait_card<'py>(
+    task: &Obj<'py>,
+    now: f64,
+    holding: bool,
+    limits: &Obj<'py>,
+    card: &Obj<'py>,
+) -> PyResult<Option<Obj<'py>>> {
+    let previous = task.getattr("card_wait")?.extract()?;
+    let maximum = limits.getattr("WAIT_MAX_SEC")?;
+    let Some((timers, elapsed)) = turn_card_wait(previous, now, holding, maximum.extract()?) else {
+        log(
+            task,
+            limits,
+            "чат %s: ответ %s — карта занята дольше срока",
+            None,
+        )?;
+        task.setattr("card_wait", task.py().None())?;
+        return limits
+            .getattr("CARD_BUSY")?
+            .call_method1("format", (maximum.floor_div(60)?,))
+            .map(Some);
+    };
+    if previous.is_none() {
+        log(task, limits, "чат %s: ответ %s — жду карту", None)?;
+    }
+    task.setattr("card_wait", timers)?;
+    task.setattr("fresh", true)?;
+    let info = card.call1(("chat", task.getattr("message_id")?))?;
+    let event = obj!(task.py(), "seconds"=>elapsed.round_ties_even() as i64, "card"=>info);
+    task.call_method1("put", ("wait", event))?;
+    Ok(None)
 }
 
 #[pyfunction]
@@ -365,6 +438,8 @@ fn stream_retain_summary<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(stream_reasoning, m)?)?;
+    m.add_function(wrap_pyfunction!(stream_wait_card, m)?)?;
     m.add_function(wrap_pyfunction!(stream_report, m)?)?;
     m.add_function(wrap_pyfunction!(stream_delta, m)?)?;
     m.add_function(wrap_pyfunction!(stream_think, m)?)?;

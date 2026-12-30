@@ -176,7 +176,7 @@ pub(super) fn checked_groups<'py>(
 }
 
 #[pyfunction]
-fn knowledge_chat_bases<'py>(
+pub(super) fn knowledge_chat_bases<'py>(
     chat_id: &Value<'py>,
     ids: &Value<'py>,
 ) -> PyResult<Associations<'py>> {

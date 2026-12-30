@@ -42,6 +42,7 @@ if TYPE_CHECKING:
     import connections
 
 log = logging.getLogger("studio")
+_replies = core.CleanerResponses(HTTPException, log, upstream)
 
 SETTINGS_KEY = "cleaner_gateway"
 POLICY_KEY = "cleaner_gateway_policy"
@@ -69,29 +70,17 @@ URL_MAX = 2048
 #: напрямую), служба остановлена: ключ подключения через Cleaner сохраняется в `cleaner_rollback` и портится — прежний
 #: код отвечает «токен не расшифрован». SQL не может проверить зашифрованный флажок принудительного режима, поэтому
 #: при наличии настроек шлюза сохранению и блокировке подлежат все API-подключения. Повтор не затирает сохранённое.
-ROLLBACK_66 = """BEGIN;
-INSERT OR IGNORE INTO cleaner_rollback(connection_id, token_enc)
-  SELECT id, token_enc FROM connections WHERE token_enc != X'00' AND
-    (via_cleaner = 1 OR EXISTS (SELECT 1 FROM settings WHERE key = 'cleaner_gateway'));
-UPDATE connections SET token_enc = X'00' WHERE id IN (SELECT connection_id FROM cleaner_rollback);
-COMMIT;
-"""
+ROLLBACK_66 = core.CLEANER_ROLLBACK_66
 
 #: После возврата вперёд (выполняет `forward` при старте службы): ключи из `cleaner_rollback`. Ключ, введённый заново
 #: прежним кодом, не затирается.
-FORWARD_66 = """BEGIN;
-UPDATE connections SET token_enc = (SELECT b.token_enc FROM cleaner_rollback b WHERE b.connection_id = connections.id)
- WHERE token_enc = X'00' AND id IN (SELECT connection_id FROM cleaner_rollback);
-DELETE FROM cleaner_rollback;
-COMMIT;
-"""
+FORWARD_66 = core.CLEANER_FORWARD_66
 
 
 def forward() -> None:
     """Восстановить ключи после отката 66 и сохранить флажки сохранившихся настроек при старте службы."""
-    if count := core.cleaner_recover_keys(state.DB, FORWARD_66):
-        log.info("cleaner: после отката возвращено ключей %d", count)
-    core.cleaner_recover_policy(state.DB, _settings_row(), POLICY_KEY, _saved_policy, settings, _policy_value)
+    core.cleaner_restore_settings(state.DB, (SETTINGS_KEY, POLICY_KEY), settings,
+                                  (core.cleaner_saved_policy, core.cleaner_policy_value), log)
 
 
 class SettingsIn(BaseModel):
@@ -105,27 +94,13 @@ class SettingsIn(BaseModel):
 _WARNED: list = []
 
 
-def _settings_row():
-    if state.DB is None:
-        return None
-    return core.cleaner_configuration(state.DB, POLICY_KEY, SETTINGS_KEY)
-
-
-def _policy_value(blob: bytes, config: dict) -> str:
-    return core.cleaner_policy_value(blob, config)
-
-
-def _saved_policy(row) -> dict:
-    return core.cleaner_saved_policy(row)
+_policy_value = core.cleaner_policy_value  # Также используется при восстановлении резервной копии.
 
 
 def settings() -> dict:
     """При смене ключа сохраняем флажки, а адрес и служебный ключ запрашиваем заново."""
-    config = core.cleaner_read_settings(_settings_row(), security.decrypt, (InvalidToken, TypeError, ValueError))
-    if config["reenter"] and not _WARNED:
-        _WARNED.append(True)
-        log.warning("cleaner settings: not decryptable with the current data key")
-    return config
+    return _replies.settings(state.DB, (SETTINGS_KEY, POLICY_KEY), security.decrypt,
+                             (InvalidToken, TypeError, ValueError), _WARNED)
 
 
 def public_settings() -> dict:
@@ -242,35 +217,8 @@ def refuse_forced(conn: "connections.Connection", section: str, model: str) -> N
     core.cleaner_check_delivery(conn, section, model, False, (forced_refusal, is_external), OCR_PRIVATE, HTTPException)
 
 
-def _bad(code: str, message: str) -> HTTPException:
-    return HTTPException(422, {"code": code, "message": message})
-
-
-def _address(text: str) -> str:
-    """Адрес Cleaner: http(s)://хост[:порт] без `/`, пути и логина; пустой — Cleaner не задан. Только из списка."""
-    try:
-        return core.cleaner_address(text, upstream)
-    except ValueError as exc:
-        raise _bad(*exc.args) from None
-
-
-def _key(text: str) -> str:
-    secret = core.connection_secret(text)
-    if secret is None:
-        raise _bad("key", "служебный ключ — 1–512 печатных знаков ASCII")
-    return secret
-
-
 def save_settings(body: SettingsIn) -> dict:
-    try:
-        moved, changed, enforce, web = core.cleaner_apply_settings(
-            state.DB, body, settings(), (SETTINGS_KEY, POLICY_KEY), (_address, _key, security.encrypt))
-    except ValueError as exc:
-        raise _bad("cleaner", str(exc)) from None
-    log.info("cleaner: настройки сохранены: адрес %s, ключ %s, принудительный режим %s, веб только через Cleaner %s",
-             "изменён" if moved else "прежний", "изменён" if changed else "прежний",
-             "включён" if enforce else "выключен", "включён" if web else "выключен")
-    return public_settings()
+    return _replies.save_settings(state.DB, body, (SETTINGS_KEY, POLICY_KEY), settings, security.encrypt)
 
 
 def _unset() -> HTTPException:
@@ -279,12 +227,7 @@ def _unset() -> HTTPException:
 
 async def check() -> dict:
     """Самопроверка шлюза Cleaner служебным ключом: `{ok, checks[]}`; недоступный Cleaner — 502 словами."""
-    config = settings()
-    if config["reenter"]:
-        raise HTTPException(503, {"code": "cleaner_reenter",
-                                  "message": "Ключ сервера сменился: введите настройки Cleaner заново"})
-    if not core.cleaner_ready(config):
-        raise _unset()
+    config = _replies.config(settings(), None)
     try:
         response = await upstream.request(_gateway(config["base_url"]), "GET", config["base_url"] + CHECK_PATH, keyless=True,
                                           headers={KEY_HEADER: config["key"]}, timeout=CHECK_TIMEOUT)
@@ -293,13 +236,7 @@ async def check() -> dict:
     except httpx.HTTPError:
         log.warning("cleaner check: unreachable")
         raise HTTPException(502, {"code": "cleaner", "message": "Cleaner недоступен"}) from None
-    try:
-        return core.cleaner_self_check(response, upstream, refusal, ROLE)
-    except ValueError as exc:
-        if response.status_code not in (401, 403):
-            log.warning("cleaner check: code %d", response.status_code)
-        code, message = exc.args
-        raise HTTPException(502, {"code": code, "message": message}) from None
+    return _replies.check(response, refusal, ROLE)
 
 
 # ---- запросы к шлюзу: контекст, ход, отказы словами ----------------------------------
@@ -324,16 +261,12 @@ def _gateway(base_url: str) -> "connections.Connection":
     подключение провайдера в `upstream` не попадает вовсе."""
     from connections import Connection
 
-    return Connection(0, None, "Cleaner", "openai", base_url, frozenset(), True,
-                      server_only=True, cleaner=True)
+    return core.cleaner_connection(Connection, None, base_url, True)
 
 
 def _config() -> dict:
     """Адрес и служебный ключ для запроса пользователя; не заданы (или не расшифровались) — отказ, данные не уходят."""
-    config = settings()
-    if not core.cleaner_ready(config):
-        raise HTTPException(503, {"code": "cleaner_unset", "message": UNSET})
-    return config
+    return _replies.config(settings(), UNSET)
 
 
 def _headers(config: dict, conn: "connections.Connection", remote: "str | None", hold: Iterable[str]) -> dict[str, str]:
@@ -411,12 +344,9 @@ async def models(conn: "connections.Connection") -> list[dict]:
     except httpx.HTTPError as e:
         log.warning("cleaner models: connection %d unreachable", conn.id)
         raise HTTPException(502, {"code": "upstream", "message": down(e, CONTEXT_TIMEOUT.read)}) from None
-    if not response.is_success:
-        log.info("cleaner models: connection %d code %d", conn.id, response.status_code)
-        raise HTTPException(502, {"code": "upstream", "message": failure(response, conn)})
     from connections import model_items
 
-    return model_items(upstream.json_body(response).get("data"))
+    return _replies.models(response, conn, failure, model_items)
 
 
 def _owner(resource: str, item_id: str) -> "int | None":
@@ -434,13 +364,7 @@ async def _create(config: dict) -> str:
     except httpx.HTTPError:
         log.warning("cleaner: контекст не создан — Cleaner недоступен")
         raise HTTPException(502, {"code": "cleaner", "message": DOWN}) from None
-    if not response.is_success:
-        log.info("cleaner: контекст не создан — код %d", response.status_code)
-    try:
-        return core.cleaner_created_context(response, upstream.json_body, words, (KEY_REFUSED, ROLE, BAD_ID))
-    except ValueError as exc:
-        code, message = exc.args
-        raise HTTPException(502, {"code": code, "message": message}) from None
+    return _replies.created(response, words, (KEY_REFUSED, ROLE, BAD_ID))
 
 
 async def context(conn: "connections.Connection", resource: str, item_id: str) -> str:
@@ -460,13 +384,7 @@ async def context(conn: "connections.Connection", resource: str, item_id: str) -
                 return remote
             remote = await _create(config)
             record = uuid.uuid4().hex, remote, clock.NOW()
-            fresh = settings()
-            with state.transaction():  # Контекст и отметка маршрута должны сохраниться вместе.
-                saved = core.cleaner_commit_route(state.DB, key, owner, record, config, fresh, (_owner, security.encrypt))
-            if not saved:              # Запись очереди удаления уже зафиксирована.
-                raise HTTPException(409, {"code": "changed", "message": CHANGED})
-            log.info("cleaner: контекст для %s %s создан", resource, item_id[:8])
-            return remote
+            return _replies.store(state.DB, key, owner, record, (config, settings()), (_owner, security.encrypt, CHANGED))
     finally:
         core.cleaner_route_unlock(LOCKS, key)
 
@@ -502,12 +420,7 @@ async def sent(value: str, *, admin: bool = False) -> dict:
     except httpx.HTTPError:
         log.warning("cleaner sent: unreachable")
         raise HTTPException(502, {"code": "cleaner", "message": "Cleaner недоступен"}) from None
-    if response.status_code == 404:
-        raise HTTPException(410, {"code": "journal_gone", "message": JOURNAL_GONE})
-    if not response.is_success:
-        log.info("cleaner sent: code %d", response.status_code)
-        raise HTTPException(502, {"code": "cleaner", "message": words(response)})
-    return core.cleaner_view(upstream.json_body(response), redact)
+    return _replies.journal(response, redact, words, JOURNAL_GONE)
 
 
 def forget(conn: "connections.Connection", resource: str, item_id: str) -> None:

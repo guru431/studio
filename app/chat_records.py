@@ -98,12 +98,7 @@ def _thinking_mode(conn, model):
     return core.dialog_reasoning_mode(conn, model, profiles.thinking_mode, model_options.api_id, sections.is_local)
 
 
-def reasoning_options(conn, model, row, tool=None):
-    if conn is None:
-        return core.reasoning_options(row, None, mcp_sections.chat_controls(tool)["thinking_ok"], None)
-    mode = _thinking_mode(conn, model)
-    provider = capabilities.profile(conn) if not mode and profiles.effort_ok(conn) else None
-    return core.reasoning_options(row, mode, False, provider)
+reasoning_options = core.chat_reasoning_options
 
 
 def _chat_pair(user_id: int, conn_id: "int | None", model: "str | None") -> tuple[Connection, str]:
@@ -164,15 +159,10 @@ def _attachment_out(a, scans: dict | None = None, sources: set | None = None, re
     return core.dialog_attachment_card(state.DB, a, scans, sources, rescan, excerpts, ocr.pending)
 
 
-def _sane(text: str) -> str:
-    """Текст модели без одиночных суррогатов UTF-16 (`\\ud800` в JSON потока): SQLite такой не кодирует, и ответ
-    навсегда остался бы `streaming`. Пара суррогатов — свой символ, одиночный — U+FFFD."""
-    return core.sane_text(text)
+_sane = core.sane_text
 
 
-def _sane_strings(obj: dict) -> dict:
-    """`object_hook` разбора куска потока: строки объекта — `_sane`."""
-    return core.sane_strings(obj)
+_sane_strings = core.sane_strings
 
 
 def _finish(message_id: str, chat_id: str, content: str, status: str, reasoning: "str | None" = None,

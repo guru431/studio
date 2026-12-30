@@ -12,6 +12,42 @@ use pyo3::types::PyDict;
 type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 
+/// One ordered catalogue for model declarations, tool routing and hold lists.
+fn register_tools(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
+    let specs = PyDict::new(py);
+    let names = PyDict::new(py);
+    for (kind, function, description, parameter, hint) in [
+        (
+            "search",
+            "web_search",
+            "Найти в интернете свежие или внешние сведения. Вызывай, только когда для ответа нужны свежие данные или сведения, которых нет в разговоре, или пользователь просит поискать.",
+            "query",
+            "поисковый запрос",
+        ),
+        (
+            "page",
+            "read_page",
+            "Прочитать веб-страницу по адресу: тот, что дал пользователь, или из результатов поиска.",
+            "url",
+            "адрес страницы, http или https",
+        ),
+        (
+            "youtube",
+            "youtube_subtitles",
+            "Прочитать содержание ролика YouTube по его субтитрам: того, что дал пользователь, или из результатов поиска.",
+            "url",
+            "адрес ролика YouTube",
+        ),
+    ] {
+        names.set_item(function, kind)?;
+        specs.set_item(kind, (function, description, parameter, hint))?;
+    }
+    m.add("WEB_KINDS", specs.keys().to_tuple())?;
+    m.add("WEB_NAMES", names)?;
+    m.add("WEB_SPECS", specs)
+}
+
 #[pyfunction]
 fn web_arguments<'py>(arguments: &Value<'py>) -> PyResult<Option<Dict<'py>>> {
     let py = arguments.py();
@@ -255,6 +291,7 @@ pub(super) fn approved_files(metadata: &Value<'_>, size: u64) -> PyResult<bool> 
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    register_tools(m)?;
     m.add_function(wrap_pyfunction!(web_arguments, m)?)?;
     m.add_function(wrap_pyfunction!(web_call_plan, m)?)?;
     m.add_function(wrap_pyfunction!(web_call_arguments, m)?)?;

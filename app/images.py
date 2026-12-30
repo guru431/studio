@@ -55,7 +55,6 @@ import logging
 import os
 import secrets
 import uuid
-from dataclasses import dataclass
 from typing import Literal
 
 import httpx
@@ -80,8 +79,7 @@ from http_json import JSONResponse
 from studio_native import core
 import upstream
 from connections import Connection
-from image_upload import (MAX_BODY, MAX_UPLOAD, VIDEO_PIXELS, VIDEO_UPLOAD, UploadError, image_size, prepare_mask,
-                          restrict_edit)
+from image_upload import MAX_BODY, MAX_UPLOAD, VIDEO_PIXELS, VIDEO_UPLOAD, UploadError, image_size, prepare_mask
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/images")
@@ -166,43 +164,7 @@ TEXT_WORDS = {"description": ("описание готово", "описание
               "translation": ("перевод готов", "перевод уже выдан", "модель не вернула перевод")}
 
 
-@dataclass
-class Job:
-    id: str
-    user_id: int
-    conn: Connection
-    model: str
-    prompt: str
-    size: str
-    seed: int
-    started: float
-    state: str = "working"
-    detail: str = WORKING
-    finished_at: "float | None" = None
-    task: "asyncio.Task | None" = None
-    image: bytes | None = None
-    strength: float = 0.65
-    mask: bytes | None = None
-    kind: str = "generation"                 # generation | edit | description | translation
-    description: str | None = None
-    delivered_at: float | None = None        # первая выдача текста: от неё — TEXT_KEEP_SEC
-    truncated: bool = False
-    description_started: bool = False
-    source_media_id: str | None = None
-    media_id: str | None = None              # готовая картинка в media (вместо прежнего png в памяти)
-    mask_media_id: str | None = None
-    series: "list[Job] | None" = None        # все строки серии по порядку (п. 8 шапки)
-    resumed: bool = False                    # повтор после перезапуска (п. 10 шапки)
-    upscale_scale: float | None = None
-
-    @property
-    def gateway_model(self) -> str:
-        """Модель в запросе сервиса, по настройке снимка подключения."""
-        return model_options.api_id(self.conn, "photo", self.model)
-
-    @property
-    def options(self) -> dict:
-        return model_options.get(self.conn, "photo", self.model)
+Job = core.PhotoJob
 
 
 JOBS: dict[str, Job] = {}
@@ -335,11 +297,7 @@ def resume() -> None:
 
 def _cancel(job: Job) -> None:
     """Идущее — «отменяется» (run_job дождётся запроса и освободит карту), в очереди — сразу «отменено»."""
-    change = core.photo_cancel(job, CANCELLING, clock.NOW)
-    if change:
-        _store(job)
-    if change == "cancelling":
-        log.info("задание %s: отменяется", job.id[:8])
+    core.photo_cancel_job(job)
 
 
 def forget_user(user_id: int) -> None:
@@ -602,40 +560,29 @@ async def current_text(request: Request):
 async def release_card(request: Request):
     """Освобождает настроенные слоты фото-подключения администратора, с итогом по каждому."""
     import ocr                                   # ocr → speech → images: не при загрузке модуля
-    conn = next(_photo_gateways(auth.require_admin(request).id), None)
-    if conn is None:
-        raise HTTPException(409, {"code": "no_gateway", "message": "настройте шлюз слотов в разделе «Фото»"})
     loop = asyncio.get_running_loop()
-    deadline = loop.time() + RELEASE_BUDGET_SEC
-    photo_options = model_options.for_section(conn, "photo")
-    targets, labels = core.photo_release(photo_options)
-    results = {}
-    for name, slot, description in targets:
+    plan = core.PhotoRelease(request, loop.time, RELEASE_BUDGET_SEC)
+    conn, deadline = plan.conn, plan.deadline
+    for name, slot, description in plan.targets:
         try:
             if loop.time() >= deadline:
                 raise TimeoutError
             async with asyncio.timeout_at(deadline):
                 r = await release_description(conn, name) if description else await release(conn, slot)
-        except TimeoutError:
-            results[name] = {"state": "error", "message": "истекло время освобождения слотов"}
-            continue
-        except (httpx.HTTPError, upstream.UpstreamRefused) as e:
-            results[name] = {"state": "error", "message": f"шлюз недоступен: {type(e).__name__}"}
-            continue
-        # Несколько операций могут занимать один слот. Причину занятости сообщает шлюз.
-        results[name] = core.photo_release_result(r, conn, upstream)
-    ocr_options = model_options.for_section(conn, "ocr")
-    name = core.photo_release_ocr(ocr_options, results, labels)
+        except (TimeoutError, httpx.HTTPError, upstream.UpstreamRefused) as error:
+            r = error
+        plan.accept(name, r)
+    name = plan.ocr()
     if name is not None:
         try:
             if loop.time() >= deadline:
                 raise TimeoutError
             async with asyncio.timeout_at(deadline):
-                results[name] = await ocr.release_now(conn)
-        except TimeoutError:
-            results[name] = {"state": "error", "message": "истекло время освобождения слотов"}
-    log.info("освобождение карты кнопкой: подключение %d, слотов %d", conn.id, len(results))
-    return {"results": results, "labels": labels}
+                r = await ocr.release_now(conn)
+        except TimeoutError as error:
+            r = error
+        plan.accept(name, r)
+    return plan.finish()
 
 
 @router.get("/{image_id}")
@@ -778,10 +725,7 @@ async def generate(job: Job) -> "tuple[bytes, int | None, str]":
     except (httpx.HTTPError, upstream.UpstreamRefused) as e:
         raise core.photo_gateway_failure(job.conn, e, timeout, False) from None
     png, seed = core.photo_read_result(r, job.conn, upstream, _png, False, JobError)
-    mime = await asyncio.to_thread(_picture, png)       # до слияния: битое там было бы «сбоем службы»
-    if job.mask is not None:
-        png, mime = await asyncio.to_thread(restrict_edit, job.image, png, job.mask), "image/png"
-    return png, seed, mime
+    return await asyncio.to_thread(core.photo_apply_edit, png, job.image, job.mask, seed)
 
 
 async def describe(job: Job):
@@ -855,7 +799,7 @@ async def _reload(job: Job) -> None:
 async def run_job(job: Job) -> None:
     outcome = core.PhotoOutcome(job)
     picture = None
-    try:
+    with job:
         try:
             if outcome.text:
                 await describe(job)
@@ -880,9 +824,3 @@ async def run_job(job: Job) -> None:
                 await media.delete_async(job.user_id, mid)
             if core.photo_cancel_release(job, description_cleanup):
                 job.state, job.detail = "cancelled", await release_after_cancel(job)
-    except asyncio.CancelledError:                    # остановка службы — для истории это перезапуск
-        core.photo_stopped(job, TEXT_KINDS, INTERRUPTED, RESTARTING)
-        raise
-    finally:
-        core.photo_finished(job, clock.NOW())
-        _store(job)

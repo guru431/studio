@@ -21,10 +21,7 @@ class ReportedParams(SamplingParams):
     reasoning_effort: Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"] | None = None
 
 
-def reported(raw):
-    """Retain only well-typed parameter values explicitly reported by a provider."""
-    return core.reported_params(raw)
+reported = core.reported_params
 
 
-def catalogue(raw):
-    return core.sampling_catalog(raw)
+catalogue = core.sampling_catalog

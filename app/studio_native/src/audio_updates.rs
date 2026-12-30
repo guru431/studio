@@ -31,7 +31,11 @@ pub(super) fn speech_move_to_trash<'py>(
 }
 
 #[pyfunction]
-fn transcript_rename<'py>(db: &Obj<'py>, name: &Obj<'py>, transcript: &Obj<'py>) -> PyResult<()> {
+pub(super) fn transcript_rename<'py>(
+    db: &Obj<'py>,
+    name: &Obj<'py>,
+    transcript: &Obj<'py>,
+) -> PyResult<()> {
     db.run(
         "UPDATE transcripts SET name = ? WHERE id = ?",
         (name, transcript),
@@ -54,7 +58,7 @@ pub(super) fn transcript_apply_edits<'py>(
 }
 
 #[pyfunction]
-fn transcript_restore_text<'py>(
+pub(super) fn transcript_restore_text<'py>(
     db: &Obj<'py>,
     text: &Obj<'py>,
     transcript: &Obj<'py>,
@@ -90,7 +94,7 @@ fn transcript_interrupted<'py>(
 }
 
 #[pyfunction]
-fn transcript_discard_edits<'py>(db: &Obj<'py>, transcript: &Obj<'py>) -> PyResult<()> {
+pub(super) fn transcript_discard_edits<'py>(db: &Obj<'py>, transcript: &Obj<'py>) -> PyResult<()> {
     db.run(
         "UPDATE transcripts SET edits = NULL WHERE id = ?",
         (transcript,),

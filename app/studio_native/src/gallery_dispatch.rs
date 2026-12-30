@@ -65,7 +65,7 @@ fn gallery_active_videos<'py>(db: &Obj<'py>, uid: &Obj<'py>, clause: &str) -> Py
 }
 
 #[pyfunction]
-fn gallery_release_video(db: &Obj<'_>, id: &Obj<'_>, clause: &str) -> PyResult<()> {
+pub(super) fn gallery_release_video(db: &Obj<'_>, id: &Obj<'_>, clause: &str) -> PyResult<()> {
     db.run(
         &format!("DELETE FROM videos WHERE id = ? AND gateway_id IS NULL AND {clause}"),
         (id,),

@@ -2,22 +2,81 @@
 use crate::response::usage_detail;
 use crate::sqlite::Obj;
 use crate::streaming::offered_calls;
+use crate::text::word;
 use crate::tool_execution::turn_part_start;
 use crate::turn::spec_tokens;
 use crate::turn_cycles::{round_free_images, round_request, round_tools};
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PySlice};
+use pyo3::types::{PyDict, PyList, PySlice, PyString};
 
 type List<'py> = Bound<'py, PyList>;
 type Handlers<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
+
+// Python re.I сопоставляет с ASCII также четыре не-ASCII буквы.
+fn folded(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            'İ' | 'ı' => 'i',
+            'ſ' => 's',
+            'K' => 'k',
+            _ => c.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
+pub(super) fn context_refusal(text: &str) -> bool {
+    let text = folded(text);
+    [
+        "context length",
+        "context_length",
+        "context window",
+        "maximum context",
+        "too many tokens",
+        "prompt is too long",
+        "input is too long",
+    ]
+    .iter()
+    .any(|phrase| text.contains(phrase))
+}
+
+// Сопоставляем только целые слова в одной строке вне границ объектов JSON.
+// Интервал измеряется в знаках, в том числе в сообщениях с нелатинским текстом.
+fn usage_refusal(text: &str, marks: &[String], rejected: &[String]) -> bool {
+    let folded = folded(text);
+    for line in folded.split(['\r', '\n', '{', '}']) {
+        let mut last = [None, None];
+        let mut previous_word = false;
+        for (index, (offset, ch)) in line.char_indices().enumerate() {
+            let start = !previous_word && word(ch);
+            previous_word = word(ch);
+            if !start {
+                continue;
+            }
+            let tail = &line[offset..];
+            for (kind, words) in [marks, rejected].into_iter().enumerate() {
+                let Some(found) = words.iter().find(|s| {
+                    tail.strip_prefix(s.as_str())
+                        .is_some_and(|rest| !rest.chars().next().is_some_and(word))
+                }) else {
+                    continue;
+                };
+                if last[1 - kind].is_some_and(|end| (end..=end + 48).contains(&index)) {
+                    return true;
+                }
+                last[kind] = Some(index + found.len());
+            }
+        }
+    }
+    false
+}
 
 #[pyfunction]
 fn dialog_usage_refused(
     response: &Obj<'_>,
     upstream: &Obj<'_>,
-    marks: &Obj<'_>,
-    refusal: &Obj<'_>,
+    marks: Vec<String>,
+    rejected: Vec<String>,
 ) -> PyResult<bool> {
     let py = response.py();
     if !matches!(
@@ -29,7 +88,7 @@ fn dialog_usage_refused(
     let body = upstream.call_method1("json_body", (response,))?;
     let detail = body.call_method1("get", ("detail",))?;
     if let Ok(items) = detail.cast::<PyList>() {
-        return usage_detail(items, marks.extract()?);
+        return usage_detail(items, marks);
     }
     let words = if body.is_truthy()? {
         upstream.call_method("message", (response,), Some(&obj!(py,"body"=>body)))?
@@ -38,7 +97,12 @@ fn dialog_usage_refused(
             .getattr("text")?
             .get_item(PySlice::new(py, 0, 300, 1))?
     };
-    Ok(words.is_truthy()? && refusal.call_method1("search", (words,))?.is_truthy()?)
+    Ok(words.is_truthy()?
+        && usage_refusal(
+            &words.cast::<PyString>()?.to_string_lossy(),
+            &marks,
+            &rejected,
+        ))
 }
 
 fn active_tools<'py>(task: &Obj<'py>) -> PyResult<Obj<'py>> {

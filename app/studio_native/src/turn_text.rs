@@ -101,7 +101,7 @@ fn turn_thought_end(task: &Value<'_>, now: &Value<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn turn_card_wait(
+pub(super) fn turn_card_wait(
     previous: Option<(f64, f64)>,
     now: f64,
     holding: bool,

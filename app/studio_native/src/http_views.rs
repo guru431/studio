@@ -205,6 +205,7 @@ pub fn login_target(
     Ok(format!("/{value}"))
 }
 
+/// 'phone' | 'computer' по User-Agent входа; пусто — None. Грубо: «версия для ПК» на телефоне — компьютер.
 #[pyfunction]
 pub fn device_class(user_agent: Option<&str>) -> Option<&'static str> {
     let agent = user_agent.filter(|s| !s.is_empty())?;

@@ -142,7 +142,11 @@ fn audio_retry_card(
 }
 
 #[pyfunction]
-fn audio_job_error<'py>(job: &Obj<'py>, err: &Obj<'py>, recording: bool) -> PyResult<Outcome<'py>> {
+pub(super) fn audio_job_error<'py>(
+    job: &Obj<'py>,
+    err: &Obj<'py>,
+    recording: bool,
+) -> PyResult<Outcome<'py>> {
     let app = service(job.py(), recording)?;
     let expected = err.is_instance(&app.getattr("JobError")?)?
         || err.is_instance(&app.getattr("audio")?.getattr("AudioError")?)?

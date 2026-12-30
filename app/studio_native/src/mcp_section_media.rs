@@ -1,4 +1,5 @@
 //! Вложения и задания мультимедийных разделов MCP. Сервер читает потоки и управляет отменой.
+use crate::bounded_body::BoundedBody;
 use crate::contracts::{clean, mcp_artifacts};
 use crate::mcp_activity::{mcp_claim_speech_part, mcp_wait_speech_part};
 use crate::mcp_exchange::mcp_entry;
@@ -164,6 +165,39 @@ fn mcp_srt_id(data: &Obj<'_>, srt: &str) -> PyResult<Option<String>> {
         .find_map(|(id, mime, name)| {
             (mime == srt || name.to_lowercase().ends_with(".srt")).then_some(id)
         }))
+}
+
+#[pyfunction]
+fn mcp_srt_request<'py>(
+    session: &Obj<'py>,
+    data: &Obj<'py>,
+    mime: &str,
+    headers: &Obj<'py>,
+    maximum: usize,
+) -> PyResult<Option<(String, Dict<'py>, BoundedBody)>> {
+    let Some(id) = mcp_srt_id(data, mime)? else {
+        return Ok(None);
+    };
+    // Маршрут берём из контракта, а не из недоверенной выдачи.
+    let py = session.py();
+    let base = session.call_method("headers", (), Some(&obj!(py, "rpc"=>false)))?;
+    let fields = headers.call1((base,))?;
+    fields.set_item("Accept-Encoding", "identity")?;
+    let outgoing = py
+        .get_type::<PyDict>()
+        .call1((fields,))?
+        .cast_into::<PyDict>()?;
+    Ok(Some((
+        format!("/artifacts/{id}/content"),
+        outgoing,
+        BoundedBody::new(maximum),
+    )))
+}
+
+#[pyfunction]
+fn mcp_srt_text(raw: &[u8]) -> String {
+    let content = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw);
+    String::from_utf8_lossy(content).into_owned()
 }
 
 #[pyfunction]
@@ -375,6 +409,8 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mcp_mask_source, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_voice_parameters, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_srt_id, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_srt_request, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_srt_text, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_transcript_files, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_audio_files, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_transcript_turns, m)?)?;

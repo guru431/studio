@@ -15,7 +15,6 @@ import clock
 import connections
 import operations
 import security
-import sections
 import state
 import upstream
 from studio_native import core
@@ -124,8 +123,7 @@ def _secret(row) -> str:
 
 
 async def _call(uid: int, base_url: str, key: str, method: str, path: str, **kwargs) -> dict:
-    conn = connections.Connection(0, uid, "Cleaner", "openai", base_url, frozenset(),
-                                  upstream.is_allowed(base_url), server_only=True, cleaner=True)
+    conn = core.cleaner_connection(connections.Connection, uid, base_url, upstream.is_allowed(base_url))
     auth_message = ("Cleaner не подтвердил доступ через Studio"
                     if key.startswith(cleaner_oidc.MANUAL_TOKEN_PREFIX) else None)
     return await cleaner_client.call(conn, method, "/manual" + path, auth=f"Bearer {key}",
@@ -139,32 +137,16 @@ def _credentials(request, uid):
     return credentials
 
 
-async def _current_call(request: Request, method: str, path: str, **kwargs) -> tuple[str, dict]:
-    uid = request.state.user.id
-    operations.check(uid)
-    address, token, access = _credentials(request, uid)
-    result = await _call(uid, address, token, method, path, **kwargs)
-    operations.check(uid)
-    if access is not None and access != _active(uid):
-        raise cleaner_client.refused("Подключение изменилось: проверьте запрос ещё раз")
-    return address, result
+async def _current_call(request: Request, method: str, path: str, *, chat_id=None, **kwargs) -> tuple[str, dict]:
+    plan = core.CleanerManualRequest(state.DB, request, chat_id, path, _STUDIO_CONNECTION,
+                                     (_credentials, _studio_token, _secret), (operations.check, HTTPException))
+    result = await _call(plan.uid, plan.address, plan.token, method, plan.path, **kwargs)
+    return plan.address, plan.finish(state.DB, method, result, (operations.check, cleaner_client.refused, HTTPException))
 
 
 async def _chat(request: Request, chat_id: str, method: str, path: str = "", **kwargs) -> dict:
-    uid = request.state.user.id
-    operations.check(uid)
-    row = _reference(uid, chat_id)
-    if row is None:
-        if request.query_params.get("unified") != "1":
-            _context(uid, chat_id)
-        address, result = await _current_call(request, method, f"/chats/{chat_id}{path}", **kwargs)
-        return core.cleaner_manual_view(result, address, chat_id) if method == "GET" else result
-    address = row["base_url"]
-    token = _studio_token(request, address) if row["connection_id"] == _STUDIO_CONNECTION else _secret(row)
-    result = await _call(uid, address, token, method, f'/chats/{row["remote_id"]}{path}', **kwargs)
-    operations.check(uid)
-    _context(uid, chat_id)
-    return core.cleaner_manual_view(result, address, row["remote_id"]) if method == "GET" else result
+    _, result = await _current_call(request, method, path, chat_id=chat_id, **kwargs)
+    return result
 
 
 @router.get("/access")
@@ -174,14 +156,8 @@ async def access(request: Request):
 
 @router.post("/workspace")
 async def workspace(request: Request, response: Response):
-    address = workspace_origin()
-    if not address:
-        return {"url": ""}
-    token = cleaner_oidc.workspace_access(request.state.digest)
-    if token is None:
-        raise cleaner_client.refused("Откройте сессию Studio заново", 401)
-    response.headers["Cache-Control"] = "no-store"
-    return {"url": f"{address}/studio/workspace", "grant": token}
+    return core.cleaner_workspace_grant(workspace_origin(), request.state.digest, response.headers,
+                                        cleaner_oidc.workspace_access, cleaner_client.refused)
 
 
 @router.put("/access")
@@ -191,15 +167,8 @@ async def save_access(body: AccessIn, request: Request):
     address, key, current = core.cleaner_manual_settings(uid, body, connections, httpx.URL, _active, _secret)
     result = await _call(uid, address, key, "GET", "/access")
     auth.recheck(request)
-    owner = core.cleaner_manual_owner(result)
-    if owner is None:
-        raise cleaner_client.refused("Cleaner вернул неверные данные учётки", 502)
-    operations.check(uid)
-    if current != _active(uid):
-        raise cleaner_client.refused("Подключение изменилось: проверьте запрос ещё раз")
-    encrypted = security.encrypt(key)
-    with sections.transaction():
-        core.cleaner_manual_activate(state.DB, uid, address, owner, encrypted)
+    core.cleaner_confirm_manual(state.DB, uid, result, (address, key, current),
+                                (operations.check, cleaner_client.refused, security.encrypt))
     return _access_status(uid)
 
 

@@ -8,7 +8,8 @@ use crate::{
     translation_delivery::translation_upload_name,
     translation_intake::{
         fail, translation_is_photo, translation_layout_mime, translation_prior_input,
-        translation_read_layer, translation_reader_access, translation_source_text,
+        translation_read_layer, translation_read_plan, translation_reader_access,
+        translation_source_text,
     },
     translation_jobs::translation_name,
     translation_pieces::{translation_layout, translation_text_input},
@@ -20,6 +21,8 @@ use pyo3::types::{PyDict, PyString};
 type Pair<'py> = (Obj<'py>, Obj<'py>);
 type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Options<'py> = (Pair<'py>, Triple<'py>);
+type Reader<'py> = (&'static str, String, Option<Obj<'py>>);
+type Material<'py> = (Obj<'py>, String, Triple<'py>);
 
 fn options<'py>(
     app: &Obj<'py>,
@@ -190,6 +193,138 @@ fn translation_upload_plan(
     };
     let (stored, conversion) = translation_upload_name(name.extract()?, &suffix, photo);
     Ok((photo, stored, suffix, conversion))
+}
+
+/// Разбор файла выполняется в пуле. Выбор подключения и проверка прав до
+/// и после записи файла остаются на том же потоке, что и соединение SQLite.
+#[pyclass(module = "studio_native._core")]
+struct TranslationUpload {
+    name: String,
+    #[pyo3(get)]
+    stored: String,
+    suffix: String,
+    conversion: Option<&'static str>,
+    photo: bool,
+}
+
+#[pymethods]
+impl TranslationUpload {
+    #[new]
+    fn new(name: &Obj<'_>, data: &Obj<'_>) -> PyResult<Self> {
+        let (photo, stored, suffix, conversion) = translation_upload_plan(name, data)?;
+        let name = if photo {
+            name.extract()?
+        } else {
+            stored.clone()
+        };
+        Ok(Self {
+            name,
+            stored,
+            suffix,
+            conversion,
+            photo,
+        })
+    }
+
+    #[getter]
+    fn office(&self) -> Option<(&str, &'static str)> {
+        self.conversion
+            .filter(|&target| target == ".docx")
+            .map(|target| (self.suffix.as_str(), target))
+    }
+
+    fn reader<'py>(&self, py: Python<'py>, uid: i64) -> PyResult<Reader<'py>> {
+        let app = py.import("translate")?;
+        if self.photo {
+            return Ok((
+                "photo",
+                self.name.clone(),
+                Some(app.call_method1("_photo_reader", (uid,))?),
+            ));
+        }
+        let stored = PyString::new(py, &self.stored);
+        translation_read_plan(
+            uid,
+            &stored,
+            &app.getattr("documents")?.getattr("SUFFIXES")?,
+            &app.getattr("sections")?.getattr("default")?,
+            &app.getattr("HTTPException")?,
+            app.getattr("FORMAT")?.extract()?,
+        )
+    }
+
+    fn unpack<'py>(
+        &self,
+        data: &Obj<'py>,
+        plan: (&str, &str, Obj<'py>),
+        layout: bool,
+    ) -> PyResult<Material<'py>> {
+        let py = data.py();
+        let app = py.import("translate")?;
+        let (mode, name, reader) = plan;
+        let none = py.None().into_bound(py);
+        if self.photo {
+            let render = app.getattr("ocr_render")?;
+            let png = match render.call_method1("photo_png", (data,)) {
+                Err(e) if e.is_instance(py, &render.getattr("ScanError")?) => {
+                    let error = e.value(py);
+                    return fail(
+                        &app.getattr("HTTPException")?,
+                        error.getattr("status")?.extract()?,
+                        "format",
+                        error.str()?.extract()?,
+                    );
+                }
+                other => other?,
+            };
+            return Ok((png, "image/png".into(), (none.clone(), none.clone(), none)));
+        }
+        let bytes = if self.conversion == Some(".srt") {
+            let text = app.getattr("documents")?.call_method1("_plain", (data,))?;
+            app.getattr("document_layout")?
+                .call_method1("from_vtt", (text,))?
+                .call_method0("encode")?
+        } else {
+            data.clone()
+        };
+        let (text, pages, _) = translation_read_input(mode, name, &bytes, &reader)?;
+        let (mime, source, blocks) = translation_file_body(
+            &PyString::new(py, &self.stored),
+            &bytes,
+            &text,
+            !pages.is_none(),
+            layout,
+        )?;
+        Ok((bytes, mime, (source, pages, blocks.unwrap_or(none))))
+    }
+
+    fn before_save(
+        &self,
+        uid: i64,
+        engine: Triple<'_>,
+        reader: &Obj<'_>,
+        content: Triple<'_>,
+    ) -> PyResult<()> {
+        translation_before_save(uid, engine, reader, self.photo || !content.1.is_none())
+    }
+
+    fn accept<'py>(
+        &self,
+        uid: i64,
+        options: Options<'py>,
+        media: &Obj<'py>,
+        content: Triple<'py>,
+        reader: &Obj<'py>,
+    ) -> PyResult<Obj<'py>> {
+        let py = media.py();
+        let kind = if self.photo { "photo" } else { "file" };
+        let file = (
+            PyString::new(py, kind).into_any(),
+            PyString::new(py, &self.name).into_any(),
+            media.clone(),
+        );
+        translation_after_save(uid, options, file, content, reader)
+    }
 }
 
 #[pyfunction]
@@ -483,6 +618,7 @@ fn translation_repeat_file<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<TranslationUpload>()?;
     m.add_function(wrap_pyfunction!(translation_submit, m)?)?;
     m.add_function(wrap_pyfunction!(translation_file_options, m)?)?;
     m.add_function(wrap_pyfunction!(translation_upload_plan, m)?)?;

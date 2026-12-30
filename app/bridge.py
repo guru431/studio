@@ -214,9 +214,7 @@ def _close_later(link: "Link", code: int) -> None:
     _background(link.close(code))
 
 
-def tag(digest: str) -> str:
-    """Признак сессии студии для моста: из него не получить ни дайджест, ни токен сессии."""
-    return core.agent_session_tag(digest)
+tag = core.agent_session_tag
 
 
 def device(request: Request) -> str:

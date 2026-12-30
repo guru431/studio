@@ -6,5 +6,5 @@ if find_spec(__name__ + "._core") is None:
 
 from . import _core as core
 
-if core.API != 15:
+if core.API != 16:
     raise ImportError("Пересоберите ядро Studio через app/studio_native/build.py")

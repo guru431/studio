@@ -101,6 +101,7 @@ pub fn knowledge_step<'py>(hits: &List<'py>) -> PyResult<Option<Dict<'py>>> {
     ))
 }
 
+/// Найденное в базах диалога — в начало сообщения пользователя хода (последнего в `messages`).
 #[pyfunction]
 pub fn knowledge_prefix<'py>(messages: &List<'py>, block: &str) -> PyResult<List<'py>> {
     if !block.is_empty() && !messages.is_empty() {
@@ -126,6 +127,8 @@ pub fn model_windows<'py>(items: &List<'py>) -> PyResult<Dict<'py>> {
     Ok(out)
 }
 
+/// Знаков в запросе к модели: текст сообщений, аргументы `tool_calls` и описания инструментов (JSON); в запросе
+/// есть картинка — None (её токены по знакам не посчитать).
 #[pyfunction]
 pub fn request_size(payload: &Dict<'_>) -> PyResult<Option<usize>> {
     let py = payload.py();

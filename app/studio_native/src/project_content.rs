@@ -26,13 +26,17 @@ fn content_groups<'py>(
 }
 
 #[pyfunction]
-fn content_chat_bases<'py>(db: &Obj<'py>, chat_id: &Obj<'py>, rows: &Obj<'py>) -> PyResult<()> {
+pub(super) fn content_chat_bases<'py>(
+    db: &Obj<'py>,
+    chat_id: &Obj<'py>,
+    rows: &Obj<'py>,
+) -> PyResult<()> {
     db.run("DELETE FROM chat_kbs WHERE chat_id = ?", (chat_id,))?;
     db.batch("INSERT INTO chat_kbs(chat_id, kb_id) VALUES (?, ?)", rows)
 }
 
 #[pyfunction]
-fn content_selection<'py>(
+pub(super) fn content_selection<'py>(
     db: &Obj<'py>,
     docs: &Dict<'py>,
     opts: &Obj<'py>,

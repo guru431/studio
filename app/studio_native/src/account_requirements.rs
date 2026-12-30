@@ -15,6 +15,7 @@ use std::collections::HashSet;
 type Dict<'py> = Bound<'py, PyDict>;
 type Pair<'py> = (Obj<'py>, Obj<'py>);
 
+/// Последний элемент X-Forwarded-For — его дописал Apache; начало мог прислать сам клиент.
 #[pyfunction]
 fn session_client_ip(request: &Obj<'_>) -> PyResult<Py<PyAny>> {
     let values = request

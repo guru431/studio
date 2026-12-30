@@ -51,6 +51,18 @@ pub(super) fn cleaner_authorize<'py>(
 type Grant<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
+fn cleaner_client_binding(cfg: &Obj<'_>) -> PyResult<String> {
+    let mut digest = Sha256::new();
+    for (i, attr) in ["issuer", "redirect_uri", "secret"].iter().enumerate() {
+        if i != 0 {
+            digest.update([0]);
+        }
+        digest.update(cfg.getattr(*attr)?.extract::<String>()?.as_bytes());
+    }
+    Ok(crate::digests::hex(digest.finalize().into()))
+}
+
+#[pyfunction]
 fn cleaner_grant<'py>(
     db: &Obj<'py>,
     session: &Obj<'py>,
@@ -70,6 +82,39 @@ fn cleaner_grant<'py>(
         format!("{scope}{}", binding.call0()?.extract::<&str>()?).into_pyobject(db.py())?;
     oidc_store_grant(db, &key, session, client.as_any(), &source, now, age)?;
     Ok(Some(token))
+}
+
+/// Workspace tickets are handed to Cleaner directly. The manual API also needs
+/// a proof of origin, while only the ticket digest is stored for redemption.
+#[pyfunction]
+fn cleaner_access_grant<'py>(
+    db: &Obj<'py>,
+    cfg: &Obj<'py>,
+    session: &Obj<'py>,
+    now: f64,
+    options: (&str, bool, f64),
+    callbacks: Grant<'py>,
+    mac: &Obj<'py>,
+) -> PyResult<Option<String>> {
+    if cfg.is_none() {
+        return Ok(None);
+    }
+    let (prefix, workspace, age) = options;
+    let scope = if workspace {
+        "workspace-grant:"
+    } else {
+        "manual:"
+    };
+    let Some(token) = cleaner_grant(db, session, now, age, prefix, scope, callbacks)? else {
+        return Ok(None);
+    };
+    if workspace {
+        return Ok(Some(token));
+    }
+    let key = cfg.getattr("secret")?.call_method1("encode", ("ascii",))?;
+    let value = PyBytes::new(db.py(), token.as_bytes());
+    let proof = mac.call1((key, value, "sha256"))?.call_method0("hex")?;
+    Ok(Some(format!("{token}.{proof}")))
 }
 
 type Exchange<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
@@ -129,6 +174,8 @@ fn cleaner_exchange<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(cleaner_client_binding, m)?)?;
+    m.add_function(wrap_pyfunction!(cleaner_access_grant, m)?)?;
     m.add_function(wrap_pyfunction!(cleaner_authorize, m)?)?;
     m.add_function(wrap_pyfunction!(cleaner_grant, m)?)?;
     m.add_function(wrap_pyfunction!(cleaner_exchange, m)?)?;

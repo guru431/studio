@@ -136,7 +136,7 @@ fn document_visible<'py>(
 }
 
 #[pyfunction]
-fn scan_page_access(
+pub(super) fn scan_page_access(
     db: &V<'_>,
     row: &V<'_>,
     sid: &V<'_>,

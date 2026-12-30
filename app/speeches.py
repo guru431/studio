@@ -33,7 +33,6 @@ import asyncio
 import logging
 import uuid
 from contextlib import AsyncExitStack
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -47,7 +46,6 @@ import cleaner_route
 import card
 import clock
 import connections
-import db
 import exports
 import lock_policy
 import mcp_client
@@ -130,22 +128,7 @@ class SayIn(BaseModel):
     chat_id: "str | None" = Field(default=None, max_length=64)
 
 
-@dataclass
-class Job:
-    id: str
-    user_id: int
-    conn: object
-    model: str
-    voice: str
-    text: str
-    stage: str = "готовлю"
-    stage_at: float = 0.0                             # начало «озвучиваю» или ожидания карты (card.py)
-    task: "asyncio.Task | None" = None
-    by_user: bool = False
-    files: list = field(default_factory=list)
-    ready: int = 0                                    # частей, уже записанных во временные файлы (слушать до склейки)
-    language: "str | None" = None
-    mcp_source: "dict | None" = None
+Job = core.SpeechJob
 
 
 JOBS: dict[str, Job] = {}
@@ -246,7 +229,7 @@ async def _say(job: Job, text: str, voice, label: str) -> tuple[bytes, str]:
         except speech.Busy:
             waited_from = core.audio_retry_card(job, False, waited_from, label)
             await clock.SLEEP(RETRY_SEC)
-            if model_options.get(job.conn, "speech", job.model).get("release_photo"):
+            if job.release_photo(model_options):
                 await speech.free_card(job.conn)
             _store(job, label)
 
@@ -271,9 +254,9 @@ async def _mcp_speaker(job: Job, stack: AsyncExitStack):
 
 async def run(job: Job) -> None:
     """Итог — в строку последним, после уборки временных файлов (п. 4 шапки)."""
-    outcome = ("error", INTERRUPTED, {})              # остановка службы
+    execution = core.AudioExecution(job)
     try:
-        try:
+        with execution:
             async with AsyncExitStack() as stack:
                 if job.mcp_source:
                     pieces, say = await _mcp_speaker(job, stack)
@@ -284,7 +267,7 @@ async def run(job: Job) -> None:
                             voice = await voices.reference(job.user_id, job.voice)
                         except HTTPException:
                             raise JobError("голос удалён") from None
-                        if model_options.get(job.conn, "speech", job.model).get("release_photo"):
+                        if job.release_photo(model_options):
                             await speech.free_card(job.conn)
                     else:
                         voice = job.voice
@@ -303,22 +286,15 @@ async def run(job: Job) -> None:
             duration = await audio.probe(out)
             data = await audio.file_io(out.read_bytes)
             media_id = await media.save_async(job.user_id, data, "audio/mpeg", f"speech-{job.id[:8]}.mp3")
-            outcome = ("done", "готово", {"media_id": media_id, "duration": duration})
+            execution.speech_saved(media_id, duration)
             log.info("озвучка %s: готова", job.id[:8])
-        except Exception as error:                   # задание не должно висеть после сбоя службы
-            outcome = core.audio_job_error(job, error, False)
-    except asyncio.CancelledError:
-        if not job.by_user:
-            raise
-        outcome = ("cancelled", "отменено", {})
     finally:
-        job.text = ""
         try:
             await audio.remove_temp(*job.files)
         except asyncio.CancelledError:
             pass
         finally:
-            dropped = core.audio_complete_job(job, outcome, False)
+            dropped = core.audio_complete_job(job, execution.outcome, False)
             await _drop(job.user_id, dropped)        # отмена посреди удаления файл не теряет: путь уже в очереди удаления
 
 
@@ -377,20 +353,17 @@ def _room(uid: int, chat_id: "str | None") -> None:
     core.speech_check_room(uid, chat_id, _full_queue, QUEUE_MAX, HTTPException)
 
 
-async def _input(uid: int, body: SpeechIn, chat_id: "str | None", request: Request, *, long: bool):
-    """Одинаковые проверки при новой записи (`long` — текст до LONG_MAX частями) и при её повторной озвучке
-    (одна запись, до `part_max`)."""
+async def _submit(body: SpeechIn, request: Request, sid: str | None = None):
+    """Доступ и параметры записи проверяются до и после получения ограничений инструмента MCP."""
     import mcp_sections
 
-    text = _text_of(body.text, LONG_MAX) if long else None
-    selection = mcp_sections.media_source_header(request)
-    if selection:
-        source = mcp_sections.pin_media_source(uid, "speech", selection)
-        async with mcp_sections.media_tool(uid, "speech", source) as (_, tool, _):
+    uid = request.state.user.id
+    plan = core.SpeechSubmission(uid, body, request, sid)
+    limit = None
+    if plan.source is not None:
+        async with mcp_sections.media_tool(uid, "speech", plan.source) as (_, tool, _):
             limit = core.speech_capacity(tool, TEXT_MAX)
-        return core.speech_from_mcp(uid, body, chat_id, text, (selection, source, limit),
-                                    (voices._row, operations.check, _room), _text_of)
-    return core.speech_from_model(uid, body, chat_id, text, sections.resolve, (_text_of, _voice_name, _room), part_max)
+    return plan.submit(state.DB, limit)
 
 
 def _enqueue(uid: int, conn, model: str, voice: str, name: str, language: "str | None", text: str,
@@ -417,13 +390,7 @@ def _chat_out(rows, *, full=False):
 
 @router.post("", status_code=202)
 async def create(body: SpeechIn, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    chat = _chat_rows(uid, body.chat_id)[0] if body.chat_id else None
-    text, conn, model, voice, name, language, source, limit = await _input(uid, body, body.chat_id, request, long=True)
-    if chat:
-        chat = _chat_rows(uid, chat["chat_id"])[0]
-    return _out(_row(uid, _enqueue(uid, conn, model, voice, name, language, text, chat, source=source, limit=limit)))
+    return await _submit(body, request)
 
 
 def _read_voice(uid: int, conn, model: str) -> tuple[str, str]:
@@ -511,8 +478,7 @@ async def say(body: SayIn, request: Request):
 async def list_speeches(request: Request, before: "float | None" = None,
                         before_id: "str | None" = Query(None, max_length=64), limit: int = Query(60, ge=1, le=100)):
     """Новые сверху; следующая страница — before=<created>&before_id=<id> последней."""
-    rows = db.page(state.DB, "speeches", request.state.user.id, before, before_id, limit, extra=" AND deleted IS NULL")
-    return {"items": _batch(rows)}
+    return core.audio_history_page(state.DB, request.state.user.id, (before, before_id, limit), False)
 
 
 @router.get("/chats")
@@ -598,18 +564,7 @@ async def delete_chat(cid: str, request: Request):
 
 @router.patch("/{sid}", status_code=202)
 async def edit(sid: str, body: SpeechIn, request: Request):
-    uid = request.state.user.id
-    operations.check(uid)
-    row = _row(uid, sid)
-    if error := core.speech_edit_error(row, body.chat_id, TERMINAL):
-        raise HTTPException(*error)
-    fields = await _input(uid, body, row["chat_id"], request, long=False)
-    row = _row(uid, sid)
-    # прежние поля и звук — до итога новой озвучки (п. 5 шапки); записи без звука возвращать нечего
-    core.speech_commit_edit(state.DB, uid, row, fields, (TERMINAL, KEPT, QUEUED),
-                            (clock.NOW, EPOCHS, operations.capture), HTTPException)
-    kick(uid)
-    return _out(_row(uid, sid))
+    return await _submit(body, request, sid)
 
 
 @router.get("/{sid}")

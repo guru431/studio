@@ -15,6 +15,7 @@ use pyo3::types::{PyBool, PyDict, PyFrozenSet, PyString};
 type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Four<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type Login<'py> = (String, String, String, bool, Obj<'py>);
+type Credentials<'py> = (Obj<'py>, String, String, bool);
 
 #[pyfunction]
 fn session_requires_guard(path: &str, public: &Obj<'_>) -> PyResult<bool> {
@@ -179,6 +180,99 @@ fn session_factor_response<'py>(
     Ok(response)
 }
 
+/// Передаём пароль непосредственно проверке. Для повторного показа формы
+/// оставляем только исходное написание имени, адрес после входа и режим OIDC.
+#[pyfunction]
+fn session_password_step<'py>(
+    request: &Obj<'py>,
+    ip: &Obj<'py>,
+    foreign: bool,
+    body: Option<&[u8]>,
+) -> PyResult<(Option<Obj<'py>>, Option<Credentials<'py>>)> {
+    let py = request.py();
+    let app = py.import("auth")?;
+    let log = app.getattr("log")?;
+    if foreign {
+        log.call_method1("warning", ("вход с %s: чужой Origin", ip))?;
+        let response = app.call_method1("_login_page", ("Запрос пришёл с чужого сайта", 403))?;
+        return Ok((Some(response), None));
+    }
+    let Some(body) = body else {
+        log.call_method1(
+            "warning",
+            (
+                "вход с %s: тело длиннее %d байт",
+                ip,
+                app.getattr("LOGIN_BODY_MAX")?,
+            ),
+        )?;
+        return Ok((
+            Some(app.call_method1("_login_page", ("Слишком длинный запрос", 413))?),
+            None,
+        ));
+    };
+    let (typed, password, target, sso, name) = session_login_form(
+        body,
+        request,
+        py.import("cleaner_oidc")?.as_any(),
+        &app.getattr("identity_name")?,
+    )?;
+    if app.call_method1("locked", (&name, ip))?.is_truthy()? {
+        log.call_method1("warning", ("вход с %s: пауза", ip))?;
+        let page = app.call_method(
+            "_login_page",
+            ("Слишком много попыток — подождите 15 минут", 429, typed),
+            Some(&obj!(py, "sso"=>sso)),
+        )?;
+        return Ok((Some(page), None));
+    }
+    let verify = app.call_method1("check_password", (name, password, ip))?;
+    Ok((None, Some((verify, typed, target, sso))))
+}
+
+/// Вход без второго фактора и вызов TOTP не уступают цикл после проверки пароля.
+#[pyfunction]
+fn session_second_step<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    request: &Obj<'py>,
+    ip: &Obj<'py>,
+    form: (&str, &str, bool),
+) -> PyResult<(Option<Obj<'py>>, Option<Obj<'py>>)> {
+    let py = db.py();
+    let app = py.import("auth")?;
+    let (typed, target, sso) = form;
+    if uid.is_none() {
+        app.getattr("log")?
+            .call_method1("warning", ("вход с %s: неверно", ip))?;
+        let page = app.call_method(
+            "_login_page",
+            ("Неверный логин или пароль", 401, typed),
+            Some(&obj!(py, "sso"=>sso)),
+        )?;
+        return Ok((Some(page), None));
+    }
+    let totp = py.import("totp")?;
+    let mail = py.import("email_accounts")?;
+    match session_factor(db, uid, &totp.getattr("enabled")?)? {
+        "totp" => {
+            let token = totp.call_method1("challenge", (uid, request, target))?;
+            let response = session_factor_response(
+                "/account/totp",
+                &token,
+                &app.getattr("RedirectResponse")?,
+                &mail.getattr("challenge_cookie")?,
+            )?;
+            Ok((Some(response), None))
+        }
+        "code" => Ok((
+            None,
+            Some(mail.call_method1("login_code", (uid, request, target))?),
+        )),
+        _ => Ok((None, None)),
+    }
+}
+
 #[pyfunction]
 fn authenticator_match(
     secret: &Obj<'_>,
@@ -292,6 +386,8 @@ pub(super) fn authenticator_recovery_codes(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(session_password_step, m)?)?;
+    m.add_function(wrap_pyfunction!(session_second_step, m)?)?;
     m.add_function(wrap_pyfunction!(session_requires_guard, m)?)?;
     m.add_function(wrap_pyfunction!(session_revalidate, m)?)?;
     m.add_function(wrap_pyfunction!(session_cache, m)?)?;

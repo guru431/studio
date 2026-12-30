@@ -21,6 +21,129 @@ type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 type Issue = Option<(&'static str, &'static str)>;
 
+/// Shared, Cleaner and s06 connection constraints used by creation and changes.
+#[pyclass(module = "studio_native._core", frozen)]
+struct ProviderRules {
+    upstream: Py<PyAny>,
+    url: Py<PyAny>,
+    cleaner: Py<PyAny>,
+    bad: Py<PyAny>,
+}
+
+impl ProviderRules {
+    fn check(&self, py: Python<'_>, issue: Issue) -> PyResult<()> {
+        if let Some(fields) = issue {
+            return Err(PyErr::from_value(self.bad.bind(py).call1(fields)?));
+        }
+        Ok(())
+    }
+
+    fn endpoints<'py>(&self, py: Python<'py>) -> PyResult<Pair<'py>> {
+        Ok((
+            self.upstream.bind(py).getattr("is_allowed")?,
+            self.url.bind(py).clone(),
+        ))
+    }
+}
+
+#[pymethods]
+impl ProviderRules {
+    #[new]
+    fn new(upstream: Py<PyAny>, url: Py<PyAny>, cleaner: Py<PyAny>, bad: Py<PyAny>) -> Self {
+        Self {
+            upstream,
+            url,
+            cleaner,
+            bad,
+        }
+    }
+
+    fn name<'py>(&self, text: &Obj<'py>) -> PyResult<Obj<'py>> {
+        let value = text.call_method0("strip")?;
+        if !value.is_truthy()? {
+            self.check(text.py(), Some(("name", "нужно имя подключения")))?;
+        }
+        Ok(value)
+    }
+
+    fn token<'a>(&self, py: Python<'_>, text: &'a str) -> PyResult<&'a str> {
+        match crate::connection_rules::connection_secret(text) {
+            Some(secret) => Ok(secret),
+            None => Err(PyErr::from_value(
+                self.bad
+                    .bind(py)
+                    .call1(("token", "токен — 1–512 печатных знаков ASCII"))?,
+            )),
+        }
+    }
+
+    fn shared(&self, user_id: &Obj<'_>, base_url: &Obj<'_>, cleaner: bool) -> PyResult<()> {
+        let py = base_url.py();
+        if user_id.is_none()
+            && (cleaner
+                || !self
+                    .upstream
+                    .bind(py)
+                    .call_method1("is_allowed", (base_url,))?
+                    .is_truthy()?)
+        {
+            self.check(py, Some(("server", "общий API моделей — через сервер по адресу из списка разрешённых, кроме Cleaner")))?;
+        }
+        Ok(())
+    }
+
+    fn personal<'py>(&self, kind: &str, base_url: &Obj<'py>, wanted: &Obj<'py>) -> PyResult<()> {
+        let py = base_url.py();
+        let supported = py.import("sections")?.getattr("CLEANER")?;
+        self.check(
+            py,
+            provider_gateway_issue(
+                kind,
+                base_url,
+                true,
+                false,
+                wanted,
+                &supported,
+                self.endpoints(py)?,
+            )?,
+        )
+    }
+
+    fn routed(
+        &self,
+        kind: &str,
+        base_url: &Obj<'_>,
+        cleaner: bool,
+        s06: bool,
+        wanted: &Obj<'_>,
+    ) -> PyResult<()> {
+        let py = base_url.py();
+        let supported = py.import("sections")?.getattr("CLEANER")?;
+        let external = self.cleaner.bind(py).getattr("is_external_url")?;
+        self.check(
+            py,
+            provider_routing_issue(kind, base_url, cleaner, s06, wanted, &supported, &external)?,
+        )
+    }
+
+    fn gateway(&self, kind: &str, base_url: &Obj<'_>, cleaner: bool) -> PyResult<()> {
+        let py = base_url.py();
+        let empty = PyTuple::empty(py);
+        self.check(
+            py,
+            provider_gateway_issue(
+                kind,
+                base_url,
+                cleaner,
+                true,
+                &empty,
+                &empty,
+                self.endpoints(py)?,
+            )?,
+        )
+    }
+}
+
 #[pyfunction]
 fn provider_route_record<'py>(
     row: &Obj<'py>,
@@ -241,7 +364,7 @@ fn provider_probe_urls(
 }
 
 #[pyfunction]
-fn provider_unreachable_routes<'py>(
+pub(super) fn provider_unreachable_routes<'py>(
     urls: &Obj<'py>,
     url: &Obj<'py>,
     words: &str,
@@ -263,7 +386,7 @@ fn provider_unreachable_routes<'py>(
 }
 
 #[pyfunction]
-fn provider_probe_models<'py>(conn: &Obj<'py>, links: &Obj<'py>) -> PyResult<List<'py>> {
+pub(super) fn provider_probe_models<'py>(conn: &Obj<'py>, links: &Obj<'py>) -> PyResult<List<'py>> {
     let models = PyList::empty(conn.py());
     for link in links.try_iter()? {
         let link = link?;
@@ -390,6 +513,9 @@ fn provider_write_preset<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<ProviderRules>()?;
+    m.add("PROVIDER_COLUMNS", "id, user_id, name, kind, base_url, server_only, cleaner, s06, via_cleaner, model_options, local_models, \
+         (SELECT json_group_array(l.section) FROM section_links l WHERE l.connection_id = connections.id) AS linked")?;
     m.add_function(wrap_pyfunction!(provider_route_record, m)?)?;
     m.add_function(wrap_pyfunction!(provider_filter, m)?)?;
     m.add_function(wrap_pyfunction!(provider_section_request, m)?)?;

@@ -35,6 +35,7 @@ pub fn guide_text(py: Python<'_>, text: &str, skip_intro: bool) -> String {
     })
 }
 
+/// Заголовки `## ` по порядку, кроме строк внутри блоков кода.
 #[pyfunction]
 pub fn guide_headings(py: Python<'_>, text: &str) -> Vec<String> {
     py.detach(|| {

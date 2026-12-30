@@ -35,13 +35,7 @@ def next_time(uid, hour, *, tomorrow=False):
     return core.work_next_time(notes.local_now(uid), hour, tomorrow)
 
 
-def parse(raw, kind, encoding, url, topic):
-    if kind in web_page.FEEDS:
-        return core.work_feed(fromstring(raw, forbid_dtd=True), url, topic)
-    title, text = web_page._extract(raw, kind, encoding)
-    if not text.strip():
-        raise ValueError("empty")
-    return [{"url": url, "title": title[:250] or url, "summary": core.work_summary(text, topic), "published": ""}]
+parse = core.work_publication
 
 
 async def source(url, topic):

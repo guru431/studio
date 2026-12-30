@@ -8,9 +8,7 @@ import ipaddress
 import state
 from studio_native import core
 
-def describe(user_agent: str | None) -> tuple[str | None, str | None, str | None]:
-    """Браузер, ОС, доступная модель. Неизвестное — None, исходная строка не возвращается."""
-    return core.session_device(user_agent)
+describe = core.session_device
 
 
 def remember(digest: str, user_agent: str | None, ip: str, device: str | None = None) -> None:

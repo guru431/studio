@@ -1,5 +1,6 @@
 //! Контракты файлов MCP, согласие владельца, проверка частичной загрузки и разбор сегментов речи.
 use crate::binary::base64_data;
+use crate::contracts::mcp_state;
 use crate::contracts::{mcp_first_text, mcp_result_text};
 use crate::dialog_rules::{mcp_upload_checksum, mcp_upload_verified};
 use crate::discovery::mcp_accepts_name;
@@ -429,6 +430,26 @@ fn mcp_status_save<'py>(
 }
 
 #[pyfunction]
+fn mcp_status_response<'py>(
+    cache: &Dict<'py>,
+    key: &Obj<'py>,
+    reply: Option<(i64, Obj<'py>)>,
+    settings: (Obj<'py>, usize, usize),
+    now: &Obj<'py>,
+    maximum: usize,
+    failed: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
+    let py = cache.py();
+    let (states, queue, message) = settings;
+    let value = match reply {
+        Some((200, body)) => mcp_state(py, &body, &states, queue, message)?,
+        _ => None,
+    };
+    let value = value.into_bound_py_any(py)?;
+    mcp_status_save(cache, key, &value, now, maximum, failed)
+}
+
+#[pyfunction]
 fn mcp_status_list<'py>(items: &Obj<'py>, found: &Obj<'py>) -> PyResult<Dict<'py>> {
     let result = PyDict::new(items.py());
     for (row, value) in items.try_iter()?.zip(found.try_iter()?) {
@@ -453,6 +474,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mcp_contract_headers, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_status_cached, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_status_save, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_status_response, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_status_list, m)?)?;
 
     Ok(())

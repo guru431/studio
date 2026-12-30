@@ -11,7 +11,7 @@ use crate::owui_socket::owui_watcher_close;
 use crate::sqlite::{Db, Obj};
 use pyo3::exceptions::PyKeyError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyTuple};
+use pyo3::types::{PyDict, PyList, PyString, PyTuple};
 
 type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
@@ -146,6 +146,38 @@ fn owui_begin_refresh<'py>(
 }
 
 #[pyfunction]
+fn owui_session_token<'py>(
+    account: &Obj<'py>,
+    fresh: &Obj<'py>,
+    relogin: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
+    if account.getattr("state")?.eq("relogin")? {
+        return Err(PyErr::from_value(relogin.call0()?));
+    }
+    fresh.call1((account.getattr("id")?,))
+}
+
+type Refresh<'py> = (Option<Obj<'py>>, Option<Pair<'py>>);
+
+#[pyfunction]
+fn owui_prepare_refresh<'py>(
+    db: &Obj<'py>,
+    aid: &Obj<'py>,
+    force: bool,
+    stale: &Obj<'py>,
+    handlers: Handlers<'py>,
+    relogin: &Obj<'py>,
+) -> PyResult<Refresh<'py>> {
+    let Some(prepared) = owui_begin_refresh(db, aid, force, stale, handlers)? else {
+        return Err(PyErr::from_value(relogin.call0()?));
+    };
+    if prepared.is_instance_of::<PyString>() {
+        return Ok((Some(prepared), None));
+    }
+    Ok((None, Some(prepared.extract()?)))
+}
+
+#[pyfunction]
 pub(super) fn owui_complete_refresh<'py>(
     db: &Obj<'py>,
     aid: &Obj<'py>,
@@ -244,6 +276,8 @@ pub(super) fn owui_send_request<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(owui_session_token, m)?)?;
+    m.add_function(wrap_pyfunction!(owui_prepare_refresh, m)?)?;
     m.add_function(wrap_pyfunction!(owui_read_identity, m)?)?;
     m.add_function(wrap_pyfunction!(owui_add_account, m)?)?;
     m.add_function(wrap_pyfunction!(owui_restore_session, m)?)?;

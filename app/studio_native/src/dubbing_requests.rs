@@ -4,7 +4,7 @@ use crate::{
     audio_pipeline::dictation_fields,
     audio_transport::{dub_parameters, dub_translation},
     audio_wire::{asr_release, speech_audio_valid},
-    narration::dub_batches,
+    narration::{dub_batches, dub_compact},
     speech_history::{speech_cached_limits, speech_store_limits},
     sqlite::Obj as V,
     subtitles::dub_cues,
@@ -25,6 +25,8 @@ struct DubbingText {
     groups: VecDeque<Vec<String>>,
     line: Option<usize>,
     texts: Vec<String>,
+    #[pyo3(get)]
+    translated: Vec<(u64, u64, String)>,
 }
 
 #[pymethods]
@@ -40,6 +42,7 @@ impl DubbingText {
             groups,
             line: None,
             texts,
+            translated: Vec::new(),
         })
     }
     fn current(&self) -> Option<(String, bool)> {
@@ -77,6 +80,94 @@ impl DubbingText {
             return Err(PyValueError::new_err("incomplete translation"));
         }
         Ok(self.texts.clone())
+    }
+
+    fn next_shortening(
+        &mut self,
+        cues: &V<'_>,
+        limit: usize,
+        render: &V<'_>,
+        error: &V<'_>,
+    ) -> PyResult<Option<(String, Option<String>)>> {
+        if !self.groups.is_empty() || self.texts.len() != cues.len()? {
+            return Err(PyValueError::new_err("incomplete translation"));
+        }
+        while let Some(text) = self.texts.get(self.translated.len()) {
+            let cue = cues.get_item(self.translated.len())?;
+            let start = cue.get_item(0)?.extract::<u64>()?;
+            let end = cue.get_item(1)?.extract::<u64>()?;
+            let span = end
+                .checked_sub(start)
+                .ok_or_else(|| PyValueError::new_err("invalid timing"))?;
+            let (line, task, prompt) = dubbing_line(text, span, limit, render, error)?;
+            self.translated.push((start, end, line));
+            if let Some(task) = task {
+                return Ok(Some((task, prompt)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn accept_shortening(&mut self, text: &str) -> PyResult<()> {
+        let (_, _, line) = self
+            .translated
+            .last_mut()
+            .ok_or_else(|| PyValueError::new_err("missing cue"))?;
+        *line = dub_compact(line, text);
+        Ok(())
+    }
+}
+
+/// Путь попадает в список уборки до первой записи в файл. Обрыв любой стадии
+/// оставляет вызывающей стороне полный набор временных файлов.
+#[pyclass(module = "studio_native._core")]
+struct DubbingWork {
+    job: Py<PyAny>,
+    store: Py<PyAny>,
+    #[pyo3(get)]
+    paths: Py<PyList>,
+}
+
+#[pymethods]
+impl DubbingWork {
+    #[new]
+    fn new(py: Python<'_>, job: Py<PyAny>, store: Py<PyAny>) -> Self {
+        Self {
+            job,
+            store,
+            paths: PyList::empty(py).unbind(),
+        }
+    }
+
+    fn temporary<'py>(&self, py: Python<'py>, suffix: &str) -> PyResult<V<'py>> {
+        let path = py.import("audio")?.call_method1("temp", (suffix,))?;
+        self.paths.bind(py).append(&path)?;
+        Ok(path)
+    }
+
+    fn stage(&self, py: Python<'_>, label: &str) -> PyResult<()> {
+        let job = self.job.bind(py);
+        job.setattr("stage", label)?;
+        job.setattr("stage_at", py.import("clock")?.call_method0("NOW")?)?;
+        self.store.bind(py).call1((job,))?;
+        Ok(())
+    }
+
+    fn output<'py>(
+        &self,
+        source: &V<'py>,
+        subtitles: &V<'py>,
+        sounds: &V<'py>,
+        duration: f64,
+        vot: bool,
+        timings: &V<'py>,
+    ) -> PyResult<Triple<'py>> {
+        let py = source.py();
+        let output = self.temporary(py, ".mp4")?;
+        let options = self.job.bind(py).getattr("dubbing")?;
+        let (inputs, settings) =
+            dubbing_output(source, subtitles, sounds, duration, &options, vot, timings)?;
+        Ok((output, inputs.into_any(), settings.into_any()))
     }
 }
 
@@ -294,6 +385,7 @@ fn speech_sound<'py>(reply: &V<'py>, mime: &V<'py>, error: &V<'py>) -> PyResult<
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<DubbingText>()?;
+    m.add_class::<DubbingWork>()?;
     m.add_function(wrap_pyfunction!(dubbing_cues, m)?)?;
     m.add_function(wrap_pyfunction!(dubbing_line, m)?)?;
     m.add_function(wrap_pyfunction!(dubbing_add_sound, m)?)?;

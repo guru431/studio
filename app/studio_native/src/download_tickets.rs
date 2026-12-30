@@ -245,7 +245,7 @@ pub(super) fn snapshot_evictions<'py>(
 }
 
 #[pyfunction]
-fn personal_preview_lookup<'py>(
+pub(super) fn personal_preview_lookup<'py>(
     cache: &Dict<'py>,
     key: &Value<'py>,
     now: f64,

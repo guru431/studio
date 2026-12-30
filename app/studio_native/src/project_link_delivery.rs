@@ -14,11 +14,31 @@ use pyo3::types::{PyDict, PyList};
 type Pair<'py> = (Obj<'py>, Obj<'py>);
 type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Four<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
-type Five<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
+type Six<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type Dict<'py> = Bound<'py, PyDict>;
 
 fn missing<T>(gone: &Obj<'_>) -> PyResult<T> {
     Err(PyErr::from_value(gone.call0()?))
+}
+
+#[pyfunction]
+fn project_link_url(
+    request: &Obj<'_>,
+    token: &str,
+    origin: &Obj<'_>,
+    config: &Obj<'_>,
+) -> PyResult<String> {
+    let current = origin.call1((request,))?;
+    let base = if current.is_truthy()? {
+        current.extract::<String>()?
+    } else {
+        config
+            .getattr("origin")?
+            .extract::<&str>()?
+            .trim_end_matches('/')
+            .to_owned()
+    };
+    Ok(format!("{base}/f#{token}"))
 }
 
 #[pyfunction]
@@ -42,11 +62,12 @@ fn project_link_issued<'py>(
     fields: (i64, Obj<'py>, Obj<'py>),
     policy: (Obj<'py>, Obj<'py>, usize, Obj<'py>),
     providers: Four<'py>,
-    services: Five<'py>,
+    services: Six<'py>,
 ) -> PyResult<Dict<'py>> {
     let py = db.py();
     let (uid, names, password) = fields;
-    let (http, gone, record, ip, url) = services;
+    let (http, gone, record, ip, url, recheck) = services;
+    recheck.call1((request,))?;
     let (token, id, expires) =
         match folder_issue(db, uid, body, &names, &password, policy, providers) {
             Ok(Some(issued)) => issued,
@@ -251,6 +272,7 @@ impl ProjectDownload {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(project_link_url, m)?)?;
     m.add_class::<ProjectDownload>()?;
     m.add_function(wrap_pyfunction!(project_link_users, m)?)?;
     m.add_function(wrap_pyfunction!(project_link_issued, m)?)?;

@@ -176,10 +176,7 @@ def _document(a, cut: "str | None") -> str:
     return core.chat_document(name, a["text"] if cut is None else cut, cut is not None, language)
 
 
-def _merge(first, second):
-    """Два сообщения пользователя подряд (ответ между ними — ошибка или пустой): одно — тексты через
-    пустую строку, картинки — по порядку. Шаблоны Gemma требуют чередования ролей."""
-    return core.merge_content(first, second)
+_merge = core.merge_content
 
 
 def _prefix(block: str, content):
@@ -284,10 +281,7 @@ def _turn_history(chat_id, upto, model, limit):
     return core.dialog_turn_snapshot(state.DB, chat_id, upto, model, checks, SUMMARY_BLOCK, (_document, _for_history))
 
 
-def _read_photos(paths: dict) -> dict:
-    """id media → data: URL; файла (или строки) нет — None. Без базы — для asyncio.to_thread;
-    прочая OSError (шара недоступна) — наружу."""
-    return core.dialog_photo_data(paths)
+_read_photos = core.dialog_photo_data
 
 
 async def fill_photos(chat_id: str, user_id: int, messages: list[dict], refs: "dict | None" = None) -> list[dict]:
@@ -355,16 +349,7 @@ class ModelParametersIn(BaseModel):
     model: str = Field(min_length=1, max_length=MODEL_MAX)
 
 
-def _busy(chat_id: str) -> None:
-    """Идёт ответ через сервер — его поток или строка `streaming` (поток ещё не запущен: ход читает
-    фото) — или ответ из браузера, который вкладка ещё читает. Идёт «Сжать сейчас» (COMPACTING) — тоже."""
-    busy = core.dialog_busy(state.DB, chat_id, COMPACTING, _chat_streams, clock.NOW, ALIVE_SEC)
-    if busy == "compacting":
-        raise HTTPException(409, {"code": "busy", "message": COMPACTING_BUSY})
-    if busy == "server":
-        raise HTTPException(409, {"code": "busy", "message": "ответ ещё идёт — дождитесь или остановите"})
-    if busy == "browser":
-        raise HTTPException(409, {"code": "busy", "message": "ответ ещё идёт в другой вкладке — дождитесь его"})
+_busy = core.chat_require_idle
 
 
 def _last_user(chat_id: str):

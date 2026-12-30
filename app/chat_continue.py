@@ -53,9 +53,4 @@ async def continue_chat(chat_id: str, request: Request):
         text = await chat.summarize_dialog(uid, row, last["id"], keep_skill=True, request=request)
     except HTTPException as exc:
         raise _reworded(exc) from None
-    operations.check(uid)
-    fresh = chat._chat_row(uid, chat_id)    # удалён — 404; отметка защищённого источника могла встать за время итога
-    with state.transaction(nested=False):
-        new = chat_fork.new_dialog(uid, fresh)
-    log.info("чат %s: диалог с итогом %s, знаков %d", chat_id[:8], new[:8], len(text))
-    return {"chat_id": new, "text": text}
+    return core.dialog_finish_summary(state.DB, uid, chat_id, text)

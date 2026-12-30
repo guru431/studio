@@ -1,12 +1,14 @@
 //! Копирование истории по границе хода и операции над ранее проверенными публичными снимками.
+use crate::chat_submission::rejected;
 use crate::dialog_exports::{dialog_copy_ids, dialog_copy_queries};
 use crate::dialog_queries::{fork_bindings, fork_dialog_values, fork_drafts};
 use crate::dialog_rows::{draft_files, fork_references};
+use crate::dialog_uploads::dialog_unread_uploads;
 use crate::share_activity::{share_view_writes, share_visitor_query, share_writes};
-use crate::sqlite::{Db, Obj, apply};
+use crate::sqlite::{Db, Obj, apply, write};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyString, PyTuple};
+use pyo3::types::{PyDict, PyList, PySlice, PyString, PyTuple};
 type Dict<'py> = Bound<'py, PyDict>;
 type Pair<'py> = (Obj<'py>, Obj<'py>);
 type Snapshot<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
@@ -109,6 +111,137 @@ fn dialog_fork_history<'py>(
         )?;
     }
     Ok(rows.len())
+}
+
+fn check_cleaner(app: &Obj<'_>, uid: &Obj<'_>, row: &Obj<'_>) -> PyResult<()> {
+    if app
+        .call_method1("_through_cleaner", (uid, row.get_item("connection_id")?))?
+        .is_truthy()?
+    {
+        return Err(PyErr::from_value(
+            app.getattr("cleaner_client")?
+                .call_method1("refused", (app.getattr("CLEANER")?,))?,
+        ));
+    }
+    Ok(())
+}
+
+/// Проверки источника и копирование выполняются без ожидания между чтением и записью.
+/// При вставке нужна незапертая история, при ветвлении наследуется её защита.
+#[pyfunction]
+fn dialog_branch<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    chat_id: &Obj<'py>,
+    message: &Obj<'py>,
+    expected: &Obj<'py>,
+) -> PyResult<Dict<'py>> {
+    let py = db.py();
+    let app = py.import("chat_fork")?;
+    let chat = app.getattr("chat")?;
+    let row = chat.call_method1("_chat_row", (uid, chat_id))?;
+    let paste = !expected.is_none();
+    if paste {
+        chat.call_method1("unprotected", (&row,))?;
+        check_cleaner(&app, uid, &row)?;
+    }
+    let target = chat.call_method1("_user_turn", (chat_id, message))?;
+    if target.get_item("unchosen")?.is_truthy()? {
+        return Err(PyErr::from_value(
+            chat.call_method1("_gone", ("такого сообщения нет",))?,
+        ));
+    }
+    if !paste {
+        check_cleaner(&app, uid, &row)?;
+        let unread = dialog_unread_uploads(db, chat_id, &target)?;
+        if app
+            .getattr("ocr")?
+            .call_method1("pending", (uid, unread))?
+            .is_truthy()?
+        {
+            return Err(rejected(
+                &app,
+                409,
+                "not_ready",
+                chat.getattr("NOT_READY")?,
+            )?);
+        }
+    }
+    app.getattr("operations")?.call_method1("check", (uid,))?;
+    let (draft, branch) = write(db, false, || {
+        let draft = app.call_method1(
+            "_draft_attachments",
+            (uid, target.get_item("id")?, expected),
+        )?;
+        if paste {
+            return Ok((draft, None));
+        }
+        let new = app.call_method1("new_dialog", (uid, &row))?;
+        let point = PyTuple::new(py, [target.get_item("created")?, target.get_item("rowid")?])?;
+        let columns = (
+            app.getattr("MESSAGE_COLUMNS")?.extract()?,
+            app.getattr("ATTACHMENT_COLUMNS")?.extract()?,
+        );
+        let count = dialog_fork_history(
+            db,
+            uid,
+            &row,
+            &point,
+            &new,
+            columns,
+            &app.getattr("uuid")?.getattr("uuid4")?,
+        )?;
+        Ok((draft, Some((new, count))))
+    })?;
+    let result = obj!(py, "attachments"=>draft);
+    if let Some((new, count)) = branch {
+        let prefix = PySlice::new(py, 0, 8, 1);
+        app.getattr("log")?.call_method1(
+            "info",
+            (
+                "чат %s: ветка %s, сообщений %d",
+                chat_id.get_item(&prefix)?,
+                new.get_item(prefix)?,
+                count,
+            ),
+        )?;
+        result.set_item("chat_id", new)?;
+        result.set_item(
+            "text",
+            app.getattr("chat_skills")?
+                .call_method1("human", (target,))?,
+        )?;
+    }
+    Ok(result)
+}
+
+#[pyfunction]
+fn dialog_finish_summary<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    id: &Obj<'py>,
+    text: &Obj<'py>,
+) -> PyResult<Dict<'py>> {
+    let py = db.py();
+    let app = py.import("chat_continue")?;
+    app.getattr("operations")?.call_method1("check", (uid,))?;
+    // Во время ожидания итога чат могли удалить или пометить защищённым.
+    let row = app.getattr("chat")?.call_method1("_chat_row", (uid, id))?;
+    let new = write(db, false, || {
+        app.getattr("chat_fork")?
+            .call_method1("new_dialog", (uid, row))
+    })?;
+    let prefix = PySlice::new(py, 0, 8, 1);
+    app.getattr("log")?.call_method1(
+        "info",
+        (
+            "чат %s: диалог с итогом %s, знаков %d",
+            id.get_item(&prefix)?,
+            new.get_item(prefix)?,
+            text.len()?,
+        ),
+    )?;
+    Ok(obj!(py, "chat_id"=>new, "text"=>text))
 }
 
 #[pyfunction]
@@ -259,6 +392,8 @@ fn share_read_visitor<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(dialog_branch, m)?)?;
+    m.add_function(wrap_pyfunction!(dialog_finish_summary, m)?)?;
     m.add_function(wrap_pyfunction!(dialog_draft_copies, m)?)?;
     m.add_function(wrap_pyfunction!(dialog_fork_base, m)?)?;
     m.add_function(wrap_pyfunction!(dialog_fork_history, m)?)?;

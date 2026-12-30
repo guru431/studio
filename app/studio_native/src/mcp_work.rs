@@ -65,7 +65,7 @@ pub(crate) fn mcp_run_files(
 }
 
 #[pyfunction]
-fn mcp_upload_plan<'py>(
+pub(super) fn mcp_upload_plan<'py>(
     section: &str,
     body: &Value<'py>,
     video: &Value<'py>,

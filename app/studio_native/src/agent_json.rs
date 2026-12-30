@@ -348,7 +348,7 @@ pub(super) fn event_json(value: &Value<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn mirror_json(value: &Value<'_>) -> PyResult<String> {
+pub(super) fn mirror_json(value: &Value<'_>) -> PyResult<String> {
     ascii(value, Format::MIRROR)
 }
 

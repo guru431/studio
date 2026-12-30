@@ -235,11 +235,7 @@ pub(super) fn round_refusal<'py>(
     profiles: &Value<'py>,
     limits: &Value<'py>,
 ) -> PyResult<Refusal<'py>> {
-    if limits
-        .getattr("CONTEXT_REFUSED")?
-        .call_method1("search", (text,))?
-        .is_truthy()?
-    {
+    if crate::dialog_stream_flow::context_refusal(text) {
         return Ok((Some("length"), None, Some(limits.getattr("TOO_LONG")?)));
     }
     let params = task.getattr("params")?;

@@ -109,7 +109,7 @@ fn cleaner_check_delivery<'py>(
 }
 
 #[pyfunction]
-fn cleaner_ready(config: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn cleaner_ready(config: &Obj<'_>) -> PyResult<bool> {
     Ok(config.get_item("base_url")?.is_truthy()? && config.get_item("key")?.is_truthy()?)
 }
 

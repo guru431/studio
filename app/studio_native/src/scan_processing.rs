@@ -2,16 +2,18 @@
 use crate::{
     document_batches::{document_list_filter, scan_saved_boxes},
     document_dispatch::{scan_complete_page, scan_line_pages},
+    scan_history::scan_edit_page,
     scan_intake::{document_stem, scan_selection, scan_tiff_input},
     scan_jobs::scan_input,
     scan_lifecycle::file_pages,
     scan_pipeline::{scan_edited, scan_progress},
     scan_review::ScanReview,
+    scan_sources::scan_page_access,
     scan_updates::{
         scan_attach_page, scan_fail_publication, scan_first_page, scan_job_detail,
         scan_save_coordinates, scan_update_name, scan_waiting_pages,
     },
-    sqlite::Obj,
+    sqlite::{Obj, write},
     translation_intake::fail,
     translation_pieces::translation_preview_ids,
 };
@@ -319,11 +321,22 @@ fn scan_change_name<'py>(db: &Obj<'py>, uid: i64, sid: &Obj<'py>, raw: &Obj<'py>
 fn scan_change_text(uid: i64, sid: &Obj<'_>, n: i64, raw: &Obj<'_>) -> PyResult<()> {
     let py = sid.py();
     let app = py.import("ocr")?;
-    let row = app.call_method1("_editable", (uid, sid, n))?;
-    if raw.is_none() {
-        app.call_method1("_edited", (row, n))?;
+    let db = app.getattr("state")?.getattr("DB")?;
+    let row = app.call_method1("_row", (uid, sid))?;
+    let number = n.into_pyobject(py)?;
+    scan_page_access(
+        &db,
+        &row,
+        sid,
+        &number,
+        &app.getattr("TERMINAL")?,
+        &app.getattr("HTTPException")?,
+    )?;
+    let docs = app.getattr("documents")?;
+    let value = if raw.is_none() {
+        py.None().into_bound(py)
     } else {
-        let normalized = app.getattr("documents")?.call_method1("nfc", (raw,))?;
+        let normalized = docs.call_method1("nfc", (raw,))?;
         let text = match scan_edited(
             normalized.extract()?,
             app.getattr("PAGE_TEXT_MAX")?.extract()?,
@@ -338,9 +351,23 @@ fn scan_change_text(uid: i64, sid: &Obj<'_>, n: i64, raw: &Obj<'_>) -> PyResult<
             }
             other => other?,
         };
-        app.call_method1("_edited", (row, n, text))?;
-    }
-    Ok(())
+        PyString::new(py, text).into_any()
+    };
+    let quality = app.getattr("ocr_quality")?;
+    // Страница, запись для поиска и ещё не отправленное вложение обновляются вместе.
+    write(&db, false, || {
+        scan_edit_page(
+            &db,
+            &row,
+            &number,
+            &value,
+            (
+                quality.getattr("INCOMPLETE")?,
+                quality.getattr("CHECK_TEXT")?.extract()?,
+            ),
+            docs.getattr("TEXT_MAX_CHARS")?.extract()?,
+        )
+    })
 }
 
 #[pyfunction]

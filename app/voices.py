@@ -82,17 +82,9 @@ async def _form(request: Request):
     return fields, data, mime
 
 
-def _sample_range(fields: dict) -> tuple[float, float]:
-    try:
-        return core.sample_range(fields, SAMPLE_MIN, SAMPLE_MAX)
-    except ValueError:
-        raise _bad("range", "начало и конец должны задавать фрагмент длительностью 5–60 секунд") from None
-
-
 async def _sample(uid: int, fields: dict, data: bytes, mime: str) -> tuple[bytes, float]:
     """Один и тот же WAV и предел длительности для ASR и сохранения образца."""
-    start, length = _sample_range(fields)
-    src, dst = audio.temp(media.EXT.get(mime, ".bin")), audio.temp(".wav")
+    start, length, src, dst = core.voice_sample_input(fields, mime)
     try:
         await audio.file_io(src.write_bytes, data)
         duration = await asyncio.wait_for(audio.to_wav(src, dst, max_sec=length, start=start), BUDGET_SEC)
@@ -140,8 +132,7 @@ async def transcribe(request: Request):
 async def create(request: Request):
     uid = request.state.user.id
     fields, data, mime = await _form(request)
-    text = _text(fields.get("text", ""))
-    title = _title(fields.get("name", ""))
+    text, title = core.voice_input(fields, True)
     wav, duration = await _sample(uid, fields, data, mime)
     vid = uuid.uuid4().hex
     operations.check(uid)
@@ -193,13 +184,6 @@ class SampleIn(BaseModel):
     active: bool = False
 
 
-def _text(text: str) -> str:
-    try:
-        return core.sample_text(text, TEXT_MAX)
-    except ValueError as exc:
-        raise _bad(*exc.args) from None
-
-
 def _sample_row(uid: int, voice_id: str, sample_id: str):
     return core.voice_sample_access(state.DB, uid, voice_id, sample_id, LIVE, _row, HTTPException)
 
@@ -246,39 +230,17 @@ def _draft(uid: int, token: str):
     return core.voice_saved_draft(uid, token, security.decrypt, InvalidToken, clock.NOW, media.alive, media.referenced)
 
 
-def _retire_samples(uid: int, media_ids) -> None:
-    """Снять строки невостребованных образцов и передать удаление файлов очереди media."""
-    core.voice_retire_unused(state.DB, uid, media_ids, media.referenced, media.queue)
-
-
 @router.post("/discard-samples", status_code=204)
 async def discard_samples(body: DraftsIn, request: Request):
     uid = request.state.user.id
-    with state.transaction(nested=False):
-        _retire_samples(uid, core.voice_draft_ids(body.uploads, lambda token: _draft(uid, token)))
+    core.voice_discard_drafts(state.DB, uid, body.uploads, lambda token: _draft(uid, token))
     return Response(status_code=204)
-
-
-def _batch_plan(uid: int, body: BatchIn, old: dict, first_id: str | None):
-    try:
-        return core.sample_plan(body.samples, old, first_id, lambda token: _draft(uid, token),
-                                lambda: uuid.uuid4().hex, clock.NOW, TEXT_MAX)
-    except ValueError as exc:
-        raise _bad(*exc.args) from None
 
 
 @router.put("/{voice_id}/batch")
 async def save_batch(body: BatchIn, request: Request, voice_id: str = Path(pattern=r"^[0-9a-f]{32}$")):
     uid = request.state.user.id
-    try:
-        name = core.voice_batch_title(body, NAME_MAX, SAMPLES_MAX)
-    except ValueError as exc:
-        raise _bad(*exc.args) from None
-    with state.transaction(nested=False):
-        operations.check(uid)
-        if not core.voice_commit_batch(state.DB, uid, voice_id, body, name, (_row, _samples, _batch_plan),
-                                       (clock.NOW, uuid.uuid4)):
-            raise HTTPException(409, {"code": "changed", "message": "голос изменён — откройте его ещё раз"})
+    core.voice_commit_batch(state.DB, uid, voice_id, body, lambda token: _draft(uid, token), lambda: uuid.uuid4().hex)
     log.info("пользователь %d: голос %s сохранён", uid, voice_id[:8])
     return _out(_row(uid, voice_id))
 
@@ -306,7 +268,7 @@ async def _save_sample(voice_id: str, request: Request, sample_id: str | None = 
     uid = request.state.user.id
     previous = core.voice_previous_sample(uid, voice_id, sample_id, (_row, _sample_row), SAMPLES_MAX, _bad)
     fields, data, mime = await _form(request)
-    text = _text(fields.get("text", ""))
+    text, _ = core.voice_input(fields, False)
     wav, duration = await _sample(uid, fields, data, mime)
     operations.check(uid)
     _row(uid, voice_id)
@@ -315,25 +277,17 @@ async def _save_sample(voice_id: str, request: Request, sample_id: str | None = 
     except media.StorageError as e:
         raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
     try:
-        with state.transaction(nested=False):
-            operations.check(uid)
-            sample_id = core.voice_commit_sample(
-                state.DB, uid, voice_id, (sample_id, mid, text, duration), previous,
-                (_row, _sample_row, _select), (SAMPLES_MAX, clock.NOW, uuid.uuid4), (_bad, HTTPException))
+        result = core.voice_receive_sample(state.DB, uid, voice_id, (sample_id, mid, text, duration), previous)
     except BaseException:
         await media.delete_async(uid, mid)
         raise
     log.info("пользователь %d: образец голоса %s сохранён", uid, voice_id[:8])
-    return {"id": sample_id, "text": text, "duration": duration}
+    return result
 
 
 @router.patch("/{voice_id}/samples/{sample_id}")
 async def edit_sample(voice_id: str, sample_id: str, body: SampleIn, request: Request):
-    uid = request.state.user.id
-    sample = _sample_row(uid, voice_id, sample_id)
-    text = _text(body.text) if body.text is not None else sample["ref_text"]
-    with state.transaction(nested=False):
-        return core.voice_edit_text(state.DB, uid, voice_id, sample, text, body.active, (_row, _select))
+    return core.voice_change_sample(state.DB, request.state.user.id, voice_id, sample_id, body)
 
 
 @router.delete("/{voice_id}/samples/{sample_id}", status_code=204)
@@ -341,10 +295,7 @@ async def delete_sample(voice_id: str, sample_id: str, request: Request):
     """Образец — в корзину (`voice_sample_trash`, trash.py); строка и файл — до `purge_sample`. Последний живой — 422;
     выбранный для озвучки — выбор переходит к первому живому."""
     uid = request.state.user.id
-    sample = _sample_row(uid, voice_id, sample_id)
-    with state.transaction(nested=False):
-        if not core.voice_remove_member(state.DB, uid, voice_id, sample, clock.NOW, (_row, _samples, _select)):
-            raise _bad("samples", "нужен хотя бы один образец голоса")
+    core.voice_change_sample(state.DB, uid, voice_id, sample_id, None)
     log.info("пользователь %d: образец голоса %s в корзине", uid, voice_id[:8])
     return Response(status_code=204)
 

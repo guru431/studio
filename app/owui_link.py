@@ -25,7 +25,6 @@ socket.io», «Поток на страницу»).
 """
 import asyncio
 import logging
-from dataclasses import replace
 from typing import Awaitable, Callable, Protocol
 
 from fastapi import HTTPException
@@ -191,7 +190,7 @@ class Link:
         self.acc = acc = owui.load(self.acc.user_id, self.acc.id)
         async with owui._errors(acc):
             version = await owui._config(acc)
-            acc = core.owui_socket_account(state.DB, self, version, replace)
+            acc = core.owui_socket_account(state.DB, self, version, core.OwuiAccount.with_version)
             check = await owui.call(acc, "GET", owui.CHECK_PATH)
             core.owui_socket_auth(acc, check.status_code, owui_tokens.relogin, (HTTPException, OFFLINE), log)
             token = await owui_tokens.access(acc)

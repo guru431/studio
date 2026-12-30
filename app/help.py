@@ -37,9 +37,7 @@ def studio_text(text: str) -> str:
     return core.guide_text(text, True)
 
 
-def headings(text: str) -> list[str]:
-    """Заголовки `## ` по порядку, кроме строк внутри блоков кода."""
-    return core.guide_headings(text)
+headings = core.guide_headings
 
 
 @lru_cache(maxsize=1)

@@ -37,7 +37,7 @@ def recipients(names):
 
 
 def url(request, token):
-    return (auth.request_origin(request) or state.CFG.origin.rstrip("/")) + "/f#" + token
+    return core.project_link_url(request, token, auth.request_origin, state.CFG)
 
 
 def entries(row):
@@ -49,11 +49,10 @@ async def create(body: Link, request: Request):
     uid = request.state.user.id
     names = core.shared_audience(body, request, security.PASSWORD_MIN, email_accounts.limit_recipients, HTTPException)
     password = await asyncio.to_thread(security.hash_password, body.password) if body.password else None
-    auth.recheck(request)
     return core.project_link_issued(state.DB, request, body, (uid, names, password),
                                     (entries, clock.NOW, my_files.LINKS_MAX, recipients),
                                     (security.digest, security.encrypt, secrets.token_urlsafe, uuid.uuid4),
-                                    (HTTPException, my_files._gone, security_log.record, auth.client_ip, url))
+                                    (HTTPException, my_files._gone, security_log.record, auth.client_ip, url, auth.recheck))
 
 
 def links(request):

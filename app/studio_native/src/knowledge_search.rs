@@ -1,8 +1,9 @@
 //! Личный и общий каталог знаний, очередь эмбеддингов, ранжирование и отметки сроков.
 use crate::document_queries::{knowledge_document_query, knowledge_index_queries};
-use crate::evidence::record_page;
+use crate::evidence::record_page_by;
 use crate::knowledge::nearest;
 use crate::knowledge_index::knowledge_attachment_index;
+use crate::knowledge_ingest::knowledge_indexed_text;
 use crate::knowledge_material::knowledge_is_shared;
 use crate::knowledge_queries::{deadline_lookup, deadline_query, knowledge_bases_query};
 use crate::knowledge_store::{knowledge_catalog, knowledge_load_ranked};
@@ -10,7 +11,7 @@ use crate::knowledge_tasks::knowledge_rerank;
 use crate::knowledge_view::{knowledge_documents, knowledge_visible};
 use crate::sqlite::{Db, Obj};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PySet};
+use pyo3::types::{PyDict, PyList, PySet, PyString};
 type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 type VectorQueries<'py> = (String, String, List<'py>);
@@ -152,7 +153,7 @@ fn knowledge_record_page<'py>(
     bases: &Obj<'py>,
     body: &Obj<'py>,
     today: &str,
-    read_text: &Obj<'py>,
+    layout: (usize, usize),
     maximum: usize,
 ) -> PyResult<Dict<'py>> {
     let py = db.py();
@@ -165,7 +166,20 @@ fn knowledge_record_page<'py>(
             done.add((row.get_item(0)?, row.get_item(1)?))?;
         }
     }
-    record_page(bases, body, today, &done, read_text, maximum)
+    record_page_by(
+        bases,
+        body,
+        today,
+        &done,
+        |id, state| {
+            let doc = PyString::new(py, id);
+            Ok(
+                knowledge_indexed_text(db, &doc, &state, layout.0, layout.1)?
+                    .unwrap_or_else(|| py.None().into_bound(py)),
+            )
+        },
+        maximum,
+    )
 }
 
 #[pyfunction]

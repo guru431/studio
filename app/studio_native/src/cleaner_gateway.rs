@@ -16,6 +16,83 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type PreviewFields<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
+#[path = "cleaner_responses.rs"]
+mod responses;
+
+#[pyclass(module = "studio_native._core", get_all, set_all)]
+struct CleanerPreview {
+    user_id: Option<i64>,
+    item_id: String,
+    conn: Py<PyAny>,
+    snapshot: Py<PyAny>,
+    model: String,
+    messages: Py<PyAny>,
+    remote_id: String,
+    receipt: String,
+    expires: f64,
+    route: String,
+    local_model: String,
+}
+
+#[pymethods]
+impl CleanerPreview {
+    #[new]
+    #[allow(clippy::too_many_arguments)] // Preserve the Python constructor used by cleaner_prepare_preview.
+    #[pyo3(signature=(user_id, item_id, conn, snapshot, model="", messages=None, remote_id="",
+                     receipt="", expires=0.0, route="cloud", local_model=""))]
+    fn new(
+        py: Python<'_>,
+        user_id: Option<i64>,
+        item_id: String,
+        conn: Py<PyAny>,
+        snapshot: Py<PyAny>,
+        model: &str,
+        messages: Option<Py<PyAny>>,
+        remote_id: &str,
+        receipt: &str,
+        expires: f64,
+        route: &str,
+        local_model: &str,
+    ) -> Self {
+        Self {
+            user_id,
+            item_id,
+            conn,
+            snapshot,
+            model: model.to_owned(),
+            messages: messages.unwrap_or_else(|| PyList::empty(py).into_any().unbind()),
+            remote_id: remote_id.to_owned(),
+            receipt: receipt.to_owned(),
+            expires,
+            route: route.to_owned(),
+            local_model: local_model.to_owned(),
+        }
+    }
+}
+
+/// The service endpoint is distinct from the provider, even for a routed request.
+#[pyfunction]
+pub(super) fn cleaner_connection<'py>(
+    factory: &Obj<'py>,
+    uid: &Obj<'py>,
+    base: &Obj<'py>,
+    proxied: bool,
+) -> PyResult<Obj<'py>> {
+    let py = base.py();
+    factory.call(
+        (
+            0,
+            uid,
+            "Cleaner",
+            "openai",
+            base,
+            pyo3::types::PyFrozenSet::empty(py)?,
+            proxied,
+        ),
+        Some(&obj!(py, "server_only" => true, "cleaner" => true)),
+    )
+}
+
 #[pyfunction]
 fn cleaner_address(text: &str, upstream: &Obj<'_>) -> PyResult<String> {
     let raw = trim(text).trim_end_matches('/');
@@ -52,6 +129,18 @@ fn cleaner_apply_settings<'py>(
     } else {
         py.None().into_bound(py)
     };
+    apply_settings(db, body, previous, keys, base, submitted, &encrypt)
+}
+
+fn apply_settings<'py>(
+    db: &Obj<'py>,
+    body: &Obj<'py>,
+    previous: &Obj<'py>,
+    keys: (String, String),
+    base: Obj<'py>,
+    submitted: Obj<'py>,
+    encrypt: &Obj<'py>,
+) -> PyResult<(bool, bool, bool, bool)> {
     let (config, issue) = cleaner_changed_settings(
         previous,
         &base,
@@ -66,7 +155,7 @@ fn cleaner_apply_settings<'py>(
             _ => "веб только через Cleaner требует адрес и служебный ключ Cleaner",
         }));
     };
-    cleaner_store_settings(db, &config, previous, &keys.0, &keys.1, &encrypt)?;
+    cleaner_store_settings(db, &config, previous, &keys.0, &keys.1, encrypt)?;
     let fields = config.as_any();
     Ok((
         base.ne(previous.get_item("base_url")?)?,
@@ -390,6 +479,9 @@ fn cleaner_manual_draft<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<CleanerPreview>()?;
+    responses::register(m)?;
+    m.add_function(wrap_pyfunction!(cleaner_connection, m)?)?;
     m.add_function(wrap_pyfunction!(cleaner_address, m)?)?;
     m.add_function(wrap_pyfunction!(cleaner_apply_settings, m)?)?;
     m.add_function(wrap_pyfunction!(cleaner_self_check, m)?)?;

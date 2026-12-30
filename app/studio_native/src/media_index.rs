@@ -182,6 +182,7 @@ pub fn completed_downloads<'py>(
     Ok(out)
 }
 
+/// ASCII-замена в `filename` (без кавычек, `\` и управляющих), полное имя — в `filename*` (RFC 5987).
 #[pyfunction]
 pub fn media_disposition(name: &str) -> String {
     let mut plain: String = name

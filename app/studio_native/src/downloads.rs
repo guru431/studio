@@ -30,6 +30,9 @@ fn bound(py: Python<'_>, s: &str) -> Option<u128> {
     py.get_type::<PyInt>().call1((s,)).ok()?.extract().ok()
 }
 
+/// Один диапазон `bytes=a-b`, `a-` или `-n` → (начало, конец включительно); UNSATISFIABLE — 416
+/// (начало за концом файла, `-0`, `-n` у пустого файла). None — заголовок не наш одиночный диапазон (несколько диапазонов,
+/// другая единица, `5-1`, мусор): его не замечают, ответ — файл целиком (RFC 9110 §14.2).
 #[pyfunction]
 pub fn byte_range<'py>(py: Python<'py>, header: &str, size: u64) -> PyResult<Option<Value<'py>>> {
     let size = u128::from(size);

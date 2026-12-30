@@ -1,6 +1,6 @@
 //! Ответы личного подключения Cleaner и граница между удалённой сессией и локальной записью.
 use crate::cleaner_context::cleaner_redaction;
-use crate::cleaner_data::cleaner_event;
+use crate::cleaner_data::{cleaner_event, cleaner_translation};
 use crate::cleaner_gateway::cleaner_events_url;
 use crate::cleaner_store::{cleaner_commit_personal, cleaner_context_existing};
 use crate::sqlite::Obj;
@@ -107,6 +107,45 @@ impl CleanerEvents {
 }
 
 #[pyclass(module = "studio_native._core")]
+struct CleanerTranslation {
+    #[pyo3(get)]
+    answer: Py<PyAny>,
+    on_text: Py<PyAny>,
+    refused: Py<PyAny>,
+}
+
+#[pymethods]
+impl CleanerTranslation {
+    #[new]
+    fn new(shown: &Obj<'_>, on_text: Py<PyAny>, refused: &Obj<'_>) -> PyResult<Self> {
+        if !shown.get_item("deliverable")?.is_truthy()? {
+            return Err(PyErr::from_value(
+                refused.call1(("Cleaner заблокировал перевод по политике данных",))?,
+            ));
+        }
+        Ok(Self {
+            answer: PyString::new(shown.py(), "").into_any().unbind(),
+            on_text,
+            refused: refused.clone().unbind(),
+        })
+    }
+
+    fn receive<'py>(&mut self, kind: &Obj<'py>, data: &Bound<'py, PyDict>) -> PyResult<()> {
+        let py = data.py();
+        let (text, error) = cleaner_translation(kind, data)?;
+        // A failed final event can contain the most recent partial translation.
+        if let Some(text) = text {
+            self.answer = text.unbind();
+            self.on_text.bind(py).call1((self.answer.bind(py),))?;
+        }
+        if let Some(error) = error {
+            return Err(PyErr::from_value(self.refused.bind(py).call1((error,))?));
+        }
+        Ok(())
+    }
+}
+
+#[pyclass(module = "studio_native._core")]
 struct CleanerRedaction {
     job: Py<PyAny>,
     deadline: f64,
@@ -148,6 +187,7 @@ impl CleanerRedaction {
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<CleanerEvents>()?;
+    m.add_class::<CleanerTranslation>()?;
     m.add_class::<CleanerRedaction>()?;
     m.add_function(wrap_pyfunction!(cleaner_personal_start, m)?)?;
     m.add_function(wrap_pyfunction!(cleaner_personal_finish, m)?)?;

@@ -56,9 +56,7 @@ COLLAPSE_SEC = 3600
 NOISY_MAX = 200
 
 
-def handle(digest: str) -> str:
-    """Признак сессии для списка сессий и журнала: из него не получить ни дайджест, ни токен."""
-    return core.session_handle(digest)
+handle = core.session_handle
 
 
 def session_device(digest: str) -> "str | None":

@@ -253,7 +253,7 @@ pub(crate) fn knowledge_catalog<'py>(
 }
 
 #[pyfunction]
-fn knowledge_linked_bases<'py>(
+pub(super) fn knowledge_linked_bases<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     chat: &Obj<'py>,
@@ -286,7 +286,7 @@ fn mapping<'py>(db: &Obj<'py>, sql: &str, args: impl IntoPyObject<'py>) -> PyRes
 }
 
 #[pyfunction]
-fn knowledge_load_scope<'py>(
+pub(super) fn knowledge_load_scope<'py>(
     db: &Obj<'py>,
     uid: i64,
     kbs: &Obj<'py>,
@@ -335,7 +335,7 @@ pub(crate) fn knowledge_load_ranked<'py>(
 }
 
 #[pyfunction]
-fn knowledge_citations<'py>(
+pub(super) fn knowledge_citations<'py>(
     db: &Obj<'py>,
     hits: &Obj<'py>,
     digest: &Obj<'py>,

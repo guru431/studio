@@ -91,6 +91,61 @@ impl TranslationRun {
         !self.queue.is_empty()
     }
 
+    fn dispatch<'py>(
+        &self,
+        db: &Obj<'py>,
+        job: &Obj<'py>,
+        origin: &str,
+        lang: &str,
+    ) -> PyResult<Obj<'py>> {
+        job.call_method0("check")?;
+        let (grouped, text, context) = self.request(db, job)?;
+        let app = db.py().import("translate")?;
+        if grouped {
+            app.call_method1("_attempt", (job, text, origin, lang, true))
+        } else {
+            app.call_method1("_chunk", (job, text, origin, lang, context))
+        }
+    }
+
+    fn reply(&mut self, db: &Obj<'_>, job: &Obj<'_>, response: &Obj<'_>) -> PyResult<()> {
+        let py = db.py();
+        let app = py.import("translate")?;
+        let answer = if response.is_instance_of::<PyString>() {
+            Some(response.extract::<&str>()?)
+        } else {
+            // Обрезанную группу можно повторить по одному. Одиночный фрагмент
+            // уже прошёл собственный повтор с разбиением и сохраняет ошибку.
+            let settings = app.getattr("translate_text")?;
+            if self.current(py)?.len() == 1 || !response.is_instance(&settings.getattr("Cut")?)? {
+                let message = self.failure(db, job, response)?;
+                let err = PyErr::from_value(settings.call_method1("TranslateError", (message,))?);
+                err.set_cause(py, Some(PyErr::from_value(response.clone())));
+                return Err(err);
+            }
+            None
+        };
+        job.call_method0("check")?;
+        if let Some((first, last)) = self.accept(db, job, answer)? {
+            let code: String = job
+                .getattr("id")?
+                .extract::<&str>()?
+                .chars()
+                .take(8)
+                .collect();
+            app.getattr("log")?.call_method1(
+                "info",
+                (
+                    "перевод %s: номера блоков %d–%d не сошлись — по одному",
+                    code,
+                    first,
+                    last,
+                ),
+            )?;
+        }
+        Ok(())
+    }
+
     fn request(&self, db: &Obj<'_>, job: &Obj<'_>) -> PyResult<(bool, String, String)> {
         let py = db.py();
         let batch = self.current(py)?;

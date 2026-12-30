@@ -291,7 +291,7 @@ pub(super) fn video_unreachable<'py>(
 }
 
 #[pyfunction]
-fn video_lost<'py>(
+pub(super) fn video_lost<'py>(
     detail: &Value<'py>,
     chosen: bool,
     unfound: &str,

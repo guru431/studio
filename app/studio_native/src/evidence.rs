@@ -43,6 +43,24 @@ pub fn record_page<'py>(
     read_text: &Value<'py>,
     maximum: usize,
 ) -> PyResult<Dict<'py>> {
+    record_page_by(
+        bases,
+        body,
+        today,
+        done,
+        |id, state| read_text.call1((id, state)),
+        maximum,
+    )
+}
+
+pub(super) fn record_page_by<'py>(
+    bases: &Value<'py>,
+    body: &Value<'py>,
+    today: &str,
+    done: &Bound<'py, PySet>,
+    read_text: impl Fn(&str, Value<'py>) -> PyResult<Value<'py>>,
+    maximum: usize,
+) -> PyResult<Dict<'py>> {
     let py = bases.py();
     let mode = body.getattr("mode")?.extract::<String>()?;
     let mentions = matches!(mode.as_str(), "mentions" | "person" | "connections");
@@ -96,7 +114,7 @@ pub fn record_page<'py>(
             }
             let name = name.extract::<String>()?;
             let id = doc.get_item("id")?.extract::<String>()?;
-            let content = read_text.call1((&id, doc.get_item("state")?))?;
+            let content = read_text(&id, doc.get_item("state")?)?;
             if content.is_none() {
                 pending += 1;
                 continue;

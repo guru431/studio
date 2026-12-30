@@ -45,6 +45,7 @@ fn android_model(ua: &str) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
+/// Браузер, ОС, доступная модель. Неизвестное — None, исходная строка не возвращается.
 #[pyfunction]
 pub fn session_device(
     user_agent: Option<&str>,

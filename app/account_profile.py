@@ -114,24 +114,7 @@ async def get_me(request: Request):
 
 @router.patch("/me")
 async def patch_me(body: MePatch, request: Request):
-    uid = request.state.user.id
-    try:
-        changes, views, choices = core.profile_patch(body, THEMES, ACCENTS, VIEW_SECTIONS, VIEWS)
-    except ValueError as exc:
-        code, message = exc.args
-        raise HTTPException(422, {"code": code, "message": message}) from None
-    if changes or views is not None or choices is not None:
-        with sections.transaction(immediate=views is not None or choices is not None):
-            _save_profile(uid, body, changes, views, choices)
-    if body.notify_lang is not None:
-        ntfy.set_session_lang(request.state.digest, body.notify_lang)
-    return _me(request)
-
-
-def _save_profile(uid: int, body: MePatch, changes: dict, views: dict | None, choices: dict | None) -> None:
-    engines = ("claude", "codex", "opencode", "deepseek", "antigravity", "pi", "studio")
-    if not core.account_save_profile(state.DB, uid, changes, views, body.model_source_order, choices, engines):
-        raise HTTPException(422, {"code": "priority", "message": "укажите разные приоритеты агентов по порядку"})
+    return core.account_update_profile(state.DB, body, request)
 
 
 @router.post("/me/password", status_code=204)

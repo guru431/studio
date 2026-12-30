@@ -57,17 +57,7 @@ def _draft_attachments(uid: int, message_id: str, expected: list[str] | None = N
 @router.post("/chats/{chat_id}/copy-attachments", status_code=201)
 async def copy_attachments(chat_id: str, body: CopyIn, request: Request):
     """Вставка скопированного запроса. Для каждой вставки нужны свои ещё не отправленные вложения."""
-    uid = request.state.user.id
-    row = chat.unprotected(chat._chat_row(uid, chat_id))
-    if _through_cleaner(uid, row["connection_id"]):
-        raise cleaner_client.refused(CLEANER)
-    target = chat._user_turn(chat_id, body.message_id)
-    if target["unchosen"]:
-        raise chat._gone("такого сообщения нет")
-    operations.check(uid)
-    with state.transaction(nested=False):
-        attachments = _draft_attachments(uid, target["id"], body.attachment_ids)
-    return {"attachments": attachments}
+    return core.dialog_branch(state.DB, request.state.user.id, chat_id, body.message_id, body.attachment_ids)
 
 
 def new_dialog(uid: int, row, *, title: "str | None" = None) -> str:
@@ -90,22 +80,4 @@ def _through_cleaner(uid: int, conn_id: "int | None") -> bool:
 async def fork(chat_id: str, body: ForkIn, request: Request):
     """Ветка от своего сообщения `message_id`: 201 `{chat_id, text, attachments}`. Нет диалога или своего выбранного сообщения —
     404 `gone`; диалог через Cleaner — 409 `cleaner`; документ истории до точки ещё распознаётся — 409 `not_ready`."""
-    uid = request.state.user.id
-    row = chat._chat_row(uid, chat_id)
-    target = chat._user_turn(chat_id, body.message_id)
-    if target["unchosen"]:
-        raise chat._gone("такого сообщения нет")
-    if _through_cleaner(uid, row["connection_id"]):
-        raise cleaner_client.refused(CLEANER)
-    point = (target["created"], target["rowid"])
-    unread = core.dialog_unread_uploads(state.DB, chat_id, target)
-    if ocr.pending(uid, unread):
-        raise HTTPException(409, {"code": "not_ready", "message": chat.NOT_READY})
-    operations.check(uid)
-    # дальше без await: строки ветки — одной транзакцией
-    with state.transaction(nested=False):
-        draft = _draft_attachments(uid, target["id"])
-        new = new_dialog(uid, row)
-        count = core.dialog_fork_history(state.DB, uid, row, point, new, (MESSAGE_COLUMNS, ATTACHMENT_COLUMNS), uuid.uuid4)
-    log.info("чат %s: ветка %s, сообщений %d", chat_id[:8], new[:8], count)
-    return {"chat_id": new, "text": chat_skills.human(target), "attachments": draft}
+    return core.dialog_branch(state.DB, request.state.user.id, chat_id, body.message_id, None)

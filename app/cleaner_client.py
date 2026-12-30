@@ -6,7 +6,6 @@ durable; deleting local history also schedules removal of its encrypted replacem
 import asyncio
 import logging
 import uuid
-from dataclasses import dataclass, field
 from cryptography.fernet import InvalidToken
 
 import httpx
@@ -30,19 +29,7 @@ TICKETS: dict[str, "Preview"] = {}
 LOCKS: dict[tuple, tuple[asyncio.Lock, int]] = {}
 
 
-@dataclass
-class Preview:
-    user_id: int
-    item_id: str
-    conn: connections.Connection
-    snapshot: tuple = field(repr=False)
-    model: str = ""
-    messages: list = field(default_factory=list, repr=False)
-    remote_id: str = ""
-    receipt: str = field(default="", repr=False)
-    expires: float = 0
-    route: str = "cloud"
-    local_model: str = ""
+Preview = core.CleanerPreview
 
 
 def refused(message: str, status=409):
@@ -151,17 +138,10 @@ async def events(preview):
 async def translate(conn, item_id, model, system, text, on_text):
     preview, shown = await prepare(conn, "translate", item_id, model,
                                    [{"role": "system", "content": system}, {"role": "user", "content": text}])
-    if not shown["deliverable"]:
-        raise refused("Cleaner заблокировал перевод по политике данных")
-    answer = ""
+    translation = core.CleanerTranslation(shown, on_text, refused)
     async for kind, data in events(preview):
-        translated, error = core.cleaner_translation(kind, data)
-        if translated is not None:
-            answer = translated
-            on_text(answer)
-        if error is not None:
-            raise refused(error)
-    return answer
+        translation.receive(kind, data)
+    return translation.answer
 
 
 async def redact(conn, resource, item_id, text):

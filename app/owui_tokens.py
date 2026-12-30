@@ -13,7 +13,6 @@
 import asyncio
 import logging
 import uuid
-from dataclasses import dataclass
 from weakref import WeakValueDictionary
 
 import httpx
@@ -52,11 +51,7 @@ class Unavailable(Exception):
         self.code = code
 
 
-@dataclass
-class Secret:
-    session_id: str
-    refresh_token: str
-    pending_request_id: str | None = None
+Secret = core.OwuiSecret
 
 
 def save(aid: int, secret: Secret) -> bool:
@@ -81,9 +76,7 @@ def _fresh(aid: int, force=False, stale=None) -> str | None:
 
 async def access(acc) -> str:
     """Рабочий токен учётки; близкий к концу — сначала обновляется."""
-    if acc.state == "relogin":
-        raise Relogin
-    return _fresh(acc.id) or await renew(acc)
+    return core.owui_session_token(acc, _fresh, Relogin) or await renew(acc)
 
 
 def relogin(aid: int, why: str) -> Relogin:
@@ -99,16 +92,13 @@ async def renew(acc, *, force: bool = False, stale: str | None = None) -> str:
     отверг (401): обновлять, только если в памяти всё ещё он, — иначе его уже сменил параллельный вызов, и
     берётся новый (ротация и предел сессий Open WebUI не тратятся на каждый отказ)."""
     async with LOCKS.setdefault(acc.id, asyncio.Lock()):
-        prepared = core.owui_begin_refresh(state.DB, acc.id, force, stale, (_fresh, load, save, uuid.uuid4))
-        if prepared is None:
-            raise Relogin
-        if isinstance(prepared, str):
-            return prepared
+        token, prepared = core.owui_prepare_refresh(state.DB, acc.id, force, stale, (_fresh, load, save, uuid.uuid4), Relogin)
+        if token is not None:
+            return token
         session_id, payload = prepared
+        url, options = acc.refresh(payload, REQUEST_SEC)
         try:
-            response = await upstream.request(
-                acc, "POST", f"{acc.base_url}/api/v1/auths/sessions/refresh", keyless=True, timeout=REQUEST_SEC,
-                json=payload)
+            response = await upstream.request(acc, "POST", url, **options)
         except httpx.HTTPError:
             raise Unavailable(None) from None
         return core.owui_refresh_result(state.DB, (acc.id, session_id), response, upstream.json_body,

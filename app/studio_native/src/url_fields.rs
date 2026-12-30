@@ -9,6 +9,7 @@ pub fn url64(data: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(data)
 }
 
+/// base64url без `=` (с ними — тоже); не base64 — ValueError.
 #[pyfunction]
 pub fn unurl64<'py>(py: Python<'py>, text: &str) -> PyResult<Bound<'py, PyBytes>> {
     let raw = text.trim_end_matches('=');

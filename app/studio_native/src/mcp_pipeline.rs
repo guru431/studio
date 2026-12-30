@@ -19,7 +19,7 @@ pub(super) fn mcp_clean_text(value: &Value<'_>, limit: usize) -> PyResult<String
 }
 
 #[pyfunction]
-fn mcp_user_files<'py>(declared: &List<'py>, body: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn mcp_user_files<'py>(declared: &List<'py>, body: &Value<'py>) -> PyResult<Dict<'py>> {
     let py = declared.py();
     let found = PyDict::new(py);
     for item in items(Some(body.clone())) {

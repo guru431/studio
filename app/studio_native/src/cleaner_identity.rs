@@ -22,6 +22,29 @@ type GrantHooks<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type ResultPair<'py> = (Option<&'static str>, Option<Obj<'py>>);
 type Request<'py> = (Option<String>, Option<&'static str>, Option<Obj<'py>>, bool);
 
+#[path = "cleaner_oidc.rs"]
+mod responses;
+
+#[derive(PartialEq, Eq, Hash)]
+#[pyclass(module = "studio_native._core", frozen, get_all, eq, hash)]
+struct CleanerFlow {
+    state: String,
+    nonce: String,
+    challenge: String,
+}
+
+#[pymethods]
+impl CleanerFlow {
+    #[new]
+    fn new(state: String, nonce: String, challenge: String) -> Self {
+        Self {
+            state,
+            nonce,
+            challenge,
+        }
+    }
+}
+
 #[pyfunction]
 fn cleaner_signing_input<'py>(
     cfg: &Obj<'py>,
@@ -137,6 +160,45 @@ fn cleaner_login_action<'py>(
 }
 
 #[pyfunction]
+fn cleaner_login_response<'py>(
+    db: &Obj<'py>,
+    cfg: &Obj<'py>,
+    flow: &Obj<'py>,
+    cookie: &Obj<'py>,
+    options: (bool, bool, f64),
+    checks: Four<'py>,
+    hooks: (Four<'py>, Four<'py>),
+) -> PyResult<Obj<'py>> {
+    let (issue, (continue_at, finish, redirect, headers)) = hooks;
+    let (action, code) = cleaner_login_action(db, cfg, flow, cookie, options, checks, issue)?;
+    let resumed = options.0;
+    let py = db.py();
+    match action {
+        Some("login") => continue_at.call1((cfg, flow, "/login?continue=cleaner")),
+        Some("unlock") => {
+            let target = "/#/cleaner?continue=cleaner";
+            if resumed {
+                redirect.call(
+                    (target,),
+                    Some(&obj!(py, "status_code" => 303, "headers" => headers)),
+                )
+            } else {
+                continue_at.call1((cfg, flow, target))
+            }
+        }
+        _ => {
+            let kwargs = obj!(py, "resumed" => resumed);
+            if let Some(reason) = action {
+                kwargs.set_item("error", reason)?;
+            } else {
+                kwargs.set_item("code", code)?;
+            }
+            finish.call((cfg, flow.getattr("state")?), Some(&kwargs))
+        }
+    }
+}
+
+#[pyfunction]
 fn cleaner_login_request<'py>(
     request: &Obj<'py>,
     cfg: &Obj<'py>,
@@ -189,6 +251,40 @@ fn cleaner_accepts_body(headers: &Obj<'_>, expected: &str) -> PyResult<bool> {
     let value = headers.call_method1("get", ("content-type", ""))?;
     let raw = value.extract::<&str>()?;
     Ok(crate::text::trim(raw.split(';').next().unwrap_or_default()).eq_ignore_ascii_case(expected))
+}
+
+/// Reject credentials and media type before the ASGI adapter reads the request body.
+#[pyfunction]
+fn cleaner_token_guard<'py>(
+    cfg: &Obj<'py>,
+    headers: &Obj<'py>,
+    client: &str,
+    form: bool,
+    compare: &Obj<'py>,
+    error: &Obj<'py>,
+) -> PyResult<Option<Obj<'py>>> {
+    if cfg.is_none() {
+        return error.call1(("not_configured", 404)).map(Some);
+    }
+    if !cleaner_client_auth(headers, client, cfg.getattr("secret")?.extract()?, compare)? {
+        let challenge = if form {
+            Some(obj!(cfg.py(), "WWW-Authenticate" => "Basic realm=\"Cleaner\""))
+        } else {
+            None
+        };
+        return error
+            .call(("invalid_client", 401), challenge.as_ref())
+            .map(Some);
+    }
+    let expected = if form {
+        "application/x-www-form-urlencoded"
+    } else {
+        "application/json"
+    };
+    if !cleaner_accepts_body(headers, expected)? {
+        return error.call1(("invalid_request",)).map(Some);
+    }
+    Ok(None)
 }
 
 #[pyfunction]
@@ -304,6 +400,10 @@ fn cleaner_redeem_ticket<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    responses::register(m)?;
+    m.add_class::<CleanerFlow>()?;
+    m.add_function(wrap_pyfunction!(cleaner_login_response, m)?)?;
+    m.add_function(wrap_pyfunction!(cleaner_token_guard, m)?)?;
     m.add_function(wrap_pyfunction!(cleaner_signing_input, m)?)?;
     m.add_function(wrap_pyfunction!(cleaner_jwks, m)?)?;
     m.add_function(wrap_pyfunction!(cleaner_pending_flow, m)?)?;

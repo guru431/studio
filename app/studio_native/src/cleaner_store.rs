@@ -32,7 +32,7 @@ fn cleaner_saved_policy<'py>(row: &Obj<'py>) -> PyResult<Dict<'py>> {
 }
 
 #[pyfunction]
-fn cleaner_read_settings<'py>(
+pub(super) fn cleaner_read_settings<'py>(
     row: &Obj<'py>,
     decrypt: &Obj<'py>,
     invalid: &Obj<'py>,
@@ -99,7 +99,7 @@ pub(super) fn cleaner_store_settings<'py>(
 }
 
 #[pyfunction]
-fn cleaner_manual_activate<'py>(
+pub(super) fn cleaner_manual_activate<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     address: &Obj<'py>,

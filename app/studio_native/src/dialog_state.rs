@@ -76,7 +76,7 @@ fn dialog_ratio<'py>(
 }
 
 #[pyfunction]
-fn dialog_busy(
+pub(super) fn dialog_busy(
     db: &Obj<'_>,
     chat: &Obj<'_>,
     compact: &Obj<'_>,

@@ -13,6 +13,7 @@ pub(super) fn json<'py>(v: &Value<'py>) -> PyResult<Value<'py>> {
     crate::agent_json::json_encode(v, false, true, false, None, None)
 }
 
+/// Запрос к модели: системное сообщение `system` первым.
 #[pyfunction]
 pub fn system_messages<'py>(system: &str, messages: &Value<'py>) -> PyResult<List<'py>> {
     let py = messages.py();

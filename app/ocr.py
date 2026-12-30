@@ -42,7 +42,6 @@
 """
 import asyncio
 import logging
-import uuid
 from contextlib import asynccontextmanager
 
 import httpx
@@ -50,7 +49,6 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
-import chat
 import card
 import cleaner_route
 import clock
@@ -362,8 +360,7 @@ async def _page_text(job: Job, png: bytes, prompt: str = PROMPT, *, wait: bool =
     row = _row(job.user_id, job.id)
     while True:
         try:
-            if cleaner_route.is_external(job.conn) and _private_scan(job.id):
-                raise OcrError(cleaner_route.OCR_PRIVATE)
+            core.scan_check_target(job, None)
             return await recognize(job.conn, png, prompt, model=row["model"], handwriting=bool(row["handwriting"]))
         except Busy:
             if not wait:
@@ -411,8 +408,7 @@ async def _card(job: Job) -> None:
 async def _mcp_page(job: Job, png: bytes) -> str:
     try:
         async with mcp_sections.media_tool(job.user_id, "ocr", job.mcp_source) as (session, tool, listed):
-            if cleaner_route.is_external_url(session.url) and _private_scan(job.id):
-                raise OcrError(cleaner_route.OCR_PRIVATE)
+            core.scan_check_target(job, session)
             result = await mcp_sections.run_media(job.user_id, "ocr", job.mcp_source, session, tool, listed,
                                                   png, "image/png", "page.png")
     except HTTPException as exc:
@@ -553,23 +549,18 @@ async def borrowed(key: str, user_id: int, conn):
     `_scanning` истинна, release другого его не оборвёт; пока идёт его `_settle` — в RELEASING: `idle` ложна, ход
     чата не позовёт модель под арендой слота ocr. Оборванное (CancelledError) карту не освобождает, как `run`: его
     отпускает фоном stop_user."""
-    EXTERNAL[key] = user_id
-    cancelled = False
+    lease = core.ScanBorrow(key, user_id)
     try:
-        await speech.free_card(conn)
-        LEASED[conn.base_url] = conn
-        yield
-    except asyncio.CancelledError:
-        cancelled = True
-        raise
+        with lease:
+            await speech.free_card(conn)
+            lease.acquired(conn)
+            yield
     finally:
-        EXTERNAL.pop(key, None)
-        if not cancelled:
-            RELEASING[key] = user_id
+        if lease.releasing:
             try:
                 await _settle()
             finally:
-                RELEASING.pop(key, None)
+                lease.released()
 
 
 async def release_now(conn) -> dict:
@@ -585,31 +576,22 @@ async def release_now(conn) -> dict:
     return core.scan_release_answer(r, conn, LEASED, upstream.message, upstream.gateway_error)
 
 
-def settle_later() -> None:
-    """`_settle` фоном — для обработчиков HTTP: ответ не ждёт шлюза (409 — до RELEASE_RETRIES повторов)."""
-    task = asyncio.create_task(_settle())
-    SETTLING.add(task)
-    task.add_done_callback(SETTLING.discard)
+settle_later = core.scan_settle_later
 
 
 async def settle_user(uid: int) -> bool:
     """Дать release личного подключения завершить запрос и повторы 409 до удаления ключа."""
-    def held():
-        return core.scan_leased(LEASED, uid)
-    if not held():
+    plan = core.scan_release_tasks(uid)
+    if plan is None:
         return True
-    tasks = {task for task in SETTLING if not task.done()}
-    if not tasks:
-        settle_later()
-        tasks = set(SETTLING)
-    budget = (RELEASE_RETRIES + 1) * RELEASE_TIMEOUT_SEC + RELEASE_RETRIES * RETRY_SEC
+    tasks, budget = plan
     try:
         async with asyncio.timeout(budget):
-            while tasks and held():
+            while tasks and core.scan_leased(LEASED, uid):
                 _, tasks = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     except TimeoutError:
         pass
-    return not held()
+    return not core.scan_leased(LEASED, uid)
 
 
 async def run(job: Job) -> None:
@@ -628,21 +610,12 @@ async def run(job: Job) -> None:
 
 
 async def _runner(user_id: int) -> None:
-    # задача создана запросом и унаследовала его закрытые разделы (`auth.guard`): раннеру они чужие — свой файл
-    # документа он читает при любой защите (контекст задачи — копия, запрос это не трогает)
-    lock_policy.RESTRICTED.set(frozenset())
-    try:
-        while True:
-            job = core.document_take_job(state.DB, user_id, None, JOBS, _finish, INTERRUPTED)
-            if job is None:
-                return
+    with core.DocumentRunner(user_id, None) as queue:
+        for job in queue:
             # под эпохой документа, а не запроса, запустившего раннер: живой раннер берёт и поставленные после
             # очистки истории
             with operations.restore(job.epoch or operations.snapshot(user_id)):
                 await run(job)
-    finally:
-        if RUNNERS.get(user_id) is asyncio.current_task():
-            del RUNNERS[user_id]
 
 
 async def request_cancel(user_id: int, scan_id: str) -> str:
@@ -678,23 +651,14 @@ def resume_queued() -> None:
     """Старт службы (после recover и state.HTTP): ждущие документы — снова в очередь своего пользователя с
     подключением документа (его нет — ошибка словами), раннер — с поколением истории старта
     (`operations.snapshot`): очистка истории после него их сохранение запрещает."""
-    users = core.scan_restore_queue(state.DB, JOBS, (_saved_source, Job, clock.NOW, operations.snapshot),
-                                     _finish, (CANCELLED, NO_CONNECTION), HTTPException)
-    for uid in users:
-        kick(uid)
-    if users:
-        log.info("распознавания: продолжены ждущие у %d пользователей", len(users))
-    if LEASED:                                   # слот прерванных перезапуском (`recover`): ждущих нет — release,
-        settle_later()                           # есть — `_settle` уступит им, слот освободит конец последнего
+    core.DocumentRunner.resume_scans(state.DB)
 
 
 async def stop_user(user_id: int) -> None:
     """Стирание истории, удаление и отключение учётки: ждущие отменены, идущий оборван сразу. Затем release
     фоном (стирание его не ждёт): слот держали для отменённых, а оборванную страницу шлюз ещё считает —
     на 409 release повторяет (`release`)."""
-    core.document_stop_waiting(state.DB, user_id, False, JOBS, _finish, CANCELLED)
-    for task in core.document_stop_tasks(user_id, JOBS, RUNNERS, False):
-        task.cancel()
+    for task in core.document_stop_running(False, user_id):
         await asyncio.gather(task, return_exceptions=True)
     settle_later()
 
@@ -703,10 +667,7 @@ async def stop() -> None:
     """Остановка службы: идущие пишут «прервано» и кончаются до закрытия базы; release фоном гаснут. Взятые
     слоты (`LEASED`: оборванная страница, снимок перевода, неудачный release) — в settings LEASE_KEY: их освободит
     новый процесс после старта (`recover`, `resume_queued`), а не аренда шлюза через 900 с."""
-    tasks = core.document_pending_tasks(RUNNERS, SETTLING)
-    for task in tasks:
-        task.cancel()
-    await asyncio.gather(*tasks, return_exceptions=True)
+    await asyncio.gather(*core.document_stop_running(False, None), return_exceptions=True)
     if LEASED:
         core.service_put_setting(state.DB, LEASE_KEY, core.scan_leases(LEASED))
 
@@ -770,45 +731,25 @@ async def _drop(user_id: int, media_ids: list[str]) -> None:
         await media.delete_async(user_id, media_id)
 
 
-def _int_header(request: Request, key: str) -> "int | None":
-    return core.scan_header(request.headers, key, HTTPException)
-
-
-def model_header(request):
-    return core.document_model(request.headers)
-
-
 @router.post("", status_code=202)
 async def upload(request: Request):
     uid = request.state.user.id
-    conn, model, mcp_source = _source(uid, mcp_sections.media_source_header(request),
-                                      _int_header(request, "x-studio-connection"), model_header(request))
+    engine = core.scan_upload_source(uid, request)
     try:
         files = await documents.read_uploads(request, ocr_render.PAGES_MAX)
-        numbers, formats = await asyncio.to_thread(_inspect, files, _int_header(request, "x-studio-first-page"),
-                                                   _int_header(request, "x-studio-last-page"),
-                                                   request.headers.get("x-studio-pages", ""))
-    except documents.DocumentError as e:
-        raise HTTPException(e.status, {"code": "upload", "message": str(e)}) from None
-    except _Range as e:
-        raise HTTPException(422, {"code": "pages", "message": str(e), "pages": e.total,
-                                  "max": ocr_render.PAGES_MAX}) from None
-    except ocr_render.ScanError as e:
-        raise HTTPException(e.status, {"code": "format" if e.status == 415 else "scan", "message": str(e)}) from None
+        numbers, formats = await asyncio.to_thread(_inspect, files, *core.scan_upload_pages(request.headers))
+    except (documents.DocumentError, ocr_render.ScanError) as e:
+        raise core.scan_upload_error(e) from None
     saved: list[str] = []
     try:
         for name, data, mime in core.scan_uploads(files, formats, PHOTO_MIME):
             saved.append(await media.save_async(uid, data, mime, name))
+        sid, count = core.scan_accept_upload(uid, engine, files[0][0], (numbers, saved, formats),
+                                             media.alive, create, HTTPException,
+                                             request.headers.get("x-studio-handwriting") == "1")
     except media.StorageError as e:
         await _drop(uid, saved)
         raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
-    except HTTPException:
-        await _drop(uid, saved)
-        raise
-    try:
-        sid, count = core.scan_accept_upload(uid, (conn, model, mcp_source), files[0][0], (numbers, saved, formats),
-                                             media.alive, create, HTTPException,
-                                             request.headers.get("x-studio-handwriting") == "1")
     except HTTPException:                            # очередь полна или история стёрта во время записи
         await _drop(uid, saved)
         raise
@@ -860,28 +801,17 @@ class PageIn(BaseModel):
     text: str = Field(max_length=PAGE_TEXT_MAX * 4)              # предел текста — edit_page
 
 
-def _editable(user_id: int, sid: str, n: int):
-    """Документ, чью страницу `n` правят: кончился, страница с текстом (`done`, `layer`); иначе отказ словами."""
-    row = _row(user_id, sid)
-    core.scan_page_access(state.DB, row, sid, n, TERMINAL, HTTPException)
-    return row
-
-
-def _edited(row, n, text=None) -> None:
-    """Обновить страницу, поиск и неотправленное вложение одним изменением. None возвращает оригинал."""
-    with state.transaction(nested=False):
-        core.scan_edit_page(state.DB, row, n, text, (ocr_quality.INCOMPLETE, ocr_quality.CHECK_TEXT),
-                            documents.TEXT_MAX_CHARS)
+_edited = core.scan_change_text
 
 
 @router.patch("/{sid}/pages/{n}")
 async def edit_page(sid: str, n: int, body: PageIn, request: Request):
-    """«Править» страницу кончившегося документа (`_editable`): `text` — правленый, его берут выгрузки, «В чат»,
+    """«Править» страницу кончившегося документа: `text` — правленый, его берут выгрузки, «В чат»,
     перевод, ссылка «Поделиться» и поиск; распознанный до первой правки — в `recognized` (`edited` страницы).
     Текст, равный распознанному, отметку снимает. Пустой или длиннее PAGE_TEXT_MAX — 422 `input`. Ответ — документ
     со страницами, как GET."""
     uid = request.state.user.id
-    core.scan_change_text(uid, sid, n, body.text)
+    _edited(uid, sid, n, body.text)
     log.info("ocr %s: страница %d правлена", sid[:8], n)
     return _full(_row(uid, sid))
 
@@ -891,7 +821,7 @@ async def restore_page(sid: str, n: int, request: Request):
     """«Вернуть распознанное»: текст страницы — распознанный до первой правки, отметка снята; не правили — как
     есть. Ответ — документ со страницами."""
     uid = request.state.user.id
-    core.scan_change_text(uid, sid, n, None)
+    _edited(uid, sid, n, None)
     log.info("ocr %s: страница %d — распознанный текст", sid[:8], n)
     return _full(_row(uid, sid))
 
@@ -936,23 +866,19 @@ async def delete(sid: str, request: Request):
 
 
 async def purge(user_id: int, item_id: str) -> None:
-    """Окончательно (`remove`); строки уже нет — ничего."""
-    row = core.scan_purge_record(state.DB, item_id, user_id)
-    if row is not None:
-        await remove(user_id, row)
-
-
-async def remove(user_id: int, row) -> None:
-    """Кончившийся документ (строка `scans` с `id` и `source_media_id`): строка (страницы — каскадом), затем
-    файлы, на которые больше ничто не ссылается. И окончательное удаление записи перевода с её сканом
-    (`translate.purge`)."""
-    sid = row["id"]
-    files = core.scan_files(row, _page_list(sid))
-    core.scan_remove_record(state.DB, sid)
+    """Страницы уходят каскадом. Проверять ссылки на файлы нужно перед каждым удалением."""
+    files = core.scan_discard_files(state.DB, user_id, item_id)
+    if files is None:
+        return
     for media_id in files:
         if not media.referenced(user_id, media_id):
             await media.delete_async(user_id, media_id)
-    log.info("ocr %s: удалён", sid[:8])
+    log.info("ocr %s: удалён", item_id[:8])
+
+
+async def remove(user_id: int, row) -> None:
+    """Удалить скан вместе с окончательно удаляемой записью перевода (`translate.purge`)."""
+    await purge(user_id, row["id"])
 
 
 def _readable(user_id: int, sid: str):
@@ -967,7 +893,7 @@ def _layer_lines(page, has_source):
     """Строки слоя страницы для `ocr_pdf`: распознанная — по рамкам (`find_lines`), без них (правленая, s06, ответ
     без координат, рамок не искали) — её текст без координат; страница слоя PDF несёт свой текст, прочие — без."""
     flow = ocr_pdf.SCALE, ocr_pdf.FLOW_TOP, ocr_pdf.FLOW_STEP, ocr_pdf.FLOW_CHAR
-    return core.scan_render_page(page, has_source, flow)
+    return ocr_pdf.Page.from_scan(page, has_source, flow)
 
 
 async def _file(user_id: int, media_id: str) -> bytes:
@@ -985,10 +911,10 @@ async def _layer_pdf(user_id: int, row) -> bytes:
     source = await _file(user_id, row["source_media_id"]) if row["source_media_id"] else None
     plan = []
     for p in core.scan_layer_pages(state.DB, row["id"]):
-        params, image = await asyncio.to_thread(_layer_lines, p, source is not None)
+        page, image = await asyncio.to_thread(_layer_lines, p, source is not None)
         if image:
-            params["image"] = await _file(user_id, p["media_id"])
-        plan.append(ocr_pdf.Page(**params))
+            page.image = await _file(user_id, p["media_id"])
+        plan.append(page)
     try:
         return await asyncio.to_thread(ocr_pdf.build, source, plan)
     except Exception:                                 # noqa: BLE001 — pypdf и Pillow падают на чужом файле по-разному
@@ -1041,18 +967,11 @@ async def to_chat(sid: str, request: Request):
     """Распознанный текст — неотправленным документом чата «<имя>.md» (свой файл): дальше это обычное
     вложение. Подтверждения для внешней модели нет (спека 6.4): документ — свой."""
     uid = request.state.user.id
-    row = _readable(uid, sid)
-    mcp_sections.require_media_share(row)
-    text = exports.pages_md(_page_list(sid))
-    try:
-        name, data = core.scan_to_chat(row["name"], text, documents.TEXT_MAX_CHARS)
-    except ValueError as exc:
-        raise HTTPException(413, {"code": "too_big", "message": str(exc)}) from None
+    name, data, text = core.scan_chat_input(uid, sid)
     try:
         media_id = await media.save_async(uid, data, "text/markdown", name)
     except media.StorageError as e:
         raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
-    att_id = uuid.uuid4().hex
-    core.scan_chat_attachment(state.DB, att_id, uid, name, media_id, text, len(text), clock.NOW())
-    log.info("вложение %s: из распознавания %s, %d знаков", att_id[:8], sid[:8], len(text))
-    return core.scan_attachment_view(att_id, name, text, media_id, chat.estimate_tokens)
+    item = core.document_chat_file(state.DB, uid, (name, media_id, text), None)
+    log.info("вложение %s: из распознавания %s, %d знаков", item["id"][:8], sid[:8], len(text))
+    return item

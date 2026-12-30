@@ -76,9 +76,7 @@ def server_word(text: str, lang: str) -> str:
     return i18n_words.message(text) if lang == "en" else text
 
 
-def stamp(seconds: float) -> str:
-    """мм:сс, с часом — ч:мм:сс."""
-    return core.transcript_stamp(seconds)
+stamp = core.transcript_stamp
 
 
 def txt(segments: list[dict], lang: Lang = "ru") -> str:
@@ -103,22 +101,16 @@ SPAN_MAX = core.SPAN_MAX
 Cell = tuple[str, int, int, bool]
 
 
-def _grid(rows: list[list[Cell]]) -> list[list[tuple]]:
-    """Общая прямоугольная сетка с учётом colspan, rowspan и предела числа ячеек."""
-    return core.table_grid(rows)
+_grid = core.table_grid
 
 
-def _texts(grid: list[list[tuple]]) -> list[list[str]]:
-    return core.grid_texts(grid)
+_texts = core.grid_texts
 
 
-def _loose(text: str) -> str:
-    return core.loose_table(text)
+_loose = core.loose_table
 
 
-def md_plain(md: str) -> str:
-    """Простой текст распознанной страницы с таблицами через табуляцию."""
-    return core.md_plain(md)
+md_plain = core.md_plain
 
 
 def blocks(md: str, *, with_captions=False) -> list[tuple]:
@@ -128,13 +120,10 @@ def blocks(md: str, *, with_captions=False) -> list[tuple]:
     return core.document_blocks(md, with_captions)
 
 
-def tables(pages: list[dict]) -> list[list[list[tuple]]]:
-    """Таблицы распознанных страниц по порядку — сетками (`_grid`)."""
-    return core.scan_tables(pages)
+tables = core.scan_tables
 
 
-def table_catalog(pages: list[dict]) -> list[tuple[list, int, str]]:
-    return core.table_catalog(pages)
+table_catalog = core.table_catalog
 
 
 def pages_txt(pages: list[dict], lang: Lang = "ru") -> str:
@@ -166,8 +155,7 @@ def pairs_docx(pairs: list[tuple[str, str]], title: str, heads: tuple[str, str],
 
 # ---- таблицы распознанного документа — книга .xlsx (лист на таблицу) и .csv (аудит 05:I4) ----
 
-def _sheet(grid: list[list[tuple]]) -> str:
-    return core.worksheet(grid)
+_sheet = core.worksheet
 
 
 def xlsx(grids: list[list[list[tuple]]], lang: Lang = "ru", *, index=None) -> bytes:

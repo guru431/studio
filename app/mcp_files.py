@@ -105,9 +105,7 @@ def upload_tool(found) -> dict:
     return core.mcp_media_tool(found, UPLOAD)
 
 
-def _consent(row) -> dict:
-    data = core.json_decode(row["mcp_file_consent"] or "{}")
-    return data if isinstance(data, dict) else {}
+_consent = core.mcp_dialog_consent
 
 
 def consent_state(uid: int, row) -> dict:
@@ -323,25 +321,23 @@ async def media_limit(uid: int, row) -> "int | None":
     """Наибольший предел (`limit_of`: `max_bytes`, не больше MEDIA_MAX) серверов действующего набора диалога с
     пометкой `studio/chat-files`, согласием и `artifact_upload`, который предлагается при нынешних «Интернете» и
     подтверждении (`_blocked`); каталог — из кэша `mcp_sources`, не ответивший сервер пропускается; таких нет — None."""
-    conn = chat._chat_connection(uid, row["connection_id"])
-    if conn is None or not conn.proxied or conn.cleaner or conn.routed:
-        return None
     checks = mcp_sources, mcp_client.row, HTTPException, protected_policy.mcp_model_trusted, access.tool_allowed
-    items = core.mcp_upload_servers(uid, row, conn, UPLOAD, _consent(row), checks)
+    items = core.mcp_media_targets(uid, row, chat._chat_connection, UPLOAD, checks)
+    if not items:
+        return None
 
     async def one(item):
         session = mcp_client.Session(item, uid=uid)
         try:
             found = await mcp_sources.catalog(session, mcp_sources.LIST_SEC)
-            limit = limit_of(found)
-            return limit if limit is not None and _blocked(item, upload_tool(found), row) is None else None
+            return core.mcp_media_limit(found, item, row, UPLOAD, MEDIA_MAX, _blocked)
         except (HTTPException, TimeoutError):
             return None
         finally:
             await session.close()
 
-    limits = [limit for limit in await asyncio.gather(*(one(item) for item in items)) if limit is not None]
-    return max(limits, default=None)
+    limits = await asyncio.gather(*(one(item) for item in items))
+    return max((limit for limit in limits if limit is not None), default=None)
 
 
 @router.post("/chats/{chat_id}/media", status_code=201)
@@ -362,10 +358,8 @@ async def upload_media(chat_id: str, request: Request):
     except media.StorageError as e:
         raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
     try:
-        auth.recheck(request)                        # сессию закрыли, пока шла загрузка
-        operations.check(uid)
-        chat._chat_row(uid, chat_id)                 # диалог удалили, пока шла загрузка
-        item = core.mcp_add_media(state.DB, uid, chat_id, (name, mime, media_id), uuid.uuid4, clock.NOW)
+        checks = auth.recheck, operations.check, chat._chat_row
+        item = core.mcp_add_media(state.DB, uid, request, chat_id, (name, mime, media_id), checks, (uuid.uuid4, clock.NOW))
     except Exception:
         await media.delete_async(uid, media_id)
         raise

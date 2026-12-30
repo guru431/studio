@@ -31,6 +31,15 @@ pub(super) fn iso((y, m, d): Day) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+// Ключ сохранённой отметки зависит от всей строки, включая невидимый хвост.
+pub(super) fn record_key(i: usize, line: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(i.to_string().as_bytes());
+    hash.update(b"\n");
+    hash.update(line.as_bytes());
+    crate::digests::hex(hash.finalize().into())
+}
+
 enum Rows {
     Empty,
     Mentions {
@@ -111,9 +120,7 @@ impl LookupRows {
                 let Some((i, day, line)) = rows.next() else {
                     return Ok(None);
                 };
-                // Ключ сохранённой отметки зависит от всей строки, включая невидимый хвост.
-                let source = format!("{i}\n{line}");
-                let key = crate::digests::hex(Sha256::digest(source.as_bytes()).into());
+                let key = record_key(i, &line);
                 let item = obj!(py,"date"=>iso(day),"text"=>line.chars().take(1000).collect::<String>(),"key"=>key);
                 if *meetings {
                     item.set_item("people", &*people)?;

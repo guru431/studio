@@ -73,9 +73,7 @@ class Download(Options):
         return self
 
 
-def cut_ranges(spec):
-    """Return pairs of millisecond positions in the user's order."""
-    return core.cut_ranges(spec)
+cut_ranges = core.cut_ranges
 
 
 class Edit(Options):

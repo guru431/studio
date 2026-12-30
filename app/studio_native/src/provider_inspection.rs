@@ -24,7 +24,7 @@ enum Check {
 }
 
 #[pyclass(module = "studio_native._core")]
-struct ProviderInspection {
+pub(super) struct ProviderInspection {
     checks: VecDeque<(Check, String)>,
     routes: Py<PyList>,
     entries: Option<Py<PyList>>,
@@ -59,7 +59,7 @@ impl ProviderInspection {
             rules,
         })
     }
-    fn target(&self) -> Option<(&'static str, &str)> {
+    pub(super) fn target(&self) -> Option<(&'static str, &str)> {
         self.checks.front().map(|(check, path)| {
             let channel = match check {
                 Check::CleanerModels | Check::Layers => "cleaner",
@@ -70,7 +70,7 @@ impl ProviderInspection {
         })
     }
 
-    fn accept<'py>(
+    pub(super) fn accept<'py>(
         &mut self,
         row: &Obj<'py>,
         response: &Obj<'py>,

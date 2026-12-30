@@ -19,6 +19,7 @@ import asyncio
 import logging
 import mimetypes
 import os
+import sys
 from contextlib import AsyncExitStack, asynccontextmanager
 from functools import partial
 
@@ -135,19 +136,7 @@ PAGE = ["GET", "HEAD"]
 
 def prepare_database() -> None:
     """Apply schema changes and database-only startup repairs."""
-    db.migrate(state.DB)
-    access.forward()                             # ключи и включённость общего после отката на шаг 55 — обратно
-    cleaner_route.forward()                      # ключи подключений через Cleaner после отката на шаг 65 — обратно
-    trash.forward()                              # защищённые MCP после отката на шаг 57 — обратно
-    protected_policy.protect_dialogs()           # старые вызовы MCP с неизвестным происхождением
-    mirror_groups.adopt()                        # строки `project_mirrors` (прежний код, откат) — в группы
-    chat_shares.seal()                          # снимки ссылок открытым текстом (до шага 37, откат) — шифром
-    chat_shares.disown()                         # ссылки участников на чужие компьютеры (прежний код, откат) — прочь
-    sections.adopt("translate", "chat")          # раз на базу: модели чата через сервер — в переводчик
-    sections.drop_cleaner_strays()               # связи Cleaner вне чата и перевода (до запрета, откат) — прочь
-    roles.seed_defaults()                        # раз на базу: встроенные роли — в умолчания администратора
-    skills.seed_defaults()                       # раз на базу: встроенные навыки — в умолчания администратора
-    search.compose_once(state.DB)                # раз на базу: прежние тела индекса — в NFC
+    core.service_database(sys.modules[__name__], state.DB)
 
 
 @asynccontextmanager
@@ -164,45 +153,17 @@ async def lifespan(_app):
         if os.environ.get("STUDIO_REHEARSAL_CHILD") == "1":
             yield
             return
-        chat_exports.clean_tmp()
-        audio.clean_tmp()
-        images.recover()
-        chat.recover()
-        transcripts.recover()
-        ocr.recover()
-        translate.recover()
-        speeches.recover()
-        videos.recover()
-        state.HTTP = state.make_http()
-        cleanup.push_async_callback(state.HTTP.aclose)
-        state.CLEANER_HTTP = state.make_cleaner_http()
-        if state.CLEANER_HTTP is not state.HTTP:
-            cleanup.push_async_callback(state.CLEANER_HTTP.aclose)
-        cleanup.callback(cleaner.TICKETS.clear)
-        cleanup.callback(cleaner.LOCKS.clear)
-        cleanup.push_async_callback(lifecycle.run, lifecycle.SHUTDOWN)
-        images.resume()                              # картинки, прерванные перезапуском, — повтор
-        transcripts.resume()                         # ждущие в очереди — дальше (после recover и HTTP)
-        speeches.resume()
-        ocr.resume_queued()
-        translate.resume_queued()
-        knowledge.resume()                           # векторы документов, прерванные перезапуском
-        chat_project_files.index_project_files()     # поиск по содержимому включённых проектов
-        loops =([videos.start_watcher(), chat.start_sweeper(), media.start_purger(), transcripts.start_backfill(),
-                  asyncio.create_task(cleaner.sweep()), asyncio.create_task(mcp_sections.watch_history()),
-                  admin.start_check_watch(), trash.start_purger(), bridge.start_reminders()]
-                 if state.WATCHER else [])
-        if state.WATCHER:
-            loops.append(chat_pending.start_reminders())   # напоминания о ждущей карточке «Чата»
-        if state.WATCHER:
-            loops.append(asyncio.create_task(ldap_auth.watch()))
-            loops.append(asyncio.create_task(work_news.watch()))
+        app = sys.modules[__name__]
+        core.service_recover(app, cleanup)
+        loops = []
+
         async def stop_loops():
             for task in loops:
                 task.cancel()
             await asyncio.gather(*loops, return_exceptions=True)
 
         cleanup.push_async_callback(stop_loops)
+        core.service_watchers(app, loops)
         broker = await media_workbench.start_broker()
         if broker is not None:
             cleanup.push_async_callback(broker.close)

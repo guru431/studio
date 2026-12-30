@@ -120,7 +120,7 @@ fn web_cache_request<'py>(
     })
 }
 
-fn check_web(active: &Obj<'_>, error: &Obj<'_>) -> PyResult<()> {
+pub(super) fn check_web(active: &Obj<'_>, error: &Obj<'_>) -> PyResult<()> {
     if !active.is_none() && !active.call0()?.is_truthy()? {
         return Err(PyErr::from_value(error.call1(("Интернет выключен",))?));
     }
@@ -139,7 +139,7 @@ fn web_research_source(
 }
 
 #[pyfunction]
-fn web_search_choice<'py>(
+pub(super) fn web_search_choice<'py>(
     args: &Dict<'py>,
     kinds: &Obj<'py>,
     maximum: usize,
@@ -159,7 +159,7 @@ fn web_search_choice<'py>(
 }
 
 #[pyfunction]
-fn web_video_request<'py>(
+pub(super) fn web_video_request<'py>(
     url: &Obj<'py>,
     hosts: &Obj<'py>,
     program: &str,
@@ -181,7 +181,7 @@ fn web_video_playlist<'py>(raw: &Obj<'py>, error: &Obj<'py>) -> PyResult<Dict<'p
 }
 
 #[pyfunction]
-fn web_video_track<'py>(
+pub(super) fn web_video_track<'py>(
     raw: &Obj<'py>,
     error: &Obj<'py>,
     options: (bool, bool, bool),

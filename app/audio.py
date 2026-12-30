@@ -131,9 +131,7 @@ async def mp3_of(parts: list[Path], dst: Path) -> None:
     await _operate("join", parts, dst)
 
 
-def mp3_format(path: Path) -> "tuple | None":
-    """Версия MPEG, слой, индекс частоты и «моно» первого кадра mp3 (после тега ID3v2); не mp3 или не читается — None."""
-    return core.audio_mp3_file(path)
+mp3_format = core.audio_mp3_file
 
 
 async def join_mp3(parts: list[Path], dst: Path) -> None:

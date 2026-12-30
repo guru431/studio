@@ -199,7 +199,7 @@ pub(super) fn dialog_document_titles<'py>(
 }
 
 #[pyfunction]
-fn dialog_message_sources<'py>(
+pub(super) fn dialog_message_sources<'py>(
     db: &Obj<'py>,
     message: &Obj<'py>,
     chat: &Obj<'py>,

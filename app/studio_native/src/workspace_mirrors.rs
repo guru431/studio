@@ -9,13 +9,17 @@ use crate::{
         mirror_validate_policy,
     },
     mirror_sync::{
-        MirrorTransfer, mirror_begin_manual, mirror_destination_valid, mirror_resolution,
+        MirrorTransfer, mirror_begin_manual, mirror_destination_valid, mirror_record_sync,
+        mirror_resolution,
     },
-    mirror_tasks::{mirror_attach, mirror_discovery, mirror_reminder, mirror_tree_plan},
+    mirror_tasks::{
+        mirror_attach, mirror_discovery, mirror_forget_results, mirror_reminder, mirror_tree_plan,
+    },
     mirror_transfer::{mirror_auto_action, mirror_same_address},
+    mirror_validation::mirror_attach_target,
     mirror_view::{copy_matches, mirror_exclusions},
     project_state::mirror_source_info,
-    sqlite::Obj,
+    sqlite::{Obj, write},
     workspace_previews::denied,
 };
 use pyo3::exceptions::PyValueError;
@@ -44,6 +48,28 @@ struct WorkspaceMirrors {
 }
 
 impl WorkspaceMirrors {
+    // Все изменения группы проходят через BEGIN IMMEDIATE. Исключения могут
+    // объединяться и при смене адреса, и при восстановлении старой копии.
+    fn transaction<T>(&self, db: &Obj<'_>, action: impl FnOnce() -> PyResult<T>) -> PyResult<T> {
+        let py = db.py();
+        match write(db, true, action) {
+            Err(error)
+                if error.matches(
+                    py,
+                    py.import("mirror_groups")?.getattr("TooManyExclusions")?,
+                )? =>
+            {
+                Err(denied(
+                    self.refuse.bind(py),
+                    409,
+                    "patterns",
+                    "после объединения больше 64 исключений или шаблонов",
+                ))
+            }
+            result => result,
+        }
+    }
+
     fn conflict(&self, py: Python<'_>) -> PyErr {
         denied(self.refuse.bind(py), 409, "conflict", &self.changed)
     }
@@ -213,7 +239,7 @@ impl WorkspaceMirrors {
         } else {
             obj!(py,"project"=>self.project(data)?)
         };
-        match mirror_resolution(db, row, &update, place) {
+        match self.transaction(db, || mirror_resolution(db, row, &update, place)) {
             Err(e)
                 if e.is_instance_of::<PyValueError>(py) && e.value(py).to_string() == "changed" =>
             {
@@ -480,6 +506,59 @@ impl WorkspaceMirrors {
         Ok(())
     }
 
+    fn compared<'py>(
+        &self,
+        db: &Obj<'py>,
+        request: &Obj<'py>,
+        pair: Pair<'py>,
+        background: bool,
+        mut comparison: PyRefMut<'py, MirrorComparison>,
+        project: &Obj<'py>,
+    ) -> PyResult<()> {
+        let (mine, other) = pair;
+        let app = db.py().import("project_mirrors")?;
+        app.call_method1(
+            "_owner",
+            (
+                request,
+                mine.get_item("agent")?,
+                mine.get_item("project")?,
+                background,
+            ),
+        )?;
+        self.verify(db, &mine)?;
+        self.verify(db, &other)?;
+        if !other.get_item("project")?.eq(project)? {
+            self.transaction(db, || {
+                comparison.locate(&app.getattr("mirror_groups")?, project)
+            })?;
+        }
+        Ok(())
+    }
+
+    fn save_pair<'py>(
+        &self,
+        db: &Obj<'py>,
+        ids: (i64, i64),
+        prepared: (Option<Bound<'py, PyTuple>>, Bound<'py, PyTuple>),
+        settings: (Obj<'py>, bool, Obj<'py>),
+        addresses: &Obj<'py>,
+    ) -> PyResult<bool> {
+        let app = db.py().import("project_mirrors")?;
+        self.transaction(db, || {
+            let saved = mirror_record_sync(
+                db,
+                ids,
+                prepared,
+                settings,
+                addresses,
+                &app.getattr("_check_address")?,
+                &app.getattr("mirror_groups")?,
+            )?;
+            Ok(saved.is_some())
+        })
+    }
+
     fn transfer<'py>(
         &self,
         comparison: &Obj<'py>,
@@ -565,6 +644,89 @@ impl WorkspaceMirrors {
         Ok(ids)
     }
 
+    fn add_copy<'py>(
+        &self,
+        db: &Obj<'py>,
+        request: &Obj<'py>,
+        source: Pair<'py>,
+        found: Option<Dict<'py>>,
+        body: &Obj<'py>,
+        destination: (Obj<'py>, bool),
+    ) -> PyResult<Obj<'py>> {
+        let py = db.py();
+        let app = py.import("project_mirrors")?;
+        let groups = app.getattr("mirror_groups")?;
+        let (aid, pid) = source;
+        let (project, folder) = mirror_attach_target(
+            &destination.0,
+            body,
+            destination.1,
+            &app.getattr("_private_destination")?,
+            self.refuse.bind(py),
+            &self.destination,
+        )?;
+        app.call_method1("_owner", (request, &aid, &pid))?;
+        let uid = request
+            .getattr("state")?
+            .getattr("user")?
+            .getattr("id")?
+            .extract()?;
+        let log = app.getattr("log")?;
+        let result = self.transaction(db, || {
+            self.attach(
+                &groups,
+                (uid, aid, pid, found),
+                (body.clone(), project, folder),
+                (app.getattr("_at")?, app.getattr("_named")?),
+                app.getattr("TRANSFERS")?.cast()?,
+                &log,
+            )
+        });
+        let (selected, current, previous) = match result {
+            Err(e) if e.matches(py, py.import("sqlite3")?.getattr("IntegrityError")?)? => {
+                return Err(denied(
+                    self.refuse.bind(py),
+                    409,
+                    "exists",
+                    "эта папка уже назначена зеркалом",
+                ));
+            }
+            other => other?,
+        };
+        if let Some(old) = previous {
+            mirror_forget_results(db, app.getattr("RESULTS")?.cast()?, None)?;
+            log.call_method1(
+                "info",
+                ("зеркало: прежняя копия %d заменена %d", old, current),
+            )?;
+        }
+        app.call_method1(
+            "_item",
+            (
+                groups.call_method1("get", (current,))?,
+                app.call_method1("_copy", (selected,))?,
+            ),
+        )
+    }
+
+    fn remove_copy(&self, db: &Obj<'_>, row: &Obj<'_>, from_list: bool) -> PyResult<()> {
+        let app = db.py().import("project_mirrors")?;
+        let jobs = app.getattr("RESULTS")?.cast_into::<PyDict>()?;
+        self.available(row, app.getattr("TRANSFERS")?.cast()?, &jobs)?;
+        let id = row.get_item("id")?;
+        self.transaction(db, || {
+            app.getattr("mirror_groups")?.call_method1("remove", (&id,))
+        })?;
+        mirror_forget_results(db, &jobs, None)?;
+        let message = if from_list {
+            "зеркало: копия %d отвязана из общего списка"
+        } else {
+            "зеркало: копия %d отвязана"
+        };
+        app.getattr("log")?.call_method1("info", (message, id))?;
+        Ok(())
+    }
+
     fn exclusions(&self, body: &Obj<'_>, limit: usize, bad_path: &str) -> PyResult<Exclusions> {
         let py = body.py();
         let validate = || {
@@ -600,6 +762,36 @@ impl WorkspaceMirrors {
             return Err(self.occupied(db.py()));
         }
         Ok(())
+    }
+
+    fn save_exclusions<'py>(
+        &self,
+        db: &Obj<'py>,
+        source: Pair<'py>,
+        grp: i64,
+        policy: Pair<'py>,
+    ) -> PyResult<Obj<'py>> {
+        let app = db.py().import("project_mirrors")?;
+        let groups = app.getattr("mirror_groups")?;
+        self.check_policy(
+            db,
+            grp,
+            app.getattr("TRANSFERS")?.cast()?,
+            policy.clone(),
+            (app.getattr("EXCLUDE_CAP")?, app.getattr("PATTERNS_CAP")?),
+            &app.getattr("code")?.getattr("require_capability")?,
+        )?;
+        self.transaction(db, || {
+            let current = groups.call_method1("find", source.clone())?;
+            if !current.is_none() {
+                groups.call_method1(
+                    "set_exclusions",
+                    (current.get_item("grp")?, policy.0, policy.1),
+                )?;
+            }
+            Ok(())
+        })?;
+        app.call_method1("_listing", source)
     }
 
     fn manual<'py>(
@@ -671,6 +863,44 @@ impl WorkspaceMirrors {
                 _ => e,
             }
         })
+    }
+
+    fn change_folder<'py>(
+        &self,
+        db: &Obj<'py>,
+        request: &Obj<'py>,
+        row: &Obj<'py>,
+        project: &Obj<'py>,
+        found: &Dict<'py>,
+        destination: (Dict<'py>, bool),
+    ) -> PyResult<Dict<'py>> {
+        let py = db.py();
+        let app = py.import("project_mirrors")?;
+        let groups = app.getattr("mirror_groups")?;
+        let folder = self.folder(&destination.0, project, found, destination.1)?;
+        let id = row.get_item("id")?.extract::<i64>()?;
+        app.call_method1("_own_copy", (request, id))?;
+        let results = app.getattr("RESULTS")?.cast_into::<PyDict>()?;
+        self.transaction(db, || {
+            self.reassign(
+                db,
+                row,
+                project,
+                found,
+                (app.getattr("TRANSFERS")?.cast_into()?, results.clone()),
+                (
+                    app.getattr("_private_destination")?,
+                    groups.getattr("name_key")?,
+                    groups.getattr("place")?,
+                ),
+            )
+        })?;
+        mirror_forget_results(db, &results, Some(id))?;
+        app.getattr("log")?
+            .call_method1("info", ("зеркало: изменён адрес копии %d", id))?;
+        Ok(
+            obj!(py, "id"=>id, "project"=>project, "name"=>found.as_any().get_item("name")?, "folder"=>folder),
+        )
     }
 
     fn configure<'py>(

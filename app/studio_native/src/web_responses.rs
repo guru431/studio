@@ -131,7 +131,7 @@ pub(super) fn web_limits(
 }
 
 #[pyfunction]
-fn web_failure<'py>(
+pub(super) fn web_failure<'py>(
     kind: &str,
     param: &str,
     value: &Value<'py>,

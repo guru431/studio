@@ -140,7 +140,7 @@ fn mirror_new_destination<'py>(aid: &Obj<'py>, body: &Obj<'py>, refuse: &Obj<'py
 }
 
 #[pyfunction]
-fn mirror_attach_target<'py>(
+pub(super) fn mirror_attach_target<'py>(
     target: &Obj<'py>,
     body: &Obj<'py>,
     metadata: bool,

@@ -62,11 +62,7 @@ def _request(task, title: str, job: str) -> list[dict]:
     return core.part_request(task.messages, task.steps, title, job, NOTE, chat.HISTORY_RESULT_CHARS, chat.HISTORY_CUT)
 
 
-def _specs(task) -> list[dict]:
-    """Инструменты части: «Интернет» хода, MCP без пометки подтверждения, встроенные без PART_EXCLUDED."""
-    return core.part_offers(web.specs(task.tools), task.mcp.specs if task.mcp else [],
-                            task.mcp.confirm_hint if task.mcp else None,
-                            [] if task.builtin_off else chat_tools.specs(task), chat_tools.PART_EXCLUDED)
+_specs = core.chat_part_specs
 
 
 async def _rounds(task) -> "tuple[str | None, str]":

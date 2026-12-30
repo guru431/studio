@@ -157,21 +157,8 @@ async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request
     else:
         limit = await chat_context.model_window(conn, model, sending=True)
         model_tool = target = None
-    auth.recheck(request)
-    operations.check(uid)
-    # Пока ждали список моделей, подтверждение могло истечь или уже быть принято.
-    if (receipt := core.chat_pause_receipt(state.DB, chat_id, pending_id, body, pending)) is not None:
-        return receipt
-    # без await до COMMIT: второй ответ и новый ход не вклинятся
-    with state.transaction(nested=False):
-        saved = core.chat_pause_reopen(state.DB, uid, row, conn, pending, body)
-    mid = saved[0]["message_id"]
-    log.info("чат %s: ответ %s — продолжение после паузы %s (%s)", chat_id[:8], mid[:8], pending_id[:8], body.action)
-    # Токены и время продолжения прибавляются к исходному ходу без ожидания человека.
-    st = core.chat_pause_stream(saved, payload, (pending["kind"], body.action, answer), (target, model_tool, limit))
-    chat_limits.STREAMS[mid] = st
-    st.task = asyncio.create_task(st.run())
-    return chat_stream._EventStream(st, st.user_message_id or "", getattr(request.state, "digest", None))
+    return core.chat_pause_commit(state.DB, request, row, pending_id, body,
+                                  (conn, pending, payload, answer), (target, model_tool, limit))
 
 
 def resume_step(kind: str, action: str, answer: "str | None", view: dict) -> dict:

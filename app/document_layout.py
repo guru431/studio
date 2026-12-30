@@ -7,8 +7,7 @@ import office_tools
 from studio_native import core
 
 
-def millis(value):
-    return core.millis(value)
+millis = core.millis
 
 
 def cues(text, *, vtt=False):

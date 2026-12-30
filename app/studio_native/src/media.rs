@@ -30,6 +30,7 @@ fn position(s: &str) -> PyResult<u64> {
     Ok(seconds * 1000 + ms.parse::<u64>().unwrap_or_default() * 10u64.pow(3 - ms.len() as u32))
 }
 
+/// Return pairs of millisecond positions in the user's order.
 #[pyfunction]
 pub fn cut_ranges(spec: &str) -> PyResult<Vec<(u64, Option<u64>)>> {
     let mut intervals = vec![];

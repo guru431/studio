@@ -1,17 +1,113 @@
 //! Обновление образцов и выбранного голоса в одной транзакции.
-use crate::sqlite::{Db, Obj};
+use crate::audio_execution::voice_retire_unused;
+use crate::narration_operations::voice_commit_sample;
+use crate::samples::{sample_plan, sample_range, sample_text};
+use crate::sqlite::{Db, Obj, write};
+use crate::translation_intake::fail;
 use crate::voice_editor::{
     voice_add, voice_drop, voice_order, voice_replace, voice_restore_allowed, voice_retired,
     voice_samples_index,
 };
 use crate::voice_samples::{
-    voice_archive, voice_batch_queries, voice_media, voice_restore_counts, voice_revision,
-    voice_sample_title,
+    voice_archive, voice_batch_queries, voice_batch_title, voice_draft_ids, voice_media,
+    voice_restore_counts, voice_revision, voice_sample_title, voice_title,
 };
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet, PyTuple};
 
 type Readers<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
+type Recording<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
+
+fn checked<T>(app: &Obj<'_>, value: PyResult<T>) -> PyResult<T> {
+    let py = app.py();
+    match value {
+        Err(e) if e.is_instance_of::<PyValueError>(py) => {
+            let args = e.value(py).getattr("args")?;
+            Err(PyErr::from_value(
+                app.call_method1("_bad", args.cast::<PyTuple>()?)?,
+            ))
+        }
+        other => other,
+    }
+}
+
+#[pyfunction]
+fn voice_input<'py>(fields: &Obj<'py>, title: bool) -> PyResult<(String, Option<Obj<'py>>)> {
+    let app = fields.py().import("voices")?;
+    let raw = fields.call_method1("get", ("text", ""))?;
+    let text = checked(
+        &app,
+        sample_text(raw.extract()?, app.getattr("TEXT_MAX")?.extract()?),
+    )?;
+    let name = if title {
+        Some(checked(
+            &app,
+            voice_title(
+                &fields.call_method1("get", ("name", ""))?,
+                app.getattr("NAME_MAX")?.extract()?,
+            ),
+        )?)
+    } else {
+        None
+    };
+    Ok((text.to_owned(), name))
+}
+
+#[pyfunction]
+fn voice_sample_input<'py>(
+    fields: &Obj<'py>,
+    mime: &Obj<'py>,
+) -> PyResult<(f64, f64, Obj<'py>, Obj<'py>)> {
+    let py = fields.py();
+    let app = py.import("voices")?;
+    let (start, length) = match sample_range(
+        fields,
+        app.getattr("SAMPLE_MIN")?.extract()?,
+        app.getattr("SAMPLE_MAX")?.extract()?,
+    ) {
+        Err(e) if e.is_instance_of::<PyValueError>(py) => {
+            return fail(
+                &app.getattr("HTTPException")?,
+                422,
+                "range",
+                "начало и конец должны задавать фрагмент длительностью 5–60 секунд",
+            );
+        }
+        result => result?,
+    };
+    let extension = app
+        .getattr("media")?
+        .getattr("EXT")?
+        .call_method1("get", (mime, ".bin"))?;
+    let temp = app.getattr("audio")?.getattr("temp")?;
+    Ok((
+        start,
+        length,
+        temp.call1((extension,))?,
+        temp.call1((".wav",))?,
+    ))
+}
+
+#[pyfunction]
+fn voice_discard_drafts<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    uploads: &Obj<'py>,
+    resolve: &Obj<'py>,
+) -> PyResult<()> {
+    let media = db.py().import("media")?;
+    write(db, false, || {
+        let drafts = voice_draft_ids(uploads, resolve)?;
+        voice_retire_unused(
+            db,
+            uid,
+            &drafts,
+            &media.getattr("referenced")?,
+            &media.getattr("queue")?,
+        )
+    })
+}
 
 fn archive(db: &Obj<'_>, sample: &Obj<'_>, now: &Obj<'_>, new_id: &Obj<'_>) -> PyResult<()> {
     for query in voice_archive(sample, &new_id.call0()?.getattr("hex")?, now)?.try_iter()? {
@@ -26,28 +122,74 @@ fn voice_commit_batch<'py>(
     uid: &Obj<'py>,
     voice: &Obj<'py>,
     body: &Obj<'py>,
+    load: &Obj<'py>,
+    new_sample: &Obj<'py>,
+) -> PyResult<()> {
+    let app = db.py().import("voices")?;
+    let name = checked(
+        &app,
+        voice_batch_title(
+            body,
+            app.getattr("NAME_MAX")?.extract()?,
+            app.getattr("SAMPLES_MAX")?.extract()?,
+        ),
+    )?;
+    write(db, false, || {
+        app.getattr("operations")?.call_method1("check", (uid,))?;
+        if !apply_batch(db, uid, voice, body, &name, &app, (load, new_sample))? {
+            return fail(
+                &app.getattr("HTTPException")?,
+                409,
+                "changed",
+                "голос изменён — откройте его ещё раз",
+            );
+        }
+        Ok(())
+    })
+}
+
+fn apply_batch<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    voice: &Obj<'py>,
+    body: &Obj<'py>,
     name: &Obj<'py>,
-    readers: Readers<'py>,
-    clock: (Obj<'py>, Obj<'py>),
+    app: &Obj<'py>,
+    draft: (&Obj<'py>, &Obj<'py>),
 ) -> PyResult<bool> {
-    let (read, samples_of, prepare) = readers;
-    let (now, new_id) = clock;
+    let now = app.getattr("clock")?.getattr("NOW")?;
+    let new_id = app.getattr("uuid")?.getattr("uuid4")?;
     let revision = body.getattr("revision")?;
     let creating = revision.is_none();
     let samples = if creating {
         PyList::empty(db.py()).into_any()
     } else {
-        let rows = samples_of.call1((uid, voice))?;
-        if !revision.eq(voice_revision(&read.call1((uid, voice))?, &rows)?)? {
+        let rows = app.call_method1("_samples", (uid, voice))?;
+        if !revision.eq(voice_revision(
+            &app.call_method1("_row", (uid, voice))?,
+            &rows,
+        )?)? {
             return Ok(false);
         }
         rows
     };
     let old = voice_samples_index(&samples)?;
-    let plan = prepare.call1((uid, body, &old, creating.then_some(voice)))?;
+    let none = db.py().None().into_bound(db.py());
+    let plan = checked(
+        app,
+        sample_plan(
+            &body.getattr("samples")?,
+            &old,
+            if creating { voice } else { &none },
+            draft.0,
+            draft.1,
+            &now,
+            app.getattr("TEXT_MAX")?.extract()?,
+        ),
+    )?;
     let selected = body.getattr("selected")?.extract()?;
     let (create, updates, retired) =
-        voice_batch_queries(uid, voice, name, plan.cast()?, &old, selected, creating)?;
+        voice_batch_queries(uid, voice, name, &plan, &old, selected, creating)?;
     if let Some(q) = create {
         if !db
             .call_method1("execute", q.cast::<PyTuple>()?)?
@@ -77,7 +219,7 @@ pub(super) fn voice_save_recording<'py>(
     db: &Obj<'py>,
     uid: i64,
     voice: &Obj<'py>,
-    recording: (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>),
+    recording: Recording<'py>,
     previous: &Obj<'py>,
     readers: Readers<'py>,
     limits: (usize, Obj<'py>, Obj<'py>),
@@ -107,6 +249,90 @@ pub(super) fn voice_save_recording<'py>(
         }
     }
     Ok(Some(ident))
+}
+
+#[pyfunction]
+fn voice_receive_sample<'py>(
+    db: &Obj<'py>,
+    uid: i64,
+    voice: &Obj<'py>,
+    recording: Recording<'py>,
+    previous: &Obj<'py>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let app = db.py().import("voices")?;
+    let text = recording.2.clone();
+    let duration = recording.3.clone();
+    let id = write(db, false, || {
+        app.getattr("operations")?.call_method1("check", (uid,))?;
+        voice_commit_sample(
+            db,
+            uid,
+            voice,
+            recording,
+            previous,
+            (
+                app.getattr("_row")?,
+                app.getattr("_sample_row")?,
+                app.getattr("_select")?,
+            ),
+            (
+                app.getattr("SAMPLES_MAX")?.extract()?,
+                app.getattr("clock")?.getattr("NOW")?,
+                app.getattr("uuid")?.getattr("uuid4")?,
+            ),
+            (app.getattr("_bad")?, app.getattr("HTTPException")?),
+        )
+    })?;
+    Ok(obj!(db.py(), "id"=>id, "text"=>text, "duration"=>duration))
+}
+
+#[pyfunction]
+fn voice_change_sample<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    voice: &Obj<'py>,
+    id: &Obj<'py>,
+    body: Option<&Obj<'py>>,
+) -> PyResult<Option<Bound<'py, PyDict>>> {
+    let app = db.py().import("voices")?;
+    let sample = app.call_method1("_sample_row", (uid, voice, id))?;
+    let read = app.getattr("_row")?;
+    let select = app.getattr("_select")?;
+    if let Some(body) = body {
+        let text = body.getattr("text")?;
+        let text = if text.is_none() {
+            sample.get_item("ref_text")?
+        } else {
+            checked(
+                &app,
+                sample_text(text.extract()?, app.getattr("TEXT_MAX")?.extract()?),
+            )?
+            .into_pyobject(db.py())?
+            .into_any()
+        };
+        let active = body.getattr("active")?.is_truthy()?;
+        return write(db, false, || {
+            voice_edit_text(db, uid, voice, &sample, &text, active, (read, select)).map(Some)
+        });
+    }
+    write(db, false, || {
+        if !voice_remove_member(
+            db,
+            uid,
+            voice,
+            &sample,
+            &app.getattr("clock")?.getattr("NOW")?,
+            (read, app.getattr("_samples")?, select),
+        )? {
+            return fail(
+                &app.getattr("HTTPException")?,
+                422,
+                "samples",
+                "нужен хотя бы один образец голоса",
+            );
+        }
+        Ok(None)
+    })
 }
 
 #[pyfunction]
@@ -216,6 +442,11 @@ fn voice_purge<'py>(
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(voice_input, m)?)?;
+    m.add_function(wrap_pyfunction!(voice_sample_input, m)?)?;
+    m.add_function(wrap_pyfunction!(voice_discard_drafts, m)?)?;
+    m.add_function(wrap_pyfunction!(voice_receive_sample, m)?)?;
+    m.add_function(wrap_pyfunction!(voice_change_sample, m)?)?;
     m.add_function(wrap_pyfunction!(voice_commit_batch, m)?)?;
     m.add_function(wrap_pyfunction!(voice_save_recording, m)?)?;
     m.add_function(wrap_pyfunction!(voice_edit_text, m)?)?;

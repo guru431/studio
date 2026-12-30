@@ -60,6 +60,7 @@ fn mp3(path: &Path) -> Option<Format> {
     mp3_header(&data)
 }
 
+/// Версия MPEG, слой, индекс частоты и «моно» первого кадра mp3 (после тега ID3v2); не mp3 или не читается — None.
 #[pyfunction]
 fn audio_mp3_file(py: Python<'_>, path: PathBuf) -> Option<Format> {
     py.detach(|| mp3(&path))

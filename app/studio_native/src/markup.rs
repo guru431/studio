@@ -308,6 +308,7 @@ fn inline(py: Python<'_>, text: &str) -> PyResult<String> {
         .to_owned())
 }
 
+/// Простой текст распознанной страницы с таблицами через табуляцию.
 #[pyfunction]
 pub fn md_plain(py: Python<'_>, md: &str) -> PyResult<String> {
     static TITLE: LazyLock<Regex> =

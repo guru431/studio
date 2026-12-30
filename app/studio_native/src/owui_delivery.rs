@@ -317,7 +317,7 @@ fn owui_forget_chat(
 }
 
 #[pyfunction]
-fn owui_resolve_body<'py>(body: &Value<'py>) -> PyResult<Option<Dict<'py>>> {
+pub(super) fn owui_resolve_body<'py>(body: &Value<'py>) -> PyResult<Option<Dict<'py>>> {
     let action = body.getattr("action")?;
     if action.eq("answer")? == body.getattr("answers")?.is_none() {
         return Ok(None);

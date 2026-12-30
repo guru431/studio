@@ -100,13 +100,7 @@ def pdf_html(snapshot: dict, lang: exports.Lang = "ru") -> str:
     return core.print_chat(_parts(snapshot, lang), CSS, _render)
 
 
-def _html_block(body: str) -> str:
-    # md2pdf parses this file again as CommonMark with raw HTML: the <div> block ends at the first
-    # blank line, and the rest would become Markdown again (images fetched, code re-formatted).
-    # Newlines inside <pre> become character references; blank lines elsewhere are insignificant.
-    # markdown-it ends a line at CR as well (`&#13;` in model text arrives here as a raw CR) and
-    # turns NUL into U+FFFD: normalise the same way first, or the block check below refuses.
-    return core.html_block(body)
+_html_block = core.html_block
 
 
 MD2PDF = markdown_parser.parser(html=True, typographer=False).enable("table").enable("strikethrough")
@@ -349,20 +343,6 @@ async def _archive(uid: int, chat_id: str, text: bytes, local: list, results: li
 
     archive = core.ChatArchive(out, live, text, local, ARCHIVE_MAX)
 
-    async def put(name: str, created: float, f, crc: int, size: int, *, remote=False):
-        try:
-            header = archive.entry(name, created, crc, size, remote)
-            if header is None:
-                return
-            yield header
-            while length := archive.next_size(takeout.CHUNK):
-                block = await async_file.file_io(f.read, length)
-                if not archive.accept(block):
-                    return
-                yield block
-        finally:
-            await async_file.file_io(f.close)
-
     try:
         header = archive.start(text, now)
         if header is None:
@@ -371,34 +351,34 @@ async def _archive(uid: int, chat_id: str, text: bytes, local: list, results: li
         if not live():
             return
         yield text
-        for name, rel, _, created in local:
-            plain = archive.local_name(name, rel)
-            if plain is None:
-                continue
-            if not live():
-                return
+        while item := archive.next_file(local, results, now, media.EXT):
+            plain, created, source, remote = item
+            if remote:
+                spooled = await _result(uid, *source, live)
+                if spooled is None:
+                    archive.skip(plain)
+                    continue
+                f, crc, size = spooled
+            else:
+                try:
+                    f, crc, size, _ = await async_file.file_io(
+                        media.open_summed, state.CFG.media_dir / source, takeout.CHUNK, dispose=async_file.discard_summed)
+                except FileNotFoundError:
+                    await asyncio.to_thread(state.CFG.media_dir.stat)  # обрыв хранилища прерывает весь ZIP
+                    archive.skip(plain)
+                    continue
             try:
-                f, crc, size, _ = await async_file.file_io(media.open_summed, state.CFG.media_dir / rel, takeout.CHUNK,
-                                                         dispose=async_file.discard_summed)
-            except FileNotFoundError:
-                await asyncio.to_thread(state.CFG.media_dir.stat)     # the share is gone — break off, not "missing"
-                archive.skip(plain)
-                continue
-            async with contextlib.aclosing(put(plain, created, f, crc, size)) as chunks:
-                async for piece in chunks:
-                    yield piece
-        for name, sid, stamp, aid, mime in results:
-            plain = archive.result_name(name, mime, media.EXT)
-            if not live():
-                return
-            spooled = await _result(uid, sid, stamp, aid, mime, archive.room, live)
-            if spooled is None:
-                archive.skip(plain)
-                continue
-            f, crc, size = spooled
-            async with contextlib.aclosing(put(plain, now, f, crc, size, remote=True)) as chunks:
-                async for piece in chunks:
-                    yield piece
+                header = archive.entry(plain, created, crc, size, remote)
+                if header is None:
+                    return
+                yield header
+                while length := archive.next_size(takeout.CHUNK):
+                    block = await async_file.file_io(f.read, length)
+                    if not archive.accept(block):
+                        return
+                    yield block
+            finally:
+                await async_file.file_io(f.close)
         if not live():
             return
         if report := archive.report(now):

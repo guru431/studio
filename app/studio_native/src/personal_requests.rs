@@ -1,12 +1,13 @@
 //! Точки проверки прав на файлы MCP, загрузки и выдача проверенных снимков по ссылке.
 use crate::{
-    download_tickets::{mcp_stream_headers, personal_upload_headers},
+    download_tickets::{mcp_stream_headers, personal_preview_lookup, personal_upload_headers},
     link_delivery::{file_link_slot, file_source_valid},
     media_ledger::file_link_find,
     personal_delivery::{personal_link_target, personal_redeem_ticket, personal_take_snapshot},
     personal_files::{personal_entry, personal_range},
     sqlite::Obj as V,
 };
+use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySet, PyString};
@@ -178,6 +179,55 @@ fn personal_preview_options<'py>(
         _ => return Err(PyErr::from_value(missing.call0()?)),
     };
     Ok((kind, web, if web { limits.0 } else { limits.1 }))
+}
+
+#[pyfunction]
+fn personal_preview_plan<'py>(
+    key: &V<'py>,
+    name: &V<'py>,
+    selected: Pair<'py>,
+    limits: Triple<'py>,
+    cache: &D<'py>,
+    handlers: Triple<'py>,
+) -> PyResult<V<'py>> {
+    let py = key.py();
+    let (kind, page) = selected;
+    let (web_max, plain_max, office_max) = limits;
+    let (preview, missing, now) = handlers;
+    let (kind, web, limit) =
+        personal_preview_options(name, &kind, &preview, (web_max, plain_max), &missing)?;
+    let office = kind.eq("office")?;
+    let page = if office && !page.is_truthy()? {
+        1.into_bound_py_any(py)?
+    } else if office || kind.eq("pdf")? {
+        page
+    } else {
+        py.None().into_bound(py)
+    };
+    let cached = if office {
+        personal_preview_lookup(cache, key, now.call0()?.extract()?)?
+    } else {
+        None
+    };
+    let suffix = if office && cached.is_none() {
+        let value = name
+            .extract::<&str>()?
+            .rsplit('.')
+            .next()
+            .unwrap_or_default();
+        Some(format!(".{}", value.to_lowercase()))
+    } else {
+        None
+    };
+    (
+        kind,
+        web,
+        page,
+        if office { office_max } else { limit },
+        cached,
+        suffix,
+    )
+        .into_bound_py_any(py)
 }
 
 #[pyfunction]
@@ -375,6 +425,34 @@ fn personal_link_token<'py>(
 }
 
 #[pyfunction]
+fn personal_link_attempt<'py>(
+    db: &V<'py>,
+    request: &V<'py>,
+    token: &V<'py>,
+    limits: (usize, u64),
+    controls: Triple<'py>,
+    checks: Four<'py>,
+    errors: Pair<'py>,
+) -> PyResult<V<'py>> {
+    let py = db.py();
+    let (origin, throttle, address) = controls;
+    let (pattern, digest, now, gone) = checks;
+    let (http, headers) = errors;
+    // Учитываем попытку до чтения токена и любых сетевых запросов.
+    origin.call1((request,))?;
+    if let Err(e) = throttle.call1(("file_link", address.call1((request,))?, limits.0, limits.1)) {
+        if !e.is_instance(py, &http) {
+            return Err(e);
+        }
+        let detail = obj!(py, "code"=>"file_locked", "message"=>"слишком много попыток — подождите 15 минут");
+        return Err(PyErr::from_value(
+            http.call((429, detail), Some(&obj!(py,"headers"=>headers)))?,
+        ));
+    }
+    personal_link_token(db, token, &pattern, &digest, &now, &gone)
+}
+
+#[pyfunction]
 fn personal_link_response(reply: &V<'_>, gone: &V<'_>) -> PyResult<()> {
     if !reply.getattr("status_code")?.eq(200)?
         || !reply
@@ -404,6 +482,8 @@ fn personal_snapshot_open(
     Ok(())
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(personal_preview_plan, m)?)?;
+    m.add_function(wrap_pyfunction!(personal_link_attempt, m)?)?;
     m.add_function(wrap_pyfunction!(personal_post_reply, m)?)?;
     m.add_function(wrap_pyfunction!(personal_lookup_entry, m)?)?;
     m.add_function(wrap_pyfunction!(personal_get_ticket, m)?)?;

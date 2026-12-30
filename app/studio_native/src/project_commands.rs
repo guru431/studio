@@ -159,7 +159,7 @@ pub(super) fn project_command_file<'py>(
 }
 
 #[pyfunction]
-fn project_command_text<'py>(
+pub(super) fn project_command_text<'py>(
     inputs: &List<'py>,
     args: &Dict<'py>,
     plain: &Value<'py>,

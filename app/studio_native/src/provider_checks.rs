@@ -126,7 +126,7 @@ fn gateway_response_words<'py>(
 }
 
 #[pyfunction]
-fn provider_key_state<'py>(
+pub(super) fn provider_key_state<'py>(
     response: &Obj<'py>,
     labels: &Dict<'py>,
     limit: usize,

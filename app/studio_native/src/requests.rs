@@ -11,6 +11,8 @@ type Value<'py> = Bound<'py, PyAny>;
 type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
 
+/// Текст модели без одиночных суррогатов UTF-16 (`\ud800` в JSON потока): SQLite такой не кодирует, и ответ
+/// навсегда остался бы `streaming`. Пара суррогатов — свой символ, одиночный — U+FFFD.
 #[pyfunction]
 pub fn sane_text<'py>(text: &Bound<'py, PyString>) -> PyResult<Value<'py>> {
     if text.to_str().is_ok() {
@@ -20,6 +22,7 @@ pub fn sane_text<'py>(text: &Bound<'py, PyString>) -> PyResult<Value<'py>> {
         .call_method1("decode", ("utf-16", "replace"))
 }
 
+/// `object_hook` разбора куска потока: строки объекта — `_sane`.
 #[pyfunction]
 pub fn sane_strings<'py>(obj: &Dict<'py>) -> PyResult<Dict<'py>> {
     let out = obj.copy()?;

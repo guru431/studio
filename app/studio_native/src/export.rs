@@ -324,6 +324,7 @@ fn details(out: &mut String, row: &Value<'_>, keys: &[&str]) -> PyResult<()> {
     Ok(())
 }
 
+/// мм:сс, с часом — ч:мм:сс.
 #[pyfunction]
 pub fn transcript_stamp(seconds: &Value<'_>) -> PyResult<String> {
     let n = seconds

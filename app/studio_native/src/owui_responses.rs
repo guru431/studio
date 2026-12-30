@@ -2,12 +2,15 @@
 //! идентификатор учётки и названия полей из Shape.
 use crate::{
     owui::{Shape, branch, call_questions, chat_files, chat_item, prompt_suggestions},
-    owui_accounts::{owui_checked_body, owui_forget_share},
-    owui_delivery::owui_submitted,
+    owui_accounts::{
+        owui_checked_body, owui_forget_share, owui_has_draft, owui_owned_account,
+        owui_rename_account,
+    },
+    owui_delivery::{owui_resolve_body, owui_submitted},
     owui_events::owui_file_headers,
     owui_flow::{owui_answers, owui_attachment, owui_catalog, owui_lists},
     owui_requests::{owui_listing_issue, owui_login_result, owui_verify_certificate},
-    owui_session::{owui_base, owui_id_valid, owui_server, owui_session_valid},
+    owui_session::{owui_base, owui_id_valid, owui_label, owui_server, owui_session_valid},
     provider_limits::{owui_bad_shape, owui_response_status},
     source_exchange::owui_delivery_state,
     sqlite::Obj,
@@ -35,6 +38,14 @@ struct OwuiResponses {
 }
 
 impl OwuiResponses {
+    fn label(&self, body: &Obj<'_>, empty: &Obj<'_>) -> PyResult<String> {
+        let label = owui_label(body.getattr("label")?.extract()?);
+        if label.is_empty() {
+            return self.reject(422, empty);
+        }
+        Ok(label)
+    }
+
     fn reject<T>(&self, code: u16, detail: &Obj<'_>) -> PyResult<T> {
         Err(PyErr::from_value(
             self.error.bind(detail.py()).call1((code, detail))?,
@@ -151,6 +162,110 @@ impl OwuiResponses {
         self.error
             .bind(acc.py())
             .call1((502, owui_bad_shape(&acc.getattr("version")?)?))
+    }
+
+    fn account<'py>(
+        &self,
+        db: &Obj<'py>,
+        uid: &Obj<'py>,
+        aid: &Obj<'py>,
+        missing: &Obj<'py>,
+    ) -> PyResult<Obj<'py>> {
+        let row = owui_owned_account(db, aid, uid)?;
+        if row.is_none() {
+            return self.reject(404, missing);
+        }
+        Ok(row)
+    }
+
+    fn candidate<'py>(
+        &self,
+        uid: &Obj<'py>,
+        body: &Obj<'py>,
+        services: Triple<'py>,
+        issues: Triple<'py>,
+    ) -> PyResult<Obj<'py>> {
+        let (httpx, upstream, account) = services;
+        let (empty, bad_url, https_only) = issues;
+        let label = self.label(body, &empty)?;
+        let base = self.base(
+            &body.getattr("url")?,
+            &httpx,
+            &upstream.getattr("DEFAULT_PORTS")?,
+            &bad_url,
+        )?;
+        let base = PyString::new(uid.py(), &base);
+        self.allow(&base, &upstream, &httpx.getattr("URL")?, &https_only)?;
+        account.call1((0, uid, label, base, uid.py().None(), "ok"))
+    }
+
+    fn rename<'py>(
+        &self,
+        db: &Obj<'py>,
+        uid: &Obj<'py>,
+        aid: &Obj<'py>,
+        body: &Obj<'py>,
+        issues: Pair<'py>,
+    ) -> PyResult<Obj<'py>> {
+        let (missing, empty) = issues;
+        self.account(db, uid, aid, &missing)?;
+        let label = PyString::new(db.py(), &self.label(body, &empty)?);
+        owui_rename_account(db, &label, aid, uid)?;
+        self.account(db, uid, aid, &missing)
+    }
+
+    fn identifier<'py>(&self, value: &Obj<'py>, missing: &Obj<'py>) -> PyResult<Obj<'py>> {
+        if !owui_id_valid(value, true, false) {
+            return self.reject(404, missing);
+        }
+        Ok(value.clone())
+    }
+
+    fn share_source<'py>(
+        &self,
+        request: &Obj<'py>,
+        aid: &Obj<'py>,
+        chat: &Obj<'py>,
+        load: &Obj<'py>,
+        kind: &Obj<'py>,
+    ) -> PyResult<(Obj<'py>, Dict<'py>)> {
+        let uid = request.getattr("state")?.getattr("user")?.getattr("id")?;
+        let account = load.call1((uid, aid))?;
+        self.identifier(chat, self.no_chat.bind(chat.py()))?;
+        Ok((
+            account,
+            obj!(chat.py(), "item_kind" => kind, "item_id" => format!("{aid}:{chat}")),
+        ))
+    }
+
+    fn resolution<'py>(
+        &self,
+        chat: &Obj<'py>,
+        body: &Obj<'py>,
+        invalid: &Obj<'py>,
+    ) -> PyResult<(Obj<'py>, String, Dict<'py>)> {
+        let missing = self.no_chat.bind(chat.py());
+        self.identifier(chat, missing)?;
+        let id = self.identifier(&body.getattr("message_id")?, missing)?;
+        let Some(payload) = owui_resolve_body(body)? else {
+            return self.reject(422, invalid);
+        };
+        let path = format!("/api/v1/chats/{chat}/messages/{id}/resolve");
+        Ok((id, path, payload))
+    }
+
+    fn delete_path<'py>(&self, file: &Obj<'py>, draft: Option<Pair<'py>>) -> PyResult<String> {
+        // "all" names the remote bulk deletion route, never an individual draft.
+        let missing = self.no_file.bind(file.py());
+        if !owui_id_valid(file, true, true) {
+            return self.reject(404, missing);
+        }
+        if let Some((db, aid)) = draft {
+            if !owui_has_draft(&db, &aid, file)?.is_truthy()? {
+                return self.reject(404, missing);
+            }
+        }
+        Ok(format!("/api/v1/files/{file}"))
     }
 
     #[pyo3(signature=(acc, response, missing=None))]

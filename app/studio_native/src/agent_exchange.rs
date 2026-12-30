@@ -58,6 +58,7 @@ fn cli_response<'py>(rid: &Value<'py>, fields: &Dict<'py>) -> PyResult<Dict<'py>
     Ok(out)
 }
 
+/// Признак сессии студии для моста: из него не получить ни дайджест, ни токен сессии.
 #[pyfunction]
 pub(super) fn agent_session_tag(digest: &str) -> String {
     let hash = Sha256::new()

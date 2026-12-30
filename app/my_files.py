@@ -405,22 +405,19 @@ async def local_source(uid: int, mid: str):
 
 
 async def local_preview(uid: int, mid: str, name: str, *, kind=None, page=None):
-    kind, is_web, limit = core.personal_preview_options(
-        name, kind, preview_kind, (media.WEB_PREVIEW_MAX, PREVIEW_MAX), _not_found)
-    if kind == "office":
-        key, now = (uid, mid), clock.NOW()
-        content = core.personal_preview_lookup(OFFICE_CACHE, key, now)
-        if content is None:
-            content = await _preview_bytes(uid, mid, office_preview.LIMIT)
-            try:
-                content = await office_preview.convert(content, "." + name.rsplit(".", 1)[-1].lower())
-            except office_preview.PreviewError:
-                raise mcp.refused("Не удалось открыть предпросмотр файла", "invalid", 422) from None
-            core.personal_preview_store(OFFICE_CACHE, key, clock.NOW() + 120, content, 4)
-        page = page or 1
-    else:
+    key = uid, mid
+    limits = media.WEB_PREVIEW_MAX, PREVIEW_MAX, office_preview.LIMIT
+    kind, is_web, page, limit, content, suffix = core.personal_preview_plan(
+        key, name, (kind, page), limits, OFFICE_CACHE, (preview_kind, _not_found, clock.NOW))
+    if content is None:
         content = await _preview_bytes(uid, mid, limit)
-    if page is not None and kind in ("pdf", "office"):
+    if suffix is not None:
+        try:
+            content = await office_preview.convert(content, suffix)
+        except office_preview.PreviewError:
+            raise mcp.refused("Не удалось открыть предпросмотр файла", "invalid", 422) from None
+        core.personal_preview_store(OFFICE_CACHE, key, clock.NOW() + 120, content, 4)
+    if page is not None:
         png, headers = await asyncio.to_thread(core.personal_preview_page, content, page, ocr_render,
                                                (_not_found, mcp.refused))
         return Response(png, media_type="image/png", headers=headers)
@@ -539,14 +536,13 @@ async def create_link(sid: int, body: PathIn, request: Request):
             except HTTPException:
                 raise mcp.refused("Файл MCP недоступен") from None
         stamp = mcp_sources.stamp(session.stamp)
-    auth.recheck(request)
     token, lid, expires = core.personal_link_issue(
-        state.DB, (uid, sid, stamp), (path, entry, digest, size), (LINKS_MAX, LINK_SEC),
-        (security, clock.NOW, secrets.token_urlsafe, uuid.uuid4), (mcp.row, mcp_sources.stamp, mcp.refused))
+        state.DB, request, (uid, sid, stamp), (path, entry, digest, size), (LINKS_MAX, LINK_SEC),
+        (security, clock.NOW, secrets.token_urlsafe, uuid.uuid4), (mcp.row, mcp_sources.stamp, mcp.refused, auth.recheck))
     security_log.record(uid, "file_link_create", digest=request.state.digest, ip=auth.client_ip(request))
     log.info("пользователь %d: ссылка на файл %s, mcp %d", uid, lid[:8], sid)
-    origin = auth.request_origin(request) or state.CFG.origin.rstrip("/")
-    return {"id": lid, "url": f"{origin}/f#{token}", "expires": expires}
+    url = core.project_link_url(request, token, auth.request_origin, state.CFG)
+    return {"id": lid, "url": url, "expires": expires}
 
 
 @router.get("/links")
@@ -575,15 +571,6 @@ def _gone():
 
 def _ip(request):
     return security.digest(auth.client_ip(request))
-
-
-def _attempt(request):
-    """Попытка резервируется до ожидания (как у `email_accounts.throttle`); удача её возвращает."""
-    try:
-        email_accounts.throttle("file_link", _ip(request), FAILS, FAIL_SEC)
-    except HTTPException:
-        raise HTTPException(429, {"code": "file_locked", "message": "слишком много попыток — подождите 15 минут"},
-                            headers=chat_shares.PUBLIC_HEADERS) from None
 
 
 def _link_source(row):
@@ -670,9 +657,10 @@ async def _link_snapshot(session, row, path, key, expires):
 
 
 async def _verified(body, request):
-    chat_shares._same_origin(request)
-    _attempt(request)
-    row = core.personal_link_token(state.DB, body.token, TOKEN_RE, security.digest, clock.NOW, _gone)
+    controls = chat_shares._same_origin, email_accounts.throttle, _ip
+    checks = TOKEN_RE, security.digest, clock.NOW, _gone
+    row = core.personal_link_attempt(state.DB, request, body.token, (FAILS, FAIL_SEC), controls, checks,
+                                     (HTTPException, chat_shares.PUBLIC_HEADERS))
     if row is None:
         import project_links
         row, entries = await project_links.verified(body, request)

@@ -47,44 +47,7 @@ from studio_native import core
 AUTO = "auto"
 DEFAULT_TARGET = "ru"
 #: код ISO 639-1 → (русское название, английское — для указания модели), в порядке показа
-LANGS: dict[str, tuple[str, str]] = {
-    "ru": ("русский", "Russian"),
-    "en": ("английский", "English"),
-    "de": ("немецкий", "German"),
-    "fr": ("французский", "French"),
-    "es": ("испанский", "Spanish"),
-    "it": ("итальянский", "Italian"),
-    "pt": ("португальский", "Portuguese"),
-    "nl": ("нидерландский", "Dutch"),
-    "pl": ("польский", "Polish"),
-    "cs": ("чешский", "Czech"),
-    "uk": ("украинский", "Ukrainian"),
-    "be": ("белорусский", "Belarusian"),
-    "kk": ("казахский", "Kazakh"),
-    "uz": ("узбекский", "Uzbek"),
-    "ky": ("киргизский", "Kyrgyz"),
-    "tg": ("таджикский", "Tajik"),
-    "az": ("азербайджанский", "Azerbaijani"),
-    "hy": ("армянский", "Armenian"),
-    "ka": ("грузинский", "Georgian"),
-    "tr": ("турецкий", "Turkish"),
-    "ar": ("арабский", "Arabic"),
-    "he": ("иврит", "Hebrew"),
-    "fa": ("персидский", "Persian"),
-    "hi": ("хинди", "Hindi"),
-    "zh": ("китайский", "Chinese"),
-    "ja": ("японский", "Japanese"),
-    "ko": ("корейский", "Korean"),
-    "vi": ("вьетнамский", "Vietnamese"),
-    "th": ("тайский", "Thai"),
-    "id": ("индонезийский", "Indonesian"),
-    "el": ("греческий", "Greek"),
-    "sr": ("сербский", "Serbian"),
-    "bg": ("болгарский", "Bulgarian"),
-    "fi": ("финский", "Finnish"),
-    "sv": ("шведский", "Swedish"),
-}
-RTL = frozenset({"ar", "he", "fa"})   # письмо справа налево: страница — dir, docx — w:bidi (translate-photo.js RTL)
+LANGS, RTL = core.translation_catalog()
 TEXT_MAX = 300_000              # знаков текста поля и документа — около 100 страниц
 CHUNK_CHARS = 3000
 DETECT_CHARS = 1000
@@ -233,16 +196,14 @@ def parse_numbered(answer: str, count: int) -> "list[str] | None":
 # ---- запросы к модели ------------------------------------------------------------
 
 def _body(conn, model: str, system: str, text: str, temperature: float, max_tokens: int) -> dict:
-    """Тело запроса. `temperature` и `max_tokens` — только локальной модели srvllm (vLLM их берёт): прочим —
-    как в чате, без них — модели рассуждений OpenAI отвечают 400 на `max_tokens` и на `temperature` не 1."""
-    return core.translation_request(model_options.api_id(conn, "translate", model), system, text, temperature,
-                                    max_tokens, sections.is_local(conn, model, "translate"))
+    """Параметры генерации принимают только локальные модели."""
+    return core.translation_model_body(conn, model, text, system, (temperature, max_tokens))
 
 
 async def detect(conn, model: str, text: str, remote: "str | None" = None) -> "str | None":
     """Код языка первых DETECT_CHARS знаков — ответом модели без потока; отказ, ответ без кода из LANGS — None.
     `remote` — контекст Cleaner записи: запрос идёт в шлюз Cleaner (подключение через Cleaner)."""
-    body = _body(conn, model, DETECT_PROMPT, text[:DETECT_CHARS], 0, 8)
+    body = core.translation_model_body(conn, model, text, None)
     timeout = httpx.Timeout(DETECT_SEC, connect=30)
     try:
         if remote is not None:
@@ -251,9 +212,7 @@ async def detect(conn, model: str, text: str, remote: "str | None" = None) -> "s
             r = await upstream.request(conn, "POST", connections.chat_url(conn), json=body, timeout=timeout)
     except (httpx.HTTPError, upstream.UpstreamRefused, HTTPException):
         return None
-    if r.status_code != 200:
-        return None
-    return core.translation_detected(upstream.json_body(r), LANGS)
+    return core.translation_detect_reply(r)
 
 
 def chunk_prompt(text, source, target, glossary, context, tone, blocks, subtitle, override):
@@ -270,7 +229,7 @@ async def chunk(conn, model: str, text: str, source: str, target: str, on_delta,
     не готовый перевод. `remote` — контекст Cleaner записи: кусок идёт в шлюз Cleaner (подключение через Cleaner).
     `glossary` — все пары учётки: в указание — только встретившиеся в куске (`terms`); `tone` — ключ TONES."""
     system = chunk_prompt(text, source, target, glossary, context, tone, blocks, subtitle, system_override)
-    body = _body(conn, model, system, text, 0.2, MAX_TOKENS) | {"stream": True}
+    body = core.translation_model_body(conn, model, text, system)
     stream = core.TranslationStream()
     routed = remote is not None
     timeout = httpx.Timeout(READ_SEC, connect=30)

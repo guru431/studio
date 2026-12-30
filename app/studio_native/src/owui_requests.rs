@@ -17,6 +17,9 @@ type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Message<'py> = (String, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type List<'py> = Bound<'py, PyList>;
 
+#[path = "owui_submission.rs"]
+mod submission;
+
 // Фотографии принимает Open WebUI без обработки. Остальные файлы можно прикрепить
 // после completed или failed. Вторая форма включает предупреждение для страницы.
 #[derive(PartialEq)]
@@ -440,6 +443,7 @@ fn owui_upload_too_large(headers: &Obj<'_>, maximum: u64) -> PyResult<bool> {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    submission::register(m)?;
     m.add_class::<OwuiUpload>()?;
     m.add_function(wrap_pyfunction!(owui_listing_issue, m)?)?;
     m.add_function(wrap_pyfunction!(owui_certificate_info, m)?)?;

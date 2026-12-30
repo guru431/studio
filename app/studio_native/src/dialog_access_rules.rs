@@ -141,7 +141,11 @@ fn dialog_visible_connection<'py>(
 }
 
 #[pyfunction]
-fn dialog_project_visible(uid: &Obj<'_>, mid: &Obj<'_>, policy: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn dialog_project_visible(
+    uid: &Obj<'_>,
+    mid: &Obj<'_>,
+    policy: &Obj<'_>,
+) -> PyResult<bool> {
     let subject = policy.getattr("RESTRICTED_UID")?.call_method0("get")?;
     if !subject.is_none() && !subject.eq(uid)? {
         return Ok(true);
@@ -164,10 +168,25 @@ fn dialog_archive_asset<'py>(
     checks: (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>),
 ) -> PyResult<Option<Obj<'py>>> {
     let (require, readable, asset, error) = checks;
+    if dialog_archive_allowed(uid, row, mid, strict, &require, &readable, &error)? {
+        return Ok(Some(asset.call1((assets, row, mid))?));
+    }
+    Ok(None)
+}
+
+pub(super) fn dialog_archive_allowed(
+    uid: &Obj<'_>,
+    row: &Obj<'_>,
+    mid: &Obj<'_>,
+    strict: bool,
+    require: &Obj<'_>,
+    readable: &Obj<'_>,
+    error: &Obj<'_>,
+) -> PyResult<bool> {
     let owner = row.get_item("user_id")?;
     require.call1((&owner, mid))?;
     if readable.call1((uid, owner, mid))?.is_truthy()? {
-        return Ok(Some(asset.call1((assets, row, mid))?));
+        return Ok(true);
     }
     if strict {
         return Err(PyErr::from_value(error.call1((
@@ -176,7 +195,7 @@ fn dialog_archive_asset<'py>(
             "файл или папка не найдены",
         ))?));
     }
-    Ok(None)
+    Ok(false)
 }
 
 #[pyfunction]

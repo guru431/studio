@@ -13,7 +13,7 @@ type Five<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type Six<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn dialog_layer_output<'py>(
+pub(super) fn dialog_layer_output<'py>(
     layer: Vec<(Bound<'py, PyString>, bool)>,
     reader: &Obj<'py>,
     maximum: usize,

@@ -7,11 +7,93 @@ use crate::mcp_registry::mcp_catalog_selection;
 use crate::mcp_session::mcp_session_valid;
 use crate::sqlite::Obj;
 use pyo3::IntoPyObjectExt;
+use pyo3::class::{PyTraverseError, PyVisit};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyDict, PyList, PySet};
 
 type Dict<'py> = Bound<'py, PyDict>;
 type Handlers<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
+
+// Состояние одного хода. Закрытие веб-инструментов меняет specs,
+// но сохраняет reached, чтобы защита применялась и при отказе сервера.
+#[pyclass(module = "studio_native._core", subclass, get_all, set_all)]
+struct McpTools {
+    uid: i64,
+    chat_id: String,
+    model: Py<PyAny>,
+    conn: Py<PyAny>,
+    ids: Py<PyList>,
+    explicit: Py<PySet>,
+    sessions: Py<PyList>,
+    calls: Py<PyDict>,
+    specs: Py<PyList>,
+    failed: Py<PyList>,
+    notes: Py<PyList>,
+    instructions: Py<PyList>,
+    found: Py<PyList>,
+    protected: Py<PySet>,
+    open_world: Py<PySet>,
+    reached: Py<PySet>,
+    web_search_name: Option<String>,
+}
+
+#[pymethods]
+impl McpTools {
+    #[new]
+    #[pyo3(signature=(uid, chat_id, ids, *, explicit=None, conn=None, model=None))]
+    fn new(
+        uid: i64,
+        chat_id: String,
+        ids: &Obj<'_>,
+        explicit: Option<&Obj<'_>>,
+        conn: Option<Py<PyAny>>,
+        model: Option<Py<PyAny>>,
+    ) -> PyResult<Self> {
+        let py = ids.py();
+        let ordered = PyList::empty(py);
+        ordered.call_method1("extend", (ids,))?;
+        let selected = PySet::empty(py)?;
+        if let Some(explicit) = explicit {
+            selected.call_method1("update", (explicit,))?;
+        }
+        Ok(Self {
+            uid,
+            chat_id,
+            conn: conn.unwrap_or_else(|| py.None()),
+            model: model.unwrap_or_else(|| py.None()),
+            ids: ordered.unbind(),
+            explicit: selected.unbind(),
+            sessions: PyList::empty(py).unbind(),
+            calls: PyDict::new(py).unbind(),
+            specs: PyList::empty(py).unbind(),
+            failed: PyList::empty(py).unbind(),
+            notes: PyList::empty(py).unbind(),
+            instructions: PyList::empty(py).unbind(),
+            found: PyList::empty(py).unbind(),
+            protected: PySet::empty(py)?.unbind(),
+            open_world: PySet::empty(py)?.unbind(),
+            reached: PySet::empty(py)?.unbind(),
+            web_search_name: None,
+        })
+    }
+
+    fn __traverse__(&self, visit: PyVisit<'_>) -> Result<(), PyTraverseError> {
+        visit.call(&self.conn)?;
+        visit.call(&self.model)?;
+        visit.call(&self.ids)?;
+        visit.call(&self.explicit)?;
+        visit.call(&self.sessions)?;
+        visit.call(&self.calls)?;
+        visit.call(&self.specs)?;
+        visit.call(&self.failed)?;
+        visit.call(&self.notes)?;
+        visit.call(&self.instructions)?;
+        visit.call(&self.found)?;
+        visit.call(&self.protected)?;
+        visit.call(&self.open_world)?;
+        visit.call(&self.reached)
+    }
+}
 
 // Состояние одного соединения. Python-подкласс обеспечивает асинхронный транспорт.
 #[pyclass(module = "studio_native._core", subclass, get_all, set_all)]
@@ -289,13 +371,24 @@ fn mcp_discovery_plan<'py>(
     task: &Obj<'py>,
     chat: &Obj<'py>,
     web: &Obj<'py>,
-    limits: (Obj<'py>, usize, usize),
+    limits: (Obj<'py>, usize, usize, usize, usize),
     lookups: Handlers<'py>,
-    factory: &Obj<'py>,
+    setup: (Obj<'py>, Obj<'py>, Obj<'py>),
     periods: (Obj<'py>, Obj<'py>),
-) -> PyResult<Obj<'py>> {
+) -> PyResult<Option<Obj<'py>>> {
     let py = task.py();
-    let (max_tools, local_max, remote_max) = limits;
+    let chat = if chat.is_none() {
+        task.call_method0("_chat")?
+    } else {
+        chat.clone()
+    };
+    if chat.is_none() {
+        return Ok(None);
+    }
+    let (factory, tools, upload) = setup;
+    let (off, on): (Obj<'_>, Obj<'_>) =
+        tools.call1((chat.get_item("mcp_tools_off")?,))?.extract()?;
+    let (max_tools, local_max, remote_max, server_part, call_max) = limits;
     let (maximum, is_local, allowed, servers) = lookups;
     let conn = task.getattr("conn")?;
     let model = task.getattr("model")?;
@@ -318,29 +411,34 @@ fn mcp_discovery_plan<'py>(
         &enabled,
         &task.getattr("ids")?,
         &task.getattr("_allowed_source")?,
-        chat,
+        &chat,
     )?;
     let sessions = PyList::empty(py);
-    let waits = PyList::empty(py);
+    let requests = PyList::empty(py);
     let explicit = task.getattr("explicit")?;
     let kwargs = obj!(py,"uid"=>uid);
     for item in &items {
         sessions.append(factory.call((&item,), Some(&kwargs))?)?;
-        waits.append(if explicit.contains(item.get_item("id")?)? {
+    }
+    task.setattr("sessions", &sessions)?;
+    let list = task.getattr("_list")?;
+    for (item, session) in items.iter().zip(sessions.iter()) {
+        let wait = if explicit.contains(item.get_item("id")?)? {
             &periods.0
         } else {
             &periods.1
-        })?;
+        };
+        requests.append(list.call1((session, wait))?)?;
     }
-    task.setattr("sessions", sessions)?;
+    let described = if local { local_max } else { remote_max };
     (
         items,
-        waits,
-        web,
-        cap,
-        if local { local_max } else { remote_max },
+        requests,
+        (off, on, upload, web),
+        (cap, described, server_part, call_max),
     )
         .into_bound_py_any(py)
+        .map(Some)
 }
 
 #[pyfunction]
@@ -380,6 +478,7 @@ fn mcp_review_catalog<'py>(
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<McpSession>()?;
+    m.add_class::<McpTools>()?;
     m.add_function(wrap_pyfunction!(mcp_start_request, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_response_header, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_session_handshake, m)?)?;

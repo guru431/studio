@@ -171,7 +171,7 @@ fn mirror_pair_requests<'py>(
 }
 
 #[pyfunction]
-fn mirror_record_sync<'py>(
+pub(super) fn mirror_record_sync<'py>(
     db: &Obj<'py>,
     ids: (i64, i64),
     prepared: (Option<Tuple<'py>>, Tuple<'py>),

@@ -180,7 +180,10 @@ impl TranslationPieces {
 }
 
 #[pyfunction]
-fn translation_detected(body: &Value<'_>, langs: &Value<'_>) -> PyResult<Option<String>> {
+pub(super) fn translation_detected(
+    body: &Value<'_>,
+    langs: &Value<'_>,
+) -> PyResult<Option<String>> {
     let py = body.py();
     let content = body
         .get_item("choices")

@@ -27,7 +27,7 @@ from chat_limits import (
     ANSWERED, ANSWERED_MAX, ANSWERED_SEC, CONTEXT_KEEP, CONTEXT_RETRY_SEC, CONTEXT_TTL_SEC,
     DEFAULT_RATIO, EXCERPT_GUESS, INTERRUPTED, LIMITS, MODELS_TIMEOUT_SEC, NO_TOOLS, NO_TOOLS_SEC,
     RATIO_BLEND, RATIO_MIN_TOKENS, RATIO_RANGE, RESERVE_TOKENS, ROUNDS_KEY, ROUNDS_MAX, ROUNDS_MIN,
-    STREAMS, TOOL_ROUNDS, USAGE_MARKS, USAGE_REFUSAL, log,
+    STREAMS, TOOL_ROUNDS, USAGE_MARKS, log,
 )
 from typing import TYPE_CHECKING
 
@@ -229,9 +229,7 @@ def _knowledge_step(found: list) -> "dict | None":
     return core.knowledge_step(knowledge.hits_view(found))
 
 
-def _with_block(messages: list[dict], block: str) -> list[dict]:
-    """Найденное в базах диалога — в начало сообщения пользователя хода (последнего в `messages`)."""
-    return core.knowledge_prefix(messages, block)
+_with_block = core.knowledge_prefix
 
 
 def spec_tokens(specs: list[dict], ratio: float = DEFAULT_RATIO) -> int:
@@ -241,18 +239,13 @@ def spec_tokens(specs: list[dict], ratio: float = DEFAULT_RATIO) -> int:
 
 def _usage_refused(response: httpx.Response) -> bool:
     """Отказ только о параметре метрик, без полей `input` и прочего эха запроса."""
-    return core.dialog_usage_refused(response, upstream, USAGE_MARKS, USAGE_REFUSAL)
+    return core.dialog_usage_refused(response, upstream, USAGE_MARKS, profiles.REJECTED)
 
 
-def _usage_of(raw: dict) -> dict:
-    """`usage` шлюза → `{in, out, cached, reasoning}`: только целые >= 0 (не bool); чего нет — ключа нет."""
-    return core.model_usage(raw)
+_usage_of = core.model_usage
 
 
-def request_chars(payload: dict) -> "int | None":
-    """Знаков в запросе к модели: текст сообщений, аргументы `tool_calls` и описания инструментов (JSON); в запросе
-    есть картинка — None (её токены по знакам не посчитать)."""
-    return core.request_size(payload)
+request_chars = core.request_size
 
 
 def note_usage(conn: Connection, model: str, chars: int, usage: dict) -> None:

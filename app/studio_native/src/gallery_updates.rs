@@ -31,7 +31,7 @@ pub(super) fn video_move_to_trash<'py>(
 }
 
 #[pyfunction]
-fn video_drop_unbound<'py>(db: &Obj<'py>, video: &Obj<'py>) -> PyResult<()> {
+pub(super) fn video_drop_unbound<'py>(db: &Obj<'py>, video: &Obj<'py>) -> PyResult<()> {
     db.run(
         "DELETE FROM videos WHERE id = ? AND gateway_id IS NULL",
         (video,),

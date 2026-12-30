@@ -77,7 +77,7 @@ from chat_dialogs import patch_chat, purge
 from chat_limits import (
     ALIVE_SEC, ANSWERED, ANSWERED_SEC, ANSWER_MAX, ATTACHMENTS, ATTACH_MAX, BUSY, CALLS_PER_ROUND,
     CARD_BUSY, CHECK_SEC, CLEANER_DROPPED, CLEANER_IMAGES, COMPACTING, COMPACTING_BUSY, CONTEXT_KEEP,
-    CONTEXT_REFUSED, CONTEXT_RETRY_SEC, CONTEXT_TTL_SEC, CONTEXT_WORDS, CONTINUE_NOTE, CUT_CONTEXT,
+    CONTEXT_RETRY_SEC, CONTEXT_TTL_SEC, CONTEXT_WORDS, CONTINUE_NOTE, CUT_CONTEXT,
     CUT_LENGTH, CUT_LENGTH_REASON, CUT_OFF, CUT_SIZE, CUT_TIME, CUT_TIME_PARTS, DEFAULT_RATIO,
     DOC_MIME, DROPPED, DUPLICATE, ERROR_MAX, EXCERPT_GUESS, GAVE_UP, HISTORY_CUT, HISTORY_RESULT_CHARS,
     INTERRUPTED, LENGTH_RETRIES, LIMITS, LOOPED, MODELS_TIMEOUT_SEC, MODEL_ABORTED, NOT_READY,
@@ -193,14 +193,7 @@ async def turn_receipt(chat_id: str, request_id: str, request: Request):
     return {"accepted": receipt is not None, **(receipt or {})}
 
 
-def _validate_turn(body, atts, saved, *, routed=False):
-    reason = core.turn_validate_uploads(body, atts, saved, ATTACH_MAX, routed)
-    if reason == "cleaner_images":
-        raise HTTPException(409, {"code": reason, "message": CLEANER_IMAGES})
-    if reason == "empty":
-        raise HTTPException(422, {"code": "empty", "message": "пустое сообщение"})
-    if reason == "attachments":
-        raise HTTPException(422, {"code": "attachments", "message": ATTACHMENTS})
+_validate_turn = core.chat_validate_turn
 
 
 def _start_stream(task, user_mid, request):
@@ -221,34 +214,20 @@ async def create_turn(chat_id: str, body: TurnIn, request: Request):
     # контекст Cleaner диалога — до записи хода: Cleaner недоступен или не настроен — отказ, история не меняется
     remote = await cleaner_route.context(conn, "chat", chat_id) if conn.routed else None
     limit = await chat_context.model_window(conn, model, sending=True)
-    # описания инструментов хода — в проверку окна (п. 31(в)); каталоги MCP — из кэша (холодный — не дольше
-    # mcp_sources.DEFAULT_WAIT_SEC); окно не известно — проверки нет, и ждать каталоги незачем
-    rate = ratio(conn, model)
-    last_user = _last_user(chat_id) if body.regenerate else None
-    spec = (spec_tokens(await chat_context._turn_specs(uid, row, conn, model, last_user["content"] if last_user else body.text, atts), rate)
-            if limit is not None and conn.proxied and not conn.cleaner else 0)
-    receipt, options = core.chat_turn_write(state.DB, request, row, body, (edit, atts),
-                                            (conn, model, limit), (rate, spec))
+    target = conn, model, limit
+    rate, estimate = core.chat_turn_estimate(uid, row, body, target, atts)
+    spec = spec_tokens(await estimate, rate) if estimate is not None else 0
+    receipt, options = core.chat_turn_write(state.DB, request, row, body, (edit, atts), target, (rate, spec))
     if receipt is not None:
         return receipt
-    answer_id, scans = options["message_id"], options["scans"]
-    model, limit = options["model"], options["limit"]
-    user_mid, system = options["user_message_id"], options["system"]
-    messages, search = options["messages"], options["search"]
     refs = {}
     try:
-        if search and not conn.proxied:              # прямое подключение: знания — до ответа JSON, после записи хода
-            found = []
-            messages = await _turn_context(uid, chat_id, user_mid, model, conn, system, limit, options["cut"], {},
-                                           ratio=rate, extra=spec, found=found)
-            core.chat_turn_sources(state.DB, found, answer_id)
-        elif not scans and not search:
-            photos = await fill_photos(chat_id, uid, messages, refs)   # файлы — после COMMIT и в потоке
-            operations.check(uid)
-            messages = chat_system.wrap(system, photos)
+        operation, found = core.chat_turn_load(options, refs)
+        messages = options["messages"] if operation is None else core.chat_turn_loaded(
+            state.DB, options, await operation, found)
     except BaseException as e:
         # строка ответа уже в базе: без итога диалог считался бы занятым (см. _busy)
-        core.chat_turn_failed(chat_id, answer_id, e)
+        core.chat_turn_failed(chat_id, options["message_id"], e)
         raise
     # Пока читались фото, ответ могли остановить, а диалог — удалить или убрать в корзину.
     return core.chat_turn_ready(state.DB, request, options, messages, refs, remote)

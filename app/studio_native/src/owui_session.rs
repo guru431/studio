@@ -182,7 +182,7 @@ pub(super) fn owui_attempt(
 }
 
 #[pyfunction]
-fn owui_merge_chats(found: &Dict<'_>, items: &List<'_>) -> PyResult<bool> {
+pub(super) fn owui_merge_chats(found: &Dict<'_>, items: &List<'_>) -> PyResult<bool> {
     // На самой странице повторный id замещает прежнюю запись. Старые страницы неизменны.
     let fresh = PyDict::new(found.py());
     for item in items {

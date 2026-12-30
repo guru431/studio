@@ -361,6 +361,20 @@ fn project_zip_tree<'py>(
     asset: &Value<'py>,
     selected: bool,
 ) -> PyResult<List<'py>> {
+    project_zip_walk(
+        rows,
+        |id| children.call1((id,)),
+        |row, mid, strict| asset.call1((row, mid, strict)),
+        selected,
+    )
+}
+
+pub(super) fn project_zip_walk<'py>(
+    rows: &Value<'py>,
+    children: impl Fn(&str) -> PyResult<Value<'py>>,
+    asset: impl Fn(&Value<'py>, &Value<'py>, bool) -> PyResult<Value<'py>>,
+    selected: bool,
+) -> PyResult<List<'py>> {
     let py = rows.py();
     let entries = PyList::empty(py);
     let mut stack = vec![(rows.try_iter()?, String::new(), selected, None)];
@@ -386,10 +400,10 @@ fn project_zip_tree<'py>(
             {
                 return Err(PyRecursionError::new_err("project folder cycle"));
             }
-            let children = children.call1((&id,))?.try_iter()?;
+            let children = children(&id)?.try_iter()?;
             stack.push((children, path, false, Some(id)));
         } else {
-            let file = asset.call1((row, mid, *strict))?;
+            let file = asset(&row, &mid, *strict)?;
             if !file.is_none() {
                 entries.append((name, file, timestamp))?;
             }

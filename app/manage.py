@@ -105,8 +105,7 @@ ENCRYPTED_BACKUP_FIELDS, _ROTATION_UPDATES = core.backup_catalog(_ENCRYPTED_COLU
 _BACKUP_NAMES = tuple(name for name, _, _ in ENCRYPTED_BACKUP_FIELDS)
 
 
-def read_pairs(text: str) -> dict[str, str]:
-    return core.management_pairs(text)
+read_pairs = core.management_pairs
 
 
 def _account_result(outcome: tuple[bool, str]) -> int:

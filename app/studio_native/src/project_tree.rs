@@ -83,21 +83,44 @@ pub fn available_project_name(
 
 // Не запрашиваем всё дерево. Читаем каждую встреченную существующую папку один раз.
 #[pyfunction]
-pub fn project_import(
-    files: &Value<'_>,
+pub fn project_import<'py>(
+    files: &Value<'py>,
     root: Option<String>,
-    children: &Value<'_>,
+    children: &Value<'py>,
     depth: i32,
     limit: usize,
     maximum: u64,
 ) -> PyResult<Vec<Option<&'static str>>> {
     let py = files.py();
+    let rows = files.try_iter()?.map(|file| {
+        let file = file?;
+        Ok((file.get_item(0)?.extract::<String>()?, file.get_item(1)?))
+    });
+    project_import_by(
+        py,
+        rows,
+        root,
+        |parent| children.call1((parent,)),
+        depth,
+        limit,
+        maximum,
+    )
+}
+
+pub(super) fn project_import_by<'py>(
+    py: Python<'py>,
+    files: impl Iterator<Item = PyResult<(String, Value<'py>)>>,
+    root: Option<String>,
+    children: impl Fn(Option<String>) -> PyResult<Value<'py>>,
+    depth: i32,
+    limit: usize,
+    maximum: u64,
+) -> PyResult<Vec<Option<&'static str>>> {
     let mut existing = HashMap::new();
     let mut planned = HashMap::new();
     let mut issues = Vec::new();
-    'file: for file in files.try_iter()? {
-        let file = file?;
-        let path = file.get_item(0)?.extract::<String>()?;
+    'file: for file in files {
+        let (path, size) = file?;
         let mut parts = Vec::new();
         for part in path.split('/').map(trim) {
             if parts.len() as i32 > depth || !valid(part, limit) {
@@ -106,7 +129,7 @@ pub fn project_import(
             }
             parts.push(key(py, part)?);
         }
-        if file.get_item(1)?.gt(maximum)? {
+        if size.gt(maximum)? {
             issues.push(Some("too_large"));
             continue;
         }
@@ -120,7 +143,7 @@ pub fn project_import(
             if let Some(parent) = folder.take() {
                 if !existing.contains_key(&parent) {
                     let mut entries = HashMap::new();
-                    for row in children.call1((&parent,))?.try_iter()? {
+                    for row in children(parent.clone())?.try_iter()? {
                         let row = row?;
                         entries.insert(
                             row.get_item("name_key")?.extract::<String>()?,

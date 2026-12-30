@@ -1,6 +1,8 @@
 //! Маршруты контрактов MCP, запросы каталога и обработка ответов сервера.
 use crate::agent_json::json_decode;
-use crate::contracts::{mcp_jobs, valid_id};
+use crate::contracts::{mcp_file_item, mcp_jobs, valid_id};
+use crate::mcp_exchange::mcp_entry;
+use crate::mcp_pipeline::{mcp_job_result, mcp_user_files};
 use crate::mcp_session::mcp_cache_put;
 use crate::schema::at;
 use crate::sqlite::Obj;
@@ -9,6 +11,50 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 type Dict<'py> = Bound<'py, PyDict>;
+
+#[pyfunction]
+fn mcp_user_file_spec<'py>(
+    features: &Obj<'py>,
+    key: &Obj<'py>,
+    refused: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
+    let files = features.getattr("user_files")?;
+    if let Some(spec) = mcp_entry(&files, "key", key, false)? {
+        return Ok(spec);
+    }
+    Err(PyErr::from_value(refused.call1((
+        "Такого файла у сервера MCP нет",
+        "not_found",
+        404,
+    ))?))
+}
+
+#[pyfunction]
+fn mcp_user_file_response<'py>(
+    declared: &Obj<'py>,
+    reply: (i64, Obj<'py>),
+    failed: &Obj<'py>,
+) -> PyResult<Dict<'py>> {
+    let (code, body) = reply;
+    if code != 200 {
+        return Err(PyErr::from_value(failed.call1((code, body))?));
+    }
+    if let Ok(files) = declared.cast::<PyList>() {
+        mcp_user_files(files, &body)
+    } else {
+        mcp_file_item(declared.cast()?, &body)
+    }
+}
+
+#[pyfunction]
+fn mcp_job_output<'py>(response: &Dict<'py>, exception: &Obj<'py>) -> PyResult<Dict<'py>> {
+    if let Some(result) = mcp_job_result(response)? {
+        return Ok(result);
+    }
+    Err(PyErr::from_value(
+        exception.call1((409, "Результат задания недоступен"))?,
+    ))
+}
 
 #[pyfunction]
 fn mcp_contract_body<'py>(data: &Obj<'py>) -> PyResult<Option<Obj<'py>>> {
@@ -130,6 +176,9 @@ fn mcp_initialize<'py>(py: Python<'py>, protocol: &str) -> PyResult<Dict<'py>> {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mcp_user_file_spec, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_user_file_response, m)?)?;
+    m.add_function(wrap_pyfunction!(mcp_job_output, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_contract_body, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_job_request, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_job_access, m)?)?;

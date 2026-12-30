@@ -44,7 +44,7 @@ fn voice_asr_error(text: &Value<'_>, limit: usize) -> PyResult<Option<String>> {
 }
 
 #[pyfunction]
-fn voice_title<'py>(value: &Value<'py>, maximum: usize) -> PyResult<Value<'py>> {
+pub(super) fn voice_title<'py>(value: &Value<'py>, maximum: usize) -> PyResult<Value<'py>> {
     let name = value.call_method0("strip")?;
     if !(1..=maximum).contains(&name.len()?) {
         return Err(PyValueError::new_err((
@@ -56,7 +56,7 @@ fn voice_title<'py>(value: &Value<'py>, maximum: usize) -> PyResult<Value<'py>> 
 }
 
 #[pyfunction]
-fn voice_batch_title<'py>(
+pub(super) fn voice_batch_title<'py>(
     body: &Value<'py>,
     maximum: usize,
     samples_max: usize,
@@ -89,7 +89,10 @@ pub(super) fn voice_draft_info<'py>(
 }
 
 #[pyfunction]
-fn voice_draft_ids<'py>(uploads: &Value<'py>, resolve: &Value<'py>) -> PyResult<Bound<'py, PySet>> {
+pub(super) fn voice_draft_ids<'py>(
+    uploads: &Value<'py>,
+    resolve: &Value<'py>,
+) -> PyResult<Bound<'py, PySet>> {
     let ids = PySet::empty(uploads.py())?;
     for token in uploads.try_iter()? {
         let draft = resolve.call1((token?,))?;

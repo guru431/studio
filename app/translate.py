@@ -189,19 +189,8 @@ async def _abortable(job: Job, coro):
     отменяет сразу, не дожидаясь первой дельты (холодный старт локальной модели — минуты). Карту под чат шлюз не
     держит, ждать незачем; у распознавания так нельзя — шлюз досчитывает страницу. Обрыв остановкой — _Cancelled;
     обрыв самого раннера (`stop`, `stop_user`) — CancelledError дальше."""
-    if job.cancel:
-        coro.close()
-        raise _Cancelled
-    task = asyncio.ensure_future(coro)
-    job.request = task
-    try:
+    with core.TranslationRequest(job, coro) as task:
         return await task
-    except asyncio.CancelledError:
-        if job.cancel and task.cancelled() and not asyncio.current_task().cancelling():
-            raise _Cancelled from None
-        raise
-    finally:
-        job.request = None
 
 
 # ---- задание ---------------------------------------------------------------------
@@ -328,8 +317,8 @@ async def _await_scan(job: Job, row):
             break
         await clock.SLEEP(POLL_SEC)
     size, count = core.translation_read_scan(
-        job, sid, (_unread, _scan_source, _set_source), (translate_text.TEXT_MAX, translate_text.CHUNK_CHARS),
-        (SCAN_FAILED, TOO_LONG), translate_text.TranslateError)
+        job, sid, (_unread, _scan_source, core.translation_replace_source),
+        (translate_text.TEXT_MAX, translate_text.CHUNK_CHARS), (SCAN_FAILED, TOO_LONG), translate_text.TranslateError)
     log.info("перевод %s: скан готов, %d знаков, %d кусков", job.id[:8], size, count)
     return await _await_idle(job)
 
@@ -349,12 +338,6 @@ def _unread(sid: str) -> "str | None":
     или «текст не найден»): переводить нечего, кроме пометок. Есть текст — None."""
     pages = core.translation_page_states(state.DB, sid)
     return core.unread_scan(pages)
-
-
-def _set_source(job: Job, source: str, rows: list[tuple]) -> None:
-    """Распознанный исходник и его куски — одной транзакцией."""
-    with state.transaction(nested=False):
-        core.translation_store_source(state.DB, job.id, source, rows)
 
 
 async def _await_idle(job: Job):
@@ -410,7 +393,7 @@ async def _spot(job: Job, row):
     dimensions = translate_spot.SCALE, translate_spot.GAP, translate_spot.HEIGHTS
     count, ready = core.translation_read_photo(
         job, content, (clock.NOW() - freed_at, FREED_FRESH_SEC), dimensions, translate_text.CHUNK_CHARS,
-        _set_source, (translate_text.TranslateError, NO_BOXES))
+        core.translation_replace_source, (translate_text.TranslateError, NO_BOXES))
     log.info("перевод %s: снимок, %d блоков", job.id[:8], count)
     return await _await_idle(job) if ready else None
 
@@ -429,20 +412,12 @@ async def _translate(job: Job, row) -> "str | None":
     origin, lang = await _languages(job, row)
     pending = core.TranslationRun(state.DB, job, row, translate_text)
     while pending:
-        _check(job)
-        grouped, text, context = pending.request(state.DB, job)
+        request = pending.dispatch(state.DB, job, origin, lang)
         try:
-            if grouped:
-                answer = await _attempt(job, text, origin, lang, blocks=True)
-            else:
-                answer = await _chunk(job, text, origin, lang, context)
+            answer = await request
         except translate_text.TranslateError as exc:
-            if not grouped or not isinstance(exc, translate_text.Cut):
-                raise translate_text.TranslateError(pending.failure(state.DB, job, exc)) from exc
-            answer = None
-        _check(job)                              # ответ остановленного — выбросить
-        if fallback := pending.accept(state.DB, job, answer):
-            log.info("перевод %s: номера блоков %d–%d не сошлись — по одному", job.id[:8], *fallback)
+            answer = exc
+        pending.reply(state.DB, job, answer)
     pending.finish(state.DB, job, lang)
     return _scan_notice(row) if pending.plain else None
 
@@ -459,16 +434,9 @@ async def run(job: Job) -> None:
 
 
 async def _runner(user_id: int, lane: str) -> None:
-    lock_policy.RESTRICTED.set(frozenset())          # закрытые разделы запроса, создавшего раннер, ему чужие
-    try:
-        while True:
-            job = core.document_take_job(state.DB, user_id, LANES[lane], JOBS, _finish, LOST)
-            if job is None:
-                return
+    with core.DocumentRunner(user_id, lane) as queue:
+        for job in queue:
             await run(job)
-    finally:
-        if RUNNERS.get((user_id, lane)) is asyncio.current_task():
-            del RUNNERS[(user_id, lane)]
 
 
 async def request_cancel(user_id: int, tid: str) -> str:
@@ -503,32 +471,20 @@ def resume_queued() -> None:
     """Старт службы (после recover и state.HTTP): ждущие записи — снова в очередь своей полосы с подключением и
     моделью записи (`sections.resolve`, как у «Продолжить»), снимок без исходника — ещё с подключением «Сканов»;
     отказ — ошибка записи его словами. Раннер — с поколением истории старта (`operations.snapshot`)."""
-    lanes = core.translation_restore_queue(state.DB, JOBS, (_saved_source, _photo_reader, Job, clock.NOW),
-                                           _finish, lane_of, HTTPException)
-    for uid, lane in lanes:
-        with operations.restore(operations.snapshot(uid)):
-            kick(uid, lane)
-    if lanes:
-        log.info("переводы: продолжены ждущие в %d очередях", len(lanes))
+    core.DocumentRunner.resume_translations(state.DB)
 
 
 async def stop_user(user_id: int) -> None:
     """Стирание истории, удаление и отключение учётки: ждущие остановлены, идущие обеих полос оборваны сразу."""
-    core.document_stop_waiting(state.DB, user_id, True, JOBS, _finish, CANCELLED)
-    tasks = core.document_stop_tasks(user_id, JOBS, RUNNERS, True)
+    tasks = core.document_stop_running(True, user_id)
     if tasks:
-        for task in tasks:
-            task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         ocr.settle_later()                       # оборванный снимок карту не освободил (`ocr.borrowed`)
 
 
 async def stop() -> None:
     """Остановка службы: идущие пишут «прервано» и кончаются до закрытия базы."""
-    tasks = core.document_pending_tasks(RUNNERS, ())
-    for task in tasks:
-        task.cancel()
-    await asyncio.gather(*tasks, return_exceptions=True)
+    await asyncio.gather(*core.document_stop_running(True, None), return_exceptions=True)
 
 
 # ---- API раздела (спека 6.2, 6.3) --------------------------------------------------
@@ -625,11 +581,7 @@ async def put_glossary(body: GlossaryIn, request: Request):
     """Глоссарий и тон учётки целиком. Пробельные внутри — одним пробелом; пустая пара пропускается, половина
     пары — 422. Действует с начала следующего задания (и «Продолжить»)."""
     uid = request.state.user.id
-    try:
-        with state.transaction(nested=False):
-            count = core.translation_preferences_write(state.DB, uid, body)
-    except ValueError as exc:
-        raise HTTPException(422, {"code": "glossary", "message": str(exc)}) from None
+    count = core.translation_save_preferences(state.DB, uid, body)
     log.info("перевод: глоссарий учётки %d — %d пар", uid, count)
     return _glossary_out(uid)
 
@@ -693,10 +645,6 @@ def _start_file(user_id: int, conn, model: str, *, name: str, source_lang: str, 
     return tid
 
 
-def _layout_mime(suffix):
-    return core.translation_layout_mime(suffix, chat.DOC_MIME)
-
-
 @router.post("/files", status_code=202)
 async def translate_file(request: Request):
     """Файл — multipart, одно поле `file` (имя — из части, не из строки запроса: её пишет журнал Apache); языки,
@@ -709,33 +657,23 @@ async def translate_file(request: Request):
         name, data = await documents.read_upload(request)
     except documents.DocumentError as e:
         raise HTTPException(e.status, {"code": "upload", "message": str(e)}) from None
-    photo, stored, ext, conversion = await asyncio.to_thread(core.translation_upload_plan, name, data)
-    if photo:
-        kind, text, pages, reader = "photo", None, None, _photo_reader(uid)
-        try:
-            data = await asyncio.to_thread(ocr_render.photo_png, data)
-        except ocr_render.ScanError as e:
-            raise HTTPException(e.status, {"code": "format", "message": str(e)}) from None
-        mime, blocks = "image/png", None
-    else:
-        name, kind = stored, "file"
-        try:
-            if conversion == ".docx":
-                data = await office_preview.convert(data, ext, conversion)
-            elif conversion == ".srt":
-                data = (await asyncio.to_thread(document_layout.from_vtt, documents._plain(data))).encode()
-        except (office_preview.PreviewError, documents.DocumentError):
-            raise HTTPException(422, {"code": "convert", "message": "не удалось преобразовать документ"}) from None
-        text, pages, reader = await _read_file(uid, name, data)
-        mime, text, blocks = await asyncio.to_thread(core.translation_file_body, name, data, text, pages is not None,
-                                                     request.headers.get("x-studio-layout") == "1")
-    core.translation_before_save(uid, options[1], reader, photo or pages is not None)
+    plan = await asyncio.to_thread(core.TranslationUpload, name, data)
     try:
-        media_id = await media.save_async(uid, data, mime, stored)
+        if office := plan.office:
+            data = await office_preview.convert(data, *office)
+        read_plan = plan.reader(uid)
+        layout = request.headers.get("x-studio-layout") == "1"
+        data, mime, content = await asyncio.to_thread(plan.unpack, data, read_plan, layout)
+    except (office_preview.PreviewError, documents.DocumentError):
+        raise HTTPException(422, {"code": "convert", "message": "не удалось преобразовать документ"}) from None
+    _, _, reader = read_plan
+    plan.before_save(uid, options[1], reader, content)
+    try:
+        media_id = await media.save_async(uid, data, mime, plan.stored)
     except media.StorageError as e:
         raise HTTPException(503, {"code": "storage", "message": str(e)}) from None
     try:
-        tid = core.translation_after_save(uid, options, (kind, name, media_id), (text, pages, blocks), reader)
+        tid = plan.accept(uid, options, media_id, content, reader)
     except HTTPException:                            # очередь заполнилась, пока шла запись
         await media.delete_async(uid, media_id)
         raise
@@ -805,24 +743,13 @@ async def export(tid: str, request: Request,
     у текста — «Перевод.ru.txt» (по-английски, `lang` — «Translation.ru.txt»). md — перевод как есть.
     `bilingual` — двуязычный docx (`exports.pairs_docx`: готовые куски подряд, исходник и перевод строкой)
     «<имя>.<язык исходника>-<язык перевода>.docx»."""
-    row = _row(request.state.user.id, tid)
-    text, stem, suffix, name, markdown, rtl = core.translation_download(
-        row, format, TERMINAL, joined, exports.word(TEXT_STEM, lang), translate_text, HTTPException)
-    if format in ("layout", "bilingual_srt"):
-        bilingual = format == "bilingual_srt"
-        data = await _read_media(request.state.user.id, row["source_media_id"])
-        pairs = core.translation_export_pairs(state.DB, tid)
-        try:
-            body = await asyncio.to_thread(document_layout.layout, suffix, data, pairs, bilingual=bilingual)
-        except Exception:
-            raise HTTPException(422, {"code": "layout", "message": "не удалось восстановить макет"}) from None
+    uid = request.state.user.id
+    plan = core.TranslationExport(_row(uid, tid), format, lang)
+    data = await _read_media(uid, plan.source) if plan.source is not None else None
+    body, mime, headers = await asyncio.to_thread(plan.render, data, plan.pairs(state.DB))
+    if plan.source is not None:
         auth.recheck(request)
-        return Response(body, media_type=_layout_mime(suffix),
-                        headers={"Content-Disposition": media.disposition(name), "Cache-Control": "no-store"})
-    pairs = core.translation_pairs(core.translation_export_parts(state.DB, tid)) if format == "bilingual" else None
-    body, format = await asyncio.to_thread(core.translation_render, format, text, stem, markdown, rtl, pairs, lang)
-    return Response(body, media_type=exports.TYPES[format],
-                    headers={"Content-Disposition": media.disposition(name), "Cache-Control": "no-store"})
+    return Response(body, media_type=mime, headers=headers)
 
 
 @router.delete("/{tid}", status_code=204)
@@ -831,11 +758,7 @@ async def delete(tid: str, request: Request):
     записи (`scan_owned`: документ «Сканов», что завёл перевод PDF), если он не нужен другой живой записи
     (`scan_shared`), уходит в корзину с ней — той же отметкой (`SCAN_WITH`); скан, удалённый раньше сам, не трогается."""
     uid = request.state.user.id
-    row = _row(uid, tid)
-    if row["state"] not in TERMINAL:
-        raise HTTPException(409, {"code": "running", "message": "сначала остановите"})
-    with state.transaction(nested=False):
-        core.translation_discard(state.DB, row, clock.NOW())
+    core.translation_trash_record(state.DB, uid, tid)
     log.info("перевод %s: в корзине", tid[:8])
     return Response(status_code=204)
 

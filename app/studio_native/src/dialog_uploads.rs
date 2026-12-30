@@ -58,7 +58,7 @@ fn dialog_sweep_uploads<'py>(db: &Obj<'py>, now: &Obj<'py>, ttl: f64) -> PyResul
 }
 
 #[pyfunction]
-fn dialog_unread_uploads<'py>(
+pub(super) fn dialog_unread_uploads<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     target: &Obj<'py>,

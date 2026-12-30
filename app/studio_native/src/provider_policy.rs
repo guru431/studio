@@ -161,7 +161,7 @@ pub(super) fn provider_default_check<'py>(
 }
 
 #[pyfunction]
-fn provider_relink<'py>(
+pub(super) fn provider_relink<'py>(
     uid: &Obj<'py>,
     cid: &Obj<'py>,
     wanted: &Obj<'py>,

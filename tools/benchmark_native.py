@@ -261,7 +261,7 @@ def run(repeat):
                      for i in range(10000))
 
     def records():
-        return list(knowledge_records.records({"name": "План.txt"}, text, body))
+        return list(core.lookup_rows("План.txt", text, body, knowledge_records.MAX_MATCHES))
 
     for mode in ("deadlines", "meetings", "mentions"):
         body = knowledge_records.Lookup(mode=mode, query="отделом" if mode == "mentions" else "")

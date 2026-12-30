@@ -14,14 +14,23 @@ fn folder_depth<'py>(
     mkdir: bool,
     limit: usize,
 ) -> PyResult<usize> {
-    let visited = PySet::empty(pid.py())?;
+    folder_depth_by(parent, |id| entry.call1((pid, id)), mkdir, limit)
+}
+
+pub(super) fn folder_depth_by<'py>(
+    parent: Value<'py>,
+    entry: impl Fn(&Value<'py>) -> PyResult<Value<'py>>,
+    mkdir: bool,
+    limit: usize,
+) -> PyResult<usize> {
+    let visited = PySet::empty(parent.py())?;
     let mut node = parent;
     while node.is_truthy()? {
         if visited.contains(&node)? {
             return Err(PyValueError::new_err("folder"));
         }
         visited.add(&node)?;
-        let row = entry.call1((pid, node))?;
+        let row = entry(&node)?;
         if !row.get_item("media_id")?.is_none() {
             return Err(PyValueError::new_err("folder"));
         }
@@ -40,12 +49,20 @@ fn project_selected_rows<'py>(
     maximum: usize,
     entry: &Value<'py>,
 ) -> PyResult<List<'py>> {
+    selected_rows_by(ids, maximum, |id| entry.call1((pid, id)))
+}
+
+pub(super) fn selected_rows_by<'py>(
+    ids: &Value<'py>,
+    maximum: usize,
+    entry: impl Fn(String) -> PyResult<Value<'py>>,
+) -> PyResult<List<'py>> {
     let selection = project_selection(ids, maximum, false)?
         .ok_or_else(|| PyValueError::new_err("неверный список файлов проекта"))?;
-    let rows = PyList::empty(pid.py());
-    let parents = PySet::empty(pid.py())?;
+    let rows = PyList::empty(ids.py());
+    let parents = PySet::empty(ids.py())?;
     for key in selection {
-        let row = entry.call1((pid, key))?;
+        let row = entry(key)?;
         parents.add(row.get_item("parent_id")?)?;
         rows.append(row)?;
     }

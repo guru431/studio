@@ -47,7 +47,7 @@ fn scan_remove_record<'py>(db: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<()> {
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn scan_chat_attachment<'py>(
+pub(super) fn scan_chat_attachment<'py>(
     db: &Obj<'py>,
     attachment: &Obj<'py>,
     uid: &Obj<'py>,
@@ -129,7 +129,11 @@ fn scan_cancel_state<'py>(db: &Obj<'py>, scan_id: &Obj<'py>, uid: &Obj<'py>) -> 
 }
 
 #[pyfunction]
-fn scan_purge_record<'py>(db: &Obj<'py>, scan_id: &Obj<'py>, uid: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn scan_purge_record<'py>(
+    db: &Obj<'py>,
+    scan_id: &Obj<'py>,
+    uid: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.one(
         "SELECT id, source_media_id FROM scans WHERE id = ? AND user_id = ?",
         (scan_id, uid),

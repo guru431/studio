@@ -10,7 +10,7 @@ use crate::record_pages::{activity_gallery, activity_replies};
 use crate::sqlite::{Db, Obj};
 use pyo3::exceptions::PyFileNotFoundError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PySet, PyTuple};
+use pyo3::types::{PyDict, PyIterator, PyList, PySet, PyTuple};
 
 type Dict<'py> = Bound<'py, PyDict>;
 type List<'py> = Bound<'py, PyList>;
@@ -150,6 +150,53 @@ fn board_workbench_job<'py>(
     Ok(None)
 }
 
+/// Каталог заданий просматривается по одному, без списка всех job.json в памяти.
+#[pyclass(module = "studio_native._core")]
+struct WorkbenchJobs {
+    folders: Py<PyIterator>,
+    uid: Py<PyAny>,
+    read: Py<PyAny>,
+    status: Py<PyAny>,
+}
+
+#[pymethods]
+impl WorkbenchJobs {
+    #[new]
+    fn new(spool: &Obj<'_>, uid: Py<PyAny>) -> PyResult<Self> {
+        let root = spool.call_method0("root")?;
+        let folders = if root.is_none() || !root.call_method0("is_dir")?.is_truthy()? {
+            PyTuple::empty(spool.py()).as_any().try_iter()?
+        } else {
+            spool.call_method1("jobs", (root,))?.try_iter()?
+        };
+        Ok(Self {
+            folders: folders.unbind(),
+            uid,
+            read: spool.getattr("read")?.unbind(),
+            status: spool.getattr("status")?.unbind(),
+        })
+    }
+
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__<'py>(&self, py: Python<'py>) -> PyResult<Option<Job<'py>>> {
+        for folder in self.folders.bind(py).clone() {
+            let entry = board_workbench_job(
+                &folder?,
+                self.uid.bind(py),
+                self.read.bind(py),
+                self.status.bind(py),
+            )?;
+            if entry.is_some() {
+                return Ok(entry);
+            }
+        }
+        Ok(None)
+    }
+}
+
 #[pyfunction]
 fn board_media<'py>(
     rows: &Obj<'py>,
@@ -205,6 +252,7 @@ fn board_media<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<WorkbenchJobs>()?;
     m.add_function(wrap_pyfunction!(board_accounts, m)?)?;
     m.add_function(wrap_pyfunction!(board_history_rows, m)?)?;
     m.add_function(wrap_pyfunction!(board_speech, m)?)?;

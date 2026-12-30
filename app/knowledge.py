@@ -409,10 +409,6 @@ def _head(doc_id: str, name: str, k: int) -> list[Hit]:
     return core.knowledge_document_start(state.DB, doc_id, name, k, Hit)
 
 
-def _adopted(att_id: str):
-    return core.knowledge_attachment_doc(state.DB, att_id)
-
-
 def heads(att_ids) -> dict[str, str]:
     """Начало больших вложений `att_ids` (первые TOP_K кусков, `excerpts`): id вложения → текст. Не зависит от
     вопроса — запрос следующего хода повторяет старые сообщения байт в байт (спека п. 34)."""
@@ -431,35 +427,23 @@ async def for_turn(uid: int, chat_id: str, query: str, attachment_ids=(),
     неимением совпадений, — нет (источники шага «Знания», спека 2026-11-25 п. 28)."""
     cache = {} if cache is None else cache
     turn = core.KnowledgeTurn(TOP_K)
-    for att_id in attachment_ids:
-        row = _adopted(att_id)
-        docs = turn.prepare(att_id, row, own, _head)
-        if docs is not None:
-            hits = await _search(uid, query, docs, TOP_K, cache, vectors, internal=internal)
-            turn.attach(att_id, row, hits, found, _head)
-    history = turn.history
-    blocked = await _search(uid, query, history, TOP_K, cache, vectors, internal=internal) if history else []
-    kbs = chat_kbs(uid, chat_id)
-    blocked += await _search(uid, query, _scope(uid, kbs, ()), TOP_K, cache, vectors, internal=internal) if kbs else []
-    out, knowledge = turn.finish(blocked, found)
-    if out or blocked:
-        log.info("знания: чат %s — выдержек вложений %d, кусков баз и истории %d", chat_id[:8], len(out), len(blocked))
+    inputs = uid, chat_id, iter(attachment_ids), own
+    hits = None
+    while (docs := turn.advance(state.DB, inputs, hits, found, _head, visible_ids)) is not None:
+        hits = await _search(uid, query, docs, TOP_K, cache, vectors, internal=internal)
+    out, knowledge = turn.finish(turn.blocked, found)
+    if out or turn.blocked:
+        log.info("знания: чат %s — выдержек вложений %d, кусков баз и истории %d", chat_id[:8], len(out), len(turn.blocked))
     return out, knowledge
 
 
 def adopt(uid: int, att_id: str, name: str, text: str, vectors: bool = True) -> str:
     """Вложение, которое ход отдаёт модели выдержками, — документ знаний (повтор — тот же документ). Итог — id
     документа. `vectors` False — без векторов (диалог через Cleaner при внешнем источнике, `vectors_for`)."""
-    row = core.knowledge_attachment_doc(state.DB, att_id)
-    if row is not None:
-        return row["id"]
-    doc_id = uuid.uuid4().hex
-    with sections.transaction():
-        fields = name, text, clock.NOW(), vectors
-        queued = core.knowledge_store_document(state.DB, doc_id, att_id, uid, fields, None, index)
-    if queued:
-        kick()
-    log.info("знания: вложение %s — документ %s", att_id[:8], doc_id[:8])
+    handlers = uuid.uuid4, clock.NOW, index, kick
+    doc_id, added = core.knowledge_adopt(state.DB, uid, att_id, (name, text, vectors), handlers)
+    if added:
+        log.info("знания: вложение %s — документ %s", att_id[:8], doc_id[:8])
     return doc_id
 
 
@@ -507,20 +491,10 @@ def _base(owner: "int | None", kb_id: str):
 
 async def _upload_body(request: Request) -> tuple[str, bytes]:
     """Тело — сам файл до documents.DOC_MAX, имя — заголовком `X-Studio-Name`."""
-    too_big = HTTPException(413, {"code": "document", "message": f"файл должен быть непустым и не больше "
-                                                                 f"{documents.DOC_MAX >> 20} МиБ"})
-    length = request.headers.get("content-length", "").strip()
-    if length.isdigit() and int(length) > documents.DOC_MAX:
-        raise too_big
-    body = core.BoundedBody(documents.DOC_MAX)
+    body = core.KnowledgeUpload(request.headers, documents.DOC_MAX, HTTPException)
     async for piece in request.stream():
-        if not body.append(piece):
-            raise too_big
-    raw = body.take()
-    if not raw:
-        raise too_big
-    auth.recheck(request)
-    return documents.clean_name(unquote(request.headers.get("x-studio-name", ""))), raw
+        body.append(piece)
+    return body.finish(request, auth.recheck, unquote, documents.clean_name)
 
 
 async def add_document(owner: "int | None", kb_id: str, request: Request) -> dict:
@@ -528,13 +502,9 @@ async def add_document(owner: "int | None", kb_id: str, request: Request) -> dic
     _base(owner, kb_id)
     name, data = await _upload_body(request)
     try:
-        import document_worker
-        text = await asyncio.to_thread(core.knowledge_ingest_text, name, data, documents, document_worker)
+        text, original, secrets = await asyncio.to_thread(knowledge_records.prepare, name, data)
     except documents.DocumentError as e:
         raise HTTPException(e.status, {"code": "document", "message": str(e)}) from None
-    if not text.strip():
-        raise HTTPException(422, {"code": "document", "message": EMPTY})
-    text, original, secrets = await asyncio.to_thread(knowledge_records.prepare, name, data, text)
     auth.recheck(request)
     limits = PERSONAL_DOCS_MAX, PERSONAL_CHARS_MAX, PERSONAL_ORIGINALS_MAX
     # После чтения файла доступ и квота проверяются в транзакции добавления.
@@ -641,12 +611,6 @@ async def delete_document(kb_id: str, doc_id: str, request: Request):
 async def put_chat_kbs(chat_id: str, body: ChatKbsIn, request: Request):
     """Базы диалога — полной заменой; база, которой учётка не видит, — 404."""
     uid = request.state.user.id
-    if core.knowledge_active_chat(state.DB, chat_id, uid) is None:
-        raise HTTPException(404, {"code": "gone", "message": "такого диалога нет"})
-    wanted, rows = core.knowledge_chat_bases(chat_id, body.kb_ids)
-    if len(visible_ids(uid, wanted)) != len(wanted):
-        raise HTTPException(404, GONE)
-    with sections.transaction():
-        core.content_chat_bases(state.DB, chat_id, rows)
+    wanted = core.knowledge_replace_bases(state.DB, uid, chat_id, body.kb_ids, visible_ids, HTTPException, GONE)
     log.info("чат %s: баз знаний %d", chat_id[:8], len(wanted))
     return {"kb_ids": wanted}

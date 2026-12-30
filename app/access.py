@@ -116,33 +116,20 @@ def in_system_group(uid: int, key: str) -> bool:
 
 
 def create_group(name: str) -> dict:
-    clean = _group_name(name)
-    with state.transaction():
-        group = core.access_save_group(state.DB, None, clean, clock.NOW, _bad)
-    log.info("группа доступа %d создана", group["id"])
-    return group
+    return core.access_name_group(state.DB, None, name)
 
 
 def rename_group(gid: int, name: str) -> dict:
-    clean = _group_name(name)
-    with state.transaction():
-        group = core.access_save_group(state.DB, gid, clean, clock.NOW, _bad)
-    log.info("группа доступа %d переименована", gid)
-    return group
+    return core.access_name_group(state.DB, gid, name)
 
 
 def delete_group(gid: int) -> None:
     """Правила с этой группой остаются — без неё; правило без групп — только администраторам."""
-    with state.transaction():
-        core.access_delete_group(state.DB, gid, _bad)
-    log.info("группа доступа %d удалена", gid)
+    core.access_remove_group(state.DB, gid)
 
 
 def set_members(gid: int, user_ids: list[int]) -> dict:
-    with state.transaction():
-        group = core.access_set_members(state.DB, gid, user_ids, _bad)
-    log.info("группа доступа %d: участников %d", gid, len(group["members"]))
-    return group
+    return core.access_replace_members(state.DB, gid, user_ids)
 
 
 # ---- правила -----------------------------------------------------------------------------
@@ -154,12 +141,7 @@ def rule(kind: str, item_id: int, tool: str = "") -> list[int] | None:
 
 def set_rule(kind: str, item_id: int, groups: list[int] | None, tool: str = "") -> None:
     """None — снять правило («все пользователи»); список — только этим группам (пустой — администраторам)."""
-    with state.transaction():
-        if kind not in KINDS:
-            raise ValueError(kind)
-        count = core.access_set_rule(state.DB, kind, item_id, tool, groups, _bad)
-    log.info("доступ %s %d%s: %s", kind, item_id, " (инструмент)" if tool else "",
-             "все" if groups is None else f"групп {count}")
+    core.access_update_rule(state.DB, kind, item_id, tool, groups)
 
 
 def tool_rules(sid: int) -> dict[str, list[int]]:
@@ -168,6 +150,4 @@ def tool_rules(sid: int) -> dict[str, list[int]]:
 
 def set_tool_rules(sid: int, rules: dict[str, list[int]]) -> None:
     """Полная замена правил инструментов сервера: имени нет в `rules` — правило снято."""
-    with state.transaction():
-        core.access_set_tools(state.DB, sid, rules, _bad)
-    log.info("доступ mcp %d: правил инструментов %d", sid, len(rules))
+    core.access_replace_tools(state.DB, sid, rules)

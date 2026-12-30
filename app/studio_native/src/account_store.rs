@@ -3,9 +3,11 @@ use crate::account_changes::{emergency_deletions, history_deletions};
 use crate::account_view::{profile_defaults, profile_views};
 use crate::agent_json::default_json;
 use crate::session_store::session_remove;
-use crate::sqlite::{Db, Obj};
+use crate::sqlite::{Db, Obj, write_in};
+use crate::user_settings::profile_patch;
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::{PyDict, PyList, PyTuple};
 
 #[pyfunction]
 fn account_session_list<'py>(
@@ -134,6 +136,80 @@ fn account_save_profile<'py>(
     Ok(true)
 }
 
+/// Настройки разделов и порядок помощников объединяются с текущими значениями
+/// под блокировкой записи. Язык сессии обновляется только после успешной записи.
+#[pyfunction]
+fn account_update_profile<'py>(
+    db: &Obj<'py>,
+    body: &Obj<'py>,
+    request: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
+    let py = db.py();
+    let app = py.import("account_profile")?;
+    let state = request.getattr("state")?;
+    let uid = state.getattr("user")?.getattr("id")?;
+    let form = profile_patch(
+        body,
+        &app.getattr("THEMES")?,
+        &app.getattr("ACCENTS")?,
+        &app.getattr("VIEW_SECTIONS")?,
+        &app.getattr("VIEWS")?,
+    );
+    let fields = match form {
+        Err(e) if e.is_instance_of::<PyValueError>(py) => {
+            let args = e.value(py).getattr("args")?;
+            let detail = obj!(py, "code"=>args.get_item(0)?, "message"=>args.get_item(1)?);
+            return Err(PyErr::from_value(
+                app.call_method1("HTTPException", (422, detail))?,
+            ));
+        }
+        other => other?,
+    };
+    let changes = fields.get_item(0)?.cast_into::<PyDict>()?;
+    let views = fields.get_item(1)?.extract::<Option<Bound<'_, PyDict>>>()?;
+    let choices = fields.get_item(2)?.extract::<Option<Bound<'_, PyDict>>>()?;
+    let merge = views.is_some() || choices.is_some();
+    if merge || !changes.is_empty() {
+        write_in(db, merge, || {
+            let engines = PyTuple::new(
+                py,
+                [
+                    "claude",
+                    "codex",
+                    "opencode",
+                    "deepseek",
+                    "antigravity",
+                    "pi",
+                    "studio",
+                ],
+            )?;
+            if !account_save_profile(
+                db,
+                &uid,
+                &changes,
+                views.as_ref(),
+                &body.getattr("model_source_order")?,
+                choices.as_ref(),
+                &engines,
+            )? {
+                return Err(crate::chat_submission::rejected(
+                    &app,
+                    422,
+                    "priority",
+                    "укажите разные приоритеты агентов по порядку",
+                )?);
+            }
+            Ok(())
+        })?;
+    }
+    let lang = body.getattr("notify_lang")?;
+    if !lang.is_none() {
+        app.getattr("ntfy")?
+            .call_method1("set_session_lang", (state.getattr("digest")?, lang))?;
+    }
+    app.call_method1("_me", (request,))
+}
+
 #[pyfunction]
 fn account_clear_history(
     db: &Obj<'_>,
@@ -158,6 +234,7 @@ fn account_clear_history(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(account_update_profile, m)?)?;
     m.add_function(wrap_pyfunction!(account_session_list, m)?)?;
     m.add_function(wrap_pyfunction!(account_session_key, m)?)?;
     m.add_function(wrap_pyfunction!(account_emergency, m)?)?;

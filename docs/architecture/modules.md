@@ -18,6 +18,20 @@ PyO3 передаёт значения внутри процесса. Серве
 | Исходник в `app/studio_native/src` | Задачи |
 |---|---|
 | [lib.rs](../../app/studio_native/src/lib.rs) | регистрация функций и классов PyO3, версия интерфейса ядра |
+| [startup.rs](../../app/studio_native/src/startup.rs) | подготовка базы, восстановление очередей, порядок остановки и очистка кэшей процесса |
+| [model_backfill.rs](../../app/studio_native/src/model_backfill.rs), [mts_reference.rs](../../app/studio_native/src/mts_reference.rs) | исторические настройки подключений шага 93 и локальные справочники МТС |
+| [chat_calls.rs](../../app/studio_native/src/chat_calls.rs), [chat_schemas.rs](../../app/studio_native/src/chat_schemas.rs) | вызовы инструментов по порядку, продолжение после паузы и схемы параметров для модели |
+| [dialog_admission.rs](../../app/studio_native/src/dialog_admission.rs) | занятость диалога, проверка вложений и навыков, выбор параметров рассуждения, доступ к исходному фрагменту |
+| [library_builtins.rs](../../app/studio_native/src/library_builtins.rs) | тексты ролей, навыков и быстрых действий на двух языках, ключи для установки умолчаний |
+| [project_operations.rs](../../app/studio_native/src/project_operations.rs) | проверка каталогов, приём блоков загрузки, запись вложений и транзакции файлов проекта |
+| [cleaner_manual.rs](../../app/studio_native/src/cleaner_manual.rs), [cleaner_responses.rs](../../app/studio_native/src/cleaner_responses.rs) | ручная очистка, доступ к операциям и разбор ответов Cleaner |
+| [cleaner_oidc.rs](../../app/studio_native/src/cleaner_oidc.rs) | параметры OIDC, выдача кода, продолжение входа и ответ с данными пользователя |
+| [owui_exchange.rs](../../app/studio_native/src/owui_exchange.rs), [owui_submission.rs](../../app/studio_native/src/owui_submission.rs) | подключение и обновление сессии Open WebUI, отправка хода, приём вложений и ответ на паузу |
+| [web_tools.rs](../../app/studio_native/src/web_tools.rs) | запросы поиска, чтение веб-страниц и выбор субтитров с перепроверкой разрешения «Интернет» |
+| [provider_runtime.rs](../../app/studio_native/src/provider_runtime.rs), [section_runtime.rs](../../app/studio_native/src/section_runtime.rs) | проверки подключений и паспорт модели, доступ к разделам и изменение связей |
+| [speech_runtime.rs](../../app/studio_native/src/speech_runtime.rs), [transcript_actions.rs](../../app/studio_native/src/transcript_actions.rs) | очереди речи, лента и индекс расшифровок, правки и проверка аудио перед удалением |
+| [scan_requests.rs](../../app/studio_native/src/scan_requests.rs), [translation_service.rs](../../app/studio_native/src/translation_service.rs) | приём сканов, освобождение слота OCR, языки, запросы, словарь и выдача перевода |
+| [gallery_execution.rs](../../app/studio_native/src/gallery_execution.rs), [video_transfer.rs](../../app/studio_native/src/video_transfer.rs) | задания галереи, приём видео, продолжение и завершение передачи |
 | [operator_console.rs](../../app/studio_native/src/operator_console.rs) | выбор команды оператора, проверка копии, подготовка ротации и фиксация результата пробного восстановления |
 | [chat_actions.rs](../../app/studio_native/src/chat_actions.rs) | выбор встроенного инструмента, круги дочернего запроса и запись итога при остановке |
 | [audio_worker.rs](../../app/studio_native/src/audio_worker.rs) | передача входных файлов, подтверждение приёма задания и проверка размера ответа аудиоворкера |
@@ -357,7 +371,7 @@ SQLite `/var/lib/studio/studio.db` находится на локальном д
 ## Исходники и производные файлы
 
 - Инструкции Studio правятся в [AGENTS.md](../../AGENTS.md) и [agent/AGENTS.md](../../agent/AGENTS.md). Соседние `CLAUDE.md` импортируют только местные правила. Файлы хранятся в Git и не генерируются.
-  Если меняется само [быстрое действие](agents-workspace.md#встроенные-быстрые-действия) «Обновить README и правила», его русский шаблон берётся из `code_actions.DEFAULTS`, английский — из [skills.py](../../app/skills.py). `skills.seed_defaults` заполняет библиотеку, не переписывая файлы проекта.
+  Шаблоны [быстрого действия](agents-workspace.md#встроенные-быстрые-действия) «Обновить README и правила» на обоих языках находятся в [library_builtins.rs](../../app/studio_native/src/library_builtins.rs). `code_actions.DEFAULTS` даёт русский вариант. `skills.seed_defaults` заполняет библиотеку, не переписывая файлы проекта.
 - В [оболочке](shell.md#статика-и-загрузка) версия и карта импортов создаются при запуске из `app/static/` (`auth.STATIC_VERSION`, `auth.MODULE_IMPORTS`). Для значков PWA в `app/static/icons/` правьте [make_icons.py](../../tools/make_icons.py) и запустите `.venv/Scripts/python tools/make_icons.py`. Значки кнопок живут в `js/icons.js`.
 - [Руководство](../guide.ru.md) входит в поставку. `help.studio_text` отбрасывает вступление до первого `##` и убирает локальные ссылки. Темы справки лежат в `app/help-guide.ru.md` и `app/help-guide.en.md`. [Сценарий съёмки](../screenshots/README.md) готовит снимки README и фрагменты для [встроенных статей](mcp-contracts.md#руководство).
 - Пример установки хранится в Git. [Профиль](../publication.md#профиль-собственной-установки) подставляет `deploy/render-profile.py` при упаковке. Источники установщиков и файлы из `HEAD:agent` перечислены в [описании сборки](deploy-docker.md#сборка-комплекта-моста).

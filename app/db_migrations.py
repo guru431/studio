@@ -1,5 +1,4 @@
 """Обратная совместимость имён SQL в db и db_migrations. История версий хранится в ядре."""
-from legacy_model_options import BACKFILL as MODEL_OPTIONS_BACKFILL
 from studio_native import core
 
 YANDEX_DISK_GROUP = "Яндекс диск"
@@ -33,7 +32,7 @@ _TRASH_58 = ("chats", "images", "videos", "speeches", "transcripts", "scans", "t
 _TRASH_SEARCH_58 = {"chats": "chat", "images": "photo", "videos": "video", "speeches": "speech",
                     "transcripts": "transcribe", "scans": "ocr", "translations": "translate"}
 
-SCHEMA, STEPS, _SQL = core.database_schema(MODEL_OPTIONS_BACKFILL)
+SCHEMA, STEPS, _SQL = core.database_schema()
 
 
 def __getattr__(name):

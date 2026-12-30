@@ -82,7 +82,11 @@ pub(super) fn mirror_discovery<'py>(
 }
 
 #[pyfunction]
-fn mirror_forget_results(db: &Obj<'_>, jobs: &Dict<'_>, removed: Option<i64>) -> PyResult<()> {
+pub(super) fn mirror_forget_results(
+    db: &Obj<'_>,
+    jobs: &Dict<'_>,
+    removed: Option<i64>,
+) -> PyResult<()> {
     let mut present = HashMap::new();
     for pair in jobs.keys().iter() {
         if let Some(cid) = removed {
