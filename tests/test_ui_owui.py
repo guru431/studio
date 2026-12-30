@@ -17,7 +17,7 @@ import owui
 import owui_link
 import state
 import upstream
-from browser import CHROMIUM_ARGS, find_browser, run_playwright
+from browser import CHROMIUM_ARGS, find_browser, navigation_timing, run_playwright
 from fake_owui import FakeOwui
 from test_owui_accounts import fingerprint, self_signed
 from test_ui_browser import live, live_sql
@@ -117,8 +117,11 @@ def opened(browser, live, cookie, width, path, **options):
         page.asked = []                                                  # GET страницы к API Open WebUI (пути)
         page.on("request", lambda request: page.asked.append(request.url.split("?")[0].replace(live.url, ""))
                 if request.method == "GET" and "/api/owui/" in request.url else None)
-        page.goto(live.url + "/#/" + path)
-        page.locator("html[data-ready='1']").wait_for(state="attached")
+        with navigation_timing(page) as mark:
+            page.goto(live.url + "/#/" + path, wait_until="commit")
+            mark("commit")
+            page.locator("html[data-ready='1']").wait_for(state="attached")
+            mark("ready")
         yield page
 
 

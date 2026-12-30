@@ -388,7 +388,8 @@ def test_empty_and_headerless_manifest_resume_without_contacting_gateway(runner,
 
 
 @pytest.mark.parametrize("runner", RUNNERS)
-def test_exact_resume_checks_photo_strength_and_requested_seed(runner, images, tmp_path):
+@pytest.mark.parametrize("changed", ["none", "photo", "strength", "seed"])
+def test_exact_resume_checks_photo_strength_and_requested_seed(runner, images, tmp_path, changed):
     prompts, photo = tmp_path / "prompts.txt", tmp_path / "photo.png"
     prompts.write_text("first\n", encoding="utf-8")
     photo.write_bytes(b"initial")
@@ -397,12 +398,15 @@ def test_exact_resume_checks_photo_strength_and_requested_seed(runner, images, t
     args = ("-PromptsFile", str(prompts), "-OutDir", str(out), "-ImagePath", str(photo))
     run_script(other, images, *args, "-Strength", "0.4", "-Seed", "7")
     images.log.clear()
-    run_script(runner, images, *args, "-Strength", "0.4", "-Seed", "7", "-ResumeExact")
-    assert images.log == []
-    photo.write_bytes(b"changed")
-    for strength, seed in (("0.4", "7"), ("0.5", "7"), ("0.5", "8")):
-        run_script(runner, images, *args, "-Strength", strength, "-Seed", seed, "-ResumeExact")
-    assert len([path for path, _, _ in images.log if path == "/slot/images/edits"]) == 3
+    if changed == "photo":
+        photo.write_bytes(b"changed")
+    strength = "0.5" if changed == "strength" else "0.4"
+    seed = "8" if changed == "seed" else "7"
+    run_script(runner, images, *args, "-Strength", strength, "-Seed", seed, "-ResumeExact")
+    if changed == "none":
+        assert images.log == []
+    else:
+        assert sum(path == "/slot/images/edits" for path, _, _ in images.log) == 1
 
 
 @pytest.mark.parametrize("runner", RUNNERS)

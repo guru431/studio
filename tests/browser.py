@@ -39,6 +39,32 @@ BROWSERS = (
 CHROMIUM_ARGS = ["--disable-features=AutofillAiWalletPrivatePasses"]
 
 
+@contextmanager
+def navigation_timing(page):
+    """Метки запуска для отчёта pytest. Адреса и содержимое запросов не собираем."""
+    start = time.monotonic()
+    elapsed = {}
+
+    def mark(event):
+        elapsed[event] = round((time.monotonic() - start) * 1000)
+
+    def finished(request):
+        if request.resource_type in {"document", "script"}:
+            mark(request.resource_type)
+
+    def loaded():
+        mark("load")
+
+    page.on("requestfinished", finished)
+    page.on("load", loaded)
+    try:
+        yield mark
+    finally:
+        page.remove_listener("requestfinished", finished)
+        page.remove_listener("load", loaded)
+        print("Navigation (ms)", elapsed)
+
+
 def document_errors(page):
     """Capture uncaught page JS errors and rejected promises, including across reloads."""
     errors = []

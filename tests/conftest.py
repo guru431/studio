@@ -163,7 +163,8 @@ def pytest_ignore_collect(collection_path, config):
     # Browser modules belong to integration; skip even importing them in each fast worker.
     if config.option.markexpr == "not integration and not manual":
         if collection_path.match("test_ui_*.py") or collection_path.name in {
-            "test_audio.py", "test_cleaner_contract.py", "test_suite_timeout.py", "test_owui_live.py", "test_studio_upload_live.py",
+            "test_android_jvm.py", "test_audio.py", "test_cleaner_contract.py", "test_owui_live.py",
+            "test_studio_upload_live.py", "test_suite_timeout.py", "test_work_capacity.py",
         }:
             return True
     return None
@@ -199,11 +200,13 @@ def pytest_collection_modifyitems(config, items):
     а планировщик ведёт такие файлы не больше чем в `LANES` процессах сразу. Метка ставится до хука xdist:
     он дописывает группу к id теста. pytest 9.2 хранит id в `_id`, и запись xdist в `_nodeid` теряется —
     тогда суффикс дописывается здесь же, после всех хуков, тем же форматом `@группа`."""
-    for item in items:
-        if item.get_closest_marker("manual"):
-            item.add_marker(pytest.mark.xdist_group("serial"))
-        elif item.get_closest_marker("integration") and not item.get_closest_marker("xdist_group"):
-            item.add_marker(pytest.mark.xdist_group(LANE + item.path.name))
+    fast = config.option.markexpr == "not integration and not manual"
+    if not fast:
+        for item in items:
+            if item.get_closest_marker("manual"):
+                item.add_marker(pytest.mark.xdist_group("serial"))
+            elif item.get_closest_marker("integration") and not item.get_closest_marker("xdist_group"):
+                item.add_marker(pytest.mark.xdist_group(LANE + item.path.name))
     result = yield
     if getattr(config.option, "loadgroup", False):
         for item in items:
@@ -213,7 +216,7 @@ def pytest_collection_modifyitems(config, items):
             if groups and not item.nodeid.endswith(suffix):
                 from _pytest.nodeid import NodeId
                 item._id = NodeId.parse(item.nodeid + suffix)
-    if config.option.markexpr == "not integration and not manual" and hasattr(config, "workerinput"):
+    if fast and hasattr(config, "workerinput"):
         # Imported modules and collected items live until this xdist worker exits.
         # Avoid walking them on every full collection during the HTTP tests.
         gc.freeze()
@@ -506,6 +509,7 @@ def studio(env, studio_db, dummy_hash, monkeypatch, request):
                     startup.setattr(module, "resume", lambda: None)
                 for module in (ocr, translate):
                     startup.setattr(module, "resume_queued", lambda: None)
+                startup.setattr(main.chat_project_files, "index_project_files", lambda: None)
         client_type = (TestClient if any(request.node.get_closest_marker(mark)
                                         for mark in ("integration", "manual")) else FastTestClient)
         client = client_type(main.app, base_url="https://testserver", backend_options={"loop_factory": new_event_loop})

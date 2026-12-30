@@ -6,6 +6,7 @@ import pytest
 from pypdf import PdfReader
 
 import db
+from browser import navigation_timing
 from chat_exports import PDF_SECONDS
 from fake_bridge import pid
 from test_ui_browser import CODE_CHAT_A, code_free_machine, code_online, code_session, live
@@ -187,17 +188,25 @@ if True:
                                      'httpOnly': True, 'sameSite': 'Lax'} for key, value in cookies.items()])
             page = context.new_page()
             page.set_default_timeout(15000)
-            if delayed:
-                # Удерживаем первую оценку контекста до выбора кнопки экспорта.
-                estimate = f'{live.url}/api/chats/{cid}/estimate'
-                pending = []
-                page.route(estimate, lambda route: pending.append(route), times=1)
-                with page.expect_request(estimate):
-                    page.goto(live.url + '/#/' + route, wait_until='commit')
-            else:
-                page.goto(live.url + '/#/' + route, wait_until='commit')
             md = page.locator(f'#{content_id} .md').last
-            pw.expect(md.locator('pre code')).to_contain_text('Сохранено', timeout=15000)
+            with navigation_timing(page) as mark:
+                if delayed:
+                    # Ловим и ранний запрос, но срок ожидания оценки отсчитываем от появления чата.
+                    pending = []
+
+                    def hold_estimate(intercepted):
+                        pending.append(intercepted)
+                        mark('estimate')
+                        page.evaluate("document.documentElement.dataset.estimateHeld = '1'")
+
+                    page.route(f'{live.url}/api/chats/{cid}/estimate', hold_estimate, times=1)
+                    mark('route')
+                page.goto(live.url + '/#/' + route, wait_until='commit')
+                mark('commit')
+                pw.expect(md.locator('pre code')).to_contain_text('Сохранено', timeout=15000)
+                mark(section)
+                if delayed:
+                    page.locator('html[data-estimate-held]').wait_for(state='attached')
             trigger = page.locator('#' + trigger_id)
             pw.expect(trigger).to_be_enabled()
             # На компьютере раздел ставит фокус в поле ввода кадром позже (ui.focusDesktop); фокус поля переносит

@@ -226,43 +226,52 @@ def test_playlist_options_and_download_flags(tmp_path, monkeypatch):
         assert value in command
 
 
-@pytest.mark.integration
-def test_extra_media_profiles_run_in_ffmpeg(tmp_path):
-    import media_worker
-    import shutil
+def _ffmpeg(cwd, *argv):
     import subprocess
-    import wave
+
+    done = subprocess.run(argv, cwd=cwd, timeout=15, capture_output=True)
+    assert not done.returncode, done.stderr[-1500:]
+
+
+@pytest.fixture(scope="module")
+def media_sample(tmp_path_factory):
+    import shutil
 
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         pytest.skip("ffmpeg unavailable")
+    root = tmp_path_factory.mktemp("clip")
+    sample = root / "00-one.mp4"
+    _ffmpeg(root, ffmpeg, "-f", "lavfi", "-i", "testsrc2=s=160x90:d=0.5",
+            "-f", "lavfi", "-i", "anullsrc=d=0.5", "-c:v", "libx264", sample)
+    return ffmpeg, sample
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("operation", ["frame_png", "webm", "gif", "wav_16k_mono", "mux_subs", "burn_subs", "join"])
+def test_extra_media_profiles_run_in_ffmpeg(tmp_path, media_sample, operation):
+    import media_worker
+    import shutil
+    import wave
+
+    ffmpeg, sample = media_sample
     for name in ("inputs", "output", "run"):
         (tmp_path / name).mkdir()
     inputs = tmp_path / "inputs"
-
-    def execute(*argv):
-        done = subprocess.run(argv, cwd=tmp_path / "run", timeout=15, capture_output=True)
-        assert not done.returncode, done.stderr[-1500:]
-
-    def process(operation):
-        commands, _ = media_worker.track_plan(tmp_path, {"operation": operation, "frame_time": .15}, ffmpeg)
-        for command in commands:
-            execute(*command)
-        assert (tmp_path / "output" / commands[-1][-1]).stat().st_size
-
-    execute(ffmpeg, "-f", "lavfi", "-i", "testsrc2=s=160x90:d=0.5",
-            "-f", "lavfi", "-i", "anullsrc=d=0.5", "-c:v", "libx264", inputs / "00-one.mp4")
-    for mode in ("frame_png", "webm", "gif", "wav_16k_mono"):
-        process(mode)
-    with wave.open(str(tmp_path / "output/speech.wav"), "rb") as wav:
-        assert wav.getframerate() == 16000 and wav.getnchannels() == 1
-    captions = inputs / "01-random name.srt"
-    captions.write_text("1\n00:00:00,000 --> 00:00:00,400\nTest\n", encoding="utf-8")
-    for mode in ("mux_subs", "burn_subs"):
-        process(mode)
-    captions.unlink()
-    execute(ffmpeg, "-f", "lavfi", "-i", "testsrc2=s=128x128:r=20:d=0.6", inputs / "01-silent.mkv")
-    process("join")
+    shutil.copyfile(sample, inputs / sample.name)
+    if operation in ("mux_subs", "burn_subs"):
+        (inputs / "01-random name.srt").write_text("1\n00:00:00,000 --> 00:00:00,400\nTest\n", encoding="utf-8")
+    elif operation == "join":
+        _ffmpeg(tmp_path / "run", ffmpeg, "-f", "lavfi", "-i", "testsrc2=s=128x128:r=20:d=0.6",
+                inputs / "01-silent.mkv")
+    commands, _ = media_worker.track_plan(tmp_path, {"operation": operation, "frame_time": .15}, ffmpeg)
+    for command in commands:
+        _ffmpeg(tmp_path / "run", *command)
+    result = tmp_path / "output" / commands[-1][-1]
+    assert result.stat().st_size
+    if operation == "wav_16k_mono":
+        with wave.open(str(tmp_path / "output/speech.wav"), "rb") as wav:
+            assert wav.getframerate() == 16000 and wav.getnchannels() == 1
 
 
 def test_private_project_chat_commands_require_explicit_request(studio):

@@ -870,33 +870,45 @@ function cleanerBlock() {
     forced.checked = saved.forced;
     web.checked = saved.web;
     reenter.hidden = !saved.reenter;
+  }
+
+  function editable(enabled) {
+    url.disabled = key.disabled = save.disabled = !enabled;
     ready();
   }
 
   // флажки и проверка — при адресе и ключе (cleaner_route.save_settings иначе отвечает 422)
   function ready() {
     const usable = !!url.value.trim() && (keySet || !!key.value.trim());
-    forced.disabled = !usable && !forced.checked;
-    web.disabled = !usable && !web.checked;
+    forced.disabled = url.disabled || (!usable && !forced.checked);
+    web.disabled = url.disabled || (!usable && !web.checked);
     owuiNote.hidden = !forced.checked && !web.checked;
     owuiNote.textContent = forced.checked ? tr("Отправка в Open WebUI отключена при обязательном Cleaner")
       : tr("Модели Open WebUI работают мимо Cleaner");
-    check.disabled = !(keySet && url.value.trim());
+    check.disabled = url.disabled || !(keySet && url.value.trim());
   }
 
   async function load() {
+    editable(false);
+    say(tr("Загружаю…"));
     try {
       paint(await api('GET', '/api/admin/cleaner'));
+      say('');
+      editable(true);
     } catch (err) {
       say(words(err), 'error');
+      note.append(' ', button(tr('Повторить'), {}, load));
     }
   }
 
   url.addEventListener('input', ready);
   key.addEventListener('input', ready);
+  forced.addEventListener('change', ready);
   web.addEventListener('change', ready);
   save.addEventListener('click', async () => {
-    save.disabled = true;
+    if (save.disabled) return;
+    editable(false);
+    say('');
     checks.replaceChildren();
     try {
       paint(await api('PUT', '/api/admin/cleaner', { base_url: url.value, key: key.value || null, forced: forced.checked,
@@ -905,10 +917,11 @@ function cleanerBlock() {
     } catch (err) {
       say(words(err), 'error');
     } finally {
-      save.disabled = false;
+      editable(true);
     }
   });
   check.addEventListener('click', async () => {
+    if (check.disabled) return;
     check.disabled = true;
     checks.replaceChildren();
     say(tr("Проверяю…"));

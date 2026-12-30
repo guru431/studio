@@ -11,6 +11,9 @@ import db
 from fakes import FakeCleanerGateway
 from test_ui_browser import (ANSWERED, API, EXA_KEY_SET, LAST_ANSWER, NO_OVERFLOW, READY, WEB_TOGGLE,  # noqa: F401
                              browser, go, live, open_new_chat, problems, set_value, signin)
+from test_ui_chat_focus import focus_browser
+from test_ui_chat_shares import owner
+from test_ui_webkit import pw
 
 pytestmark = [pytest.mark.integration, pytest.mark.timeout(300)]
 
@@ -193,6 +196,63 @@ def test_cleaner_gateway_page(browser, live, cleaner, width):
 
 NOTE = "document.querySelector('#cleaner-owui-note')"
 CHIP = "document.querySelector('#model-chip')"
+
+
+@pytest.mark.parametrize("width", [320, 1280])
+def test_cleaner_waits_for_settings_and_retries(focus_browser, live, width):
+    client, cookie, _ = owner(live)
+    client.close()
+    mobile = width == 320
+    with focus_browser.new_context(viewport={"width": width, "height": 720}, has_touch=mobile,
+                                   extra_http_headers={"Cookie": cookie}, service_workers="block") as context:
+        page = context.new_page()
+        page.set_default_timeout(10000)
+        endpoint = live.url + "/api/admin/cleaner"
+        pending = []
+        page.route(endpoint + "**", lambda route: pending.append(route))
+        with page.expect_request(endpoint):
+            page.goto(live.url + "/#/admin", wait_until="commit")
+        controls = page.locator("#admin-cleaner input, #cleaner-save, #cleaner-check")
+
+        def locked(*, checked=False):
+            assert controls.evaluate_all("nodes => nodes.length === 6 && nodes.every(n => n.disabled)")
+            page.evaluate("""() => {
+              for (const id of ['cleaner-web', 'cleaner-save', 'cleaner-check']) document.getElementById(id).click();
+            }""")
+            assert page.locator("#cleaner-web").is_checked() == checked
+
+        locked()
+        assert [route.request.method for route in pending] == ["GET"]
+        pending.pop().fulfill(status=503, json={"detail": "Недоступно"})
+        retry = page.locator("#cleaner-status button")
+        pw.expect(retry).to_have_text("Повторить")
+        locked()
+        assert not pending
+        retry.scroll_into_view_if_needed()
+        assert retry.evaluate("b => b.scrollWidth <= b.clientWidth && b.scrollHeight <= b.clientHeight")
+        with page.expect_request(endpoint):
+            retry.tap() if mobile else retry.click()
+        pw.expect(retry).to_have_count(0)
+        locked()
+        assert [route.request.method for route in pending] == ["GET"]
+        saved = {"base_url": ADDRESS, "key_set": True, "forced": False, "web": False, "reenter": False}
+        pending.pop().fulfill(json=saved)
+        web = page.locator("#cleaner-web")
+        pw.expect(web).to_be_enabled()
+        assert controls.evaluate_all("nodes => nodes.every(n => !n.disabled)")
+        pw.expect(page.locator("#cleaner-status")).to_be_empty()
+        web.check()
+        save = page.locator("#cleaner-save")
+        with page.expect_request(endpoint):
+            save.tap() if mobile else save.click()
+        locked(checked=True)
+        assert [route.request.method for route in pending] == ["PUT"]
+        put = pending.pop()
+        assert put.request.post_data_json == {"base_url": ADDRESS, "key": None, "forced": False, "web": True}
+        put.fulfill(json={**saved, "web": True})
+        pw.expect(page.locator("#cleaner-status")).to_have_text("Сохранено")
+        assert not pending
+        assert page.evaluate(NO_OVERFLOW)
 
 
 @pytest.mark.parametrize("width", [320, 1280])

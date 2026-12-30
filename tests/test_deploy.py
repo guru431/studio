@@ -751,15 +751,17 @@ def test_docker_deploy_reuses_only_bridge_files_with_matching_hash(tmp_path):
     assert {p.name: p.read_bytes() for p in incoming.iterdir()} == {p.name: p.read_bytes() for p in package.iterdir()}
 
 
-@pytest.mark.parametrize("path", [".tmp/deploy-x/studio-agent.zip", ".tmp/browser-mcp-1/shot.png",
-                                  ".cache/studio-agent-bundle/studio-agent.zip"])
-def test_local_build_folder_is_gitignored(path):
+def test_local_build_folder_is_gitignored():
     """Рабочие файлы выкладки, кэш пакетов и снимки MCP исключены из Git."""
     git = shutil.which("git")
     if not git:
         pytest.skip("нет git — проверка .gitignore пропущена")
-    r = subprocess.run([git, "-C", str(ROOT), "check-ignore", "-q", path], capture_output=True, timeout=20)
-    assert r.returncode == 0, f"{path} не покрыт .gitignore"
+    paths = [".tmp/deploy-x/studio-agent.zip", ".tmp/browser-mcp-1/shot.png",
+             ".cache/studio-agent-bundle/studio-agent.zip"]
+    r = subprocess.run([git, "-C", str(ROOT), "check-ignore", "--stdin"], input="\n".join(paths).encode(),
+                       capture_output=True, timeout=20, check=True)
+    missing = set(paths) - set(r.stdout.decode().splitlines())
+    assert not missing, f"Не покрыты .gitignore: {sorted(missing)}"
 
 
 def test_install_swaps_the_bridge_archive_with_the_code():
