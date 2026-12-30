@@ -81,7 +81,7 @@ def test_deskew_does_not_rotate_a_page_based_on_a_single_slanted_mark():
 
 
 def test_photo_is_turned_by_exif_and_capped():
-    raw = photo("JPEG", (4000, 3000), orientation=6)
+    raw = photo("JPEG", (2400, 1800), orientation=6)  # 4:3, длинная сторона всё ещё больше предела
     ocr_render.check_photo(raw)
     assert size(ocr_render.photo_png(raw)) == (1650, 2200)
     assert size(ocr_render.photo_png(photo("WEBP", (800, 600)))) == (800, 600)     # меньшее не растягивается

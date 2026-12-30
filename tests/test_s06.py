@@ -17,7 +17,6 @@ import translate_text
 import upstream
 from conftest import add_gateway, make_user, signin
 from fakes import PNG_REAL, TOKEN
-from historical_schema import install_schema
 from test_chat import sse, turn
 
 BASE = "http://10.77.1.15:4000"
@@ -172,9 +171,8 @@ def test_s06_models_are_local_everywhere(studio, s06):
     assert link["local_models"] == link["transcript_local_models"] == SELECTED["chat"]
 
 
-def test_step_32_preserves_connections_and_defaults(migration_db):
-    connection = migration_db
-    install_schema(connection, 31)
+def test_step_32_preserves_connections_and_defaults(before_step):
+    connection = before_step(32)
     connection.execute("INSERT INTO users(id,login,name,pw_hash,created) VALUES(1,'owner','Owner','hash',0)")
     connection.execute("INSERT INTO connections(id,user_id,name,kind,base_url,token_enc,sections,created)"
                        " VALUES(1,1,'Keep','openai','https://test.invalid/v1',x'1234','[]',0)")

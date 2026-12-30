@@ -12,6 +12,40 @@ _REQUEST_STREAMING = ContextVar("studio_test_request_streaming", default=False)
 _CLIENT = ("testclient", 50000)
 
 
+def filter_http_routes(app, patch):
+    """Skip unrelated include_router branches in fast tests. FastAPI still selects the route."""
+    from fastapi.routing import APIRoute, APIRouter
+    from starlette.routing import Match
+
+    def literals(router, prefix):
+        # Inspect the declarations without building FastAPI's dependencies for unused routes.
+        for route in router.routes:
+            if type(route) is APIRoute:
+                yield (prefix + route.path).partition("{")[0]
+            elif type(getattr(route, "original_router", None)) is APIRouter:
+                yield from literals(route.original_router, prefix + route.include_context.prefix)
+            else:
+                yield ""  # Leave mixed branches (mounts, WebSockets, custom matchers) alone.
+
+    for branch in app.routes:
+        router = getattr(branch, "original_router", None)
+        if type(router) is not APIRouter:
+            continue
+        prefixes = tuple(set(literals(router, branch.include_context.prefix)))
+        if not prefixes or "" in prefixes:
+            continue
+
+        def matches(scope, original=branch.matches, prefixes=prefixes,
+                    version=router._get_routes_version, initial=router._get_routes_version()):
+            # Use FastAPI's own invalidation check, including changes to child routers.
+            if (scope["type"] == "http" and not scope.get("root_path")
+                    and not scope["path"].startswith(prefixes) and version() == initial):
+                return Match.NONE, {}
+            return original(scope)
+
+        patch.setattr(branch, "matches", matches)
+
+
 class _BufferedTransport(httpx2.BaseTransport):
     def __init__(self, client, streaming):
         self.client = client

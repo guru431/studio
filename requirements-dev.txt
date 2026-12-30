@@ -6,6 +6,9 @@ pytest>=8.0
 # TestClient Starlette — на httpx2 (с httpx он устарел и выйдет из строя); отдельный модуль:
 # httpx службы и MockTransport шлюза в tests/fakes.py он не задевает
 httpx2>=2.16
+# Оба ASGITransport пробуют импортировать sniffio на каждом запросе.
+# Без него Python каждый раз обходит все каталоги sys.path.
+sniffio>=1.3.1
 # `timeout = 30` в pytest.ini: зависший тест падает с дампом стеков, а не держит прогон
 pytest-timeout>=2.3
 # `--dist loadgroup` в pytest.ini: группа `serial` — одним процессом, файлы integration — в трёх

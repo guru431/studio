@@ -315,6 +315,9 @@ def pytest_xdist_make_scheduler(config, log):
         def _assign_work_unit(self, node):
             scope = self._suitable(node)
             if scope is None:
+                # Only check the lane limit when xdist actually asks for more work.
+                if not self._pending_of(self.assigned_work[node]):
+                    node.shutdown()
                 return
             if _lane_scope(scope):
                 self.lanes.add(node)
@@ -324,10 +327,6 @@ def pytest_xdist_make_scheduler(config, log):
         def _reschedule(self, node):
             # Замена уже есть в assigned_work, но её коллекция может прийти после других событий.
             if node not in self.registered_collections or node.shutting_down:
-                return
-            if self.workqueue and self._suitable(node) is None:
-                if not self._pending_of(self.assigned_work[node]):
-                    node.shutdown()
                 return
             super()._reschedule(node)
 
@@ -400,12 +399,17 @@ def studio_db(schema_db):
 
 
 @pytest.fixture(scope="session")
-def studio_portal():
+def studio_portal(pytestconfig):
     """One application thread per worker for the in-memory API tests."""
     from anyio.from_thread import start_blocking_portal
+    from fast_http import filter_http_routes
+    import main
 
-    with start_blocking_portal(backend_options={"loop_factory": new_event_loop}) as portal:
-        yield portal
+    with pytest.MonkeyPatch.context() as patch:
+        if pytestconfig.option.markexpr == "not integration and not manual":
+            filter_http_routes(main.app, patch)
+        with start_blocking_portal(backend_options={"loop_factory": new_event_loop}) as portal:
+            yield portal
 
 
 @pytest.fixture(scope="session")

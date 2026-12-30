@@ -289,10 +289,23 @@ def test_claude_imports_only_local_rules_without_cycles(rules):
     assert not imports.findall(_text(rules))
 
 
-@pytest.mark.xdist_group("docs")  # общий AST-кэш, без повторного разбора пакета в каждом worker
-@pytest.mark.parametrize("doc", SYMBOL_DOCS, ids=lambda p: p.relative_to(ROOT).as_posix())
-def test_code_references_in_docs_exist(doc):
-    assert _symbol_problems(doc) == []
+def _symbol_cases():
+    for doc in SYMBOL_DOCS:
+        name = doc.relative_to(ROOT).as_posix()
+        if doc == BRIDGE:
+            # Первичный разбор десятков модулей за один тест под нагрузкой занимал 1,3 с.
+            # Убираем блоки кода до разбиения, сохраняем и вводную часть до первого раздела.
+            for section in re.split(r"(?=^## )", _text(doc), flags=re.M):
+                heading = section.partition("\n")[0].lstrip("# ")
+                yield pytest.param(doc, section, id=f"{name}#{_slug(heading)}")
+        else:
+            yield pytest.param(doc, None, id=name)
+
+
+@pytest.mark.xdist_group("docs")  # общий AST-кэш для всех разделов и документов
+@pytest.mark.parametrize(("doc", "text"), list(_symbol_cases()))
+def test_code_references_in_docs_exist(doc, text):
+    assert _symbol_problems(doc, text) == []
 
 
 @pytest.mark.parametrize("doc", LINK_DOCS, ids=lambda p: p.relative_to(ROOT).as_posix())

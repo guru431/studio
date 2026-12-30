@@ -14,7 +14,6 @@ import security
 import state
 from conftest import make_user
 from fake_owui import FakeOwui, attach
-from historical_schema import install_schema
 
 
 def run(coro):
@@ -40,7 +39,7 @@ def setup(studio):
     return studio, fake, add_account(fake, user)
 
 
-def test_schema_has_owui_accounts_and_step_65(studio_db):
+def test_schema_has_owui_accounts_and_step_65(studio_db, before_step):
     def check(conn):
         cols = [r[1] for r in conn.execute("PRAGMA table_info(owui_accounts)")]
         assert cols == ["id", "user_id", "label", "base_url", "who_enc", "secret_enc", "cert_pem", "state",
@@ -62,11 +61,10 @@ def test_schema_has_owui_accounts_and_step_65(studio_db):
     with closing(db.connect(":memory:")) as conn:                      # новая база
         conn.deserialize(studio_db)
         check(conn)
-    with closing(db.connect(":memory:")) as conn:                      # база 64 после шага 65
-        install_schema(conn, 64)
-        assert conn.execute("SELECT count(*) FROM sqlite_master WHERE name = 'owui_accounts'").fetchone()[0] == 0
-        db.migrate(conn)
-        check(conn)
+    conn = before_step(65)
+    assert conn.execute("SELECT count(*) FROM sqlite_master WHERE name = 'owui_accounts'").fetchone()[0] == 0
+    db.migrate(conn)
+    check(conn)
 
 
 def test_access_refreshes_ahead_of_expiry(setup):
