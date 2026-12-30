@@ -97,7 +97,7 @@ fn video_publish(
 }
 
 #[pyfunction]
-fn video_submission_result<'py>(
+pub(super) fn video_submission_result<'py>(
     uid: i64,
     answer: &Obj<'py>,
     failure: &Obj<'py>,

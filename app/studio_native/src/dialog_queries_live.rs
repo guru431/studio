@@ -149,7 +149,12 @@ fn dialog_dispatch_reminders<'py>(
 }
 
 #[pyfunction]
-fn dialog_checkpoint<'py>(db: &Obj<'py>, task: &Obj<'py>, now: f64, every: f64) -> PyResult<()> {
+pub(super) fn dialog_checkpoint<'py>(
+    db: &Obj<'py>,
+    task: &Obj<'py>,
+    now: f64,
+    every: f64,
+) -> PyResult<()> {
     if let Some(write) = turn_checkpoint(task, now, every)? {
         db.call_method1("execute", write.cast::<PyTuple>()?)?;
     }

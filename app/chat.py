@@ -35,7 +35,6 @@
    запроса к модели ждёт документы (событие SSE `ocr`), затем собирает контекст и проверяет предел; срок
    ответа отсчитывается от готовности. Прямому подключению — 409 `not_ready`: ждёт страница.
 """
-import asyncio
 import auth
 import chat_context
 import chat_core
@@ -59,7 +58,7 @@ import protected_policy
 import state
 import uuid
 import web
-from studio_native import core
+from studio_native import core, execute
 from chat_context import (
     ToolCall, _answered, _cancel, _ended_with, _excerpt_plan, _knowledge_step, _known_links,
     _pending_scans, _stop_unstarted, _text_calls, _too_big,
@@ -196,41 +195,12 @@ async def turn_receipt(chat_id: str, request_id: str, request: Request):
 _validate_turn = core.chat_validate_turn
 
 
-def _start_stream(task, user_mid, request):
-    STREAMS[task.message_id] = task
-    task.task = asyncio.create_task(task.run())
-    return _EventStream(task, user_mid, getattr(request.state, "digest", None))
+_start_stream = core.chat_start_stream
 
 
 @router.post("/chats/{chat_id}/turns")
 async def create_turn(chat_id: str, body: TurnIn, request: Request):
-    uid = request.state.user.id
-    row, receipt = core.chat_turn_start(uid, chat_id, body)
-    if receipt is not None:
-        return receipt
-    if row["mcp_model_sid"] is not None:
-        return await create_mcp_turn(uid, row, body, request)
-    conn, model, edit, atts = core.chat_api_input(uid, row, body)
-    # контекст Cleaner диалога — до записи хода: Cleaner недоступен или не настроен — отказ, история не меняется
-    remote = await cleaner_route.context(conn, "chat", chat_id) if conn.routed else None
-    limit = await chat_context.model_window(conn, model, sending=True)
-    target = conn, model, limit
-    rate, estimate = core.chat_turn_estimate(uid, row, body, target, atts)
-    spec = spec_tokens(await estimate, rate) if estimate is not None else 0
-    receipt, options = core.chat_turn_write(state.DB, request, row, body, (edit, atts), target, (rate, spec))
-    if receipt is not None:
-        return receipt
-    refs = {}
-    try:
-        operation, found = core.chat_turn_load(options, refs)
-        messages = options["messages"] if operation is None else core.chat_turn_loaded(
-            state.DB, options, await operation, found)
-    except BaseException as e:
-        # строка ответа уже в базе: без итога диалог считался бы занятым (см. _busy)
-        core.chat_turn_failed(chat_id, options["message_id"], e)
-        raise
-    # Пока читались фото, ответ могли остановить, а диалог — удалить или убрать в корзину.
-    return core.chat_turn_ready(state.DB, request, options, messages, refs, remote)
+    return await execute(core.chat_create_turn(chat_id, body, request))
 
 
 @router.put("/chats/{chat_id}/messages/{message_id}")
@@ -239,17 +209,7 @@ async def put_answer(chat_id: str, message_id: str, body: AnswerIn, request: Req
     200, как в первый раз: ответ на первый PUT мог не дойти, и страница повторяет его после обрыва связи.
     `error` — слова ошибки страницы («Сервис ответил ошибкой (401)…»): хранятся у ответа со статусом `error`;
     `usage`, `gen_ms`, `total_ms` — токены и время, что страница прочитала сама (повтор итога их не переписывает)."""
-    _chat_row(request.state.user.id, chat_id)
-    if core.chat_browser_answer(state.DB, chat_id, message_id, body, False):
-        return {"id": message_id, "status": body.status}
-    finished = await _finish_answer(request.state.user.id, message_id, chat_id, body.content, body.status,
-                                    guard=lambda: auth.recheck(request), **core.browser_answer_fields(body))
-    if not finished:
-        # A concurrent retry may have committed the same answer while the files were being written.
-        core.chat_browser_answer(state.DB, chat_id, message_id, body, True)
-    else:
-        log.info("чат %s: ответ %s от браузера — %s", chat_id[:8], message_id[:8], body.status)
-    return {"id": message_id, "status": body.status}
+    return await execute(core.chat_put_answer(chat_id, message_id, body, request, lambda: auth.recheck(request)))
 
 
 @router.post("/chats/{chat_id}/messages/{message_id}/choose", status_code=204)

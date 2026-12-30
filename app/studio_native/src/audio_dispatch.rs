@@ -300,7 +300,7 @@ pub(super) fn speech_translation_query<'py>(
 }
 
 #[pyfunction]
-fn transcript_prepare<'py>(
+pub(super) fn transcript_prepare<'py>(
     job: &Value<'py>,
     duration: f64,
     step: f64,

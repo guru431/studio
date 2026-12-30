@@ -1,11 +1,15 @@
 //! От допуска к записи хода до передачи браузеру или запуска серверного потока.
 use crate::agent_json::json_encode;
-use crate::chat_submission::{chat_api_route, chat_submit_api, rejected};
+use crate::async_task::{Io, Task, Value};
+use crate::chat_submission::{
+    chat_api_input, chat_api_route, chat_mcp_post, chat_submit_api, rejected,
+};
 use crate::dialog_messages::{dialog_answer_sources, dialog_answer_status, dialog_browser_status};
 use crate::dialog_stream_flow::dialog_cancelled_stream;
-use crate::dialog_turns::browser_turn;
+use crate::dialog_turns::{browser_answer_fields, browser_turn};
 use crate::sqlite::{Obj, write};
-use pyo3::exceptions::{PyException, PyOSError};
+use crate::turn::spec_tokens;
+use pyo3::exceptions::{PyException, PyOSError, PyRuntimeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PySlice};
 
@@ -372,7 +376,291 @@ fn chat_cancel_finish<'py>(
     Ok(())
 }
 
+#[pyfunction]
+fn chat_start_stream<'py>(
+    task: &Obj<'py>,
+    user_mid: &Obj<'py>,
+    request: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
+    let py = task.py();
+    let app = py.import("chat")?;
+    app.getattr("STREAMS")?
+        .set_item(task.getattr("message_id")?, task)?;
+    task.setattr(
+        "task",
+        py.import("asyncio")?
+            .call_method1("create_task", (task.call_method0("run")?,))?,
+    )?;
+    let digest = request.getattr("state")?.getattr_opt("digest")?;
+    app.call_method1("_EventStream", (task, user_mid, digest))
+}
+
+/// Проверка модели и окна предшествует записи. Повторный допуск и
+/// идемпотентность обеспечиваются chat_mcp_post после обоих ожиданий.
+#[pyfunction]
+fn chat_create_mcp_turn(uid: Value, row: Value, body: Value, request: Value) -> Task {
+    Task::new(move |io| async move {
+        let (sid, model) = Python::attach(|py| -> PyResult<_> {
+            let row = row.bind(py);
+            Ok((
+                row.get_item("mcp_model_sid")?.unbind(),
+                row.get_item("model")?.unbind(),
+            ))
+        })?;
+        let checked = io
+            .wait(|py| {
+                let files = body.getattr(py, "attachment_ids")?.is_truthy(py)?;
+                py.import("mcp_sections")?.call_method(
+                    "check_chat_model",
+                    (&uid, &sid, &model),
+                    Some(&obj!(py, "attachments"=>files)),
+                )
+            })
+            .await?;
+        let limit = io
+            .wait(|py| {
+                py.import("mcp_sections")?
+                    .call_method1("chat_model_window", (&uid, &sid, &model))
+            })
+            .await?;
+        Python::attach(|py| {
+            let pair = checked.bind(py);
+            chat_mcp_post(
+                &py.import("state")?.getattr("DB")?,
+                request.bind(py),
+                row.bind(py),
+                body.bind(py),
+                &pair.get_item(0)?,
+                &pair.get_item(1)?,
+                limit.extract(py)?,
+            )
+            .map(Bound::unbind)
+        })
+    })
+}
+
+async fn load_turn(io: &Io, options: &Py<PyDict>, refs: &Py<PyDict>) -> PyResult<Value> {
+    let (operation, found) = Python::attach(|py| {
+        chat_turn_load(options.bind(py).as_any(), refs.bind(py))
+            .map(|(op, found)| (op.map(Bound::unbind), found.map(Bound::unbind)))
+    })?;
+    let Some(operation) = operation else {
+        return Python::attach(|py| {
+            options
+                .bind(py)
+                .as_any()
+                .get_item("messages")
+                .map(Bound::unbind)
+        });
+    };
+    let messages = io.wait(|py| Ok(operation.into_bound(py))).await?;
+    Python::attach(|py| {
+        let db = py.import("state")?.getattr("DB")?;
+        let found = found.map_or_else(|| py.None(), Py::into_any);
+        chat_turn_loaded(
+            &db,
+            options.bind(py).as_any(),
+            messages.bind(py),
+            found.bind(py),
+        )
+        .map(Bound::unbind)
+    })
+}
+
+#[pyfunction]
+fn chat_create_turn(chat: Value, body: Value, request: Value) -> Task {
+    Task::new(move |io| async move {
+        let (uid, row, replay) = Python::attach(|py| -> PyResult<_> {
+            let uid = request
+                .bind(py)
+                .getattr("state")?
+                .getattr("user")?
+                .getattr("id")?;
+            let (row, old) = chat_turn_start(&uid, chat.bind(py), body.bind(py))?;
+            Ok((uid.unbind(), row.unbind(), old.map(Bound::unbind)))
+        })?;
+        if let Some(replay) = replay {
+            return Ok(replay.into_any());
+        }
+        let mcp =
+            Python::attach(|py| row.bind(py).get_item("mcp_model_sid").map(|v| !v.is_none()))?;
+        if mcp {
+            return io
+                .wait(|py| {
+                    py.import("chat")?
+                        .call_method1("create_mcp_turn", (uid, row, body, request))
+                })
+                .await;
+        }
+        let (conn, model, edit, files, routed) = Python::attach(|py| -> PyResult<_> {
+            let (conn, model, edit, files) =
+                chat_api_input(uid.bind(py), row.bind(py), body.bind(py))?;
+            let routed = conn.getattr("routed")?.is_truthy()?;
+            Ok((
+                conn.unbind(),
+                model.unbind(),
+                edit.unbind(),
+                files.unbind(),
+                routed,
+            ))
+        })?;
+        // Недоступный Cleaner не должен оставлять в базе сообщение пользователя.
+        let remote = if routed {
+            io.wait(|py| {
+                py.import("cleaner_route")?
+                    .call_method1("context", (&conn, "chat", &chat))
+            })
+            .await?
+        } else {
+            Python::attach(|py| py.None())
+        };
+        let limit = io
+            .wait(|py| {
+                py.import("chat_context")?.call_method(
+                    "model_window",
+                    (&conn, &model),
+                    Some(&obj!(py, "sending"=>true)),
+                )
+            })
+            .await?;
+        let (rate, estimate) = Python::attach(|py| {
+            let target = (
+                conn.clone_ref(py).into_bound(py),
+                model.clone_ref(py).into_bound(py),
+                limit.clone_ref(py).into_bound(py),
+            );
+            chat_turn_estimate(
+                uid.bind(py),
+                row.bind(py),
+                body.bind(py),
+                target,
+                files.bind(py),
+            )
+            .map(|(rate, estimate)| (rate, estimate.map(Bound::unbind)))
+        })?;
+        let tokens = if let Some(estimate) = estimate {
+            let specs = io.wait(|py| Ok(estimate.into_bound(py))).await?;
+            Python::attach(|py| spec_tokens(specs.bind(py), rate))? as i64
+        } else {
+            0
+        };
+        let (replay, options) = Python::attach(|py| -> PyResult<_> {
+            let db = py.import("state")?.getattr("DB")?;
+            let target = (
+                conn.into_bound(py),
+                model.into_bound(py),
+                limit.into_bound(py),
+            );
+            let uploads = (edit.into_bound(py), files.into_bound(py));
+            let (replay, options) = chat_turn_write(
+                &db,
+                request.bind(py),
+                row.bind(py),
+                body.bind(py),
+                uploads,
+                target,
+                (rate, tokens),
+            )?;
+            Ok((replay.map(Bound::unbind), options.map(Bound::unbind)))
+        })?;
+        if let Some(replay) = replay {
+            return Ok(replay.into_any());
+        }
+        let options = options.ok_or_else(|| PyRuntimeError::new_err("missing turn parameters"))?;
+        let refs = Python::attach(|py| PyDict::new(py).unbind());
+        let loaded = load_turn(&io, &options, &refs).await;
+        Python::attach(|py| {
+            let options = options.bind(py);
+            let messages = match loaded {
+                Ok(messages) => messages,
+                Err(err) => {
+                    // После COMMIT даже отмена во время чтения фото должна освободить диалог.
+                    let answer = options.as_any().get_item("message_id")?;
+                    chat_turn_failed(chat.bind(py), &answer, err.value(py).as_any())?;
+                    return Err(err);
+                }
+            };
+            let db = py.import("state")?.getattr("DB")?;
+            chat_turn_ready(
+                &db,
+                request.bind(py),
+                options,
+                messages.bind(py),
+                refs.bind(py),
+                remote.bind(py),
+            )
+            .map(Bound::unbind)
+        })
+    })
+}
+
+/// Идемпотентная доставка прямого ответа. После записи файлов другая вкладка
+/// уже могла сохранить тот же ответ, тогда достаточно сверить содержимое.
+#[pyfunction]
+fn chat_put_answer(chat: Value, message: Value, body: Value, request: Value, guard: Value) -> Task {
+    Task::new(move |io| async move {
+        let pending = Python::attach(|py| -> PyResult<_> {
+            let uid = request
+                .bind(py)
+                .getattr("state")?
+                .getattr("user")?
+                .getattr("id")?;
+            let app = py.import("chat")?;
+            app.call_method1("_chat_row", (&uid, &chat))?;
+            let db = py.import("state")?.getattr("DB")?;
+            if chat_browser_answer(&db, chat.bind(py), message.bind(py), body.bind(py), false)? {
+                return Ok(None);
+            }
+            let options = browser_answer_fields(body.bind(py))?;
+            options.set_item("guard", guard)?;
+            let args = (
+                uid,
+                &message,
+                &chat,
+                body.getattr(py, "content")?,
+                body.getattr(py, "status")?,
+            );
+            Ok(Some(
+                app.call_method("_finish_answer", args, Some(&options))?
+                    .unbind(),
+            ))
+        })?;
+        if let Some(operation) = pending {
+            let finished = io.wait(|py| Ok(operation.into_bound(py))).await?;
+            Python::attach(|py| -> PyResult<()> {
+                if finished.is_truthy(py)? {
+                    let prefix = PySlice::new(py, 0, 8, 1);
+                    py.import("chat")?.getattr("log")?.call_method1(
+                        "info",
+                        (
+                            "чат %s: ответ %s от браузера — %s",
+                            chat.bind(py).get_item(&prefix)?,
+                            message.bind(py).get_item(prefix)?,
+                            body.getattr(py, "status")?,
+                        ),
+                    )?;
+                } else {
+                    let db = py.import("state")?.getattr("DB")?;
+                    chat_browser_answer(&db, chat.bind(py), message.bind(py), body.bind(py), true)?;
+                }
+                Ok(())
+            })?;
+        }
+        Python::attach(|py| {
+            Ok(
+                obj!(py, "id"=>message, "status"=>body.getattr(py, "status")?)
+                    .into_any()
+                    .unbind(),
+            )
+        })
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(chat_create_mcp_turn, m)?)?;
+    m.add_function(wrap_pyfunction!(chat_create_turn, m)?)?;
+    m.add_function(wrap_pyfunction!(chat_start_stream, m)?)?;
+    m.add_function(wrap_pyfunction!(chat_put_answer, m)?)?;
     m.add_function(wrap_pyfunction!(chat_turn_estimate, m)?)?;
     m.add_function(wrap_pyfunction!(chat_turn_load, m)?)?;
     m.add_function(wrap_pyfunction!(chat_turn_loaded, m)?)?;

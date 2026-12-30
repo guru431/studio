@@ -11,7 +11,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Segment = (f64, f64, Option<String>, String);
 
 #[pyclass]
-struct RecordingBatch {
+pub(super) struct RecordingBatch {
     #[pyo3(get)]
     raw: Py<PyList>,
     rows: Vec<Segment>,
@@ -21,7 +21,7 @@ struct RecordingBatch {
 #[pymethods]
 impl RecordingBatch {
     #[new]
-    fn new(py: Python<'_>, minutes: bool) -> Self {
+    pub(super) fn new(py: Python<'_>, minutes: bool) -> Self {
         Self {
             raw: PyList::empty(py).unbind(),
             rows: Vec::new(),
@@ -29,7 +29,12 @@ impl RecordingBatch {
         }
     }
 
-    fn append(&mut self, segments: &Value<'_>, start: f64, marker: &str) -> PyResult<()> {
+    pub(super) fn append(
+        &mut self,
+        segments: &Value<'_>,
+        start: f64,
+        marker: &str,
+    ) -> PyResult<()> {
         let (turns, raw) = recording_turns(segments, start, marker, self.rows.len())?;
         let source = self.raw.bind(segments.py());
         for item in raw {
@@ -39,7 +44,7 @@ impl RecordingBatch {
         Ok(())
     }
 
-    fn result<'py>(&self, py: Python<'py>) -> PyResult<Recording<'py>> {
+    pub(super) fn result<'py>(&self, py: Python<'py>) -> PyResult<Recording<'py>> {
         let rows = PyList::empty(py);
         let mut text = RecordingText::new(self.minutes);
         for (i, (start, end, speaker, line)) in self.rows.iter().enumerate() {

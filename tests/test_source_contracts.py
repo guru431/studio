@@ -129,7 +129,7 @@ def test_browser_storage_dialogs_and_errors_follow_their_contracts():
 def test_new_encryption_writers_have_a_backup_category_or_an_ephemeral_lifetime():
     import manage
     permanent = {
-        "account_mail": "smtp", "account_profile": "exa_keys", "chat_pending": "pending", "chat_shares": "shares",
+        "account_mail": "smtp", "account_profile": "exa_keys", "chat_shares": "shares",
         "cleaner_client": "cleaner", "cleaner_manual": "cleaner", "cleaner_route": "cleaner_gateway",
         "connections": "tokens", "knowledge_records": "knowledge_files", "ldap_auth": "ldap", "mcp_client": "mcp",
         "media_proxy": "media_proxy", "memory": "memory", "mirror_groups": "mirrors", "my_files": "file_links",
@@ -150,4 +150,15 @@ def test_new_encryption_writers_have_a_backup_category_or_an_ephemeral_lifetime(
                isinstance(node.value, ast.Name) and node.value.id == "security" for node in ast.walk(tree)):
             writers.add(path.stem)
     assert writers == permanent.keys() | ephemeral
-    assert set(permanent.values()) <= {name for name, _, _ in manage._ENCRYPTED_COLUMNS}
+
+    # PyO3 also obtains encrypt directly, including for the encrypted pending turn.
+    native = {
+        "chat_publication": "shares", "chat_resume": "pending",
+        "cleaner_gateway": "cleaner", "personal_delivery": "file_links",
+    }
+    # Web Push encrypts the outgoing message. Rotation rewrites existing fields.
+    other = {"notice_delivery", "snapshot_verification"}
+    calls = re.compile(rb'\.(?:getattr|call_method[01]?)\s*\(\s*"encrypt"')
+    sources = (APP / "studio_native" / "src").rglob("*.rs")
+    assert {path.stem for path in sources if calls.search(path.read_bytes())} == native.keys() | other
+    assert set(permanent.values()) | set(native.values()) <= {name for name, _, _ in manage._ENCRYPTED_COLUMNS}

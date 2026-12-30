@@ -10,7 +10,11 @@ use pyo3::types::{PyBytes, PyDict, PyList, PySet};
 use std::path::PathBuf;
 
 #[pyfunction]
-fn dialog_pdf_reserve(running: &Bound<'_, PySet>, uid: i64, error: &Obj<'_>) -> PyResult<()> {
+pub(super) fn dialog_pdf_reserve(
+    running: &Bound<'_, PySet>,
+    uid: i64,
+    error: &Obj<'_>,
+) -> PyResult<()> {
     if running.contains(uid)? {
         return fail(error, 429, "export_busy", "PDF уже готовится — подождите");
     }

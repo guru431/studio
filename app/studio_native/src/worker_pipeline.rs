@@ -140,7 +140,7 @@ pub(super) fn worker_ini(sections: &Dict<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn worker_version(raw: &[u8]) -> String {
+pub(super) fn worker_version(raw: &[u8]) -> String {
     let text = String::from_utf8_lossy(raw);
     let first = lines_with_ends(&text).next().unwrap_or_default();
     first

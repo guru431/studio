@@ -18,7 +18,7 @@ type VectorQueries<'py> = (String, String, List<'py>);
 type Ranked<'py> = Option<(List<'py>, Option<List<'py>>)>;
 
 #[pyfunction]
-fn knowledge_worker_next<'py>(db: &Obj<'py>) -> PyResult<Option<(Obj<'py>, Obj<'py>)>> {
+pub(super) fn knowledge_worker_next<'py>(db: &Obj<'py>) -> PyResult<Option<(Obj<'py>, Obj<'py>)>> {
     let queries = knowledge_index_queries(db.py())?;
     let sql = queries.as_any().get_item("next")?;
     let row = db.one(sql.extract()?, ())?;
@@ -86,7 +86,7 @@ fn source_for<'py>(source: &Obj<'py>, internal: bool) -> PyResult<Obj<'py>> {
 }
 
 #[pyfunction]
-fn knowledge_vector_key<'py>(
+pub(super) fn knowledge_vector_key<'py>(
     db: &Obj<'py>,
     query: &Obj<'py>,
     queries: VectorQueries<'py>,

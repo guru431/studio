@@ -53,7 +53,11 @@ pub(super) fn streams_full(app: &Obj<'_>, limit: usize) -> PyResult<PyErr> {
 }
 
 #[pyfunction]
-fn chat_api_input<'py>(uid: &Obj<'py>, row: &Obj<'py>, body: &Obj<'py>) -> PyResult<Four<'py>> {
+pub(super) fn chat_api_input<'py>(
+    uid: &Obj<'py>,
+    row: &Obj<'py>,
+    body: &Obj<'py>,
+) -> PyResult<Four<'py>> {
     let app = uid.py().import("chat")?;
     let conn = app.call_method1("_chat_connection", (uid, row.get_item("connection_id")?))?;
     if conn.is_none() {
@@ -606,7 +610,7 @@ fn chat_mcp_stream<'py>(
 
 /// Повторный допуск после чтения каталога и окна MCP. Поток запускаем только после COMMIT.
 #[pyfunction]
-fn chat_mcp_post<'py>(
+pub(super) fn chat_mcp_post<'py>(
     db: &Obj<'py>,
     request: &Obj<'py>,
     row: &Obj<'py>,

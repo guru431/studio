@@ -1,8 +1,10 @@
 //! Обработка заголовков и текстов публичных страниц, выбор поиска и проверка результата yt-dlp.
+use crate::async_task::{Task, Value};
 use crate::directory_search::{web_video_request, web_video_subtitles, web_video_track};
 use crate::search_results::ddgs_step;
 use crate::sqlite::Obj;
 use crate::web_inputs::page_content_type;
+use crate::web_requests::{web_page_headers, web_page_target};
 use crate::web_responses::{web_content, web_redirect};
 use crate::worker::extraction_error;
 use pyo3::exceptions::PyValueError;
@@ -17,6 +19,83 @@ type Handlers<'py> = ((f64, usize), Obj<'py>, Obj<'py>);
 
 #[path = "web_tools.rs"]
 mod tools;
+
+/// При каждом переходе заново проверяем адрес. Имя остаётся в Host и SNI,
+/// соединение открывается только с одним из уже проверенных IP.
+#[pyfunction]
+fn web_fetch(
+    client: Value,
+    mut url: String,
+    torrent: bool,
+    feed: bool,
+    checks: (Value, Value),
+) -> Task {
+    let (resolve, named) = checks;
+    Task::new(move |io| async move {
+        'redirect: for _ in 0..5 {
+            let addresses = io
+                .wait(|py| {
+                    let target = web_page_target(py, &url)?;
+                    resolve
+                        .bind(py)
+                        .call(target, Some(&obj!(py, "public" => true)))
+                })
+                .await?;
+            let (original, options, retry, ips) = Python::attach(|py| {
+                let page = py.import("web_page")?;
+                let http = page.getattr("httpx")?;
+                let original = http.call_method1("URL", (&url,))?;
+                let named = named.bind(py).call1((&original,))?.extract()?;
+                let (headers, extensions) = web_page_headers(&original, named)?;
+                let options = obj!(py, "headers" => headers, "extensions" => extensions);
+                let retry = (
+                    http.getattr("ConnectError")?,
+                    http.getattr("ConnectTimeout")?,
+                )
+                    .into_pyobject(py)?;
+                Ok::<_, PyErr>((
+                    original.unbind(),
+                    options.unbind(),
+                    retry.unbind(),
+                    addresses.extract::<Vec<String>>(py)?,
+                ))
+            })?;
+            for ip in ips {
+                let response = io
+                    .wait(|py| {
+                        let pinned = original.bind(py).call_method(
+                            "copy_with",
+                            (),
+                            Some(&obj!(py, "host" => ip)),
+                        )?;
+                        let stream = client.bind(py).call_method(
+                            "stream",
+                            ("GET", pinned),
+                            Some(options.bind(py)),
+                        )?;
+                        py.import("web_page")?
+                            .call_method1("_receive", (stream, &url, torrent, feed))
+                    })
+                    .await;
+                let response = match response {
+                    Err(error) if Python::attach(|py| error.matches(py, retry.bind(py)))? => {
+                        continue;
+                    }
+                    other => other?,
+                };
+                if let Some(next) =
+                    Python::attach(|py| response.bind(py).get_item(0)?.extract::<Option<String>>())?
+                {
+                    url = next;
+                    continue 'redirect;
+                }
+                return Python::attach(|py| response.bind(py).get_item(1).map(Bound::unbind));
+            }
+            return Err(PyValueError::new_err("connection"));
+        }
+        Err(PyValueError::new_err("redirects"))
+    })
+}
 
 #[pyfunction(signature=(url, response, redirects, torrent, feeds=None))]
 fn web_page_response(
@@ -236,6 +315,7 @@ fn web_video_cleanup(py: Python<'_>, folder: PathBuf, name: &str) -> PyResult<()
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(web_fetch, m)?)?;
     tools::register(m)?;
     m.add_class::<WebVideo>()?;
     m.add_function(wrap_pyfunction!(web_video_output, m)?)?;

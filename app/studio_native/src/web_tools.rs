@@ -1,14 +1,16 @@
 //! Выбор поиска, чтение результатов и выдача ранее проверенной страницы.
 use super::{Dict, Obj, web_search_fallback};
 use crate::{
+    async_task::{Task, Value},
     directory_search::{check_web, web_search_choice},
     reader::research_text,
     search_results::ddgs_step,
     web_responses::{web_failure, web_limits},
 };
 use pyo3::IntoPyObjectExt;
+use pyo3::exceptions::{PyException, PyTimeoutError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PySlice, PyString};
+use pyo3::types::{PyDict, PySlice, PyString, PyTuple};
 
 type Request<'py> = (String, String, Dict<'py>, Obj<'py>);
 type Providers<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
@@ -167,6 +169,72 @@ impl WebTool {
     }
 }
 
+#[pyfunction]
+fn web_run(
+    plan: Request<'_>,
+    kinds: Value,
+    limits: (usize, usize, usize),
+    providers: (Value, Value, Value, Value),
+    cache: Value,
+) -> Task {
+    let mut tool = WebTool::new(plan, kinds, limits);
+    let (key, primary, active, error) = providers;
+    Task::new(move |io| async move {
+        let run: PyResult<Value> = async {
+            let mut data = Python::attach(|py| py.None());
+            loop {
+                let (action, value) = Python::attach(|py| {
+                    let providers = (
+                        key.bind(py).clone(),
+                        primary.bind(py).clone(),
+                        active.bind(py).clone(),
+                        error.bind(py).clone(),
+                    );
+                    tool.step(data.bind(py), providers)
+                        .map(|(action, value)| (action, value.unbind()))
+                })?;
+                let Some(action) = action else {
+                    return Ok(value);
+                };
+                let response = io
+                    .wait(|py| {
+                        let web = py.import("web")?;
+                        match action {
+                            "youtube" => web.call_method1("youtube", (value,)),
+                            "ddgs" => web
+                                .getattr("asyncio")?
+                                .call_method1("to_thread", (web.getattr("ddgs_search")?, value)),
+                            "primary" => primary.bind(py).call1((value,)),
+                            "exa" => web.call_method1("search", value.bind(py).cast::<PyTuple>()?),
+                            "research" => web.call_method1("_research", (value, &cache, &active)),
+                            "page" => web.call_method1("_cached", (value, &key, &cache)),
+                            _ => unreachable!(),
+                        }
+                    })
+                    .await;
+                // Только у поиска через MCP таймаут разрешает переход к следующему провайдеру.
+                data = match response {
+                    Err(e)
+                        if action == "primary"
+                            && Python::attach(|py| e.is_instance_of::<PyTimeoutError>(py)) =>
+                    {
+                        Python::attach(|py| py.None())
+                    }
+                    other => other?,
+                };
+            }
+        }
+        .await;
+        Python::attach(|py| match run {
+            Err(e) if e.is_instance_of::<PyException>(py) => tool
+                .failure(e.value(py), error.bind(py))
+                .map(|d| d.into_any().unbind()),
+            other => other,
+        })
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(web_run, m)?)?;
     m.add_class::<WebTool>()
 }

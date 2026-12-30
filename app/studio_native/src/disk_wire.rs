@@ -288,7 +288,7 @@ pub(super) fn disk_upload_slot(uploads: &Bound<'_, PySet>, uid: i64) -> PyResult
 }
 
 #[pyfunction]
-fn disk_archive_listing(items: &Value<'_>) -> PyResult<bool> {
+pub(super) fn disk_archive_listing(items: &Value<'_>) -> PyResult<bool> {
     for item in items.try_iter()? {
         if !item?.get_item(1)?.is_truthy()? {
             return Ok(true);

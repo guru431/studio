@@ -348,7 +348,7 @@ fn catalogue_torrent_rows<'py>(
 }
 
 #[pyfunction]
-fn catalogue_results<'py>(
+pub(super) fn catalogue_results<'py>(
     uid: &Obj<'py>,
     sources: Vec<String>,
     found: &List<'py>,
@@ -409,7 +409,7 @@ fn reference_transport<'py>(
 }
 
 #[pyfunction]
-fn reference_rate_series<'py>(
+pub(super) fn reference_rate_series<'py>(
     raw: &Obj<'py>,
     query: &Obj<'py>,
     parse: &Obj<'py>,

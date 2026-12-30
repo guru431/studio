@@ -36,12 +36,10 @@ FIELD_MAX = 128 * 1024
 
 
 async def read_body(request: Request, limit: int) -> bytes:
-    raw = core.BoundedBody(limit)
-    async for chunk in request.stream():
-        if not raw.append(chunk):
-            raise HTTPException(413, {"code": "too_big", "message": "слишком большое тело запроса"})
-    auth.recheck(request)
-    return raw.take()
+    raw = await auth.small_body(request, limit)
+    if raw is None:
+        raise HTTPException(413, {"code": "too_big", "message": "слишком большое тело запроса"})
+    return raw
 
 
 def decode(raw: bytes, content_type: str, *, with_mask: bool = False,

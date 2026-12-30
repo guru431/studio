@@ -26,7 +26,7 @@ import media_spool
 import sections
 import security
 import state
-from studio_native import core
+from studio_native import core, execute
 
 router = APIRouter()
 SETTINGS = "/api/me/yandex-disk"
@@ -242,11 +242,10 @@ async def dav(authn, method, path, *, wait=45, xml=False, headers=None, **kwargs
         async with asyncio.timeout(wait), state.HTTP.stream(method, ORIGIN + path, auth=authn, headers=headers,
                                                            follow_redirects=False, **kwargs) as response:
             if xml and response.status_code == 207:
-                data = core.BoundedBody(XML_MAX)
-                async for chunk in response.aiter_bytes():
-                    if not data.append(chunk):
-                        fail(502, "yandex_disk_listing", "Список папок на Яндекс Диске слишком большой")
-                return response.status_code, core.disk_multistatus(data.take(), ElementTree, DAVTree, HTTPException)
+                data = await execute(core.read_limited(response.aiter_bytes(), XML_MAX))
+                if data is None:
+                    fail(502, "yandex_disk_listing", "Список папок на Яндекс Диске слишком большой")
+                return response.status_code, core.disk_multistatus(data, ElementTree, DAVTree, HTTPException)
             return response.status_code, None
     except (TimeoutError, httpx.TimeoutException):
         fail(504, "yandex_disk_timeout", "Яндекс Диск не ответил вовремя")
@@ -308,16 +307,8 @@ async def export_list(request: Request):
 
 async def _archive_plan(request, row, authn, parent, items):
     """Обходим дерево до выдачи ссылки. В ZIP попадут только перечисленные здесь пути."""
-    children = []
-    if core.disk_archive_listing(items):
-        children = (await listing(request, row, authn, parent))["items"]
-    plan = core.DiskArchive(items, children, len(parent), ARCHIVE_ITEMS, ARCHIVE_DEPTH, ARCHIVE_BYTES, PATH_MAX)
-    children = []
-    while True:
-        parts = core.disk_next_folder(plan, children, fail)
-        if parts is None:
-            return plan.plan
-        children = (await listing(request, row, authn, parts))["items"]
+    limits = ARCHIVE_ITEMS, ARCHIVE_DEPTH, ARCHIVE_BYTES, PATH_MAX
+    return await execute(core.disk_archive_plan((request, row, authn), parent, items, limits, listing, fail))
 
 
 @router.post(MEDIA + "/downloads")
@@ -444,12 +435,8 @@ async def rename_folder(request: Request):
 
 
 async def stage(request, stream):
-    budget = core.TransferBudget(UPLOAD_MAX, media_spool.DISK_FLOOR)
-    async for chunk in request.stream():
-        if core.disk_stage_chunk(budget, chunk, state.CFG.tmp_dir, shutil.disk_usage, fail):
-            await asyncio.to_thread(stream.write, chunk)
-    stream.seek(0)
-    return budget.size
+    limits = UPLOAD_MAX, media_spool.DISK_FLOOR
+    return await execute(core.disk_stage(aiter(request.stream()), stream, limits, state.CFG.tmp_dir, shutil.disk_usage, fail))
 
 
 async def chunks(stream, request, progress):

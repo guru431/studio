@@ -15,7 +15,7 @@ import clock
 import documents
 import image_upload
 import upstream
-from studio_native import core
+from studio_native import core, execute
 
 LANGUAGES = {"auto", "ru", "en", "zh", "ja", "ko", "de", "fr", "pt", "es", "it"}
 RESTORATION = {"codeformer": "codeformer-v0.1.0.pth", "gfpgan": "GFPGANv1.4.pth",
@@ -30,14 +30,13 @@ def service(kind, request):
         auth.recheck(request)
         if cleaner_route.is_external_url(base):
             raise HTTPException(403, {"code": "internal", "message": "Нужен разрешённый внутренний адрес HTTPS"})
-        data = core.BoundedBody(limit)
         async with upstream.stream(SimpleNamespace(id="sample"), method, base + route, **options, **kwargs) as result:
             result.raise_for_status()
-            async for chunk in result.aiter_bytes():
-                if not data.append(chunk):
-                    raise ValueError()
+            data = await execute(core.read_limited(result.aiter_bytes(), limit))
+            if data is None:
+                raise ValueError()
         auth.recheck(request)
-        return data.take() if raw else core.json_decode(data.take())
+        return data if raw else core.json_decode(data)
     return send
 
 

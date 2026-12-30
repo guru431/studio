@@ -29,7 +29,7 @@ import security
 import state
 import connections  # Загрузить Connection до upstream: его аннотации участвуют в цикле импорта.
 import upstream
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/mcp")
@@ -284,11 +284,7 @@ class Session(core.McpSession):
                     reply = self.response(method, response, notification, (max_bytes, RPC_DEPTH_MAX), refused)
                     if reply is None:
                         return {}
-                    async for chunk in response.aiter_bytes():
-                        result = reply.receive(self, chunk, refused)
-                        if result is not None:
-                            return result
-                    return reply.receive(self, None, refused)
+                    return await execute(reply.read(self, aiter(response.aiter_bytes()), refused))
         except upstream.UpstreamRefused:
             raise refused("Адрес MCP недоступен по правилам разрешённых адресов") from None
         except (httpx.HTTPError, TimeoutError, ValueError, RecursionError):
@@ -309,14 +305,8 @@ class Session(core.McpSession):
             await self.initialize()
 
     async def _pages(self, kind, maximum):
-        await self.ensure()
         limits = PROMPT_TITLE_MAX, PROMPT_DESCRIPTION_MAX, PROMPT_ARGUMENTS_MAX, RESOURCE_URI_MAX
-        pages = core.McpPages(kind, maximum, limits)
-        while True:
-            result = await self.rpc(*pages.request())
-            ready = pages.receive(result, refused)
-            if ready is not None:
-                return ready
+        return await execute(core.McpPages.collect(self, kind, maximum, limits, refused))
 
     async def tools(self):
         """Каталог инструментов до MAX_TOOLS с пометкой урезанного списка."""
@@ -401,9 +391,8 @@ def _json_head(value, room: int) -> str:
     return core.json_head(value, room) if room > 0 else ""
 
 
-def has_url(value) -> bool:
-    """Проверка всех ключей и значений JSON по правилам защищённого источника."""
-    return core.argument_url(value)
+# Проверка всех ключей и значений JSON по правилам защищённого источника.
+has_url = core.argument_url
 
 
 def _unknown_tool(error, text=""):
@@ -514,26 +503,7 @@ class Tools(core.McpTools):
         открыт группами, веб-инструмент — при включённом «Интернете»; иначе шаг-ошибка без запроса к MCP.
         Подтверждение вызова спрашивает ход до него (`chat.StreamTask._calls`). Знакомство с сервером — здесь, при
         первом вызове."""
-        step = {}
-        try:
-            command = core.mcp_invocation(self, name, arguments, unified_search, step)
-            if command is None:
-                return step
-            await command.session.ensure()
-            params = command.payload()
-            try:
-                result = await command.session.rpc("tools/call", params, max_bytes=CALL_MAX_BYTES,
-                                                   offered_tool=command.spec, confirmed_contract=confirmed_contract,
-                                                   on_call=command.reached)
-            except HTTPException:
-                command.failed(_unknown_tool, mcp_sources.forget)
-                raise
-            command.complete(result)
-        except HTTPException as exc:
-            step["error"] = exc.detail["message"]
-        except (ValueError, TypeError, RecursionError):
-            step["error"] = "Неверные аргументы или результат MCP"
-        return step
+        return await execute(core.mcp_invoke(self, name, arguments, unified_search, confirmed_contract))
 
     async def close(self):
         await asyncio.gather(*(session.close() for session in self.sessions))

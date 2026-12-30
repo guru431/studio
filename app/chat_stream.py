@@ -4,36 +4,25 @@ import chat_core
 import chat_limits
 import chat_records
 import chat_summary_plan
-from connections import Connection
-from studio_native import core
-from dataclasses import dataclass
-from dataclasses import field
+from studio_native import core, execute
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 from image_upload import normalize_image
 import asyncio
-import capabilities
 import card
-import chat_handoff
-import chat_skills
-import chat_system
 import cleaner_client as cleaner
 import cleaner_route
 import clock
 import connections
 import httpx
 import images
-import knowledge
 import lock_policy
-import math
 import mcp_client
 import mcp_sections
 import mcp_sources
 import media
-import model_options
 import profiles
 import protected_policy
-import sections
 import state
 import upstream
 import web
@@ -43,8 +32,7 @@ def _http_message(exc: HTTPException) -> str:
     return core.dialog_gateway_message(exc.detail)
 
 
-@dataclass(eq=False)
-class StreamTask:
+class StreamTask(core.ChatTask):
     """Запрос к модели ответа `message_id`; очередь — события для потока SSE: ("ping", None),
     ("delta", текст), ("think", текст или None), ("tool", {kind, label}), ("source", метаданные источника),
     ("ocr", {page, pages}) — ход скана, которого
@@ -61,133 +49,6 @@ class StreamTask:
     Рассуждение модели (`delta.reasoning_content`, иначе `delta.reasoning`) — `_think`: видно (`thinking` не
     False) — текстом в `reasoning` и событием `think`, секунды — `reasoning_sec`; кнопка выключена — только
     «думает». Модели оно назад не уходит: ни в круге инструментов, ни в следующем ходе (compose)."""
-    user_id: int
-    chat_id: str
-    message_id: str
-    conn: Connection | None
-    model: str
-    messages: list
-    mcp_model_sid: int | None = None
-    mcp_model_target: tuple | None = None
-    mcp_model_tool: dict | None = field(default=None, repr=False)
-    answer: core.TurnText = field(default_factory=core.TurnText, repr=False)
-    queue: asyncio.Queue = field(default_factory=asyncio.Queue)
-    listening: bool = True
-    task: asyncio.Task | None = None
-    fresh: bool = False          # данные с прошлого маркера пингов
-    saved: float = 0.0
-    deadline: float = math.inf   # срок всего ответа (STREAM_TOTAL_SEC), ставит _read
-    shutdown: bool = False
-    tools: list[str] = field(default_factory=list)
-    mcp: object = field(default=None, repr=False)
-    mcp_ids: list[int] = field(default_factory=list)        # действующий набор (mcp_sources.dialog_servers)
-    mcp_explicit: list[int] = field(default_factory=list)   # его явно включённые
-    mcp_rules: str = field(default="", repr=False)          # кусок 5 (chat_system.mcp_block) — во всех кругах
-    limit: int | None = None     # предел контекста модели (chat.model_window); None — без обрезки результатов
-    ratio: float = field(default_factory=lambda: chat_limits.DEFAULT_RATIO)     # знаков на токен пары (chat.ratio) — снимок на начало хода
-    spec_size: int = 0               # токенов описаний инструментов идущего круга (spec_tokens)
-    forced: bool = False             # шлюз уже отказал по длине: сжато принудительно, второй отказ — слова
-    steps: list[dict] = field(default_factory=list)
-    _encoded_steps: list[str] = field(default_factory=list, init=False, repr=False)
-    known: dict[str, str] = field(default_factory=dict, repr=False)
-    #: кнопка «Рассуждение» хода: None — модель без кнопки (параметра в запросе нет), иначе `enable_thinking`
-    thinking: bool | None = None
-    reasoning: core.TurnText = field(default_factory=core.TurnText, repr=False)
-    reasoning_sec: float = 0.0   # его длительность по кончившимся отрезкам
-    think_from: float | None = None   # начало идущего отрезка: от первого куска рассуждения до текста ответа
-    reasoning_cut: bool = False  # модель без кнопки дошла до REASONING_MAX: дальше рассуждение не хранится
-    stray: int = 0             # знаков рассуждения при выключенной кнопке
-    thought: float = -math.inf   # когда ушло последнее `think {}`
-    #: сканы, которых ждёт ход (ocr.py): `messages` пуст, контекст до `user_message_id` собирает _await_scans
-    scans: list[str] = field(default_factory=list)
-    user_message_id: str | None = None
-    #: знания хода: документы, которые модель получит выдержками (`_excerpt_plan`), и нужен ли поиск — тогда `messages`
-    #: пуст, контекст до `user_message_id` собирает `_context` уже в потоке (пинги идут); кэш — на весь ход
-    #: (knowledge.for_turn и `knowledge_search`: вектор запроса, отказ источника)
-    cut: set = field(default_factory=set, repr=False)
-    search: bool = False
-    knowledge_cache: dict = field(default_factory=dict, repr=False)
-    page_cache: dict = field(default_factory=dict, repr=False)
-    scan_state: dict | None = None   # ход распознавания для страницы ({page, pages}), пока ждём
-    cleaner_preview: object = field(default=None, repr=False)
-    #: подключение через Cleaner (`conn.routed`): id чата Cleaner диалога (`cleaner_route.context`); продолжение после
-    #: паузы его не знает — первый круг спросит заново
-    cleaner_chat: str | None = None
-    #: ждём карту (503 шлюза): (начало ожидания — для слов, начало отсчёта срока WAIT_MAX_SEC); не ждём — None
-    card_wait: "tuple[float, float] | None" = None
-    gave_up: bool = False        # «Не ждать»: отмена ожидания — ошибка GAVE_UP, а не «остановлено»
-    freed: bool = False          # модели картинок отпущены (первый 503 локальной модели, раз на ход)
-    #: параметры профиля и диалога — снимок на начало хода, в каждый круг
-    params: dict = field(default_factory=dict)
-    sampling: dict = field(default_factory=dict)
-    #: куски 1–3 системного сообщения (chat_system.base) — ходу со сканом: контекст соберёт _await_scans
-    system: str = field(default="", repr=False)
-    #: продолжение после паузы (chat_pending): payload паузы и ответ `{kind, action, answer}`; новый ход — None
-    resume: "dict | None" = field(default=None, repr=False)
-    paused: str | None = None    # id паузы, на которой ход кончился (chat_pending.pause)
-    rounds: int = 0              # кругов с исполненными вызовами (предел — tool_rounds)
-    #: ключи исполненных вызовов ответа (`_seen_key`): повтор с теми же аргументами — шаг duplicate без вызова
-    seen: set = field(default_factory=set, repr=False)
-    rest: list = field(default_factory=list, repr=False)   # вызовы круга после идущего — в payload паузы
-    index: int = 0               # номер идущего вызова в круге (CALLS_PER_ROUND)
-    #: вызов, которому «Запустить» дано этой паузой, — сам объект первого вызова продолжения (`is`, не id: id даёт
-    #: шлюз или модель, и вызов следующего круга с тем же id подтверждения не получает)
-    confirmed: "chat_context.ToolCall | None" = field(default=None, repr=False)
-    confirmed_contract: str | None = field(default=None, repr=False)
-    #: вызовы продолжения, чьих инструментов больше нет: [(объект вызова, (сервер, инструмент))] — тоже по `is`
-    gone: list = field(default_factory=list, repr=False)
-    #: картинки запроса: data: URL → id media (fill_photos) — payload паузы хранит их ссылкой (photo_refs)
-    photos: dict = field(default_factory=dict, repr=False)
-    builtin_off: bool = False    # встроенные инструменты не предлагать (шлюз их не принял, метка NO_TOOLS)
-    #: в диалоге сработал «Защищённый источник» MCP (`chats.protected_used`, читает `_read`; ставит `_protect`):
-    #: аргументы со ссылками (mcp_client.has_url) — отказ mcp_client.URL_REFUSED без вызова
-    protected: bool = False
-    history_end: int = 0
-    recovery: str | None = None
-    compacted: bool = False
-    #: токены ответа `{in, out, cached, reasoning}` — сумма по кругам с инструментами (служебные круги не входят)
-    applied_parameters: dict = field(default_factory=dict)
-    usage: dict = field(default_factory=dict)
-    reported_tokens: int | None = None  # накопленный расход вместе с текущим кругом (событие SSE `usage`)
-    gen_sec: float | None = None     # время генерации: по кругам от первого фрагмента до конца потока; не было — None
-    spent_ms: int = 0                # время хода до паузы (продолжение прибавляет своё; ожидание человека не в счёт)
-    began: float = field(default_factory=lambda: clock.NOW())
-    #: части ответа (`run_part`, chat_parts): сколько запущено, была ли часть в идущем круге, номер идущей (None — ход
-    #: сам), её срок и признак ответа по частям (срок PARTS_TOTAL_SEC)
-    parts: int = 0
-    part_round: bool = False
-    part: int | None = None
-    part_deadline: float = math.inf
-    long: bool = False
-    #: id media картинок результатов MCP идущего круга — модели одним сообщением после всех `tool` (`_flush_images`)
-    round_images: list = field(default_factory=list)
-
-    @property
-    def content(self) -> str:
-        return self.answer.text
-
-    @content.setter
-    def content(self, value: str) -> None:
-        self.answer = core.TurnText(value)
-
-    def metrics(self) -> dict:
-        """Токены и время ответа — для `_finish` и события `done`."""
-        return core.chat_metrics(self.applied_parameters, self.usage, self.gen_sec, self.spent_ms, clock.NOW() - self.began)
-
-    def _report_tokens(self, usage: dict) -> None:
-        core.stream_report(self, usage)
-
-    def waited(self) -> "float | None":
-        """Секунды ожидания карты для страницы; не ждём — None."""
-        return None if self.card_wait is None else clock.NOW() - self.card_wait[0]
-
-    def _card_gateway(self) -> bool:
-        """503 значит «карта занята» только у шлюза студии: srvllm и s06 (у облака — отказ его словами)."""
-        return self.conn.kind == "srvllm" or self.conn.s06
-
-    def _card_free(self) -> None:
-        """Шлюз принял запрос: ожидание карты кончилось — страница прячет плашку (`wait {}`)."""
-        core.dialog_card_accepted(self)
 
     async def _wait_card(self) -> "str | None":
         """503 шлюза: событие `wait {seconds}` и пауза RETRY_SEC; итог — слова ошибки (ждём дольше WAIT_MAX_SEC)
@@ -199,8 +60,7 @@ class StreamTask:
         if failure is not None:
             return failure
         await clock.SLEEP(chat_limits.RETRY_SEC)
-        self.deadline += clock.NOW() - now
-        self.part_deadline += clock.NOW() - now      # и срок идущей части
+        self._after_card_wait(now)
         return None
 
     async def _free_images(self) -> None:
@@ -211,56 +71,12 @@ class StreamTask:
         chat_limits.log.info("чат %s: ответ %s — освобождаю модели картинок", self.chat_id[:8], self.message_id[:8])
         await images.free_models(self.conn)
 
-    def put(self, kind: str, data) -> None:
-        if self.listening:
-            self.queue.put_nowait((kind, data))
-
     async def _pings(self) -> None:
         while True:
             self.fresh = False
             await clock.SLEEP(chat_limits.PING_SEC)
             if not self.fresh:
                 self.put("ping", None)
-
-    def _save(self) -> None:
-        """Идущий ответ — в базу не чаще SAVE_SEC: текст, рассуждение и его секунды."""
-        core.dialog_checkpoint(state.DB, self, clock.NOW(), chat_limits.SAVE_SEC)
-
-    def _delta(self, text: str) -> None:
-        core.stream_delta(state.DB, self, text, clock.NOW, chat_limits.SAVE_SEC)
-
-    def thought_out(self) -> "tuple[str | None, float | None]":
-        """Рассуждение для базы и страницы: (текст, секунды с идущим отрезком); не было или скрыто — (None, None)."""
-        return core.turn_thought(self, clock.NOW)
-
-    def _think_end(self) -> None:
-        """Отрезок рассуждения кончился (пошёл текст ответа, кончился круг): его секунды — в сумму."""
-        core.turn_thought_end(self, clock.NOW)
-
-    def _think(self, piece: str) -> "str | None":
-        """Кусок рассуждения модели; итог — слова ошибки (предел) или None. Видно — текстом в `reasoning` и
-        событием `think` (первый кусок отрезка — нового круга или после текста — через пустую строку); сверх
-        REASONING_MAX — обрезано: кнопка включена — ответ остановлен, у модели без кнопки — пометка REASONING_CUT,
-        дальше рассуждение не идёт и не хранится, а ответ дочитывается. Кнопка выключена (`thinking is False`) —
-        текст не идёт и не хранится, только `think {}` не чаще THINK_EVERY_SEC; сверх STRAY_MAX знаков — петля."""
-        return core.stream_reasoning(self, piece, clock.NOW(), chat_limits, sections.is_local)
-
-    def _request(self, offer: bool) -> list[dict]:
-        """Сообщения запроса: с tools — к системному сообщению (chat_system.base) дописаны записки Studio
-        (кусок 4: WEB_NOTE, chat_system.MCP_NOTE); блок MCP (кусок 5, `mcp_rules`) — во всех кругах хода;
-        копией, история (`self.messages`) не меняется."""
-        return core.turn_request_messages(self, offer, web.specs, chat_limits, chat_system.MCP_NOTE)
-
-    def _fit(self, step: dict) -> dict:
-        """Освободить место для нового результата за счёт ранних результатов этого ответа. Если его всё равно
-        мало, обрезать новый результат с CUT_CONTEXT; при остатке меньше 500 знаков — ошибка NO_ROOM."""
-        return core.turn_fit_result(self, step, chat_limits)
-
-    def _compact_tool_results(self, budget: int, *, offer: bool) -> int:
-        """Сократить только текст сообщений tool, от старых к новым. Сохранённые шаги и пары вызовов не меняются.
-        У завершённых ходов результаты уже свёрнуты в обычные сообщения `compose`. Итог — токены запроса."""
-        return core.compact_tools(self.messages, self._request(offer), self.ratio, self.spec_size, budget,
-                                  chat_core.HISTORY_RESULT_CHARS, chat_core.TOOL_CONTEXT_CUT)
 
     async def _round(self, payload: dict, offer: bool, builtin_only: bool = False, *,
                      silent: bool = False, part: bool = False) -> "tuple[str | None, str | None, list[chat_context.ToolCall], str]":
@@ -331,15 +147,6 @@ class StreamTask:
         return core.stream_round_result(self, stream, usage, sent, silent, calls,
                                         (chat_context.note_usage, chat_context.ToolCall, chat_limits.MODEL_ABORTED))
 
-    def _short_reasoning(self, payload):
-        return core.dialog_short_reasoning(self, payload, sections.is_local)
-
-    def _recovery(self, stage):
-        core.dialog_recovery_event(self, stage)
-
-    def _answer_limit_too_big(self) -> bool:
-        return core.turn_output_full(self.params, self.limit, chat_limits.RESERVE_TOKENS)
-
     async def _compact(self, specs, force: bool = False):
         """Сжать только завершённые старые ходы, оставив запрос и вызовы текущего хода целиком. `force` — шлюз
         отказал по длине (`TOO_LONG`): сжать всё до сообщения хода (`history_end`) без проверки «и так помещается»;
@@ -367,59 +174,12 @@ class StreamTask:
         self._recovery(None)
         return None
 
-    def _retain_summary(self, summary, seed, turns):
-        handlers = mcp_sections.chat_text_layout, chat_core._document, chat_skills.human, chat_handoff.retain
-        return core.stream_retain_summary(state.DB, self, summary, seed, turns, chat_limits.SUMMARY_TOKENS, handlers)
-
     async def _summarize(self, transcript: str, batch: int, seed: str) -> "tuple[str | None, str | None]":
         """Пересказ расшифровки партиями: первая получает прежний пересказ `seed`, каждая следующая — итог
         прежней. Годен ответ с `ending` `stop` или `length` (оборванный по длине пересказ лучше никакого) и
         непустым текстом. Итог — (пересказ, None) или (None, слова): 503 шлюза — SUMMARY_BUSY, отказ модели — его
         слова, пустой или оборванный ответ — None. Партия — знаки окна по отношению хода (`ratio`, `_summary_plan`)."""
-        self._recovery("summary")
-        batches = core.SummaryBatches(transcript, batch, seed, int(chat_limits.SUMMARY_TOKENS * self.ratio))
-        while item := batches.next(chat_limits):
-            openai = self.conn is not None and capabilities.profile(self.conn) == "openai"
-            thinking = self.mcp_model_sid is not None and mcp_sections.chat_controls(self.mcp_model_tool)["thinking_ok"]
-            model = model_options.api_id(self.conn, "chat", self.model)
-            payload = self._short_reasoning(core.summary_request(*item, model, openai, thinking, chat_limits))
-            error, ending, _, text = await self._round(payload, False, silent=True)
-            if failure := batches.accept(error, ending, text, chat_limits):
-                return failure
-        return batches.summary, None
-
-    def _continue(self, partial):
-        if self.recovery == "continue" and not partial:
-            return
-        core.continue_request(self.messages, partial, chat_limits.CONTINUE_NOTE)
-        self._recovery("continue")
-
-    def _held(self) -> list[str]:
-        """Инструменты, чьи аргументы Cleaner отдаёт с заменами (`X-Cleaner-Hold-Tools`): «Интернет» хода (`web.NAMES`
-        включённых видов) и веб-инструменты MCP (пометка «интернет»): поиск уходит без настоящих данных."""
-        return core.held_tools(web.NAMES, self.tools, self.mcp.open_world if self.mcp else ())
-
-    def _cleaner_request(self, response: httpx.Response) -> None:
-        """id запроса Cleaner этого круга — у ответа «<чат Cleaner>/<запрос>»; последний круг перезаписывает прежний."""
-        found = response.headers.get(cleaner_route.REQUEST_HEADER, "")
-        core.dialog_store_request(state.DB, self, found, cleaner_route.request_value)
-
-    def _cut_time(self) -> str:
-        """Срок ответа (STREAM_TOTAL_SEC, у ответа по частям — PARTS_TOTAL_SEC) вышел: пометка в текст, слова ошибки."""
-        self.answer.append(chat_limits.CUT_TIME_PARTS if self.long else chat_limits.CUT_TIME)
-        return chat_limits.TIME_WORDS
-
-    def _web_on(self) -> bool:
-        """«Интернет» диалога ещё включён (кнопку могли нажать посреди ответа, диалог — удалить), защищённый
-        источник в нём не срабатывал и флажок «Веб только через Cleaner» ход пускает (`cleaner_route.web_allowed`)."""
-        return core.dialog_can_search(state.DB, self.chat_id, self.conn, cleaner_route.web_allowed)
-
-    def _protect(self) -> None:
-        """Вызов дошёл до защищённого источника (`mcp_client.Tools.reached_protected`, итог любой): «Интернет»
-        диалога выключен и больше не включается (`chats.protected_used`), веб-инструменты не предлагаются и в этом
-        ходе, личная память не пишется (chat_tools.MEMORY_PROTECTED)."""
-        core.dialog_protect(state.DB, self.chat_id, self)
-        chat_limits.log.info("чат %s: ответ %s — защищённый источник, «Интернет» выключен", self.chat_id[:8], self.message_id[:8])
+        return await execute(core.chat_summary_batches(self, transcript, batch, seed))
 
     async def _tools(self, calls: "list[chat_context.ToolCall]", text: str) -> "str | object | None":
         """Вызовы круга: в историю — сообщение модели с ними, затем исполнение (`_calls`)."""
@@ -444,19 +204,7 @@ class StreamTask:
         return batch.error
 
     async def _call_mcp(self, call, key, step, contract):
-        import mcp_files
-        try:
-            if step is None:
-                step = chat_records._sane_strings(await self.mcp.call(
-                    call.name, call.arguments, confirmed_contract=contract))
-                if "error" not in step:
-                    self.seen.add(key)  # вызов состоялся, даже если результат не помещается
-                step = self._fit(step)
-        finally:
-            if not self.protected and self.mcp.reached_protected():
-                self._protect()
-        await mcp_files.keep_results(self, step)
-        return step
+        return await execute(core.chat_call_mcp(self, call, key, step, contract))
 
     async def _call_web(self, call, primary):
         return await web.call(call.name, call.arguments, lambda: web.exa_key(self.user_id), self.tools, self.known,
@@ -499,18 +247,6 @@ class StreamTask:
             return
         chat_core._cap_images(self.messages, chat_core._max_images(self.conn, self.model))
 
-    def _polls(self, c: "chat_context.ToolCall") -> bool:
-        """Инструмент MCP с пометкой опроса (`_meta["studio/poll"]`, `mcp_sources.hints`): статус долгого задания —
-        законный повтор, его тот же вызов исполняется снова."""
-        return core.dialog_tool_polls(self.mcp, c)
-
-    def _seen_key(self, c: "chat_context.ToolCall") -> str:
-        """Ключ вызова для `seen`: sha256 имени и аргументов (JSON с сортировкой ключей). Инструмент MCP — по
-        серверу и имени инструмента: продолжение после паузы может назвать функцию иначе (`mcp_client.tool_name`
-        нумерует совпадения по порядку набора)."""
-        args = web.args_of(c.arguments or "{}")
-        return core.stream_call_key(c, self.mcp.calls if self.mcp else {}, args)
-
     async def _resume(self) -> "str | object | None":
         """Продолжение после паузы: вызов, на котором она стояла, — по ответу пользователя («Запустить» — исполнить
         без нового вопроса; отказ и ответ на вопрос — шаг словами, chat_pending.resume_step), затем оставшиеся вызовы
@@ -530,13 +266,6 @@ class StreamTask:
             return chat_limits.STORAGE
         calls, start = core.chat_resume_calls(self, r, chat_context.ToolCall, chat_pending.resume_step, chat_core._for_model)
         return await self._calls(calls, start)
-
-    def _step(self, step: dict) -> None:
-        """Шаг ответа — в `steps` и сразу в `messages.tools`; в журнал — только вид и итог. Шаг, уже лежащий в `steps`
-        (тот же объект: шаг части получает итог), — только запись. Внутри части шаг хранится копией с `"part": n` и
-        пустым `text` (ключ нужен прежнему compose при откате): следующим ходам итог идёт шагом самой части."""
-        outcome = core.stream_step(state.DB, self, step)
-        chat_limits.log.info("чат %s: ответ %s — шаг %s: %s", self.chat_id[:8], self.message_id[:8], step["kind"], outcome)
 
     async def _mcp_round(self, payload, *, silent, part):
         import chat_parts
@@ -572,31 +301,7 @@ class StreamTask:
         """Инструменты выбранных MCP (mcp_client.Tools.discover), затем ответ модели. Сервер, что не ответил, —
         шаг-ошибка с его именем (событие `tool` с `skipped`: страница перечитает ответ, не крутя плашку); ответ
         идёт с остальными инструментами."""
-        import mcp_files
-        self.mcp = mcp_client.Tools(self.user_id, self.chat_id, self.mcp_ids, explicit=self.mcp_explicit,
-                                    conn=self.conn, model=self.model)
-        self.protected = protected_policy.dialog(self.user_id, self.chat_id)
-        if self.protected and self.conn is not None and not protected_policy.api_model_trusted(self.conn):
-            return chat_limits.PROTECTED_OUT
-        if self.protected:
-            self.tools = []
-        try:
-            if self.conn is None or not self.conn.cleaner:
-                await self.mcp.discover()
-                self.tools = self.mcp.adopt_search(self.tools)
-                # продолжение после паузы: эти шаги ответ уже записал до неё
-                core.stream_notes(self, self.mcp.failed, self.mcp.notes, ())
-                # файлы диалога на серверы с пометкой `studio/chat-files` и согласием (mcp_files.sync)
-                notes, steps = ([], []) if self.conn is not None and self.conn.routed else await mcp_files.sync(self, self.mcp.found)
-                core.stream_notes(self, (), (), steps)
-                self.mcp_rules = chat_system.mcp_block(self.mcp.instructions, notes)
-            return await self._read_model()
-        except HTTPException as exc:
-            return _http_message(exc)
-        finally:
-            if self.mcp_model_sid is not None:
-                self._recovery(None)
-            await self.mcp.close()
+        return await execute(core.chat_read_answer(self))
 
     async def _read_model(self) -> str | None:
         """Ответ модели до конца; итог — слова ошибки или None. Конец — `[DONE]` или `finish_reason`:
@@ -628,109 +333,20 @@ class StreamTask:
             result = await operation
         return rounds.error
 
-    def _fallback_calls(self, text: str, ending) -> "tuple[str, list[chat_context.ToolCall]]":
-        if not core.round_text_calls(self, text, ending, sections.is_local):
-            return text, []
-        return chat_context._text_calls(text)
-
     async def _await_scans(self) -> str | None:
         """Ход со сканом: ждать документы раз в SCAN_POLL_SEC (событие `ocr` — при смене страниц без слоя),
         затем — пока раннер распознавания освобождает карту (ocr.idle), и только тогда контекст (compose,
         фото, дата) и предел модели. Итог — слова ошибки (документ не распознан, не помещается) или None.
         Отмена хода (не остановка службы) отменяет ждущие в очереди документы, идущий дорабатывает."""
-        import ocr
-        chat_limits.log.info("чат %s: ответ %s — жду скан (%d док.)", self.chat_id[:8], self.message_id[:8], len(self.scans))
-        query = core.turn_scan_query(self.scans)
-        deadline = clock.NOW() + chat_limits.SCAN_IDLE_SEC
-        try:
-            while True:
-                status, deadline = core.stream_scan_status(state.DB, self, query, deadline, ocr, clock.NOW, chat_limits)
-                if status == "ready":
-                    break
-                if status == "failed":
-                    chat_limits.log.info("чат %s: ответ %s — скан не распознан", self.chat_id[:8], self.message_id[:8])
-                if status != "wait":
-                    return self.content
-                await clock.SLEEP(chat_limits.SCAN_POLL_SEC)
-        except asyncio.CancelledError:
-            # «Остановить» ответа отменяет только ждущие в очереди документы; идущий дорабатывает — распознанное
-            # уже стоило минут карты, и «Ответить заново» возьмёт его текст. Остановка службы: документы прервёт
-            # ocr.stop
-            if not self.shutdown:
-                for scan_id in self.scans:
-                    row = core.dialog_scan_state(state.DB, scan_id)
-                    if row is not None and row["state"] == "queued":
-                        await ocr.request_cancel(self.user_id, scan_id)
-            raise
-        finally:
-            self.scan_state = None
-        self.cut, _ = chat_context._excerpt_plan(self.user_id, self.chat_id, self.user_message_id, self.model,
-                                    chat_core._max_images(self.conn, self.model), self.system, self.limit,
-                                    bool(knowledge.chat_kbs(self.user_id, self.chat_id)),
-                                    vectors=knowledge.vectors_for(self.conn, protected=protected_policy.dialog(
-                                        self.user_id, self.chat_id)), ratio=self.ratio, extra=self.spec_size)
-        if self.tools:
-            self.known = chat_context._known_links(self.chat_id)
-        return await self._context()
+        return await execute(core.chat_await_scans(self))
 
     async def _context(self) -> str | None:
         """Контекст хода в потоке (`_turn_context`): знания, предел, фото. Итог — слова ошибки (не помещается,
         хранилище) или None."""
-        found = []
-        try:
-            self.messages = await chat_context._turn_context(self.user_id, self.chat_id, self.user_message_id, self.model,
-                                                self.conn, self.system, self.limit, self.cut, self.knowledge_cache,
-                                                self.photos, ratio=self.ratio, extra=self.spec_size, found=found,
-                                                mcp_model=self.mcp_model_sid is not None)
-        except HTTPException as exc:
-            return _http_message(exc)
-        except OSError as e:
-            chat_limits.log.warning("чат %s: вложение не прочиталось (%s)", self.chat_id[:8], type(e).__name__)
-            return chat_limits.STORAGE
-        step = chat_context._knowledge_step(found)
-        if step is not None:                         # события нет: шаг придёт с перечитанным диалогом
-            self._step(step)
-        return None
+        return await execute(core.chat_stream_context(self))
 
     async def run(self) -> None:
-        pings = asyncio.create_task(self._pings())
-        error = None
-        try:
-            if self.scans:
-                error = await self._await_scans()
-            elif self.search:
-                error = await self._context()
-            if error is None:
-                error = await self._read()
-            status = "done" if error is None else "error"
-        except asyncio.CancelledError:               # кнопка «стоп», «Не ждать» или остановка службы
-            status, error = core.turn_cancelled(self.shutdown, self.gave_up, chat_limits.GAVE_UP)
-        except Exception as e:                       # noqa: BLE001 — ответ не должен висеть
-            status, error = "error", f"сбой службы: {type(e).__name__}"
-        finally:
-            pings.cancel()
-        self.card_wait = None
-        thought = self.thought_out()
-        metrics = self.metrics()
-        try:
-            try:
-                finished = await chat_records._finish_answer(self.user_id, self.message_id, self.chat_id,
-                                                self.content + (chat_limits.INTERRUPTED if self.shutdown else ""), status,
-                                                *thought, error=error if status == "error" else None, **metrics)
-            except HTTPException as e:
-                status, error = "error", e.detail.get("message", chat_limits.STORAGE) if isinstance(e.detail, dict) else chat_limits.STORAGE
-                finished = chat_records._finish(self.message_id, self.chat_id, self.content, status, *thought, error=error, **metrics)
-            if finished and status != "stopped" and not self.shutdown and not self.paused:
-                chat_context._answered(self, status)
-        except Exception as e:                       # noqa: BLE001 — ответ не должен остаться в STREAMS
-            status, error = "error", f"сбой службы: {type(e).__name__}"
-            chat_limits.log.warning("чат %s: ответ %s — итог не записан (%s)", self.chat_id[:8], self.message_id[:8],
-                        type(e).__name__)
-        finally:
-            if chat_limits.STREAMS.get(self.message_id) is self:
-                del chat_limits.STREAMS[self.message_id]
-        chat_limits.log.info("чат %s: ответ %s — %s", self.chat_id[:8], self.message_id[:8], status)
-        self.put(*core.turn_dispatch_result(status, error, thought[1], metrics))
+        await execute(core.chat_run_stream(self))
 
 
 _sse = core.stream_sse
@@ -775,8 +391,7 @@ class _EventStream(StreamingResponse):
         try:
             await super().__call__(scope, receive, send)
         finally:
-            self.st.listening = False
-            self.st.queue = asyncio.Queue()              # непрочитанное — прочь
+            self.st.disconnect()
             await self.body_iterator.aclose()           # генератор без finally: отмена не мешает
 
 

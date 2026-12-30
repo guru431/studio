@@ -87,7 +87,7 @@ pub(super) fn mcp_model_current(
 }
 
 #[pyfunction]
-fn mcp_cancel_allowed(
+pub(super) fn mcp_cancel_allowed(
     uid: &Obj<'_>,
     sid: &Obj<'_>,
     current: &Obj<'_>,

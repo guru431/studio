@@ -111,7 +111,10 @@ fn recycle_after_confirmation<'py>(
 }
 
 #[pyfunction]
-fn recycle_outcome<'py>(done: &Bound<'py, PySet>, left: &Bound<'py, PySet>) -> PyResult<D<'py>> {
+pub(super) fn recycle_outcome<'py>(
+    done: &Bound<'py, PySet>,
+    left: &Bound<'py, PySet>,
+) -> PyResult<D<'py>> {
     let purged = done.call_method1("difference", (left,))?.len()?;
     let result = obj!(done.py(),"purged"=>purged);
     if !left.is_empty() {

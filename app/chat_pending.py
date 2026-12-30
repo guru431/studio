@@ -19,7 +19,6 @@
    2026-11-25-studio-skills-status-local-models, п. 20): интервал и тихие часы — «О чём уведомлять» устройства."""
 import asyncio
 import logging
-import uuid
 from typing import Literal
 
 from cryptography.fernet import InvalidToken
@@ -46,7 +45,7 @@ import sections
 import state
 import upstream
 import web
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api")
@@ -95,13 +94,7 @@ def _target(task, name: str) -> "list | None":
 async def pause(task, kind: str, call, view: dict) -> str:
     """Пауза хода `task` (`chat_stream.StreamTask`) на вызове `call`: строка `chat_pending`, событие `pending {id, kind,
     ...view}`; `task.paused` — её id, ход кончается статусом `done` (`chat_stream.StreamTask._calls`)."""
-    pid = uuid.uuid4().hex
-    # Картинки в паузе храним ссылками на media. Продолжение прочитает файлы заново.
-    payload = core.paused_turn(task, call, view, chat_core.photo_refs(task.messages, task.photos), _target)
-    core.pending_save(state.DB, pid, task, kind, payload, view, (security.encrypt, clock.NOW, waiting_step))
-    notify(task.user_id, task.chat_id)               # push вида `ask` без содержимого
-    log.info("чат %s: ответ %s — пауза %s (%s)", task.chat_id[:8], task.message_id[:8], pid[:8], kind)
-    return pid
+    return core.chat_pause(task, kind, call, view)
 
 
 def waiting_step(kind: str, view: dict) -> dict:
@@ -145,20 +138,7 @@ def supersede(chat_id: str) -> None:
 
 @router.post("/chats/{chat_id}/pending/{pending_id}")
 async def answer_pending(chat_id: str, pending_id: str, body: PendingIn, request: Request):
-    uid = request.state.user.id
-    row = chat_core._chat_row(uid, chat_id)
-    if (receipt := core.chat_pause_receipt(state.DB, chat_id, pending_id, body)) is not None:
-        return receipt
-    pending, payload, answer, conn, model, sid = core.chat_pause_input(state.DB, uid, row, pending_id, body)
-    if sid is not None:
-        item, model_tool = await mcp_sections.check_chat_model(uid, sid, model)
-        target = core.chat_pause_endpoint(payload, item, model_tool)
-        limit = await mcp_sections.chat_model_window(uid, sid, model)
-    else:
-        limit = await chat_context.model_window(conn, model, sending=True)
-        model_tool = target = None
-    return core.chat_pause_commit(state.DB, request, row, pending_id, body,
-                                  (conn, pending, payload, answer), (target, model_tool, limit))
+    return await execute(core.chat_answer_pending(chat_id, pending_id, body, request))
 
 
 def resume_step(kind: str, action: str, answer: "str | None", view: dict) -> dict:

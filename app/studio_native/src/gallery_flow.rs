@@ -105,7 +105,7 @@ pub(super) fn photo_variants<'py>(
 }
 
 #[pyfunction]
-fn photo_need_input(job: &Value<'_>) -> PyResult<bool> {
+pub(super) fn photo_need_input(job: &Value<'_>) -> PyResult<bool> {
     Ok(job.getattr("resumed")?.is_truthy()?
         && (job.getattr("source_media_id")?.is_truthy()?
             || job.getattr("mask_media_id")?.is_truthy()?)
@@ -136,7 +136,7 @@ pub(super) fn photo_done_cancelled(
 }
 
 #[pyfunction]
-fn photo_release_plan<'py>(
+pub(super) fn photo_release_plan<'py>(
     job: &Value<'py>,
     cancelled: bool,
     words: &Value<'py>,

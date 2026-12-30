@@ -1,13 +1,11 @@
 """Project folders and files, stored in Studio media. Files from chat history follow their chat."""
 import asyncio
 import logging
-from pathlib import PurePosixPath
 import sqlite3
-import tempfile
 import unicodedata
 from typing import Any
 import uuid
-from urllib.parse import unquote, urlencode
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
@@ -27,7 +25,7 @@ import office_preview
 import operations
 import protected_policy
 import state
-from studio_native import core
+from studio_native import core, execute
 
 router = APIRouter(prefix="/api/chat-projects/{pid}/files")
 CHAT_FILES = "chats"
@@ -206,27 +204,7 @@ def _pending_index(pid=None, *, after=0):
 
 
 async def _index_file(row):
-    source = core.project_index_source(row, PurePosixPath, documents.SUFFIXES, office_preview.EXTENSIONS, protected_media)
-    if source is None:
-        return ""
-    name, suffix, convert = source
-    try:
-        data = await asyncio.to_thread(core.personal_preview_file, media.path(row["user_id"], row["media_id"]),
-                                       documents.DOC_MAX)
-        if not data:
-            return ""
-        if convert:
-            data, name = await office_preview.convert(data, suffix), "preview.pdf"
-        return await asyncio.to_thread(documents.extract, name, data)
-    except documents.DocumentError as error:
-        if error.status == 429:
-            raise
-        if str(error) == documents.SCAN:
-            return ""
-        log.info("поиск проекта: файл не проиндексирован")
-        return None
-    except (OSError, HTTPException, office_preview.PreviewError):
-        return None
+    return await execute(core.project_extract_text(row))
 
 
 async def _run_indexer():
@@ -241,20 +219,7 @@ async def _run_indexer():
 
 async def _index_pass() -> bool:
     """Вернуть True при временной занятости обработчиков. Файл остаётся в очереди."""
-    after = 0
-    while row := _pending_index(after=after):
-        after = row["seq"]
-        try:
-            text = await _index_file(row)
-        except documents.DocumentError:
-            return True
-        except Exception as exc:
-            log.warning("поиск проекта: ошибка индексирования (%s)", type(exc).__name__)
-            text = None
-        if core.project_index_complete(state.DB, documents.DOC_MAX, row, text, protected_media, clock.NOW):
-            continue
-        await asyncio.sleep(0)
-    return False
+    return await execute(core.project_index_pass())
 
 
 def index_project_files(pid=None):
@@ -329,20 +294,7 @@ def stop_uploads(uid):
 
 
 async def receive_block(uid, request, part):
-    key, bounds, receipt = part
-    raw = await forms.read_body(request, BLOCK)
-    checks = operations.check, chat_projects.access, _folder, _error
-    callbacks = tempfile.TemporaryFile, state.CFG.tmp_dir, asyncio.get_running_loop, discard_partial
-    item, block_hash = core.project_receive_block(PARTIAL, uid, key, raw, bounds, checks, callbacks)
-    if block_hash is not None:
-        try:
-            from async_file import file_io
-            await file_io(core.project_write_block, item["file"], bounds[0], raw)
-        finally:
-            core.project_release_block(PARTIAL, uid, item, False)
-        auth.recheck(request)
-    core.project_accept_block(PARTIAL, uid, item, block_hash, receipt, _error)
-    return item
+    return await execute(core.project_receive_task(uid, request, part))
 
 
 async def staged_blocks(item):
@@ -355,30 +307,7 @@ async def staged_blocks(item):
 
 @router.post("/upload", status_code=201)
 async def upload(pid: str, request: Request):
-    uid = request.state.user.id
-    checks = operations.check, chat_projects.access, _folder, _name, unquote, _error
-    parent, name, mime, mtime, part = core.project_upload_start(
-        uid, pid, request.headers, (UPLOAD_MAX, BLOCK), (my_files.PREVIEW_MEDIA, my_files.PREVIEW_TEXT), checks)
-    staged = None
-    try:
-        if part is not None:
-            staged = await receive_block(uid, request, part)
-            if not staged["busy"]:
-                return {"size": staged["offset"], "done": False}
-        mid = await media.save_stream(uid, staged_blocks(staged) if staged else request.stream(), mime, name, UPLOAD_MAX)
-    except media.TooBig:
-        raise _error(413, "too_large", "файл больше 1 ГиБ") from None
-    except (OSError, media.StorageError):
-        raise HTTPException(503, forms.STORAGE) from None
-    finally:
-        if staged and staged["busy"]:
-            core.project_release_block(PARTIAL, uid, staged, True)
-    try:
-        checks = auth.recheck, operations.check, chat_projects.access, _folder, _insert
-        return core.project_upload_commit(uid, pid, request, (parent, name, mid, mtime), staged, checks)
-    except BaseException:
-        await media.delete_async(uid, mid)
-        raise
+    return await execute(core.project_upload_task(pid, request))
 
 
 @router.post("/from-section", status_code=201)

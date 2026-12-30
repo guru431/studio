@@ -15,6 +15,9 @@ use pyo3::types::{PyBytes, PyDict, PyList};
 type Checks<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 type Download<'py> = (Obj<'py>, Option<(String, Option<String>)>);
 
+#[path = "directory_run.rs"]
+mod run;
+
 // Учётные данные каталога необходимы только для запроса метаданных.
 // При переходе к файлу отправляем новый запрос без cookie и тела.
 enum BookStep {
@@ -320,6 +323,7 @@ fn catalogue_response_route<'py>(
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    run::register(m)?;
     m.add_class::<CatalogueDownload>()?;
     m.add_function(wrap_pyfunction!(reference_request, m)?)?;
     m.add_function(wrap_pyfunction!(reference_result, m)?)?;

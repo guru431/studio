@@ -16,7 +16,7 @@ pub(super) fn translation_job_detail<'py>(
 }
 
 #[pyfunction]
-fn translation_set_origin<'py>(
+pub(super) fn translation_set_origin<'py>(
     db: &Obj<'py>,
     language: &Obj<'py>,
     translation: &Obj<'py>,
@@ -50,7 +50,10 @@ fn translation_page_states<'py>(db: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<O
 }
 
 #[pyfunction]
-fn translation_job_record<'py>(db: &Obj<'py>, translation: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn translation_job_record<'py>(
+    db: &Obj<'py>,
+    translation: &Obj<'py>,
+) -> PyResult<Obj<'py>> {
     db.one("SELECT * FROM translations WHERE id = ?", (translation,))
 }
 

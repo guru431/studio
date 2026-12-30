@@ -45,7 +45,7 @@ import connections
 import documents
 import operations
 import protected_policy
-from studio_native import core
+from studio_native import core, execute
 import sections
 import state
 import upstream
@@ -179,12 +179,8 @@ async def _post(conn, path: str, body: dict, timeout: float) -> dict:
 
 async def embed(texts: list[str], timeout: float = TIMEOUT_SEC, *, internal=False) -> list[bytes]:
     """Векторы текстов (`POST <api>/embeddings` пачками по EMBED_BATCH); нет источника или отказ — SourceError."""
-    conn, batches = core.knowledge_embedding_requests(_source_conn(internal=internal), texts, EMBED_BATCH, SourceError)
-    out = []
-    for payload in batches:
-        reply = await _post(conn, "/embeddings", payload, timeout)
-        core.knowledge_embedding_reply(out, payload, reply, SourceError)
-    return out
+    return await execute(core.knowledge_embed(_source_conn(internal=internal), texts, EMBED_BATCH,
+                                               timeout, SourceError, _post))
 
 
 async def rerank(query: str, docs: list[str], *, internal=False) -> list[float]:
@@ -228,19 +224,7 @@ async def stop_user(uid):
 
 
 async def _drain() -> None:
-    global ACTIVE_USER
-    while True:
-        pending = core.knowledge_worker_next(state.DB)
-        if pending is None:
-            return
-        doc_id, ACTIVE_USER = pending
-        try:
-            await _vectors(doc_id)
-        except Exception as exc:
-            core.knowledge_index_state(state.DB, "error", doc_id)
-            log.warning("знания: ошибка индексирования (%s)", type(exc).__name__)
-        finally:
-            ACTIVE_USER = None
+    await execute(core.knowledge_drain())
 
 
 def complete_text(doc_id: str, conn=None) -> bool:
@@ -249,16 +233,7 @@ def complete_text(doc_id: str, conn=None) -> bool:
 
 async def _vectors(doc_id: str) -> None:
     """Векторы кусков документа пачками; документ удалили — пачки пишутся мимо, обработчик идёт дальше."""
-    batches = core.IndexBatches(state.DB, doc_id, CHUNK_CHARS, OVERLAP)
-    vectors = None
-    try:
-        while batch := batches.advance(state.DB, vectors, INDEX_QUERIES["active"], EMBED_BATCH,
-                                        _source_conn, _private_attachment):
-            texts, internal = batch
-            vectors = await embed(texts, internal=internal)
-    except SourceError as e:
-        if batches.failed(state.DB, e.code):
-            log.warning("знания: документ %s — векторы не получены (%s)", doc_id[:8], e.code)
+    await execute(core.knowledge_index_batches(doc_id, CHUNK_CHARS, OVERLAP))
 
 
 def resume() -> None:
@@ -328,40 +303,19 @@ def _match(query: str) -> str:
     return core.fts_query(unicodedata.normalize("NFC", query), QUERY_WORDS, True)
 
 
-async def _vector(query: str, queries: tuple, cache: dict, *, internal=False) -> list[int]:
-    """Куски по близости векторов; нет источника или векторов — []. Вектор запроса — один на ход (`cache`: по
-    тексту запроса); источник в этом ходе уже отказал (`cache["down"]`) — не спрашивается."""
-    key = core.knowledge_vector_key(state.DB, query, queries, cache, internal, _source_conn)
-    if key is None:
-        return []
-    if key not in cache:
-        try:
-            cache[key] = (await embed([query], TURN_TIMEOUT_SEC, internal=internal))[0]
-        except SourceError as e:
-            cache["down"] = True
-            log.warning("знания: вектор запроса не получен (%s)", e.code)
-            return []
+async def _nearest(vector: bytes, queries: tuple) -> list[int]:
+    """Поиск по близости векторов с отдельным соединением в потоке чтения."""
     import db
     reader = db.reader(state.DB)
     def nearest():
         with reader() as conn:
-            return core.knowledge_vector_matches(conn, cache[key], queries, CANDIDATES)
+            return core.knowledge_vector_matches(conn, vector, queries, CANDIDATES)
     return await asyncio.to_thread(nearest)
 
 
 async def _search(uid: int, query: str, docs: dict, k: int, cache: dict, vectors: bool = True, *, internal=False) -> list[Hit]:
     """`vectors` False — только BM25: ни вектора запроса, ни переранжирования (`vectors_for`)."""
-    lookup = core.KnowledgeSearch(state.DB, query, docs, _match, CANDIDATES, vectors, internal)
-    similar = await _vector(query, lookup.queries, cache, internal=internal) if lookup.queries is not None else []
-    texts = lookup.rank(state.DB, similar, RRF_K, cache, _source_conn)
-    scores = None
-    if texts is not None:
-        try:
-            scores = await rerank(query, texts, internal=internal)
-        except SourceError as e:
-            cache["down"] = True
-            log.warning("знания: переранжирование не прошло (%s)", e.code)
-    return lookup.hits(scores, k, Hit)
+    return await execute(core.knowledge_search(query, docs, k, cache, vectors, internal))
 
 
 async def search(uid: int, query: str, *, kb_ids=(), attachment_ids=(), k: int = TOP_K,
@@ -422,7 +376,7 @@ async def for_turn(uid: int, chat_id: str, query: str, attachment_ids=(),
     (`adopt`; id вложения → текст выдержек), и блок найденного (пусто — ничего не нашлось). Вложения сообщения хода
     (`own`) — выдержками по вопросу (ничего — начало документа); прочие — началом (`heads`), а найденное по вопросу в
     них — в блок вместе с найденным в базах диалога: старое сообщение от нового вопроса не меняется (спека п. 34).
-    `cache` — общий на ход (`_vector`, отказ источника); `vectors` False — только BM25 (`vectors_for`). `found`
+    `cache` — общий на ход (вектор запроса, отказ источника); `vectors` False — только BM25 (`vectors_for`). `found`
     (список) получает куски, найденные по вопросу, — выдержки вложений хода и блок; начало документа, взятое за
     неимением совпадений, — нет (источники шага «Знания», спека 2026-11-25 п. 28)."""
     cache = {} if cache is None else cache

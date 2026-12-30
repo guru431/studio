@@ -1,7 +1,9 @@
 //! Порядок и ограничения каталога MCP. Материал для проверки полномочий читается сервером при каждом запросе.
 use crate::agent_json::json_decode;
+use crate::async_task::{Task, Value as Handle};
 use crate::discovery::{mcp_page, mcp_tool_valid};
 use crate::text::trim;
+use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
 use pyo3::types::PyString;
 use pyo3::types::{PyDict, PyList, PySet};
@@ -25,6 +27,36 @@ struct McpPages {
 
 #[pymethods]
 impl McpPages {
+    #[staticmethod]
+    fn collect(
+        py: Python<'_>,
+        session: Handle,
+        kind: String,
+        maximum: usize,
+        limits: Limits,
+        refused: Handle,
+    ) -> PyResult<Task> {
+        let mut pages = Self::new(py, kind, maximum, limits)?;
+        Ok(Task::new(move |io| async move {
+            io.wait(|py| session.bind(py).call_method0("ensure"))
+                .await?;
+            loop {
+                let response = io
+                    .wait(|py| session.bind(py).call_method1("rpc", pages.request(py)?))
+                    .await?;
+                let ready = Python::attach(|py| {
+                    pages
+                        .receive(response.bind(py), refused.bind(py))?
+                        .map(|page| page.into_py_any(py))
+                        .transpose()
+                })?;
+                if let Some(out) = ready {
+                    return Ok(out);
+                }
+            }
+        }))
+    }
+
     #[new]
     fn new(py: Python<'_>, kind: String, maximum: usize, limits: Limits) -> PyResult<Self> {
         Ok(Self {

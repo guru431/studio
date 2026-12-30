@@ -4,7 +4,7 @@ use crate::document_steps::{sheet_chart, sheet_conditions, slide_content};
 use crate::excel::{excel_row, write_sheet};
 use crate::office::{PackageNames, slide_picture};
 use crate::office_xml::{book_metadata, epub_sections, office_edit};
-use crate::packages::zip_entries;
+use crate::packages::{tar_contents, zip_entries};
 use crate::translation::office_part;
 use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyStopIteration, PyValueError};
 use pyo3::prelude::*;
@@ -251,6 +251,38 @@ fn office_unpack<'py>(
 }
 
 #[pyfunction]
+fn office_unpack_input<'py>(
+    name: &str,
+    data: &Value<'py>,
+    package: &Value<'py>,
+    limits: (usize, usize),
+    error: &Value<'py>,
+) -> PyResult<Vec<(String, Value<'py>)>> {
+    let py = data.py();
+    let (files, expanded) = limits;
+    if name.to_ascii_lowercase().ends_with(".zip") {
+        let archive = package.call1((data,))?;
+        let result = office_unpack(&archive, files, error);
+        archive.call_method0("close")?;
+        return result;
+    }
+    let stream = py.import("io")?.call_method1("BytesIO", (data,))?;
+    let archive = py.import("tarfile")?.call_method(
+        "open",
+        (),
+        Some(&obj!(py,"fileobj"=>stream,"mode"=>"r|*")),
+    )?;
+    let result = tar_contents(&archive, files, expanded, py.None().bind(py));
+    archive.call_method0("close")?;
+    match result {
+        Err(e) if e.is_instance_of::<pyo3::exceptions::PyOverflowError>(py) => {
+            Err(PyErr::from_value(error.call1((e.value(py).str()?,))?))
+        }
+        other => other,
+    }
+}
+
+#[pyfunction]
 pub(super) fn office_epub(
     archive: &Value<'_>,
     parse: &Value<'_>,
@@ -386,6 +418,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(office_copy, m)?)?;
     m.add_function(wrap_pyfunction!(office_pack, m)?)?;
     m.add_function(wrap_pyfunction!(office_unpack, m)?)?;
+    m.add_function(wrap_pyfunction!(office_unpack_input, m)?)?;
     m.add_function(wrap_pyfunction!(office_epub, m)?)?;
     m.add_function(wrap_pyfunction!(office_slides, m)?)?;
     m.add_function(wrap_pyfunction!(office_slide_image, m)?)?;

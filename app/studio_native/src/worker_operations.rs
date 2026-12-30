@@ -196,7 +196,7 @@ fn worker_problem(
 }
 
 #[pyfunction]
-fn worker_confirm_start(folder: &V<'_>, allowed: &V<'_>) -> PyResult<bool> {
+pub(super) fn worker_confirm_start(folder: &V<'_>, allowed: &V<'_>) -> PyResult<bool> {
     let cancel = child(folder, "cancel")?;
     match allowed.extract::<Option<bool>>()? {
         Some(true) => return Ok(!cancel.call_method0("exists")?.is_truthy()?),

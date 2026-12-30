@@ -100,7 +100,7 @@ fn scan_page_records<'py>(db: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<Obj<'py
 }
 
 #[pyfunction]
-fn scan_recognized_pages<'py>(db: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn scan_recognized_pages<'py>(db: &Obj<'py>, scan_id: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.all("SELECT n, text, detail, recognized FROM scan_pages WHERE scan_id = ? AND state IN ('done', \
         'layer') AND text IS NOT NULL", (scan_id,))
 }

@@ -35,7 +35,7 @@ import owui_tokens
 import push
 import state
 import upstream
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 
@@ -196,49 +196,14 @@ class Link:
             token = await owui_tokens.access(acc)
             target = await upstream.ws_target(acc, acc.base_url + SOCKET_PATH)
             self.transport = await CONNECT(target, {"User-Agent": USER_AGENT})
-        opening = await self._recv(CONNECT_WAIT_SEC)
         limits = MIN_SILENCE_SEC, MAX_SILENCE_SEC, SILENCE_SEC
-        await self.transport.send(core.owui_socket_open(self, opening, token, limits, _Dropped))
-        while True:
-            frame = await self._recv(CONNECT_WAIT_SEC)
-            reply, chats = core.owui_socket_step(self, frame, token, REFUSAL, _Dropped)
-            if reply is not None:
-                await self.transport.send(reply)
-            if chats is not None:
-                break
-        if self.turns:
-            for chat in chats:
-                pending = core.owui_pending_ids(self.turns, chat)
-                tasks = await owui.call(acc, "GET", f"/api/tasks/chat/{chat}")
-                core.owui_socket_resume(self, pending, tasks, upstream.json_body)
-            self._released()
-        self._set("up")
+        await execute(core.owui_join(self, token, CONNECT_WAIT_SEC, limits, REFUSAL, _Dropped))
         log.info("owui %d: соединение установлено", acc.id)
         core.owui_settled(self, asyncio.Event)
 
     async def _pump(self) -> bool:
         """Кадры сервера до обрыва (исключение) или простоя (`True`)."""
-        while True:
-            frame = await self._recv(self.silence)
-            reply, _ = core.owui_socket_step(self, frame, None, REFUSAL, _Dropped)
-            if reply is not None:
-                await self.transport.send(reply)
-                if reply != "3":
-                    log.info("owui %d: отказ обратному вызову", self.acc.id)
-            await self._rejoin()
-            if self._idle():
-                return True
-
-    async def _rejoin(self) -> None:
-        """Рабочий токен сменился (обновление здесь или в REST-запросе) — сокету новый токен."""
-        try:
-            token = await owui_tokens.access(self.acc)
-        except owui_tokens.Unavailable as e:       # токен ещё жив; следующий кадр попробует снова
-            log.info("owui %d: токен не обновлён (код %s)", self.acc.id, e.code)
-            return
-        if token != self.sent_token:
-            await self.transport.send(core.owui_wire_token(token, True))
-            self.sent_token = token
+        return await execute(core.owui_pump(self, REFUSAL, _Dropped))
 
     def _release(self, event: dict) -> None:
         """Ответ из Студии кончился (итог, ошибка, пауза или конец ответа в чате) — он больше не держит сокет.

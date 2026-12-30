@@ -235,7 +235,7 @@ pub(crate) fn chat_photo_url(py: Python<'_>, data: &[u8], mime: &str) -> String 
 }
 
 #[pyfunction]
-fn turn_cancelled<'py>(
+pub(super) fn turn_cancelled<'py>(
     shutdown: bool,
     gave_up: bool,
     words: Value<'py>,
@@ -251,7 +251,7 @@ fn turn_cancelled<'py>(
 }
 
 #[pyfunction]
-fn turn_dispatch_result<'py>(
+pub(super) fn turn_dispatch_result<'py>(
     status: &str,
     error: &Value<'py>,
     seconds: &Value<'py>,

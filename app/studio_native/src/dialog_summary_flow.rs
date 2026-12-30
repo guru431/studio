@@ -1,4 +1,5 @@
 //! Граница пересказа, разрешение на отправку истории и выбор последнего сообщения для продолжения.
+use crate::async_task::{Io, Task, Value};
 use crate::chat_submission::rejected;
 use crate::dialog_inputs::dialog_last_skill;
 use crate::dialog_messages::{dialog_before_turn, dialog_has_answer, dialog_latest_choice};
@@ -6,10 +7,11 @@ use crate::dialog_queries_live::dialog_messages_in_order;
 use crate::dialog_state::{dialog_last_user, dialog_summary_prefix};
 use crate::dialog_streaming::dialog_protect;
 use crate::history::summary_turns;
+use crate::project_content::content_summary;
 use crate::sqlite::Obj;
 use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyTuple};
+use pyo3::types::{PyDict, PyList, PySlice, PyTuple};
 
 type List<'py> = Bound<'py, PyList>;
 type Handlers<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
@@ -423,7 +425,208 @@ fn chat_summary_result<'py>(
     Err(rejected(&app, 502, "upstream", message)?)
 }
 
+async fn summary_task(io: &Io, uid: &Value, row: &Value) -> PyResult<Value> {
+    let (model, sid) = Python::attach(|py| -> PyResult<_> {
+        let row = row.bind(py);
+        py.import("chat_core")?
+            .call_method1("_busy", (row.get_item("id")?,))?;
+        Ok((
+            row.get_item("model")?.unbind(),
+            row.get_item("mcp_model_sid")?.extract::<Option<Value>>()?,
+        ))
+    })?;
+    let (conn, limit, target, tool) = if let Some(sid) = sid {
+        let result = io
+            .wait(|py| {
+                py.import("mcp_sections")?
+                    .call_method1("check_chat_model", (uid, &sid, &model))
+            })
+            .await?;
+        let (target, tool) = Python::attach(|py| -> PyResult<_> {
+            let item = result.bind(py).get_item(0)?;
+            let target = py
+                .import("chat_records")?
+                .call_method1("_mcp_chat_endpoint", (item,))?;
+            Ok((target.unbind(), result.bind(py).get_item(1)?.unbind()))
+        })?;
+        let limit = io
+            .wait(|py| {
+                py.import("mcp_sections")?
+                    .call_method1("chat_model_window", (uid, &sid, model))
+            })
+            .await?;
+        (Python::attach(|py| py.None()), limit, target, tool)
+    } else {
+        let conn = Python::attach(|py| {
+            chat_summary_connection(uid.bind(py), row.bind(py)).map(Bound::unbind)
+        })?;
+        let limit = io
+            .wait(|py| {
+                py.import("chat_context")?.call_method(
+                    "model_window",
+                    (&conn, model),
+                    Some(&obj!(py, "sending"=>true)),
+                )
+            })
+            .await?;
+        Python::attach(|py| (conn, limit, py.None(), py.None()))
+    };
+    Python::attach(|py| {
+        chat_summary_task(
+            uid.bind(py),
+            row.bind(py),
+            conn.bind(py),
+            limit.bind(py),
+            target.bind(py),
+            tool.bind(py),
+        )
+        .map(Bound::unbind)
+    })
+}
+
+fn nothing(app: &Obj<'_>) -> PyResult<PyErr> {
+    rejected(app, 409, "nothing", app.getattr("NOTHING_TO_COMPACT")?)
+}
+
+#[pyfunction]
+fn chat_summarize_dialog(uid: Value, row: Value, upto: Value, keep: bool, request: Value) -> Task {
+    Task::new(move |io| async move {
+        let task = summary_task(&io, &uid, &row).await?;
+        let (id, material) = Python::attach(|py| -> PyResult<_> {
+            let app = py.import("chat_summary")?;
+            if !request.is_none(py) {
+                app.getattr("auth")?.call_method1("recheck", (&request,))?;
+            }
+            let handlers = (
+                app.getattr("chat_core")?,
+                app.getattr("knowledge")?,
+                app.getattr("chat_summary_plan")?.getattr("_summary_plan")?,
+                app.getattr("chat_context")?.getattr("_too_big")?,
+                app.getattr("mcp_client")?.getattr("row")?,
+            );
+            let db = py.import("state")?.getattr("DB")?;
+            let Some(material) = dialog_summary_material(
+                &db,
+                uid.bind(py),
+                task.bind(py),
+                upto.bind(py),
+                keep,
+                handlers,
+            )?
+            else {
+                return Err(nothing(&app)?);
+            };
+            let id = task.getattr(py, "chat_id")?;
+            py.import("chat_limits")?
+                .getattr("COMPACTING")?
+                .call_method1("add", (&id,))?;
+            Ok((id, material.unbind()))
+        })?;
+        let result = io
+            .wait(|py| {
+                let plan = material.bind(py).get_item(0)?;
+                task.bind(py).call_method1(
+                    "_summarize",
+                    (
+                        plan.get_item(0)?,
+                        plan.get_item(1)?,
+                        material.bind(py).get_item(1)?,
+                    ),
+                )
+            })
+            .await;
+        Python::attach(|py| {
+            py.import("chat_limits")?
+                .getattr("COMPACTING")?
+                .call_method1("discard", (id,))?;
+            let result = result?.into_bound(py);
+            let material = material.bind(py);
+            chat_summary_result(
+                task.bind(py),
+                &result.get_item(0)?,
+                &result.get_item(1)?,
+                keep,
+                &material.get_item(1)?,
+                &material.get_item(2)?,
+            )
+            .map(Bound::unbind)
+        })
+    })
+}
+
+#[pyfunction]
+fn chat_compact_dialog(chat: Value, request: Value) -> Task {
+    Task::new(move |io| async move {
+        let (uid, row, before) = Python::attach(|py| -> PyResult<_> {
+            let app = py.import("chat_summary")?;
+            let core = app.getattr("chat_core")?;
+            let uid = request
+                .bind(py)
+                .getattr("state")?
+                .getattr("user")?
+                .getattr("id")?;
+            let row = core.call_method1("_chat_row", (&uid, &chat))?;
+            core.call_method1("_busy", (&chat,))?;
+            let Some(before) = dialog_summary_boundary(&py.import("state")?.getattr("DB")?, &row)?
+            else {
+                return Err(nothing(&app)?);
+            };
+            Ok((uid.unbind(), row.unbind(), before.unbind()))
+        })?;
+        let summary = io
+            .wait(|py| {
+                py.import("chat_summary")?.call_method(
+                    "summarize_dialog",
+                    (&uid, row, &before),
+                    Some(&obj!(py,"request"=>request)),
+                )
+            })
+            .await?;
+        let estimate = io
+            .wait(|py| {
+                let app = py.import("chat_summary")?;
+                app.getattr("operations")?.call_method1("check", (&uid,))?;
+                let core = app.getattr("chat_core")?;
+                let row = core.call_method1("_chat_row", (&uid, &chat))?;
+                let db = py.import("state")?.getattr("DB")?;
+                let clock = py.import("clock")?.getattr("NOW")?;
+                if !content_summary(
+                    &db,
+                    chat.bind(py),
+                    before.bind(py),
+                    summary.bind(py),
+                    &clock,
+                )? {
+                    return Err(rejected(
+                        &app,
+                        409,
+                        "busy",
+                        "диалог изменился во время сжатия — сожмите заново",
+                    )?);
+                }
+                let prefix = PySlice::new(py, 0, 8, 1);
+                app.getattr("chat_limits")?.getattr("log")?.call_method1(
+                    "info",
+                    (
+                        "чат %s: пересказ сохранён до %s",
+                        chat.bind(py).get_item(&prefix)?,
+                        before.bind(py).get_item(prefix)?,
+                    ),
+                )?;
+                app.call_method1("_estimated", (uid, row, core.call_method0("EstimateIn")?))
+            })
+            .await?;
+        Python::attach(|py| {
+            let result = obj!(py, "summary_upto"=>before);
+            result.call_method1("update", (estimate,))?;
+            Ok(result.into_any().unbind())
+        })
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(chat_summarize_dialog, m)?)?;
+    m.add_function(wrap_pyfunction!(chat_compact_dialog, m)?)?;
     m.add_function(wrap_pyfunction!(chat_summary_connection, m)?)?;
     m.add_function(wrap_pyfunction!(chat_summary_task, m)?)?;
     m.add_function(wrap_pyfunction!(chat_summary_result, m)?)?;

@@ -166,7 +166,7 @@ fn session_factor<'py>(
 }
 
 #[pyfunction]
-fn session_factor_response<'py>(
+pub(super) fn session_factor_response<'py>(
     path: &str,
     token: &Obj<'py>,
     redirect: &Obj<'py>,
@@ -183,7 +183,7 @@ fn session_factor_response<'py>(
 /// Передаём пароль непосредственно проверке. Для повторного показа формы
 /// оставляем только исходное написание имени, адрес после входа и режим OIDC.
 #[pyfunction]
-fn session_password_step<'py>(
+pub(super) fn session_password_step<'py>(
     request: &Obj<'py>,
     ip: &Obj<'py>,
     foreign: bool,
@@ -232,7 +232,7 @@ fn session_password_step<'py>(
 
 /// Вход без второго фактора и вызов TOTP не уступают цикл после проверки пароля.
 #[pyfunction]
-fn session_second_step<'py>(
+pub(super) fn session_second_step<'py>(
     db: &Obj<'py>,
     uid: &Obj<'py>,
     request: &Obj<'py>,

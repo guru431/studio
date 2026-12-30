@@ -70,7 +70,7 @@ fn workspace_response_ready<'py>(
 }
 
 #[pyfunction]
-fn workspace_request_scope<'py>(
+pub(super) fn workspace_request_scope<'py>(
     request: &Obj<'py>,
     aid: i64,
     op: &str,

@@ -20,11 +20,10 @@ NO_SKILL = {"code": "invalid", "message": "у этого сообщения не
 _mark = core.skill_mark
 
 
-def apply(uid: int, body, edit) -> tuple[str, "str | None"]:
-    """Текст сообщения хода `body` (`chat.TurnIn`) и JSON для `messages.skill`. `skill_id` — навык учётки (чужой или
-    несуществующий — 404 `gone`, только «Агенты» — 422 `skill`); `skill_keep` — прежний текст навыка сообщения `edit`
-    (без навыка — 422 `invalid`); иначе — `(body.text, None)`. Сочетания полей проверяет `chat.TurnIn`."""
-    return core.chat_apply_skill(uid, body, edit)
+# Текст сообщения хода `body` (`chat.TurnIn`) и JSON для `messages.skill`. `skill_id` — навык учётки (чужой или
+# несуществующий — 404 `gone`, только «Агенты» — 422 `skill`); `skill_keep` — прежний текст навыка сообщения `edit`
+# (без навыка — 422 `invalid`); иначе — `(body.text, None)`. Сочетания полей проверяет `chat.TurnIn`.
+apply = core.chat_apply_skill
 
 
 def view(row) -> "dict | None":

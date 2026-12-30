@@ -9,7 +9,7 @@ import warnings
 from PIL import Image, ImageOps
 
 import upload_parts
-from studio_native import core
+from studio_native import core, execute
 
 MAX_UPLOAD = 10 * 1024 * 1024
 MAX_BODY = MAX_UPLOAD + 128 * 1024
@@ -59,11 +59,10 @@ restrict_edit = core.photo_merge_mask
 async def read_image_form(request, *, extra_files=None, file_fields=IMAGE_FIELDS, max_upload=MAX_UPLOAD,
                           max_pixels=MAX_PIXELS):
     limit = max_upload + (MAX_BODY - MAX_UPLOAD) + (MAX_UPLOAD if extra_files is not None else 0)
-    raw = core.BoundedBody(limit)
-    async for chunk in request.stream():
-        if not raw.append(chunk):
-            raise UploadError("слишком большое тело запроса", 413)
-    fields, image = decode_form(raw.take(), request.headers.get("content-type", ""), extra_files=extra_files,
+    raw = await execute(core.read_limited(request.stream(), limit))
+    if raw is None:
+        raise UploadError("слишком большое тело запроса", 413)
+    fields, image = decode_form(raw, request.headers.get("content-type", ""), extra_files=extra_files,
                                 file_fields=file_fields, max_upload=max_upload)
     return fields, await asyncio.to_thread(normalize_image, image, max_pixels)
 

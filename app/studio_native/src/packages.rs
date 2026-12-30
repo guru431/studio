@@ -92,7 +92,15 @@ pub fn tar_contents<'py>(
             let name = item.getattr("name")?;
             let name = name.extract::<&str>()?;
             let path = name.strip_prefix("./").unwrap_or(name);
-            result.push((path.to_owned(), read.call1((item,))?));
+            let data = if read.is_none() {
+                let file = archive.call_method1("extractfile", (item,))?;
+                let data = file.call_method0("read");
+                file.call_method0("close")?;
+                data?
+            } else {
+                read.call1((item,))?
+            };
+            result.push((path.to_owned(), data));
         } else if !item.call_method0("isdir")?.is_truthy()? {
             return Err(PyOverflowError::new_err(
                 "архив содержит ссылки или специальные файлы",

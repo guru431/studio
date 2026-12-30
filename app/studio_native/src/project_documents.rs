@@ -1,6 +1,7 @@
 //! Проекты чата, дерево файлов и поиск. Запросы исполняются на соединении владельца.
 //! Обработчик открывает транзакцию и передаёт проверки блокировки и источника данных.
 use crate::{
+    async_task::{Io, Task, Value},
     chat_library::{chat_project_card, chat_project_fields, chat_project_list},
     dialog_assets::project_bind_attachments,
     dialog_exports::project_file_write,
@@ -25,6 +26,8 @@ use crate::{
     project_tree::count_index,
     sqlite::{Db, Obj, apply, write, write_nested},
 };
+use pyo3::IntoPyObjectExt;
+use pyo3::exceptions::{PyException, PyOSError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList, PyTuple};
 use std::collections::HashSet;
@@ -739,7 +742,170 @@ fn project_archive_url<'py>(request: &Obj<'py>, encode: &Obj<'py>) -> PyResult<D
     Ok(obj!(py,"url"=>url))
 }
 
+async fn file_text(
+    io: &Io,
+    row: &Value,
+    mut name: Value,
+    suffix: Value,
+    convert: bool,
+) -> PyResult<Value> {
+    let mut data = io
+        .wait(|py| {
+            let app = py.import("chat_project_files")?;
+            let row = row.bind(py);
+            let path = app.getattr("media")?.call_method1(
+                "path",
+                (row.get_item("user_id")?, row.get_item("media_id")?),
+            )?;
+            let read = app.getattr("core")?.getattr("personal_preview_file")?;
+            let limit = app.getattr("documents")?.getattr("DOC_MAX")?;
+            py.import("asyncio")?
+                .call_method1("to_thread", (read, path, limit))
+        })
+        .await?;
+    if !Python::attach(|py| data.is_truthy(py))? {
+        return Python::attach(|py| "".into_py_any(py));
+    }
+    if convert {
+        data = io
+            .wait(|py| {
+                py.import("office_preview")?
+                    .call_method1("convert", (data, suffix))
+            })
+            .await?;
+        name = Python::attach(|py| "preview.pdf".into_py_any(py))?;
+    }
+    io.wait(|py| {
+        py.import("asyncio")?.call_method1(
+            "to_thread",
+            (py.import("documents")?.getattr("extract")?, name, data),
+        )
+    })
+    .await
+}
+
+#[pyfunction]
+fn project_extract_text(row: Value) -> Task {
+    Task::new(move |io| async move {
+        let source = Python::attach(|py| {
+            let app = py.import("chat_project_files")?;
+            project_index_source(
+                row.bind(py),
+                &py.import("pathlib")?.getattr("PurePosixPath")?,
+                &app.getattr("documents")?.getattr("SUFFIXES")?,
+                &app.getattr("office_preview")?.getattr("EXTENSIONS")?,
+                &app.getattr("protected_media")?,
+            )
+            .map(|item| {
+                item.map(|(name, suffix, convert)| (name.unbind(), suffix.unbind(), convert))
+            })
+        })?;
+        let Some((name, suffix, convert)) = source else {
+            return Python::attach(|py| "".into_py_any(py));
+        };
+        let result = file_text(&io, &row, name, suffix, convert).await;
+        Python::attach(|py| {
+            let docs = py.import("documents")?;
+            match result {
+                Err(err) if err.is_instance(py, &docs.getattr("DocumentError")?) => {
+                    if err.value(py).getattr("status")?.eq(429)? {
+                        return Err(err);
+                    }
+                    if err.value(py).str()?.as_any().eq(docs.getattr("SCAN")?)? {
+                        return "".into_py_any(py);
+                    }
+                    py.import("chat_project_files")?
+                        .getattr("log")?
+                        .call_method1("info", ("поиск проекта: файл не проиндексирован",))?;
+                    Ok(py.None())
+                }
+                Err(err)
+                    if err.is_instance_of::<PyOSError>(py)
+                        || err
+                            .is_instance(py, &py.import("fastapi")?.getattr("HTTPException")?)
+                        || err.is_instance(
+                            py,
+                            &py.import("office_preview")?.getattr("PreviewError")?,
+                        ) =>
+                {
+                    Ok(py.None())
+                }
+                other => other,
+            }
+        })
+    })
+}
+
+/// Переход на следующую строку по seq сохраняет очередь при временной
+/// занятости обработчиков. Запись результата повторно проверяет версию и доступ.
+#[pyfunction]
+fn project_index_pass() -> Task {
+    Task::new(move |io| async move {
+        let mut after = 0i64;
+        loop {
+            let next = Python::attach(|py| -> PyResult<_> {
+                let app = py.import("chat_project_files")?;
+                let row = app.call_method("_pending_index", (), Some(&obj!(py, "after"=>after)))?;
+                if !row.is_truthy()? {
+                    return Ok(None);
+                }
+                after = row.get_item("seq")?.extract()?;
+                Ok(Some(row.unbind()))
+            })?;
+            let Some(row) = next else {
+                return Python::attach(|py| false.into_py_any(py));
+            };
+            let text = io
+                .wait(|py| {
+                    py.import("chat_project_files")?
+                        .call_method1("_index_file", (&row,))
+                })
+                .await;
+            let skip = Python::attach(|py| -> PyResult<_> {
+                let app = py.import("chat_project_files")?;
+                let docs = app.getattr("documents")?;
+                let text = match text {
+                    Ok(text) => text,
+                    Err(err) if err.is_instance(py, &docs.getattr("DocumentError")?) => {
+                        return Ok(None);
+                    }
+                    Err(err) if err.is_instance_of::<PyException>(py) => {
+                        app.getattr("log")?.call_method1(
+                            "warning",
+                            (
+                                "поиск проекта: ошибка индексирования (%s)",
+                                err.get_type(py).name()?,
+                            ),
+                        )?;
+                        py.None()
+                    }
+                    Err(err) => return Err(err),
+                };
+                project_index_complete(
+                    &py.import("state")?.getattr("DB")?,
+                    &docs.getattr("DOC_MAX")?,
+                    row.bind(py),
+                    text.bind(py),
+                    &app.getattr("protected_media")?,
+                    &py.import("clock")?.getattr("NOW")?,
+                )
+                .map(Some)
+            })?;
+            match skip {
+                None => return Python::attach(|py| true.into_py_any(py)),
+                Some(true) => continue,
+                Some(false) => {
+                    io.wait(|py| py.import("asyncio")?.call_method1("sleep", (0,)))
+                        .await?;
+                }
+            }
+        }
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(project_extract_text, m)?)?;
+    m.add_function(wrap_pyfunction!(project_index_pass, m)?)?;
     m.add_function(wrap_pyfunction!(project_publish_checked, m)?)?;
     m.add_function(wrap_pyfunction!(project_index_source, m)?)?;
     m.add_function(wrap_pyfunction!(project_file_retention, m)?)?;

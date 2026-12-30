@@ -27,7 +27,6 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, StrictBool, field_validator
 
 import auth
-import bridge
 import chat
 import claude_code
 import clock
@@ -45,7 +44,7 @@ import security_log
 import speeches
 import state
 from http_json import JSONResponse
-from studio_native import core
+from studio_native import core, execute
 import transcripts
 import translate
 import videos
@@ -94,12 +93,11 @@ SECTIONS = {kind: section for kind, (section, _) in ITEMS.items()} | {OWUI: "owu
 async def public_guard(request: Request, call_next):
     """Bound anonymous JSON before FastAPI parses it, including chunked requests (`/share/*` and `/f/*`, my_files)."""
     if request.method == "POST" and request.url.path.startswith(("/share/", "/f/")):
-        body = core.BoundedBody(PUBLIC_BODY_MAX)
-        async for block in request.stream():
-            if not body.append(block):
-                return JSONResponse({"detail": {"code": "too_big", "message": "слишком большой запрос"}},
-                                    status_code=413, headers=PUBLIC_HEADERS)
-        request._body = body.take()
+        body = await execute(core.read_limited(request.stream(), PUBLIC_BODY_MAX))
+        if body is None:
+            return JSONResponse({"detail": {"code": "too_big", "message": "слишком большой запрос"}},
+                                status_code=413, headers=PUBLIC_HEADERS)
+        request._body = body
     return await call_next(request)
 
 
@@ -223,21 +221,7 @@ def _encode(snapshot: dict) -> str:
 async def _store(request: Request, body: RefreshIn, snapshot: dict, expected, files=(), *, refresh=False, **source):
     """Создать ссылку (новый адрес, PIN и срок; прежняя отзывается) или, `refresh`, заменить снимок и файлы
     `expected` под тем же адресом, сроком и PIN — счётчики открытий и неверных PIN остаются."""
-    raw = _encode(snapshot)
-    sealed = None if refresh and body.preview else await asyncio.to_thread(security.encrypt, raw)
-    pin_hash = None if refresh else await asyncio.to_thread(security.hash_password, body.pin)
-    if source.get("agent_id"):
-        await claude_code.ask(request, source["agent_id"], "history", project=source["project"],
-                              chat=source["session_id"], before=None, limit=1)
-        _own_computer(request, source["agent_id"])
-    result, current, issued = core.chat_share_check(request, body, snapshot, raw, source, expected, refresh)
-    if result is not None:
-        return result
-    with state.transaction(nested=False):
-        core.chat_share_publish(state.DB, request.state.user.id, source, current, issued,
-                                (sealed, PLACEHOLDER_RAW), (refresh, body, pin_hash, files))
-    _journal(request, "share_refresh" if refresh else "share_create", source)
-    return _out(_owned(request, **source), request)
+    return await execute(core.chat_save_share(request, body, snapshot, expected, files, refresh, source))
 
 
 def _journal(request: Request, kind: str, source: dict) -> None:
@@ -310,20 +294,7 @@ SHARE_IMAGES_MAX = 50
 async def _history_images(request: Request, aid: int, pid: str, session_id: str, snapshot: dict, wanted: list) -> None:
     """Байты картинок истории — в снимок ссылки, пока он не больше `MAX_SNAPSHOT`; не вошедшие остаются
     `{name, missing: true}` — получатель видит, что картинка была. Мост без `hello.history_images` — все заглушки."""
-    link = bridge.LINKS.get(aid)
-    if not wanted or link is None or not link.hello.get("history_images"):
-        return
-    size = core.json_utf8_size(snapshot)
-    for image, message_id, index in wanted[:SHARE_IMAGES_MAX]:
-        try:
-            data = await claude_code.ask(request, aid, "history_image", quiet=True, passive=True, project=pid,
-                                         chat=session_id, message_id=message_id, index=index)
-            raw, mime = await asyncio.to_thread(claude_code._image_bytes, data, max_bytes=claude_code.IMAGE_MAX)
-        except HTTPException as error:
-            if error.detail.get("code") in ("closed", "offline"):
-                raise
-            continue
-        size = core.share_history_image(image, raw, mime, size, MAX_SNAPSHOT)
+    await execute(core.chat_history_images(request, aid, pid, session_id, snapshot, wanted))
 
 
 UNREADABLE = "Историю этой версии DeepSeek Harness студия пока не читает"
@@ -340,19 +311,7 @@ async def agent_snapshot(request: Request, aid: int, pid: str, session_id: str, 
                          images: bool = False) -> dict:
     """Снимок агентского чата. `images` — ссылка «Поделиться»: картинки истории дочитываются у моста
     (`_history_images`); экспорт их не читает."""
-    _agent_source(request, aid, pid, session_id)
-    if claude_code.own_agent(request, aid)["platform"] == "android":
-        raise HTTPException(409, {"code": "unsupported", "message": "Публикация и экспорт чата телефона отключены"})
-    pages = core.ChatSharePages()
-    while True:
-        data = await claude_code.ask(request, aid, "history", project=pid, chat=session_id, before=pages.before, limit=100)
-        unreadable(data)
-        if pages.accept(data, MAX_SNAPSHOT, MAX_MESSAGES, _refuse):
-            break
-    snapshot, wanted = pages.snapshot(title, _encode)
-    if images:
-        await _history_images(request, aid, pid, session_id, snapshot, wanted)
-    return snapshot
+    return await execute(core.chat_agent_snapshot(request, aid, pid, session_id, title, images))
 
 
 @router.post("/api/code/agents/{aid}/projects/{pid}/chats/{session_id}/share", status_code=201)
@@ -405,12 +364,7 @@ async def item_snapshot(uid: int, kind: str, item_id: str, source: bool = False)
     ролика — сам файл, промпт и модель, у чата «Озвучки» — готовые записи по порядку (текст, голос, mp3; запись
     вне `speeches.TERMINAL` — 409 `running`). `source` — ещё исходный файл записи (запись разговора, документ) для
     скачивания. `messages` — заглушка `PLACEHOLDER`: её покажет прежний код (откат), новый смотрит `item`."""
-    row = _shareable_row(kind, uid, item_id)
-    content = None
-    if kind == "transcripts":
-        row = transcripts._done(uid, item_id)
-        content = transcripts.view(row, await transcripts.result_of(uid, row))
-    return core.chat_share_record(state.DB, kind, uid, item_id, source, row, content)
+    return await execute(core.chat_item_snapshot(uid, kind, item_id, source))
 
 
 def _item_routes(kind: str) -> None:
@@ -494,15 +448,7 @@ def _wrong_pin(request: Request, row, reserved: int) -> None:
 
 @router.post("/share/unlock")
 async def unlock(body: UnlockIn, request: Request):
-    attempt = core.chat_share_attempt(state.DB, request, body, (VIEW_SEC, LOCK_SEC, IP_ATTEMPTS, PIN_FAILS))
-    row, _, ip_hash, now = attempt
-    try:
-        snapshot = await asyncio.to_thread(_open, row, body.pin)
-    except HTTPException:
-        # верный PIN, а снимок не расшифровать (`share_gone`): не неудача — резервы ссылки и адреса снять
-        core.share_release_attempt(state.DB, row["id"], ip_hash, now, VIEW_SEC, None)
-        raise
-    result = core.chat_share_verified(state.DB, request, attempt, snapshot, VIEW_SEC)
+    result = await execute(core.chat_unlock_share(request, body, (VIEW_SEC, LOCK_SEC, IP_ATTEMPTS, PIN_FAILS)))
     return JSONResponse(result, headers=PUBLIC_HEADERS)
 
 

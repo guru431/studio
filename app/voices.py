@@ -164,8 +164,7 @@ def _samples(uid, voice_id):
     return core.voice_samples_list(state.DB, uid, voice_id, LIVE)
 
 
-def _revision(voice, samples) -> str:
-    return core.voice_revision(voice, samples)
+_revision = core.voice_revision
 
 
 def _title(value: str) -> str:

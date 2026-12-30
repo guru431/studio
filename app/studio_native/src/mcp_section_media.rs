@@ -1,5 +1,4 @@
 //! Вложения и задания мультимедийных разделов MCP. Сервер читает потоки и управляет отменой.
-use crate::bounded_body::BoundedBody;
 use crate::contracts::{clean, mcp_artifacts};
 use crate::mcp_activity::{mcp_claim_speech_part, mcp_wait_speech_part};
 use crate::mcp_exchange::mcp_entry;
@@ -173,8 +172,7 @@ fn mcp_srt_request<'py>(
     data: &Obj<'py>,
     mime: &str,
     headers: &Obj<'py>,
-    maximum: usize,
-) -> PyResult<Option<(String, Dict<'py>, BoundedBody)>> {
+) -> PyResult<Option<(String, Dict<'py>)>> {
     let Some(id) = mcp_srt_id(data, mime)? else {
         return Ok(None);
     };
@@ -187,11 +185,7 @@ fn mcp_srt_request<'py>(
         .get_type::<PyDict>()
         .call1((fields,))?
         .cast_into::<PyDict>()?;
-    Ok(Some((
-        format!("/artifacts/{id}/content"),
-        outgoing,
-        BoundedBody::new(maximum),
-    )))
+    Ok(Some((format!("/artifacts/{id}/content"), outgoing)))
 }
 
 #[pyfunction]
@@ -270,7 +264,7 @@ fn mcp_transcript_fallback<'py>(
 }
 
 #[pyfunction]
-fn mcp_media_progress<'py>(
+pub(super) fn mcp_media_progress<'py>(
     reply: &Dict<'py>,
     active: &Obj<'py>,
     wait: bool,
@@ -300,7 +294,10 @@ fn mcp_media_progress<'py>(
 }
 
 #[pyfunction]
-fn mcp_media_finished<'py>(reply: &Dict<'py>, refused: &Obj<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn mcp_media_finished<'py>(
+    reply: &Dict<'py>,
+    refused: &Obj<'py>,
+) -> PyResult<Dict<'py>> {
     if let Some(result) = mcp_job_result(reply)? {
         return Ok(result);
     }

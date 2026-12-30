@@ -21,7 +21,7 @@ import office_preview
 import reference_routes
 import upstream
 import web
-from studio_native import core
+from studio_native import core, execute
 
 router = APIRouter(prefix="/api/my-files/tools")
 MTS = "https://api.mts.ru/b2b/v1/"
@@ -56,15 +56,14 @@ def error(message, status=422):
 
 
 async def fetch(url, params=None, *, body=None, auth=None, raw=False, limit=4 << 20, missing=None, headers=None):
-    data = core.BoundedBody(limit)
     service, method, options = core.reference_transport(url, auth, (params, body, headers), httpx.URL, SimpleNamespace)
     async with reference_routes.stream(service, method, url, **options) as response:
         if issue := core.reference_refusal(response.status_code, missing):
             error(*issue)
-        async for part in response.aiter_bytes():
-            if not data.append(part):
-                error("Ответ слишком большой")
-    return data.take() if raw else core.json_decode(data.take())
+        data = await execute(core.read_limited(response.aiter_bytes(), limit))
+        if data is None:
+            error("Ответ слишком большой")
+    return data if raw else core.json_decode(data)
 
 
 def period(q):
@@ -86,28 +85,14 @@ async def xml_days(q, urls):
 
 async def calendar(q):
     period(q)
-    urls, fallback = core.calendar_requests(q.start, q.end)
-    source = "xmlcalendar.ru"
-    try:
-        days = await xml_days(q, urls)
-    except (httpx.HTTPError, HTTPException, TimeoutError, ValueError, KeyError, TypeError):
-        if fallback is None:
-            raise
-        source = "isdayoff.ru"
-        raw = await fetch("https://isdayoff.ru/api/getdata", fallback, raw=True)
-        days = core.reference_day_codes(raw, fallback, error)
-    return core.calendar_report(q.start, q.end, q.hours, days, source)
+    unavailable = (httpx.HTTPError, HTTPException, TimeoutError, ValueError, KeyError, TypeError)
+    return await execute(core.reference_calendar_run(q, unavailable))
 
 
 async def rates(q):
     if q.end:
         period(q)
-    raw = await fetch("https://www.cbr.ru/scripts/XML_daily.asp", core.rates_params(q.start, q.end, None), raw=True)
-    result, requests = core.reference_rate_series(raw, q, fromstring, error)
-    for code, params in requests:
-        raw = await fetch("https://www.cbr.ru/scripts/XML_dynamic.asp", params, raw=True)
-        result["series"][code] = core.rate_history(fromstring(raw))
-    return result
+    return await execute(core.reference_rates_run(q, fromstring))
 
 
 def statement(data):
@@ -115,24 +100,10 @@ def statement(data):
 
 
 async def mts(action, q, request):
-    checks = period, upstream.is_allowed, error
-    local, plan = core.reference_mobile(action, q, request, MTS, mts_tools, auth.require_admin, checks)
-    if local is not None:
-        return local
-    numbers, requests, credential, admin_only = plan
     try:
-        results = core.MtsBatch(action, numbers, admin_only, q.excel)
-        for route, params, body in requests:
-            auth.recheck(request)
-            value = await fetch(MTS + route, params, body=body, auth=credential, headers=mts_tools.headers(action, q))
-            results.append(value)
-        result = results.result()
+        return await execute(core.reference_mobile_run(action, q, request, MTS))
     except upstream.UpstreamRefused:
         error("Адрес МТС отклонён сетевой политикой Studio", 403)
-    auth.recheck(request)
-    if results.excel:
-        return file_tools.download("statement.xlsx", await asyncio.to_thread(statement, result))
-    return {"result": result}
 
 
 @router.post("/reference/{action}")
@@ -140,23 +111,7 @@ async def lookup(action: str, q: Query, request: Request):
     try:
         async with asyncio.timeout(135), SLOTS:
             auth.recheck(request)
-            route, arg, pending = core.reference_request(action, q, request, os.getenv("STUDIO_TORRENT_MAX", ""))
-            try:
-                data, output = core.reference_result(route, arg, q, request.state.user.id, await pending,
-                                                      library_search.remember, error)
-            except (ValueError, KeyError, upstream.UpstreamRefused):
-                if route in ("catalogue-book", "catalogue"):
-                    error("Проверьте код поиска, запрос и доступные каталоги")
-                raise
-            if route in ("catalogue-book", "catalogue", "book"):
-                auth.recheck(request)
-            if output is None:
-                return data
-            name, convert = output
-            if convert:
-                data = await office_preview.convert(data, ".epub", convert)
-                auth.recheck(request)
-            return file_tools.download(name, data)
+            return await execute(core.reference_run(action, q, request, os.getenv("STUDIO_TORRENT_MAX", "")))
     except office_preview.PreviewError:
         error("конвертер недоступен или файл не удалось обработать")
     except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError, AttributeError, ArithmeticError):

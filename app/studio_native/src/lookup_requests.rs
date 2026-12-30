@@ -166,7 +166,7 @@ pub(crate) fn rates_params<'py>(
 
 /// Общая выборка для медиаворкера и инструментов. Адреса дорожек в ответ не попадают.
 #[pyfunction]
-fn media_metadata<'py>(data: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn media_metadata<'py>(data: &Value<'py>) -> PyResult<Dict<'py>> {
     use crate::schema::{at, items};
     use pyo3::types::{PyInt, PySet};
     let py = data.py();

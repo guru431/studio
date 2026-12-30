@@ -144,7 +144,7 @@ impl TurnCompaction {
 }
 
 #[pyfunction]
-fn turn_request_messages<'py>(
+pub(super) fn turn_request_messages<'py>(
     task: &Value<'py>,
     offer: bool,
     specs: &Value<'py>,
@@ -183,7 +183,7 @@ fn turn_request_messages<'py>(
 }
 
 #[pyfunction]
-fn turn_fit_result<'py>(
+pub(super) fn turn_fit_result<'py>(
     task: &Value<'py>,
     step: &Dict<'py>,
     limits: &Value<'py>,
@@ -438,7 +438,7 @@ pub(super) fn turn_completion<'py>(
 }
 
 #[pyfunction]
-fn turn_scan_query<'py>(scans: &List<'py>) -> (String, Bound<'py, PyTuple>) {
+pub(super) fn turn_scan_query<'py>(scans: &List<'py>) -> (String, Bound<'py, PyTuple>) {
     let marks = vec!["?"; scans.len()].join(", ");
     (
         format!("SELECT state, detail FROM scans WHERE id IN ({marks})"),

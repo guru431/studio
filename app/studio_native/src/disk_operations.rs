@@ -1,12 +1,14 @@
 //! Операции WebDAV с повторной проверкой доступа, ограничениями загрузки и выдачей ZIP.
 use crate::{
-    disk_archive::disk_selection,
+    async_task::{Task, Value},
+    disk_archive::{DiskArchive, disk_selection},
     disk_requests::{disk_assert_item, disk_check_status},
     disk_resources::{TransferBudget, disk_collections, disk_download_headers, disk_put_headers},
     disk_transfers::{DiskDownload, disk_issue},
-    disk_wire::{disk_archive_error, disk_archive_needed, disk_upload_slot},
+    disk_wire::{disk_archive_error, disk_archive_listing, disk_archive_needed, disk_upload_slot},
     sqlite::Obj as V,
 };
+use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PySet};
@@ -60,6 +62,61 @@ fn disk_download_items<'py>(
 #[pyfunction]
 fn disk_next_folder<'py>(plan: &V<'py>, children: &V<'py>, fail: &V<'py>) -> PyResult<V<'py>> {
     archive_result(plan.call_method1("next_folder", (children,)), false, fail)
+}
+
+#[pyfunction]
+fn disk_archive_plan(
+    access: (Value, Value, Value),
+    parent: Value,
+    items: Py<PyList>,
+    limits: (usize, usize, u64, usize),
+    listing: Value,
+    fail: Value,
+) -> Task {
+    let (request, row, auth) = access;
+    Task::new(move |io| async move {
+        let empty = Python::attach(|py| PyList::empty(py).unbind());
+        let children = if Python::attach(|py| disk_archive_listing(items.bind(py)))? {
+            Some(
+                io.wait(|py| listing.bind(py).call1((&request, &row, &auth, &parent)))
+                    .await?,
+            )
+        } else {
+            None
+        };
+        let mut plan = Python::attach(|py| {
+            let root = match children {
+                Some(response) => response.bind(py).get_item("items")?.cast_into::<PyList>()?,
+                None => empty.bind(py).clone(),
+            };
+            DiskArchive::new(
+                items.bind(py),
+                &root,
+                parent.bind(py).len()?,
+                limits.0,
+                limits.1,
+                limits.2,
+                limits.3,
+            )
+        })?;
+        let mut listed = empty;
+        while let Some(path) = Python::attach(|py| {
+            archive_result(plan.next_folder(listed.bind(py)), false, fail.bind(py))
+                .map(|parts| parts.map(Bound::unbind))
+        })? {
+            let children = io
+                .wait(|py| listing.bind(py).call1((&request, &row, &auth, path)))
+                .await?;
+            listed = Python::attach(|py| -> PyResult<_> {
+                Ok(children
+                    .bind(py)
+                    .get_item("items")?
+                    .cast_into::<PyList>()?
+                    .unbind())
+            })?;
+        }
+        Ok(Python::attach(|py| plan.plan(py).into_any().unbind()))
+    })
 }
 
 #[pyfunction]
@@ -165,6 +222,16 @@ fn disk_stage_chunk(
     usage: &V<'_>,
     fail: &V<'_>,
 ) -> PyResult<bool> {
+    stage_chunk(&mut budget, chunk, directory, usage, fail)
+}
+
+fn stage_chunk(
+    budget: &mut TransferBudget,
+    chunk: &V<'_>,
+    directory: &V<'_>,
+    usage: &V<'_>,
+    fail: &V<'_>,
+) -> PyResult<bool> {
     if !budget.accept(chunk)? {
         fail.call1((
             413,
@@ -181,6 +248,42 @@ fn disk_stage_chunk(
         ))?;
     }
     Ok(nonempty)
+}
+
+#[pyfunction]
+fn disk_stage(
+    input: Value,
+    output: Value,
+    limits: (i128, i128),
+    directory: Value,
+    usage: Value,
+    fail: Value,
+) -> Task {
+    let mut budget = TransferBudget::new(limits.0, limits.1);
+    Task::new(move |io| async move {
+        while let Some(chunk) = io.next(&input).await? {
+            let write = Python::attach(|py| {
+                stage_chunk(
+                    &mut budget,
+                    chunk.bind(py),
+                    directory.bind(py),
+                    usage.bind(py),
+                    fail.bind(py),
+                )
+            })?;
+            if write {
+                io.wait(|py| {
+                    py.import("asyncio")?
+                        .call_method1("to_thread", (output.getattr(py, "write")?, chunk))
+                })
+                .await?;
+            }
+        }
+        Python::attach(|py| {
+            output.call_method1(py, "seek", (0,))?;
+            budget.size.into_py_any(py)
+        })
+    })
 }
 
 #[pyfunction]
@@ -250,6 +353,8 @@ fn disk_check_library<'py>(root: &V<'py>, fail: &V<'py>) -> PyResult<V<'py>> {
     Ok(folder)
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(disk_stage, m)?)?;
+    m.add_function(wrap_pyfunction!(disk_archive_plan, m)?)?;
     m.add_function(wrap_pyfunction!(disk_action_request, m)?)?;
     m.add_function(wrap_pyfunction!(disk_download_items, m)?)?;
     m.add_function(wrap_pyfunction!(disk_next_folder, m)?)?;

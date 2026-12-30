@@ -83,7 +83,7 @@ import sections
 import state
 import translate_spot
 import translate_text
-from studio_native import core
+from studio_native import core, execute
 
 QUEUE_MAX = 5
 RUNNING = ("queued", "working", "cancelling")
@@ -206,52 +206,9 @@ async def _busy(job: Job, waited: "tuple[float, float] | None") -> tuple[float, 
     return times
 
 
-async def _remote(job: Job) -> "str | None":
-    """Контекст Cleaner записи (`cleaner_route.context`): весь перевод — один чат Cleaner, и кусок, и определение
-    языка. У подключения не через Cleaner — None. Не настроенный или недоступный Cleaner — отказ словами, запроса нет."""
-    if not job.conn.routed:
-        return None
-    try:
-        remote = await cleaner_route.context(job.conn, "translate", job.id)   # короткий запрос: не прерывается
-    except HTTPException as e:
-        raise translate_text.TranslateError(e.detail["message"]) from None
-    _check(job)
-    return remote
-
-
 async def _attempt(job: Job, text: str, origin: str, lang: str, blocks: bool = False, context: str = "") -> str:
-    """Перевод текста одним запросом; 503 — ждать и повторять (остановка между попытками — сразу).
-    Дельты дописываются к `job.live` после уже готового (половинка обрезанного куска); у нумерованного
-    списка блоков (`blocks`) — нет: «[1] …» — не перевод для показа. `context` — конец перевода предыдущего
-    куска (`translate_text.tail`); через прежний Cleaner (`conn.cleaner`) — не идёт: это восстановленный им текст,
-    а он проверяет только то, что ему прислали как данные хода. Подключение через Cleaner (`conn.routed`) — как
-    обычное: кусок идёт в шлюз Cleaner в контексте записи (`_remote`)."""
-    job.output.begin(blocks)
-    waited = None
-
-    while True:
-        job.output.restart()
-        try:
-            if job.conn.cleaner:
-                import cleaner_client as cleaner
-
-                try:
-                    system = translate_text.chunk_prompt(text, origin, lang, job.glossary, "", job.tone,
-                                                         blocks, job.subtitle, "")
-                    answer = await cleaner.translate(job.conn, job.id, job.model, system, text, job.on_text)
-                except HTTPException as exc:
-                    raise translate_text.TranslateError(exc.detail["message"]) from None
-                return core.translation_checked(answer, text, "")
-            remote = await _remote(job)
-            return await _abortable(job, translate_text.chunk(job.conn, job.model, text, origin, lang, job.on_delta,
-                                                              blocks=blocks, context=context, remote=remote,
-                                                              subtitle=job.subtitle,
-                                                              glossary=job.glossary, tone=job.tone))
-        except translate_text.ContextLost:
-            cleaner_route.forget(job.conn, "translate", job.id)       # следующий запрос создаст новый контекст
-            raise
-        except translate_text.Busy:
-            waited = await _busy(job, waited)
+    """Один запрос с повтором при занятости карты, без деления нумерованного списка."""
+    return await execute(core.translation_fragment(job, text, origin, lang, context, blocks))
 
 
 async def _mcp_chunk(job: Job, text: str, origin: str, lang: str, context: str) -> str:
@@ -269,33 +226,8 @@ async def _mcp_chunk(job: Job, text: str, origin: str, lang: str, context: str) 
 
 
 async def _chunk(job: Job, text: str, origin: str, lang: str, context: str = "") -> str:
-    """Кусок; обрезанный ответ — пополам, половинки по очереди (их обрезка — ошибка `Cut`): вторая — с концом
-    перевода первой как контекстом."""
-    if job.mcp_source:
-        return await _abortable(job, _mcp_chunk(job, text, origin, lang, context))
-    try:
-        return await _attempt(job, text, origin, lang, context=context)
-    except translate_text.Cut:
-        job.output.set("")
-        pieces = core.TranslationPieces.cut(text, context, translate_text.CONTEXT_CHARS, translate_text.CONTEXT_SENTENCES)
-        while current := pieces.current():
-            half, context = current
-            pieces.append(await _attempt(job, half, origin, lang, context=context))
-            job.output.set(pieces.text)
-        return job.live
-
-
-async def _languages(job: Job, row) -> tuple[str, str]:
-    """(язык исходника для указания, язык перевода): у «Продолжить» оба уже в строке — без нового запроса."""
-    origin, sample = core.translation_direction(row, translate_text.AUTO, job.conn is not None)
-    if sample is not None:
-        # Прежний Cleaner не получает отдельного запроса определения языка.
-        remote = await _remote(job)
-        origin = (None if job.conn.cleaner
-                  else await _abortable(job, translate_text.detect(job.conn, job.model, sample, remote)))
-        core.translation_set_origin(state.DB, origin, job.id)
-        origin = origin or translate_text.AUTO
-    return core.translation_resolve_language(state.DB, job, row, origin, translate_text.AUTO)
+    """Отдельный кусок с одним повтором по частям при обрезке ответа."""
+    return await execute(core.translation_fragment(job, text, origin, lang, context, None))
 
 
 async def _cancel_scan(user_id: int, scan_id: str) -> None:
@@ -308,19 +240,7 @@ async def _cancel_scan(user_id: int, scan_id: str) -> None:
 async def _await_scan(job: Job, row):
     """Скан записи-файла: ждать документ «Сканов» раз в POLL_SEC (этап — страница в работе), готовый — его текст
     в исходник и куски; затем ждать `ocr.idle` (раннер «Сканов» освобождает слот ocr). Итог — строка записи заново."""
-    sid = row["scan_id"]
-    while True:
-        if job.cancel:                           # «Остановить» — и скан: его ждал только перевод
-            await _cancel_scan(job.user_id, sid)
-            raise _Cancelled
-        if not core.translation_waiting_scan(state.DB, job, sid):
-            break
-        await clock.SLEEP(POLL_SEC)
-    size, count = core.translation_read_scan(
-        job, sid, (_unread, _scan_source, core.translation_replace_source),
-        (translate_text.TEXT_MAX, translate_text.CHUNK_CHARS), (SCAN_FAILED, TOO_LONG), translate_text.TranslateError)
-    log.info("перевод %s: скан готов, %d знаков, %d кусков", job.id[:8], size, count)
-    return await _await_idle(job)
+    return await execute(core.translation_scan_input(job, row["scan_id"]))
 
 
 def _scan_source(sid: str) -> str:
@@ -343,20 +263,7 @@ def _unread(sid: str) -> "str | None":
 async def _await_idle(job: Job):
     """Модель — только после `ocr.idle`: иначе локальная ждала бы карту под арендой слота ocr. Итог — строка
     записи заново."""
-    job.stage = "готовлю"
-    _store(job)
-    while not ocr.idle(job.user_id):
-        _check(job)
-        await clock.SLEEP(POLL_SEC)
-    return core.translation_job_record(state.DB, job.id)
-
-
-async def _read_source(job: Job, media_id: str) -> bytes:
-    """Файл записи; нет или шара не отвечает — отказ словами."""
-    try:
-        return await _read_media(job.user_id, media_id)
-    except HTTPException as e:
-        raise translate_text.TranslateError(e.detail["message"]) from None
+    return await execute(core.translation_scan_input(job, None))
 
 
 async def _spotted(job: Job, png: bytes) -> str:
@@ -375,51 +282,14 @@ async def _spotted(job: Job, png: bytes) -> str:
 async def _spot(job: Job, row):
     """Снимок без исходника: распознать под учётом карты (`ocr.borrowed`), блоки — в исходник и куски с рамкой.
     Текста нет — None (запись «готово» без модели); иначе — строка записи после `ocr.idle`."""
-    job.stage = "распознаю снимок"
-    _store(job)
-    png = await _read_source(job, row["source_media_id"])
-    _check(job)
-    freed_at = clock.NOW()                           # free_card — в начале borrowed
-    try:
-        async with ocr.borrowed(job.id, job.user_id, job.ocr_conn):
-            content = await _spotted(job, png)
-            _check(job)                              # ответ остановленного — выбросить
-    except ocr.PageFailed as e:
-        if str(e) != ocr.EMPTY:
-            raise translate_text.TranslateError(f"{PHOTO_FAILED}: {e}") from None
-        content = ""
-    except ocr.OcrError as e:
-        raise translate_text.TranslateError(f"{PHOTO_FAILED}: {e}") from None
-    dimensions = translate_spot.SCALE, translate_spot.GAP, translate_spot.HEIGHTS
-    count, ready = core.translation_read_photo(
-        job, content, (clock.NOW() - freed_at, FREED_FRESH_SEC), dimensions, translate_text.CHUNK_CHARS,
-        core.translation_replace_source, (translate_text.TranslateError, NO_BOXES))
-    log.info("перевод %s: снимок, %d блоков", job.id[:8], count)
-    return await _await_idle(job) if ready else None
+    return await execute(core.translation_photo_input(job, row["source_media_id"]))
 
 
-async def _translate(job: Job, row) -> "str | None":
-    """Куски `waiting` по порядку; отказ куска — ошибка записи с его номером. Итог — слова «готово» иные, чем
-    DONE (снимок без текста, нераспознанные страницы скана — `_missing`), или None."""
-    preparation, reading = job.preparation(row, sections.is_local, (_await_scan, _spot, _await_idle))
-    if preparation is not None:
-        row = await preparation
-        if reading and row is None:
-            return NO_TEXT
-    if job.release_needed(sections.is_local):
-        await images.free_models(job.conn)       # и до определения языка: оно — запрос к той же модели
-    _check(job)                                  # «Остановить» до определения языка — без запроса к модели
-    origin, lang = await _languages(job, row)
-    pending = core.TranslationRun(state.DB, job, row, translate_text)
-    while pending:
-        request = pending.dispatch(state.DB, job, origin, lang)
-        try:
-            answer = await request
-        except translate_text.TranslateError as exc:
-            answer = exc
-        pending.reply(state.DB, job, answer)
-    pending.finish(state.DB, job, lang)
-    return _scan_notice(row) if pending.plain else None
+async def _read_snapshot(job: Job, png: bytes) -> str:
+    async with ocr.borrowed(job.id, job.user_id, job.ocr_conn):
+        content = await _spotted(job, png)
+        _check(job)
+        return content
 
 
 async def run(job: Job) -> None:
@@ -429,7 +299,7 @@ async def run(job: Job) -> None:
         return
     with core.DocumentExecution(job, scan=False) as execution:
         job.glossary, job.tone = preferences(job.user_id)
-        execution.result = await _translate(job, row)
+        execution.result = await execute(core.translation_process(job, row))
         log.info("перевод %s: готово", job.id[:8])
 
 

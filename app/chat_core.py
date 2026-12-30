@@ -1,5 +1,4 @@
 """Схемы API, строки диалога, составление истории модели и оценка текста."""
-import asyncio
 import chat_limits
 import chat_projects
 import chat_system
@@ -7,14 +6,13 @@ import chat_tables
 import clock
 import connections
 import documents
-import media
 import model_options
 import profiles
 import roles
 import state
 import upstream
 import web
-from studio_native import core
+from studio_native import core, execute
 from chat_limits import (
     ALIVE_SEC, ATTACH_MAX, CLEANER_DROPPED, COMPACTING, COMPACTING_BUSY, CONTEXT_WORDS, CUT_SIZE,
     DEFAULT_RATIO, DROPPED, DUPLICATE, ERROR_MAX, HISTORY_CUT, HISTORY_RESULT_CHARS, MODEL_MAX, MS_MAX,
@@ -288,14 +286,7 @@ async def fill_photos(chat_id: str, user_id: int, messages: list[dict], refs: "d
     """Картинки сообщений compose — data: URL; файлы читаются в потоке. Фото, которого нет на
     шаре, — короткая пометка текстом: иначе каждый следующий ход диалога падал бы. `refs` (StreamTask.photos)
     получает data: URL → id media: пауза хода хранит картинки ссылкой (`photo_refs`)."""
-    ids = core.photo_ids(messages)
-    if not ids:
-        return messages
-    paths = core.dialog_photo_paths(user_id, ids, media._row, media._file, HTTPException)
-    urls = await asyncio.to_thread(_read_photos, paths)
-    for media_id in core.photo_index(urls, refs):
-        log.warning("чат %s: фото %s нет в хранилище — вместо него пометка", chat_id[:8], media_id)
-    return core.photo_parts(messages, urls, NO_PHOTO)
+    return await execute(core.chat_fill_photos(chat_id, user_id, messages, refs))
 
 
 def photo_refs(messages: list[dict], refs: dict) -> list[dict]:

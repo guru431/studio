@@ -16,7 +16,7 @@ import connections
 import security
 import state
 import upstream
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 
@@ -70,18 +70,7 @@ async def context(conn, resource: str, item_id: str) -> str:
 
 
 async def prepare(conn, resource, item_id, model, messages, rules=(), *, local=False):
-    if not conn.cleaner or not core.cleaner_text_messages(messages):
-        raise refused("Через Cleaner можно отправить текст и распознанные документы; изображения не передаются")
-    remote = await context(conn, resource, item_id)
-    snap = connections.snapshot(conn)
-    path = "local-requests" if local else "requests"
-    payload = core.cleaner_payload(model, messages, rules, local)
-    shown = await call(conn, "POST", f"/chats/{remote}/{path}", json=payload)
-    try:
-        return core.cleaner_prepare_preview(conn, shown, local, (item_id, snap, model, messages, remote),
-                                            (connections.snapshot, Preview, clock.NOW, TICKET_SECONDS))
-    except ValueError as exc:
-        raise refused(*exc.args) from None
+    return await execute(core.cleaner_prepare(conn, resource, item_id, model, messages, rules, local))
 
 
 def remember(preview):
@@ -145,18 +134,7 @@ async def translate(conn, item_id, model, system, text, on_text):
 
 
 async def redact(conn, resource, item_id, text):
-    remote = await context(conn, resource, item_id)
-    result = await call(conn, "POST", f"/chats/{remote}/texts", json={"text": text, "wait": 60})
-    job = core.CleanerRedaction(result, remote, clock.NOW)
-    while True:
-        try:
-            path, text = job.advance(result, clock.NOW)
-        except ValueError as exc:
-            raise refused(*exc.args) from None
-        if path is None:
-            return text
-        await clock.SLEEP(0.5)
-        result = await call(conn, "GET", path)
+    return await execute(core.cleaner_redact(conn, resource, item_id, text))
 
 
 #: Удалений за проход. Строки берутся с запасом: строки отложенного в этом проходе адреса запросов не тратят.
@@ -181,20 +159,8 @@ async def purge():
     """Любая неудача откладывает строку (`retry_at`), так что недоступный адрес не держит голову очереди;
     сбой сети, отказ списка, 429 и 403 строки прежнего вида откладывают весь адрес. При 401 (а для шлюза и 403)
     личный ключ откладывается на сутки, служебный снимается; прочие строки идут в том же проходе."""
-    plan = core.CleanerPurge(PURGE_CALLS, RETRY_MIN_SEC, RETRY_MAX_SEC, REFUSED_SEC)
-    while work := plan.next_delete(state.DB, clock.NOW, PURGE_ROWS, security.decrypt,
-                                   (InvalidToken, ValueError), connections.Connection):
-        row, token, conn, target, key = work
-        try:
-            response = await upstream.request(conn, "DELETE", target, keyless=True, headers=key, timeout=httpx.Timeout(10))
-        except upstream.UpstreamRefused:
-            plan.defer(state.DB, row, "address", clock.NOW)
-        except httpx.HTTPError:
-            plan.defer(state.DB, row, "network", clock.NOW)
-        except ValueError:
-            plan.defer(state.DB, row, "retry", clock.NOW)
-        else:
-            plan.finish_delete(state.DB, row, token, response.status_code, clock.NOW, (_reject_key, log))
+    limits = PURGE_CALLS, RETRY_MIN_SEC, RETRY_MAX_SEC, REFUSED_SEC
+    await execute(core.cleaner_purge(limits, PURGE_ROWS))
 
 
 def stalled(user_id: int) -> list[dict]:

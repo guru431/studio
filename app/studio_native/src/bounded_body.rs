@@ -1,4 +1,5 @@
 //! Потоки с жёстким пределом, обработка форм и запросы медиатеки.
+use crate::async_task::Task;
 use crate::history_queries::marks;
 use crate::multipart::history_fit;
 use crate::uploads::thumbnail_size;
@@ -79,6 +80,24 @@ impl BoundedBody {
             Ok(())
         })
     }
+}
+
+#[pyfunction]
+fn read_limited(stream: &Value<'_>, limit: usize) -> PyResult<Task> {
+    let iter = stream
+        .py()
+        .import("builtins")?
+        .call_method1("aiter", (stream,))?
+        .unbind();
+    Ok(Task::new(move |io| async move {
+        let mut body = BoundedBody::new(limit);
+        while let Some(chunk) = io.next(&iter).await? {
+            if !Python::attach(|py| body.append(chunk.bind(py)))? {
+                return Ok(Python::attach(|py| py.None()));
+            }
+        }
+        Python::attach(|py| Ok(body.take(py)?.into_any().unbind()))
+    }))
 }
 
 #[pyfunction]
@@ -188,6 +207,7 @@ pub(super) fn media_selected<'py>(uid: i64, ids: &Value<'py>) -> PyResult<(Strin
 }
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(read_limited, m)?)?;
     m.add_function(wrap_pyfunction!(mime_entry, m)?)?;
     m.add_function(wrap_pyfunction!(picture_history, m)?)?;
     m.add_function(wrap_pyfunction!(picture_encoded, m)?)?;

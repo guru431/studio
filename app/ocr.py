@@ -65,7 +65,7 @@ import prompt_catalog
 import ocr_pdf
 import ocr_quality
 import ocr_render
-from studio_native import core
+from studio_native import core, execute
 import push
 import sections
 import speech
@@ -315,7 +315,7 @@ def _lines_conn(user_id: int, row):
 
 def find_lines(user_id: int, scan_id: str) -> bool:
     """«PDF со слоем»: рамки строк страниц без них — документ снова в очередь пользователя, тем же раннером и по
-    тем же правилам карты, что распознавание (`_find_lines`); прежний итог — в `layer_prior`, его вернёт `_finish`.
+    тем же правилам карты, что распознавание (`core.scan_run_pages`); прежний итог — в `layer_prior`, его вернёт `_finish`.
     Итог — поставлен ли в очередь: False — спрашивать нечего, выгрузка готова сразу. Документ идёт или без текста —
     409 (`_readable`), очередь полна — 409 `busy`."""
     row = _readable(user_id, scan_id)
@@ -354,55 +354,11 @@ def _finish(scan_id: str, state_: str, detail_: str, text: "str | None" = None) 
 _check = Job.check
 
 
-async def _page_text(job: Job, png: bytes, prompt: str = PROMPT, *, wait: bool = True) -> str:
-    """Страница через шлюз; 503 — ждать и повторять (отмена между попытками — сразу)."""
-    waited = None
-    row = _row(job.user_id, job.id)
-    while True:
-        try:
-            core.scan_check_target(job, None)
-            return await recognize(job.conn, png, prompt, model=row["model"], handwriting=bool(row["handwriting"]))
-        except Busy:
-            if not wait:
-                raise
-            stage, waited = core.document_wait(state.DB, job, waited, True)
-            await clock.SLEEP(RETRY_SEC)
-            core.document_resume_stage(state.DB, job, stage, True)
-
-
 async def _read(user_id: int, media_id: str) -> bytes:
     """Файл документа: путь — с цикла событий (база), чтение — в потоке; строки media или файла нет — _Missing,
     шара не отвечает — OcrError, прочий отказ (423 заперто) — OcrError его словами, а не «удалён»."""
     file = core.document_media_path(user_id, media_id, False)
     return await asyncio.to_thread(core.document_media_bytes, file, False)
-
-
-async def _page_png(job: Job, source: "bytes | None", stem: str, page) -> "bytes | None":
-    """PNG страницы (`n`, `media_id`) для шлюза: PDF — уже нарисованный или рендер исходника (и PNG на шару), фото —
-    из своего файла; не нарисовать (битая страница, обрезанное фото) — None."""
-    if source is None:
-        photo = await _read(job.user_id, page["media_id"])
-        return await asyncio.to_thread(core.scan_render_input, photo, None)
-    if page["media_id"]:
-        try:
-            return await _read(job.user_id, page["media_id"])
-        except _Missing:                              # недоступная шара оставляет прежний PNG
-            pass
-    n = page["n"]
-    png = await asyncio.to_thread(core.scan_render_input, source, n - 1)
-    if png is not None:
-        media_id = await media.save_async(job.user_id, png, "image/png", f"{stem}-{n}.png")
-        stale = core.scan_retain_page(state.DB, job, page, media_id, media.referenced)
-        if stale:
-            await media.delete_async(job.user_id, stale)
-    return png
-
-
-async def _card(job: Job) -> None:
-    """Перед первым запросом документа к шлюзу — освободить карту (`speech.free_card`); слот ocr — в LEASED."""
-    if job.first_request():
-        await speech.free_card(job.conn)
-    job.lease(LEASED)                                # отменили, пока освобождалась карта
 
 
 async def _mcp_page(job: Job, png: bytes) -> str:
@@ -417,111 +373,6 @@ async def _mcp_page(job: Job, png: bytes) -> str:
         return core.scan_tool_page(result, PAGE_TEXT_MAX, EMPTY)
     except ValueError as exc:
         raise PageFailed(str(exc)) from None
-
-
-async def _checked_page(job: Job, png: bytes, review: core.ScanReview) -> tuple[str | None, str | None]:
-    """Перечитать подозрительную страницу другим вариантом запроса к выбранному движку."""
-    original, failure = "", None
-    try:
-        original = await _page_text(job, png)
-    except PageFailed as exc:
-        original, failure = exc.partial, exc
-    _check(job)
-    glyphs, retry_png = await asyncio.to_thread(review.reconsider, png, original, failure, job.conn.s06, ocr_render)
-    candidate = None
-    if retry_png is not None:
-        _check(job)
-        try:
-            candidate = await _page_text(job, retry_png, PROMPT if job.conn.s06 else RETRY_PROMPT, wait=False)
-        except OcrError:
-            pass                                      # дополнительный проход не срывает документ
-    text, why = review.choose(original, failure, candidate, glyphs)
-    if why is None:
-        why = await asyncio.to_thread(ocr_quality.text_warning, text)
-    return text, why
-
-
-async def _check_heading(job: Job, png: bytes, text: str, start) -> str:
-    """Отдельное чтение шапки тем же движком и с теми же правилами доступа к скану."""
-    crop = await asyncio.to_thread(ocr_render.heading_png, png)
-    _check(job)
-    if crop is None:
-        return text
-    try:
-        if job.mcp_source is None:
-            result = await _page_text(job, crop, PROMPT if job.conn.s06 else RETRY_PROMPT, wait=False)
-        else:
-            result = await _mcp_page(job, crop)
-    except OcrError:
-        return text
-    _check(job)
-    return ocr_quality.correct_heading(text, start, result)
-
-
-async def _reconcile(job: Job, fresh: set[int]) -> None:
-    """Подтверждённые похожие буквы поправить только на страницах этого запуска, сохранив исходный OCR."""
-    if not fresh:
-        return
-    pages = core.scan_recognized_pages(state.DB, job.id)
-    query = await asyncio.to_thread(core.scan_revision_rows, job.id, pages, fresh,
-                                    ocr_quality.INCOMPLETE, ocr_quality.CHECK_TEXT)
-    core.scan_apply_revisions(state.DB, job, _check, query)
-
-
-async def _recognize_pages(job: Job, row) -> str:
-    """Страницы `waiting` по порядку; итог — текст документа."""
-    source = await _read(job.user_id, row["source_media_id"]) if row["source_media_id"] else None
-    stem, pages, review = core.scan_page_plan(state.DB, row, False)
-    for page, stage in pages:
-        _check(job)
-        png = await _page_png(job, source, stem, page)
-        _check(job)
-        reply = None
-        failure = UNREADABLE if png is None else None
-        if png is not None:
-            png = await asyncio.to_thread(core.scan_page_raster, png, ocr_render)
-        if png is not None:
-            _check(job)
-            if job.mcp_source is None:
-                await _card(job)
-            core.scan_page_stage(state.DB, job, stage)
-            try:
-                if job.mcp_source is None:
-                    text, why = await _checked_page(job, png, review)
-                else:
-                    text = await _mcp_page(job, png)
-                    why = await asyncio.to_thread(ocr_quality.text_warning, text)
-                start = review.heading(text)
-                corrected = await _check_heading(job, png, text, start) if start else None
-                reply = text, why, corrected
-            except PageFailed as e:
-                failure = str(e)
-        _check(job)                                       # ответ отменённого — выбросить
-        core.scan_record_answer(state.DB, job, page["n"], review, failure, reply)
-    await _reconcile(job, review.fresh)
-    return _text(job.id)
-
-
-async def _find_lines(job: Job, row) -> None:
-    """Рамки строк (`translate_spot.PROMPT`) страниц без них (LINES_WANTED) по порядку — в `boxes` после каждой
-    страницы: отмена и отказ документа найденное сохраняют. Ответ без строк, отказ страницы и страница, которую не
-    нарисовать, — `[]`: её слой будет без координат (`ocr_pdf.flow`), повторная выгрузка карту не зовёт."""
-    source = await _read(job.user_id, row["source_media_id"]) if row["source_media_id"] else None
-    stem, pages, _ = core.scan_page_plan(state.DB, row, True)
-    for page, stage in pages:
-        _check(job)
-        png = await _page_png(job, source, stem, page)
-        _check(job)
-        content = ""
-        if png is not None:
-            await _card(job)
-            core.scan_page_stage(state.DB, job, stage)
-            try:
-                content = await _page_text(job, png, translate_spot.PROMPT)
-            except PageFailed:
-                pass
-            _check(job)                                   # ответ отменённого — выбросить
-        core.scan_record_lines(state.DB, job, page, content, translate_spot.SCALE)
 
 
 async def _settle() -> None:
@@ -600,11 +451,11 @@ async def run(job: Job) -> None:
     release фоном, после остановки службы — новый процесс после старта (`stop`, `recover`)."""
     row = core.scan_job_record(state.DB, job.id)
     with core.DocumentExecution(job, scan=True) as execution:
-        if execution.start_scan(state.DB, row, clock.NOW()):
-            await _find_lines(job, row)
+        lines = execution.start_scan(state.DB, row, clock.NOW())
+        execution.result = await execute(core.scan_run_pages(job, row, lines))
+        if lines:
             log.info("распознавание %s: строки для PDF найдены", job.id[:8])
         else:
-            execution.result = await _recognize_pages(job, row)
             log.info("распознавание %s: готово, %d стр.", job.id[:8], row["pages"])
     await _settle()
 

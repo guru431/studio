@@ -1,9 +1,12 @@
 //! Карточки паузы. Повтор доставки, выбор модели и однократное возобновление.
+use crate::async_task::{Task, Value};
 use crate::chat_submission::{rejected, streams_full};
+use crate::context::photo_parts;
 use crate::dialog_rules::dialog_pending_model;
 use crate::dialog_store::checked_receipt;
 use crate::dialog_turns::pending_signature;
-use crate::pause_store::pending_reopen;
+use crate::pause_store::{pending_reopen, pending_save};
+use crate::response::paused_turn;
 use crate::sqlite::{Obj, write};
 use crate::turn_acceptance::{turn_pending_current, turn_pending_input};
 use crate::turn_preparation::turn_resume_options;
@@ -348,7 +351,140 @@ fn chat_pause_commit<'py>(
         .call_method1("_start_stream", (stream, user, request))
 }
 
+#[pyfunction]
+fn chat_pause<'py>(
+    task: &Obj<'py>,
+    kind: &Obj<'py>,
+    call: &Obj<'py>,
+    view: &Bound<'py, PyDict>,
+) -> PyResult<Obj<'py>> {
+    let py = task.py();
+    let app = py.import("chat_pending")?;
+    let id = py.import("uuid")?.call_method0("uuid4")?.getattr("hex")?;
+    // Фото в снимке паузы хранятся ссылками. При продолжении прочитаем их заново.
+    let refs = photo_parts(
+        py,
+        task.getattr("messages")?.cast()?,
+        task.getattr("photos")?.cast()?,
+        None,
+    )?;
+    let payload = paused_turn(task, call, view, &refs, &app.getattr("_target")?)?;
+    let handlers = (
+        app.getattr("security")?.getattr("encrypt")?,
+        app.getattr("clock")?.getattr("NOW")?,
+        app.getattr("waiting_step")?,
+    );
+    pending_save(
+        &py.import("state")?.getattr("DB")?,
+        &id,
+        task,
+        kind,
+        &payload,
+        view,
+        handlers,
+    )?;
+    let chat = task.getattr("chat_id")?;
+    app.call_method1("notify", (task.getattr("user_id")?, &chat))?;
+    let prefix = PySlice::new(py, 0, 8, 1);
+    app.getattr("log")?.call_method1(
+        "info",
+        (
+            "чат %s: ответ %s — пауза %s (%s)",
+            chat.get_item(&prefix)?,
+            task.getattr("message_id")?.get_item(&prefix)?,
+            id.get_item(prefix)?,
+            kind,
+        ),
+    )?;
+    Ok(id)
+}
+
+#[pyfunction]
+fn chat_answer_pending(chat: Value, pid: Value, body: Value, request: Value) -> Task {
+    Task::new(move |io| async move {
+        let (uid, row, replay) = Python::attach(|py| -> PyResult<_> {
+            let uid = request
+                .bind(py)
+                .getattr("state")?
+                .getattr("user")?
+                .getattr("id")?;
+            let row = py
+                .import("chat_core")?
+                .call_method1("_chat_row", (&uid, &chat))?;
+            let db = py.import("state")?.getattr("DB")?;
+            let replay = chat_pause_receipt(&db, chat.bind(py), pid.bind(py), body.bind(py), None)?;
+            Ok((uid.unbind(), row.unbind(), replay.map(Bound::unbind)))
+        })?;
+        if let Some(replay) = replay {
+            return Ok(replay);
+        }
+        let (pending, payload, answer, conn, model, sid) = Python::attach(|py| {
+            let db = py.import("state")?.getattr("DB")?;
+            chat_pause_input(&db, uid.bind(py), row.bind(py), pid.bind(py), body.bind(py))?
+                .extract::<(Value, Value, Value, Value, Value, Option<Value>)>()
+        })?;
+        let (target, tool, limit) = if let Some(sid) = sid {
+            let checked = io
+                .wait(|py| {
+                    py.import("mcp_sections")?
+                        .call_method1("check_chat_model", (&uid, &sid, &model))
+                })
+                .await?;
+            let (target, tool) = Python::attach(|py| -> PyResult<_> {
+                let item = checked.bind(py).get_item(0)?;
+                let tool = checked.bind(py).get_item(1)?;
+                let target = chat_pause_endpoint(payload.bind(py), &item, &tool)?;
+                Ok((target.into_any().unbind(), tool.unbind()))
+            })?;
+            let limit = io
+                .wait(|py| {
+                    py.import("mcp_sections")?
+                        .call_method1("chat_model_window", (&uid, &sid, &model))
+                })
+                .await?;
+            (target, tool, limit)
+        } else {
+            let limit = io
+                .wait(|py| {
+                    py.import("chat_context")?.call_method(
+                        "model_window",
+                        (&conn, &model),
+                        Some(&obj!(py, "sending"=>true)),
+                    )
+                })
+                .await?;
+            Python::attach(|py| (py.None(), py.None(), limit))
+        };
+        Python::attach(|py| {
+            let db = py.import("state")?.getattr("DB")?;
+            let context = (
+                conn.into_bound(py),
+                pending.into_bound(py),
+                payload.into_bound(py).cast_into()?,
+                answer.into_bound(py),
+            );
+            let selection = (
+                target.into_bound(py),
+                tool.into_bound(py),
+                limit.into_bound(py),
+            );
+            chat_pause_commit(
+                &db,
+                request.bind(py),
+                row.bind(py),
+                pid.bind(py),
+                body.bind(py),
+                context,
+                selection,
+            )
+            .map(Bound::unbind)
+        })
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(chat_pause, m)?)?;
+    m.add_function(wrap_pyfunction!(chat_answer_pending, m)?)?;
     m.add_function(wrap_pyfunction!(chat_pause_commit, m)?)?;
     m.add_function(wrap_pyfunction!(chat_pause_receipt, m)?)?;
     m.add_function(wrap_pyfunction!(chat_pause_input, m)?)?;

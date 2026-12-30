@@ -1,5 +1,6 @@
 //! Снимки учёток, авторизация запросов Open WebUI и страницы папки.
 use crate::{
+    async_task::{Task, Value},
     owui_session::{owui_id_valid, owui_merge_chats},
     sqlite::Obj,
 };
@@ -181,6 +182,90 @@ impl OwuiExchange {
     }
 }
 
+/// Сначала отпускаем поток отвергнутого запроса. Для 401 самого ресурса ключ
+/// не меняем, если тот же токен годится для проверки сессии.
+#[pyfunction]
+fn owui_request(
+    account: Value,
+    method: String,
+    path: &str,
+    timeout: &Obj<'_>,
+    fields: &Dict<'_>,
+    stack: Option<Value>,
+) -> PyResult<Task> {
+    let py = fields.py();
+    let app = py.import("owui")?;
+    let tokens = app.getattr("owui_tokens")?.unbind();
+    let upstream = app.getattr("upstream")?.unbind();
+    let base = account.bind(py).getattr("base_url")?;
+    let check = app.getattr("CHECK_PATH")?;
+    let mut exchange = OwuiExchange::new(base.extract()?, path, check.extract()?, timeout, fields)?;
+    Ok(Task::new(move |io| async move {
+        let mut token = io
+            .wait(|py| tokens.bind(py).call_method1("access", (&account,)))
+            .await?;
+        loop {
+            let opened = stack
+                .as_ref()
+                .map(|_| {
+                    Python::attach(|py| {
+                        py.import("contextlib")?
+                            .call_method0("AsyncExitStack")
+                            .map(Bound::unbind)
+                    })
+                })
+                .transpose()?;
+            let response = io
+                .wait(|py| {
+                    let options = exchange.authorize(py, token.bind(py).extract()?)?;
+                    let args = (&account, &method, &exchange.url);
+                    let client = upstream.bind(py);
+                    match &opened {
+                        Some(guard) => guard.bind(py).call_method1(
+                            "enter_async_context",
+                            (client.call_method("stream", args, Some(&options))?,),
+                        ),
+                        None => client.call_method("request", args, Some(&options)),
+                    }
+                })
+                .await?;
+            if !Python::attach(|py| exchange.challenge(response.bind(py)))? {
+                if let (Some(stack), Some(guard)) = (&stack, opened) {
+                    Python::attach(|py| {
+                        stack.call_method1(
+                            py,
+                            "push_async_callback",
+                            (guard.getattr(py, "aclose")?,),
+                        )
+                    })?;
+                }
+                return Ok(response);
+            }
+            if let Some(guard) = opened {
+                io.wait(|py| guard.bind(py).call_method0("aclose")).await?;
+            }
+            if let Some(probe) = &exchange.probe {
+                let check = io.wait(|py| {
+                    let opts = obj!(py, "auth" => format!("Bearer {}", token.bind(py)), "timeout" => py.import("owui")?.getattr("TIMEOUT_SEC")?);
+                    upstream.bind(py).call_method("request", (&account, "GET", probe), Some(&opts))
+                }).await?;
+                if !Python::attach(|py| check.bind(py).getattr("status_code")?.eq(401))? {
+                    return Ok(response);
+                }
+            }
+            token = io
+                .wait(|py| {
+                    tokens.bind(py).call_method(
+                        "renew",
+                        (&account,),
+                        Some(&obj!(py, "force" => true, "stale" => &token)),
+                    )
+                })
+                .await?;
+        }
+    }))
+}
+
 #[pyclass(module = "studio_native._core")]
 struct OwuiFolder {
     #[pyo3(get)]
@@ -226,5 +311,6 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<OwuiAccount>()?;
     m.add_class::<OwuiSecret>()?;
     m.add_class::<OwuiExchange>()?;
+    m.add_function(wrap_pyfunction!(owui_request, m)?)?;
     m.add_class::<OwuiFolder>()
 }

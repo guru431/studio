@@ -16,7 +16,7 @@ type Pair<'py> = (Obj<'py>, Obj<'py>);
 type Question<'py> = (Obj<'py>, Bound<'py, PySet>);
 
 #[pyfunction]
-fn dialog_model_window<'py>(
+pub(super) fn dialog_model_window<'py>(
     db: &Obj<'py>,
     conn: &Obj<'py>,
     model: &Obj<'py>,
@@ -76,7 +76,7 @@ fn dialog_model_usage<'py>(
 }
 
 #[pyfunction]
-fn dialog_turn_question<'py>(
+pub(super) fn dialog_turn_question<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     upto: &Obj<'py>,
@@ -125,7 +125,7 @@ pub(crate) fn dialog_last_skill<'py>(
 }
 
 #[pyfunction]
-fn dialog_photo_paths<'py>(
+pub(super) fn dialog_photo_paths<'py>(
     uid: &Obj<'py>,
     ids: &Obj<'py>,
     lookup: &Obj<'py>,

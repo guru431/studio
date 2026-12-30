@@ -48,7 +48,7 @@ pub(super) fn receipt_finished(
 }
 
 #[pyfunction]
-fn receipt_retry<'py>(
+pub(super) fn receipt_retry<'py>(
     records: &Dict<'py>,
     key: &Value<'py>,
     held: &Value<'py>,

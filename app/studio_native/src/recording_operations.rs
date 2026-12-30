@@ -198,7 +198,7 @@ fn recording_minutes<'py>(
 }
 
 #[pyfunction]
-fn recording_source<'py>(
+pub(super) fn recording_source<'py>(
     job: &V<'py>,
     path: &V<'py>,
     http: &V<'py>,

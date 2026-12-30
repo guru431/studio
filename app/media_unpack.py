@@ -9,30 +9,8 @@ from studio_native import core
 
 
 def unpack(source, destination, *, max_files, budget, reserve):
-    limits = max_files, budget, reserve
-
-    def streamed(stream):
-        with tarfile.open(fileobj=stream, mode="r|*") as archive:
-            core.media_extract(archive, False, destination, limits, shutil.disk_usage)
-
-    if source.suffix.lower() == ".zip":
-        with zipfile.ZipFile(source) as archive:
-            core.media_extract(archive, True, destination, limits, shutil.disk_usage)
-    elif source.suffix.lower() == ".7z":
-        with subprocess.Popen(["/usr/bin/bsdtar", "-cf", "-", "--format=pax", "@" + str(source)],
-                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
-            try:
-                streamed(proc.stdout)
-                while proc.stdout.read(65536):
-                    pass
-                if proc.wait():
-                    raise ValueError()
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
-    else:
-        with source.open("rb") as stream:
-            streamed(stream)
+    core.worker_unpack(source, destination, (max_files, budget, reserve),
+                       (zipfile.ZipFile, tarfile.open, subprocess, shutil.disk_usage))
 
 
 def run(source, destination, max_files, budget, reserve):

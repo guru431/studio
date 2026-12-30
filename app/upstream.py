@@ -55,9 +55,8 @@ def refused_words(e: UpstreamRefused, conn) -> str:
     return core.gateway_refusal(e, conn, ConnectionChanged)
 
 
-def parse_entry(text: str) -> str:
-    """`host:port` в нижнем регистре; порт 1–65535 обязателен; иначе ValueError."""
-    return core.endpoint_entry(text)
+# `host:port` в нижнем регистре; порт 1–65535 обязателен; иначе ValueError.
+parse_entry = core.endpoint_entry
 
 
 def allowlist() -> list[str]:
@@ -186,8 +185,7 @@ async def ws_target(conn, url: str) -> WsTarget:
 
 # ---- отказы шлюза ------------------------------------------------------------
 
-def json_body(response: httpx.Response) -> dict:
-    return core.gateway_response_object(response)
+json_body = core.gateway_response_object
 
 
 def message(response: httpx.Response, *, body: dict | None = None) -> str | None:

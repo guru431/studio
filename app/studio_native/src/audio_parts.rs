@@ -11,9 +11,9 @@ use pyo3::types::{PyDict, PyList};
 type Outcome<'py> = (Obj<'py>, Obj<'py>, Bound<'py, PyDict>);
 
 #[pyclass(module = "studio_native._core")]
-struct SpeechParts {
+pub(super) struct SpeechParts {
     #[pyo3(get)]
-    local: bool,
+    pub(super) local: bool,
     phrases: std::vec::IntoIter<String>,
     total: usize,
 }
@@ -21,7 +21,7 @@ struct SpeechParts {
 #[pymethods]
 impl SpeechParts {
     #[new]
-    fn new(job: &Obj<'_>, tool: &Obj<'_>) -> PyResult<Self> {
+    pub(super) fn new(job: &Obj<'_>, tool: &Obj<'_>) -> PyResult<Self> {
         let app = job.py().import("speeches")?;
         let source = job.getattr("mcp_source")?;
         let conn = job.getattr("conn")?;
@@ -61,7 +61,10 @@ impl SpeechParts {
         })
     }
 
-    fn next_piece(&mut self, job: &Obj<'_>) -> PyResult<Option<(String, String, usize)>> {
+    pub(super) fn next_piece(
+        &mut self,
+        job: &Obj<'_>,
+    ) -> PyResult<Option<(String, String, usize)>> {
         let app = job.py().import("speeches")?;
         if self.total == self.phrases.len() {
             job.setattr("stage_at", app.getattr("clock")?.call_method0("NOW")?)?;
@@ -77,7 +80,7 @@ impl SpeechParts {
 }
 
 #[pyfunction]
-fn speech_join_parts<'py>(
+pub(super) fn speech_join_parts<'py>(
     job: &Obj<'py>,
     temporary: &Obj<'py>,
 ) -> PyResult<(Bound<'py, PyList>, Obj<'py>)> {

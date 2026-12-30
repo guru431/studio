@@ -361,7 +361,7 @@ fn bridge_watch_scope<'py>(
 }
 
 #[pyfunction]
-fn bridge_can_reopen(agent: &Obj<'_>, uid: i64, error: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn bridge_can_reopen(agent: &Obj<'_>, uid: i64, error: &Obj<'_>) -> PyResult<bool> {
     if !error
         .getattr("detail")?
         .call_method1("get", ("code",))?

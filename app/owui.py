@@ -57,7 +57,7 @@ import owui_view
 import screenlock
 import security
 import state
-from studio_native import core
+from studio_native import core, execute
 import upstream
 
 log = logging.getLogger("studio")
@@ -287,40 +287,13 @@ async def _errors(acc):
 
 # ---- запросы к Open WebUI ------------------------------------------------------------------------------------------
 
-async def _rejected(acc, exchange, token: str) -> bool:
-    """401 — отказ токену, а не ресурсу. Open WebUI 0.13.4 на чужой и несуществующий чат тоже отвечает 401
-    (`routers/chats.py`): обновлять пару на каждый такой ответ — тратить ротацию и предел сессий Open WebUI на адрес.
-    Поэтому тот же токен сверяется `CHECK_PATH` (не под пределом сессий); 401 самого `CHECK_PATH` — уже отказ токену."""
-    if exchange.probe is None:
-        return True
-    check = await upstream.request(acc, "GET", exchange.probe, auth=f"Bearer {token}", timeout=TIMEOUT_SEC)
-    return check.status_code == 401
-
-
 async def _exchange(acc, method, path, timeout, kw, stack: AsyncExitStack | None = None):
-    exchange = core.OwuiExchange(acc.base_url, path, CHECK_PATH, timeout, kw)
     async with _errors(acc):
-        token = await owui_tokens.access(acc)
-        while True:
-            options = exchange.authorize(token)
-            if stack is None:
-                response = await upstream.request(acc, method, exchange.url, **options)
-            else:
-                opened = AsyncExitStack()
-                response = await opened.enter_async_context(upstream.stream(acc, method, exchange.url, **options))
-            if not exchange.challenge(response):
-                if stack is not None:
-                    stack.push_async_callback(opened.aclose)
-                return response
-            if stack is not None:
-                await opened.aclose()                # при отказе ресурсу от ответа нужен только код
-            if not await _rejected(acc, exchange, token):
-                return response
-            token = await owui_tokens.renew(acc, force=True, stale=token)
+        return await execute(core.owui_request(acc, method, path, timeout, kw, stack))
 
 
 async def call(acc, method: str, path: str, *, timeout: float = TIMEOUT_SEC, **kw) -> httpx.Response:
-    """Запрос к Open WebUI учётки рабочим токеном. 401 при отвергнутом токене (`_rejected`) — обновить токен (если
+    """Запрос к Open WebUI учётки рабочим токеном. 401 при отвергнутом токене — обновить токен (если
     его ещё не обновил параллельный вызов) и повторить один раз; 401 ресурса возвращается как есть.
     Отказы: 409 `relogin`, 422 `unlisted`, 409 `certificate`, 503 `owui_offline`."""
     return await _exchange(acc, method, path, timeout, kw)
@@ -607,23 +580,7 @@ async def _send_turn(acc, body: SendIn, chat: str | None, parent: str | None,
     Студии (без него Open WebUI не включает встроенные инструменты), историю Open WebUI берёт из своей базы.
     `files` — прежние документы чата и новые вложения-не-картинки, без повторов (как страница Open WebUI 0.13.4).
     → (id чата, id ответа, в очереди ли)."""
-    fields = core.owui_send_input(body)
-    if fields is None:
-        raise HTTPException(422, EMPTY)
-    model, text = fields
-    require_delivery()
-    sid = await owui_link.ensure(acc)
-    config_r, settings_r, models_r, previous, *items = await asyncio.gather(
-        call(acc, "GET", "/api/config"), call(acc, "GET", "/api/v1/users/user/settings"),
-        call(acc, "GET", "/api/models"), _chat_files(acc, chat, parent),
-        *(_attachment(acc, file_id) for file_id in body.files))
-    draft = core.owui_message_request(
-        acc, (config_r, settings_r, models_r), (model, text, sid, chat, parent), previous, items,
-        (_ok, _refused, upstream.json_body), (uuid.uuid4, clock.NOW, APPROVAL_MODES))
-    if draft is None:
-        raise HTTPException(422, NO_MODEL)
-    answer_id, payload = draft
-    auth.recheck(request)
+    answer_id, payload, items = await execute(core.owui_draft(acc, body, chat, parent, request))
     drafts = state, items, core.owui_sent_files
     with core.OwuiPost(acc, chat, answer_id, owui_link, require_delivery, drafts) as post:
         response = await call(acc, "POST", "/api/chat/completions", json=payload)
@@ -712,23 +669,16 @@ async def upload(aid: int, request: Request):
     `pending`, а обработка картинки как документа кончается `failed`."""
     acc = load(request.state.user.id, aid)
     require_delivery()
-    incoming = core.OwuiIncoming(request.headers, FILE_MAX, HTTPException, TOO_LARGE, EMPTY_FILE)
-    async for piece in request.stream():
-        incoming.append(piece)
-    checks = auth.recheck, require_delivery
-    size, name, image, path, files = incoming.finish(request, checks, (unquote, documents.clean_name))
+    names = unquote, documents.clean_name
+    size, name, image, path, files = await execute(core.owui_receive_file(request, FILE_MAX, names))
     response = await call(acc, "POST", path, files=files, timeout=UPLOAD_SEC)
     file_id = _replies.upload(acc, response, TOO_LARGE)
     try:
-        upload = core.OwuiUpload(file_id, name, image, clock.NOW(), FILE_WAIT_SEC)
-        while upload.pending:
-            status = await call(acc, "GET", f"/api/v1/files/{file_id}/process/status")
-            if upload.receive(acc, status, clock.NOW, (_refused, NO_FILE), _ok, (log, HTTPException, FILE_SLOW)):
-                await clock.SLEEP(FILE_POLL_SEC)
-        if await request.is_disconnected():
+        published = await execute(core.owui_wait_file(acc, request, file_id, name, image, size, FILE_WAIT_SEC))
+        if published is None:
             await _cleanup_upload(acc, file_id)
             return Response(status_code=204)
-        return upload.publish(state.DB, acc, request, (auth.recheck, _row, log), size)
+        return published
     except (HTTPException, asyncio.CancelledError):
         await _cleanup_upload(acc, file_id)
         raise

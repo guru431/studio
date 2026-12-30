@@ -1,6 +1,4 @@
 """Document readers and exports. All archive processing is in memory."""
-from io import BytesIO
-import tarfile
 from zipfile import ZipFile
 
 from defusedxml.ElementTree import fromstring
@@ -38,14 +36,7 @@ def packed(files, *, limit=MAX_FILES):
 
 
 def unpack(name, data):
-    if name.lower().endswith(".zip"):
-        with package(data) as z:
-            return core.office_unpack(z, MAX_FILES, documents.DocumentError)
-    with tarfile.open(fileobj=BytesIO(data), mode="r|*") as archive:
-        try:
-            return core.tar_contents(archive, MAX_FILES, MAX_EXPANDED, lambda item: archive.extractfile(item).read())
-        except OverflowError as exc:
-            raise documents.DocumentError(str(exc)) from None
+    return core.office_unpack_input(name, data, package, (MAX_FILES, MAX_EXPANDED), documents.DocumentError)
 
 
 def sheet_rows(data, sheet="", *, all_sheets=False, check_formulas=False, formatted=False):

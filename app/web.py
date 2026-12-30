@@ -37,7 +37,7 @@ import web_page
 import ytdlp_versions
 from async_file import communicate
 from connections import Connection
-from studio_native import core
+from studio_native import core, execute
 
 EXA_URL = "https://api.exa.ai"
 EXA_TIMEOUT_SEC = 30
@@ -229,9 +229,8 @@ NOTHING = ("Из интернета ничего не получено — не 
            "что не получилось.")
 
 
-def args_of(arguments: str) -> "dict | None":
-    """Аргументы вызова модели: JSON-объект; иначе None."""
-    return core.web_arguments(arguments)
+# Аргументы вызова модели: JSON-объект; иначе None.
+args_of = core.web_arguments
 
 
 def asked(kind: str, arguments: str) -> dict:
@@ -257,10 +256,9 @@ def history_block(steps: list[dict], text=for_model) -> str:
     return core.tool_history(steps, text)
 
 
-def public(step: dict) -> dict:
-    """Шаг для страницы — без текста для модели; файлы результата MCP (`mcp_files.result_files`) — только имя и
-    тип, без сервера, отпечатка его ключа и id файла на сервере (их читает маршрут скачивания)."""
-    return core.public_step(step)
+# Шаг для страницы — без текста для модели; файлы результата MCP (`mcp_files.result_files`) — только имя и
+# тип, без сервера, отпечатка его ключа и id файла на сервере (их читает маршрут скачивания).
+public = core.public_step
 
 
 # ---- какие адреса можно читать (read_page, youtube_subtitles) -----------------------------
@@ -273,11 +271,10 @@ def public(step: dict) -> dict:
 # переписки в журнал чужого сервиса. Читается только ролик, чей id совпал с id адреса из переписки или выдачи
 # (любая форма: watch, youtu.be, shorts, live, embed, music, m.); yt-dlp получает канонический адрес из id.
 
-def norm(url: str) -> str:
-    """Адрес для сравнения: без пробелов по краям, фрагмента, меток рекламы (`utm_*`, `fbclid`…) и одного «/» в
-    конце; схема и хост — в нижнем регистре, %-коды раскрыты (модель пишет «/wiki/Москва» вместо
-    «/wiki/%D0%9C…» и наоборот, снимает метки)."""
-    return core.link_key(url)
+# Адрес для сравнения: без пробелов по краям, фрагмента, меток рекламы (`utm_*`, `fbclid`…) и одного «/» в
+# конце; схема и хост — в нижнем регистре, %-коды раскрыты (модель пишет «/wiki/Москва» вместо
+# «/wiki/%D0%9C…» и наоборот, снимает метки).
+norm = core.link_key
 
 
 def links(text: str, *, max_length: int | None = None) -> dict[str, str]:
@@ -344,28 +341,5 @@ async def call(name: str, arguments: str, key: "str | Callable[[], str | None] |
                                        (QUERY_MAX, URL_MAX), NOT_OFFERED, NOT_KNOWN)
     if refusal is not None:
         return refusal
-    tool = core.WebTool(plan, kinds, (SEARCH_RESULTS, URL_MAX, PAGE_MAX))
     providers = key, primary_search, web_on, ToolError
-    data = None
-    try:
-        while True:
-            action, value = tool.step(data, providers)
-            if action is None:
-                return value
-            if action == "youtube":
-                return await youtube(value)
-            if action == "ddgs":
-                data = await asyncio.to_thread(ddgs_search, value)
-            elif action == "primary":
-                try:
-                    data = await primary_search(value)
-                except TimeoutError:
-                    data = None
-            elif action == "exa":
-                data = await search(*value)
-            elif action == "research":
-                data = await _research(value, page_cache, web_on)
-            elif action == "page":
-                data = await _cached(value, key, page_cache)
-    except Exception as e:                       # noqa: BLE001 — сбой инструмента не рвёт ответ
-        return tool.failure(e, ToolError)
+    return await execute(core.web_run(plan, kinds, (SEARCH_RESULTS, URL_MAX, PAGE_MAX), providers, page_cache))

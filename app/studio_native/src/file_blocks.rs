@@ -64,7 +64,7 @@ pub struct LinkDigest {
 #[pymethods]
 impl LinkDigest {
     #[new]
-    fn new(expected: Option<u64>) -> Self {
+    pub(super) fn new(expected: Option<u64>) -> Self {
         Self {
             expected,
             size: 0,
@@ -72,7 +72,7 @@ impl LinkDigest {
         }
     }
 
-    fn update(&mut self, py: Python<'_>, block: &[u8]) -> PyResult<()> {
+    pub(super) fn update(&mut self, py: Python<'_>, block: &[u8]) -> PyResult<()> {
         let size = self
             .size
             .checked_add(block.len() as u64)
@@ -85,7 +85,7 @@ impl LinkDigest {
         Ok(())
     }
 
-    fn finish(&self) -> PyResult<(String, u64)> {
+    pub(super) fn finish(&self) -> PyResult<(String, u64)> {
         if self.expected.is_some_and(|n| self.size != n) {
             return Err(PyValueError::new_err("size"));
         }

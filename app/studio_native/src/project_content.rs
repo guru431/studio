@@ -109,7 +109,7 @@ pub(super) fn content_preserve<'py>(
 }
 
 #[pyfunction]
-fn content_summary<'py>(
+pub(super) fn content_summary<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     upto: &Obj<'py>,

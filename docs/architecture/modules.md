@@ -18,6 +18,22 @@ PyO3 передаёт значения внутри процесса. Серве
 | Исходник в `app/studio_native/src` | Задачи |
 |---|---|
 | [lib.rs](../../app/studio_native/src/lib.rs) | регистрация функций и классов PyO3, версия интерфейса ядра |
+| [async_task.rs](../../app/studio_native/src/async_task.rs) | Последовательное ожидание операций Python внутри одной задачи asyncio, возврат значений, исключений и отмены в Rust |
+| [login_flow.rs](../../app/studio_native/src/login_flow.rs) | Вход, второй фактор, подтверждение паролем, резервирование попыток и отказ LDAP |
+| [bridge_catalog.rs](../../app/studio_native/src/bridge_catalog.rs) | Поля приветствия моста, правила каталогов движков, права и коды отказов |
+| [mirror_run.rs](../../app/studio_native/src/mirror_run.rs) | Передача блоков между копиями, повторная сверка перед применением, отмена и запись пары при конкурирующих изменениях |
+| [recycle_catalog.rs](../../app/studio_native/src/recycle_catalog.rs) | Виды корзины, вес связанных файлов, условия отбора неудачных заданий и SQL отката |
+| [personal_flow.rs](../../app/studio_native/src/personal_flow.rs) | Предпросмотр локальных файлов, проверка получателя ссылки и запись проверяемого снимка для выдачи диапазонов |
+| [directory_run.rs](../../app/studio_native/src/directory_run.rs) | Рабочий календарь, курсы валют, пакетные запросы МТС, поиск по каталогам и скачивание выбранной книги |
+| [chat_task.rs](../../app/studio_native/src/chat_task.rs), [chat_run.rs](../../app/studio_native/src/chat_run.rs) | Состояние ответа и очередь событий, запуск и отмена хода, обход инструментов и запись итога |
+| [chat_context.rs](../../app/studio_native/src/chat_context.rs), [chat_export.rs](../../app/studio_native/src/chat_export.rs) | Ожидание сканов, знания, фото, окно модели, экспорт ответа и ZIP с повторной проверкой доступа |
+| [knowledge_jobs.rs](../../app/studio_native/src/knowledge_jobs.rs) | Очередь индексации, пачки эмбеддингов, текстовый и векторный поиск, повторное ранжирование |
+| [mcp_job_watch.rs](../../app/studio_native/src/mcp_job_watch.rs), [mcp_submission.rs](../../app/studio_native/src/mcp_submission.rs) | Опрос и отмена заданий MCP, подготовка входных файлов разделов и выдача результатов |
+| [mcp_sync.rs](../../app/studio_native/src/mcp_sync.rs) | Выбор получателей и синхронизация вложений с проверкой разрешения перед каждой отправкой |
+| [owui_channel.rs](../../app/studio_native/src/owui_channel.rs) | Подключение Open WebUI, обработка кадров, восстановление незавершённых ответов и смена токена |
+| [worker_helpers.rs](../../app/studio_native/src/worker_helpers.rs), [worker_supervisor.rs](../../app/studio_native/src/worker_supervisor.rs) | Безопасная распаковка архивов, чтение метаданных, выбор задания, отмена, обслуживание и обновление состояния медиаворкера |
+| [scan_run.rs](../../app/studio_native/src/scan_run.rs), [translation_process.rs](../../app/studio_native/src/translation_process.rs) | Обработка страниц OCR и рамок PDF, ожидание скана, снимки, направление перевода, контекст Cleaner и повторы фрагментов |
+| [audio_run.rs](../../app/studio_native/src/audio_run.rs) | Нарезка и расшифровка аудио, протоколы, синтез фраз и публикация звука |
 | [startup.rs](../../app/studio_native/src/startup.rs) | подготовка базы, восстановление очередей, порядок остановки и очистка кэшей процесса |
 | [model_backfill.rs](../../app/studio_native/src/model_backfill.rs), [mts_reference.rs](../../app/studio_native/src/mts_reference.rs) | исторические настройки подключений шага 93 и локальные справочники МТС |
 | [chat_calls.rs](../../app/studio_native/src/chat_calls.rs), [chat_schemas.rs](../../app/studio_native/src/chat_schemas.rs) | вызовы инструментов по порядку, продолжение после паузы и схемы параметров для модели |

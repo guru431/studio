@@ -67,7 +67,7 @@ impl TurnText {
 }
 
 #[pyfunction]
-fn turn_thought<'py>(
+pub(super) fn turn_thought<'py>(
     task: &Value<'py>,
     now: &Value<'py>,
 ) -> PyResult<(Option<Value<'py>>, Option<f64>)> {
@@ -88,7 +88,7 @@ fn turn_thought<'py>(
 }
 
 #[pyfunction]
-fn turn_thought_end(task: &Value<'_>, now: &Value<'_>) -> PyResult<()> {
+pub(super) fn turn_thought_end(task: &Value<'_>, now: &Value<'_>) -> PyResult<()> {
     if let Some(start) = task.getattr("think_from")?.extract::<Option<f64>>()? {
         let elapsed = now.call0()?.extract::<f64>()? - start;
         task.setattr(
@@ -115,7 +115,7 @@ pub(super) fn turn_card_wait(
 }
 
 #[pyfunction]
-fn turn_output_full(
+pub(super) fn turn_output_full(
     params: &Bound<'_, PyDict>,
     limit: &Value<'_>,
     reserve: &Value<'_>,

@@ -64,7 +64,7 @@ pub(super) fn evaluate_budget(
 }
 
 #[pyfunction]
-fn worker_failure(
+pub(super) fn worker_failure(
     status: &Dict<'_>,
     error: &Value<'_>,
     space_errors: &Value<'_>,
@@ -90,9 +90,17 @@ pub(super) fn worker_waiting<'py>(
             .call1((&path,))?
             .call_method1("get", ("state",))?
             .eq("queued")?
-            && !cancelled.call1((&path,))?.is_truthy()?
         {
-            queued.append(path)?;
+            let skip = if cancelled.is_none() {
+                path.call_method1("joinpath", ("cancel",))?
+                    .call_method0("exists")?
+                    .is_truthy()?
+            } else {
+                cancelled.call1((&path,))?.is_truthy()?
+            };
+            if !skip {
+                queued.append(path)?;
+            }
         }
     }
     Ok(queued)

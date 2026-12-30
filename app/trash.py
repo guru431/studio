@@ -34,45 +34,21 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 import auth
-import chat
 import chat_projects
 import clock
 import images
-import knowledge
 import lock_policy
-import mcp_files
-import mcp_sections
-import ocr
 import operations
 import screenlock
 import search
-import speeches
 import state
-import transcripts
 import translate
 import videos
-import voices
-from studio_native import core
+from studio_native import core, execute
 
-TABLES = ("chats", "images", "videos", "speeches", "transcripts", "scans", "translations", "voices",
-          "chat_media", "knowledge_bases", "kb_documents")
-
-ROLLBACK_MCP_KEY = "rollback_58_protected_mcp"
-_ROLLBACK_ALLOWED = "EXISTS (SELECT 1 FROM temp.rollback_58_guard)"
-ROLLBACK_58 = f"""BEGIN;
-CREATE TEMP TABLE rollback_58_guard (no_protected_chats INTEGER CHECK (no_protected_chats = 1));
-INSERT OR ROLLBACK INTO rollback_58_guard(no_protected_chats) SELECT NOT EXISTS (
-    SELECT 1 FROM chats WHERE protected_used = 1 AND deleted IS NULL
-);
-INSERT OR IGNORE INTO settings(key, value)
-    SELECT '{ROLLBACK_MCP_KEY}', json_group_array(id) FROM mcp_servers
-    WHERE protected = 1 AND enabled = 1 AND {_ROLLBACK_ALLOWED}
-    HAVING count(*) > 0;
-UPDATE mcp_servers SET enabled = 0 WHERE protected = 1 AND {_ROLLBACK_ALLOWED};
-""" + "".join(f"DELETE FROM {t} WHERE deleted IS NOT NULL AND {_ROLLBACK_ALLOWED};\n" for t in TABLES) + """
-DROP TABLE temp.rollback_58_guard;
-COMMIT;
-"""
+TABLES = core.RECYCLE_TABLES
+ROLLBACK_MCP_KEY = core.RECYCLE_ROLLBACK_KEY
+ROLLBACK_58 = core.RECYCLE_ROLLBACK
 
 #: перед откатом на код до шага 61 (тот образцы корзины видит и озвучивает ими): окончательно удалить образцы из
 #: корзины — отметки уходят каскадом, файлы потом убирает чистка сирот прежнего кода
@@ -122,76 +98,7 @@ class Kind:
 
 
 HEAD = 80                                         # знаков текста записи в названии строки корзины
-NO_FILES = "SELECT NULL WHERE :id IS NULL"        # у записи нет файлов
-
-
-KINDS: dict[str, Kind] = {
-    "chats": Kind("chats", "chat", chat.purge, lambda row: row["title"],
-                  "SELECT a.media_id FROM attachments a JOIN messages m ON m.id = a.message_id WHERE m.chat_id = :id"
-                  " UNION SELECT media_id FROM chat_media WHERE chat_id = :id AND (deleted IS NULL OR EXISTS"
-                  " (SELECT 1 FROM chats c WHERE c.id = :id AND c.deleted IS NOT NULL))", search="chat", column="title",
-                  fallback="Новый диалог"),
-    # медиа диалога в корзине вместе с диалогом — часть его строки, не отдельная
-    "chat_media": Kind("chat_media", "chat", mcp_files.purge_media, lambda row: row["name"],
-                       "SELECT media_id FROM chat_media WHERE id = :id",
-                       live=" AND chat_id IN (SELECT id FROM chats WHERE deleted IS NULL)"),
-    "images": Kind("images", "photo", images.purge, None,
-                   "SELECT media_id FROM images WHERE id = :id UNION SELECT source_media_id FROM images WHERE id = :id"
-                   " UNION SELECT mask_media_id FROM images WHERE id = :id", search="photo", column="prompt",
-                   fallback="Картинка"),
-    "videos": Kind("videos", "video", videos.purge, None,
-                   "SELECT media_id FROM videos WHERE id = :id UNION SELECT source_media_id FROM videos WHERE id = :id",
-                   search="video", column="prompt", fallback="Ролик"),
-    "mcp_photo_trash": Kind("mcp_photo_trash", "photo", mcp_sections.purge_gallery, None,
-                            "SELECT media_id FROM mcp_gallery_trash WHERE id = :id"
-                            " UNION SELECT source_media_id FROM mcp_gallery_trash WHERE id = :id"
-                            " UNION SELECT json_extract(j.result, '$.photo.mask_media_id') FROM mcp_gallery_trash g"
-                            " JOIN mcp_section_jobs j ON j.id = g.mcp_job_id WHERE g.id = :id", column="prompt", fallback="Картинка"),
-    "mcp_video_trash": Kind("mcp_video_trash", "video", mcp_sections.purge_gallery, None,
-                            "SELECT media_id FROM mcp_gallery_trash WHERE id = :id"
-                            " UNION SELECT source_media_id FROM mcp_gallery_trash WHERE id = :id", column="prompt", fallback="Ролик"),
-    # чат озвучки, удалённый целиком («Удалить чат»), — одна запись корзины: возвращается и удаляется весь
-    "speeches": Kind("speeches", "speech", speeches.purge, None,
-                     "SELECT media_id FROM speeches WHERE id = :id", search="speech", group="chat_id", column="text",
-                     fallback="Озвучка"),
-    "transcripts": Kind("transcripts", "transcribe", transcripts.purge, None,
-                        "SELECT source_media_id FROM transcripts WHERE id = :id"
-                        " UNION SELECT result_media_id FROM transcripts WHERE id = :id"
-                        " UNION SELECT listen_media_id FROM transcripts WHERE id = :id"
-                        " UNION SELECT media_id FROM transcript_files WHERE transcript_id = :id",
-                        search="transcribe", fallback="Запись"),
-    # скан, что ушёл в корзину со своим переводом, — часть строки перевода: объём — в ней, «Вернуть» перевода
-    # возвращает и его (`translate.restoring`), удаляет его `translate.purge`
-    "scans": Kind("scans", "ocr", ocr.purge, None,
-                  "SELECT source_media_id FROM scans WHERE id = :id UNION SELECT media_id FROM scan_pages WHERE scan_id = :id",
-                  search="ocr", fallback="Документ", part=translate.SCAN_WITH),
-    "translations": Kind("translations", "translate", translate.purge, None,
-                         "SELECT source_media_id FROM translations WHERE id = :id UNION SELECT p.media_id"
-                         " FROM scan_pages p JOIN scans s ON s.id = p.scan_id JOIN translations x ON x.scan_id = s.id"
-                         " WHERE x.id = :id AND s.deleted IS NOT NULL AND s.trashed_with_translation = 1"
-                         " AND x.id = (SELECT a.id FROM translations a WHERE a.scan_id = s.id AND a.deleted IS NOT NULL"
-                         " ORDER BY a.deleted DESC, a.id LIMIT 1)",
-                         search="translate", fallback="Перевод", restoring=translate.restoring),
-    # образцы голоса из корзины — в весе голоса, только когда в корзине и он (иначе — своей строкой)
-    "voices": Kind("voices", "speech", voices.purge, None,
-                   "SELECT media_id FROM voices WHERE id = :id UNION SELECT s.media_id FROM voice_sample_items s"
-                   " JOIN voices v ON v.id = s.voice_id WHERE s.voice_id = :id"
-                   " AND (s.deleted IS NULL OR v.deleted IS NOT NULL)",
-                   fallback="Голос"),
-    # отдельный образец (шаг схемы 61: таблица — вид `voice_sample_items`, «Вернуть» — его UPDATE); образцы голоса
-    # в корзине — часть его строки
-    "voice_samples": Kind("voice_sample_items", "speech", voices.purge_sample, voices.sample_title,
-                          "SELECT media_id FROM voice_samples WHERE id = :id", column="voice_id",
-                          live=" AND voice_id IN (SELECT id FROM voices WHERE deleted IS NULL)",
-                          restoring=voices.restoring),
-    # личные базы знаний и их документы (общие удаляет панель сразу); файлов нет — только куски текста.
-    # Документ базы в корзине вместе с базой — часть её строки
-    "knowledge_bases": Kind("knowledge_bases", "chat", knowledge.purge_base, None,
-                            NO_FILES, fallback="База знаний"),
-    "kb_documents": Kind("kb_documents", "chat", knowledge.purge_document, None,
-                         NO_FILES, live=" AND (kb_id IS NULL OR kb_id IN"
-                                        " (SELECT id FROM knowledge_bases WHERE deleted IS NULL))", fallback="Документ"),
-}
+KINDS: dict[str, Kind] = core.recycle_catalog(Kind)
 
 
 def _kind(name: str) -> Kind:
@@ -233,8 +140,7 @@ async def delete_forever(kind: str, item_id: str, request: Request, body: Confir
     await auth.confirm_password(uid, body.password if body else "", "удаление записи корзины",
                                 digest=request.state.digest)
     ids = core.recycle_after_confirmation(found, uid, item_id, confirmed, operations.check, _members)
-    for _, one, _ in core.RecycleBatch(state.DB, found, kind, uid, only=ids):
-        await found.purge(uid, one)
+    await execute(core.recycle_delete_group(state.DB, found, kind, uid, ids))
     log.info("корзина: %s %s удалено навсегда, строк %d", kind, item_id[:8], len(ids))
     return Response(status_code=204)
 
@@ -247,17 +153,8 @@ async def empty(body: Confirm, request: Request):
     await auth.confirm_password(uid, body.password, "очистка корзины", digest=request.state.digest)
     auth.recheck(request)
     operations.check(uid)
-    done, left = set(), set()
-    for name, kind in KINDS.items():
-        for _, ident, key in core.RecycleBatch(state.DB, kind, name, uid):
-            try:
-                operations.check(uid)
-                await kind.purge(uid, ident)
-                done.add(key)
-            except HTTPException:
-                left.add(key)
-    result = core.recycle_outcome(done, left)
-    log.info("пользователь %d: корзина очищена — %d, осталось %d", uid, result["purged"], len(left))
+    result = await execute(core.recycle_empty(state.DB, KINDS, uid, operations.check, HTTPException))
+    log.info("пользователь %d: корзина очищена — %d, осталось %d", uid, result["purged"], result.get("left", 0))
     return result
 
 
@@ -268,20 +165,7 @@ HEAVIEST = 50
 #: корзину разом. Остаются: озвучка с прежним звуком после сбоя повтора, расшифровка с единственной ссылкой на
 #: запись (другая живая попытка той же записи — не неудачная), скан с распознанными страницами, перевод с
 #: переведёнными кусками. Условие — SQL по строке таблицы без псевдонима (его берут и SELECT, и UPDATE)
-FAILED = {
-    "images": "state IN ('error', 'cancelled') AND media_id IS NULL",
-    "videos": "state IN ('failed', 'cancelled') AND media_id IS NULL",
-    "speeches": "state IN ('error', 'cancelled') AND media_id IS NULL AND previous_media_id IS NULL",
-    "transcripts": "state IN ('error', 'cancelled') AND result_media_id IS NULL AND legacy_result IS NULL"
-                   " AND (NOT EXISTS (SELECT 1 FROM media WHERE id = transcripts.source_media_id)"
-                   " OR EXISTS (SELECT 1 FROM transcripts o WHERE o.source_media_id = transcripts.source_media_id"
-                   " AND o.id != transcripts.id AND o.deleted IS NULL AND o.state NOT IN ('error', 'cancelled')))",
-    "scans": "state IN ('error', 'cancelled') AND NOT EXISTS (SELECT 1 FROM scan_pages WHERE scan_id = scans.id"
-             " AND state IN ('done', 'layer'))",
-    "translations": "state IN ('error', 'cancelled') AND done_parts = 0"
-                    " AND NOT EXISTS (SELECT 1 FROM scan_pages WHERE scan_id = translations.scan_id"
-                    " AND state IN ('done', 'layer'))",
-}
+FAILED = core.RECYCLE_FAILED
 FAILED_SECTIONS = {KINDS[table].section: table for table in FAILED}
 
 
@@ -312,17 +196,8 @@ def purge_due_now() -> bool:
 async def purge_expired() -> int:
     """Записи корзины старше TRASH_SEC — окончательно (`Kind.purge`); перед каждой — проверка заново: её могли
     вернуть, пока шла предыдущая. Сбой одной записи не останавливает прочие. Итог — число удалённых."""
-    edge, done = clock.NOW() - TRASH_SEC, 0
-    for name, kind in KINDS.items():
-        for owner, ident, _ in core.RecycleBatch(state.DB, kind, name, None, edge=edge):
-            try:
-                if name == "translations":
-                    await translate.purge(owner, ident, expires_before=edge)
-                else:
-                    await kind.purge(owner, ident)
-                done += 1
-            except Exception as e:                   # noqa: BLE001 — уборка не должна вставать
-                log.warning("корзина: %s %s — не удалено (%s)", name, ident[:8], type(e).__name__)
+    edge = clock.NOW() - TRASH_SEC
+    done = await execute(core.recycle_expire(state.DB, KINDS, edge, translate, log))
     import chat_project_files
     done = core.recycle_complete(state.DB, edge, done, chat_project_files.purge_expired, clock.NOW, PURGE_KEY)
     if done:

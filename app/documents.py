@@ -16,7 +16,7 @@ from pypdf import PdfReader
 
 import auth
 import upload_parts
-from studio_native import core
+from studio_native import core, execute
 
 DOC_MAX = 20 * 1024 * 1024
 TEXT_MAX_CHARS = 2_000_000
@@ -85,12 +85,11 @@ def _parse(raw: bytes, content_type: str) -> tuple[str, bytes]:
 
 async def _body(request) -> bytes:
     """Тело потоком до BODY_MAX."""
-    raw = core.BoundedBody(BODY_MAX)
-    async for chunk in request.stream():
-        if not raw.append(chunk):
-            raise DocumentError(f"файл больше {DOC_MAX >> 20} МиБ", 413)
+    raw = await execute(core.read_limited(request.stream(), BODY_MAX))
+    if raw is None:
+        raise DocumentError(f"файл больше {DOC_MAX >> 20} МиБ", 413)
     auth.recheck(request)
-    return raw.take()
+    return raw
 
 
 async def read_upload(request) -> tuple[str, bytes]:

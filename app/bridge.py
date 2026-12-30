@@ -25,7 +25,6 @@
 import asyncio
 import json
 import logging
-import re
 import secrets
 from collections.abc import Callable
 
@@ -42,7 +41,7 @@ import code_attention
 import agent_release
 import studio_cli
 import studio_cli_api
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 router = APIRouter()
@@ -54,11 +53,7 @@ CLOSE_RESTART = 1012
 #: учётка отключена (не отзыв): мост с `hello.account_disabled` гасит ходы и переподключается с паузами — после
 #: «Включить» компьютер вернётся сам; прежнему мосту отключение — 4401, как прежде
 CLOSE_DISABLED = 4403
-EVENT_KINDS = frozenset({"text", "step", "result", "ask", "asked", "snapshot", "done", "settings", "context", "activity",
-                         "input_accepted", "followup", "followup_sent", "followup_removed", "queue", "ownership",
-                         "step_update", "progress"})
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
-CODEX_EFFORTS = ("none", "minimal", *EFFORTS, "ultra", "persistent")
+EVENT_KINDS = core.BRIDGE_EVENTS
 FRAME_MAX = 48 * 1024 * 1024
 #: Разбор идёт на цикле событий. До распаковки ограничиваем число мелких структур в кадре.
 #: Любой кадр — не больше VALUES_MAX запятых и скобок (2 млн значений — около 0,1 с). Кадр больше EVENT_FRAME_MAX
@@ -78,20 +73,15 @@ COMPLETION_AGE_MAX = 7 * 24 * 3600  # давность конца хода, с: 
 STOP_SEC = 2
 MESSAGE_MAX = 300
 CODE_MAX = 40
-MODELS_MAX = 50
-MODEL_ID = re.compile(r"[A-Za-z0-9._:\[\]-]{1,100}")
-OPENCODE_MODEL_ID = re.compile(r"[A-Za-z0-9._:\[\]/@+-]{1,300}")
-OPENCODE_EFFORT = re.compile(r"[A-Za-z0-9._-]{1,64}")
-OPENCODE_MODELS_MAX = 500
-ACP_CATALOGS = ("opencode", "antigravity", "pi")
-ENGINE_FEATURES = {
-    "antigravity": ("rights", "directories", "mcp", "fork", "rename", "delete", "subagents"),
-    "pi": ("rights", "mcp", "fork", "fork_point", "rename", "delete", "steer"),
-}
-#: модель DeepSeek Harness — строка JSON `["<провайдер>","<модель>"]`, как `deepseek.MODEL_ID` моста
-DEEPSEEK_MODEL_ID = re.compile(r'\["[^"\\\x00-\x1f]{1,150}","[^"\\\x00-\x1f]{1,150}"\]')
-#: почему мост не перенёс строку настроек DSH человека в наложение (`deepseek_settings` моста)
-DEEPSEEK_SKIPPED = ("unknown", "acp_own", "env_key", "unreadable")
+ACP_CATALOGS = core.BRIDGE_ACP
+ENGINE_FEATURES = core.BRIDGE_FEATURES
+DEEPSEEK_SKIPPED = core.BRIDGE_SKIPPED
+HELLO_FLAGS = core.BRIDGE_FLAGS
+HELLO_CATALOGS = core.BRIDGE_CATALOGS
+MODELS_MAX, MODEL_ID, EFFORTS, _ = HELLO_CATALOGS["claude"]
+CODEX_EFFORTS = HELLO_CATALOGS["codex"][2]
+OPENCODE_MODELS_MAX, OPENCODE_MODEL_ID, OPENCODE_EFFORT, _ = HELLO_CATALOGS["opencode"]
+DEEPSEEK_MODEL_ID = HELLO_CATALOGS["deepseek"][1]
 #: вложения хода у моста без `hello.limits` (до 0.48.0): изображений и всего
 LEGACY_LIMITS = {"images": 4, "attachments": 8}
 #: больше этих чисел студия не пропускает и от нового моста (`limits.IMAGE_COUNT`, `ATTACHMENT_COUNT` моста 0.48.0)
@@ -229,30 +219,6 @@ def record(user_id: int, agent_id: int, agent_name: str, kind: str, *,
 
 
 # ---- знакомство и учёт канала ----------------------------------------------------
-
-HELLO_FLAGS = (
-    "images", "chat_state", "chat_control", "attachments", "large_attachments", "project_activity",
-    "subscription_usage", "usage_reset", "claude_usage_reset", "opencode_usage", "project_summary",
-    "metadata_cache", "file_stats", "file_operations", "mcp", "file_suggestions", "chat_search", "queue_edit",
-    "steer_receipts", "unsent_recovery", "chat_fork", "subagents", "worktrees", "project_create",
-    "project_mirror", "project_mirror_discovery", "mirror_exclude", "mirror_groups", "mirror_file_revisions",
-    "mirror_exclude_patterns", "pin_timeout", "agent_update", "agent_update_cancel", "computer_info",
-    "software_versions", "software_update_all", "desktop", "terminal", "bridge_terminal", "visualizations", "passive_requests",
-    "history_images", "project_sharing", "completions", "visualization_scope", "visualization_images",
-    "opencode_features", "codex_models", "opencode_models", "account_disabled", "git_compare", "file_upload",
-    "file_search", "software_installations", "deepseek_models", "antigravity_models", "pi_models",
-    "deepseek_usage", "antigravity_usage", "self_check", "agent_log", "open_asks", "answer_takeover",
-    "chat_manage", "file_upload_parts", "file_read_parts", "codex_prompt_revert", "claude_models",
-    "claude_installed", "chat_search_all", "skills", "android_v1", "desktop_touch", "android_system", "android_projects",
-)
-# Предел каталога, формат ID, уровни рассуждения, длина значения по умолчанию.
-HELLO_CATALOGS = {
-    "claude": (MODELS_MAX, MODEL_ID, EFFORTS, 100),
-    "codex": (MODELS_MAX, MODEL_ID, CODEX_EFFORTS, 100),
-    **{engine: (OPENCODE_MODELS_MAX, OPENCODE_MODEL_ID, OPENCODE_EFFORT, 300) for engine in ACP_CATALOGS},
-    "deepseek": (OPENCODE_MODELS_MAX, DEEPSEEK_MODEL_ID, OPENCODE_EFFORT, 310),
-}
-
 
 def parse_hello(frame: dict) -> dict:
     """Кадр `hello` (протокол §2.1) → поля, которые студия держит; иначе `ProtocolError`."""
@@ -476,20 +442,9 @@ def _refusal(frame: dict) -> BridgeError:
 async def call(agent_id: int, op: str, session: str, timeout: float | None = None, **args) -> dict:
     """Просьба мосту и его `data`. Нет канала или пропал — `Offline`; отказ — `BridgeError`; отправка дольше
     `SEND_SEC` или молчание после неё дольше `timeout` (по умолчанию `CALL_SEC`) — `TimeoutError`."""
-    link, rid, fut = core.bridge_open_call(LINKS, agent_id, secrets.token_hex, asyncio.get_running_loop, Offline)
-    try:
-        # Срок ответа — от конца отправки: кадр с вложениями хода (до 40 МиБ) по медленному каналу уходит дольше
-        # него, а отказ после частичной отправки не помешал бы кадру дойти и ходу начаться.
-        try:
-            await asyncio.wait_for(link.send(core.agent_request_frame(rid, op, session, args)), SEND_SEC)
-        except TimeoutError:
-            raise
-        except Exception:
-            raise Offline() from None
-        frame = await asyncio.wait_for(fut, CALL_SEC if timeout is None else timeout)
-    finally:
-        link.pending.pop(rid, None)
-    return core.bridge_result(frame, _refusal)
+    limits = SEND_SEC, CALL_SEC if timeout is None else timeout
+    return await execute(core.bridge_call(LINKS, agent_id, op, session, args, limits,
+                                          (secrets.token_hex, Offline, _refusal)))
 
 
 # ---- наблюдатели ---------------------------------------------------------------

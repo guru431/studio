@@ -50,7 +50,7 @@ pub(crate) fn chat_window_result<'py>(
 }
 
 #[pyfunction]
-fn chat_window_store<'py>(
+pub(super) fn chat_window_store<'py>(
     cache: &Dict<'py>,
     key: &Value<'py>,
     model: &Value<'py>,

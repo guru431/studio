@@ -6,7 +6,7 @@ from lxml.etree import ParserError
 
 from media_broker import addresses
 from upstream import named
-from studio_native import core
+from studio_native import core, execute
 
 TIMEOUT = 12
 MAX_BYTES = 2 * 1024 * 1024
@@ -17,30 +17,18 @@ IGNORED = ("script", "style", "noscript", "svg", "nav", "footer", "header", "asi
 
 async def _fetch(url: str, *, torrent=False, feed=False) -> tuple[bytes, str, str | None]:
     async with httpx.AsyncClient(trust_env=False, limits=httpx.Limits(max_keepalive_connections=0)) as client:
-        for _ in range(5):
-            host, port = core.web_page_target(url)
-            ips = await addresses(host, port, public=True)
-            original = httpx.URL(url)
-            # Connect to the checked address, but use the original host for TLS verification and HTTP.
-            headers, extensions = core.web_page_headers(original, named(original))
-            for ip in ips:
-                try:
-                    async with client.stream("GET", original.copy_with(host=ip), headers=headers,
-                                             extensions=extensions) as reply:
-                        redirect, kind = core.web_page_response(url, reply, REDIRECTS, torrent, FEEDS if feed else None)
-                        if redirect is not None:
-                            url = redirect
-                            break
-                        data = core.BoundedBody(MAX_BYTES)
-                        async for chunk in reply.aiter_raw():
-                            if not data.append(chunk):
-                                raise ValueError("size")
-                        return data.take(), kind, reply.charset_encoding
-                except (httpx.ConnectError, httpx.ConnectTimeout):
-                    continue
-            else:
-                raise ValueError("connection")
-    raise ValueError("redirects")
+        return await execute(core.web_fetch(client, url, torrent, feed, (addresses, named)))
+
+
+async def _receive(stream, url, torrent, feed):
+    async with stream as reply:
+        redirect, kind = core.web_page_response(url, reply, REDIRECTS, torrent, FEEDS if feed else None)
+        if redirect is not None:
+            return redirect, None
+        data = await execute(core.read_limited(reply.aiter_raw(), MAX_BYTES))
+        if data is None:
+            raise ValueError("size")
+        return None, (data, kind, reply.charset_encoding)
 
 
 def _extract(raw: bytes, kind: str, encoding: str | None) -> tuple[str, str]:

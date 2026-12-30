@@ -96,7 +96,7 @@ fn translation_photo_heads<'py>(
 }
 
 #[pyfunction]
-fn scan_apply_revisions<'py>(
+pub(super) fn scan_apply_revisions<'py>(
     db: &Obj<'py>,
     job: &Obj<'py>,
     check: &Obj<'py>,

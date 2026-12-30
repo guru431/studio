@@ -1,10 +1,14 @@
 //! Итог запроса фото остаётся предварительным до записи файла и проверки отмены.
 use crate::{
-    gallery_flow::photo_cancelled_media,
+    async_task::{Io, Task, Value},
+    gallery_flow::{photo_cancelled_media, photo_need_input, photo_release_plan},
+    gallery_runtime::{photo_cancel_release, photo_next_item, photo_release_step},
     gallery_state::{photo_bind_series, photo_release_wait},
     photo_delivery::photo_settle,
     sqlite::Obj,
 };
+use pyo3::IntoPyObjectExt;
+use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -224,7 +228,281 @@ impl PhotoOutcome {
     }
 }
 
+#[pyfunction]
+fn photo_run_series(jobs: Vec<Value>) -> Task {
+    Task::new(move |io| async move {
+        for (index, job) in jobs.into_iter().enumerate() {
+            if Python::attach(|py| photo_next_item(job.bind(py), index))? {
+                io.wait(|py| py.import("images")?.call_method1("run_job", (job,)))
+                    .await?;
+            }
+        }
+        Ok(Python::attach(|py| py.None()))
+    })
+}
+
+#[pyfunction]
+fn photo_drain_slot(job: Value, cancelled: bool, wait: Value) -> Task {
+    Task::new(move |io| async move {
+        let (deadline, (label, slot, text)): (f64, (String, Value, bool)) =
+            Python::attach(|py| -> PyResult<_> {
+                let app = py.import("images")?;
+                let deadline = py
+                    .import("clock")?
+                    .call_method0("NOW")?
+                    .add(&wait)?
+                    .extract()?;
+                let plan = photo_release_plan(
+                    job.bind(py),
+                    cancelled,
+                    &app.getattr("TEXT_WORDS")?,
+                    &app.getattr("TEXT_KINDS")?,
+                )?;
+                Ok((deadline, plan.extract()?))
+            })?;
+        if !text && !Python::attach(|py| slot.is_truthy(py))? {
+            return Python::attach(|py| label.into_py_any(py));
+        }
+        loop {
+            let answer = io
+                .wait(|py| {
+                    let app = py.import("images")?;
+                    let job = job.bind(py);
+                    let conn = job.getattr("conn")?;
+                    if text {
+                        app.call_method1("release_description", (conn, job.getattr("model")?))
+                    } else {
+                        app.call_method1("release", (conn, &slot))
+                    }
+                })
+                .await;
+            let detail = Python::attach(|py| {
+                let none = py.None();
+                let (response, problem) = match &answer {
+                    Ok(reply) => (reply.bind(py), none.bind(py)),
+                    Err(e) if e.is_instance_of::<PyException>(py) => {
+                        (none.bind(py), e.value(py).as_any())
+                    }
+                    Err(e) => return Err(e.clone_ref(py)),
+                };
+                photo_release_step(
+                    job.bind(py),
+                    &label,
+                    deadline,
+                    wait.bind(py),
+                    response,
+                    problem,
+                )
+            })?;
+            if let Some(detail) = detail {
+                return Python::attach(|py| detail.into_py_any(py));
+            }
+            io.wait(|py| {
+                py.import("clock")?.call_method1(
+                    "SLEEP",
+                    (py.import("images")?.getattr("RELEASE_PAUSE_SEC")?,),
+                )
+            })
+            .await?;
+        }
+    })
+}
+
+// При восстановлении серии исходник и маска проходят тот же путь, что при загрузке.
+async fn reload(io: &Io, job: &Value) -> PyResult<()> {
+    let image = io
+        .wait(|py| {
+            let job = job.bind(py);
+            let uid = job.getattr("user_id")?;
+            let source = job.getattr("source_media_id")?;
+            let forms = py.import("forms")?;
+            if job.getattr("upscale_scale")?.is_none() {
+                forms.call_method1(
+                    "photo",
+                    (
+                        uid,
+                        py.None(),
+                        source,
+                        py.import("images")?.getattr("VIDEO_PIXELS")?,
+                    ),
+                )
+            } else {
+                forms.call_method1("history_file", (uid, source))
+            }
+        })
+        .await?;
+    let mask = Python::attach(|py| {
+        job.bind(py).setattr("image", &image)?;
+        job.getattr(py, "mask_media_id")
+    })?;
+    if !Python::attach(|py| mask.is_none(py)) {
+        let data = io
+            .wait(|py| {
+                py.import("forms")?
+                    .call_method1("history_file", (job.getattr(py, "user_id")?, mask))
+            })
+            .await?;
+        let prepared = io
+            .wait(|py| {
+                py.import("asyncio")?.call_method1(
+                    "to_thread",
+                    (
+                        py.import("images")?.getattr("prepare_brush_mask")?,
+                        data,
+                        image,
+                    ),
+                )
+            })
+            .await?;
+        Python::attach(|py| job.bind(py).setattr("mask", prepared))?;
+    }
+    Ok(())
+}
+
+type Picture = (Value, Value, Value);
+
+impl PhotoOutcome {
+    async fn generate(&mut self, io: &Io, job: &Value) -> PyResult<Option<Picture>> {
+        if self.text {
+            io.wait(|py| py.import("images")?.call_method1("describe", (job,)))
+                .await?;
+            return Ok(None);
+        }
+        if Python::attach(|py| photo_need_input(job.bind(py)))? {
+            let loaded = reload(io, job).await;
+            Python::attach(|py| {
+                let app = py.import("images")?;
+                if let Err(e) = loaded {
+                    let why = if e.is_instance(py, &app.getattr("UploadError")?) {
+                        e.value(py).str()?.into_any()
+                    } else if e.is_instance(py, &app.getattr("HTTPException")?) {
+                        e.value(py).getattr("detail")?.get_item("message")?
+                    } else {
+                        return Err(e);
+                    };
+                    return Err(PyErr::from_value(
+                        app.call_method1("JobError", ("image", why))?,
+                    ));
+                }
+                if job.bind(py).getattr("state")?.eq("cancelling")? {
+                    return Err(PyErr::from_value(
+                        app.call_method1("JobError", ("cancelled", "отменено"))?,
+                    ));
+                }
+                Ok(())
+            })?;
+        }
+        let reply = io
+            .wait(|py| py.import("images")?.call_method1("generate", (job,)))
+            .await?;
+        Python::attach(|py| {
+            self.picture(job.bind(py), reply.bind(py).extract()?)
+                .map(|picture| {
+                    picture.map(|(data, mime, seed)| (data.unbind(), mime.unbind(), seed.unbind()))
+                })
+        })
+    }
+
+    fn problem(&mut self, job: &Value, error: PyErr, saving: bool) -> PyResult<()> {
+        Python::attach(|py| {
+            if !error.is_instance_of::<PyException>(py) {
+                return Err(error);
+            }
+            self.failure(job.bind(py), error.value(py), saving)
+        })
+    }
+
+    async fn process(mut self, io: Io, job: Value) -> PyResult<Value> {
+        let picture = match self.generate(&io, &job).await {
+            Err(e) => {
+                self.problem(&job, e, false)?;
+                None
+            }
+            Ok(result) => result,
+        };
+        let plan = Python::attach(|py| {
+            self.release(job.bind(py))
+                .map(|step| step.map(|(cancelled, wait)| (cancelled, wait.unbind())))
+        })?;
+        let cleanup: Option<String> = if let Some((cancelled, wait)) = plan {
+            let detail = io
+                .wait(|py| {
+                    py.import("images")?.call_method(
+                        "release_after_cancel",
+                        (&job,),
+                        Some(&obj!(py,"cancelled"=>cancelled,"wait"=>wait)),
+                    )
+                })
+                .await?;
+            Some(Python::attach(|py| detail.extract(py))?)
+        } else {
+            None
+        };
+        if let Some((data, mime, seed)) = picture {
+            let result = io
+                .wait(|py| {
+                    let media = py.import("media")?;
+                    let job = job.bind(py);
+                    let name = format!(
+                        "studio-{}-{}{}",
+                        job.getattr("model")?,
+                        seed.bind(py),
+                        media.getattr("EXT")?.get_item(&mime)?
+                    );
+                    media.call_method(
+                        "save_async",
+                        (job.getattr("user_id")?, data, mime, name),
+                        Some(&obj!(py,"thumb"=>true)),
+                    )
+                })
+                .await;
+            match result {
+                Ok(mid) => Python::attach(|py| job.bind(py).setattr("media_id", mid))?,
+                Err(e) => self.problem(&job, e, true)?,
+            }
+        }
+        let (cancelled, mid) = Python::attach(|py| {
+            self.finish(job.bind(py), cleanup.as_deref())
+                .map(|(cancelled, id)| {
+                    (cancelled, id.filter(|id| !id.is_none()).map(Bound::unbind))
+                })
+        })?;
+        if cancelled {
+            if let Some(mid) = mid {
+                io.wait(|py| {
+                    py.import("media")?
+                        .call_method1("delete_async", (job.getattr(py, "user_id")?, mid))
+                })
+                .await?;
+            }
+            if Python::attach(|py| photo_cancel_release(job.bind(py), cleanup.as_deref()))? {
+                let detail = io
+                    .wait(|py| {
+                        py.import("images")?
+                            .call_method1("release_after_cancel", (&job,))
+                    })
+                    .await?;
+                Python::attach(|py| {
+                    job.bind(py).setattr("state", "cancelled")?;
+                    job.bind(py).setattr("detail", detail)
+                })?;
+            }
+        }
+        Ok(Python::attach(|py| py.None()))
+    }
+}
+
+#[pyfunction]
+fn photo_execute(job: &Obj<'_>) -> PyResult<Task> {
+    let outcome = PhotoOutcome::new(job)?;
+    let job = job.clone().unbind();
+    Ok(Task::new(move |io| outcome.process(io, job)))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(photo_execute, m)?)?;
+    m.add_function(wrap_pyfunction!(photo_run_series, m)?)?;
+    m.add_function(wrap_pyfunction!(photo_drain_slot, m)?)?;
     m.add_class::<PhotoOutcome>()?;
     m.add_function(wrap_pyfunction!(photo_start_queues, m)?)?;
     m.add_function(wrap_pyfunction!(photo_upscale_request, m)?)?;

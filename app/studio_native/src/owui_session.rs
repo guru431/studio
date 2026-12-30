@@ -276,7 +276,10 @@ pub(super) fn owui_wire_refusal(callback: &str, refusal: &Value<'_>) -> PyResult
 }
 
 #[pyfunction]
-fn owui_pending_ids<'py>(turns: &Dict<'py>, chat: &Value<'py>) -> PyResult<Bound<'py, PySet>> {
+pub(super) fn owui_pending_ids<'py>(
+    turns: &Dict<'py>,
+    chat: &Value<'py>,
+) -> PyResult<Bound<'py, PySet>> {
     let pending = PySet::empty(turns.py())?;
     for (mid, cid) in turns {
         if cid.eq(chat)? {

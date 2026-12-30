@@ -18,7 +18,7 @@ import profiles
 import sections
 import state
 from fastapi import HTTPException, Request
-from studio_native import core
+from studio_native import core, execute
 
 
 async def _estimated(uid: int, row, body: "chat_core.EstimateIn") -> dict:
@@ -43,24 +43,6 @@ NO_COMPACT = {"code": "no_compact", "message": "сжатие истории — 
 NOTHING_TO_COMPACT = "пересказывать нечего: последний ход остаётся целиком"
 
 
-async def _summary_task(uid, row):
-    chat_id, model, sid = row["id"], row["model"], row["mcp_model_sid"]
-    chat_core._busy(chat_id)
-    if sid is None:
-        return await _api_summary_task(uid, row)
-    item, tool = await mcp_sections.check_chat_model(uid, sid, model)
-    target = chat_records._mcp_chat_endpoint(item)
-    limit = await mcp_sections.chat_model_window(uid, sid, model)
-    return core.chat_summary_task(uid, row, None, limit, target, tool)
-
-
-async def _api_summary_task(uid, row):
-    conn = core.chat_summary_connection(uid, row)
-    model = row["model"]
-    limit = await chat_context.model_window(conn, model, sending=True)
-    return core.chat_summary_task(uid, row, conn, limit, None, None)
-
-
 async def summarize_dialog(uid: int, row, upto: str, *, keep_skill: bool = False, request=None) -> str:
     """Пересказ диалога `row` (строка `chats` учётки `uid`) до сообщения `upto` включительно — механизм «Сжать
     сейчас» (п. 30) без записи: из действующего пересказа (`chats.summary`, его граница не позже `upto`) и сообщений
@@ -71,37 +53,11 @@ async def summarize_dialog(uid: int, row, upto: str, *, keep_skill: bool = False
     подтверждения — 409 `external`; окно модели неизвестно — 409 `no_limit`; сменилась модель — 409 `changed`;
     пересказывать нечего — 409 `nothing`. Запрос ведёт StreamTask вне STREAMS тем же `_round` (через Cleaner —
     `cleaner_route`); на это время диалог — в COMPACTING. Ошибки модели — 503 `card`, 502 `upstream`, 413 `context`."""
-    st = await _summary_task(uid, row)
-    if request is not None:
-        auth.recheck(request)
-    chat_id = st.chat_id
-    handlers = chat_core, knowledge, chat_summary_plan._summary_plan, chat_context._too_big, mcp_client.row
-    material = core.dialog_summary_material(state.DB, uid, st, upto, keep_skill, handlers)
-    if material is None:
-        raise HTTPException(409, {"code": "nothing", "message": NOTHING_TO_COMPACT})
-    plan, seed, turns = material
-    chat_limits.COMPACTING.add(chat_id)
-    try:
-        summary, words = await st._summarize(*plan, seed)
-    finally:
-        chat_limits.COMPACTING.discard(chat_id)
-    return core.chat_summary_result(st, summary, words, keep_skill, seed, turns)
+    return await execute(core.chat_summarize_dialog(uid, row, upto, keep_skill, request))
 
 
 async def compact_chat(chat_id: str, request: Request):
     """«Сжать сейчас» (спека п. 30): всё до последнего сообщения пользователя — в хранимый пересказ (`chats.summary`)
     из прежнего пересказа и сообщений после него (`summarize_dialog`); последний ход остаётся дословно. Итог —
     граница пересказа и новая оценка заполнения (`_estimated`). В журнал — только id."""
-    uid = request.state.user.id
-    row = chat_core._chat_row(uid, chat_id)
-    chat_core._busy(chat_id)
-    before = core.dialog_summary_boundary(state.DB, row)
-    if before is None:
-        raise HTTPException(409, {"code": "nothing", "message": NOTHING_TO_COMPACT})
-    summary = await summarize_dialog(uid, row, before, request=request)
-    operations.check(uid)
-    row = chat_core._chat_row(uid, chat_id)
-    if not core.content_summary(state.DB, chat_id, before, summary, clock.NOW):
-        raise HTTPException(409, {"code": "busy", "message": "диалог изменился во время сжатия — сожмите заново"})
-    chat_limits.log.info("чат %s: пересказ сохранён до %s", chat_id[:8], before[:8])
-    return {"summary_upto": before, **await _estimated(uid, row, chat_core.EstimateIn())}
+    return await execute(core.chat_compact_dialog(chat_id, request))

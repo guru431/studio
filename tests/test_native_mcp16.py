@@ -206,18 +206,28 @@ def test_model_survey_uses_one_service_request_and_keeps_schema_choices_after_ti
 
 
 def test_subtitles_use_a_fixed_route_and_decode_split_bom_and_invalid_utf8():
+    import asyncio
     import httpx
+    from studio_native import execute
 
     aid = "art_" + "a" * 32
     path = f"/artifacts/{aid}/content"
     session = SimpleNamespace(headers=lambda *, rpc: {"Accept-Encoding": "gzip"} if not rpc else {})
     entry = {"id": aid, "name": "clip.srt", "mime_type": "text/plain", "download_path": path}
-    request = lambda item: core.mcp_srt_request(session, {"artifacts": [item]}, "application/x-subrip", httpx.Headers, 5)
+    request = lambda item: core.mcp_srt_request(session, {"artifacts": [item]}, "application/x-subrip", httpx.Headers)
     assert request(entry | {"download_path": "/other"}) is None
-    route, headers, body = request(entry)
+    route, headers = request(entry)
     assert route == path and headers == {"accept-encoding": "identity"}
-    assert body.append(b"\xef") and body.append(b"\xbb\xbfA\xff") and not body.append(b"B")
-    assert core.mcp_srt_text(body.take()) == "A\ufffd"
+
+    async def parts(extra=False):
+        yield b"\xef"
+        yield b"\xbb\xbfA\xff"
+        if extra:
+            yield b"B"
+
+    assert asyncio.run(execute(core.read_limited(parts(True), 5))) is None
+    body = asyncio.run(execute(core.read_limited(parts(), 5)))
+    assert core.mcp_srt_text(body) == "A\ufffd"
 
 
 def test_history_rejects_bad_cursor_before_disclosing_whether_a_record_exists():

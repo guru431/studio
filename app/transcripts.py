@@ -35,7 +35,6 @@
 """
 import asyncio
 from contextlib import asynccontextmanager
-from functools import partial
 import logging
 import uuid
 
@@ -55,14 +54,13 @@ import lock_policy
 import mcp_sections
 import media
 import minutes
-import model_options
 import operations
 import protected_policy
 import push
 import sections
 import speech
 import state
-from studio_native import core
+from studio_native import core, execute
 
 UPLOAD_MAX = media.LARGE_UPLOAD_MAX
 DURATION_MAX = 60 * 60                       # предел одного запроса, если источник своего не сообщает
@@ -181,28 +179,12 @@ async def _runner(user_id: int) -> None:
         await asyncio.gather(asyncio.shield(task), return_exceptions=True)
 
 
-async def _recognize(job: Job, path) -> list:
-    waited_from = None
-    _store(job, "распознаю")
-    while True:
-        # release перед каждой попыткой: идущую генерацию картинок он не оборвёт (409), но кончившуюся
-        # модель снимет сразу, не дожидаясь конца её аренды
-        if core.asr_release(job.conn, job.model, model_options.get, False):
-            await speech.free_card(job.conn)
-        try:
-            return await speech.transcribe(job.conn, job.model, path, "audio/mpeg", job.language)
-        except speech.Busy:
-            waited_from = core.audio_retry_card(job, True, waited_from, None)
-            await clock.SLEEP(RETRY_SEC)
-            _store(job, "распознаю")
-
-
 @asynccontextmanager
 async def _recognizer(job: Job):
     if job.mcp_source is None:
         if job.conn is None:
             raise JobError("подключение раздела удалено из профиля")
-        yield (await speech.limits(job.conn, job.model)).max_seconds, partial(_recognize, job)
+        yield (await speech.limits(job.conn, job.model)).max_seconds, None
         return
     async with mcp_sections.media_tool(job.user_id, "transcribe", job.mcp_source) as (session, tool, listed):
         options = mcp_sections.asr_model_options(tool, job.mcp_source["arguments"])
@@ -221,20 +203,6 @@ async def _recognizer(job: Job):
         yield step, recognize
 
 
-async def _in_parts(job: Job, whole, duration: float, step: int, tmp, recognize, recording) -> None:
-    """Длинная запись равными частями не длиннее `step` секунд (п. 8 шапки): равные — чтобы хвост в доли секунды
-    не стал отдельной частью (внешний сервис ему откажет, и пропадёт вся расшифровка). Режется `whole` — запись,
-    уже сжатая `audio.compress` в CBR mp3: поиск по нему точный и дешёвый, а в webm браузера без индекса и в VBR
-    mp3 — приблизительный. Реплики и сегменты до склейки — со сдвигом времени, собеседники каждой части — свои
-    (speech.turns по части), перед частью после первой — служебная реплика MARKER. Часть — тот же временный файл
-    `tmp`: следующая перезаписывает прежнюю, уборка — у `run`."""
-    for start, length, label, marker in core.recording_parts(duration, step, MARKER):
-        job.part = label
-        _store(job, "готовлю запись")
-        await audio.cut(whole, start, length, tmp)
-        recording.append(await recognize(tmp), start, marker)
-
-
 async def run(job: Job) -> None:
     """Итог — в строку последним, после уборки временного файла (п. 5 шапки): «готово», ошибка и
     отмена значат «и чисто»; задание тогда же уходит из JOBS."""
@@ -244,38 +212,14 @@ async def run(job: Job) -> None:
     new_copy = None
     try:
         with execution:
-            source = core.recording_source(job, media.path, HTTPException, JobError)
-            duration = await audio.probe(source)
-            if core.recording_measured(state.DB, job, duration):
-                import video_dub
-                await audio._operate("video_check", [source])
-            core.recording_length(job, duration)
+            source, duration = await execute(core.recording_probe_source(job))
             async with _recognizer(job) as (step, recognize):
-                compressed, single, action = core.transcript_prepare(job, duration, step, source, tmp, whole)
-                if action == "original_voice":
-                    await audio._operate(action, [source], compressed)
-                elif action == "compress":
-                    await audio.compress(source, compressed)
-                recording = core.RecordingBatch(bool(job.minutes_kind))
-                if single:
-                    recording.append(await recognize(compressed), 0.0, "")
-                else:
-                    await _in_parts(job, compressed, duration, step, tmp, recognize, recording)
-            raw = recording.raw
-            if name := job.playback_name(raw):
+                compressed, recording = await execute(core.recording_transcribe(
+                    job, source, duration, step, tmp, whole, recognize))
+            if name := job.playback_name(recording.raw):
                 new_copy = await media.save_temporary(job.user_id, compressed, "audio/mpeg", name, UPLOAD_MAX)
-            if job.dubbing:
-                await video_dub.create(job, source, compressed, raw, duration, _store)
-            segments, speakers, text, draft = recording.result()
-            del recording
-            if job.minutes_kind:
-                outputs = await asyncio.to_thread(minutes.build, draft, job.minutes_kind)
-                for filename, body in outputs:
-                    mime = "text/markdown" if filename.endswith(".md") else exports.TYPES["docx"]
-                    job.files.append(await media.save_async(job.user_id, body, mime, filename))
-            payload = core.transcript_payload(segments, raw)
-            result = await media.save_async(job.user_id, payload, "application/json", "transcript.json")
-            execution.outcome = core.transcript_file_records(state.DB, job, result, new_copy, speakers, text)
+            execution.outcome = await execute(core.recording_publish(
+                job, source, compressed, duration, recording, new_copy))
             log.info("расшифровка %s: готова", job.id[:8])
     finally:
         try:

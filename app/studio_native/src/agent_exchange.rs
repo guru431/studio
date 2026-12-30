@@ -79,7 +79,7 @@ pub(super) fn agent_device_name(row: &Value<'_>, digest: &str) -> PyResult<Strin
 }
 
 #[pyfunction]
-fn agent_request_frame<'py>(
+pub(super) fn agent_request_frame<'py>(
     rid: &Value<'py>,
     op: &Value<'py>,
     session: &Value<'py>,

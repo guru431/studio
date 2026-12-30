@@ -154,9 +154,8 @@ def model_endpoint(conn: Connection) -> tuple:
     return core.connection_recipient(conn, None)
 
 
-def chat_recipient(conn: Connection, model: str) -> tuple:
-    """Remapping an alias changes the recipient of a transcript."""
-    return core.connection_recipient(conn, model)
+# Remapping an alias changes the recipient of a transcript.
+chat_recipient = core.connection_recipient
 
 
 def current_model_endpoint(conn: Connection) -> bool:
@@ -175,8 +174,7 @@ def token(conn: Connection, *, route: bool = True) -> str:
                                             (security.decrypt, InvalidToken), upstream)
 
 
-def _api(conn: Connection) -> str:
-    return core.api_root(conn)
+_api = core.api_root
 
 
 def chat_url(conn: Connection) -> str:

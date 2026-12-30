@@ -160,7 +160,7 @@ pub(super) fn dialog_share_update<'py>(
 }
 
 #[pyfunction]
-fn dialog_archive_source<'py>(
+pub(super) fn dialog_archive_source<'py>(
     uid: &Obj<'py>,
     sid: &Obj<'py>,
     stamp: &Obj<'py>,

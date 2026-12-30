@@ -1,4 +1,5 @@
 //! Получение JSON-RPC, сборка каталогов и запросов разделов MCP.
+use crate::async_task::{Task, Value as Handle};
 use crate::mcp::{Events, rpc_json};
 use crate::schema::{chat_attachments, chat_controls, chat_sampling};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
@@ -47,6 +48,27 @@ pub(super) struct McpReply {
 
 #[pymethods]
 impl McpReply {
+    fn read(slf: Py<Self>, session: Handle, stream: Handle, refused: Handle) -> Task {
+        Task::new(move |io| async move {
+            loop {
+                let part = io.next(&stream).await?;
+                let result = Python::attach(|py| {
+                    let chunk = part
+                        .as_ref()
+                        .map(|bytes| bytes.bind(py).extract::<&[u8]>())
+                        .transpose()?;
+                    slf.bind(py)
+                        .try_borrow_mut()?
+                        .receive(session.bind(py), chunk, refused.bind(py))
+                        .map(|out| out.map(Bound::unbind))
+                })?;
+                if let Some(result) = result {
+                    return Ok(result);
+                }
+            }
+        })
+    }
+
     #[new]
     pub(super) fn new(content_type: &str, maximum: usize, depth: usize, seq: u64) -> Self {
         let events = content_type

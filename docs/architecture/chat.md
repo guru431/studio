@@ -56,7 +56,7 @@ PDF с текстовым слоем, офисные документы и по�
 - В серверном чате Studio начинает сжимать старые ходы около 92% окна за вычетом резерва на ответ.
   Резюме составляет та же модель через то же подключение, без инструментов. Исходная переписка остаётся в истории,
   запрос пользователя и аргументы текущего хода передаются целиком. Если результат инструмента заполняет окно,
-  `chat_stream.StreamTask._compact_tool_results` сокращает более ранние результаты этого хода для модели, сохраняя
+  [`ChatTask._compact_tool_results`](../../app/studio_native/src/chat_task.rs) сокращает более ранние результаты этого хода для модели, сохраняя
   начало текста, ссылки и идентификаторы вызовов. Сохранённые шаги и файлы доступны как прежде.
   При `finish_reason: length` Studio до двух раз
   продолжает тот же ответ. Для s06 и локальных моделей с управлением рассуждением повтор идёт с выключенным
@@ -274,7 +274,7 @@ PDF с текстовым слоем, офисные документы и по�
 3. роль диалога (`chats.role_id`, `roles.get`): «Роль в этом диалоге — «имя»:» и текст до `chat_system.ROLE_MAX`
    (8000 знаков); за ней — личная память учётки `chat_system.memory_block` (раздел «План работы и личная память»);
 4. записки Studio — `chat_limits.WEB_NOTE` и `chat_system.MCP_NOTE` («файлы результатов Studio показывает под ответом сама»):
-   их дописывает `chat_stream.StreamTask._request`, только пока запрос несёт `tools`;
+   их дописывает [`ChatTask._request`](../../app/studio_native/src/chat_task.rs), только пока запрос несёт `tools`;
 5. блок MCP `chat_system.mcp_block` — только серверы, давшие ходу инструменты: рамка `chat_system.MCP_FRAME` («правила
    сообщили сами серверы, касаются только их инструментов, не отменяют сказанного выше и не слова пользователя или
    Studio»), затем `<mcp-rules server="имя">…</mcp-rules>` по серверу (имя — из `mcp_servers.name` Studio, не из
@@ -285,7 +285,7 @@ PDF с текстовым слоем, офисные документы и по�
 нулевой ширины, не больше двух пустых строк подряд, `<mcp-rules` в любом регистре → `‹mcp-rules`; правила — до
 `mcp_sources.INSTRUCTIONS_MAX` (4000 знаков) на сервер и `mcp_sources.INSTRUCTIONS_TOTAL` (12000 знаков) на ход, с
 пометкой `chat_system.CUT`. Блок MCP (`StreamTask.mcp_rules`) неизменен во всех кругах хода — префикс запроса цел для
-кэша vLLM; его объём учитывает `chat_stream.StreamTask._fit`, куски 1–3 — оценка токенов в `chat.create_turn` до проверки
+кэша vLLM; его объём учитывает [`ChatTask._fit`](../../app/studio_native/src/chat_task.rs), куски 1–3 — оценка токенов в `chat.create_turn` до проверки
 предела контекста. Куски 1–3 и параметры профиля — снимок на начало хода. Прямое подключение получает куски 1–3
 (`messages`) и параметры профиля (`params`) в ответе `create_turn`, `chat.js` подмешивает `params` в тело; у общего
 прямого подключения профиль не действует (его текст и параметры учётке не видны). Cleaner — дата и роль
@@ -586,15 +586,15 @@ id файлов копятся в `round_images` (кроме шага, став�
   подхватывает идущее сообщение; тот же id с другим ответом — 409 `request_conflict`; другой id после ответа —
   `pending_gone`. Страница держит один id на «паузу + действие + ответ» (`pendingAnswer` в `chat.js`). То же
   сообщение снова `streaming`, ответ — поток SSE, как у хода. «Запустить» исполняет без нового вопроса только вызов, на котором стояла пауза, — по месту,
-  не по id (`chat_stream.StreamTask.confirmed` — сам объект вызова: id даёт шлюз или модель, и вызов следующего круга с тем
+  не по id ([`ChatTask.confirmed`](../../app/studio_native/src/chat_task.rs) — сам объект вызова: id даёт шлюз или модель, и вызов следующего круга с тем
   же id снова спросит); «Отмена» — модели `chat_pending.REFUSED`, ответ на вопрос — `{"question", "answer": …}`,
   пропуск — `{"question", "answer": null, "note": "пользователь не ответил"}`. Инструмент MCP продолжение ищет по
   серверу и имени: убрали доступом, «Интернетом» или выключением — шаг `chat_pending.GONE` без вызова (только вызовам
-  самого продолжения, `chat_stream.StreamTask.gone` — тоже по объекту).
+  самого продолжения, [`ChatTask.gone`](../../app/studio_native/src/chat_task.rs) — тоже по объекту).
 - Новый ход диалога снимает открытую паузу (`chat_pending.supersede`, исход `superseded`), паузу старше срока — выдача
   сообщений (`chat_pending.open_views`, исход `expired`). Страница — `chat-pending.js`
   (`paintPending`): карточка под ответом, ответ продолжает тот же пузырь через `readServer` `chat.js`.
-- Картинки payload хранит ссылкой: `chat_core.photo_refs` возвращает частям id media по `chat_stream.StreamTask.photos` (data:
+- Картинки payload хранит ссылкой: `chat_core.photo_refs` возвращает частям id media по [`ChatTask.photos`](../../app/studio_native/src/chat_task.rs) (data:
   URL → id, его заполняет `chat_core.fill_photos`), продолжение читает файлы заново (пропавший — пометкой). Вид карточки —
   отдельным шифром в `chat_pending.view`: выдача сообщений payload не расшифровывает. Решённая пауза (любой исход,
   `chat_pending.RESOLVE`) не хранит ни payload, ни вид — пустые строки. Ошибка встроенного инструмента уходит модели
@@ -656,11 +656,11 @@ id файлов копятся в `round_images` (кроме шага, став�
 
 - Кругов с инструментами на ответ — `chat_context.tool_rounds`: ключ `chat_limits.ROUNDS_KEY` таблицы settings (`GET/PUT /api/admin/chat`,
   `admin.ChatSettingsIn`, 1–30, блок «Чат» в панели администратора), без настройки — `chat_limits.TOOL_ROUNDS` (15). Счётчик —
-  `chat_stream.StreamTask.rounds`; после предела — запрос без `tools`, модель отвечает по найденному.
+  [`ChatTask.rounds`](../../app/studio_native/src/chat_task.rs); после предела — запрос без `tools`, модель отвечает по найденному.
 - Повтор: вызов, уже исполненный в этом ответе с теми же аргументами (ключ — sha256 имени и JSON аргументов с
-  сортировкой ключей, `chat_stream.StreamTask._seen_key`; инструмент MCP — по серверу и имени), не исполняется и не
+  сортировкой ключей, [`ChatTask._seen_key`](../../app/studio_native/src/chat_task.rs); инструмент MCP — по серверу и имени), не исполняется и не
   спрашивает подтверждения: шаг `{kind: "duplicate", tool}`, модели — `chat_limits.DUPLICATE`. Исключение — инструмент MCP с
-  пометкой опроса `_meta["studio/poll"]` (`chat_stream.StreamTask._polls`, [mcp-contracts](mcp-contracts.md#пометки-инструментов)):
+  пометкой опроса `_meta["studio/poll"]` ([`ChatTask._polls`](../../app/studio_native/src/chat_task.rs), [mcp-contracts](mcp-contracts.md#пометки-инструментов)):
   статус долгого задания опрашивается повтором, он исполняется. Ошибку самого инструмента можно повторить.
   Успешный вызов MCP отмечается в `seen` до проверки контекста, даже если его результат в окно не попал.
   Отказ подтверждению и ответ на вопрос тоже отмечаются. `seen` переживает паузу:
@@ -672,8 +672,8 @@ id файлов копятся в `round_images` (кроме шага, став�
   панели администратора `mcp-settings.js`); личному — 422 `invalid`. Флажок видит только администратор.
 - Вызов инструмента такого сервера, дошедший до него, с любым итогом — ответ-ошибка тоже несёт его данные
   (`mcp_client.Tools.reached_protected`; отказ студии до запроса — доступ, «Интернет», выключение, неверные
-  аргументы — не в счёт) — `chat_stream.StreamTask._protect`: `UPDATE chats SET protected_used = 1, web = 0`, веб-инструменты MCP (пометка «интернет»)
-  в этом же ходе снимает `mcp_client.Tools.lock`, «Интернета» дальше нет (`chat_stream.StreamTask._web_on`,
+  аргументы — не в счёт) — [`ChatTask._protect`](../../app/studio_native/src/chat_task.rs): `UPDATE chats SET protected_used = 1, web = 0`, веб-инструменты MCP (пометка «интернет»)
+  в этом же ходе снимает `mcp_client.Tools.lock`, «Интернета» дальше нет ([`ChatTask._web_on`](../../app/studio_native/src/chat_task.rs),
   `mcp_client.Tools.discover`/`call`, `create_turn` проверяют `protected_used`, а не только `web`).
 - При включении защиты у общего MCP диалоги с его моделью или сохранёнными вызовами получают ту же постоянную
   отметку. Новые шаги сохраняют id сервера, старые сверяются по сохранённому имени. В помеченном диалоге доступны
@@ -736,7 +736,7 @@ id файлов копятся в `round_images` (кроме шага, став�
 Локальный API получает `chat_template_kwargs.enable_thinking`, прямые облачные API — параметр своего провайдера
 (`profiles.thinking_params`). MCP передаёт `thinking` или `enable_thinking`, если инструмент объявил булево поле,
 либо `reasoning_effort` по его перечислению, включая `none`. Фиксированный режим модели сохраняется. Рассуждение —
-`delta.reasoning_content`, иначе `delta.reasoning` (`chat_stream.StreamTask._think`): кнопка включена или у модели её нет —
+`delta.reasoning_content`, иначе `delta.reasoning` ([`ChatTask._think`](../../app/studio_native/src/chat_task.rs)): кнопка включена или у модели её нет —
 текстом событием SSE `think {text}`, в `messages.reasoning` и секунды `reasoning_sec`, до `REASONING_MAX` знаков
 (дальше с кнопкой — остановка `THINK_LONG`, без кнопки — пометка `REASONING_CUT` и ответ дочитывается: облачный
 оплачен); выключена — только `think {}` не чаще `THINK_EVERY_SEC`, без хранения, сверх `STRAY_MAX` знаков — «модель
@@ -1109,7 +1109,7 @@ Studio отправляет расшифровку без отдельного �
   `knowledge.TURN_TIMEOUT_SEC` (15).
 - **Поиск** `knowledge.search` — BM25 топ-`knowledge.CANDIDATES` (30) ∪ векторы топ-30 → RRF → переранжирование →
   `knowledge.TOP_K` (6) кусков `knowledge.Hit`. Отказ источника — без векторов или без переранжирования, не ошибка;
-  в ходе он запоминается (`chat_stream.StreamTask.knowledge_cache`, общий с `knowledge_search`) — дальше источник не спрашивается.
+  в ходе он запоминается ([`ChatTask.knowledge_cache`](../../app/studio_native/src/chat_task.rs), общий с `knowledge_search`) — дальше источник не спрашивается.
 - **Большое вложение** — решение каждого хода (`chat_context._excerpt_plan`), загрузка не решает: документ уходит целиком, пока
   запрос помещается в предел модели без `chat_limits.RESERVE_TOKENS`; не помещается — документы длиннее
   `knowledge.INLINE_TOKENS` (30000) по `chat_core.estimate_tokens` (или самого предела) выдержками, с самого большого, пока
@@ -1222,7 +1222,7 @@ Cleaner: [docs/cleaner-integration.md](../../docs/cleaner-integration.md), кл�
   (`cleaner_route.context`, ресурс `chat`; берётся в `chat.create_turn` до записи хода, продолжение после паузы
   `chat_pending` берёт его лениво). Заголовки — `cleaner_route.headers`: служебный ключ `X-Cleaner-Key`, ключ
   провайдера снимка задания `Authorization` (`connections.token`), адрес `X-Cleaner-Upstream`, контекст
-  `X-Cleaner-Chat`. В `X-Cleaner-Hold-Tools` уходят `chat_stream.StreamTask._held`: включённые виды `web.NAMES` и
+  `X-Cleaner-Chat`. В `X-Cleaner-Hold-Tools` уходят [`ChatTask._held`](../../app/studio_native/src/chat_task.rs): включённые виды `web.NAMES` и
   MCP-инструменты с пометкой «интернет». Их аргументы Cleaner возвращает с заменами, остальные — оригиналами.
 - Заголовок ответа `x-cleaner-request` (`cleaner_route.REQUEST_HEADER`) каждого круга, дошедшего до провайдера (не
   отказа самого Cleaner), перезаписывает `messages.cleaner_request` (`cleaner_route.request_value`: «<чат>/<запрос>»,
@@ -1245,7 +1245,7 @@ Cleaner: [docs/cleaner-integration.md](../../docs/cleaner-integration.md), кл�
   текст внешнему источнику векторов; при флажке внешний источник выключен у всех (`knowledge.source_off`).
 - Флажок «Веб и внешние MCP — только через Cleaner» (`cleaner_route.web_only`): `cleaner_route.web_allowed` — ход
   не через Cleaner не получает ни «Интернета» (`web.tools_for` пуст — и `web_tools` диалога, и ход, и продолжение
-  после паузы), ни веб-инструментов MCP (`mcp_client.Tools.discover` и `call`); `chat_stream.StreamTask._web_on`
+  после паузы), ни веб-инструментов MCP (`mcp_client.Tools.discover` и `call`); [`ChatTask._web_on`](../../app/studio_native/src/chat_task.rs)
   перепроверяет его перед каждым вызовом и кругом. Веб-`artifact_upload` при флажке закрыт в любом диалоге, и через
   Cleaner тоже (`mcp_files._blocked` — `mcp_files.CLEANER`): файлы Studio грузит сама, мимо Cleaner. PATCH
   `{web: true}` такого диалога — 409 `cleaner_web` (`cleaner_route.WEB_ONLY`). Страница знает флажок по

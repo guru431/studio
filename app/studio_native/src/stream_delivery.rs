@@ -21,7 +21,7 @@ type Handlers<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type Response<'py> = (Bound<'py, PyString>, Obj<'py>, Dict<'py>, Dict<'py>);
 
 #[pyfunction]
-fn stream_report<'py>(task: &Obj<'py>, usage: &Dict<'py>) -> PyResult<()> {
+pub(super) fn stream_report<'py>(task: &Obj<'py>, usage: &Dict<'py>) -> PyResult<()> {
     if let Some(total) = token_report(
         task.getattr("usage")?.cast()?,
         usage,
@@ -34,7 +34,7 @@ fn stream_report<'py>(task: &Obj<'py>, usage: &Dict<'py>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn stream_delta<'py>(
+pub(super) fn stream_delta<'py>(
     db: &Obj<'py>,
     task: &Obj<'py>,
     text: &Bound<'py, PyString>,
@@ -79,7 +79,7 @@ fn stream_think<'py>(
 }
 
 #[pyfunction]
-fn stream_reasoning<'py>(
+pub(super) fn stream_reasoning<'py>(
     task: &Obj<'py>,
     piece: &Obj<'py>,
     now: f64,
@@ -151,7 +151,11 @@ fn stream_wait_card<'py>(
 }
 
 #[pyfunction]
-fn stream_step<'py>(db: &Obj<'py>, task: &Obj<'py>, step: &Dict<'py>) -> PyResult<&'static str> {
+pub(super) fn stream_step<'py>(
+    db: &Obj<'py>,
+    task: &Obj<'py>,
+    step: &Dict<'py>,
+) -> PyResult<&'static str> {
     let (encoded, source) = chat_step(
         task.getattr("steps")?.cast()?,
         task.getattr("_encoded_steps")?.cast()?,
@@ -175,7 +179,7 @@ fn stream_step<'py>(db: &Obj<'py>, task: &Obj<'py>, step: &Dict<'py>) -> PyResul
 }
 
 #[pyfunction]
-fn stream_notes<'py>(
+pub(super) fn stream_notes<'py>(
     task: &Obj<'py>,
     failed: &Obj<'py>,
     notes: &Obj<'py>,
@@ -345,7 +349,7 @@ fn stream_mcp_result<'py>(
 }
 
 #[pyfunction]
-fn stream_scan_status<'py>(
+pub(super) fn stream_scan_status<'py>(
     db: &Obj<'py>,
     task: &Obj<'py>,
     query: &Bound<'py, PyTuple>,
@@ -388,7 +392,7 @@ fn stream_scan_status<'py>(
 }
 
 #[pyfunction]
-fn stream_retain_summary<'py>(
+pub(super) fn stream_retain_summary<'py>(
     db: &Obj<'py>,
     task: &Obj<'py>,
     summary: Obj<'py>,

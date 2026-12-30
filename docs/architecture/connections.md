@@ -89,8 +89,9 @@
   `cleaner_forced`) и `sections.check_link` (новая связь внешнего подключения вне чата и перевода). Через Cleaner
   идут и «Модели» (`connections.fetch_models` → `cleaner_route.models`), «Проверить» ([ядро проверки](../../app/studio_native/src/provider_inspection.rs):
   строки `/agent/openai/v1/models` и `/agent/openai/v1/cleaner/check`), «Пробный ответ» (свой контекст, ресурс
-  `probe`) и «Перевод» (`translate._remote`: один контекст на запись; `translate_text.ContextLost` — контекст забыт,
-  «Продолжить» создаёт новый). Предохранитель `upstream._cleaner_only` в `upstream._prepare`, `upstream.fetch_certificate`
+  `probe`) и «Перевод». [Цикл перевода](../../app/studio_native/src/translation_process.rs) использует один контекст
+  на запись. При `translate_text.ContextLost` он забывает контекст, «Продолжить» создаёт новый.
+  Предохранитель `upstream._cleaner_only` в `upstream._prepare`, `upstream.fetch_certificate`
   и `upstream.ws_target` отказывает routed-подключению (`UpstreamRefused`, причина `cleaner`) на любом адресе,
   кроме адреса Cleaner, до всякого ввода-вывода.
 - Проверка подключения — `checks.py` (спека 2026-10-21-studio-connection-check-design): паспорт —

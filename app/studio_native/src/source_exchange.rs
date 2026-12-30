@@ -192,7 +192,7 @@ fn mcp_upload_issue<'py>(
 }
 
 #[pyfunction]
-fn mcp_upload_target<'py>(
+pub(super) fn mcp_upload_target<'py>(
     uid: &Obj<'py>,
     item: &Obj<'py>,
     found: &Obj<'py>,

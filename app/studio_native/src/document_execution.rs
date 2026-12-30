@@ -21,7 +21,7 @@ fn stage_detail<'py>(db: &Obj<'py>, job: &Obj<'py>, scan: bool) -> PyResult<()> 
 }
 
 #[pyfunction]
-fn document_wait<'py>(
+pub(super) fn document_wait<'py>(
     db: &Obj<'py>,
     job: &Obj<'py>,
     waited: Option<(f64, f64)>,
@@ -52,7 +52,7 @@ fn document_wait<'py>(
 }
 
 #[pyfunction]
-fn document_resume_stage<'py>(
+pub(super) fn document_resume_stage<'py>(
     db: &Obj<'py>,
     job: &Obj<'py>,
     stage: &Obj<'py>,
@@ -67,7 +67,11 @@ fn document_resume_stage<'py>(
 }
 
 #[pyfunction]
-fn translation_waiting_scan<'py>(db: &Obj<'py>, job: &Obj<'py>, sid: &Obj<'py>) -> PyResult<bool> {
+pub(super) fn translation_waiting_scan<'py>(
+    db: &Obj<'py>,
+    job: &Obj<'py>,
+    sid: &Obj<'py>,
+) -> PyResult<bool> {
     let py = db.py();
     let app = py.import("translate")?;
     let scan = translation_scan_progress(db, sid, &job.getattr("user_id")?)?;

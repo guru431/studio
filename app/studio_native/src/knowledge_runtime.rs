@@ -10,6 +10,9 @@ use crate::text::trim;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple};
 
+#[path = "knowledge_jobs.rs"]
+mod jobs;
+
 #[pyclass(module = "studio_native._core")]
 struct IndexBatches {
     doc: Py<PyAny>,
@@ -188,6 +191,7 @@ impl KnowledgeSearch {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    jobs::register(m)?;
     m.add_class::<IndexBatches>()?;
     m.add_class::<KnowledgeSearch>()?;
     Ok(())

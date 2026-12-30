@@ -57,7 +57,11 @@ pub(super) fn gallery_start_video<'py>(
 }
 
 #[pyfunction]
-fn gallery_active_videos<'py>(db: &Obj<'py>, uid: &Obj<'py>, clause: &str) -> PyResult<Obj<'py>> {
+pub(super) fn gallery_active_videos<'py>(
+    db: &Obj<'py>,
+    uid: &Obj<'py>,
+    clause: &str,
+) -> PyResult<Obj<'py>> {
     db.all(
         &format!("SELECT * FROM videos WHERE user_id = ? AND {clause}"),
         (uid,),

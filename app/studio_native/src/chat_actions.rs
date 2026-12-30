@@ -1,9 +1,11 @@
 //! Встроенные инструменты и отдельные запросы run_part с собственным сроком и счётчиком кругов.
-use crate::dialog_stream_flow::{dialog_part_decision, dialog_part_request};
+use crate::async_task::{Task, Value};
+use crate::dialog_stream_flow::{dialog_part_begin, dialog_part_decision, dialog_part_request};
 use crate::sqlite::Obj;
-use crate::tool_execution::{turn_part_finish, turn_part_result};
+use crate::tool_execution::{turn_part_error, turn_part_finish, turn_part_result};
+use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PySlice, PyString};
+use pyo3::types::{PyDict, PyList, PySet, PySlice, PyString};
 
 type Action<'py> = (Option<Obj<'py>>, Option<Obj<'py>>);
 
@@ -239,7 +241,115 @@ fn chat_part_done<'py>(
     Ok(())
 }
 
+/// Подмена контекста действует только до окончания части. Возвращаем основной
+/// контекст до вызова _fit либо записи ошибки и отмены.
+#[pyfunction]
+fn chat_run_part(task: Value, call: Value) -> Task {
+    Task::new(move |io| async move {
+        let (step, state) = Python::attach(|py| -> PyResult<_> {
+            let app = py.import("chat_parts")?;
+            let tools = app.getattr("chat_tools")?;
+            let chat = app.getattr("chat")?;
+            let parsed = app.call_method1("_args", (&call,))?;
+            let errors = (
+                app.getattr("BAD_ARGS")?,
+                app.getattr("ONE_PER_ROUND")?,
+                app.getattr("LIMIT")?,
+            );
+            if let Some(reason) =
+                turn_part_error(&parsed, task.bind(py), &tools.getattr("PARTS_MAX")?, errors)?
+            {
+                return Ok((
+                    tools
+                        .call_method1("part_refusal", (&call, reason))?
+                        .unbind(),
+                    None,
+                ));
+            }
+            let started = dialog_part_begin(
+                task.bind(py),
+                &parsed.get_item(0)?,
+                chat.getattr("PARTS_TOTAL_SEC")?.extract()?,
+                chat.getattr("STREAM_TOTAL_SEC")?.extract()?,
+                &app.getattr("clock")?.getattr("NOW")?,
+            )?;
+            Ok((
+                started.get_item(0)?.unbind(),
+                Some((
+                    parsed.unbind(),
+                    started.get_item(1)?.unbind(),
+                    started.get_item(2)?.unbind(),
+                )),
+            ))
+        })?;
+        let Some((parsed, started, saved)) = state else {
+            return Ok(step);
+        };
+        let result = io
+            .wait(|py| {
+                let task = task.bind(py);
+                let app = py.import("chat_parts")?;
+                let job = parsed.bind(py);
+                task.setattr(
+                    "messages",
+                    app.call_method1("_request", (task, job.get_item(0)?, job.get_item(1)?))?,
+                )?;
+                task.setattr("seen", PySet::empty(py)?)?;
+                task.setattr("part", step.bind(py).get_item("n")?)?;
+                let deadline = app
+                    .getattr("clock")?
+                    .call_method0("NOW")?
+                    .add(app.getattr("chat")?.getattr("STREAM_TOTAL_SEC")?)?;
+                task.setattr("part_deadline", deadline)?;
+                app.call_method1("_rounds", (task,))
+            })
+            .await;
+        Python::attach(|py| {
+            let task = task.bind(py);
+            for (i, attr) in ["messages", "seen", "spec_size", "part_deadline"]
+                .iter()
+                .enumerate()
+            {
+                task.setattr(*attr, saved.bind(py).get_item(i)?)?;
+            }
+            task.setattr("part", py.None())?;
+            let none = py.None().into_bound(py);
+            let row = step.bind(py).cast()?;
+            match result {
+                Ok(pair) => {
+                    let pair = pair.bind(py);
+                    chat_part_done(
+                        task,
+                        row,
+                        started.bind(py),
+                        &pair.get_item(1)?,
+                        &pair.get_item(0)?,
+                        &none,
+                    )?;
+                }
+                Err(err) => {
+                    if err.is_instance_of::<PyException>(py)
+                        || err.is_instance(py, &py.import("asyncio")?.getattr("CancelledError")?)
+                    {
+                        chat_part_done(
+                            task,
+                            row,
+                            started.bind(py),
+                            &none,
+                            &none,
+                            err.value(py).as_any(),
+                        )?;
+                    }
+                    return Err(err);
+                }
+            }
+            Ok(step)
+        })
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(chat_run_part, m)?)?;
     m.add_class::<PartRounds>()?;
     m.add_function(wrap_pyfunction!(chat_builtin, m)?)?;
     m.add_function(wrap_pyfunction!(chat_part_done, m)?)?;

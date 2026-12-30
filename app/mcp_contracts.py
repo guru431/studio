@@ -25,7 +25,7 @@ import mcp_client as mcp
 import mcp_sections
 import mcp_sources
 import upstream
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api/mcp")
@@ -74,20 +74,19 @@ async def call(session, method, path, *, content=None, timeout=mcp.TIMEOUT, head
     """Маршрут контракта на сервере: (код HTTP, разобранный JSON или None). Тело ответа — не больше `reply_max`;
     `headers` — заголовки маршрута поверх заголовков сервера (my_files: `X-Studio-Path`, `Content-Range`)."""
     headers = core.mcp_contract_headers(session, headers, content, content_type)
-    data = core.BoundedBody(reply_max)
     try:
         async with asyncio.timeout(timeout):
             async with upstream.stream(SimpleNamespace(id=session.sid), method, mcp_sections.endpoint(session, path),
                                        keyless=True, headers=headers, content=content, timeout=timeout) as response:
-                async for chunk in response.aiter_bytes():
-                    if not data.append(chunk):
-                        raise mcp.refused("Ответ MCP слишком большой")
+                data = await execute(core.read_limited(response.aiter_bytes(), reply_max))
+                if data is None:
+                    raise mcp.refused("Ответ MCP слишком большой")
                 code = response.status_code
     except upstream.UpstreamRefused:
         raise mcp.refused("Адрес MCP недоступен по правилам разрешённых адресов") from None
     except (httpx.HTTPError, TimeoutError, ValueError):
         raise mcp.refused("MCP недоступен или вернул неверный ответ") from None
-    return code, core.mcp_contract_body(data.take())
+    return code, core.mcp_contract_body(data)
 
 
 def _failed(code, body):

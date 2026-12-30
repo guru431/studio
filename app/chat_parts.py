@@ -21,7 +21,7 @@ import clock
 import model_options
 import sections
 import web
-from studio_native import core
+from studio_native import core, execute
 
 BAD_ARGS = "неверные аргументы run_part — нужны название и задание части"
 ONE_PER_ROUND = "за один круг выполняется одна часть — вызови следующую после итога этой"
@@ -80,24 +80,4 @@ async def run(task, call) -> dict:
     сразу), запрос части с подменой `messages`, `seen`, `part`, `part_deadline`, `spec_size` хода на её время, итог —
     `text.strip()[:PART_RESULT_MAX]`, подогнанный к остатку окна хода (`StreamTask._fit`: обрезка с пометкой или
     ошибка NO_ROOM). Отмена хода — шаг STOPPED и отмена дальше, иное исключение — шаг FAILED и исключение дальше."""
-    parsed = _args(call)
-    refusal = core.turn_part_error(parsed, task, chat_tools.PARTS_MAX, (BAD_ARGS, ONE_PER_ROUND, LIMIT))
-    if refusal is not None:
-        return chat_tools.part_refusal(call, refusal)
-    title, job = parsed
-    step, started, saved = core.dialog_part_begin(task, title, chat.PARTS_TOTAL_SEC, chat.STREAM_TOTAL_SEC, clock.NOW)
-    n = step["n"]
-    try:
-        try:
-            task.messages = _request(task, title, job)
-            task.seen, task.part = set(), n
-            task.part_deadline = clock.NOW() + chat.STREAM_TOTAL_SEC
-            error, text = await _rounds(task)
-        finally:
-            task.messages, task.seen, task.spec_size, task.part_deadline = saved
-            task.part = None
-    except (asyncio.CancelledError, Exception) as exc:   # шаг не остаётся `running`: итог, запись, событие — и дальше
-        core.chat_part_done(task, step, started, None, None, exc)
-        raise
-    core.chat_part_done(task, step, started, text, error, None)
-    return step
+    return await execute(core.chat_run_part(task, call))

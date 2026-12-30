@@ -148,7 +148,7 @@ impl Limits {
 }
 
 #[pyfunction]
-fn media_extract<'py>(
+pub(super) fn media_extract<'py>(
     archive: &Obj<'py>,
     zip: bool,
     destination: &Obj<'py>,

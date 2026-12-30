@@ -112,10 +112,9 @@ def chat_files(found: Catalog) -> "int | None":
     return core.upload_hint(found.tools)
 
 
-def confirm_needed(hint, args) -> bool:
-    """Нужно ли подтверждение вызова с аргументами `args`: `hint` — результат `hints`. Без условий — всегда,
-    с условиями — если выполнено хотя бы одно."""
-    return core.confirm_needed(hint, args)
+# Нужно ли подтверждение вызова с аргументами `args`: `hint` — результат `hints`. Без условий — всегда,
+# с условиями — если выполнено хотя бы одно.
+confirm_needed = core.confirm_needed
 
 
 # ---- MCP в диалоге: действующий набор, выключенные и явно включённые инструменты, политика админа ----

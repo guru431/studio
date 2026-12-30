@@ -193,6 +193,11 @@ pub fn dub_captions<'py>(
     Ok((render_srt(russian), downloads))
 }
 
+pub(super) fn dub_sample(start: u64, end: u64, mode: &str) -> Option<f64> {
+    let span = end.saturating_sub(start) as f64 / 1000.;
+    (mode == "samples" && (4.5..=15.).contains(&span)).then_some(span)
+}
+
 #[pyfunction]
 pub fn dub_plan<'py>(
     cues: Vec<Cue>,
@@ -201,8 +206,7 @@ pub fn dub_plan<'py>(
 ) -> PyResult<Bound<'py, PyList>> {
     let plan = PyList::empty(original.py());
     for (i, (start, end, text)) in cues.into_iter().enumerate() {
-        let span = end.saturating_sub(start) as f64 / 1000.;
-        let sample = (mode == "samples" && (4.5..=15.).contains(&span)).then_some(span);
+        let sample = dub_sample(start, end, mode);
         let next = if i + 1 < original.len() {
             Some(original.get_item(i + 1)?.get_item(0)?)
         } else {

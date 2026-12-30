@@ -12,6 +12,9 @@ use pyo3::types::{PyDict, PySet, PyString, PyTuple};
 type Pair<'py> = (Obj<'py>, Obj<'py>);
 type Step<'py> = (Option<Obj<'py>>, Option<Bound<'py, PySet>>);
 
+#[path = "owui_channel.rs"]
+mod channel;
+
 #[pyfunction]
 fn owui_socket_target<'py>(
     target: &Obj<'py>,
@@ -223,6 +226,7 @@ fn owui_socket_session<'py>(link: &Obj<'py>, exception: &Obj<'py>) -> PyResult<O
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    channel::register(m)?;
     m.add_function(wrap_pyfunction!(owui_socket_target, m)?)?;
     m.add_function(wrap_pyfunction!(owui_socket_account, m)?)?;
     m.add_function(wrap_pyfunction!(owui_socket_auth, m)?)?;

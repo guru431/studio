@@ -11,7 +11,7 @@ import logging
 import project_access
 import sqlite3
 import state
-from studio_native import core
+from studio_native import core, execute
 import studio_cli
 from fastapi import HTTPException, Request
 from fastapi.responses import Response
@@ -43,11 +43,7 @@ def _relay(data: dict) -> Response:
     ~1000) падала 500 на вложенности, которую пропускает разбор кадра моста."""
     return Response(_encode(data), media_type="application/json")
 
-STATUS = {"closed": 409, "pin": 403, "pin_locked": 403, "pin_needed": 409, "not_found": 404, "outside": 403,
-          "stale_frame": 409, "permission_revoked": 403, "phone_locked": 409,
-          "too_large": 413, "binary": 415, "conflict": 409, "busy": 409, "running": 409, "idle": 409, "gone": 410,
-          "not_git": 409, "git_unavailable": 409, "invalid": 422, "read_only": 409, "unsupported": 409, "owned": 409, "exists": 409,
-          "desktop_disabled": 409, "desktop_unavailable": 409, "writer_active": 409, "file_access": 403, "error": 502}
+STATUS = core.BRIDGE_STATUS
 PIN_MAX = 64
 
 IMAGE_MAX = 10 * 1024 * 1024
@@ -64,13 +60,7 @@ MEMBER = "участник"              # устройство строки и�
 
 SEARCH_WAIT = 20                 # с ожидания ответа `chat_search_all`: мост ищет до 16 с (`discovery.SEARCH_SECONDS` + 1)
 
-ACCESS = {"codex": ("read-only", "workspace-write", "danger-full-access"),
-          "claude": ("default", "auto", "acceptEdits", "plan", "bypassPermissions", "dontAsk"),
-          "opencode": ("default", "auto"),
-          "deepseek": ("default", "read-only", "workspace-write", "danger-full-access"),
-          "antigravity": ("default", "danger-full-access"),
-          "pi": ("default", "read-only", "danger-full-access")}
-ACCESS["studio"] = ACCESS["claude"]
+ACCESS = core.BRIDGE_ACCESS
 
 
 def require_engine_feature(aid, engine, feature):
@@ -98,13 +88,7 @@ def _expire_receipts() -> None:
 async def _prior(key: tuple | None) -> tuple[str, dict] | None:
     """Принятая раньше просьба с той же квитанцией — (op, ответ моста), и когда ответ запросу закрыл отказ сеанса
     (поле `accepted` ошибки). Идёт — ждёт её исхода. Не было или отказ моста — None."""
-    while held := core.bridge_prior_receipt(RECEIPTS, key, clock.NOW, RECEIPT_SEC, RECEIPTS_MAX):
-        try:
-            return held.op, await asyncio.shield(held.task)
-        except Exception as error:                  # отказ первой: квитанция снята, повтор просит мост сам
-            if reply := core.receipt_retry(RECEIPTS, key, held, error):
-                return reply
-    return None
+    return await execute(core.bridge_wait_receipt(RECEIPTS, key, clock.NOW, RECEIPT_SEC, RECEIPTS_MAX, asyncio.shield))
 
 
 def _first(key: tuple | None, op: str, call):
@@ -172,29 +156,8 @@ async def ask(request: Request, aid: int, op: str, *, quiet: bool = False, passi
     Фоновая просьба (`passive` или заголовок страницы `X-Studio-Passive: 1` у опросов по таймеру) мосту с
     `hello.passive_requests` идёт с `passive: true`: он проверяет срок PIN компьютера, не продлевая его.
     Заголовок может только ужесточить доступ, поэтому ему можно верить. `while_locked` — см. `_session_open`."""
-    passive, pid, agent, scope = core.workspace_request_scope(
-        request, aid, op, args, passive, project_access, (chat_engine, require_engine, _refuse, BAD_BODY))
-    try:
-        link, catalog_read, metadata_read = core.workspace_begin_call(
-            state.DB, bridge, args, (request.state.user.id, agent["user_id"], aid), op,
-            (scope is not None, passive, lock_policy.COMPUTER_TIMEOUT), (studio_cli, _refuse))
-        data = None
-        try:
-            data = await bridge.call(aid, op, bridge.tag(request.state.digest),
-                                     **({"timeout": reply_timeout} if reply_timeout is not None else {}), **args)
-        finally:
-            core.workspace_end_call(link, aid, args, metadata_read, data, studio_cli.finish, _refuse)
-        # The computer may finish its work after logout, expiry, disable or a screen lock.
-        # Keeping that result on the computer does not authorize delivery to this request.
-        return core.workspace_received(request, aid, (pid, scope), (op, catalog_read, while_locked),
-                                       (agent, link, args), data,
-                                       (_session_open, project_access, studio_cli, _refuse, HTTPException), bridge.LINKS)
-    except (bridge.Offline, TimeoutError, bridge.BridgeError) as e:
-        error = core.workspace_failed_call(request, aid, (pid, scope is not None, while_locked), e, STATUS, bridge,
-                                           (_session_open, project_access, studio_cli.require, _refuse))
-    if not quiet:
-        _warn(request, aid, op, error)
-    raise error
+    return await execute(core.workspace_ask(state.DB, request, aid, op, args,
+                                            (quiet, passive, reply_timeout, while_locked)))
 
 
 def chat_engine(request: Request, aid: int, chat: str | None = None) -> str:
@@ -218,15 +181,7 @@ async def open_without_pin(request: Request, agent, call, *, while_locked: bool 
     кто открыл компьютер первым. Чужой компьютер участника совместного проекта не открывается: `open` — только
     владельцу. `agent` — строка с `id`, `name`, `user_id`, `has_pin`; `while_locked` — как у `ask` (фоновое задание
     при запертой студии: синхронизация после хода)."""
-    try:
-        return await call()
-    except HTTPException as error:
-        if not core.bridge_can_reopen(agent, request.state.user.id, error):
-            raise
-    await ask(request, agent["id"], "open", quiet=True, passive=True, reply_timeout=5, while_locked=while_locked,
-              pin=None)
-    _event(request, agent, "open")
-    return await call()
+    return await execute(core.workspace_reopen(request, agent, call, while_locked))
 
 
 async def agent_access(aid: int, request: Request):

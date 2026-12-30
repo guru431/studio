@@ -55,7 +55,7 @@ import operations
 import push
 import sections
 import state
-from studio_native import core
+from studio_native import core, execute
 import upstream
 from connections import Connection
 from image_upload import MAX_BODY, MAX_UPLOAD, VIDEO_PIXELS, VIDEO_UPLOAD, UploadError
@@ -212,15 +212,7 @@ async def cancel_user(user_id: int) -> None:
     (SENDING, без id шлюза) отменяется сразу: живой запрос снимет принятое сам (`_attach` не встанет), а у
     оборванного остановкой службы (как в `start_pass`) принятое ищется в списке шлюза по seed студии (`_pick`,
     как в `_resume`) — иначе строка отключённой учётки вечно ждала бы наблюдателя, а он — её учётку."""
-    rows = core.gallery_active_videos(state.DB, user_id, WHERE_ACTIVE)
-    for row in rows:
-        (conn, gateway_id), search = core.video_cancel_target(row, BOOT, SEND_STALE_SEC)
-        if search:
-            found = _pick(await _listing(conn) or [], _form_of(row, conn), row["created"])
-            gateway_id = found["id"] if found is not None else None
-        if conn is not None and gateway_id is not None:
-            await _drop_quietly(conn, gateway_id, row["id"])
-        _settle(row["id"], "cancelled", "отменено")
+    await execute(core.video_cancel_owner(state.DB, user_id))
 
 
 # ---- ввод ------------------------------------------------------------------
@@ -302,32 +294,7 @@ async def _send(uid: int, conn: Connection, image: bytes, source_id: str, body: 
     посреди запроса (выкладка) оставляет её, и наблюдатель после перезапуска находит принятое шлюзом
     задание по этому seed (`_resume`), а не оставляет ролик на карте без учёта. Seed пользователя ничего не
     доказывает (п. 1 шапки) — строка, как прежде, только после ответа."""
-    attempt = core.VideoAttempt(state.DB, uid, conn, source_id, body)
-    video_id = attempt.id
-    answer, failure = await _submit(uid, conn, attempt.form, image, attempt.started, attempt.chosen)
-    status, failure = attempt.submitted(state.DB, answer, failure)
-    if status != "accepted":
-        if status != "failed":
-            await _drop_quietly(conn, answer["id"], video_id)
-        if attempt.cleanup(state.DB, status, owned):
-            await media.delete_async(uid, source_id, video_attempt=video_id)
-        if failure is not None:
-            raise failure
-    return video_id
-
-
-async def _submit(uid, conn, form, image, started, chosen):
-    failure, answer, lost = None, {}, False
-    try:
-        r = await upstream.request(conn, "POST", connections.slot_url(conn, "/videos"), timeout=VIDEO_TIMEOUT_SEC,
-                                   data=form, files={"input_reference": ("input.png", image, "image/png")})
-    except (httpx.HTTPError, upstream.UpstreamRefused) as e:
-        failure, lost = core.video_submit_error(e, conn)
-    else:
-        answer, failure, lost = core.video_submit_reply(r, conn, upstream.json_body, _refusal, HTTPException)
-    # Список шлюза общий. Ищем задание только при потере ответа на запрос с seed студии.
-    found = await _adopt(conn, form, started) if lost and chosen else None
-    return core.video_submission_result(uid, answer, failure, lost, chosen, found)
+    return await execute(core.video_send(state.DB, uid, conn, image, source_id, body, owned))
 
 
 def _attach(video_id: str, gateway_id: str, answer: dict) -> bool:
@@ -353,20 +320,7 @@ async def repeat_video(video_id: str, request: Request):
         body = RepeatIn.model_validate_json(await forms.read_body(request, limit) or b"{}")
     except ValidationError:
         raise HTTPException(422, {"code": "input", "message": f"вариантов — от 1 до {REPEAT_MAX}"}) from None
-    repeats = core.VideoRepeats(uid, video_id, remote, body)
-    image = None
-    if remote is None:
-        try:
-            image = await forms.photo(uid, None, repeats.source, VIDEO_PIXELS)
-        except UploadError as e:
-            raise HTTPException(e.status, {"code": "image", "message": str(e)}) from None
-    while operation := repeats.next_request(image):
-        try:
-            reply = await operation
-        except HTTPException as exc:
-            return repeats.finish(state.DB, exc)
-        repeats.received(state.DB, reply)
-    return repeats.finish(state.DB, None)
+    return await execute(core.video_repeat_series(uid, video_id, remote, body))
 
 
 @router.get("")
@@ -498,31 +452,11 @@ async def _fetch(row, conn: Connection, seed: "int | None") -> None:
 
 async def _advance(row, conn, current):
     """Checkpoint a playable prefix before scheduling the next five seconds on the same connection."""
-    uid, vid = row["user_id"], row["id"]
-    previous = row["media_id"]
+    uid = row["user_id"]
     joined, image = audio.temp(".mp4"), audio.temp(".png")
     owned = {current}
     try:
-        combined = current
-        if previous:
-            sources = [media.path(uid, key) for key in (previous, current)]
-            await audio._operate("concat_video", sources, joined)
-            combined = await media.save_temporary(uid, joined, "video/mp4", "sequence.mp4", VIDEO_CONTENT_MAX)
-            owned.add(combined)
-        if not core.video_segment_saved(state.DB, row, combined, owned):
-            return
-        await audio._operate("last_frame", [media.path(uid, current)], image)
-        frame = await asyncio.to_thread(core.video_last_frame, image, VIDEO_UPLOAD)
-        followup = core.video_followup(uid, row, conn, combined, ACTIVE,
-                                       (_row, operations.check, _video_connection, _form_of), protected_policy)
-        if followup is None:
-            return
-        active, form = followup
-        answer, failure = await _submit(uid, active, form, frame, clock.NOW(), True)
-        if failure is not None:
-            raise failure
-        if not _attach(vid, answer["id"], answer):
-            await _drop_quietly(active, answer["id"], vid)
+        await execute(core.video_continue(row, conn, current, joined, image, owned))
     finally:
         await audio.remove_temp(joined, image)
         for mid in owned:

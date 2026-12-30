@@ -181,7 +181,10 @@ pub(super) fn web_page_target(py: Python<'_>, url: &str) -> PyResult<(String, u1
 }
 
 #[pyfunction]
-fn web_page_headers<'py>(original: &Value<'py>, named: bool) -> PyResult<(Dict<'py>, Dict<'py>)> {
+pub(super) fn web_page_headers<'py>(
+    original: &Value<'py>,
+    named: bool,
+) -> PyResult<(Dict<'py>, Dict<'py>)> {
     let headers = obj!(original.py(),"Host"=>original.getattr("netloc")?.call_method1("decode",("ascii",))?,"Accept-Encoding"=>"identity");
     let extensions = PyDict::new(original.py());
     if named {

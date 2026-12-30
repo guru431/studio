@@ -48,7 +48,7 @@ fn mcp_photo_origin<'py>(
 }
 
 #[pyfunction]
-fn mcp_task_plan<'py>(
+pub(super) fn mcp_task_plan<'py>(
     tools: &Obj<'py>,
     listed: &Obj<'py>,
     body: &Obj<'py>,
@@ -94,7 +94,7 @@ fn mcp_task_plan<'py>(
 }
 
 #[pyfunction]
-fn mcp_task_ready<'py>(
+pub(super) fn mcp_task_ready<'py>(
     session: &Obj<'py>,
     body: &Obj<'py>,
     tool: &Obj<'py>,
@@ -257,7 +257,7 @@ fn mcp_delete_gallery<'py>(
 }
 
 #[pyfunction]
-fn mcp_gallery_inputs<'py>(
+pub(super) fn mcp_gallery_inputs<'py>(
     uid: &Obj<'py>,
     body: &Obj<'py>,
     file: &Obj<'py>,

@@ -200,7 +200,7 @@ fn translation_claim<'py>(
 }
 
 #[pyfunction]
-fn translation_resolve_language<'py>(
+pub(super) fn translation_resolve_language<'py>(
     db: &V<'py>,
     job: &V<'py>,
     row: &V<'py>,
@@ -215,7 +215,7 @@ fn translation_resolve_language<'py>(
 }
 
 #[pyfunction]
-fn translation_read_scan<'py>(
+pub(super) fn translation_read_scan<'py>(
     job: &V<'py>,
     sid: &V<'py>,
     actions: Triple<'py>,
@@ -248,7 +248,7 @@ fn translation_read_scan<'py>(
 }
 
 #[pyfunction]
-fn translation_read_photo<'py>(
+pub(super) fn translation_read_photo<'py>(
     job: &V<'py>,
     content: &str,
     timing: (f64, f64),

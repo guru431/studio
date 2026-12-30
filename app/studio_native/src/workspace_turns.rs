@@ -137,7 +137,7 @@ fn workspace_turn_request<'py>(
 
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
-fn workspace_received<'py>(
+pub(super) fn workspace_received<'py>(
     request: &Obj<'py>,
     aid: i64,
     target: Pair<'py>,

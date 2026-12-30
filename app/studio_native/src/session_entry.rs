@@ -28,14 +28,14 @@ type Attempt<'py> = (Bound<'py, PyTuple>, i64, Obj<'py>, Obj<'py>);
 // Резервируем попытку до обращения к LDAP или локальной проверки в потоке.
 // После ожидания сверяем прежний хеш и ту же сессию. Пароль здесь не хранится.
 #[pyclass(module = "studio_native._core", frozen)]
-struct PasswordConfirmation {
+pub(super) struct PasswordConfirmation {
     uid: i64,
     digest: Py<PyAny>,
     what: Py<PyAny>,
     #[pyo3(get)]
-    row: Py<PyAny>,
+    pub(super) row: Py<PyAny>,
     #[pyo3(get)]
-    attempt: i64,
+    pub(super) attempt: i64,
     key: Py<PyTuple>,
     stored: Py<PyAny>,
 }
@@ -43,7 +43,7 @@ struct PasswordConfirmation {
 #[pymethods]
 impl PasswordConfirmation {
     #[new]
-    fn new<'py>(
+    pub(super) fn new<'py>(
         db: &Obj<'py>,
         uid: i64,
         password: &Obj<'py>,
@@ -77,7 +77,7 @@ impl PasswordConfirmation {
         })
     }
 
-    fn finish<'py>(
+    pub(super) fn finish<'py>(
         &self,
         db: &Obj<'py>,
         confirmed: bool,
@@ -115,7 +115,7 @@ impl PasswordConfirmation {
 }
 
 #[pyfunction]
-fn session_rehash(row: &Obj<'_>, ok: bool, needed: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn session_rehash(row: &Obj<'_>, ok: bool, needed: &Obj<'_>) -> PyResult<bool> {
     Ok(ok
         && row.is_truthy()?
         && !row.get_item("ldap_guid")?.is_truthy()?
@@ -123,7 +123,7 @@ fn session_rehash(row: &Obj<'_>, ok: bool, needed: &Obj<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn session_checked_login<'py>(
+pub(super) fn session_checked_login<'py>(
     db: &Obj<'py>,
     row: &Obj<'py>,
     attempts: &Dict<'py>,

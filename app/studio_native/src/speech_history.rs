@@ -311,7 +311,10 @@ pub(super) fn transcript_response(
 }
 
 #[pyfunction]
-fn transcript_payload<'py>(segments: &Value<'py>, raw: &Value<'py>) -> PyResult<Value<'py>> {
+pub(super) fn transcript_payload<'py>(
+    segments: &Value<'py>,
+    raw: &Value<'py>,
+) -> PyResult<Value<'py>> {
     let data = obj!(segments.py(),"segments"=>segments,"raw"=>raw);
     json_encode(&data, false, true, false, None, None)?.call_method1("encode", ("utf-8",))
 }

@@ -1,9 +1,11 @@
 //! Вызов инструмента с неизменной парой «сессия, описание». Каталог и
 //! текущие разрешения проверяются ещё раз непосредственно перед tools/call.
+use crate::async_task::{Task, Value};
 use crate::mcp_exchange::mcp_call_arguments;
 use crate::mcp_session::mcp_contract_decision;
 use crate::source_exchange::{mcp_current_headers, mcp_finish_call, mcp_invocation_ready};
 use crate::sqlite::Obj;
+use pyo3::exceptions::{PyRecursionError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -204,7 +206,88 @@ impl McpInvocation {
     }
 }
 
+#[pyfunction]
+fn mcp_invoke(
+    tools: Value,
+    name: Value,
+    arguments: Value,
+    unified: bool,
+    confirmed: Value,
+) -> Task {
+    Task::new(move |io| async move {
+        let step = Python::attach(|py| PyDict::new(py).unbind());
+        let result: PyResult<()> = async {
+            let command = Python::attach(|py| {
+                mcp_invocation(
+                    tools.bind(py),
+                    name.bind(py),
+                    arguments.bind(py),
+                    unified,
+                    step.bind(py),
+                )?
+                .map(|command| Py::new(py, command))
+                .transpose()
+            })?;
+            let Some(command) = command else {
+                return Ok(());
+            };
+            io.wait(|py| command.borrow(py).session.bind(py).call_method0("ensure"))
+                .await?;
+            let params = Python::attach(|py| command.borrow(py).payload(py).map(Bound::unbind))?;
+            let reply = io
+                .wait(|py| {
+                    let client = py.import("mcp_client")?;
+                    let action = command.borrow(py);
+                    let options = obj!(py, "max_bytes" => client.getattr("CALL_MAX_BYTES")?,
+                    "offered_tool" => &action.spec, "confirmed_contract" => confirmed,
+                    "on_call" => command.getattr(py, "reached")?);
+                    action.session.bind(py).call_method(
+                        "rpc",
+                        ("tools/call", params),
+                        Some(&options),
+                    )
+                })
+                .await;
+            Python::attach(|py| {
+                let client = py.import("mcp_client")?;
+                match reply {
+                    Ok(value) => command.borrow(py).complete(value.bind(py).cast()?),
+                    Err(err) if err.matches(py, &client.getattr("HTTPException")?)? => {
+                        command.borrow(py).failed(
+                            &client.getattr("_unknown_tool")?,
+                            &client.getattr("mcp_sources")?.getattr("forget")?,
+                        )?;
+                        Err(err)
+                    }
+                    Err(err) => Err(err),
+                }
+            })
+        }
+        .await;
+        Python::attach(|py| {
+            if let Err(err) = result {
+                if err.matches(py, &py.import("mcp_client")?.getattr("HTTPException")?)? {
+                    step.bind(py).set_item(
+                        "error",
+                        err.value(py).getattr("detail")?.get_item("message")?,
+                    )?;
+                } else if err.is_instance_of::<PyValueError>(py)
+                    || err.is_instance_of::<PyTypeError>(py)
+                    || err.is_instance_of::<PyRecursionError>(py)
+                {
+                    step.bind(py)
+                        .set_item("error", "Неверные аргументы или результат MCP")?;
+                } else {
+                    return Err(err);
+                }
+            }
+            Ok(step.into_any())
+        })
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(mcp_invoke, m)?)?;
     m.add_class::<McpInvocation>()?;
     m.add_function(wrap_pyfunction!(mcp_invocation, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_request_headers, m)?)?;

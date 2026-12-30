@@ -291,7 +291,7 @@ pub(super) fn turn_part_finish<'py>(
 }
 
 #[pyfunction]
-fn turn_part_error<'py>(
+pub(super) fn turn_part_error<'py>(
     parsed: &Value<'py>,
     task: &Value<'py>,
     maximum: &Value<'py>,

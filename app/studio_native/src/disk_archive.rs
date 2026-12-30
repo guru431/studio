@@ -155,7 +155,7 @@ pub struct DiskArchive {
 #[pymethods]
 impl DiskArchive {
     #[new]
-    fn new(
+    pub(super) fn new(
         items: &List<'_>,
         listing: &List<'_>,
         base_depth: usize,
@@ -191,11 +191,14 @@ impl DiskArchive {
     }
 
     #[getter]
-    fn plan<'py>(&self, py: Python<'py>) -> List<'py> {
+    pub(super) fn plan<'py>(&self, py: Python<'py>) -> List<'py> {
         self.plan.bind(py).clone()
     }
 
-    fn next_folder<'py>(&mut self, children: &List<'py>) -> PyResult<Option<Parts<'py>>> {
+    pub(super) fn next_folder<'py>(
+        &mut self,
+        children: &List<'py>,
+    ) -> PyResult<Option<Parts<'py>>> {
         let py = children.py();
         let plan = self.plan.bind(py);
         if !children.is_empty() {

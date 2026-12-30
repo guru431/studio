@@ -11,7 +11,7 @@ import clock
 import documents
 import reference_routes
 import upstream
-from studio_native import core
+from studio_native import core, execute
 
 SEARCHES = OrderedDict()
 BOOKS = ("archive", "flibusta", "libgen", "zlib")
@@ -39,11 +39,10 @@ async def request(source, route, *, params=None, form=None, limit=4 << 20, cooki
         if redirect is not None:
             target, follow = redirect
             return await request(source, target, **follow)
-        result = core.BoundedBody(limit)
-        async for part in res.aiter_bytes():
-            if not result.append(part):
-                raise ValueError()
-        return result.take()
+        result = await execute(core.read_limited(res.aiter_bytes(), limit))
+        if result is None:
+            raise ValueError()
+        return result
 
 
 async def books(source, query, fmt, uid):
@@ -78,12 +77,7 @@ def recall(uid, code, torrent=None):
 
 async def lookup(uid, q, torrent):
     enabled = os.getenv("STUDIO_JACKETT_TRACKERS", "")
-    known, sources, tasks = core.catalogue_search_plan(uid, q, torrent, BOOKS, enabled, recall)
-    if known is not None:
-        return known
-    search = torrents if torrent else books
-    found = await asyncio.gather(*(search(*args) for args in tasks), return_exceptions=True)
-    return core.catalogue_results(uid, sources, found, q.limit, remember)
+    return await execute(core.catalogue_lookup_run(uid, q, torrent, enabled))
 
 
 async def torrent(uid, code, number):
@@ -100,11 +94,4 @@ async def torrent(uid, code, number):
 
 
 async def download(uid, code, number):
-    import office_tools
-
-    book = core.CatalogueDownload(uid, code, number, recall, FORMATS, origin, zlib_user)
-    raw = None
-    while step := book.step(raw, file_route, documents.DOC_MAX):
-        path, options = step
-        raw = await request(book.source, path, **options)
-    return await asyncio.to_thread(book.checked, raw, office_tools.unpack)
+    return await execute(core.catalogue_download_run(uid, code, number))

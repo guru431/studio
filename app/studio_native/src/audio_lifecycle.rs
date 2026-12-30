@@ -119,7 +119,7 @@ fn audio_dispatch_next<'py>(
 }
 
 #[pyfunction]
-fn audio_retry_card(
+pub(super) fn audio_retry_card(
     job: &Obj<'_>,
     recording: bool,
     since: Option<f64>,
@@ -315,7 +315,7 @@ fn recording_recheck(
 }
 
 #[pyfunction]
-fn recording_measured(db: &Obj<'_>, job: &Obj<'_>, seconds: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn recording_measured(db: &Obj<'_>, job: &Obj<'_>, seconds: &Obj<'_>) -> PyResult<bool> {
     let py = db.py();
     transcript_duration(db, seconds, &job.getattr("id")?)?;
     let dubbing = job.getattr("dubbing")?.is_truthy()?;
@@ -329,7 +329,7 @@ fn recording_measured(db: &Obj<'_>, job: &Obj<'_>, seconds: &Obj<'_>) -> PyResul
 }
 
 #[pyfunction]
-fn recording_length(job: &Obj<'_>, seconds: &Obj<'_>) -> PyResult<()> {
+pub(super) fn recording_length(job: &Obj<'_>, seconds: &Obj<'_>) -> PyResult<()> {
     let py = job.py();
     let app = service(py, true)?;
     if job.getattr("dubbing")?.is_truthy()? {

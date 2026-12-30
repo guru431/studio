@@ -6,7 +6,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
 #[pyfunction]
-fn dialog_gateway_message(detail: &Obj<'_>) -> PyResult<String> {
+pub(super) fn dialog_gateway_message(detail: &Obj<'_>) -> PyResult<String> {
     if let Ok(data) = detail.cast::<PyDict>() {
         if let Some(message) = data.get_item("message")? {
             if message.is_truthy()? {
@@ -19,7 +19,7 @@ fn dialog_gateway_message(detail: &Obj<'_>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn dialog_card_accepted(task: &Obj<'_>) -> PyResult<()> {
+pub(super) fn dialog_card_accepted(task: &Obj<'_>) -> PyResult<()> {
     if !task.getattr("card_wait")?.is_none() {
         task.setattr("card_wait", task.py().None())?;
         task.setattr("fresh", true)?;
@@ -29,7 +29,7 @@ fn dialog_card_accepted(task: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn dialog_short_reasoning<'py>(
+pub(super) fn dialog_short_reasoning<'py>(
     task: &Obj<'py>,
     payload: &Obj<'py>,
     local: &Obj<'py>,
@@ -48,7 +48,7 @@ fn dialog_short_reasoning<'py>(
 }
 
 #[pyfunction]
-fn dialog_recovery_event(task: &Obj<'_>, stage: &Obj<'_>) -> PyResult<()> {
+pub(super) fn dialog_recovery_event(task: &Obj<'_>, stage: &Obj<'_>) -> PyResult<()> {
     if !task.getattr("recovery")?.eq(stage)? {
         task.setattr("recovery", stage)?;
         task.call_method1("put", ("recovery", obj!(task.py(),"stage"=>stage)))?;
@@ -57,7 +57,7 @@ fn dialog_recovery_event(task: &Obj<'_>, stage: &Obj<'_>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn dialog_tool_polls(mcp: &Obj<'_>, call: &Obj<'_>) -> PyResult<bool> {
+pub(super) fn dialog_tool_polls(mcp: &Obj<'_>, call: &Obj<'_>) -> PyResult<bool> {
     if !mcp.is_truthy()? {
         return Ok(false);
     }

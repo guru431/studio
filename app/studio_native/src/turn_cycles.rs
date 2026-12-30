@@ -1,7 +1,9 @@
 //! Переходы между кругами ответа, разбор отказа шлюза и пересказ по частям.
+use crate::async_task::Task;
 use crate::conversation::summary_candidate;
 use crate::streaming::{round_payload, tool_refusal};
 use crate::turn::spec_tokens;
+use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
@@ -287,7 +289,7 @@ pub(super) fn round_refusal<'py>(
 }
 
 #[pyfunction]
-fn round_text_calls(
+pub(super) fn round_text_calls(
     task: &Value<'_>,
     text: &str,
     ending: &Value<'_>,
@@ -398,7 +400,53 @@ impl SummaryBatches {
     }
 }
 
+#[pyfunction]
+fn chat_summary_batches(task: Py<PyAny>, transcript: String, batch: usize, seed: String) -> Task {
+    Task::new(move |io| async move {
+        let mut batches = Python::attach(|py| {
+            task.call_method1(py, "_recovery", ("summary",))?;
+            let tokens = py
+                .import("chat_limits")?
+                .getattr("SUMMARY_TOKENS")?
+                .extract::<f64>()?;
+            let ratio = task.getattr(py, "ratio")?.extract::<f64>(py)?;
+            SummaryBatches::new(transcript, batch, seed, (tokens * ratio) as usize)
+        })?;
+        while batches.offset != batches.end {
+            let response = io
+                .wait(|py| {
+                    let limits = py.import("chat_limits")?;
+                    let item = batches.next(&limits)?;
+                    let payload = task.call_method1(py, "_summary_request", (item,))?;
+                    task.bind(py).call_method(
+                        "_round",
+                        (payload, false),
+                        Some(&obj!(py, "silent"=>true)),
+                    )
+                })
+                .await?;
+            let failure = Python::attach(|py| {
+                let result = response.bind(py);
+                batches
+                    .accept(
+                        &result.get_item(0)?,
+                        &result.get_item(1)?,
+                        result.get_item(3)?.extract()?,
+                        py.import("chat_limits")?.as_any(),
+                    )?
+                    .map(|pair| pair.into_py_any(py))
+                    .transpose()
+            })?;
+            if let Some(failure) = failure {
+                return Ok(failure);
+            }
+        }
+        Python::attach(|py| (batches.summary, py.None()).into_py_any(py))
+    })
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(chat_summary_batches, m)?)?;
     m.add_class::<TurnRounds>()?;
     m.add_class::<SummaryBatches>()?;
     m.add_function(wrap_pyfunction!(round_history, m)?)?;

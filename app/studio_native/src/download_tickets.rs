@@ -266,7 +266,7 @@ pub(super) fn personal_preview_lookup<'py>(
 }
 
 #[pyfunction]
-fn personal_preview_store(
+pub(super) fn personal_preview_store(
     cache: &Dict<'_>,
     key: &Value<'_>,
     expires: f64,

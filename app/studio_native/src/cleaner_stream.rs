@@ -1,9 +1,13 @@
 //! Ответы личного подключения Cleaner и граница между удалённой сессией и локальной записью.
+use crate::async_task::{Io, Task, Value};
 use crate::cleaner_context::cleaner_redaction;
-use crate::cleaner_data::{cleaner_event, cleaner_translation};
-use crate::cleaner_gateway::cleaner_events_url;
+use crate::cleaner_data::{
+    cleaner_event, cleaner_payload, cleaner_text_messages, cleaner_translation,
+};
+use crate::cleaner_gateway::{cleaner_events_url, cleaner_prepare_preview};
 use crate::cleaner_store::{cleaner_commit_personal, cleaner_context_existing};
 use crate::sqlite::Obj;
+use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyString};
@@ -185,7 +189,149 @@ impl CleanerRedaction {
     }
 }
 
+async fn context(io: &Io, conn: &Value, resource: &Value, item: &Value) -> PyResult<Value> {
+    io.wait(|py| {
+        py.import("cleaner_client")?
+            .call_method1("context", (conn, resource, item))
+    })
+    .await
+}
+
+fn checked<T>(app: &Bound<'_, PyModule>, result: PyResult<T>) -> PyResult<T> {
+    let py = app.py();
+    match result {
+        Err(e) if e.is_instance_of::<PyValueError>(py) => {
+            let args = e
+                .value(py)
+                .getattr("args")?
+                .cast_into::<pyo3::types::PyTuple>()?;
+            Err(PyErr::from_value(app.call_method1("refused", args)?))
+        }
+        other => other,
+    }
+}
+
+#[pyfunction]
+fn cleaner_prepare(
+    conn: Value,
+    resource: Value,
+    item: Value,
+    model: Value,
+    messages: Value,
+    rules: Value,
+    local: bool,
+) -> Task {
+    Task::new(move |io| async move {
+        Python::attach(|py| {
+            if !conn.bind(py).getattr("cleaner")?.is_truthy()?
+                || !cleaner_text_messages(messages.bind(py))?
+            {
+                let words = "Через Cleaner можно отправить текст и распознанные документы; изображения не передаются";
+                return Err(PyErr::from_value(
+                    py.import("cleaner_client")?
+                        .call_method1("refused", (words,))?,
+                ));
+            }
+            Ok(())
+        })?;
+        let remote = context(&io, &conn, &resource, &item).await?;
+        let snap = Python::attach(|py| {
+            py.import("connections")?
+                .call_method1("snapshot", (&conn,))
+                .map(Bound::unbind)
+        })?;
+        let shown = io
+            .wait(|py| {
+                let path = if local { "local-requests" } else { "requests" };
+                let path = format!("/chats/{}/{path}", remote.bind(py));
+                let payload =
+                    cleaner_payload(model.bind(py), messages.bind(py), rules.bind(py), local)?;
+                py.import("cleaner_client")?.call_method(
+                    "call",
+                    (&conn, "POST", path),
+                    Some(&obj!(py, "json"=>payload)),
+                )
+            })
+            .await?;
+        Python::attach(|py| {
+            let app = py.import("cleaner_client")?;
+            let fields = (
+                item.into_bound(py),
+                snap.into_bound(py),
+                model.into_bound(py),
+                messages.into_bound(py),
+                remote.into_bound(py),
+            );
+            let hooks = (
+                app.getattr("connections")?.getattr("snapshot")?,
+                app.getattr("Preview")?,
+                app.getattr("clock")?.getattr("NOW")?,
+                app.getattr("TICKET_SECONDS")?.extract()?,
+            );
+            checked(
+                &app,
+                cleaner_prepare_preview(
+                    conn.bind(py),
+                    shown.bind(py).cast()?,
+                    local,
+                    fields,
+                    hooks,
+                ),
+            )?
+            .into_py_any(py)
+        })
+    })
+}
+
+#[pyfunction]
+fn cleaner_redact(conn: Value, resource: Value, item: Value, text: Value) -> Task {
+    Task::new(move |io| async move {
+        let remote = context(&io, &conn, &resource, &item).await?;
+        let mut reply = io
+            .wait(|py| {
+                let path = format!("/chats/{}/texts", remote.bind(py));
+                let fields = obj!(py, "text"=>text, "wait"=>60);
+                py.import("cleaner_client")?.call_method(
+                    "call",
+                    (&conn, "POST", path),
+                    Some(&obj!(py, "json"=>fields)),
+                )
+            })
+            .await?;
+        let job = Python::attach(|py| {
+            CleanerRedaction::new(
+                reply.bind(py),
+                remote.extract(py)?,
+                &py.import("clock")?.getattr("NOW")?,
+            )
+        })?;
+        loop {
+            let (path, text) = Python::attach(|py| {
+                let app = py.import("cleaner_client")?;
+                let progress = job.advance(
+                    reply.bind(py).cast()?,
+                    &app.getattr("clock")?.getattr("NOW")?,
+                );
+                checked(&app, progress).map(|(path, text)| (path, text.map(Bound::unbind)))
+            })?;
+            let Some(path) = path else {
+                return Ok(text.unwrap_or_else(|| Python::attach(|py| py.None())));
+            };
+            io.wait(|py| py.import("clock")?.call_method1("SLEEP", (0.5,)))
+                .await?;
+            reply = io
+                .wait(|py| {
+                    py.import("cleaner_client")?
+                        .call_method1("call", (&conn, "GET", path))
+                })
+                .await?;
+        }
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(cleaner_prepare, m)?)?;
+    m.add_function(wrap_pyfunction!(cleaner_redact, m)?)?;
     m.add_class::<CleanerEvents>()?;
     m.add_class::<CleanerTranslation>()?;
     m.add_class::<CleanerRedaction>()?;

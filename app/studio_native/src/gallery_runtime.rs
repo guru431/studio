@@ -333,7 +333,7 @@ fn photo_start_upscale<'py>(
 }
 
 #[pyfunction]
-fn photo_next_item(job: &Obj<'_>, index: usize) -> PyResult<bool> {
+pub(super) fn photo_next_item(job: &Obj<'_>, index: usize) -> PyResult<bool> {
     let app = job.py().import("images")?;
     let now = app.getattr("clock")?.call_method0("NOW")?.extract()?;
     let action = photo_begin(
@@ -350,7 +350,7 @@ fn photo_next_item(job: &Obj<'_>, index: usize) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn photo_release_step(
+pub(super) fn photo_release_step(
     job: &Obj<'_>,
     prefix: &str,
     deadline: f64,
@@ -401,7 +401,7 @@ fn photo_release_step(
 }
 
 #[pyfunction]
-fn photo_cancel_release(job: &Obj<'_>, cleanup: Option<&str>) -> PyResult<bool> {
+pub(super) fn photo_cancel_release(job: &Obj<'_>, cleanup: Option<&str>) -> PyResult<bool> {
     let app = job.py().import("images")?;
     job.setattr("detail", "запрос завершён — освобождаю карту")?;
     app.call_method1("_store", (job,))?;

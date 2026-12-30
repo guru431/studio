@@ -126,7 +126,7 @@ pub(crate) fn dialog_archive_queries<'py>(
 }
 
 #[pyfunction]
-fn dialog_archive_ready(local: &Value<'_>) -> PyResult<bool> {
+pub(super) fn dialog_archive_ready(local: &Value<'_>) -> PyResult<bool> {
     for row in local.try_iter()? {
         if row?.get_item(1)?.is_truthy()? {
             return Ok(true);
@@ -149,18 +149,18 @@ fn dialog_archive_missing<'py>(names: &Value<'py>) -> PyResult<Bound<'py, PyByte
 }
 
 #[pyclass(module = "studio_native._core")]
-struct ArchiveTransfer {
+pub(super) struct ArchiveTransfer {
     room: u64,
     #[pyo3(get)]
-    crc: u32,
+    pub(super) crc: u32,
     #[pyo3(get)]
-    size: u64,
+    pub(super) size: u64,
 }
 
 #[pymethods]
 impl ArchiveTransfer {
     #[new]
-    fn new(room: u64) -> Self {
+    pub(super) fn new(room: u64) -> Self {
         Self {
             room,
             crc: 0,
@@ -168,7 +168,7 @@ impl ArchiveTransfer {
         }
     }
 
-    fn append(&mut self, chunk: &[u8], live: &Value<'_>) -> PyResult<bool> {
+    pub(super) fn append(&mut self, chunk: &[u8], live: &Value<'_>) -> PyResult<bool> {
         self.size = self.size.saturating_add(chunk.len() as u64);
         if self.size > self.room || !live.call0()?.is_truthy()? {
             return Ok(false);

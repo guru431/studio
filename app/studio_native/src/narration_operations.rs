@@ -198,7 +198,11 @@ fn speech_begin_saying<'py>(
 }
 
 #[pyfunction]
-fn speech_allocate_part<'py>(job: &V<'py>, mime: &str, temp: &V<'py>) -> PyResult<V<'py>> {
+pub(super) fn speech_allocate_part<'py>(
+    job: &V<'py>,
+    mime: &str,
+    temp: &V<'py>,
+) -> PyResult<V<'py>> {
     let part = temp.call1((if mime == "audio/wav" { ".wav" } else { ".mp3" },))?;
     job.getattr("files")?.call_method1("append", (&part,))?;
     Ok(part)

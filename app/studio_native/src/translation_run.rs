@@ -17,13 +17,13 @@ use pyo3::types::{PyList, PyString};
 use std::collections::VecDeque;
 
 #[pyclass(module = "studio_native._core")]
-struct TranslationRun {
+pub(super) struct TranslationRun {
     queue: VecDeque<Py<PyList>>,
     parts: usize,
     context: Option<(usize, usize)>,
     subtitles: Option<(Py<PyAny>, Vec<usize>)>,
     #[pyo3(get)]
-    plain: bool,
+    pub(super) plain: bool,
 }
 
 impl TranslationRun {
@@ -38,7 +38,12 @@ impl TranslationRun {
 #[pymethods]
 impl TranslationRun {
     #[new]
-    fn new(db: &Obj<'_>, job: &Obj<'_>, row: &Obj<'_>, settings: &Obj<'_>) -> PyResult<Self> {
+    pub(super) fn new(
+        db: &Obj<'_>,
+        job: &Obj<'_>,
+        row: &Obj<'_>,
+        settings: &Obj<'_>,
+    ) -> PyResult<Self> {
         let py = db.py();
         let id = job.getattr("id")?;
         let rows = translation_waiting_parts(db, &id)?;
@@ -87,11 +92,11 @@ impl TranslationRun {
         Ok(run)
     }
 
-    fn __bool__(&self) -> bool {
+    pub(super) fn __bool__(&self) -> bool {
         !self.queue.is_empty()
     }
 
-    fn dispatch<'py>(
+    pub(super) fn dispatch<'py>(
         &self,
         db: &Obj<'py>,
         job: &Obj<'py>,
@@ -108,7 +113,12 @@ impl TranslationRun {
         }
     }
 
-    fn reply(&mut self, db: &Obj<'_>, job: &Obj<'_>, response: &Obj<'_>) -> PyResult<()> {
+    pub(super) fn reply(
+        &mut self,
+        db: &Obj<'_>,
+        job: &Obj<'_>,
+        response: &Obj<'_>,
+    ) -> PyResult<()> {
         let py = db.py();
         let app = py.import("translate")?;
         let answer = if response.is_instance_of::<PyString>() {
@@ -224,7 +234,7 @@ impl TranslationRun {
         Ok(format!("кусок {n} из {}: {message}", self.parts))
     }
 
-    fn finish(&mut self, db: &Obj<'_>, job: &Obj<'_>, lang: &str) -> PyResult<()> {
+    pub(super) fn finish(&mut self, db: &Obj<'_>, job: &Obj<'_>, lang: &str) -> PyResult<()> {
         if let Some((rows, firsts)) = self.subtitles.take() {
             translation_record_subtitles(
                 db,

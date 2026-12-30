@@ -31,11 +31,7 @@ BASE_ENV = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8", "PYTHONDO
 
 
 def version(tool, *args):
-    try:
-        output = subprocess.check_output([tool, *args], env=BASE_ENV, timeout=4, stderr=subprocess.DEVNULL)
-        return core.worker_version(output)
-    except (OSError, subprocess.SubprocessError):
-        return ""
+    return core.worker_tool_version(tool, args, BASE_ENV, subprocess)
 
 
 def environment(root):
@@ -222,12 +218,7 @@ class Job:
             data = spool.read(self.path / "job.json")
             await self._process(data)
         except Exception as error:  # contain a broken job without stopping the worker's other services
-            print("Media job failed:", type(error).__name__, flush=True)
-            core.worker_failure(self.status, error, spool.SPACE_ERRORS, time.time())
-            try:
-                spool.write(self.path / "status.json", self.status)
-            except OSError as write_error:
-                print("Media job status unavailable:", type(write_error).__name__, flush=True)
+            core.worker_failed_job(self, error, spool, time.time())
 
     async def _process(self, data):
         self.save()
@@ -306,10 +297,7 @@ def reap(root, *, startup=False):
 
 async def main():
     root = spool.root()
-    env = environment(root)
-    reap(root, startup=True)
-    next_reap = time.monotonic() + 10
-    task = None
+    queue = core.WorkerSupervisor(root, environment(root), spool, time, reap)
     stop = asyncio.Event()
     asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
     try:
@@ -320,29 +308,17 @@ async def main():
     sound = await audio_worker.start(root)
     try:
         while not stop.is_set():
-            if task and task.done():
-                if not task.cancelled() and (error := task.exception()) is not None:
-                    print("Media task failed:", type(error).__name__, flush=True)
-                task = None
-            if task is None:
-                if time.monotonic() >= next_reap:
-                    reap(root)
-                    next_reap = time.monotonic() + 10
-                    if env["ready"] and os.getenv("STUDIO_YTDLP_UPDATES") == "1":
-                        binary = await asyncio.to_thread(ytdlp_versions.active, "yt-dlp")
-                        if binary != env.get("selected_ytdlp"):
-                            env["selected_ytdlp"] = binary
-                            env["versions"]["yt-dlp"] = await asyncio.to_thread(version, binary, "--version")
-                if env["ready"]:
-                    try:
-                        selected = core.worker_next(spool.jobs(root), spool.status, lambda path: (path / "cancel").exists())
-                    except FileNotFoundError:
-                        continue
-                    if selected is not None:
-                        verdict = await job_allowed(selected)
-                        if core.worker_confirm_start(selected, verdict):
-                            task = asyncio.create_task(Job(selected).process())
-            spool.write(root / "worker.json", {**env, "seen": time.time()})
+            if queue.maintenance(reap, os.environ):
+                binary = await asyncio.to_thread(ytdlp_versions.active, "yt-dlp")
+                if queue.changed(binary):
+                    queue.update(binary, await asyncio.to_thread(version, binary, "--version"))
+            try:
+                selected = queue.select()
+            except FileNotFoundError:
+                continue
+            if selected is not None:
+                queue.launch(selected, await job_allowed(selected), Job)
+            queue.heartbeat()
             await asyncio.sleep(1)
     finally:
         if office is not None:
@@ -351,7 +327,7 @@ async def main():
         if sound is not None:
             sound.close()
             await sound.wait_closed()
-        if task:
+        if task := queue.task:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 

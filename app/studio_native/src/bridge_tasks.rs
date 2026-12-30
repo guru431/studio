@@ -1,16 +1,18 @@
 //! Жизненный цикл просьбы, квитанции и адресата хода. Задачи остаются в asyncio.
 //! При отмене ожидающего запроса уже принятый ход и его адресат сохраняются.
 use crate::{
-    agent_exchange::agent_reply_data,
+    agent_exchange::{agent_reply_data, agent_request_frame},
     agent_turns::{reserve_turn, restore_turn},
+    async_task::{Task, Value},
     bridge_events::{bridge_live_event, bridge_phone_turn},
     bridge_inbox::dispatch_frame,
-    bridge_requests::{receipt_finished, receipt_rollback, receipt_rollback_done},
+    bridge_requests::{receipt_finished, receipt_retry, receipt_rollback, receipt_rollback_done},
     relay::cli_request,
     sqlite::Obj,
 };
+use pyo3::IntoPyObjectExt;
 use pyo3::class::{PyTraverseError, PyVisit};
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyException, PyTimeoutError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyString};
 
@@ -219,6 +221,55 @@ fn bridge_prior_receipt<'py>(
 }
 
 #[pyfunction]
+fn bridge_wait_receipt(
+    records: Py<PyDict>,
+    key: Value,
+    now: Value,
+    lifetime: f64,
+    maximum: usize,
+    shield: Value,
+) -> Task {
+    Task::new(move |io| async move {
+        loop {
+            let held = Python::attach(|py| {
+                bridge_prior_receipt(
+                    records.bind(py),
+                    key.bind(py),
+                    now.bind(py),
+                    lifetime,
+                    maximum,
+                )
+                .map(|r| r.map(Bound::unbind))
+            })?;
+            let Some(held) = held else {
+                return Ok(Python::attach(|py| py.None()));
+            };
+            let reply = io
+                .wait(|py| shield.bind(py).call1((held.getattr(py, "task")?,)))
+                .await;
+            let accepted = Python::attach(|py| match reply {
+                Ok(data) => (held.getattr(py, "op")?, data).into_py_any(py).map(Some),
+                Err(error) if error.is_instance_of::<PyException>(py) => {
+                    // При отказе моста снять старую квитанцию. Другая попытка
+                    // могла успеть занять её место, поэтому проверяем заново.
+                    Ok(receipt_retry(
+                        records.bind(py),
+                        key.bind(py),
+                        held.bind(py),
+                        error.value(py),
+                    )?
+                    .map(|v| v.into_any().unbind()))
+                }
+                Err(error) => Err(error),
+            })?;
+            if let Some(result) = accepted {
+                return Ok(result);
+            }
+        }
+    })
+}
+
+#[pyfunction]
 fn bridge_receipt_start<'py>(
     records: &Dict<'py>,
     key: &Obj<'py>,
@@ -312,6 +363,69 @@ fn bridge_result<'py>(frame: &Dict<'py>, refusal: &Obj<'py>) -> PyResult<Dict<'p
     } else {
         Err(PyErr::from_value(refusal.call1((frame,))?))
     }
+}
+
+#[pyfunction]
+fn bridge_call(
+    links: Py<PyDict>,
+    aid: Value,
+    op: Value,
+    session: Value,
+    args: Py<PyDict>,
+    limits: (Value, Value),
+    hooks: (Value, Value, Value),
+) -> Task {
+    let (token, offline, refusal) = hooks;
+    Task::new(move |io| async move {
+        let (link, rid, future, wait_for) = Python::attach(|py| -> PyResult<_> {
+            let tasks = py.import("asyncio")?;
+            let wait = tasks.getattr("wait_for")?;
+            let (link, rid, future) = bridge_open_call(
+                links.bind(py),
+                aid.bind(py),
+                token.bind(py),
+                &tasks.getattr("get_running_loop")?,
+                offline.bind(py),
+            )?;
+            Ok((link.unbind(), rid.unbind(), future.unbind(), wait.unbind()))
+        })?;
+        // Срок ответа отсчитывается от конца отправки большого кадра.
+        let reply = async {
+            if let Err(error) = io
+                .wait(|py| {
+                    let frame = agent_request_frame(
+                        rid.bind(py),
+                        op.bind(py),
+                        session.bind(py),
+                        args.bind(py),
+                    )?;
+                    let send = link.call_method1(py, "send", (frame,))?;
+                    wait_for.bind(py).call1((send, limits.0))
+                })
+                .await
+            {
+                return Python::attach(|py| {
+                    if error.is_instance_of::<PyTimeoutError>(py)
+                        || !error.is_instance_of::<PyException>(py)
+                    {
+                        Err(error)
+                    } else {
+                        Err(PyErr::from_value(offline.bind(py).call0()?))
+                    }
+                });
+            }
+            io.wait(|py| wait_for.bind(py).call1((future, limits.1)))
+                .await
+        }
+        .await;
+        Python::attach(|py| {
+            link.getattr(py, "pending")?
+                .call_method1(py, "pop", (rid, py.None()))?;
+            Ok(bridge_result(reply?.bind(py).cast()?, refusal.bind(py))?
+                .into_any()
+                .unbind())
+        })
+    })
 }
 
 #[pyfunction]
@@ -445,6 +559,8 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(bridge_receipt_start, m)?)?;
     m.add_function(wrap_pyfunction!(bridge_receipt_abort, m)?)?;
     m.add_function(wrap_pyfunction!(bridge_open_call, m)?)?;
+    m.add_function(wrap_pyfunction!(bridge_call, m)?)?;
+    m.add_function(wrap_pyfunction!(bridge_wait_receipt, m)?)?;
     m.add_function(wrap_pyfunction!(bridge_result, m)?)?;
     m.add_function(wrap_pyfunction!(bridge_check_finished, m)?)?;
     m.add_function(wrap_pyfunction!(bridge_dispatch, m)?)?;

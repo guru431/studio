@@ -58,7 +58,7 @@ import security
 import security_log
 import state
 from http_json import JSONResponse
-from studio_native import core
+from studio_native import core, execute
 import upstream
 
 log = logging.getLogger("studio")
@@ -362,16 +362,15 @@ async def preview_file(session, path, request):
         return stream
     if not isinstance(stream, mcp_sections.ArtifactStream):
         raise _not_found()
-    content = core.BoundedBody(PREVIEW_MAX)
     try:
-        async for chunk in stream.body_iterator:
-            if not content.append(chunk):
-                raise mcp.refused("Файл слишком велик для предпросмотра", "too_large", 413)
+        content = await execute(core.read_limited(stream.body_iterator, PREVIEW_MAX))
+        if content is None:
+            raise mcp.refused("Файл слишком велик для предпросмотра", "too_large", 413)
     except ConnectionError:
         raise _not_found() from None
     finally:
         await stream.stack.aclose()
-    return await render_document_preview(kind, name, content.take())
+    return await render_document_preview(kind, name, content)
 
 
 async def render_document_preview(kind, name, content):
@@ -405,25 +404,7 @@ async def local_source(uid: int, mid: str):
 
 
 async def local_preview(uid: int, mid: str, name: str, *, kind=None, page=None):
-    key = uid, mid
-    limits = media.WEB_PREVIEW_MAX, PREVIEW_MAX, office_preview.LIMIT
-    kind, is_web, page, limit, content, suffix = core.personal_preview_plan(
-        key, name, (kind, page), limits, OFFICE_CACHE, (preview_kind, _not_found, clock.NOW))
-    if content is None:
-        content = await _preview_bytes(uid, mid, limit)
-    if suffix is not None:
-        try:
-            content = await office_preview.convert(content, suffix)
-        except office_preview.PreviewError:
-            raise mcp.refused("Не удалось открыть предпросмотр файла", "invalid", 422) from None
-        core.personal_preview_store(OFFICE_CACHE, key, clock.NOW() + 120, content, 4)
-    if page is not None:
-        png, headers = await asyncio.to_thread(core.personal_preview_page, content, page, ocr_render,
-                                               (_not_found, mcp.refused))
-        return Response(png, media_type="image/png", headers=headers)
-    if is_web:
-        return web_preview(web_document(kind, core.personal_utf8_preview(content, mcp.refused)))
-    return await render_document_preview(kind, name, content)
+    return await execute(core.personal_local_preview(uid, mid, name, (kind, page)))
 
 
 @router.get("/{sid}/download/{encoded}")
@@ -603,18 +584,14 @@ async def _link_slot(lid, ip):
 
 async def _link_content(session, path, snapshot=None, *, expected_size=None):
     """Hash the exact full response. Save those same bytes when serving a download."""
-    digest = core.LinkDigest(expected_size)
     headers = core.personal_content_headers(session, path)
     try:
         async with asyncio.timeout(LINK_DOWNLOAD_SEC), upstream.stream(
                 SimpleNamespace(id=session.sid), "GET", mcp_sections.endpoint(session, "/files/content"),
                 keyless=True, headers=headers, timeout=mcp.TIMEOUT) as response:
-            core.personal_link_response(response, _gone)
-            async for chunk in response.aiter_bytes(LINK_HASH_CHUNK):
-                if core.personal_snapshot_chunk(digest, chunk, snapshot, state.CFG.tmp_dir, LINK_DISK_RESERVE,
-                                                shutil.disk_usage, _gone):
-                    await audio.file_io(snapshot.write, chunk)
-            return digest.finish()
+            limits = LINK_HASH_CHUNK, LINK_DISK_RESERVE
+            hooks = state.CFG.tmp_dir, shutil.disk_usage, audio.file_io, _gone
+            return await execute(core.personal_capture(response, expected_size, snapshot, limits, hooks))
     except (OSError, TimeoutError, ValueError, httpx.HTTPError, upstream.UpstreamRefused):
         raise _gone() from None
 
@@ -657,21 +634,7 @@ async def _link_snapshot(session, row, path, key, expires):
 
 
 async def _verified(body, request):
-    controls = chat_shares._same_origin, email_accounts.throttle, _ip
-    checks = TOKEN_RE, security.digest, clock.NOW, _gone
-    row = core.personal_link_attempt(state.DB, request, body.token, (FAILS, FAIL_SEC), controls, checks,
-                                     (HTTPException, chat_shares.PUBLIC_HEADERS))
-    if row is None:
-        import project_links
-        row, entries = await project_links.verified(body, request)
-        return row, row["name"], entries
-    session, path, name = _resolve(row)
-    try:
-        await _link_metadata(session, row, path)
-    finally:
-        await session.close()
-    email_accounts.refund("file_link", _ip(request))
-    return row, name, row["size"]
+    return await execute(core.personal_verify_link(state.DB, body, request))
 
 
 @public.api_route("/f", methods=["GET", "HEAD"])

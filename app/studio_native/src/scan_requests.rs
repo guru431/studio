@@ -392,7 +392,7 @@ fn document_stop_running(
 }
 
 #[pyfunction]
-fn scan_check_target(job: &Obj<'_>, session: Option<&Obj<'_>>) -> PyResult<()> {
+pub(super) fn scan_check_target(job: &Obj<'_>, session: Option<&Obj<'_>>) -> PyResult<()> {
     let app = job.py().import("ocr")?;
     let cleaner = app.getattr("cleaner_route")?;
     let external = match session {

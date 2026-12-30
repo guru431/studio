@@ -16,6 +16,9 @@ type Four<'py> = (Obj<'py>, Obj<'py>, Obj<'py>, Obj<'py>);
 type Plan<'py> = (List<'py>, (Obj<'py>, Obj<'py>, Obj<'py>));
 type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 
+#[path = "mcp_sync.rs"]
+mod sync;
+
 #[pyfunction]
 fn mcp_publish_copy<'py>(
     db: &Obj<'py>,
@@ -303,6 +306,7 @@ impl McpResultCopies {
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    sync::register(m)?;
     m.add_function(wrap_pyfunction!(mcp_publish_copy, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_media_fields, m)?)?;
     m.add_function(wrap_pyfunction!(mcp_media_budget, m)?)?;

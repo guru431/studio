@@ -170,7 +170,7 @@ pub(super) fn dialog_stream_tools<'py>(
 }
 
 #[pyfunction]
-fn dialog_part_begin<'py>(
+pub(super) fn dialog_part_begin<'py>(
     task: &Obj<'py>,
     title: &Obj<'py>,
     total: f64,

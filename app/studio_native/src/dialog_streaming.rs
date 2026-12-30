@@ -33,7 +33,7 @@ fn dialog_update_summary<'py>(
 }
 
 #[pyfunction]
-fn dialog_store_request<'py>(
+pub(super) fn dialog_store_request<'py>(
     db: &Obj<'py>,
     task: &Obj<'py>,
     found: &Obj<'py>,
@@ -51,7 +51,7 @@ fn dialog_store_request<'py>(
 }
 
 #[pyfunction]
-fn dialog_can_search<'py>(
+pub(super) fn dialog_can_search<'py>(
     db: &Obj<'py>,
     chat: &Obj<'py>,
     conn: &Obj<'py>,
@@ -244,7 +244,7 @@ fn dialog_image_count<'py>(db: &Obj<'py>, message: &Obj<'py>) -> PyResult<Obj<'p
 }
 
 #[pyfunction]
-fn dialog_scan_state<'py>(db: &Obj<'py>, scan: &Obj<'py>) -> PyResult<Obj<'py>> {
+pub(super) fn dialog_scan_state<'py>(db: &Obj<'py>, scan: &Obj<'py>) -> PyResult<Obj<'py>> {
     db.one("SELECT state FROM scans WHERE id = ?", (scan,))
 }
 

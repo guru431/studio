@@ -76,7 +76,7 @@ import push
 import sections
 import state
 from http_json import JSONResponse
-from studio_native import core
+from studio_native import core, execute
 import upstream
 from connections import Connection
 from image_upload import MAX_BODY, MAX_UPLOAD, VIDEO_PIXELS, VIDEO_UPLOAD, UploadError, image_size, prepare_mask
@@ -447,13 +447,11 @@ MCP_PHOTO_TOOLS = ('image_generate', 'image_edit', 'generate_image', 'edit_image
 MCP_PHOTOS = core.gallery_feed_sql(MCP_PHOTO_TOOLS, MCP_PHOTO_RESULT)
 
 
-def _mcp_photo_out(row):
-    return core.mcp_photo_view(row)
+_mcp_photo_out = core.mcp_photo_view
 
 
-def mcp_photo_metadata(result):
-    """Поля сохранённой операции и метаданные формата Spark из прежних записей."""
-    return core.mcp_photo_metadata(result)
+# Поля сохранённой операции и метаданные формата Spark из прежних записей.
+mcp_photo_metadata = core.mcp_photo_metadata
 
 
 def _mcp_photo_row(uid, image_id, *, status=False):
@@ -750,77 +748,16 @@ async def describe(job: Job):
 async def release_after_cancel(job: Job, *, cancelled=True, wait=CANCEL_RELEASE_SEC) -> str:
     """Release модели отменённого задания сразу после конца его запроса. 409 — slot-gate ещё
     считает запрос (свой или чужой): повтор с паузой до `wait` секунд."""
-    deadline = clock.NOW() + wait
-    prefix, slot, text = core.photo_release_plan(job, cancelled, TEXT_WORDS, TEXT_KINDS)
-    if not text and not slot:
-        return prefix
-    while True:
-        try:
-            r = await release_description(job.conn, job.model) if text else await release(job.conn, slot)
-        except Exception as error:                   # подключение убрали из списка или удалили
-            return core.photo_release_step(job, prefix, deadline, wait, None, error)
-        result = core.photo_release_step(job, prefix, deadline, wait, r, None)
-        if result is not None:
-            return result
-        await clock.SLEEP(RELEASE_PAUSE_SEC)
-
-
-async def _save(job: Job, data: bytes, mime: str, seed: int) -> str:
-    return await media.save_async(job.user_id, data, mime, f"studio-{job.model}-{seed}{media.EXT[mime]}", thumb=True)
+    return await execute(core.photo_drain_slot(job, cancelled, wait))
 
 
 async def run_series(jobs: list[Job]) -> None:
     """Строки серии по одной (п. 8 шапки): следующая — после конца предыдущей и без await между ними,
     так что слот пользователя не пустеет ни на миг. Отменённые и снятые строки пропускаются. Повтор после
     перезапуска (resume) — та же очередь с первой строки; в работе его слова — RESUMED (п. 10 шапки)."""
-    for i, job in enumerate(jobs):
-        if core.photo_next_item(job, i):
-            await run_job(job)
-
-
-async def _reload(job: Job) -> None:
-    """Фото и маска повтора после перезапуска — снова из media, тем же путём, что у запроса (create_job)."""
-    try:
-        if job.upscale_scale is not None:
-            job.image = await forms.history_file(job.user_id, job.source_media_id)
-        else:
-            job.image = await forms.photo(job.user_id, None, job.source_media_id, VIDEO_PIXELS)
-        if job.mask_media_id is not None:
-            mask = await forms.history_file(job.user_id, job.mask_media_id)
-            job.mask = await asyncio.to_thread(prepare_brush_mask, mask, job.image)
-    except UploadError as e:
-        raise JobError("image", str(e)) from None
-    except HTTPException as e:                        # исходник или маску удалили, шара недоступна
-        raise JobError("image", e.detail["message"]) from None
-    if job.state == "cancelling":                     # отменили, пока читали файлы: запрос не нужен
-        raise JobError("cancelled", "отменено")
+    await execute(core.photo_run_series(jobs))
 
 
 async def run_job(job: Job) -> None:
-    outcome = core.PhotoOutcome(job)
-    picture = None
     with job:
-        try:
-            if outcome.text:
-                await describe(job)
-            else:
-                if core.photo_need_input(job):
-                    await _reload(job)
-                picture = outcome.picture(job, await generate(job))
-        except Exception as e:                        # noqa: BLE001 — задание не должно висеть
-            outcome.failure(job, e, False)
-        description_cleanup = None
-        if release_plan := outcome.release(job):
-            cancelled, wait = release_plan
-            description_cleanup = await release_after_cancel(job, cancelled=cancelled, wait=wait)
-        if picture is not None:
-            try:
-                job.media_id = await _save(job, *picture)
-            except Exception as e:
-                outcome.failure(job, e, True)
-        cancelled, mid = outcome.finish(job, description_cleanup)
-        if cancelled:
-            if mid is not None:
-                await media.delete_async(job.user_id, mid)
-            if core.photo_cancel_release(job, description_cleanup):
-                job.state, job.detail = "cancelled", await release_after_cancel(job)
+        await execute(core.photo_execute(job))

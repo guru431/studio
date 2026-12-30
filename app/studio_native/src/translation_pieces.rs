@@ -20,7 +20,7 @@ enum Mode {
 }
 
 #[pyclass(module = "studio_native._core")]
-struct TranslationPieces {
+pub(super) struct TranslationPieces {
     pieces: Vec<(String, String)>,
     index: usize,
     context: String,
@@ -28,13 +28,13 @@ struct TranslationPieces {
     limit: usize,
     count: usize,
     #[pyo3(get)]
-    text: String,
+    pub(super) text: String,
 }
 
 #[pymethods]
 impl TranslationPieces {
     #[staticmethod]
-    fn cut(
+    pub(super) fn cut(
         py: Python<'_>,
         text: &str,
         context: String,
@@ -77,12 +77,12 @@ impl TranslationPieces {
         }
     }
 
-    fn current(&self) -> Option<(&str, Option<&str>)> {
+    pub(super) fn current(&self) -> Option<(&str, Option<&str>)> {
         let (piece, _) = self.pieces.get(self.index)?;
         Some((piece, (self.mode != Mode::Plain).then_some(&self.context)))
     }
 
-    fn append(&mut self, py: Python<'_>, answer: &str) -> PyResult<bool> {
+    pub(super) fn append(&mut self, py: Python<'_>, answer: &str) -> PyResult<bool> {
         let (piece, sep) = self
             .pieces
             .get(self.index)
@@ -207,7 +207,7 @@ pub(super) fn translation_detected(
 }
 
 #[pyfunction]
-fn translation_direction(
+pub(super) fn translation_direction(
     row: &Value<'_>,
     auto: &str,
     connected: bool,

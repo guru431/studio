@@ -281,7 +281,7 @@ fn speech_finish_notice(
 }
 
 #[pyfunction]
-fn transcript_file_records<'py>(
+pub(super) fn transcript_file_records<'py>(
     db: &V<'py>,
     job: &V<'py>,
     result: &V<'py>,

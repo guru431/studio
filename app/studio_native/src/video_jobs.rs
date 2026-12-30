@@ -1,8 +1,14 @@
 //! Очередь повторов API и MCP и решения наблюдателя при отмене или сбое передачи.
 use crate::{
-    gallery_dispatch::gallery_video_detail, gallery_history::video_repeated,
-    gallery_operations::video_repeat_request, gallery_replay::video_repeat_note,
-    gallery_tasks::video_repeat, sqlite::Obj, video_flow::video_repeat_reply,
+    async_task::{Task, Value},
+    gallery_dispatch::gallery_active_videos,
+    gallery_dispatch::gallery_video_detail,
+    gallery_history::video_repeated,
+    gallery_operations::video_repeat_request,
+    gallery_replay::video_repeat_note,
+    gallery_tasks::video_repeat,
+    sqlite::Obj,
+    video_flow::video_repeat_reply,
 };
 use pyo3::exceptions::PyTimeoutError;
 use pyo3::prelude::*;
@@ -252,7 +258,146 @@ fn video_fetch_failure<'py>(
     Ok(("retry", None))
 }
 
+#[pyfunction]
+fn video_repeat_series(
+    uid: i64,
+    id: &Obj<'_>,
+    remote: &Obj<'_>,
+    repeat: &Obj<'_>,
+) -> PyResult<Task> {
+    let mut series = VideoRepeats::new(uid, id, remote, repeat)?;
+    let local = remote.is_none();
+    Ok(Task::new(move |io| async move {
+        let input = if local {
+            let image = io
+                .wait(|py| {
+                    let app = py.import("videos")?;
+                    app.getattr("forms")?.call_method1(
+                        "photo",
+                        (
+                            uid,
+                            py.None(),
+                            series.source(py)?,
+                            app.getattr("VIDEO_PIXELS")?,
+                        ),
+                    )
+                })
+                .await;
+            Python::attach(|py| {
+                let app = py.import("videos")?;
+                match image {
+                    Err(e) if e.is_instance(py, &app.getattr("UploadError")?) => {
+                        let details = obj!(py,"code"=>"image","message"=>e.value(py).str()?);
+                        Err(PyErr::from_value(app.call_method1(
+                            "HTTPException",
+                            (e.value(py).getattr("status")?, details),
+                        )?))
+                    }
+                    result => result,
+                }
+            })?
+        } else {
+            Python::attach(|py| py.None())
+        };
+        let mut failure = None;
+        while let Some(request) = Python::attach(|py| {
+            series
+                .next_request(input.bind(py))
+                .map(|next| next.map(Bound::unbind))
+        })? {
+            let reply = io.wait(|py| Ok(request.into_bound(py))).await;
+            let error = Python::attach(|py| -> PyResult<_> {
+                match reply {
+                    Err(e)
+                        if e.is_instance(py, &py.import("videos")?.getattr("HTTPException")?) =>
+                    {
+                        Ok(Some(e.into_value(py).into_any()))
+                    }
+                    result => {
+                        series.received(&py.import("state")?.getattr("DB")?, result?.bind(py))?;
+                        Ok(None)
+                    }
+                }
+            })?;
+            if error.is_some() {
+                failure = error;
+                break;
+            }
+        }
+        Python::attach(|py| {
+            series
+                .finish(
+                    &py.import("state")?.getattr("DB")?,
+                    failure.unwrap_or_else(|| py.None()).bind(py),
+                )
+                .map(|out| out.into_any().unbind())
+        })
+    }))
+}
+
+#[pyfunction]
+fn video_cancel_owner(db: &Obj<'_>, uid: i64) -> PyResult<Task> {
+    let py = db.py();
+    let app = py.import("videos")?;
+    let rows: Vec<Value> = gallery_active_videos(
+        db,
+        uid.into_pyobject(py)?.as_any(),
+        app.getattr("WHERE_ACTIVE")?.extract()?,
+    )?
+    .extract()?;
+    Ok(Task::new(move |io| async move {
+        for row in rows {
+            let (conn, mut remote, search) = Python::attach(|py| {
+                let app = py.import("videos")?;
+                video_cancel_target(
+                    row.bind(py),
+                    app.getattr("BOOT")?.extract()?,
+                    app.getattr("SEND_STALE_SEC")?.extract()?,
+                )
+                .map(|((conn, id), search)| (conn.unbind(), id.unbind(), search))
+            })?;
+            if search {
+                let data = io
+                    .wait(|py| py.import("videos")?.call_method1("_listing", (&conn,)))
+                    .await?;
+                remote = Python::attach(|py| -> PyResult<_> {
+                    let app = py.import("videos")?;
+                    let list = if data.is_truthy(py)? {
+                        data.into_bound(py)
+                    } else {
+                        PyList::empty(py).into_any()
+                    };
+                    let form = app.call_method1("_form_of", (&row, &conn))?;
+                    let found =
+                        app.call_method1("_pick", (list, form, row.bind(py).get_item("created")?))?;
+                    if found.is_none() {
+                        Ok(py.None())
+                    } else {
+                        Ok(found.get_item("id")?.unbind())
+                    }
+                })?;
+            }
+            let id = Python::attach(|py| row.bind(py).get_item("id").map(Bound::unbind))?;
+            if Python::attach(|py| !conn.is_none(py) && !remote.is_none(py)) {
+                io.wait(|py| {
+                    py.import("videos")?
+                        .call_method1("_drop_quietly", (conn, remote, &id))
+                })
+                .await?;
+            }
+            Python::attach(|py| {
+                py.import("videos")?
+                    .call_method1("_settle", (id, "cancelled", "отменено"))
+                    .map(|_| ())
+            })?;
+        }
+        Ok(Python::attach(|py| py.None()))
+    }))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(video_repeat_series, m)?)?;
+    m.add_function(wrap_pyfunction!(video_cancel_owner, m)?)?;
     m.add_class::<VideoRepeats>()?;
     m.add_function(wrap_pyfunction!(video_cancel_target, m)?)?;
     m.add_function(wrap_pyfunction!(video_fetch_failure, m)?)?;

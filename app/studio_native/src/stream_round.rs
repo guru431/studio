@@ -301,7 +301,11 @@ pub(crate) fn mcp_delta<'py>(
 }
 
 #[pyfunction]
-fn stream_call_key(call: &Value<'_>, calls: &Dict<'_>, args: &Value<'_>) -> PyResult<String> {
+pub(super) fn stream_call_key(
+    call: &Value<'_>,
+    calls: &Dict<'_>,
+    args: &Value<'_>,
+) -> PyResult<String> {
     let py = call.py();
     let name = call.getattr("name")?;
     let name = if let Some(spec) = calls.get_item(&name)? {
@@ -327,7 +331,7 @@ fn stream_call_key(call: &Value<'_>, calls: &Dict<'_>, args: &Value<'_>) -> PyRe
 }
 
 #[pyfunction]
-fn held_tools<'py>(
+pub(super) fn held_tools<'py>(
     names: &Dict<'py>,
     tools: &Value<'py>,
     open_world: &Value<'py>,
@@ -380,7 +384,7 @@ pub(crate) fn summary_layout_fits(
 }
 
 #[pyfunction]
-fn summary_request<'py>(
+pub(super) fn summary_request<'py>(
     summary: &str,
     chunk: &str,
     footer: &str,

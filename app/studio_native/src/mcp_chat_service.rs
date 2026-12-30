@@ -222,7 +222,11 @@ fn mcp_chat_confirm(
 }
 
 #[pyfunction]
-fn mcp_chat_progress<'py>(job: &Obj<'py>, active: &Obj<'py>, refused: &Obj<'py>) -> PyResult<bool> {
+pub(super) fn mcp_chat_progress<'py>(
+    job: &Obj<'py>,
+    active: &Obj<'py>,
+    refused: &Obj<'py>,
+) -> PyResult<bool> {
     let status = mcp_job_status(job, active)?;
     if status.as_any().get_item("status")?.eq("completed")? {
         return Ok(true);
@@ -257,7 +261,7 @@ fn answer<'py>(result: &Dict<'py>, limit: usize) -> PyResult<Reply<'py>> {
 }
 
 #[pyfunction]
-fn mcp_chat_answer<'py>(result: &Dict<'py>, limit: usize) -> PyResult<Answer<'py>> {
+pub(super) fn mcp_chat_answer<'py>(result: &Dict<'py>, limit: usize) -> PyResult<Answer<'py>> {
     if let Some(job) = mcp_job_id(result) {
         return Ok((Some(job), None));
     }
@@ -265,7 +269,7 @@ fn mcp_chat_answer<'py>(result: &Dict<'py>, limit: usize) -> PyResult<Answer<'py
 }
 
 #[pyfunction]
-fn mcp_chat_finished<'py>(result: &Dict<'py>) -> PyResult<Reply<'py>> {
+pub(super) fn mcp_chat_finished<'py>(result: &Dict<'py>) -> PyResult<Reply<'py>> {
     if let Some(reply) = mcp_job_result(result)? {
         return answer(&reply, 0);
     }

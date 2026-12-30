@@ -415,7 +415,7 @@ pub(super) fn chat_archive_crc(py: Python<'_>, data: &[u8], prior: u32) -> u32 {
 }
 
 #[pyfunction]
-fn chat_archive_create(
+pub(super) fn chat_archive_create(
     archives: &Dict<'_>,
     token: &Value<'_>,
     uid: &Value<'_>,
@@ -446,7 +446,7 @@ fn chat_archive_create(
 }
 
 #[pyfunction]
-fn chat_archive_lookup<'py>(
+pub(super) fn chat_archive_lookup<'py>(
     archives: &Dict<'py>,
     token: &Value<'py>,
     uid: &Value<'py>,

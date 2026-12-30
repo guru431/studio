@@ -47,7 +47,7 @@ import media
 import operations
 import protected_policy
 import state
-from studio_native import core
+from studio_native import core, execute
 
 log = logging.getLogger("studio")
 router = APIRouter(prefix="/api")
@@ -158,49 +158,8 @@ async def sync(task, servers) -> tuple[list[str], list[dict]]:
     серверов (`mcp_client.Tools.found`). Итог — строки для модели (кусок 5, `chat_system.mcp_block`) и шаги ленты
     (ошибки загрузки; запрос согласия — шаг с `consent: {server_id, files}`)."""
     lookups = limit_of, cleaner_route.dialog_routed, _candidates, _consent
-    plan = core.mcp_sync_plan(state.DB, task, servers, lookups)
-    if plan is None:
-        return [], []
-    targets, inputs = plan
-    notes, steps = [], []
-    budget = core.McpUploadBudget(clock.NOW, UPLOAD_TTL_SEC, SYNC_BYTES, SYNC_SEC)
-    output = notes, steps, _UPLOAD_LABELS
-    checks = mcp_sources.stamp, upload_tool, access.tool_allowed, protected_policy
-    handlers = mcp_sections.artifact_transfer, _blocked, chat_system.clean, mcp_sections.accepts_name
-    for item, session, found, limit in targets:
-        sid = item["id"]
-        target = core.mcp_upload_target(task.user_id, item, found, inputs, output, checks, handlers)
-        if target is None:
-            continue
-        stamp, upload, eligible, transfer, named = target
-        report = core.McpFileNotes(item["name"], limit, chat_system.clean, _UPLOAD_LABELS)
-        pending = iter(eligible)
-        source = task, sid, stamp, upload
-        while (f := budget.next_file(state.DB, report, pending, source, _allowed)) is not None:
-            try:
-                data = await asyncio.to_thread(core.dialog_file_read, media.path(task.user_id, f["media_id"]), None)
-            except (HTTPException, FileNotFoundError):
-                report.skip(f, "missing")
-                continue
-            except OSError:
-                steps.append(report.failed(f, chat.STORAGE))
-                continue
-            try:
-                await session.ensure()
-                if not _allowed(task, sid, stamp, upload, file=f):
-                    report.skip(f, "changed")
-                    continue
-                done = await mcp_sections.upload_artifact(
-                    session, data, f["mime"], f["name"] if named else None, transfer=transfer,
-                    allow_upload=lambda: _allowed(task, sid, stamp, upload, file=f),
-                    allow_transfer=lambda: _allowed(task, sid, stamp, upload, transfer, file=f))
-            except HTTPException as exc:
-                steps.append(report.failed(f, exc.detail["message"]))
-                continue
-            budget.saved(state.DB, report, source, f, len(data), done)
-        notes.append(report.finish())
-        log.info("чат %s: MCP %d — файлов %d", task.chat_id[:8], sid, report.given)
-    return notes, steps
+    limits = UPLOAD_TTL_SEC, SYNC_BYTES, SYNC_SEC
+    return await execute(core.mcp_sync(task, servers, lookups, limits))
 
 
 def result_files(result: dict) -> list[dict]:

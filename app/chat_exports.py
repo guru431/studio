@@ -13,18 +13,15 @@ from html.parser import HTMLParser
 import logging
 import os
 from pathlib import Path
-import secrets
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import signal
 import threading
 from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Literal
-import weakref
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
@@ -39,10 +36,7 @@ from chat_export_selection import CSS, TAGS, selection_html
 import claude_code
 import exports
 from exports import server_word, word
-from studio_native import core
-import mcp_client
-import mcp_sections
-import mcp_sources
+from studio_native import core, execute
 import media
 import lock_policy
 import state
@@ -209,17 +203,7 @@ async def render_pdf_async(text: str, *, selection: bool = False) -> bytes:
 
 
 async def _file(snapshot: dict, body: ExportIn, request: Request, section: str, check):
-    if body.format == "pdf":
-        async with pdf_slot(request.state.user.id):
-            text = body.selection if body.selection is not None else await asyncio.to_thread(pdf_html, snapshot, body.lang)
-            raw = await render_pdf_async(text, selection=body.selection is not None)
-    else:
-        raw = markdown(snapshot, body.lang).encode("utf-8")
-    await check()
-    chat_shares._owner_open(request, section)
-    return Response(raw, media_type="application/pdf" if body.format == "pdf" else "text/markdown; charset=utf-8",
-                    headers={"Content-Disposition": media.disposition(_stem(snapshot["title"], body.lang) + "." + body.format),
-                             "Cache-Control": "no-store"})
+    return await execute(core.chat_export_file(snapshot, body, request, section, check))
 
 
 @contextlib.contextmanager
@@ -307,32 +291,7 @@ async def _result(uid: int, sid, stamp, aid, mime, room: int, live):
     """An MCP result file spooled to a local temporary file — (file, crc, size) — with the checks of
     `mcp_files.result_file` (server open to the account and on, address and key unchanged); unavailable, gone on
     the server or larger than `room` — None."""
-    rules = mcp_sections.ARTIFACT_ID, mcp_sections.TICKET_MIME
-    source = core.dialog_archive_source(uid, sid, stamp, aid, mime, rules, (mcp_client.row, mcp_sources.stamp, HTTPException))
-    if source is None:
-        return None
-    server, mime = source
-    spool = tempfile.TemporaryFile(dir=state.CFG.tmp_dir)
-    transfer = core.ArchiveTransfer(room)
-    try:
-        response = await mcp_sections.relay(mcp_client.Session(server, uid=uid), aid, mime, _NO_RANGE)
-        if not isinstance(response, mcp_sections.ArtifactStream):
-            raise ConnectionError("unexpected answer")
-        try:
-            async for chunk in response.body_iterator:
-                if not transfer.append(chunk, live):
-                    raise ConnectionError("archive transfer stopped")
-                spool.write(chunk)
-        finally:
-            await response.stack.aclose()
-    except (HTTPException, ConnectionError):
-        spool.close()
-        return None
-    except BaseException:
-        spool.close()
-        raise
-    spool.seek(0)
-    return spool, transfer.crc, transfer.size
+    return await execute(core.chat_archive_result(uid, (sid, stamp, aid, mime), room, live))
 
 
 async def _archive(uid: int, chat_id: str, text: bytes, local: list, results: list, mark: object, digest: str):
@@ -401,31 +360,9 @@ async def _archive(uid: int, chat_id: str, text: bytes, local: list, results: li
 
 @router.post("/api/chats/{chat_id}/archive")
 async def create_archive(chat_id: str, body: ArchiveIn, request: Request):
-    uid, now = request.state.user.id, clock.NOW()
-    _, _, local, _ = _plan(uid, chat_id, body.lang)
-    if core.dialog_archive_ready(local):
-        await takeout._share_ready()
-    token = secrets.token_urlsafe(18)
-    core.chat_archive_create(ARCHIVES, token, uid, chat_id, body.lang, now, (ARCHIVE_TTL_SEC, takeout.EXPORT_KEEP))
-    return {"token": token}
+    return await execute(core.chat_archive_issue(chat_id, body.lang, request.state.user.id))
 
 
 @router.get("/api/chats/archive/{token}")
 async def get_archive(token: str, request: Request):
-    uid = request.state.user.id
-    held = core.chat_archive_lookup(ARCHIVES, token, uid, clock.NOW(), ARCHIVE_TTL_SEC)
-    if held is None:
-        raise HTTPException(404, media.GONE)
-    title, text, local, results = _plan(uid, held[1], held[2])
-    if core.dialog_archive_ready(local):
-        await takeout._share_ready()
-    # check and mark without an await between them: two downloads at once do not both pass
-    if uid in takeout.RUNNING:
-        raise HTTPException(409, takeout.BUSY)
-    mark = object()
-    takeout.RUNNING[uid] = mark
-    body = _archive(uid, held[1], text, local, results, mark, request.state.digest)
-    weakref.finalize(body, takeout._release, uid, mark)    # the answer never started — leaving memory drops the mark
-    return StreamingResponse(body, media_type="application/zip",
-                             headers={"Content-Disposition": media.disposition(_stem(title, held[2]) + ".zip"),
-                                      "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+    return await execute(core.chat_archive_open(token, request))

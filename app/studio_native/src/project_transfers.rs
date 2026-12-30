@@ -1,6 +1,7 @@
 //! Файлы проекта. Доступ и источник перепроверяются после чтения запроса, записи блока
 //! и перед каждым куском архива. Потоки, временные файлы и таймеры принадлежат серверу.
 use crate::{
+    async_task::{Task, Value},
     chat_library::{
         project_block_action, project_chat_selection, project_upload_mode, project_zip_walk,
     },
@@ -14,6 +15,7 @@ use crate::{
     project_sharing::{dialog_folder_match, dialog_project_media},
     sqlite::Obj,
 };
+use pyo3::IntoPyObjectExt;
 use pyo3::exceptions::{PyOSError, PyUnicodeError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PySet, PyString, PyTuple};
@@ -584,7 +586,232 @@ fn project_zip_live<'py>(
     Ok(!sections.call_method1("__and__", (hidden,))?.is_truthy()?)
 }
 
+#[pyfunction]
+fn project_receive_task(uid: Value, request: Value, part: Value) -> Task {
+    Task::new(move |io| async move {
+        let raw = io
+            .wait(|py| {
+                let block = py.import("chat_project_files")?.getattr("BLOCK")?;
+                py.import("forms")?
+                    .call_method1("read_body", (&request, block))
+            })
+            .await?;
+        let (item, digest, start) = Python::attach(|py| -> PyResult<_> {
+            let app = py.import("chat_project_files")?;
+            let part = part.bind(py);
+            let checks = (
+                app.getattr("operations")?.getattr("check")?,
+                app.getattr("chat_projects")?.getattr("access")?,
+                app.getattr("_folder")?,
+                app.getattr("_error")?,
+            );
+            let callbacks = (
+                py.import("tempfile")?.getattr("TemporaryFile")?,
+                app.getattr("state")?.getattr("CFG")?.getattr("tmp_dir")?,
+                py.import("asyncio")?.getattr("get_running_loop")?,
+                app.getattr("discard_partial")?,
+            );
+            let bounds = part.get_item(1)?.extract()?;
+            let (item, digest) = project_receive_block(
+                app.getattr("PARTIAL")?.cast()?,
+                uid.bind(py),
+                part.get_item(0)?.cast()?,
+                raw.bind(py),
+                bounds,
+                checks,
+                callbacks,
+            )?;
+            Ok((item.unbind(), digest.map(Bound::unbind), bounds.0))
+        })?;
+        if digest.is_some() {
+            let written = io
+                .wait(|py| {
+                    let writer = py
+                        .import("chat_project_files")?
+                        .getattr("core")?
+                        .getattr("project_write_block")?;
+                    py.import("async_file")?.call_method1(
+                        "file_io",
+                        (writer, item.bind(py).get_item("file")?, start, raw),
+                    )
+                })
+                .await;
+            Python::attach(|py| -> PyResult<()> {
+                let partial = py.import("chat_project_files")?.getattr("PARTIAL")?;
+                project_release_block(partial.cast()?, uid.bind(py), item.bind(py), false)?;
+                written?;
+                py.import("auth")?.call_method1("recheck", (&request,))?;
+                Ok(())
+            })?;
+        }
+        Python::attach(|py| {
+            let app = py.import("chat_project_files")?;
+            let hash = digest.map_or_else(|| py.None(), Py::into_any);
+            let receipt = part.bind(py).get_item(2)?;
+            project_accept_block(
+                app.getattr("PARTIAL")?.cast()?,
+                uid.bind(py),
+                item.bind(py),
+                hash.bind(py),
+                receipt.extract()?,
+                &app.getattr("_error")?,
+            )?;
+            Ok(item)
+        })
+    })
+}
+
+fn upload_error(py: Python<'_>, error: PyErr) -> PyResult<PyErr> {
+    let media = py.import("media")?;
+    if error.is_instance(py, &media.getattr("TooBig")?) {
+        let app = py.import("chat_project_files")?;
+        return Ok(PyErr::from_value(app.call_method1(
+            "_error",
+            (413, "too_large", "файл больше 1 ГиБ"),
+        )?));
+    }
+    if error.is_instance_of::<PyOSError>(py)
+        || error.is_instance(py, &media.getattr("StorageError")?)
+    {
+        let words = py.import("forms")?.getattr("STORAGE")?;
+        return Ok(PyErr::from_value(
+            py.import("fastapi")?
+                .call_method1("HTTPException", (503, words))?,
+        ));
+    }
+    Ok(error)
+}
+
+#[pyfunction]
+fn project_upload_task(pid: Value, request: Value) -> Task {
+    Task::new(move |io| async move {
+        let (uid, parent, name, mime, mtime, part) = Python::attach(|py| -> PyResult<_> {
+            let app = py.import("chat_project_files")?;
+            let user = request
+                .bind(py)
+                .getattr("state")?
+                .getattr("user")?
+                .getattr("id")?;
+            let checks = (
+                app.getattr("operations")?.getattr("check")?,
+                app.getattr("chat_projects")?.getattr("access")?,
+                app.getattr("_folder")?,
+                app.getattr("_name")?,
+                py.import("urllib.parse")?.getattr("unquote")?,
+                app.getattr("_error")?,
+            );
+            let limits = (
+                app.getattr("UPLOAD_MAX")?.extract()?,
+                app.getattr("BLOCK")?.extract()?,
+            );
+            let files = app.getattr("my_files")?;
+            let formats = (
+                files.getattr("PREVIEW_MEDIA")?.cast_into()?,
+                files.getattr("PREVIEW_TEXT")?,
+            );
+            let (parent, name, mime, mtime, part) = project_upload_start(
+                &user,
+                pid.bind(py),
+                &request.bind(py).getattr("headers")?,
+                limits,
+                formats,
+                checks,
+            )?;
+            let part = part.map(|entry| entry.into_py_any(py)).transpose()?;
+            Ok((
+                user.unbind(),
+                parent.unbind(),
+                name.unbind(),
+                mime,
+                mtime.map_or_else(|| py.None(), Bound::unbind),
+                part,
+            ))
+        })?;
+        let staged = if let Some(part) = part {
+            let block = io
+                .wait(|py| {
+                    py.import("chat_project_files")?
+                        .call_method1("receive_block", (&uid, &request, part))
+                })
+                .await;
+            let block = match block {
+                Ok(item) => item,
+                Err(err) => return Err(Python::attach(|py| upload_error(py, err))?),
+            };
+            if !Python::attach(|py| block.bind(py).get_item("busy")?.is_truthy())? {
+                return Python::attach(|py| {
+                    Ok(
+                        obj!(py, "size"=>block.bind(py).get_item("offset")?, "done"=>false)
+                            .into_any()
+                            .unbind(),
+                    )
+                });
+            }
+            Some(block)
+        } else {
+            None
+        };
+        let saved = io
+            .wait(|py| {
+                let app = py.import("chat_project_files")?;
+                let stream = match &staged {
+                    Some(item) => app.call_method1("staged_blocks", (item,))?,
+                    None => request.bind(py).call_method0("stream")?,
+                };
+                py.import("media")?.call_method1(
+                    "save_stream",
+                    (&uid, stream, mime, &name, app.getattr("UPLOAD_MAX")?),
+                )
+            })
+            .await;
+        let mid = Python::attach(|py| {
+            if let Some(item) = &staged {
+                let partial = py.import("chat_project_files")?.getattr("PARTIAL")?;
+                project_release_block(partial.cast()?, uid.bind(py), item.bind(py), true)?;
+            }
+            match saved {
+                Ok(mid) => Ok(mid),
+                Err(err) => Err(upload_error(py, err)?),
+            }
+        })?;
+        let published = Python::attach(|py| {
+            let app = py.import("chat_project_files")?;
+            let checks = (
+                app.getattr("auth")?.getattr("recheck")?,
+                app.getattr("operations")?.getattr("check")?,
+                app.getattr("chat_projects")?.getattr("access")?,
+                app.getattr("_folder")?,
+                app.getattr("_insert")?,
+            );
+            let data = (
+                parent.into_bound(py),
+                name.into_bound(py),
+                mid.bind(py).clone(),
+                mtime.into_bound(py),
+            );
+            let staged = staged.unwrap_or_else(|| py.None());
+            project_upload_commit(
+                uid.bind(py),
+                pid.bind(py),
+                request.bind(py),
+                data,
+                staged.bind(py),
+                checks,
+            )
+            .map(|row| row.into_any().unbind())
+        });
+        if published.is_err() {
+            // Отзыв доступа после записи файла не оставляет его в медиатеке.
+            io.wait(|py| py.import("media")?.call_method1("delete_async", (uid, mid)))
+                .await?;
+        }
+        published
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(project_receive_task, m)?)?;
+    m.add_function(wrap_pyfunction!(project_upload_task, m)?)?;
     m.add_function(wrap_pyfunction!(project_locate_media, m)?)?;
     m.add_function(wrap_pyfunction!(project_resolve_asset, m)?)?;
     m.add_function(wrap_pyfunction!(project_new_folder, m)?)?;

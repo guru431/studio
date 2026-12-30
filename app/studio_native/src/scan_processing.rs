@@ -136,7 +136,7 @@ fn scan_render_input<'py>(data: &Obj<'py>, index: Option<usize>) -> PyResult<Opt
 }
 
 #[pyfunction]
-fn scan_retain_page<'py>(
+pub(super) fn scan_retain_page<'py>(
     db: &Obj<'py>,
     job: &Obj<'py>,
     page: &Obj<'py>,
@@ -152,7 +152,11 @@ fn scan_retain_page<'py>(
 }
 
 #[pyfunction]
-fn scan_page_plan<'py>(db: &Obj<'py>, row: &Obj<'py>, layer: bool) -> PyResult<Plan<'py>> {
+pub(super) fn scan_page_plan<'py>(
+    db: &Obj<'py>,
+    row: &Obj<'py>,
+    layer: bool,
+) -> PyResult<Plan<'py>> {
     let py = db.py();
     let id = row.get_item("id")?;
     let name = row.get_item("name")?.extract::<String>()?;
@@ -199,13 +203,13 @@ fn scan_page_raster<'py>(png: &Obj<'py>, render: &Obj<'py>) -> PyResult<Option<O
 }
 
 #[pyfunction]
-fn scan_page_stage(db: &Obj<'_>, job: &Obj<'_>, stage: &Obj<'_>) -> PyResult<()> {
+pub(super) fn scan_page_stage(db: &Obj<'_>, job: &Obj<'_>, stage: &Obj<'_>) -> PyResult<()> {
     job.setattr("stage", stage)?;
     scan_job_detail(db, stage, &job.getattr("id")?)
 }
 
 #[pyfunction]
-fn scan_record_answer(
+pub(super) fn scan_record_answer(
     db: &Obj<'_>,
     job: &Obj<'_>,
     n: i64,
@@ -238,7 +242,7 @@ fn scan_record_answer(
 }
 
 #[pyfunction]
-fn scan_record_lines(
+pub(super) fn scan_record_lines(
     db: &Obj<'_>,
     job: &Obj<'_>,
     page: &Obj<'_>,

@@ -62,7 +62,7 @@ fn reference_period(start: &Value<'_>, end: &Value<'_>) -> PyResult<bool> {
 }
 
 #[pyfunction]
-fn calendar_requests<'py>(
+pub(super) fn calendar_requests<'py>(
     start: &Value<'py>,
     end: &Value<'py>,
 ) -> PyResult<(Vec<String>, Option<Dict<'py>>)> {
@@ -191,18 +191,18 @@ pub(super) fn reference_action<'py>(
 }
 
 #[pyclass(module = "studio_native._core")]
-struct MtsBatch {
+pub(super) struct MtsBatch {
     numbers: Option<Vec<String>>,
     admin_only: bool,
     #[pyo3(get)]
-    excel: bool,
+    pub(super) excel: bool,
     values: Vec<Py<PyAny>>,
 }
 
 #[pymethods]
 impl MtsBatch {
     #[new]
-    fn new(action: &str, numbers: Vec<String>, admin_only: bool, excel: bool) -> Self {
+    pub(super) fn new(action: &str, numbers: Vec<String>, admin_only: bool, excel: bool) -> Self {
         Self {
             numbers: (action == "bulk").then_some(numbers),
             admin_only,
@@ -214,7 +214,7 @@ impl MtsBatch {
             values: Vec::new(),
         }
     }
-    fn append(&mut self, value: &Value<'_>) -> PyResult<()> {
+    pub(super) fn append(&mut self, value: &Value<'_>) -> PyResult<()> {
         let item = if self.admin_only {
             value.clone()
         } else {
@@ -223,7 +223,7 @@ impl MtsBatch {
         self.values.push(item.unbind());
         Ok(())
     }
-    fn result<'py>(&self, py: Python<'py>) -> PyResult<Value<'py>> {
+    pub(super) fn result<'py>(&self, py: Python<'py>) -> PyResult<Value<'py>> {
         if let Some(numbers) = &self.numbers {
             let out = PyDict::new(py);
             for (key, value) in numbers.iter().zip(&self.values) {

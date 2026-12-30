@@ -51,7 +51,7 @@ fn reference_calendar<'py>(
 }
 
 #[pyfunction]
-fn reference_day_codes<'py>(
+pub(super) fn reference_day_codes<'py>(
     raw: &Value<'py>,
     fallback: &Value<'py>,
     error: &Value<'py>,

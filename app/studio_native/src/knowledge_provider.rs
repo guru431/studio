@@ -87,7 +87,7 @@ fn knowledge_provider_reply<'py>(
 }
 
 #[pyfunction]
-fn knowledge_embedding_requests<'py>(
+pub(super) fn knowledge_embedding_requests<'py>(
     found: &Obj<'py>,
     texts: &List<'py>,
     batch: usize,
@@ -104,7 +104,7 @@ fn knowledge_embedding_requests<'py>(
 }
 
 #[pyfunction]
-fn knowledge_embedding_reply<'py>(
+pub(super) fn knowledge_embedding_reply<'py>(
     output: &List<'py>,
     payload: &Obj<'py>,
     reply: &Obj<'py>,

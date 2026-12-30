@@ -83,7 +83,7 @@ fn stripped<'py>(value: &Value<'py>) -> PyResult<Option<Value<'py>>> {
 }
 
 #[pyfunction]
-fn browser_answer_fields<'py>(body: &Value<'py>) -> PyResult<Dict<'py>> {
+pub(super) fn browser_answer_fields<'py>(body: &Value<'py>) -> PyResult<Dict<'py>> {
     let py = body.py();
     let error = if body.getattr("status")?.eq("error")? {
         stripped(&body.getattr("error")?)?

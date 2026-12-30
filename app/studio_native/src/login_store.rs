@@ -41,7 +41,7 @@ fn reserve<'py>(
 }
 
 #[pyfunction]
-fn login_prepare<'py>(
+pub(super) fn login_prepare<'py>(
     db: &Obj<'py>,
     name: &Obj<'py>,
     keys: &Obj<'py>,
@@ -72,7 +72,7 @@ fn forget<'py>(db: &Obj<'py>, attempt: &Obj<'py>) -> PyResult<()> {
 }
 
 #[pyfunction]
-fn login_refund<'py>(db: &Obj<'py>, attempts: &Obj<'py>) -> PyResult<()> {
+pub(super) fn login_refund<'py>(db: &Obj<'py>, attempts: &Obj<'py>) -> PyResult<()> {
     for attempt in attempts.try_iter()? {
         forget(db, &attempt?)?;
     }

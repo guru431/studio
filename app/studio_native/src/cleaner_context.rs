@@ -1,5 +1,6 @@
 //! Запись и удаление контекстов Cleaner. Открытые ключи остаются только в памяти прохода.
 use crate::agent_json::default_json;
+use crate::async_task::Task;
 use crate::cleaner_tickets::{cleaner_cleanup_request, cleaner_cleanup_status};
 use crate::digests::sha256_hex;
 use crate::sqlite::Db;
@@ -432,7 +433,85 @@ impl CleanerPurge {
     }
 }
 
+/// Повторяем только операции с допустимым снимком адреса и ключа. Сетевой
+/// сбой относится ко всему адресу, а отмена оставляет очередь нетронутой.
+#[pyfunction]
+fn cleaner_purge(py: Python<'_>, limits: (usize, f64, f64, f64), rows: usize) -> PyResult<Task> {
+    let mut plan = CleanerPurge::new(py, limits.0, limits.1, limits.2, limits.3)?;
+    Ok(Task::new(move |io| async move {
+        while let Some((row, token, conn, url, headers)) = Python::attach(|py| {
+            let app = py.import("cleaner_client")?;
+            let invalid = (
+                app.getattr("InvalidToken")?,
+                py.get_type::<pyo3::exceptions::PyValueError>(),
+            )
+                .into_pyobject(py)?;
+            let request = plan.next_delete(
+                &app.getattr("state")?.getattr("DB")?,
+                &app.getattr("clock")?.getattr("NOW")?,
+                &rows.into_pyobject(py)?.into_any(),
+                &app.getattr("security")?.getattr("decrypt")?,
+                &invalid,
+                &app.getattr("connections")?.getattr("Connection")?,
+            )?;
+            Ok::<_, PyErr>(request.map(|(row, token, conn, url, headers)| {
+                (
+                    row.unbind(),
+                    token.unbind(),
+                    conn.unbind(),
+                    url,
+                    headers.unbind(),
+                )
+            }))
+        })? {
+            let response = io
+                .wait(|py| {
+                    let app = py.import("cleaner_client")?;
+                    let timeout = app.getattr("httpx")?.call_method1("Timeout", (10,))?;
+                    let options = obj!(py, "keyless"=>true, "headers"=>headers, "timeout"=>timeout);
+                    app.getattr("upstream")?.call_method(
+                        "request",
+                        (conn, "DELETE", url),
+                        Some(&options),
+                    )
+                })
+                .await;
+            Python::attach(|py| {
+                let app = py.import("cleaner_client")?;
+                let db = app.getattr("state")?.getattr("DB")?;
+                let now = app.getattr("clock")?.getattr("NOW")?;
+                let row = row.bind(py);
+                let reason = match response {
+                    Ok(reply) => {
+                        let status = reply.bind(py).getattr("status_code")?.extract()?;
+                        let hooks = (app.getattr("_reject_key")?, app.getattr("log")?);
+                        return plan.finish_delete(&db, row, token.bind(py), status, &now, hooks);
+                    }
+                    Err(err)
+                        if err.matches(
+                            py,
+                            &app.getattr("upstream")?.getattr("UpstreamRefused")?,
+                        )? =>
+                    {
+                        "address"
+                    }
+                    Err(err)
+                        if err.matches(py, &app.getattr("httpx")?.getattr("HTTPError")?)? =>
+                    {
+                        "network"
+                    }
+                    Err(err) if err.is_instance_of::<pyo3::exceptions::PyValueError>(py) => "retry",
+                    Err(err) => return Err(err),
+                };
+                plan.defer(&db, row, reason, &now)
+            })?;
+        }
+        Ok(Python::attach(|py| py.None()))
+    }))
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(cleaner_purge, m)?)?;
     m.add_class::<CleanerPurge>()?;
     m.add_function(wrap_pyfunction!(cleaner_context_writes, m)?)?;
     m.add_function(wrap_pyfunction!(cleaner_manual_rollback, m)?)?;

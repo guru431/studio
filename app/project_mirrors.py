@@ -26,7 +26,7 @@ import mirror_groups
 import project_access
 import push
 import state
-from studio_native import core
+from studio_native import core, execute
 
 router = APIRouter(prefix="/api/code/agents/{aid}/projects/{pid}/mirrors", default_response_class=code._BridgeJSON)
 all_router = APIRouter(prefix="/api/code/mirrors", default_response_class=code._BridgeJSON)
@@ -330,55 +330,24 @@ async def _record(x, y, state_x, state_y, synced, *, first=False, revisions=None
     """Записать синхронизацию X → Y (`first` — первая сверка совпадающих копий, `mirror_groups.seal`). Блобы чтутся и
     пишутся на цикле событий, разбор и шифрование — в потоке; если за это время другая передача той же копии успела
     записать своё — посчитать заново (последняя попытка — целиком на цикле)."""
-    settings = synced, first, revisions
-    for attempt in range(4):
-        if attempt < 3:
-            snap = mirror_groups.snapshot(x, y)
-            prepared = snap, await asyncio.to_thread(mirror_groups.compute, snap, state_x, state_y)
-        else:
-            prepared = None, (state_x, state_y)
-        if _checks.save_pair(state.DB, (x, y), prepared, settings, addresses):
-            return
+    await execute(core.mirror_record_pair(state.DB, (x, y), (state_x, state_y),
+                                          (synced, first, revisions), addresses, _checks))
 
 
 async def _sync(request, mine, other, selected, progress, comparison=None):
     """Передача по плану `selected`; `comparison` — уже готовая сверка (синхронизация после хода)."""
-    aid, pid, destination = mine["agent"], mine["project"], other["agent"]
-    ticket = secrets.token_hex(16)
-    started = False
-    reported = None
-    try:
-        if comparison is None:
-            comparison = await _compare(request, mine, other, background=True)
-        transfer = await asyncio.to_thread(_checks.transfer, comparison, selected, _selection, CHUNK)
-        if transfer.begin(progress):
-            started = True
-            await _ask(request, destination, "mirror_begin", ticket=ticket, background=True, **comparison.to)
-            for reads in transfer:
-                data = await _ask(request, aid, "mirror_read", project=pid, reads=reads, background=True)
-                chunks, size = _checks.chunks(reads, data)
-                await _ask(request, destination, "mirror_chunk", ticket=ticket, chunks=chunks, background=True)
-                progress["bytes"] += size
-            latest = await _listed(request, aid, "mirror_scan", project=pid, background=True,
-                                   **comparison.exclude, **_reasons(aid))
-            options = await asyncio.to_thread(_checks.application, transfer, comparison, latest, _entries, _portable)
-            _private_destination(destination, comparison.result["project"])
-            response = await _ask(request, destination, "mirror_apply", ticket=ticket, background=True, **options)
-            reported = response.get("revisions")
-            started = False
-        state_x, state_y, confirmed = await asyncio.to_thread(transfer.states, comparison, reported)
-        await _record(mine["id"], comparison.copy, state_x, state_y, clock.NOW(), revisions=confirmed)
-        progress["state"] = "done"
-    except (HTTPException, InvalidToken, ValueError, OSError, sqlite3.Error) as error:
+    def failed(error):
+        if not isinstance(error, (HTTPException, InvalidToken, ValueError, OSError, sqlite3.Error)):
+            raise error
         _checks.failed(progress, (mine, other), error, False, log)
+
+    try:
+        await execute(core.mirror_transfer_run(request, (mine, other), selected, progress,
+                                               secrets.token_hex(16), comparison, failed))
+    except (HTTPException, InvalidToken, ValueError, OSError, sqlite3.Error) as error:
+        failed(error)
     finally:
-        try:
-            if started:
-                await _ask(request, destination, "mirror_abort", ticket=ticket, timeout=5, background=True)
-        except HTTPException:
-            pass
-        finally:
-            _release(destination)
+        _release(other["agent"])
 
 
 @router.get("")

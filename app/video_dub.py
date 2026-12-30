@@ -3,19 +3,14 @@
 from fastapi import HTTPException
 
 import audio
-import clock
 import lock_policy
 import media
 import operations
 import protected_policy
-import prompt_catalog
 import sections
-import speech
 import speeches
-import translate
 import translate_text
-import voices
-from studio_native import core
+from studio_native import core, execute
 
 MAX_CUES = 80
 MAX_SECONDS = 600
@@ -36,70 +31,15 @@ def timed_cues(segments, duration):
     return core.dubbing_cues(segments, duration, MAX_CUES, audio.AudioError)
 
 
-async def _when_available(job, section, run):
-    started = clock.NOW()
-    while True:
-        conn, model = connection(job, section)
-        try:
-            return await run(conn, model)
-        except (speech.Busy, translate_text.Busy):
-            if clock.NOW()-started > 1800:
-                raise audio.AudioError("Не удалось собрать видео с озвучкой") from None
-            await clock.SLEEP(5)
-
-
-async def translated(job, cues):
-    glossary, tone = translate.preferences(job.user_id)
-    groups = core.DubbingText(cues, job.language)
-    while current := groups.current():
-        text, blocks = current
-        answer = await _when_available(job, "translate", lambda conn, model: translate_text.chunk(
-            conn, model, text, job.language or translate_text.AUTO, "ru", lambda _: None,
-            blocks=blocks, subtitle=True, glossary=glossary, tone=tone))
-        groups.append(answer)
-    while request := groups.next_shortening(cues, speeches.SAY_MAX, prompt_catalog.render, audio.AudioError):
-        task, shortening = request
-        compact = await _when_available(job, "translate", lambda conn, model: translate_text.chunk(
-            conn, model, task, "ru", "ru", lambda _: None, system_override=shortening))
-        groups.accept_shortening(compact)
-    return groups.translated
-
-
-async def synthesis(job, src, original, translated_cues, temporary, stage):
-    conn, model = connection(job, "speech")
-    if conn.kind == "srvllm":
-        fallback = await voices.reference(job.user_id, job.dubbing["voice"])
-        await speech.free_card(conn)
-    else:
-        fallback = job.dubbing["voice"]
-    sounds, timings = [], []
-    plan = core.dub_plan(translated_cues, original, job.dubbing["mode"])
-    for i, (start, end, text, span, next_start) in enumerate(plan):
-        stage("озвучиваю реплики")
-        reference = fallback
-        if span is not None:
-            sample = temporary(".wav")
-            try:
-                actual = await audio.to_wav(src, sample, max_sec=span, start=start/1000)
-                if actual >= 4.5:
-                    reference = (await audio.file_io(sample.read_bytes), original[i][2])
-            except audio.AudioError:
-                pass
-            finally:
-                await audio.remove_temp(sample)
-        async def say(ref):
-            return await _when_available(job, "speech", lambda conn, model: speech.say(conn, model, text, ref, "ru"))
-        try:
-            raw, mime = await say(reference)
-        except speech.BadRequest:
-            if reference is fallback:
-                raise
-            raw, mime = await say(fallback)
-        path = temporary(".wav" if mime == "audio/wav" else ".mp3")
-        await audio.file_io(path.write_bytes, raw)
-        length = await audio.probe(path)
-        core.dubbing_add_sound(sounds, timings, path, (start, end, next_start), length, audio.AudioError)
-    return sounds, timings
+async def _sample(src, sample, span, start):
+    try:
+        actual = await audio.to_wav(src, sample, max_sec=span, start=start / 1000)
+        if actual >= 4.5:
+            return await audio.file_io(sample.read_bytes)
+    except audio.AudioError:
+        pass
+    finally:
+        await audio.remove_temp(sample)
 
 
 def audible(wav, seconds):
@@ -120,13 +60,13 @@ async def create(job, source, compressed, segments, duration, store):
     try:
         original = timed_cues(segments, duration)
         work.stage("перевожу реплики")
-        russian = await translated(job, original)
+        russian = await execute(core.dubbing_translate(job, original, lambda _: None))
         vot = work.temporary(".wav")
         use_vot = job.dubbing["mode"] == "vot" and await vot_track(source, duration, vot)
         if use_vot:
             sounds, times = [vot], None
         else:
-            sounds, times = await synthesis(job, compressed, original, russian, work.temporary, work.stage)
+            sounds, times = await execute(core.dubbing_synthesize(work, compressed, original, russian))
         work.stage("собираю видео")
         subtitles = work.temporary(".srt")
         marked, downloads = core.dub_captions(russian, original)

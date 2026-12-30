@@ -1,25 +1,16 @@
 """Окно модели, контекст хода, учёт токенов и завершение потоков."""
 import asyncio
 import chat_records
-import chat_system
-import chat_tables
 import cleaner_client as cleaner
-import cleaner_route
 import clock
 import connections
 import httpx
 import knowledge
-import mcp_client
-import mcp_sources
-import model_options
-import operations
 import profiles
-import protected_policy
 import push
 import state
 import upstream
-import web
-from studio_native import core
+from studio_native import core, execute
 from chat_core import (
     EditTurnIn, _max_images, _turn_history, compose, fill_photos,
 )
@@ -35,7 +26,6 @@ from chat_summary_plan import _can_summarize
 from connections import Connection
 from dataclasses import dataclass
 from fastapi import HTTPException
-from types import SimpleNamespace
 
 if TYPE_CHECKING:
     from chat_stream import StreamTask
@@ -46,47 +36,18 @@ async def model_window(conn: Connection, model: str, *, sending: bool = False) -
     подключения), иначе сообщённое шлюзом в списке моделей (`_listed`; оно же — в `model_facts.window`), иначе — если
     список прочитать не удалось — запомненное `model_facts.window`, затем размер из настроек модели; не узнать — None (тогда
     без проверки). У s06 окно алиаса меняется вместе с набором: ручное значение может его сузить."""
-    manual = profiles.model_params(conn, model).get("context_window")
-    if manual is not None and not conn.s06:
-        return manual
-    fallback = model_options.get(conn, "chat", model).get("context_window")
-    read, listed = await _listed(conn, model_options.api_id(conn, "chat", model), retry_cache=fallback is not None,
-                                 sending=sending)
-    return core.dialog_model_window(state.DB, conn, model, (manual, fallback), (read, listed),
-                                    connections.current_model_endpoint, clock.NOW)
+    return await execute(core.chat_model_window(conn, model, sending))
 
 
 async def _listed(conn: Connection, model: str, *, retry_cache: bool = False, sending: bool = False) -> "tuple[bool, int | None]":
     """Окно модели из списка моделей подключения через сервер (`connections.context_size`, список запомнен в LIMITS
     на CONTEXT_TTL_SEC): (список прочитан, окно или None). Прямое подключение сервер не опрашивает — (False, None);
     при известном резервном окне повтор после неудачи — через CONTEXT_RETRY_SEC."""
-    if not conn.proxied:
-        return False, None
-    now = clock.NOW()
-    key = (conn.user_id, *connections.model_endpoint(conn))
-    cached = core.windows_cache(LIMITS, key, model, now, CONTEXT_RETRY_SEC, CONTEXT_TTL_SEC, conn.s06, sending)
-    if cached is not None:
-        return cached
-    lengths = await _list_windows(conn)
-    return core.chat_window_store(LIMITS, key, model, lengths, retry_cache, CONTEXT_KEEP, clock.NOW)
+    return await execute(core.chat_window_listing(conn, model, retry_cache, sending))
 
 
 async def _list_windows(conn: Connection) -> "dict[str, int] | None":
-    if conn.routed:                                  # список — только через Cleaner (`cleaner_route.models`)
-        try:
-            items = await cleaner_route.models(conn)
-        except (HTTPException, httpx.HTTPError, upstream.UpstreamRefused):
-            return None
-        return core.model_windows(items)
-    try:
-        r = await upstream.request(conn, "GET", connections.models_url(conn), timeout=MODELS_TIMEOUT_SEC)
-    except (httpx.HTTPError, upstream.UpstreamRefused):
-        return None
-    data = upstream.json_body(r).get("data") if r.is_success else None
-    if not isinstance(data, list):
-        return None
-    items = await connections.catalogue_items(conn, data)
-    return core.model_windows(items)
+    return await execute(core.chat_list_windows(conn))
 
 
 def _too_big(tokens: int, limit: int) -> HTTPException:
@@ -208,19 +169,8 @@ async def _turn_context(uid: int, chat_id: str, upto: str, model: str, conn: "Co
     (knowledge.for_turn, источник ждёт knowledge.TURN_TIMEOUT_SEC), проверка предела, фото (fill_photos; `refs` —
     StreamTask.photos для payload паузы), системное сообщение. Не помещается — HTTPException 413; файл фото не
     прочитался — OSError. `found` (список) получает найденные куски — источники шага «Знания» (`_knowledge_step`)."""
-    asked, own = core.dialog_turn_question(state.DB, chat_id, upto)
-    internal = protected_policy.dialog(uid, chat_id) or bool(conn and conn.routed)
-    excerpts, block = await knowledge.for_turn(uid, chat_id, asked, cut, cache,
-                                               own=own, found=found, internal=internal)
-    composed = _with_block(compose(chat_id, upto, model, _max_images(conn, model), excerpts), block)
-    budget = limit, ratio, extra, RESERVE_TOKENS
-    _, tokens = core.turn_budget_check(system, composed, conn, budget, mcp_model, _can_summarize)
-    if tokens is not None:
-        log.info("чат %s: ход не помещается в контекст (~%d токенов)", chat_id[:8], tokens)
-        raise _too_big(tokens, limit)
-    photos = await fill_photos(chat_id, uid, composed, refs)
-    operations.check(uid)
-    return chat_system.wrap(system, photos)
+    return await execute(core.chat_turn_context((uid, chat_id, upto), (model, conn, system),
+                                                (limit, ratio, extra, mcp_model), (cut, cache, refs, found)))
 
 
 def _knowledge_step(found: list) -> "dict | None":
@@ -261,14 +211,4 @@ async def _turn_specs(uid: int, row, conn: Connection, model: str, user_text: st
     «Интернет» (`web.tools_for`, как `create_turn`), MCP набора — отбор и каталоги как у хода (`mcp_client.Tools.discover`
     с пределом подключения `profiles.max_tools`; холодный кэш — не дольше `mcp_sources.DEFAULT_WAIT_SEC`)
     и встроенные (`chat_tools.specs`; без них, пока шлюз их недавно не принял — NO_TOOLS)."""
-    import chat_tools
-    kinds = web.tools_for(conn) if row["web"] and not row["protected_used"] else []
-    tools = mcp_client.Tools(uid, row["id"], mcp_sources.dialog_servers(uid, row, conn), conn=conn, model=model)
-    try:
-        await tools.discover()
-        specs = web.specs(tools.adopt_search(kinds)) + tools.specs
-    finally:
-        await tools.close()
-    limits = NO_TOOLS, clock.NOW, NO_TOOLS_SEC, chat_tables.MAX_CHARS
-    return core.turn_tools_for_estimate(specs, conn, row, attachments, (uid, model, user_text), limits,
-                                      (SimpleNamespace, chat_tools.specs))
+    return await execute(core.chat_turn_specs(uid, row, conn, model, user_text, attachments))

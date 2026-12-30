@@ -15,32 +15,26 @@ def unwrap(text: str, *, layout: bool = False) -> str:
     return core.unwrap_ocr(text, layout)
 
 
-def garbled_chars(text: str) -> int:
-    return core.garbled_chars(text)
+garbled_chars = core.garbled_chars
 
 
-def repeated(text: str) -> bool:
-    """Узкий случай Translate: 8 одинаковых соседних строк от 12 знаков."""
-    return core.repeated(text)
+# Узкий случай Translate: 8 одинаковых соседних строк от 12 знаков.
+repeated = core.repeated
 
 
-def visible_chars(markdown: str) -> int:
-    return core.visible_chars(markdown)
+visible_chars = core.visible_chars
 
 
-def extends(original: str, candidate: str) -> bool:
-    """Дополнительный результат сохраняет все исходные строки дословно и в том же порядке."""
-    return core.extends_ocr(original, candidate)
+# Дополнительный результат сохраняет все исходные строки дословно и в том же порядке.
+extends = core.extends_ocr
 
 
-def heading(text: str) -> tuple[int, str] | None:
-    """Смещение и начало заголовка из четырёх слов без цифр, кодов и ссылок."""
-    return core.ocr_heading(text)
+# Смещение и начало заголовка из четырёх слов без цифр, кодов и ссылок.
+heading = core.ocr_heading
 
 
-def correct_heading(text: str, start: tuple[int, str], crop: str) -> str:
-    """Заменить одну букву, если три слова привязывают чтение к тому же заголовку на скане."""
-    return core.repair_heading(text, start, crop)
+# Заменить одну букву, если три слова привязывают чтение к тому же заголовку на скане.
+correct_heading = core.repair_heading
 
 
 def text_warning(text: str) -> str | None:

@@ -1,5 +1,7 @@
 //! Круг ответа. Границы срока, повторы шлюза, выбор инструмента и продолжение карточки.
+use crate::async_task::{Task, Value};
 use crate::dialog_stream_flow::dialog_gateway_status;
+use crate::requests::sane_strings;
 use crate::sqlite::Obj;
 use crate::tool_execution::{turn_confirm_view, turn_resume_tools};
 use crate::turn_controls::{
@@ -340,7 +342,57 @@ fn chat_resume_calls<'py>(
     Ok((calls.get_slice(1, calls.len()), index + 1))
 }
 
+/// Успешный вызов не повторяется, даже если его результат пришлось сократить.
+/// Защита источника включается и при исключении, включая остановку пользователем.
+#[pyfunction]
+fn chat_call_mcp(task: Value, call: Value, key: Value, step: Value, contract: Value) -> Task {
+    Task::new(move |io| async move {
+        let result = if Python::attach(|py| step.is_none(py)) {
+            let reply = io
+                .wait(|py| {
+                    let server = task.bind(py).getattr("mcp")?;
+                    let args = (call.getattr(py, "name")?, call.getattr(py, "arguments")?);
+                    server.call_method(
+                        "call",
+                        args,
+                        Some(&obj!(py, "confirmed_contract"=>contract)),
+                    )
+                })
+                .await;
+            Python::attach(|py| {
+                let step = sane_strings(reply?.bind(py).cast()?)?;
+                if !step.contains("error")? {
+                    task.bind(py).getattr("seen")?.call_method1("add", (key,))?;
+                }
+                task.call_method1(py, "_fit", (step,))
+            })
+        } else {
+            Ok(step)
+        };
+        Python::attach(|py| -> PyResult<()> {
+            let task = task.bind(py);
+            if !task.getattr("protected")?.is_truthy()?
+                && task
+                    .getattr("mcp")?
+                    .call_method0("reached_protected")?
+                    .is_truthy()?
+            {
+                task.call_method0("_protect")?;
+            }
+            Ok(())
+        })?;
+        let step = result?;
+        io.wait(|py| {
+            py.import("mcp_files")?
+                .call_method1("keep_results", (&task, &step))
+        })
+        .await?;
+        Ok(step)
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(chat_call_mcp, m)?)?;
     m.add_function(wrap_pyfunction!(chat_gateway_refusal, m)?)?;
     m.add_function(wrap_pyfunction!(chat_gateway_failure, m)?)?;
     m.add_function(wrap_pyfunction!(chat_resume_calls, m)?)?;

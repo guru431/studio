@@ -182,7 +182,7 @@ fn personal_preview_options<'py>(
 }
 
 #[pyfunction]
-fn personal_preview_plan<'py>(
+pub(super) fn personal_preview_plan<'py>(
     key: &V<'py>,
     name: &V<'py>,
     selected: Pair<'py>,
@@ -231,7 +231,7 @@ fn personal_preview_plan<'py>(
 }
 
 #[pyfunction]
-fn personal_utf8_preview(content: &[u8], refused: &V<'_>) -> PyResult<String> {
+pub(super) fn personal_utf8_preview(content: &[u8], refused: &V<'_>) -> PyResult<String> {
     let data = content.strip_prefix(b"\xef\xbb\xbf").unwrap_or(content);
     match std::str::from_utf8(data) {
         Ok(s) => Ok(s.to_owned()),
@@ -399,11 +399,22 @@ fn personal_snapshot_chunk(
     gone: &V<'_>,
 ) -> PyResult<bool> {
     digest.call_method1("update", (chunk,))?;
+    snapshot_writable(snapshot, chunk.len()?, directory, reserve, usage, gone)
+}
+
+pub(super) fn snapshot_writable(
+    snapshot: &V<'_>,
+    size: usize,
+    directory: &V<'_>,
+    reserve: u64,
+    usage: &V<'_>,
+    gone: &V<'_>,
+) -> PyResult<bool> {
     if snapshot.is_none() {
         return Ok(false);
     }
     let available = usage.call1((directory,))?.getattr("free")?;
-    if available.lt(reserve.saturating_add(chunk.len()? as u64))? {
+    if available.lt(reserve.saturating_add(size as u64))? {
         return Err(PyErr::from_value(gone.call0()?));
     }
     Ok(true)
@@ -425,7 +436,7 @@ fn personal_link_token<'py>(
 }
 
 #[pyfunction]
-fn personal_link_attempt<'py>(
+pub(super) fn personal_link_attempt<'py>(
     db: &V<'py>,
     request: &V<'py>,
     token: &V<'py>,
@@ -453,7 +464,7 @@ fn personal_link_attempt<'py>(
 }
 
 #[pyfunction]
-fn personal_link_response(reply: &V<'_>, gone: &V<'_>) -> PyResult<()> {
+pub(super) fn personal_link_response(reply: &V<'_>, gone: &V<'_>) -> PyResult<()> {
     if !reply.getattr("status_code")?.eq(200)?
         || !reply
             .getattr("headers")?

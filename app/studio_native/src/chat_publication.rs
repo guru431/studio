@@ -1,12 +1,14 @@
 //! Публикация снимков чата и записей разделов. После ожидания моста или
 //! проверки PIN сервер ещё раз сверяет владельца, версию ссылки и доступность источника.
+use crate::async_task::{Task, Value};
 use crate::dialog_copies::{share_release_attempt, share_reserve_attempt, share_store_snapshot};
 use crate::dialog_export_io::dialog_share_update;
 use crate::dialog_links::{dialog_shared_translation, dialog_visitor_file};
 use crate::dialog_rules::dialog_shared_record;
-use crate::share_views::share_history_page;
+use crate::share_views::{share_history_image, share_history_page};
 use crate::snapshots::agent_messages;
-use crate::sqlite::Obj;
+use crate::sqlite::{Obj, write};
+use pyo3::IntoPyObjectExt;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyInt, PyList, PyString};
 
@@ -384,7 +386,355 @@ fn chat_share_file<'py>(
     Ok((row, path))
 }
 
+/// Хеш и шифр создаются до транзакции. При обновлении PIN и срок сохраняются.
+/// За время ожидания мог измениться владелец, снимок либо сам источник.
+#[pyfunction]
+fn chat_save_share(
+    request: Value,
+    body: Value,
+    snapshot: Value,
+    expected: Value,
+    files: Value,
+    refresh: bool,
+    source: Py<PyDict>,
+) -> Task {
+    Task::new(move |io| async move {
+        let (raw, preview, agent) = Python::attach(|py| -> PyResult<_> {
+            let app = py.import("chat_shares")?;
+            let preview = refresh && body.getattr(py, "preview")?.is_truthy(py)?;
+            let agent = source
+                .bind(py)
+                .call_method1("get", ("agent_id",))?
+                .is_truthy()?;
+            Ok((
+                app.call_method1("_encode", (&snapshot,))?.unbind(),
+                preview,
+                agent,
+            ))
+        })?;
+        let sealed = if preview {
+            Python::attach(|py| py.None())
+        } else {
+            io.wait(|py| {
+                py.import("asyncio")?.call_method1(
+                    "to_thread",
+                    (py.import("security")?.getattr("encrypt")?, &raw),
+                )
+            })
+            .await?
+        };
+        let pin_hash = if refresh {
+            Python::attach(|py| py.None())
+        } else {
+            io.wait(|py| {
+                py.import("asyncio")?.call_method1(
+                    "to_thread",
+                    (
+                        py.import("security")?.getattr("hash_password")?,
+                        body.getattr(py, "pin")?,
+                    ),
+                )
+            })
+            .await?
+        };
+        if agent {
+            io.wait(|py| {
+                let src = source.bind(py).as_any();
+                let options = obj!(py, "project"=>src.get_item("project")?, "chat"=>src.get_item("session_id")?,
+                                   "before"=>py.None(), "limit"=>1);
+                py.import("claude_code")?.call_method(
+                    "ask", (&request, src.get_item("agent_id")?, "history"), Some(&options),
+                )
+            }).await?;
+        }
+        Python::attach(|py| {
+            let request = request.bind(py);
+            let app = py.import("chat_shares")?;
+            let source = source.bind(py);
+            if agent {
+                app.call_method1(
+                    "_own_computer",
+                    (request, source.as_any().get_item("agent_id")?),
+                )?;
+            }
+            let (result, current, issued) = chat_share_check(
+                request,
+                body.bind(py),
+                snapshot.bind(py),
+                raw.bind(py),
+                source,
+                expected.bind(py),
+                refresh,
+            )?;
+            let Some(issued) = issued else {
+                return Ok(result.unbind());
+            };
+            let db = py.import("state")?.getattr("DB")?;
+            let uid = request.getattr("state")?.getattr("user")?.getattr("id")?;
+            let encrypted = (sealed.into_bound(py), app.getattr("PLACEHOLDER_RAW")?);
+            let details = (
+                refresh,
+                body.into_bound(py),
+                pin_hash.into_bound(py),
+                files.into_bound(py),
+            );
+            write(&db, false, || {
+                chat_share_publish(&db, &uid, source, &current, issued, encrypted, details)
+            })?;
+            let kind = if refresh {
+                "share_refresh"
+            } else {
+                "share_create"
+            };
+            app.call_method1("_journal", (request, kind, source))?;
+            let row = app.call_method("_owned", (request,), Some(source))?;
+            app.call_method1("_out", (row, request)).map(Bound::unbind)
+        })
+    })
+}
+
+#[pyfunction]
+fn chat_unlock_share(request: Value, body: Value, limits: Timing) -> Task {
+    Task::new(move |io| async move {
+        let (row, reserved, ip, now) = Python::attach(|py| {
+            let db = py.import("state")?.getattr("DB")?;
+            chat_share_attempt(&db, request.bind(py), body.bind(py), limits)
+                .map(|(row, reserved, ip, now)| (row.unbind(), reserved.unbind(), ip.unbind(), now))
+        })?;
+        let snapshot = io
+            .wait(|py| {
+                let open = py.import("chat_shares")?.getattr("_open")?;
+                py.import("asyncio")?
+                    .call_method1("to_thread", (open, &row, body.getattr(py, "pin")?))
+            })
+            .await;
+        Python::attach(|py| {
+            let db = py.import("state")?.getattr("DB")?;
+            let snapshot = match snapshot {
+                Ok(snapshot) => snapshot,
+                Err(err)
+                    if err.is_instance(py, &py.import("fastapi")?.getattr("HTTPException")?) =>
+                {
+                    // Верный PIN, но снимок не расшифрован. Не считаем неудачей.
+                    let id = row.bind(py).get_item("id")?;
+                    share_release_attempt(&db, &id, ip.bind(py), now, limits.0, None)?;
+                    return Err(err);
+                }
+                Err(err) => return Err(err),
+            };
+            let attempt = (
+                row.into_bound(py),
+                reserved.into_bound(py),
+                ip.into_bound(py),
+                now,
+            );
+            Ok(
+                chat_share_verified(&db, request.bind(py), attempt, snapshot.bind(py), limits.0)?
+                    .into_any()
+                    .unbind(),
+            )
+        })
+    })
+}
+
+#[pyfunction]
+fn chat_item_snapshot(uid: Value, kind: String, item: Value, source: bool) -> Task {
+    Task::new(move |io| async move {
+        let row = Python::attach(|py| {
+            let row = py
+                .import("chat_shares")?
+                .call_method1("_shareable_row", (&kind, &uid, &item))?;
+            if kind == "transcripts" {
+                py.import("transcripts")?
+                    .call_method1("_done", (&uid, &item))
+                    .map(Bound::unbind)
+            } else {
+                Ok(row.unbind())
+            }
+        })?;
+        let data = if kind == "transcripts" {
+            Some(
+                io.wait(|py| {
+                    py.import("transcripts")?
+                        .call_method1("result_of", (&uid, &row))
+                })
+                .await?,
+            )
+        } else {
+            None
+        };
+        Python::attach(|py| {
+            let content = match data {
+                Some(data) => py
+                    .import("transcripts")?
+                    .call_method1("view", (&row, data))?,
+                None => py.None().into_bound(py),
+            };
+            let db = py.import("state")?.getattr("DB")?;
+            chat_share_record(
+                &db,
+                &kind,
+                uid.bind(py),
+                item.bind(py),
+                source,
+                row.bind(py),
+                &content,
+            )?
+            .into_py_any(py)
+        })
+    })
+}
+
+#[pyfunction]
+fn chat_agent_snapshot(
+    request: Value,
+    aid: Value,
+    project: Value,
+    session: Value,
+    title: Value,
+    images: bool,
+) -> Task {
+    Task::new(move |io| async move {
+        let mut pages = Python::attach(|py| -> PyResult<_> {
+            let app = py.import("chat_shares")?;
+            app.call_method1("_agent_source", (&request, &aid, &project, &session))?;
+            let agent = py
+                .import("claude_code")?
+                .call_method1("own_agent", (&request, &aid))?;
+            if agent.get_item("platform")?.eq("android")? {
+                let issue = obj!(py, "code"=>"unsupported", "message"=>"Публикация и экспорт чата телефона отключены");
+                return Err(PyErr::from_value(
+                    app.call_method1("HTTPException", (409, issue))?,
+                ));
+            }
+            Ok(ChatSharePages::new(py))
+        })?;
+        loop {
+            let data = io.wait(|py| {
+                let opts = obj!(py,"project"=>&project, "chat"=>&session, "before"=>pages.before(py), "limit"=>100);
+                py.import("claude_code")?.call_method("ask", (&request, &aid, "history"), Some(&opts))
+            }).await?;
+            if Python::attach(|py| {
+                let app = py.import("chat_shares")?;
+                app.call_method1("unreadable", (&data,))?;
+                pages.accept(
+                    data.bind(py).cast()?,
+                    app.getattr("MAX_SNAPSHOT")?.extract()?,
+                    app.getattr("MAX_MESSAGES")?.extract()?,
+                    &app.getattr("_refuse")?,
+                )
+            })? {
+                break;
+            }
+        }
+        let (snapshot, wanted) = Python::attach(|py| {
+            pages
+                .snapshot(
+                    title.bind(py),
+                    &py.import("chat_shares")?.getattr("_encode")?,
+                )
+                .map(|(snapshot, wanted)| (snapshot.unbind(), wanted.unbind()))
+        })?;
+        if images {
+            io.wait(|py| {
+                py.import("chat_shares")?.call_method1(
+                    "_history_images",
+                    (&request, &aid, &project, &session, &snapshot, wanted),
+                )
+            })
+            .await?;
+        }
+        Ok(snapshot.into_any())
+    })
+}
+
+#[pyfunction]
+fn chat_history_images(
+    request: Value,
+    aid: Value,
+    project: Value,
+    session: Value,
+    snapshot: Value,
+    wanted: Py<PyList>,
+) -> Task {
+    Task::new(move |io| async move {
+        let (mut size, count) = Python::attach(|py| -> PyResult<_> {
+            let app = py.import("chat_shares")?;
+            let link = py
+                .import("bridge")?
+                .getattr("LINKS")?
+                .call_method1("get", (&aid,))?;
+            let wanted = wanted.bind(py);
+            if wanted.is_empty()
+                || link.is_none()
+                || !link
+                    .getattr("hello")?
+                    .call_method1("get", ("history_images",))?
+                    .is_truthy()?
+            {
+                return Ok((0, 0));
+            }
+            let size = app
+                .getattr("core")?
+                .call_method1("json_utf8_size", (snapshot,))?
+                .extract::<usize>()?;
+            Ok((
+                size,
+                wanted
+                    .len()
+                    .min(app.getattr("SHARE_IMAGES_MAX")?.extract()?),
+            ))
+        })?;
+        for index in 0..count {
+            let result = async {
+                let data = io.wait(|py| {
+                    let item = wanted.bind(py).get_item(index)?;
+                    let opts = obj!(py, "quiet"=>true, "passive"=>true, "project"=>&project, "chat"=>&session,
+                                    "message_id"=>item.get_item(1)?, "index"=>item.get_item(2)?);
+                    py.import("claude_code")?.call_method("ask", (&request, &aid, "history_image"), Some(&opts))
+                }).await?;
+                io.wait(|py| {
+                    let code = py.import("claude_code")?;
+                    let opts = obj!(py,"max_bytes"=>code.getattr("IMAGE_MAX")?);
+                    py.import("asyncio")?.call_method("to_thread", (code.getattr("_image_bytes")?, data), Some(&opts))
+                }).await
+            }.await;
+            size = Python::attach(|py| {
+                let app = py.import("chat_shares")?;
+                let data = match result {
+                    Ok(data) => data.into_bound(py),
+                    Err(err) if err.is_instance(py, &app.getattr("HTTPException")?) => {
+                        let code = err
+                            .value(py)
+                            .getattr("detail")?
+                            .call_method1("get", ("code",))?;
+                        if code.eq("closed")? || code.eq("offline")? {
+                            return Err(err);
+                        }
+                        return Ok(size);
+                    }
+                    Err(err) => return Err(err),
+                };
+                let image = wanted.bind(py).get_item(index)?.get_item(0)?;
+                share_history_image(
+                    image.cast()?,
+                    &data.get_item(0)?,
+                    data.get_item(1)?.extract()?,
+                    size,
+                    app.getattr("MAX_SNAPSHOT")?.extract()?,
+                )
+            })?;
+        }
+        Ok(Python::attach(|py| py.None()))
+    })
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(chat_save_share, m)?)?;
+    m.add_function(wrap_pyfunction!(chat_unlock_share, m)?)?;
+    m.add_function(wrap_pyfunction!(chat_item_snapshot, m)?)?;
+    m.add_function(wrap_pyfunction!(chat_agent_snapshot, m)?)?;
+    m.add_function(wrap_pyfunction!(chat_history_images, m)?)?;
     m.add_class::<ChatSharePages>()?;
     m.add_function(wrap_pyfunction!(chat_share_check, m)?)?;
     m.add_function(wrap_pyfunction!(chat_share_publish, m)?)?;

@@ -239,7 +239,7 @@ pub(super) fn worker_process_line(
 }
 
 #[pyfunction]
-fn worker_next<'py>(
+pub(super) fn worker_next<'py>(
     folders: &Value<'py>,
     status: &Value<'py>,
     cancelled: &Value<'py>,

@@ -34,7 +34,6 @@ import asyncio
 import hmac
 import html
 import logging
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,7 +52,7 @@ import session_devices
 import state
 import static_assets
 from http_json import JSONResponse
-from studio_native import core
+from studio_native import core, execute
 
 COOKIE = "__Host-studio_sid"
 #: выход, стирание истории и аварийный выход стирают HTTP-кэш браузера (медиа — `private, max-age=86400`).
@@ -262,16 +261,7 @@ async def confirm_password(uid: int, password: str, what: str, message: str = "�
     ошибками запирает только себя: владелец со своего устройства делает аварийный выход и меняет пароль.
     Возвращает проверенный хеш: действие, которое ждёт ещё раз (смена пароля), сверяет его снова. Пустое поле —
     422 до счёта: забытый пароль не тратит попытку (пять пустых нажатий заперли бы и отпирание паролем)."""
-    errors = log, HTTPException
-    confirmation = core.PasswordConfirmation(state.DB, uid, password, (digest, what),
-                                               (PASSWORD_ACCOUNT_FAILS, security.DUMMY_HASH),
-                                               (locked_key, _password_fails, _bucket, clock.NOW), errors)
-    try:
-        ok = await _verify_password(confirmation.row, password)
-    except ldap_auth.Unavailable:
-        core.login_refund(state.DB, (confirmation.attempt,))
-        raise HTTPException(503, {"code": "ldap_unavailable", "message": "Каталог LDAP временно недоступен"}) from None
-    return confirmation.finish(state.DB, ok, message, (still_valid, clock.NOW, _bucket), errors)
+    return await execute(core.login_confirm(state.DB, uid, password, (digest, what), message))
 
 
 async def _verify_password(row, password: str) -> bool:
@@ -318,12 +308,10 @@ def foreign_origin(request: Request) -> bool:
 async def small_body(request: Request, limit: int) -> bytes | None:
     """Тело не длиннее `limit` или None. Читается потоком: вход открыт без сессии, и ни
     Content-Length, ни chunked не заставят держать в памяти больше предела."""
-    body = core.BoundedBody(limit)
-    async for chunk in request.stream():
-        if not body.append(chunk):
-            return None
-    recheck(request)
-    return body.take()
+    body = await execute(core.read_limited(request.stream(), limit))
+    if body is not None:
+        recheck(request)
+    return body
 
 
 @router.api_route("/login", methods=["GET", "HEAD"])
@@ -337,22 +325,7 @@ async def login(request: Request):
     ip = client_ip(request)
     foreign = foreign_origin(request)
     body = None if foreign else await small_body(request, LOGIN_BODY_MAX)
-    page, attempt = core.session_password_step(request, ip, foreign, body)
-    if page is not None:
-        return page
-    verify, typed, next_, sso = attempt
-    try:
-        uid = await verify
-        page, challenge = core.session_second_step(state.DB, uid, request, ip, (typed, next_, sso))
-        if page is not None:
-            return page
-        if challenge is not None:
-            import email_accounts
-            return core.session_factor_response("/account/code", await challenge, RedirectResponse,
-                                                email_accounts.challenge_cookie)
-    except HTTPException as err:
-        return _login_page(err.detail["message"], err.status_code, typed, sso=sso)
-    return finish_login(uid, request, next_)
+    return await execute(core.login_submit(request, ip, foreign, body))
 
 
 def identity_name(value: str) -> str:
@@ -377,23 +350,7 @@ async def check_password(name: str, password: str, ip: str, source: str = "login
     проверил сам. Верный ответ возвращается без await после сверки учётки: вызывающий заводит сессию
     или ключ на проверенную учётку. Неверный пароль известной включённой учётки — в её журнал безопасности
     (`login_fail`, подробность — `source`: login | bridge)."""
-    # неудача записывается ДО проверки пароля и снимается при успехе: пачка параллельных попыток
-    # не проходит проверку паузы разом, пока считается хеш
-    attempts, row = core.login_prepare(state.DB, name, _keys(name, ip), bool(re.fullmatch(LOGIN_RE, name)),
-                                       _bucket, clock.NOW)
-    try:
-        ok = await _verify_password(row, password)
-    except ldap_auth.Unavailable:
-        core.login_refund(state.DB, attempts.values())
-        raise HTTPException(503, {"code": "ldap_unavailable", "message": "Каталог LDAP временно недоступен"}) from None
-    updated = None
-    if core.session_rehash(row, ok, security.needs_rehash):
-        updated = await asyncio.to_thread(security.hash_password, password)
-    uid, delay = core.session_checked_login(state.DB, row, attempts, (ok, updated), (name, ip, source),
-                                            (LOCK_FAILS, DELAY_MAX), (_bucket, security_log.record, _login_fails))
-    if delay:
-        await clock.SLEEP(delay)
-    return uid
+    return await execute(core.login_check(state.DB, name, password, ip, source, _keys(name, ip)))
 
 
 @router.post("/logout")

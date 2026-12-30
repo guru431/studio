@@ -263,7 +263,7 @@ fn cleaner_client_result<'py>(
 }
 
 #[pyfunction]
-fn cleaner_prepare_preview<'py>(
+pub(super) fn cleaner_prepare_preview<'py>(
     conn: &Obj<'py>,
     shown: &Dict<'py>,
     local: bool,

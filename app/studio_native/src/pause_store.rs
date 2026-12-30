@@ -13,7 +13,7 @@ type Dict<'py> = Bound<'py, PyDict>;
 type Triple<'py> = (Obj<'py>, Obj<'py>, Obj<'py>);
 
 #[pyfunction]
-fn pending_save<'py>(
+pub(super) fn pending_save<'py>(
     db: &Obj<'py>,
     pid: &Obj<'py>,
     task: &Obj<'py>,

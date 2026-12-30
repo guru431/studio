@@ -388,7 +388,7 @@ fn video_edit_frame(
 }
 
 #[pyfunction]
-fn video_submit_reply<'py>(
+pub(super) fn video_submit_reply<'py>(
     reply: &V<'py>,
     conn: &V<'py>,
     decode: &V<'py>,
@@ -448,7 +448,7 @@ pub(super) fn video_repeat_request<'py>(
 }
 
 #[pyfunction]
-fn video_followup<'py>(
+pub(super) fn video_followup<'py>(
     uid: i64,
     row: &V<'py>,
     conn: &V<'py>,

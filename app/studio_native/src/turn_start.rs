@@ -237,7 +237,7 @@ fn turn_web_consent<'py>(
 }
 
 #[pyfunction]
-fn turn_tools_for_estimate<'py>(
+pub(super) fn turn_tools_for_estimate<'py>(
     specs: List<'py>,
     conn: &Obj<'py>,
     row: &Obj<'py>,

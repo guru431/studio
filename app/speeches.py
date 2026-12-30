@@ -58,7 +58,7 @@ import sections
 import speech
 import state
 import voices
-from studio_native import core
+from studio_native import core, execute
 
 TEXT_MAX = 2000
 #: текст новой озвучки: длиннее предела записи — частями одного чата (п. 6 шапки)
@@ -147,10 +147,9 @@ def phrases(text: str, limit: int = PHRASE_MAX) -> list[str]:
     return core.speech_phrases(text, limit)
 
 
-def split_text(text: str, limit: int) -> list[str]:
-    """Части длинного текста не длиннее limit: по абзацам, абзац длиннее — по предложениям, предложение
-    длиннее — по словам, слово длиннее — режем; соседние единицы — вместе, пока помещаются."""
-    return core.speech_parts(text, limit)
+# Части длинного текста не длиннее limit: по абзацам, абзац длиннее — по предложениям, предложение
+# длиннее — по словам, слово длиннее — режем; соседние единицы — вместе, пока помещаются.
+split_text = core.speech_parts
 
 
 # ---- задание -------------------------------------------------------------------------
@@ -221,19 +220,6 @@ async def _runner(user_id: int) -> None:
         await asyncio.gather(asyncio.shield(task), return_exceptions=True)
 
 
-async def _say(job: Job, text: str, voice, label: str) -> tuple[bytes, str]:
-    waited_from = None
-    while True:
-        try:
-            return await speech.say(job.conn, job.model, text, voice, job.language)
-        except speech.Busy:
-            waited_from = core.audio_retry_card(job, False, waited_from, label)
-            await clock.SLEEP(RETRY_SEC)
-            if job.release_photo(model_options):
-                await speech.free_card(job.conn)
-            _store(job, label)
-
-
 async def _mcp_speaker(job: Job, stack: AsyncExitStack):
     import mcp_sections
 
@@ -258,35 +244,8 @@ async def run(job: Job) -> None:
     try:
         with execution:
             async with AsyncExitStack() as stack:
-                if job.mcp_source:
-                    pieces, say = await _mcp_speaker(job, stack)
-                else:
-                    pieces = core.SpeechParts(job, None)
-                    if pieces.local:
-                        try:
-                            voice = await voices.reference(job.user_id, job.voice)
-                        except HTTPException:
-                            raise JobError("голос удалён") from None
-                        if job.release_photo(model_options):
-                            await speech.free_card(job.conn)
-                    else:
-                        voice = job.voice
-
-                    async def say(piece, label):
-                        return await _say(job, piece, voice, label)
-
-                while current := pieces.next_piece(job):
-                    piece, label, n = current
-                    data, mime = await say(piece, label)
-                    part = core.speech_allocate_part(job, mime, audio.temp)
-                    await audio.file_io(part.write_bytes, data)
-                    job.ready = n
-            parts, out = core.speech_join_parts(job, audio.temp)
-            await audio.mp3_of(parts, out)
-            duration = await audio.probe(out)
-            data = await audio.file_io(out.read_bytes)
-            media_id = await media.save_async(job.user_id, data, "audio/mpeg", f"speech-{job.id[:8]}.mp3")
-            execution.speech_saved(media_id, duration)
+                await execute(core.speech_synthesize(job, stack))
+            await execute(core.speech_publish_audio(job, execution))
             log.info("озвучка %s: готова", job.id[:8])
     finally:
         try:
@@ -399,9 +358,8 @@ def _read_voice(uid: int, conn, model: str) -> tuple[str, str]:
                                   HTTPException)
 
 
-def _read_language(conn, text: str) -> "str | None":
-    """Шлюз озвучивает чтение по преобладающим буквам текста (русский и английский); внешний API язык не принимает."""
-    return core.speech_read_language(conn, text)
+# Шлюз озвучивает чтение по преобладающим буквам текста (русский и английский); внешний API язык не принимает.
+_read_language = core.speech_read_language
 
 
 def _default_source(uid: int, code: str, message: str, *, restriction: dict | None = None):
