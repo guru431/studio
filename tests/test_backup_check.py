@@ -100,6 +100,7 @@ def roomy_disk(monkeypatch):
     monkeypatch.setattr(shutil, "disk_usage", lambda path: shutil._ntuple_diskusage(10 ** 12, 0, 10 ** 12))
 
 
+@pytest.mark.integration  # Несколько реальных копий, ротация на диске и проверка целостности SQLite.
 def test_daily_and_pre_migration_backups_share_two_slots(env, monkeypatch, schema_db):
     cfg = config.load()
     monkeypatch.setattr(clock, "NOW", lambda: T0)

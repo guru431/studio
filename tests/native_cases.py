@@ -6,6 +6,7 @@ from copy import deepcopy
 from dataclasses import fields, is_dataclass
 from datetime import date
 from decimal import Decimal
+from functools import cache
 from pathlib import Path, PurePath
 from types import SimpleNamespace
 
@@ -55,10 +56,16 @@ def sample(value):
     return result
 
 
+@cache
+def _read_cases(source):
+    return json.loads(source.read_text(encoding="utf-8"))
+
+
 class Cases:
     def __init__(self, path, test):
         source = Path(__file__).with_name("native_cases") / (path.stem + ".json")
-        self.expected = json.loads(source.read_text(encoding="utf-8"))[test]
+        # Only the per-call lists are consumed. Leave the shared expected values intact.
+        self.expected = {name: values.copy() for name, values in _read_cases(source)[test].items()}
 
     def expect(self, name, actual):
         values = self.expected.get(name)

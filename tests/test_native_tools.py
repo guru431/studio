@@ -9,7 +9,9 @@ from test_studio_tools import TOOLS, run, signin_as
 
 
 @pytest.mark.parametrize("admin", [False, True])
-def test_mts_catalog_access_and_masking(studio, monkeypatch, admin):
+@pytest.mark.parametrize("full_catalog", [False, pytest.param(True, marks=pytest.mark.integration)],
+                         ids=["representative", "catalog"])
+def test_mts_catalog_access_and_masking(studio, monkeypatch, admin, full_catalog):
     import upstream
 
     make_user(studio, "subscriber", is_admin=admin)
@@ -41,7 +43,8 @@ def test_mts_catalog_access_and_masking(studio, monkeypatch, admin):
                "rules-account rules available-rules-account available-rules").split()
     assert len(set(actions) | mts_tools.ADMIN) + 4 == 49
     assert not requests
-    for action in [*actions, *sorted(mts_tools.ADMIN)]:
+    checked_actions = [*actions, *sorted(mts_tools.ADMIN)] if full_catalog else ["balance", "personal-status"]
+    for action in checked_actions:
         n = "100000000000" if action.endswith("-account") or action in ("delivery", "promise", "unpaid") else "70000000000"
         data = {"token": "example", "number": {"structure-sim": "1"*19, "structure-inn": "2"*10}.get(action, n),
                 "query": "abc-123", "start": "2026-01-02", "end": "2026-01-02"}

@@ -8,9 +8,9 @@ from studio_native import core
 
 
 def test_verification_and_rotation_use_the_same_conditions(golden):
-    tables = (("old", "Label", (("a", "secret"), ("b", "data", "valid = 1"))),)
+    tables = (("old", "Label", (("a", "sealed"), ("b", "data", "valid = 1"))),)
     reads, updates = golden(core.backup_catalog, tables)
-    assert "secret IS NOT NULL" in reads[0][2] and "valid = 1" in reads[0][2]
+    assert "sealed IS NOT NULL" in reads[0][2] and "valid = 1" in reads[0][2]
     assert updates[1].endswith("WHERE valid = 1")
     for ok, skipped, backup in [(True, False, "db"), (False, True, "db"), (False, False, None), (False, False, "db")]:
         result = dict(skipped=skipped, backup=backup, problems=[] if ok or skipped else ["fail"])

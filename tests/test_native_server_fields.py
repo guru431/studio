@@ -26,8 +26,11 @@ def test_settings_and_origins_preserve_the_allowed_shapes(golden):
 def test_one_time_code_normalization_and_labels(golden):
     for value in ("123 456", "0-12345", "１２３４５６", "12345١", "abcde-FGHIJ", "\x1c123456\t", "abc"):
         golden(core.authenticator_input, value, 6, "abcdefghij")
-    golden(core.authenticator_uri, "ABCDEF==", "Код +test", "example.org", "Studio", 6, 30)
-    golden(core.authenticator_uri, "ABCDEF==", "x", "", "My Studio", 6, 30)
+    for label, account, issuer in (("Код +test", "example.org", "Studio"), ("x", "", "My Studio")):
+        uri = core.authenticator_uri("ABCDEF==", label, account, issuer, 6, 30)
+        path, separator, query = uri.partition("?")
+        assert separator and query
+        golden.check("authenticator_uri", (path, [tuple(param.split("=", 1)) for param in query.split("&")]))
     assert core.backup_labels(["abcde12345", "fghij67890"]) == ['abcde-12345', 'fghij-67890']
 
 

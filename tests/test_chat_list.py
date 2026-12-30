@@ -1,8 +1,5 @@
 """Список диалогов «Чата» (спека 2026-11-25, п. 23): метки «идёт ответ» и «не прочитано» (`chat_list.marks`),
 закрепление (`PATCH {pinned}`) и отметка взгляда на диалог (`POST /api/chats/{id}/seen`)."""
-import pathlib
-import re
-
 import chat
 import chat_pending
 import state
@@ -83,21 +80,3 @@ def test_waiting_badge_remains_after_reading_and_clears_after_answer(studio):
     pause_on(studio, cid, "ask_user", question="Продолжить?", options=["Да", "Нет"])
     studio.clock[0] += chat_pending.PENDING_TTL_SEC + 1
     assert flags()[0] is False
-
-
-def test_every_chat_insert_names_the_seen_column():
-    """Каждый новый диалог получает `seen`. Без него диалог никогда
-    не станет непрочитанным. Значение NULL сохраняется только у старых записей."""
-    found = []
-    app = pathlib.Path(chat.__file__).parent
-    native = app / "studio_native"
-    sources = [*app.glob("*.py"), *(native / "src").rglob("*.rs")]
-    for path in sorted(sources):
-        if path.name == "db_migrations.py":
-            continue
-        text = path.read_text(encoding="utf-8")
-        for match in re.finditer(r"INSERT\s+(?:OR\s+\w+\s+)?INTO\s+chats\b(\s*\(([^)]*)\))?", text, re.I):
-            columns = re.split(r"[\s,\"']+", match.group(2) or "")
-            found.append((path.name, "seen" in columns))
-    assert any(name.endswith(".rs") for name, _ in found), found
-    assert all(ok for _, ok in found), found

@@ -334,6 +334,7 @@ def test_failed_transcript_retry_keeps_one_record_and_its_source(studio, fake_au
     assert studio.c.post(f"/api/transcripts/{tid}/retry", json={}).status_code == 404
 
 
+@pytest.mark.integration  # Файловая цепочка от загрузки и Range до удаления источника и повтора записи.
 def test_playback_copy_supports_range_and_retry_after_the_original_is_removed(studio, fake_audio, monkeypatch):
     tid = done_tr(studio)
     row = studio.c.get(f"/api/transcripts/{tid}").json()

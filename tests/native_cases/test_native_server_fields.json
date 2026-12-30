@@ -18,8 +18,8 @@
       {"$tuple": ["", false]}
     ],
     "authenticator_uri": [
-      "otpauth://totp/Studio:%D0%9A%D0%BE%D0%B4%20%2Btest@example.org?secret=ABCDEF%3D%3D&issuer=Studio&algorithm=SHA1&digits=6&period=30",
-      "otpauth://totp/My%20Studio:x?secret=ABCDEF%3D%3D&issuer=My+Studio&algorithm=SHA1&digits=6&period=30"
+      {"$tuple": ["otpauth://totp/Studio:%D0%9A%D0%BE%D0%B4%20%2Btest@example.org", [{"$tuple": ["secret", "ABCDEF%3D%3D"]}, {"$tuple": ["issuer", "Studio"]}, {"$tuple": ["algorithm", "SHA1"]}, {"$tuple": ["digits", "6"]}, {"$tuple": ["period", "30"]}]]},
+      {"$tuple": ["otpauth://totp/My%20Studio:x", [{"$tuple": ["secret", "ABCDEF%3D%3D"]}, {"$tuple": ["issuer", "My+Studio"]}, {"$tuple": ["algorithm", "SHA1"]}, {"$tuple": ["digits", "6"]}, {"$tuple": ["period", "30"]}]]}
     ]
   },
   "test_preview_is_bound_to_session_and_closed_on_expiration_or_protection": {

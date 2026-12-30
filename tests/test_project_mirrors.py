@@ -307,6 +307,7 @@ def test_preserving_nested_file_keeps_its_parent_but_applies_other_changes():
     assert _selection({"changes": changes}, selected, updates, remove) == ({"other": new}, [])
 
 
+@pytest.mark.integration  # Повторные обходы двух деревьев с изменениями содержимого и mtime.
 @pytest.mark.parametrize("revisions", [False, True])
 def test_first_equal_comparison_establishes_baseline_for_both_directions(studio, computers, revisions):
     import os

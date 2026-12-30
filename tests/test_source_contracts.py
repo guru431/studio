@@ -92,11 +92,24 @@ def test_native_loader_rejects_missing_or_incompatible_core(tmp_path, monkeypatc
 
 def test_live_sql_inserts_name_the_columns():
     positional = re.compile(r"\bINSERT(?: OR \w+)? INTO \w+\s+(?:VALUES|SELECT)\b", re.I)
+    chat_insert = re.compile(r"INSERT\s+(?:OR\s+\w+\s+)?INTO\s+chats\b(\s*\(([^)]*)\))?", re.I)
     native = APP / "studio_native"
     sources = [*APP.glob("*.py"), *(native / "src").rglob("*.rs")]
+    found_native_chat_insert = False
     for path in sources:
-        if path.name != "db_migrations.py":
-            assert not positional.search(path.read_text(encoding="utf-8")), path.name
+        if path.name == "db_migrations.py":
+            continue
+        source = path.read_bytes()
+        if b"insert" not in source.lower():
+            continue
+        text = source.decode("utf-8")
+        assert not positional.search(text), path.name
+        for match in chat_insert.finditer(text):
+            # A new dialog without seen never becomes unread. NULL is reserved for old rows.
+            columns = re.split(r"[\s,\"']+", match.group(2) or "")
+            assert "seen" in columns, path.name
+            found_native_chat_insert |= path.suffix == ".rs"
+    assert found_native_chat_insert
 
 
 def test_server_modules_have_no_top_level_import_cycles():

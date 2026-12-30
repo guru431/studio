@@ -1,6 +1,6 @@
 {
   "test_verification_and_rotation_use_the_same_conditions": {
-    "backup_catalog": [{"$tuple": [{"$tuple": [{"$tuple": ["old", "Label", "SELECT secret FROM a WHERE secret IS NOT NULL UNION ALL SELECT data FROM b WHERE valid = 1"]}]}, {"$tuple": ["UPDATE a SET secret = rotate_fernet(secret) WHERE secret IS NOT NULL", "UPDATE b SET data = rotate_fernet(data) WHERE valid = 1"]}]}],
+    "backup_catalog": [{"$tuple": [{"$tuple": [{"$tuple": ["old", "Label", "SELECT sealed FROM a WHERE sealed IS NOT NULL UNION ALL SELECT data FROM b WHERE valid = 1"]}]}, {"$tuple": ["UPDATE a SET sealed = rotate_fernet(sealed) WHERE sealed IS NOT NULL", "UPDATE b SET data = rotate_fernet(data) WHERE valid = 1"]}]}],
     "backup_complete": [
       {"$tuple": [{"skipped": false, "backup": "db", "problems": [], "ok": true, "took": 0.1}, 0]},
       {"$tuple": [{"skipped": true, "backup": "db", "problems": [], "ok": false, "took": 0.1}, 0]},

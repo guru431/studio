@@ -1,5 +1,12 @@
 {
   "test_push_fields_and_headers_agree": {
-    "run": [{"$tuple": ["https://push.example.test/device/1", {"TTL": "60", "Urgency": "high", "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream", "Authorization": "vapid t=eyJ0eXAiOiJKV1QiLCJhbGciOiJFUzI1NiJ9.eyJhdWQiOiJodHRwczovL3B1c2guZXhhbXBsZS50ZXN0IiwiZXhwIjo4MjAsInN1YiI6Imh0dHBzOi8vZXhhbXBsZS50ZXN0In0.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHsAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAByA, k=public"}, {"$bytes": "434142"}]}]
+    "run": [{"$tuple": [
+      "https://push.example.test/device/1",
+      {"TTL": "60", "Urgency": "high", "Content-Encoding": "aes128gcm", "Content-Type": "application/octet-stream"},
+      {"$bytes": "434142"},
+      "{\"typ\":\"JWT\",\"alg\":\"ES256\"}",
+      "{\"aud\":\"https://push.example.test\",\"exp\":820,\"sub\":\"https://example.test\"}",
+      {"$bytes": "000000000000000000000000000000000000000000000000000000000000007b00000000000000000000000000000000000000000000000000000000000001c8"}
+    ]}]
   }
 }
