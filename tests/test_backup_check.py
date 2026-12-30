@@ -161,6 +161,24 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def test_work_history_and_digests_survive_backup_and_key_rotation(base, env, monkeypatch):
+    add_rows(base, tokens=0, files=())
+    base.execute("INSERT INTO work_items(id,user_id,kind,revision,changed,active) VALUES('n',1,'monitor',2,0,1)")
+    for version in (1, 2):
+        base.execute("INSERT INTO work_versions(item_id,revision,created,body_enc) VALUES('n',?,0,?)",
+                     (version, security.encrypt(str(version))))
+    base.execute("INSERT INTO work_digests(item_id,day,created,body_enc) VALUES('n','2026-03-01',0,?)",
+                 (security.encrypt('daily'),))
+    report = manage.verify_backup(backup_of(base, env, monkeypatch))
+    assert report["ok"] and report["work_items"] == {"ok": 3, "failed": 0}
+    new_key = Fernet.generate_key()
+    manage._rotated_copy(base, state.CFG, new_key.decode('ascii'))
+    cipher = Fernet(new_key)
+    versions = base.execute("SELECT body_enc FROM work_versions ORDER BY revision")
+    assert [cipher.decrypt(row[0]) for row in versions] == [b"1", b"2"]
+    assert cipher.decrypt(base.execute("SELECT body_enc FROM work_digests").fetchone()[0]) == b"daily"
+
+
 def test_backup_and_rotation_skip_only_cleared_pending_payloads(base, env, monkeypatch):
     import chat_pending
 

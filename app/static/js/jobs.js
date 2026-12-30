@@ -54,7 +54,7 @@ const NOTICES = {
 };
 /** Адрес записи из ответа или от service worker (и строки «Поиска»): иное не открывается. Push Claude Code
  * (bridge.py) ведёт в чат: code/<agent_id>/<pid>/<chat>; описание и перевод промпта — раздел «Фото» без id. */
-export const HREF = /^(?:(?:photo|video|transcribe|ocr|translate|speech)\?id=[\w-]+|media\/(?:download|edit)\?id=[0-9a-f]{32}|photo|chat\/[\w-]+|code\/\d+\/[0-9a-f]{16}\/[0-9a-f-]{36})$/;
+export const HREF = /^(?:(?:photo|video|transcribe|ocr|translate|speech)\?id=[\w-]+|media\/(?:download|edit)\?id=[0-9a-f]{32}|photo|chat\/[\w-]+|chat\?new=1&work=1(?:&item=[0-9a-f]{32})?|code\/\d+\/[0-9a-f]{16}\/[0-9a-f-]{36})$/;
 /** Адрес отмены из ответа (jobs.py CANCEL): иное не отправляется. */
 const CANCEL = /^\/api\/(?:(?:images|videos|transcripts|ocr|translate|speeches|speeches\/chats)\/[\w-]+\/cancel|media-workbench\/jobs\/[0-9a-f]{32}|chats\/[\w-]+\/stop)$/;
 let badge = null;

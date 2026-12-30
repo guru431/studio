@@ -43,6 +43,7 @@ async def _delete_all(user_id: int, *, authorize=None) -> int:
     if authorize is not None:
         authorize()
     with state.transaction(nested=False):
+        state.DB.execute("DELETE FROM work_items WHERE user_id=?", (user_id,))
         core.account_clear_history(state.DB, user_id, media.queue, chat_project_files.preserve_member_files)
     await asyncio.to_thread(media_workbench.stop_user, user_id, purge=True)
     await media.purge(user_id)

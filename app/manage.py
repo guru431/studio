@@ -92,6 +92,7 @@ _ENCRYPTED_COLUMNS = (
     ("file_links", "данные файловых ссылок", (("file_links", "path_enc"), ("file_links", "name_enc"),
                                            ("file_links", "content_digest"), ("project_links", "token_enc"))),
     ("knowledge_files", "документы базы знаний", (("kb_originals", "original"), ("kb_originals", "secrets"))),
+    ("work_items", "рабочие записи", (("work_versions", "body_enc"), ("work_digests", "body_enc"))),
     ("notifications", "ключи уведомлений", (("settings", "value", "key = 'vapid'"), ("ntfy_devices", "token_enc"),
                                           ("ntfy_settings", "token_enc"))),
     # chat_pending.RESOLVE стирает payload и view. У открытой паузы payload всегда обязателен.

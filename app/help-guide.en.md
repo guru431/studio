@@ -87,6 +87,16 @@ In Agents the menu also includes skills from the project folder. Buttons in an e
 
 ## knowledge Knowledge bases and sources
 
+### Work notes
+
+Start a conversation in Projects and choose **Work notes** in quick actions. Add a meeting with participants,
+topic and date. Choose **Find material** and narrow the sources and dates if needed. Review the documents
+and connections. Use **Add to chat draft** and check the model and recipients before sending.
+
+For a trip, add the location, rider and checklist. Confirm items, attach documents or explain exceptions.
+Choose **Download ZIP** after completing the checks. Add a due date and reminder to a task.
+Create a **Daily news** record, add public pages or RSS feeds, set the hour and choose **Active**.
+
 ### Ask about several documents
 
 1. Open **Settings → Projects → Knowledge bases**, create a collection and add documents. An administrator grants access to shared collections.

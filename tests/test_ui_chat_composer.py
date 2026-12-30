@@ -248,7 +248,9 @@ def test_quick_media_actions_open_forms_with_presets_and_keep_draft(browser, liv
     assert not r.get("failed"), r
     v = r["values"]
     assert v["download"] == ["#/media/download?action=download", ""]
-    assert v["catalog"][0] == "download" and len(set(v["catalog"])) == len(v["catalog"]) == 98
+    assert v["catalog"][0] == "download" and len(set(v["catalog"])) == len(v["catalog"]) == 106
+    assert {"handwriting", "work", "work-note", "work-review", "work-trip", "work-meeting",
+            "work-monitor", "work-research"} <= set(v["catalog"])
     assert 'pdf-tool-spread' in v['catalog']
     assert v["layout"] == [2 if width == 320 else 5, 1, "Быстрые действия",
                            "Напишите сообщение или прикрепите документ — PDF, DOCX, TXT, MD или фото", True, "auto", 7]
@@ -314,7 +316,8 @@ def test_quick_catalog_opens_every_tool_and_hides_external_actions_when_restrict
       select.value = 'mts'; select.onchange();
       const selected = [find.value, groups.filter(g => !g.hidden).length, !quick('mts-balance').hidden];
       root.setRestricted(true);
-      const protectedIds = ['mts-balance', 'web-page', 'youtube', 'torrents', 'get-book', 'rates', 'dub', 'share', 'computer'];
+      const protectedIds = ['mts-balance', 'web-page', 'youtube', 'torrents', 'get-book', 'rates', 'dub', 'share', 'computer',
+        'work', 'work-meeting', 'work-trip', 'work-review', 'work-note', 'work-monitor', 'work-research'];
       const secured = protectedIds.every(id => quick(id).hidden) && !quick('compare').hidden && select.value === '';
       root.setRestricted(false);
       return {groups:groups.map(g=>g.querySelectorAll('button').length), operations, help, search, selected, secured, additional, missing, adminTools,
@@ -327,7 +330,7 @@ def test_quick_catalog_opens_every_tool_and_hides_external_actions_when_restrict
         ("eval", "draft", "document.getElementById('chat-input').value")])
     assert not result.get("failed"), result
     data = result["values"]["check"]
-    assert data["groups"] == [7, 7, 4, 3, 3, 7, 10, 2, 3, 3, 14, 5, 4, 5, 11, 10]
+    assert data["groups"] == [7, 7, 4, 3, 3, 7, 10, 2, 3, 3, 15, 5, 6, 5, 16, 10]
     assert data["missing"] == []
     assert len(data["adminTools"]) == (5 if admin else 0)
     assert {"youtube", "video-info", "dub", "subtitles", "track", "probe", "searchable", "kb-task", "python"} <= set(data["additional"])

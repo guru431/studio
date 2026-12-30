@@ -135,6 +135,7 @@ def test_new_encryption_writers_have_a_backup_category_or_an_ephemeral_lifetime(
         "media_proxy": "media_proxy", "memory": "memory", "mirror_groups": "mirrors", "my_files": "file_links",
         "ntfy": "notifications", "owui": "owui", "owui_tokens": "owui", "project_links": "file_links",
         "push": "notifications", "studio_cli": "studio_cli", "totp": "totp", "yandex_disk": "yandex_disk",
+        "work_notes": "work_items",
     }
     # Установочный билет моста, билет MCP, снимок прокси задания и временная проба голоса.
     ephemeral = {"agents", "mcp_sections", "media_workbench", "voices"}

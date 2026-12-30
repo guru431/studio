@@ -9,7 +9,7 @@ import db_migrations
 from studio_native import core
 from db_migrations import DEFAULT_THEME, SCHEMA, STEPS, STUDIO_CLI_GROUP_KEY, YANDEX_DISK_GROUP
 
-VERSION = 119
+VERSION = 120
 
 
 def __getattr__(name):

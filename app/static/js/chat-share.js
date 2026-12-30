@@ -38,14 +38,28 @@ export function shareMenu(host, { id, content = null, request = api, failed = ()
   const close = () => popup.close();
   const items = [['link', tr("Поделиться ссылкой")], ['pdf', tr("Скачать PDF")],
     ['selection', tr("Скачать выделенное в PDF")], ['md', tr("Скачать Markdown")],
-    ...(archive ? [['zip', tr("Скачать архив ZIP с файлами")]] : [])].map(([key, label]) => {
+    ...(archive ? [['zip', tr("Скачать архив ZIP с файлами")],
+      ['private', tr("Закрытая ссылка для мессенджера")]] : [])].map(([key, label]) => {
     const item = menuItem(label, { attrs: { 'data-action': key } });
     item.addEventListener('click', async () => {
       const current = context;
-      if (!current || busy) return;
+      if (!current || busy || current.blocked) return;
       const fragment = key === 'selection' ? selected : null;
       if ((key === 'selection' && !fragment) || (key === 'link' && !current.share) || (key === 'zip' && !current.archive)) return;
       close();
+      if (key === 'private') {
+        const url = new URL('/', location.origin);
+        url.hash = current.privateRoute;
+        const address = el('input', { class: 'input', readonly: true, value: url.href });
+        const copy = button(tr("Копировать ссылку"), { id: 'chat-private-copy' }, async () => {
+          try { await navigator.clipboard.writeText(address.value); copy.textContent = tr("Скопировано"); }
+          catch { address.select(); }
+        });
+        openDialog(host, { id: 'chat-private-link', title: tr("Закрытая ссылка для мессенджера"), lockSection: 'chat',
+          body: [el('p', {}, tr("Ссылка откроет диалог в Studio после входа. Прочитать его смогут только пользователи с действующим доступом.")),
+            field(tr("Адрес диалога"), address)], actions: [copy], cancelText: tr("Закрыть") });
+        return;
+      }
       if (key === 'link') { shareDialog(host, current.share, current.title, request, { kind: current.kind ?? null }); return; }
       busy = true;
       trigger.disabled = true;
@@ -96,14 +110,16 @@ export function shareMenu(host, { id, content = null, request = api, failed = ()
   const popup = popupMenu(trigger, menu, { align: 'end', followViewport: true, blocked: () => !context || busy || !!context.blocked });
   return { button: trigger, set(value) {
     if (context?.share === value?.share && context?.export === value?.export && context?.title === value?.title
-      && context?.archive === value?.archive && context?.blocked === value?.blocked) return;
+      && context?.archive === value?.archive && context?.privateRoute === value?.privateRoute && context?.blocked === value?.blocked) return;
     close();
     host.querySelector('#chat-share-dialog')?.close();
+    host.querySelector('#chat-private-link')?.close();
     controller?.abort();
     clear();
     context = value;
     // без `share` — только экспорт: участник проекта видит чаты владельца, но ссылкой делится владелец
     items[0].hidden = !context?.share;
+    if (archive) items.at(-1).hidden = !context?.privateRoute;
     trigger.disabled = !context || busy || !!context.blocked;
     trigger.title = context?.blocked || TRIGGER_TITLE;
     trigger.setAttribute('aria-label', context?.blocked ? `${TRIGGER_TITLE}: ${context.blocked}` : TRIGGER_TITLE);

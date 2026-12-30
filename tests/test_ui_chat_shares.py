@@ -64,6 +64,11 @@ def test_owner_shares_and_anonymous_reader_must_enter_pin_on_each_open(focus_bro
             pending.pop().continue_()
             page.unroute(chat_url)
             toolbar_button(page, '#chat-share', 'chat').click()
+            page.locator('#chat-share-menu [data-action="private"]').click()
+            page.locator('#chat-private-copy').click()
+            assert page.evaluate('window.copiedShare') == live.url + '/#/chat/' + cid
+            page.locator('#chat-private-link .dialog-close').click()
+            toolbar_button(page, '#chat-share', 'chat').click()
             pw.expect(page.locator('#chat-share-menu:popover-open')).to_be_visible()
             page.locator('#chat-share-menu [data-action="link"]').click()
             pin = page.locator('#chat-share-pin')

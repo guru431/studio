@@ -11,10 +11,11 @@ from studio_native import core
 TIMEOUT = 12
 MAX_BYTES = 2 * 1024 * 1024
 REDIRECTS = {301, 302, 303, 307, 308}
+FEEDS = {"application/rss+xml", "application/atom+xml", "application/xml", "text/xml", "application/rdf+xml"}
 IGNORED = ("script", "style", "noscript", "svg", "nav", "footer", "header", "aside", "template")
 
 
-async def _fetch(url: str, *, torrent=False) -> tuple[bytes, str, str | None]:
+async def _fetch(url: str, *, torrent=False, feed=False) -> tuple[bytes, str, str | None]:
     async with httpx.AsyncClient(trust_env=False, limits=httpx.Limits(max_keepalive_connections=0)) as client:
         for _ in range(5):
             host, port = core.web_page_target(url)
@@ -26,7 +27,13 @@ async def _fetch(url: str, *, torrent=False) -> tuple[bytes, str, str | None]:
                 try:
                     async with client.stream("GET", original.copy_with(host=ip), headers=headers,
                                              extensions=extensions) as reply:
-                        redirect, kind = core.web_page_response(url, reply, REDIRECTS, torrent)
+                        kind = reply.headers.get("content-type", "").split(";")[0].strip().lower()
+                        if feed and reply.status_code == 200 and kind in FEEDS:
+                            if reply.headers.get("content-encoding", "identity").lower() != "identity":
+                                raise ValueError("encoding")
+                            redirect = None
+                        else:
+                            redirect, kind = core.web_page_response(url, reply, REDIRECTS, torrent)
                         if redirect is not None:
                             url = redirect
                             break

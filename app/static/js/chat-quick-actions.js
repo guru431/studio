@@ -82,6 +82,7 @@ const GROUPS = [
   ]],
   ['pdf', tr("Сканы и PDF"), [
     { id: 'scan', title: tr("Распознать скан"), route: 'ocr' },
+    { id: 'handwriting', title: tr("Рукописная запись"), route: 'ocr?action=handwriting' },
     { id: 'pdf-layer', title: tr("PDF с поиском"), route: 'ocr?action=pdf' },
     { id: 'pdf-tables', title: tr("Таблицы из PDF"), route: 'ocr?action=xlsx', keywords: 'XLSX Excel' },
     { id: 'pdf-text', title: tr("Текст из PDF"), route: 'ocr?action=txt', keywords: 'OCR TXT' },
@@ -95,6 +96,8 @@ const GROUPS = [
     tool('torrents', tr("Найти на торрентах")),
   ]],
   ['web', tr("Веб-поиск и справочные данные"), [
+    { id: 'work-research', title: tr("Справка из интернета"), work: 'research' },
+    { id: 'work-monitor', title: tr("Ежедневные новости"), work: 'monitor' },
     { id: 'web-search', title: tr("Найти в интернете"), prompt: tr("Найди в интернете и приведи ссылки на источники. Что найти: ") },
     { id: 'web-page', title: tr("Прочитать страницу"), prompt: tr("Прочитай страницу и кратко перескажи её. Адрес: ") },
     tool('rates', null, 'USD EUR RUB'),
@@ -108,6 +111,11 @@ const GROUPS = [
     tool('face'),
   ]],
   ['knowledge', tr("База знаний"), [
+    { id: 'work', title: tr("Рабочие записи"), work: 'list', keywords: tr("Поручение, регламент, чек-лист") },
+    { id: 'work-meeting', title: tr("Подготовить встречу"), work: 'meeting' },
+    { id: 'work-trip', title: tr("Собрать пакет в поездку"), work: 'trip' },
+    { id: 'work-review', title: tr("Проверить письмо или презентацию"), work: 'material' },
+    { id: 'work-note', title: tr("Записать заметку"), work: 'note' },
     { id: 'knowledge', title: tr("Спросить базу знаний") },
     { id: 'kb-source', title: tr("Сверить ответ с источником"), keywords: 'XLSX Excel' },
     { id: 'kb-password', title: tr("Временно показать скрытый пароль") },
@@ -176,7 +184,7 @@ export function quickActions({ run, unavailable, file = '', restricted = false }
       const links = new Map();
       for (const { node, action, terms } of controls) {
         const allowed = action.start ? toolAllowed(action.start, restricted)
-          : !restricted || (!action.prompt && !['computer', 'share'].includes(action.id));
+          : !restricted || (!action.prompt && !action.work && !['computer', 'share'].includes(action.id));
         const needed = unavailable(action);
         node.title = needed ? action.title + ' · ' + needed.reason : action.title;
         const show = allowed && (!ready.checked || !needed);

@@ -74,6 +74,8 @@ import images
 import jobs
 import knowledge
 import knowledge_records
+import work_notes
+import work_news
 import project_links
 import file_tools
 import aitools_api
@@ -194,6 +196,7 @@ async def lifespan(_app):
             loops.append(chat_pending.start_reminders())   # напоминания о ждущей карточке «Чата»
         if state.WATCHER:
             loops.append(asyncio.create_task(ldap_auth.watch()))
+            loops.append(asyncio.create_task(work_news.watch()))
         async def stop_loops():
             for task in loops:
                 task.cancel()
@@ -255,6 +258,8 @@ include_json(chat_sources.router)         # источники «Знаний» 
 include_json(chat_list.router)
 include_json(chat_fork.router)
 include_json(chat_continue.router)         # «Новый диалог с итогом»
+include_json(work_notes.router)
+include_json(work_news.router)
 app.include_router(knowledge.router)
 app.include_router(knowledge_records.router)
 include_json(roles.router)

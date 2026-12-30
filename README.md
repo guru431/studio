@@ -35,7 +35,7 @@ Open **Help** from your avatar to search 32 topics in English or Russian and enl
 
 ### Quick actions and document tools
 
-A new chat offers **98 actions in 16 groups**. Search by task or file type, attach a file to see matching actions or filter by **Available now**. In an existing chat, open **+ → Built-in tools**. You can also run document operations without a model from **My files**.
+A new chat offers **106 actions in 16 groups**. Search by task or file type, attach a file to see matching actions or filter by **Available now**. In an existing chat, open **+ → Built-in tools**. You can also run document operations without a model from **My files**.
 
 | Start with | What you can do |
 | --- | --- |
@@ -44,6 +44,7 @@ A new chat offers **98 actions in 16 groups**. Search by task or file type, atta
 | A spreadsheet | Summarize selected columns, chart groups or merge rows into a Word template. |
 | An email or archive | Read EML or MSG, extract attachments and save the folder structure in a project. |
 | A knowledge base | Check up to 12 documents for eight phrases, spot omissions and read matching lines in context. Find related mentions and export meetings or deadlines to XLSX or PDF. |
+| Work notes | Prepare for meetings using earlier decisions, compare letter revisions, assemble a trip pack, set reminders and receive daily news digests. |
 | A video or subtitle file | Check subtitle timing, translate SRT or VTT and dub a clip line by line in the background. Download the MP4 and both subtitle tracks. |
 | A folder of files | Search by pattern, write text, package selected files as a ZIP and retrieve job results. |
 

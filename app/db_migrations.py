@@ -1681,6 +1681,29 @@ CREATE INDEX project_files_expiring ON chat_project_files(expires_at) WHERE expi
 """
 SCHEMA += FILE_RETENTION_119
 
+WORK_120 = """
+ALTER TABLE scans ADD COLUMN handwriting INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE work_items(
+    id TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+    project_id TEXT REFERENCES chat_projects ON DELETE SET NULL, shared INTEGER NOT NULL DEFAULT 0,
+    kind TEXT NOT NULL, revision INTEGER NOT NULL, changed REAL NOT NULL, active INTEGER NOT NULL,
+    event_key TEXT, reminder TEXT, notified TEXT, next_run REAL,
+    UNIQUE(user_id, event_key)
+);
+CREATE INDEX work_items_owner ON work_items(user_id, changed);
+CREATE INDEX work_items_project ON work_items(project_id) WHERE shared=1;
+CREATE INDEX work_items_schedule ON work_items(next_run) WHERE next_run IS NOT NULL;
+CREATE TABLE work_versions(
+    item_id TEXT NOT NULL REFERENCES work_items ON DELETE CASCADE, revision INTEGER NOT NULL,
+    created REAL NOT NULL, body_enc BLOB NOT NULL, PRIMARY KEY(item_id, revision)
+);
+CREATE TABLE work_digests(
+    item_id TEXT NOT NULL REFERENCES work_items ON DELETE CASCADE, day TEXT NOT NULL,
+    created REAL NOT NULL, body_enc BLOB NOT NULL, PRIMARY KEY(item_id, day)
+);
+"""
+SCHEMA += WORK_120
+
 #: версия → SQL, который приводит к ней базу предыдущей версии
 STEPS = {
     # маска правки кистью (повтор правки идёт с ней); признак жизни ответа, который читает браузер
@@ -1879,4 +1902,5 @@ ALTER TABLE sessions ADD COLUMN seen REAL;""" + PASSKEY_TABLES,
     117: ANDROID_117,
     118: VIDEO_SEQUENCE_118,
     119: FILE_RETENTION_119,
+    120: WORK_120,
 }

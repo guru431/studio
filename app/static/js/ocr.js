@@ -44,6 +44,7 @@ import { modelChoiceOptions, modelLabel } from './models.js';
 import { pdfWorkbench } from './pdf-tools.js';
 import { DOCUMENT_PHOTO_SIDE, resizePhoto } from './resize-photo.js';
 import { el, field, openDialog, plural, renameDialog, withCard, words } from './ui.js';
+import { workNotes } from './work-notes.js';
 import { groupHeader } from './section-tabs.js';
 
 const POLL_MS = 3000;
@@ -57,7 +58,8 @@ const FORMATS = [['txt', tr("Текст .txt")], ['md', 'Markdown .md'], ['docx'
 // таблицы документа (`tables` ответа) — книгой и CSV: одна таблица — файл, несколько — ZIP
 const TABLE_FORMATS = [['xlsx', tr("Таблицы .xlsx")], ['csv', tr("Таблицы .csv")]];
 const QUICK_FORMATS = new Map([...FORMATS, ...TABLE_FORMATS].filter(([format]) => ['txt', 'pdf', 'xlsx'].includes(format)));
-const ASKS = [['discuss', tr("Обсудить в чате")], ['summary', tr("Кратко пересказать")], ['translate', tr("Перевести")]];
+const ASKS = [['discuss', tr("Обсудить в чате")], ['summary', tr("Кратко пересказать")], ['translate', tr("Перевести")],
+  ['handwriting', tr("Разобрать рукописную запись")]];
 
 let screen = null;
 
@@ -163,7 +165,7 @@ function build(view, ctx) {
   const pageSpec = el('input', { class: 'input', type: 'text', maxlength: 400, placeholder: '1-3, 5, 7-9' });
   const pageOptions = el('details', {}, el('summary', {}, tr("Страницы PDF или TIFF")), pageSpec);
   const upload = el('button', { type: 'button', class: 'ctl-primary', id: 'ocr-upload' }, icon('plus'), tr("Загрузить скан"));
-  let quickFormat = null;
+  let quickFormat = null, handwriting = false;
   const quickResult = el('p', { class: 'muted small', id: 'ocr-quick-result', hidden: true });
   upload.addEventListener('click', () => input.click());
   const mcp = sectionMcp('ocr', { native: !ctx.hint, fields: [], fileRequired: 'artifact_id',
@@ -605,7 +607,7 @@ function build(view, ctx) {
     const running = RUNNING.has(item.state);
     const choose = engines.length + mcp.sources().length > 1;
     const again = !running && (choose || item.pages.some((p) => p.state === 'waiting' || p.state === 'failed'));
-    const key = JSON.stringify([item.id, readable(item), item.state === 'done', again, choose, running, !!item.tables, quickFormat]);
+    const key = JSON.stringify([item.id, readable(item), item.state === 'done', again, choose, running, !!item.tables, quickFormat, handwriting]);
     if (acts && acts.key === key) return acts.box;
     const box = el('div', { class: 'tr-acts' });
     if (readable(item)) {
@@ -637,6 +639,12 @@ function build(view, ctx) {
       if (!item.mcp?.protected) box.append(read,
         menu('ocr-chat', 'ocr-chat-menu', tr("В чат ▾"), ASKS.map(([ask, label]) => [ask, label, 'data-ask',
           () => ctx.navigate(`chat?ocr=${encodeURIComponent(item.id)}&ask=${ask}`)])));
+      if ((handwriting || item.handwriting) && !item.mcp?.protected) {
+        const note = el('button', { type: 'button', class: 'btn btn-sm btn-accent', id: 'ocr-note' }, tr("В рабочие записи"));
+        const saveNote = () => workNotes(root, { start: 'note', text: asMarkdown(docs.current.pages), lock: '*' });
+        note.onclick = () => dirty() ? leave(saveNote) : saveNote();
+        box.prepend(note);
+      }
       // ссылка «Поделиться» на скан (chat_shares.ITEMS): текст страниц, исходный файл — по выбору
       const share = el('button', { type: 'button', class: 'btn btn-sm', id: 'ocr-share' }, tr("Поделиться"));
       share.addEventListener('click', () => shareDialog(root, `/api/ocr/${encodeURIComponent(docs.current.id)}/share`,
@@ -799,6 +807,7 @@ function build(view, ctx) {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', '/api/ocr');
     xhr.setRequestHeader('x-studio-csrf', me.csrf);
+    if (handwriting) xhr.setRequestHeader('x-studio-handwriting', '1');
     const { source, engine: pick } = settings;
     if (source) xhr.setRequestHeader('X-Studio-MCP', encodeURIComponent(JSON.stringify(source)));
     else if (pick) {
@@ -881,10 +890,12 @@ function build(view, ctx) {
     pdfLink.setAttribute('aria-label', label);
     pdfLink.replaceChildren(icon(toolsOpen ? 'ocr' : 'file'), el('span', {}, label));
     const format = QUICK_FORMATS.has(action) ? action : null;
-    if (format === quickFormat) return;
+    if (format === quickFormat && handwriting === (action === 'handwriting')) return;
+    handwriting = action === 'handwriting';
     quickFormat = format;
-    quickResult.hidden = !format;
-    quickResult.textContent = format ? tr("Результат: {0}", QUICK_FORMATS.get(format)) : '';
+    quickResult.hidden = !format && !handwriting;
+    quickResult.textContent = handwriting ? tr("Сфотографируйте страницу при ровном свете. Сверьте имена и числа со сканом, исправьте текст и сохраните запись.")
+      : format ? tr("Результат: {0}", QUICK_FORMATS.get(format)) : '';
     paintView();
   }
   shortcut(ctx.query.get('action'), ctx.query.get('pdf'));

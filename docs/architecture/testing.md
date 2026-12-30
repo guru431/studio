@@ -162,6 +162,14 @@ Chrome уже подключён через расширение; дополни
     .venv/Scripts/python -m pytest -q                                   # быстрый набор: бюджет 60 с, 8 процессов
     .venv/Scripts/python -m pytest -q -m integration                    # браузер (Edge/Chrome + node 22), PowerShell
 
+### Рабочие записи
+
+Быстрые проверки прав, версий, уведомлений, обмена событиями и сводок собраны в
+`tests/test_work_notes.py`. Параллельное чтение индекса и оригинала из 30 сессий на временном
+loopback-сервере, сканы, поездки и касания в браузерах проверяет команда
+`.venv/Scripts/python -m pytest -q -m integration tests/test_work_capacity.py tests/test_ui_work_notes.py`.
+Эта проверка не измеряет время генерации живой модели.
+
 ### Живая приёмка
 
 Весь набор `.venv/Scripts/python -m pytest -q -m manual` может дополнительно задействовать [Open WebUI](open-webui.md#проверки)

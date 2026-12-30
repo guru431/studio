@@ -701,6 +701,23 @@ label { font-size:var(--fs-sm); color: var(--text-2); }
 #kb-compare tbody th { position: static; background: none; min-width: 9rem; }
 #kb-compare td .btn { min-width: var(--ctl-h); }
 #studio-tools select[multiple] { height: auto; }
+#work-notes { width: min(740px, calc(100 * var(--vw) - 24px)); overflow-wrap: anywhere; }
+#work-notes :is(.input, .field, .btn, .check, .dialog-content, .row, .work-card) { min-width: 0; max-width: 100%; }
+#work-notes :is(.btn, .check) { white-space: normal; overflow-wrap: anywhere; }
+#work-notes .row > .input { flex: 1 1 10rem; }
+#work-notes .row > .field { flex: 1 1 14rem; }
+#work-notes .check input { flex: none; }
+@media (pointer: coarse) {
+  #work-notes :is(.btn, .check) { min-height: calc(var(--h-touch) / var(--ui-scale, 1)); }
+}
+#work-notes .work-title { text-align: start; color: var(--accent); }
+#work-notes .work-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+#work-notes .work-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: var(--space-4); }
+#work-notes .work-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+#work-notes .work-card { margin-block: var(--space-4); padding: var(--space-5); border: 1px solid var(--line); border-radius: var(--r-menu); }
+#work-notes .work-card > * + * { margin-block-start: var(--space-3); }
+#work-notes summary { cursor: pointer; margin-block: var(--space-4); }
+#work-notes .work-card a { color: var(--accent); }
 .table-filter { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr)); gap: var(--space-2); align-items: center; }
 .tool-result .row, .tool-records .block { margin-block: var(--space-3); }
 .record-periods { margin-bottom: var(--space-4); }

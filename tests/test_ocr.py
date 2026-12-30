@@ -1065,6 +1065,19 @@ def count(s, table):
     return on_loop(s, lambda: state.DB.execute(f"SELECT count(*) FROM {table}").fetchone()[0])
 
 
+def test_handwritten_page_uses_transcription_instructions_and_keeps_source(studio):
+    add_gateway(studio)
+    image = photo("PNG")
+    response = studio.c.post("/api/ocr", files=[("file", ("note.png", image, "image/png"))],
+                             headers={"x-studio-handwriting": "1"})
+    assert response.status_code == 202
+    item = wait_ocr(studio, response.json()["id"])
+    assert item["handwriting"] and item["pages"][0]["text"] == TEXT
+    assert studio.c.get("/api/media/" + item["pages"][0]["media_id"]).content == image
+    request = json.loads(studio.gw.ocr_requests[0].content)
+    assert request["messages"][1]["content"][1]["text"] == ocr.PROMPT + "\n" + ocr.HANDWRITING
+
+
 @pytest.mark.integration
 def test_upload_photos_make_one_document_in_order(studio, caplog):
     caplog.set_level(logging.DEBUG)

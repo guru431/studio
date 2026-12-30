@@ -11,6 +11,7 @@ import { icon } from './icons.js';
 import { accessPicker } from './mcp-settings.js';
 import { popupPanel } from './menu.js';
 import { compareKnowledge, documentButton } from './document-actions.js';
+import { workNotes } from './work-notes.js';
 import { button, el, field, openDialog, words } from './ui.js';
 
 const ACCEPT = ['.pdf', '.docx', '.xlsx', '.pptx', '.epub', '.fb2', '.eml', '.msg', '.srt', '.txt', '.md', '.csv', '.tsv', '.json', '.jsonl', '.xml', '.yaml', '.yml', '.toml',
@@ -136,7 +137,8 @@ export function knowledgeBlock() {
     } catch (err) {
       say(note, words(err), 'error');
     }
-  }), compare, list, note);
+  }), el('div', { class: 'row' }, button(tr("Рабочие записи"), { id: 'work-open', class: 'btn btn-sm' },
+    () => workNotes(root)), compare), list, note);
   queueMicrotask(reload);
   return root;
 }

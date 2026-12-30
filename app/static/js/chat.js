@@ -6,6 +6,7 @@ import { MEDIA_ACCEPT, byteSize, consentAsks, consentNode, draftIds, isMedia, me
 import { paintPending } from './chat-pending.js';
 import { insertSuggestion, paintSuggestions } from './chat-suggest.js';
 import { quickActions } from './chat-quick-actions.js';
+import { workNotes } from './work-notes.js';
 import { historyMenu } from './chat-history.js';
 import { contextRing } from './chat-context.js';
 import { answerSteps, chatStatus } from './chat-status.js';
@@ -169,6 +170,7 @@ const ASKS = {                   // вопрос в поле диалога из
   minutes: tr("Подготовь протокол встречи. Укажи тему, участников, обсуждённые вопросы, решения, ответственных и сроки. Если сведений нет в записи, так и отметь."),
 };
 const SCAN_ASKS = {              // вопрос в поле диалога из «Распознавания»; перевод — на язык интерфейса
+  handwriting: tr("Разбери рукописную запись. Сохрани исходный текст, отметь сомнительные места, отдельно выдели решения, поручения, исполнителей и сроки. Не угадывай имена и числа. Спроси, что нужно уточнить."),
   discuss: '',
   summary: tr("Кратко перескажи этот документ: о чём он и что в нём главное."),
   translate: tr("Переведи этот документ на русский"),
@@ -938,6 +940,9 @@ function build(view, ctx) {
     status.dialog(current ? chat : null);
     sharing.set(current ? { title: current.title || tr("Чат"), share: `/api/chats/${chatId}/share`,
       export: `/api/chats/${chatId}/export`, archive: `/api/chats/${chatId}/archive`,
+      privateRoute: current.project_id && !current.project_id.startsWith('inbox-')
+        ? `/chat?p=${encodeURIComponent(current.project_id)}&history=1&dialog=${encodeURIComponent(chatId)}`
+        : `/chat/${encodeURIComponent(chatId)}`,
       blocked: current.protected ? PROTECTED_SHARE : null } : null);
     listing.seen(current, !!current && chat.messages.some((m) => m.pending && m.status !== 'streaming'));
     tabs.show(current?.project_id || currentProject()?.id || projectId, current, inHistory);
@@ -2694,9 +2699,21 @@ function build(view, ctx) {
     return null;
   }
 
+  function openWork(start, record = null) {
+    if (restrictedTools()) return;
+    const mine = opened;
+    workNotes(root, { start, record, pid: currentProject()?.id, text: start === 'note' ? input.value : '',
+      draft: form.hidden ? null : text => {
+        if (!alive || mine !== opened || restrictedTools()) return false;
+        insertSuggestion(input, text);
+        return true;
+      } });
+  }
+
   async function runQuickAction(item) {
     const { id: action, route, prompt, start } = item;
     const restricted = restrictedTools();
+    if (item.work) return openWork(item.work);
     if (start && !toolAllowed(start, restricted)) return;
     if (start && !route) {
       openTools(item);
@@ -3798,6 +3815,25 @@ function build(view, ctx) {
       return true;
     },
     query(query, opening) {                                 // #/chat?transcript=<id>&ask=… или ?ocr=<id>&ask=…
+      const dialogId = query?.get('dialog'), pid = query?.get('p');
+      if (/^[\w-]{1,64}$/.test(dialogId || '') && /^[\w-]{1,64}$/.test(pid || '')) {
+        const hash = location.hash;
+        Promise.all([opening, loadProjects()]).then(() => {
+          if (!alive || location.hash !== hash) return;
+          const project = projects.find(p => p.id === pid);
+          if (project?.role) readProjectDialog({ id: dialogId, project_id: pid }, project.name);
+          else {
+            history.replaceState(history.state, '', '#/chat/' + dialogId);
+            open(dialogId);
+          }
+        });
+      }
+      if (query?.get('work') === '1') {
+        const hash = location.hash;
+        Promise.resolve(opening).then(() => {
+          if (alive && location.hash === hash && !root.querySelector('#work-notes')) openWork('list', query.get('item'));
+        });
+      }
       const file = query?.get('file');
       if (file) {
         const hash = location.hash;
