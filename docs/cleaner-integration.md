@@ -339,5 +339,8 @@ Claude Code, Codex, OpenCode и DeepSeek Harness обращаются к мод�
     .venv/Scripts/python -m pytest -q -n0 tests/test_cleaner.py tests/test_cleaner_route.py tests/test_cleaner_route_chat.py tests/test_cleaner_route_tasks.py tests/test_cleaner_forced.py
     .venv/Scripts/python -m pytest -q -n0 -m integration tests/test_cleaner_contract.py tests/test_ui_cleaner.py tests/test_ui_cleaner_route.py
 
-Для сквозных тестов нужен соседний `cleaner/.venv`; другой путь задаётся `CLEANER_TEST_REPO`.
+Для сквозных тестов нужен соседний `cleaner/.venv` с ядром Rust, собранным из текущих исходников Cleaner.
+Другой путь к рабочему дереву задаётся `CLEANER_TEST_REPO`. После обновления исходников Rust, при ошибке
+отпечатка ядра или при его отсутствии запустите из корня Cleaner `.venv/Scripts/python native/build.py`
+на Windows или `.venv/bin/python native/build.py` на Linux и macOS.
 Настоящие модели, облачные ключи и пользовательские документы эти проверки не используют.

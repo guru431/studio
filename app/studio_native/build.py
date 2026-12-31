@@ -14,9 +14,9 @@ def build():
     if sys.platform == "darwin":
         env["RUSTFLAGS"] = env.get("RUSTFLAGS", "") + " -Clink-arg=-undefined -Clink-arg=dynamic_lookup"
     target = HERE.parents[1] / ".cache" / "server-rust"
-    # При одновременной сборке нескольких платформ оптимизация ядра занимала почти 12 минут.
+    # Чистая сборка на Windows при параллельной компиляции занимала больше 20 минут.
     subprocess.run(["cargo", "build", "--release", "--locked", "--target-dir", target],
-                   env=env, cwd=HERE, check=True, timeout=15 * 60)
+                   env=env, cwd=HERE, check=True, timeout=30 * 60)
     name = {"win32": "_core.dll", "darwin": "lib_core.dylib", "linux": "lib_core.so"}[sys.platform]
     dest = HERE / ("_core.pyd" if sys.platform == "win32" else "_core.so")
     with tempfile.TemporaryDirectory(dir=HERE) as tmp:

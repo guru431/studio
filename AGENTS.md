@@ -50,7 +50,7 @@
   `.venv/Scripts/python -m uvicorn main:app --app-dir app --host 127.0.0.1 --port 8000 --no-access-log --no-proxy-headers --ws-max-size 50332672`
 - Сборка Docker — `bash deploy/deploy.sh --prepare-only` с профилем Docker. **Записывает файлы на хост**, запускайте только при порученной сборке или выкладке. Для установщиков см. [сборку моста](docs/architecture/deploy-docker.md#сборка-комплекта-моста).
 - Отдельного линтера нет. Выполните `git diff --check` и [проверку документации](docs/architecture/testing.md#документация) `.venv/Scripts/python -m pytest -q -n0 --assert=rewrite tests/test_docs.py`. Для точечного прогона подставьте нужный файл.
-- Быстрый набор — `.venv/Scripts/python -m pytest -q` (8 процессов, 60 с). Используйте `clock.NOW`, `clock.SLEEP`, подставные шлюз и мост. Тесты дольше секунды по замеру ускоряйте или относите к интеграционным.
+- Быстрый набор — `.venv/Scripts/python -m pytest -q` (10 процессов, 60 с). Используйте `clock.NOW`, `clock.SLEEP`, подставные шлюз и мост. Тесты дольше секунды по замеру ускоряйте или относите к интеграционным.
 - Интеграции — `.venv/Scripts/python -m pytest -q -m integration` (браузеры, PowerShell, до трёх файлов одновременно). Для моста запускайте [его набор](agent/AGENTS.md#проверка) из `agent/`.
 - Живая приёмка после выкладки — `.venv/Scripts/python -m pytest -q -m manual` только с разрешёнными рабочими реквизитами. Пароль администратора в vault предназначен для восстановления. Не пробуйте им входить.
   Живые пробы Claude приостановлены до сообщения владельца о восстановлении доступа (03.11.2026).

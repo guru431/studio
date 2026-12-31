@@ -43,10 +43,10 @@ cargo test --manifest-path app/studio_native/Cargo.toml --release --locked --lib
 
 Сборщик проверяет импорт расширения PyO3 (стабильный ABI от Python 3.11) и кладёт его в
 `app/studio_native/`. После правок Rust пересоберите модуль и перезапустите локальный тестовый процесс.
-На `cargo build --release --locked` сборщик отводит 15 минут. На Windows сборка API 19 с пустым
-каталогом результатов и локальными зависимостями заняла 4 мин 55 с. При одновременной компиляции
-тестов Cargo и двух целей Linux сборка библиотеки занимала 11 мин 37 с. Для замера времени
-собирайте цели по очереди и запускайте pytest после завершения компиляции.
+На `cargo build --release --locked` сборщик отводит 30 минут. На Windows чистая сборка API 19
+с локальными зависимостями заняла 4 мин 55 с без параллельной компиляции и 20 мин 17 с
+при сборке других проектов во второй половине прогона. Для замера времени собирайте цели
+по очереди и запускайте pytest после завершения компиляции.
 
 Для Studio 0.167.7 требуется API 19. Обновляйте библиотеку вместе с кодом сервера и воркеров.
 При изменении несовместимого интерфейса повысьте номер API в `src/lib.rs` и `__init__.py`.
@@ -164,7 +164,7 @@ s06: `.venv/Scripts/python -m pytest -q -n0 tests/test_s06.py tests/test_foundat
 
 Cleaner: `.venv/Scripts/python -m pytest -q -n0 tests/test_cleaner.py tests/test_cleaner_route.py tests/test_cleaner_route_chat.py tests/test_cleaner_route_tasks.py tests/test_cleaner_forced.py`; сквозной контракт двух
 приложений (прежний вид и ключ `client`) и браузер 320/1280: `.venv/Scripts/python -m pytest -q -n0 -m integration tests/test_cleaner_contract.py tests/test_ui_cleaner.py tests/test_ui_cleaner_route.py`.
-Нужен соседний `cleaner/.venv` или `CLEANER_TEST_REPO`; провайдер синтетический, внешней сети нет.
+Нужен соседний Cleaner с виртуальной средой и актуальным ядром Rust. Подготовка описана в [проверках Cleaner](../cleaner-integration.md#проверки).
 
 Контракт — `local-config/cron/project-registry.json::studio.tests`: `main` (корень, среда `.venv`) и `agent`
 (`agent/`, своя `.venv`, [подробности](agent-testing.md#локальные-команды)). Быстрый и полный уровни запускают оба набора,
@@ -197,7 +197,7 @@ Chrome уже подключён через расширение; дополни
 Локальный лаунчер Playwright MCP сохраняет автоматические снимки и временные файлы дочернего процесса
 в `.tmp/browser-mcp-*` рабочего каталога и очищает каталог при штатном завершении MCP.
 
-    .venv/Scripts/python -m pytest -q                                   # быстрый набор: бюджет 60 с, 8 процессов
+    .venv/Scripts/python -m pytest -q                                   # быстрый набор: бюджет 60 с, 10 процессов
     .venv/Scripts/python -m pytest -q -m integration                    # браузер (Edge/Chrome + node 22), PowerShell
 
 ### Рабочие записи
@@ -296,7 +296,7 @@ WAV до сохранения и после перезагрузки стран�
 Договорённость юнитов, vhost и скриптов выкладки сверяют `tests/test_deploy.py` и `tests/test_docker_deploy.py`, в том числе ограничения
 сервисов `deploy/docker/compose.yaml` (быстро, по тексту) и возврат прежнего vhost в `install-proxy.sh`
 при отказе configtest или reload (`integration`, Bash на заглушках). Число процессов задаёт `pytest.ini`
-(`-n 8 --dist loadgroup`, pytest-xdist): состояние заданий — модульное, процессы
+(`-n 10 --dist loadgroup`, pytest-xdist): состояние заданий — модульное, процессы
 его не делят. Планировщик `tests/conftest.py` выдаёт обычный файл целиком одному процессу вместо
 отдельной выдачи каждого теста; явные группы сохраняются. `manual` — группой `serial`, одним процессом по
 очереди (карта прода не делится). Файл `integration` — группой `lane:<файл>`: целиком в одном процессе (модульные
